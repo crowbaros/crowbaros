@@ -2,6 +2,7 @@ use super::icon_cache::{DRAWN, Known, PROBES};
 use super::*;
 use crate::sys;
 use crowbar_actions::apps::{MAX_ICON_SOURCE_EDGE, MAX_SVG_ICON_BYTES};
+use crowbar_theme::icons::PackName;
 use serde_json::json;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
@@ -40,11 +41,11 @@ impl Fixture {
             uid: sys::uid(),
             system_uid: sys::uid(),
             system_applications: vec![self.dir.path().join("system/applications")],
-            icons: IconFolders {
-                home: self.home(),
-                system: vec![self.dir.path().join("system/icons")],
-                pixmaps: self.dir.path().join("pixmaps"),
-            },
+            icons: IconFolders::in_places(
+                self.home(),
+                vec![self.dir.path().join("system/icons")],
+                self.dir.path().join("pixmaps"),
+            ),
             // Long enough that no test but the one about time runs out of it.
             draw_budget: Duration::from_secs(60),
             // Each fixture its own, so one test's late drawings hold up no other's.
@@ -227,6 +228,66 @@ fn the_persons_icon_comes_before_the_systems_and_scalable_before_png() {
     assert_eq!(centre(&pixels(&home.reply(), "x")), [9, 9, 9, 255]);
     home.write("home/.local/share/icons/hicolor/scalable/apps/x.svg", RED_SVG);
     assert_eq!(centre(&pixels(&home.reply(), "x")), [255, 0, 0, 255]);
+}
+
+#[test]
+fn an_icon_comes_from_the_chosen_pack_and_from_the_app_where_the_pack_lacks_it() {
+    let home = Fixture::new();
+    let (own, packed) = ([0, 0, 255, 255], [255, 0, 0, 255]);
+    for name in ["drawn", "lacked"] {
+        home.entry(&format!("{name}.desktop"), &format!("Icon={name}\n"));
+        home.write(&format!("system/icons/hicolor/48x48/apps/{name}.png"), png(48, 48, own));
+    }
+    home.write(
+        "home/.local/share/icons/pack/index.theme",
+        "[Icon Theme]\nName=Pack\nDirectories=apps\n[apps]\nSize=48\nType=Scalable\nContext=Applications\n",
+    );
+    home.write("home/.local/share/icons/pack/apps/drawn.svg", RED_SVG);
+    let shown = |pack: Option<&str>| {
+        let mut places = home.places();
+        places.icons = places.icons.with_pack(pack.map(|name| PackName::new(name).unwrap()));
+        let reply = reply(&places, PATH);
+        ["drawn", "lacked"].map(|name| centre(&pixels(&reply, name)))
+    };
+    assert_eq!(shown(None), [own, own]);
+    assert_eq!(shown(Some("pack")), [packed, own]);
+    assert_eq!(shown(Some("removed")), [own, own]);
+    assert_eq!(shown(None), [own, own]);
+}
+
+#[test]
+fn icons_on_trial_stand_in_for_the_saved_choice() {
+    let home = Fixture::new();
+    let pack = |name: &str| {
+        home.write(
+            &format!("home/.local/share/icons/{name}/index.theme"),
+            "[Icon Theme]\nName=Pack\nDirectories=apps\n[apps]\nSize=48\nContext=Applications\n",
+        );
+        AppIcons::Pack(PackName::new(name).unwrap())
+    };
+    let (saved, tried) = (pack("saved"), pack("tried"));
+    let person = Account {
+        name: "alex".into(),
+        uid: sys::uid(),
+        gid: 0,
+        dir: home.home(),
+        shell: "/bin/bash".into(),
+    };
+    let mut lock = theme_store(&person.dir).lock_appearance().unwrap();
+    lock.save_preferences(|preferences| preferences.icons.apps = saved)
+        .unwrap();
+    for (trial, shown) in [
+        (None, Some("saved")),
+        (Some(tried), Some("tried")),
+        (Some(AppIcons::Own), None),
+    ] {
+        let searched = Places::for_person(&person, trial).icons.searched();
+        let folder = shown.map(|name| home.home().join(format!(".local/share/icons/{name}/apps")));
+        for name in ["saved", "tried"] {
+            let place = home.home().join(format!(".local/share/icons/{name}/apps"));
+            assert_eq!(searched.contains(&place), folder.as_ref() == Some(&place), "{trial:?}");
+        }
+    }
 }
 
 #[test]

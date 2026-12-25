@@ -4,12 +4,15 @@ use super::PERSONAL_ICONS;
 use super::desktop_entry::HICOLOR_PNG_SIZES;
 #[cfg(feature = "icons")]
 use super::draw_icon;
-#[cfg(feature = "icons")]
-use crowbar_fs::{open_regular_beneath_nofollow, open_regular_nonblock};
+use super::icon_theme::{self, FoundTheme};
 use crowbar_protocol::launcher::ICON_EDGE;
+use crowbar_theme::icons::PackName;
 #[cfg(feature = "icons")]
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::{
+    fs,
+    path::{Component, Path, PathBuf},
+};
 
 /// The largest PNG icon file read, in bytes.
 pub const MAX_PNG_ICON_BYTES: u64 = 1 << 20;
@@ -17,6 +20,7 @@ pub const MAX_PNG_ICON_BYTES: u64 = 1 << 20;
 pub const MAX_SVG_ICON_BYTES: u64 = 256 << 10;
 /// The longest `Icon=` value looked up.
 const MAX_ICON_NAME: usize = 1024;
+const MAX_ALIASES: usize = 4;
 
 /// The hicolor theme's PNG sizes, in the order they are looked for: the
 /// drawn size and up, then larger, then smaller.
@@ -37,16 +41,51 @@ pub struct IconFolders {
     pub system: Vec<PathBuf>,
     /// The system's folder of unthemed icons.
     pub pixmaps: PathBuf,
+    pack: Vec<(PathBuf, bool)>,
 }
 
 impl IconFolders {
     /// Base's icon folders, with the ones in the home `home`.
     pub fn for_person(home: PathBuf) -> Self {
+        let system = vec!["/usr/local/share/icons".into(), "/usr/share/icons".into()];
+        Self::in_places(home, system, "/usr/share/pixmaps".into())
+    }
+
+    /// The icon folders of the home `home` and these of a system.
+    pub fn in_places(home: PathBuf, system: Vec<PathBuf>, pixmaps: PathBuf) -> Self {
         Self {
             home,
-            system: vec!["/usr/local/share/icons".into(), "/usr/share/icons".into()],
-            pixmaps: "/usr/share/pixmaps".into(),
+            system,
+            pixmaps,
+            pack: Vec::new(),
         }
+    }
+
+    /// Look in this icon pack first, and in the usual places for what it lacks.
+    pub fn with_pack(mut self, pack: Option<PackName>) -> Self {
+        self.pack = pack.map_or_else(Vec::new, |name| icon_theme::app_folders(&self.themed(), name));
+        self
+    }
+
+    /// The icon theme with this folder name, if one of the icon folders has it.
+    pub fn theme(&self, name: PackName) -> Option<FoundTheme> {
+        icon_theme::find(&self.themed(), name)
+    }
+
+    /// Every folder a name is looked for in, which change when an icon is added or removed.
+    pub fn searched(&self) -> Vec<PathBuf> {
+        let mut folders: Vec<_> = self.pack.iter().map(|(folder, _)| folder.clone()).collect();
+        for root in self
+            .themed()
+            .into_iter()
+            .map(|(folder, _)| folder)
+            .chain([self.pixmaps.clone()])
+        {
+            folders.push(root.join("hicolor/scalable/apps"));
+            folders.extend(hicolor_png_sizes().map(|size| root.join(format!("hicolor/{size}x{size}/apps"))));
+            folders.push(root);
+        }
+        folders
     }
 
     /// The icon folders, each with whether only root may change it.
@@ -69,8 +108,8 @@ impl IconFolders {
     /// Where an icon named by `Icon=` may be, in the order it is looked for, as
     /// `(folder, path beneath it, whether only root may change the folder)`. A
     /// full path is the one file it names, if it is in the person's home or one
-    /// of the system's icon folders. A name is looked for in the person's
-    /// icon folder, then the system's, in the hicolor theme, then as a file of
+    /// of the system's icon folders. A name is looked for in the chosen icon
+    /// pack, then in the person's icon folder, then the system's, in the hicolor theme, then as a file of
     /// its own, then among the system's unthemed icons.
     pub fn candidates(&self, value: &str) -> Vec<(PathBuf, PathBuf, bool)> {
         let image = |name: &str| {
@@ -100,6 +139,11 @@ impl IconFolders {
             }
             return found;
         }
+        for (folder, system) in &self.pack {
+            for extension in ["svg", "png"] {
+                found.push((folder.clone(), format!("{value}.{extension}").into(), *system));
+            }
+        }
         for (folder, system) in &folders {
             found.push((
                 folder.clone(),
@@ -122,9 +166,35 @@ impl IconFolders {
         found
     }
 
+    /// Open a file [`candidates`](Self::candidates) named. In a system folder, which only root may
+    /// change, any link is followed. In the person's only a link to another drawing in the same folder
+    /// is, and on a full path none.
+    pub fn open(
+        folder: &Path,
+        relative: &Path,
+        system: bool,
+        most: Option<u64>,
+    ) -> Result<(fs::File, fs::Metadata), crowbar_fs::ReadError> {
+        if system {
+            return crowbar_fs::open_regular_nonblock(&folder.join(relative), most);
+        }
+        let mut relative = relative.to_owned();
+        let aliases = if folder == Path::new("/") { 0 } else { MAX_ALIASES };
+        for _ in 0..aliases {
+            let Ok(target) = fs::read_link(folder.join(&relative)) else {
+                break;
+            };
+            let mut parts = target.components();
+            let (Some(Component::Normal(name)), None) = (parts.next(), parts.next()) else {
+                break;
+            };
+            relative.set_file_name(name);
+        }
+        crowbar_fs::open_regular_beneath_nofollow(folder, &relative, most)
+    }
+
     /// The icon named by `Icon=`, drawn by [`draw_icon`] from the first file
-    /// that is small enough and can be drawn. Outside the system's folders no
-    /// link is followed.
+    /// that is small enough and can be drawn, opened as [`open`](Self::open) says.
     #[cfg(feature = "icons")]
     pub fn draw(&self, value: &str) -> Option<Vec<u8>> {
         self.candidates(value)
@@ -132,12 +202,7 @@ impl IconFolders {
             .find_map(|(folder, relative, system)| {
                 let svg = relative.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg"));
                 let max = if svg { MAX_SVG_ICON_BYTES } else { MAX_PNG_ICON_BYTES };
-                let (file, _) = if system {
-                    open_regular_nonblock(&folder.join(&relative), Some(max))
-                } else {
-                    open_regular_beneath_nofollow(&folder, &relative, Some(max))
-                }
-                .ok()?;
+                let (file, _) = Self::open(&folder, &relative, system, Some(max)).ok()?;
                 let mut bytes = Vec::new();
                 file.take(max).read_to_end(&mut bytes).ok()?;
                 draw_icon(&bytes, svg)
@@ -150,7 +215,6 @@ impl IconFolders {
 mod tests {
     use super::*;
     use crate::apps::MAX_ICON_SOURCE_EDGE;
-    use std::fs;
     use std::os::unix::fs::symlink;
     use tempfile::TempDir;
 
@@ -166,6 +230,7 @@ mod tests {
                 home: dir.path().join("home"),
                 system: vec![dir.path().join("icons")],
                 pixmaps: dir.path().join("pixmaps"),
+                pack: Vec::new(),
             };
             Self { dir, folders }
         }
@@ -218,6 +283,28 @@ mod tests {
         png(&full, 8, RED);
         assert_eq!(icons.drawn(full.to_str().unwrap()), Some(RED));
         assert_eq!(icons.drawn(icons.at("other.png").to_str().unwrap()), None);
+    }
+
+    #[test]
+    fn a_full_path_follows_no_link_and_a_pack_kept_elsewhere_is_read_through_one() {
+        let mut icons = Icons::new();
+        png(&icons.at("home/real.png"), 8, RED);
+        symlink("real.png", icons.at("home/alias.png")).unwrap();
+        let full = |name: &str| icons.dir.path().join("home").join(name).display().to_string();
+        assert_eq!(icons.drawn(&full("real.png")), Some(RED));
+        assert_eq!(icons.drawn(&full("alias.png")), None);
+
+        let index = "[Icon Theme]\nName=Kept\nDirectories=48/apps\n\n[48/apps]\nSize=48\nContext=Applications\n";
+        fs::write(icons.at("home/dots/Kept/index.theme"), index).unwrap();
+        png(&icons.at("home/dots/Kept/48/apps/x.png"), 8, GREEN);
+        symlink("x.png", icons.at("home/dots/Kept/48/apps/y.png")).unwrap();
+        symlink(icons.at("home/real.png"), icons.at("home/dots/Kept/48/apps/z.png")).unwrap();
+        symlink(icons.at("home/dots/Kept"), icons.own("Kept")).unwrap();
+        icons.folders = icons.folders.clone().with_pack(PackName::new("Kept").ok());
+        assert_eq!(
+            ["x", "y", "z"].map(|name| icons.drawn(name)),
+            [Some(GREEN), Some(GREEN), None]
+        );
     }
 
     #[test]

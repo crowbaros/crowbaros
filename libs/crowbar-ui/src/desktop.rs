@@ -34,7 +34,7 @@ fn windows(p: Palette, scale: f32, style: SurfaceStyle) -> Div {
             .flex_col()
             .gap(s(1. + f32::from(style.gap) / 2.))
             .px(s(5.))
-            .pt(s(f32::from(style.title_height) / 4.))
+            .pt(s(5. + f32::from(style.gap) / 2.))
             .pb(s(3.))
     };
     div()
@@ -242,8 +242,8 @@ mod tests {
         let (sample, cx) = cx.add_window_view(|_, _| StyledSample(StyleSettings::default()));
         for (style, density, radius, border, bar, icon) in [
             (Style::Crowbar, Density::Compact, 8., 1., 15., 8.),
-            (Style::Minimal, Density::Spacious, 4., 0., 18., 12.),
-            (Style::Sharp, Density::Comfortable, 0., 1., 18., 10.),
+            (Style::Minimal, Density::Spacious, 4., 0., 21., 13.),
+            (Style::Sharp, Density::Comfortable, 0., 2., 18., 10.),
             (Style::Soft, Density::Comfortable, 14., 0., 18., 10.),
         ] {
             sample.update(cx, |sample, cx| {

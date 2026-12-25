@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::{Border, Corners, Density, Shadow, Size, Style, StyleSettings};
+use super::{Border, Corners, Density, Size, Style, StyleSettings};
 use crate::json::present;
 use serde::{Deserialize, Serialize};
 
@@ -10,33 +10,27 @@ use serde::{Deserialize, Serialize};
 pub enum StyleField {
     Style,
     Density,
-    BarHeight,
-    DockIcons,
-    FrameBorder,
     Corners,
-    Shadow,
+    FrameBorder,
+    BarAndDock,
 }
 
 impl StyleField {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 5] = [
         Self::Style,
         Self::Density,
-        Self::BarHeight,
-        Self::DockIcons,
-        Self::FrameBorder,
         Self::Corners,
-        Self::Shadow,
+        Self::FrameBorder,
+        Self::BarAndDock,
     ];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Style => "Style",
             Self::Density => "Density",
-            Self::BarHeight => "Bar height",
-            Self::DockIcons => "Dock icons",
-            Self::FrameBorder => "Frame border",
             Self::Corners => "Corners",
-            Self::Shadow => "Shadow",
+            Self::FrameBorder => "Window borders",
+            Self::BarAndDock => "Bar and dock size",
         }
     }
 
@@ -53,13 +47,7 @@ impl StyleField {
                 Density::Comfortable => "Comfortable",
                 Density::Spacious => "Spacious",
             },
-            Self::BarHeight => match settings.bar_height {
-                Size::Inherit => "Inherit",
-                Size::Small => "Small",
-                Size::Medium => "Medium",
-                Size::Large => "Large",
-            },
-            Self::DockIcons => match settings.dock_icons {
+            Self::BarAndDock => match settings.bar_and_dock {
                 Size::Inherit => "Inherit",
                 Size::Small => "Small",
                 Size::Medium => "Medium",
@@ -77,12 +65,6 @@ impl StyleField {
                 Corners::Rounded => "Rounded",
                 Corners::Soft => "Soft",
             },
-            Self::Shadow => match settings.shadow {
-                Shadow::Inherit => "Inherit",
-                Shadow::None => "None",
-                Shadow::Soft => "Soft",
-                Shadow::Deep => "Deep",
-            },
         }
     }
 }
@@ -96,15 +78,11 @@ pub struct StyleEdits {
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "present")]
     pub density: Option<Density>,
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "present")]
-    pub bar_height: Option<Size>,
-    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "present")]
-    pub dock_icons: Option<Size>,
+    pub corners: Option<Corners>,
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "present")]
     pub frame_border: Option<Border>,
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "present")]
-    pub corners: Option<Corners>,
-    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "present")]
-    pub shadow: Option<Shadow>,
+    pub bar_and_dock: Option<Size>,
 }
 
 impl StyleEdits {
@@ -119,20 +97,14 @@ impl StyleEdits {
         if let Some(value) = self.density {
             target.density = value;
         }
-        if let Some(value) = self.bar_height {
-            target.bar_height = value;
-        }
-        if let Some(value) = self.dock_icons {
-            target.dock_icons = value;
-        }
         if let Some(value) = self.frame_border {
             target.frame_border = value;
         }
         if let Some(value) = self.corners {
             target.corners = value;
         }
-        if let Some(value) = self.shadow {
-            target.shadow = value;
+        if let Some(value) = self.bar_and_dock {
+            target.bar_and_dock = value;
         }
     }
 }

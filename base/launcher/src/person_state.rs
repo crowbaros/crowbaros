@@ -9,6 +9,7 @@ use crate::sys::Account;
 use crowbar_actions::{
     ActionError, ErrorKind,
     appearance::{self, AppearanceChange, AppearancePaths, SaveResult, ThemeTrial},
+    packs::{FontRefusal, Packs},
 };
 use crowbar_fs::{
     PERSON_CONFIG_DIR, ReadError, open_dir_beneath_nofollow, open_regular_beneath_nofollow, person_config_dir,
@@ -22,7 +23,7 @@ use crowbar_theme::{
     ActiveTheme, Theme, ThemeStore,
     preferences::{AppearancePreferences, PreferenceEdits},
     store::SavedAppearance,
-    typography::{InvalidTextSize, TextSize},
+    typography::{FontName, InvalidTextSize, TextSize},
     wallpaper,
 };
 use serde_json::{Value, json};
@@ -139,7 +140,7 @@ pub(super) fn save_dock_pins(person: &Account, pins: &[String]) -> Result<Value,
 /// Writes one of the person's settings files, `filename` fixed by the caller
 /// and never by a request, through the folder's own descriptor so the file
 /// lands in the folder that was opened and no other.
-fn save(person: &Account, filename: &str, body: &Value) -> Result<Value, String> {
+pub(super) fn save(person: &Account, filename: &str, body: &Value) -> Result<Value, String> {
     std::fs::create_dir_all(person_config_dir(&person.dir)).map_err(|e| e.to_string())?;
     let folder = open_dir_beneath_nofollow(&person.dir, Path::new(PERSON_CONFIG_DIR)).map_err(|e| e.to_string())?;
     save_in(&folder, filename, body.to_string().as_bytes())?;
@@ -205,6 +206,19 @@ pub(super) fn desktop_picture<T>(
         .ok_or("The preview changed. Read the wallpaper again.")?;
     let bytes = choice.pixels().ok_or("No wallpaper in this preview.")?;
     picture(&store, choice.active(), info, bytes, send)
+}
+
+pub(super) fn desktop_font(
+    person: &Account,
+    family: &str,
+    trial: Option<Overlay>,
+) -> Result<Result<Vec<Vec<u8>>, FontRefusal>, String> {
+    let wanted = FontName::new(family).map_err(|error| error.to_string())?;
+    let fonts = snapshot(&person.dir, person.uid, trial)?.catalog.active.typography;
+    if ![fonts.interface, fonts.monospace].contains(&wanted) {
+        return Err("The desktop does not use this font.".into());
+    }
+    Ok(Packs::in_home(person.dir.clone()).font_files(wanted))
 }
 
 fn saved_picture<T>(

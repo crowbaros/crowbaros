@@ -29,15 +29,12 @@ MAX_CATALOG_BYTES = 4 * 1024 * 1024
 MAX_ACTION_OUTPUT_BYTES = 256 * 1024
 PREFERENCES = {
     "visuals": {
-        "style": "sharp", "density": "compact", "bar_height": "inherit", "dock_icons": "large",
-        "frame_border": "inherit", "corners": "inherit", "shadow": "inherit",
+        "style": "sharp", "density": "compact", "corners": "inherit", "frame_border": "inherit",
+        "bar_and_dock": "large",
     },
-    "typography": {
-        "interface": {"family": "Inter", "weight": "regular"},
-        "monospace": {"family": "JetBrains Mono", "weight": "semibold"},
-    },
+    "typography": {"interface": "Source Sans 3", "monospace": "JetBrains Mono"},
     "text_size": 15,
-    "icons": {"treatment": "duotone", "folder": "gold"},
+    "icons": {"treatment": "duotone", "folder": "gold", "apps": "own"},
     "cursor": {"family": "solid", "size": 40},
 }
 

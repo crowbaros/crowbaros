@@ -603,7 +603,7 @@ fn the_strip_stays_wherever_it_fits_under_the_bar() {
                 .map(|height| height as f32)
                 .find(|&height| {
                     ui.window.simulate_resize(gpui::size(px(760.), px(height)));
-                    !ui.window.update(|w, _| super::super::compact(w, size))
+                    !ui.window.update(|w, _| super::super::compact(w, size.into()))
                 })
                 .unwrap();
             ui.window.run_until_parked();
@@ -655,16 +655,14 @@ fn a_preview_never_moves_the_strip() {
 #[test]
 fn the_heading_fits_every_font_filter_and_text_size() {
     use crate::ui::text_sizes;
-    use crowbar_theme::typography::{Pairing, Weight};
+    use crowbar_theme::typography::FontName;
     let mut cx = real_fonts();
     let mut ui = Switcher::open(false, &mut cx);
     let scale = f64::from(ui.window.update(|w, _| w.scale_factor()));
-    for pairing in Pairing::ALL {
+    for family in ["Manrope", "IBM Plex Mono"] {
         ui.window.update(|_, cx| {
             ui.model.update(cx, |m, _| {
-                let font = &mut m.themes.as_mut().unwrap().active.typography.interface;
-                font.family = pairing.families().0;
-                font.weight = Weight::Bold;
+                m.themes.as_mut().unwrap().active.typography.interface = FontName::new(family).unwrap();
             });
         });
         for pixels in [11, 13, 16, 20] {
@@ -681,7 +679,7 @@ fn the_heading_fits_every_font_filter_and_text_size() {
                         });
                     });
                     ui.window.run_until_parked();
-                    let at = format!("{pairing:?} {pixels} at {width}, {filter:?}");
+                    let at = format!("{family} {pixels} at {width}, {filter:?}");
                     let report = assert_window_tree(&mut ui.window);
                     let find = |role, name| report.find(role, name).and_then(|c| c.bounds);
                     let edge = find(Role::Dialog, "Quick Theme Switcher").unwrap().x1 - 16. * scale;

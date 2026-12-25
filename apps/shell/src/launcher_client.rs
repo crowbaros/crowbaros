@@ -6,6 +6,7 @@
 //! module defines, which the launcher service writes.
 
 mod feed;
+pub(crate) mod fonts;
 pub(crate) mod git;
 mod recordings;
 pub(crate) mod spelling;
@@ -26,6 +27,7 @@ use crowbar_protocol::launcher::{
     PickedFiles, Reply, Request, SOCKET_ENV, SavedDockPins, SavedDrawerPlace, SavedPreferences, ScreenshotSaved,
     ThemeApplied, TransferStatus, WifiReply,
 };
+use crowbar_theme::typography::FontName;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use std::{
@@ -357,17 +359,24 @@ impl LauncherClient {
         self.done(&Request::RecordLauncherUse { id, query })
     }
 
-    pub(crate) fn wallpaper_pixels(&self, revision: &str) -> Result<UnixStream> {
+    fn transfer(&self, request: &Request) -> Result<UnixStream> {
         let mut socket = UnixStream::connect(self.socket.as_deref().context("No launcher service")?)?;
         socket.set_read_timeout(Some(Duration::from_secs(10)))?;
         socket.set_write_timeout(Some(Duration::from_secs(2)))?;
-        write_json_line(
-            &mut socket,
-            &Request::WallpaperPixels {
-                revision: revision.to_owned(),
-            },
-        )?;
+        write_json_line(&mut socket, request)?;
         Ok(socket)
+    }
+
+    pub(crate) fn wallpaper_pixels(&self, revision: &str) -> Result<UnixStream> {
+        self.transfer(&Request::WallpaperPixels {
+            revision: revision.to_owned(),
+        })
+    }
+
+    fn desktop_font(&self, family: FontName) -> Result<UnixStream> {
+        self.transfer(&Request::DesktopFont {
+            family: family.to_string(),
+        })
     }
 
     #[cfg(test)]

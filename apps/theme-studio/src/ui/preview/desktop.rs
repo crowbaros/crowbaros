@@ -211,7 +211,7 @@ pub(super) fn view(stage: &Stage, image: Option<Arc<RenderImage>>, width: f32, w
             div()
                 .absolute()
                 .top(px(f32::from(stage.style.bar_height) * k))
-                .bottom(px(52. * k))
+                .bottom(px((f32::from(stage.style.dock_height()) + 4.) * k))
                 .left_0()
                 .right_0()
                 .child(

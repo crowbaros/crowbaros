@@ -59,7 +59,7 @@ fn a_trial_keeps_its_theme_while_every_saved_preference_follows() {
     use crowbar_theme::{
         icons::{FolderColor, Treatment},
         style::Style,
-        typography::{Interface, TextSize},
+        typography::{FontName, TextSize},
     };
     let fx = TempStore::new("trial-style");
     let socket = fx.root.join("launcher");
@@ -76,7 +76,7 @@ fn a_trial_keeps_its_theme_while_every_saved_preference_follows() {
         .unwrap()
         .save_preferences(|choices| {
             choices.visuals.style = Style::Minimal;
-            choices.typography.interface.family = Interface::Inter;
+            choices.typography.interface = FontName::new("Inter").unwrap();
             choices.icons.treatment = Treatment::Duotone;
             choices.icons.folder = FolderColor::Violet;
             choices.cursor.size = 48.try_into().unwrap();
@@ -85,7 +85,7 @@ fn a_trial_keeps_its_theme_while_every_saved_preference_follows() {
         .unwrap();
     let saved = fx.store.load_active();
     trial.follow_saved(&saved);
-    assert_eq!(trial.typography.interface.family, Interface::Inter);
+    assert_eq!(trial.typography.interface.as_str(), "Inter");
     assert_eq!(next(&rx), trial);
     event(&mut stream, 2, None);
     assert_eq!(next(&rx), saved);
@@ -371,7 +371,7 @@ fn an_unreadable_trial_cannot_replace_the_verified_palette() {
 #[test]
 fn a_live_edit_shows_its_own_preferences_only_on_the_reviewed_revision() {
     use crowbar_protocol::launcher::EditSettings;
-    use crowbar_theme::typography::{FontEdits, Pairing};
+    use crowbar_theme::typography::{FontEdits, FontName};
     let fx = TempStore::new("editing-settings");
     fx.store.apply_theme("nullkeel-light", None).unwrap();
     let original = fx.store.display_appearance().unwrap();
@@ -381,7 +381,7 @@ fn a_live_edit_shows_its_own_preferences_only_on_the_reviewed_revision() {
     let mut socket = connect(&listener);
     let mut edited = active(&builtin::warm_paper());
     FontEdits {
-        pairing: Some(Pairing::Industrial),
+        interface: FontName::new("Geist").ok(),
         ..Default::default()
     }
     .apply(&mut edited.typography);

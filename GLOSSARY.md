@@ -103,6 +103,11 @@ and restoring it lists it again.
 The shape, spacing and materials of the desktop. The person can combine a
 style with any theme.
 
+**Icon pack**:
+A set of icons for the apps CrowbarOS does not make, shown in the launcher,
+the dock and the window switcher. CrowbarOS's own icons follow the icon
+style instead.
+
 **Personalization**:
 The person's own choices that hold for every theme: style, density, fonts,
 text size, icons, cursor, reduced motion and a pinned picture.

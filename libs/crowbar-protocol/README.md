@@ -50,7 +50,7 @@ links none of what is here (`xtask` checks it,
   them, as Lever Settings reads the `Done` of its save: `Reply<T>`, which is `"ok": true` with the fields of `T` beside it or
   `"ok": false` with an `error`, and one `T` for each kind of reply: `Done`,
   `AppearanceChanged`, `AppearanceSnapshot`, `ThemeApplied`, `SavedPreferences`,
-  `WallpaperPixels`, `TrialInfo`, `TrialCanceled`, `TrialStatus`, `TrialApplied`,
+  `WallpaperPixels`, `FontFiles`, `TrialInfo`, `TrialCanceled`, `TrialStatus`, `TrialApplied`,
   `TrialPalette`, `SavedDrawerPlace`, `SavedDockPins`, `LauncherEntries` with `PersonEntry`
   and `WireIcon`, `ScreenshotSaved`, `QuickStatus` with `AudioStatus`,
   `WifiStatus`, `BluetoothStatus`, and `BrightnessStatus`, and `AudioReply`,
@@ -79,8 +79,8 @@ links none of what is here (`xtask` checks it,
 
   On the shell's socket, `watch_appearance` returns a stream of
   `Reply<AppearanceChanged>` lines, at most 128 bytes each. The first
-  confirms that the watch is armed. Each carries a connection sequence and
-  the saved revision. The shell sends `TrialLock` lines on the open watch
+  confirms that the watch is armed. Each carries a connection sequence, the
+  saved revision and a number that changes with the person's icon packs. The shell sends `TrialLock` lines on the open watch
   as Fulcrum reports the lock state. The shell reads `appearance` on a separate connection
   to get an `AppearanceSnapshot` with preferences, the `Themes` catalog
   and a picture header. The snapshot and catalog take the theme
@@ -90,6 +90,8 @@ links none of what is here (`xtask` checks it,
   in the reply names the theme ID, family and file of a verified system
   picture. The optional `Themes.original_family` identifies its current
   catalog source. Readers can ignore both and use the same bounded pixels.
+  A `Reply<FontFiles>` line to `desktop_font` gives the size of each file of a
+  font, and the files follow.
   A [desktop trial](../../base/launcher/README.md#desktop-previews)
   adds `trial_sequence` to the snapshot and supplies the displayed
   design and picture. A connected shell trial also sets the optional

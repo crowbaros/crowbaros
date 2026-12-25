@@ -293,7 +293,7 @@ pub(super) fn bar(s: &mut Studio, w: &mut Window, cx: &mut Context<Studio>) -> i
                 .flex_1()
                 .truncate()
                 .text_size(p.interface.px(12.))
-                .font_weight(p.interface.weight())
+                .font_weight(FontWeight::NORMAL)
                 .text_color(rgb(p.muted))
         }));
     let buttons = window_controls(p, w, {

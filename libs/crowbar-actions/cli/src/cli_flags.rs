@@ -95,6 +95,8 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
         | ActionId::SystemCopyList
         | ActionId::SystemCopyApplied
         | ActionId::ClockStatus
+        | ActionId::FontsList
+        | ActionId::IconPacksList
         | ActionId::ZoneSuggestionsGet
         | ActionId::VendorAppsList => {
             if let Some(unexpected) = flags.first() {
@@ -361,28 +363,23 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
                             return Err(ActionError::invalid_input(format!("Supply {flag} only once.")));
                         }
                     }
-                    "--icon-treatment" | "--folder-color" => {
-                        let key = if flag == "--folder-color" {
-                            "folder"
-                        } else {
-                            "treatment"
+                    "--icon-treatment" | "--folder-color" | "--app-icons" => {
+                        let key = match flag {
+                            "--folder-color" => "folder",
+                            "--app-icons" => "apps",
+                            _ => "treatment",
                         };
                         if icons.insert(key.into(), Value::from(take_val(&mut i)?)).is_some() {
                             return Err(ActionError::invalid_input(format!("Supply {flag} only once.")));
                         }
                     }
-                    "--font-pair" | "--interface-family" | "--monospace-family" | "--interface-weight"
-                    | "--monospace-weight" => {
-                        let key = match flag {
-                            "--font-pair" => "pairing".to_owned(),
-                            _ => flag[2..].replace('-', "_"),
-                        };
-                        if typography.insert(key, Value::from(take_val(&mut i)?)).is_some() {
+                    "--interface-font" | "--monospace-font" => {
+                        let key = flag[2..].trim_end_matches("-font");
+                        if typography.insert(key.into(), Value::from(take_val(&mut i)?)).is_some() {
                             return Err(ActionError::invalid_input(format!("Supply {flag} only once.")));
                         }
                     }
-                    "--style" | "--density" | "--bar-height" | "--dock-icons" | "--frame-border" | "--corners"
-                    | "--shadow" => {
+                    "--style" | "--density" | "--corners" | "--frame-border" | "--bar-and-dock" => {
                         let key = flag[2..].replace('-', "_");
                         if visuals.insert(key, Value::from(take_val(&mut i)?)).is_some() {
                             return Err(ActionError::invalid_input(format!("Supply {flag} only once.")));
@@ -550,6 +547,24 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
         ActionId::SpellingAdd | ActionId::SpellingRemove => match flags {
             [word] => Ok(json!({"word":word})),
             _ => Err(ActionError::invalid_input("Provide one word.")),
+        },
+        ActionId::FontsInstall | ActionId::IconPacksInstall | ActionId::IconPacksRemove => match flags {
+            [pack] if !pack.starts_with('-') => Ok(json!({"id":pack})),
+            _ => Err(ActionError::invalid_input(super::action_help(id).trim_end())),
+        },
+        ActionId::FontsRemove => match flags {
+            [name] if !name.starts_with('-') => Ok(json!({"name":name})),
+            _ => Err(ActionError::invalid_input(super::action_help(id).trim_end())),
+        },
+        ActionId::FontsAdd => match flags {
+            [] => Err(ActionError::invalid_input(super::action_help(id).trim_end())),
+            files => {
+                let files = files
+                    .iter()
+                    .map(|file| theme_path("font", file))
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(json!({"files":files}))
+            }
         },
         ActionId::TimeFormatGet => match flags {
             [] => Ok(json!({})),

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 
+mod fonts;
+mod personal;
 mod terminal;
 
 use super::{AppearanceLock, Application, MAX_JSON_BYTES, SavedAppearance, ThemeStore};
@@ -66,6 +68,7 @@ pub struct AppFiles {
     pub ghostty: FileStatus,
     pub gtk3: FileStatus,
     pub gtk4: FileStatus,
+    pub fontconfig: FileStatus,
 }
 
 impl AppearanceLock {
@@ -78,6 +81,7 @@ impl AppearanceLock {
             ghostty: status,
             gtk3: status,
             gtk4: status,
+            fontconfig: status,
         };
         if revision == 0 {
             return every(FileStatus::Unchanged);
@@ -96,6 +100,7 @@ impl AppearanceLock {
             ghostty: terminal(Terminal::ghostty(&self.store)),
             gtk3: gtk("gtk-3.0", Some(active.appearance.is_dark())),
             gtk4: gtk("gtk-4.0", None),
+            fontconfig: fonts::project(&self.store, active.typography).unwrap_or(FileStatus::Failed),
         }
     }
 }

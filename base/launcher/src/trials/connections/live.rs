@@ -8,7 +8,7 @@ use crowbar_actions::appearance::{
 use crowbar_theme::{
     ActiveTheme, Appearance,
     style::Style,
-    typography::{FontEdits, Pairing},
+    typography::{FontEdits, FontName},
     wallpaper,
 };
 use std::{io::Read, sync::mpsc, time::Duration};
@@ -47,9 +47,9 @@ fn settings_replaces_the_live_palette_and_reuses_wallpaper_without_publishing_a_
     let theme = store.get_theme("harbor").unwrap();
     let mut active = ActiveTheme::from_theme(&theme, Some("west.png"));
     let mut picture = None;
-    for pairing in [Pairing::Modern, Pairing::Industrial] {
+    for font in ["Inter", "Geist"] {
         FontEdits {
-            pairing: Some(pairing),
+            interface: FontName::new(font).ok(),
             ..Default::default()
         }
         .apply(&mut active.typography);

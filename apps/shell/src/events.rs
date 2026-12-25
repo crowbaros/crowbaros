@@ -60,6 +60,7 @@ pub(crate) enum Event {
     ),
     ProjectActionStopFailed(u64, String),
     CheckProjectActions,
+    FontsChanged,
     /// The launcher's entries and icons, read again.
     Apps(crate::catalog::Catalog),
     /// Launching the Agent's sign-in desktop entry through Base's launcher service.

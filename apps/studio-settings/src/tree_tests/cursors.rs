@@ -1,65 +1,42 @@
 // SPDX-License-Identifier: MIT
 
-use super::compact::{focused, resize};
+use super::compact::resize;
 use super::styles::choose;
-use super::tests::{click_control, fake_backends, keypress, notify, search_theme, set};
+use super::tests::{apply_theme, click_control, fake_backends, keypress, notify, set};
 use crate::Settings;
 use crowbar_actions::appearance::{self, PreferenceEdits};
-use crowbar_theme::cursor::{Cursor, CursorEdits, Family, Size};
+use crowbar_theme::cursor::{CursorEdits, Family, Size};
 use crowbar_ui::assert_window_tree;
-use gpui::{Role, TestAppContext};
+use gpui::{Role, TestAppContext, Toggled};
+
+const KEPT: &str = "This desktop keeps its own cursor. The choice is still saved.";
 
 #[gpui::test]
-fn every_bundled_cursor_is_applied_as_it_is_chosen(cx: &mut TestAppContext) {
+fn every_cursor_style_and_size_is_a_picture_to_choose_and_holds_for_every_theme(cx: &mut TestAppContext) {
     let root = tempfile::tempdir().unwrap();
     let (paths, backends) = fake_backends(&root);
     cx.update(crate::bind_settings_keys);
     let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths.clone(), backends, w, cx));
-    resize(cx, 1280., 1500.);
-    keypress(cx, "ctrl-shift-o");
-    focused(cx, Role::Button, "Icon treatment: Outline");
+    resize(cx, 2400., 1350.);
     keypress(cx, "ctrl-shift-p");
-    focused(cx, Role::Button, "Cursor family: Outline");
-    for family in Family::ALL {
-        choose(cx, "Cursor family", &family.to_string());
-        for size in Size::ALL {
-            choose(cx, "Cursor size", &size.to_string());
-            let label = format!("Cursor preview: {family} · {size}");
-            assert!(assert_window_tree(cx).find(Role::Group, &label).is_some(), "{label}");
-            assert_eq!(appearance::get(&paths).unwrap().cursor, Cursor { family, size });
-        }
+    for (family, size) in Family::ALL.into_iter().zip([Size::ALL[4], Size::ALL[0], Size::ALL[2]]) {
+        click_control(cx, Role::RadioButton, &format!("Cursor style: {family}"));
+        click_control(cx, Role::RadioButton, &format!("Cursor size: {size}"));
+        let saved = appearance::get(&paths).unwrap().cursor;
+        assert_eq!((saved.family, saved.size), (family, size));
     }
+    let before = appearance::get(&paths).unwrap().cursor;
+    apply_theme(&paths, "nord", None);
+    assert_eq!(appearance::get(&paths).unwrap().cursor, before);
 }
 
 #[gpui::test]
-fn a_cursor_stays_when_the_theme_changes(cx: &mut TestAppContext) {
-    let root = tempfile::tempdir().unwrap();
-    let (paths, backends) = fake_backends(&root);
-    cx.update(crate::bind_settings_keys);
-    cx.update(crowbar_ui::bind_text_input_keys);
-    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths.clone(), backends, w, cx));
-    resize(cx, 1280., 1500.);
-    keypress(cx, "ctrl-shift-p");
-    choose(cx, "Cursor family", "Solid");
-    choose(cx, "Cursor size", "40 px");
-    focused(cx, Role::Button, "Cursor size: 40 px");
-    search_theme(cx, "nullkeel light");
-    let light = appearance::get(&paths).unwrap();
-    assert_eq!(light.theme_id, "nullkeel-light");
-    let chosen = Cursor {
-        family: Family::Solid,
-        size: Size::try_from(40).unwrap(),
-    };
-    assert_eq!(light.cursor, chosen);
-}
-
-#[gpui::test]
-fn a_cursor_saved_elsewhere_shows_and_the_next_size_here_keeps_its_family(cx: &mut TestAppContext) {
+fn a_cursor_style_saved_elsewhere_shows_and_the_next_size_here_keeps_it(cx: &mut TestAppContext) {
     let root = tempfile::tempdir().unwrap();
     let (paths, backends) = fake_backends(&root);
     cx.update(crate::bind_settings_keys);
     let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths.clone(), backends, w, cx));
-    resize(cx, 1280., 1500.);
+    resize(cx, 1280., 940.);
     keypress(cx, "ctrl-shift-p");
     choose(cx, "Cursor size", "32 px");
     set(
@@ -73,61 +50,47 @@ fn a_cursor_saved_elsewhere_shows_and_the_next_size_here_keeps_its_family(cx: &m
         },
     );
     notify(cx, &view);
-    let sample = |cx: &mut gpui::VisualTestContext, name| {
-        assert!(assert_window_tree(cx).find(Role::Group, name).is_some(), "{name}");
-    };
-    sample(cx, "Cursor preview: Solid · 48 px");
+    let tree = assert_window_tree(cx);
+    for shown in ["Cursor style: Solid", "Cursor size: 48 px"] {
+        assert_eq!(
+            tree.find(Role::RadioButton, shown).unwrap().toggled,
+            Some(Toggled::True),
+            "{shown}"
+        );
+    }
     choose(cx, "Cursor size", "20 px");
     let saved = appearance::get(&paths).unwrap().cursor;
     assert_eq!((saved.family, saved.size.pixels()), (Family::Solid, 20));
 }
 
 #[gpui::test]
-fn cursor_support_is_checked_again_when_the_tab_reopens(cx: &mut TestAppContext) {
+fn the_desktop_is_asked_about_cursors_each_time_the_tab_is_opened(cx: &mut TestAppContext) {
     use std::sync::{Arc, atomic::Ordering};
     let root = tempfile::tempdir().unwrap();
     let (paths, mut backends) = fake_backends(&root);
     let bridge = Arc::new(super::tests::FakeSettingsBridge::default());
     backends.settings_bridge = bridge.clone();
     cx.update(crate::bind_settings_keys);
-    let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths.clone(), backends, w, cx));
-    resize(cx, 1280., 1500.);
-    keypress(cx, "ctrl-shift-o");
-    let note = "This desktop keeps its own cursor. Your choice is saved.";
-    assert!(assert_window_tree(cx).find(Role::Status, note).is_some());
-    choose(cx, "Cursor family", "Solid");
-    assert_eq!(appearance::get(&paths).unwrap().cursor.family, Family::Solid);
-    click_control(cx, Role::Tab, "Themes");
-    cx.update(|window, cx| {
-        view.update(cx, |this, cx| {
-            this.pages
-                .appearance
-                .open_section(crate::pages::appearance::Section::Cursor, window, cx);
-        });
-        window.draw(cx).clear(cx);
-    });
-    let pending = crowbar_ui::audit_tree(cx.last_a11y_tree_update().as_ref()).unwrap();
-    assert!(pending.find(Role::Group, "Cursor preview: Solid · 24 px").is_some());
-    assert!(pending.find(Role::Status, note).is_some());
-    assert!(assert_window_tree(cx).find(Role::Status, note).is_some());
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 1280., 940.);
+    keypress(cx, "ctrl-shift-p");
+    assert!(assert_window_tree(cx).find(Role::Status, KEPT).is_some());
     click_control(cx, Role::Tab, "Themes");
     bridge.cursor.store(true, Ordering::Release);
     keypress(cx, "ctrl-shift-p");
-    let tree = assert_window_tree(cx);
-    assert!(tree.find(Role::Status, note).is_none());
-    assert!(tree.find(Role::Group, "Cursor preview: Solid · 24 px").is_some());
+    assert!(assert_window_tree(cx).find(Role::Status, KEPT).is_none());
 }
 
 #[gpui::test]
-fn an_offline_cursor_choice_is_saved_without_promising_desktop_support(cx: &mut TestAppContext) {
+fn without_a_desktop_to_ask_a_cursor_is_still_saved(cx: &mut TestAppContext) {
     let root = tempfile::tempdir().unwrap();
     let (paths, mut backends) = fake_backends(&root);
     backends.settings_bridge = std::sync::Arc::new(crowbar_actions::fulcrum::SocketFulcrumBridge::disabled());
     cx.update(crate::bind_settings_keys);
     let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths.clone(), backends, w, cx));
-    resize(cx, 1280., 1500.);
+    resize(cx, 1280., 940.);
     keypress(cx, "ctrl-shift-p");
-    let note = "Can’t check desktop cursor support. Your choice is saved.";
+    let note = "Could not ask the desktop about cursors. The choice is still saved.";
     assert!(assert_window_tree(cx).find(Role::Status, note).is_some());
     choose(cx, "Cursor size", "40 px");
     assert_eq!(appearance::get(&paths).unwrap().cursor.size.pixels(), 40);

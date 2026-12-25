@@ -148,10 +148,11 @@ exercise the choices and verify which prompts reach the harness.
 
 ## How it behaves on the desktop
 
-- The bar and dock reserve 24 and 48 pixels through Wayland layer surfaces. Beside a
+- The bar and dock reserve 24 and 48 pixels through Wayland layer surfaces at the
+  Comfortable density. Beside a
   text size above 13 px the bar's strip grows in proportion, to 37 pixels at 20 px,
   and popovers open below the taller strip. On a display narrower than 600 px the
-  bar draws text at 13 px at most and keeps its 24 pixel strip.
+  bar draws text at 13 px at most and keeps the strip of its density.
   Only the shell is offered layer shell, so no app can draw the bar, the dock,
   the launcher, the workspace menu (`crowbaros-workspaces`), the
   Quick Settings popover (`crowbaros-quick-settings`), the
@@ -161,18 +162,16 @@ exercise the choices and verify which prompts reach the harness.
   pill (`crowbaros-osd`), an app's notifications (`crowbaros-notifications`),
   the wallpaper, the lock screen, or the Agent's surface.
 - [Desktop style and density](../studio-settings/README.md#desktop-style-and-density)
-  change the bar and dock within those reservations. The bar can be 20,
-  22 or 24 logical pixels high. Dock icons start at 16, 20 or 24 pixels
-  and shrink to fit a crowded display. A shorter bar leaves the
-  wallpaper visible below it within the same 24-pixel strip. The bar
-  uses the frame border along its lower edge when the controls leave
-  room. The dock keeps its 40-pixel height as the outline and corners
-  change. Both are opaque, so labels and focus stay readable over any
-  wallpaper. The timer uses the focus or text color if the accent would be hard
-  to read.
-  [Sharp and Compact at 300%](docs/assets/dock-sharp-compact.webp) ·
-  [Soft and Spacious at 300%](docs/assets/dock-soft-spacious.webp)
-- The [Icons panel](../studio-settings/README.md#icons) sets the treatment for
+  change the bar, the dock and what they reserve together. The bar is 20, 24 or
+  28 logical pixels high, and dock icons are 16, 20 or 26 in a dock whose
+  reservation is 44, 48 or 54. Windows, popovers and notifications move with
+  them. Icons shrink to fit a crowded display. The bar uses the frame border
+  along its lower edge when the controls leave room. Both are opaque, so
+  labels and focus stay readable over any wallpaper. The timer uses the focus
+  or text color if the accent would be hard to read. Stop on the
+  [recording mark](#screen-recording) keeps a target 24 pixels high beside the
+  smallest bar.
+- The [icon style](../studio-settings/README.md#icons) is the treatment for
   native apps, the dock, launcher, Quick Settings, media key feedback
   and screenshot tools. Muted audio and disabled radios have separate
   shapes. The bar uses a clock, pause bars and a check mark for the
@@ -180,6 +179,10 @@ exercise the choices and verify which prompts reach the harness.
   Fulcrum receives only the icon treatment when it supports
   [window symbols](../../compositor/assets/README.md). The Agent mark,
   lock screen and launcher artwork from other apps keep their own shapes.
+  With an [icon pack](../studio-settings/README.md#icons) chosen, other apps wear
+  its icons in the launcher, dock and window switcher, and the browser and
+  terminal give up the symbols CrowbarOS draws for them. The launcher service
+  finds and draws the pack's icons, also while a choice is only on trial.
 - [Cursor family and size](../studio-settings/README.md#cursors) apply
   independently of icons. The shell sends the effective pair in
   [`set_frame_style`](../../compositor/tests/fixtures/shell-control/README.md#window-frames)
@@ -195,9 +198,12 @@ exercise the choices and verify which prompts reach the harness.
   picker. Notifications measure the displayed fonts again when they
   change. The timer uses monospace digits. When the clock and timer
   share a single narrow column, both use 10px text to fit the bar.
-  The shell checks installed fonts at startup. A saved change takes
-  effect immediately for fonts it found. To pick up a new installation,
-  start a new session. A font change alone sends no frame command to
+  The shell's account cannot read the person's fonts, so the launcher
+  service [hands it the files](../../base/launcher/README.md#what-it-serves-the-shell)
+  of the two fonts in use, saved or on trial. It asks for them again when a
+  font is added, changed or removed, so nothing needs a new session. While a
+  font is read, is missing or fails a [check](../../libs/crowbar-ui/README.md),
+  the bundled one is drawn. A font change alone sends no frame command to
   Fulcrum. The lock screen and protected confirmation prompts keep
   their own text.
 - The dock shows Applications, then the person's pinned apps in pin order,

@@ -10,7 +10,7 @@ pub(crate) fn bar_mark_asset(p: theme::Palette) -> &'static str {
 
 /// The height of the mark's chips: grown beside the person's text, inside the bar.
 pub(crate) fn chip_height(p: theme::Palette) -> Pixels {
-    p.grow(18.).min(p.grow(crate::ui::BAR_HEIGHT) - px(2.))
+    p.grow(18.).min(p.grow(p.style.bar_height.into()) - px(2.))
 }
 
 pub(crate) fn activity_summary(m: &Model) -> Option<String> {

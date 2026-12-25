@@ -1,0 +1,34 @@
+diff --git a/gpui_wgpu/src/cosmic_text_system.rs b/gpui_wgpu/src/cosmic_text_system.rs
+--- a/gpui_wgpu/src/cosmic_text_system.rs
++++ b/gpui_wgpu/src/cosmic_text_system.rs
+@@ -329,8 +329,29 @@
+     fn add_fonts(&mut self, fonts: Vec<Cow<'static, [u8]>>) -> Result<()> {
+         self.font_ids_by_family_cache.clear();
+         let db = self.font_system.db_mut();
++        // CrowbarOS: a face given again takes the place of the one before it,
++        // so a font whose files changed is drawn as it is now.
++        let earlier: Vec<_> = db.faces().map(|face| face.id).collect();
+         for bytes in fonts {
+-            db.load_font_source(cosmic_text::fontdb::Source::Binary(Arc::new(bytes)));
++            let added =
++                db.load_font_source(cosmic_text::fontdb::Source::Binary(Arc::new(bytes)));
++            for id in added {
++                let Some(new) = db.face(id).cloned() else {
++                    continue;
++                };
++                let same = |id: &cosmic_text::fontdb::ID| {
++                    db.face(*id).is_some_and(|old| {
++                        old.families.first() == new.families.first()
++                            && old.style == new.style
++                            && old.weight == new.weight
++                            && old.stretch == new.stretch
++                    })
++                };
++                let replaced: Vec<_> = earlier.iter().copied().filter(same).collect();
++                for id in replaced {
++                    db.remove_face(id);
++                }
++            }
+         }
+         Ok(())
+     }

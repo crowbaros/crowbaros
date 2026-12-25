@@ -1151,6 +1151,36 @@ const COVERED_SURFACES: &[ParityRule] = &[
         only_options: &[],
     },
     ParityRule {
+        surface: "Studio Settings — Fonts and icon packs",
+        actions: &[
+            "FontsList",
+            "FontsInstall",
+            "FontsAdd",
+            "FontsRemove",
+            "IconPacksList",
+            "IconPacksInstall",
+            "IconPacksRemove",
+        ],
+        required_calls: &[(
+            "apps/studio-settings/src/pages/appearance/style/packs.rs",
+            &[
+                "crowbar_actions::packs::Packs::fonts",
+                "crowbar_actions::packs::Packs::add_fonts",
+                "crowbar_actions::packs::Packs::remove_added",
+                "crowbar_actions::packs::Packs::font_files",
+                "crowbar_actions::packs::Packs::icon_packs",
+                "crowbar_actions::packs::Packs::install",
+                "crowbar_actions::packs::Packs::remove",
+            ],
+        )],
+        forbidden_writes: &[(
+            Scan::EveryDesktopSurface,
+            &[".local/share/fonts", "PERSONAL_FONTS", "fc-list", "fc-scan", "fc-cache"],
+        )],
+        forbidden_files: &[],
+        only_options: &[],
+    },
+    ParityRule {
         surface: "Desktop appearance recovery",
         actions: &["AppearanceReset"],
         required_calls: &[("base/launcher/src/main.rs", &["crowbar_actions::appearance::reset"])],

@@ -690,23 +690,23 @@ fn the_dock_waits_for_the_first_frame_before_committing_its_input_region(cx: &mu
 }
 
 #[gpui::test]
-fn visual_density_and_icon_overrides_fit_the_dock_and_keep_pointer_targets(cx: &mut TestAppContext) {
+fn the_dock_and_what_it_reserves_follow_the_density_and_keep_pointer_targets(cx: &mut TestAppContext) {
     use super::super::DockFit;
     use crowbar_theme::style::{Density, Size};
 
     let (dock, win) = with_display(cx, 4, 0, 1280);
     let model = win.update(|_, cx| dock.read(cx).model.clone());
-    for (density, icons, gap, icon) in [
+    for (density, size, gap, icon) in [
         (Density::Comfortable, Size::Inherit, 4., 20.),
         (Density::Compact, Size::Inherit, 2., 16.),
-        (Density::Spacious, Size::Inherit, 6., 24.),
+        (Density::Spacious, Size::Inherit, 6., 26.),
         (Density::Spacious, Size::Small, 6., 16.),
-        (Density::Compact, Size::Large, 2., 24.),
+        (Density::Compact, Size::Large, 2., 26.),
     ] {
         let fit = model.update(win, |m, cx| {
             let mut catalog = crate::theme_catalog::fallback(true, None).saved.catalog;
             catalog.active.visuals.density = density;
-            catalog.active.visuals.dock_icons = icons;
+            catalog.active.visuals.bar_and_dock = size;
             m.themes = Some(catalog);
             cx.refresh_windows();
             DockFit::for_model(m, &[], Some(1280.), None)
@@ -718,15 +718,45 @@ fn visual_density_and_icon_overrides_fit_the_dock_and_keep_pointer_targets(cx: &
         win.run_until_parked();
         let launcher = button(win, "Applications");
         let app = button(win, "App 0");
-        assert_eq!(app.x - launcher.x, px(36. + gap));
+        assert_eq!(app.x - launcher.x, px(icon + 16. + gap));
         assert_eq!(launcher.x, bounds.width / 2. + px(fit.app_offset(0)));
-        assert_eq!(bounds.height, px(DOCK_LAYER_HEIGHT));
+        assert_eq!(bounds.height, px(DOCK_LAYER_HEIGHT - 20. + icon));
         win.simulate_mouse_move(app, None, Default::default());
         win.run_until_parked();
         win.update(|_, cx| {
             assert_eq!(dock.read(cx).hovered.as_ref().unwrap().offset, fit.app_offset(1));
         });
     }
+}
+
+#[gpui::test]
+fn what_the_dock_reserves_follows_a_density_that_leaves_its_layer_the_size_it_was(cx: &mut TestAppContext) {
+    use crate::ui::dock_layer_height;
+    use crowbar_theme::{style::Density, typography::TextSize};
+
+    let (dock, win) = with_display(cx, 2, 0, 1280);
+    let model = win.update(|_, cx| dock.read(cx).model.clone());
+    let mut heights = Vec::new();
+    for (density, pixels) in [(Density::Comfortable, 13), (Density::Compact, 16)] {
+        let palette = model.update(win, |m, cx| {
+            let mut catalog = crate::theme_catalog::fallback(true, None).saved.catalog;
+            catalog.active.visuals.density = density;
+            catalog.active.text_size = TextSize::new(pixels).unwrap();
+            m.themes = Some(catalog);
+            cx.refresh_windows();
+            m.palette()
+        });
+        win.run_until_parked();
+        let asked = win.update(|w, _| w.bounds().size);
+        win.simulate_resize(asked);
+        win.run_until_parked();
+        heights.push(dock_layer_height(palette));
+        assert_eq!(
+            dock.read_with(win, |dock, _| dock.reserved),
+            f32::from(palette.style.dock_height())
+        );
+    }
+    assert!((heights[0] - heights[1]).abs() < 1., "{heights:?}");
 }
 
 #[gpui::test]
@@ -740,7 +770,7 @@ fn visual_density_keeps_a_crowded_dock_within_the_display(cx: &mut TestAppContex
         model.update(win, |m, cx| {
             let mut catalog = crate::theme_catalog::fallback(true, None).saved.catalog;
             catalog.active.visuals.density = density;
-            catalog.active.visuals.dock_icons = Size::Large;
+            catalog.active.visuals.bar_and_dock = Size::Large;
             m.themes = Some(catalog);
             cx.refresh_windows();
             let entries =
@@ -770,7 +800,7 @@ fn dock_material_and_frame_weight_leave_the_icons_and_input_strip_in_place(cx: &
     win.run_until_parked();
     let initial = win.update(|_, cx| dock.read(cx).input_region.unwrap());
     for (style, radius, border) in [
-        (Style::Sharp, 0., 1.),
+        (Style::Sharp, 0., 2.),
         (Style::Soft, 14., 0.),
         (Style::Minimal, 4., 0.),
         (Style::Crowbar, 8., 1.),

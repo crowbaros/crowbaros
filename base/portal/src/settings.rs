@@ -1,20 +1,24 @@
 //! Appearance keys for `org.freedesktop.impl.portal.Settings`.
 
 use crate::appearance::Appearance;
+use crowbar_theme::typography::FontName;
 use std::collections::HashMap;
-use zvariant::OwnedValue;
+use zvariant::{OwnedValue, Str};
 
 pub(crate) const APPEARANCE: &str = "org.freedesktop.appearance";
 pub(crate) const DESKTOP_INTERFACE: &str = crowbar_theme::GTK_INTERFACE_SETTINGS;
 const COLOR_SCHEME: &str = "color-scheme";
 const CONTRAST: &str = "contrast";
 pub(crate) const TEXT_SCALING_FACTOR: &str = crowbar_theme::GTK_TEXT_SCALING_KEY;
+const FONT_NAME: &str = crowbar_theme::GTK_FONT_KEY;
+const MONOSPACE_FONT_NAME: &str = crowbar_theme::GTK_MONOSPACE_FONT_KEY;
 
 /// One key's value, as the portal sends it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Setting {
     Number(u32),
     Factor(f64),
+    Font(FontName),
 }
 
 impl From<Setting> for OwnedValue {
@@ -22,6 +26,7 @@ impl From<Setting> for OwnedValue {
         match setting {
             Setting::Number(number) => Self::from(number),
             Setting::Factor(factor) => Self::from(factor),
+            Setting::Font(name) => Self::from(Str::from(crowbar_theme::gtk_font(name))),
         }
     }
 }
@@ -29,7 +34,7 @@ impl From<Setting> for OwnedValue {
 pub(crate) use crowbar_theme::gtk_text_scaling_factor as text_scaling_factor;
 
 impl Appearance {
-    fn values(self) -> [(&'static str, &'static str, Setting); 3] {
+    fn values(self) -> [(&'static str, &'static str, Setting); 5] {
         [
             (APPEARANCE, COLOR_SCHEME, Setting::Number(self.scheme)),
             (APPEARANCE, CONTRAST, Setting::Number(self.contrast)),
@@ -37,6 +42,12 @@ impl Appearance {
                 DESKTOP_INTERFACE,
                 TEXT_SCALING_FACTOR,
                 Setting::Factor(text_scaling_factor(self.text_size)),
+            ),
+            (DESKTOP_INTERFACE, FONT_NAME, Setting::Font(self.fonts.interface)),
+            (
+                DESKTOP_INTERFACE,
+                MONOSPACE_FONT_NAME,
+                Setting::Font(self.fonts.monospace),
             ),
         ]
     }
@@ -86,17 +97,25 @@ pub(crate) fn read(namespace: &str, key: &str, current: Appearance) -> Option<Ow
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crowbar_theme::typography::TextSize;
+    use crowbar_theme::typography::{TextSize, Typography};
 
     const DARK: Appearance = Appearance {
         scheme: 1,
         contrast: 0,
         text_size: TextSize::DEFAULT,
+        fonts: Typography {
+            interface: FontName::INTERFACE,
+            monospace: FontName::MONOSPACE,
+        },
     };
     const LIGHT_HIGH: Appearance = Appearance {
         scheme: 2,
         contrast: 1,
         text_size: TextSize::DEFAULT,
+        fonts: Typography {
+            interface: FontName::INTERFACE,
+            monospace: FontName::MONOSPACE,
+        },
     };
 
     fn sized(px: u8) -> Appearance {
@@ -132,7 +151,7 @@ mod tests {
         let all = read_all(&[], DARK);
         assert_eq!(all.len(), 2);
         assert_eq!(all[APPEARANCE].len(), 2);
-        assert_eq!(all[DESKTOP_INTERFACE].len(), 1);
+        assert_eq!(all[DESKTOP_INTERFACE].len(), 3);
         assert_eq!(u32::try_from(&all[APPEARANCE][COLOR_SCHEME]).unwrap(), 1);
         assert_eq!(
             u32::try_from(&read_all(&patterns(&["org.freedesktop.*"]), LIGHT_HIGH)[APPEARANCE][COLOR_SCHEME]).unwrap(),
@@ -175,6 +194,23 @@ mod tests {
         );
         assert_eq!(DARK.changes_since(DARK).count(), 0);
         assert_eq!(LIGHT_HIGH.changes_since(DARK).count(), 2);
+    }
+
+    #[test]
+    fn a_chosen_font_reaches_gtk_by_name_and_the_other_stays() {
+        let mut chosen = DARK;
+        chosen.fonts.interface = FontName::new("Source Sans 3").unwrap();
+        let changes = chosen.changes_since(DARK).collect::<Vec<_>>();
+        assert_eq!(
+            changes,
+            [(DESKTOP_INTERFACE, FONT_NAME, Setting::Font(chosen.fonts.interface))]
+        );
+        let text = |key| {
+            let value = read(DESKTOP_INTERFACE, key, chosen).unwrap();
+            <&str>::try_from(&value).unwrap().to_owned()
+        };
+        assert_eq!(text(FONT_NAME), "Source Sans 3, 11");
+        assert_eq!(text(MONOSPACE_FONT_NAME), "IBM Plex Mono, 11");
     }
 
     #[test]

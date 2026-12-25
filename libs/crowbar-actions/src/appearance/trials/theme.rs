@@ -8,7 +8,9 @@ use crate::{
     },
 };
 use crowbar_protocol::launcher::{EditPreview, EditSettings};
-use crowbar_theme::{ActiveTheme, Theme, preferences::PreferenceEdits, store::SavedAppearance, wallpaper};
+use crowbar_theme::{
+    ActiveTheme, Theme, icons::AppIcons, preferences::PreferenceEdits, store::SavedAppearance, wallpaper,
+};
 use std::sync::Arc;
 
 struct Edit {
@@ -113,6 +115,14 @@ impl ThemeTrial {
 
     pub fn is_edit(&self) -> bool {
         matches!(self.choice, Choice::Edit(_))
+    }
+
+    /// The app icons an edit shows, or none if they follow the saved choice.
+    pub fn app_icons(&self) -> Option<AppIcons> {
+        match &self.choice {
+            Choice::Library(_) => None,
+            Choice::Edit(edit) => Some(edit.preview.active.icons.apps),
+        }
     }
 
     /// The unsaved preferences an edit shows, or none if it follows the saved ones.

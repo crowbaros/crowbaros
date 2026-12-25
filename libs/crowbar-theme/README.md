@@ -19,7 +19,7 @@ Pure Rust theming library for CrowbarOS with zero GPUI or Wayland dependencies.
 - **Wallpaper** ([`src/wallpaper.rs`](src/wallpaper.rs)) defines bounded RGBA files. The 32-byte header holds an eight-byte signature, two little-endian 32-bit dimensions and a fresh 16-byte revision. Catalog apply uses `CBWPBG02` and Viewer uses `CBWPPH02`. An unmarked `CBWPRG01` image has unknown origin. Viewer can restore the built-in selection through the appearance actions.
 - **[Wallpaper recipes](#wallpaper-recipes)** keep generated designs editable with a seed, bounded controls and six sRGB colors.
 - **[Procedural wallpaper](#procedural-wallpaper)** draws bundled artwork at the physical display size with the optional `procedural` feature.
-- **Per-app config renderers** (`src/generators.rs`): `render_ghostty` (`crowbaros/ghostty.conf`), `render_foot_ini` (`foot/theme.ini`), `render_gtk_css` (`gtk-3.0/colors.css`, `gtk-4.0/colors.css`), and `render_gtk_settings`, which sets GTK 3's dark preference, `gtk-application-prefer-dark-theme`, in `gtk-3.0/settings.ini` and keeps the person's other GTK settings.
+- **Per-app config renderers** (`src/generators.rs`): `render_ghostty` (`crowbaros/ghostty.conf`), `render_foot_ini` (`foot/theme.ini`), `render_gtk_css` (`gtk-3.0/colors.css`, `gtk-4.0/colors.css`), `fontconfig::render` (`fontconfig/conf.d/60-crowbaros-fonts.conf`), and `render_gtk_settings`, which sets GTK 3's dark preference, `gtk-application-prefer-dark-theme`, in `gtk-3.0/settings.ini` and keeps the person's other GTK settings.
 
 ## Installed originals
 
@@ -171,7 +171,7 @@ person with a single link. Paths cannot traverse symbolic links.
 
 | File in `appearance/` | Purpose |
 | --- | --- |
-| `active.json` | The whole record: schema version 3, the revision, the desktop, the desktop before it, and the last background and most recent themes |
+| `active.json` | The whole record: schema version 4, the revision, the desktop, the desktop before it, and the last background and most recent themes |
 | `wallpaper-<sha256>.rgba` | Header and pixels of a picture the record names |
 | `foot.sha256`, `ghostty.sha256` | [Receipts](#application-settings) of the terminal palettes |
 | `active.unreadable.json` | The last record that a [recovery](#recovery) replaced because it could not be read |
@@ -198,19 +198,27 @@ and only a reset replaces it.
 
 [`StyleSettings`](src/style.rs) keeps the style, density and individual
 overrides. The default is Crowbar at Comfortable density. The style supplies
-borders, corners and shadows. Density supplies gaps, bar height, dock icon size
-and the sample's title height. Fulcrum owns the actual titlebar height. An
-override stays in effect until the person selects **Inherit**. A high contrast
-palette gives windows a 2px border and no shadow without changing the choice.
+borders, corners and shadows. Density supplies gaps, and the bar height and
+dock icon size unless **Bar and dock size** sets those two. The dock's slots
+and the strip it reserves follow its icon size. Fulcrum owns the titlebar
+height. An override stays in effect until the person chooses **By style** or
+**By density**. A high contrast palette gives windows a 2px border and no
+shadow without changing the choice.
 
 ### Typography
 
-[Typography](src/typography.rs) keeps a family and weight for each of two
-roles. A [pair](../../apps/studio-settings/README.md#typography) chooses both
-families. Manrope and IBM Plex Mono at Regular are the defaults. The record
-holds a family by its name, and an unfamiliar one reads as the default.
-`Typography::shown` takes a local availability check and replaces a missing
-family for display while retaining the weight. The saved choice stays.
+[Typography](src/typography.rs) keeps the name of the interface font and of
+the monospace font. Any installed family can be chosen. `FontName` holds one
+as text no settings file can misread: letters and digits of any script,
+single spaces and `-_.+()`, up to 63 bytes. A saved name it refuses reads as
+the bundled font, Manrope or IBM Plex Mono. Whether a font is installed is
+for the reader to find out. The saved choice stays when it is not.
+
+[`fontconfig`](src/fontconfig.rs) holds the questions put to `fc-list` and
+`fc-scan`, reads their answers and writes the rules that make the two fonts
+the desktop's sans-serif and monospace. `FontFolders` watches the folders fonts
+are installed in, and `files_to_draw` picks the files a program draws a
+family from.
 
 ### Text size
 
@@ -229,11 +237,11 @@ returns it to 13 px.
 `GTK_INTERFACE_SETTINGS` and `GTK_TEXT_SCALING_KEY` name where GTK reads
 it. The portal serves it and the launcher sets it in GSettings.
 
-The generated foot settings add a `font` line at any size but the
+The generated foot settings add a `font` line at any size and font but the
 default, scaling Base's own 10.5 point to the half point, so a new
 terminal follows it while Base's setting applies unchanged at 13 px.
-That line names Base's font and replaces a `font` a personal `foot.ini`
-sets before its include line. A `font` set after the include wins.
+The line also names the monospace font once the person chooses one. It is
+left out while a personal `foot.ini` sets a `font` of its own.
 
 A linked Ghostty gets a `font-size` line in `crowbaros/ghostty.conf` at
 any size but the default. Ghostty reads an included file after the file
@@ -248,8 +256,10 @@ effect at the next change of theme, colors or text size, at
 
 ### Icons
 
-[Icon settings](src/icons.rs) keep a treatment and a folder color. The
-default is Outline with Accent folders.
+[Icon settings](src/icons.rs) keep a treatment and a folder color for the
+icons CrowbarOS draws, and `AppIcons` for the apps it does not make: their
+own, or a `PackName`, the folder name of an installed icon theme. The
+default is Outline with Accent folders and each app's own icon.
 
 ### Cursors
 
@@ -344,6 +354,24 @@ syncs a temporary file, then rechecks the original contents and
 permissions immediately before replacement. An intervening edit stops
 the write. A retry merges the preference with the latest settings. A
 linked, oversized or unreadable personal file is left alone.
+
+`fontconfig/conf.d/60-crowbaros-fonts.conf` puts the chosen fonts first for
+`sans-serif`, `system-ui` and `monospace`. It leaves out a generic family
+that the person's own Fontconfig files speak of, and all of them once a rule of
+theirs can set any family, such as one that tests for part of a name. It is
+never written over a file of that name it did not write. A Fontconfig folder that is itself a link is left alone.
+
+The person's settings win wherever they wrote them. For Fontconfig, Foot and
+Ghostty alike, [one reader](src/store/applications/personal.rs) follows links
+and every file or folder their files include, each once and at most 64 in all.
+A file that is not there says nothing. If one cannot be read, there are more,
+or an include cannot be understood, everything in question counts as the
+person's. A linked Ghostty gets the monospace
+font as its `font-family` unless the person's configuration names one other
+than the font Base ships it with. Foot gets it unless `foot.ini` names one.
+In both, the files the configuration includes count too, and one that cannot be
+read counts as naming a font.
+
 Ghostty can include
 `../crowbaros/ghostty.conf` from `config` or `config.ghostty`. A personal
 configuration without the include receives no palette update or reload

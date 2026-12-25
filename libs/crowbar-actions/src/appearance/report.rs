@@ -3,6 +3,8 @@
 use crowbar_theme::store::FileStatus;
 use serde::{Deserialize, Serialize};
 
+const FONTCONFIG: &str = "Fontconfig";
+
 /// A file update, a request to an existing application or a suggested next step.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -34,7 +36,7 @@ impl AppStatus {
     fn message(self) -> &'static str {
         match self {
             Self::Unchanged => "settings unchanged",
-            Self::RestartRequired => "reopen running apps to use the new colors",
+            Self::RestartRequired => "reopen running apps to see the change",
             Self::NotConfigured => "palette ready, no app configuration found",
             Self::NotRunning => "palette ready for next launch",
             Self::ReloadRequested => "reload requested",
@@ -57,15 +59,17 @@ pub struct AppReport {
     pub ghostty: AppStatus,
     pub gtk3: AppStatus,
     pub gtk4: AppStatus,
+    pub fontconfig: AppStatus,
 }
 
 impl AppReport {
-    fn apps(self) -> [(&'static str, AppStatus); 4] {
+    fn apps(self) -> [(&'static str, AppStatus); 5] {
         [
             ("Foot", self.foot),
             ("Ghostty", self.ghostty),
             ("GTK 3", self.gtk3),
             ("GTK 4", self.gtk4),
+            (FONTCONFIG, self.fontconfig),
         ]
     }
 
@@ -83,13 +87,14 @@ impl AppReport {
     pub fn apps_to_reopen(self) -> Vec<&'static str> {
         self.apps()
             .into_iter()
-            .filter_map(|(name, status)| (status == AppStatus::RestartRequired).then_some(name))
+            .filter(|(_, status)| *status == AppStatus::RestartRequired)
+            .map(|(name, _)| if name == FONTCONFIG { "other apps" } else { name })
             .collect()
     }
 
     pub fn restart_notice(self) -> Option<String> {
         let apps = self.apps_to_reopen();
-        (!apps.is_empty()).then(|| format!("Reopen running apps for the new colors ({})", apps.join(", ")))
+        (!apps.is_empty()).then(|| format!("Reopen running apps to see the change ({})", apps.join(", ")))
     }
 
     pub fn summary(self) -> String {
@@ -102,5 +107,24 @@ impl AppReport {
                 .map(|(name, status)| format!("{name}: {}", status.message())),
         );
         lines.join("\n")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_notice_names_the_apps_to_reopen_and_never_fontconfig_as_one_of_them() {
+        assert_eq!(AppReport::default().restart_notice(), None);
+        let report = AppReport {
+            foot: AppStatus::RestartRequired,
+            fontconfig: AppStatus::RestartRequired,
+            ..Default::default()
+        };
+        assert_eq!(
+            report.restart_notice().unwrap(),
+            "Reopen running apps to see the change (Foot, other apps)"
+        );
     }
 }

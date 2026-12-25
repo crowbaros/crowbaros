@@ -43,11 +43,13 @@ One more key follows the person's [text size](../../libs/crowbar-theme/README.md
 `text-scaling-factor`, a double, in `org.gnome.desktop.interface`, the
 namespace GTK reads it from. It is the text size over 13, moved to the
 nearest factor that keeps GTK's 11 point interface font on a whole point,
-so 13 px is 1.0, 11 px is 9/11 and 20 px is 17/11. No other key of that
-namespace is served. GTK 4 apps and Chromium read it here, and Chromium
-scales its whole window by it. GTK 3 apps read the same key from
+so 13 px is 1.0, 11 px is 9/11 and 20 px is 17/11. Two more keys of that
+namespace follow the person's [fonts](../../libs/crowbar-theme/README.md#typography):
+`font-name` and `monospace-font-name`, each the chosen family at GTK's 11
+points. No other key of it is served. GTK 4 apps and Chromium read it here, and Chromium
+scales its whole window by it. GTK 3 apps read the same keys from
 GSettings, which the [launcher](../launcher/README.md) sets to the same
-factor.
+factor and to the fonts the person chose.
 
 Google Chrome follows `color-scheme` for its window and web content while it
 runs, and stays light without a session bus. Web content does not see

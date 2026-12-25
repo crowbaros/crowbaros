@@ -29,6 +29,7 @@ mod desktop_entry;
 mod folder;
 #[cfg(feature = "icons")]
 mod icon_drawing;
+mod icon_theme;
 mod icons;
 mod launch;
 pub(crate) use launch::{launch_args, notify_start, request_launch, start_entry, start_for, validate_launch_size};
@@ -56,6 +57,7 @@ pub(crate) use folder::Catalog;
 pub use folder::{FolderApp, FolderApps, FolderCommand, OpenFolderArgs, OpenFolderResult, open_folder, open_folder_at};
 #[cfg(feature = "icons")]
 pub use icon_drawing::{MAX_ICON_SOURCE_EDGE, draw_icon};
+pub use icon_theme::{FoundTheme, INDEX_FILE, IconTheme};
 pub use icons::{IconFolders, MAX_PNG_ICON_BYTES, MAX_SVG_ICON_BYTES, hicolor_png_sizes};
 #[cfg(test)]
 pub(crate) use launch::start_with;

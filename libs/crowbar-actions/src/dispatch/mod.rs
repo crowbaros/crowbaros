@@ -37,6 +37,9 @@ use crate::network::{
     self, NetworkConnectArgs, NetworkDisconnectArgs, NetworkForgetArgs, NetworkGetArgs, NetworkScanArgs,
     NetworkSetArgs, PassphrasePort,
 };
+use crate::packs::{
+    self, FontsAddArgs, FontsRemoveArgs, FontsReport, IconPacksReport, PackArgs, PackChange, Packs, PacksListArgs,
+};
 use crate::power::{self, PowerAct, PowerActArgs, PowerGetArgs, PowerPaths, PowerSetArgs};
 use crate::record::{
     self, RecordDiscardArgs, RecordPauseArgs, RecordResumeArgs, RecordStartArgs, RecordStatusArgs, RecordStopArgs,
@@ -92,6 +95,7 @@ pub struct DispatchContext<'a> {
     pub windows_paths: Option<&'a WindowsPaths>,
     pub idle_art_paths: Option<&'a IdleArtPaths>,
     pub system_copies: Option<&'a SystemCopies>,
+    pub packs: Option<&'a Packs>,
     pub fulcrum: &'a dyn FulcrumBridge,
     pub windows: &'a dyn WindowsPort,
     pub theme_packages: Option<&'a dyn install::ThemePackagesPort>,
@@ -116,6 +120,10 @@ pub fn prepare_json(id: ActionId, args: Value, ctx: &DispatchContext<'_>) -> Res
             id.act()
         ))),
     }
+}
+
+fn invalid_arguments(id: ActionId, error: &serde_json::Error) -> ActionError {
+    ActionError::invalid_input(format!("Invalid arguments for {} {}: {error}", id.thing(), id.act()))
 }
 
 fn saved_appearance(result: appearance::SaveResult) -> Result<Value, ActionError> {
@@ -174,6 +182,7 @@ pub(crate) fn run_json(
             windows_paths: Some(&windows_paths),
             idle_art_paths: Some(&idle_art_paths),
             system_copies: None,
+            packs: None,
             fulcrum: &fulcrum,
             windows: &windows,
             theme_packages: None,
@@ -280,6 +289,13 @@ pub fn run_json_streaming_in(
             | ActionId::SystemCopyApply
             | ActionId::SystemCopyUndo
             | ActionId::SystemCopyApplied
+            | ActionId::FontsList
+            | ActionId::FontsInstall
+            | ActionId::FontsAdd
+            | ActionId::FontsRemove
+            | ActionId::IconPacksList
+            | ActionId::IconPacksInstall
+            | ActionId::IconPacksRemove
     );
     let args = match args {
         Value::Null if !requires_object => Value::Object(serde_json::Map::new()),
@@ -291,6 +307,10 @@ pub fn run_json_streaming_in(
     let appearance_paths = || {
         ctx.appearance_paths
             .ok_or_else(|| ActionError::unavailable("Appearance paths are unavailable."))
+    };
+    let packs = || {
+        ctx.packs
+            .ok_or_else(|| ActionError::unavailable("Your fonts and icon packs are unavailable."))
     };
     let default_apps_paths = || {
         ctx.default_apps_paths
@@ -410,8 +430,11 @@ pub fn run_json_streaming_in(
         }
         ActionId::AppearanceSet => {
             let paths = appearance_paths()?;
-            let parsed: AppearanceSetArgs = serde_json::from_value(args)
+            let mut parsed: AppearanceSetArgs = serde_json::from_value(args)
                 .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for appearance set: {e}")))?;
+            if let Some(packs) = ctx.packs {
+                packs.check_choices(&mut parsed.typography, parsed.icons.apps)?;
+            }
             saved_appearance(appearance::apply(paths, &parsed.into())?)?
         }
         ActionId::AppearanceUndo => {
@@ -454,6 +477,73 @@ pub fn run_json_streaming_in(
             let parsed: ThemeIdArgs = serde_json::from_value(args)
                 .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for theme restore: {e}")))?;
             serde_json::json!(library::restore(appearance_paths()?, &parsed)?)
+        }
+        ActionId::FontsList => {
+            let _: PacksListArgs = serde_json::from_value(args).map_err(|e| invalid_arguments(id, &e))?;
+            let packs = packs()?;
+            let [interface, monospace] = packs.fonts()?;
+            serde_json::json!(FontsReport {
+                interface,
+                monospace,
+                available: packs.offers(true),
+            })
+        }
+        ActionId::IconPacksList => {
+            let _: PacksListArgs = serde_json::from_value(args).map_err(|e| invalid_arguments(id, &e))?;
+            let packs = packs()?;
+            serde_json::json!(IconPacksReport {
+                installed: packs.icon_packs(),
+                available: packs.offers(false),
+            })
+        }
+        ActionId::FontsInstall | ActionId::IconPacksInstall => {
+            let parsed: PackArgs = serde_json::from_value(args).map_err(|e| invalid_arguments(id, &e))?;
+            let pack = packs::pack(&parsed.id, id == ActionId::FontsInstall)?;
+            let progress = packs::Progress {
+                downloaded: &|_| (),
+                cancelled: ctx.cancelled,
+            };
+            let done = packs()?.install(pack, &progress)?;
+            serde_json::json!(PackChange {
+                names: vec![
+                    packs::Packs::icons_of(pack)
+                        .filter(|_| !pack.is_font())
+                        .map_or_else(|| pack.family.into(), |name| name.to_string())
+                ],
+                changed: done == packs::Installed::Now,
+                ..PackChange::default()
+            })
+        }
+        ActionId::IconPacksRemove => {
+            let parsed: PackArgs = serde_json::from_value(args).map_err(|e| invalid_arguments(id, &e))?;
+            let pack = packs::pack(&parsed.id, false)?;
+            serde_json::json!(PackChange {
+                names: vec![pack.name.into()],
+                changed: packs()?.remove(pack)?,
+                ..PackChange::default()
+            })
+        }
+        ActionId::FontsAdd => {
+            let parsed: FontsAddArgs = serde_json::from_value(args).map_err(|e| invalid_arguments(id, &e))?;
+            let added = packs()?.add_fonts(&parsed.files)?;
+            serde_json::json!(PackChange {
+                names: added.names.iter().map(ToString::to_string).collect(),
+                changed: added.changed,
+                refused: added.refused,
+                unread: added.unread,
+            })
+        }
+        ActionId::FontsRemove => {
+            let parsed: FontsRemoveArgs = serde_json::from_value(args).map_err(|e| invalid_arguments(id, &e))?;
+            let removed = packs()?.remove_font(&parsed.name)?;
+            serde_json::json!(PackChange {
+                changed: removed.is_some(),
+                names: removed.map_or_else(
+                    || vec![parsed.name],
+                    |font| font.names.iter().map(ToString::to_string).collect()
+                ),
+                ..PackChange::default()
+            })
         }
         ActionId::ThemeDownload => {
             let parsed: ThemeDownloadArgs = serde_json::from_value(args)

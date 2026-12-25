@@ -92,8 +92,8 @@ fn a_style_is_applied_at_once_and_undone_from_the_same_tab(cx: &mut TestAppConte
     assert_eq!(density(), Density::Comfortable);
     assert!(
         assert_window_tree(cx)
-            .find(Role::Button, "Density: Comfortable")
-            .is_some()
+            .find(Role::RadioButton, "Density: Comfortable")
+            .is_some_and(|option| option.toggled == Some(Toggled::True))
     );
     click_control(cx, Role::Switch, MOTION);
     let tree = assert_window_tree(cx);

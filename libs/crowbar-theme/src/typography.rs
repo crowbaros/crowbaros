@@ -1,90 +1,88 @@
 // SPDX-License-Identifier: MIT
 
-mod edits;
-
-pub use edits::FontEdits;
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use crate::{
+    json::{present, readable},
+    names::{self, ShortName},
+};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::fmt;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Interface {
-    #[default]
-    Manrope,
-    Inter,
-    IbmPlexSans,
-    SpaceGrotesk,
-    #[serde(rename = "source-sans-3")]
-    SourceSans3,
+/// The family name of a font, as its files give it. Such a name is text from outside, so it holds
+/// only what every settings file CrowbarOS writes can carry on one line without quoting.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct FontName(ShortName);
+
+const fn bundled(name: &str) -> FontName {
+    match ShortName::new(name) {
+        Some(name) => FontName(name),
+        None => panic!("a bundled font has a short name"),
+    }
 }
 
-impl Interface {
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Manrope => "Manrope",
-            Self::Inter => "Inter",
-            Self::IbmPlexSans => "IBM Plex Sans",
-            Self::SpaceGrotesk => "Space Grotesk",
-            Self::SourceSans3 => "Source Sans 3",
+impl FontName {
+    /// The interface font CrowbarOS ships and falls back to.
+    pub const INTERFACE: Self = bundled("Manrope");
+    /// The monospace font CrowbarOS ships and falls back to.
+    pub const MONOSPACE: Self = bundled("IBM Plex Mono");
+    /// The most bytes a name may take.
+    pub const MAX_BYTES: usize = names::MAX_BYTES;
+
+    pub fn new(name: &str) -> Result<Self, InvalidFontName> {
+        let plain = |ch: char| ch.is_alphanumeric() || " -_.+()".contains(ch);
+        let edges = name.starts_with(char::is_alphanumeric) && !name.ends_with(' ');
+        if !edges || name.contains("  ") || !name.chars().all(plain) {
+            return Err(InvalidFontName);
         }
+        ShortName::new(name).map(Self).ok_or(InvalidFontName)
+    }
+
+    pub fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+
+    /// Whether CrowbarOS carries this font itself.
+    pub fn is_bundled(&self) -> bool {
+        [Self::INTERFACE, Self::MONOSPACE].contains(self)
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Monospace {
-    #[default]
-    IbmPlexMono,
-    #[serde(rename = "jetbrains-mono")]
-    JetBrainsMono,
-    SpaceMono,
-    SourceCodePro,
-}
-
-impl Monospace {
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::IbmPlexMono => "IBM Plex Mono",
-            Self::JetBrainsMono => "JetBrains Mono",
-            Self::SpaceMono => "Space Mono",
-            Self::SourceCodePro => "Source Code Pro",
-        }
+impl fmt::Debug for FontName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
     }
 }
 
-/// A set of typefaces, each known by the name its font files carry.
-pub trait Family: Copy + Default + Eq + 'static {
-    const ALL: &'static [Self];
-
-    fn name(self) -> &'static str;
-}
-
-impl Family for Interface {
-    const ALL: &'static [Self] = &[
-        Self::Manrope,
-        Self::Inter,
-        Self::IbmPlexSans,
-        Self::SpaceGrotesk,
-        Self::SourceSans3,
-    ];
-
-    fn name(self) -> &'static str {
-        self.name()
+impl fmt::Display for FontName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
     }
 }
 
-impl Family for Monospace {
-    const ALL: &'static [Self] = &[
-        Self::IbmPlexMono,
-        Self::JetBrainsMono,
-        Self::SpaceMono,
-        Self::SourceCodePro,
-    ];
+impl TryFrom<String> for FontName {
+    type Error = InvalidFontName;
 
-    fn name(self) -> &'static str {
-        self.name()
+    fn try_from(name: String) -> Result<Self, Self::Error> {
+        Self::new(&name)
     }
 }
+
+impl From<FontName> for String {
+    fn from(name: FontName) -> Self {
+        name.as_str().to_owned()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InvalidFontName;
+
+impl fmt::Display for InvalidFontName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("A font name has 1 to 63 bytes of letters, digits, spaces and . - _ + ( ).")
+    }
+}
+
+impl std::error::Error for InvalidFontName {}
 
 /// The person's body text size in pixels. Every other text size keeps its proportion to it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -139,9 +137,7 @@ impl TextSize {
         let scaled = (designed * f32::from(self.0) / f32::from(Self::DEFAULT.0)).round();
         scaled.max(designed.min(Self::SMALLEST_SCALED))
     }
-}
 
-impl TextSize {
     /// A measure that holds text: wider or taller beside larger text, never smaller than designed.
     pub fn grow(self, designed: f32) -> f32 {
         self.scale(designed).max(designed)
@@ -193,126 +189,59 @@ impl fmt::Display for InvalidTextSize {
 
 impl std::error::Error for InvalidTextSize {}
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Weight {
-    #[default]
-    Regular,
-    Semibold,
-    Bold,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Pairing {
-    #[default]
-    Crowbar,
-    Modern,
-    Industrial,
-    Geometric,
-    Traditional,
-}
-
-impl Pairing {
-    pub const ALL: [Self; 5] = [
-        Self::Crowbar,
-        Self::Modern,
-        Self::Industrial,
-        Self::Geometric,
-        Self::Traditional,
-    ];
-
-    pub fn families(self) -> (Interface, Monospace) {
-        match self {
-            Self::Crowbar => (Interface::Manrope, Monospace::IbmPlexMono),
-            Self::Modern => (Interface::Inter, Monospace::JetBrainsMono),
-            Self::Industrial => (Interface::IbmPlexSans, Monospace::IbmPlexMono),
-            Self::Geometric => (Interface::SpaceGrotesk, Monospace::SpaceMono),
-            Self::Traditional => (Interface::SourceSans3, Monospace::SourceCodePro),
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, bound = "F: Family")]
-pub struct Font<F> {
-    #[serde(with = "by_name")]
-    pub family: F,
-    pub weight: Weight,
-}
-
-mod by_name {
-    use super::{Deserialize, Deserializer, Family, Serializer};
-
-    pub(super) fn serialize<F: Family, S: Serializer>(family: &F, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(family.name())
-    }
-
-    pub(super) fn deserialize<'de, F: Family, D: Deserializer<'de>>(deserializer: D) -> Result<F, D::Error> {
-        let name = String::deserialize(deserializer)?;
-        Ok(F::ALL
-            .iter()
-            .copied()
-            .find(|family| family.name() == name)
-            .unwrap_or_default())
-    }
-}
-
-impl fmt::Display for Interface {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.name())
-    }
-}
-
-impl fmt::Display for Monospace {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.name())
-    }
-}
-
-impl<F: fmt::Display> fmt::Display for Font<F> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} · {:?}", self.family, self.weight)
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// The fonts of the desktop, by name. A name whose font is missing stays saved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Typography {
-    pub interface: Font<Interface>,
-    pub monospace: Font<Monospace>,
+    #[serde(deserialize_with = "interface")]
+    pub interface: FontName,
+    #[serde(deserialize_with = "monospace")]
+    pub monospace: FontName,
+}
+
+fn interface<'de, D: Deserializer<'de>>(deserializer: D) -> Result<FontName, D::Error> {
+    readable(deserializer).map(|name| name.unwrap_or(FontName::INTERFACE))
+}
+
+fn monospace<'de, D: Deserializer<'de>>(deserializer: D) -> Result<FontName, D::Error> {
+    readable(deserializer).map(|name| name.unwrap_or(FontName::MONOSPACE))
+}
+
+impl Default for Typography {
+    fn default() -> Self {
+        Self {
+            interface: FontName::INTERFACE,
+            monospace: FontName::MONOSPACE,
+        }
+    }
 }
 
 impl Typography {
     pub fn is_default(&self) -> bool {
         *self == Self::default()
     }
-
-    /// The shipped pairing whose two families these are.
-    pub fn pairing(self) -> Option<Pairing> {
-        let families = (self.interface.family, self.monospace.family);
-        Pairing::ALL.into_iter().find(|pair| pair.families() == families)
-    }
-
-    /// The fonts to draw, with the bundled family wherever `available` misses the chosen one.
-    pub fn shown(self, available: impl Fn(&str) -> bool) -> Self {
-        Self {
-            interface: self.interface.shown(&available),
-            monospace: self.monospace.shown(&available),
-        }
-    }
 }
 
-impl<F: Family> Font<F> {
-    fn shown(self, available: impl Fn(&str) -> bool) -> Self {
-        let bundled = F::default();
-        if self.family == bundled || available(self.family.name()) {
-            self
-        } else {
-            Self {
-                family: bundled,
-                ..self
-            }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct FontEdits {
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "present")]
+    pub interface: Option<FontName>,
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "present")]
+    pub monospace: Option<FontName>,
+}
+
+impl FontEdits {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn apply(self, fonts: &mut Typography) {
+        if let Some(name) = self.interface {
+            fonts.interface = name;
+        }
+        if let Some(name) = self.monospace {
+            fonts.monospace = name;
         }
     }
 }

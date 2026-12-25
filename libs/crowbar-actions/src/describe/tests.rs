@@ -508,14 +508,18 @@ fn visual_settings_are_sparse_in_edits_and_complete_in_saved_choices() {
 #[test]
 fn font_icon_and_cursor_settings_are_sparse_in_edits_and_complete_in_saved_choices() {
     let set = descriptor_for(ActionId::AppearanceSet);
-    for (group, count) in [("typography", 5), ("icons", 2), ("cursor", 2)] {
+    for (group, count) in [("typography", 2), ("icons", 3), ("cursor", 2)] {
         let input = &set.input_schema["properties"][group];
         assert_eq!(input["minProperties"], 1, "{group}");
         assert_eq!(input["additionalProperties"], false, "{group}");
         let properties = input["properties"].as_object().unwrap();
         assert_eq!(properties.len(), count, "{group}");
         for (name, field) in properties {
-            for value in field["enum"].as_array().unwrap() {
+            let named = [json!("Noto Sans"), json!("papirus")];
+            let values = field["enum"]
+                .as_array()
+                .map_or(&named[usize::from(name == "apps")..][..1], Vec::as_slice);
+            for value in values {
                 let args = json!({group:{name:value}});
                 let edit: crate::appearance::AppearanceSetArgs = serde_json::from_value(args.clone()).unwrap();
                 assert_eq!(serde_json::to_value(edit).unwrap(), args);

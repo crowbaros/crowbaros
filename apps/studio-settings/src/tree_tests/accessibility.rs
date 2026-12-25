@@ -5,8 +5,8 @@ use super::tests::{apply, fake_backends, keypress, palette, search_theme};
 use crate::Settings;
 use crowbar_actions::appearance::{self, AppearanceChange, PreferenceEdits};
 use crowbar_theme::{accessibility::ContrastMode, contrast_ratio};
-use crowbar_ui::{assert_window_tree, bind_text_input_keys, capture_window_tree};
-use gpui::{Role, TestAppContext};
+use crowbar_ui::{assert_window_tree, bind_text_input_keys};
+use gpui::{Role, TestAppContext, Toggled};
 
 #[gpui::test]
 fn the_high_contrast_themes_are_chosen_saved_and_undone_like_any_other(cx: &mut TestAppContext) {
@@ -93,17 +93,10 @@ fn a_high_contrast_theme_names_the_borders_and_shadows_it_replaces(cx: &mut Test
     let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths.clone(), backends, w, cx));
     resize(cx, 980., 720.);
     keypress(cx, "ctrl-shift-i");
-    let tree = capture_window_tree(cx).unwrap();
-    let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
-    let sample = report.find(Role::Image, "Style preview: Soft · Comfortable").unwrap();
-    let (_, node) = tree.nodes.iter().find(|(id, _)| *id == sample.id).unwrap();
-    let note = node.description().unwrap();
-    assert!(
-        note.contains("Frame border 2 px") && note.contains("Shadow 0 px"),
-        "{note}"
-    );
     let note = "High contrast themes use bold borders and no shadows.";
+    let report = assert_window_tree(cx);
     assert!(report.find(Role::Status, note).is_some());
-    assert!(report.find(Role::Button, "Style: Soft").is_some());
+    let soft = report.find(Role::RadioButton, "Style: Soft").unwrap();
+    assert_eq!(soft.toggled, Some(Toggled::True));
     assert_eq!(appearance::get(&paths).unwrap(), saved);
 }

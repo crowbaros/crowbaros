@@ -2011,7 +2011,7 @@ if an app's files could not be updated.
 | `wallpaper_pinned` | True for personal pictures and pictures of unverified origin. |
 | `visuals` | [Style, density and overrides](#desktop-style-and-density). |
 | `typography`, `text_size` | [Fonts](#typography) and the [size of body text](#text-size) in pixels. |
-| `icons`, `cursor` | [Icon treatment and folder color](#icons), and [cursor family and size](#cursors). |
+| `icons`, `cursor` | [Icon treatment, folder color and app icons](#icons), and [cursor family and size](#cursors). |
 | `reduced_motion` | Prefer less motion. |
 | `apps` | How Foot and Ghostty take a new palette, one of `new-window`, `reload`, `not-configured`, `personal-config` or `unavailable`. |
 | `can_undo` | Whether [Undo](#undo) has a desktop to return to. |
@@ -2070,20 +2070,22 @@ change keeps individual overrides. Use `inherit` to return a control
 to the selected style or density.
 
 ```sh
-crowbar appearance set --style sharp --density compact --dock-icons large
-crowbar appearance set --input '{"visuals":{"bar_height":"medium","corners":"square"}}'
-crowbar appearance set --dock-icons inherit
+crowbar appearance set --style sharp --density compact --bar-and-dock large
+crowbar appearance set --input '{"visuals":{"frame_border":"thin","corners":"square"}}'
+crowbar appearance set --bar-and-dock inherit
 ```
 
 | Flag | Key in `visuals` | Values |
 | --- | --- | --- |
 | `--style` | `style` | `crowbar`, `sharp`, `soft`, `minimal` |
 | `--density` | `density` | `compact`, `comfortable`, `spacious` |
-| `--bar-height` | `bar_height` | `inherit`, `small`, `medium`, `large` |
-| `--dock-icons` | `dock_icons` | `inherit`, `small`, `medium`, `large` |
+| `--bar-and-dock` | `bar_and_dock` | `inherit`, `small`, `medium`, `large` |
 | `--frame-border` | `frame_border` | `inherit`, `none`, `thin`, `bold` |
 | `--corners` | `corners` | `inherit`, `square`, `rounded`, `soft` |
-| `--shadow` | `shadow` | `inherit`, `none`, `soft`, `deep` |
+
+Density sets the bar and the dock together with the space around things.
+`--bar-and-dock` sets those two apart from it. The shadow belongs to the
+style.
 
 ### Text size
 
@@ -2101,25 +2103,23 @@ size, and a linked Ghostty's, which reloads at once.
 
 ### Typography
 
-Choose a [font pair](../../apps/studio-settings/README.md#typography)
-or edit just one font.
+Any installed font can be the interface or the monospace font. Name it as
+[`fonts list`](#fonts) does.
 
 ```sh
-crowbar appearance set --font-pair modern --interface-weight bold
-crowbar appearance set --monospace-family jetbrains-mono
-crowbar appearance set --input '{"typography":{"monospace_family":"ibm-plex-mono"}}'
+crowbar appearance set --interface-font "Source Sans 3"
+crowbar appearance set --monospace-font "JetBrainsMono Nerd Font"
+crowbar appearance set --input '{"typography":{"monospace":"IBM Plex Mono"}}'
 ```
 
-`--font-pair` sets both families. `--interface-family` and
-`--monospace-family` set one, and take precedence over a pair in the same
-request. Each role also accepts `regular`, `semibold` or `bold` with
-`--interface-weight` and `--monospace-weight`. The pair `crowbar` brings
-back the default families. No font carries a size of its own: one
+A font that is not installed is refused, and so is a name that is not a
+plain font name. `Manrope` and `IBM Plex Mono` bring back the fonts of
+CrowbarOS. No font carries a size or a weight of its own: one
 [text size](#text-size) sizes both.
 
-In the response, `typography.interface` and `typography.monospace` each
-give the chosen `family` and `weight`. Apps check the fonts available to
-them. Studio Settings shows the actual fallback.
+In the response, `typography.interface` and `typography.monospace` are the
+chosen names. A chosen font that was removed since is still named there,
+and the desktop shows its own font until it is back.
 
 ### Icons
 
@@ -2128,9 +2128,11 @@ crowbar appearance set --icon-treatment duotone --folder-color gold
 crowbar appearance set --input '{"icons":{"folder":"teal"}}'
 ```
 
-The `icons` object accepts `treatment` (`outline`, `solid`, `duotone`)
-and `folder` (`accent`, `blue`, `teal`, `gold`, `rose`, `violet`,
-`neutral`).
+The `icons` object accepts `treatment` (`outline`, `solid`, `duotone`),
+`folder` (`accent`, `blue`, `teal`, `gold`, `rose`, `violet`,
+`neutral`) and `apps`. The first two are for the icons CrowbarOS draws.
+`apps`, or `--app-icons`, is for the apps it does not make: `own` for each
+app's own icon, or the ID of an installed [icon pack](#icon-packs).
 
 ### Cursors
 
@@ -2183,13 +2185,71 @@ can finish.
 | Status | What to do |
 | --- | --- |
 | `unchanged` | The files already match. |
-| `restart-required` | Reopen running apps to use the new colors. |
+| `restart-required` | Reopen running apps to see the change. |
 | `not-configured` | Ghostty has no configuration. Its palette is ready. |
 | `not-running` | Ghostty can use the colors on its next start. |
 | `reload-requested` | The running Ghostty instance accepted the reload request. |
 | `personal-config` | Check the personal entry file or GTK settings. CrowbarOS left it alone. |
 | `write-failed` | Check the app's settings directory and retry. |
 | `reload-failed` | Restart Ghostty or retry with the session bus available. |
+
+### Fonts
+
+```sh
+crowbar fonts list
+crowbar fonts install jetbrains-mono
+crowbar fonts add ~/Downloads/Mine.ttf
+crowbar fonts remove jetbrains-mono
+```
+
+`fonts list` gives the installed interface and monospace fonts and, under
+`available`, the ones CrowbarOS knows how to install, with the license,
+source and size of each. A font is chosen by its family name.
+`appearance set` also takes the name people know a listed font by, so
+`Cascadia Mono Nerd Font` finds the family `CaskaydiaMono Nerd Font`. `source` says whether a font is `bundled`, from
+the `system`, from a `pack` or `added` by the person.
+
+`fonts install` downloads one release of a fixed version from its
+publisher. The address, size and SHA-256 digest ship with CrowbarOS. A
+download that differs is refused before anything is unpacked, and only the
+font files and their license are kept, in a folder of their own under
+`~/.local/share/fonts`. Nothing else is run or written, and nothing needs
+root. A font that is already there is left alone and downloads nothing. A
+failed, cancelled or offline install leaves nothing behind.
+
+`fonts add` copies the person's own TTF, OTF, TTC or OTC files, all or none.
+Files that hold no font are left out and named under `refused`, and files that
+cannot be read under `unread`. `fonts remove` takes away a font of an install
+and moves added files to the Trash. A name stands for what the list shows under
+it: an added font first, and else an install. The reply names every font that
+was in the files. It never touches the system's fonts.
+
+Each folder CrowbarOS makes, for a font, for added files or for an icon pack,
+holds `crowbaros-receipt.json`, which gives the size and SHA-256 digest of every
+file it put there. A pack counts as installed when the receipt and the files
+agree. Removing takes away the files that are still as the receipt says, and
+the folder once it is empty. A file that was changed or that somebody else put there
+stays. An install refuses a place that holds anything else, before it
+downloads, and says what to move. Files are prepared in
+`~/.local/share/crowbaros/packs`, outside every font folder, so Fontconfig never
+sees half a font. What an interrupted install left there goes with the next
+one, if it holds a receipt.
+
+### Icon packs
+
+```sh
+crowbar icon-packs list
+crowbar icon-packs install papirus
+crowbar appearance set --app-icons crowbaros-papirus
+crowbar icon-packs remove papirus
+```
+
+`icon-packs list` gives the installed icon themes that have app icons and
+the packs that can be installed. `icon-packs install` works like
+`fonts install` and keeps the app icons alone, under
+`~/.local/share/icons`. The launcher, dock and window switcher look in the
+chosen pack first and at the app's own icon second. Apps CrowbarOS makes
+keep [their own style](#icons).
 
 ### Themes and backgrounds
 

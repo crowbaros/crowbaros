@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use super::{Command, GAP, Menu, ROW_HEIGHT};
-use crate::ui::{DOCK_HEIGHT, bar_strip};
+use crate::ui::{Edges, bar_strip};
 use crowbar_theme::typography::TextSize;
 use gpui::{Pixels, Size};
 
@@ -20,9 +20,11 @@ pub(super) struct Layout {
 }
 
 impl Layout {
-    pub(super) fn fit(menu: &Menu, size: Size<Pixels>, text: TextSize) -> Self {
+    pub(super) fn fit(menu: &Menu, size: Size<Pixels>, edges: impl Into<Edges>) -> Self {
+        let edges = edges.into();
+        let text = edges.text;
         let width = f32::from(size.width);
-        let space = f32::from(size.height) - bar_strip(text, width) - DOCK_HEIGHT;
+        let space = f32::from(size.height) - bar_strip(edges, width) - edges.dock;
         let split = menu.actions_start();
         let actions = menu.rows.len() - split;
         let row = menu.row_height(split);

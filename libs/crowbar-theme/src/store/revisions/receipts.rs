@@ -24,7 +24,7 @@ impl Application {
         }
     }
 
-    fn receipt(self) -> &'static str {
+    pub(in crate::store) fn receipt(self) -> &'static str {
         match self {
             Self::Foot => "foot.sha256",
             Self::Ghostty => "ghostty.sha256",
@@ -32,18 +32,18 @@ impl Application {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::store) enum Receipt {
     Missing,
     Written { these: bool },
 }
 
 impl Receipt {
-    pub(in crate::store) fn read(dir: &Path, app: Application, palette: Option<&[u8]>) -> io::Result<Self> {
-        let Some(record) = files::read(&dir.join(app.receipt()), LIMIT)? else {
+    pub(in crate::store) fn read(dir: &Path, name: &str, written: Option<&[u8]>) -> io::Result<Self> {
+        let Some(record) = files::read(&dir.join(name), LIMIT)? else {
             return Ok(Self::Missing);
         };
-        let digest = palette.map(files::digest);
+        let digest = written.map(files::digest);
         Ok(Self::Written {
             these: digest.is_some_and(|digest| {
                 record
@@ -53,10 +53,10 @@ impl Receipt {
         })
     }
 
-    pub(in crate::store) fn write(dir: &Path, app: Application, palettes: &[&[u8]]) -> io::Result<()> {
-        let digests = palettes.iter().map(|bytes| files::digest(bytes)).collect::<Vec<_>>();
+    pub(in crate::store) fn write(dir: &Path, name: &str, written: &[&[u8]]) -> io::Result<()> {
+        let digests = written.iter().map(|bytes| files::digest(bytes)).collect::<Vec<_>>();
         let record = digests.join("\n").into_bytes();
-        let path = dir.join(app.receipt());
+        let path = dir.join(name);
         if files::read(&path, LIMIT)?.as_ref() == Some(&record) {
             return Ok(());
         }

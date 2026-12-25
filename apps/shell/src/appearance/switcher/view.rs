@@ -7,7 +7,7 @@ use super::{
 };
 use crate::{
     model::Popover,
-    ui::{BAR_HEIGHT, Close},
+    ui::{Close, Edges},
 };
 use crowbar_theme::{Appearance, accessibility::display_colors, typography::TextSize, wallpaper::Status};
 use crowbar_ui::compact::{choice_frame, focus_ring, quiet_action, search_field, shortcut, signal};
@@ -49,13 +49,14 @@ struct Layout {
 }
 
 impl Layout {
-    fn new(view: &ThemeSwitcher, w: &Window, text: TextSize) -> Self {
+    fn new(view: &ThemeSwitcher, w: &Window, edges: Edges) -> Self {
+        let text = edges.text;
         let tile = named_tile(text) + TILE_GAP;
         let width: f32 = w.viewport_size().width.into();
         let width = if width > 0. { width } else { 800. };
         let height = f32::from(w.viewport_size().height);
         let height = if height > 0. { height } else { 640. };
-        let compact = super::compact(w, text);
+        let compact = super::compact(w, edges);
         let limit = if compact {
             1
         } else {
@@ -207,8 +208,9 @@ fn wide_tile_height(text: TextSize) -> f32 {
     wide_scene(text) * 9. / 16. + 42. + taller(text, NAME_ROW)
 }
 
-pub(super) fn strip_needs(text: TextSize) -> f32 {
-    let rows = text.grow(BAR_HEIGHT + HEADING + PIN_ROW + TITLE_LINE + STATUS_LINE);
+pub(super) fn strip_needs(edges: Edges) -> f32 {
+    let Edges { text, bar, .. } = edges;
+    let rows = text.grow(bar + HEADING + PIN_ROW + TITLE_LINE + STATUS_LINE);
     rows + wide_tile_height(text) + 78.
 }
 
@@ -860,8 +862,8 @@ impl ThemeSwitcher {
     }
 
     pub(super) fn tones_shown(&self, w: &Window, cx: &App) -> bool {
-        let text = self.browser.model.read(cx).palette().text_size();
-        Layout::new(self, w, text).tones_fit()
+        let edges = self.browser.model.read(cx).palette().into();
+        Layout::new(self, w, edges).tones_fit()
     }
 
     fn tones(&mut self, w: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -1091,7 +1093,7 @@ impl Render for ThemeSwitcher {
         self.sync(w, cx);
         self.focus_visible = false;
         let p = self.browser.model.read(cx).palette();
-        let layout = Layout::new(self, w, p.text_size());
+        let layout = Layout::new(self, w, p.into());
         self.prepare_tiles(&layout, w, cx);
         self.input.update(cx, |input, _| input.set_palette(p.ui));
         let panel = div()

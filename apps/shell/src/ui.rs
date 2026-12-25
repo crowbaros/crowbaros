@@ -3,7 +3,7 @@
 //! and icons, and how each of its layers opens.
 
 use crowbar_actions::time_format::{self, TimeFormat};
-use crowbar_theme::typography::TextSize;
+use crowbar_theme::{style::SurfaceStyle, typography::TextSize};
 use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
 use std::borrow::Cow;
 
@@ -29,13 +29,44 @@ pub(crate) fn scroll_thumb(shown: f32, hidden: f32, offset: f32) -> Option<(f32,
     Some(((shown - height) * along, height))
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct Edges {
+    pub(crate) text: TextSize,
+    pub(crate) bar: f32,
+    pub(crate) dock: f32,
+}
+
+impl Edges {
+    pub(crate) fn new(text: TextSize, style: SurfaceStyle) -> Self {
+        Self {
+            text,
+            bar: style.bar_height.into(),
+            dock: style.dock_height().into(),
+        }
+    }
+}
+
+impl From<theme::Palette> for Edges {
+    fn from(p: theme::Palette) -> Self {
+        Self::new(p.text_size(), p.style)
+    }
+}
+
+#[cfg(test)]
+impl From<TextSize> for Edges {
+    fn from(text: TextSize) -> Self {
+        Self::new(text, crowbar_theme::style::StyleSettings::default().resolve())
+    }
+}
+
 /// The strip the bar reserves along the top of a display `width` wide: taller beside larger text,
 /// and as designed on a cramped display.
-pub(crate) fn bar_strip(text: TextSize, width: f32) -> f32 {
+pub(crate) fn bar_strip(edges: impl Into<Edges>, width: f32) -> f32 {
+    let edges = edges.into();
     if width < CRAMPED_DISPLAY_BELOW {
-        BAR_HEIGHT
+        edges.bar
     } else {
-        text.grow(BAR_HEIGHT)
+        edges.text.grow(edges.bar)
     }
 }
 
@@ -53,8 +84,9 @@ pub(crate) fn display_palette(mut p: crate::theme::Palette, width: f32) -> crate
 }
 
 /// The dock's layer, with room above the dock for one line of its label.
-pub(crate) fn dock_layer_height(text: TextSize) -> f32 {
-    DOCK_LAYER_HEIGHT - DOCK_LABEL_LINE + text.grow(DOCK_LABEL_LINE)
+pub(crate) fn dock_layer_height(edges: impl Into<Edges>) -> f32 {
+    let edges = edges.into();
+    DOCK_LAYER_HEIGHT - DOCK_HEIGHT + edges.dock - DOCK_LABEL_LINE + edges.text.grow(DOCK_LABEL_LINE)
 }
 
 /// The layers Fulcrum treats apart from every other layer, by the name each
@@ -117,6 +149,7 @@ pub(crate) struct LayerArea {
     pub(crate) width: f32,
     pub(crate) height: f32,
     bar: f32,
+    dock: f32,
 }
 
 impl LayerArea {
@@ -125,11 +158,13 @@ impl LayerArea {
             width: size.width.into(),
             height: size.height.into(),
             bar: BAR_HEIGHT,
+            dock: DOCK_HEIGHT,
         }
     }
 
-    pub(crate) fn below_bar(mut self, text: TextSize) -> Self {
-        self.bar = bar_strip(text, self.width);
+    pub(crate) fn between(mut self, edges: Edges) -> Self {
+        self.bar = bar_strip(edges, self.width);
+        self.dock = edges.dock;
         self
     }
 
@@ -138,7 +173,7 @@ impl LayerArea {
     }
 
     pub(crate) fn usable_height(self) -> f32 {
-        (self.height - self.bar - DOCK_HEIGHT).max(0.)
+        (self.height - self.bar - self.dock).max(0.)
     }
 
     pub(crate) fn rows(self, fixed: f32, stride: f32, limit: usize) -> usize {
@@ -147,7 +182,7 @@ impl LayerArea {
 
     pub(crate) fn centered_top(self, panel_height: f32) -> f32 {
         let space = self.height - panel_height;
-        ((space + self.bar - DOCK_HEIGHT) / 2.)
+        ((space + self.bar - self.dock) / 2.)
             .clamp(self.bar + 2., (self.bar + 2.).max(56.))
             .min((space - 4.).max(0.))
     }

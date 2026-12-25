@@ -441,14 +441,16 @@ fn sync_with(model: &Entity<Model>, redraw: bool, cx: &mut App) {
         && have.is_some_and(|place| (place.right - layout::right(agent)).abs() < 0.5)
         && window.is_some_and(|w| {
             w.read(cx).is_ok_and(|v| {
-                v.layout.display == display && v.layout.face == palette(model.read(cx), display).interface
+                let p = palette(model.read(cx), display);
+                v.layout.display == display && v.layout.face == p.interface && v.layout.style == p.style
             })
         })
     {
         return;
     }
     let m = model.read(cx);
-    let layout = Layout::fit(m.notifications.shown(), display, palette(m, display).interface, cx);
+    let p = palette(m, display);
+    let layout = Layout::fit(m.notifications.shown(), display, p.interface, p.style, cx);
     let want = layout.place(agent);
     if let (Some(w), Some(place), Some(previous)) = (window, want, have)
         && (place.top - previous.top).abs() < 0.5

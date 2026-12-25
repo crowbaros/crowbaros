@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! Bounded HTTPS reads through Base's `curl`: its place, its command line and
 //! the reader of what it prints. A read takes no personal settings or proxy,
-//! follows no redirect, and ends at its size, its time or its caller's word.
+//! follows no redirect unless its caller knows the answer's digest, and ends
+//! at its size, its time or its caller's word.
 
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use std::{
@@ -11,6 +12,7 @@ use std::{
 };
 
 pub(crate) const PROGRAM_PATH: &str = "/usr/bin/curl";
+const STALLED_SECS: &str = "20";
 
 /// One address to read, and what the read may take.
 #[derive(Clone, Copy)]
@@ -24,6 +26,7 @@ pub(crate) struct Request<'a> {
     pub(crate) connect_secs: u32,
     pub(crate) total_secs: u32,
     pub(crate) ipv4_only: bool,
+    pub(crate) redirects: bool,
 }
 
 /// Why a read gave no body.
@@ -62,6 +65,14 @@ fn curl_command(program: &str, request: Request<'_>) -> Command {
             "%{response_code}",
         ])
         .args(request.ipv4_only.then_some("--ipv4"))
+        .args(
+            request
+                .redirects
+                .then_some(["--location", "--max-redirs", "3", "--proto-redir", "=https"])
+                .into_iter()
+                .flatten(),
+        )
+        .args(["--speed-limit", "256", "--speed-time", STALLED_SECS])
         .args(["--", request.url])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
@@ -70,14 +81,15 @@ fn curl_command(program: &str, request: Request<'_>) -> Command {
 }
 
 /// The body `request` gets from `program`, which is `curl` or a test's
-/// stand-in for it. `check` is asked before the program starts and then every
-/// 50 ms at least, and an error from it ends the read and the program.
+/// stand-in for it. `check` is told how much has come. It is asked before the
+/// program starts and then every 50 ms at least, and an error from it ends the
+/// read and the program.
 pub(crate) fn read_https<E>(
     program: &str,
     request: Request<'_>,
-    mut check: impl FnMut() -> Result<(), E>,
+    mut check: impl FnMut(u64) -> Result<(), E>,
 ) -> Result<Vec<u8>, Failure<E>> {
-    check().map_err(Failure::Stopped)?;
+    check(0).map_err(Failure::Stopped)?;
     let mut child = curl_command(program, request)
         .spawn()
         .map_err(|_| Failure::Unavailable)?;
@@ -100,7 +112,7 @@ pub(crate) fn read_https<E>(
 fn receive<E>(
     mut pipe: impl Read + AsFd,
     limit: u64,
-    mut check: impl FnMut() -> Result<(), E>,
+    mut check: impl FnMut(u64) -> Result<(), E>,
 ) -> Result<Vec<u8>, Failure<E>> {
     const STATUS: usize = 3;
     let timeout = Timespec {
@@ -110,7 +122,7 @@ fn receive<E>(
     let mut body = Vec::new();
     let mut buffer = [0; 32768];
     loop {
-        check().map_err(Failure::Stopped)?;
+        check(body.len() as u64).map_err(Failure::Stopped)?;
         let n = match poll(&mut [PollFd::new(&pipe, PollFlags::IN)], Some(&timeout)) {
             Ok(0) | Err(rustix::io::Errno::INTR) => continue,
             Ok(_) => pipe.read(&mut buffer).map_err(|_| Failure::Unavailable)?,
@@ -131,8 +143,8 @@ fn receive<E>(
             body.truncate(at);
             Ok(body)
         }
-        Some(status) => Err(Failure::Refused(status)),
-        None => Err(Failure::Unavailable),
+        Some(status @ 100..=599) => Err(Failure::Refused(status)),
+        _ => Err(Failure::Unavailable),
     }
 }
 
@@ -148,7 +160,7 @@ mod tests {
             let (reader, mut writer) = std::io::pipe().unwrap();
             writer.write_all(bytes).unwrap();
             drop(writer);
-            receive(reader, 4, || Ok::<_, Infallible>(()))
+            receive(reader, 4, |_| Ok::<_, Infallible>(()))
         };
         assert_eq!(read(b"\0bin200").unwrap(), b"\0bin");
         for (bytes, failure) in [
@@ -158,6 +170,8 @@ mod tests {
             (b"", Failure::Unavailable),
             (b"20", Failure::Unavailable),
             (b"abc", Failure::Unavailable),
+            (b"000", Failure::Unavailable),
+            (b"part000", Failure::Unavailable),
             (b"abcdef200", Failure::TooLong),
         ] {
             assert_eq!(read(bytes).unwrap_err(), failure, "{bytes:?}");
@@ -168,7 +182,7 @@ mod tests {
     fn cancellation_interrupts_a_stalled_response_without_waiting_for_eof() {
         let (reader, _writer) = std::io::pipe().unwrap();
         let mut calls = 0;
-        let interrupted = receive(reader, 4, || {
+        let interrupted = receive(reader, 4, |_| {
             calls += 1;
             if calls == 2 { Err("stopped") } else { Ok(()) }
         });
@@ -186,6 +200,7 @@ mod tests {
             connect_secs: 10,
             total_secs: 30,
             ipv4_only: false,
+            redirects: false,
         };
         let args = |request| {
             curl_command(PROGRAM_PATH, request)
@@ -218,5 +233,12 @@ mod tests {
             })
             .contains(&"--ipv4".to_owned())
         );
+        let followed = args(Request {
+            redirects: true,
+            ..request
+        });
+        for pair in [["--location", "--max-redirs"], ["--proto-redir", "=https"]] {
+            assert!(followed.windows(2).any(|at| at == pair), "{pair:?}");
+        }
     }
 }

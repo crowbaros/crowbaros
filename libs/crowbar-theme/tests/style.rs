@@ -1,60 +1,98 @@
 // SPDX-License-Identifier: MIT
 
-use crowbar_theme::style::{Border, Corners, Density, Shadow, Size, Style, StyleEdits, StyleField, StyleSettings};
+use crowbar_theme::style::{Border, Corners, Density, Size, Style, StyleEdits, StyleField, StyleSettings};
+
+const STYLES: [Style; 4] = [Style::Crowbar, Style::Sharp, Style::Soft, Style::Minimal];
+const DENSITIES: [Density; 3] = [Density::Compact, Density::Comfortable, Density::Spacious];
 
 #[test]
-fn four_styles_keep_their_shape_at_every_density() {
-    for (style, border, radius, shadow) in [
-        (Style::Crowbar, 1, 8, 0),
-        (Style::Sharp, 1, 0, 0),
-        (Style::Soft, 0, 14, 12),
-        (Style::Minimal, 0, 4, 0),
-    ] {
-        for (density, gap, icon, title) in [
-            (Density::Compact, 2, 16, 24),
-            (Density::Comfortable, 4, 20, 28),
-            (Density::Spacious, 6, 24, 32),
-        ] {
-            let metrics = StyleSettings {
+fn four_styles_keep_a_shape_of_their_own_at_every_density() {
+    for density in DENSITIES {
+        let shapes = STYLES.map(|style| {
+            let look = StyleSettings {
                 style,
                 density,
                 ..Default::default()
             }
             .resolve();
-            assert_eq!(
-                (metrics.frame_border, metrics.corners, metrics.shadow),
-                (border, radius, shadow)
-            );
-            assert_eq!(
-                (metrics.gap, metrics.dock_icon, metrics.title_height),
-                (gap, icon, title)
-            );
-        }
+            (look.frame_border, look.corners, look.shadow)
+        });
+        assert_eq!(shapes, [(1, 8, 0), (2, 0, 0), (0, 14, 12), (0, 4, 0)]);
     }
     let default = StyleSettings::default();
     assert_eq!((default.style, default.density), (Style::Crowbar, Density::Comfortable));
-    assert_eq!(default.resolve().bar_height, 24);
 }
 
 #[test]
-fn individual_controls_override_the_starting_style_and_stay_within_the_bar_and_dock() {
+fn density_scales_the_spacing_the_bar_and_the_dock_together() {
+    for style in STYLES {
+        let looks = DENSITIES.map(|density| {
+            let look = StyleSettings {
+                style,
+                density,
+                ..Default::default()
+            }
+            .resolve();
+            [
+                look.gap,
+                look.bar_height,
+                look.dock_icon,
+                look.dock_slot(),
+                look.dock_row(),
+                look.dock_height(),
+            ]
+        });
+        assert_eq!(looks[1], [4, 24, 20, 36, 32, 48]);
+        for pair in looks.windows(2) {
+            assert!(
+                pair[0].iter().zip(pair[1]).all(|(small, large)| *small < large),
+                "{pair:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn fine_tuning_wins_over_the_style_and_the_density_it_starts_from() {
     let mut settings = StyleSettings {
         style: Style::Soft,
         density: Density::Compact,
-        bar_height: Size::Medium,
-        dock_icons: Size::Large,
-        frame_border: Border::Bold,
         corners: Corners::Square,
-        shadow: Shadow::None,
+        frame_border: Border::Bold,
+        bar_and_dock: Size::Large,
     };
-    for style in [Style::Soft, Style::Sharp, Style::Minimal] {
+    for style in STYLES {
         settings.style = style;
-        let metrics = settings.resolve();
-        assert_eq!((metrics.bar_height, metrics.dock_icon, metrics.gap), (22, 24, 2));
-        assert_eq!((metrics.frame_border, metrics.corners, metrics.shadow), (2, 0, 0));
+        let look = settings.resolve();
+        assert_eq!((look.bar_height, look.dock_icon, look.gap), (28, 26, 2));
+        assert_eq!((look.frame_border, look.corners), (2, 0));
     }
-    settings.dock_icons = Size::Inherit;
-    assert_eq!(settings.resolve().dock_icon, 16);
+    settings.bar_and_dock = Size::Inherit;
+    assert_eq!((settings.resolve().bar_height, settings.resolve().dock_icon), (20, 16));
+}
+
+#[test]
+fn every_combination_stays_within_what_the_compositor_draws() {
+    for style in STYLES {
+        for density in DENSITIES {
+            for corners in [Corners::Inherit, Corners::Square, Corners::Rounded, Corners::Soft] {
+                for frame_border in [Border::Inherit, Border::None, Border::Thin, Border::Bold] {
+                    for bar_and_dock in [Size::Inherit, Size::Small, Size::Medium, Size::Large] {
+                        let look = StyleSettings {
+                            style,
+                            density,
+                            corners,
+                            frame_border,
+                            bar_and_dock,
+                        }
+                        .resolve();
+                        assert!(look.frame_border <= 2 && look.corners <= 14 && look.shadow <= 12);
+                        assert!((20..=28).contains(&look.bar_height) && look.dock_height() <= 54);
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[test]
@@ -66,8 +104,8 @@ fn a_style_edit_names_only_known_controls_and_changes_nothing_else() {
         }
         assert!(serde_json::from_value::<StyleEdits>(serde_json::json!({ key: null })).is_err());
     }
-    for key in ["opacity", "effects", "auto_hide"] {
-        assert!(serde_json::from_value::<StyleEdits>(serde_json::json!({ key: "opaque" })).is_err());
+    for key in ["opacity", "effects", "shadow", "bar_height", "dock_icons"] {
+        assert!(serde_json::from_value::<StyleEdits>(serde_json::json!({ key: "medium" })).is_err());
     }
     let edits: StyleEdits = serde_json::from_value(serde_json::json!({"style": "sharp", "corners": "soft"})).unwrap();
     let mut settings = StyleSettings {
@@ -85,8 +123,8 @@ fn a_style_edit_names_only_known_controls_and_changes_nothing_else() {
         }
     );
     assert_eq!(
-        StyleField::ALL.map(|field| field.value(settings))[..2],
-        ["Sharp", "Spacious"]
+        StyleField::ALL.map(|field| field.value(settings))[..3],
+        ["Sharp", "Spacious", "Soft"]
     );
 }
 

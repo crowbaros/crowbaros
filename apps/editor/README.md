@@ -84,18 +84,18 @@ change the file or hold up Save. Each batch reads at most 256 lines or
 in the first 64 KiB and continues at the next line. Markup beyond the
 limit can affect how later lines are understood.
 
-## Text size and weight
+## Text size and fonts
 
 One text size scales the tabs, the tools and the document text together.
 Set it in Quick Settings, or in Studio Settings under
 [Appearance → Style & Text](../studio-settings/README.md#typography).
-Family and weight are still chosen for each font there: the interface font
-draws tabs and tools, and the monospace font draws the document. The open
-editor follows each change. The file stays the same.
+The fonts are chosen there too: the interface font draws tabs and tools, and
+the monospace font draws the document. The open editor follows each change.
+The file stays the same.
 
-| Small, Regular | Large, Bold |
+| Small | Large |
 | --- | --- |
-| ![Small document text beneath a large toolbar](docs/assets/code-small.webp) | ![The same toolbar with larger, bold document text](docs/assets/code-large.webp) |
+| ![Small document text beneath a large toolbar](docs/assets/code-small.webp) | ![The same toolbar with larger document text](docs/assets/code-large.webp) |
 
 ## Build and run on Void
 

@@ -11,6 +11,8 @@ mod tools;
 mod wallpaper;
 
 pub(crate) use style::Section;
+#[cfg(test)]
+pub(crate) use style::{Given, Library, ROWS_DRAWN};
 pub(crate) use tabs::Tab;
 pub(crate) use tools::short_window;
 
@@ -28,8 +30,6 @@ use gpui::{Context, Div, FocusHandle, ScrollHandle, Window, div, prelude::*, px}
 use state::{AppearanceState, Desktop, Entry, Loaded, PictureFile, Step, Written};
 use std::sync::Arc;
 use tools::Tools;
-
-const STYLE_WIDTH: f32 = 1056.;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum WallpaperSection {
@@ -67,7 +67,6 @@ pub(crate) struct AppearancePage {
     style: style::Controls,
     wallpaper: wallpaper::Controls,
     recovery: recovery::Controls,
-    readers: [FocusHandle; 3],
     pub(crate) scroll: ScrollHandle,
 }
 
@@ -138,7 +137,6 @@ impl AppearancePage {
             style: style::Controls::new(bridge, cx),
             wallpaper: wallpaper::Controls::new(cx),
             recovery: recovery::Controls::new(cx),
-            readers: std::array::from_fn(|_| cx.focus_handle()),
             scroll: ScrollHandle::new(),
         }
     }
@@ -178,11 +176,16 @@ impl AppearancePage {
     }
 
     fn go_on(&mut self, cx: &mut Context<Settings>) {
+        self.follow_fonts(cx);
         self.send(cx);
         self.catch_up(cx);
         if self.state.closes() {
             cx.quit();
         }
+    }
+
+    fn follow_fonts(&mut self, cx: &mut Context<Settings>) {
+        self.style.follow_fonts(self.state.preferences().typography, cx);
     }
 
     pub(super) fn send(&mut self, cx: &mut Context<Settings>) {
@@ -227,22 +230,27 @@ impl AppearancePage {
         self.state.close_once_saved()
     }
 
-    pub(crate) fn open_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Settings>) {
-        if self.tabs.current != tab {
+    fn show_tab(&mut self, tab: Tab, cx: &mut Context<Settings>) -> bool {
+        let opens = self.tabs.current != tab;
+        if opens {
             self.tabs.current = tab;
-            self.style.hide_choices();
+            self.style.hide_choices(cx);
             self.scroll.set_offset(gpui::Point::default());
-            if tab == Tab::Style {
-                self.style.check_cursor(cx);
-            }
+        }
+        cx.notify();
+        opens
+    }
+
+    pub(crate) fn open_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Settings>) {
+        if self.show_tab(tab, cx) && tab == Tab::Style {
+            self.style.enter(cx);
         }
         window.focus(self.tabs.focus(), cx);
-        cx.notify();
     }
 
     pub(crate) fn open_section(&mut self, section: Section, window: &mut Window, cx: &mut Context<Settings>) {
-        self.open_tab(Tab::Style, window, cx);
-        self.style.open(section, window, cx);
+        self.show_tab(Tab::Style, cx);
+        self.style.open(section, &self.state.preferences(), window, cx);
     }
 
     pub(crate) fn initial_focus(&self) -> &FocusHandle {
@@ -266,26 +274,11 @@ impl AppearancePage {
             .with_text_size(preferences.text_size)
             .with_icons(preferences.icons)
     }
-
-    fn style_and_text(&self, tools: &Tools<'_, '_>) -> Div {
-        let sections = [Section::Desktop, Section::Typography, Section::Icons];
-        div()
-            .max_w(px(STYLE_WIDTH))
-            .flex()
-            .flex_col()
-            .gap_4()
-            .children(sections.into_iter().zip(&self.readers).map(|(section, reader)| {
-                let image = self.desktop_picture();
-                self.style
-                    .render(section, &self.state, image, (&self.scroll, reader), tools)
-            }))
-            .child(self.style.motion(&self.state, tools))
-    }
 }
 
 impl SettingsPage for AppearancePage {
-    fn on_leave(&mut self, _: &mut Context<Settings>) {
-        self.style.hide_choices();
+    fn on_leave(&mut self, cx: &mut Context<Settings>) {
+        self.style.hide_choices(cx);
     }
 
     fn cancel_escape(&mut self, window: &mut Window, cx: &mut Context<Settings>) -> bool {
@@ -295,14 +288,11 @@ impl SettingsPage for AppearancePage {
         }
     }
 
-    fn close_choices(&mut self, window: &mut Window, cx: &mut Context<Settings>) -> bool {
-        self.style.close_choices(window, cx)
-    }
-
-    fn prepare_render(&mut self, _: Palette, window: &mut Window, _: &FocusHandle, cx: &mut Context<Settings>) {
+    fn prepare_render(&mut self, palette: Palette, window: &mut Window, _: &FocusHandle, cx: &mut Context<Settings>) {
         self.state.drawn();
         self.prepare_themes(self.tabs.current == Tab::Themes, window, cx);
-        self.style.prepare(&self.state, window, cx);
+        self.follow_fonts(cx);
+        self.style.prepare(palette, window, cx);
     }
 
     fn refresh(&mut self, cx: &mut Context<Settings>) -> bool {
@@ -352,12 +342,15 @@ impl SettingsPage for AppearancePage {
         let body = match (self.state.unreadable(), self.tabs.current) {
             (Some(problem), _) => self.recovery.render(problem, &self.state, &tools),
             (None, Tab::Themes) => self.themes(&tools),
-            (None, Tab::Style) => self.style_and_text(&tools),
+            (None, Tab::Style) => {
+                let picture = self.desktop_picture();
+                self.style.page(&self.state, picture, &self.scroll, &tools)
+            }
         };
         div()
             .flex()
             .flex_col()
-            .gap_2()
+            .gap(px(tabs::BELOW))
             .when(!tabs::stays_in_view(window), |d| {
                 d.child(self.tabs.row(&self.state, &tools))
             })

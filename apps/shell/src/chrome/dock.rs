@@ -21,7 +21,7 @@ use crate::{
     launcher,
     model::{LAUNCH_PULSE, Model, activate_app, focus_window, launch_app, move_app},
     theme,
-    ui::{DOCK_HEIGHT, DOCK_LABEL_LINE, dock_layer_height, layer_display_size},
+    ui::{DOCK_LABEL_LINE, dock_layer_height, layer_display_size},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -147,6 +147,7 @@ pub(crate) struct Dock {
     input_region: Option<Bounds<Pixels>>,
     /// The width the dock's layer was last asked to take.
     width: f32,
+    reserved: f32,
     /// Whether the dock has drawn a frame, so the compositor has configured
     /// its layer. A layer resized before then is placed at its first size.
     drawn: bool,
@@ -268,11 +269,12 @@ impl Render for Dock {
         let width = fit.layer_width(display_width);
         let viewport = window.viewport_size();
         if self.input_region.is_some() {
-            self.update_input_region(window);
+            self.update_input_region(window, cx);
         } else if self.drawn {
-            cx.on_next_frame(window, |dock, window, _| dock.update_input_region(window));
+            cx.on_next_frame(window, |dock, window, cx| dock.update_input_region(window, cx));
         }
-        let height = dock_layer_height(p.text_size());
+        let height = dock_layer_height(p);
+        let reserved = f32::from(style.dock_height());
         let changed = (width - self.width).abs() > 0.5;
         let layer = window.bounds().size;
         let needs_resize =
@@ -299,10 +301,14 @@ impl Render for Dock {
                     cx.notify();
                 });
             });
-        } else if needs_resize {
+        } else if needs_resize || (reserved - self.reserved).abs() > 0.5 {
             self.width = width;
+            self.reserved = reserved;
             cx.defer_in(window, move |_, window, _| {
-                window.resize(size(px(width), px(height)));
+                if needs_resize {
+                    window.resize(size(px(width), px(height)));
+                }
+                window.set_exclusive_zone(px(reserved));
             });
         }
         match pulse_redraw_in(pulses.values().copied()) {
@@ -326,7 +332,7 @@ impl Render for Dock {
             .role(Role::Button)
             .aria_label("Applications")
             .w(px(fit.slot))
-            .h(px(32.))
+            .h(px(fit.height()))
             .flex()
             .flex_col()
             .items_center()
@@ -410,7 +416,7 @@ impl Render for Dock {
                     .aria_label(app.name.clone())
                     .when_some(state.description(), StatefulInteractiveElement::aria_description)
                     .w(px(fit.slot))
-                    .h(px(32.))
+                    .h(px(fit.height()))
                     .flex()
                     .flex_col()
                     .items_center()
@@ -471,7 +477,7 @@ impl Render for Dock {
                         .role(Role::Button)
                         .aria_label(format!("Restore {}", entry.spoken()))
                         .w(px(fit.slot))
-                        .h(px(32.))
+                        .h(px(fit.height()))
                         .flex()
                         .flex_col()
                         .items_center()
@@ -523,7 +529,7 @@ impl Render for Dock {
                         .role(Role::Button)
                         .aria_label(format!("{overflow_count} more minimized"))
                         .w(px(fit.count_width()))
-                        .h(px(32.))
+                        .h(px(fit.height()))
                         .flex()
                         .items_center()
                         .justify_center()
@@ -572,7 +578,10 @@ impl Render for Dock {
                 d.child(
                     anchored()
                         .anchor(gpui::Anchor::BottomCenter)
-                        .position(point(viewport.width / 2. + px(label.offset), viewport.height - px(50.)))
+                        .position(point(
+                            viewport.width / 2. + px(label.offset),
+                            viewport.height - px(reserved + 2.),
+                        ))
                         .snap_to_window_with_margin(px(2.))
                         .child(
                             div()
@@ -640,6 +649,7 @@ impl Dock {
         Self {
             model,
             width,
+            reserved: crate::ui::DOCK_HEIGHT,
             hovered: None,
             picker_pointer: None,
             paging: Default::default(),
@@ -649,9 +659,10 @@ impl Dock {
         }
     }
 
-    fn update_input_region(&mut self, window: &Window) {
+    fn update_input_region(&mut self, window: &Window, cx: &App) {
+        let height = f32::from(self.model.read(cx).surface_style().dock_height());
         let viewport = window.viewport_size();
-        let top = (viewport.height - px(DOCK_HEIGHT)).max(px(0.)).ceil();
+        let top = (viewport.height - px(height)).max(px(0.)).ceil();
         let region = Bounds::from_corners(point(px(0.), top), point(viewport.width.ceil(), viewport.height.ceil()));
         if self.input_region != Some(region) {
             self.input_region = Some(region);
