@@ -704,7 +704,7 @@ impl Store {
                     .ok_or("The finished task has no parent.".to_string())
             };
             let mut assignment = read()?;
-            let held = if assignment.1.state == TaskState::Interrupted {
+            let held = if matches!(assignment.1.state, TaskState::Interrupted | TaskState::Stopped) {
                 self.hold_results_for(&assignment.1.id)?
             } else {
                 Vec::new()

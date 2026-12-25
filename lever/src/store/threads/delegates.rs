@@ -171,15 +171,15 @@ impl Store {
             return Ok(None);
         }
         let mut children: Vec<_> = members.into_iter().flatten().collect();
-        let below = self.work_below(&self.attached_tasks(group)?)?.into_iter();
         let mut attached = Vec::new();
         if by_person {
-            let members: Vec<_> = children.iter().map(|child| child.thread.clone()).collect();
-            let mut threads = self.threads_attached_below(&members)?;
-            threads.extend(below.filter_map(|task| Some(task.child?.thread)));
+            let working = self.threads_working_on(group, &children)?;
+            let mut threads = self.threads_attached_below(&working)?;
+            threads.extend(working.into_iter().skip(children.len()));
             attached.extend(threads);
         } else {
-            children.extend(below.filter_map(|task| task.child));
+            let below = self.work_below(&self.attached_tasks(group)?)?;
+            children.extend(below.into_iter().filter_map(|task| task.child));
         }
         Ok(Some(GroupStop {
             parent: parent.into(),
@@ -190,7 +190,7 @@ impl Store {
         }))
     }
 
-    fn attached_tasks(&self, group: &str) -> Result<Vec<String>, String> {
+    pub(super) fn attached_tasks(&self, group: &str) -> Result<Vec<String>, String> {
         self.conn
             .prepare_cached(
                 "SELECT id FROM tasks t WHERE group_id=?1
@@ -231,8 +231,7 @@ impl Store {
                 .map_err(|e| format!("could not stop the group's assignments: {e}"))?;
             self.stop_work_below(&self.attached_tasks(&stop.group)?, stop.by_person)?;
             if stop.by_person {
-                let children: Vec<_> = stop.children.iter().map(|child| child.thread.clone()).collect();
-                self.stop_attached_work(&children)?;
+                self.stop_attached_work(&self.threads_working_on(&stop.group, &stop.children)?)?;
             }
             self.stop_unanswered(giver.as_slice())?;
             self.group_tasks(&stop.parent, &stop.group)

@@ -1,7 +1,7 @@
 use super::branches::{Tree, folder};
 use super::*;
 use crate::observation::Observation;
-use crowbar_protocol::lever::{RecoverTasks, RecoveryAction, RecoveryState, TaskReport};
+use crowbar_protocol::lever::{RecoveryAction, RecoveryState, TaskReport};
 use std::collections::{BTreeSet, VecDeque};
 
 fn close_group(tree: &Tree, giver: &str, task: &str) -> Result<(), String> {
@@ -9,19 +9,14 @@ fn close_group(tree: &Tree, giver: &str, task: &str) -> Result<(), String> {
 }
 
 fn recover(tree: &Tree, giver: &str, task: &str, action: &RecoveryAction) -> Result<(), String> {
-    let request = offered(tree, giver, task, action).ok_or("Nothing is offered.")?;
+    let request = tree.offered(giver, task, action).ok_or("Nothing is offered.")?;
     let plan = tree
         .store
         .recovery_plan(&request, &folder())?
         .ok_or("There is no plan.")?;
     tree.store
-        .recover_assignments(&request, &folder(), &plan, BranchLimits::default(), 31)
+        .recover_assignments(&request, &folder(), &plan, tree.limits.get(), 31)
         .map(drop)
-}
-
-fn offered(tree: &Tree, giver: &str, task: &str, action: &RecoveryAction) -> Option<RecoverTasks> {
-    let tasks = tree.store.group_tasks(giver, &tree.group_of(task)).unwrap();
-    action.request(giver, &tasks)
 }
 
 fn answer(tree: &Tree, thread: &str, answer: &str) {
@@ -266,24 +261,32 @@ fn a_named_stop_of_the_turn_that_gave_the_work_ends_the_task_that_waited() {
 }
 
 #[test]
-fn an_interrupted_child_starts_no_turn_when_its_delegates_end() {
-    for report in [TaskReport::Each, TaskReport::Group] {
+fn a_child_that_broke_off_its_task_starts_no_turn_when_its_delegates_end() {
+    let endings = [(TurnState::Interrupted, "interrupted"), (TurnState::Stopped, "stopped")];
+    let reports = [TaskReport::Each, TaskReport::Group];
+    for (report, (ending, outcome)) in reports
+        .iter()
+        .flat_map(|report| endings.iter().map(move |e| (report, e)))
+    {
         let tree = Tree::new("nested-crashed");
         let task = tree.give("top", &["m"]).remove(0);
-        let given = tree.try_give("m", &["one", "two"], &report).unwrap();
+        let given = tree.try_give("m", &["one", "two"], report).unwrap();
         tree.end("one", &TurnState::Done);
-        tree.end_turn("m", &TurnState::Interrupted);
+        tree.end_turn("m", ending);
         let ended = tree.store.finish_task("m", 1, 21).unwrap().finished().unwrap();
         assert_eq!(ended.held, [tree.group_of(&given[0])]);
-        assert_eq!(tree.state(&task), "interrupted");
+        assert_eq!(tree.state(&task), *outcome);
         assert_eq!(tree.delivery(&given[0]), "held");
-        assert!(offered(&tree, "m", &given[0], &RecoveryAction::ReturnResults {}).is_none());
+        assert!(
+            tree.offered("m", &given[0], &RecoveryAction::ReturnResults {})
+                .is_none()
+        );
         tree.end("two", &TurnState::Done);
-        assert!(tree.deliver("m").is_none(), "{report:?}");
+        assert!(tree.deliver("m").is_none(), "{report:?} {outcome}");
         assert!(close_group(&tree, "m", &given[0]).is_ok());
         assert_eq!(tree.deliver("m"), Some((2, given)));
         answer(&tree, "m", "To the person.");
-        assert_eq!((tree.state(&task).as_str(), tree.child(&task).turn), ("interrupted", 1));
+        assert_eq!((tree.state(&task).as_str(), tree.child(&task).turn), (*outcome, 1));
         tree.close();
     }
 }
@@ -365,7 +368,7 @@ fn an_interrupted_result_turn_is_not_sent_again_as_the_brief() {
     assert_eq!(row.state.as_str(), "interrupted");
     assert_eq!(RecoveryAction::for_task(&row), None);
     assert_eq!(row.recovery.unwrap().state, RecoveryState::Held);
-    assert!(offered(&tree, "top", &task, &RecoveryAction::ReturnResults {}).is_some());
+    assert!(tree.offered("top", &task, &RecoveryAction::ReturnResults {}).is_some());
     tree.close();
 }
 
@@ -404,6 +407,45 @@ fn an_answer_that_follows_a_resumed_assignment_goes_on_by_itself() {
     answer(&tree, "m", "One is done.");
     assert_eq!((tree.child(&tasks[0]).turn, turn), (3, 3));
     assert_eq!(tree.deliver("top"), Some((2, tasks)));
+    tree.close();
+}
+
+fn an_interrupted_delegate_two_levels_down(name: &str) -> (Tree, String) {
+    let mut tree = Tree::new(name);
+    tree.limited = true;
+    tree.give("top", &["a"]);
+    let task = tree.give("a", &["c"]).remove(0);
+    tree.keep_sessions();
+    tree.end("c", &TurnState::Interrupted);
+    (tree, task)
+}
+
+fn again(tree: &Tree, task: &str) -> Result<(), String> {
+    let action = RecoveryAction::for_task(&tree.summary(task)).unwrap();
+    recover(tree, "a", task, &action)
+}
+
+#[test]
+fn an_assignment_goes_on_only_with_a_place_in_the_whole_branch() {
+    let (tree, task) = an_interrupted_delegate_two_levels_down("nested-resume-full");
+    tree.limits.set(BranchLimits { levels: 3, active: 3 });
+    tree.give("top", &["b", "d"]);
+    assert!(again(&tree, &task).is_err());
+    assert_eq!((tree.state(&task).as_str(), tree.child(&task).turn), ("interrupted", 1));
+    tree.end("b", &TurnState::Done);
+    again(&tree, &task).unwrap();
+    assert_eq!((tree.state(&task).as_str(), tree.child(&task).turn), ("working", 2));
+    assert_eq!(tree.store.active_in_branch("top").unwrap().len(), 3);
+    tree.close();
+}
+
+#[test]
+fn an_assignment_goes_on_below_the_last_level_after_the_setting_was_lowered() {
+    let (tree, task) = an_interrupted_delegate_two_levels_down("nested-resume-level");
+    tree.limits.set(BranchLimits { levels: 1, active: 8 });
+    assert!(tree.try_give("a", &["d"], &TaskReport::Each).is_err());
+    again(&tree, &task).unwrap();
+    assert_eq!(tree.state(&task), "working");
     tree.close();
 }
 
@@ -530,6 +572,7 @@ fn a_task_keeps_the_files_of_every_turn_that_worked_on_it() {
 enum Step {
     End,
     Crash,
+    Halt,
     Ends(usize),
     Read(usize),
     FollowUp,
@@ -582,6 +625,7 @@ impl Order {
         let ended = |n: usize| tree.state(&self.given[n]) != "working";
         match step {
             Step::End | Step::Crash => works,
+            Step::Halt => works && self.ended.is_none() && self.answers_task(),
             Step::Ends(1) => !ended(1) && ended(0),
             Step::Ends(n) => !ended(n),
             Step::Read(n) => works && ended(n),
@@ -601,6 +645,13 @@ impl Order {
                 }
                 tree.end_turn("m", &TurnState::Interrupted);
             }
+            Step::Halt => {
+                let assigned = tree.last_turn("m") == tree.child(&self.task).turn;
+                if self.ended.is_none() && self.expected.is_none() && assigned {
+                    self.expected = Some("stopped");
+                }
+                tree.end_turn("m", &TurnState::Stopped);
+            }
             Step::Ends(n) => tree.end_turn(NAMES[n], &TurnState::Done),
             Step::Read(n) => {
                 tree.store
@@ -615,6 +666,7 @@ impl Order {
             }
             Step::Deliver => {
                 if let Some((_, tasks)) = tree.deliver("m") {
+                    assert_eq!(self.ended, None, "{tasks:?} came after the task ended");
                     self.reported.extend(tasks);
                 }
             }
@@ -758,9 +810,10 @@ impl Order {
 }
 
 fn every_order(together: bool, report: &TaskReport) {
-    const STEPS: [Step; 11] = [
+    const STEPS: [Step; 12] = [
         Step::End,
         Step::Crash,
+        Step::Halt,
         Step::Ends(0),
         Step::Ends(1),
         Step::Read(0),

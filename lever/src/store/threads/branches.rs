@@ -249,6 +249,14 @@ impl Store {
             .collect())
     }
 
+    pub(super) fn threads_working_on(&self, group: &str, members: &[TaskChild]) -> Result<Vec<String>, String> {
+        let below = self.work_below(&self.attached_tasks(group)?)?;
+        let members = members.iter().map(|child| child.thread.clone());
+        Ok(members
+            .chain(below.into_iter().filter_map(|task| Some(task.child?.thread)))
+            .collect())
+    }
+
     pub(super) fn threads_attached_below(&self, children: &[String]) -> Result<BTreeSet<String>, String> {
         let children = serde_json::to_string(children).map_err(|e| e.to_string())?;
         self.conn
@@ -332,7 +340,7 @@ impl Store {
                  WHERE within_task=?1 AND delivery IN ('collecting','ready','held') RETURNING id",
             )
             .and_then(|mut q| q.query_map([task], |row| row.get(0))?.collect())
-            .map_err(|e| format!("could not hold the results of the interrupted assignment: {e}"))
+            .map_err(|e| format!("could not hold the results of an assignment that broke off: {e}"))
     }
 
     pub(super) fn waits_for_delegates(&self, thread: &str, turn: u64) -> Result<bool, String> {
