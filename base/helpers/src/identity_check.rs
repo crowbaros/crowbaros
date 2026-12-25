@@ -259,6 +259,10 @@ mod tests {
         }
     }
 
+    fn program(pid: u32) -> Metadata {
+        std::fs::metadata(format!("/proc/{pid}/exe")).unwrap()
+    }
+
     impl Rig {
         fn new() -> Self {
             let dir = tempfile::TempDir::new().unwrap();
@@ -267,6 +271,9 @@ mod tests {
                 .stdout(Stdio::null())
                 .spawn()
                 .unwrap();
+            while program(child.id()).ino() == program(std::process::id()).ino() {
+                std::thread::yield_now();
+            }
             let pauses = Arc::new(AtomicUsize::new(0));
             let paused = pauses.clone();
             let stored = crypt::hash(PASSWORD.as_bytes());
@@ -453,37 +460,47 @@ mod tests {
         }
     }
 
-    #[test]
-    fn over_the_socket_only_the_identity_service_is_heard() {
-        let mut rig = Rig::new();
+    fn ask_over_the_socket(rig: &mut Rig, identity_uid: u32) -> Option<Value> {
         let path = rig.dir.path().join("identity");
         let listener = UnixListener::bind(&path).unwrap();
-        for (identity_uid, answers) in [(sys::uid(), "passed"), (sys::uid() + 1, "refused")] {
-            let fulcrum = (answers == "passed").then(|| rig.compositor(vec![typed(PASSWORD), passed()]));
-            let request = rig.request();
-            let path = path.clone();
-            let service = std::thread::spawn(move || {
-                let mut stream = UnixStream::connect(path).unwrap();
-                line::write_json_line(&mut stream, &request).ok()?;
-                let mut reply = String::new();
-                stream.read_to_string(&mut reply).ok()?;
-                Some(serde_json::from_str::<Value>(&reply).unwrap())
-            });
-            rig.checks.serve_one(&listener, identity_uid);
-            if let Some(reply) = service.join().unwrap() {
-                assert_eq!(reply, json!({ "answer": answers }));
-            }
-            if let Some(fulcrum) = fulcrum {
-                fulcrum.join().unwrap();
-            }
+        let request = rig.request();
+        let service = std::thread::spawn(move || {
+            let mut stream = UnixStream::connect(path).unwrap();
+            line::write_json_line(&mut stream, &request).ok()?;
+            let mut reply = String::new();
+            stream.read_to_string(&mut reply).ok()?;
+            Some(serde_json::from_str(&reply).unwrap())
+        });
+        rig.checks.serve_one(&listener, identity_uid);
+        service.join().unwrap()
+    }
+
+    #[test]
+    fn over_the_socket_the_identity_service_is_answered() {
+        let mut rig = Rig::new();
+        let fulcrum = rig.compositor(vec![typed(PASSWORD), passed()]);
+        assert_eq!(
+            ask_over_the_socket(&mut rig, sys::uid()),
+            Some(json!({ "answer": "passed" }))
+        );
+        fulcrum.join().unwrap();
+    }
+
+    #[test]
+    fn over_the_socket_no_other_account_has_the_person_asked() {
+        let mut rig = Rig::new();
+        let compositor = UnixListener::bind(rig.dir.path().join("compositor")).unwrap();
+        compositor.set_nonblocking(true).unwrap();
+        if let Some(reply) = ask_over_the_socket(&mut rig, sys::uid() + 1) {
+            assert_eq!(reply, json!({ "answer": "refused" }));
         }
+        assert!(compositor.accept().is_err(), "the compositor was asked");
     }
 
     #[test]
     fn only_a_process_that_runs_the_installed_program_is_heard() {
         let mut rig = Rig::new();
         let pid = rig.child.id();
-        let program = |pid: u32| std::fs::metadata(format!("/proc/{pid}/exe")).unwrap();
         let (its_own, another) = (program(pid), program(std::process::id()));
         assert!(process_running(pid, &its_own).is_ok());
         assert_eq!(process_running(pid, &another).unwrap_err(), "another program asked");
