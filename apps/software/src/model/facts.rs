@@ -34,6 +34,16 @@ impl Details {
             Self::Package(_) => None,
         }
     }
+
+    /// Takes a setup that was not done as done until it is read again, since
+    /// the job that was at it has ended.
+    pub fn forget_what_was_left(&mut self) {
+        if let Self::App(app) = self
+            && let Some(setup) = &mut app.setup
+        {
+            setup.unfinished = false;
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

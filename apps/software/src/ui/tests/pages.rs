@@ -715,3 +715,48 @@ fn a_package_installed_from_the_search_hands_the_keyboard_to_its_new_row(cx: &mu
         assert_eq!(page.focused(), focused);
     }
 }
+
+#[gpui::test]
+fn a_setup_that_was_under_way_is_not_said_to_be_left_once_its_job_went_well(cx: &mut TestAppContext) {
+    use crowbaros_software::model::page::page as page_of;
+    let id = app("tailscale");
+    let mut page = shown(Opening::At(Route::Item(id.clone())), cx);
+    let installing = JobView {
+        item: id.clone(),
+        name: "Tailscale".into(),
+        ..sample::installing()
+    };
+    page.job(Some(installing.clone()));
+    let told = |unfinished: bool| {
+        let Some(Details::App(mut app)) = sample::details(&id) else {
+            panic!("an app of the catalog");
+        };
+        app.installed = true;
+        app.setup.as_mut().unwrap().unfinished = unfinished;
+        Ok(Details::App(app))
+    };
+    let offers_to_finish = |page: &mut Shown<'_>| {
+        page.app.update_in(page.win, |app, _, _| {
+            let item = app.shelf.item(&id).unwrap();
+            let panels = page_of(&item, &app.opened.details, &app.shelf).panels;
+            panels.iter().any(|panel| panel.title.contains("fully set up"))
+        })
+    };
+    for unfinished in [false, true] {
+        page.job(Some(installing.clone()));
+        page.machine.say(id.clone(), told(true));
+        let there = catalog_with(|apps| apps.iter_mut().find(|app| app.id == id).unwrap().state = State::Installed);
+        page.reads(Part::Catalog, there);
+        page.machine.say(id.clone(), told(unfinished));
+        let how = if unfinished { How::Failed } else { How::Done };
+        let reading = Reading::Job {
+            app: Some(ended(installing.clone(), how, None)),
+            updating: None,
+        };
+        page.machine.set(Part::Job, reading.clone());
+        page.app.update_in(page.win, |app, w, cx| app.take(reading, w, cx));
+        assert!(!offers_to_finish(&mut page), "before the app is read again");
+        page.win.run_until_parked();
+        assert_eq!(offers_to_finish(&mut page), unfinished);
+    }
+}

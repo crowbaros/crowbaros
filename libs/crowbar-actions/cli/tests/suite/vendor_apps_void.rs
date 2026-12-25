@@ -492,6 +492,19 @@ fn a_void_app_whose_recipe_is_now_for_another_kind_is_shown_and_removed_as_the_v
         assert_eq!(with_system["results"][0]["status"], "with_system");
         assert_eq!(asked(&told), [""; 0]);
 
+        void.app("mesh", "packages = [\"mesh\", \"tailscale\"]\n");
+        void.has("mesh");
+        let needed = void.refused(&["vendor-apps", "remove", "tailscale"]);
+        assert!(needed.contains("Tailscale can't be removed"), "{needed}");
+        let removal = JobRequest::Remove {
+            name: "tailscale".into(),
+            trash: false,
+        };
+        assert!(start(&void.machine, &removal).wait().is_ok());
+        assert_eq!(job(&void.machine).0.title, "Tailscale");
+        void.json(&["vendor-apps", "remove", "mesh"]);
+        asked(&told);
+
         let removed = void.json(&["vendor-apps", "remove", "tailscale"]);
         assert_eq!(
             asked(&told),

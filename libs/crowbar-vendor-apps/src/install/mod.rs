@@ -311,6 +311,10 @@ pub(super) fn run_before_removal(cx: &Context, name: &str, record: &Record, out:
 }
 
 pub(crate) fn label(cx: &Context, name: &str) -> String {
+    let has_no_record = !cx.home.machine().install_record(name).is_file();
+    if let Some(entry) = has_no_record.then(|| installed::void_app(cx, name)).flatten() {
+        return vendor_apps::label(&entry.app.name, name, true);
+    }
     match cx.places.find(name) {
         Ok(Some(found)) => vendor_apps::label(&found.entry.app.name, name, !found.mine),
         _ => vendor_apps::label(&App::named_for(name).name, name, false),
