@@ -1196,7 +1196,7 @@ fn a_recipe_of_the_person_s_own_adds_void_packages_and_runs_no_command_as_root()
 
 fn app() -> impl Strategy<Value = App> {
     let line = "[!-~é“](.{0,20}[!-~é”])?".prop_filter("nothing unseen", |text| {
-        !text.chars().any(crowbar_ipc::root_helper::unseen) && text.trim() == text
+        !text.chars().any(crowbar_ipc::root_helper::misleads) && text.trim() == text
     });
     (
         line.clone()
