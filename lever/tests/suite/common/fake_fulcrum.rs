@@ -54,6 +54,7 @@ pub(crate) struct FakeFulcrumState {
     /// The `version` Lever's manager connection was last told.
     pub manager_told_version: u64,
     manager_refreshes: usize,
+    pub manager_connections: usize,
     thread_socket_refusal: Option<&'static str>,
     /// When true, a thread socket's accept queue is full before Lever is told
     /// the socket's path, so Lever's first connection to it finds no room.
@@ -128,6 +129,7 @@ impl FakeFulcrum {
             while !state_bg.lock().unwrap().stop {
                 match listener.accept() {
                     Ok((stream, _)) => {
+                        state_bg.lock().unwrap().manager_connections += 1;
                         let st = Arc::clone(&state_bg);
                         let tdir = thread_dir.clone();
                         workers.push(std::thread::spawn(move || serve_manager_conn(stream, tdir, st)));
