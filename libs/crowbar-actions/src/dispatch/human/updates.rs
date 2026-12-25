@@ -3,7 +3,7 @@
 use crate::describe::ActionId;
 use crate::job::{JobState, StepName, StepState};
 use crate::software::updates::{
-    FailedKind, UpdateOutcome, UpdateReport, UpdateResult, Updated, UpdatedKind, UpdatesFound,
+    FailedKind, UpdateOutcome, UpdateReport, UpdateResult, Updated, UpdatedKind, UpdatesFound, listed,
 };
 use crate::vendor_apps::VendorAppCheckStatus;
 use crowbar_ipc::root_helper::RestartReason;
@@ -107,7 +107,11 @@ fn report(report: &UpdateReport) -> String {
         .and_then(|notes| notes.snapshot.as_ref())
         .map_or_default(|label| format!(" Go back to before it with: crowbar snapshots restore {label}"));
     match report.state {
-        JobState::Cancelled => "The last update was cancelled. Nothing was updated.".to_string(),
+        JobState::Cancelled => ["The last update was cancelled. Nothing was updated.".to_string()]
+            .into_iter()
+            .chain(restart(job.restart_on_offer()))
+            .collect::<Vec<_>>()
+            .join("\n"),
         JobState::Interrupted => format!("The last update stopped partway. Run it again to finish it.{back}"),
         _ => {
             let running: Vec<_> = job
@@ -115,7 +119,7 @@ fn report(report: &UpdateReport) -> String {
                 .iter()
                 .filter(|step| step.state == StepState::Running)
                 .map(|step| match step.done.zip(step.total).filter(|(_, total)| *total > 0) {
-                    Some((done, total)) => format!("{}, {} %", step_words(step.step), done * 100 / total),
+                    Some((done, total)) => format!("{}, {} %", step_words(step.step), done.saturating_mul(100) / total),
                     None => step_words(step.step).to_string(),
                 })
                 .collect();
@@ -135,6 +139,18 @@ fn counted(updated: &[Updated], kind: UpdatedKind, one: &str, more: &str) -> Opt
         1 => Some(format!("1 {one}")),
         count => Some(format!("{count} {more}")),
     }
+}
+
+fn restart(reasons: &[RestartReason]) -> Option<String> {
+    let what: Vec<_> = reasons
+        .iter()
+        .map(|reason| match reason {
+            RestartReason::Kernel => "the new kernel",
+            RestartReason::GraphicsDriver => "the new graphics driver",
+            RestartReason::CoreLibrary => "the new C library",
+        })
+        .collect();
+    (!what.is_empty()).then(|| format!("Restart to use {}: crowbar power restart", listed(&what)))
 }
 
 fn finished(result: &UpdateResult, snapshot: Option<&str>) -> String {
@@ -183,18 +199,7 @@ fn finished(result: &UpdateResult, snapshot: Option<&str>) -> String {
             .iter()
             .map(|app| format!("Close and open {app} again to use its new version.")),
     );
-    if !result.restart.is_empty() {
-        let what: Vec<_> = result
-            .restart
-            .iter()
-            .map(|reason| match reason {
-                RestartReason::Kernel => "the new kernel",
-                RestartReason::GraphicsDriver => "the new graphics driver",
-                RestartReason::CoreLibrary => "the new C library",
-            })
-            .collect();
-        lines.push(format!("Restart to use {}: crowbar power restart", what.join(" and ")));
-    }
+    lines.extend(restart(&result.restart));
     if let Some(label) = snapshot {
         lines.push(format!(
             "Go back to before this update with: crowbar snapshots restore {label}"

@@ -10,6 +10,7 @@ use crowbar_ipc::root_helper::{
 use serde_json::{Value, json};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
+use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
@@ -259,7 +260,7 @@ fn a_whole_update_names_the_apps_that_fail_and_brings_the_rest_up_to_date() {
                 RootReply::Ok {
                     result: json!({
                         "snapshot": LABEL, "removed_snapshots": [], "system": {"ok": true},
-                        "apps": [{"name": "needy", "ok": true}], "restart": ["graphics_driver"]
+                        "apps": [{"name": "needy", "ok": true}], "restart": ["kernel", "graphics_driver", "core_library"]
                     }),
                 },
             ],
@@ -303,7 +304,7 @@ fn a_whole_update_names_the_apps_that_fail_and_brings_the_rest_up_to_date() {
             .unwrap()
             .contains("does not match its SHA-256")
     );
-    assert_eq!(result["restart"], json!(["graphics_driver"]));
+    assert_eq!(result["restart"], json!(["kernel", "graphics_driver", "core_library"]));
     assert_eq!(report["job"]["update"]["snapshot"], LABEL);
     assert_eq!(machine.version("good"), "good 2.0");
     assert_eq!(machine.version("needy"), "needy 2.0");
@@ -315,6 +316,10 @@ fn a_whole_update_names_the_apps_that_fail_and_brings_the_rest_up_to_date() {
     let told = String::from_utf8(told.stdout).unwrap();
     assert!(told.contains("Updated 2 apps and 2 Void packages."), "{told}");
     assert!(told.contains("Not updated: Broken:"), "{told}");
+    assert!(
+        told.contains("Restart to use the new kernel, the new graphics driver and the new C library:"),
+        "{told}"
+    );
     assert!(told.contains("Needy (needy)  1.0 -> v2.0"), "{told}");
     assert!(
         told.contains("crowbar snapshots restore update-20261225-150500"),
@@ -328,6 +333,59 @@ fn a_whole_update_names_the_apps_that_fail_and_brings_the_rest_up_to_date() {
         })
         .count();
     assert_eq!(left, 0);
+}
+
+fn vendor_that_answers_nobody_until_all_have_asked(askers: usize) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        let mut waiting = Vec::new();
+        for stream in listener.incoming() {
+            waiting.push(stream.unwrap());
+            if waiting.len() == askers {
+                for mut stream in waiting.drain(..) {
+                    let _ = stream.write_all(b"HTTP/1.1 503 Busy\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                }
+            }
+        }
+    });
+    base
+}
+
+#[test]
+fn vendors_that_are_slow_to_answer_are_waited_for_side_by_side() {
+    let machine = Machine::new();
+    for name in ["good", "slow", "slower"] {
+        machine.install(name);
+        machine.publish(name, "2.0");
+    }
+    machine.installed("ii mesa-2_1 Drawing\n");
+    let slow = vendor_that_answers_nobody_until_all_have_asked(2);
+    for name in ["slow", "slower"] {
+        let recipe = machine.dir.0.join(format!("shipped/{name}.toml"));
+        let text = fs::read_to_string(&recipe).unwrap();
+        fs::write(&recipe, text.replace(&machine.vendor.base(), &slow)).unwrap();
+    }
+    let began = Instant::now();
+    let found = machine.json(&["software", "check", "--json"]);
+    let states: Vec<_> = found["apps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|app| (app["name"].as_str().unwrap(), app["status"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        states,
+        [
+            ("good", "available"),
+            ("slow", "unreachable"),
+            ("slower", "unreachable")
+        ]
+    );
+    let report = machine.json(&["software", "update-everything", "--json"]);
+    assert_eq!(report["job"]["result"]["updated"][0]["name"], "good");
+    assert_eq!(report["job"]["result"]["failed"].as_array().unwrap().len(), 2);
+    assert!(began.elapsed() < Duration::from_secs(30), "{:?}", began.elapsed());
 }
 
 struct JobOf {

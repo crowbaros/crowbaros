@@ -4,7 +4,8 @@ use crate::diagnostic;
 use chrono::{DateTime, Local};
 use crowbar_actions::job::{Step, StepName, StepState};
 use crowbar_actions::software::updates::{
-    FailedKind, NoSnapshot, NoSnapshotReason, NotUpdated, UpdateSource, UpdatesFound,
+    FailedKind, NoSnapshot, NoSnapshotReason, NotUpdated, RestartReason, UpdateOutcome, UpdateResult, UpdateSource,
+    UpdatesFound, listed,
 };
 use crowbar_actions::time_format::clock;
 use crowbar_actions::vendor_apps::VendorAppCheckStatus;
@@ -34,12 +35,49 @@ pub(super) fn day_and_time(at: u64, cx: &gpui::App) -> String {
     }
 }
 
-pub(super) fn counted(count: usize, one: &str, more: &str) -> String {
+fn updates(count: usize) -> String {
     if count == 1 {
-        format!("1 {one}")
+        "1 update".into()
     } else {
-        format!("{count} {more}")
+        format!("{count} updates")
     }
+}
+
+pub(super) fn result_words(result: &UpdateResult, cx: &gpui::App) -> String {
+    let (done, failed) = (result.updated.len(), result.failed.len());
+    let at = time(result.finished_at, cx);
+    match (done, failed) {
+        (0, 0) if result.outcome == UpdateOutcome::NothingToDo => format!("Everything was up to date at {at}"),
+        (0, 0) => format!("The update ended at {at} and changed nothing"),
+        (0, _) => format!("Tried at {at}"),
+        (_, 0) => format!("{} at {at}", updates(done)),
+        _ => format!("{done} of {} done at {at}", done + failed),
+    }
+}
+
+pub(super) fn snapshot_words(changed: Option<Option<usize>>) -> String {
+    match changed {
+        Some(None) => "Before an update that stopped partway".into(),
+        Some(Some(0)) => "Before an update that changed nothing".into(),
+        Some(Some(changed)) => format!("Before {}", updates(changed)),
+        None => "Before an update".into(),
+    }
+}
+
+pub(super) fn restart_words(reasons: &[RestartReason]) -> String {
+    let what: Vec<_> = reasons
+        .iter()
+        .map(|reason| match reason {
+            RestartReason::Kernel => "Linux kernel",
+            RestartReason::GraphicsDriver => "graphics driver",
+            RestartReason::CoreLibrary => "system library",
+        })
+        .collect();
+    format!(
+        "The new {} {} with the next restart. Save your work first.",
+        listed(&what),
+        if what.len() == 1 { "starts" } else { "start" }
+    )
 }
 
 pub(super) fn from_to(from: Option<&str>, to: Option<&str>) -> String {

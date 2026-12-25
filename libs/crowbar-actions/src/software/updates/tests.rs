@@ -62,6 +62,7 @@ enum Goes {
     FailsToDownload,
     FailsToGoInPlace,
     StaysOpen,
+    WasInstalledAgain,
     NeverArrives,
 }
 
@@ -71,6 +72,7 @@ struct Vendors {
     missed: Vec<VendorAppCheckItem>,
     checked: Vec<VendorAppCheckItem>,
     unreadable: bool,
+    download: u64,
     did: Arc<Mutex<Vec<String>>>,
 }
 
@@ -139,7 +141,7 @@ impl VendorAppsPort for Vendors {
                 label: titled(name),
                 from: Some("1".into()),
                 release: "v2".into(),
-                download: Some(500),
+                download: Some(self.download),
                 packages: packages.iter().map(ToString::to_string).collect(),
             })
             .collect();
@@ -186,13 +188,17 @@ impl PlannedUpdates for Plan {
         Ok(PutInPlace {
             item: VendorAppUpdateItem {
                 name: name.to_string(),
-                status: "updated".into(),
+                status: match goes {
+                    Goes::WasInstalledAgain => "skipped",
+                    _ => "updated",
+                }
+                .into(),
                 release: Some("v2".into()),
                 version: Some("2".into()),
                 message: None,
                 root_acts_ran: 0,
             },
-            still_running: if *goes == Goes::StaysOpen {
+            still_running: if [Goes::StaysOpen, Goes::WasInstalledAgain].contains(goes) {
                 vec![VendorAppProcess {
                     pid: 7,
                     command: name.to_string(),
@@ -207,6 +213,7 @@ impl PlannedUpdates for Plan {
 enum Says {
     Word(RootReply),
     WaitFor(fn(&Job<UpdateResult>) -> bool),
+    PutsAFolderInTheWay,
     HangUp,
 }
 
@@ -285,7 +292,10 @@ impl Rig {
         Self {
             dir,
             jobs,
-            vendors: Vendors::default(),
+            vendors: Vendors {
+                download: 500,
+                ..Vendors::default()
+            },
             pending: Ok(vec![package("mesa", Some("1_1"), "2_1")]),
             installed: Mutex::new(VecDeque::from([
                 versions(&[("mesa", "1_1"), ("nano", "9_1")]),
@@ -335,6 +345,21 @@ impl Rig {
         (report, asked.into_inner().unwrap())
     }
 
+    fn call_off_the_next(&self) {
+        let machine = Machine {
+            jobs: &self.jobs,
+            root_helper_socket: self.dir.path(),
+            vendor_apps: &self.vendors,
+            pending: &|| Ok(Vec::new()),
+            installed: &|| Ok(HashMap::new()),
+            free: &|| None,
+        };
+        drop(machine.begin(self.jobs.hold().unwrap(), false).unwrap());
+        while UpdateReport::read(&self.jobs).unwrap().state.is_under_way() {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
     fn be_the_root_helper(
         &self,
         listener: &UnixListener,
@@ -364,6 +389,11 @@ impl Rig {
                 match said {
                     Says::Word(word) => framed.write_frame_before(&word, soon).unwrap(),
                     Says::HangUp => break,
+                    Says::PutsAFolderInTheWay => {
+                        let file = self.jobs.folder().join("update.json");
+                        std::fs::rename(&file, self.dir.path().join("aside")).unwrap();
+                        std::fs::create_dir(&file).unwrap();
+                    }
                     Says::WaitFor(is_so) => {
                         while !UpdateReport::read(&self.jobs).unwrap().job.as_ref().is_some_and(is_so) {
                             assert!(Instant::now() < soon, "the file does not say so before the next word");
@@ -411,26 +441,159 @@ fn the_update_asked(asked: &[RootRequest]) -> UpdateRequest {
     serde_json::from_value(args.clone()).unwrap()
 }
 
+fn were_ready(jobs: &Jobs, packages: &[&str], apps: &[&str]) {
+    let found = UpdatesFound {
+        checked_at: 5,
+        packages: Some(packages.iter().map(|name| package(name, Some("1_1"), "2_1")).collect()),
+        apps: apps
+            .iter()
+            .map(|name| item(name, VendorAppCheckStatus::Available))
+            .collect(),
+        problems: Vec::new(),
+    };
+    ReadyUpdates::found(jobs, &found).unwrap();
+}
+
+fn waits(jobs: &Jobs) -> Vec<String> {
+    let ready = ReadyUpdates::read(jobs);
+    let packages = ready.packages.into_iter().map(|package| package.name);
+    packages.chain(ready.apps.into_iter().map(|app| app.name)).collect()
+}
+
+#[test]
+fn what_was_updated_another_way_waits_no_more_once_an_update_finds_nothing() {
+    let unreachable = || Err(ActionError::unavailable("no mirror"));
+    let zoom = || vec![("zoom", Goes::FailsToDownload, vec![])];
+    let away = || vec![item("away", VendorAppCheckStatus::Unreachable)];
+    for (pending, unreadable, apps, missed, left) in [
+        (Ok(Vec::new()), false, Vec::new(), Vec::new(), &[][..]),
+        (Ok(Vec::new()), false, Vec::new(), away(), &["away"]),
+        (Ok(Vec::new()), true, Vec::new(), Vec::new(), &["zoom", "away"]),
+        (unreachable(), false, zoom(), Vec::new(), &["nano", "zoom"]),
+        (unreachable(), true, Vec::new(), Vec::new(), &["nano", "zoom", "away"]),
+    ] {
+        let mut rig = Rig::new();
+        were_ready(&rig.jobs, &["nano"], &["zoom", "away"]);
+        rig.installed = Mutex::new(VecDeque::from([versions(&[("nano", "1_1")])]));
+        rig.pending = pending;
+        rig.vendors.unreadable = unreadable;
+        rig.vendors.apps = apps;
+        rig.vendors.missed = missed;
+        let _ = rig.update(false);
+        assert_eq!(waits(&rig.jobs), left);
+    }
+}
+
+#[test]
+fn an_app_updated_by_itself_waits_no_more_though_no_update_of_everything_ever_ran() {
+    let rig = Rig::new();
+    were_ready(&rig.jobs, &["nano"], &["zoom", "codex"]);
+    let updated = VendorAppUpdateItem {
+        name: "zoom".into(),
+        status: "updated".into(),
+        release: Some("v2".into()),
+        version: Some("2".into()),
+        message: None,
+        root_acts_ran: 0,
+    };
+    updated_since(&rig.jobs, None, &updated).unwrap();
+    assert_eq!(waits(&rig.jobs), ["nano", "codex"]);
+    assert_eq!(UpdateReport::read(&rig.jobs).unwrap().state, JobState::None);
+}
+
+#[test]
+fn an_app_that_was_installed_again_is_left_as_it_is_and_named_nowhere() {
+    let mut rig = Rig::new();
+    rig.pending = Ok(Vec::new());
+    rig.vendors.apps = vec![("zoom", Goes::WasInstalledAgain, vec![])];
+    let report = rig.update(false).0.unwrap();
+    let result = report.result().unwrap();
+    assert!(result.reopen.is_empty(), "{:?}", result.reopen);
+    assert!(
+        result
+            .updated
+            .iter()
+            .all(|updated| updated.kind == UpdatedKind::Package)
+    );
+    assert!(result.failed.is_empty());
+    assert!(waits(&rig.jobs).is_empty());
+}
+
+#[test]
+fn an_update_whose_result_cannot_be_written_still_answers_with_it() {
+    let mut rig = Rig::new();
+    let answer = rig.says.pop().unwrap();
+    rig.says.extend([Says::PutsAFolderInTheWay, answer]);
+    let report = rig.update(false).0.unwrap();
+    assert_eq!(report.state, JobState::Finished);
+    assert_eq!(report.result().unwrap().outcome, UpdateOutcome::Updated);
+    let job = report.job.unwrap();
+    assert_eq!(job.update.unwrap().snapshot.as_deref(), Some(LABEL));
+    assert!(
+        rig.jobs
+            .log(JobKind::Update)
+            .contains("How this went could not be kept.")
+    );
+}
+
+#[test]
+fn a_size_no_disk_holds_is_too_large_and_never_small() {
+    for (download, size, app) in [(u64::MAX, u64::MAX, 1), (1, u64::MAX, 1), (1, 1, u64::MAX / 2 + 1)] {
+        let mut rig = Rig::new();
+        rig.pending = Ok(vec![PendingPackage {
+            download,
+            size,
+            ..package("mesa", Some("1_1"), "2_1")
+        }]);
+        rig.vendors.apps = vec![("zoom", Goes::Well, vec![])];
+        rig.vendors.download = app;
+        let (report, asked) = rig.update(false);
+        assert!(report.unwrap_err().message.contains("almost full"));
+        assert!(asked.iter().all(is_a_look_at_snapshots));
+    }
+}
+
+#[test]
+fn an_ask_taken_back_is_told_from_a_look_that_took_too_long() {
+    let rig = Rig::new();
+    let steps = vec![StepName::Look, StepName::Ask];
+    let new = job::NewJob {
+        request: job::JobRequest::UpdateEverything {
+            without_snapshot: false,
+        },
+        title: "Update everything".into(),
+        steps,
+        update: None,
+    };
+    let writer = rig
+        .jobs
+        .hold()
+        .unwrap()
+        .begin::<UpdateResult>(JobKind::Update, new)
+        .unwrap();
+    writer.begin_step(StepName::Look);
+    let looked = taken_back(&rig.jobs, &writer.id());
+    assert!(
+        looked.message.starts_with("Looking for updates took too long"),
+        "{looked}"
+    );
+    writer.end_step(StepName::Look, StepState::Done);
+    writer.begin_step(StepName::Ask);
+    let asked = taken_back(&rig.jobs, &writer.id());
+    assert!(asked.message.starts_with("Nobody answered the ask in time"), "{asked}");
+    assert_eq!([looked.kind, asked.kind], [ErrorKind::Unavailable; 2]);
+}
+
 #[test]
 fn an_update_is_one_ask_for_packages_and_apps_and_says_what_changed() {
     let mut rig = Rig::new();
     rig.vendors.apps = vec![("spotify", Goes::Well, vec!["nss"]), ("zoom", Goes::StaysOpen, vec![])];
-    ReadyUpdates::found(
-        &rig.jobs,
-        &UpdatesFound {
-            checked_at: 5,
-            packages: Some(vec![
-                package("mesa", Some("1_1"), "2_1"),
-                package("nano", Some("9_1"), "9_2"),
-            ]),
-            apps: vec![
-                item("spotify", VendorAppCheckStatus::Available),
-                item("late", VendorAppCheckStatus::Available),
-            ],
-            problems: Vec::new(),
-        },
-    )
-    .unwrap();
+    rig.vendors.missed = vec![item("late", VendorAppCheckStatus::Unreachable)];
+    rig.pending = Ok(vec![
+        package("mesa", Some("1_1"), "2_1"),
+        package("nano", Some("9_1"), "9_2"),
+    ]);
+    were_ready(&rig.jobs, &["gone"], &["spotify", "late", "settled"]);
     let (report, asked) = rig.update(false);
     let report = report.unwrap();
     assert_eq!(report.state, JobState::Finished);
@@ -460,7 +623,7 @@ fn an_update_is_one_ask_for_packages_and_apps_and_says_what_changed() {
             ("mesa", Some("1_1"), "2_1"),
         ]
     );
-    assert!(result.failed.is_empty());
+    assert_eq!(result.failed.len(), 1);
     assert_eq!(result.reopen, [titled("zoom")]);
     let job = report.job.unwrap();
     assert!(!job.can_stop);
@@ -471,7 +634,7 @@ fn an_update_is_one_ask_for_packages_and_apps_and_says_what_changed() {
         rig.states()
     );
     let download = job.steps.iter().find(|step| step.step == StepName::Download).unwrap();
-    assert_eq!((download.done, download.total), (Some(2000), Some(2000)));
+    assert_eq!((download.done, download.total), (Some(3000), Some(3000)));
 
     let ready = ReadyUpdates::read(&rig.jobs);
     assert_eq!(ready.packages, [package("nano", Some("9_1"), "9_2")]);
@@ -854,11 +1017,11 @@ fn an_app_updated_by_itself_leaves_the_failures_and_the_rest_of_the_result_stays
         message: None,
         root_acts_ran: 0,
     };
-    updated_since(&rig.jobs, "another-1", &updated("stuck")).unwrap();
-    updated_since(&rig.jobs, &id, &updated("mesa")).unwrap();
+    updated_since(&rig.jobs, Some("another-1"), &updated("stuck")).unwrap();
+    updated_since(&rig.jobs, Some(&id), &updated("mesa")).unwrap();
     assert_eq!(UpdateReport::read(&rig.jobs).unwrap(), before);
 
-    updated_since(&rig.jobs, &id, &updated("broken")).unwrap();
+    updated_since(&rig.jobs, Some(&id), &updated("broken")).unwrap();
     let after = UpdateReport::read(&rig.jobs).unwrap();
     let result = after.result().unwrap();
     assert_eq!(result.failed, before.result().unwrap().failed[1..]);
@@ -883,6 +1046,10 @@ fn a_restart_nobody_answered_is_offered_by_the_next_update_too() {
     let first = rig.update(false).0.unwrap();
     assert_eq!(first.result().unwrap().restart, [RestartReason::Kernel]);
     rig.pending = Ok(Vec::new());
+    rig.call_off_the_next();
+    let (called_off, state) = rig.jobs.read::<UpdateResult>(JobKind::Update).unwrap().unwrap();
+    assert_eq!(state, JobState::Cancelled);
+    assert_eq!(called_off.restart_on_offer(), [RestartReason::Kernel]);
     let again = rig.update(false).0.unwrap();
     assert_eq!(again.result().unwrap().outcome, UpdateOutcome::NothingToDo);
     assert_eq!(again.result().unwrap().restart, [RestartReason::Kernel]);
@@ -912,7 +1079,7 @@ fn an_update_remembers_the_snapshots_of_the_last_three_and_how_much_each_changed
         job.can_stop = false;
         job.update = Some(job::UpdateNotes {
             snapshot: Some("update-20261201-000000".into()),
-            before: Vec::new(),
+            ..job::UpdateNotes::default()
         });
     });
     drop(cut_short);
@@ -1106,6 +1273,15 @@ fn some_apps() -> impl Strategy<Value = Vec<VendorAppCheckItem>> {
 
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(48))]
+
+    #[test]
+    fn a_list_says_every_part_in_order_with_one_and(parts in prop::collection::vec("[b-m]{1,4}", 0..6)) {
+        let parts: Vec<&str> = parts.iter().map(String::as_str).collect();
+        let said = listed(&parts);
+        let split: Vec<&str> = said.split(", ").flat_map(|part| part.split(" and ")).filter(|part| !part.is_empty()).collect();
+        prop_assert_eq!(&split, &parts);
+        prop_assert_eq!(said.matches(" and ").count(), usize::from(parts.len() > 1));
+    }
 
     #[test]
     fn what_is_ready_is_what_the_last_answers_said(

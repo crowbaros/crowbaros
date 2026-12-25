@@ -72,6 +72,14 @@ fn step_schema() -> Value {
     })
 }
 
+fn restart_schema(description: &str) -> Value {
+    json!({
+        "type": "array",
+        "items": { "type": "string", "enum": ["kernel", "graphics_driver", "core_library"] },
+        "description": description
+    })
+}
+
 fn result_schema() -> Value {
     json!({
         "type": "object",
@@ -113,11 +121,7 @@ fn result_schema() -> Value {
                 "items": { "type": "string" },
                 "description": "The apps, by label, that still run their old version until they are opened again."
             },
-            "restart": {
-                "type": "array",
-                "items": { "type": "string", "enum": ["kernel", "graphics_driver", "core_library"] },
-                "description": "Why the machine should restart. Empty when it need not."
-            }
+            "restart": restart_schema("Why the machine should restart. Empty when it need not.")
         },
         "required": ["finished_at", "outcome", "updated", "failed", "reopen", "restart"]
     })
@@ -143,7 +147,8 @@ fn report_schema() -> Value {
                             "snapshot": {
                                 "type": "string",
                                 "description": "The label of the snapshot it made, which goes back to before it."
-                            }
+                            },
+                            "restart": restart_schema("Why the machine should restart, as an update before this one said and nobody answered.")
                         }
                     },
                     "result": result_schema()

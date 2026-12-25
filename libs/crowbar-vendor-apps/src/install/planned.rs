@@ -2,6 +2,7 @@ use std::path::PathBuf;
 
 use super::apply::{Preflight, Readied, preflight_install, refuse_mismatch};
 use super::lifecycle::{Lookup, Missed, Newer, look_up, put_if_unchanged, running_now};
+use super::side_by_side::side_by_side;
 use super::{Context, label, refuse_systems_root, unmet_packages};
 use crate::output::Output;
 use crate::store::Record;
@@ -36,10 +37,8 @@ fn said_to(on: OnProgress<'_>) -> impl FnMut(OutputStream, &str) + '_ {
 
 pub(crate) fn plan_updates(cx: Context, on: OnProgress<'_>) -> Result<Planned, ActionError> {
     refuse_systems_root()?;
-    let mut said = said_to(on);
-    let mut out = Output::Captured(&mut said);
     let installed = {
-        let _lock = journal::lock(&cx.home, &mut out).map_err(ActionError::io)?;
+        let _lock = journal::lock(&cx.home, &mut Output::Captured(&mut said_to(on))).map_err(ActionError::io)?;
         cx.home.installed().map_err(ActionError::io)?
     };
     let mut planned = Planned {
@@ -48,9 +47,13 @@ pub(crate) fn plan_updates(cx: Context, on: OnProgress<'_>) -> Result<Planned, A
         ready: Vec::new(),
         missed: Vec::new(),
     };
-    for (name, record) in installed {
+    let looked_up = side_by_side(installed.into_iter().collect(), |(name, record)| {
         planned.clear_fetched(&name);
-        match planned.look(&name, record, &mut out) {
+        let found = planned.look(&name, record, &mut Output::Captured(&mut said_to(on)));
+        (name, found)
+    });
+    for (name, found) in looked_up {
+        match found {
             Ok(Some((app, ready))) => {
                 planned.apps.push(app);
                 planned.ready.push(ready);

@@ -5,6 +5,7 @@ mod apply;
 mod lifecycle;
 mod planned;
 mod query;
+mod side_by_side;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

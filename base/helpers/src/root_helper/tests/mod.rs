@@ -51,6 +51,8 @@ pub(super) struct FakeBackend {
     pub(super) snapshots_calls: AtomicUsize,
     pub(super) fulcrum_socket: Option<PathBuf>,
     pub(super) ask_outcome: AskOutcome,
+    /// Whether the answer to an ask comes only once its caller has gone.
+    pub(super) answers_once_gone: bool,
     pub(super) needs_index: bool,
     pub(super) xbps_on_hold: bool,
     pub(super) executed: Mutex<Vec<ResolvedAct>>,
@@ -100,6 +102,7 @@ impl FakeBackend {
             snapshots_calls: AtomicUsize::new(0),
             fulcrum_socket: None,
             ask_outcome: AskOutcome::Refused,
+            answers_once_gone: false,
             needs_index: false,
             xbps_on_hold: false,
             executed: Mutex::new(Vec::new()),
@@ -208,6 +211,9 @@ impl Backend for FakeBackend {
     fn ask_fulcrum(&self, caller_closed: &dyn Fn() -> bool, act: &AskAct, caller: &CallerIdentity) -> AskOutcome {
         self.asked_as.lock().unwrap().push(caller.clone());
         self.asked_acts.lock().unwrap().push(act.clone());
+        if self.answers_once_gone {
+            wait_until(caller_closed);
+        }
         if let Some(socket) = &self.fulcrum_socket {
             ask_fulcrum_on_socket(socket, caller_closed, act, caller)
         } else {

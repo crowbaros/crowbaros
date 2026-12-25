@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use super::apply::{Preflight, Readied, classify_install_error, preflight_install, put_in_place};
+use super::side_by_side::side_by_side;
 use super::{
     Context, check_home, label, refuse_systems_root, removal_now, reported_version, run_before_removal, run_root_acts,
     unmet_root_acts,
@@ -87,46 +88,43 @@ pub(crate) fn check_apps(
         let _lock = journal::lock(&cx.home, out).map_err(ActionError::io)?;
         chosen(cx.home.installed().map_err(ActionError::io)?, names)?
     };
-    let results = installed
-        .iter()
-        .map(|(name, record)| {
-            let item = |status, release, version, message| VendorAppCheckItem {
-                name: name.clone(),
-                label: label(cx, name),
-                status,
+    let results = side_by_side(installed.iter().collect(), |(name, record)| {
+        let item = |status, release, version, message| VendorAppCheckItem {
+            name: name.clone(),
+            label: label(cx, name),
+            status,
+            release,
+            version,
+            message,
+            running: Vec::new(),
+            download: None,
+        };
+        match look_up(cx, name, record) {
+            Ok(Lookup::UpdatesItself { version }) => item(
+                VendorAppCheckStatus::UpdatesItself,
+                None,
+                version,
+                Some(format!("{name} updates itself, so it is left to.")),
+            ),
+            Ok(Lookup::UpToDate {
                 release,
                 version,
                 message,
-                running: Vec::new(),
-                download: None,
-            };
-            match look_up(cx, name, record) {
-                Ok(Lookup::UpdatesItself { version }) => item(
-                    VendorAppCheckStatus::UpdatesItself,
+            }) => item(VendorAppCheckStatus::UpToDate, Some(release), version, Some(message)),
+            Ok(Lookup::Newer(newer)) => VendorAppCheckItem {
+                running: running_now(cx, &newer.found, record),
+                download: newer.asset_size(),
+                ..item(
+                    VendorAppCheckStatus::Available,
+                    Some(newer.release.tag),
+                    newer.reported.ok(),
                     None,
-                    version,
-                    Some(format!("{name} updates itself, so it is left to.")),
-                ),
-                Ok(Lookup::UpToDate {
-                    release,
-                    version,
-                    message,
-                }) => item(VendorAppCheckStatus::UpToDate, Some(release), version, Some(message)),
-                Ok(Lookup::Newer(newer)) => VendorAppCheckItem {
-                    running: running_now(cx, &newer.found, record),
-                    download: newer.asset_size(),
-                    ..item(
-                        VendorAppCheckStatus::Available,
-                        Some(newer.release.tag),
-                        newer.reported.ok(),
-                        None,
-                    )
-                },
-                Err(Missed::Unreached(err)) => item(VendorAppCheckStatus::Unreachable, None, None, Some(err.message)),
-                Err(Missed::Unusable(err)) => item(VendorAppCheckStatus::Failed, None, None, Some(err.message)),
-            }
-        })
-        .collect();
+                )
+            },
+            Err(Missed::Unreached(err)) => item(VendorAppCheckStatus::Unreachable, None, None, Some(err.message)),
+            Err(Missed::Unusable(err)) => item(VendorAppCheckStatus::Failed, None, None, Some(err.message)),
+        }
+    });
     Ok(VendorAppCheckResult { results })
 }
 

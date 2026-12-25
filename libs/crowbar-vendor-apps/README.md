@@ -55,7 +55,8 @@ publication. Theme packages supply no vendor recipe or program to run.
   crate.
 
 `VendorAppsPort::plan_updates` is for an [update of everything](../crowbar-actions/README.md#updating-everything),
-which asks once for all apps. It looks up every installed app and checks that
+which asks once for all apps. It looks up every installed app, four at a time as
+`check` does, and checks that
 its newer release can go in place, and gives each one's missing Void packages
 to the caller instead of sending an ask of its own. The caller has those
 installed, then has each release fetched to `apps/.download-<name>`, checked

@@ -1,10 +1,13 @@
 use super::*;
 use rustix::process::kill_process_group;
 use serde_json::{Value, json};
+use std::collections::HashSet;
+use std::io::Write;
+use std::os::unix::fs::{MetadataExt, symlink};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use tempfile::TempDir;
 
 const ROLE: &str = "JOB_STAND_IN_ROLE";
@@ -88,6 +91,7 @@ fn a_process_that_takes_a_role() {
             start_stand_in(&folder, Tie::UntilYes(PATIENCE)).unwrap();
             std::thread::sleep(PATIENCE);
         }
+        "full-disk" => keep_a_result_on_a_full_disk(&jobs),
         other => panic!("no such role: {other}"),
     }
 }
@@ -189,8 +193,9 @@ fn a_tied_job_goes_with_its_starter_before_the_yes_and_not_after() {
 fn an_ask_nobody_answers_is_taken_back() {
     let machine = Machine::new();
     let started = start_stand_in(machine.dir.path(), Tie::UntilYes(Duration::from_secs(1))).unwrap();
-    assert_eq!(started, Started::TakenBack);
     machine.wait_for(JobState::Cancelled);
+    let (job, _) = machine.jobs.read::<Value>(JobKind::Update).unwrap().unwrap();
+    assert_eq!(started, Started::TakenBack(job.id));
 }
 
 #[test]
@@ -282,6 +287,257 @@ fn a_job_cut_short_stays_so_while_the_next_one_takes_its_place() {
     assert_eq!(state(&machine.jobs), JobState::Interrupted);
     let _writer = next.begin::<Value>(JobKind::Update, new_job()).unwrap();
     assert_eq!(state(&machine.jobs), JobState::Looking);
+}
+
+#[test]
+fn a_job_that_lives_is_never_read_as_over_while_one_follows_another() {
+    let machine = Machine::new();
+    drop(begun(&machine.jobs));
+    let (first, _) = machine.jobs.read::<Value>(JobKind::Update).unwrap().unwrap();
+    let over = Arc::new(Mutex::new(HashSet::from([first.id.clone()])));
+    let reading = Arc::new(AtomicBool::new(true));
+    let readers: Vec<_> = (0..4)
+        .map(|_| {
+            let (jobs, over, reading) = (machine.jobs.clone(), Arc::clone(&over), Arc::clone(&reading));
+            std::thread::spawn(move || {
+                while reading.load(Ordering::Relaxed) {
+                    let (job, state) = jobs.read::<Value>(JobKind::Update).unwrap().unwrap();
+                    let is_over = over.lock().unwrap().contains(&job.id);
+                    assert!(is_over || state == JobState::Looking, "{} reads {state:?}", job.id);
+                }
+            })
+        })
+        .collect();
+    for n in 0..400 {
+        let held = machine.jobs.hold().unwrap();
+        let mut job = first.clone();
+        job.id = format!("1766700000-{n}");
+        File::options()
+            .write(true)
+            .open(machine.jobs.path(LOCK))
+            .and_then(|mut lock| lock.write_all(job.id.as_bytes()))
+            .unwrap();
+        held.write(JobKind::Update, &job).unwrap();
+        over.lock().unwrap().insert(job.id);
+        drop(held);
+    }
+    reading.store(false, Ordering::Relaxed);
+    for reader in readers {
+        reader.join().unwrap();
+    }
+}
+
+#[test]
+fn a_cancel_that_crosses_the_yes_says_what_had_begun() {
+    let machine = Machine::new();
+    let end = |change: &dyn Fn(&mut Job<Value>)| {
+        let writer = begun(&machine.jobs);
+        writer.change(change);
+        let id = writer.id();
+        drop(writer);
+        machine.jobs.was_called_off(&id)
+    };
+    end(&|_| ()).unwrap();
+    let begun = "It had already begun. The step under way is still finished, and nothing after it.";
+    assert_eq!(end(&|job| job.can_stop = false), Err(ActionError::conflict(begun)));
+    let with_a_snapshot = end(&|job| {
+        job.can_stop = false;
+        job.update.as_mut().unwrap().snapshot = Some("update-20261225-150500".into());
+    });
+    assert_eq!(
+        with_a_snapshot,
+        Err(ActionError::conflict(format!(
+            "{begun} Its snapshot is update-20261225-150500."
+        )))
+    );
+    let over = end(&|job| {
+        job.can_stop = false;
+        job.result = Some(json!("done"));
+    });
+    assert_eq!(
+        over,
+        Err(ActionError::conflict("It was over before it could be stopped."))
+    );
+    machine.jobs.was_called_off("1766700000-1").unwrap();
+}
+
+#[test]
+fn an_app_under_way_is_named_after_an_update_that_was_cut_short() {
+    let machine = Machine::new();
+    begun(&machine.jobs).change(|job| job.id = "1766700000-1".into());
+    let _running = machine
+        .jobs
+        .hold()
+        .unwrap()
+        .begin::<AppResult>(
+            JobKind::App,
+            NewJob {
+                title: "Google Chrome".into(),
+                request: JobRequest::Update {
+                    name: "google-chrome".into(),
+                },
+                ..new_job()
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        machine.jobs.hold_for(Duration::ZERO).err(),
+        Some(ActionError::conflict(
+            "Google Chrome is being updated. Try again when it is done."
+        ))
+    );
+}
+
+fn fifo(path: &Path) {
+    use rustix::fs::{CWD, FileType, Mode, mknodat};
+    mknodat(CWD, path, FileType::Fifo, Mode::RUSR | Mode::WUSR, 0).unwrap();
+}
+
+fn soon<T: Send + 'static>(what: &str, does: impl FnOnce() -> T + Send + 'static) -> T {
+    let (tell, told) = std::sync::mpsc::channel();
+    std::thread::spawn(move || tell.send(does()));
+    told.recv_timeout(PATIENCE).unwrap_or_else(|_| panic!("{what} hangs"))
+}
+
+#[test]
+fn an_odd_lock_is_named_with_what_to_do_and_nothing_behind_it_is_touched() {
+    let machine = Machine::new();
+    drop(begun(&machine.jobs));
+    let lock = machine.jobs.path(LOCK);
+    assert_eq!(fs::metadata(&lock).unwrap().mode() & 0o777, 0o600);
+    let own = machine.dir.path().join("own");
+    fs::write(&own, "the person's own").unwrap();
+    let link = |path: &Path| symlink(&own, path).unwrap();
+    let folder = |path: &Path| fs::create_dir(path).unwrap();
+    for (n, odd) in [&link as &dyn Fn(&Path), &fifo, &folder].into_iter().enumerate() {
+        fs::rename(&lock, machine.dir.path().join(format!("aside-{n}"))).unwrap();
+        odd(&lock);
+        let jobs = machine.jobs.clone();
+        let (held, read) = soon("an odd lock", move || {
+            (
+                jobs.hold().err().unwrap(),
+                jobs.read::<Value>(JobKind::Update).unwrap_err(),
+            )
+        });
+        assert_eq!(held, read);
+        let said = format!("{} is in the way", lock.display());
+        assert!(held.message.starts_with(&said), "{held}");
+        assert!(held.message.contains("Move it elsewhere, then try again."));
+    }
+    assert_eq!(fs::read_to_string(&own).unwrap(), "the person's own");
+    fs::rename(&lock, machine.dir.path().join("aside")).unwrap();
+    drop(begun(&machine.jobs));
+}
+
+#[test]
+fn an_odd_file_in_a_jobs_place_counts_as_none_and_the_next_job_takes_it() {
+    let machine = Machine::new();
+    drop(begun(&machine.jobs));
+    let endless = |path: &Path| symlink("/dev/zero", path).unwrap();
+    let huge = |path: &Path| File::create(path).unwrap().set_len(1 << 40).unwrap();
+    for (n, odd) in [&fifo as &dyn Fn(&Path), &endless, &huge].into_iter().enumerate() {
+        for name in ["update.json", "update.log"] {
+            fs::rename(machine.jobs.path(name), machine.dir.path().join(format!("{name}-{n}"))).unwrap();
+            odd(&machine.jobs.path(name));
+        }
+        let jobs = machine.jobs.clone();
+        let (read, log) = soon("an odd file", move || {
+            (jobs.read::<Value>(JobKind::Update).unwrap(), jobs.log(JobKind::Update))
+        });
+        assert!(read.is_none());
+        assert!(log.len() as u64 <= LONGEST_FILE);
+        begun(&machine.jobs).log("new");
+        machine.wait_for(JobState::Cancelled);
+        assert_eq!(machine.jobs.log(JobKind::Update), "new");
+    }
+}
+
+fn put_a_folder_in_the_way(jobs: &Jobs, aside: &Path) {
+    let file = jobs.path("update.json");
+    fs::rename(&file, aside).unwrap();
+    fs::create_dir(&file).unwrap();
+}
+
+#[test]
+fn a_result_that_cannot_be_written_stays_in_memory_and_the_log_says_so() {
+    let machine = Machine::new();
+    let writer = begun(&machine.jobs);
+    writer.log("raw output\n");
+    put_a_folder_in_the_way(&machine.jobs, &machine.dir.path().join("aside"));
+    writer.keep(|job| job.result = Some(json!("done")));
+    assert_eq!(writer.job().result, Some(json!("done")));
+    let log = machine.jobs.log(JobKind::Update);
+    assert!(log.starts_with("How this went could not be kept."), "{log}");
+    assert!(log.contains("update.json is in the way"), "{log}");
+    drop(writer);
+    let refused = machine
+        .jobs
+        .hold()
+        .unwrap()
+        .begin::<Value>(JobKind::Update, new_job())
+        .err();
+    assert!(refused.unwrap().message.contains("Move it elsewhere"));
+}
+
+const SMALL_DISK: &str = "65536";
+
+fn keep_a_result_on_a_full_disk(jobs: &Jobs) {
+    let writer = begun(jobs);
+    writer.log(&"raw output\n".repeat(1000));
+    let mut filler = File::create(jobs.folder().join("filler")).unwrap();
+    while filler.write_all(&[0; 512]).is_ok() {}
+    writer.change(|job| job.title = "Not kept".into());
+    let title = |jobs: &Jobs| jobs.read::<Value>(JobKind::Update).unwrap().unwrap().0.title;
+    assert_eq!(title(jobs), "Update everything");
+    writer.keep(|job| job.update.as_mut().unwrap().snapshot = Some("update-20261225-150500".into()));
+    let (job, _) = jobs.read::<Value>(JobKind::Update).unwrap().unwrap();
+    assert_eq!(job.update.unwrap().snapshot.as_deref(), Some("update-20261225-150500"));
+    let log = jobs.log(JobKind::Update);
+    assert!(log.starts_with("The output up to here was left out"), "{log}");
+}
+
+#[test]
+fn a_full_disk_costs_the_log_and_not_the_snapshot_or_the_result() {
+    let machine = Machine::new();
+    let bwrap = |command: &mut Command| {
+        let ended = command.output();
+        ended.map_or((false, String::new()), |ended| {
+            (
+                ended.status.success(),
+                String::from_utf8_lossy(&ended.stdout).into_owned(),
+            )
+        })
+    };
+    let small_disk = |command: &mut Command| {
+        command
+            .args([
+                "--unshare-user",
+                "--dev-bind",
+                "/",
+                "/",
+                "--size",
+                SMALL_DISK,
+                "--tmpfs",
+            ])
+            .arg(machine.dir.path());
+    };
+    let mut probe = Command::new("bwrap");
+    small_disk(&mut probe);
+    if !bwrap(probe.arg("true")).0 {
+        let why = "bwrap cannot start a user and mount namespace for this account";
+        assert!(std::env::var_os("CROWBAR_ISOLATION_TESTS").is_none(), "{why}");
+        writeln!(std::io::stderr(), "SKIPPED full disk: {why}").unwrap();
+        return;
+    }
+    let role = stand_in("full-disk", machine.dir.path());
+    let mut command = Command::new("bwrap");
+    small_disk(&mut command);
+    command
+        .arg(role.get_program())
+        .args(role.get_args())
+        .envs(role.get_envs().filter_map(|(name, value)| Some((name, value?))));
+    let (went, said) = bwrap(&mut command);
+    assert!(went && said.contains("1 passed"), "{said}");
 }
 
 #[test]

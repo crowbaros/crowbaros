@@ -10,8 +10,8 @@ use crowbar_actions::job::{JobKind, JobState, JobWatcher, Jobs, Step, StepName, 
 use crowbar_actions::power::{self, PowerAct};
 use crowbar_actions::snapshots::{self, SnapshotInventory};
 use crowbar_actions::software::updates::{
-    self, FailedKind, NoSnapshot, NoSnapshotReason, NotUpdated, ReadyUpdates, UpdateOutcome, UpdateReport,
-    UpdateResult, Updated, UpdatesFound,
+    self, FailedKind, NoSnapshot, NoSnapshotReason, NotUpdated, ReadyUpdates, RestartReason, UpdateOutcome,
+    UpdateReport, UpdateResult, Updated, UpdatesFound,
 };
 use crowbar_actions::vendor_apps::VendorAppUpdateItem;
 use crowbar_actions::watch::WatchHandle;
@@ -22,8 +22,8 @@ use gpui::{
 };
 use std::time::Duration;
 use words::{
-    APPS_ALONE, SNAPSHOT_FIRST, capitalized, counted, day_and_time, from_to, how_far, no_snapshot_words, not_looked_up,
-    not_updated_words, shown_log, step_words, time,
+    APPS_ALONE, SNAPSHOT_FIRST, capitalized, day_and_time, from_to, how_far, no_snapshot_words, not_looked_up,
+    not_updated_words, restart_words, result_words, shown_log, snapshot_words, step_words,
 };
 
 const LOG_EVERY: Duration = Duration::from_millis(500);
@@ -91,6 +91,7 @@ pub(crate) struct Updates {
     scroll: ScrollHandle,
     log_reader: Option<Task<()>>,
     snapshot_reader: Option<Task<()>>,
+    drawn: Option<String>,
 }
 
 enum View<'a> {
@@ -157,6 +158,7 @@ impl Updates {
             scroll: ScrollHandle::new(),
             log_reader: None,
             snapshot_reader: None,
+            drawn: None,
         }
     }
 
@@ -385,16 +387,16 @@ impl Updates {
     }
 
     pub(crate) fn apps_updated_since(&mut self, apps: Vec<VendorAppUpdateItem>, cx: &mut Context<Self>) {
-        let (Some(jobs), Some(job)) = (self.jobs.clone(), &self.report.job) else {
+        let Some(jobs) = self.jobs.clone().or_else(|| Jobs::for_user().ok()) else {
             return;
         };
-        let id = job.id.clone();
+        let id = self.report.job.as_ref().map(|job| job.id.clone());
         cx.spawn(async move |this, cx| {
             let noted = cx
                 .background_executor()
                 .spawn(async move {
                     for app in &apps {
-                        updates::updated_since(&jobs, &id, app)?;
+                        updates::updated_since(&jobs, id.as_deref(), app)?;
                     }
                     Ok::<_, ActionError>(ReadyUpdates::read(&jobs))
                 })
@@ -434,16 +436,12 @@ impl Updates {
     }
 
     pub(crate) fn leave_the_result(&mut self, cx: &mut Context<Self>) {
-        let Some(job) = self
-            .report
-            .job
-            .as_mut()
-            .filter(|job| !job.seen && !self.report.state.is_under_way())
-        else {
+        let Some(id) = self.ended_and_unseen().map(str::to_string) else {
             return;
         };
-        job.seen = true;
-        let id = job.id.clone();
+        if let Some(job) = &mut self.report.job {
+            job.seen = true;
+        }
         if let Some(jobs) = self.jobs.clone() {
             cx.background_executor()
                 .spawn(async move {
@@ -452,6 +450,19 @@ impl Updates {
                 .detach();
         }
         cx.notify();
+    }
+
+    fn ended_and_unseen(&self) -> Option<&str> {
+        let job = self.report.job.as_ref()?;
+        (!job.seen && !self.report.state.is_under_way()).then_some(&job.id)
+    }
+
+    pub(crate) fn window_closed(&self) {
+        if let (Some(id), Some(jobs)) = (self.ended_and_unseen(), &self.jobs)
+            && self.drawn.as_deref() == Some(id)
+        {
+            let _ = jobs.seen(id);
+        }
     }
 
     fn go_back(&mut self, label: String, w: &Window, cx: &mut Context<Self>) {
@@ -781,26 +792,12 @@ impl Updates {
     }
 
     fn result(&mut self, result: &UpdateResult, w: &Window, cx: &mut Context<Self>) -> Div {
-        let done = result.updated.len();
-        let all = done + result.failed.len();
-        let at = time(result.finished_at, cx);
-        let mut page = div().flex().flex_col().gap(px(12.)).child(self.muted(
-            "update-state",
-            Role::Status,
-            if done == all {
-                format!("{} at {at}", counted(done, "update", "updates"))
-            } else {
-                format!("{done} of {all} done at {at}")
-            },
-        ));
-        let earlier_boot = self
-            .report
-            .job
-            .as_ref()
-            .is_some_and(crowbar_actions::job::Job::is_of_an_earlier_boot);
-        if !result.restart.is_empty() && !earlier_boot && self.goes_back_to.is_none() {
-            page = page.child(self.restart_card(result, w, cx));
-        }
+        let page = div()
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .child(self.muted("update-state", Role::Status, result_words(result, cx)))
+            .children(self.restart_card(ButtonVariant::Primary, w, cx));
         let mut rows = div().flex().flex_col();
         for failed in &result.failed {
             let (title, label, why) = not_updated_words(failed);
@@ -840,37 +837,36 @@ impl Updates {
         page.child(rows).child(self.output_details(w, cx))
     }
 
-    fn restart_card(&mut self, result: &UpdateResult, w: &Window, cx: &mut Context<Self>) -> Div {
-        use crowbar_actions::software::updates::RestartReason;
-        let what: Vec<_> = result
-            .restart
-            .iter()
-            .map(|reason| match reason {
-                RestartReason::Kernel => "Linux kernel",
-                RestartReason::GraphicsDriver => "graphics driver",
-                RestartReason::CoreLibrary => "system library",
-            })
-            .collect();
-        let words = format!(
-            "The new {} {} with the next restart. Save your work first.",
-            what.join(" and "),
-            if what.len() == 1 { "starts" } else { "start" }
-        );
+    fn restart_on_offer(&self) -> &[RestartReason] {
+        match &self.report.job {
+            Some(job) if self.goes_back_to.is_none() => job.restart_on_offer(),
+            _ => &[],
+        }
+    }
+
+    fn restart_card(&mut self, variant: ButtonVariant, w: &Window, cx: &mut Context<Self>) -> Option<Div> {
+        let reasons = self.restart_on_offer();
+        if reasons.is_empty() {
+            return None;
+        }
+        let words = restart_words(reasons);
         let later = self.plain_button("restart-later".into(), "Later", true, w, cx, |page, _, cx| {
             page.leave_the_result(cx);
         });
         let restart = self.varied_button(
             ("restart-now".into(), "Restart now"),
-            ButtonVariant::Primary,
+            variant,
             !self.acting,
             w,
             cx,
             |page, w, cx| page.restart_now(w, cx),
         );
-        card(self.palette)
-            .child(text("restart-title", Role::Heading, "Restart to finish"))
-            .child(self.muted("restart-words", Role::Label, words))
-            .child(self.actions().justify_end().child(later).child(restart))
+        Some(
+            card(self.palette)
+                .child(text("restart-title", Role::Heading, "Restart to finish"))
+                .child(self.muted("restart-words", Role::Label, words))
+                .child(self.actions().justify_end().child(later).child(restart)),
+        )
     }
 
     fn goes_back_card(&mut self, label: &str, w: &Window, cx: &mut Context<Self>) -> Div {
@@ -1010,8 +1006,12 @@ impl Updates {
         let ready = self.ready.clone();
         let count = ready.count();
         let checked = (ready.checked_at > 0).then(|| format!("Checked {}", day_and_time(ready.checked_at, cx)));
-        let download: u64 = ready.packages.iter().map(|package| package.download).sum::<u64>()
-            + ready.apps.iter().filter_map(|app| app.download).sum::<u64>();
+        let download = ready
+            .packages
+            .iter()
+            .map(|package| package.download)
+            .chain(ready.apps.iter().filter_map(|app| app.download))
+            .fold(0, u64::saturating_add);
         let state = if self.looking {
             "Looking for updates…".to_string()
         } else {
@@ -1032,6 +1032,15 @@ impl Updates {
             .flex()
             .flex_col()
             .gap(px(12.))
+            .children(self.restart_card(
+                if count > 0 {
+                    ButtonVariant::Secondary
+                } else {
+                    ButtonVariant::Primary
+                },
+                w,
+                cx,
+            ))
             .child(self.muted("update-state", Role::Status, state));
         let mut actions = self.actions();
         if count > 0 {
@@ -1117,11 +1126,7 @@ impl Updates {
             let Some(at) = snapshots::update_snapshot_time(&label) else {
                 continue;
             };
-            let title = match self.changed_since(&label) {
-                Some(None) => "Before an update that stopped partway".to_string(),
-                Some(Some(changed)) => format!("Before {}", counted(changed, "update", "updates")),
-                None => "Before an update".to_string(),
-            };
+            let title = snapshot_words(self.changed_since(&label));
             let button = self.go_back_button(label.clone(), w, cx);
             rows = rows.child(self.row(
                 format!("snapshot-{label}"),
@@ -1150,6 +1155,7 @@ impl EventEmitter<UpdatesEvent> for Updates {}
 
 impl Render for Updates {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.drawn = self.ended_and_unseen().map(str::to_string);
         self.body(w, cx)
     }
 }
@@ -1159,5 +1165,7 @@ fn start(jobs: &Jobs, without_snapshot: bool) -> Result<UpdateReport, ActionErro
 }
 
 pub(crate) fn has_news(jobs: &Jobs) -> bool {
-    UpdateReport::read(jobs).is_ok_and(|report| !matches!(View::of(&report), View::List))
+    UpdateReport::read(jobs).is_ok_and(|report| {
+        !matches!(View::of(&report), View::List) || report.job.is_some_and(|job| !job.restart_on_offer().is_empty())
+    })
 }

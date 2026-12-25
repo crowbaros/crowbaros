@@ -62,13 +62,16 @@ snapshot, since none holds the home. Before the yes the
 page offers **Cancel**. After it, the page shows each step in plain words, with
 the raw output behind **Details**. The update runs in a process of its own, so
 closing the window never stops it. While one runs, and until the person has left
-its result, Packages opens on this page.
+its result, Packages opens on this page. Closing the window while it shows the
+result counts as leaving it. A result that came while no window showed it is
+there at the next opening.
 
 The result puts first what needs the person:
 
 - **Restart now** or **Later**, when a new kernel, graphics driver or C library
   needs a restart. It is offered here alone, and not again after a restart or
-  once the person leaves the result.
+  once the person leaves the result. An update that is called off before the
+  person answered leaves the offer above the list.
 - Each app, or the system's packages, that was not updated or could not be
   checked, with **Try again**. An app tried again leaves the list once it is
   updated, and the rest of the result stays.

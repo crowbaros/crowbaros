@@ -17,7 +17,9 @@ pub use ready::ReadyUpdates;
 
 use super::PendingPackage;
 use crate::error::ActionError;
-use crate::job::{self, Job, JobKind, JobState, JobWatcher, Jobs, PastUpdate, Started, Tether, Tie, now};
+use crate::job::{
+    self, Job, JobKind, JobState, JobWatcher, Jobs, PastUpdate, Started, StepName, StepState, Tether, Tie, now,
+};
 use crate::root_helper;
 use crate::vendor_apps::{VendorAppCheckItem, VendorAppCheckStatus, VendorAppUpdateItem, VendorAppsPort};
 pub use crowbar_ipc::root_helper::RestartReason;
@@ -203,6 +205,33 @@ pub struct UpdateResult {
     pub restart: Vec<RestartReason>,
 }
 
+impl Job<UpdateResult> {
+    /// Why a restart is still on offer, by this update or one before it:
+    /// nothing once the person has moved on or the machine has restarted.
+    pub fn restart_on_offer(&self) -> &[RestartReason] {
+        if self.seen || self.is_of_an_earlier_boot() {
+            return &[];
+        }
+        match (&self.result, &self.update) {
+            (Some(result), _) => &result.restart,
+            (None, Some(notes)) => &notes.restart,
+            (None, None) => &[],
+        }
+    }
+}
+
+/// `parts` as a sentence says them: "one", "one and two", "one, two and
+/// three".
+pub fn listed(parts: &[&str]) -> String {
+    match parts {
+        [before @ .., one, last] => {
+            let first: String = before.iter().map(|part| format!("{part}, ")).collect();
+            format!("{first}{one} and {last}")
+        }
+        _ => parts.concat(),
+    }
+}
+
 impl UpdateReport {
     /// The current or last update.
     pub fn read(jobs: &Jobs) -> Result<Self, ActionError> {
@@ -353,10 +382,21 @@ fn start(jobs: &Jobs, without_snapshot: bool, tie: Tie) -> Result<UpdateReport, 
     }
     match job::start(&args, tie)? {
         Started::Alone(_) | Started::Over => UpdateReport::read(jobs)?.answer(),
-        Started::TakenBack => Err(ActionError::unavailable(
-            "Nobody answered the ask in time, so it was taken back and nothing was updated. Ask the person, then try again.",
-        )),
+        Started::TakenBack(id) => Err(taken_back(jobs, &id)),
     }
+}
+
+fn taken_back(jobs: &Jobs, id: &str) -> ActionError {
+    let job = UpdateReport::read(jobs).ok().and_then(|report| report.job);
+    let asked = job.filter(|job| job.id == id).is_some_and(|job| {
+        job.step(StepName::Ask)
+            .is_some_and(|ask| ask.state != StepState::Waiting)
+    });
+    ActionError::unavailable(if asked {
+        "Nobody answered the ask in time, so it was taken back and nothing was updated. Ask the person, then try again."
+    } else {
+        "Looking for updates took too long, so it was stopped before anybody was asked, and nothing was updated. Try again."
+    })
 }
 
 fn free_on_the_system() -> Option<u64> {
@@ -388,12 +428,18 @@ pub fn progress(jobs: &Jobs, args: SoftwareProgressArgs) -> Result<UpdateReport,
     }
 }
 
-/// Notes that an app the update `id` left at its old version is up to date
-/// since, by an update of its own.
-pub fn updated_since(jobs: &Jobs, id: &str, app: &VendorAppUpdateItem) -> Result<(), ActionError> {
+/// Notes that an app is up to date since, by an update of its own: it waits
+/// no more, and the update `id`, when there was one, no longer names it among
+/// those left at their old version.
+pub fn updated_since(jobs: &Jobs, id: Option<&str>, app: &VendorAppUpdateItem) -> Result<(), ActionError> {
     if !matches!(app.status.as_str(), "updated" | "up_to_date") {
         return Ok(());
     }
+    let noted = id.map_or(Ok(()), |id| no_longer_failed(jobs, id, app));
+    ReadyUpdates::settle(jobs, None, std::slice::from_ref(&app.name), now()).and(noted)
+}
+
+fn no_longer_failed(jobs: &Jobs, id: &str, app: &VendorAppUpdateItem) -> Result<(), ActionError> {
     let from = ReadyUpdates::read(jobs)
         .apps
         .into_iter()
@@ -420,8 +466,7 @@ pub fn updated_since(jobs: &Jobs, id: &str, app: &VendorAppUpdateItem) -> Result
                 },
             );
         }
-    })?;
-    ReadyUpdates::settle(jobs, None, std::slice::from_ref(&app.name), now())
+    })
 }
 
 fn past_updates(jobs: &Jobs) -> Vec<PastUpdate> {

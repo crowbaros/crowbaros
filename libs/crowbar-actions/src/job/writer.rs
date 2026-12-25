@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT
 
-use super::{Job, JobKind, JobRequest, Jobs, Step, StepName, StepState, UpdateNotes, this_boot};
+use super::{
+    Job, JobKind, JobRequest, Jobs, LOCK, Step, StepName, StepState, UpdateNotes, cannot_use, cannot_write, keep,
+    this_boot,
+};
 use crate::error::ActionError;
 use crate::root_helper;
 use serde::Serialize;
@@ -11,6 +14,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const LOG_LIMIT: usize = 1024 * 1024;
 const LOG_FULL: &str = "\nThe rest of the output was left out.\n";
+const LOG_EMPTIED: &str = "The output up to here was left out, to make room for how the update went.\n";
 const BETWEEN_PROGRESS: Duration = Duration::from_secs(1);
 
 /// The one place a job runs in, held.
@@ -52,7 +56,11 @@ pub(crate) fn now() -> u64 {
 fn percents<R>(job: &Job<R>) -> Vec<Option<u64>> {
     job.steps
         .iter()
-        .map(|step| step.done.zip(step.total).map(|(done, total)| done * 100 / total.max(1)))
+        .map(|step| {
+            step.done
+                .zip(step.total)
+                .map(|(done, total)| done.saturating_mul(100) / total.max(1))
+        })
         .collect()
 }
 
@@ -62,9 +70,7 @@ impl Held {
     }
 
     pub(super) fn write<R: Serialize>(&self, kind: JobKind, job: &Job<R>) -> Result<(), ActionError> {
-        let bytes = serde_json::to_vec(job).map_err(|e| ActionError::internal(e.to_string()))?;
-        crowbar_fs::config::write_private_atomic(&self.jobs.path(kind.file()), &bytes)
-            .map_err(|e| ActionError::io(format!("Cannot keep what is being installed: {e}")))
+        keep(&self.jobs.path(kind.file()), job)
     }
 
     /// Begins the job, which any program can follow from here on.
@@ -92,13 +98,13 @@ impl Held {
             update: new.update,
         };
         let log = self.jobs.path(kind.log());
-        crowbar_fs::config::write_private_atomic(&log, b"")
+        crowbar_fs::write_private_atomic(&log, b"")
             .and_then(|()| File::options().append(true).open(&log))
-            .map_err(|e| ActionError::io(format!("Cannot keep the output in {}: {e}", log.display())))
+            .map_err(|e| cannot_write(&log, &e))
             .and_then(|log| {
                 (&self.lock)
                     .write_all(job.id.as_bytes())
-                    .map_err(|e| ActionError::io(format!("Cannot hold the place for this change: {e}")))?;
+                    .map_err(|e| cannot_use(&self.jobs.path(LOCK), &e))?;
                 self.write(kind, &job)?;
                 Ok(Writer {
                     held: self,
@@ -132,15 +138,34 @@ impl<R: Serialize + Clone> Writer<R> {
     pub fn change(&self, change: impl FnOnce(&mut Job<R>)) {
         let mut under_way = self.under_way();
         change(&mut under_way.job);
-        self.write_now(&mut under_way);
-    }
-
-    fn write_now(&self, under_way: &mut UnderWay<R>) {
-        if let Err(e) = self.held.write(self.kind, &under_way.job) {
+        if let Err(e) = self.write_now(&mut under_way) {
             eprintln!("crowbar: {e}");
         }
+    }
+
+    /// Changes what a later reader has to know. When it cannot be written, as
+    /// on a full disk, the log makes room for it, and the log says so when
+    /// even that is not enough.
+    pub fn keep(&self, change: impl FnOnce(&mut Job<R>)) {
+        let mut under_way = self.under_way();
+        change(&mut under_way.job);
+        if self.write_now(&mut under_way).is_ok() {
+            return;
+        }
+        let emptied = under_way.log.set_len(0).and_then(|()| under_way.log.sync_all());
+        if let Err(e) = self.write_now(&mut under_way) {
+            let said = format!("How this went could not be kept. {}\n", e.message);
+            eprint!("crowbar: {said}");
+            let _ = under_way.log.write_all(said.as_bytes());
+        } else if emptied.is_ok() {
+            let _ = under_way.log.write_all(LOG_EMPTIED.as_bytes());
+        }
+    }
+
+    fn write_now(&self, under_way: &mut UnderWay<R>) -> Result<(), ActionError> {
         under_way.shown = percents(&under_way.job);
         under_way.written = Instant::now();
+        self.held.write(self.kind, &under_way.job)
     }
 
     pub fn begin_step(&self, name: StepName) {
@@ -172,7 +197,7 @@ impl<R: Serialize + Clone> Writer<R> {
             step.now = at.map(str::to_string);
         }
         if under_way.written.elapsed() >= BETWEEN_PROGRESS && percents(&under_way.job) != under_way.shown {
-            self.write_now(&mut under_way);
+            let _ = self.write_now(&mut under_way);
         }
     }
 

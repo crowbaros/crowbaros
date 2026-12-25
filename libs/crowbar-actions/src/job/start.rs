@@ -40,7 +40,7 @@ pub enum Tie {
     /// Nothing: its ask stays when the starter goes.
     Free,
     /// Until the person's yes: before it, the job ends with its starter, or
-    /// when nobody has answered in this long.
+    /// when it does not run after this long.
     UntilYes(Duration),
 }
 
@@ -51,8 +51,9 @@ pub enum Started {
     Alone(String),
     /// It was over before it ran, so its file says how.
     Over,
-    /// Nobody answered its ask in time, so the ask was taken back.
-    TakenBack,
+    /// The job, by its ID, had not run in time, so it was called off, and its
+    /// ask with it.
+    TakenBack(String),
 }
 
 /// Starts the `crowbar` command with `args` as a job, in a process group of
@@ -101,7 +102,7 @@ pub(super) fn start_as(mut command: Command, tie: Tie) -> Result<Started, Action
             drop(hold);
             Ok(match lines.recv_timeout(LAST_LINES) {
                 Ok(_) => Started::Alone(id),
-                Err(_) => Started::TakenBack,
+                Err(_) => Started::TakenBack(id),
             })
         }
     }

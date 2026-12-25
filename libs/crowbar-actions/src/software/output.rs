@@ -95,8 +95,14 @@ impl UpdateOutput {
 
     pub(super) fn download(&self) -> Far {
         Far {
-            done: self.archives.values().map(|(done, _)| done).sum(),
-            total: self.archives.values().map(|(_, size)| size).sum(),
+            done: self
+                .archives
+                .values()
+                .fold(0, |sum, (done, _)| sum.saturating_add(*done)),
+            total: self
+                .archives
+                .values()
+                .fold(0, |sum, (_, size)| sum.saturating_add(*size)),
         }
     }
 

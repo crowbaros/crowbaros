@@ -637,3 +637,32 @@ fn a_refused_recipe_is_explained_and_leaves_only_removal(cx: &mut TestAppContext
         assert!(tree.find(Role::Button, name).is_none());
     }
 }
+
+#[gpui::test]
+fn an_update_of_everything_ends_what_the_vendors_were_last_found_to_have(cx: &mut TestAppContext) {
+    let (view, win) = window(cx);
+    show(&view, win, Page::Installed, |workflow| {
+        workflow.vendor_checking = true;
+        workflow.vendor_checks_stale = false;
+        workflow.vendor_checks.insert(
+            "ghostty".into(),
+            VendorAppCheckItem {
+                name: "ghostty".into(),
+                label: "Ghostty".into(),
+                status: VendorAppCheckStatus::Available,
+                release: Some("v1.4".into()),
+                version: Some("1.3".into()),
+                message: None,
+                running: Vec::new(),
+                download: None,
+            },
+        );
+    });
+    win.update(|w, cx| {
+        view.update(cx, |app, cx| {
+            app.heard_from_updates(&UpdatesEvent::SoftwareChanged, w, cx);
+            assert!(app.workflow.vendor_checks.is_empty());
+            assert!(app.workflow.vendor_checks_stale && !app.workflow.vendor_checking);
+        });
+    });
+}

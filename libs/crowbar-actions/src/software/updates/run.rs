@@ -3,17 +3,19 @@
 use super::super::PendingPackage;
 use super::super::output::UpdateOutput;
 use super::{
-    FailedKind, NoSnapshot, NoSnapshotReason, NotUpdated, ReadyUpdates, UpdateOutcome, UpdateReport, UpdateResult,
-    Updated, UpdatedKind, past_updates, side_by_side,
+    FailedKind, NoSnapshot, NoSnapshotReason, NotUpdated, ReadyUpdates, UpdateOutcome, UpdateProblem, UpdateReport,
+    UpdateResult, UpdateSource, Updated, UpdatedKind, UpdatesFound, past_updates, side_by_side,
 };
 use crate::error::{ActionError, ErrorKind};
 use crate::job::{
-    Held, JobKind, JobRequest, Jobs, NewJob, OnProgress, Progress, StepName, StepState, Tether, UpdateNotes, Writer,
-    now,
+    Held, JobKind, JobRequest, JobState, Jobs, NewJob, OnProgress, Progress, StepName, StepState, Tether, UpdateNotes,
+    Writer, now,
 };
 use crate::root_helper;
 use crate::snapshots;
-use crate::vendor_apps::{PlannedApp, PlannedUpdates, PutInPlace, VendorAppCheckItem, VendorAppsPort};
+use crate::vendor_apps::{
+    PlannedApp, PlannedUpdates, PutInPlace, VendorAppCheckItem, VendorAppCheckStatus, VendorAppsPort,
+};
 use crowbar_ipc::root_helper::{
     AppPackages, MAX_SNAPSHOTS, MAX_UPDATE_APPS, OutputStream, RestartReason, RootReply, UpdateAnswer, UpdateRequest,
     UpdateStep, UpdateStepState,
@@ -82,11 +84,7 @@ impl Machine<'_> {
         tether: Option<&Tether>,
         on_output: &mut dyn FnMut(OutputStream, &str),
     ) -> Result<UpdateReport, ActionError> {
-        let mut restart = Vec::new();
-        let begun = self.jobs.hold().and_then(|held| {
-            restart = self.restart_not_answered();
-            self.begin(held, without_snapshot)
-        });
+        let begun = self.jobs.hold().and_then(|held| self.begin(held, without_snapshot));
         let writer = match begun {
             Ok(writer) => Arc::new(writer),
             Err(error) => {
@@ -107,10 +105,11 @@ impl Machine<'_> {
             heard: &heard,
         }
         .run(without_snapshot, on_output);
-        restart.retain(|reason| !ended.restart.contains(reason));
-        restart.extend(ended.restart);
-        writer.change(|job| {
+        writer.keep(|job| {
             job.can_stop = false;
+            let mut restart = job.update.as_ref().map_or_default(|notes| notes.restart.clone());
+            restart.retain(|reason| !ended.restart.contains(reason));
+            restart.extend(ended.restart);
             for step in &mut job.steps {
                 step.state = match step.state {
                     StepState::Waiting => StepState::Skipped,
@@ -129,19 +128,18 @@ impl Machine<'_> {
                 restart,
             });
         });
-        UpdateReport::read(self.jobs)
+        Ok(UpdateReport {
+            state: JobState::Finished,
+            job: Some(writer.job()),
+        })
     }
 
     fn restart_not_answered(&self) -> Vec<RestartReason> {
-        match self.jobs.read::<UpdateResult>(JobKind::Update) {
-            Ok(Some((job, _))) if !job.seen && !job.is_of_an_earlier_boot() => {
-                job.result.map_or_default(|result| result.restart)
-            }
-            _ => Vec::new(),
-        }
+        let last = self.jobs.read::<UpdateResult>(JobKind::Update).ok().flatten();
+        last.map_or_default(|(job, _)| job.restart_on_offer().to_vec())
     }
 
-    fn begin(&self, held: Held, without_snapshot: bool) -> Result<Writer<UpdateResult>, ActionError> {
+    pub(super) fn begin(&self, held: Held, without_snapshot: bool) -> Result<Writer<UpdateResult>, ActionError> {
         held.begin(
             JobKind::Update,
             NewJob {
@@ -158,6 +156,7 @@ impl Machine<'_> {
                 update: Some(UpdateNotes {
                     snapshot: None,
                     before: past_updates(self.jobs),
+                    restart: self.restart_not_answered(),
                 }),
             },
         )
@@ -199,9 +198,11 @@ impl Machine<'_> {
                 format!("There are {MAX_SNAPSHOTS} snapshots, the most this system keeps."),
             ));
         }
-        let packages: u64 = pending.iter().map(|package| package.download + package.size).sum();
-        let apps: u64 = planned.apps().iter().filter_map(|app| app.download).sum();
-        let needed = packages + 2 * apps + ROOM_TO_SPARE;
+        let packages = pending.iter().flat_map(|package| [package.download, package.size]);
+        let apps = planned.apps().iter().filter_map(|app| app.download);
+        let needed = packages
+            .chain(apps.map(|download| download.saturating_mul(2)))
+            .fold(ROOM_TO_SPARE, u64::saturating_add);
         let free = (self.free)().filter(|free| *free < needed)?;
         Some(NoSnapshot {
             free: Some(free),
@@ -296,7 +297,7 @@ impl Downloads {
     fn far(&self) -> (u64, u64) {
         let void = self.void.download();
         self.apps.values().fold((void.done, void.total), |(done, total), app| {
-            (done + app.done, total + app.total)
+            (done.saturating_add(app.done), total.saturating_add(app.total))
         })
     }
 
@@ -355,6 +356,7 @@ impl Update<'_> {
         for (stream, text) in said.into_inner().unwrap_or_else(PoisonError::into_inner) {
             self.tell.say(stream, &text);
         }
+        self.note_what_is_ready(&pending, planned.as_deref());
         let mut failed = Vec::new();
         if let Err(void) = &pending {
             failed.push(not_updated(FailedKind::UncheckedVoid, VOID_PACKAGES, &void.message));
@@ -399,6 +401,53 @@ impl Update<'_> {
             ended.failed = failed;
         }
         ended
+    }
+
+    fn note_what_is_ready(
+        &self,
+        pending: &Result<Vec<PendingPackage>, ActionError>,
+        planned: Result<&dyn PlannedUpdates, &ActionError>,
+    ) {
+        if pending.is_err() && planned.is_ok_and(|planned| planned.apps().is_empty()) {
+            return;
+        }
+        let available = |app: &PlannedApp| VendorAppCheckItem {
+            name: app.name.clone(),
+            label: app.label.clone(),
+            status: VendorAppCheckStatus::Available,
+            release: Some(app.release.clone()),
+            version: app.from.clone(),
+            message: None,
+            running: Vec::new(),
+            download: app.download,
+        };
+        let not_known = |app: &VendorAppCheckItem| VendorAppCheckItem {
+            status: VendorAppCheckStatus::Unreachable,
+            ..app.clone()
+        };
+        let apps = planned.map_or_default(|planned| {
+            let missed = planned.missed().iter().map(not_known);
+            planned.apps().iter().map(available).chain(missed).collect()
+        });
+        let missed = |source, error: &ActionError| UpdateProblem {
+            source,
+            message: error.message.clone(),
+        };
+        let void = pending.as_ref().err().map(|error| missed(UpdateSource::Void, error));
+        let vendors = planned.err().map(|error| missed(UpdateSource::Vendors, error));
+        let found = UpdatesFound {
+            checked_at: self.tell.writer.job().started_at,
+            packages: pending.as_ref().ok().cloned(),
+            apps,
+            problems: void.into_iter().chain(vendors).collect(),
+        };
+        self.note(ReadyUpdates::found(self.machine.jobs, &found));
+    }
+
+    fn note(&self, kept: Result<(), ActionError>) {
+        if let Err(e) = kept {
+            self.tell.say(OutputStream::Stderr, &format!("{e}\n"));
+        }
     }
 
     fn carry_out(
@@ -502,7 +551,7 @@ impl Update<'_> {
                     turned_away.insert(index, format!("The Void packages it needs were not installed. {why}"));
                 }
             }
-            let mut ended = self.put_apps(planned, &turned_away, &fetches, on_output);
+            let (mut ended, put) = self.put_apps(planned, &turned_away, &fetches, on_output);
             if let Some(system) = answer.system.filter(|system| !system.ok) {
                 let why = system.message.unwrap_or_default();
                 ended
@@ -514,22 +563,14 @@ impl Update<'_> {
             if let (Some(before), Some(after)) = (&before, &after) {
                 ended.updated.extend(changed(before, after));
             }
-            let put: Vec<String> = ended
-                .updated
-                .iter()
-                .filter(|updated| updated.kind == UpdatedKind::App)
-                .map(|updated| updated.name.clone())
-                .collect();
-            if let Err(e) = ReadyUpdates::settle(self.machine.jobs, after.as_ref(), &put, now()) {
-                self.tell.say(OutputStream::Stderr, &format!("{e}\n"));
-            }
+            self.note(ReadyUpdates::settle(self.machine.jobs, after.as_ref(), &put, now()));
             self.hand_on(on_output);
             ended
         })
     }
 
     fn runs(&self) {
-        self.tell.writer.change(|job| {
+        self.tell.writer.keep(|job| {
             job.can_stop = false;
             for step in &mut job.steps {
                 if step.step == StepName::Ask && step.state == StepState::Running {
@@ -609,7 +650,7 @@ impl Update<'_> {
                     }
                     (UpdateStep::Snapshot, UpdateStepState::Done) => {
                         told.snapshot_made = true;
-                        self.tell.writer.change(|job| {
+                        self.tell.writer.keep(|job| {
                             job.update.get_or_insert_default().snapshot = label;
                         });
                         self.tell.writer.end_step(StepName::Snapshot, StepState::Done);
@@ -676,14 +717,15 @@ impl Update<'_> {
         turned_away: &HashMap<usize, String>,
         fetches: &Receiver<Fetched>,
         on_output: &mut dyn FnMut(OutputStream, &str),
-    ) -> Ended {
+    ) -> (Ended, Vec<String>) {
         let mut ended = Ended::with(UpdateOutcome::Updated, None);
+        let mut no_longer_ready = Vec::new();
         let mut got: HashMap<usize, Result<(), ActionError>> = HashMap::new();
         let count = planned.apps().len();
         if count == 0 {
             self.tell.writer.end_step(StepName::Download, StepState::Done);
             self.tell.writer.end_step(StepName::Apps, StepState::Skipped);
-            return ended;
+            return (ended, no_longer_ready);
         }
         for (index, app) in planned.apps().iter().enumerate() {
             let outcome = match turned_away.get(&index) {
@@ -717,6 +759,7 @@ impl Update<'_> {
             self.hand_on(on_output);
             match outcome {
                 Ok(put) => {
+                    no_longer_ready.push(app.name.clone());
                     if put.item.status == "updated" {
                         ended.updated.push(Updated {
                             kind: UpdatedKind::App,
@@ -725,9 +768,9 @@ impl Update<'_> {
                             from: app.from.clone(),
                             to: app.release.clone(),
                         });
-                    }
-                    if !put.still_running.is_empty() {
-                        ended.reopen.push(app.label.clone());
+                        if !put.still_running.is_empty() {
+                            ended.reopen.push(app.label.clone());
+                        }
                     }
                 }
                 Err(why) => {
@@ -741,7 +784,7 @@ impl Update<'_> {
             .writer
             .progress(StepName::Apps, count as u64, count as u64, None);
         self.tell.writer.end_step(StepName::Apps, StepState::Done);
-        ended
+        (ended, no_longer_ready)
     }
 }
 

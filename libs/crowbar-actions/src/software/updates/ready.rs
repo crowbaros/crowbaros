@@ -1,14 +1,13 @@
 // SPDX-License-Identifier: MIT
 
 use super::super::PendingPackage;
-use super::UpdatesFound;
+use super::{UpdateSource, UpdatesFound};
 use crate::error::ActionError;
-use crate::job::{Jobs, now};
+use crate::job::{Jobs, keep, kept, lock_in, now};
 use crate::vendor_apps::{VendorAppCheckItem, VendorAppCheckStatus};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
-use std::io;
 
 const FILE: &str = "ready.json";
 const LOCK: &str = "ready.lock";
@@ -30,10 +29,7 @@ pub struct ReadyUpdates {
 impl ReadyUpdates {
     /// The updates kept in `jobs`, or none when nothing readable is kept.
     pub fn read(jobs: &Jobs) -> Self {
-        fs::read(jobs.folder().join(FILE))
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default()
+        kept(&jobs.folder().join(FILE)).ok().flatten().unwrap_or_default()
     }
 
     /// Whether to look again before trusting this: the last look is more than
@@ -71,6 +67,13 @@ impl ReadyUpdates {
         if let Some(packages) = &found.packages {
             self.packages.clone_from(packages);
         }
+        if found
+            .problems
+            .iter()
+            .any(|problem| problem.source == UpdateSource::Vendors)
+        {
+            return;
+        }
         let had = std::mem::take(&mut self.apps);
         self.apps = found
             .apps
@@ -102,17 +105,10 @@ impl ReadyUpdates {
 }
 
 fn change(jobs: &Jobs, change: impl FnOnce(&mut ReadyUpdates)) -> Result<(), ActionError> {
-    let cannot = |e: io::Error| ActionError::io(format!("Cannot keep the updates that are ready: {e}"));
-    crowbar_fs::ensure_dir(jobs.folder(), 0o700).map_err(cannot)?;
-    let lock = fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(jobs.folder().join(LOCK))
-        .map_err(cannot)?;
-    lock.lock().map_err(cannot)?;
+    let lock = lock_in(jobs.folder(), LOCK)?;
+    lock.lock()
+        .map_err(|e| ActionError::io(format!("Cannot keep the updates that are ready: {e}")))?;
     let mut ready = ReadyUpdates::read(jobs);
     change(&mut ready);
-    let bytes = serde_json::to_vec(&ready).map_err(|e| ActionError::internal(e.to_string()))?;
-    crowbar_fs::config::write_private_atomic(&jobs.folder().join(FILE), &bytes).map_err(cannot)
+    keep(&jobs.folder().join(FILE), &ready)
 }

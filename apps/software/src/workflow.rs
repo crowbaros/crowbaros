@@ -252,7 +252,14 @@ impl Packages {
         self.load_vendor_apps(cx);
     }
 
-    fn load_vendor_apps(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn forget_vendor_checks(&mut self) {
+        self.workflow.vendor_check_generation += 1;
+        self.workflow.vendor_checking = false;
+        self.workflow.vendor_checks.clear();
+        self.workflow.vendor_checks_stale = true;
+    }
+
+    pub(super) fn load_vendor_apps(&mut self, cx: &mut Context<Self>) {
         let generation = self.workflow.start(Page::VendorApps);
         cx.notify();
         cx.spawn(async move |this, cx| {
@@ -285,9 +292,7 @@ impl Packages {
     }
 
     fn check_vendor_apps(&mut self, cx: &mut Context<Self>) {
-        self.workflow.vendor_check_generation += 1;
-        self.workflow.vendor_checks.clear();
-        self.workflow.vendor_checking = false;
+        self.forget_vendor_checks();
         self.workflow.vendor_checks_stale = false;
         if !self
             .workflow
@@ -395,10 +400,7 @@ impl Packages {
             let _ = this.update_in(cx, |app, w, cx| {
                 app.workflow.page = Page::VendorFinished(op);
                 app.workflow.pending = false;
-                app.workflow.vendor_check_generation += 1;
-                app.workflow.vendor_checking = false;
-                app.workflow.vendor_checks.clear();
-                app.workflow.vendor_checks_stale = true;
+                app.forget_vendor_checks();
                 match result {
                     Ok(went) => app
                         .workflow

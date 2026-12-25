@@ -324,6 +324,29 @@ fn a_caller_that_goes_during_a_part_lets_it_finish_and_no_later_one_begins() {
 }
 
 #[test]
+fn a_caller_gone_before_the_snapshot_begins_leaves_none_made_and_none_removed() {
+    let mut backend = person();
+    backend.answers_once_gone = true;
+    backend.update_snapshots = Ok([1, 2, 3].map(|day| update_snapshot_label(day * 86_400)).to_vec());
+    let (client_stream, server_stream) = UnixStream::pair().unwrap();
+    let client = std::thread::spawn(move || {
+        let mut client = FramedStream::from_stream(client_stream, MAX_REPLY_FRAME);
+        client.handshake_before(PROTOCOL_VERSION, patience()).unwrap();
+        let request = RootRequest::Act {
+            act: RootAct::software_update_everything(&everything(&["spotify"])),
+            thread_id: None,
+        };
+        client.write_frame_before(&request, patience()).unwrap();
+    });
+    serve_connection(server_stream, person_cred(), PERSON_UID, &backend);
+    client.join().unwrap();
+    assert_eq!(backend.asked_as().len(), 1);
+    assert!(backend.made_for_updates.lock().unwrap().is_empty());
+    assert!(backend.executed().is_empty());
+    assert_eq!(backend.events()[0].outcome, "cancelled:caller_disconnected_before_run");
+}
+
+#[test]
 fn a_repeated_moment_takes_the_next_free_second() {
     let mut backend = person();
     backend.update_snapshots = Ok(vec![update_snapshot_label(NOW), update_snapshot_label(NOW + 1)]);

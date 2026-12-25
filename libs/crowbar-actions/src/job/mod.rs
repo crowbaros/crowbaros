@@ -22,17 +22,22 @@ pub(crate) use writer::now;
 pub use writer::{Held, NewJob, Writer};
 
 use crate::error::ActionError;
-use crowbar_ipc::root_helper::OutputStream;
+use crowbar_fs::ReadError;
+use crowbar_ipc::root_helper::{OutputStream, RestartReason};
+use rustix::fs::OFlags;
 use rustix::process::{Pid, PidfdFlags, Signal, pidfd_open, pidfd_send_signal};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use std::fs::{self, File};
-use std::io;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Seek};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 const FOLDER: &str = "software";
 const LOCK: &str = "lock";
+const LONGEST_ID: u64 = 64;
+const LONGEST_FILE: u64 = 8 * 1024 * 1024;
 const LOCK_PATIENCE: Duration = Duration::from_secs(1);
 const CANCEL_PATIENCE: Duration = Duration::from_secs(5);
 
@@ -172,6 +177,9 @@ pub struct UpdateNotes {
     pub snapshot: Option<String>,
     /// The updates before it that made a snapshot, newest first.
     pub before: Vec<PastUpdate>,
+    /// Why a restart was still on offer when it began.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub restart: Vec<RestartReason>,
 }
 
 /// An earlier update, for the snapshot that goes back to before it.
@@ -276,8 +284,63 @@ fn this_boot() -> Option<String> {
         .map(|id| id.trim().to_string())
 }
 
-fn cannot_read(e: &io::Error) -> ActionError {
-    ActionError::io(format!("Cannot read what is being installed: {e}"))
+fn cannot_use(path: &Path, why: &dyn std::fmt::Display) -> ActionError {
+    ActionError::io(format!("Cannot use {}: {why}", path.display()))
+}
+
+fn in_the_way(path: &Path) -> ActionError {
+    ActionError::io(format!(
+        "{} is in the way: it is not a regular file. Move it elsewhere, then try again.",
+        path.display()
+    ))
+}
+
+fn open_lock(path: &Path, make: bool) -> Result<Option<File>, ActionError> {
+    let is_odd = |found: io::Result<fs::Metadata>| found.is_ok_and(|found| !found.is_file());
+    if is_odd(fs::symlink_metadata(path)) {
+        return Err(in_the_way(path));
+    }
+    let opened = OpenOptions::new()
+        .read(true)
+        .write(make)
+        .create(make)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits() as i32)
+        .open(path);
+    match opened {
+        Ok(lock) if is_odd(lock.metadata()) => Err(in_the_way(path)),
+        Ok(lock) => Ok(Some(lock)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound && !make => Ok(None),
+        Err(e) => Err(cannot_use(path, &e)),
+    }
+}
+
+pub(crate) fn lock_in(folder: &Path, name: &str) -> Result<File, ActionError> {
+    crowbar_fs::ensure_dir(folder, 0o700).map_err(|e| cannot_use(folder, &e))?;
+    let path = folder.join(name);
+    open_lock(&path, true)?.ok_or_else(|| cannot_use(&path, &"it went away"))
+}
+
+pub(crate) fn kept<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, ActionError> {
+    match crowbar_fs::read_regular_bounded(path, LONGEST_FILE) {
+        Ok(bytes) => Ok(serde_json::from_slice(&bytes).ok()),
+        Err(ReadError::NotFound(_) | ReadError::NotRegularFile | ReadError::TooLarge { .. }) => Ok(None),
+        Err(e) => Err(cannot_use(path, &e)),
+    }
+}
+
+pub(crate) fn keep(path: &Path, value: &impl Serialize) -> Result<(), ActionError> {
+    let bytes = serde_json::to_vec(value).map_err(|e| ActionError::internal(e.to_string()))?;
+    crowbar_fs::write_private_atomic(path, &bytes).map_err(|e| cannot_write(path, &e))
+}
+
+fn cannot_write(path: &Path, why: &io::Error) -> ActionError {
+    if path.is_dir() {
+        in_the_way(path)
+    } else {
+        cannot_use(path, why)
+    }
 }
 
 /// The folder jobs keep their files in.
@@ -311,44 +374,31 @@ impl Jobs {
     /// is none. One written in a form this version does not read counts as
     /// none.
     pub fn read<R: DeserializeOwned>(&self, kind: JobKind) -> Result<Option<(Job<R>, JobState)>, ActionError> {
-        let Some(job) = self.parsed::<R>(kind)? else {
-            return Ok(None);
-        };
-        if job.result.is_some() {
-            return Ok(Some((job, JobState::Finished)));
+        while let Some(job) = self.parsed::<R>(kind)? {
+            if job.result.is_some() || self.lives(&job.id)? {
+                let state = job.state(true);
+                return Ok(Some((job, state)));
+            }
+            if let Some(last) = self.parsed::<R>(kind)?.filter(|last| last.id == job.id) {
+                let state = last.state(false);
+                return Ok(Some((last, state)));
+            }
         }
-        if self.lives(&job.id)? {
-            let state = job.state(true);
-            return Ok(Some((job, state)));
-        }
-        Ok(self.parsed::<R>(kind)?.map(|job| {
-            let state = job.state(false);
-            (job, state)
-        }))
+        Ok(None)
     }
 
     fn parsed<R: DeserializeOwned>(&self, kind: JobKind) -> Result<Option<Job<R>>, ActionError> {
-        match fs::read(self.path(kind.file())) {
-            Ok(bytes) => Ok(serde_json::from_slice(&bytes).ok()),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(cannot_read(&e)),
-        }
+        kept(&self.path(kind.file()))
     }
 
     fn lives(&self, id: &str) -> Result<bool, ActionError> {
-        match File::open(self.path(LOCK)) {
-            Ok(lock) if lock.try_lock_shared().is_ok() => Ok(false),
-            Ok(lock) => io::read_to_string(lock)
-                .map(|holder| holder == id)
-                .map_err(|e| cannot_read(&e)),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
-            Err(e) => Err(cannot_read(&e)),
-        }
+        Ok(open_lock(&self.path(LOCK), false)?
+            .is_some_and(|lock| lock.try_lock_shared().is_err() && holder(lock).is_some_and(|holder| holder == id)))
     }
 
     /// The raw output of the current or last job of `kind`.
     pub fn log(&self, kind: JobKind) -> String {
-        fs::read(self.path(kind.log()))
+        crowbar_fs::read_regular_prefix(&self.path(kind.log()), LONGEST_FILE)
             .map_or_else(|_| String::new(), |bytes| String::from_utf8_lossy(&bytes).into_owned())
     }
 
@@ -358,38 +408,22 @@ impl Jobs {
     }
 
     fn hold_for(&self, patience: Duration) -> Result<Held, ActionError> {
-        let cannot = |e: io::Error| ActionError::io(format!("Cannot use {}: {e}", self.folder.display()));
-        crowbar_fs::ensure_dir(&self.folder, 0o700).map_err(cannot)?;
-        let lock = fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(self.path(LOCK))
-            .map_err(cannot)?;
+        let lock = lock_in(&self.folder, LOCK)?;
         let give_up_at = Instant::now() + patience;
         while lock.try_lock().is_err() {
             if Instant::now() >= give_up_at {
-                return Err(ActionError::conflict(self.what_runs()));
+                return Err(ActionError::conflict(self.what_runs(lock)));
             }
             std::thread::sleep(Duration::from_millis(20));
         }
-        lock.set_len(0).map_err(cannot)?;
+        lock.set_len(0).map_err(|e| cannot_use(&self.path(LOCK), &e))?;
         Ok(Held::new(self.clone(), lock))
     }
 
-    fn what_runs(&self) -> String {
-        let unfinished = |kind| {
-            self.parsed::<serde_json::Value>(kind)
-                .ok()
-                .flatten()
-                .filter(|job| job.result.is_none())
-        };
-        if unfinished(JobKind::Update).is_some() {
-            return "Another update is running. Follow it with crowbar software progress.".into();
-        }
-        match unfinished(JobKind::App) {
-            Some(job) => {
+    fn what_runs(&self, lock: File) -> String {
+        match holder(lock).and_then(|id| self.find(&id)) {
+            Some((JobKind::Update, _)) => "Another update is running. Follow it with crowbar software progress.".into(),
+            Some((JobKind::App, job)) => {
                 let what = match job.request {
                     JobRequest::Remove { .. } | JobRequest::RemovePackages { .. } => "removed",
                     JobRequest::Update { .. } | JobRequest::UpdateEverything { .. } => "updated",
@@ -399,6 +433,12 @@ impl Jobs {
             }
             None => "Other software is being changed. Try again when it is done.".into(),
         }
+    }
+
+    fn find(&self, id: &str) -> Option<(JobKind, Job<serde_json::Value>)> {
+        [JobKind::Update, JobKind::App]
+            .into_iter()
+            .find_map(|kind| Some((kind, self.parsed(kind).ok()?.filter(|job: &Job<_>| job.id == id)?)))
     }
 
     /// Notes that the person has been shown the result of the job `id`.
@@ -426,20 +466,41 @@ impl Jobs {
     }
 
     /// Calls off the job `id` while it has changed nothing, and with it its
-    /// ask. Refused once the person said yes.
+    /// ask. Refused once the person said yes, and says so when that yes came
+    /// in the same moment.
     pub fn cancel(&self, id: &str) -> Result<(), ActionError> {
         let too_late = || ActionError::conflict("It cannot be stopped any more.");
-        let find = || {
-            [JobKind::Update, JobKind::App]
-                .into_iter()
-                .find_map(|kind| self.parsed::<serde_json::Value>(kind).ok()?.filter(|job| job.id == id))
-        };
+        let find = || self.find(id).map(|(_, job)| job);
         let pid = find().and_then(|job| job.pid()).ok_or_else(too_late)?;
         let process = pidfd_open(pid, PidfdFlags::empty()).map_err(|_| too_late())?;
         if !self.lives(id)? || !find().is_some_and(|job| job.can_stop && job.result.is_none()) {
             return Err(too_late());
         }
         pidfd_send_signal(&process, Signal::TERM).map_err(|e| ActionError::io(format!("Cannot stop it: {e}")))?;
-        self.hold_for(CANCEL_PATIENCE).map(drop)
+        self.was_called_off(id)
     }
+
+    fn was_called_off(&self, id: &str) -> Result<(), ActionError> {
+        let _held = self.hold_for(CANCEL_PATIENCE)?;
+        let Some((_, job)) = self.find(id) else {
+            return Ok(());
+        };
+        match job.state(false) {
+            JobState::Finished => Err(ActionError::conflict("It was over before it could be stopped.")),
+            JobState::Interrupted => Err(ActionError::conflict(format!(
+                "It had already begun. The step under way is still finished, and nothing after it.{}",
+                job.update
+                    .and_then(|notes| notes.snapshot)
+                    .map_or_default(|label| format!(" Its snapshot is {label}."))
+            ))),
+            _ => Ok(()),
+        }
+    }
+}
+
+fn holder(mut lock: File) -> Option<String> {
+    let mut id = String::new();
+    lock.rewind().ok()?;
+    lock.take(LONGEST_ID).read_to_string(&mut id).ok()?;
+    Some(id)
 }

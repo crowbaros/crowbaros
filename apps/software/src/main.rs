@@ -84,7 +84,13 @@ impl Packages {
     fn heard_from_updates(&mut self, event: &UpdatesEvent, w: &mut Window, cx: &mut Context<Self>) {
         match event {
             UpdatesEvent::UpdateApp(name) => self.run_vendor_op(VendorOperation::Update(name.clone()), w, cx),
-            UpdatesEvent::SoftwareChanged => self.load(cx),
+            UpdatesEvent::SoftwareChanged => {
+                self.forget_vendor_checks();
+                self.load(cx);
+                if matches!(self.workflow.page, Page::VendorApps) {
+                    self.load_vendor_apps(cx);
+                }
+            }
         }
     }
 
@@ -105,6 +111,12 @@ impl Packages {
         let updates = cx.subscribe_in(&workflow.updates, w, |app, _, event, w, cx| {
             app.heard_from_updates(event, w, cx);
         });
+        cx.on_release(|app, cx| {
+            if matches!(app.workflow.page, Page::Updates) {
+                app.workflow.updates.read(cx).window_closed();
+            }
+        })
+        .detach();
         Self {
             workflow,
             inventory: Inventory::Loading,

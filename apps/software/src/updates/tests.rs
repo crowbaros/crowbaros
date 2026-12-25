@@ -92,7 +92,7 @@ fn job(result: Option<UpdateResult>) -> Job<UpdateResult> {
         seen: false,
         update: Some(UpdateNotes {
             snapshot: Some(LABEL.into()),
-            before: Vec::new(),
+            ..UpdateNotes::default()
         }),
     }
 }
@@ -278,6 +278,26 @@ fn an_update_under_way_says_each_step_and_keeps_raw_output_private(cx: &mut Test
 }
 
 #[gpui::test]
+fn two_parts_under_way_each_have_a_bar_of_their_own(cx: &mut TestAppContext) {
+    let mut page = Screen::open(cx);
+    let half = |name| Step {
+        done: Some(1),
+        total: Some(2),
+        ..step(name, StepState::Running)
+    };
+    let mut running = job(None);
+    running.steps = vec![half(StepName::Download), half(StepName::System)];
+    page.shows(JobState::Running, running);
+    let tree = assert_window_tree(page.win);
+    let bars = ["Downloading", "Updating the system"].map(|name| {
+        let bar = tree.assert_visible(Role::ProgressIndicator, name);
+        (bar.id, bar.bounds.unwrap().y0)
+    });
+    assert_ne!(bars[0].0, bars[1].0);
+    assert!(bars[0].1 < bars[1].1, "{bars:?}");
+}
+
+#[gpui::test]
 fn a_result_puts_the_restart_first_then_what_failed_and_the_way_back(cx: &mut TestAppContext) {
     let mut page = Screen::open(cx);
     let mut done = result(UpdateOutcome::Updated);
@@ -348,6 +368,120 @@ fn a_result_puts_the_restart_first_then_what_failed_and_the_way_back(cx: &mut Te
     let tree = assert_window_tree(page.win);
     tree.assert_visible(Role::Heading, "Updated");
     assert!(tree.find(Role::Button, "Restart now").is_none());
+}
+
+#[gpui::test]
+fn a_restart_left_unanswered_stays_on_offer_when_the_next_update_is_called_off(cx: &mut TestAppContext) {
+    let mut page = Screen::open(cx);
+    let mut called_off = job(None);
+    called_off.can_stop = true;
+    called_off.update.as_mut().unwrap().restart = vec![
+        RestartReason::Kernel,
+        RestartReason::GraphicsDriver,
+        RestartReason::CoreLibrary,
+    ];
+    page.shows(JobState::Cancelled, called_off);
+    let tree = assert_window_tree(page.win);
+    tree.assert_visible(Role::Heading, "Updates");
+    tree.assert_visible(
+        Role::Label,
+        "The new Linux kernel, graphics driver and system library start with the next restart. Save your work first.",
+    );
+    page.click("Later");
+    assert!(assert_window_tree(page.win).find(Role::Button, "Restart now").is_none());
+}
+
+#[gpui::test]
+fn an_update_that_changed_nothing_is_said_in_words(cx: &mut TestAppContext) {
+    let mut page = Screen::open(cx);
+    let away = NotUpdated {
+        kind: FailedKind::App,
+        name: "zoom".into(),
+        label: None,
+        message: "The vendor hung up.".into(),
+    };
+    for (outcome, failed, says) in [
+        (UpdateOutcome::NothingToDo, None, "Everything was up to date at "),
+        (UpdateOutcome::Updated, None, "The update ended at "),
+        (UpdateOutcome::Updated, Some(away), "Tried at "),
+    ] {
+        let mut done = result(outcome);
+        done.restart = vec![RestartReason::Kernel];
+        done.failed.extend(failed);
+        page.shows(JobState::Finished, job(Some(done)));
+        let tree = assert_window_tree(page.win);
+        tree.assert_visible(Role::Heading, "Nothing was updated");
+        assert!(
+            tree.controls
+                .iter()
+                .any(|c| c.role == Role::Status && c.name.starts_with(says)),
+            "{says}"
+        );
+        let counts_none = |name: &str| name.split_whitespace().any(|word| word == "0");
+        assert!(tree.controls.iter().all(|c| !counts_none(&c.name)), "{says}");
+    }
+    page.shows(JobState::Cancelled, job(Some(result(UpdateOutcome::Updated))));
+    page.set(|app, cx| {
+        app.snapshots = vec![LABEL.into()];
+        app.leave_the_result(cx);
+    });
+    let tree = assert_window_tree(page.win);
+    let before = "Before an update that changed nothing · ";
+    assert!(tree.controls.iter().any(|c| c.name.starts_with(before)));
+}
+
+fn finished(jobs: &Jobs) {
+    let writer = begun(jobs);
+    writer.change(|job| {
+        job.can_stop = false;
+        job.result = Some(result(UpdateOutcome::Updated));
+        job.result.as_mut().unwrap().restart = vec![RestartReason::Kernel];
+    });
+}
+
+fn was_seen(jobs: &Jobs) -> bool {
+    UpdateReport::read(jobs).unwrap().job.unwrap().seen
+}
+
+#[gpui::test]
+fn closing_the_window_leaves_a_result_it_shows_and_no_other(cx: &mut TestAppContext) {
+    for (told, on, leaves) in [
+        (true, Page::Updates, true),
+        (false, Page::Updates, false),
+        (true, Page::Installed, false),
+    ] {
+        let mut page = Screen::open(cx);
+        page.turn_to(on);
+        let jobs = Jobs::at(page.folder.path().to_path_buf());
+        finished(&jobs);
+        if told {
+            page.set(Updates::read_again);
+        }
+        assert!(!was_seen(&jobs));
+        let Screen { app, page, win, folder } = page;
+        drop((app, page));
+        win.update(|w, _| w.remove_window());
+        win.run_until_parked();
+        assert_eq!(was_seen(&jobs), leaves);
+        assert_eq!(has_news(&jobs), !leaves);
+        drop(folder);
+    }
+}
+
+#[gpui::test]
+fn a_result_that_was_never_drawn_is_not_left_by_closing_the_window(cx: &mut TestAppContext) {
+    let page = Screen::open(cx);
+    let jobs = Jobs::at(page.folder.path().to_path_buf());
+    finished(&jobs);
+    page.win.update(|_, cx| {
+        let unseen = cx.new(Updates::new);
+        unseen.update(cx, |app, cx| {
+            app.jobs = Some(jobs.clone());
+            app.read_again(cx);
+            app.window_closed();
+        });
+    });
+    assert!(!was_seen(&jobs));
 }
 
 #[gpui::test]
@@ -637,6 +771,7 @@ fn the_quiet_state_lists_each_snapshot_with_what_its_update_changed(cx: &mut Tes
     let mut last = job(Some(result(UpdateOutcome::NothingToDo)));
     last.update = Some(UpdateNotes {
         snapshot: None,
+        restart: Vec::new(),
         before: vec![
             PastUpdate {
                 snapshot: LABEL.into(),
