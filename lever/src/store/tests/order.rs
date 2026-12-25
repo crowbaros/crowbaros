@@ -368,7 +368,7 @@ impl Life {
             Step::Start => {
                 let plan = started("step-3", self.access);
                 let due = self.store.due_tasks().unwrap();
-                assert!(due.is_empty() || !self.broke_off());
+                assert!(due.is_empty() || !self.broke_off() || !self.past.undecided);
                 let begun = self.store.begin_waiting(&last.id, &plan, now).unwrap();
                 assert_eq!(due.len(), usize::from(begun.is_some()));
                 if let Some((_, task)) = begun {

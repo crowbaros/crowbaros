@@ -1185,6 +1185,102 @@ fn work_that_waits_under_a_delegate_that_cannot_go_on_ends_with_its_group() {
 }
 
 #[test]
+fn an_order_the_person_resumed_goes_on_under_a_delegate_that_cannot() {
+    for report in [TaskReport::Each, TaskReport::Group] {
+        for restarted in [false, true] {
+            for after in [1, 2] {
+                let what = format!("{report:?} {restarted} {after}");
+                let mut tree = Tree::new("nested-order-resumed");
+                let task = tree.give("top", &["m"]).remove(0);
+                tree.limited = true;
+                let names = ["one", "beside", "last"];
+                let given = in_order(&tree, "m", &names, &[&[], &[], &[after]], &report);
+                tree.end("beside", &TurnState::Done);
+                if restarted {
+                    tree.reopen();
+                } else {
+                    tree.end("m", &TurnState::Interrupted);
+                    tree.end("one", &TurnState::Interrupted);
+                }
+                assert_eq!([&task, &given[0]].map(|id| tree.state(id)), ["interrupted"; 2]);
+                assert_eq!(RecoveryAction::for_task(&tree.summary(&task)), None);
+                assert!(tree.start().is_empty(), "nobody has decided: {what}");
+                let action = RecoveryAction::for_task(&tree.summary(&given[0])).unwrap();
+                recover(&tree, "m", &given[0], &action).unwrap();
+                assert!(tree.store.tasks_ready_under_broken_off_work().unwrap().is_empty());
+                assert_eq!(tree.start().is_empty(), after == 1, "{what}");
+                tree.end("one", &TurnState::Done);
+                assert_eq!(tree.start().is_empty(), after == 2, "{what}");
+                tree.end("last", &TurnState::Done);
+                let mut reported = BTreeSet::new();
+                while let Some((_, tasks)) = tree.deliver("m") {
+                    assert!(tasks.into_iter().all(|id| reported.insert(id)), "{what}");
+                    tree.end("m", &TurnState::Done);
+                }
+                assert_eq!(reported, given.into_iter().collect(), "{what}");
+                tree.close();
+            }
+        }
+    }
+}
+
+#[test]
+fn a_stop_that_names_a_turn_reaches_what_works_and_waits_under_a_delegate_that_broke_off() {
+    for scoped in [false, true] {
+        for between in [false, true] {
+            let tree = Tree::new("nested-order-named-stop");
+            let middle = tree.give("top", &["m"]).remove(0);
+            let giver = if between {
+                tree.give("m", &["low"]);
+                "low"
+            } else {
+                "m"
+            };
+            let given = in_order(&tree, giver, &["one", "two"], &[&[], &[1]], &TaskReport::Each);
+            tree.end("m", &TurnState::Interrupted);
+            assert_eq!(tree.state(&middle), "interrupted");
+            tree.end_turn("top", &TurnState::Done);
+            let from = scoped.then(|| {
+                tree.follow_up("top");
+                1
+            });
+            tree.give("top", &["beside"]);
+            let mut reached = tree.store.attached_children("top", Some(1)).unwrap();
+            reached.sort();
+            let mut expected = vec!["m", "one"];
+            expected.extend(between.then_some("low"));
+            expected.extend((!scoped).then_some("beside"));
+            expected.sort_unstable();
+            assert_eq!(reached, expected, "{scoped} {between}");
+            tree.store.stop_tasks(Some("top"), Some(1), from).unwrap();
+            assert_eq!(tree.state(&given[1]), "stopped", "{scoped} {between}");
+            tree.end("one", &TurnState::Done);
+            assert_eq!(tree.state(&given[0]), "stopped");
+            assert!(tree.start().is_empty() && tree.deliver(giver).is_none());
+            tree.close();
+        }
+    }
+}
+
+#[test]
+fn a_stop_that_names_a_turn_spares_a_delegate_whose_task_is_over() {
+    let tree = Tree::new("nested-named-stop-over");
+    tree.give("top", &["m", "n"]);
+    let given = tree.give("m", &["one"]);
+    tree.end("m", &TurnState::Interrupted);
+    tree.end("n", &TurnState::Done);
+    tree.end("one", &TurnState::Done);
+    for thread in ["m", "n"] {
+        tree.follow_up(thread);
+        tree.give(thread, &[&format!("more-{thread}")]);
+    }
+    assert!(tree.store.attached_children("top", Some(1)).unwrap().is_empty());
+    assert_eq!(tree.store.attached_children("top", None).unwrap().len(), 5);
+    assert_eq!(tree.state(&given[0]), "done");
+    tree.close();
+}
+
+#[test]
 fn after_a_restart_an_order_runs_by_itself_and_each_level_still_waits_for_the_person() {
     for report in [TaskReport::Each, TaskReport::Group] {
         let mut tree = Tree::new("nested-order-restart");
@@ -1233,6 +1329,34 @@ fn a_decision_from_before_a_restart_lifts_no_hold_after_it() {
     close_group(&tree, "top", &task).unwrap();
     assert_eq!(tree.deliver("top"), Some((2, vec![task])));
     tree.close();
+}
+
+#[test]
+fn a_decision_from_before_a_delegate_broke_off_lifts_no_hold_after_it() {
+    for report in [TaskReport::Each, TaskReport::Group] {
+        let mut tree = Tree::new("nested-decided-before-break");
+        let task = tree.give("top", &["m"]).remove(0);
+        tree.limited = true;
+        let given = tree.try_give("m", &["one", "two"], &report).unwrap();
+        tree.keep_sessions();
+        tree.end("one", &TurnState::Interrupted);
+        let action = RecoveryAction::for_task(&tree.summary(&given[0])).unwrap();
+        recover(&tree, "m", &given[0], &action).unwrap();
+        tree.end("m", &TurnState::Interrupted);
+        assert_eq!(tree.state(&task), "interrupted");
+        for child in ["two", "one"] {
+            assert_eq!(
+                [&given[0], &given[1]].map(|id| tree.arrival(id)),
+                ["on-hold"; 2],
+                "{report:?}"
+            );
+            tree.end(child, &TurnState::Done);
+            assert!(tree.deliver("m").is_none(), "{report:?} {child}");
+        }
+        close_group(&tree, "m", &given[0]).unwrap();
+        assert_eq!(tree.deliver("m"), Some((2, given)));
+        tree.close();
+    }
 }
 
 #[test]

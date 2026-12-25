@@ -2557,7 +2557,8 @@ from what [Lever supports today](../lever/README.md#delegate).
   its level counts when it is given. It keeps the task of the child that gave it
   open like any work below. It would keep it open for good behind an interrupted
   task, so it ends once the turn that answers has read that result. Under a child
-  whose own task ended early, nothing starts before the person decides.
+  whose own task ended early, nothing starts before the person decides about that
+  task or about the group.
 - **An overlap is a warning, with its evidence.** Threads that work together
   share a folder with no lock. [One
   module](../lever/src/store/turns/overlap.rs) finds the files that a delegate

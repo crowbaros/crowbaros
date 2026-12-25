@@ -53,6 +53,14 @@ impl Working {
     fn asks_to_stop(&mut self, thread: &str) -> Value {
         person(&mut self.pair, &json!({"op":"stop","thread":thread}))
     }
+
+    fn sends_again(&mut self, giver: &str, child: &str) {
+        let row = self.row_of(giver, child);
+        let again = json!({"op":"recover-tasks","thread":giver,"group":row["group"],
+            "revision":row["recovery"]["revision"],"action":{"kind":"send-again","task":row["id"]}});
+        let reply = person(&mut self.pair, &again);
+        assert_eq!(reply["reply"], "ok", "{row} {reply}");
+    }
 }
 
 #[test]
@@ -251,16 +259,59 @@ fn an_order_under_an_interrupted_delegate_waits_until_the_person_resumes_it() {
         (&json!("starting"), &json!("decision"))
     );
     assert_eq!(working.listed_as_waiting(), std::slice::from_ref(&reader));
-    let row = working.row_of(&top, &reader);
-    let task = row["id"].clone();
-    let resume = json!({"op":"recover-tasks","thread":top,"group":row["group"],
-        "revision":row["recovery"]["revision"],"action":{"kind":"send-again","task":task}});
-    let reply = person(&mut working.pair, &resume);
-    assert_eq!(reply["reply"], "ok", "{row} {reply}");
+    working.sends_again(&top, &reader);
     working.opens(&reader, 2, FREE);
     let (_, brief) = working.opens_child(&given[1], FREE);
     assert!(brief.contains(&format!("Answer 1 of {first}.")), "{brief}");
     assert!(working.listed_as_waiting().is_empty());
+}
+
+#[test]
+fn an_order_goes_on_once_the_person_sends_its_part_again_though_its_giver_cannot() {
+    let mut working = parent_on(HarnessKind::OpenCode, FULL);
+    let top = working.parent.clone();
+    let (middle, _) = working.child_of(&top, "middle", &assign("fake"));
+    let reads = |name, after: &[u32]| part(&asks("opencode", "files-only"), name, after);
+    let given = working.gives_in_order(&middle, "group", &[reads("Find it", &[]), reads("Judge it", &[1])]);
+    let (found, _) = working.opens_child(&given[0], FREE);
+    working.breaks_off(&middle, 1);
+    working.breaks_off(&found, 1);
+    let row = working.row_of(&top, &middle);
+    assert_eq!(row["state"], "interrupted", "{row}");
+    working.sends_again(&middle, &found);
+    working.opens(&found, 2, FREE);
+    working.finishes(&found, 2);
+    let (judged, brief) = working.opens_child(&given[1], FREE);
+    assert!(brief.contains(&format!("Answer 2 of {found}.")), "{brief}");
+    assert!(working.shows(&middle, &given[1]).get("needs").is_none());
+    working.finishes(&judged, 1);
+    working.opens(&middle, 2, MODEL);
+    let report = working.prompt_in(&middle, 2).unwrap();
+    for answer in [format!("Answer 2 of {found}."), format!("Answer 1 of {judged}.")] {
+        assert!(report.contains(&answer), "{report}");
+    }
+}
+
+#[test]
+fn a_stop_that_names_the_turn_ends_what_a_delegate_left_behind_when_it_broke_off() {
+    let mut working = parent_on(HarnessKind::OpenCode, FULL);
+    let chain = working.chain(&["fake", "fake"]);
+    let [top, middle, low] = [0, 1, 2].map(|level| chain[level].clone());
+    let given = working.gives_in_order(&low, "each", &[step("fake", "One", &[]), step("fake", "Two", &[1])]);
+    let (first, _) = working.opens_child(&given[0], MODEL);
+    working.breaks_off(&middle, 1);
+    assert_eq!([&low, &first].map(|child| working.turn_state(child, 1)), ["working"; 2]);
+    let reply = person(&mut working.pair, &json!({"op":"stop","thread":top,"turn":1}));
+    assert_eq!(reply["reply"], "ok", "{reply}");
+    let state = "SELECT state FROM tasks WHERE id=?1";
+    assert_eq!(working.text(state, &given[1]), "stopped");
+    for thread in [&top, &low, &first] {
+        working.stops(thread, 1);
+    }
+    working.rows_until(|_| true);
+    assert_eq!([&low, &first].map(|child| working.task_of(child)), ["stopped"; 2]);
+    assert_eq!(working.child_in(&given[1]), "", "it started after the Stop");
+    assert_eq!(working.branch(&top), (0, 0));
 }
 
 #[test]

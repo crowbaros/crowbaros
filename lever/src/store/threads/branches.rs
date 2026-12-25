@@ -361,13 +361,22 @@ impl Store {
     }
 
     pub(super) fn hold_results_for(&self, task: &str) -> Result<Vec<String>, String> {
-        self.conn
+        let failed = |e| format!("could not hold the results of an assignment that broke off: {e}");
+        let held: Vec<String> = self
+            .conn
             .prepare_cached(
                 "UPDATE task_groups SET delivery='held',on_hold=1,needs_decision=1
                  WHERE within_task=?1 AND delivery IN ('collecting','ready','held') RETURNING id",
             )
             .and_then(|mut q| q.query_map([task], |row| row.get(0))?.collect())
-            .map_err(|e| format!("could not hold the results of an assignment that broke off: {e}"))
+            .map_err(failed)?;
+        self.conn
+            .execute(
+                "UPDATE tasks SET decided=0 WHERE decided AND group_id IN (SELECT value FROM json_each(?1))",
+                [serde_json::json!(held).to_string()],
+            )
+            .map_err(failed)?;
+        Ok(held)
     }
 
     pub(super) fn waits_for_delegates(&self, thread: &str, turn: u64) -> Result<bool, String> {

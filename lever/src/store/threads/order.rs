@@ -15,7 +15,8 @@ const STANDING: &str = "CASE WHEN p.state='done' THEN 'met'
     ELSE 'lost' END";
 
 const HELD_BACK: &str = "CASE WHEN parent.waits_stopped THEN 'stopped'
-    WHEN EXISTS (SELECT 1 FROM tasks o WHERE o.id=g.within_task AND o.state IN ('interrupted','stopped')) THEN 'broken-off'
+    WHEN g.delivery='held' AND g.needs_decision
+         AND EXISTS (SELECT 1 FROM tasks o WHERE o.id=g.within_task AND o.state IN ('interrupted','stopped')) THEN 'broken-off'
     ELSE 'free' END";
 
 const WAITING: &str = "t.ended_at IS NULL AND t.state='starting' AND t.id IN (SELECT task FROM waiting_tasks)";

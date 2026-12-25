@@ -3,7 +3,7 @@ use super::*;
 use crate::store::{CheckedFolder, DelegateGroup, DelegatePlan, GroupStop};
 use crowbar_protocol::lever::{
     DelegateAccess, DelegationSettings, MAX_ACTIVE_DELEGATES, RecoverTasks, RecoveryAction, TaskChild, TaskReport,
-    TaskSummary,
+    TaskState, TaskSummary,
 };
 use proptest::prelude::*;
 use std::cell::{Cell, RefCell};
@@ -27,6 +27,7 @@ struct Row {
     delivery: String,
     within: Option<String>,
     parent: String,
+    given_in: i64,
 }
 
 impl Row {
@@ -80,9 +81,9 @@ impl Tree {
         request
     }
 
-    fn plan(&self, child: &str) -> DelegatePlan {
-        if self.limited {
-            limited(child, DelegateAccess::Commands)
+    fn plan(&self, child: &str, access: Option<DelegateAccess>) -> DelegatePlan {
+        if let Some(access) = access {
+            limited(child, access)
         } else {
             ordinary(child, "full-access")
         }
@@ -104,7 +105,7 @@ impl Tree {
         for ((choice, child), after) in request.assignments.iter_mut().zip(children).zip(orders) {
             choice.after = after.to_vec();
             choice.purpose = Some((*child).to_owned());
-            let plan = self.plan(child);
+            let plan = self.plan(child, self.limited.then_some(DelegateAccess::Commands));
             plans.push(if after.is_empty() {
                 plan
             } else {
@@ -133,7 +134,9 @@ impl Tree {
         due.into_iter()
             .map(|waiting| {
                 let id = waiting.task.id;
-                let plan = self.plan(&self.waiting.borrow()[&id]);
+                let access = waiting.task.access;
+                let access = (access != DelegateAccess::Parent).then_some(access);
+                let plan = self.plan(&self.waiting.borrow()[&id], access);
                 self.store.begin_waiting(&id, &plan, 21).unwrap().unwrap();
                 id
             })
@@ -274,7 +277,7 @@ impl Tree {
             .conn
             .prepare(
                 "SELECT t.id,COALESCE(t.child_thread,t.id),COALESCE(t.child_turn,0),t.group_id,t.state,t.stop_scope,g.delivery,g.within_task,
-                        g.parent_thread FROM tasks t JOIN task_groups g ON g.id=t.group_id",
+                        g.parent_thread,g.parent_turn FROM tasks t JOIN task_groups g ON g.id=t.group_id",
             )
             .unwrap()
             .query_map([], |row| {
@@ -289,6 +292,7 @@ impl Tree {
                         delivery: row.get(6)?,
                         within: row.get(7)?,
                         parent: row.get(8)?,
+                        given_in: row.get(9)?,
                     },
                 ))
             })
@@ -984,12 +988,13 @@ fn following_a_branch_never_reads_every_task() {
 
 #[derive(Clone, Copy, Debug)]
 enum Act {
-    Give(&'static [&'static [u32]]),
+    Give(&'static [&'static [u32]], bool),
     Start,
     End,
     Fail,
     Crash,
     Stop,
+    StopTurn,
     Cancel,
     StopGroup(bool),
     Promote,
@@ -1012,12 +1017,13 @@ const ORDERS: &[&[&[u32]]] = &[
 
 fn acts() -> impl Strategy<Value = (Act, prop::sample::Index)> {
     let act = prop_oneof![
-        6 => prop::sample::select(ORDERS).prop_map(Act::Give),
+        6 => (prop::sample::select(ORDERS), any::<bool>()).prop_map(|(orders, limited)| Act::Give(orders, limited)),
         3 => Just(Act::Start),
         3 => Just(Act::End),
         1 => Just(Act::Fail),
         2 => Just(Act::Crash),
         1 => Just(Act::Stop),
+        1 => Just(Act::StopTurn),
         1 => Just(Act::Cancel),
         1 => any::<bool>().prop_map(Act::StopGroup),
         1 => Just(Act::Promote),
@@ -1223,11 +1229,38 @@ fn check_stop(tree: &Tree, task: &str, group: Option<bool>) {
     }
 }
 
+fn check_stop_of_turn(tree: &Tree, thread: &str, at: prop::sample::Index) {
+    let last = tree.last_turn(thread);
+    let turn = 1 + at.index(last as usize) as u64;
+    let before = tree.rows();
+    let independent = tree.independent();
+    let mut given = BTreeSet::new();
+    for (id, row) in &before {
+        if row.parent == thread && row.given_in == turn as i64 && !independent.contains(&row.child) {
+            given.insert(id.clone());
+            given.extend(given_under(&before, &independent, id));
+        }
+    }
+    let named = tree.store.attached_children(thread, Some(turn)).unwrap();
+    let whole = tree.store.attached_children(thread, None).unwrap();
+    assert!(named.iter().all(|child| whole.contains(child)), "{named:?} {whole:?}");
+    let from = (turn != last).then_some(turn);
+    tree.store.stop_tasks(Some(thread), Some(turn), from).unwrap();
+    for (id, row) in tree.rows().iter().filter(|(_, row)| row.open()) {
+        let reached = given.contains(id) || named.contains(&row.child);
+        assert!(
+            !reached || row.stopped.is_some(),
+            "{id} goes on after turn {turn}: {row:?}"
+        );
+    }
+}
+
 fn check_waiting(tree: &Tree, undecided: &BTreeSet<String>) {
     let rows = tree.rows();
     let before =
         "SELECT group_concat(p.state) FROM task_prerequisites d JOIN tasks p ON p.id=d.prerequisite WHERE d.task=?1";
     let mut due = BTreeSet::new();
+    let mut broken_off = BTreeSet::new();
     for (id, row) in rows.iter().filter(|(_, row)| row.state == "starting") {
         assert!(
             matches!(row.delivery.as_str(), "collecting" | "held") && row.stopped.is_none(),
@@ -1245,8 +1278,12 @@ fn check_waiting(tree: &Tree, undecided: &BTreeSet<String>) {
             "SELECT CAST(waits_stopped AS TEXT) FROM threads WHERE id=?1",
             &row.parent,
         ) == "1";
-        let free = !matches!(giver, Some("interrupted" | "stopped")) && !stopped;
-        if free && states.split(',').all(|state| state == "done") {
+        if stopped || states.split(',').any(|state| state != "done") {
+            continue;
+        }
+        if matches!(giver, Some("interrupted" | "stopped")) {
+            broken_off.insert(id.clone());
+        } else {
             due.insert(id.clone());
         }
     }
@@ -1257,7 +1294,26 @@ fn check_waiting(tree: &Tree, undecided: &BTreeSet<String>) {
         .into_iter()
         .map(|one| one.task.id)
         .collect();
-    assert_eq!(ready, due);
+    assert!(due.is_subset(&ready), "{due:?} {ready:?}");
+    for id in ready.difference(&due) {
+        assert!(broken_off.contains(id) && !undecided.contains(&rows[id].group), "{id}");
+    }
+    for id in broken_off.difference(&ready) {
+        let row = &rows[id];
+        let tasks = tree.store.group_tasks(&row.parent, &row.group).unwrap();
+        let goes_on = tasks.iter().any(|task| task.state == TaskState::Working);
+        let offered = |action: &RecoveryAction| {
+            let request = action.request(&row.parent, &tasks)?;
+            tree.store.recovery_plan(&request, &folder()).unwrap()
+        };
+        let decision = std::iter::once(RecoveryAction::ReturnResults {})
+            .chain(tasks.iter().filter_map(RecoveryAction::for_task))
+            .find_map(|action| offered(&action));
+        assert!(
+            goes_on || decision.is_some(),
+            "nobody can decide about {id}: {tasks:#?}"
+        );
+    }
     for (id, row) in rows.iter().filter(|(_, row)| undecided.contains(&row.group)) {
         assert!(
             !matches!(tree.arrival(id).as_str(), "next" | "later"),
@@ -1304,10 +1360,8 @@ proptest! {
     #[test]
     fn every_branch_keeps_its_limits_its_shape_and_the_reach_of_a_stop(
         acts in prop::collection::vec(acts(), 1..40),
-        limited in any::<bool>(),
     ) {
         let mut tree = Tree::new("branch-random");
-        tree.limited = limited;
         let mut next = 0;
         let mut undecided = BTreeSet::new();
         for (act, at) in acts {
@@ -1317,12 +1371,15 @@ proptest! {
             let thread = at.get(&threads).clone();
             let tasks: Vec<_> = tree.rows().into_keys().collect();
             let task = (!tasks.is_empty()).then(|| at.get(&tasks).clone());
+            let before = tree.rows();
             match act {
                 Act::Start => {
                     let due = tree.store.due_tasks().unwrap().len();
                     prop_assert_eq!(tree.start().len(), due);
                 }
-                Act::Give(orders) => {
+                Act::Give(orders, limited) => {
+                    let mode = tree.store.thread_meta(&thread).unwrap().unwrap().mode;
+                    tree.limited = limited || mode.starts_with("read-only");
                     check_give(&tree, &thread, orders, &mut next);
                     tree.keep_sessions();
                 }
@@ -1341,6 +1398,7 @@ proptest! {
                         }
                     }
                 }
+                Act::StopTurn => check_stop_of_turn(&tree, &thread, at),
                 Act::Cancel => if let Some(task) = &task { check_stop(&tree, task, None); },
                 Act::StopGroup(by_person) => if let Some(task) = &task { check_stop(&tree, task, Some(by_person)); },
                 Act::Promote => if let Some(task) = task.as_ref().filter(|task| tree.rows()[*task].began()) {
@@ -1356,6 +1414,10 @@ proptest! {
                 Act::End | Act::Fail | Act::Crash | Act::FollowUp => {}
             }
             tree.settle();
+            let after = tree.rows();
+            let broke_off = |id: &String| !after[id].open() && before.get(id).is_none_or(Row::open)
+                && matches!(after[id].state.as_str(), "interrupted" | "stopped");
+            undecided.extend(after.values().filter(|row| row.within.as_ref().is_some_and(broke_off)).map(|row| row.group.clone()));
             check_tree(&tree);
             check_waiting(&tree, &undecided);
         }

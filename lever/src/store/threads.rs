@@ -184,7 +184,13 @@ pub(super) const ATTACHED_BRANCH: &str = "branch(child) AS (
     SELECT t.child_thread FROM roots r JOIN task_groups g ON g.parent_thread=r.id
       JOIN tasks t ON t.group_id=g.id
      WHERE t.child_thread IS NOT NULL
-       AND (r.turn IS NULL OR (g.parent_turn=r.turn AND t.ended_at IS NULL)
+       AND (r.turn IS NULL OR (g.parent_turn=r.turn AND EXISTS (
+              WITH RECURSIVE below(id) AS (
+                SELECT t.id
+                UNION
+                SELECT b.id FROM below w CROSS JOIN task_groups o ON o.within_task=w.id CROSS JOIN tasks b ON b.group_id=o.id
+                 WHERE NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=b.child_thread)
+              ) SELECT 1 FROM below w CROSS JOIN tasks b ON b.id=w.id WHERE b.ended_at IS NULL))
          OR g.within_task IN (SELECT o.id FROM tasks o
               WHERE o.child_thread=r.id AND o.ended_at IS NULL AND o.child_turn<=r.turn))
        AND t.child_thread NOT IN (SELECT child_thread FROM promotions)

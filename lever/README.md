@@ -3151,7 +3151,7 @@ person can let the task start:
 | `message` | A message to the parent | **Write to this thread to go on.** |
 | `move` | Finishing or cancelling the parent's [move](#moving-a-parent) | **Finish moving this thread to go on.** |
 | `unlock` | Unlocking the keyring that holds the harness's sign-in | **Unlock the keyring to go on.** |
-| `decision` | [Resuming](#recover-tasks) the parent's own task, which ended early, or closing the group | **Decide about this thread’s unfinished task to go on.** |
+| `decision` | [Resuming](#recover-tasks) the parent's own task, which ended early, or interrupted work in the group. If neither can go on, only closing the group is left, which ends the task | **Decide about this thread’s unfinished task or this group to go on.** |
 
 A `task` event follows when it changes. A client shows a word it doesn't know as
 **Ready to start** alone.
@@ -3961,8 +3961,11 @@ the task [`needs`](#tasks) that:
   until the person writes to it.
 - The harness's sign-in is locked with the keyring.
 - The parent is a child whose own task ended early, because its harness stopped or
-  Lever restarted. The tasks it gave start once the person resumes that task.
-  Closing the group ends them.
+  Lever restarted. The tasks it gave start once the person resumes that task. A
+  child with its parent's access can't be resumed. The person can still send
+  interrupted work in the group again. The group's other tasks then start as usual:
+  at once when nothing else in it is interrupted, otherwise when that work has
+  ended. Closing the group ends them.
 
 The check of the folder, the reading of the Models and that of the efforts are
 each tried up to three times. The first begins at once. The others follow 2 and
@@ -4555,7 +4558,7 @@ restart, a result on hold in a group with interrupted work goes with the next
 one to end, but not with that of a task that waited for others. The same holds at
 every level: a child that answers after a restart wakes no parent before the person
 decides there too. When a child's own task ends early, the results it asked for
-wait for the person in the same way. [Stop](#stop) and
+wait for the person in the same way, also those of work resumed before that. [Stop](#stop) and
 [Stop group](#stop-group) cancel what has not arrived.
 [Codex and Claude Code as the parent](../docs/development/lever-result-notices-2026-12-24.md)
 show how each one takes a notice.
@@ -7597,7 +7600,9 @@ just one child, use its thread ID. The other children can finish.
 branch, including after a restart.
 
 With a `turn`, Stop reaches active attached tasks assigned on that turn, even if
-the parent has moved on. Stopping the current turn suppresses all
+the parent has moved on. It also reaches a child whose task from that turn ended
+early while work given under it goes on or [waits to start](#starting-after-other-tasks).
+That child and all attached work under it stop. Stopping the current turn suppresses all
 pending returns to the parent. A delayed Stop for an older turn can
 still withdraw its requests, stop its native subagents, suppress
 its own returns and stop the tasks that wait to start in those groups. It leaves the parent's newer turns, returns, queued
