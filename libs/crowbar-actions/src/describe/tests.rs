@@ -150,8 +150,7 @@ fn theme_summaries_and_schemas_route_omarchy_themes_to_the_import() {
     for part in [
         "Omarchy GitHub URL",
         "local folder",
-        "themes.omarchy.org/themes/",
-        "import.repository",
+        "themes.omarchy.org link",
         "before applying",
     ] {
         assert!(text.contains(part), "{text}");
@@ -159,6 +158,15 @@ fn theme_summaries_and_schemas_route_omarchy_themes_to_the_import() {
     let create = descriptor_for(ActionId::ThemeCreate).input_schema;
     let local = &create["properties"]["import"]["oneOf"][0]["properties"]["path"]["description"];
     assert!(local.as_str().unwrap().contains("colors.toml"), "{local}");
+    let remote = &create["properties"]["import"]["oneOf"][1]["properties"]["address"]["description"];
+    for part in [
+        "https://themes.omarchy.org/themes/SLUG",
+        "https://github.com/OWNER/REPO",
+    ] {
+        assert!(remote.as_str().unwrap().contains(part), "{remote}");
+    }
+    let search = descriptor_for(ActionId::ThemeMarketplace);
+    assert!(!search.mutates && search.description.contains("import.address"));
 }
 
 #[test]

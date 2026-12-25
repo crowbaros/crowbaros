@@ -71,6 +71,10 @@ impl Layout {
         self.narrower_than(520.)
     }
 
+    pub(super) fn side(&self) -> f32 {
+        if self.width < 480. { 12. } else { 24. }
+    }
+
     pub(super) fn margin(&self) -> f32 {
         if self.editor < 340. { 12. } else { 20. }
     }

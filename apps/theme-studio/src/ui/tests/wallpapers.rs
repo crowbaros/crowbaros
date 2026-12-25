@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: MIT
 
 use super::{Desk, Key, choose, click, keys, pick, press, read, says, tree, typed};
-use crate::ui::{Action, session::Session, work::Listing};
+use crate::ui::{
+    Action,
+    session::Session,
+    work::{Job, Listing},
+};
 use crowbar_actions::appearance::{
     self, AppearanceChange, WallpaperAddArgs, WallpaperChange,
-    library::{delete_theme, open_theme, save_theme},
+    library::{PictureUse, WorkingTheme, delete_theme, open_theme, save_theme},
 };
 use crowbar_theme::{
     store::SavedAppearance,
@@ -317,7 +321,7 @@ fn removing_a_wallpaper_goes_back_to_the_one_on_the_desktop(cx: &mut TestAppCont
     assert_eq!(shown(&desk).as_deref(), Some("a.png"));
 }
 
-fn put(desk: &Desk, wallpaper: WallpaperChange) -> SavedAppearance {
+pub(super) fn put(desk: &Desk, wallpaper: WallpaperChange) -> SavedAppearance {
     let change = AppearanceChange {
         wallpaper: Some(wallpaper),
         ..Default::default()
@@ -394,7 +398,7 @@ fn a_wallpaper_from_elsewhere_stays_until_one_of_the_theme_is_chosen(cx: &mut Te
     }
 }
 
-fn reads(cx: &mut VisualTestContext, words: &str) -> bool {
+pub(super) fn reads(cx: &mut VisualTestContext, words: &str) -> bool {
     tree(cx).controls.iter().any(|item| item.name.contains(words))
 }
 
@@ -504,6 +508,109 @@ fn undoing_a_removal_in_a_new_theme_chooses_no_wallpaper(cx: &mut TestAppContext
     put(&desk, WallpaperChange::Plain(Plain::Gradient));
     keys(cx, "ctrl-r");
     assert!(chosen(cx).is_empty());
+}
+
+fn arrive(desk: &Desk, studio: &Entity<crate::ui::Studio>, cx: &mut VisualTestContext) {
+    let mut source = WorkingTheme::blank();
+    for (name, color) in [("late.png", [90, 7, 230]), ("later.png", [7, 90, 230])] {
+        let file = desk.picture(name, color);
+        source.picture(&desk.paths, &file, PictureUse::Add).unwrap();
+    }
+    cx.update(|w, cx| {
+        studio.update(cx, |s, cx| {
+            let session = s.session.as_mut().unwrap();
+            let mut theme = session.theme.clone();
+            theme.add_pictures(&desk.paths, source.pictures().to_vec()).unwrap();
+            assert!(session.show(theme).unwrap());
+            s.follow_edit(w, cx);
+        });
+    });
+}
+
+#[gpui::test]
+fn bringing_back_every_removed_wallpaper_leaves_the_theme_as_it_was_opened(cx: &mut TestAppContext) {
+    for (comes_later, reverts) in [(false, false), (false, true), (true, false), (true, true)] {
+        let desk = Desk::new();
+        three(&desk);
+        change(&desk, Some("bay"), Some("b.png"));
+        let (studio, cx) = desk.open(cx);
+        for _ in 0..3 {
+            press(&studio, cx, Key::Picture(0));
+            click(cx, Role::Button, "Remove");
+        }
+        if comes_later {
+            arrive(&desk, &studio, cx);
+        }
+        if reverts {
+            click(cx, Role::Button, "Revert");
+        } else {
+            while read(&studio, cx, |s| s.session.as_ref().unwrap().can_step(true)) {
+                cx.update(|w, cx| studio.update(cx, |s, cx| s.execute(Action::Undo, w, cx)));
+            }
+        }
+        assert_eq!(selected(&studio, cx), "b.png");
+        read(&studio, cx, |s| {
+            assert!(!s.dirty() && !s.theme().unwrap().chose_wallpaper());
+        });
+        tree(cx).assert_visible(Role::Button, "Applied");
+        let gradient = put(&desk, WallpaperChange::Plain(Plain::Gradient));
+        keys(cx, "ctrl-r");
+        let none = read(&studio, cx, |s| s.theme().unwrap().selected().is_none());
+        assert!(none, "nobody chose the wallpaper that came back");
+        keys(cx, "ctrl-shift-a");
+        let after = desk.store.display_appearance().unwrap();
+        assert_eq!(after.wallpaper(), gradient.wallpaper());
+        assert_eq!(listed(&desk), ["a.png", "b.png", "c.png"]);
+    }
+}
+
+#[gpui::test]
+fn the_wallpaper_left_by_removals_is_saved_first_and_gives_way_to_a_gradient(cx: &mut TestAppContext) {
+    let desk = Desk::new();
+    three(&desk);
+    change(&desk, Some("bay"), Some("b.png"));
+    let (studio, cx) = desk.open(cx);
+    click(cx, Role::Button, "Remove");
+    assert_eq!(selected(&studio, cx), "c.png");
+    keys(cx, "ctrl-s");
+    assert_eq!(listed(&desk), ["c.png", "a.png"]);
+    assert_eq!(selected(&studio, cx), "c.png");
+
+    click(cx, Role::Button, "Remove");
+    let more = desk.picture("more.png", [9, 200, 90]);
+    cx.update(|w, cx| studio.update(cx, |s, cx| s.run(Job::AddPictures(vec![more]), w, cx)));
+    cx.run_until_parked();
+    assert_eq!(selected(&studio, cx), "more.png");
+    click(cx, Role::Button, "Remove");
+    assert_eq!(selected(&studio, cx), "a.png");
+    let gradient = put(&desk, WallpaperChange::Plain(Plain::Gradient));
+    keys(cx, "ctrl-r");
+    keys(cx, "ctrl-shift-a");
+    let after = desk.store.display_appearance().unwrap();
+    assert_eq!(after.wallpaper(), gradient.wallpaper());
+}
+
+#[gpui::test]
+fn undo_past_applied_wallpapers_that_arrived_chooses_none(cx: &mut TestAppContext) {
+    let desk = Desk::new();
+    two(&desk);
+    change(&desk, Some("bay"), None);
+    let (studio, cx) = desk.open(cx);
+    arrive(&desk, &studio, cx);
+    keys(cx, "ctrl-shift-a");
+    let came = listed(&desk)[2].clone();
+    change(&desk, None, Some(&came));
+    keys(cx, "ctrl-r");
+    assert_eq!(selected(&studio, cx), came);
+    keys(cx, "ctrl-z");
+    assert_eq!(chosen(cx), ["Dune"]);
+    let gradient = put(&desk, WallpaperChange::Plain(Plain::Gradient));
+    keys(cx, "ctrl-r");
+    assert!(chosen(cx).is_empty());
+    keys(cx, "ctrl-shift-a");
+    let after = desk.store.display_appearance().unwrap();
+    assert_eq!(after.wallpaper(), gradient.wallpaper());
+    assert_eq!(listed(&desk), ["dune.png", "sea.png"]);
 }
 
 #[gpui::test]

@@ -3,7 +3,7 @@
 use super::{Pack, Progress, catalog::Download};
 use crate::{
     ActionError,
-    curl::{self, Failure, Request},
+    curl::{self, Curl, Failure, Request},
 };
 use sha2::{Digest, Sha256};
 
@@ -21,11 +21,12 @@ fn request(download: &Download) -> Request<'static> {
         total_secs: 60 * 60,
         ipv4_only: false,
         redirects: true,
+        compressed: false,
     }
 }
 
 pub(super) fn fetch_checked(
-    program: &str,
+    curl: &Curl,
     pack: &Pack,
     download: &Download,
     before: u64,
@@ -39,7 +40,7 @@ pub(super) fn fetch_checked(
             Ok(())
         }
     };
-    let bytes = curl::read_https(program, request(download), check).map_err(|failure| match failure {
+    let bytes = curl::read_https(curl, request(download), check).map_err(|failure| match failure {
         Failure::Stopped(error) => error,
         Failure::TooLong => mismatch(pack),
         Failure::Refused(status) => ActionError::unavailable(format!(

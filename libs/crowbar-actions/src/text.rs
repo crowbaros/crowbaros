@@ -3,6 +3,16 @@
 
 use crowbar_ipc::root_helper::unseen;
 
+/// The words of a text from outside on one line of at most `limit` characters, or
+/// nothing if none of them can be seen. What [`unseen`] names counts as a space.
+pub(crate) fn plain_line(text: &str, limit: usize) -> Option<String> {
+    let shown: String = text.chars().map(|c| if unseen(c) { ' ' } else { c }).collect();
+    let words = shown.split_whitespace().collect::<Vec<_>>().join(" ");
+    let short: String = words.chars().take(limit).collect();
+    let short = short.trim_end();
+    (!short.is_empty()).then(|| short.to_owned())
+}
+
 /// Text someone else chose, such as a window's title or a network's name, as
 /// a terminal may show it. A control character in it (a newline, or an escape
 /// that would redraw the terminal) or one that hides or reorders text is

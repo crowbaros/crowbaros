@@ -6,7 +6,8 @@ use super::{
     backgrounds::is_background_name, library::read_theme, read_bundle_file, revisions::files,
 };
 use crate::{
-    Appearance, SCHEMA_VERSION, Theme, builtin, validate_filename, validate_label, validate_name, validate_slug,
+    Appearance, SCHEMA_VERSION, Theme, builtin, validate_credits, validate_filename, validate_label, validate_name,
+    validate_slug,
 };
 use rustix::fs::{CWD, RenameFlags, renameat_with};
 use std::{
@@ -93,7 +94,7 @@ fn check_introduced(theme: &Theme, current: Option<&Theme>) -> io::Result<()> {
         validate_label(&theme.author).map_err(refused)?;
     }
     if let Some(credits) = &theme.credits {
-        validate_label(credits).map_err(refused)?;
+        validate_credits(credits).map_err(refused)?;
     }
     let listed = |name| current.is_some_and(|old| old.backgrounds.contains(name));
     if theme

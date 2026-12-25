@@ -88,10 +88,10 @@ impl ResolvedBundle {
         }
         if !credits.is_empty() {
             let text = credits.join(" · ");
-            if text.chars().count() > 128 {
+            if text.chars().count() > crate::MAX_CREDITS {
                 return Err(ValidationError::invalid(
                     "credits",
-                    "combined credits exceed the 128 character limit",
+                    "combined credits exceed the 256 character limit",
                 ));
             }
             metadata["credits"] = json!(text);

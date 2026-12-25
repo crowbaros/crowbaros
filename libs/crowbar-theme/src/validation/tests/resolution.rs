@@ -251,7 +251,7 @@ fn flattening_refuses_to_truncate_art_or_credits_and_never_assumes_common_terms(
     allowed.push("new");
     assert_eq!(resolved.flatten(&allowed).err().unwrap().path(), "wallpapers");
 
-    child["credits"] = json!("x".repeat(128));
+    child["credits"] = json!("x".repeat(256));
     write(&path, &child);
     let too_long = resolve_bundle(&path, &catalog).unwrap();
     assert_eq!(too_long.flatten(&[]).err().unwrap().path(), "credits");

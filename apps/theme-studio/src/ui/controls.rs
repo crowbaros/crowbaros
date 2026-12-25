@@ -1,13 +1,30 @@
 // SPDX-License-Identifier: MIT
 
 use super::{Action, Key, Studio};
+use crowbar_theme::accessibility::ContrastMode;
 use crowbar_ui::{
-    ButtonLabel, ButtonVariant, FocusPool, Icon, UiPalette, action_button, bind_activate, compact, scroll,
+    ButtonLabel, ButtonVariant, FocusPool, Icon, UiPalette, action_button, bind_activate, compact, component_input,
+    scroll,
 };
 use gpui::{prelude::*, *};
-use gpui_component::tooltip::Tooltip;
+use gpui_component::{
+    ActiveTheme,
+    input::{Input, InputState},
+    tooltip::Tooltip,
+};
 
 pub(super) const RADIUS: f32 = 8.;
+
+/// The field for `state` in the text size of `p`, which in a small window is not the one the
+/// component library was given.
+pub(super) fn text_field(state: &Entity<InputState>, p: UiPalette, w: &Window, cx: &App) -> Input {
+    let field = component_input(state, w, cx);
+    if cx.theme().font_size == p.interface.px(16.) {
+        return field;
+    }
+    let field = field.text_size(p.interface.px(14.)).line_height(p.interface.line(20.));
+    Styled::h(field, p.grow(32.))
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Look {
@@ -203,7 +220,18 @@ pub(super) fn tabs(
     w: &Window,
     cx: &mut Context<Studio>,
 ) -> Stateful<Div> {
-    choice_row(name, choices, false, controls, p, w, cx).gap(px(16.))
+    choice_row(name, choices, Row::Tabs, controls, p, w, cx).gap(px(16.))
+}
+
+pub(super) fn page_tabs(
+    name: &'static str,
+    choices: Vec<Choice>,
+    controls: &mut FocusPool<Key>,
+    p: UiPalette,
+    w: &Window,
+    cx: &mut Context<Studio>,
+) -> Stateful<Div> {
+    choice_row(name, choices, Row::PageTabs, controls, p, w, cx).gap(px(8.))
 }
 
 pub(super) fn segments(
@@ -214,21 +242,30 @@ pub(super) fn segments(
     w: &Window,
     cx: &mut Context<Studio>,
 ) -> Stateful<Div> {
-    choice_row(name, choices, true, controls, p, w, cx)
+    choice_row(name, choices, Row::Segments, controls, p, w, cx)
         .p(px(2.))
         .rounded(px(RADIUS))
         .bg(rgb(p.surface))
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Row {
+    Tabs,
+    PageTabs,
+    Segments,
+}
+
 fn choice_row(
     name: &'static str,
     choices: Vec<Choice>,
-    filled: bool,
+    kind: Row,
     controls: &mut FocusPool<Key>,
     p: UiPalette,
     w: &Window,
     cx: &mut Context<Studio>,
 ) -> Stateful<Div> {
+    let filled = kind == Row::Segments;
+    let page = kind == Row::PageTabs;
     let keys: Vec<_> = choices
         .iter()
         .map(|choice| (choice.key.clone(), choice.action.clone()))
@@ -256,14 +293,14 @@ fn choice_row(
             .flex()
             .items_center()
             .justify_center()
-            .h(p.grow(28.))
+            .h(p.grow(if page { 34. } else { 28. }))
             .border_2()
             .border_color(transparent_black())
             .whitespace_nowrap()
             .cursor_pointer()
-            .text_size(p.interface.px(12.))
+            .text_size(p.interface.px(if page { 14. } else { 12. }))
             .text_color(rgb(if selected { p.text } else { p.muted }))
-            .when(selected, |d| d.font_weight(p.interface.emphasis()))
+            .when(selected || page, |d| d.font_weight(p.interface.emphasis()))
             .when(!selected, |d| d.hover(move |d| d.text_color(rgb(p.text))))
             .when(filled, |d| {
                 d.flex_1()
@@ -271,14 +308,19 @@ fn choice_row(
                     .px(px(8.))
                     .rounded(px(RADIUS - 2.))
                     .when(selected, |d| d.bg(rgb(p.surface_elevated)))
+                    .when(selected && p.contrast == ContrastMode::High, |d| {
+                        d.border_color(rgb(p.line))
+                    })
             })
+            .when(page, |d| d.px(px(6.)))
             .when(!filled, |d| {
                 d.relative().rounded(px(4.)).when(selected, |d| {
+                    let inset = px(if page { 6. } else { 0. });
                     d.child(
                         div()
                             .absolute()
-                            .left_0()
-                            .right_0()
+                            .left(inset)
+                            .right(inset)
                             .bottom(px(-2.))
                             .h(px(2.))
                             .rounded_full()

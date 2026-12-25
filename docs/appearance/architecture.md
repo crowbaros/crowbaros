@@ -549,24 +549,83 @@ action supplies the format explicitly, runs the same reader, assigns
 the requested name and saves the theme. A conflicting declaration
 stops the import.
 
-For a public Omarchy repository, the
-[GitHub reader](../../libs/crowbar-actions/src/appearance/library/imports/omarchy/github.rs)
-resolves the requested ref or `HEAD` to a commit. It asks the GitHub API
-for the root tree and, if present, the `backgrounds` tree. Each listing
-must be complete and fit 256 KiB and 64 entries. It constructs raw file
+An Omarchy theme can also come from the network. One [address](../../libs/crowbar-actions/src/appearance/library/imports/marketplace/address.rs)
+is a page of `themes.omarchy.org`, the slug or name of a theme there or a public
+GitHub repository. A name that is no slug is looked up in the site's list and
+must belong to one theme. For all but a repository, the [marketplace reader](../../libs/crowbar-actions/src/appearance/library/imports/marketplace.rs)
+asks for the theme's published entry and takes from it the repository, the
+validated commit, the name, the tone and the license. A click on a card does the
+same. The site checks each version, so an entry with a later commit than the list
+is the right one to take. An entry that names another repository than the card did
+is refused, and Theme Studio reads the list again.
+
+The [GitHub reader](../../libs/crowbar-actions/src/appearance/library/imports/omarchy/github.rs)
+resolves the requested ref, the validated commit or `HEAD` to a commit. It asks
+the GitHub API for the root tree and, if present, the `backgrounds` tree. Each
+listing must be complete and fit 256 KiB and 512 entries. It constructs raw file
 URLs at that commit for the [allowlisted data](theme-spec.md#omarchy-import)
 and verifies each size. Only the marker's presence and size matter.
 No archive, clone, redirects or URLs supplied by a listing are needed.
-The reader runs `/usr/bin/curl` with an empty environment and no user
+If a marketplace theme has no `colors.toml` that can be read, or it is a link or
+too large, the colors in its entry take its place and the report says so. A
+picture that is a link or damaged is counted and left out.
+
+Every request runs `/usr/bin/curl` with an empty environment and no user
 configuration, caps the response body and checks for cancellation while
-waiting. Each request has 30 seconds and the import has two minutes.
-Fetched pictures use temporary file handles with no public path.
-Closing the import cancels the worker and discards any late result.
-The desktop shows it only when the person turns on **Preview on desktop**.
+waiting. A request ends after 20 seconds of almost no data or below 64 KiB a
+second over its whole length. What went wrong is told apart: nothing answered, the
+site or repository moved, it has a problem, or its answer is too large, unreadable
+or in a later format. Fetched pictures use temporary file handles with no
+public path. They are decoded side by side within the memory that
+[small pictures](../../libs/crowbar-actions/README.md#small-pictures) share.
+The listing gives their total size before any of them is read. Above 25 MB
+(`LIGHT_PICTURES`) the import ends with the colors and a
+`RemotePictures` that can be read later. A [note in the cache](../../libs/crowbar-actions/src/appearance/library/left.rs)
+keeps their names, sizes, Git blob IDs and commit, so the offer comes back
+whenever the theme is opened. It exists while the theme as it is saved lacks those
+wallpapers. A picture is one of them if its contents have the same blob ID, so
+one added by hand counts too. Each save settles it under the library's lock, by
+the theme it wrote: with one of the wallpapers in it, or as the import of a
+theme that left none, the note goes. Deleting the theme removes it too. The note
+is reached through no link, is checked like any other answer and counts only
+while the theme's credits name the same repository and commit. A download that
+ends while Theme Studio saves or works on something waits until that is done. A
+theme and its copy can download at the same time, and each result goes to the
+theme that asked for it.
+Theme Studio saves a finished import under a free name, checks once more for
+cancellation under the library's lock and then opens it.
+
+#### The marketplace's files
+
+The site publishes `catalog.min.json`, `themes/SLUG.json` and
+`previews/SLUG/COMMIT/480.webp` under `https://cdn.themes.omarchy.org/v1/`.
+CrowbarOS reads only these, at addresses it builds itself. Everything in them is
+untrusted:
+
+- A list over 4 MiB, an entry over 64 KiB or a picture over 1 MiB is refused.
+  A list must have `schema_version` 1. An entry of a later version is refused
+  too, and one that names none is read by its fields alone.
+- A slug is up to 64 lowercase letters, digits, hyphens, underscores and dots,
+  and a commit 40 hexadecimal digits, before either goes into an address. A
+  repository must be a plain `https://github.com/OWNER/REPO`. The list leaves
+  out a theme that fails one of these.
+- Names, authors, tags and licenses, from here and from a repository, become one
+  short line without the control, invisible and direction characters that
+  [`unseen`](../../libs/crowbar-ipc/src/root_helper/unseen.rs) names.
+
+The [kept list](../../libs/crowbar-actions/src/appearance/library/imports/marketplace/store.rs)
+is the site's answer with its entity tag, in the account's private cache. It
+goes through the same checks when it is read back. After an hour the reader asks
+whether that tag is still the latest. Theme Studio asks when the tab opens, on
+**Try again** and when a card is out of date. A list dated in the future has no
+known age and is asked for again. Previews go through the [picture queue](../../libs/crowbar-actions/src/appearance/thumbnails/queue.rs)
+with up to eight requests at once. A card that scrolls away gives up its own.
+One that failed because the site was away is asked for again after 5 seconds,
+then after waits that double up to 5 minutes.
 
 All readers share file limits, public label and RGB validation and
-tone inference. Only the GitHub reader starts a process or uses the
-network. Conversion runs offline and installs no packages. Local readers
+tone inference. Only the marketplace and GitHub readers start a process or use
+the network. Conversion runs offline and installs no packages. Local readers
 open regular files without following links. The YAML and Ghostty readers
 read only the selected file. Importing a Ghostty theme never calls the terminal,
 follows configuration references or writes managed colors.

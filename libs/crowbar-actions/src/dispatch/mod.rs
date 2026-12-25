@@ -12,7 +12,7 @@ use human::format_window_list;
 use crate::appearance::export::{self, ThemeExportArgs};
 use crate::appearance::install::{self, ThemeDownloadArgs, ThemeInstallArgs, ThemeUpdateArgs};
 use crate::appearance::library::{
-    self, ThemeArtworkArgs, ThemeCreateArgs, ThemeEditArgs, ThemeIdArgs, ThemeVersionArgs,
+    self, ThemeArtworkArgs, ThemeCreateArgs, ThemeEditArgs, ThemeIdArgs, ThemeVersionArgs, marketplace::MarketplaceArgs,
 };
 use crate::appearance::{
     self, AppearanceChange, AppearanceGetArgs, AppearancePaths, AppearanceResetArgs, AppearanceSetArgs,
@@ -257,6 +257,7 @@ pub fn run_json_streaming_in(
             | ActionId::ThemeArtwork
             | ActionId::ThemeList
             | ActionId::ThemeFavorite
+            | ActionId::ThemeMarketplace
             | ActionId::ThemePreview
             | ActionId::ThemeCancel
             | ActionId::ThemeApply
@@ -596,6 +597,15 @@ pub fn run_json_streaming_in(
                 .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for theme favorite: {e}")))?;
             let result = appearance::favorite_theme(appearance_paths()?, &parsed)?;
             serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
+        }
+        ActionId::ThemeMarketplace => {
+            let parsed: MarketplaceArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for theme marketplace: {e}")))?;
+            serde_json::json!(library::marketplace::marketplace(
+                appearance_paths()?,
+                &parsed,
+                ctx.cancelled
+            )?)
         }
         ActionId::ThemeList => {
             let parsed: ThemeListArgs = serde_json::from_value(args)

@@ -341,6 +341,20 @@ and removals, **Phases 2, 3, 4, 5, and 7** can proceed in parallel.
     wallpapers, credits, and license metadata intact.
   - Preserve existing local `colors.toml`, Ghostty, Base16, and Base24 imports.
 
+- **As delivered**:
+  - Import has three tabs, **File**, **Link** and **Marketplace**, and opens on
+    the one used last. Only the last one loads the list.
+  - A theme from a link or the marketplace is saved into the library at once,
+    under a free name. A file still opens unsaved.
+  - The published catalog is used, never the site's pages, and a theme is read
+    at the commit the marketplace validated. Its colors stand in for a
+    repository without a readable `colors.toml`.
+  - Wallpapers over 25 MB together wait for a click.
+  - The credits hold the repository, the commit and the license. A credit may
+    therefore name a public GitHub project.
+  - `crowbar theme marketplace` searches the same list, for the terminal and the
+    Agent, and `theme create --import omarchy` takes the same links and names.
+
 #### Phase 7 · Quick Theme Switcher alignment
 - **Outcome**: The shell's bottom-edge Quick Theme Switcher reflects the same
   Dark/Light filtering, removed switches, cross-theme wallpaper state, and

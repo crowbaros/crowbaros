@@ -8,8 +8,10 @@ mod artwork;
 pub mod artwork_fixture;
 mod colors;
 mod imports;
+mod left;
 mod pictures;
 mod save;
+mod source;
 #[cfg(test)]
 mod tests;
 
@@ -21,9 +23,16 @@ pub use applied::OnDesktop;
 pub use artwork::{ArtworkGeneration, ArtworkOffer, ArtworkResult, ThemeArtworkArgs, artwork_offer, generate_picture};
 pub use colors::{ColorChange, ContrastReport, FailingPair, RoleColor, RoleColors};
 pub use crowbar_theme::store::{LibraryTheme, ThemeOrigin};
-pub use imports::{ImportFormat, ImportReport, ImportSource, Imported, import_omarchy, import_palette};
-pub use pictures::{PICTURE_LIMIT, Picture, PictureUse};
+pub use imports::{
+    ImportFormat, ImportReport, ImportSource, Imported, LIGHT_PICTURES, Progress, Watch, import_listed, import_omarchy,
+    import_palette,
+    marketplace::{self, Marketplace},
+    save_imported,
+};
+pub use left::{RemotePictures, WallpapersLeft};
+pub use pictures::{PICTURE_LIMIT, Picture, PictureUse, PicturesAdded};
 pub use save::{ThemeDeletion, delete_theme, open_theme, reset_theme, restore_theme, save_and_apply, save_theme};
+pub use source::{Sourced, lacks_license, sourced};
 
 use crate::ActionError;
 use crowbar_theme::{
@@ -33,7 +42,7 @@ use crowbar_theme::{
     extract::Study,
     slugify, validate_slug,
 };
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, sync::Arc};
 
 const SAMPLES: usize = 8;
 
@@ -50,9 +59,11 @@ pub struct WorkingTheme {
     samples: Vec<Rgb>,
     pictures: Vec<Picture>,
     selected: Option<usize>,
+    chosen: bool,
     kept: Option<String>,
     names: BTreeSet<String>,
     saved: Option<Theme>,
+    left: Option<Arc<RemotePictures>>,
 }
 
 impl WorkingTheme {
@@ -79,9 +90,11 @@ impl WorkingTheme {
             samples: samples.into(),
             pictures: Vec::new(),
             selected: None,
+            chosen: false,
             kept: None,
             names: BTreeSet::new(),
             saved: None,
+            left: None,
         }
     }
 
@@ -140,7 +153,9 @@ impl WorkingTheme {
         Self {
             pictures: self.pictures.clone(),
             selected: self.selected,
+            chosen: self.chosen,
             kept: self.kept.clone(),
+            left: self.left.clone(),
             ..Self::from_palette(renamed(&self.name, tone.label()), tone, colors, self.credits())
         }
     }
@@ -160,16 +175,26 @@ impl WorkingTheme {
         self.pictures.get(self.selected?).map(Picture::name)
     }
 
-    /// Whether another picture is selected than the one the desktop has with this theme, or than the
-    /// one a new theme has by itself.
+    /// Whether the selected picture was chosen here, and is another one than the desktop has with this
+    /// theme or than a theme without saved wallpapers has by itself.
     pub fn chose_wallpaper(&self) -> bool {
+        self.chosen && self.selects_another()
+    }
+
+    fn selects_another(&self) -> bool {
         self.selected.is_some() && self.wallpaper() != self.kept.as_deref()
+    }
+
+    /// The theme as it was saved, if it has wallpapers. A theme without any gets its first one as a
+    /// new theme does.
+    fn illustrated(&self) -> Option<&Theme> {
+        self.saved.as_ref().filter(|theme| !theme.backgrounds.is_empty())
     }
 
     /// Whether a save puts the selected picture first. One the desktop merely has stays in its place.
     pub(super) fn puts_first(&self) -> bool {
         let first = self.saved.as_ref().and_then(|theme| theme.backgrounds.first());
-        self.saved.is_none() || self.chose_wallpaper() || self.wallpaper() == first.map(String::as_str)
+        self.illustrated().is_none() || self.selects_another() || self.wallpaper() == first.map(String::as_str)
     }
 
     /// The pictures in the order a save gives them.
@@ -209,17 +234,25 @@ impl WorkingTheme {
 
     /// Go to another state of this theme, such as an earlier one. What is saved now stays saved, so
     /// the next save still expects the latest version, and a picture keeps the name it was saved under.
+    /// Going back past a save that gave the desktop another wallpaper chooses the earlier one.
     pub fn returned_to(&self, other: &Self) -> Self {
         let known = |picture: &Picture| {
             let same = self.pictures.iter().find(|saved| saved.digest() == picture.digest());
             same.unwrap_or(picture).clone()
         };
+        let (kept, chosen) = if self.illustrated().is_some() {
+            (&self.kept, other.chosen || other.kept != self.kept)
+        } else {
+            (&other.kept, other.chosen)
+        };
         Self {
             pictures: other.pictures.iter().map(known).collect(),
             names: self.names.union(&other.names).cloned().collect(),
             credits: self.credits.clone(),
-            kept: if self.saved.is_some() { &self.kept } else { &other.kept }.clone(),
+            kept: kept.clone(),
+            chosen,
             saved: self.saved.clone(),
+            left: self.left.clone(),
             ..other.clone()
         }
     }
@@ -320,7 +353,16 @@ impl WorkingTheme {
             .unwrap_or_else(|| self.study.palette(self.accent.rgb(), self.appearance))
     }
 
-    fn credits(&self) -> Option<String> {
+    /// The wallpapers that stayed on GitHub because of their size when this theme was imported, until
+    /// one of them is in this working copy or in the theme as it was saved, wherever it came from.
+    pub fn left(&self) -> Option<&Arc<RemotePictures>> {
+        let left = self.left.as_ref()?;
+        let has = |blob: &str| self.pictures.iter().any(|picture| picture.is_blob(blob));
+        (!left.files.iter().any(|file| has(&file.blob))).then_some(left)
+    }
+
+    /// Whose colors these are, as the theme keeps it.
+    pub fn credits(&self) -> Option<String> {
         match &self.saved {
             Some(theme) => credit(theme),
             None => self.credits.clone(),

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 
 use super::{Desk, Key, choose, click, keys, pick, press, read, resize, says, tree, typed};
-use crate::ui::{Action, Page, import};
-use crowbar_actions::appearance::library::{self, LibraryTheme, ThemeOrigin, open_theme, save_theme};
+use crate::ui::Page;
+use crowbar_actions::appearance::library::{LibraryTheme, ThemeOrigin, open_theme, save_theme};
 use gpui::{Focusable, Role, TestAppContext, VisualTestContext};
 use std::{
     fs,
@@ -115,62 +115,6 @@ fn every_local_format_opens_and_a_bad_file_says_what_to_choose(cx: &mut TestAppC
     assert!(shown.assert_visible(Role::Button, "Choose file…").focused);
     keys(cx, "escape");
     read(&studio, cx, |s| assert_eq!(s.theme().unwrap().name, "Harbor Light"));
-    assert_eq!(personal(&desk), 0);
-}
-
-#[gpui::test]
-fn a_github_address_is_checked_and_a_wrong_one_stays_for_correction(cx: &mut TestAppContext) {
-    let desk = Desk::new();
-    let (studio, cx) = desk.open(cx);
-    keys(cx, "ctrl-p");
-    click(cx, Role::Tab, "From GitHub");
-    assert!(tree(cx).assert_visible(Role::Button, "Import").disabled);
-    cx.update(|w, cx| {
-        let Some(Page::Import(page)) = &studio.read(cx).page else {
-            panic!()
-        };
-        page.repository.read(cx).focus_handle(cx).focus(w, cx);
-    });
-    typed(cx, "https://example.org/owner/theme");
-    keys(cx, "enter");
-    says(cx, "github.com");
-    let field = tree(cx).assert_visible(Role::TextInput, "Repository address").clone();
-    assert!(field.focused && field.value.as_deref() == Some("https://example.org/owner/theme"));
-    keys(cx, "backspace");
-    read(&studio, cx, |s| assert!(!s.error));
-    keys(cx, "escape");
-    read(&studio, cx, |s| assert!(s.page.is_none()));
-    desk.untouched();
-}
-
-#[gpui::test]
-fn a_download_opens_its_theme_and_a_cancelled_one_never_does(cx: &mut TestAppContext) {
-    let desk = Desk::new();
-    let file = palette(&desk);
-    let (studio, cx) = desk.open(cx);
-    for cancel in [true, false] {
-        keys(cx, "ctrl-p");
-        let source = file.clone();
-        let (tx, rx) = async_channel::bounded(1);
-        cx.update(|w, cx| {
-            studio.update(cx, |s, cx| {
-                let read = move |_: &str, cancelled: &dyn Fn() -> bool| {
-                    tx.try_send(cancelled()).unwrap();
-                    library::import_palette(&source, None)
-                };
-                import::fetch(s, read, w, cx);
-                if cancel {
-                    s.execute(Action::Back, w, cx);
-                }
-            });
-        });
-        cx.run_until_parked();
-        assert_eq!(rx.try_recv().unwrap(), cancel);
-        read(&studio, cx, |s| {
-            assert!(s.page.is_none());
-            assert_eq!(s.theme().unwrap().name == "Estuary", !cancel);
-        });
-    }
     assert_eq!(personal(&desk), 0);
 }
 

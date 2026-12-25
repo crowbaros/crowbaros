@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT
 
+use super::fetch::Fetch;
 use crowbar_actions::{
     ActionError,
-    appearance::library::{ImportReport, Imported, OnDesktop, Picture, WorkingTheme},
+    appearance::library::{ImportReport, Imported, OnDesktop, Picture, RemotePictures, WorkingTheme},
 };
 use crowbar_theme::{
     accessibility::readable,
@@ -16,6 +17,8 @@ use std::{cell::OnceCell, sync::Arc};
 const STEPS: usize = 128;
 
 pub(super) type Tiles = Vec<Arc<RenderImage>>;
+
+pub(super) type Read = Result<(Vec<Picture>, usize), ActionError>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Burst {
@@ -37,11 +40,18 @@ pub(super) struct Failing {
     pub(super) unreadable: bool,
 }
 
+pub(super) struct Download {
+    pub(super) pictures: Arc<RemotePictures>,
+    pub(super) fetch: Fetch,
+    pub(super) read: Option<Read>,
+}
+
 pub(super) struct Session {
     pub(super) number: u32,
     pub(super) theme: WorkingTheme,
     pub(super) tiles: Tiles,
     pub(super) report: Option<ImportReport>,
+    pub(super) download: Option<Download>,
     pub(super) loading: bool,
     untouched: bool,
     saved: Step,
@@ -91,6 +101,7 @@ impl Session {
             theme,
             tiles,
             report: None,
+            download: None,
             loading: false,
             untouched: false,
             saved,
@@ -122,6 +133,20 @@ impl Session {
             report: Some(imported.report),
             ..Self::prepare(imported.theme)?
         })
+    }
+
+    pub(super) fn from_market(imported: Imported, saved: WorkingTheme) -> Result<Self, ActionError> {
+        Ok(Self {
+            report: Some(imported.report),
+            ..Self::prepare(saved)?
+        })
+    }
+
+    pub(super) fn keep_download(&mut self, earlier: &mut Self) {
+        let same = self.theme.id() == earlier.theme.id();
+        let left = self.theme.left().filter(|_| same);
+        let wanted = |download: &mut Download| left.is_some_and(|left| left.same_as(&download.pictures));
+        self.download = earlier.download.take_if(wanted);
     }
 
     pub(super) fn dirty(&self) -> bool {
@@ -227,7 +252,7 @@ impl Session {
         if self.theme.remove(index).is_err() {
             return false;
         }
-        if let Some(desktop) = desktop.filter(|_| self.is_new()) {
+        if let Some(desktop) = desktop {
             self.theme.follow_wallpaper(desktop);
         }
         self.tiles.remove(index);

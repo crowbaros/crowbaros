@@ -9,6 +9,20 @@ use crate::appearance::{
 use serde_json::{Value, json};
 use std::cell::Cell;
 
+type Answer<'a> = &'a dyn Fn(&str, &str, u64) -> Result<Vec<u8>, ActionError>;
+
+fn read(repository: &str, stopped: &dyn Fn() -> bool, fetch: Answer<'_>) -> Result<Imported, ActionError> {
+    let watch = Watch {
+        cancelled: stopped,
+        progress: &|_| (),
+    };
+    let line = Line {
+        watch,
+        fetch: &|url, accept, limit, _| fetch(url, accept, limit),
+    };
+    super::read(repository, None, false, &line)
+}
+
 const URL: &str = "https://github.com/example/omarchy-bebop-theme";
 const API: &str = "https://api.github.com/repos/example/omarchy-bebop-theme";
 const REV: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -44,7 +58,7 @@ fn github_reads_only_selected_data_from_the_same_commit_and_saves_nothing() {
         folder(),
         executable(FILE, COLORS.len()),
         executable(MARKER, 0),
-        executable(LICENSE, NOTICE.len()),
+        executable("LICENSE", NOTICE.len()),
     ]);
     let mut art = (1..=17)
         .rev()
@@ -77,8 +91,8 @@ fn github_reads_only_selected_data_from_the_same_commit_and_saves_nothing() {
     let sent = Cell::new(0);
     let draft = read(
         &format!("{URL}/tree/release/summer"),
-        &|| Ok(()),
-        |url, accept, limit| {
+        &|| false,
+        &|url, accept, limit| {
             let (expected, header, cap, body) = &requests[sent.get()];
             assert_eq!((url, accept, limit), (expected.as_str(), *header, *cap));
             sent.set(sent.get() + 1);
@@ -96,7 +110,7 @@ fn github_reads_only_selected_data_from_the_same_commit_and_saves_nothing() {
     assert!(report["source"].as_str().unwrap().contains(REV));
     assert_eq!(
         report["credits"],
-        "Omarchy · GitHub example · MIT License · Copyright (c) 2026 Example"
+        "Omarchy · github.com/example/omarchy-bebop-theme · 0123456789ab · MIT License · Copyright (c) 2026 Example"
     );
     assert_eq!(report["export"], "private-pictures");
     for label in [
@@ -143,7 +157,7 @@ fn the_repository_and_revision_are_checked_before_any_request() {
         "https://github.com/a/b/tree/x\\y",
         "https://github.com/a/b/tree/main\n",
     ] {
-        let err = read(url, &|| Ok(()), |_, _, _| panic!("unexpected network read")).unwrap_err();
+        let err = read(url, &|| false, &|_, _, _| panic!("unexpected network read")).unwrap_err();
         assert!(!err.message.contains("unused"));
     }
     for suffix in ["", "/", ".git"] {
@@ -169,7 +183,7 @@ fn a_full_commit_pin_must_match_the_resolved_commit_in_any_letter_case() {
     ] {
         for resolved in [REV, ART] {
             let url = format!("{URL}/tree/{revision}");
-            let result = read(&url, &|| Ok(()), |url, accept, _| match accept {
+            let result = read(&url, &|| false, &|url, accept, _| match accept {
                 COMMIT => Ok(resolved.as_bytes().to_vec()),
                 TREE => {
                     assert_eq!(url, format!("{API}/git/trees/{REV}"));
@@ -184,36 +198,54 @@ fn a_full_commit_pin_must_match_the_resolved_commit_in_any_letter_case() {
 }
 
 #[test]
-fn malformed_or_incomplete_metadata_and_unsafe_repository_entries_are_refused() {
-    for path in ["", ".", "..", "../a.png", "/a.png", "a/b", "a\\b", "a\nb"] {
+fn malformed_metadata_is_refused_and_an_entry_that_cannot_be_used_is_left_out() {
+    for path in ["", ".", "..", "../a.png", "/a.png", "a/b"] {
         assert!(entries(&listing(&[blob(path, 1)])).is_err());
     }
+    assert_eq!(entries(&listing(&[blob("Icon\r", 0), blob(FILE, 1)])).unwrap().len(), 2);
     assert!(entries(&listing(&[blob(FILE, 1), blob(FILE, 2)])).is_err());
     assert!(entries(br#"{"truncated":true,"tree":[]}"#).is_err());
     assert!(entries(b"{").is_err());
-    let many = (0..65).map(|n| blob(&n.to_string(), n)).collect::<Vec<_>>();
-    assert!(entries(&listing(&many[..64])).is_ok());
+    let many = (0..513).map(|n| blob(&n.to_string(), n)).collect::<Vec<_>>();
+    assert!(entries(&listing(&many[..512])).is_ok());
     assert!(entries(&listing(&many)).is_err());
-    for (name, mode, kind, size) in [
-        (FILE, "120000", "blob", 20),
-        (MARKER, "120000", "blob", 1),
-        (LICENSE, "120000", "blob", 10),
-        (LICENSE, "104755", "blob", 10),
-        ("backgrounds", "160000", "commit", 1),
-        ("a.png", "120000", "blob", 1),
-        ("a.png", "040000", "tree", 1),
-        (FILE, "100644", "blob", MAX_PALETTE + 1),
-        (MARKER, "100644", "blob", MAX_MARKER + 1),
-        (LICENSE, "100644", "blob", MAX_LICENSE + 1),
-        ("a.png", "100644", "blob", crowbar_theme::images::MAX_FILE + 1),
+    let link = ("120000", "blob", 20);
+    for (name, (mode, kind, size), skipped) in [
+        (FILE, link, None),
+        (FILE, ("100644", "blob", MAX_PALETTE + 1), None),
+        (MARKER, link, Some("light.mode, which cannot be read")),
+        (
+            MARKER,
+            ("100644", "blob", MAX_MARKER + 1),
+            Some("light.mode, which cannot be read"),
+        ),
+        (
+            "backgrounds",
+            ("160000", "commit", 1),
+            Some("The backgrounds folder, which cannot be read"),
+        ),
+        ("a.png", link, Some("Pictures that are only links (1)")),
+        ("a.png", ("040000", "tree", 1), Some("Other background entries (1)")),
+        ("Icon\r", ("100644", "blob", 0), Some("Other background entries (1)")),
+        (
+            "a\n.png",
+            ("100644", "blob", 9),
+            Some("Pictures that cannot be read (1)"),
+        ),
+        (
+            "a\\b.png",
+            ("100644", "blob", 9),
+            Some("Pictures that cannot be read (1)"),
+        ),
     ] {
         let wrong = json!({"path":name,"mode":mode,"type":kind,"sha":REV,"size":size});
         let mut root = vec![];
         if name != FILE {
             root.push(blob(FILE, COLORS.len()));
         }
-        root.push(if name == "a.png" { folder() } else { wrong.clone() });
-        let result = read(URL, &|| Ok(()), |url, _, _| {
+        let is_art = ![FILE, MARKER, "backgrounds"].contains(&name);
+        root.push(if is_art { folder() } else { wrong.clone() });
+        let result = read(URL, &|| false, &|url, _, _| {
             if url.ends_with("/commits/HEAD") {
                 return Ok(REV.as_bytes().to_vec());
             }
@@ -226,28 +258,24 @@ fn malformed_or_incomplete_metadata_and_unsafe_repository_entries_are_refused() 
             assert!(url.ends_with(FILE) && name != FILE, "unexpected download {url}");
             Ok(COLORS.to_vec())
         });
-        assert!(result.is_err(), "{name} {mode}");
+        match skipped {
+            None => assert!(result.is_err(), "{name} {mode}"),
+            Some(words) => {
+                let report = serde_json::to_value(result.unwrap().report).unwrap();
+                assert!(report["skipped"].as_str().unwrap().contains(words), "{report}");
+            }
+        }
     }
 }
 
 #[test]
 fn a_cancelled_or_inconsistent_fetch_never_returns_a_partial_theme() {
-    assert!(import_omarchy(URL, &|| true).is_err());
+    assert!(read(URL, &|| true, &|_, _, _| panic!("unexpected network read")).is_err());
     let cancelled = Cell::new(false);
-    let result = read(
-        URL,
-        &|| {
-            if cancelled.get() {
-                Err(ActionError::conflict("Stopped"))
-            } else {
-                Ok(())
-            }
-        },
-        |_, _, _| {
-            assert!(!cancelled.replace(true));
-            Ok(REV.as_bytes().to_vec())
-        },
-    );
+    let result = read(URL, &|| cancelled.get(), &|_, _, _| {
+        assert!(!cancelled.replace(true));
+        Ok(REV.as_bytes().to_vec())
+    });
     assert_eq!(result.unwrap_err().kind, crate::ErrorKind::Conflict);
     for (index, bytes) in [
         (0, b"not-a-commit".as_slice()),
@@ -256,11 +284,10 @@ fn a_cancelled_or_inconsistent_fetch_never_returns_a_partial_theme() {
         (2, b"short"),
         (2, &[b'x'; COLORS.len()]),
         (2, &[b'x'; COLORS.len() + 1]),
-        (4, b"bad"),
         (4, b"truncated"),
     ] {
         let n = Cell::new(0);
-        let result = read(&format!("{URL}/tree/{REV}"), &|| Ok(()), |_, _, _| {
+        let result = read(&format!("{URL}/tree/{REV}"), &|| false, &|_, _, _| {
             let i = n.get();
             n.set(i + 1);
             if i == index {

@@ -262,10 +262,13 @@ fn inherit(child: &mut Value, parent: &Value) {
 }
 
 fn rights(field: &Field<'_>, restrictions: &mut Vec<String>) -> Result<Attribution> {
-    for name in ["author", "credits", "license"] {
+    for name in ["author", "license"] {
         if let Some(value) = field.get(name) {
             label(&value)?;
         }
+    }
+    if let Some(credits) = field.get("credits") {
+        crate::validate_credits(credits.text()?).map_err(|reason| credits.invalid(reason))?;
     }
     let source = if field.path.is_empty() { "theme" } else { &field.path };
     if field.get("author").is_none() && field.get("credits").is_none() {

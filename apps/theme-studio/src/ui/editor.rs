@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: MIT
 
 mod colors;
+mod left;
 mod palette;
 mod wallpapers;
+
+pub(super) use left::{fetch as fetch_left, join as join_downloads, stop as stop_left};
 
 use super::{
     Action, Key, Studio,
@@ -16,14 +19,17 @@ fn import_report(s: &mut Studio, w: &Window, cx: &mut Context<Studio>) -> Option
     let p = s.palette;
     let open = s.shows_report;
     let session = s.session.as_ref()?;
-    let rows: Vec<_> = session
-        .report
-        .as_ref()?
+    let report = session.report.as_ref()?;
+    let rows: Vec<_> = report
         .rows()
         .into_iter()
         .map(|(label, text)| (label, text.to_owned()))
         .collect();
-    let source = rows.first()?.1.clone();
+    let source = report.sourced().map(|source| match source.license {
+        "" => source.project.to_owned(),
+        license => format!("{license} · {}", source.project),
+    });
+    let source = source.or_else(|| Some(rows.first()?.1.clone()))?;
     let icon = if open { Icon::ChevronDown } else { Icon::ChevronRight };
     let toggle = Control::leading(Key::Report, icon, "What was imported", Action::Report).follow();
     let head = div()

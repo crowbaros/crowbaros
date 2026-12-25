@@ -80,8 +80,13 @@ pub struct Thumbnails {
 
 impl Thumbnails {
     pub(super) fn new(folder: Option<PathBuf>) -> Self {
+        Self::within(folder, cache::LIMIT)
+    }
+
+    /// Small pictures that take at most `limit` bytes in their folder.
+    pub(super) fn within(folder: Option<PathBuf>, limit: u64) -> Self {
         Self {
-            cache: folder.map(|folder| Arc::new(Cache::new(folder, cache::LIMIT))),
+            cache: folder.map(|folder| Arc::new(Cache::new(folder, limit))),
         }
     }
 
@@ -103,9 +108,27 @@ impl Thumbnails {
             .read_to_end(&mut bytes)
             .map_err(|error| unreadable(error.into()))?;
         let unchanged = settled && file.metadata().is_ok_and(|now| Stamp::of(&now) == stamp);
-        let made = catch_unwind(|| make(&bytes, *size))
-            .unwrap_or_else(|_| Err(ActionError::invalid_input("This picture is damaged.")))?;
+        let made = made_from(&bytes, *size)?;
         if let Some(cache) = self.cache.as_ref().filter(|_| unchanged) {
+            let _ = cache.store(&key, &made);
+        }
+        Ok(made)
+    }
+
+    /// Read the picture kept under this name, or make one of the bytes `read` gives and keep it.
+    pub(super) fn keep(
+        &self,
+        name: &str,
+        size: ThumbnailSize,
+        read: impl FnOnce() -> Result<Vec<u8>, ActionError>,
+    ) -> Result<Thumbnail, ActionError> {
+        let key = cache::named(name, size);
+        if let Some(kept) = self.cache.as_ref().and_then(|cache| cache.load(&key, size)) {
+            return Ok(kept);
+        }
+        let bytes = read()?;
+        let made = made_from(&bytes, size)?;
+        if let Some(cache) = &self.cache {
             let _ = cache.store(&key, &made);
         }
         Ok(made)
@@ -117,8 +140,18 @@ impl Thumbnails {
         finish: impl Fn(Result<Thumbnail, ActionError>) -> T + Send + Sync + 'static,
     ) -> (ThumbnailQueue<T>, ThumbnailArrivals<T>) {
         let thumbnails = self.clone();
-        queue::start(queue::workers(), move |request| finish(thumbnails.get(request)))
+        ThumbnailQueue::start(queue::workers(), move |request, _| finish(thumbnails.get(request)))
     }
+}
+
+/// Shrink the bytes of a picture that has no file yet. Any number of threads may do this at once,
+/// and they share the memory that thumbnails may use.
+pub(super) fn shrink(bytes: &[u8]) -> Result<Thumbnail, ActionError> {
+    made_from(bytes, ThumbnailSize::Standard)
+}
+
+fn made_from(bytes: &[u8], size: ThumbnailSize) -> Result<Thumbnail, ActionError> {
+    catch_unwind(|| make(bytes, size)).unwrap_or_else(|_| Err(ActionError::invalid_input("This picture is damaged.")))
 }
 
 fn make(bytes: &[u8], size: ThumbnailSize) -> Result<Thumbnail, ActionError> {

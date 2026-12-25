@@ -18,7 +18,7 @@ mod store;
 mod tests;
 mod unpack;
 
-use crate::{ActionError, curl};
+use crate::{ActionError, curl::Curl};
 pub use catalog::{Kind, PACKS, Pack, font_title};
 use crowbar_theme::{
     fontconfig::{self, PERSONAL_FONTS},
@@ -166,12 +166,12 @@ impl Packs {
 
     /// Download, check and place one pack. Stopping it, or a failure, leaves nothing behind.
     pub fn install(&self, pack: &'static Pack, progress: &Progress<'_>) -> Result<Installed, ActionError> {
-        self.install_with(curl::PROGRAM_PATH, pack, progress)
+        self.install_with(&Curl::default(), pack, progress)
     }
 
     fn install_with(
         &self,
-        program: &str,
+        curl: &Curl,
         pack: &'static Pack,
         progress: &Progress<'_>,
     ) -> Result<Installed, ActionError> {
@@ -183,7 +183,7 @@ impl Packs {
         let mut pieces = Vec::new();
         let mut before = 0;
         for download in pack.downloads {
-            let bytes = download::fetch_checked(program, pack, download, before, progress)?;
+            let bytes = download::fetch_checked(curl, pack, download, before, progress)?;
             pieces.extend(unpack::take(bytes, &download.take)?);
             before += download.bytes;
         }

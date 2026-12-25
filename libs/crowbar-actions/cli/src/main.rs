@@ -255,6 +255,7 @@ fn run(raw_args: &[String]) -> Result<(String, bool), (ActionError, bool)> {
         | ActionId::ThemeArtwork
         | ActionId::ThemeList
         | ActionId::ThemeFavorite
+        | ActionId::ThemeMarketplace
         | ActionId::ThemeApply
         | ActionId::ThemePreview
         | ActionId::ThemeCancel
@@ -338,6 +339,7 @@ fn run(raw_args: &[String]) -> Result<(String, bool), (ActionError, bool)> {
             | ActionId::ThemeCreate
             | ActionId::FontsInstall
             | ActionId::IconPacksInstall
+            | ActionId::ThemeMarketplace
             | ActionId::ThemeInstall
             | ActionId::ThemeDownload
             | ActionId::ThemeUpdate
