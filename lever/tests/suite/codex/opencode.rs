@@ -6,9 +6,20 @@ mod discussion;
 
 const MODEL: &str = "opencode/example-free";
 
-fn instance(dir: &Path) -> Value {
+pub(super) fn instance(dir: &Path) -> Value {
     json!({"id":"work","kind":"opencode","name":"OpenCode","enabled":true,
         "free_hosted_models":true,"program":"fixture-opencode","config_dir":dir.join("normal"),"env":{"EXTRA":"ordinary","PATH":dir}})
+}
+
+pub(super) fn wait_for_version(dir: &Path, peer: &mut UnixStream) {
+    let version = fs::read_to_string(dir.join("version")).unwrap_or_else(|_| "2.4.5".into());
+    wait_until("OpenCode version", || {
+        call(peer, json!({"op":"instances"}))["instances"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["id"] == "work" && i["version"] == version)
+    });
 }
 
 fn setup(dir: &Path) -> (RunningLever, UnixStream, String) {
@@ -23,14 +34,7 @@ fn setup(dir: &Path) -> (RunningLever, UnixStream, String) {
         );
         assert_eq!(choices["reply"], "efforts", "{choices}");
     }
-    let version = fs::read_to_string(dir.join("version")).unwrap_or_else(|_| "2.4.5".into());
-    wait_until("OpenCode version", || {
-        call(&mut peer, json!({"op":"instances"}))["instances"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|i| i["id"] == "work" && i["version"] == version)
-    });
+    wait_for_version(dir, &mut peer);
     let targets = call(
         &mut peer,
         json!({"op":"delegate-targets","thread":parent,"instance":"work"}),

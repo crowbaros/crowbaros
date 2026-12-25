@@ -20,7 +20,7 @@ use crate::common::{
 };
 use serde_json::{Value, json};
 use std::os::unix::net::UnixStream;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub(crate) fn start(dir: &Path) -> RunningLever {
     start_with_instances(dir, Vec::new())
@@ -2295,6 +2295,24 @@ fn codex_surface_compact_on_resume_leaves_the_snapshot_for_the_next_prompt() {
     }
 }
 
+fn thread_groups(dir: &Path) -> PathBuf {
+    dir.join("groups")
+}
+
+fn manager_with_groups(dir: &Path) -> crate::common::fake_fulcrum::FakeFulcrum {
+    let groups = thread_groups(dir);
+    std::fs::create_dir(&groups).unwrap();
+    std::fs::write(groups.join("cgroup.procs"), "").unwrap();
+    let fulcrum = crate::common::fake_fulcrum::FakeFulcrum::start(dir, Vec::new());
+    {
+        let mut state = fulcrum.state.lock().unwrap();
+        state.manager_version = 3;
+        state.thread_allowances = Some(true);
+        state.simulated_cgroups = Some(groups);
+    }
+    fulcrum
+}
+
 fn start_with_manager(dir: &Path, socket: &Path, mut instances: Vec<Value>) -> RunningLever {
     std::fs::write(dir.join("full"), "").unwrap();
     std::fs::write(dir.join("workspace"), "example").unwrap();
@@ -2310,7 +2328,7 @@ fn start_with_manager(dir: &Path, socket: &Path, mut instances: Vec<Value>) -> R
             "--settings".into(),
             file.display().to_string(),
             "--cgroup-dir".into(),
-            dir.join("groups").display().to_string(),
+            thread_groups(dir).display().to_string(),
             "--fulcrum-wayland-socket".into(),
             socket.display().to_string(),
         ],

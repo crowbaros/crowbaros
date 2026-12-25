@@ -168,7 +168,7 @@ fn full_access_runs_saved_actions_and_copy_setup_with_and_without_automatic_revi
         for flag in flags {
             fs::write(dir.0.join(flag), "").unwrap();
         }
-        let groups = dir.0.join("groups");
+        let groups = thread_groups(&dir.0);
         fs::create_dir(&groups).unwrap();
         fs::write(groups.join("cgroup.procs"), "").unwrap();
         let book = dir.0.join("Book");

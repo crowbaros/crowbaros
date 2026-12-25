@@ -2,7 +2,6 @@
 //! begins, which changes its own default access for that folder.
 
 use super::*;
-use crate::claude_code::{claude_instance_json, wait_for_instance_state, write_stub_account};
 use crate::projects::copies::git;
 use std::path::PathBuf;
 
@@ -16,13 +15,6 @@ fn fresh_repository(dir: &Path, name: &str) -> PathBuf {
     std::fs::create_dir(&folder).unwrap();
     git(&folder, &["init", "-b", "main"]);
     folder
-}
-
-fn claude_parent(dir: &Path) -> Value {
-    let account = dir.join("claude-account");
-    write_stub_account(&account, "person@example.org");
-    let script = crate::common::write_script(dir, &json!({"version":"2.1.345","rules":[]}));
-    claude_instance_json("claude", "Claude Code", &script, None, Some(&account))
 }
 
 fn start_thread(peer: &mut UnixStream, folder: &Path, instance: &str, model: Option<&str>, mode: &str) -> String {
@@ -52,11 +44,12 @@ fn write_on(peer: &mut UnixStream, thread: &str, mode: &str) {
 
 fn begin(dir: &Path, instance: Value) -> (RunningLever, UnixStream) {
     std::fs::write(dir.join("full"), "").unwrap();
-    let lever = start_with_instances(dir, vec![instance, claude_parent(dir)]);
+    crate::common::link_fixture(dir, "fixture-opencode", "codex/opencode_stub.py");
+    std::fs::write(dir.join("case"), "parent").unwrap();
+    let lever = start_with_instances(dir, vec![instance, opencode::instance(dir)]);
     let mut peer = handshake(&lever.person);
     peer.set_read_timeout(Some(real_client::PATIENCE)).unwrap();
-    wait_for_instance_state(&mut peer, "claude", "signed-in");
-    call(&mut peer, json!({"op":"instances"}));
+    opencode::wait_for_version(dir, &mut peer);
     (lever, peer)
 }
 
@@ -90,7 +83,7 @@ fn threads_keep_their_access(dir: &Path, tried: &Tried<'_>, instance: Value) {
     }
 
     let folder = fresh_repository(dir, "moved");
-    let thread = start_thread(&mut peer, &folder, "claude", None, "full-access");
+    let thread = start_thread(&mut peer, &folder, "work", None, "full-access");
     call(&mut peer, json!({"op":"models","instance":tried.id,"cwd":folder}));
     let moved = call(
         &mut peer,
@@ -127,7 +120,7 @@ fn threads_keep_their_access(dir: &Path, tried: &Tried<'_>, instance: Value) {
 fn delegates_get_their_parents_access(dir: &Path, tried: &Tried<'_>, instance: Value) {
     let (lever, mut peer) = begin(dir, instance);
     for (parent, model, mode) in [
-        ("claude", None, "full-access"),
+        ("work", None, "full-access"),
         ("fixture", None, "unrestricted"),
         (tried.id, Some(tried.model), "unrestricted"),
     ] {
