@@ -268,9 +268,9 @@ to keep one image.
   It never removes one that `config.json` lists, since the build installs
   those by name. A package that came only as another's dependency goes when it
   holds only programs and libraries and no file in `/usr/local`, `/etc` or
-  `/opt` names one of them. A name that a CrowbarOS program puts together while
-  it runs, or keeps compressed, is not found, so a package used by such a name
-  has to be in `config.json`.
+  `/opt` names one of them. A few kinds of names, such as one that a CrowbarOS
+  program puts together while it runs or keeps compressed, are not found, so a
+  package used by such a name has to be in `config.json`.
 - **The compiler stays in the image.** DKMS, the kernel headers, and GCC are
   installed with the driver, so the image is larger by them. They are what a
   kernel update needs to build the module again.

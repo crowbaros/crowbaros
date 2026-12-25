@@ -14,13 +14,26 @@
 //!
 //! A use is the start of the name of one of the package's programs or libraries
 //! anywhere in a file: its first eight bytes, or its first four when it has
-//! fewer than eight. A compiler for x86-64 can write a name into a program's
-//! instructions in pieces, and the first piece holds at least that much. That
-//! finds a library a program links to, one it opens while it runs, and a
-//! program it starts, in a binary and in a script alike. It finds many a name
-//! that only starts the same or is there by chance. It misses a name a program
-//! puts together while it runs from shorter pieces, and one in a file that is
-//! compressed.
+//! fewer than eight. That finds a library a program links to, one it opens
+//! while it runs, and a program it starts, in a binary and in a script alike,
+//! also when a compiler for x86-64 wrote the name into the program's
+//! instructions in pieces.
+//!
+//! Where one function has two names, such a compiler can write the first eight
+//! bytes of one of them only, and add a number of 32 bits to get the other's:
+//! `xdg-open` is `kde-open` and `0x2000d`. So a constant of eight bytes in an
+//! instruction is a use of every name whose first eight bytes are that near to
+//! it. A name of seven letters has the zero that ends it in C as its eighth.
+//!
+//! All this finds many a name that only starts the same or is there by chance.
+//! It misses a name that is nowhere in a file as such:
+//!
+//! - one a program puts together while it runs from shorter pieces,
+//! - one in a file that is compressed,
+//! - one a compiler makes from another name in some other way, as it can for
+//!   two names that differ in a single bit,
+//! - one a program only compares for its order, which a compiler can write in
+//!   reverse.
 
 use crate::root_helper::is_valid_xbps_package_name;
 use std::collections::{BTreeMap, BTreeSet};
@@ -46,6 +59,9 @@ const FOR_PEOPLE_TO_READ: [&str; 8] = [
     "/usr/share/zsh/",
 ];
 const FOUND_BY_CHANCE: usize = 3;
+const MOVABS_LEN: usize = 10;
+const PAIRS_AT_ONCE: usize = 256;
+const ADDED_AT_MOST: u64 = 1 << 31;
 
 /// The name and the version of a package from `<name>-<version>`, or `None`
 /// when that is no package's.
@@ -183,6 +199,7 @@ pub struct UseSearch<'a> {
     is_used: Vec<bool>,
     names: Vec<(&'a [u8], usize)>,
     starts: Vec<u32>,
+    constants: Vec<(u64, usize)>,
     followed: BTreeSet<PathBuf>,
 }
 
@@ -190,17 +207,22 @@ impl<'a> UseSearch<'a> {
     /// A search for the names of `packages`.
     pub fn new(packages: &'a BTreeMap<String, PackageFiles>) -> Self {
         let packages: Vec<_> = packages.iter().map(|(name, files)| (name.as_str(), files)).collect();
-        let mut names: Vec<_> = packages
-            .iter()
-            .enumerate()
-            .flat_map(|(package, (_, files))| files.names.iter().map(move |name| (looked_for(name), package)))
-            .collect();
+        let all = || {
+            let numbered = packages.iter().enumerate();
+            numbered.flat_map(|(package, (_, files))| files.names.iter().map(move |name| (name.as_str(), package)))
+        };
+        let mut names: Vec<_> = all().map(|(name, package)| (looked_for(name), package)).collect();
         names.sort_unstable();
+        let mut constants: Vec<_> = all()
+            .filter_map(|(name, package)| Some((as_a_constant(name)?, package)))
+            .collect();
+        constants.sort_unstable();
         let mut search = Self {
             is_used: vec![false; packages.len()],
             packages,
             names,
             starts: Vec::new(),
+            constants,
             followed: BTreeSet::new(),
         };
         let by_chance = search
@@ -237,7 +259,7 @@ impl<'a> UseSearch<'a> {
                 Err(e) => return Err(e),
             }
             self.scan(&bytes[..len], &own);
-            let kept = len.min(size_of::<u64>());
+            let kept = len.min(MOVABS_LEN - 1);
             bytes.copy_within(len - kept..len, 0);
             len = kept;
         }
@@ -299,7 +321,10 @@ impl<'a> UseSearch<'a> {
     }
 
     fn scan(&mut self, bytes: &[u8], own: &[bool]) {
-        let mut found = Vec::new();
+        let mut found: Vec<usize> = constants_in_instructions(bytes)
+            .flat_map(|constant| self.made_from(constant))
+            .filter(|package| !own[*package])
+            .collect();
         let starts = self.starts.as_slice();
         for (at, pair) in bytes.windows(2).enumerate() {
             let pair = usize::from(u16::from_be_bytes([pair[0], pair[1]]));
@@ -317,6 +342,14 @@ impl<'a> UseSearch<'a> {
         self.found(found);
     }
 
+    fn made_from(&self, constant: u64) -> impl Iterator<Item = usize> {
+        let least = constant.saturating_sub(ADDED_AT_MOST);
+        let most = constant.saturating_add(ADDED_AT_MOST);
+        let from = self.constants.partition_point(|(name, _)| *name < least);
+        let near = self.constants[from..].iter().take_while(move |(name, _)| *name <= most);
+        near.map(|(_, package)| *package)
+    }
+
     fn found(&mut self, packages: Vec<usize>) {
         if packages.is_empty() && !self.starts.is_empty() {
             return;
@@ -326,6 +359,7 @@ impl<'a> UseSearch<'a> {
         }
         let is_used = &self.is_used;
         self.names.retain(|(_, package)| !is_used[*package]);
+        self.constants.retain(|(_, package)| !is_used[*package]);
         self.starts = vec![0; usize::from(u16::MAX) + 2];
         for (name, _) in &self.names {
             self.starts[usize::from(u16::from_be_bytes([name[0], name[1]])) + 1] += 1;
@@ -345,6 +379,24 @@ fn looked_for(name: &str) -> &[u8] {
         _ => size_of::<u64>(),
     };
     &name.as_bytes()[..at_once]
+}
+
+fn constants_in_instructions(bytes: &[u8]) -> impl Iterator<Item = u64> {
+    let is_movabs = |pair: &[u8; 2]| (pair[0] & 0xfe == 0x48) & (pair[1] & 0xf8 == 0xb8);
+    let pairs = move |from: usize| bytes[from..].array_windows().take(PAIRS_AT_ONCE);
+    (0..bytes.len())
+        .step_by(PAIRS_AT_ONCE)
+        .filter(move |from| pairs(*from).fold(false, |has_one, pair| has_one | is_movabs(pair)))
+        .flat_map(move |from| (from..).zip(pairs(from)))
+        .filter(move |(_, pair)| is_movabs(pair))
+        .filter_map(|(at, _)| Some(u64::from_le_bytes(*bytes[at + 2..].first_chunk()?)))
+}
+
+fn as_a_constant(name: &str) -> Option<u64> {
+    let mut bytes = [0; size_of::<u64>()];
+    let len = name.len().min(bytes.len());
+    bytes[..len].copy_from_slice(&name.as_bytes()[..len]);
+    (len + 1 >= bytes.len()).then(|| u64::from_le_bytes(bytes))
 }
 
 fn leads_to(link: &Path) -> io::Result<Option<PathBuf>> {
@@ -580,19 +632,73 @@ mod tests {
                 .collect();
             prop_assert_eq!(search.used(), expected);
         }
+
+        #[test]
+        fn a_name_is_found_exactly_when_32_bits_added_to_a_constant_in_an_instruction_make_it(
+            name in "[!-~&&[^/]]{7,12}",
+            added in prop_oneof![
+                any::<i32>().prop_map(i64::from),
+                (-2..=2_i64, prop::bool::ANY).prop_map(|(more, less)| (if less { -1 << 31 } else { 1 << 31 }) + more),
+                any::<i64>(),
+            ],
+            extended in 0x48..=0x49_u8,
+            register in 0xb8..=0xbf_u8,
+            is_its_own in any::<bool>(),
+        ) {
+            let mut start = [0; 8];
+            let len = name.len().min(8);
+            start[..len].copy_from_slice(&name.as_bytes()[..len]);
+            let constant = u64::from_le_bytes(start).wrapping_sub(added.cast_unsigned());
+            let code = [&[extended, register][..], &constant.to_le_bytes()].concat();
+            let program = format!("/usr/bin/{name}");
+            let all = packages(&[("tool", &[&program])]);
+            let mut search = UseSearch::new(&all);
+            search.read(if is_its_own { &program } else { "/x" }, &code[..]).unwrap();
+            let is_near = added.unsigned_abs() <= 1 << 31;
+            prop_assert_eq!(!search.used().is_empty(), is_near && !is_its_own);
+        }
     }
 
     #[test]
     fn a_name_across_two_reads_of_a_large_file_is_found() {
-        for name in ["tree", "a-long-name"] {
+        let written: [(&str, &[u8]); 3] = [
+            ("tree", b"tree"),
+            ("a-long-name", b"a-long-name"),
+            ("xdg-open", b"\x49\xbekde-open"),
+        ];
+        for (name, bytes) in written {
             let all = packages(&[("tool", &[&format!("/usr/bin/{name}")])]);
-            for before in READ_AT_ONCE - name.len()..READ_AT_ONCE + 2 {
+            for before in READ_AT_ONCE - bytes.len()..READ_AT_ONCE + 2 {
                 let mut text = vec![b'-'; before];
-                text.extend_from_slice(name.as_bytes());
+                text.extend_from_slice(bytes);
                 let mut search = UseSearch::new(&all);
                 search.read("/x", &text[..]).unwrap();
                 assert_eq!(search.used(), named(&["tool"]), "{name} {before}");
             }
+        }
+    }
+
+    #[test]
+    fn a_name_that_a_compiler_makes_from_another_in_the_same_function_is_found() {
+        let all = packages(&[
+            ("facl", &["/usr/bin/getfacl"]),
+            ("gio", &["/usr/bin/gio-open"]),
+            ("other", &["/usr/bin/xdg-user-dir"]),
+            ("xdg", &["/usr/bin/xdg-open"]),
+        ]);
+        let by_rustc_1_101_0_owned = b"\x49\xbekde-open\xff\x15\0\0\0\0\x49\x81\xc6\x0d\0\x02\0\x4c\x89\x30";
+        let by_rustc_1_101_0_compared =
+            b"\x48\xb9kde-open\x48\x8d\x91\xfc\x04\x0a\0\xb0\x01\x48\x39\x17\x74\x12\x48\x8d\x91\x0d\0\x02\0\x48\x39\x17";
+        let by_gcc = b"\x48\xb8setfacl\0\x48\x8d\x74\x24\x10\x48\x8d\x7c\x24\x08\x48\x89\x44\x24\x08\x48\x83\xe8\x0c";
+        let written: [(&[u8], &[&str]); 3] = [
+            (by_rustc_1_101_0_owned, &["gio", "xdg"]),
+            (by_rustc_1_101_0_compared, &["gio", "xdg"]),
+            (by_gcc, &["facl"]),
+        ];
+        for (code, used) in written {
+            let mut search = UseSearch::new(&all);
+            search.read("/x", code).unwrap();
+            assert_eq!(search.used(), named(used));
         }
     }
 

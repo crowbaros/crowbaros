@@ -484,17 +484,28 @@ its initramfs and its NVIDIA modules. The helper reads which package owns each
 `/boot/vmlinuz-*` first, and when it cannot, no kernel and no package goes.
 
 `crowbar_ipc::package_use` has these kinds, the names and the search, which
-vendor apps are searched with as well. A compiler for x86-64 can write a name
-into a program's instructions in pieces, of which the first has at least eight
-bytes, or four when the name has fewer than eight. So a file names a package
-when it holds that much of the start of one of its names. A name that only
-starts the same, or is there by chance, keeps its package too, and one of three
-letters or fewer always counts as found. Two uses are not found: a name that a
-program puts together while it runs from shorter pieces, and one in a file that
-is compressed. A package CrowbarOS uses in such a way has to be in
-[`config.json`](../README.md). When any of this cannot be read,
-no package goes. `xbps-remove -y -- <names>` removes these packages and no
-others, and XBPS refuses the list when it would break an installed package.
+vendor apps are searched with as well. A file names a package when it holds the
+first eight bytes of one of its names, or the first four when the name has fewer
+than eight, since a compiler for x86-64 can write a name into a program's
+instructions in pieces. Where one function has two names, it can also write only
+one of them and add a number of 32 bits to get the start of the other. So a
+constant of eight bytes in an instruction is a use of every name whose start is
+that near to it. A name that only starts the same, or is there by chance, keeps
+its package too, and one of three letters or fewer always counts as found.
+
+These uses are not found, so a package CrowbarOS uses in such a way has to be in
+[`config.json`](../README.md):
+
+- a name a program puts together while it runs from shorter pieces
+- a name in a file that is compressed
+- a name a compiler makes from another in some other way, as it can for two
+  names that differ in a single bit
+- a name a program only compares for its order, which a compiler can write in
+  reverse
+
+When any of this cannot be read, no package goes. `xbps-remove -y -- <names>`
+removes these packages and no others, and XBPS refuses the list when it would
+break an installed package.
 
 A package someone asked for by name is no dependency: after a `software
 install` the helper marks what it was given as chosen (`xbps-pkgdb -m manual`),
