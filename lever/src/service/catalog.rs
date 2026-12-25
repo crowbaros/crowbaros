@@ -9,6 +9,7 @@ mod search;
 mod selection;
 mod starts;
 
+pub(super) use copies::ModelReads;
 pub(super) use launch::{LaunchChoice, LaunchSelection};
 use probes::{Probe, Reader};
 pub(super) use probes::{ProbeAnswer, UnreadOffer};

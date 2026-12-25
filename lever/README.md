@@ -3348,6 +3348,10 @@ the group in `request`. Read the current summaries before choosing again.
 
 Lever checks the owning parent and verified session, folder identity,
 access, project and delegation limits, Model, effort and free places.
+If it has no saved Models or efforts of a harness for this folder, it reads
+them before it replies, which can take up to half a minute. If the read fails,
+it refuses and the assignments stay on hold. A Stop during the read refuses the
+choice too.
 Finish a pending move first. Each selected task keeps its ID and gets
 a new turn in the same child with the original brief, selected context
 and conditions. Its `started` time is the start of that attempt. Lever

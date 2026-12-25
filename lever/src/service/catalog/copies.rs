@@ -7,14 +7,25 @@ use std::time::{Duration, Instant};
 pub(super) struct WaitingRequest {
     pub(super) client: SendClient,
     pub(super) request: ClientRequest,
-    pub(super) models: Option<CopyModels>,
+    pub(super) models: Option<ModelReads>,
 }
 
-pub(super) struct CopyModels {
+pub(in super::super) struct ModelReads {
     cwd: String,
-    folders: Vec<Folder>,
+    folders: Option<Vec<Folder>>,
     choices: Vec<CatalogChoice>,
     deadline: Instant,
+}
+
+impl ModelReads {
+    pub(in super::super) fn new(cwd: &str, folders: Option<&[Folder]>, choices: Vec<CatalogChoice>) -> Self {
+        Self {
+            cwd: cwd.to_owned(),
+            folders: folders.map(<[_]>::to_vec),
+            choices,
+            deadline: Instant::now() + TIMEOUT,
+        }
+    }
 }
 
 impl Service {
@@ -55,20 +66,19 @@ impl Service {
         if choices.is_empty() {
             return Some(request);
         }
-        self.catalog.checking.push(WaitingRequest {
-            client,
-            request,
-            models: Some(CopyModels {
-                cwd: cwd.to_owned(),
-                folders: folders.to_vec(),
-                choices,
-                deadline: Instant::now() + TIMEOUT,
-            }),
-        });
+        self.wait_for_models(client, request, ModelReads::new(cwd, Some(folders), choices));
         None
     }
 
-    pub(in super::super) fn next_copy_models(&self) -> Option<Duration> {
+    pub(in super::super) fn wait_for_models(&mut self, client: SendClient, request: ClientRequest, reads: ModelReads) {
+        self.catalog.checking.push(WaitingRequest {
+            client,
+            request,
+            models: Some(reads),
+        });
+    }
+
+    pub(in super::super) fn next_model_reads(&self) -> Option<Duration> {
         let now = Instant::now();
         self.catalog
             .checking
@@ -85,7 +95,7 @@ impl Service {
         }
     }
 
-    pub(in super::super) fn advance_copy_models(&mut self, log: &mut Log, replies: &mut Vec<PeerReply>) {
+    pub(in super::super) fn advance_model_reads(&mut self, log: &mut Log, replies: &mut Vec<PeerReply>) {
         let mut read = Vec::new();
         for mut waiting in std::mem::take(&mut self.catalog.checking) {
             let peer = waiting.client.peer_id;
@@ -95,31 +105,39 @@ impl Service {
             };
             models
                 .choices
-                .retain_mut(|choice| choice.validate(self, peer, Some(&models.folders), log).is_pending());
+                .retain_mut(|choice| choice.validate(self, peer, models.folders.as_deref(), log).is_pending());
             if !models.choices.is_empty() && Instant::now() < models.deadline {
                 self.catalog.checking.push(waiting);
                 continue;
             }
-            let folders = self.folder_rules(std::mem::take(&mut models.cwd));
-            let draft = match &waiting.request {
-                ClientRequest::Send { draft_key, .. } => draft_key.clone(),
-                _ => None,
+            let cwd = std::mem::take(&mut models.cwd);
+            read.push(peer);
+            let reply = match waiting.request {
+                ClientRequest::RecoverTasks(request) => {
+                    let group = request.group.clone();
+                    let outcome = self.check_recovery(waiting.client, request, true);
+                    outcome.reply.map(|reply| reply.for_request(group))
+                }
+                request => {
+                    let draft = match &request {
+                        ClientRequest::Send { draft_key, .. } => draft_key.clone(),
+                        _ => None,
+                    };
+                    let check = ProjectCheck::SendDelegate {
+                        client: waiting.client,
+                        request: Box::new(request),
+                        folders: self.folder_rules(cwd),
+                        models_read: true,
+                    };
+                    let outcome = self.check_project_folders(peer, check);
+                    outcome.reply.map(|reply| reply.for_draft(draft))
+                }
             };
-            let outcome = self.check_project_folders(
-                peer,
-                ProjectCheck::SendDelegate {
-                    client: waiting.client,
-                    request: Box::new(waiting.request),
-                    folders,
-                    models_read: true,
-                },
-            );
-            replies.extend(outcome.reply.map(|reply| PeerReply {
+            replies.extend(reply.map(|message| PeerReply {
                 peer_id: peer,
-                message: reply.for_draft(draft),
+                message,
                 subscribe: None,
             }));
-            read.push(peer);
         }
         for peer in read {
             self.end_model_reads(peer);

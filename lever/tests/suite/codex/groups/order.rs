@@ -170,11 +170,12 @@ fn work_that_waits_starts_after_a_restart_once_the_person_decides_about_the_inte
         if action == "resume" {
             std::fs::remove_file(other.join("hold-review")).unwrap();
         }
-        wait_until("the person's decision to be taken", || {
-            let row = tasks(&mut person, &parent)[interrupted - 1].clone();
-            let choice = decision(&parent, &row, json!({"kind":action,"task":row["id"]}));
-            call(&mut person, choice)["reply"] == "ok"
-        });
+        let task = &rows[interrupted - 1];
+        let reply = call(
+            &mut person,
+            decision(&parent, task, json!({"kind":action,"task":task["id"]})),
+        );
+        assert_eq!(reply["reply"], "ok", "{reply}");
         assert!(!dir.0.join("ready-3").exists());
         release(&other, interrupted);
         release(&dir.0, 3);

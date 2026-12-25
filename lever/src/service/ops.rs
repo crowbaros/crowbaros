@@ -6,10 +6,12 @@ mod launch;
 use super::catalog::CatalogSource;
 use super::catalog::{FirstChoices, ModelQuery, PERSON_SWITCHES, StartRequest, turned_off};
 use super::decode::SendRequest;
-use super::delegation::{DelegateCheck, DelegatePlans, DelegateRequester, NoStart, PlannedStart, TaskDelivery};
+use super::delegation::{
+    DelegateCheck, DelegatePlans, DelegateRequester, NoRecovery, NoStart, PlannedStart, TaskDelivery,
+};
 use super::instances::{
     AssignmentCheck, AutomaticStart, CheckedCopy, DirectoryRequest, FolderRules, ProjectCheck, ProjectResult,
-    StartCheck,
+    RecoveryCheck, StartCheck,
 };
 use super::journal::UNSAVED_RETRY;
 use super::record_parts::{PART_BYTES, Part, TURNS_READ_AT_ONCE, can_change, slice_from};
@@ -1618,7 +1620,7 @@ impl Service {
                 return RequestOutcome::default();
             }
             let key = recovery.group.clone();
-            let mut outcome = self.handle_recover_tasks(client.peer_id, recovery);
+            let mut outcome = self.check_recovery(client, recovery, false);
             outcome.reply = outcome.reply.map(|reply| reply.for_request(key));
             return outcome;
         }
@@ -4424,9 +4426,7 @@ impl Service {
 
     pub(super) fn launch_recovery(
         &mut self,
-        request: &crowbar_protocol::lever::RecoverTasks,
-        parent: &ThreadMeta,
-        folders: &FolderRules,
+        check: RecoveryCheck,
         result: &ProjectResult,
         log: &mut Log,
     ) -> RequestOutcome {
@@ -4436,10 +4436,15 @@ impl Service {
                 "Check the parent’s folder before resuming assignments.",
             );
         };
-        let checked = match self.plan_recovery(request, parent, folders, result, folder) {
+        let checked = match self.plan_recovery(&check, result, folder) {
             Ok(checked) => checked,
-            Err(outcome) => return outcome,
+            Err(NoRecovery::Unread(reads)) => {
+                self.wait_for_models(check.client, ClientRequest::RecoverTasks(*check.request), reads);
+                return RequestOutcome::default();
+            }
+            Err(NoRecovery::Refused(outcome)) => return outcome,
         };
+        let RecoveryCheck { request, parent, .. } = check;
         let plan = checked.plan;
         let mut launches = Vec::new();
         for (saved, name) in plan.turns.iter().zip(checked.names) {
@@ -4452,7 +4457,7 @@ impl Service {
             let target = SendTarget {
                 recovery: Some(Box::new(RecoveryBinding {
                     thread: request.thread.clone(),
-                    saved: parent.clone(),
+                    saved: (*parent).clone(),
                     child_key: saved.continuation_key.clone(),
                 })),
                 existing_session_id: saved.session.clone().filter(|_| !saved.session_empty),
@@ -4469,7 +4474,7 @@ impl Service {
             launches.push((target, message, saved.access));
         }
         let now = unix_now();
-        let turns = match self.record().begin_recovery(request, folder, &plan, now) {
+        let turns = match self.record().begin_recovery(&request, folder, &plan, now) {
             Ok(turns) => turns,
             Err(err) => return turn_write_failed(Vec::new(), &err, log),
         };
