@@ -484,11 +484,14 @@ its initramfs and its NVIDIA modules. The helper reads which package owns each
 `/boot/vmlinuz-*` first, and when it cannot, no kernel and no package goes.
 
 `crowbar_ipc::package_use` has these kinds, the names and the search, which
-vendor apps are searched with as well. A compiler can put a short text in a
-program in two halves, so a name's first and last bytes close together count
-too. A name found by chance keeps its package, and one of three letters or
-fewer always counts as found. A name that a program puts together while it runs
-is not found, so a package CrowbarOS uses that way has to be in
+vendor apps are searched with as well. A compiler for x86-64 can write a name
+into a program's instructions in pieces, of which the first has at least eight
+bytes, or four when the name has fewer than eight. So a file names a package
+when it holds that much of the start of one of its names. A name that only
+starts the same, or is there by chance, keeps its package too, and one of three
+letters or fewer always counts as found. Two uses are not found: a name that a
+program puts together while it runs from shorter pieces, and one in a file that
+is compressed. A package CrowbarOS uses in such a way has to be in
 [`config.json`](../README.md). When any of this cannot be read,
 no package goes. `xbps-remove -y -- <names>` removes these packages and no
 others, and XBPS refuses the list when it would break an installed package.

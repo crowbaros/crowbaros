@@ -12,12 +12,15 @@
 //! no file names it, so a package that holds anything else is never one of them
 //! ([`PackageFiles::is_used_by_name`]).
 //!
-//! A use is the name of one of the package's programs or libraries anywhere in
-//! a file, whole or in the two halves a compiler can make of a short one. That
+//! A use is the start of the name of one of the package's programs or libraries
+//! anywhere in a file: its first eight bytes, or its first four when it has
+//! fewer than eight. A compiler for x86-64 can write a name into a program's
+//! instructions in pieces, and the first piece holds at least that much. That
 //! finds a library a program links to, one it opens while it runs, and a
 //! program it starts, in a binary and in a script alike. It finds many a name
-//! that is there by chance. It misses a name a program puts together while it
-//! runs.
+//! that only starts the same or is there by chance. It misses a name a program
+//! puts together while it runs from shorter pieces, and one in a file that is
+//! compressed.
 
 use crate::root_helper::is_valid_xbps_package_name;
 use std::collections::{BTreeMap, BTreeSet};
@@ -43,7 +46,6 @@ const FOR_PEOPLE_TO_READ: [&str; 8] = [
     "/usr/share/zsh/",
 ];
 const FOUND_BY_CHANCE: usize = 3;
-const NEAR: usize = 64;
 
 /// The name and the version of a package from `<name>-<version>`, or `None`
 /// when that is no package's.
@@ -80,14 +82,14 @@ impl PackageFiles {
             .map(str::to_string)
             .collect();
         let links = alternatives.lines().filter_map(|line| {
-            let (link, target) = line.trim().split_once(":/")?;
+            let (link, target) = line.trim().split_once(':').filter(|(_, target)| !target.is_empty())?;
             let folder = target.rsplit_once('/').map_or("", |(folder, _)| folder);
             let link = if link.starts_with('/') {
                 link.to_string()
             } else {
-                format!("/{folder}/{link}")
+                format!("{folder}/{link}")
             };
-            Some([link, format!("/{target}")])
+            Some([link, target.to_string()])
         });
         let mut names = BTreeSet::new();
         let mut is_found_by_place = false;
@@ -173,9 +175,9 @@ pub fn read_packages<E: Send>(packages: &[String], query: Query<'_, E>) -> Resul
     })
 }
 
-/// A search of files for the names of packages, which keeps the packages that
-/// were named. A name of three letters or fewer is in almost any file, so it
-/// counts as found from the start.
+/// A search of files for how the names of packages start, which keeps the
+/// packages that were found. A name of three letters or fewer is in almost any
+/// file, so it counts as found from the start.
 pub struct UseSearch<'a> {
     packages: Vec<(&'a str, &'a PackageFiles)>,
     is_used: Vec<bool>,
@@ -191,7 +193,7 @@ impl<'a> UseSearch<'a> {
         let mut names: Vec<_> = packages
             .iter()
             .enumerate()
-            .flat_map(|(package, (_, files))| files.names.iter().map(move |name| (name.as_bytes(), package)))
+            .flat_map(|(package, (_, files))| files.names.iter().map(move |name| (looked_for(name), package)))
             .collect();
         names.sort_unstable();
         let mut search = Self {
@@ -224,10 +226,8 @@ impl<'a> UseSearch<'a> {
     /// Searches what `file` holds. When it is the file at `path` of a package,
     /// a name in it is no use of that package.
     pub fn read(&mut self, path: &str, mut file: impl Read) -> io::Result<()> {
-        let longest = self.names.iter().map(|(name, _)| name.len()).max().unwrap_or(0);
         let own: Vec<bool> = self.packages.iter().map(|(_, files)| files.holds(path)).collect();
-        let carried = longest.max(NEAR + 2 * size_of::<u64>());
-        let mut bytes = vec![0; READ_AT_ONCE + carried];
+        let mut bytes = vec![0; READ_AT_ONCE];
         let mut len = 0;
         while !self.names.is_empty() {
             match file.read(&mut bytes[len..]) {
@@ -237,7 +237,7 @@ impl<'a> UseSearch<'a> {
                 Err(e) => return Err(e),
             }
             self.scan(&bytes[..len], &own);
-            let kept = len.min(carried);
+            let kept = len.min(size_of::<u64>());
             bytes.copy_within(len - kept..len, 0);
             len = kept;
         }
@@ -310,7 +310,7 @@ impl<'a> UseSearch<'a> {
             found.extend(
                 self.names[from as usize..to as usize]
                     .iter()
-                    .filter(|(name, package)| !own[*package] && is_named(name, bytes, at))
+                    .filter(|(name, package)| !own[*package] && bytes[at..].starts_with(name))
                     .map(|(_, package)| *package),
             );
         }
@@ -338,18 +338,13 @@ impl<'a> UseSearch<'a> {
     }
 }
 
-fn is_named(name: &[u8], bytes: &[u8], at: usize) -> bool {
-    let rest = &bytes[at..];
-    let half = match name.len() {
-        0..=4 => return rest.starts_with(name),
-        5..=7 => size_of::<u32>(),
+fn looked_for(name: &str) -> &[u8] {
+    let at_once = match name.len() {
+        0..=3 => name.len(),
+        4..=7 => size_of::<u32>(),
         _ => size_of::<u64>(),
     };
-    rest.starts_with(&name[..half]) && {
-        let last = &name[name.len() - half..];
-        let around = &bytes[at.saturating_sub(NEAR)..bytes.len().min(at + NEAR + half)];
-        rest.starts_with(name) || around.windows(half).any(|part| part == last)
-    }
+    &name.as_bytes()[..at_once]
 }
 
 fn leads_to(link: &Path) -> io::Result<Option<PathBuf>> {
@@ -434,6 +429,8 @@ mod tests {
         for alternative in [
             "/etc/kernel.d/post-install/20-tool:/usr/libexec/tool",
             "tool:/etc/sv/tool",
+            "/usr/lib/libother.so:libtool.so.1",
+            "libother.so:libtool.so.1",
         ] {
             assert!(
                 !PackageFiles::parse(tool, alternative).is_used_by_name(),
@@ -536,28 +533,19 @@ mod tests {
         }
     }
 
-    fn holds_its_halves(text: &str, name: &str) -> bool {
-        let half = match name.len() {
-            0..=4 => return false,
-            5..=7 => 4,
-            _ => 8,
-        };
-        let starts =
-            |part: &str| -> Vec<usize> { (0..text.len()).filter(|at| text[*at..].starts_with(part)).collect() };
-        let (firsts, lasts) = (starts(&name[..half]), starts(&name[name.len() - half..]));
-        firsts
-            .iter()
-            .any(|first| lasts.iter().any(|last| first.abs_diff(*last) <= NEAR))
+    fn holds_its_start(text: &str, name: &str) -> bool {
+        let start = if name.len() < 8 { 4 } else { 8 };
+        name.get(..start).is_some_and(|start| text.contains(start))
     }
 
     fn some_text() -> impl Strategy<Value = String> {
-        let parts = prop_oneof!["[ab]{1,12}", "z{0,70}"];
+        let parts = prop_oneof!["[ab]{1,12}", "z{0,3}"];
         prop::collection::vec(parts, 0..6).prop_map(|parts| parts.concat())
     }
 
     proptest! {
         #[test]
-        fn a_package_is_used_exactly_when_a_file_that_is_not_its_own_holds_one_of_its_names_or_its_two_halves(
+        fn a_package_is_used_exactly_when_a_file_that_is_not_its_own_holds_the_start_of_one_of_its_names(
             all in prop::collection::btree_map("[p-r]", prop::collection::btree_set("[ab]{2,12}", 1..4), 1..4),
             files in prop::collection::vec(some_text(), 0..4),
             owner in prop::option::of("[p-r]"),
@@ -583,7 +571,7 @@ mod tests {
                     names.iter().any(|name| {
                         name.len() <= FOUND_BY_CHANCE
                             || files.iter().enumerate().any(|(index, text)| {
-                                (text.contains(name.as_str()) || holds_its_halves(text, name))
+                                holds_its_start(text, name)
                                     && !(index == 0 && owner.as_ref() == Some(*package))
                             })
                     })
@@ -595,32 +583,43 @@ mod tests {
     }
 
     #[test]
-    fn a_name_across_two_reads_of_a_large_file_is_found_whole_and_in_its_halves() {
-        let all = packages(&[("tool", &["/usr/bin/a-long-name"])]);
-        let far_apart = ["ong-name".as_bytes(), &[b'-'; NEAR - 8], b"a-long-n"].concat();
-        for name in [&b"a-long-name"[..], &far_apart] {
-            for before in READ_AT_ONCE - far_apart.len()..READ_AT_ONCE + 2 {
+    fn a_name_across_two_reads_of_a_large_file_is_found() {
+        for name in ["tree", "a-long-name"] {
+            let all = packages(&[("tool", &[&format!("/usr/bin/{name}")])]);
+            for before in READ_AT_ONCE - name.len()..READ_AT_ONCE + 2 {
                 let mut text = vec![b'-'; before];
-                text.extend_from_slice(name);
+                text.extend_from_slice(name.as_bytes());
                 let mut search = UseSearch::new(&all);
                 search.read("/x", &text[..]).unwrap();
-                assert_eq!(search.used(), named(&["tool"]), "{before}");
+                assert_eq!(search.used(), named(&["tool"]), "{name} {before}");
             }
         }
     }
 
     #[test]
-    fn a_name_a_compiler_put_in_its_instructions_in_two_halves_is_found() {
-        let eight = |half: &[u8]| [b"\x48\xb8", half, b"\x48\x89\x07"].concat();
-        let four = |half: &[u8], at: u8| [b"\x81\x7f", &[at][..], half, b"\x75\x0a"].concat();
-        for (name, code) in [
-            ("dbus-send", [eight(b"dbus-sen"), eight(b"bus-send")].concat()),
-            ("pw-metadata", [eight(b"metadata"), eight(b"pw-metad")].concat()),
-            ("vkpurge", [four(b"vkpu", 0), four(b"urge", 3)].concat()),
-        ] {
+    fn a_name_is_found_in_the_instructions_that_rustc_1_101_0_writes_it_with() {
+        let made: [(&str, &[u8]); 5] = [
+            ("xhost", b"\xc6\x40\x04t\xc7\x00xhos"),
+            ("rfkill", b"\x66\xc7\x40\x04ll\xc7\x00rfki"),
+            ("vkpurge", b"\xc7\x40\x03urge\xc7\x00vkpu"),
+            ("dbus-send", b"\x48\xb9dbus-sen\x48\x89\x08\xc6\x40\x08d"),
+            ("pw-metadata", b"\x48\xb9pw-metad\x48\x89\x08\xc7\x40\x07data"),
+        ];
+        let compared: [(&str, &[u8]); 6] = [
+            ("xhost", b"\xb8xhos\x33\x07\x0f\xb6\x4f\x04\x83\xf1t"),
+            ("rfkill", b"\xb8rfki\x33\x07\x0f\xb7\x4f\x04\x81\xf1ll\0\0"),
+            ("vkpurge", b"\xb8vkpu\x33\x07\xb9urge\x33\x4f\x03"),
+            (
+                "dbus-send",
+                b"\x48\xb8dbus-sen\x48\x33\x07\x0f\xb6\x4f\x08\x48\x83\xf1d",
+            ),
+            ("gtk-update-icon-cache", b"pdate-icon-cachegtk-update-icon-"),
+            ("xdg-user-dirs-update", b"date\0\0\0\0\0\0\0\0\0\0\0\0xdg-user-dirs-up"),
+        ];
+        for (name, code) in made.into_iter().chain(compared) {
             let all = packages(&[("tool", &[&format!("/usr/bin/{name}")])]);
             let mut search = UseSearch::new(&all);
-            search.read("/x", &code[..]).unwrap();
+            search.read("/x", code).unwrap();
             assert_eq!(search.used(), named(&["tool"]), "{name}");
         }
     }
