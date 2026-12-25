@@ -105,6 +105,9 @@ impl VendorAppsPort for Vendors {
     fn label(&self, name: &str) -> String {
         titled(name)
     }
+    fn is_installed(&self, _: &str) -> bool {
+        false
+    }
     fn discard(&self, _: &str) -> Result<VendorAppDiscardResult, ActionError> {
         Self::none()
     }

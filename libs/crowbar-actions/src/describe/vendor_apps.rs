@@ -111,7 +111,8 @@ fn keeps_schema() -> Value {
         "type": "object",
         "properties": {
             "path": { "type": "string" },
-            "bytes": { "type": ["integer", "null"], "minimum": 0, "description": "Null when the app is not installed or nothing is there." }
+            "bytes": { "type": ["integer", "null"], "minimum": 0, "description": "Null when the app is not installed or nothing is there." },
+            "used_by": { "type": "array", "items": { "type": "string" }, "description": "Other installed apps that use it too, so it stays." }
         },
         "required": ["path", "bytes"],
         "additionalProperties": false
@@ -547,7 +548,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
             summary: "Remove a vendor app, keeping its settings unless told otherwise. Removal may require acts as root.".to_string(),
-            description: "Remove an installed vendor app's files, ~/.local/bin links, vendor install-step paths, and launcher entries while keeping the app's own settings and sign-in data in home. Void packages installed for it that nothing else needs go too. They and any root removal commands it recorded run through Base's root helper behind one Fulcrum ask first, and nothing is removed on a refusal. A recipe's remove.before step (such as stopping the app's own background server) then runs as the person. The result names the app's own processes still running (still_running) and what it keeps in home with sizes (kept); nothing stops or deletes those. With trash=true what it keeps goes to the Trash instead, once the rest is gone. That is refused while the app runs. Pass it only when the person chose it, after telling them what holds says. Folders in work can hold the person's own work: never delete them as the app's.".to_string(),
+            description: "Remove an installed vendor app's files, ~/.local/bin links, vendor install-step paths, and launcher entries while keeping the app's own settings and sign-in data in home. Void packages installed for it that nothing else needs go too. They and any root removal commands it recorded run through Base's root helper behind one Fulcrum ask first, and nothing is removed on a refusal. A recipe's remove.before step (such as stopping the app's own background server) then runs as the person. The result names the app's own processes still running (still_running) and what it keeps in home with sizes (kept); nothing stops or deletes those. With trash=true what it keeps goes to the Trash instead, once the rest is gone, except what another app uses too (used_by). That is refused while the app runs. Pass it only when the person chose it, after telling them what holds says. Folders in work can hold the person's own work: never delete them as the app's.".to_string(),
             mutates: true,
             needs_root: false,
             input_schema: json!({
@@ -591,7 +592,8 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
                             "type": "object",
                             "properties": {
                                 "path": { "type": "string" },
-                                "bytes": { "type": "integer", "minimum": 0 }
+                                "bytes": { "type": "integer", "minimum": 0 },
+                                "used_by": { "type": "array", "items": { "type": "string" }, "description": "Other installed apps that use it too. Leave it." }
                             },
                             "required": ["path", "bytes"],
                             "additionalProperties": false

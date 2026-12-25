@@ -1,9 +1,10 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use super::apply::{
     Checked, Fetched, Preflight, classify_install_error, fetch_checked, preflight_install, put_in_place,
 };
+use super::keeps::{self, for_the_trash, own_folders};
 use super::side_by_side::side_by_side;
 use super::{
     AsRoot, Context, check_home, check_root_acts, label, packages, refuse_systems_root, removal_now, reported_version,
@@ -433,13 +434,8 @@ fn removal_of(cx: &Context, name: &str, record: &Record) -> Removal {
     removal_now(record.removal.as_ref(), recipe).unwrap_or_default()
 }
 
-fn for_the_trash<'r>(cx: &Context, app: &Path, removal: &'r Removal) -> (Vec<PathBuf>, Vec<&'r String>) {
-    let app = app.to_path_buf();
-    let real = leftovers::resolved(&app);
-    let (folders, mut named) = own_folders(cx, [app, real], &removal.keeps);
-    let within = |inner: &str, outer: &str| Path::new(inner).starts_with(outer);
-    named.retain(|path| !removal.work.iter().any(|work| within(path, work) || within(work, path)));
-    (folders, named)
+fn trash_folder() -> Result<PathBuf, ActionError> {
+    crowbar_fs::trash::trash_root().map_err(ActionError::io)
 }
 
 fn refuse_while_used(cx: &Context, name: &str, folders: &[PathBuf], out: &Output<'_>) -> Result<(), ActionError> {
@@ -481,30 +477,37 @@ pub(crate) fn remove_app(
     };
     if args.trash {
         let removal = removal_of(cx, name, &expected);
-        let (folders, paths) = for_the_trash(cx, &folder, &removal);
-        trash::check(&cx.home, &paths).map_err(ActionError::io)?;
+        let (folders, paths) = for_the_trash(cx, name, &removal)?;
+        trash::check(&cx.home, &paths, &trash_folder()?).map_err(ActionError::io)?;
         if removal.before.is_empty() {
             refuse_while_used(cx, name, &folders, out)?;
         }
     }
-    let going: Vec<String> = match packages::going_with(cx, name) {
-        Ok(going) => going.into_iter().collect(),
+    let going = match packages::going_with(cx, name) {
+        Ok(going) => going,
         Err(e) => {
             out.err_line(&format!(
                 "crowbar vendor-apps: the Void packages installed for {name} stay: {}",
                 e.message
             ));
-            Vec::new()
+            BTreeSet::new()
         }
     };
+    let packages: Vec<String> = going.iter().cloned().collect();
     let mut acts = Vec::with_capacity(expected.root_remove.len() + 1);
     for command in &expected.root_remove {
         acts.push(command.to_root_act(None).map_err(ActionError::corrupt_state)?);
     }
-    acts.extend(going.chunks(MAX_PACKAGES_PER_ACT).map(RootAct::software_remove));
-    let root_acts_ran = run_root_acts(root_helper_socket, "root removal", &acts, StepName::Remove, out)?;
+    acts.extend(packages.chunks(MAX_PACKAGES_PER_ACT).map(RootAct::software_remove));
+    let ran = run_root_acts(root_helper_socket, "root removal", &acts, StepName::Remove, || {}, out);
+    if !going.is_empty()
+        && let Err(e) = packages::settle(cx, &[name])
+    {
+        out.err_line(&format!("crowbar vendor-apps: {e}"));
+    }
+    let root_acts_ran = ran?;
 
-    let lock = journal::lock(&cx.home, out).map_err(ActionError::io)?;
+    let _lock = journal::lock(&cx.home, out).map_err(ActionError::io)?;
     let mut record = recorded(cx, name)?;
     if !expected.install_id.is_empty() && record.install_id != expected.install_id {
         return Err(ActionError::conflict(format!(
@@ -514,18 +517,24 @@ pub(crate) fn remove_app(
     let removal = removal_of(cx, name, &record);
     record.removal = Some(removal.clone());
     run_before_removal(cx, name, &record, out);
-    let (folders, for_trash) = for_the_trash(cx, &folder, &removal);
-    if args.trash {
-        refuse_while_used(cx, name, &folders, out)
-            .and_then(|()| trash::check(&cx.home, &for_trash).map_err(ActionError::io))
-            .map_err(|e| match root_acts_ran {
-                0 => e,
-                _ => ActionError::new(
-                    e.kind,
-                    format!("{} What it needed root for is done already.", e.message),
-                ),
-            })?;
-    }
+    let to_trash = if args.trash {
+        let ready = || {
+            let (folders, paths) = for_the_trash(cx, name, &removal)?;
+            refuse_while_used(cx, name, &folders, out)?;
+            let trash = trash_folder()?;
+            trash::check(&cx.home, &paths, &trash).map_err(ActionError::io)?;
+            Ok((paths, trash))
+        };
+        Some(ready().map_err(|e: ActionError| match root_acts_ran {
+            0 => e,
+            _ => ActionError::new(
+                e.kind,
+                format!("{} What it needed root for is done already.", e.message),
+            ),
+        })?)
+    } else {
+        None
+    };
     let mut removed_links = Vec::new();
     for link in record.links.keys() {
         if cx.home.unlink(link, name).map_err(ActionError::io)? {
@@ -557,20 +566,27 @@ pub(crate) fn remove_app(
     let real_folder = leftovers::resolved(&folder);
     cx.home.remove_app(name).map_err(ActionError::io)?;
     out.out_line(&format!("Removed {}.", cx.home.show(&folder)));
-    if let Err(e) = packages::forget(cx, name, &lock) {
-        out.err_line(&format!("crowbar vendor-apps: {e}"));
+    match packages::forget(cx, name, &going) {
+        Ok(lacking) => {
+            for (other, packages) in lacking {
+                out.err_line(&format!(
+                    "crowbar vendor-apps: {0} was installed meanwhile and needs {1}, which went with {name}. Install \
+                     {0} again to have it back.",
+                    label(cx, &other),
+                    packages.join(", ")
+                ));
+            }
+        }
+        Err(e) => out.err_line(&format!("crowbar vendor-apps: {e}")),
     }
-    let trashed = if args.trash {
-        crowbar_fs::trash::trash_root()
-            .and_then(|trash| trash::move_all(&cx.home, &for_trash, &trash))
-            .map_err(|e| {
-                ActionError::io(format!(
-                    "{} is removed. Its settings and data are where they were: {e}",
-                    label(cx, name)
-                ))
-            })?
-    } else {
-        Vec::new()
+    let trashed = match &to_trash {
+        Some((paths, trash)) => trash::move_all(&cx.home, paths, trash).map_err(|e| {
+            ActionError::io(format!(
+                "{} is removed. Its settings and data are where they were: {e}",
+                label(cx, name)
+            ))
+        })?,
+        None => Vec::new(),
     };
     for path in &trashed {
         out.out_line(&format!("Moved {} to the Trash.", cx.home.show(path)));
@@ -587,7 +603,7 @@ pub(crate) fn remove_app(
         kept: left.kept,
         holds: left.holds,
         work: left.work,
-        removed_packages: going,
+        removed_packages: packages,
         trashed: trashed.iter().map(|path| path.display().to_string()).collect(),
     })
 }
@@ -600,31 +616,23 @@ struct Left {
     work: Vec<String>,
 }
 
-/// Where the app's own programs may run from: its folders, and each path it
-/// keeps that passes the recipe's check, with the links above it resolved. A
-/// link in the path's own place is not followed: what it points at is not the
-/// app's. Also gives those kept paths, each once.
-fn own_folders<'k>(cx: &Context, app_folders: [PathBuf; 2], keeps: &'k [String]) -> (Vec<PathBuf>, Vec<&'k String>) {
-    let mut named: Vec<&String> = Vec::new();
-    for path in keeps {
-        if !named.contains(&path) && check_keeps(path).is_ok() {
-            named.push(path);
-        }
-    }
-    let mut folders = app_folders.to_vec();
-    for kept_path in &named {
-        folders.push(leftovers::resolved_above(&cx.home.root().join(kept_path)));
-    }
-    (folders, named)
-}
-
 /// Says which of the app's own processes still run, from its folder or
 /// from what it keeps, and what it keeps, with each one's size, what they can
-/// hold, and how to stop or delete them. Where the person's own work can be is named apart, with
+/// hold, and how to stop or delete them. What another app uses too is said to
+/// stay for it. Where the person's own work can be is named apart, with
 /// no such command. Nothing is stopped or deleted.
 fn say_what_is_left(cx: &Context, name: &str, record: &Record, app_folders: [PathBuf; 2], out: &Output<'_>) -> Left {
     let keeps: &[String] = record.removal.as_ref().map_or(&[], |removal| &removal.keeps);
-    let (folders, named) = own_folders(cx, app_folders, keeps);
+    let others = keeps::of_others(cx, name);
+    if let Err(e) = &others {
+        out.err_line(&format!(
+            "crowbar vendor-apps: whether another app uses what {name} keeps is not known: {e}"
+        ));
+    }
+    let used_by = |path: &str| others.as_ref().map_or_default(|others| others.using(path));
+    let own = keeps.iter().filter(|path| used_by(path).is_empty());
+    let (folders, _) = own_folders(cx, app_folders.clone(), own);
+    let (_, named) = own_folders(cx, app_folders, keeps);
     for path in keeps {
         if let Err(e) = check_keeps(path) {
             out.err_line(&format!(
@@ -638,6 +646,7 @@ fn say_what_is_left(cx: &Context, name: &str, record: &Record, app_folders: [Pat
             leftovers::size(&cx.home.root().join(path)).map(|bytes| VendorAppKept {
                 path: (*path).clone(),
                 bytes,
+                used_by: used_by(path),
             })
         })
         .collect();
@@ -659,13 +668,21 @@ fn say_what_is_left(cx: &Context, name: &str, record: &Record, app_folders: [Pat
         let mut delete = String::new();
         for k in &kept {
             out.out_line(&format!("  ~/{}  {}", k.path, size(k.bytes)));
-            delete.push_str(" ~/");
-            delete.push_str(&leftovers::quoted(&k.path));
+            if k.used_by.is_empty() {
+                delete.push_str(" ~/");
+                delete.push_str(&leftovers::quoted(&k.path));
+            }
         }
         if let Some(holds) = &holds {
             out.out_line(&format!("They can hold {}.", leftovers::printable(holds)));
         }
-        out.out_line(&format!("To delete them: rm -r{delete}"));
+        for k in kept.iter().filter(|k| !k.used_by.is_empty()) {
+            let users: Vec<String> = k.used_by.iter().map(|other| label(cx, other)).collect();
+            out.out_line(&format!("~/{} stays: {} uses it too.", k.path, users.join(" and ")));
+        }
+        if others.is_ok() && !delete.is_empty() {
+            out.out_line(&format!("To delete them: rm -r{delete}"));
+        }
     }
     let work: Vec<String> = record.removal.as_ref().map_or_default(|removal| {
         let holds_any = |path: &&String| {
@@ -684,44 +701,5 @@ fn say_what_is_left(cx: &Context, name: &str, record: &Record, app_folders: [Pat
         kept,
         holds,
         work,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::store::Home;
-    use crowbar_actions::vendor_apps::recipe::Places;
-    use proptest::prelude::*;
-
-    fn paths() -> impl Strategy<Value = Vec<String>> {
-        prop::collection::vec("\\.(a|b|ssh|local/share)(/(a|b|\\.\\.)){0,2}", 0..5)
-    }
-
-    proptest! {
-        #[test]
-        fn the_trash_is_never_offered_a_path_the_recipe_does_not_keep_or_one_that_can_hold_the_person_s_work(
-            keeps in paths(),
-            work in paths(),
-        ) {
-            let home = Home::at(Path::new("/nonexistent/home"));
-            let cx = Context {
-                places: Places { person: home.recipes(), shipped: "/nonexistent/recipes".into() },
-                home,
-                arch: "x86_64",
-                musl: false,
-            };
-            let removal = Removal { keeps, work, ..Removal::default() };
-            let (_, offered) = for_the_trash(&cx, &cx.home.app("tool"), &removal);
-            let is_beneath = |inner: &str, outer: &str| inner == outer || inner.starts_with(&format!("{outer}/"));
-            let can_go = |path: &String| {
-                check_keeps(path).is_ok()
-                    && !removal.work.iter().any(|work| is_beneath(path, work) || is_beneath(work, path))
-            };
-            for path in &removal.keeps {
-                prop_assert_eq!(offered.contains(&path), can_go(path), "{}", path);
-            }
-            prop_assert!(offered.iter().all(|path| removal.keeps.contains(path)));
-        }
     }
 }

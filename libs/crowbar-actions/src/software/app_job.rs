@@ -128,9 +128,8 @@ impl Machine<'_> {
 
     fn settle_updates(&self, request: &JobRequest, went_well: bool) -> Result<(), ActionError> {
         let up_to_date = match request {
-            JobRequest::Install { name, .. } | JobRequest::Remove { name, .. } if went_well => {
-                std::slice::from_ref(name)
-            }
+            JobRequest::Install { name, .. } if went_well => std::slice::from_ref(name),
+            JobRequest::Remove { name, .. } if !self.vendor_apps.is_installed(name) => std::slice::from_ref(name),
             _ => &[],
         };
         ReadyUpdates::settle(self.jobs, installed_versions().ok().as_ref(), up_to_date, now())

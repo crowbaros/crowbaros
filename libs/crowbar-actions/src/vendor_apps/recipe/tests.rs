@@ -713,6 +713,15 @@ fn root_steps_validate_expand_and_round_trip_through_toml() {
         assert_survives_rendering(sample);
     }
 
+    let removals = |packages: &str, count: usize| {
+        let removal = "[[root.remove]]\nargv = [\"/usr/bin/true\"]\n".repeat(count);
+        parse(&format!("{CODEX}\n[root]\npackages = [{packages}]\n{removal}"))
+    };
+    assert!(removals("\"bar\"", 31).is_ok() && removals("", 32).is_ok());
+    for refused in [removals("\"bar\"", 32), removals("", 33)] {
+        assert!(refused.err().unwrap().contains("removal acts"));
+    }
+
     for (bad_root, needle) in [
         ("[root]\n", "names no packages"),
         ("[root]\npackages = [\"-y\"]\n", "valid Void package"),

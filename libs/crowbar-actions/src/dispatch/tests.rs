@@ -49,6 +49,10 @@ impl VendorAppsPort for NoVendorApps {
         name.into()
     }
 
+    fn is_installed(&self, _: &str) -> bool {
+        false
+    }
+
     fn discard(&self, _: &str) -> Result<VendorAppDiscardResult, ActionError> {
         Self::none()
     }
@@ -405,6 +409,10 @@ impl VendorAppsPort for FakeVendorApps {
 
     fn label(&self, name: &str) -> String {
         name.into()
+    }
+
+    fn is_installed(&self, _: &str) -> bool {
+        false
     }
 
     fn discard(&self, name: &str) -> Result<VendorAppDiscardResult, ActionError> {

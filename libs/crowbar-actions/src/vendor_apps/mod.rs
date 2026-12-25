@@ -192,6 +192,10 @@ pub struct VendorAppKeeps {
     /// What its files hold, links not followed, for an installed app. `None`
     /// when nothing is there.
     pub bytes: Option<u64>,
+    /// The other installed apps that use it too, so that removing this one
+    /// leaves it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub used_by: Vec<String>,
 }
 
 /// An app's latest release, which an install would take.
@@ -303,6 +307,9 @@ pub struct VendorAppKept {
     pub path: String,
     /// What its files hold, in bytes, links not followed.
     pub bytes: u64,
+    /// The other installed apps that use it too.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub used_by: Vec<String>,
 }
 
 /// Per-app outcome in `vendor-apps update`.
@@ -418,6 +425,9 @@ pub trait VendorAppsPort {
     /// How the app is named to people, as [`label`] has it.
     fn label(&self, name: &str) -> String;
 
+    /// Whether the app is installed.
+    fn is_installed(&self, name: &str) -> bool;
+
     /// Validates and saves a person's recipe in `~/.config/crowbaros/recipes/<name>.toml`.
     fn save(&self, args: &VendorAppSaveArgs) -> Result<VendorAppSaveResult, ActionError>;
 
@@ -495,8 +505,9 @@ pub trait PlannedUpdates: Sync {
     /// be put in place by an update of everything.
     fn missed(&self) -> &[VendorAppCheckItem];
 
-    /// Notes each app's [`packages`](PlannedApp::packages), before the act
-    /// that installs them is sent.
+    /// Notes each app's [`packages`](PlannedApp::packages), once the person
+    /// has said yes to the act that installs them. An act that is refused or
+    /// called off leaves no note.
     fn note_packages(&self) -> Result<(), ActionError>;
 
     /// Keeps which of the packages noted are installed, once that act is

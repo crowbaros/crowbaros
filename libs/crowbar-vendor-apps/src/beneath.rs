@@ -10,7 +10,7 @@ use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 
-use rustix::fs::{AtFlags, FileType, Mode, OFlags};
+use rustix::fs::{AtFlags, FileType, FlockOperation, Mode, OFlags};
 
 const OPEN_HOME: OFlags = OFlags::RDONLY.union(OFlags::DIRECTORY).union(OFlags::CLOEXEC);
 const OPEN_FOLDER: OFlags = OPEN_HOME.union(OFlags::NOFOLLOW);
@@ -308,6 +308,11 @@ impl Dir {
 
     /// Opens the regular file `name` here for reading and writing, made if
     /// missing, never through a link, and never emptied.
+    pub(crate) fn hold(&self) -> Result<(), String> {
+        rustix::fs::flock(&self.fd, FlockOperation::LockExclusive)
+            .map_err(|e| format!("cannot hold {}: {}", self.path.display(), io::Error::from(e)))
+    }
+
     pub(crate) fn open_file(&self, name: &OsStr) -> Result<std::fs::File, String> {
         let shown = self.path.join(name);
         let c = c_name(name)?;

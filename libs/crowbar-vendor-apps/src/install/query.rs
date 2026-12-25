@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
-    Context, check_home, missing_recipe_error, packages, record_version, refuse_systems_root, removal_now,
+    Context, check_home, keeps, missing_recipe_error, packages, record_version, refuse_systems_root, removal_now,
     unmet_packages,
 };
 use crate::digest::Algorithm;
@@ -123,6 +123,10 @@ pub(crate) fn show_app(
         Some(_) => packages::going_with(cx, name).map_or_default(|going| going.into_iter().collect()),
         None => Vec::new(),
     };
+    let others = match &record {
+        Some(_) => keeps::of_others(cx, name).unwrap_or_default(),
+        None => keeps::OthersPaths::default(),
+    };
     match (found, record) {
         (Some(f), record) => {
             let Entry { description, app, .. } = f.entry.clone();
@@ -160,7 +164,7 @@ pub(crate) fn show_app(
                 entry: launcher_entry(name, Some(recipe), record.as_ref()),
                 missing_packages: unmet_packages(recipe, out),
                 removes_packages,
-                keeps: kept_by(cx, removal.as_ref(), record.is_some()),
+                keeps: kept_by(cx, removal.as_ref(), record.is_some(), &others),
                 work: removal.as_ref().map_or_default(|r| r.work.clone()),
                 holds: removal.and_then(|r| r.holds),
                 latest,
@@ -201,7 +205,7 @@ pub(crate) fn show_app(
                 entry: launcher_entry(name, None, Some(&rec)),
                 missing_packages: Vec::new(),
                 removes_packages,
-                keeps: kept_by(cx, rec.removal.as_ref(), true),
+                keeps: kept_by(cx, rec.removal.as_ref(), true, &others),
                 work: rec.removal.as_ref().map_or_default(|r| r.work.clone()),
                 holds: rec.removal.as_ref().and_then(|r| r.holds.clone()),
                 latest: None,
@@ -221,7 +225,12 @@ pub(crate) fn show_app(
     }
 }
 
-fn kept_by(cx: &Context, removal: Option<&Removal>, is_installed: bool) -> Vec<VendorAppKeeps> {
+fn kept_by(
+    cx: &Context,
+    removal: Option<&Removal>,
+    is_installed: bool,
+    others: &keeps::OthersPaths,
+) -> Vec<VendorAppKeeps> {
     let size_of = |path: &String| {
         let is_measured = is_installed && check_keeps(path).is_ok();
         is_measured.then(|| leftovers::size(&cx.home.root().join(path)))?
@@ -232,6 +241,7 @@ fn kept_by(cx: &Context, removal: Option<&Removal>, is_installed: bool) -> Vec<V
         .map(|path| VendorAppKeeps {
             path: path.clone(),
             bytes: size_of(path),
+            used_by: others.using(path),
         })
         .collect()
 }
@@ -247,6 +257,10 @@ fn latest_release(cx: &Context, recipe: &Recipe) -> Result<VendorAppRelease, Str
         checksum_source: expected.source,
         release: release.tag.clone(),
     })
+}
+
+pub(crate) fn is_installed(cx: &Context, name: &str) -> bool {
+    cx.home.app(name).join(INSTALL_RECORD).exists()
 }
 
 pub(crate) fn discard_recipe(
@@ -265,7 +279,7 @@ pub(crate) fn discard_recipe(
             "The {name} recipe comes with CrowbarOS, so it stays."
         )));
     }
-    if cx.home.app(name).join(INSTALL_RECORD).exists() {
+    if is_installed(cx, name) {
         return Err(ActionError::conflict(format!(
             "{name} is installed. Remove it before its recipe."
         )));

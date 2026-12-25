@@ -208,19 +208,28 @@ impl Home {
         added
     }
 
-    pub(crate) fn write_added_packages(
+    pub(crate) fn change_added_packages<T>(
         &self,
-        added: &BTreeMap<String, BTreeSet<String>>,
-        _lock: &Lock,
-    ) -> Result<(), String> {
-        let added: BTreeMap<_, _> = added.iter().filter(|(_, packages)| !packages.is_empty()).collect();
+        change: impl FnOnce(&mut BTreeMap<String, BTreeSet<String>>) -> T,
+    ) -> Result<T, String> {
+        let cannot = |e: &dyn std::fmt::Display| format!("cannot note the Void packages installed for an app: {e}");
         let apps = self.apps_dir()?;
-        if added.is_empty() {
-            return apps.remove_file(ADDED_PACKAGES.as_ref()).map(|_| ());
+        apps.hold()?;
+        let before = self.added_packages();
+        let mut added = before.clone();
+        let answer = change(&mut added);
+        added.retain(|_, packages| !packages.is_empty());
+        if added == before {
+            return Ok(answer);
         }
-        let text = serde_json::to_string_pretty(&added).map_err(|e| e.to_string())? + "\n";
+        if added.is_empty() {
+            apps.remove_file(ADDED_PACKAGES.as_ref())?;
+            return Ok(answer);
+        }
+        let text = serde_json::to_string_pretty(&added).map_err(|e| cannot(&e))? + "\n";
         apps.write(ADDED_PACKAGES.as_ref(), text.as_bytes(), 0o644)
-            .map_err(|e| format!("cannot note the Void packages installed for an app: {e}"))
+            .map_err(|e| cannot(&e))?;
+        Ok(answer)
     }
 
     /// After a swap that was stopped: the new folder, if it has its record,

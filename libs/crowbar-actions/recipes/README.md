@@ -97,8 +97,8 @@ crowbar vendor-apps discard localsend        # remove a custom recipe of an app 
   command names each process still running whose program is in the app's
   folder or in a path `remove.keeps` lists, with `kill` and the process ids
   to stop them, and each of those paths with its size, what they can hold,
-  from `remove.holds`, and one `rm -r` that deletes them. Where such a path is
-  itself a link, what it points at is not the app's, and nothing that runs from
+  from `remove.holds`, and one `rm -r` that deletes them, but for those another
+  installed app uses too, which it says. Where such a path is itself a link, what it points at is not the app's, and nothing that runs from
   there is named. It stops and deletes none of them itself, and `--json` gives
   them as `still_running`, `kept` and `holds`. A folder `remove.work` lists
   stays too. Where it holds anything, the command says that the person's own
@@ -377,7 +377,8 @@ that line before it says how to delete the paths.
 ### Moving what an app keeps to the Trash
 
 `vendor-apps remove --trash` takes exactly the paths of `remove.keeps` that pass
-the recipe's check, and none that is, holds or is in a path of `remove.work`.
+the recipe's check, and none that is, holds or is in a path of `remove.work` or
+one that another installed app uses.
 It goes by these rules:
 
 - It is refused while a process of the person's has its program in the app's
@@ -385,12 +386,18 @@ It goes by these rules:
   first, so nothing writes to its folder." It looks before any ask, and again
   before anything in the home goes. An app with a `remove.before` step is looked
   at only after that step, which may be what stops it.
+- Another app uses what its recipe or its install record names in
+  `remove.keeps` or `remove.work`, and what its install step made. A path both
+  use stays, and the command names the other app. `show` lists such apps for each
+  path, as `used_by`. When another app's record cannot be read, the removal is
+  refused.
 - A folder on the way to a path that is a symbolic link refuses the whole
-  removal before it begins. A path that is a link itself goes as a link, and
+  removal before it begins, and so does a Trash that is one. A path that is a link itself goes as a link, and
   what it points at stays.
 - The paths go last, all or none. Where one cannot be moved, those moved before
   it come back, the app is gone, and the command says that its settings and data
   are where they were.
+
 ### The vendor's install step
 
 Some vendors' programs place themselves where their own updater expects.
@@ -907,10 +914,11 @@ cwd = "/"
 {"spotify": ["libayatana-appindicator", "libayatana-indicator"]}
 ```
 
-The packages an app needs and XBPS does not have are written there before the
-root act that installs them is sent. After the answer, whatever it was, only
-those that are installed stay in it, so a run that is cut short after the yes
-forgets none. An update of everything keeps it in the same way.
+The packages an app needs and XBPS does not have are written there at the yes,
+as the root act that installs them begins, so a run that is cut short after it
+forgets none. A no or a cancel leaves nothing there, so a package the person
+installs later is theirs. Once the act is over, however it ended, only those that
+are installed stay in it. An update of everything keeps it in the same way.
 
 Removing the app removes the packages in its line, in the same ask as its
 `[[root.remove]]` commands, but for each one that

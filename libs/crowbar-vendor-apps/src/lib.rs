@@ -64,6 +64,10 @@ impl VendorAppsPort for Engine {
         Context::from_env().map_or_else(|_| name.to_string(), |cx| install::label(&cx, name))
     }
 
+    fn is_installed(&self, name: &str) -> bool {
+        Context::from_env().map_or(true, |cx| install::is_installed(&cx, name))
+    }
+
     fn save(&self, args: &VendorAppSaveArgs) -> Result<VendorAppSaveResult, ActionError> {
         install::save_recipe(&Context::from_env()?, args)
     }

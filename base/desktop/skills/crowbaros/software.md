@@ -29,7 +29,8 @@ Inspect a recipe with `crowbar vendor-apps show <name>` and install with
 and its size.
 `crowbar vendor-apps remove <name>` keeps the app's settings and data. Add
 `--trash` to move them to the Trash only when the person chose that, after
-telling them the paths and sizes in `keeps` and what `holds` says. It is refused
+telling them the paths and sizes in `keeps` and what `holds` says. A path
+with `used_by` stays, since those apps use it too. The move is refused
 while the app runs, so ask them to close it. `crowbar vendor-apps discard <name>`
 removes a recipe you or the person saved, once the app is not installed.
 Personal recipes belong under

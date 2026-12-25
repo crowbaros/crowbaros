@@ -513,9 +513,6 @@ impl Update<'_> {
         if request.clean_up.is_none() {
             self.tell.writer.end_step(StepName::CleanUp, StepState::Skipped);
         }
-        if needs_root && let Err(e) = planned.note_packages() {
-            self.tell.say(OutputStream::Stderr, &format!("{e}\n"));
-        }
         let before = (self.machine.installed)().ok();
         let downloads = Mutex::new(Downloads {
             void: UpdateOutput::of(pending),
@@ -686,7 +683,11 @@ impl Update<'_> {
                     }
                 };
             }
+            let is_the_yes = matches!(reply, RootReply::Running);
             self.root_says(reply, &mut told, downloads, go, apps);
+            if is_the_yes && let Err(e) = apps.planned.note_packages() {
+                self.tell.say(OutputStream::Stderr, &format!("{e}\n"));
+            }
             self.hand_on(on_output);
             None
         });

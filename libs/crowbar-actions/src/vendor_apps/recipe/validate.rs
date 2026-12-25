@@ -455,10 +455,10 @@ fn check_root_steps(root: &RootSteps) -> Result<(), String> {
             "`root` has {install_count} install acts, more than the root helper's limit of {MAX_BATCH_ACTS}"
         ));
     }
-    if root.remove.len() > MAX_BATCH_ACTS {
+    let remove_count = usize::from(!root.packages.is_empty()) + root.remove.len();
+    if remove_count > MAX_BATCH_ACTS {
         return Err(format!(
-            "`root.remove` has {} acts, more than the root helper's limit of {MAX_BATCH_ACTS}",
-            root.remove.len()
+            "`root` has {remove_count} removal acts, more than the root helper's limit of {MAX_BATCH_ACTS}"
         ));
     }
     for (i, cmd) in root.install.iter().enumerate() {

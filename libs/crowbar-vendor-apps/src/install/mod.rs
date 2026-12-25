@@ -2,6 +2,7 @@
 //! remove.
 
 mod apply;
+mod keeps;
 mod lifecycle;
 mod packages;
 mod planned;
@@ -28,7 +29,7 @@ use crowbar_actions::vendor_apps::recipe::{App, Format, Found, Places, Recipe, R
 pub(crate) use apply::install_app;
 pub(crate) use lifecycle::{check_apps, remove_app, update_apps};
 pub(crate) use planned::plan_updates;
-pub(crate) use query::{discard_recipe, list_apps, save_recipe, show_app};
+pub(crate) use query::{discard_recipe, is_installed, list_apps, save_recipe, show_app};
 
 pub(crate) struct Context {
     pub(crate) home: Home,
@@ -59,6 +60,27 @@ impl Context {
         }
         Err(missing_recipe_error(self, name))
     }
+}
+
+pub(super) struct Other {
+    pub(super) name: String,
+    pub(super) record: Record,
+    pub(super) recipe: Option<Recipe>,
+}
+
+pub(super) fn other_apps(cx: &Context, app: &str) -> Result<Vec<Other>, String> {
+    let installed = cx.home.installed()?.into_iter().filter(|(name, _)| name != app);
+    let with_recipe = |(name, record): (String, Record)| Other {
+        recipe: cx
+            .places
+            .find(&name)
+            .ok()
+            .flatten()
+            .map(|found| found.entry.download().clone()),
+        name,
+        record,
+    };
+    Ok(installed.map(with_recipe).collect())
 }
 
 fn carried_by_void(name: &str) -> String {
@@ -298,16 +320,20 @@ pub(super) fn run_unmet_root_acts(
     let acts = recipe
         .install_root_acts(tag, |name| !missing.iter().any(|package| package == name))
         .map_err(ActionError::invalid_input)?;
+    let adding = packages::Adding::of([(found.name.as_str(), &missing[..])], out);
+    let note = || {
+        if let Err(e) = adding.note(cx) {
+            out.err_line(&format!("crowbar vendor-apps: {e}"));
+        }
+    };
+    let ran = run_root_acts(root_helper_socket, "root", &acts, StepName::Install, note, out);
     if missing.is_empty() {
-        let acts = run_root_acts(root_helper_socket, "root", &acts, StepName::Install, out)?;
-        return Ok(AsRoot {
+        return ran.map(|acts| AsRoot {
             acts,
             packages: Vec::new(),
         });
     }
-    packages::note(cx, [(found.name.as_str(), &missing[..])], out)?;
-    let ran = run_root_acts(root_helper_socket, "root", &acts, StepName::Install, out);
-    let kept = packages::settle(cx, &[&found.name], out).unwrap_or_else(|e| {
+    let kept = packages::settle(cx, &[&found.name]).unwrap_or_else(|e| {
         out.err_line(&format!("crowbar vendor-apps: {e}"));
         Default::default()
     });
@@ -323,6 +349,7 @@ pub(super) fn run_root_acts(
     label: &str,
     acts: &[RootAct],
     at_the_yes: StepName,
+    on_the_yes: impl Fn(),
     out: &Output<'_>,
 ) -> Result<usize, ActionError> {
     if acts.is_empty() {
@@ -336,7 +363,10 @@ pub(super) fn run_root_acts(
         if acts.len() == 1 { "act" } else { "acts" }
     ));
     root_helper::run_acts_told(root_helper_socket, acts, |reply| match reply {
-        RootReply::Running => out.step(at_the_yes),
+        RootReply::Running => {
+            out.step(at_the_yes);
+            on_the_yes();
+        }
         RootReply::Output { stream, text } => out.chunk(stream, &text),
         _ => {}
     })?;

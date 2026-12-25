@@ -3,9 +3,17 @@ use std::path::{Path, PathBuf};
 use crate::beneath;
 use crate::store::Home;
 
-pub(crate) fn check(home: &Home, paths: &[&String]) -> Result<(), String> {
+pub(crate) fn check(home: &Home, paths: &[&String], trash: &Path) -> Result<(), String> {
     for path in paths {
         folder_of(home, path)?;
+    }
+    let (Some(data), Some(name)) = (trash.parent(), trash.file_name()) else {
+        return Err(format!("{} is not a place for the Trash.", trash.display()));
+    };
+    let real = crate::leftovers::resolved(data).join(name);
+    for folder in ["files", "info"] {
+        crowbar_fs::refuse_symlink_ancestors(&real.join(folder))
+            .map_err(|e| format!("The Trash cannot be used: {e}"))?;
     }
     Ok(())
 }

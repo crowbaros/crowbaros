@@ -1095,7 +1095,11 @@ fn format_vendor_app_show(details: &VendorAppDetails) -> String {
     }
     for kept in &details.keeps {
         let size = kept.bytes.map_or_default(|bytes| format!("  {}", size_of(bytes)));
-        lines.push(format!("keeps: ~/{}{size}", printable(&kept.path)));
+        let used_by = match &kept.used_by[..] {
+            [] => String::new(),
+            others => format!("  stays, used by {}", printable(&others.join(", "))),
+        };
+        lines.push(format!("keeps: ~/{}{size}{used_by}", printable(&kept.path)));
     }
     if let Some(holds) = &details.holds {
         lines.push(format!("holds: {}", printable(holds)));
