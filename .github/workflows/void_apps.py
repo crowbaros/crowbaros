@@ -71,6 +71,7 @@ MOST_HEADERS = 8
 MOST_ENTRY = 64 << 10
 MOST_ENTRIES = 100
 MOST_WANTED = 2000
+MOST_NAMED = 120
 MOST_PATH = 500
 MOST_LICENCE = MIB
 MOST_LICENCES = 2 * MIB
@@ -464,6 +465,8 @@ def resolved(files, path):
         if not files[path]:
             return path
         path = posixpath.normpath(posixpath.join(posixpath.dirname(path), files[path]))
+        if not path.isprintable() or '\ufffd' in path:
+            return None
     return None
 
 
@@ -1130,7 +1133,7 @@ def check(edition, last, unread):
 
 
 def code(text):
-    return '`' + re.sub(r'[^\w :/.,+()@~-]', '?', text, flags=re.ASCII) + '`'
+    return '`' + re.sub(r'[^\w :/.,+()@~-]', '?', text[:MOST_NAMED], flags=re.ASCII) + '`'
 
 
 def summary(edition, build, archive, seconds, before=''):

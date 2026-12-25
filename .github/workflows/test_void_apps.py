@@ -537,7 +537,8 @@ class Collecting(unittest.TestCase):
         self.void.add('app', {f'{APPS}/app.desktop': entry(), '/usr/share/a\tb/app.svg': picture('blue'),
                               '/usr/share/a\x85b/app.svg': picture('blue'), '/usr/share/a b/app.svg': picture(),
                               f'/usr/share/{"a" * void_apps.MOST_PATH}/app.svg': picture('blue'),
-                              f'{APPS}/a\tb.desktop': entry(), f'{APPS}/{"a" * 200}.desktop': entry()})
+                              f'{APPS}/a\tb.desktop': png(), f'{APPS}/{"a" * 200}.desktop': entry(),
+                              '/usr/share/icons/hicolor/96x96/apps/app.png': f'{APPS}/a\tb.desktop'})
         _, work, edition = self.apps()
         self.assertEqual(([app.icon.file for app in edition.apps], work.unread), (['/usr/share/a b/app.svg'], {}))
         self.assertEqual(set(work.without.values()), {'its file has an odd name'})
@@ -561,6 +562,7 @@ class Collecting(unittest.TestCase):
                 void_apps.save(edition, '2026-12-25', Path(folder, 'archive'))
                 self.assertEqual(void_apps.load(Path(folder, 'archive')), edition)
         self.assertEqual(void_apps.code('app-2.6~beta_2'), '`app-2.6~beta_2`')
+        self.assertEqual(len(void_apps.code('a' * 500)), void_apps.MOST_NAMED + 2)
 
     def test_an_app_that_is_gone_is_named_with_the_reason(self):
         for name in ('removed', 'unlisted', 'hidden', 'renamed', 'large', 'same', 'cut'):
