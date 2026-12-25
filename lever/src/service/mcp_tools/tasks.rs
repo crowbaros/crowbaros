@@ -106,14 +106,16 @@ impl Service {
         }
         outcome.subscribe = None;
         outcome.reply = Some(if !targets.iter().any(takes_work) {
+            let unavailable = if targets.iter().any(|target| target.status == unread) {
+                MODELS_UNREAD
+            } else {
+                NO_ELIGIBLE_HARNESS
+            };
             let message = targets
                 .iter()
                 .find(|target| target.status == DelegateStatus::IncompatibleAccess)
-                .map(|target| target.detail.as_deref().unwrap_or(ACCESS_UNCONFIRMED))
-                .unwrap_or(if targets.iter().any(|target| target.status == unread) {
-                    MODELS_UNREAD
-                } else {
-                    NO_ELIGIBLE_HARNESS
+                .map_or(unavailable, |target| {
+                    target.detail.as_deref().unwrap_or(ACCESS_UNCONFIRMED)
                 });
             tool_json(&serde_json::json!({"targets": [], "message": message}))
         } else if capacity.is_some() {
