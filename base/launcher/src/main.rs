@@ -40,6 +40,8 @@ mod spelling;
 )]
 mod sys;
 mod terminal;
+#[cfg(test)]
+mod test_scripts;
 mod time_format;
 mod trials;
 mod updates;

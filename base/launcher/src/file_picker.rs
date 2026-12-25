@@ -471,6 +471,7 @@ pub(super) fn run_pick_files(args: &[String]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_scripts::write_script;
 
     #[test]
     fn decodes_local_file_uris_and_skips_remote_or_invalid_entries() {
@@ -487,10 +488,8 @@ mod tests {
     }
 
     fn stub_picker(dir: &Path, body: &str) -> std::path::PathBuf {
-        use std::os::unix::fs::PermissionsExt as _;
         let path = dir.join("picker");
-        fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        write_script(&path, &format!("#!/bin/sh\n{body}\n"));
         path
     }
 
