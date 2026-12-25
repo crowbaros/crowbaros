@@ -23,6 +23,7 @@ from datetime import datetime, timezone
 import hashlib
 import http.client
 import io
+from itertools import takewhile
 import json
 import os
 from pathlib import Path
@@ -62,6 +63,7 @@ MOST_INDEX = 128 * MIB
 MOST_UNPACKED = 8 << 30
 MOST_MEMBERS = 500_000
 MOST_HEADER = MIB
+MOST_HEADERS = 8
 MOST_ENTRY = 64 << 10
 MOST_LICENCE = MIB
 MOST_IMAGE = 4 * MIB
@@ -78,7 +80,7 @@ LEAST_KEPT = 0.95
 LEAST_DRAWN = 0.8
 EDGE = 96
 
-ENTRY = re.compile(r'/usr/share/applications/([^/]+\.desktop)')
+ENTRY = re.compile(r'/usr/share/applications/((?:.+/)?[^/.][^/]*\.desktop)')
 STANDARD = re.compile(r'/usr/share/(?:icons/hicolor/(?:scalable|\d+x\d+)/apps|icons|pixmaps)/[^/]+')
 IN_COLOUR = re.compile(r'/usr/share/icons/Papirus/(?:48x48|64x64)/.+')
 FOR_ONE_BACKGROUND = re.compile('/icons/[^/]*-(?:dark|light)/', re.I)
@@ -86,6 +88,7 @@ LICENCE = re.compile(r'/usr/share/licenses/(.+)')
 SAFE = r'[A-Za-z0-9][A-Za-z0-9+._@-]*'
 ARCHIVED = re.compile(rf'README|apps\.json|build\.json|SOURCES\.tsv|icons/{SAFE}\.png|licenses/{SAFE}/{SAFE}')
 KINDS = ('svg', 'png', 'svgz', 'xpm')
+BEFORE_A_MEMBER = (tarfile.XHDTYPE, tarfile.SOLARIS_XHDTYPE, tarfile.GNUTYPE_LONGNAME, tarfile.GNUTYPE_LONGLINK)
 COLUMNS = ('icon', 'package', 'version', 'licence', 'homepage', 'file', 'sha256')
 UNPACKERS = ((b'\x28\xb5\x2f\xfd', ('zstd', '-dcq', '--memory=128MB')),
              (b'\xfd7zXZ\x00', ('xz', '-dcq', '--memlimit-decompress=256MiB')))
@@ -173,6 +176,7 @@ class Package:
     source: str
     needs: tuple
     files: dict = field(default_factory=dict)
+    older: dict = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -218,12 +222,24 @@ class Need:
 
 
 class Header(tarfile.TarInfo):
-    """A member's header, refused when it says a long name or its like is longer than any real one."""
+    """A member's header, refused when it asks for more than any real one: a long
+    name or its like that is too large or one of many, and what no package has,
+    a header for the whole archive or a sparse file."""
 
     def _proc_member(self, archive):
         if self.type not in tarfile.REGULAR_TYPES and self.size > MOST_HEADER:
             raise Unread('a header in it is too large')
+        if self.type == tarfile.XGLTYPE:
+            raise Unread('it has a header for the whole archive')
+        archive.headers = getattr(archive, 'headers', 0) + 1 if self.type in BEFORE_A_MEMBER else 0
+        if archive.headers > MOST_HEADERS:
+            raise Unread('it has more headers for one file than any package should')
         return super()._proc_member(archive)
+
+    def _proc_sparse(self, *_):
+        raise Unread('it has a sparse file')
+
+    _proc_gnusparse_00 = _proc_gnusparse_01 = _proc_gnusparse_10 = _proc_sparse
 
 
 class Bounded(io.RawIOBase):
@@ -282,7 +298,7 @@ def members(source, most):
         feed.start()
         try:
             yield tarfile.open(fileobj=Bounded(program.stdout, most), mode='r|', tarinfo=Header), feed
-        except tarfile.TarError as error:
+        except (tarfile.TarError, ValueError) as error:
             raise Unread(f'it is damaged: {feed.failure or error}') from error
         finally:
             program.kill()
@@ -370,7 +386,9 @@ def without_version(needed):
 
 
 def read_void(folder):
-    """Every package that has files, by name, with the files that matter here."""
+    """Every package by name, with those of its files that matter here. The file
+    index is made after the packages, so for one that has just been updated it may
+    still list the version before. Those files are kept apart, as `older`."""
     packages = {}
     for repository in REPOSITORIES:
         for name, facts in read_index(repository).items():
@@ -386,15 +404,22 @@ def read_void(folder):
     env = {**os.environ, 'GIT_CONFIG_GLOBAL': os.devnull, 'GIT_CONFIG_SYSTEM': os.devnull, 'GIT_TERMINAL_PROMPT': '0'}
     subprocess.run([*git, 'clone', '-q', '--bare', '--single-branch', FILE_INDEX, index], check=True, env=env,
                    timeout=600)
+    listing = subprocess.run([*git, '-C', index, 'ls-tree', '-z', '--name-only', 'HEAD'], check=True, env=env,
+                             capture_output=True, text=True).stdout
+    names = set(listing.split('\0'))
+    behind = {name: packages[name] for name in (pkgver.rpartition('-')[0] for pkgver in names)
+              if name in packages and packages[name].pkgver not in names}
     listed = subprocess.Popen(
         [*git, '-C', index, 'grep', '-a', '-E',
          rf'\.(desktop|{"|".join(KINDS)})( -> .*)?$|^/usr/share/licenses/', 'HEAD'], stdout=subprocess.PIPE, env=env)
     with listed:
         for line in listed.stdout:
             _, pkgver, path = line.decode(errors='replace').rstrip('\n').split(':', 2)
+            path, _, target = path.strip().partition(' -> ')
             if pkgver in current:
-                path, _, target = path.strip().partition(' -> ')
                 current[pkgver].files[path] = target
+            elif package := behind.get(pkgver.rpartition('-')[0]):
+                package.older[path] = target
     if listed.returncode:
         raise Refused("Void's file index could not be read.")
     return packages
@@ -489,7 +514,9 @@ def read_entry(data):
 
 
 def plain_svg(data):
-    """Whether an SVG stands alone: it names no other file and no entity that grows."""
+    """Whether an SVG links to no other file and has no entity that grows. Its
+    style may still name a file, which rsvg-convert does not open for a picture
+    it gets on standard input."""
     parser = expat.ParserCreate()
 
     def entity(name, parameter, value, base, system, public, notation):
@@ -511,7 +538,7 @@ def plain_svg(data):
     parser.ProcessingInstructionHandler = instruction
     try:
         parser.Parse(data, True)
-    except (ValueError, expat.ExpatError):
+    except (ValueError, LookupError, expat.ExpatError):
         return False
     return True
 
@@ -626,15 +653,20 @@ def kept_licences(package, found):
     return kept
 
 
-def read_app(package, entry, data):
+def entry_id(path):
+    """What a launcher calls the entry at a path."""
+    return ENTRY.fullmatch(path)[1].replace('/', '-')
+
+
+def read_app(package, path, data):
     """The app a launcher entry is for and what it calls its icon, or nothing when no launcher would show it."""
-    keys = read_entry(data)
+    keys, entry = read_entry(data), entry_id(path)
     name = cleaned(unescaped(keys.get('Name', '')), MOST_NAME)
     if not name or not re.fullmatch(SAFE, entry):
         return None
     line = unescaped(keys.get('Comment') or keys.get('GenericName') or package.line)
     categories = dict.fromkeys(part.strip() for part in keys.get('Categories', '').split(';'))
-    names = unescaped(keys.get('Icon', '')), entry.removesuffix('.desktop')
+    names = unescaped(keys.get('Icon', '')), posixpath.basename(path).removesuffix('.desktop')
     value = next((name for name in names if places(package.files, name)), names[0] or names[1])
     return App(package.name, package.pkgver, entry, name, cleaned(line, MOST_LINE),
                tuple(part for part in categories if re.fullmatch('[A-Za-z0-9-]{1,40}', part))[:20]), value
@@ -652,15 +684,16 @@ def read_apps(package):
     found, count = read_package(package, wanted)
     apps, needs = [], []
     for path, file in entries.items():
-        read = read_app(package, ENTRY.fullmatch(path)[1], found.get(file, b''))
+        read = read_app(package, path, found.get(file, b''))
         if not read:
             continue
         app, value = read
         candidates = places(package.files, value) if allowed(package) else []
-        app = replace(app, icon=draw_first(package, candidates, found))
+        ready = list(takewhile(STANDARD.fullmatch, candidates))
+        app = replace(app, icon=draw_first(package, ready, found))
         apps.append(app)
         if not app.icon:
-            needs.append(Need(app, value, [path for path in candidates if not STANDARD.fullmatch(path)][:3]))
+            needs.append(Need(app, value, candidates[len(ready):][:3]))
     return apps, needs, kept_licences(package, found), count
 
 
@@ -679,7 +712,10 @@ class Build:
         self.packages, self.last, self.rules, self.say = packages, last, rules, say
         self.theme = packages[THEME].pkgver
         self.apps, self.licences, self.opened = {}, {}, set()
-        self.unread, self.bytes = {}, 0
+        self.unread, self.waiting, self.bytes = {}, set(), 0
+        self.before = {}
+        for app in last.apps:
+            self.before.setdefault(app.package, {})[app.entry] = app
 
     def unchanged(self, package, apps):
         """Whether what the last edition has for a package would come out the same."""
@@ -690,6 +726,9 @@ class Build:
             return source is not None and source.pkgver == app.icon.pkgver
         return self.last.rules == self.rules and package.pkgver in self.last.read and all(map(current, apps))
 
+    def before_of(self, package):
+        return self.before.get(package.name, {}).values()
+
     def keep(self, apps):
         for app in apps:
             self.apps[app.package, app.entry] = app
@@ -697,14 +736,15 @@ class Build:
                 self.licences.setdefault(app.icon.package, self.last.licences[app.icon.package])
 
     def run(self):
-        before = {}
-        for app in self.last.apps:
-            before.setdefault(app.package, []).append(app)
+        for package in self.packages.values():
+            if any(map(ENTRY.fullmatch, package.older)):
+                self.waiting.add(package.name)
+                self.keep(self.before_of(package))
         having = [package for package in self.packages.values() if any(map(ENTRY.fullmatch, package.files))]
         changed = []
         for package in having:
-            if self.unchanged(package, before.get(package.name, [])):
-                self.keep(before.get(package.name, []))
+            if self.unchanged(package, self.before_of(package)):
+                self.keep(self.before_of(package))
                 self.opened.add(package.pkgver)
             else:
                 changed.append(package)
@@ -715,7 +755,7 @@ class Build:
             for done, (package, result) in enumerate(in_turn(pool, read_apps, changed), 1):
                 if isinstance(result, Unread):
                     self.miss(package, result)
-                    self.keep(before.get(package.name, []))
+                    self.keep(self.before_of(package))
                     continue
                 apps, more, licences, count = result
                 self.apps.update({(app.package, app.entry): app for app in apps})
@@ -725,7 +765,7 @@ class Build:
                 needs += more
                 if done % 100 == 0:
                     self.say(f'{done} of {len(changed)} read, {self.bytes / 1e9:.1f} GB')
-            needs = self.look_further(pool, needs + self.follow(pool, changed, before))
+            needs = self.look_further(pool, needs + self.follow(pool, changed))
         self.take_from_theme(needs)
         self.read_common()
         return self
@@ -735,7 +775,15 @@ class Build:
         self.opened.discard(package.pkgver)
         self.say(f'{package.pkgver} was not read: {error}')
 
-    def follow(self, pool, packages, before):
+    def wait(self, package, late):
+        """Leaves a package to be read again once the file index has caught up with these others."""
+        self.waiting |= late
+        self.opened.discard(package.pkgver)
+
+    def keep_entry(self, package, path):
+        self.keep(app for app in self.before_of(package) if app.entry == entry_id(path))
+
+    def follow(self, pool, packages):
         """The apps whose launcher entry is a link into a package beside theirs. Gives back what they need."""
         wanted, needs = {}, []
         for package in packages:
@@ -743,25 +791,31 @@ class Build:
                 if not ENTRY.fullmatch(path) or resolved(package.files, path):
                     continue
                 file = posixpath.normpath(posixpath.join(posixpath.dirname(path), target))
-                owner = next((name for name in self.related(package) if self.packages[name].files.get(file) == ''), '')
+                beside = [self.packages[name] for name in self.related(package)]
+                owner = next((other.name for other in beside if other.files.get(file) == ''), '')
+                late = {other.name for other in beside if other.older.get(file) == ''}
                 if owner:
-                    wanted.setdefault(owner, []).append((file, package, ENTRY.fullmatch(path)[1]))
+                    wanted.setdefault(owner, []).append((file, package, path))
+                    continue
+                self.keep_entry(package, path)
+                if late:
+                    self.wait(package, late)
                 else:
                     self.miss(package, Unread(f'{path} leads to a file no package beside it has'))
         read = in_turn(pool, lambda owner: read_package(self.packages[owner], {file for file, *_ in wanted[owner]}),
                        list(wanted))
         for owner, result in read:
             if isinstance(result, Unread):
-                for _, package, _ in wanted[owner]:
+                for _, package, path in wanted[owner]:
                     self.miss(package, result)
-                    self.keep(before.get(package.name, []))
+                    self.keep_entry(package, path)
                 continue
             found, count = result
             self.bytes += count
-            for file, package, entry in wanted[owner]:
-                app = read_app(package, entry, found.get(file, b''))
+            for file, package, path in wanted[owner]:
+                app = read_app(package, path, found.get(file, b''))
                 if app:
-                    self.apps[package.name, entry] = app[0]
+                    self.apps[package.name, app[0].entry] = app[0]
                     needs.append(Need(*app, []))
         return needs
 
@@ -772,16 +826,18 @@ class Build:
         return [other for other in dict.fromkeys(other.name for other in beside + needed) if other != package.name]
 
     def look_further(self, pool, needs):
-        """Icons from elsewhere in an app's package, or from a package beside it. Gives back the apps with none."""
+        """Icons from elsewhere in an app's package, or from a package beside it. Gives back the apps with none.
+        When a place that may have one could not be read, the last edition's icon from there stays."""
         wanted, choices = {}, []
         for need in needs:
             package = self.packages[need.app.package]
-            offers = [(package.name, path) for path in need.places]
+            offers, late = [(package.name, path) for path in need.places], set()
             for name in self.related(package) if need.value else ():
                 other = self.packages[name]
                 if allowed(other):
                     offers += [(name, path) for path in places(other.files, need.value)[:3]]
-            choices.append((need, offers[:6]))
+                    late |= {name} if places(other.older, need.value) else set()
+            choices.append((need, offers[:6], late))
             for name, path in offers[:6]:
                 file = resolved(self.packages[name].files, path)
                 if file:
@@ -796,23 +852,37 @@ class Build:
                 read[package.name] = result[0]
                 self.bytes += result[1]
         left = []
-        for need, offers in choices:
+        for need, offers, late in choices:
+            unread = {name for name, _ in offers if name not in read}
             icon = next(filter(None, (draw_first(self.packages[name], [path], read[name])
                                       for name, path in offers if name in read)), None)
-            if any(name not in read for name, _ in offers):
-                self.opened.discard(need.app.pkgver)
+            if late or unread:
+                self.wait(self.packages[need.app.package], late)
             if icon:
                 self.give(need.app, icon)
                 self.licences[icon.package] = kept_licences(self.packages[icon.package], read[icon.package])
-            else:
+            elif not self.keep_icon(need.app, late | unread):
                 left.append(need)
         return left
+
+    def keep_icon(self, app, sources):
+        """Gives an app the last edition's icon when that came from one of these packages."""
+        last = self.before.get(app.package, {}).get(app.entry)
+        if not last or not last.icon or last.icon.package not in sources:
+            return False
+        self.keep([replace(app, icon=last.icon)])
+        return True
 
     def give(self, app, icon):
         self.apps[app.package, app.entry] = replace(app, icon=icon)
 
     def take_from_theme(self, needs):
         theme = self.packages[THEME]
+        older = [path for path in theme.older if IN_COLOUR.fullmatch(path)]
+        for need in needs:
+            if places(older, need.value):
+                self.wait(self.packages[need.app.package], {THEME})
+                self.keep_icon(need.app, {THEME})
         files = [path for path in theme.files if IN_COLOUR.fullmatch(path)]
         choices = [(need, places(files, need.value)[:3]) for need in needs]
         wanted = {resolved(theme.files, path) for _, paths in choices for path in paths} - {None}
@@ -827,6 +897,12 @@ class Build:
 
     def read_common(self):
         common = self.packages[COMMON_LICENCES]
+        if common.older:
+            self.waiting.add(common.name)
+            if common.name not in self.last.licences:
+                raise Refused(f"Void's file index is behind {common.pkgver}, and no earlier archive has its licences.")
+            self.licences[common.name] = self.last.licences[common.name]
+            return
         found, count = read_package(common, licence_files(common))
         self.bytes += count
         self.licences[common.name] = kept_licences(common, found)
@@ -946,6 +1022,9 @@ def summary(edition, build, size, seconds):
              f'| Icons | {len(apps) - len(none)}, {themed} of them from {THEME} |',
              f'| Size | {size / 1e6:.2f} MB |', f'| Read | {build.bytes / 1e9:.2f} GB |', f'| Time | {seconds:.0f} s |',
              '', f'### No icon ({len(none)})', '', *(f'- {code(app.package)} {code(app.entry)}' for app in none)]
+    if build.waiting:
+        lines += ['', "### Waiting for Void's file index", '',
+                  *(f'- {code(build.packages[name].pkgver)}' for name in sorted(build.waiting))]
     if build.unread:
         lines += ['', '### Not read', '', *(f'- {code(name)}: {code(why[:200])}' for name, why in build.unread.items())]
     if unknown:

@@ -91,7 +91,7 @@ class Void:
     """A repository of Void's, and what was asked of it."""
 
     def __init__(self):
-        self.packages, self.asked, self.broken = {}, [], set()
+        self.packages, self.asked, self.broken, self.late = {}, [], set(), {}
         self.add('papirus-icon-theme', {f'{PAPIRUS}/plain.svg': picture('blue'), f'{PAPIRUS}/locked.svg': picture('blue')},
                  licence='GPL-3.0-or-later')
         self.add('base-files', {'/usr/share/licenses/GPL-3': b'The GNU GPL.'}, licence='Public Domain')
@@ -102,6 +102,14 @@ class Void:
             'pkgver': f'{name}-{version}', 'license': licence, 'homepage': f'https://example.org/{name}',
             'short_desc': f'The {name} package', 'architecture': 'x86_64', 'filename-size': len(data),
             'filename-sha256': hashlib.sha256(data).hexdigest(), 'sourcepkg': name, **facts}}
+
+    def update(self, name, files, late=True, **facts):
+        """A new version of a package, which the file index does not list yet when it is late."""
+        old = self.packages[name]
+        self.add(name, files, **{'version': '2_1', 'licence': old['facts']['license'],
+                                 'sourcepkg': old['facts']['sourcepkg'], **facts})
+        if late:
+            self.late[name] = old
 
     def open(self, url, timeout):
         path = urllib.parse.unquote(url.removeprefix(void_apps.REPOSITORIES['main'] + '/'))
@@ -118,7 +126,7 @@ class Void:
         raise urllib.error.URLError('Not Found')
 
     def file_index(self, folder):
-        for package in self.packages.values():
+        for package in {**self.packages, **self.late}.values():
             lines = [f'{path} -> {data}' if isinstance(data, str) else path for path, data in package['files'].items()]
             Path(folder, package['facts']['pkgver']).write_text('\n'.join(lines) + '\n')
         git = ['git', '-C', folder, '-c', 'user.name=A test', '-c', 'user.email=test@example.org']
@@ -319,6 +327,106 @@ class Collecting(unittest.TestCase):
         self.void.broken = set()
         self.assertEqual(self.apps(second)[0]['app.desktop'].name, 'After')
 
+    def test_an_app_the_file_index_is_behind_on_keeps_what_it_had_until_it_is_listed(self):
+        def files(name):
+            return {f'{APPS}/app.desktop': entry(name), '/usr/share/pixmaps/app.svg': picture(),
+                    '/usr/share/licenses/app/COPYING': b'As you like.'}
+        self.void.add('app', files('Before'))
+        self.void.add('library', {'/usr/share/licenses/library/COPYING': b'As you like.'})
+        last = self.apps()[2]
+        self.void.update('app', files('After'))
+        self.void.update('library', {})
+        apps, work, second = self.apps(last)
+        self.assertEqual((apps, second.licences), ({'app.desktop': last.apps[0]}, last.licences))
+        self.assertEqual((work.waiting, work.unread, second.read), ({'app'}, {}, set()))
+        self.assertIn("### Waiting for Void's file index\n\n- `app-2_1`\n", void_apps.summary(second, work, 0, 0))
+        apps, work, _ = self.apps()
+        self.assertEqual((apps, work.waiting), ({}, {'app'}))
+        self.void.late = {}
+        apps, work, third = self.apps(second)
+        self.assertEqual((apps['app.desktop'].name, work.waiting, third.read), ('After', set(), {'app-2_1'}))
+        self.void.update('app', {})
+        self.void.late = {}
+        self.assertEqual(self.apps(third)[0], {})
+
+    def test_an_icon_stays_when_the_package_it_comes_from_cannot_be_read(self):
+        art = {'/usr/share/pixmaps/tool.svg': picture(), '/usr/share/licenses/art/COPYING': b'As you like.'}
+        app = {f'{APPS}/tool.desktop': entry('Tool', 'tool')}
+        self.void.add('tool', app, sourcepkg='suite')
+        self.void.add('art', art, sourcepkg='suite')
+        last = self.apps()[2]
+        self.void.update('tool', {f'{APPS}/tool.desktop': entry('Tool again', 'tool')}, late=False)
+        self.void.broken = {'art-1.0_1.x86_64.xbps'}
+        unread = self.apps(last)
+        self.void.broken = set()
+        self.void.update('art', {'/usr/share/pixmaps/tool.svg': picture('blue')})
+        late = self.apps(last)
+        for apps, work, edition in (unread, late):
+            self.assertEqual((apps['tool.desktop'].name, apps['tool.desktop'].icon), ('Tool again', last.apps[0].icon))
+            self.assertEqual((edition.licences, edition.read), (last.licences, set()))
+        self.assertEqual([(list(work.unread), work.waiting) for _, work, _ in (unread, late)],
+                         [(['art'], set()), ([], {'art'})])
+        self.assertIsNone(self.apps()[0]['tool.desktop'].icon)
+        self.void.late = {}
+        apps, _, edition = self.apps(late[2])
+        self.assertEqual((colour(apps['tool.desktop'].icon), edition.read), (BLUE, {'tool-2_1'}))
+
+    def test_a_linked_entry_stays_when_the_file_index_is_behind_on_the_package_it_leads_into(self):
+        self.void.add('writer', {f'{APPS}/writer.desktop': '/usr/lib/office/writer.desktop',
+                                 f'{APPS}/other.desktop': entry('Other')}, sourcepkg='office')
+        common = {'/usr/lib/office/writer.desktop': entry('Writer', 'writer'), '/usr/share/pixmaps/writer.svg': picture()}
+        self.void.add('common', common, sourcepkg='office')
+        last = self.apps()[2]
+        self.void.update('common', common)
+        self.void.update('writer', {**self.void.packages['writer']['files'], f'{APPS}/other.desktop': entry('New')},
+                         late=False)
+        apps, work, second = self.apps(last)
+        self.assertEqual((apps['writer.desktop'], apps['other.desktop'].name), (last.apps[1], 'New'))
+        self.assertEqual((work.waiting, work.unread, second.read), ({'common'}, {}, set()))
+
+    def test_the_themes_icons_and_the_common_licences_stay_when_the_file_index_is_behind_on_them(self):
+        self.void.add('plain', {f'{APPS}/plain.desktop': entry('Plain', 'plain')})
+        last = self.apps()[2]
+        for name in ('papirus-icon-theme', 'base-files'):
+            self.void.update(name, self.void.packages[name]['files'])
+        self.void.add('locked', {f'{APPS}/locked.desktop': entry('Locked', 'locked')})
+        apps, work, second = self.apps(last)
+        self.assertEqual((apps['plain.desktop'].icon, apps['locked.desktop'].icon), (last.apps[0].icon, None))
+        self.assertEqual((second.licences, second.read), (last.licences, set()))
+        self.assertEqual((work.waiting, work.unread), ({'papirus-icon-theme', 'base-files'}, {}))
+        with self.assertRaisesRegex(Refused, 'behind base-files-2_1'):
+            self.apps()
+        self.void.late = {}
+        apps, _, third = self.apps(second)
+        self.assertEqual((apps['plain.desktop'].icon.version, colour(apps['locked.desktop'].icon)), ('2_1', BLUE))
+        self.assertEqual(third.read, {'plain-1.0_1', 'locked-1.0_1'})
+
+    def test_an_entry_in_a_folder_below_is_found_and_named_as_launchers_name_it(self):
+        self.void.add('godots', {f'{APPS}/org.example.Godots.desktop/godots.desktop': entry('Godots', None),
+                                 f'{APPS}/screensavers/hidden.desktop': entry(NoDisplay='true'),
+                                 f'{APPS}/screensavers/.dotted.desktop': entry(),
+                                 '/usr/share/pixmaps/godots.svg': picture()})
+        self.void.add('linked', {f'{APPS}/below/linked.desktop': '/usr/lib/linked.desktop'}, sourcepkg='suite')
+        self.void.add('beside', {'/usr/lib/linked.desktop': entry('Linked')}, sourcepkg='suite')
+        apps, _, last = self.apps()
+        self.assertEqual(list(apps), ['org.example.Godots.desktop-godots.desktop', 'below-linked.desktop'])
+        self.assertEqual(colour(apps['org.example.Godots.desktop-godots.desktop'].icon), RED)
+        self.assertEqual(self.apps(last)[0], apps)
+
+    def test_the_very_file_an_entry_names_comes_before_another_of_that_name(self):
+        self.void.add('tool', {f'{APPS}/tool.desktop': entry('Tool', '/usr/share/tool/logo.svg'),
+                               f'{APPS}/gone.desktop': entry('Gone', '/usr/share/gone/logo.svg'),
+                               '/usr/share/pixmaps/logo.svg': picture('blue'), '/usr/share/tool/logo.svg': picture(),
+                               f'{APPS}/bad.desktop': entry('Bad', '/usr/share/bad/logo.svg'),
+                               '/usr/share/bad/logo.svg': b'<svg'})
+        apps = self.apps()[0]
+        self.assertEqual([colour(apps[f'{name}.desktop'].icon) for name in ('tool', 'gone', 'bad')], [RED, BLUE, BLUE])
+
+    def test_one_package_with_an_odd_picture_does_not_end_the_run(self):
+        odd = picture(head='<?xml version="1.0" encoding="ansi"?>')
+        self.void.add('odd', {f'{APPS}/odd.desktop': entry('Odd', 'odd'), '/usr/share/pixmaps/odd.svg': odd})
+        self.assertIsNone(self.apps()[0]['odd.desktop'].icon)
+
     def test_a_small_package_is_held_to_the_index_and_a_large_one_is_left_early(self):
         files = {f'{APPS}/app.desktop': entry(), '/usr/share/pixmaps/app.svg': picture(), '/usr/lib/app': os.urandom(7 << 20)}
         self.void.add('app', files)
@@ -366,6 +474,37 @@ class Reading(unittest.TestCase):
             with self.subTest(kind), self.assertRaisesRegex(Unread, 'a header'):
                 void_apps.wanted_files(io.BytesIO(data), {self.WANTED})
 
+    def test_headers_no_package_has_are_left(self):
+        def block(kind, body=b'', name='x'):
+            member = tarfile.TarInfo(name)
+            member.type, member.size = kind, len(body)
+            return member.tobuf(tarfile.GNU_FORMAT) + body + bytes(-len(body) % 512)
+
+        def records(**pairs):
+            return b''.join(b'%d %s=%s\n' % (len(key) + len(value) + 5, key.encode(), value) for key, value in pairs.items())
+        file = block(tarfile.REGTYPE, name='.' + self.WANTED)
+        sparse = bytearray(block(tarfile.GNUTYPE_SPARSE))
+        sparse[482] = 1
+        sparse[148:156] = b'%06o\0 ' % tarfile.calc_chksums(bytes(sparse[:512]))[0]
+        more = (bytes(504) + b'\1' + bytes(7)) * 1000
+        header = records(path=b'y')
+        for name, raw, why in (
+                ('one after another', block(tarfile.XHDTYPE, header) * 2000, 'more headers'),
+                ('long names one after another', block(tarfile.GNUTYPE_LONGNAME, b'y\0') * 2000, 'more headers'),
+                ('a size that is no number', block(tarfile.XHDTYPE, records(**{'GNU.sparse.realsize': b'zz'})), 'damaged'),
+                ('for the whole archive', block(tarfile.XGLTYPE, header), 'whole archive'),
+                ('a sparse file', bytes(sparse) + more, 'sparse'),
+                ('a sparse file with a map', block(tarfile.XHDTYPE, records(**{'GNU.sparse.map': b'zz'})), 'sparse'),
+                ('a sparse file with a size', block(tarfile.XHDTYPE, records(**{'GNU.sparse.size': b'zz'})), 'sparse'),
+                ('a sparse file of its own kind', block(tarfile.XHDTYPE, records(
+                    **{'GNU.sparse.major': b'1', 'GNU.sparse.minor': b'0'})) + block(tarfile.REGTYPE, b'zz\n'), 'sparse')):
+            data = subprocess.run(['zstd', '-qc'], input=raw + file + bytes(1024), check=True, capture_output=True).stdout
+            with self.subTest(name), self.assertRaisesRegex(Unread, why):
+                void_apps.wanted_files(io.BytesIO(data), {self.WANTED})
+        long = (block(tarfile.XHDTYPE, header) + block(tarfile.REGTYPE)) * 20
+        data = subprocess.run(['zstd', '-qc'], input=long + file + bytes(1024), check=True, capture_output=True).stdout
+        self.assertEqual(void_apps.wanted_files(io.BytesIO(data), {self.WANTED})[0], {self.WANTED: b''})
+
     def test_a_link_a_device_or_a_second_file_in_a_wanted_place_gives_nothing(self):
         for kind in (tarfile.SYMTYPE, tarfile.LNKTYPE, tarfile.FIFOTYPE, tarfile.CHRTYPE):
             member = tarfile.TarInfo('.' + self.WANTED)
@@ -392,6 +531,7 @@ class Drawing(unittest.TestCase):
                 'an entity in an entity': picture(extra='<text>&b;</text>', head=bomb),
                 'an entity from a file': picture(head='<!DOCTYPE svg [<!ENTITY a SYSTEM "file:///etc/passwd">]>'),
                 'a long entity': picture(head=f'<!DOCTYPE svg [<!ENTITY a "{"a" * 257}">]>'),
+                'an encoding of its own': picture(head='<?xml version="1.0" encoding="ansi"?>'),
                 'not XML': b'<svg', 'nothing': b''}.items():
             with self.subTest(name):
                 self.assertFalse(void_apps.plain_svg(data))
@@ -421,6 +561,22 @@ class Drawing(unittest.TestCase):
                 drawn = void_apps.draw(data)
                 self.assertTrue(void_apps.decoded(drawn))
                 self.assertEqual(colour(Icon(drawn, *[''] * 6)), RED)
+
+    @draws
+    def test_a_file_that_an_svgs_style_names_is_not_opened(self):
+        with tempfile.TemporaryDirectory() as folder:
+            style, paint = Path(folder, 'blue.css'), Path(folder, 'blue.svg')
+            style.write_text('rect { fill: blue !important }')
+            paint.write_text('<svg xmlns="http://www.w3.org/2000/svg"><linearGradient id="a"><stop stop-color="blue"/>'
+                             '</linearGradient></svg>')
+            for name, data in {
+                    'a style sheet': picture(extra=f'<style>@import url("file://{style}");</style>'),
+                    'a path to one': picture(extra=f'<style>@import "{style}";</style>'),
+                    'a paint': picture(f'url(file://{paint}#a) red')}.items():
+                with self.subTest(name):
+                    self.assertEqual(colour(Icon(void_apps.draw(data), *[''] * 6)), RED)
+            inside = picture(extra='<style>rect { fill: blue !important }</style>')
+            self.assertEqual(colour(Icon(void_apps.draw(inside), *[''] * 6)), BLUE)
 
     @draws
     def test_an_empty_or_damaged_picture_is_no_icon(self):

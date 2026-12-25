@@ -14,11 +14,14 @@ work. Base does not ship the archive yet.
    what each package holds. Only packages with a launcher entry are read.
 2. It fetches the last archive. A package at the same version keeps its apps
    and icons. When the script changes, everything is read again. An app with
-   an icon from another package, or with none, is read again when that
-   package or the icon theme changes.
+   an icon from another package is read again when that package changes, and
+   one with Papirus's icon or none when Papirus changes. An icon that another
+   package starts to ship is found only when the app is next read.
 3. It reads each of the others as far as its last wanted file, twelve at a
    time. An entry that is a link into a package beside it is followed there.
-4. It keeps the entries the launcher would show.
+4. It keeps the entries the launcher would show, those in folders below
+   `applications` too. `entry` is the name a launcher has for such a file:
+   its path there, with each `/` turned into `-`.
 5. It draws each icon at 96 pixels, from the file `Icon=` names, in the
    launcher's order. After that come other places in the package, a package
    built from the same source or needed by this one, and Void's
@@ -34,19 +37,28 @@ A second job, the only one that can write, makes a release named
 a run fails, nothing is published and the last release stays.
 
 The run's summary has the number of apps and icons, the size, what was read,
-the time, each app without an icon, each package that was not read and each
-licence nobody has reviewed.
+the time, each app without an icon, each package that was not read, each that
+waits for the file index and each licence nobody has reviewed.
 
 A package that could not be read keeps what the last archive has for it and is
-tried again in the next run.
+tried again in the next run. So does an icon or an entry whose own package
+could not be read, while the rest of its app is new.
+
+Void makes its file index after its packages, so for a package that has just
+been updated the index may still list the version before. Such a package waits
+in the same way. It does not count as one that could not be read, since a day
+of large updates would otherwise stop the run. An app that is new to Void has
+nothing to keep and comes in the first run after the index lists it. The job
+starts late in the morning, UTC, because the index was made at 06:03 on the day
+this was measured.
 
 | Run on 2026-12-25, on a desktop machine | Everything | Nothing changed |
 | --- | --- | --- |
-| Apps, packages | 1,477 in 1,247 | The same |
-| With an icon | 1,435, of which 104 from Papirus | The same |
+| Apps, packages | 1,478 in 1,248 | The same |
+| With an icon | 1,436, of which 104 from Papirus | The same |
 | Archive | 9.1 MB | The same bytes |
 | Read | 9.2 GB | Under 0.01 GB |
-| Time | 100 to 260 s | 15 s |
+| Time | 100 to 260 s | 12 to 28 s |
 
 ## The archive
 
@@ -81,14 +93,16 @@ is left early, so it cannot be checked.
 
 - **Archives.** `zstd` and `xz` run with limits on memory and processor time.
   What they unpack is read as a stream and never written to disk, with limits
-  on its size, the number of files, each header, each wanted file and all of
-  them together. Links are followed only through the file index, to files in
+  on its size, the number of files, each header and how many a file has, each
+  wanted file and all of them together. A header for the whole archive or a
+  sparse file, which Void's packages do not have, is refused. Links are followed only through the file index, to files in
   the same package or the package beside it.
 - **Pictures.** The script reads a picture's size before any tool does, and
-  refuses one over 4,096 pixels. An SVG is refused when it names another file,
-  a style sheet, or an entity that is long or holds another. `rsvg-convert`
-  and ImageMagick get each picture on standard input, and run with limits on
-  memory, time and file size. What is kept is a square PNG with its picture
+  refuses one over 4,096 pixels. An SVG is refused when it links to another
+  file or a style sheet, or has an entity that is long or holds another. Its
+  own style may still name a file: `rsvg-convert` opens none for a picture it
+  gets on standard input, and a test holds it to that. It and ImageMagick get
+  every picture that way, and run with limits on memory, time and file size. What is kept is a square PNG with its picture
   data alone.
 - **Text.** Names and lines lose control and formatting characters and are cut
   at 60 and 120 characters. The archive holds only names of a fixed form.
