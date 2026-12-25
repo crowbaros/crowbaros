@@ -158,7 +158,7 @@ fn is_public_v4(address: Ipv4Addr) -> bool {
 
 fn is_public_v6(address: Ipv6Addr) -> bool {
     match address.segments() {
-        [0x2001, 0..=0x1ff | 0xdb8, ..] | [0x2002 | 0x3fff, ..] => false,
+        [0x2001, 0..=0x1ff | 0xdb8, ..] | [0x2002, ..] | [0x3fff, 0..=0xfff, ..] => false,
         [first, ..] => first & 0xe000 == 0x2000,
     }
 }
@@ -302,6 +302,32 @@ mod tests {
             let translated = Ipv6Addr::from_bits((0x64_ff9b_u128 << 96) | u128::from(bits));
             for written in [address.to_ipv6_mapped(), translated] {
                 prop_assert_eq!(is_public(written.into(), &[]), is_public(address.into(), &[]));
+            }
+        }
+    }
+
+    #[test]
+    fn a_network_off_the_public_internet_ends_exactly_where_its_registry_says() {
+        for (network, length) in NOT_PUBLIC {
+            let (first, last, at): (u128, u128, fn(u128) -> IpAddr) = match network.parse().unwrap() {
+                IpAddr::V4(network) => {
+                    let first = u128::from(network.to_bits());
+                    let at = |bits| Ipv4Addr::from_bits(bits as u32).into();
+                    (first, first | u128::from(u32::MAX >> length), at)
+                }
+                IpAddr::V6(network) => {
+                    let first = network.to_bits();
+                    (first, first | (u128::MAX >> length), |bits| {
+                        Ipv6Addr::from_bits(bits).into()
+                    })
+                }
+            };
+            for edge in [at(first.wrapping_sub(1)), at(first), at(last), at(last.wrapping_add(1))] {
+                let is_given_out = match edge {
+                    IpAddr::V4(_) => true,
+                    IpAddr::V6(address) => address.to_bits() >> 125 == 1,
+                };
+                assert_eq!(is_public(edge, &[]), is_given_out && !is_listed(edge), "{edge}");
             }
         }
     }
