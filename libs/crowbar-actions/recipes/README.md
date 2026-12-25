@@ -950,6 +950,11 @@ Removing the app removes the packages in its line, in the same ask as its
   install or update under way needs, which then has that package in its line, or
 - an installed package that stays needs, by `xbps-query -X`.
 
+The root helper marks what an install adds as chosen, so a package that stays for
+the last reason is not cleaned up later. What the removed packages alone needed is, by
+the next [update of everything](../README.md#updating-everything), which takes no
+package that is in a line here or claimed as below.
+
 Where any of that cannot be read, or the app's own recipe cannot, no package goes.
 A package that was there before the app is in no line, so it stays. `show` gives
 `missing_packages`, what an install adds, `removes_packages`, what a removal takes,

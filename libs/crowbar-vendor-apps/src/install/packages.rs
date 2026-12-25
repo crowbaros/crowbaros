@@ -44,6 +44,13 @@ pub(crate) fn settle_all(cx: &Context) -> Result<(), ActionError> {
     settle(cx, &[], &installed_versions()?).map_err(ActionError::io)
 }
 
+pub(super) fn noted_or_claimed(cx: &Context) -> Result<BTreeSet<String>, String> {
+    let alone = cx.home.apps_alone()?;
+    let claimed = claims::live(&alone)?.into_iter().flat_map(|claim| claim.packages);
+    let noted = cx.home.added_packages_in(&alone)?.into_values().flatten();
+    Ok(claimed.chain(noted).collect())
+}
+
 fn others(
     cx: &Context,
     app: &str,

@@ -22,7 +22,7 @@ pub use preview::{
 pub use removal::{BASE_PACKAGES, base_packages, needed_by, removable};
 pub use xbps::{
     Carried, has_xbps_stderr_error, install, install_at, installed_versions, needs_index, needs_index_with,
-    parse_installed, parse_repos_need_index, parse_search, parse_show, remove, remove_at, repositories_carry, search,
+    parse_installed, parse_repos_need_index, parse_search, parse_show, remove_at, repositories_carry, search,
     search_with, show, show_with, split_package_identifier, unneeded_packages, update, update_at,
     validate_search_limit, xbps_query_path,
 };

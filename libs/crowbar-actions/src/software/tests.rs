@@ -1,4 +1,5 @@
 use super::*;
+use crate::dispatch::tests::NoVendorApps;
 use crate::error::ErrorKind;
 use crate::test_scripts::write_script;
 use crowbar_ipc::frames::{self, FramedStream};
@@ -137,7 +138,7 @@ fn rejects_invalid_package_names_locally() {
     let missing = TempSocket::new("invalid");
     let err = install_at(&missing.0, &["--repository".into()], None, |_, _| {}).unwrap_err();
     assert_eq!(err.kind, ErrorKind::InvalidInput);
-    let err = remove_at(&missing.0, &[], |_, _| {}).unwrap_err();
+    let err = remove_at(&missing.0, &NoVendorApps, &[], |_, _| {}).unwrap_err();
     assert_eq!(err.kind, ErrorKind::InvalidInput);
 }
 
@@ -704,6 +705,8 @@ echo "14809 https://repo-default.voidlinux.org/current (RSA signed)"
         ("ok line\nERROR: second line\n", true),
         ("[*] Updating repository\nmirror failed to fetch index\n", true),
         ("Failed to fetch (capitalized)\n", false),
+        ("ERROR: Package `tree' already installed.\n", false),
+        ("ERROR: Package `tree' already installed.\nERROR: another\n", true),
     ] {
         let stderr_file = dir.path().join(format!("stderr-{}", unique()));
         std::fs::write(&stderr_file, stderr).unwrap();

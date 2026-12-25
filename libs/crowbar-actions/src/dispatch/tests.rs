@@ -21,7 +21,7 @@ pub(super) fn run_json_in(
     run_json_streaming_in(thing, act, args, ctx, |_, _| {})
 }
 
-pub(super) struct NoVendorApps;
+pub(crate) struct NoVendorApps;
 
 impl NoVendorApps {
     fn none<T>() -> Result<T, ActionError> {

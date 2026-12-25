@@ -726,7 +726,10 @@ impl Update<'_> {
         }
         let (keep, why) = match ((self.machine.unneeded)(), asked) {
             (Ok(mut unneeded), _) => {
-                unneeded.retain(|name, _| asked.is_none_or(|asked| asked.contains(name)));
+                if let Some(asked) = asked {
+                    let files_of = |name: &String| (name.clone(), unneeded.remove(name).unwrap_or_default());
+                    unneeded = asked.iter().map(files_of).collect();
+                }
                 if unneeded.is_empty() {
                     return Ok((Vec::new(), None));
                 }

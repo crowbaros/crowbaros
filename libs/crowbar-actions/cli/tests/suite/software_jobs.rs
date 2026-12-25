@@ -7,8 +7,10 @@ use super::vendor_apps_install::Daemon;
 use crowbar_actions::job::{AppOutcome, AppResult, Job, JobKind, JobRequest, JobState, Jobs, StepName, StepState};
 use crowbar_actions::software::app_job;
 use crowbar_actions::vendor_apps::VendorAppsPort;
+use crowbar_ipc::frames::FramedStream;
 use crowbar_ipc::root_helper::{
-    AskRefusal, OutputStream, RootAct, RootErrorCode, RootReply, RootRequest, UpdateStep, UpdateStepState,
+    AskRefusal, MAX_REQUEST_FRAME, OutputStream, PROTOCOL_VERSION, RootAct, RootErrorCode, RootReply, RootRequest,
+    UpdateStep, UpdateStepState,
 };
 use rustix::process::{Pid, Signal, WaitOptions, kill_process, waitpid};
 use serde_json::{Value, json};
@@ -16,6 +18,7 @@ use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::Write;
 use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
@@ -1810,6 +1813,118 @@ fn an_update_of_everything_notes_the_packages_it_adds_for_an_app() {
     let out = child.wait_with_output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(added(&machine), json!({"needy": ["nss"]}));
+}
+
+fn held_at_its_ask_as(machine: &Machine, name: &str, packages: &str) -> (Child, FramedStream) {
+    let socket = machine.dir.0.join(format!("rh-{name}"));
+    let listener = UnixListener::bind(&socket).unwrap();
+    machine.recipe(name, &format!("\n[root]\npackages = {packages}\n"));
+    machine.publish(name, "1.0");
+    let child = machine
+        .command(&["vendor-apps", "install", name])
+        .env("CROWBAR_ROOT_HELPER_SOCKET", &socket)
+        .spawn()
+        .unwrap();
+    let mut framed = FramedStream::from_stream(listener.accept().unwrap().0, MAX_REQUEST_FRAME);
+    let soon = Instant::now() + SOON;
+    framed.handshake_before(PROTOCOL_VERSION, soon).unwrap();
+    let _: RootRequest = framed.read_frame_before(soon).unwrap();
+    (child, framed)
+}
+
+#[test]
+fn an_update_of_everything_cleans_up_no_package_that_an_app_has_noted_or_an_install_under_way_needs() {
+    for is_unknown in [false, true] {
+        let machine = Machine::new();
+        machine.installed("ii mesa-1_1 Drawing\nii held-1_1 a\nii shared-1_1 b\nii loose-1_1 c\n");
+        machine.install("needy");
+        machine.publish("needy", "2.0");
+        machine.recipe("needy", NEEDS_TWO);
+        machine.install("noted");
+        let note = app_file(&machine, ".packages.json");
+        fs::write(&note, r#"{"noted": ["shared"]}"#).unwrap();
+        fs::write(
+            machine.dir.0.join("bin/unneeded"),
+            "held-1_1\nshared-1_1\nloose-1_1\nnss-3_1\nnspr-4_1\n",
+        )
+        .unwrap();
+        let (mut waits, _ask) = held_at_its_ask_as(&machine, "other", "[\"held\", \"more\"]");
+
+        let (tell, turns) = channel();
+        let (go, may_go) = channel::<()>();
+        let steps = Mutex::new((tell, may_go));
+        let asked = machine.root_helper(move |framed| {
+            let steps = steps.lock().unwrap();
+            says(framed, &[RootReply::Running, begins(UpdateStep::App, Some("needy"))]);
+            steps.1.recv().unwrap();
+            let packages = ["held", "loose", "nspr", "nss", "shared"].map(String::from).to_vec();
+            let restart = Vec::new();
+            says(framed, &[RootReply::YourTurn { restart, packages }]);
+            let turn: Value = framed.read_frame_before(Instant::now() + SOON).unwrap();
+            steps.0.send(turn).unwrap();
+            steps.1.recv().unwrap();
+            let result = json!({
+                "snapshot": "s", "removed_snapshots": [], "system": {"ok": true},
+                "apps": [{"name": "needy", "ok": true}], "restart": [],
+                "clean_up": {"kernels": [], "packages": ["loose"], "downloads": 0, "bytes": 1, "problems": []}
+            });
+            says(framed, &[RootReply::Ok { result }]);
+        });
+        let child = machine
+            .command(&["software", "update-everything", "--json"])
+            .spawn()
+            .unwrap();
+        until_noted(&machine, &json!({"needy": ["nspr", "nss"], "noted": ["shared"]}));
+        let more = "ii nss-3_1 Keys\nii nspr-4_1 Runtime\nii held-1_1 a\nii shared-1_1 b\n";
+        machine.installed(&format!("ii mesa-2_1 Drawing\nii loose-1_1 c\n{more}"));
+        if is_unknown {
+            fs::write(&note, "{").unwrap();
+        }
+        go.send(()).unwrap();
+        let turn = turns.recv_timeout(SOON).unwrap();
+        assert_eq!(machine.version("needy"), "needy 2.0", "the apps are in place by then");
+        machine.installed(&format!("ii mesa-2_1 Drawing\n{more}"));
+        go.send(()).unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let problems = report["job"]["result"]["cleaned"]["problems"].to_string();
+        if is_unknown {
+            assert_eq!(turn["keep"], json!(["held", "loose", "nspr", "nss", "shared"]));
+            assert!(problems.contains(".packages.json"), "{problems}");
+        } else {
+            assert_eq!(turn["keep"], json!(["held", "nspr", "nss", "shared"]));
+            assert_eq!(problems, "[]");
+            assert_eq!(added(&machine), json!({"needy": ["nspr", "nss"], "noted": ["shared"]}));
+        }
+        let request = asked.try_iter().last().map(act_of).unwrap();
+        assert_eq!(
+            request.1["clean_up"],
+            json!({"keep": ["held", "nspr", "nss", "shared"]})
+        );
+        waits.kill().unwrap();
+        waits.wait().unwrap();
+    }
+}
+
+#[test]
+fn a_job_marks_a_package_that_is_there_already_as_chosen_beside_one_it_installs() {
+    let machine = Machine::new();
+    machine.program(
+        "xbps-install",
+        "[ \"$*\" = '-n -- nano tree' ] || exit 9\necho \"ERROR: Package \\`nano' already installed.\" >&2\n\
+         echo 'tree-1_1 install x86_64 https://repo.example.org 4000 1000'",
+    );
+    let (asked, answer) = answers(&machine);
+    let packages = vec!["nano".to_string(), "tree".to_string()];
+    let child = start(&machine, &JobRequest::InstallPackages { packages });
+    answer.send(done()).unwrap();
+    assert_eq!(finish(&machine, child).outcome, AppOutcome::Done);
+    let request = act_of(asked.recv_timeout(SOON).unwrap());
+    assert_eq!(
+        request,
+        ("software install".into(), json!({"packages": ["nano", "tree"]}))
+    );
 }
 
 #[test]

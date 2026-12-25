@@ -42,7 +42,8 @@ the person.
 Execution runs through `crowbar-root-helper`, which executes `xbps-install -y`
 (or `-Sy`) or `xbps-remove -y` as root only after Fulcrum confirms the exact
 act bytes. A removal takes the named package alone. XBPS refuses one that would
-break other installed packages, and what only the removed one needed stays.
+break other installed packages. What only the removed one needed stays until an
+update of everything cleans it up.
 The GUI runs as the person and never spawns a terminal or `sudo`.
 
 ## Updates

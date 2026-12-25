@@ -1074,10 +1074,23 @@ fn what_an_app_uses_is_looked_up_before_the_ask_and_again_once_its_new_release_i
 }
 
 #[test]
+fn a_package_of_an_old_kernel_that_an_app_names_stays_though_no_file_can_name_it() {
+    let mut rig = Rig::new();
+    rig.vendors.uses = vec!["libnew"];
+    rig.unneeded = Mutex::new(VecDeque::from([Ok(vec!["libmid"]), Ok(vec!["libmid"])]));
+    cleans_up(&mut rig);
+    rig.update(false).0.unwrap();
+    assert_eq!(
+        *rig.gone_on.lock().unwrap(),
+        [json!({ "op": "go_on", "keep": ["libnew"] })]
+    );
+}
+
+#[test]
 fn what_cannot_be_looked_up_keeps_every_package() {
     let broken = || ActionError::unavailable("xbps-query failed");
     for (apps_unreadable, second, keep) in [
-        (true, Ok(vec!["libmid"]), "libmid"),
+        (true, Ok(vec!["libmid"]), "libmid libnew"),
         (false, Err(broken()), "libmid libnew"),
     ] {
         let mut rig = Rig::new();

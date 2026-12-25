@@ -204,12 +204,13 @@ impl PlannedUpdates for Planned {
     }
 }
 
-fn in_use(cx: &Context, packages: &BTreeMap<String, PackageFiles>) -> Result<BTreeSet<String>, ActionError> {
-    if packages.is_empty() {
+fn in_use(cx: &Context, unneeded: &BTreeMap<String, PackageFiles>) -> Result<BTreeSet<String>, ActionError> {
+    if unneeded.is_empty() {
         return Ok(BTreeSet::new());
     }
-    let mut search = UseSearch::new(packages);
-    let mut used = BTreeSet::new();
+    let _lock = journal::lock(&cx.home, &Output::Discard).map_err(ActionError::io)?;
+    let mut search = UseSearch::new(unneeded);
+    let mut used = packages::noted_or_claimed(cx).map_err(ActionError::io)?;
     for (name, record) in cx.home.installed().map_err(ActionError::io)? {
         let unread = |e: String| ActionError::io(format!("{name}: {e}"));
         let found = cx
@@ -218,6 +219,7 @@ fn in_use(cx: &Context, packages: &BTreeMap<String, PackageFiles>) -> Result<BTr
             .map_err(unread)?
             .ok_or_else(|| unread("it has no recipe to say which packages it needs".into()))?;
         used.extend(found.entry.download().void_packages().iter().cloned());
+        used.extend(record.packages);
         let made = record.creates.iter().map(|path| cx.home.join(Path::new(path)));
         for path in std::iter::once(cx.home.app(&name)).chain(made) {
             let path = match path.canonicalize() {
@@ -235,12 +237,12 @@ fn in_use(cx: &Context, packages: &BTreeMap<String, PackageFiles>) -> Result<BTr
             AppImageVersion::Entry(_) => AppImage::open(&cx.home.app(&name).join(&image.file))
                 .and_then(|image| image.search(&mut search))
                 .map_err(unread)?,
-            AppImageVersion::Release(_) if found.mine => used.extend(packages.keys().cloned()),
+            AppImageVersion::Release(_) if found.mine => used.extend(unneeded.keys().cloned()),
             AppImageVersion::Release(_) => {}
         }
     }
     used.extend(search.used());
-    used.retain(|package| packages.contains_key(package));
+    used.retain(|package| unneeded.contains_key(package));
     Ok(used)
 }
 
@@ -248,6 +250,7 @@ fn in_use(cx: &Context, packages: &BTreeMap<String, PackageFiles>) -> Result<BTr
 mod tests {
     use super::*;
     use crate::format::appimage::tests::{Part, appimage};
+    use crate::install::claims::{self, Claim};
     use crate::store::{AppImageRecord, Home};
     use crowbar_actions::vendor_apps::catalog::INSTALL_RECORD;
     use crowbar_actions::vendor_apps::recipe::Places;
@@ -376,5 +379,48 @@ mod tests {
         assert_eq!(apps.in_use().unwrap(), [""; 0]);
         fs::write(apps.cx.home.app("app").join(INSTALL_RECORD), "{").unwrap();
         assert!(apps.in_use().unwrap_err().contains("cannot read"));
+    }
+
+    #[test]
+    fn a_package_that_a_record_a_note_or_an_install_under_way_names_is_in_use() {
+        let apps = Apps::new();
+        fs::write(apps.cx.places.shipped.join("app.toml"), RECIPE).unwrap();
+        apps.install("app", &[("app", b"\x7fELF")], |record| {
+            record.packages = vec!["gtk".into()];
+        });
+        assert_eq!(apps.in_use().unwrap(), ["gtk"]);
+        apps.cx
+            .home
+            .change_added_packages(|_, added| {
+                added.insert("app".into(), ["nss".to_string()].into());
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(apps.in_use().unwrap(), ["gtk", "nss"]);
+
+        let alone = apps.cx.home.apps_alone().unwrap();
+        let claim = Claim {
+            app: "other".into(),
+            of: For::Install,
+            packages: ["tool".to_string()].into(),
+        };
+        let held = claims::hold(&apps.cx, &alone, &claim).unwrap();
+        drop(alone);
+        assert_eq!(apps.in_use().unwrap(), ["gtk", "nss", "tool"]);
+        drop(held);
+        assert_eq!(apps.in_use().unwrap(), ["gtk", "nss"]);
+        fs::write(apps.cx.home.apps().join(".packages.json"), "{").unwrap();
+        assert!(apps.in_use().unwrap_err().contains(".packages.json"));
+    }
+
+    #[test]
+    fn an_app_whose_update_was_cut_short_is_put_back_before_what_it_uses_is_told() {
+        let apps = Apps::new();
+        let named = format!("{RECIPE}\n[root]\npackages = [\"named\"]\n");
+        fs::write(apps.cx.places.shipped.join("app.toml"), named).unwrap();
+        apps.install("app", &[("app", b"\x7fELF libnss.so.3")], |_| {});
+        fs::rename(apps.cx.home.app("app"), apps.cx.home.backup("app")).unwrap();
+        assert_eq!(apps.in_use().unwrap(), ["named", "nss"]);
+        assert!(apps.cx.home.record("app").unwrap().is_some());
     }
 }

@@ -190,7 +190,8 @@ conventions:
        named Void packages and no other (`xbps-remove -y`) through Base's
        root helper behind Fulcrum's ask (`crowbar software remove <pkg>...`).
        XBPS refuses one that another installed package needs. What only the
-       removed ones needed stays.
+       removed ones needed stays until an [update of
+       everything](#updating-everything) cleans it up.
      - `software update` (`mutates: true`, `needs_root: true`) — syncs
        repositories and applies all pending system package updates, XBPS's
        own first (`xbps-install -Suy xbps`, then `xbps-install -Suy`), through
@@ -1300,9 +1301,11 @@ is one act for the person's button and the Agent:
    root helper removes [old kernels, unused packages and
    downloads](../../base/helpers/README.md#what-an-update-cleans-up). It
    does not read the person's home. So this side looks up which of the
-   packages XBPS calls unneeded an installed app uses, before the ask and again
-   now that the new releases are there, and has those kept. If an app cannot be
-   read, every such package stays. `cleaned` in the result says what went, how
+   packages XBPS calls unneeded an installed app uses, and which were
+   [installed for one](recipes/README.md#packages-installed-for-an-app) or are
+   needed by an install under way, before the ask and again
+   now that the new releases are there, and has those kept. If any of that cannot
+   be read, every such package stays. `cleaned` in the result says what went, how
    much it held and what could not be removed, also why when no clean-up ran.
 
 When only vendor apps have updates and none needs a Void package, there is no

@@ -236,9 +236,14 @@ pub fn execute_at(socket: &Path, op: &Operation, mut progress: impl FnMut(&str))
         Operation::Install(name) => software::install_at(socket, std::slice::from_ref(name), None, |_, chunk| {
             progress(chunk);
         }),
-        Operation::Remove(name) => software::remove_at(socket, std::slice::from_ref(name), |_, chunk| {
-            progress(chunk);
-        }),
+        Operation::Remove(name) => software::remove_at(
+            socket,
+            &crowbar_vendor_apps::Engine,
+            std::slice::from_ref(name),
+            |_, chunk| {
+                progress(chunk);
+            },
+        ),
     };
     res.map(|_| ()).map_err(|err| match err.kind {
         ErrorKind::PermissionDenied => err.message,
@@ -250,7 +255,16 @@ pub fn execute_at(socket: &Path, op: &Operation, mut progress: impl FnMut(&str))
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crowbar_ipc::frames::FramedStream;
+    use crowbar_ipc::root_helper::{
+        MAX_REQUEST_FRAME, OutputStream, PROTOCOL_VERSION, RootAct, RootReply, RootRequest,
+    };
+    use serde_json::{Value, json};
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::net::UnixListener;
     use std::path::PathBuf;
+    use std::thread::JoinHandle;
+    use std::time::{Duration, Instant};
 
     fn summarize(text: &str, installed: &InstalledSizes) -> Result<Preview, String> {
         software::summarize_dry_run(text, installed).map_err(|e| e.message)
@@ -258,8 +272,6 @@ mod tests {
 
     #[test]
     fn search_and_details_use_crowbar_actions_for_results_older_versions_empty_and_missing() {
-        use std::os::unix::fs::PermissionsExt;
-
         let dir = tempfile::Builder::new().prefix("cb-sw-tx-").tempdir().unwrap();
         let script = dir.path().join("fake-xbps-query.sh");
         fs::write(
@@ -534,68 +546,80 @@ esac
         );
     }
 
-    #[test]
-    fn execute_at_calls_root_helper_and_streams_output_without_terminal() {
-        use crowbar_ipc::frames::{self, FramedStream};
-        use crowbar_ipc::root_helper::{
-            MAX_REQUEST_FRAME, OutputStream, PROTOCOL_VERSION, RootAct, RootReply, RootRequest,
-        };
-        use std::os::unix::net::UnixListener;
-        use std::time::{Duration, Instant};
-
-        let sock = PathBuf::from("/tmp").join(format!("cb-sw-exec-{}.sock", std::process::id()));
-        let _ = fs::remove_file(&sock);
-        let listener = UnixListener::bind(&sock).unwrap();
-
-        let server = std::thread::spawn(move || {
+    fn answers_one_act(sock: &Path, act: &'static str, name: &'static str, says: &'static str) -> JoinHandle<()> {
+        let _ = fs::remove_file(sock);
+        let listener = UnixListener::bind(sock).unwrap();
+        std::thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
-            let deadline = Instant::now() + Duration::from_secs(3);
+            let deadline = Instant::now() + Duration::from_secs(20);
             let mut framed = FramedStream::from_stream(stream, MAX_REQUEST_FRAME);
-            let hello = framed.read_frame_bytes_before(deadline).unwrap();
-            assert!(frames::states_version(&hello, PROTOCOL_VERSION));
-            framed
-                .write_frame_before(&serde_json::json!({ "version": PROTOCOL_VERSION }), deadline)
-                .unwrap();
+            framed.handshake_before(PROTOCOL_VERSION, deadline).unwrap();
             let req: RootRequest = framed.read_frame_before(deadline).unwrap();
             assert_eq!(
                 req,
                 RootRequest::Act {
                     act: RootAct::Action {
                         thing: "software".into(),
-                        act: "install".into(),
-                        args: serde_json::json!({ "packages": ["tree"] }),
+                        act: act.into(),
+                        args: json!({ "packages": [name] }),
                     },
                     thread_id: None,
                 }
             );
-            framed
-                .write_frame_before(
-                    &RootReply::Output {
-                        stream: OutputStream::Stdout,
-                        text: "Unpacking tree...\n".into(),
-                    },
-                    deadline,
-                )
-                .unwrap();
-            framed
-                .write_frame_before(
-                    &RootReply::Ok {
-                        result: serde_json::json!({
-                            "action": "install",
-                            "packages": ["tree"],
-                            "exit_code": 0
-                        }),
-                    },
-                    deadline,
-                )
-                .unwrap();
-        });
+            let said = RootReply::Output {
+                stream: OutputStream::Stdout,
+                text: says.into(),
+            };
+            let result = json!({ "action": act, "packages": [name], "exit_code": 0 });
+            framed.write_frame_before(&said, deadline).unwrap();
+            framed.write_frame_before(&RootReply::Ok { result }, deadline).unwrap();
+        })
+    }
 
+    #[test]
+    fn execute_at_calls_root_helper_and_streams_output_without_terminal() {
+        let sock = PathBuf::from("/tmp").join(format!("cb-sw-exec-{}.sock", std::process::id()));
+        let server = answers_one_act(&sock, "install", "tree", "Unpacking tree...\n");
         let mut log = String::new();
         execute_at(&sock, &Operation::Install("tree".into()), |chunk| log.push_str(chunk)).unwrap();
         server.join().unwrap();
         let _ = fs::remove_file(&sock);
         assert_eq!(log, "Unpacking tree...\n");
+    }
+
+    const REMOVES_AT: &str = "SOFTWARE_REMOVES_NSS_AT";
+
+    #[test]
+    fn a_process_that_removes_nss() {
+        if let Some(sock) = std::env::var_os(REMOVES_AT) {
+            execute_at(Path::new(&sock), &Operation::Remove("nss".into()), |_| {}).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_package_removed_here_is_no_longer_noted_as_an_app_s() {
+        let dir = tempfile::Builder::new().prefix("cb-sw-rm-").tempdir().unwrap();
+        let apps = dir.path().join(".local/share/crowbaros/apps");
+        fs::create_dir_all(&apps).unwrap();
+        fs::write(apps.join(".packages.json"), r#"{"needy": ["nspr", "nss"]}"#).unwrap();
+        let query = dir.path().join("xbps-query");
+        fs::write(&query, "#!/bin/sh\necho 'ii nspr-4_1 Runtime'\n").unwrap();
+        fs::set_permissions(&query, fs::Permissions::from_mode(0o755)).unwrap();
+        let sock = dir.path().join("rh");
+        let server = answers_one_act(&sock, "remove", "nss", "Removing nss...\n");
+        let removed = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "transactions::tests::a_process_that_removes_nss"])
+            .env_clear()
+            .env("HOME", dir.path())
+            .env("PATH", format!("{}:/usr/bin:/bin", dir.path().display()))
+            .env("CROWBAR_XBPS_QUERY", &query)
+            .env(REMOVES_AT, &sock)
+            .status()
+            .unwrap();
+        assert!(removed.success());
+        server.join().unwrap();
+        let noted: Value = serde_json::from_slice(&fs::read(apps.join(".packages.json")).unwrap()).unwrap();
+        assert_eq!(noted, json!({ "needy": ["nspr"] }));
     }
 
     #[test]

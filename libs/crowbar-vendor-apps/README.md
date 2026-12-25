@@ -72,12 +72,15 @@ An app whose recipe has a `[[root.install]]` command is not planned: its
 command needs an ask that shows it.
 
 `PlannedUpdates::uses` says which of the packages an update could remove an
-installed app uses, so that they stay: those its recipe names, and those whose
-programs or libraries are named in a file of the app's folder, in what its
-install step made or inside its AppImage. An AppImage in DwarFS cannot be read.
+installed app uses, so that they stay: those its recipe or its record names, and
+those whose programs or libraries are named in a file of the app's folder, in what
+its install step made or inside its AppImage. So do those noted as installed for an
+app and those an install, an update or a removal under way has claimed. It holds the
+lock meanwhile, so no app is half in place. An AppImage in DwarFS cannot be read.
 For a recipe CrowbarOS ships, the packages it names are the answer. For a
 person's own, every package stays. An app whose record, recipe
-or files cannot be read is an error, and the caller then keeps every package.
+or files cannot be read is an error, as are a note and a claim that cannot, and the
+caller then keeps every package.
 
 The crate is a library alone: it has no program of its own.
 

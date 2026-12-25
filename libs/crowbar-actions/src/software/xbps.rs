@@ -5,6 +5,7 @@ use super::{
 };
 use crate::error::ActionError;
 use crate::root_helper;
+use crate::vendor_apps::VendorAppsPort;
 use crowbar_ipc::package_use::{PackageFiles, read_packages};
 use crowbar_ipc::root_helper::{OutputStream, RootAct, is_valid_xbps_package_name};
 use std::collections::{BTreeMap, HashMap};
@@ -36,9 +37,10 @@ pub(super) fn split_pkgver(id: &str) -> Result<(&str, &str), ActionError> {
 
 /// Reports whether `stderr` from an XBPS command carries an error diagnostic.
 pub fn has_xbps_stderr_error(stderr: &str) -> bool {
+    let is_there = |line: &str| line.starts_with("ERROR: Package ") && line.ends_with(" already installed.");
     stderr
         .lines()
-        .any(|line| line.starts_with("ERROR:") || line.contains("failed to fetch"))
+        .any(|line| line.starts_with("ERROR:") && !is_there(line) || line.contains("failed to fetch"))
 }
 
 fn xbps_unavailable_error(xbps_query: &Path, out: &Output, err: &str) -> ActionError {
@@ -424,20 +426,22 @@ pub fn install_at(
 }
 
 /// Removes the named Void packages, and no other, through Base's root helper
-/// behind Fulcrum's ask, streaming XBPS output chunks directly to `on_output`.
-pub fn remove(packages: &[String], on_output: impl FnMut(OutputStream, &str)) -> Result<SoftwareResult, ActionError> {
-    remove_at(&root_helper::default_socket_path(), packages, on_output)
-}
-
-/// Same as [`remove`] targeting an explicit root helper socket path.
+/// at `socket` behind Fulcrum's ask, streaming XBPS output chunks directly to
+/// `on_output`. Those that went then leave what `vendor_apps` has noted for
+/// its apps, however the act ended.
 pub fn remove_at(
     socket: &Path,
+    vendor_apps: &dyn VendorAppsPort,
     packages: &[String],
-    on_output: impl FnMut(OutputStream, &str),
+    mut on_output: impl FnMut(OutputStream, &str),
 ) -> Result<SoftwareResult, ActionError> {
     validate_packages(packages, "software remove")?;
-    let value = root_helper::run_acts_streaming(socket, &[RootAct::software_remove(packages)], on_output)?;
-    serde_json::from_value(value)
+    let act = RootAct::software_remove(packages);
+    let went = root_helper::run_acts_streaming(socket, &[act], &mut on_output);
+    if let Err(e) = vendor_apps.settle_packages() {
+        on_output(OutputStream::Stderr, &format!("crowbar: {e}\n"));
+    }
+    serde_json::from_value(went?)
         .map_err(|e| ActionError::corrupt_state(format!("Unreadable software remove result from root helper: {e}")))
 }
 

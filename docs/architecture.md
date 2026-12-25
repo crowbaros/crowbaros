@@ -924,8 +924,9 @@ that takes no other program's word for who is asking.
   driver or a plugin, always stays, and so does every package of a kernel that
   stays. What someone installs by name is marked as chosen, so it is never
   unused. The apps in the person's
-  home are the caller's to read, so the caller names the packages they use. It
-  can only add to what stays. Because an app's new release may use other
+  home are the caller's to read, so the caller names the packages they use, those
+  noted as installed for them and those an install under way needs. Where it cannot
+  read one of these it names every package. It can only add to what stays. Because an app's new release may use other
   packages, the clean-up waits for the caller to put the apps in place and say
   so. Then the root helper looks again and removes no more than the ask showed.
   Both sides tell a use the same way, by `crowbar_ipc::package_use`.

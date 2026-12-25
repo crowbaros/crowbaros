@@ -545,7 +545,8 @@ pub trait PlannedUpdates: Sync {
     /// Puts the release [`Self::fetch`] downloaded in place.
     fn put(&self, app: usize, on: OnProgress<'_>) -> Result<PutInPlace, ActionError>;
 
-    /// Those of `packages` that an installed app uses, as its files are now.
-    /// An app that cannot be read may use any of them, so it is an error.
+    /// Those of `packages` that an installed app uses, as its files are now,
+    /// that are noted as installed for an app, or that an install under way
+    /// needs. What cannot be read may name any of them, so it is an error.
     fn uses(&self, packages: &BTreeMap<String, PackageFiles>) -> Result<BTreeSet<String>, ActionError>;
 }
