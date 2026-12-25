@@ -244,9 +244,9 @@ def council_summary(text):
     assert "untrusted evidence" in text
     findings = {}
     for result in json.loads(text.splitlines()[-1]):
-        child = result["child"]
+        child = result.get("child")
         finding = result.get("answer") or result["state"]
-        findings.setdefault(finding, []).append(f"{child['thread']} turn {child['turn']}")
+        findings.setdefault(finding, []).append(f"{child['thread']} turn {child['turn']}" if child else "no thread")
     return "\n".join(f"{answer} ({', '.join(sources)})" for answer, sources in findings.items())
 
 

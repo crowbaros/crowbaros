@@ -2,7 +2,8 @@
 //! loopback. The tests of its switches are in `switches/real_client.rs`.
 
 use super::real_client::{
-    Model, PATIENCE, heard, only_loopback, ready_when, shares_a_message, start_script, three_levels,
+    Model, PATIENCE, an_order_under_a_delegate, heard, only_loopback, parts_in_order, ready_when, shares_a_message,
+    start_script, three_levels,
 };
 use super::real_opencode::{project, watching};
 use super::*;
@@ -188,6 +189,27 @@ fn real_claude_gives_work_down_three_levels_with_the_access_of_the_first() {
         assert_eq!(heard[level][2]["reply"] == "delegated", given, "{heard:?}");
     }
     assert_eq!(fs::read_to_string(work.join("made")).unwrap(), "ran\nran\nran\n");
+}
+
+#[test]
+#[ignore = "needs CROWBAR_CLAUDE, an installed Claude Code"]
+fn real_claude_as_a_delegate_gives_an_order_and_one_answer_goes_up() {
+    let dir = TempDir::new();
+    let work = project(&dir.0);
+    let calls = json!([
+        {"name":"Bash","arguments":{"command":"echo ran >> made","description":"Check it"}},
+        look_for_tools(),
+        {"name":"mcp__crowbar__delegate","arguments":parts_in_order("sonnet", "Make the calls.")}
+    ]);
+    let (_model, instance) = real_claude(&dir.0, &calls);
+    let lever = start_with_instances(&dir.0, vec![instance]);
+    let mut person = handshake(&lever.person);
+    ready(&mut person, &work);
+    let heard = an_order_under_a_delegate(&lever, &mut person, &work, "sonnet", "full-access", "Make the calls.");
+    for (index, heard) in heard.iter().enumerate() {
+        assert_eq!(heard[2]["reply"] == "delegated", index == 0, "{heard:?}");
+    }
+    assert_eq!(fs::read_to_string(work.join("made")).unwrap(), "ran\n".repeat(4));
 }
 
 #[test]

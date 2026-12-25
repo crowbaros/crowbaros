@@ -538,6 +538,8 @@ fn the_terminal_shows_each_level_and_says_what_goes_along_with_a_delegate() {
     ended(&mut peer, &parent, &first, "done");
 }
 
+const STARTS_WAITING_WORK: &str = "UPDATE OF state ON tasks WHEN OLD.state='starting' AND NEW.state='working'";
+
 fn in_order(key: &str, briefs: &[&str], after: &[&[u32]]) -> Value {
     let mut request = give(key, briefs);
     request["arguments"]["report"] = json!("group");
@@ -567,17 +569,14 @@ fn an_order_under_a_delegate_goes_on_after_a_restart_and_each_level_answers_once
     let dir = TempDir::new();
     std::fs::write(dir.0.join("sums-up"), "").unwrap();
     let (mut lever, mut peer, parent) = delegate_parent(&dir.0);
+    let db = rusqlite::Connection::open(lever.database()).unwrap();
+    crate::common::refuse_writes(&db, STARTS_WAITING_WORK);
     let order = in_order("order", &["part 1", "part 2", "part 3"], &[&[], &[], &[1, 2]]);
     plan(&dir.0, "order", json!({"calls":[order]}));
     let first = starts(&mut peer, &parent, "top", &["Follow plan order"]).remove(0);
     wait_until("the delegate to wait for its order", || {
         row(&mut peer, &parent, &first)["delegates"] == json!({"working":2,"starting":1,"awaited":true})
     });
-    let db = rusqlite::Connection::open(lever.database()).unwrap();
-    crate::common::refuse_writes(
-        &db,
-        "UPDATE OF state ON tasks WHEN OLD.state='starting' AND NEW.state='working'",
-    );
     for part in [2, 1] {
         work(&dir.0, part);
         wait_until("a part to end", || rows(&mut peer, &first)[part - 1]["state"] == "done");
@@ -669,4 +668,178 @@ fn orders_at_two_levels_share_the_places_of_the_branch_and_start_when_all_are_ta
     let guides = std::fs::read_to_string(dir.0.join("guides")).unwrap();
     let before: Vec<Value> = serde_json::from_str(guides.lines().last().unwrap()).unwrap();
     assert_eq!(before[0]["answer"], answer, "{guides}");
+}
+
+fn never_worked(dir: &Path, part: usize) {
+    assert!(!dir.join(format!("ready-{part}")).exists(), "part {part} started");
+}
+
+#[test]
+fn a_stop_at_any_level_ends_ready_work_below_it_and_nothing_starts_afterwards() {
+    for (stop, last) in [
+        ("parent", "stopped"),
+        ("delegate", "failed"),
+        ("cancel", "failed"),
+        ("everything", "stopped"),
+    ] {
+        let dir = TempDir::new();
+        let (lever, mut peer, parent) = delegate_parent(&dir.0);
+        let db = rusqlite::Connection::open(lever.database()).unwrap();
+        crate::common::refuse_writes(&db, STARTS_WAITING_WORK);
+        let order = in_order("order", &["part 1", "part 2"], &[&[], &[1]]);
+        plan(&dir.0, "first", json!({"calls":[order]}));
+        let mut request = in_order("top", &["Follow plan first", "part 3"], &[&[], &[1]])["arguments"].clone();
+        request["op"] = json!("delegate");
+        request["thread"] = json!(parent);
+        request["turn"] = json!(1);
+        let receipt = call(&mut peer, request);
+        let first = receipt["tasks"][0]["child"].as_str().unwrap().to_owned();
+        work(&dir.0, 1);
+        wait_until("only ready work to be left", || {
+            row(&mut peer, &parent, &first)["delegates"] == json!({"working":0,"starting":1,"awaited":true})
+        });
+        let request = match stop {
+            "parent" => json!({"op":"stop","thread":parent}),
+            "delegate" => json!({"op":"stop","thread":first}),
+            "everything" => json!({"op":"stop-all"}),
+            _ => {
+                let cancel = json!({"name":"cancel_task","arguments":{"task":receipt["tasks"][0]["task"]}});
+                let turn = send_calls(&dir.0, &mut peer, &parent, json!([cancel]));
+                let reply = tool_results(&mut peer, &parent, turn);
+                assert_eq!(reply["replies"][0]["reply"], "ok", "{reply}");
+                json!({"op":"tasks","thread":parent})
+            }
+        };
+        let reply = call(&mut peer, request);
+        assert_ne!(reply["reply"], "error", "{stop} {reply}");
+        ended(&mut peer, &parent, &first, "stopped");
+        wait_until("the work that waited to end", || {
+            rows(&mut peer, &parent)[1]["ended"].is_number()
+        });
+        db.execute_batch("DROP TRIGGER refused").unwrap();
+        let (below, above) = (rows(&mut peer, &first), rows(&mut peer, &parent));
+        assert_eq!(
+            (&below[1]["state"], &above[1]["state"]),
+            (&json!("stopped"), &json!(last)),
+            "{stop} {below:?} {above:?}"
+        );
+        if last == "failed" {
+            let reason = "This task waited for “Follow plan first”, which was stopped.";
+            assert_eq!(above[1]["error"], reason, "{stop}");
+        }
+        let next = call(&mut peer, json!({"op":"send","thread":parent,"text":"Go on"}));
+        assert_ne!(next["reply"], "error", "{next}");
+        wait_until("the parent to go on", || {
+            turns(&mut peer, &parent)
+                .iter()
+                .any(|turn| turn["message"] == "Go on" && turn["state"] == "done")
+        });
+        for part in [2, 3] {
+            never_worked(&dir.0, part);
+        }
+        assert_eq!(turns(&mut peer, &first).len(), 1, "{stop}");
+    }
+}
+
+#[test]
+fn an_order_under_a_delegate_that_crashed_waits_for_a_decision_that_the_terminal_names() {
+    let dir = TempDir::new();
+    std::fs::write(dir.0.join("sums-up"), "").unwrap();
+    let (lever, mut peer, parent) = delegate_parent(&dir.0);
+    let order = in_order("order", &["part 1", "part 2"], &[&[], &[1]]);
+    plan(&dir.0, "crash", json!({"calls":[order],"then":"leave"}));
+    let first = starts(&mut peer, &parent, "crash", &["Follow plan crash"]).remove(0);
+    ended(&mut peer, &parent, &first, "interrupted");
+    work(&dir.0, 1);
+    wait_until("the order to need the person", || {
+        rows(&mut peer, &first)[1]["needs"] == "decision"
+    });
+    let terminal = promotion::terminal(&dir.0, &lever);
+    let (ok, listed) = terminal(&["tasks", &first], "");
+    let says = "waiting to start · Ready to start. Decide about this thread’s unfinished task or this group to go on.";
+    assert!(ok && listed.contains(says), "{listed}");
+    let rows_held = rows(&mut peer, &first);
+    for row in &rows_held {
+        assert_eq!(row["recovery"]["state"], "held", "{rows_held:?}");
+    }
+    let threads = call(&mut peer, json!({"op":"list"}))["threads"].clone();
+    let asks = |thread: &str| {
+        let threads = threads.as_array().unwrap();
+        threads.iter().find(|row| row["thread"] == thread).unwrap()["waiting"] == true
+    };
+    assert!(asks(&first), "{threads}");
+    never_worked(&dir.0, 2);
+    return_results(&mut peer, &first);
+    let answer = answered(&mut peer, &first, 2);
+    assert!(answer.starts_with("Finding 1 ("), "{answer}");
+    let never = rows(&mut peer, &first)[1].clone();
+    assert!(
+        never["ended"].is_number() && never.get("child").is_none() && never.get("needs").is_none(),
+        "{never}"
+    );
+    never_worked(&dir.0, 2);
+}
+
+#[test]
+fn a_delegate_that_only_reads_gives_reading_in_order_and_answers_with_all_of_it() {
+    let dir = TempDir::new();
+    std::fs::write(dir.0.join("sums-up"), "").unwrap();
+    let (_lever, mut peer, parent) = delegate_parent(&dir.0);
+    let mut order = in_order("order", &["part 1", "part 2"], &[&[], &[1]]);
+    for assignment in order["arguments"]["assignments"].as_array_mut().unwrap() {
+        assignment.as_object_mut().unwrap().remove("access");
+    }
+    std::fs::write(dir.0.join("tool-calls"), json!([order]).to_string()).unwrap();
+    let receipt = call(&mut peer, limited_task(&parent, "read", "Use the review tools"));
+    let reader = receipt["tasks"][0]["child"].as_str().unwrap().to_owned();
+    wait_until("the reader to wait for its order", || {
+        row(&mut peer, &parent, &reader)["delegates"] == json!({"working":1,"starting":1,"awaited":true})
+    });
+    let given = rows(&mut peer, &reader);
+    assert_eq!(
+        (&given[1]["access"], &given[1]["mode"]),
+        (&json!("commands"), &json!("read-only+never"))
+    );
+    for part in [1, 2] {
+        work(&dir.0, part);
+    }
+    let answer = answered(&mut peer, &reader, 2);
+    let children: Vec<_> = rows(&mut peer, &reader)
+        .iter()
+        .map(|row| row["child"]["thread"].as_str().unwrap().to_owned())
+        .collect();
+    let [one, two] = [0, 1].map(|n| format!("Finding {} ({} turn 1)", n + 1, children[n]));
+    assert_eq!(answer, format!("{one}\n{two}"));
+    ended(&mut peer, &parent, &reader, "done");
+    assert_eq!(resume(&mut peer, &children[1])["mode"], "read-only+never");
+}
+
+#[test]
+fn an_independent_delegate_takes_its_order_along_and_a_stop_above_leaves_it() {
+    let dir = TempDir::new();
+    std::fs::write(dir.0.join("sums-up"), "").unwrap();
+    let (_lever, mut peer, parent) = delegate_parent(&dir.0);
+    let order = in_order("order", &["part 1", "part 2"], &[&[], &[1]]);
+    plan(&dir.0, "order", json!({"calls":[order]}));
+    let first = starts(&mut peer, &parent, "top", &["Follow plan order"]).remove(0);
+    wait_until("the order to be given", || rows(&mut peer, &first).len() == 2);
+    let task = row(&mut peer, &parent, &first)["id"].clone();
+    let reply = call(&mut peer, json!({"op":"promote","thread":first,"task":task}));
+    assert_eq!(reply["reply"], "ok", "{reply}");
+    for (thread, active) in [(&parent, 0), (&first, 2)] {
+        let capacity = call(&mut peer, json!({"op":"delegate-targets","thread":thread}))["capacity"].clone();
+        assert_eq!(
+            (&capacity["active"], &capacity["branch"]["active"], &capacity["level"]),
+            (&json!(active), &json!(active), &json!(0))
+        );
+    }
+    assert_eq!(call(&mut peer, json!({"op":"stop","thread":parent}))["reply"], "ok");
+    for part in [1, 2] {
+        work(&dir.0, part);
+    }
+    let answer = answered(&mut peer, &first, 2);
+    assert!(
+        answer.starts_with("Finding 1 (") && answer.contains("\nFinding 2 ("),
+        "{answer}"
+    );
 }

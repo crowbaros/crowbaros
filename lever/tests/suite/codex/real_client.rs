@@ -390,14 +390,14 @@ fn real_codex_in_side_asks_before_it_tells_its_parent_when_the_parent_would_ask(
     a_side_does_what_the_person_asks(CODE_MODE, "workspace-write");
 }
 
-pub(super) fn three_levels(
+fn gives_work_that_comes_back(
     lever: &RunningLever,
     person: &mut UnixStream,
     cwd: &Path,
     model: &str,
     mode: &str,
     brief: &str,
-) -> Vec<Vec<Value>> {
+) -> (String, String) {
     let sent = call(
         person,
         json!({"op":"send","cwd":cwd,"instance":"real","model":model,"mode":mode,"text":"Plan the change"}),
@@ -417,6 +417,77 @@ pub(super) fn three_levels(
     assert_eq!(receipt["reply"], "delegated", "{receipt}");
     let ended = task_ended(&mut watcher, &receipt);
     assert_eq!((&ended["state"], &ended["child"]["turn"]), (&json!("done"), &json!(2)));
+    let child = ended["child"]["thread"].as_str().unwrap().to_owned();
+    (parent, child)
+}
+
+pub(super) fn parts_in_order(model: &str, brief: &str) -> Value {
+    let part = |name: &str, after: &[u32]| {
+        json!({"instance":"real","model":model,"effort":"high","brief":brief,"purpose":name,"access":"parent",
+            "after":after})
+    };
+    json!({"key":"order","report":"group","assignments":[
+        part("Check the API", &[]), part("Check the tests", &[]), part("Write the summary", &[1, 2])]})
+}
+
+pub(super) fn an_order_under_a_delegate(
+    lever: &RunningLever,
+    person: &mut UnixStream,
+    cwd: &Path,
+    model: &str,
+    mode: &str,
+    brief: &str,
+) -> Vec<Vec<Value>> {
+    let limits = json!({"op":"set-delegation","expected":{},"delegation":{"levels":2,"active":4}});
+    assert_eq!(call(person, limits)["reply"], "ok");
+    let (parent, child) = gives_work_that_comes_back(lever, person, cwd, model, mode, brief);
+    let given = call(person, json!({"op":"tasks","thread":child}))["tasks"].clone();
+    let given = given.as_array().unwrap();
+    let parts: Vec<_> = given
+        .iter()
+        .map(|part| {
+            assert_eq!(
+                (&part["state"], &part["mode"]),
+                (&json!("done"), &json!(mode)),
+                "{given:?}"
+            );
+            part["child"]["thread"].as_str().unwrap()
+        })
+        .collect();
+    assert_eq!(parts.len(), 3, "{given:?}");
+    let opened = |person: &mut UnixStream, part: usize| resume(person, parts[part])["turns"][0].clone();
+    let last = opened(person, 2)["started"].as_i64().unwrap();
+    for part in [0, 1] {
+        assert!(opened(person, part)["ended"].as_i64().unwrap() <= last, "{given:?}");
+    }
+    let reported = |person: &mut UnixStream, thread: &str| -> Vec<String> {
+        let report = resume(person, thread)["turns"][1]["message"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let results: Vec<Value> = serde_json::from_str(report.lines().last().unwrap()).unwrap();
+        let thread = |result: &Value| result["child"]["thread"].as_str().unwrap().to_owned();
+        results.iter().map(thread).collect()
+    };
+    assert_eq!(reported(person, &child), parts);
+    let mut heard_by = vec![heard(person, &child)];
+    heard_by.extend(parts.iter().map(|part| heard(person, part)));
+    wait_within(PATIENCE, "the parent to get the result", || {
+        resume(person, &parent)["turns"][1]["state"] == "done"
+    });
+    assert_eq!(reported(person, &parent), [child]);
+    heard_by
+}
+
+pub(super) fn three_levels(
+    lever: &RunningLever,
+    person: &mut UnixStream,
+    cwd: &Path,
+    model: &str,
+    mode: &str,
+    brief: &str,
+) -> Vec<Vec<Value>> {
+    let (parent, first) = gives_work_that_comes_back(lever, person, cwd, model, mode, brief);
     let mut above = parent.clone();
     let mut heard_by = Vec::new();
     for turns in [2, 2, 1] {
@@ -427,6 +498,9 @@ pub(super) fn three_levels(
             (&json!("done"), &json!("parent"))
         );
         let child = given[0]["child"]["thread"].as_str().unwrap().to_owned();
+        if above == parent {
+            assert_eq!(child, first);
+        }
         let record = resume(person, &child);
         assert_eq!(record["mode"], mode, "{record}");
         assert_eq!(record["turns"].as_array().unwrap().len(), turns, "{record}");
@@ -595,6 +669,29 @@ fn real_codex_gives_work_down_three_levels_with_the_access_of_the_first() {
             }
         }
         assert_eq!(fs::read_to_string(outside.0.join("made")).unwrap(), "ran\nran\nran\n");
+    }
+}
+
+#[test]
+#[ignore = "needs CROWBAR_CODEX, a Codex release Lever accepts"]
+fn real_codex_as_a_delegate_gives_an_order_and_one_answer_goes_up() {
+    for model in [PLAIN_CALLS, CODE_MODE] {
+        let dir = TempDir::new();
+        let outside = Outside::new(model);
+        let write = format!("echo ran >> {}/made", outside.0.display());
+        let calls = json!([
+            {"name":"exec_command","native":true,"delegate":true,"arguments":{"cmd":write,"shell":"/bin/bash"}},
+            {"name":"delegate","delegate":true,"arguments":parts_in_order(model, "Give the rest on.")}
+        ]);
+        let (_model, instance) = real_codex(&dir.0, model, &calls);
+        let lever = start_with_instances(&dir.0, vec![instance]);
+        let mut person = handshake(&lever.person);
+        ready(&mut person, &dir.0);
+        let heard = an_order_under_a_delegate(&lever, &mut person, &dir.0, model, "unrestricted", "Give the rest on.");
+        for (index, heard) in heard.iter().enumerate() {
+            assert_eq!(heard[1]["reply"] == "delegated", index == 0, "{heard:?}");
+        }
+        assert_eq!(fs::read_to_string(outside.0.join("made")).unwrap(), "ran\n".repeat(4));
     }
 }
 
