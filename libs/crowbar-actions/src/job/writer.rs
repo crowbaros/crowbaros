@@ -96,6 +96,7 @@ impl Held {
             result: None,
             seen: false,
             update: new.update,
+            app: None,
         };
         let log = self.jobs.path(kind.log());
         crowbar_fs::write_private_atomic(&log, b"")

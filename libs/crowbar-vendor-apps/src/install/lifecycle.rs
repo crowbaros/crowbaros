@@ -499,6 +499,11 @@ pub(crate) fn remove_app(
         acts.push(command.to_root_act(None).map_err(ActionError::corrupt_state)?);
     }
     acts.extend(packages.chunks(MAX_PACKAGES_PER_ACT).map(RootAct::software_remove));
+    if expected.root_remove.is_empty()
+        && let Some(first) = packages.chunks(MAX_PACKAGES_PER_ACT).next()
+    {
+        out.packages(first, first);
+    }
     let ran = run_root_acts(root_helper_socket, "root removal", &acts, StepName::Remove, || {}, out);
     if !going.is_empty()
         && let Err(e) = packages::settle(cx, &[name])

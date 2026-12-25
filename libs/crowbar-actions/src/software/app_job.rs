@@ -11,8 +11,8 @@ use super::updates::{ReadyUpdates, UpdateResult, updated_since};
 use super::{installed_versions, pending_install, validate_packages};
 use crate::error::ActionError;
 use crate::job::{
-    self, AppOutcome, AppResult, Job, JobKind, JobRequest, JobState, Jobs, NewJob, Progress, Started, Step, StepName,
-    StepState, Tether, Tie, Writer, now,
+    self, AppNotes, AppOutcome, AppResult, Job, JobKind, JobRequest, JobState, Jobs, NewJob, Progress, Started, Step,
+    StepName, StepState, Tether, Tie, Writer, now,
 };
 use crate::root_helper;
 use crate::vendor_apps::{VendorAppUpdateItem, VendorAppsInstallArgs, VendorAppsPort, VendorAppsRemoveArgs};
@@ -37,43 +37,49 @@ pub fn start(request: &JobRequest) -> Result<String, ActionError> {
 
 /// Calls off the job `id` as [`Jobs::cancel`] does. When the person's yes came
 /// in the same moment this is refused, and names the Void packages that the
-/// root helper still installs or removes.
+/// root helper still installs or removes. A package newly noted for the app
+/// tells of a yes that the job had no time to note.
 pub fn cancel(jobs: &Jobs, vendor_apps: &dyn VendorAppsPort, id: &str) -> Result<(), ActionError> {
     let read = || {
         let last = jobs.read::<AppResult>(JobKind::App).ok().flatten();
         last.filter(|(job, _)| job.id == id)
     };
-    let noted = |job: &Job<AppResult>| match &job.request {
-        JobRequest::Install { name, .. } | JobRequest::Update { name } => vendor_apps.packages_added(name),
-        _ => Vec::new(),
-    };
-    let before = read().filter(|(_, state)| state.is_under_way());
-    let before = before.map(|(job, _)| noted(&job));
+    let was_under_way = read().is_some_and(|(_, state)| state.is_under_way());
     let called_off = jobs.cancel(id);
-    let Some((before, (job, state))) = before.zip(read()) else {
+    let Some((job, state)) = read().filter(|_| was_under_way) else {
         return called_off;
     };
-    let added: Vec<String> = noted(&job).into_iter().filter(|name| !before.contains(name)).collect();
     match state {
         JobState::Interrupted => {}
-        JobState::Cancelled if !added.is_empty() => {
+        JobState::Cancelled if noted_a_package(&job, vendor_apps) => {
             if let Err(e) = jobs.amend(JobKind::App, id, |job: &mut Job<AppResult>| job.can_stop = false) {
                 eprintln!("crowbar: {e}");
             }
         }
         _ => return called_off,
     }
-    Err(had_begun(&job, &added))
+    Err(had_begun(&job))
 }
 
-fn had_begun(job: &Job<AppResult>, added: &[String]) -> ActionError {
+fn noted_a_package(job: &Job<AppResult>, vendor_apps: &dyn VendorAppsPort) -> bool {
+    let (JobRequest::Install { name, .. } | JobRequest::Update { name }, Some(asked)) = (&job.request, &job.app) else {
+        return false;
+    };
+    let is_new = |name: &String| asked.packages.contains(name) && !asked.noted.contains(name);
+    vendor_apps.packages_added(name).iter().any(is_new)
+}
+
+fn had_begun(job: &Job<AppResult>) -> ActionError {
     if job.step(StepName::Ask).map(|ask| ask.state) == Some(StepState::Skipped) {
         return ActionError::conflict("It had already begun, and was cut short.");
     }
-    let (does, packages) = match &job.request {
-        JobRequest::InstallPackages { packages } => ("installs", &packages[..]),
-        JobRequest::RemovePackages { packages } => ("removes", &packages[..]),
-        _ => ("installs", added),
+    let packages = match &job.request {
+        JobRequest::InstallPackages { packages } | JobRequest::RemovePackages { packages } => &packages[..],
+        _ => job.app.as_ref().map_or(&[][..], |asked| &asked.packages),
+    };
+    let does = match &job.request {
+        JobRequest::Remove { .. } | JobRequest::RemovePackages { .. } => "removes",
+        _ => "installs",
     };
     let mut error = job::had_begun(None);
     if !packages.is_empty() {
@@ -286,6 +292,13 @@ impl Teller<'_> {
                 if let Some(total) = total {
                     self.writer.progress(StepName::Download, done, total, None);
                 }
+            }
+            Progress::Packages { packages, noted } => {
+                let asked = AppNotes {
+                    packages: packages.to_vec(),
+                    noted: noted.to_vec(),
+                };
+                self.writer.keep(|job| job.app = Some(asked));
             }
         }
     }

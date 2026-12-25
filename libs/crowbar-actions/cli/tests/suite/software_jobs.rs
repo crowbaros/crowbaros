@@ -336,11 +336,21 @@ fn a_process_that_cancels_a_job() {
 }
 
 fn cancel_as_the_yes_comes(machine: &Machine, request: &JobRequest, left: impl FnOnce()) -> (String, JobState) {
+    cancel_between(machine, request, || (), left)
+}
+
+fn cancel_between(
+    machine: &Machine,
+    request: &JobRequest,
+    left_before: impl FnOnce(),
+    left: impl FnOnce(),
+) -> (String, JobState) {
     let (asked, answer) = answers(machine);
     let mut child = start(machine, request);
     asked.recv_timeout(SOON).unwrap();
     let process = Pid::from_child(&child);
     kill_process(process, Signal::STOP).unwrap();
+    left_before();
     let canceller = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "software_jobs::a_process_that_cancels_a_job", "--nocapture"])
         .env_clear()
@@ -368,6 +378,18 @@ fn cancel_as_the_yes_comes(machine: &Machine, request: &JobRequest, left: impl F
     (said.unwrap_or_else(|| panic!("{out}")).to_string(), job(machine).1)
 }
 
+fn write_that_it_has_begun(machine: &Machine, ask: &str) {
+    let file = jobs(machine).folder().join("app.json");
+    let mut kept: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    kept["can_stop"] = json!(false);
+    for step in kept["steps"].as_array_mut().unwrap() {
+        if step["step"] == "ask" {
+            step["state"] = json!(ask);
+        }
+    }
+    fs::write(&file, kept.to_string()).unwrap();
+}
+
 #[test]
 fn a_cancel_that_crosses_the_yes_says_so_and_names_the_packages_of_the_step_under_way() {
     let machine = needy(false);
@@ -377,17 +399,7 @@ fn a_cancel_that_crosses_the_yes_says_so_and_names_the_packages_of_the_step_unde
         fs::create_dir_all(app_file(&machine, "")).unwrap();
         fs::write(app_file(&machine, ".packages.json"), names.to_string()).unwrap();
     };
-    let begins = |ask: &str| {
-        let file = jobs(&machine).folder().join("app.json");
-        let mut kept: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
-        kept["can_stop"] = json!(false);
-        for step in kept["steps"].as_array_mut().unwrap() {
-            if step["step"] == "ask" {
-                step["state"] = json!(ask);
-            }
-        }
-        fs::write(&file, kept.to_string()).unwrap();
-    };
+    let begins = |ask: &str| write_that_it_has_begun(&machine, ask);
     let cancelled = ("called off".to_string(), JobState::Cancelled);
     let begun = |more: &str| {
         let step = "It had already begun. The step under way is still finished, and nothing after it.";
@@ -395,25 +407,32 @@ fn a_cancel_that_crosses_the_yes_says_so_and_names_the_packages_of_the_step_unde
     };
 
     assert_eq!(cancel_as_the_yes_comes(&machine, &app, || ()), cancelled);
-    assert_eq!(cancel_as_the_yes_comes(&machine, &app, || begins("done")), begun(""));
     let both = json!({"needy": ["nspr", "nss"]});
-    assert_eq!(
-        cancel_as_the_yes_comes(&machine, &app, || {
-            note(both.clone());
-            begins("done");
-        }),
-        begun(" That step installs these Void packages: nspr, nss.")
-    );
+    let installs = begun(" That step installs these Void packages: nss, nspr.");
+    for noted_before in [json!({}), json!({"needy": ["nspr"]})] {
+        for with_the_step in [false, true] {
+            note(noted_before.clone());
+            let left = || {
+                note(both.clone());
+                if with_the_step {
+                    begins("done");
+                }
+            };
+            assert_eq!(cancel_as_the_yes_comes(&machine, &app, left), installs);
+        }
+        note(noted_before);
+        assert_eq!(
+            cancel_between(&machine, &app, || note(both.clone()), || ()),
+            installs,
+            "a note from before the cancel tells of the yes too"
+        );
+    }
     assert_eq!(
         cancel_as_the_yes_comes(&machine, &app, || ()),
         cancelled,
         "what an earlier install noted tells nothing of this one"
     );
-    note(json!({}));
-    assert_eq!(
-        cancel_as_the_yes_comes(&machine, &app, || note(both)),
-        begun(" That step installs these Void packages: nspr, nss.")
-    );
+    assert_eq!(cancel_as_the_yes_comes(&machine, &app, || begins("done")), installs);
     assert_eq!(
         cancel_as_the_yes_comes(&machine, &app, || begins("skipped")),
         ("It had already begun, and was cut short.".into(), JobState::Interrupted)
@@ -429,18 +448,64 @@ fn a_cancel_that_crosses_the_yes_says_so_and_names_the_packages_of_the_step_unde
     }
 }
 
+fn installed_with_what_it_needs(more: &str) -> Machine {
+    let machine = needy(false);
+    machine.recipe("needy", &format!("{NEEDS_TWO}{more}"));
+    let (child, answer) = ask_for_what_needy_needs(&machine, false);
+    machine.installed("ii mesa-2_1 Drawing\nii nss-3_1 Keys\nii nspr-4_1 Runtime\n");
+    answer.send(done()).unwrap();
+    assert_eq!(finish(&machine, child).outcome, AppOutcome::Done);
+    machine
+}
+
+#[test]
+fn a_cancel_that_crosses_the_yes_of_a_removal_names_the_packages_its_first_step_takes() {
+    let remove = JobRequest::Remove {
+        name: "needy".into(),
+        trash: false,
+    };
+    let command = "\n[[root.remove]]\nargv = [\"/usr/bin/true\"]\ncwd = \"/\"\n";
+    for (more, names) in [
+        ("", " That step removes these Void packages: nspr, nss."),
+        (command, ""),
+    ] {
+        let machine = installed_with_what_it_needs(more);
+        let begins = || write_that_it_has_begun(&machine, "done");
+        let (said, state) = cancel_as_the_yes_comes(&machine, &remove, begins);
+        assert_eq!(state, JobState::Interrupted);
+        assert_eq!(
+            said,
+            format!("It had already begun. The step under way is still finished, and nothing after it.{names}")
+        );
+        assert_eq!(machine.version("needy"), "needy 2.0");
+        let (said, state) = cancel_as_the_yes_comes(&machine, &remove, || ());
+        assert_eq!((said.as_str(), state), ("called off", JobState::Cancelled));
+    }
+}
+
 #[test]
 fn a_job_that_says_it_has_begun_has_noted_the_packages_it_adds() {
-    let machine = needy(false);
-    let (child, answer) = ask_for_what_needy_needs(&machine, false);
-    answer.send(vec![RootReply::Running]).unwrap();
-    let until = Instant::now() + SOON;
-    while job(&machine).0.can_stop {
-        assert!(Instant::now() < until, "it never begins");
+    for updates_everything in [false, true] {
+        let machine = needy(updates_everything);
+        let (mut child, answer) = ask_for_what_needy_needs(&machine, updates_everything);
+        let kind = if updates_everything {
+            JobKind::Update
+        } else {
+            JobKind::App
+        };
+        answer.send(vec![RootReply::Running]).unwrap();
+        let until = Instant::now() + SOON;
+        while jobs(&machine).read::<Value>(kind).unwrap().unwrap().0.can_stop {
+            assert!(Instant::now() < until, "it never begins");
+        }
+        assert_eq!(
+            added(&machine),
+            json!({"needy": ["nspr", "nss"]}),
+            "{updates_everything}"
+        );
+        child.kill().unwrap();
+        child.wait().unwrap();
     }
-    assert_eq!(added(&machine), json!({"needy": ["nspr", "nss"]}));
-    answer.send(done()).unwrap();
-    finish(&machine, child);
 }
 
 #[test]

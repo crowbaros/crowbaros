@@ -272,7 +272,7 @@ impl Teller<'_> {
                     fetch.done = done;
                     fetch.total = total.unwrap_or(fetch.total).max(done);
                 }),
-                Progress::Step(_) => {}
+                Progress::Step(_) | Progress::Packages { .. } => {}
             },
             &|| !lock(downloads).apps.contains_key(&app),
         );
@@ -683,11 +683,12 @@ impl Update<'_> {
                     }
                 };
             }
-            let is_the_yes = matches!(reply, RootReply::Running);
-            self.root_says(reply, &mut told, downloads, go, apps);
-            if is_the_yes && let Err(e) = apps.planned.note_packages() {
+            if matches!(reply, RootReply::Running)
+                && let Err(e) = apps.planned.note_packages()
+            {
                 self.tell.say(OutputStream::Stderr, &format!("{e}\n"));
             }
+            self.root_says(reply, &mut told, downloads, go, apps);
             self.hand_on(on_output);
             None
         });

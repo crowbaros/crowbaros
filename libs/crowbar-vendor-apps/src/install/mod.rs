@@ -326,6 +326,11 @@ pub(super) fn run_unmet_root_acts(
             out.err_line(&format!("crowbar vendor-apps: {e}"));
         }
     };
+    if !missing.is_empty() {
+        let noted = cx.home.added_packages().remove(&found.name).unwrap_or_default();
+        let noted: Vec<String> = missing.iter().filter(|name| noted.contains(*name)).cloned().collect();
+        out.packages(&missing, &noted);
+    }
     let ran = run_root_acts(root_helper_socket, "root", &acts, StepName::Install, note, out);
     if missing.is_empty() {
         return ran.map(|acts| AsRoot {

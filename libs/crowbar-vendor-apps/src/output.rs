@@ -27,6 +27,10 @@ impl Output<'_> {
         self.report(Progress::Bytes { done, total });
     }
 
+    pub(crate) fn packages(&self, packages: &[String], noted: &[String]) {
+        self.report(Progress::Packages { packages, noted });
+    }
+
     pub(crate) fn out_line(&self, line: &str) {
         self.chunk(OutputStream::Stdout, &format!("{line}\n"));
     }

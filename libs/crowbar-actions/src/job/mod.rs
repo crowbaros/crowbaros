@@ -168,6 +168,18 @@ pub struct Job<R> {
     pub seen: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub update: Option<UpdateNotes>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<AppNotes>,
+}
+
+/// What only a job for one vendor app knows of itself, once it is about to ask.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppNotes {
+    /// The Void packages that the first act behind its ask installs or removes.
+    pub packages: Vec<String>,
+    /// Those of them that were noted for the app before the ask.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub noted: Vec<String>,
 }
 
 /// What only an update knows of itself while it runs.
@@ -222,6 +234,12 @@ pub enum Progress<'a> {
     Step(StepName),
     /// How much of a download is here.
     Bytes { done: u64, total: Option<u64> },
+    /// The Void packages that the first act behind the next ask installs or
+    /// removes, and those of them that are noted for the app already.
+    Packages {
+        packages: &'a [String],
+        noted: &'a [String],
+    },
 }
 
 /// Where a change reports its [`Progress`], from any thread.

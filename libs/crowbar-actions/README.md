@@ -1398,8 +1398,8 @@ home.
 - A yes can come so late that the job ends before it notes it. `updates::cancel`,
   which Packages uses, and a thread's call that runs out of time then look for a
   snapshot made since the update began. If there is one, they say that the
-  update had begun, and its state becomes `interrupted`. An update without a
-  snapshot leaves nothing to look for, and a job that ends another way in that
+  update had begun, and its state becomes `interrupted`. For an update without
+  a snapshot nothing is looked for, and a job that ends another way in that
   moment, as with Ctrl+C, has nobody to look: both read `cancelled`, though the
   first step is still finished.
 - The job and its starter speak over two pipes. The job says
@@ -1423,10 +1423,15 @@ The steps of each request, in order:
 
 `app_job::cancel` calls one off. When the person's yes came in the same moment, it
 says that the job had begun and names the Void packages that the root helper still
-installs or removes. An app's packages are noted before its job says that it has
-begun, so a new note tells of a yes that the job had no time to write. For packages
-installed or removed by name nothing tells of such a yes, and the job reads
-`cancelled`.
+installs or removes. For an app, `app.packages` in the job's file has them from
+before the ask, unless the first act is a command of its recipe: the root helper
+then takes no package. `app.noted` has those of them that were
+[noted for the app](recipes/README.md#packages-installed-for-an-app) by then. An
+app's packages are noted before its job says that it has begun, so one that is newly
+noted tells of a yes that the job had no time to write. Nothing tells of such a yes
+where no package is newly noted, as with packages installed or removed by name, an
+app's removal, and an install that adds none or whose packages an earlier one had
+noted. The job then reads `cancelled`, though the first step is still finished.
 
 A step with nothing to do is `skipped`. `AppResult` says whether it is `done`,
 was `refused` at the ask or `failed`, with the error. When it ends, the list of
