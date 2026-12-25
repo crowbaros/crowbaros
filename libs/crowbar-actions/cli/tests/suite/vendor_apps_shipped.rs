@@ -14,10 +14,11 @@ const VSCODE: &str = include_str!("../../../recipes/vscode.toml");
 const INDICATORS: [&str; 2] = ["libayatana-appindicator", "libayatana-indicator"];
 
 fn ship(person: &Person, name: &str, recipe: &str, changes: &[(&str, &str)]) {
-    let mut text = recipe.replace(
-        "x86_64 = \"amd64\"",
-        &format!("{} = \"{}\"", std::env::consts::ARCH, architecture()),
-    );
+    let here = format!("{} = \"{}\"", std::env::consts::ARCH, architecture());
+    let mut text = recipe.to_string();
+    if !text.contains(&here) {
+        text = text.replace("x86_64 = \"amd64\"", &here);
+    }
     for (from, to) in changes {
         assert!(text.contains(from), "{from}");
         text = text.replace(from, to);
