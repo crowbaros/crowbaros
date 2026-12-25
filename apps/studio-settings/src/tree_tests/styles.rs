@@ -377,3 +377,23 @@ fn the_sample_stays_whole_once_the_tabs_of_a_short_window_have_scrolled_away(cx:
         );
     }
 }
+
+#[gpui::test]
+fn an_open_list_of_fonts_leaves_the_sample_in_view_in_a_small_window(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&root);
+    super::typography::Shop::default().open(cx);
+    cx.update(crate::bind_settings_keys);
+    let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 760., 560.);
+    keypress(cx, "ctrl-shift-t");
+    reach(cx, "Monospace font: ");
+    keypress(cx, "enter");
+    focused(cx, Role::TextInput, "Search monospace fonts");
+    let sample = cx.debug_bounds("Desktop sample").unwrap();
+    let view = cx.read(|cx| view.read(cx).pages.appearance.scroll.bounds());
+    assert!(
+        sample.top() >= view.top() && sample.bottom() <= view.bottom(),
+        "{sample:?} in {view:?}"
+    );
+}

@@ -83,7 +83,7 @@ fn strip_height(p: Palette) -> f32 {
 
 fn sticky_height(p: Palette, picking: bool, window: &Window) -> f32 {
     let strip = strip_height(p) + 16.;
-    let choices = f32::from(p.grow(if picking { 330. } else { 200. }));
+    let choices = f32::from(p.grow(if picking { 290. } else { 200. }));
     if beside(p, window) || room(p, window) < (strip + choices).max(ROOM_FOR_STICKY) {
         0.
     } else {

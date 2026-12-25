@@ -259,11 +259,11 @@ impl Controls {
         let button = self.acts.get(&pack.id).map(|focus| {
             if progress.is_some() {
                 act_button(pack, focus, "Cancel", tools, move |this, cx| {
-                    packs::cancel(this, pack, cx)
+                    packs::cancel(this, pack, cx);
                 })
             } else {
                 act_button(pack, focus, "Install", tools, move |this, cx| {
-                    packs::install(this, pack, cx)
+                    packs::install(this, pack, cx);
                 })
             }
         });
