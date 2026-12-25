@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::io;
+use std::path::{Path, PathBuf};
 
 use super::entry::{Entry, MAX_RECIPE_BYTES};
 use super::model::Recipe;
@@ -72,6 +73,51 @@ pub struct RecipeFile {
     pub replaces: Option<PathBuf>,
 }
 
+impl RecipeFile {
+    /// The recipe in this file, for the app of this name.
+    fn read(self, name: &str) -> Result<Found, String> {
+        let Self { path, mine, replaces } = self;
+        let unread = |e: String| format!("cannot read the recipe {}: {e}", path.display());
+        let bytes = crowbar_fs::read_regular_bounded(&path, MAX_RECIPE_BYTES).map_err(|e| unread(e.to_string()))?;
+        let toml = String::from_utf8(bytes).map_err(|e| unread(e.to_string()))?;
+        let refused = |e: String| format!("the recipe {file} is refused: {e}", file = path.display());
+        let entry = Entry::parse(name, &toml).map_err(refused)?;
+        let found = Found {
+            name: name.to_string(),
+            path: path.clone(),
+            toml,
+            entry,
+            mine,
+            replaces,
+        };
+        found.allowed().map_err(refused)?;
+        Ok(found)
+    }
+}
+
+/// The names of the apps whose recipes are in this folder.
+fn names_in(folder: &Path) -> io::Result<BTreeSet<String>> {
+    let files = std::fs::read_dir(folder)?.flatten();
+    let name = |file: std::fs::DirEntry| Some(file.file_name().to_str()?.strip_suffix(".toml")?.to_string());
+    Ok(files.filter_map(name).filter(|name| check_name(name).is_ok()).collect())
+}
+
+/// The recipes in the folder `shipped`, by name, but those of the names
+/// `is_left_out` answers for. It reads no other folder, and passes over a
+/// recipe that is refused.
+pub(in crate::vendor_apps) fn shipped_recipes(shipped: &Path, is_left_out: impl Fn(&str) -> bool) -> Vec<Found> {
+    let names = names_in(shipped).unwrap_or_default().into_iter();
+    let read = |name: String| {
+        let file = RecipeFile {
+            path: shipped.join(format!("{name}.toml")),
+            mine: false,
+            replaces: None,
+        };
+        file.read(&name).ok()
+    };
+    names.filter(|name| !is_left_out(name)).filter_map(read).collect()
+}
+
 /// Where the command looks for recipes: the person's folder first, then
 /// CrowbarOS's.
 pub struct Places {
@@ -113,24 +159,7 @@ impl Places {
     /// of their own may, is an error, never passed over.
     pub fn find(&self, name: &str) -> Result<Option<Found>, String> {
         check_name(name)?;
-        let Some(RecipeFile { path, mine, replaces }) = self.file(name) else {
-            return Ok(None);
-        };
-        let unread = |e: String| format!("cannot read the recipe {}: {e}", path.display());
-        let bytes = crowbar_fs::read_regular_bounded(&path, MAX_RECIPE_BYTES).map_err(|e| unread(e.to_string()))?;
-        let toml = String::from_utf8(bytes).map_err(|e| unread(e.to_string()))?;
-        let refused = |e: String| format!("the recipe {file} is refused: {e}", file = path.display());
-        let entry = Entry::parse(name, &toml).map_err(refused)?;
-        let found = Found {
-            name: name.to_string(),
-            path: path.clone(),
-            toml,
-            entry,
-            mine,
-            replaces,
-        };
-        found.allowed().map_err(refused)?;
-        Ok(Some(found))
+        self.file(name).map(|file| file.read(name)).transpose()
     }
 
     /// Lists every valid recipe known across the person's folder and
@@ -141,26 +170,10 @@ impl Places {
         let mut names = BTreeSet::new();
         let mut warnings = Vec::new();
         for dir in [&self.person, &self.shipped] {
-            let entries = match std::fs::read_dir(dir) {
-                Ok(entries) => entries,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(e) => {
-                    warnings.push(format!("cannot list recipes in {}: {e}", dir.display()));
-                    continue;
-                }
-            };
-            for entry in entries {
-                let Ok(entry) = entry else { continue };
-                let file_name = entry.file_name();
-                let Some(file_str) = file_name.to_str() else {
-                    continue;
-                };
-                let Some(stem) = file_str.strip_suffix(".toml") else {
-                    continue;
-                };
-                if check_name(stem).is_ok() {
-                    names.insert(stem.to_string());
-                }
+            match names_in(dir) {
+                Ok(found) => names.extend(found),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => warnings.push(format!("cannot list recipes in {}: {e}", dir.display())),
             }
         }
         let mut found = Vec::new();

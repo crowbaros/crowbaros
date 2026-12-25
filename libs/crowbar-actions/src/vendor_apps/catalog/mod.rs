@@ -11,7 +11,8 @@ mod watch;
 pub use presence::{APPS_FOLDER, INSTALL_RECORD, Machine, is_present};
 pub use watch::CatalogWatcher;
 
-use super::recipe::{Found, Places};
+use super::recipe::{Found, Places, shipped_recipes};
+use std::path::Path;
 
 /// One app of the catalog on this machine.
 pub struct CatalogApp {
@@ -20,16 +21,35 @@ pub struct CatalogApp {
     pub present: bool,
 }
 
+impl CatalogApp {
+    fn new(found: Found, machine: &Machine) -> Self {
+        Self {
+            present: is_present(&found.name, &found.entry, machine),
+            found,
+        }
+    }
+
+    /// The ID its maker gives the app's launcher entry, where the recipe names
+    /// that entry. CrowbarOS calls the entry after the recipe, and a package of
+    /// the same app keeps its maker's.
+    pub fn makers_entry_id(&self) -> Option<&str> {
+        let entry = self.found.entry.download()?.desktop.as_ref()?.entry.as_ref()?;
+        Path::new(entry).file_name()?.to_str()
+    }
+}
+
 /// Every app the recipes in `places` describe, by name, with a line for each
 /// recipe that is refused.
 pub fn read(places: &Places, machine: &Machine) -> (Vec<CatalogApp>, Vec<String>) {
     let (found, warnings) = places.list_all();
-    let apps = found
-        .into_iter()
-        .map(|found| CatalogApp {
-            present: is_present(&found.name, &found.entry, machine),
-            found,
-        })
-        .collect();
-    (apps, warnings)
+    let apps = found.into_iter().map(|found| CatalogApp::new(found, machine));
+    (apps.collect(), warnings)
+}
+
+/// The apps CrowbarOS ships recipes for in the folder `shipped`, by name, but
+/// those of the names `is_left_out` answers for. The person's own recipes are
+/// not looked at, and a recipe that is refused is passed over.
+pub fn read_shipped(shipped: &Path, machine: &Machine, is_left_out: impl Fn(&str) -> bool) -> Vec<CatalogApp> {
+    let found = shipped_recipes(shipped, is_left_out).into_iter();
+    found.map(|found| CatalogApp::new(found, machine)).collect()
 }

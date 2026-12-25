@@ -4,6 +4,7 @@ mod agent;
 mod applications;
 mod commands;
 mod compact;
+mod software;
 mod windows;
 
 use std::sync::{Arc, Mutex};

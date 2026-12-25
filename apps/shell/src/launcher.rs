@@ -19,7 +19,7 @@ use crate::launcher_client::SearchLaunch;
 use crate::launcher_client::usage::{self, Choice, History};
 use crate::{agent::ThreadAction, drawer};
 use actions::Sheet;
-use crowbar_actions::power::PowerAct;
+use crowbar_actions::{power::PowerAct, software::links::SoftwareLink};
 use items::{Command, ItemKind, LauncherItem, entries};
 use search::{Hit, Query};
 use themes::{Command as ThemeCommand, Primary as ThemePrimary};
@@ -478,14 +478,17 @@ impl Launcher {
             Some(ItemKind::Project { .. }) => (None, Some("Project unavailable")),
             Some(ItemKind::ProjectAction(_)) => (None, Some("Action unavailable")),
             Some(ItemKind::App(_)) if keeps_app => (None, Some("App removed")),
+            Some(ItemKind::Offer(_)) => (None, Some("App installed")),
             Some(ItemKind::DesktopAction { .. }) if keeps_app => (None, Some("Action unavailable")),
             _ => (None, self.lost_selection()),
         };
+        let offer = current.and_then(LauncherItem::offered).cloned();
+        let asked = current.is_some_and(|item| matches!(item.kind, ItemKind::Ask { .. }));
+        let is_moved = self.navigated || self.selected != 0;
+        let follows = is_moved || self.menu.is_some() || self.busy || missing.is_some();
         let selected = match &self.selection_change {
             Some(SelectionChange::Lost { id, .. }) => Some(id.clone()),
-            _ => current
-                .filter(|_| self.navigated || self.menu.is_some() || self.busy || missing.is_some())
-                .map(|item| item.id.clone()),
+            _ => current.map(|item| item.id.clone()),
         };
         if let Some(items) = items {
             self.items = items;
@@ -494,9 +497,30 @@ impl Launcher {
             }
         }
         self.rank(cx);
-        let new_index = selected
-            .as_ref()
-            .and_then(|id| self.matches.iter().position(|hit| &self.items[hit.index].id == id));
+        let is_ask = |item: &&LauncherItem| matches!(item.kind, ItemKind::Ask { .. });
+        let mut shown = self.matches.iter().map(|hit| &self.items[hit.index]);
+        let first = shown.find(|item| offered_ask || !is_ask(item));
+        let offer_is_first = first.is_some_and(|item| item.offered().is_some());
+        let follows = follows || offer_is_first;
+        if follows
+            && asked
+            && self.ask_fallback().is_none()
+            && let Some(index) = self.items.iter().position(|i| matches!(i.kind, ItemKind::Ask { .. }))
+        {
+            let spans = Vec::new();
+            self.matches.insert(0, Hit { index, spans });
+            self.ask_sends = self.ask_fallback() == Some(true);
+        }
+        let selected = selected.filter(|_| follows);
+        let place_of = |is_it: &dyn Fn(&LauncherItem) -> bool| {
+            let mut items = self.matches.iter().map(|hit| &self.items[hit.index]);
+            items.position(is_it)
+        };
+        let new_index = selected.as_ref().and_then(|id| place_of(&|item| item.id == *id));
+        let new_index = new_index.or_else(|| {
+            let offer = offer.as_ref().filter(|_| !self.navigated)?;
+            place_of(&|item| item.app().is_some_and(|app| app.is_of(offer)))
+        });
         let lost_selection = selected.is_some() && new_index.is_none();
         let hide_ask = (!offered_ask || lost_selection) && self.ask_fallback().is_some();
         if hide_ask {
@@ -505,7 +529,7 @@ impl Launcher {
         self.ask_sends = sending_was_offered && self.ask_sends && !hide_ask;
         if let Some(index) = new_index {
             self.selected = index.saturating_sub(usize::from(hide_ask));
-        } else if let Some((id, reason)) = selected.zip(missing) {
+        } else if let Some(id) = selected {
             let entry = self.items.iter().position(|item| item.id == id);
             if let Some(index) = entry
                 && let Some(previous) = thread
@@ -514,9 +538,15 @@ impl Launcher {
             {
                 self.follow_thread(index);
             } else {
-                let reason = if entry.is_some() { "No longer matches" } else { reason };
+                let gone = missing.unwrap_or("Results changed");
+                let reason = if entry.is_some() { "No longer matches" } else { gone };
                 self.selection_change = Some(SelectionChange::Lost { id, reason });
             }
+        } else if offer_is_first {
+            self.selection_change = Some(SelectionChange::Lost {
+                id: String::new(),
+                reason: "Results changed",
+            });
         }
         if let Some(mut menu) = self.menu.take() {
             menu.follow_app(self.selected_item());
@@ -702,13 +732,21 @@ impl Launcher {
 
     fn launch(&mut self, target: SearchLaunch, cx: &mut Context<Self>) {
         let Some(item) = self.selected_item() else { return };
-        let m = self.model.read(cx);
         let choice = match &item.kind {
             ItemKind::Window { app: Some(id), .. } => Choice::new(id, ""),
             _ => Choice::new(&item.id, Query::parse(&self.query).text),
         };
+        self.start(target, Some(choice), cx);
+    }
+
+    fn open_software(&mut self, link: SoftwareLink, cx: &mut Context<Self>) {
+        self.start(SearchLaunch::Software(link), None, cx);
+    }
+
+    fn start(&mut self, target: SearchLaunch, choice: Option<Choice>, cx: &mut Context<Self>) {
         self.busy = true;
         self.error = None;
+        let m = self.model.read(cx);
         m.launcher_client
             .launch_from_search(target, m.compositor.clone(), m.tx.carrying(), choice);
         cx.notify();

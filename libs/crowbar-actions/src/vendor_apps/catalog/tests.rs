@@ -57,3 +57,24 @@ fn an_app_s_icon_is_a_file_of_its_name_beside_its_recipe_and_never_a_link() {
     std::fs::rename(person.join("real.png"), person.join("codex.png")).unwrap();
     assert!(icon().is_some());
 }
+
+#[test]
+fn the_shipped_recipes_are_read_alone_but_for_those_left_out_and_a_refused_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let shipped = dir.path().join("shipped");
+    std::fs::create_dir_all(&shipped).unwrap();
+    for name in ["codex.toml", "slack.toml", "zed.toml"] {
+        std::fs::copy(recipes().join(name), shipped.join(name)).unwrap();
+    }
+    std::fs::write(shipped.join("broken.toml"), "not valid = [").unwrap();
+    let machine = Machine {
+        home: dir.path().into(),
+    };
+    let apps = read_shipped(&shipped, &machine, |name| name == "slack");
+    let told: Vec<_> = apps
+        .iter()
+        .map(|app| (app.found.name.as_str(), app.makers_entry_id()))
+        .collect();
+    assert_eq!(told, [("codex", None), ("zed", Some("dev.zed.Zed.desktop"))]);
+    assert!(read_shipped(&dir.path().join("gone"), &machine, |_| false).is_empty());
+}

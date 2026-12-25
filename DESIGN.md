@@ -258,6 +258,40 @@ setup. Keep Ctrl+Enter for sending and Shift+Ctrl+Enter for a draft.
 **Ask Agent about…** names the selected item in an unsent draft.
 Sharing its contents requires an explicit choice.
 
+Offer an app of the catalog that is not installed last, under everything
+that is there, and at most three of them. Title the row **Install Spotify**
+and begin its second line with **Not installed**. Enter opens the app's page
+in Software and never installs anything. Give the row the app's own icon, on
+a light plate where a dark theme would hide it, and the symbol for a website
+or an app where it has none. Two letters of its name or of its search words
+bring it up, never its description. Leave it out of Home. When its name has a
+word that starts with what was typed, **Ask Agent** does not come before it.
+
+Enter opens the app that was typed, so move the offers up by what was typed of
+a name:
+
+- its whole name: under the titles with a word that starts with what was typed,
+  and above everything else. A search word, a part of a word, letters found in
+  order and earlier choices do not hold it back.
+- one or more whole words of it: under the titles with a word or a part of a
+  word that matches, a match by a search word and a result chosen lately for the
+  same text. Titles that only have the letters in order come below the offers,
+  however close together the letters are.
+- the start of a word of it: first when there are only weak matches, such as
+  letters scattered through a long title or a word in a description, and
+  otherwise last.
+
+The results may change while the person looks at them. An offer that comes never
+takes the selection from the row that was there, **Ask Agent** included, whether
+or not a key was pressed. The selection goes with a row that moves once the
+person has moved it, or once it is not on the first row, and always with an
+offer. If such a row is gone, or an offer would take the place of the row that
+was selected, select nothing and say **Results changed**, or what happened where
+that is known. Until then the first row is selected, whichever result it is.
+When the app of the selected offer is installed meanwhile, select the app, or
+nothing and say **App installed** if the person had moved the selection or the
+app is not among the results.
+
 Use palette swatches for installed themes, a quiet **Theme** label
 and separate **Active** and **Favorite** cues. Enter or Tab on
 **Themes →** filters the list to installed themes. There, the design
@@ -322,6 +356,15 @@ arrows move by tile and by row, with or without text in the field. Tab,
 Shift+F10, Menu and right-click open the launcher's actions for an app in
 the same panel. Escape clears the text, then closes. Do not list commands,
 Settings pages, windows or threads here.
+
+End the grid with **Get more apps**, a plus drawn as a CrowbarOS app's symbol
+is, which opens Discover in Software. It is not counted as an app and goes
+while there is text in the field.
+
+Put **Remove…** after the dock choice in an app's actions where Software can
+remove the app. It opens the question in Software and removes nothing itself.
+An app that comes with CrowbarOS has none, and neither has one that was put on
+the machine without Software or a package.
 
 Sort names by their letters without accents, so É stands among the E's.
 When apps are installed or removed, keep the selection on its app. When

@@ -19,12 +19,12 @@ pub(crate) mod watch;
 
 use anyhow::{Context, Result, bail};
 use crowbar_actions::power::PowerAct;
-use crowbar_actions::software::links::SOFTWARE_UPDATES_LINK;
+use crowbar_actions::software::links::{SOFTWARE_UPDATES_LINK, SoftwareLink};
 use crowbar_fs::capture;
 use crowbar_ipc::line::{LineError, line_exchange_with_timeouts, read_buffered_bounded_bytes, write_json_line};
 pub(crate) use crowbar_protocol::launcher::PersonEntry;
 use crowbar_protocol::launcher::{
-    self as wire, AGENT_SIGN_IN_DESKTOP, ActivationToken, AppearanceChanged, AttachmentInspected, AudioReply,
+    self as wire, AGENT_SIGN_IN_DESKTOP, ActivationToken, AppOffer, AppearanceChanged, AttachmentInspected, AudioReply,
     BluetoothReply, BrightnessReply, Done, LEVER_SETTINGS_DESKTOP, LauncherEntries, MAX_APPEARANCE_EVENT_BYTES,
     MAX_APPEARANCE_REPLY_BYTES, MAX_ATTACHMENT_INSPECT_REPLY_BYTES, MAX_ENTRIES_REPLY_BYTES, MAX_REPLY_BYTES,
     PickedFiles, Reply, Request, SOCKET_ENV, SOFTWARE_DESKTOP, SavedDockPins, SavedDrawerPlace, SavedPreferences,
@@ -34,7 +34,7 @@ use crowbar_theme::typography::FontName;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     io::BufReader,
     os::unix::net::UnixStream,
     path::{Path, PathBuf},
@@ -86,20 +86,28 @@ pub(crate) enum SearchLaunch {
     Action(PathBuf, String),
     Folder(wire::FolderLaunch),
     ProjectSettings(String),
-    Updates,
+    Software(SoftwareLink),
 }
 
 /// Each icon the launcher service draws is a square this many pixels on a
 /// side.
 pub(crate) const ICON_EDGE: usize = crowbar_protocol::launcher::ICON_EDGE as usize;
 
-/// The person's launcher entries, and the icons launcher entries name, drawn.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Software {
+    pub(crate) offers: Vec<AppOffer>,
+    pub(crate) removable: HashSet<String>,
+}
+
+/// The person's launcher entries, the icons launcher entries name, drawn, and
+/// what Software can add or remove.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct PersonEntries {
     pub(crate) entries: Vec<PersonEntry>,
     /// Each icon's straight RGBA pixels, `ICON_EDGE` on a side, by the
     /// `Icon=` value that names it.
     pub(crate) icons: HashMap<String, Arc<Vec<u8>>>,
+    pub(crate) software: Software,
     pub(crate) deferred: usize,
 }
 
@@ -116,6 +124,10 @@ fn person_entries(reply: LauncherEntries) -> PersonEntries {
     PersonEntries {
         entries: reply.entries,
         icons,
+        software: Software {
+            offers: reply.offers,
+            removable: reply.removable.into_iter().collect(),
+        },
         deferred: reply.deferred,
     }
 }
@@ -703,7 +715,7 @@ impl LauncherClient {
         target: SearchLaunch,
         compositor: CompositorClient,
         tx: Sender<Event>,
-        choice: usage::Choice,
+        choice: Option<usage::Choice>,
     ) {
         use crowbar_actions::apps;
         self.launch_async(
@@ -718,12 +730,11 @@ impl LauncherClient {
                         .ok_or_else(|| crowbar_actions::ActionError::invalid_input("Unknown project"))?;
                     apps::launch_desktop_at(socket, Path::new(LEVER_SETTINGS_DESKTOP), &[uri], token)
                 }
-                SearchLaunch::Updates => {
-                    let link = SOFTWARE_UPDATES_LINK.to_owned();
-                    apps::launch_desktop_at(socket, Path::new(SOFTWARE_DESKTOP), &[link], token)
+                SearchLaunch::Software(link) => {
+                    apps::launch_desktop_at(socket, Path::new(SOFTWARE_DESKTOP), &[link.to_string()], token)
                 }
             },
-            move |result| Event::Launch(result.map(|()| Some(choice))),
+            move |result| Event::Launch(result.map(|()| choice)),
         );
     }
 
@@ -850,6 +861,7 @@ mod tests {
         let mut lines = [
             json!({"op":"launch","desktop":desktop}),
             json!({"op":"launch_action","desktop":desktop,"action":"new"}),
+            json!({"op":"launch","desktop":SOFTWARE_DESKTOP,"args":["crowbar-packages://app/spotify"]}),
             json!({"op":"open_folder","folder":folder}),
             json!({"op":"open_terminal"}),
             json!({"op":"open_browser"}),
@@ -883,15 +895,18 @@ mod tests {
                     (&stream).write_all(b"{\"ok\":true}\n").unwrap();
                 }
             });
-            let (compositor, fulcrum) = scripted(vec![(ASK, replies); 8]);
+            let (compositor, fulcrum) = scripted(vec![(ASK, replies); 9]);
             let compositor = CompositorClient::from_adapter(Arc::new(compositor));
             let client = LauncherClient::with_socket(path);
             let (tx, rx) = crate::channel::channel();
             client.launch(desktop.into(), compositor.clone(), tx.clone());
             assert!(matches!(rx.recv_blocking(), Ok(Event::Launch(Ok(None)))));
             let action = SearchLaunch::Action(desktop.into(), "new".into());
-            client.launch_from_search(action, compositor.clone(), tx.clone(), choice());
+            client.launch_from_search(action, compositor.clone(), tx.clone(), Some(choice()));
             assert!(matches!(rx.recv_blocking(), Ok(Event::Launch(Ok(Some(_))))));
+            let page = SearchLaunch::Software(SoftwareLink::App("spotify".into()));
+            client.launch_from_search(page, compositor.clone(), tx.clone(), None);
+            assert!(matches!(rx.recv_blocking(), Ok(Event::Launch(Ok(None)))));
             client.open_folder(7, folder.clone(), compositor.clone(), tx.clone());
             assert!(matches!(rx.recv_blocking(), Ok(Event::FolderLaunch(7, Ok(())))));
             client.open_terminal(compositor.clone(), tx.clone());
@@ -1191,7 +1206,9 @@ mod tests {
                 "short": {"width": 48, "height": 48, "rgba": short},
                 "wide": {"width": 96, "height": 24, "rgba": whole},
                 "junk": {"width": 48, "height": 48, "rgba": "%%%"},
-            }});
+            }, "offers": [{
+                "name": "zed", "title": "Zed", "line": "Fast code editor", "words": "ide", "icon": "catalog:zed", "plate": true,
+            }], "removable": ["mine.desktop"]});
             let mut out = serde_json::to_vec(&reply).unwrap();
             out.push(b'\n');
             (&stream).write_all(&out).unwrap();
@@ -1216,6 +1233,8 @@ mod tests {
             ]
         );
         assert_eq!(got.deferred, 3);
+        assert_eq!(got.software.offers[0].title, "Zed");
+        assert!(got.software.removable.contains("mine.desktop"));
         assert_eq!(got.icons.keys().collect::<Vec<_>>(), ["mine"]);
         assert_eq!(got.icons["mine"].len(), ICON_EDGE * ICON_EDGE * 4);
     }

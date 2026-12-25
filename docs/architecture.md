@@ -780,7 +780,11 @@ that takes no other program's word for who is asking.
   close requests. The shell and Base use `crowbar_actions::apps` to
   discover declared desktop actions. The shell sends only the desktop
   entry path and action ID. Base checks the entry again and gives the
-  selected action to GIO without invoking a shell.
+  selected action to GIO without invoking a shell. The launcher service reads
+  the catalog's recipes as data and
+  [names the apps that are not installed](../base/launcher/README.md#what-software-can-add-or-remove)
+  in the reply that has the person's entries, with their icons drawn. Neither
+  it nor the shell links the installer: a choice opens a link in Software.
 - **Launcher controls share the Quick Settings queue.** Opening the
   launcher schedules a device read. Each change waits for its own reply
   from Base or Fulcrum. Slider updates may combine only while queued

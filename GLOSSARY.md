@@ -29,10 +29,10 @@ A program the person runs on the desktop. Every app runs as the person's account
 _Avoid_: Compartment, principal, Tool
 
 **Command Launcher**:
-The shell's search menu. Super+Space opens it to pending Agent requests and recent choices. The person can search for apps, commands and projects, or type a calculation.
+The shell's search menu. Super+Space opens it to pending Agent requests and recent choices. The person can search for apps, commands and projects, or type a calculation. It also offers apps of the catalog that are not installed.
 
 **Applications**:
-The shell's grid of every installed app, from A to Z. The dock's and the bar's Applications buttons open it, and so does the Applications row in the Command Launcher.
+The shell's grid of every installed app, from A to Z, with **Get more apps** at its end. The dock's and the bar's Applications buttons open it, and so does the Applications row in the Command Launcher.
 _Avoid_: App menu, app drawer, start menu
 
 **Launcher service**:

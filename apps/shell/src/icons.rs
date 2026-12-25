@@ -4,7 +4,12 @@
 use gpui::{prelude::*, *};
 use std::{collections::HashMap, sync::Arc};
 
-use crate::{catalog, launcher_client};
+use crate::{
+    catalog::{self, symbol_named},
+    launcher_client,
+};
+use crowbar_actions::apps::WEBSITE_ICON;
+use crowbar_protocol::launcher::AppOffer;
 use crowbar_ui::{Icon, UiPalette};
 
 fn symbol(app: &catalog::AppEntry, packed: bool) -> Option<Icon> {
@@ -34,8 +39,30 @@ pub(crate) fn app_icon(app: &catalog::AppEntry, icons: &Icons, p: UiPalette, col
     }
 }
 
-/// The icons launcher entries name, each with the pixels it was made from,
-/// by the `Icon=` value that names it.
+const PLATE: u32 = 0xee_f3f6;
+const ON_A_PLATE: f32 = 0.72;
+
+pub(crate) fn offer_icon(offer: &AppOffer, icons: &Icons, p: UiPalette, color: u32, size: f32) -> AnyElement {
+    let picture = icons.get(&offer.icon).filter(|_| offer.icon != WEBSITE_ICON);
+    let Some((_, image)) = picture else {
+        return p.icon(symbol_named(&offer.icon), color, size).into_any_element();
+    };
+    let on_plate = offer.plate && p.is_dark;
+    let name = format!("Picture of {}", offer.title);
+    div()
+        .debug_selector(move || name)
+        .size(px(size))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(size * 0.22))
+        .when(on_plate, |place| place.bg(rgb(PLATE)))
+        .child(img(image.clone()).size(px(if offer.plate { size * ON_A_PLATE } else { size })))
+        .into_any_element()
+}
+
+/// The icons of launcher entries and of the apps Software offers, each with
+/// the pixels it was made from, by the name an entry or an offer gives it.
 pub(crate) type Icons = HashMap<String, (Arc<Vec<u8>>, Arc<RenderImage>)>;
 
 /// The image for straight RGBA pixels `ICON_EDGE` on a side.

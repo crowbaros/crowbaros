@@ -161,6 +161,36 @@ class SharedInstallDesktop(unittest.TestCase):
         self.assertIn('pub const VOID_APPS: &str = "/usr/share/crowbaros/void-apps";', reader)
 
 
+    def list_base_apps(self, root):
+        return subprocess.run(
+            ["sh", str(rootfs.HERE / "host/install-desktop.sh"), str(root), "base-apps"],
+            capture_output=True, text=True,
+        )
+
+    def test_the_image_lists_the_launcher_entries_it_comes_with_and_a_running_system_never_does(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            stage = Path(tmp)
+            for entry in ("share/applications/foot.desktop", "share/applications/kde4/old.desktop",
+                          "share/applications/mimeinfo.cache", "local/share/applications/foot.desktop"):
+                (stage / "usr" / entry).parent.mkdir(parents=True, exist_ok=True)
+                (stage / "usr" / entry).touch()
+            (stage / "usr/share/applications/linked.desktop").symlink_to("foot.desktop")
+            self.assertEqual(self.list_base_apps(stage).returncode, 0)
+            listed = stage / "usr/share/crowbaros/base-apps"
+            self.assertEqual(listed.read_text(encoding="utf-8").splitlines(),
+                             ["foot.desktop", "kde4-old.desktop", "linked.desktop"])
+            self.assertEqual(listed.stat().st_mode & 0o777, 0o644)
+            linked = stage / "linked-root"
+            linked.symlink_to("/")
+            for root in ("/", "//", "/.", "/usr/..", linked):
+                refused = self.list_base_apps(root)
+                self.assertEqual(refused.returncode, 2, root)
+                self.assertIn("a running system", refused.stderr, root)
+        image_sh = (rootfs.HERE / "host/image.sh").read_text(encoding="utf-8")
+        last = image_sh.rindex("install-desktop.sh")
+        self.assertTrue(image_sh[last:].startswith('install-desktop.sh" "$R" assets base-apps\n'))
+
+
 class SystemServices(unittest.TestCase):
     """The system services an image enables are the ones a live apply offers a machine."""
 

@@ -12,6 +12,7 @@ mod validate;
 mod web;
 
 pub use app::{App, Group, check_app_name, paragraphs};
+pub(super) use discovery::shipped_recipes;
 pub use discovery::{Found, Places, RecipeFile, SHIPPED_RECIPES_DIR};
 pub use entry::{AppKind, Entry, EntryInput, Source};
 pub use model::with_version;
