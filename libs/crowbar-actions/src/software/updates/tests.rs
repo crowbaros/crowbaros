@@ -1089,20 +1089,29 @@ fn a_package_of_an_old_kernel_that_an_app_names_stays_though_no_file_can_name_it
 #[test]
 fn what_cannot_be_looked_up_keeps_every_package() {
     let broken = || ActionError::unavailable("xbps-query failed");
-    for (apps_unreadable, second, keep) in [
-        (true, Ok(vec!["libmid"]), "libmid libnew"),
-        (false, Err(broken()), "libmid libnew"),
+    for (apps_unreadable, second, why) in [
+        (
+            true,
+            Ok(vec!["libmid"]),
+            "What an app uses could not be told, so no package was removed: zoom: its record is broken",
+        ),
+        (
+            false,
+            Err(broken()),
+            "What no package needs could not be told, so no package was removed: xbps-query failed",
+        ),
     ] {
         let mut rig = Rig::new();
         rig.vendors.apps_unreadable = apps_unreadable;
         rig.unneeded = Mutex::new(VecDeque::from([Ok(vec!["libmid", "nss"]), second]));
         cleans_up(&mut rig);
         let report = rig.update(false).0.unwrap();
-        let keep: Vec<&str> = keep.split(' ').collect();
-        assert_eq!(*rig.gone_on.lock().unwrap(), [json!({ "op": "go_on", "keep": keep })]);
-        assert!(rig.jobs.log(JobKind::Update).contains("could not be told"));
-        let problems = &report.result().unwrap().cleaned.as_ref().unwrap().problems;
-        assert!(problems[0].contains("so no package was removed"), "{problems:?}");
+        assert_eq!(
+            *rig.gone_on.lock().unwrap(),
+            [json!({ "op": "go_on", "keep": ["libmid", "libnew"] })]
+        );
+        assert_eq!(rig.jobs.log(JobKind::Update).matches(why).count(), 1);
+        assert_eq!(report.result().unwrap().cleaned.as_ref().unwrap().problems, [why]);
     }
 
     let mut rig = Rig::new();

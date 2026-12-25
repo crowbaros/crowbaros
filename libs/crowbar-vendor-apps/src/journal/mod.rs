@@ -348,6 +348,17 @@ pub(crate) fn refuse_while_kept(home: &Home, app: &str, what: &str) -> Result<()
     ))
 }
 
+pub(crate) fn refuse_while_any_kept(home: &Home) -> Result<(), String> {
+    let Some(app) = journals(&names_in(home)?, &Output::Discard).into_iter().min() else {
+        return Ok(());
+    };
+    Err(format!(
+        "{app}: what its last install changed could not all be put right yet, and its journal, {}, is kept until \
+         it can be",
+        home.show(&home.apps().join(file_name(&app)))
+    ))
+}
+
 /// Stops what is left of the install's step, if it had one, before it is
 /// undone.
 fn stop_step(
@@ -570,13 +581,17 @@ pub(crate) fn lock_if_free(home: &Home, out: &Output<'_>) -> Result<Option<Lock>
     Ok(lock)
 }
 
-fn put_right(home: &Home, out: &Output<'_>) -> Result<(), String> {
-    let apps = home.apps();
-    let names: Vec<String> = std::fs::read_dir(&apps)
-        .map_err(|e| e.to_string())?
+fn names_in(home: &Home) -> Result<Vec<String>, String> {
+    let entries = std::fs::read_dir(home.apps()).map_err(|e| e.to_string())?;
+    Ok(entries
         .flatten()
         .map(|e| e.file_name().to_string_lossy().into_owned())
-        .collect();
+        .collect())
+}
+
+fn put_right(home: &Home, out: &Output<'_>) -> Result<(), String> {
+    let apps = home.apps();
+    let names = names_in(home)?;
     for name in &names {
         if name.starts_with(".staging-") {
             let _ = std::fs::remove_dir_all(apps.join(name));

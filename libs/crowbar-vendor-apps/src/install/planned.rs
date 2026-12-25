@@ -209,6 +209,7 @@ fn in_use(cx: &Context, unneeded: &BTreeMap<String, PackageFiles>) -> Result<BTr
         return Ok(BTreeSet::new());
     }
     let _lock = journal::lock(&cx.home, &Output::Discard).map_err(ActionError::io)?;
+    journal::refuse_while_any_kept(&cx.home).map_err(ActionError::io)?;
     let mut search = UseSearch::new(unneeded);
     let mut used = packages::noted_or_claimed(cx).map_err(ActionError::io)?;
     for (name, record) in cx.home.installed().map_err(ActionError::io)? {
@@ -237,7 +238,10 @@ fn in_use(cx: &Context, unneeded: &BTreeMap<String, PackageFiles>) -> Result<BTr
             AppImageVersion::Entry(_) => AppImage::open(&cx.home.app(&name).join(&image.file))
                 .and_then(|image| image.search(&mut search))
                 .map_err(unread)?,
-            AppImageVersion::Release(_) if found.mine => used.extend(unneeded.keys().cloned()),
+            AppImageVersion::Release(_) if found.mine => {
+                let named = unneeded.iter().filter(|(_, files)| files.is_used_by_name());
+                used.extend(named.map(|(package, _)| package.clone()));
+            }
             AppImageVersion::Release(_) => {}
         }
     }
@@ -298,12 +302,13 @@ mod tests {
         }
 
         fn in_use(&self) -> Result<Vec<String>, String> {
-            let packages = ["nss", "gtk", "tool", "named"].map(|name| {
+            let packages = ["nss", "gtk", "tool", "named", "old-kernel"].map(|name| {
                 let files = match name {
-                    "tool" => "/usr/bin/tool".into(),
-                    name => format!("/usr/lib/lib{name}.so.3"),
+                    "tool" => PackageFiles::parse("/usr/bin/tool", ""),
+                    "old-kernel" => PackageFiles::default(),
+                    name => PackageFiles::parse(&format!("/usr/lib/lib{name}.so.3"), ""),
                 };
-                (name.to_string(), PackageFiles::parse(&files, ""))
+                (name.to_string(), files)
             });
             in_use(&self.cx, &packages.into())
                 .map(|used| used.into_iter().collect())
@@ -336,7 +341,7 @@ mod tests {
     }
 
     #[test]
-    fn a_package_an_appimage_uses_is_found_inside_it_and_one_that_cannot_be_read_may_use_any() {
+    fn a_package_an_appimage_uses_is_found_inside_it_and_one_that_cannot_be_read_may_use_any_a_file_can_name() {
         let apps = Apps::new();
         fs::write(apps.cx.places.shipped.join("app.toml"), APPIMAGE).unwrap();
         let program = [&[b'-'; 9000][..], b"libgtk.so.3"].concat();
@@ -366,6 +371,9 @@ mod tests {
         assert_eq!(apps.in_use().unwrap(), [""; 0]);
         fs::write(apps.cx.places.person.join("app.toml"), &dwarfs).unwrap();
         assert_eq!(apps.in_use().unwrap(), ["gtk", "named", "nss", "tool"]);
+        let names_it = dwarfs + "\n[root]\npackages = [\"old-kernel\"]\n";
+        fs::write(apps.cx.places.person.join("app.toml"), names_it).unwrap();
+        assert_eq!(apps.in_use().unwrap(), ["gtk", "named", "nss", "old-kernel", "tool"]);
     }
 
     #[test]
@@ -422,5 +430,23 @@ mod tests {
         fs::rename(apps.cx.home.app("app"), apps.cx.home.backup("app")).unwrap();
         assert_eq!(apps.in_use().unwrap(), ["named", "nss"]);
         assert!(apps.cx.home.record("app").unwrap().is_some());
+    }
+
+    #[test]
+    fn an_app_whose_update_cannot_be_put_back_leaves_what_it_uses_unknown_until_it_can() {
+        let apps = Apps::new();
+        let home = &apps.cx.home;
+        fs::write(apps.cx.places.shipped.join("app.toml"), RECIPE).unwrap();
+        apps.install("app", &[("app", b"\x7fELF libnss.so.3")], |_| {});
+        fs::rename(home.app("app"), home.backup("app")).unwrap();
+        let journal = r#"{"id":"2","entries":[{"path":".local/bin/app","had":false}]}"#;
+        fs::write(home.apps().join(".journal-app.json"), journal).unwrap();
+        fs::create_dir_all(home.bin().join("app")).unwrap();
+        let unknown = apps.in_use().unwrap_err();
+        assert!(unknown.starts_with("app: what its last install changed"), "{unknown}");
+        assert!(home.backup("app").exists());
+
+        fs::rename(home.bin().join("app"), home.bin().join("mine")).unwrap();
+        assert_eq!(apps.in_use().unwrap(), ["nss"]);
     }
 }

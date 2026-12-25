@@ -674,7 +674,7 @@ impl Update<'_> {
                 self.tell.writer.begin_step(StepName::CleanUp);
                 return match self.used_by_apps(apps.planned, Some(&packages)) {
                     Ok((keep, why)) => {
-                        apps.left.extend(why);
+                        apps.left.extend(why.filter(|why| !apps.left.contains(why)));
                         Some(UpdateTurn::GoOn { keep })
                     }
                     Err(why) => {

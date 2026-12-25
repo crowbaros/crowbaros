@@ -76,11 +76,13 @@ installed app uses, so that they stay: those its recipe or its record names, and
 those whose programs or libraries are named in a file of the app's folder, in what
 its install step made or inside its AppImage. So do those noted as installed for an
 app and those an install, an update or a removal under way has claimed. It holds the
-lock meanwhile, so no app is half in place. An AppImage in DwarFS cannot be read.
-For a recipe CrowbarOS ships, the packages it names are the answer. For a
-person's own, every package stays. An app whose record, recipe
-or files cannot be read is an error, as are a note and a claim that cannot, and the
-caller then keeps every package.
+lock meanwhile, so an app that was cut short in an install is put back first.
+An AppImage in DwarFS cannot be read. For a recipe CrowbarOS ships, the packages it
+names are the answer. For a person's own, every package stays whose programs or
+libraries a file could name. That leaves out an old kernel's, which stays only if it is
+named itself. An app that cannot be put back yet, or whose record, recipe or files cannot
+be read, is an error, as are a note and a claim that cannot, and the caller then keeps
+every package.
 
 The crate is a library alone: it has no program of its own.
 

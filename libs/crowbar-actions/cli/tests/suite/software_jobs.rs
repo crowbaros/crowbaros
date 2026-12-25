@@ -1121,6 +1121,40 @@ fn a_removal_leaves_what_base_lists_another_app_names_or_another_package_needs()
     assert!(asked.try_recv().is_err());
 }
 
+#[test]
+fn a_removal_takes_no_package_while_another_app_cannot_be_put_back() {
+    let machine = Machine::new();
+    machine.recipe("first", "\n[root]\npackages = [\"shared\"]\n");
+    machine.recipe("second", "\n[root]\npackages = [\"shared\"]\n");
+    machine.publish("first", "1.0");
+    machine.publish("second", "1.0");
+    machine.installed("ii other-1_1 e\n");
+    let (asked, answer) = answers(&machine);
+    let child = start(&machine, &install(&machine, "first"));
+    asked.recv_timeout(SOON).unwrap();
+    is_carried_out(&machine, &answer, "ii shared-1_1 b\nii other-1_1 e\n");
+    assert_eq!(finish(&machine, child).outcome, AppOutcome::Done);
+    assert_eq!(
+        finish(&machine, start(&machine, &install(&machine, "second"))).outcome,
+        AppOutcome::Done
+    );
+    let apps = home(&machine, ".local/share/crowbaros/apps");
+    fs::rename(apps.join("second"), apps.join(".backup-second")).unwrap();
+    let journal = r#"{"id":"2","entries":[{"path":".local/bin/in-the-way","had":false}]}"#;
+    fs::write(apps.join(".journal-second.json"), journal).unwrap();
+    fs::create_dir_all(home(&machine, ".local/bin/in-the-way")).unwrap();
+
+    answer.send(done()).unwrap();
+    let removed = machine.run(&["vendor-apps", "remove", "first"]);
+    let said = String::from_utf8_lossy(&removed.stderr);
+    assert!(removed.status.success(), "{said}");
+    assert!(
+        said.contains("the Void packages installed for first stay: second: what its last install changed"),
+        "{said}"
+    );
+    assert!(asked.try_recv().is_err());
+}
+
 const KEEPS: &str = "\n[remove]\nkeeps = [\".config/tool\", \".local/state/tool\", \".tool/settings\"]\n\
                      work = [\".tool/worktrees\"]\nholds = \"settings and sign-in\"\n";
 

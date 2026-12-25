@@ -3,6 +3,7 @@ use std::collections::{BTreeSet, HashMap};
 use super::claims::{self, Claim, For, Held};
 use super::{Context, Other, other_apps};
 use crate::beneath::Dir;
+use crate::journal;
 use crate::store::AddedPackages;
 use crowbar_actions::error::ActionError;
 use crowbar_actions::software::{self, installed_versions};
@@ -101,6 +102,7 @@ pub(super) fn take(cx: &Context, app: &str) -> Result<Taken, ActionError> {
     if taken.going.is_empty() {
         return Ok(taken);
     }
+    journal::refuse_while_any_kept(&cx.home).map_err(ActionError::io)?;
     let claim = Claim {
         app: app.to_string(),
         of: For::Removal,
