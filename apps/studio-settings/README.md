@@ -136,10 +136,12 @@ choose another. **Customize** waits until you do.
 **Ctrl+Z**, reverses the last change to the theme, the wallpaper or a setting
 in **Style & Text**, whichever page or app made it. A second Undo brings the
 change back. It appears once there is something to undo. If the desktop changed
-a moment before, Undo stops and shows the newer one. In a text field, Ctrl+Z
-leaves the desktop alone.
+a moment before, Undo stops and shows the newer one.
 [`crowbar appearance undo`](../../libs/crowbar-actions/README.md#undo) does
 the same.
+
+In a text field, Ctrl+Z leaves the desktop alone. While you search for a font,
+that lasts until you choose one or move into the list.
 
 If a choice cannot be applied, the window returns to what the desktop shows
 and the message says why, on both pages, until your next choice. If you have

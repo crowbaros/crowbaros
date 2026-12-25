@@ -23,7 +23,7 @@ use crowbar_theme::{icons::AppIcons, typography::Typography};
 use crowbar_ui::{FontBook, FontRole, Icon, SampleWallpaper};
 #[cfg(test)]
 pub(crate) use fonts::ROWS_DRAWN;
-use gpui::{Context, Div, ExternalPaths, FocusHandle, ScrollHandle, Window, div, prelude::*, px, rgb};
+use gpui::{App, Context, Div, ExternalPaths, FocusHandle, ScrollHandle, Window, div, prelude::*, px, rgb};
 use packs::{End, Notice, Shelf};
 #[cfg(test)]
 pub(crate) use packs::{Given, Library};
@@ -184,6 +184,10 @@ impl Controls {
     pub(super) fn keep_focus(&self, window: &mut Window, cx: &mut Context<Settings>) -> bool {
         self.pickers.iter().any(|picker| picker.keep_focus(window, cx))
             || self.icons.keep_focus(&self.shelf, self.apps, window, cx)
+    }
+
+    pub(super) fn typing(&self, window: &Window, cx: &App) -> bool {
+        self.pickers.iter().any(|picker| picker.typing(window, cx))
     }
 
     pub(super) fn follow(&mut self, preferences: &AppearancePreferences, cx: &mut Context<Settings>) {

@@ -30,7 +30,7 @@ use crowbar_actions::{
     fulcrum::FulcrumBridge,
 };
 use crowbar_theme::wallpaper::Status;
-use gpui::{Context, Div, FocusHandle, ScrollHandle, Window, div, prelude::*, px};
+use gpui::{App, Context, Div, FocusHandle, ScrollHandle, Window, div, prelude::*, px};
 use state::{AppearanceState, Desktop, Entry, Listed, Loaded, PictureFile, Step, Written};
 use std::sync::Arc;
 use tools::Tools;
@@ -265,6 +265,10 @@ impl AppearancePage {
 
     pub(super) fn recovery_focus(&self) -> Option<&FocusHandle> {
         Some(self.recovery.first(self.state.unreadable()?))
+    }
+
+    pub(super) fn typing(&self, window: &Window, cx: &App) -> bool {
+        self.searching(window, cx) || self.style.typing(window, cx)
     }
 
     pub(crate) fn palette(&self, book: &crowbar_ui::FontBook) -> Palette {

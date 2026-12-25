@@ -264,7 +264,7 @@ impl AppearancePage {
         cx.notify();
     }
 
-    pub(in crate::pages) fn searching(&self, window: &Window, cx: &App) -> bool {
+    pub(in super::super) fn searching(&self, window: &Window, cx: &App) -> bool {
         self.themes.gallery.search.focus_handle(cx).is_focused(window)
     }
 

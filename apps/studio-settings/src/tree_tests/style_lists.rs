@@ -227,6 +227,65 @@ fn the_highlighted_font_stays_in_view_when_the_rows_or_the_window_change_size(cx
 }
 
 #[gpui::test]
+fn undo_leaves_the_desktop_while_a_font_is_searched_for(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let (paths, _, _, cx) = open(cx, &root, Shop::default());
+    let size = || appearance::get(&paths).unwrap().text_size.px();
+    for (list, field) in [
+        ("Interface font: ", "Search interface fonts"),
+        ("Monospace font: ", "Search monospace fonts"),
+    ] {
+        keypress(cx, "ctrl-shift-t");
+        choose(cx, "Text size", "20 px");
+        reach(cx, list);
+        keypress(cx, "enter");
+        for typed in ["", "s"] {
+            cx.simulate_input(typed);
+            focused(cx, Role::TextInput, field);
+            keypress(cx, "ctrl-z");
+            assert_eq!(size(), 20, "{field} with {typed:?}");
+        }
+        keypress(cx, "escape");
+        keypress(cx, "ctrl-z");
+        assert_eq!(size(), 13);
+    }
+}
+
+#[gpui::test]
+fn undo_takes_back_the_font_just_chosen_while_its_list_is_open(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let (paths, _, _, cx) = open(cx, &root, Shop::default());
+    let family = || appearance::get(&paths).unwrap().typography.interface;
+    let (before, other) = (font("Manrope"), font("Source Sans 3"));
+    keypress(cx, "ctrl-shift-t");
+    keypress(cx, "enter");
+    click_control(cx, Role::ListBoxOption, "Source Sans 3");
+    assert_eq!(family(), other);
+    click_control(cx, Role::Button, "Install Geist");
+    until(cx, "Geist", |cx| says(cx, "Geist is installed."));
+    focused(cx, Role::TextInput, "Search interface fonts");
+    keypress(cx, "ctrl-z");
+    assert_eq!(family(), before);
+    cx.simulate_input("source");
+    cx.run_until_parked();
+    keypress(cx, "enter");
+    assert_eq!(family(), other);
+    keypress(cx, "ctrl-z");
+    assert_eq!(family(), before);
+    cx.simulate_input("so");
+    keypress(cx, "ctrl-z");
+    assert_eq!(family(), before, "a new search has begun");
+    keypress(cx, "escape");
+    keypress(cx, "enter");
+    click_control(cx, Role::ListBoxOption, "Source Sans 3");
+    keypress(cx, "escape");
+    keypress(cx, "enter");
+    focused(cx, Role::TextInput, "Search interface fonts");
+    keypress(cx, "ctrl-z");
+    assert_eq!(family(), other, "the list was opened again");
+}
+
+#[gpui::test]
 fn no_font_is_named_as_focused_while_the_page_has_the_keyboard(cx: &mut TestAppContext) {
     let root = tempfile::tempdir().unwrap();
     let (_, _, _, cx) = open(cx, &root, Shop::default());

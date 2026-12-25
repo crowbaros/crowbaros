@@ -260,7 +260,7 @@ impl WallpapersPage {
         fields
             .into_iter()
             .any(|field| field.focus_handle(cx).is_focused(window))
-            || self.appearance.searching(window, cx)
+            || self.appearance.typing(window, cx)
     }
 
     pub(crate) fn focus_search(&self, window: &mut Window, cx: &mut Context<Settings>) {

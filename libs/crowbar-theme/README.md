@@ -171,7 +171,7 @@ person with a single link. Paths cannot traverse symbolic links.
 
 | File in `appearance/` | Purpose |
 | --- | --- |
-| `active.json` | The whole record: schema version 4, the revision, the desktop, the desktop before it, and the last background and most recent themes |
+| `active.json` | The whole record: schema version 5, the revision, the desktop, the desktop before it, and the last background and most recent themes |
 | `wallpaper-<sha256>.rgba` | Header and pixels of a picture the record names |
 | `foot.sha256`, `ghostty.sha256` | [Receipts](#application-settings) of the terminal palettes |
 | `active.unreadable.json` | The last record that a [recovery](#recovery) replaced because it could not be read |
