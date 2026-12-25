@@ -1,7 +1,7 @@
 use super::{
     add_harbor,
     compact::{focused, resize, visible},
-    tests::{apply_theme, click_control, fake_backends, keypress, set},
+    tests::{apply_theme, click_control, fake_backends, keypress, search_theme, set},
 };
 use crate::{Settings, pages::PageId};
 use crowbar_actions::appearance::{self, AppearancePaths, PreferenceEdits, library::artwork_fixture as fixture};
@@ -1495,4 +1495,24 @@ fn the_keyboard_goes_to_the_way_back_from_every_place_when_the_record_breaks(cx:
         assert!(tree.find(Role::Button, "Reset appearance").is_none());
         cx.update(|window, cx| assert!(window.focused(cx).is_some()));
     }
+}
+
+#[gpui::test]
+fn a_picture_that_two_themes_share_is_chosen_as_the_one_of_the_theme_that_undo_brought_back(cx: &mut TestAppContext) {
+    let (account, view, cx) = Account::open(cx, |_, paths| {
+        apply_theme(paths, "nullkeel-dark", None);
+        apply_theme(paths, "nord", None);
+    });
+    keypress(cx, "ctrl-z");
+    assert_eq!(account.shows().theme_id, "nullkeel-dark");
+    picks(cx, "Quiet Signal");
+    let own = Some("nullkeel-dark/quiet-signal.png".to_owned());
+    assert_eq!(account.shows().wallpaper_choice, own);
+    go(cx, &view, PageId::Appearance);
+    let tree = assert_window_tree(cx);
+    let named = |control: &&crowbar_ui::TreeControl| control.name == "Wallpaper: Quiet Signal";
+    assert_eq!(tree.controls.iter().filter(named).count(), 1);
+    search_theme(cx, "nord");
+    search_theme(cx, "nullkeel dark");
+    assert_eq!(account.shows().wallpaper_choice, own);
 }

@@ -255,6 +255,13 @@ impl WallpapersPage {
         }
     }
 
+    fn in_theme_on_show(&self, item: Item) -> Option<Choice> {
+        let theme = &self.appearance.state.theme()?.id;
+        let mut places = self.file(item)?.places.iter();
+        let place = places.find(|place| matches!(place, Source::Theme { id, .. } if id == theme))?;
+        Some(Choice::Picture(place.clone()))
+    }
+
     pub(crate) fn typing(&self, window: &Window, cx: &App) -> bool {
         let fields = [&self.create.prompt, &self.gallery.search];
         fields
@@ -737,8 +744,10 @@ impl WallpapersPage {
     }
 
     fn choose(&mut self, index: usize, window: &mut Window, cx: &mut Context<Settings>) {
-        let item = self.library.results().get(index).copied();
-        let Some(choice) = item.and_then(|item| self.choice(item)) else {
+        let Some(item) = self.library.results().get(index).copied() else {
+            return;
+        };
+        let Some(choice) = self.choice(item) else {
             return;
         };
         self.focus_card(index, window, cx);
@@ -747,6 +756,7 @@ impl WallpapersPage {
         }
         self.release_dim(cx);
         self.move_on();
+        let choice = self.in_theme_on_show(item).unwrap_or(choice);
         let state = &mut self.appearance.state;
         let on_show = state.wallpaper().filter(|shown| {
             let listed = state.wallpapers().unwrap_or_default();
