@@ -7,9 +7,15 @@ anything to do with CrowbarOS, or approves of it.
 
 An icon goes in only with a row below: where it comes from, at one commit, and
 the licence of that source, which lets this repository pass the file on. That
-licence gives no right to the trademark. The table does not say that a vendor's
-own rules on its logo were checked. An app whose vendor is known not to allow
-it has no icon here, and its row says why. Each file is kept byte for byte as its source has it. The licences
+licence gives no right to the trademark.
+
+A maker's own rules on its logo are a separate matter. The second table lists
+the apps whose makers' published rules were read and ask for permission or set
+terms. Their icons are left out. The rules of Anthropic and OpenAI cover
+`claude-code.svg` and `codex.svg` too, which were here before those rules were
+read. The rules of the other makers in the first table were not checked.
+
+Each file is kept byte for byte as its source has it. The licences
 are in [`icons.LICENSE`](icons.LICENSE) and
 [`ghostty.LICENSE`](ghostty.LICENSE).
 
