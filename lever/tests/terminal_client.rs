@@ -1779,7 +1779,7 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
                     write_framed(
                         &mut stream,
                         &json!({"reply":"tasks","thread":source["child"],"tasks":[],
-                            "parent":{"thread":receipt["thread"],"turn":receipt["turn"],"access":"parent",
+                            "parent":{"thread":receipt["thread"],"turn":receipt["turn"],"access":"parent","mode":"ask-first",
                             "group":receipt["group"],"task":source["task"]}}),
                     );
                     let confirmed = read_framed(&mut stream);
@@ -2122,11 +2122,12 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
     let independent = lab.run(&["promote", "t-abcdef012345"], "yes\n");
     assert_eq!(independent.status, 0, "{independent:?}");
     assert!(
-        independent.err.contains(
-            "task-a from t-01a2b3c4d5e6 · turn 1 · group-a · the parent’s access\nThis thread will keep the access"
-        ) && independent
+        independent
             .err
-            .contains("In that case it asks first, and a Codex thread only reads"),
+            .contains("task-a from t-01a2b3c4d5e6 · turn 1 · group-a · Ask first\nThis thread will keep the access")
+            && independent
+                .err
+                .contains("In that case it asks first, and a Codex thread only reads"),
         "{independent:?}"
     );
     assert!(

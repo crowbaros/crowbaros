@@ -77,6 +77,11 @@ def features():
             for name, on in states.items() if name not in read_lines(home / "features-gone")]
 
 
+def repository(cwd):
+    folders = [Path(cwd), *Path(cwd).parents]
+    return next((str(at) for at in folders if (at / ".git" / "HEAD").exists() or (at / ".git").is_file()), None)
+
+
 def emit(method, **params):
     send(method=method, params={"threadId": sid, **params})
 
@@ -350,8 +355,9 @@ for line in sys.stdin:
         continue
     elif method == "config/read":
         full = (home / "full").exists() or params["cwd"] == "/var"
+        tightened = (home / "read-only").exists()
         if owner and (home / "tighten-at-open").exists():
-            full = False
+            tightened = True
         hold = home / "hold-launch-catalog"
         target = hold.read_text() if not owner and hold.exists() else None
         if target == params["cwd"] or (target == "copy" and Path(params["cwd"]).parent.name == "copies"):
@@ -360,13 +366,17 @@ for line in sys.stdin:
                 time.sleep(.01)
         if owner and not is_limited and (home / "opened").exists():
             if (home / "tighten-before-prompt").exists():
-                full = False
+                tightened = True
             if (home / "hold-check").exists():
                 (home / "checking-parent").touch()
                 while (home / "hold-check").exists():
                     time.sleep(.01)
-        result = {"config": {"sandbox_mode": "danger-full-access" if full else "read-only",
-                             "approval_policy": "never" if full else "on-request"}}
+        full = full and not tightened
+        result = {"config": {"sandbox_mode": "danger-full-access" if full else "read-only" if tightened else None,
+                             "approval_policy": "never" if full else "on-request",
+                             "projects": {folder: {"trust_level": "trusted"} for folder in read_lines(home / "trusted")}}}
+        if (home / "reviews-itself").exists():
+            result["config"]["approvals_reviewer"] = "auto_review"
         if (home / "own-instructions").exists():
             result["config"]["developer_instructions"] = (home / "own-instructions").read_text()
         if (home / "never-asks").exists():
@@ -485,7 +495,9 @@ for line in sys.stdin:
             if source in read_lines(archived_file) and not params.get("archived"):
                 send(id=i, result={"data": []})
                 continue
-            scope = {"id": source, "source": "appServer", "cwd": "/tmp", "ephemeral": False}
+            began = home / f"{source}.cwd"
+            scope = {"id": source, "source": "appServer", "cwd": began.read_text() if began.exists() else "/tmp",
+                     "ephemeral": False}
             if (home / "foreign-folder").exists():
                 scope["cwd"] = "/other"
             if (home / "foreign-source").exists():
@@ -549,6 +561,8 @@ for line in sys.stdin:
         elif method == "thread/fork" and told(params["threadId"]).exists():
             items = json.loads(told(params["threadId"]).read_text())
             instruct(sid, [item for item in items if item[0] < int(params["lastTurnId"])])
+        if owner:
+            (home / f"{sid}.cwd").write_text(cwd)
         configured = params.get("config") or {}
         assert params["runtimeWorkspaceRoots"] == [cwd]
         sandbox = {"read-only": {"type": "readOnly", "networkAccess": False},
@@ -594,9 +608,13 @@ for line in sys.stdin:
             if (home / "busy").exists():
                 send(id=i, error={"code": -32600, "message": "thread already has an active writer"})
                 continue
+        root = repository(cwd)
+        if method == "thread/start" and root and params["sandbox"] != "read-only" and root not in read_lines(home / "trusted"):
+            with (home / "trusted").open("a") as output:
+                print(root, file=output)
         result = {"thread": {"id": sid, "cwd": cwd}, "cwd": cwd, "runtimeWorkspaceRoots": [cwd],
                   "activePermissionProfile": None, "model": "fixture", "reasoningEffort": "high",
-                  "approvalPolicy": params["approvalPolicy"], "approvalsReviewer": "user",
+                  "approvalPolicy": params["approvalPolicy"], "approvalsReviewer": params["approvalsReviewer"],
                   "sandbox": sandbox}
         if method != "thread/resume" and (home / "opens-planning").exists():
             planning.write_text("plan")

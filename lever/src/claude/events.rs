@@ -258,7 +258,7 @@ impl ClaudeHarness {
                         self.depart(t);
                     }
                     events.push(HarnessEvent::InitializeFailed {
-                        failure: err_msg.into(),
+                        failure: err_msg.to_owned().into(),
                     });
                     return;
                 }

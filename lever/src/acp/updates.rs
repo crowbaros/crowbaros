@@ -1187,7 +1187,7 @@ impl AcpHarness {
                     if let Some(cause) = self.dialect.failure_notice(&text)
                         && let Some(calls) = self.prompt_calls(&thread_id)
                     {
-                        calls.notice = Some(Box::new(Failure::new(text.trim(), Some(cause))));
+                        calls.notice = Some(Box::new(Failure::new(text.trim().to_owned(), Some(cause))));
                         return;
                     }
                     if !text.trim().is_empty() {

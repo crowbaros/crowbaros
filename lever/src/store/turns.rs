@@ -449,6 +449,16 @@ impl Store {
         Ok(())
     }
 
+    pub(crate) fn mark_error_ours(&self, thread: &str, turn: u64) -> Result<(), String> {
+        self.conn
+            .execute(
+                "UPDATE turns SET error_is_ours=1 WHERE thread_id=?1 AND turn_number=?2",
+                params![thread, turn as i64],
+            )
+            .map(|_| ())
+            .map_err(|e| format!("could not save who worded the turn's error: {e}"))
+    }
+
     pub(crate) fn mark_turn_incomplete(&self, thread_id: &str, turn_number: u64) -> Result<(), String> {
         self.conn
             .execute(

@@ -45,6 +45,18 @@ pub fn is_known_mode(id: &str) -> bool {
     canonical_mode_name(id).is_some() || super::AccessMode::parse(id).is_some()
 }
 
+/// Whether two modes give the same access. Full access has another name in
+/// harnesses that Lever gives their access by its parts.
+pub fn same_access(one: &str, other: &str) -> bool {
+    let full = |id: &str| {
+        id == "full-access"
+            || super::AccessMode::parse(id).is_some_and(|mode| {
+                mode.writes == super::WriteScope::Unrestricted && mode.review == super::Review::Never
+            })
+    };
+    one == other || full(one) && full(other)
+}
+
 /// Whether a thread in this mode can change files, by itself or after the
 /// person allows it. A mode Lever does not know counts as one that can't.
 pub fn mode_can_write(id: &str) -> bool {

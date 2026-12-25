@@ -640,7 +640,7 @@ fn the_parent_gets_a_bounded_quoted_excerpt_or_just_the_outcome() {
         );
         let outcome = match state {
             "done" => TurnOutcome::Done,
-            "failed" => TurnOutcome::Failed("Private failure".into()),
+            "failed" => TurnOutcome::Failed("Private failure".to_owned().into()),
             _ => {
                 let stop = svc
                     .handle_request(1, true, false, &json!({"op":"stop","thread":child}), &mut log)

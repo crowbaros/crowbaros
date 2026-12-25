@@ -208,6 +208,7 @@ pub(crate) enum DelegatePlan {
         access: DelegateAccess,
         continuation_key: Option<String>,
         session_id: Option<String>,
+        why: Option<&'static str>,
     },
     Parent {
         child: String,
@@ -215,6 +216,7 @@ pub(crate) enum DelegatePlan {
         mode: String,
         own_mode: String,
         session_id: Option<String>,
+        why: Option<&'static str>,
     },
     Refused {
         access: DelegateAccess,
@@ -227,6 +229,19 @@ impl DelegatePlan {
         match self {
             Self::Limited { access, .. } | Self::Refused { access, .. } => *access,
             Self::Parent { .. } => DelegateAccess::Parent,
+        }
+    }
+
+    pub(crate) fn why(&self) -> Option<&'static str> {
+        match self {
+            Self::Limited { why, .. } | Self::Parent { why, .. } => *why,
+            Self::Refused { .. } => None,
+        }
+    }
+
+    pub(crate) fn explain(&mut self, reason: Option<&'static str>) {
+        if let Self::Limited { why, .. } | Self::Parent { why, .. } = self {
+            *why = reason;
         }
     }
 }

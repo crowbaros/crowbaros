@@ -4,7 +4,7 @@ use super::retry::Drawer;
 use super::{child_drawer, connected, large_text_drawer};
 use crate::agent::AgentEvent;
 use crate::agent::wire::parse_agent_event;
-use crowbar_protocol::lever::{DelegateAccess, give_work_title, mode_can_write};
+use crowbar_protocol::lever::{DelegateAccess, give_work_title, mode_can_write, same_access};
 use gpui::{Role, TestAppContext, VisualTestContext, px, size};
 use serde_json::{Value, json};
 
@@ -26,7 +26,11 @@ fn task(state: &str) -> Value {
 }
 
 fn parent(tasks: &[Value]) -> Value {
-    json!({"reply":"resumed","thread":"parent","turns":[
+    parent_in("full-access", tasks)
+}
+
+fn parent_in(mode: &str, tasks: &[Value]) -> Value {
+    json!({"reply":"resumed","thread":"parent","mode":mode,"turns":[
         {"turn":1,"message":"Fix the limit","state":"done","answer":"Given out","tasks":tasks}]})
 }
 
@@ -41,16 +45,20 @@ fn a_note_on_access_never_promises_more_than_the_thread_can_do() {
     for access in DelegateAccess::ALL {
         for mode in MODES {
             for independent in [false, true] {
-                let note = access_note(access, mode, independent);
+                let of = |parent| access_note(access, mode, independent, parent);
+                let note = of(Some(mode));
+                for parent in MODES.map(Some).into_iter().chain([None]) {
+                    let shared = parent.is_some_and(|parent| same_access(parent, mode)) && !mode.is_empty();
+                    assert_eq!(
+                        of(parent).contains("Has its parent’s access"),
+                        shared && !access.limited() && !independent,
+                        "{access:?} {mode} under {parent:?}"
+                    );
+                }
                 let edits = !access.limited() && mode_can_write(mode);
                 assert_eq!(
                     note.contains("Can change files"),
                     edits && independent,
-                    "{access:?} {mode} {note}"
-                );
-                assert_eq!(
-                    note.contains("Has its parent’s access"),
-                    !access.limited() && !independent,
                     "{access:?} {mode} {note}"
                 );
                 assert!(!note.contains(": ."), "{note}");
@@ -76,7 +84,11 @@ fn every_row_shows_whether_its_thread_can_edit(cx: &mut TestAppContext) {
                 let edits = !access.limited() && mode_can_write(mode);
                 let label = row(&mut drawer);
                 let given = state != "refused";
-                assert_eq!(label.contains(&access_note(access, mode, false)), given, "{label}");
+                assert_eq!(
+                    label.contains(&access_note(access, mode, false, Some("full-access"))),
+                    given,
+                    "{label}"
+                );
                 for (chip, shown) in [("task-can-edit", edits), ("task-read-only", !edits)] {
                     let chip = drawer.win.debug_bounds(chip);
                     assert_eq!(chip.is_some(), given && shown, "{access:?} {mode} {state}");
@@ -84,6 +96,44 @@ fn every_row_shows_whether_its_thread_can_edit(cx: &mut TestAppContext) {
                 }
             }
         }
+    }
+}
+
+#[gpui::test]
+fn a_child_has_its_parents_access_only_while_the_two_are_the_same(cx: &mut TestAppContext) {
+    let why = "This child kept its own access, which was less than this thread’s.";
+    let mut drawer = Drawer::open(cx, 440.);
+    let mut kept = task("working");
+    kept["mode"] = json!("ask-first");
+    kept["why"] = json!(why);
+    drawer.hear(&parent(&[kept.clone()]));
+    let label = row(&mut drawer);
+    assert!(label.contains(&format!("Access: Ask first. · {why}")), "{label}");
+    assert!(!label.contains("parent’s access"), "{label}");
+    drawer.hear(&json!({"event":"thread-updated","thread":"parent","mode":"ask-first"}));
+    let label = row(&mut drawer);
+    assert!(label.contains("Has its parent’s access: Ask first."), "{label}");
+    kept["mode"] = json!("plan");
+    drawer.hear(&json!({"event":"task","thread":"parent","task":kept}));
+    let label = row(&mut drawer);
+    assert!(label.contains("Access: Plan."), "{label}");
+
+    drawer.open_child();
+    let described = |drawer: &mut Drawer<'_>| {
+        let tree = crowbar_ui::capture_window_tree(drawer.win).unwrap();
+        let mode = tree.nodes.iter().find(|(_, node)| node.label() == Some("Ask first"));
+        mode.unwrap().1.description().unwrap().to_owned()
+    };
+    for (parent, says) in [
+        ("full-access", "Access: Ask first."),
+        ("ask-first", "Has its parent’s access: Ask first."),
+    ] {
+        let link = json!({"thread":"parent","turn":1,"group":"retry","task":"fix","access":"parent"});
+        drawer.hear(&json!({"event":"threads","threads":[
+            {"thread":"parent","title":"Fix it","mode":parent},
+            {"thread":"child","title":"Task 2","mode":"ask-first","parent":link}]}));
+        drawer.hear(&json!({"reply":"resumed","thread":"child","mode":"ask-first","parent":link,"turns":[]}));
+        assert_eq!(described(&mut drawer), says);
     }
 }
 

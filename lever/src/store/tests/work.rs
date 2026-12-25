@@ -12,6 +12,7 @@ fn work(key: &str) -> DelegateGroup {
 
 fn give(store: &Store, child: &str, mode: &str) -> String {
     let plan = DelegatePlan::Parent {
+        why: None,
         child: child.into(),
         name: "Example".into(),
         mode: mode.into(),
@@ -49,6 +50,7 @@ fn every_access_records_who_chose_its_target_and_a_failure_carries_the_choice_on
             request.assignments[0].model = model.into();
             let plan = if access == DelegateAccess::Parent {
                 DelegatePlan::Parent {
+                    why: None,
                     child: child.into(),
                     name: "Example".into(),
                     mode: "full-access".into(),
@@ -57,6 +59,7 @@ fn every_access_records_who_chose_its_target_and_a_failure_carries_the_choice_on
                 }
             } else {
                 DelegatePlan::Limited {
+                    why: None,
                     access,
                     child: child.into(),
                     name: "Example".into(),
@@ -181,6 +184,7 @@ impl Family {
         let mut request = work(child);
         request.assignments[0].files = files.iter().map(|file| (*file).to_owned()).collect();
         let plan = DelegatePlan::Parent {
+            why: None,
             child: child.into(),
             name: child.into(),
             mode: "full-access".into(),
@@ -659,6 +663,40 @@ fn a_file_another_thread_edits_again_after_a_child_began_is_not_held_against_the
     family.edits("before", 1, "early.md", 19);
     assert_eq!(unattributed(), serde_json::json!([]));
     family.close();
+}
+
+#[test]
+fn another_threads_edit_accounts_for_a_file_only_when_made_while_the_child_worked() {
+    for editor in ["parent", "two"] {
+        for made in 0..8 {
+            let [before, during, after] = [1, 2, 4].map(|bit| made & bit != 0);
+            let family = Family::new("changes-when");
+            family.store.create_turn("parent", "Go on", None, None, 6).unwrap();
+            family.give("two", &[]);
+            let turn = if editor == "parent" { 2 } else { 1 };
+            let edits = |made: bool, at| made.then(|| family.edits(editor, turn, "a.md", at));
+            edits(before, 12);
+            family.give("quiet", &[]);
+            edits(during, 15);
+            family.ends("quiet", 20);
+            family.compares("quiet", &["a.md"]);
+            let told = || {
+                let (_, task) = family.store.task_for_child("quiet").unwrap().unwrap();
+                (family.files("quiet")["unattributed"].clone(), task.changes)
+            };
+            let first = told();
+            assert_eq!(first.0, serde_json::json!(if during { vec![] } else { vec!["a.md"] }));
+            assert_eq!(first.1.is_none(), during);
+            edits(after, 90);
+            assert_eq!(told(), first, "{editor} {made}");
+            family.ends("two", 100);
+            family.compares("two", &["a.md"]);
+            assert_eq!(told().0, first.0, "{editor} {made}");
+            let warned = family.warnings("quiet");
+            assert_eq!(warned.len(), usize::from(!during), "{editor} {made} {warned:?}");
+            family.close();
+        }
+    }
 }
 
 #[test]

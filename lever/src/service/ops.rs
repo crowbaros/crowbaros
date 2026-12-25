@@ -38,10 +38,10 @@ use crate::store::{
 use crate::sys;
 use crate::version::LEVER_VERSION;
 use crowbar_protocol::lever::{
-    AccessMode, CHOOSE_ACCESS, CONFIGURED_ACCESS, ClientRequest, DelegateAccess, DelegateOutcome,
-    DocumentAttachmentWire, ErrorCode, Event as WireEvent, HarnessInstanceConfig, ImageAttachmentWire,
-    MAX_ACTIVE_DELEGATES, QueuedState, Reply as WireReply, RequestLink, ResumedWire, SendDelegate, SendShare,
-    SubagentState, TextName, TextSliceWire, ThreadSummary, TurnDelegate, TurnOrigin, TurnState, TurnsWire, WaitMessage,
+    AccessMode, CHOOSE_ACCESS, CONFIGURED_ACCESS, ClientRequest, DelegateAccess, DocumentAttachmentWire, ErrorCode,
+    Event as WireEvent, HarnessInstanceConfig, ImageAttachmentWire, MAX_ACTIVE_DELEGATES, QueuedState,
+    Reply as WireReply, RequestLink, ResumedWire, SendDelegate, SendShare, SubagentState, TextName, TextSliceWire,
+    ThreadSummary, TurnDelegate, TurnOrigin, TurnState, TurnsWire, WaitMessage,
 };
 use std::collections::HashSet;
 
@@ -3943,7 +3943,7 @@ impl Service {
                 events.extend(self.fail_turn(
                     &child,
                     turn,
-                    reply.refusal_message().unwrap_or("Cannot check the working folder."),
+                    refusal(Some(&reply), "Cannot check the working folder."),
                     log,
                 ));
             } else if let Some(active) = self.turns.working_turn_mut(&child) {
@@ -4105,11 +4105,7 @@ impl Service {
             }
             Err(_) if result.unanswered => return self.fail_turn(child, turn, folder_unchecked(), log),
             Err(outcome) => {
-                let why = outcome
-                    .reply
-                    .as_ref()
-                    .and_then(|r| r.refusal_message())
-                    .unwrap_or("The read-only session is unavailable.");
+                let why = refusal(outcome.reply.as_ref(), "The read-only session is unavailable.");
                 return self.fail_turn(child, turn, why, log);
             }
         };
@@ -4176,11 +4172,7 @@ impl Service {
             Ok(session) => session,
             Err(_) if result.unanswered => return self.fail_turn(child, turn, folder_unchecked(), log),
             Err(outcome) => {
-                let why = outcome
-                    .reply
-                    .as_ref()
-                    .and_then(|r| r.refusal_message())
-                    .unwrap_or("The session for this work is unavailable.");
+                let why = refusal(outcome.reply.as_ref(), "The session for this work is unavailable.");
                 return self.fail_turn(child, turn, why, log);
             }
         };
@@ -4321,7 +4313,7 @@ impl Service {
         }
         let started_at = unix_now();
         let super::record::RecordedGroup {
-            mut receipt,
+            receipt,
             mut broadcasts,
             turns,
         } = match self
@@ -4335,11 +4327,6 @@ impl Service {
             let mut recorded = RecordedTurn::ready(SendOrigin::Assignment(given), &message, target, turn, started_at);
             recorded.prepared.access = access;
             broadcasts.extend(self.launch_recorded_turn(recorded, log).broadcasts);
-        }
-        for (member, proposed) in receipt.tasks.iter_mut().zip(&check.proposed) {
-            if let DelegateOutcome::Started { why, .. } = &mut member.outcome {
-                *why = proposed.why().map(str::to_owned);
-            }
         }
         RequestOutcome {
             reply: Some(WireReply::Delegated(receipt).into()),
@@ -4689,6 +4676,16 @@ fn parent_reply(thread: String, parent: Option<ResumedWire>) -> RequestOutcome {
             .into(),
         ),
         broadcasts: Vec::new(),
+    }
+}
+
+fn refusal(reply: Option<&ReplyFrame>, unexplained: &'static str) -> crate::harness::Failure {
+    let Some(reason) = reply.and_then(ReplyFrame::refusal_message) else {
+        return unexplained.into();
+    };
+    crate::harness::Failure {
+        ours: reply.and_then(ReplyFrame::refusal_code) == Some(&ErrorCode::Refused),
+        ..reason.to_owned().into()
     }
 }
 

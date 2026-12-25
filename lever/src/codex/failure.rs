@@ -88,7 +88,8 @@ fn from_model(method: &str, params: &Value) -> bool {
 
 pub(super) fn failed(error: &Value) -> TurnOutcome {
     let message = error["message"].as_str().map(str::trim).filter(|text| !text.is_empty());
-    TurnOutcome::Failed(Failure::new(message.unwrap_or(UNEXPLAINED), cause(error)))
+    let said = message.map_or_else(|| UNEXPLAINED.into(), |text| Failure::from(text.to_owned()));
+    TurnOutcome::Failed(Failure::new(said, cause(error)))
 }
 
 fn cause(error: &Value) -> Option<FailureCause> {

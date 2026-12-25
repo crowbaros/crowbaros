@@ -190,8 +190,17 @@ fn task_result_reports_the_assigned_failure_without_forwarding_private_details()
             [error],
         )
         .unwrap();
-        assert_eq!(read(), "The cause is unknown. Open the child thread to check its work.");
+        let general = "The cause is unknown. Ask the person to open the child thread to check its work.";
+        assert_eq!(read(), general);
     }
+    let own = "Codex access has changed. Choose access before continuing this thread.";
+    db.execute(
+        "UPDATE turns SET error=?1,error_is_ours=1 WHERE thread_id='child' AND turn_number=1",
+        [own],
+    )
+    .unwrap();
+    assert_eq!(read(), own);
+    db.execute("UPDATE turns SET error_is_ours=0", []).unwrap();
     db.execute(
         "UPDATE turns SET failure='{\"cause\":\"usage-limit\",\"harness\":\"Codex\"}' WHERE thread_id='child' AND turn_number=1",
         [],
@@ -313,10 +322,12 @@ fn targets_keep_empty_discovery_private_before_and_after_the_folder_check() {
         let reply = outcome.reply.unwrap_or_else(|| project_reply(&mut svc, &mut log, 2));
         assert_eq!(reply["ok"], true);
         let choices: Value = serde_json::from_str(reply["text"].as_str().unwrap()).unwrap();
-        assert_eq!(
-            choices,
-            json!({"targets":[],"message":"No harness can take this task right now. Check Lever Settings, choose another harness or try again later."})
-        );
+        let message = if restricted {
+            "No harness can take this task right now. Check Lever Settings, choose another harness or try again later."
+        } else {
+            "Lever hasn’t read the Models for this folder. Call list_harnesses with the instance you want, then ask again."
+        };
+        assert_eq!(choices, json!({"targets":[],"message":message}));
     }
     assert_eq!(handle.spawns(), spawns);
     svc.shutdown(&mut log).unwrap();

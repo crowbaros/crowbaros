@@ -1182,6 +1182,10 @@ class Desktop(BuildFixture):
         self.assertIn('If `parent_mode` is `full-access` or `unrestricted` and the `why` names a project copy, pass', less_access)
         self.assertIn('Otherwise leave `access` out', less_access)
         self.assertNotIn('ask about it again', less_access)
+        for told in (delegation, council):
+            unread = next(part for part in told.split('\n\n') if '`catalog-unknown`' in part)
+            self.assertIn('`list_harnesses`', unread)
+            self.assertIn('ask again', ' '.join(unread.split()))
         for tool in ('delegate_targets', 'delegate', 'task_result', 'cancel_task'):
             self.assertNotIn(f'`{tool}`', entry + software)
             self.assertIn(f'`{tool}`', delegation)

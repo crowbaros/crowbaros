@@ -1985,7 +1985,7 @@ impl Service {
             let state = if active.stop_asked.is_some() {
                 TurnState::Stopped
             } else {
-                self.note_failure(tid, active.turn, FailureCause::HarnessStopped, log);
+                self.note_failure(tid, active.turn, Some(FailureCause::HarnessStopped), false, log);
                 TurnState::Interrupted
             };
             if active.stop_asked.is_none()
@@ -3096,6 +3096,7 @@ impl Service {
             message,
             cause,
             passing,
+            ours,
         } = failure.into();
         let message = message.as_str();
         if self
@@ -3171,9 +3172,7 @@ impl Service {
                 }
             }
         }
-        if let Some(cause) = cause {
-            self.note_failure(thread_id, turn, cause, log);
-        }
+        self.note_failure(thread_id, turn, cause, ours, log);
         broadcasts.extend(self.end_turn(thread_id, turn, TurnState::Failed, Some(message), log));
         broadcasts.extend(self.tell_side(sender, log));
         self.refresh_idle_timers();

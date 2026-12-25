@@ -15539,7 +15539,7 @@ fn task_events(svc: &mut Service, log: &mut Log) -> Vec<serde_json::Value> {
 fn task_outcomes_reach_the_parent_once_with_bounded_excerpt_only() {
     for (outcome, state) in [
         (TurnOutcome::Done, "done"),
-        (TurnOutcome::Failed("Private failure".into()), "failed"),
+        (TurnOutcome::Failed("Private failure".to_owned().into()), "failed"),
         (TurnOutcome::Stopped, "stopped"),
     ] {
         let dir = TempDir::new();

@@ -384,6 +384,7 @@ impl AgentSurface {
             link.access,
             state.shown_mode().as_deref().unwrap_or_default(),
             link.independent,
+            state.mode_of(&link.thread),
         );
         let result = match record.outcome {
             TaskState::Done => "Done",

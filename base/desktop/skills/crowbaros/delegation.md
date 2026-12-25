@@ -79,10 +79,16 @@ target can take the work within the same access, privacy and cost limits.
 A delegate gets this thread's access: its files, commands and network, and
 the tools its own harness has. Where Lever can't match the two harnesses it
 can only read. Each target shows the `access` a delegate there would get and
-`why` when that is less. If Lever can't confirm this thread's access, ask the
+`why` when that is less. A receipt has a `why` too, for example when a child you
+continue has less access than this thread. Tell the person when it matters to
+the work. If Lever can't confirm this thread's access, ask the
 person to check its mode. Never widen access to work around a refusal.
 
-If `targets` is empty, give the person the returned `message` and stop.
+A target with the status `catalog-unknown` is one whose Models Lever hasn't
+read in this folder. Call `list_harnesses` with its instance, then ask again.
+Do the same when a refusal says so. It is no reason to leave a harness out.
+
+If `targets` is still empty, give the person the returned `message` and stop.
 Keep folder paths, internal IDs and capacity counts out of the explanation.
 If all places are taken, explain that a task or follow-up needs to finish
 first.
@@ -167,7 +173,8 @@ disagreement, missing answers and any limits from truncated evidence.
 Check what a delegate changed before relying on it. `files` lists what it
 `reported` and, as `unattributed`, what else changed while it worked. Tell
 the person that Lever can't tell who made those changes. If `comparison`
-isn't `complete`, some changes may be missing. If a brief said to leave the
+isn't `complete`, some changes may be missing. In a folder that is no project
+it is always `unavailable`, so only what a harness reported is known. If a brief said to leave the
 project alone, tell the person which delegate reported a change to which
 file. `overlaps` names files another thread changed too, or may. Before you
 combine such edits, read the file again and keep everyone's changes. Give a

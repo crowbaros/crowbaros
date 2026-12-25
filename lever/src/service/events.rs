@@ -1205,7 +1205,9 @@ impl Service {
                 .working_turn(thread_id)
                 .is_some_and(|active| active.turn == t)
             {
-                effects.broadcasts.extend(self.fail_turn(thread_id, t, message, log));
+                effects
+                    .broadcasts
+                    .extend(self.fail_turn(thread_id, t, message.to_owned(), log));
             } else {
                 if self
                     .catalog
@@ -1396,7 +1398,7 @@ impl Service {
         self.catalog.mode_settled(thread_id);
         match turn {
             Some(turn) => Effects {
-                broadcasts: self.fail_turn(thread_id, turn, message, log),
+                broadcasts: self.fail_turn(thread_id, turn, message.to_owned(), log),
                 replies: Vec::new(),
             },
             None => self.finish_set_mode(thread_id, Some(message), log),
@@ -1439,7 +1441,7 @@ impl Service {
     fn on_choice_set_failed(&mut self, thread_id: &str, turn: u64, message: &str, log: &mut Log) -> Effects {
         self.catalog.forget_pending_effort(thread_id);
         self.catalog.mode_settled(thread_id);
-        let mut broadcasts = self.fail_turn(thread_id, turn, message, log);
+        let mut broadcasts = self.fail_turn(thread_id, turn, message.to_owned(), log);
         // Mirror what the harness is actually set to so the next turn does not retry the rejected choice.
         broadcasts.extend(self.mirror_choices(thread_id, log));
         Effects {
@@ -2039,9 +2041,7 @@ impl Service {
                         Err(err) => store_failed(log, &err),
                     }
                 }
-                if let Some(cause) = failure.cause {
-                    self.note_failure(thread_id, turn, cause, log);
-                }
+                self.note_failure(thread_id, turn, failure.cause, failure.ours, log);
                 broadcasts.extend(self.end_turn(thread_id, turn, TurnState::Failed, Some(&msg), log));
                 broadcasts.push(self.recorded().turn_unanswered(thread_id, turn, Some(&msg)));
             }

@@ -500,21 +500,23 @@ pub struct Failure {
     pub cause: Option<FailureCause>,
     /// Set where a start failed for a reason that can pass by itself.
     pub passing: Option<StartFailure>,
+    /// Whether the message is Lever's own, with nothing in it that came from
+    /// a harness or its provider.
+    pub ours: bool,
 }
 
 impl Failure {
-    pub fn new(message: impl Into<String>, cause: Option<FailureCause>) -> Self {
+    pub fn new(message: impl Into<Self>, cause: Option<FailureCause>) -> Self {
         Self {
-            message: message.into(),
             cause,
-            passing: None,
+            ..message.into()
         }
     }
 
-    pub fn passing(message: impl Into<String>, reason: StartFailure) -> Self {
+    pub fn passing(message: impl Into<Self>, reason: StartFailure) -> Self {
         Self {
             passing: Some(reason),
-            ..Self::new(message, None)
+            ..message.into()
         }
     }
 }
@@ -532,19 +534,28 @@ impl From<HarnessSpawnError> for Failure {
 
 impl From<String> for Failure {
     fn from(message: String) -> Self {
-        Self::new(message, None)
+        Self {
+            message,
+            cause: None,
+            passing: None,
+            ours: false,
+        }
     }
 }
 
 impl From<&String> for Failure {
     fn from(message: &String) -> Self {
-        Self::new(message, None)
+        message.clone().into()
     }
 }
 
-impl From<&str> for Failure {
-    fn from(message: &str) -> Self {
-        Self::new(message, None)
+/// Only Lever's own code holds a message for as long as it runs.
+impl From<&'static str> for Failure {
+    fn from(message: &'static str) -> Self {
+        Self {
+            ours: true,
+            ..message.to_owned().into()
+        }
     }
 }
 

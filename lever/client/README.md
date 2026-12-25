@@ -230,6 +230,8 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   mode, when the Agent may delegate, the free places when known and each
   harness with the access a child there would have. If that is less than the
   thread has, the reason is below it. A harness that can't take a task says why.
+  If its Models have not been read in the thread's folder yet, the line names
+  the `crowbar-agent models` command that reads them.
   The Models and efforts follow, and what to pass to `--access` for less. Add
   `--harness ID` to check one instance.
   This [query](../README.md#delegate-targets) starts no work.

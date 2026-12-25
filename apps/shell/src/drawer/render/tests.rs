@@ -4921,7 +4921,7 @@ fn child_drawer(cx: &mut gpui::TestAppContext) -> gpui::Entity<crate::model::Mod
         ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("parent".into())));
         ctrl.handle_event(
             parse_agent_event(&json!({"event":"threads","threads":[
-                {"thread":"parent","title":"Review the work"},
+                {"thread":"parent","title":"Review the work","mode":"ask-first"},
                 {"thread":"child","title":"Check the tests",
                  "parent":{"access":"files-only","thread":"parent","turn":1,"group":"check","task":"test"}}
             ]}))

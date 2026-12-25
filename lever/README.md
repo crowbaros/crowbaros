@@ -400,6 +400,14 @@ Harness instances are never passed on Lever's command line.
   prompt. A policy that cannot be verified, such as extra writable roots or
   a custom permission profile, may require continuing directly in Codex.
   Finish private questions there too. Lever records ordinary answers.
+  A thread, Side, fork or delegate keeps the access it began with while
+  Codex allows at least as much by default as it did then. Codex can raise
+  its own default: it marks a repository as trusted when a session that may
+  write there begins. That neither widens a thread nor makes the person
+  choose again. If the default becomes stricter, a delegate stops before its
+  brief is sent, and any other thread goes on with the stricter access or,
+  where the two can't be compared, asks the person to choose. An access that
+  Codex's requirements rule out is never used.
 - **Terminal sessions.** Enabled instances list top-level Codex CLI sessions
   for the current account. Opening one reads its history without loading it
   for work. Close a competing writer and choose access before continuing.
@@ -3112,9 +3120,12 @@ names the parent turn, requested harness instance, Model and optional effort.
 The task and its child’s `parent` link include the child's
 [`access`](#access-of-a-delegate): `parent` for the parent's access, or the
 read-only limit it was given. This describes the assignment even if the harness
-fails its launch check. A task's `mode` is the child's mode now, or the one the
-task was given once the child is gone. The terminal shows the mode of a child with its parent's access
-and the limit of any other. Files that changed while a child worked are in
+fails its launch check. `mode` in either is the child's mode now, or the one the
+task was given once the child is gone. A refused task has none. The terminal
+shows the mode of a child whose `access` is `parent` and the limit of any other.
+That mode can be less than the parent has now, after either was changed. The
+drawer says that a child has its parent's access only while the two are the
+same. `why` on a task is the reason its [receipt](#delegate) gave. Files that changed while a child worked are in
 [`changes`](#files-that-changed) and those it may share with another thread in
 [`overlaps`](#overlapping-edits). A named task has a `purpose` and a named
 group has a `group_purpose` on each task. Both are optional. A refusal can have
@@ -3195,7 +3206,9 @@ On failure or interruption, `error` gives a short reason
 and any next step for the assigned turn if the child is still available.
 It names a usage limit, a missing sign-in, an unavailable Model or an
 unreachable Provider when the harness reported one. Lever writes these
-explanations itself and says when the cause is unknown.
+explanations itself and says when the cause is unknown. Text from a harness or
+its Provider stays in the child's own thread. In a report the parent is told to
+ask the person to open the child, which it can't read itself.
 Refusals carry the admission reason. Stop is a separate outcome.
 The preview leaves out the brief, raw failure and full transcript. Here the
 child has been deleted, so the link is absent.
@@ -3700,7 +3713,8 @@ either the child with the `access` and `mode` it got, or the `refusal`:
 ```
 
 `why` appears when a delegate has less access than its parent and nobody asked
-for that. `overlaps` names files the child may
+for that, when a continued child kept its own access and that was less, and when
+the Agent asked for less than the person chose for the target. `overlaps` names files the child may
 [share with another thread](#overlapping-edits).
 
 The receipt confirms that Lever saved the assignments and each child's first
@@ -3865,8 +3879,8 @@ as `changes`, once there is something to show:
 
 `reported` are files the child's harness said it changed. `unattributed` are
 files that differ since the child began and that no thread working beside it
-reported. A command, the person or another program changed them, and Lever
-can't tell which. Each list names up to eight files, from the task's folder,
+reported while it worked. A command, the person or another program changed
+them, and Lever can't tell which. Each list names up to eight files, from the task's folder,
 and the count covers them all. A file outside the folder has its full path. A
 file is left out when the task's `overlaps` already say that it changed. The
 drawer and `crowbar-agent tasks` say it in a sentence each:
@@ -3876,8 +3890,10 @@ drawer and `crowbar-agent tasks` say it in a sentence each:
 
 A task without `changes` can still have changed files. Lever compares folders
 only inside a project, and skips ignored, generated and sensitive files. The
-lists can change after the task has ended, when another thread reports an edit
-later. A new [`task` event](#tasks) says so.
+lists can change after the task has ended: a harness can report an edit in a
+later turn of its own, once background work ends. A new [`task` event](#tasks)
+says so. An edit another thread makes after the child has ended accounts for
+nothing the child's comparison already held.
 
 ##### Overlapping edits
 
@@ -3900,20 +3916,24 @@ path, and `.` is the folder itself. `evidence` says how Lever knows:
 | `evidence` | What Lever knows |
 | --- | --- |
 | `reported` | Both harnesses said they changed the file. |
-| `unattributed` | The [comparison](#read-changes) of both turns holds the file, and no harness that worked beside the child said it changed it. A command, the person or another program did. The warning goes away if one reports the file later. |
+| `unattributed` | The [comparison](#read-changes) of both turns holds the file, and no harness that worked beside the child said it changed it. A command, the person or another program did. The warning goes away if a harness reports that edit later. |
 | `expected` | Both still work, and `files` says one of them would change what the other was also given or has edited. |
 
 The results that return to the parent also hold `files` for each child with
 the parent's access: `expected`, `reported`, `unattributed` for what else
 differs since the child began, all named the same way, `omitted` for how many
 files the lists leave out, and `comparison`, which is `complete`, `partial` or
-`unavailable`. If it isn't `complete`, some changes may be missing.
+`unavailable`. If it isn't `complete`, some changes may be missing. It is always
+`unavailable` in a folder that belongs to no
+[project](#projects-open-project-add-project-folder-choose-project), even a Git
+repository. `reported` still holds there.
 
 - Harnesses report edits made with their own edit tools, by their own helpers
   too. They don't report what a command changes. Only the comparison
   shows that, after the turn, and only in a project.
-- When one harness reported a file, Lever lists it as that thread's and in no
-  other child's results. If a command in the other thread, or the person,
+- When one harness reported a file while the child worked, Lever lists it as that
+  thread's and not as `unattributed` for the child. An edit from before the child
+  began or after it ended leaves the file in the child's results. If a command in the other thread, or the person,
   changed the same file, Lever can't tell.
 - An edit the parent made before the child began, or in the turn that got its
   results, is no overlap. An edit later in the turn that gave the task is one,
@@ -4375,7 +4395,8 @@ project or ask the person for another thread. See the [caller checks](../docs/de
 
    The receipt is the same `delegated` reply. If every choice is
    unavailable, the bridge suggests checking Lever Settings, choosing another
-   harness or trying again later. The terminal can show the individual reasons.
+   harness or trying again later, or reading Models that are still
+   [unread in this folder](#delegate-targets). The terminal can show the individual reasons.
 
    Keep working or finish the turn to wait. Lever tells the parent
    [as each task ends](#when-results-return), so there is no need to poll.
@@ -4420,6 +4441,9 @@ whole request. Lever shows it when any of these is true:
 - A delegate would have less access than the parent and nobody asked for that.
 - The parent has to ask before it acts, and a delegate would get the parent's
   access or could run commands.
+
+A request for less access than the person saw when choosing the target starts
+without a card for that. The receipt, the drawer and the terminal say so.
 
 The card lists each assignment with its folder, its access and what that
 allows, brief, context, conditions, expected files and the child it continues.
@@ -4564,6 +4588,13 @@ When a harness is unavailable for its version or its settings, `status` is
 change. `unverified` means Lever has no read-only check for that harness.
 `incompatible-access` means Lever can't confirm the parent's access in this
 folder. It never widens access to make an assignment fit.
+
+`catalog-unknown` means that no thread or list has read the harness's Models in
+this folder yet. Asking who can take work starts no harness, so it stays that
+way until the Agent calls [`list_harnesses`](#list_harnesses) with that instance
+or the person runs `crowbar-agent models --harness ID` in the folder. The Agent
+reads this in the target's `detail`, or in the refusal when it gave the work
+anyway.
 
 With an available target and a parent thread, `capacity` gives the
 current limit, active count and available places when known. The list

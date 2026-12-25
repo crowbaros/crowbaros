@@ -1451,7 +1451,11 @@ exercise the choices and verify which prompts reach the harness.
   optional `Draft` / `May be stale` indicators, and elapsed time or completion time.
   In a narrow drawer the access shows as its icon alone, and beside **Waiting for
   you** it can give way entirely. The row’s spoken name
-  gives it in a sentence, such as **Has its parent’s access: Ask first.**
+  gives it in a sentence, such as **Has its parent’s access: Ask first.** It
+  says that only while the two are the same. A child with another mode than
+  its parent has now is named by its own, such as **Access: Ask first.** When a
+  child got less than its parent, or less than was chosen for its target, a
+  line below gives the reason.
   A failure, interruption or refusal can add a reason and next step
   within the same keyboard target. So can the files that changed while a
   thread with its parent’s access worked. **Changed worker/store.rs and 2 other
@@ -1497,8 +1501,7 @@ exercise the choices and verify which prompts reach the harness.
   partial progress to the parent without repeating work. If the parent
   already claimed the report, open the indicated turn to see how far it got.
 - The child shows the Agent’s brief, the Model, effort, access and
-  a separate conversation. The access is the mode of a thread with its
-  parent’s access, or a limit such as **Read-only commands**. Type a follow-up or answer a question there.
+  a separate conversation. The access is the thread’s mode, or a limit such as **Read-only commands**. Type a follow-up or answer a question there.
   It can reference paths. Its assignment fixes the Model and access.
   Attachments, Shares and permission changes stay with the parent.
   **Back** (`review-back`) returns to the parent. At 760 pixels wide the

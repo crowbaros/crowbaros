@@ -2297,6 +2297,12 @@ impl<'a> Recorder<'a> {
         }
     }
 
+    pub(super) fn error_is_ours(&mut self, thread_id: &str, turn: u64, log: &mut Log) {
+        if let Err(err) = self.store.mark_error_ours(thread_id, turn) {
+            self.lost_part(thread_id, turn, &err, log);
+        }
+    }
+
     /// Writes what the shares a turn's prompt carried were, without what
     /// they held.
     pub(super) fn turn_shares(&mut self, thread_id: &str, turn: u64, shares: &str, log: &mut Log) {

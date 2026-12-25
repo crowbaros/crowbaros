@@ -258,7 +258,13 @@ const TASK_COLUMNS: &str = "g.id,g.parent_turn,t.id,t.position,t.state,t.instanc
                     CASE WHEN t.state='failed' THEN (SELECT ct.failure FROM turns ct
                         WHERE ct.thread_id=t.child_thread AND ct.turn_number=t.child_turn AND ct.state='failed')
                     END AS turn_failure,
-                    coalesce((SELECT c.mode FROM threads c WHERE c.id=t.child_thread),t.access) AS mode";
+                    EXISTS (SELECT 1 FROM turns ct WHERE ct.thread_id=t.child_thread AND ct.turn_number=t.child_turn
+                        AND ct.error_is_ours) AS error_is_ours,
+                    coalesce((SELECT c.mode FROM threads c WHERE c.id=t.child_thread),t.access) AS mode,
+                    t.why";
+
+pub(in crate::store::threads) const CHILD_MODE: &str =
+    "coalesce((SELECT mode FROM main.threads WHERE id=child_thread),'') AS child_mode";
 
 const TASK_HISTORY_GROUPS: i64 = 16;
 const MAX_TASK_PREVIEW_CHARS: usize = 160;
@@ -335,6 +341,7 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
             let last_start_failed: bool = r.get("last_start_failed")?;
             let explanation = crate::harness::task_failure::explanation(
                 reason.as_deref(),
+                r.get("error_is_ours")?,
                 failure.as_ref(),
                 retry
                     .as_ref()
@@ -355,6 +362,7 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
     Ok(TaskSummary {
         access: limited_to(r)?,
         mode: r.get("mode")?,
+        why: r.get("why")?,
         changes: None,
         discussion: r
             .get::<_, Option<String>>("discussion")?
@@ -415,6 +423,7 @@ fn limited_to(row: &rusqlite::Row<'_>) -> rusqlite::Result<DelegateAccess> {
 fn task_parent(row: &rusqlite::Row<'_>) -> rusqlite::Result<TaskParent> {
     Ok(TaskParent {
         access: limited_to(row)?,
+        mode: row.get("child_mode")?,
         thread: row.get("parent_thread")?,
         turn: row.get::<_, i64>("parent_turn")? as u64,
         group: row.get("group_id")?,
@@ -476,7 +485,7 @@ impl Store {
     pub(crate) fn delegate_thread(&self, thread: &str) -> Result<Option<(TaskParent, String)>, String> {
         self.conn
             .query_row(
-                &format!("{DELEGATE_THREADS} SELECT * FROM delegates WHERE child_thread=?1"),
+                &format!("{DELEGATE_THREADS} SELECT *,{CHILD_MODE} FROM delegates WHERE child_thread=?1"),
                 [thread],
                 |row| Ok((task_parent(row)?, row.get("instance")?)),
             )
@@ -2877,6 +2886,7 @@ impl Store {
                         COALESCE(p.group_id,a.group_id) AS group_id,
                         COALESCE(p.task_id,a.id) AS task_id,
                         COALESCE(p.limited_to,a.limited_to) AS limited_to, p.child_thread IS NOT NULL AS independent,
+                        coalesce(t.mode,'') AS child_mode,
                         t.project_id, t.project_choices, t.rowid AS list_order,
                         EXISTS (SELECT 1 FROM queued WHERE thread_id = t.id AND state = 'queued') AS has_queued,
                         {last_reply} AS last_reply, f.source, f.boundary, f.message, f.before, f.native,

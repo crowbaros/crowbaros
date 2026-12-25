@@ -16,7 +16,18 @@ const STILL_CHECKING: &str =
     "Lever is still checking which files this turn changed, so some of its work may have run. Retry may repeat it.";
 
 impl Service {
-    pub(super) fn note_failure(&mut self, thread: &str, turn: u64, cause: FailureCause, log: &mut Log) {
+    pub(super) fn note_failure(
+        &mut self,
+        thread: &str,
+        turn: u64,
+        cause: Option<FailureCause>,
+        ours: bool,
+        log: &mut Log,
+    ) {
+        if ours {
+            self.record().error_is_ours(thread, turn, log);
+        }
+        let Some(cause) = cause else { return };
         let meta = self.recorded().meta(thread).ok().flatten();
         let instance = meta.as_ref().and_then(|meta| self.resolve_thread_instance(meta));
         let recorded_name = meta.as_ref().and_then(|meta| meta.harness_name.as_deref());

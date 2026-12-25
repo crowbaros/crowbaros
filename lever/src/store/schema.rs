@@ -406,6 +406,7 @@ CREATE TABLE turns (
     done_when TEXT,
     stop_when TEXT,
     failure TEXT,
+    error_is_ours INTEGER NOT NULL DEFAULT 0,
     incomplete INTEGER NOT NULL DEFAULT 0,
     from_person INTEGER NOT NULL DEFAULT 0,
     sent_by INTEGER,
@@ -652,6 +653,7 @@ CREATE TABLE tasks (
     seq INTEGER,
     stop_queue_through INTEGER,
     chosen TEXT,
+    why TEXT,
     files TEXT,
     progress_turn INTEGER,
     starts INTEGER NOT NULL DEFAULT 1,
@@ -767,9 +769,10 @@ CREATE TABLE turn_diffs (
 CREATE TABLE turn_edits (
     turn_id INTEGER NOT NULL REFERENCES turns(id) ON DELETE CASCADE,
     path TEXT NOT NULL,
-    edited_at INTEGER NOT NULL,
     newest_turn INTEGER NOT NULL,
-    PRIMARY KEY(turn_id,path)
+    first_edited_at INTEGER NOT NULL,
+    edited_at INTEGER NOT NULL,
+    PRIMARY KEY(turn_id,path,newest_turn)
 ) WITHOUT ROWID;
 CREATE TABLE work_overlaps (
     task TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,

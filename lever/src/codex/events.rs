@@ -75,13 +75,13 @@ impl Codex {
             if let Some(sid) = self.protocol.fork_candidate.take() {
                 self.request_fork_discard(sid, message, AfterDiscard::Fail);
             } else {
-                self.protocol.fail(&message);
+                self.protocol.fail(message);
             }
         }
         self.next_probe();
     }
 
-    fn reply(&mut self, id: u64, task: Pending, result: Value, error: Option<Value>) -> Result<(), String> {
+    fn reply(&mut self, id: u64, task: Pending, result: Value, error: Option<Value>) -> Result<(), Failure> {
         if matches!(task, Pending::BackgroundDiscard) {
             if let Some(archive) = self.protocol.background_archives.remove(&id)
                 && (error.is_some() || !result.is_object())
@@ -230,7 +230,7 @@ impl Codex {
                     _ => Ability::Requests,
                 };
                 self.protocol.lose(ability);
-                return Err(ability.missing());
+                return Err(ability.missing().into());
             }
             let msg = error["message"].as_str().unwrap_or_default();
             if matches!(task, Pending::Open) && msg.contains("already has an active writer") {
@@ -277,7 +277,8 @@ impl Codex {
                     return Err(format!(
                         "Sign in to this instance with crowbar-agent login --harness {}.",
                         p.instance
-                    ));
+                    )
+                    .into());
                 }
                 let identity = status.continuation_key(&p.store);
                 if p.account.as_ref().is_some_and(|old| *old != identity) || p.loading.is_some() && p.account.is_none()
@@ -438,7 +439,7 @@ impl Codex {
         Ok(())
     }
 
-    fn verify_opened(&mut self, result: Value) -> Result<(), String> {
+    fn verify_opened(&mut self, result: Value) -> Result<(), Failure> {
         if let Some(limited) = &self.protocol.limited {
             limited.verify(&result)?;
             let sid = required(&result["thread"], "id")?;
@@ -611,7 +612,7 @@ impl Codex {
             if let Some(access) = p.access.as_mut() {
                 match access.settings(&params["threadSettings"], child) {
                     Err(message) => {
-                        self.stop_for_access(&message);
+                        self.stop_for_access(message);
                         return;
                     }
                     Ok(true) if !self.unsaved => {
@@ -760,7 +761,7 @@ impl Protocol {
             _ => {}
         }
     }
-    fn advance(&mut self, cursor: &str) -> Result<(), String> {
+    fn advance(&mut self, cursor: &str) -> Result<(), Failure> {
         if cursor.is_empty() || self.cursors.len() >= 4096 || !self.cursors.insert(cursor.into()) {
             return Err("Codex returned invalid pagination.".into());
         }
@@ -1126,7 +1127,7 @@ impl Codex {
         }
     }
 
-    fn checked_access(&mut self, mut access: Access, result: &Value) -> Result<(), String> {
+    fn checked_access(&mut self, mut access: Access, result: &Value) -> Result<(), Failure> {
         let p = &mut self.protocol;
         if p.limited.is_some() && result.get("requirements").is_none() {
             return Err("Codex did not report its access requirements for this read-only session.".into());
@@ -1206,7 +1207,7 @@ impl Codex {
         Ok(())
     }
 
-    fn open(&mut self, last_turn: Option<&str>) -> Result<(), String> {
+    fn open(&mut self, last_turn: Option<&str>) -> Result<(), Failure> {
         if !matches!(self.protocol.work, Some(Work::Open { .. })) {
             return Ok(());
         }
@@ -1290,7 +1291,7 @@ impl Codex {
         }
     }
 
-    fn request_fork_discard(&mut self, sid: String, message: String, after: AfterDiscard) {
+    fn request_fork_discard(&mut self, sid: String, message: Failure, after: AfterDiscard) {
         let p = &mut self.protocol;
         p.fork = None;
         p.forked = false;
@@ -1311,7 +1312,7 @@ impl Codex {
         });
     }
 
-    fn await_fork_reply_for_discard(&mut self, open_id: u64, message: String) {
+    fn await_fork_reply_for_discard(&mut self, open_id: u64, message: Failure) {
         let p = &mut self.protocol;
         p.forked = false;
         p.loading = None;
@@ -1347,20 +1348,20 @@ impl Codex {
                 DiscardPhase::AwaitingApproval { session_id } => {
                     self.protocol.deferred_archive = Some(session_id);
                     if discard.after == AfterDiscard::StopForAccess {
-                        self.stop_for_access(&discard.message);
+                        self.stop_for_access(discard.message);
                     } else {
-                        self.protocol.fail(&discard.message);
+                        self.protocol.fail(discard.message);
                     }
                     return;
                 }
                 DiscardPhase::Archiving { session_id, request_id } if self.protocol.fork_archive_unflushed => {
                     if discard.after == AfterDiscard::StopForAccess {
                         self.protocol.deferred_archive = Some(session_id);
-                        self.stop_for_access(&discard.message);
+                        self.stop_for_access(discard.message);
                     } else {
                         self.protocol.pending.insert(request_id, Pending::BackgroundDiscard);
                         self.protocol.insert_background_archive(request_id, session_id);
-                        self.protocol.fail(&discard.message);
+                        self.protocol.fail(discard.message);
                     }
                     return;
                 }
@@ -1394,12 +1395,12 @@ impl Codex {
             )
         {
             if let Err(message) = self.open(None) {
-                self.protocol.fail(&message);
+                self.protocol.fail(message);
             }
         } else if discard.after == AfterDiscard::StopForAccess {
-            self.stop_for_access(&discard.message);
+            self.stop_for_access(discard.message);
         } else {
-            self.protocol.fail(&discard.message);
+            self.protocol.fail(discard.message);
             if matches!(end, DiscardEnd::TimedOut) {
                 self.process.refuse(NO_ANSWER);
                 self.push_exited();
@@ -1407,16 +1408,17 @@ impl Codex {
         }
     }
 
-    pub(super) fn stop_for_access(&mut self, message: &str) {
+    pub(super) fn stop_for_access(&mut self, message: impl Into<Failure>) {
+        let message = message.into();
         if let Some(discard) = &mut self.protocol.discarding_fork
             && discard.after == AfterDiscard::Reopen
         {
             discard.after = AfterDiscard::StopForAccess;
-            discard.message = message.into();
+            discard.message = message;
             return;
         }
         if let Some(sid) = self.protocol.fork_candidate.take() {
-            self.request_fork_discard(sid, message.into(), AfterDiscard::StopForAccess);
+            self.request_fork_discard(sid, message, AfterDiscard::StopForAccess);
             return;
         }
         if self.protocol.fork.is_some()
@@ -1427,7 +1429,7 @@ impl Codex {
                 .iter()
                 .find_map(|(id, task)| matches!(task, Pending::Open).then_some(*id))
         {
-            self.await_fork_reply_for_discard(open_id, message.into());
+            self.await_fork_reply_for_discard(open_id, message);
             return;
         }
         let p = &mut self.protocol;
@@ -1444,7 +1446,7 @@ impl Codex {
         self.push_exited();
     }
 
-    fn ready(&mut self, result: &Value) -> Result<(), String> {
+    fn ready(&mut self, result: &Value) -> Result<(), Failure> {
         let p = &mut self.protocol;
         let sid = required(&result["thread"], "id")?;
         if !result["thread"]["parentThreadId"].is_null() || !result["thread"]["source"]["subAgent"].is_null() {
@@ -1455,7 +1457,7 @@ impl Codex {
         }
         let access = p.access.as_ref().ok_or("Codex did not report access.")?;
         if let Err(message) = access.verify_thread(result) {
-            self.stop_for_access(&message);
+            self.stop_for_access(message);
             return Ok(());
         }
         if let Some(text) = p.instruction_change.take() {
@@ -1522,7 +1524,7 @@ impl Codex {
         p.finish(TurnOutcome::Done);
     }
 
-    pub(super) fn submit(&mut self) -> Result<(), String> {
+    pub(super) fn submit(&mut self) -> Result<(), Failure> {
         let p = &mut self.protocol;
         let Some(Work::Send { message, input }) = p.work.take() else {
             return Ok(());
