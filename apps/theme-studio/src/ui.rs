@@ -2,8 +2,10 @@
 mod controls;
 mod editor;
 mod export;
+mod fetch;
 mod gallery;
 mod generation;
+mod grid;
 mod import;
 mod layout;
 mod library;
@@ -107,6 +109,8 @@ enum Action {
     ShowPicture(usize),
     PictureColors,
     RemovePicture,
+    FetchLeft,
+    StopLeft,
     Tone(Appearance),
     Mood(Study),
     Accent(Rgb),
@@ -166,6 +170,8 @@ enum Key {
     Picture(usize),
     PictureColors,
     RemovePicture,
+    FetchLeft,
+    StopLeft,
     Tone(Appearance),
     Mood(Study),
     Accent(usize),
@@ -193,7 +199,7 @@ enum Key {
 }
 
 enum Page {
-    Import(import::Workspace),
+    Import(Box<import::Workspace>),
     Export(export::Workspace),
     Generation(Box<generation::Workspace>),
     Versions(Box<versions::Workspace>),
@@ -205,6 +211,7 @@ struct Studio {
     palette: UiPalette,
     chosen: UiPalette,
     style: StyleSettings,
+    reduced_motion: bool,
     active: Option<String>,
     tone: Appearance,
     applied: Option<OnDesktop>,
@@ -218,6 +225,7 @@ struct Studio {
     followed: Option<(String, String)>,
     broken: Option<String>,
     page: Option<Page>,
+    import: Option<Box<import::Workspace>>,
     question: Option<Question>,
     menu: Option<Menu>,
     picker: Picker,
@@ -337,6 +345,7 @@ impl Studio {
             followed: None,
             broken: None,
             page: None,
+            import: None,
             question: None,
             menu: None,
             picker: Picker::new(w, cx),
@@ -364,6 +373,7 @@ impl Studio {
             window_controls: WindowControlFocus::new(cx),
             controls: FocusPool::new(),
             style: active.visuals,
+            reduced_motion: true,
             active: None,
             tone: Appearance::Dark,
             chosen: palette,
@@ -430,6 +440,11 @@ impl Studio {
 
     fn takes_edits(&self) -> bool {
         !self.locked && self.question.is_none() && self.session.as_ref().is_some_and(|session| !session.loading)
+    }
+
+    fn rest(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.busy = false;
+        cx.defer_in(w, editor::join_downloads);
     }
 
     fn quiet(&mut self) {
@@ -522,6 +537,10 @@ impl Studio {
         self.library.refresh(listing.themes);
         self.applied = listing.applied;
         self.saved = listing.saved;
+        self.reduced_motion = self
+            .saved
+            .as_ref()
+            .is_none_or(|saved| saved.preferences().reduced_motion);
         if let Some(desktop) = self.saved.as_ref().filter(|_| !self.saving) {
             let held = self.session.iter_mut().chain(&mut self.kept);
             held.for_each(|session| session.follow_wallpaper(desktop));
@@ -602,7 +621,7 @@ impl Studio {
         self.editor_scroll.set_offset(Point::default());
         self.strip_scroll.set_offset(Point::default());
         if let Some(session) = self.session.take() {
-            if session.holds_steps() || session.theme.chose_wallpaper() {
+            if session.holds_steps() || session.theme.chose_wallpaper() || session.download.is_some() {
                 self.kept.push(session);
             } else {
                 session.release(w);
@@ -662,7 +681,7 @@ impl Studio {
 
     fn show_library(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.turn += 1;
-        self.page = None;
+        self.put_page_away(w);
         self.drawer = false;
         self.library.shows_hidden = false;
         self.library.tone = None;
@@ -749,8 +768,9 @@ impl Studio {
                 match opened {
                     _ if s.session.as_ref().is_some_and(waits) => s.followed = None,
                     Ok(mut session) => {
-                        if let Some(earlier) = &s.session {
+                        if let Some(earlier) = &mut s.session {
                             session.keep_wallpaper(earlier);
+                            session.keep_download(earlier);
                         }
                         let offset = s.editor_scroll.offset();
                         let target = s.picker.open;
@@ -796,7 +816,7 @@ impl Studio {
         cx.spawn_in(w, async move |this, cx| {
             let result = answer.await;
             let _ = this.update_in(cx, |s, w, cx| {
-                s.busy = false;
+                s.rest(w, cx);
                 s.focus_on(back, w, cx);
                 match result {
                     Ok(Some(path)) => s.run(chosen(path), w, cx),
@@ -824,7 +844,7 @@ impl Studio {
         cx.spawn_in(w, async move |this, cx| {
             let (result, listing) = task.await;
             let _ = this.update_in(cx, |s, w, cx| {
-                s.busy = false;
+                s.rest(w, cx);
                 s.locked = false;
                 let saving = std::mem::take(&mut s.saving);
                 s.message.clear();
@@ -920,7 +940,7 @@ impl Studio {
                 self.error = done.warned;
             }
             Outcome::Listed(id, message) => {
-                self.page = None;
+                self.put_page_away(w);
                 self.library.shows_hidden = false;
                 self.open(Some(id), w, cx);
                 self.say(message);
@@ -1089,21 +1109,30 @@ impl Studio {
     }
 
     fn leave_page(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let back = match self.page.take() {
+        let back = match &self.page {
             None => return,
             Some(Page::Import(_)) if self.layout.roomy() => Key::Import,
             Some(Page::Import(_)) => Key::New,
             Some(Page::Export(_) | Page::Versions(_)) => Key::More,
             Some(Page::Generation(page)) if page.joins => Key::Add,
             Some(Page::Generation(_)) => Key::New,
-            Some(Page::Gallery(page)) => {
-                page.release(w);
-                Key::Add
-            }
+            Some(Page::Gallery(_)) => Key::Add,
         };
+        if matches!(self.page, Some(Page::Import(_))) {
+            self.quiet();
+        }
+        self.put_page_away(w);
         self.shows_preview &= back != Key::Add;
         self.focus_on(back, w, cx);
         cx.notify();
+    }
+
+    fn put_page_away(&mut self, w: &mut Window) {
+        match self.page.take() {
+            Some(Page::Import(page)) => self.import = Some(page.put_away(w)),
+            Some(Page::Gallery(page)) => page.release(w),
+            _ => (),
+        }
     }
 
     fn enter_page(&mut self, page: Page) {
@@ -1353,15 +1382,15 @@ impl Studio {
     fn on_page(&mut self, action: Action, w: &mut Window, cx: &mut Context<Self>) {
         match (action, &self.page) {
             (Action::ImportStep(command), Some(Page::Import(_))) => import::command(self, command, w, cx),
+            (Action::Find, Some(Page::Import(_))) => import::find(self, w, cx),
             (Action::Export(command), Some(Page::Export(_))) => export::command(self, command, w, cx),
             (Action::Generation(command), Some(Page::Generation(_))) => generation::command(self, command, w, cx),
             (Action::Version(command), Some(Page::Versions(_))) => versions::command(self, command, w, cx),
             (Action::PickFrom(index), Some(Page::Gallery(_))) => gallery::choose(self, index, w, cx),
-            (Action::Back, Some(Page::Import(_))) => import::command(self, import::Command::Cancel, w, cx),
             (Action::Back, Some(Page::Export(_))) => export::command(self, export::Command::Back, w, cx),
             (Action::Back, Some(Page::Generation(_))) => generation::command(self, generation::Command::Cancel, w, cx),
             (Action::Back, Some(Page::Versions(_))) => versions::command(self, versions::Command::Back, w, cx),
-            (Action::Back, Some(Page::Gallery(_))) => self.leave_page(w, cx),
+            (Action::Back, Some(Page::Gallery(_) | Page::Import(_))) => self.leave_page(w, cx),
             _ => (),
         }
     }
@@ -1472,6 +1501,8 @@ impl Studio {
                 self.run(Job::PictureColors, w, cx);
             }
             Action::RemovePicture => self.remove_picture(w, cx),
+            Action::FetchLeft => editor::fetch_left(self, w, cx),
+            Action::StopLeft => editor::stop_left(self, w, cx),
             Action::Tone(tone) => self.edit(None, |theme| theme.set_tone(tone), w, cx),
             Action::Mood(study) => self.edit(None, |theme| theme.restudy(study), w, cx),
             Action::Accent(accent) => self.edit(None, |theme| theme.choose_accent(accent), w, cx),
@@ -1572,6 +1603,10 @@ impl Studio {
             Menu::close(self, w, cx);
         } else if self.question.is_some() {
             self.execute(Action::Keep, w, cx);
+        } else if matches!(&self.page, Some(Page::Import(page)) if page.is_fetching()) {
+            self.execute(Action::ImportStep(import::Command::Stop), w, cx);
+        } else if import::clear_search(self, w, cx) {
+            self.quiet();
         } else if self.page.is_some() {
             self.execute(Action::Back, w, cx);
         } else if self.find.read(cx).focus_handle(cx).is_focused(w) && !self.library.query.is_empty() {
@@ -1628,6 +1663,7 @@ impl Studio {
         } else {
             match &self.page {
                 Some(Page::Gallery(_)) => false,
+                Some(Page::Import(page)) if page.has_grid() => false,
                 Some(Page::Versions(_)) => scroll::read(&self.page_scroll, event),
                 Some(_) if self.writing(w, cx) => scroll::page(&self.page_scroll, event),
                 Some(_) => scroll::read(&self.page_scroll, event),
@@ -1643,7 +1679,7 @@ impl Studio {
 
     fn writing(&self, w: &Window, cx: &App) -> bool {
         let field = match &self.page {
-            Some(Page::Import(page)) => &page.repository,
+            Some(Page::Import(page)) => return page.writing(w, cx),
             Some(Page::Export(page)) => &page.author,
             Some(Page::Generation(page)) => &page.prompt,
             _ => return false,
@@ -1741,26 +1777,22 @@ impl Studio {
     }
 
     fn page_body(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let sources = import::sources(self, w, cx);
         let content = match &self.page {
             None => return None,
             Some(Page::Gallery(_)) => return Some(gallery::body(self, w, cx).into_any_element()),
-            Some(Page::Import(_)) => import::body(self, w, cx),
+            Some(Page::Import(_)) => return Some(import::body(self, w, cx).into_any_element()),
             Some(Page::Export(_)) => export::body(self, w, cx),
             Some(Page::Generation(_)) => generation::body(self, w, cx),
             Some(Page::Versions(_)) => versions::body(self, w, cx),
         };
-        let side = if self.layout.narrower_than(480.) { 12. } else { 24. };
-        let column = || div().w_full().max_w(self.palette.grow(600.)).px(px(side));
+        let side = self.layout.side();
         let gap = px(if self.layout.low() { 8. } else { 24. });
-        let head = sources.map(|sources| {
-            div()
-                .flex()
-                .flex_none()
-                .justify_center()
-                .child(column().pt(gap).pb(px(4.)).child(sources))
-        });
-        let column = column().py(gap).child(content);
+        let column = div()
+            .w_full()
+            .max_w(self.palette.grow(600.))
+            .px(px(side))
+            .py(gap)
+            .child(content);
         let view = scroll::follow(
             div().child(div().w_full().flex().justify_center().child(column)),
             &self.page_scroll,
@@ -1774,16 +1806,7 @@ impl Studio {
             .overflow_y_scroll()
             .track_scroll(&self.page_scroll)
             .on_scroll(cx.listener(|s, _, _, _| s.scrolling = true));
-        Some(
-            div()
-                .flex_1()
-                .min_h_0()
-                .flex()
-                .flex_col()
-                .children(head)
-                .child(view)
-                .into_any_element(),
-        )
+        Some(view.into_any_element())
     }
 
     fn nothing_open(&mut self, w: &Window, cx: &mut Context<Self>) -> Div {

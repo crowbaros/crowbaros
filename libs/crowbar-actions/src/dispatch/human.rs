@@ -6,7 +6,8 @@ mod transfer;
 mod updates;
 
 use crate::appearance::library::{
-    ArtworkResult, ContrastReport, ThemeDeletion, ThemeDetails, ThemeOrigin, ThemeReceipt,
+    ArtworkResult, ContrastReport, ImportReport, ThemeDeletion, ThemeDetails, ThemeOrigin, ThemeReceipt,
+    marketplace::MarketplacePage,
 };
 use crate::bluetooth::BluetoothSnapshot;
 use crate::displays::{DisplayConfigured, DisplayDecided, DisplayList};
@@ -90,8 +91,62 @@ fn saved_theme(receipt: &ThemeReceipt) -> String {
             let _ = write!(text, "\n{title} · {detail}");
         }
     }
+    if let Some(left) = receipt.import.as_ref().and_then(ImportReport::wallpapers_left) {
+        let _ = write!(
+            text,
+            "\nNot downloaded · {}, {} MB. Download them with this theme open in Theme Studio, or delete it and import it again with --all-wallpapers.",
+            counted(left.count as u64, "wallpaper"),
+            left.bytes.div_ceil(1_000_000)
+        );
+    }
     text.push_str(&contrast(&receipt.contrast));
     text
+}
+
+fn counted(count: u64, noun: &str) -> String {
+    format!("{count} {noun}{}", if count == 1 { "" } else { "s" })
+}
+
+fn span(minutes: u64) -> String {
+    match minutes {
+        0..60 => counted(minutes, "minute"),
+        60..2880 => counted(minutes / 60, "hour"),
+        _ => counted(minutes / 1440, "day"),
+    }
+}
+
+fn marketplace(page: &MarketplacePage) -> String {
+    let mut lines: Vec<_> = page
+        .warning
+        .iter()
+        .map(|warning| match page.age_minutes {
+            Some(minutes) => format!("{warning} This list is {} old.", span(minutes)),
+            None => format!("{warning} This list is older."),
+        })
+        .collect();
+    if page.themes.is_empty() {
+        lines.push("No theme matches.".to_owned());
+    }
+    for theme in &page.themes {
+        let mut line = format!(
+            "{}  {} by {} ({})",
+            theme.slug,
+            theme.name,
+            theme.author,
+            theme.appearance.label()
+        );
+        if theme.featured {
+            line.push_str(" · Featured");
+        }
+        if let Some(id) = &theme.library_id {
+            let _ = write!(line, " · In the library as {id}");
+        }
+        lines.push(line);
+    }
+    if let Some(offset) = page.next_offset {
+        lines.push(format!("{} themes in all. More: add --offset {offset}", page.total));
+    }
+    lines.join("\n")
 }
 
 fn contrast(report: &ContrastReport) -> String {
@@ -396,6 +451,8 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
             .map_or_else(|_| output.to_string(), |report| report.message()),
         ActionId::ThemeExport => serde_json::from_value::<crate::appearance::export::ExportReport>(output.clone())
             .map_or_else(|_| output.to_string(), |report| export_summary(&report)),
+        ActionId::ThemeMarketplace => serde_json::from_value::<MarketplacePage>(output.clone())
+            .map_or_else(|_| output.to_string(), |page| marketplace(&page)),
         ActionId::ThemeList => match serde_json::from_value::<ThemeList>(output.clone()) {
             Ok(page) => {
                 let mut lines = vec![format!(

@@ -1,20 +1,32 @@
 // SPDX-License-Identifier: MIT
 
 mod ghostty;
+pub mod marketplace;
 mod omarchy;
 mod scheme;
 
-pub use omarchy::import_omarchy;
-
-use super::{PICTURE_LIMIT, Picture, WorkingTheme, check_name};
-use crate::ActionError;
-use crowbar_fs::ReadError;
-use crowbar_theme::{
-    Appearance, ThemeColors, color::Rgb, contrast_ratio, editing::Role, images, parse_hex, relative_luminance,
-    validate_filename, validation::public_label_issue,
+use super::{
+    PICTURE_LIMIT, Picture, WorkingTheme, check_name,
+    left::{MAX_ART, WallpapersLeft},
+    pictures::raster,
+    save::save_numbered,
+    source::{Sourced, sourced},
 };
+use crate::{ActionError, appearance::AppearancePaths};
+use crowbar_fs::ReadError;
+use crowbar_ipc::root_helper::unseen;
+use crowbar_theme::{
+    Appearance, ThemeColors,
+    color::Rgb,
+    contrast_ratio,
+    editing::Role,
+    images, parse_hex, relative_luminance, validate_filename,
+    validation::{public_credits_issue, public_label_issue},
+};
+use marketplace::{Address, MarketTheme};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::{
+    fmt::Write as _,
     fs::{self, File},
     io::Read,
     os::unix::fs::MetadataExt,
@@ -22,11 +34,56 @@ use std::{
 };
 
 const MAX_PALETTE: u64 = 256 * 1024;
-const MAX_ART: u64 = 128 * 1024 * 1024;
 const MAX_ENTRIES: usize = 64;
 const MAX_FIELDS: usize = 128;
 const MAX_KEY: usize = 32;
 const MAX_DETAIL: usize = MAX_FIELDS * (MAX_KEY + 2) + 256;
+
+/// The most that wallpapers may weigh to come along with the colors unasked.
+pub const LIGHT_PICTURES: u64 = 25_000_000;
+
+/// How far an import from the network is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Progress {
+    /// Looking up the theme and its colors.
+    Colors,
+    /// Reading the wallpapers, in bytes.
+    Pictures { read: u64, total: u64 },
+}
+
+/// How a caller follows and stops an import from the network. Both run on the importing thread.
+#[derive(Clone, Copy)]
+pub struct Watch<'a> {
+    pub cancelled: &'a dyn Fn() -> bool,
+    pub progress: &'a dyn Fn(Progress),
+}
+
+impl Watch<'_> {
+    fn check(&self) -> Result<(), ActionError> {
+        if (self.cancelled)() {
+            Err(ActionError::conflict("Import cancelled."))
+        } else {
+            Ok(())
+        }
+    }
+}
+
+/// Save an imported theme under its own name, or the first free number after it, unless the caller
+/// stops first. Wallpapers that stay behind can be found again with [`wallpapers_left`].
+pub fn save_imported(
+    paths: &AppearancePaths,
+    imported: &Imported,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<WorkingTheme, ActionError> {
+    let progress = |_| ();
+    let watch = Watch {
+        cancelled,
+        progress: &progress,
+    };
+    let mut saved = save_numbered(paths, &imported.theme, &|| watch.check())?;
+    saved.follow_wallpaper(&paths.theme_store().display_appearance().unwrap_or_default());
+    Ok(saved)
+}
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -40,23 +97,84 @@ pub enum ImportFormat {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
 pub enum ImportSource {
-    Local { format: ImportFormat, path: PathBuf },
-    Repository { format: ImportFormat, repository: String },
+    Local {
+        format: ImportFormat,
+        path: PathBuf,
+    },
+    Remote {
+        format: ImportFormat,
+        /// A marketplace page or theme name, or a public GitHub repository.
+        address: String,
+        /// Read the wallpapers whatever they weigh.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        all_wallpapers: bool,
+    },
 }
 
 impl ImportSource {
-    pub(super) fn read(&self, cancelled: &dyn Fn() -> bool) -> Result<Imported, ActionError> {
+    pub(super) fn read(&self, paths: &AppearancePaths, cancelled: &dyn Fn() -> bool) -> Result<Imported, ActionError> {
         match self {
             Self::Local { format, path } => import_palette(path, Some(*format)),
-            Self::Repository {
+            Self::Remote {
                 format: ImportFormat::Omarchy,
-                repository,
-            } => import_omarchy(repository, cancelled),
-            Self::Repository { .. } => Err(ActionError::invalid_input(
-                "Only Omarchy themes can use a GitHub repository.",
+                address,
+                all_wallpapers,
+            } => {
+                let watch = Watch {
+                    cancelled,
+                    progress: &|_| (),
+                };
+                import_omarchy(paths, address, *all_wallpapers, watch)
+            }
+            Self::Remote { .. } => Err(ActionError::invalid_input(
+                "Only Omarchy themes can come from an address.",
             )),
         }
     }
+}
+
+/// Read an Omarchy theme from its marketplace page or name, at the version the marketplace checked,
+/// or from a public GitHub repository, without saving anything. Wallpapers over [`LIGHT_PICTURES`]
+/// stay behind as [`WorkingTheme::left`] unless the caller wants all of them.
+pub fn import_omarchy(
+    paths: &AppearancePaths,
+    address: &str,
+    all_wallpapers: bool,
+    watch: Watch<'_>,
+) -> Result<Imported, ActionError> {
+    watch.check()?;
+    (watch.progress)(Progress::Colors);
+    let market = paths.marketplace();
+    let entry = match Address::parse(address)? {
+        Address::GitHub(repository) => return omarchy::import(&market, &repository, None, all_wallpapers, watch),
+        Address::Page(slug) => market.entry(&slug, watch)?.ok_or_else(|| marketplace::unknown(&slug))?,
+        Address::Name(name) => market.named(&name, watch)?,
+    };
+    omarchy::import_entry(&market, &entry, all_wallpapers, watch)
+}
+
+/// Read a theme from the marketplace's list, as [`import_omarchy`] does for an address, at the
+/// version the marketplace has checked by now. If the theme is gone from there or comes from
+/// another repository than the list says, this is a conflict and the list has to be read again.
+pub fn import_listed(
+    paths: &AppearancePaths,
+    theme: &MarketTheme,
+    all_wallpapers: bool,
+    watch: Watch<'_>,
+) -> Result<Imported, ActionError> {
+    watch.check()?;
+    (watch.progress)(Progress::Colors);
+    let market = paths.marketplace();
+    let entry = market
+        .entry(theme.slug(), watch)?
+        .ok_or_else(|| ActionError::conflict(format!("“{}” is no longer in the Omarchy Marketplace.", theme.name())))?;
+    if !entry.project.eq_ignore_ascii_case(theme.project()) {
+        return Err(ActionError::conflict(format!(
+            "“{}” has changed in the marketplace and now comes from another repository. Nothing was imported. Look at it again first.",
+            theme.name()
+        )));
+    }
+    omarchy::import_entry(&market, &entry, all_wallpapers, watch)
 }
 
 pub(super) fn source<'de, D: Deserializer<'de>>(d: D) -> Result<Option<ImportSource>, D::Error> {
@@ -95,12 +213,32 @@ pub struct ImportReport {
     mapping: Option<Mapping>,
     inferred: String,
     skipped: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::settings_store::deserialize_some"
+    )]
+    wallpapers_left: Option<WallpapersLeft>,
     export: ExportPolicy,
 }
 
 impl ImportReport {
+    pub fn wallpapers_left(&self) -> Option<WallpapersLeft> {
+        self.wallpapers_left
+    }
+
+    /// The repository, version and license of a theme from the network.
+    pub fn sourced(&self) -> Option<Sourced<'_>> {
+        sourced(&self.credits)
+    }
+
+    /// What to tell a person, one label and text each. The credits of a theme from the network
+    /// already say what its source would.
     pub fn rows(&self) -> Vec<(&'static str, &str)> {
-        let mut rows = vec![("Source", self.source.as_str()), ("Credits", self.credits.as_str())];
+        let mut rows = vec![("Credits", self.credits.as_str())];
+        if self.sourced().is_none() {
+            rows.insert(0, ("Source", &self.source));
+        }
         if let Some(mapping) = &self.mapping {
             rows.push(("Desktop", &mapping.desktop));
             rows.push(("Terminal", &mapping.terminal));
@@ -117,14 +255,20 @@ impl ImportReport {
     }
 
     pub(super) fn valid(&self) -> bool {
-        public_label_issue(&self.credits).is_none()
+        let credits = if self.sourced().is_some() {
+            public_credits_issue(&self.credits)
+        } else {
+            public_label_issue(&self.credits)
+        };
+        credits.is_none()
             && self.mapping.as_ref().is_none_or(|mapping| {
                 public_label_issue(&mapping.desktop).is_none() && public_label_issue(&mapping.terminal).is_none()
             })
             && self
                 .rows()
                 .iter()
-                .all(|(_, text)| !text.is_empty() && text.len() <= MAX_DETAIL && !text.contains(char::is_control))
+                .chain(&[("Source", self.source.as_str())])
+                .all(|(_, text)| !text.is_empty() && text.len() <= MAX_DETAIL && !text.contains(unseen))
     }
 }
 
@@ -133,6 +277,8 @@ impl ImportReport {
 pub struct Imported {
     pub theme: WorkingTheme,
     pub report: ImportReport,
+    /// How many video wallpapers were left out.
+    pub videos: usize,
 }
 
 struct Palette {
@@ -145,6 +291,50 @@ struct Palette {
     inferred: Vec<String>,
     skipped: Vec<String>,
     pictures: Vec<Picture>,
+}
+
+#[derive(Default)]
+struct Skips {
+    other: usize,
+    videos: usize,
+    capped: usize,
+    mismatched: usize,
+    executable: usize,
+    unread: usize,
+    large: usize,
+    linked: usize,
+}
+
+impl Skips {
+    fn entry(&mut self, name: &Path) {
+        let video = |ext: &std::ffi::OsStr| {
+            ["mp4", "webm", "mov", "mkv"]
+                .iter()
+                .any(|kind| ext.eq_ignore_ascii_case(kind))
+        };
+        if name.extension().is_some_and(video) {
+            self.videos += 1;
+        } else {
+            self.other += 1;
+        }
+    }
+
+    fn report(&self, skipped: &mut Vec<String>) {
+        for (label, count) in [
+            ("Video wallpapers", self.videos),
+            ("Other background entries", self.other),
+            ("Mismatched extensions", self.mismatched),
+            ("Ignored executable bits on pictures", self.executable),
+            ("Beyond 16 wallpapers", self.capped),
+            ("Pictures that cannot be read", self.unread),
+            ("Pictures that are too large", self.large),
+            ("Pictures that are only links", self.linked),
+        ] {
+            if count > 0 {
+                skipped.push(format!("{label} ({count})"));
+            }
+        }
+    }
 }
 
 /// Preview an explicit format, or recognize one file chosen in Theme Studio.
@@ -185,6 +375,7 @@ fn imported(palette: Palette) -> Result<Imported, ActionError> {
         } else {
             palette.skipped.join(", ")
         },
+        wallpapers_left: None,
         export: ExportPolicy::PrivatePictures,
     };
     if !report.valid() {
@@ -199,8 +390,14 @@ fn imported(palette: Palette) -> Result<Imported, ActionError> {
     };
     let credits = Some(report.credits.clone());
     let mut theme = WorkingTheme::from_palette(name, palette.tone, palette.colors, credits);
+    theme.selected = (!palette.pictures.is_empty()).then_some(0);
     theme.pictures = palette.pictures;
-    Ok(Imported { theme, report })
+    theme.kept = theme.wallpaper().map(str::to_owned);
+    Ok(Imported {
+        theme,
+        report,
+        videos: 0,
+    })
 }
 
 fn independent(theme: &mut WorkingTheme, roles: impl IntoIterator<Item = Role>) {
@@ -210,8 +407,24 @@ fn independent(theme: &mut WorkingTheme, roles: impl IntoIterator<Item = Role>) 
     }
 }
 
+fn segment(name: &str) -> String {
+    let mut value = String::new();
+    for b in name.bytes() {
+        if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
+            value.push(char::from(b));
+        } else {
+            let _ = write!(value, "%{b:02X}");
+        }
+    }
+    value
+}
+
+fn is_public_label(text: &str) -> bool {
+    public_label_issue(text).is_none() && !text.contains(unseen)
+}
+
 fn label(text: &str) -> Result<String, ActionError> {
-    if public_label_issue(text).is_some() {
+    if !is_public_label(text) {
         return Err(ActionError::invalid_input(
             "Use palette names and credits without paths, addresses or control characters.",
         ));
@@ -221,7 +434,7 @@ fn label(text: &str) -> Result<String, ActionError> {
 
 fn rgb(key: &str, text: &str) -> Result<u32, ActionError> {
     let invalid = || ActionError::invalid_input(format!("Use a six-digit hex color for {key}."));
-    if public_label_issue(text).is_some() {
+    if !is_public_label(text) {
         return Err(invalid());
     }
     parse_hex(text).map_err(|_| invalid())
@@ -292,15 +505,6 @@ fn palette_bytes(path: &Path, format: &str) -> Result<Vec<u8>, ActionError> {
     }
 }
 
-fn raster(path: &Path) -> Option<String> {
-    match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
-        "jpeg" | "jpg" => Some("jpg".into()),
-        "tif" | "tiff" => Some("tiff".into()),
-        other @ ("png" | "webp" | "bmp" | "gif") => Some(other.into()),
-        _ => None,
-    }
-}
-
 fn entries(dir: &Path) -> Result<Vec<PathBuf>, ActionError> {
     let entries = match fs::read_dir(local(dir)?) {
         Ok(entries) => entries,
@@ -326,37 +530,29 @@ fn backgrounds(
 ) -> Result<(), ActionError> {
     names.sort();
     let mut budget = MAX_ART;
-    let (mut other, mut videos, mut capped, mut mismatched, mut executable) = (0, 0, 0, 0, 0);
+    let mut skips = Skips::default();
     for name in names {
         let Some(format) = raster(&name) else {
-            if name.extension().is_some_and(|ext| {
-                ["mp4", "webm", "mov", "mkv"]
-                    .iter()
-                    .any(|kind| ext.eq_ignore_ascii_case(kind))
-            }) {
-                videos += 1;
-            } else {
-                other += 1;
-            }
+            skips.entry(&name);
             continue;
         };
         if palette.pictures.len() == PICTURE_LIMIT {
-            capped += 1;
+            skips.capped += 1;
             continue;
         }
         let label = name.to_str().ok_or_else(invalid)?;
-        if validate_filename(label).is_err() || label.contains(char::is_control) || label.contains(':') {
+        if validate_filename(label).is_err() || label.contains(unseen) || label.contains(':') {
             return Err(invalid());
         }
         let data = load(&name, budget.min(images::MAX_FILE))?;
         budget -= data.bytes.len() as u64;
         let detected = images::picture_name(&name, &data.bytes).map_err(ActionError::invalid_input)?;
         if raster(Path::new(&detected)).as_ref() != Some(&format) {
-            mismatched += 1;
+            skips.mismatched += 1;
             continue;
         }
         if data.executable {
-            executable += 1;
+            skips.executable += 1;
         }
         let picture = Picture::imported(label.to_owned(), data.file, data.bytes)?;
         palette.pictures.push(picture);
@@ -364,16 +560,6 @@ fn backgrounds(
     if palette.pictures.is_empty() {
         palette.skipped.push("No backgrounds found".into());
     }
-    for (label, count) in [
-        ("Video wallpapers", videos),
-        ("Other background entries", other),
-        ("Mismatched extensions", mismatched),
-        ("Ignored executable bits on pictures", executable),
-        ("Beyond 16 wallpapers", capped),
-    ] {
-        if count > 0 {
-            palette.skipped.push(format!("{label} ({count})"));
-        }
-    }
+    skips.report(&mut palette.skipped);
     Ok(())
 }

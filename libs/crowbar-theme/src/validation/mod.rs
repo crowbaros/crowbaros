@@ -12,7 +12,7 @@ mod tests;
 mod v2;
 
 pub use flatten::FlattenedBundle;
-pub use portable::{Exclusion, LabelIssue, PortableBundle, WallpaperChoice, public_label_issue};
+pub use portable::{Exclusion, LabelIssue, PortableBundle, WallpaperChoice, public_credits_issue, public_label_issue};
 pub use resolution::{
     Artwork, Attribution, LocalCatalog, ResolvedBundle, ResolvedVariant, resolve_bundle, resolve_chain,
 };
@@ -207,7 +207,7 @@ fn check_legacy(bundle: &Bundle<'_>, root: &Field<'_>, budget: &mut Budget) -> R
         }
     }
     if let Some(field) = root.get("credits") {
-        crate::validate_label(field.text()?).map_err(|reason| field.invalid(reason))?;
+        crate::validate_credits(field.text()?).map_err(|reason| field.invalid(reason))?;
     }
     let appearance = appearance(&root.require("appearance")?)?;
     let tone = appearance.as_str().to_owned();

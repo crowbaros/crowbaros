@@ -73,22 +73,26 @@ using its `review` value. With only the family ID, the command reports
 the current and previous versions. Apply remains a separate step.
 
 [Import colors](../README.md#import-local-colors) from a YAML
-scheme, a Ghostty theme file, an Omarchy folder, its `colors.toml` or
-the public GitHub repository for an Omarchy theme.
+scheme, a Ghostty theme file, an Omarchy folder or its `colors.toml`. An
+Omarchy theme also comes from its marketplace page, its name there or its
+public GitHub repository. `crowbar theme marketplace WORDS`
+[searches](../README.md#search-the-marketplace) for one.
 
 ```sh
 crowbar theme create "Night Ferry" --import base16 ./night.yaml --json
 crowbar theme create "Blue Lagoon" --import base24 ./lagoon.yaml --json
 crowbar theme create "Harbor Light" --import ghostty ./harbor.ghostty --json
 crowbar theme create "Estuary" --import omarchy ./estuary --json
+crowbar theme create "Coffee Day" --import omarchy coffee-day --json
 crowbar theme create "Bebop" --import omarchy https://github.com/dalejandrot/omarchy-bebop-theme --json
 ```
 
 Review `import` for credits, inferred roles, skipped fields and export
 limits. Base24 and Ghostty include desktop and terminal mappings.
-Append `/tree/REF` to select a branch, tag or commit. Check the commit in
+Append `/tree/REF` to a repository to select a branch, tag or commit. Check the commit in
 `import.source`. Omarchy themes include up to 16 private wallpapers and
-report the supplied v4 roles. The reader leaves scripts and app settings alone.
+report the supplied v4 roles. Over 25 MB of them stay behind unless you add
+`--all-wallpapers`. The reader leaves scripts and app settings alone.
 
 [Theme commands](../README.md#make-and-edit-themes) edit any theme of the
 library in its place, including the ones CrowbarOS ships. `crowbar theme

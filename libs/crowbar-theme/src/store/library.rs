@@ -287,7 +287,7 @@ pub(super) fn read_theme(folder: PathBuf, id: &str) -> Option<Theme> {
         && theme.id == id
         && theme.name.len() <= 128
         && theme.author.len() <= 128
-        && credits.is_none_or(|text| crate::validate_label(text).is_ok());
+        && credits.is_none_or(|text| crate::validate_credits(text).is_ok());
     theme.root_dir = Some(folder);
     valid.then_some(theme)
 }

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 
 use super::{
-    ColorChange, ContrastReport, ImportReport, ImportSource, Imported, PictureUse, RoleColor, RoleColors,
-    ThemeDeletion, WorkingTheme, credit, delete_theme, reset_theme, restore_theme,
+    ColorChange, ContrastReport, ImportReport, ImportSource, PictureUse, RoleColor, RoleColors, ThemeDeletion,
+    WorkingTheme, credit, delete_theme, reset_theme, restore_theme,
     save::{read_theme, save_unless},
 };
 use crate::{
@@ -176,8 +176,9 @@ pub fn create(
             theme
         }
         (None, None, None, Some(source)) => {
-            let Imported { theme, report } = source.read(cancelled)?;
-            import = Some(report);
+            let read = source.read(paths, cancelled)?;
+            let theme = read.theme.clone();
+            import = Some(read);
             theme
         }
         _ => return Err(ActionError::invalid_input("Choose just one theme, picture or palette.")),
@@ -188,7 +189,8 @@ pub fn create(
         theme.set_colors(colors);
     }
     stopped()?;
-    ThemeReceipt::of(&save_unless(paths, &theme, &stopped)?, import)
+    let saved = save_unless(paths, &theme, &stopped)?;
+    ThemeReceipt::of(&saved, import.map(|import| import.report))
 }
 
 /// Change only the requested parts of a theme, in its place.

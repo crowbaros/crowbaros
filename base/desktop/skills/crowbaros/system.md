@@ -305,13 +305,19 @@ Create a theme from the source the person chooses. The desktop stays as it is.
   `crowbar theme create "$name" --import omarchy "$path" --json`.
   In `theme_create`, set `import.format` to `omarchy` and `import.path`
   to the absolute path.
-- To try, set or install a theme from `omarchy.org/themes/` or a
-  `themes.omarchy.org/themes/` link, open the listing and use the
-  chosen theme's public GitHub link. If the choice is unclear, ask which theme.
-  For `https://github.com/OWNER/REPO` with an optional `/tree/REF`, use
-  `crowbar theme create "$name" --import omarchy "$repository" --json`.
-  The same `theme_create` tool takes `import.format` set to `omarchy` and
-  `import.repository` set to that URL. No clone or package install is needed.
+- To try, set or install a theme from the Omarchy Marketplace, use its
+  `themes.omarchy.org/themes/` page, its slug there or its public
+  `https://github.com/OWNER/REPO` with an optional `/tree/REF`:
+  `crowbar theme create "$name" --import omarchy "$address" --json`.
+  In `theme_create`, set `import.format` to `omarchy` and `import.address` to
+  the page, slug or URL. No clone or package install is needed.
+  To find one, search with `crowbar theme marketplace "$words" --json` or
+  `theme_marketplace`. A `library_id` names the theme already imported from the
+  same repository. If the choice is unclear, ask which theme.
+  If `import.wallpapers_left` is present, only the colors came. Tell the person
+  how large the wallpapers are and that Theme Studio can download them. If they
+  want you to get them, delete the new theme and import it again with
+  `--all-wallpapers`.
   After an import succeeds, use that theme instead of importing again.
   Never rebuild the theme by hand as a `theme.json`.
 

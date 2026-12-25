@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use super::thumbnails::Thumbnails;
+use crate::curl::Curl;
 use crate::error::ActionError;
 use crate::settings_store::{self, deserialize_some};
 pub use crowbar_theme::preferences::{AppearancePreferences, PreferenceEdits, Wallpaper};
@@ -331,9 +332,10 @@ pub const OWN_WALLPAPERS: &str = "Pictures/Wallpapers";
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AppearancePaths {
     store: ThemeStore,
-    cache_dir: Option<PathBuf>,
+    pub(super) cache_dir: Option<PathBuf>,
     pub(super) pictures_dir: PathBuf,
     pub(super) trash: PathBuf,
+    pub(super) curl: Curl,
     pub(super) session_bus: Option<String>,
     pub(super) launcher_socket: Option<PathBuf>,
     pub(super) agent_socket: Option<PathBuf>,
@@ -390,6 +392,18 @@ impl AppearancePaths {
         Thumbnails::new(self.cache_dir.as_ref().map(|dir| dir.join("thumbnails")))
     }
 
+    /// What the marketplace sent before, and the notes on wallpapers that were left on GitHub.
+    pub(super) fn marketplace_cache(&self) -> Option<PathBuf> {
+        Some(self.cache_dir.as_ref()?.join("omarchy-marketplace"))
+    }
+
+    /// Read the network through a stand-in for `curl`.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn with_curl(mut self, program: String) -> Self {
+        self.curl = Curl::standing_in(program);
+        self
+    }
+
     /// Use the person's session bus when the caller runs outside the app environment.
     pub fn with_session_bus(mut self, address: String) -> Self {
         self.session_bus = Some(address);
@@ -440,6 +454,7 @@ impl From<&ThemeStore> for AppearancePaths {
             cache_dir: None,
             pictures_dir: store.config_dir().join("Wallpapers"),
             trash: store.config_dir().join("Trash"),
+            curl: Curl::default(),
             launcher_socket: None,
             agent_socket: None,
             session_bus: None,

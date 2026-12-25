@@ -64,8 +64,24 @@ impl Stamp {
             .chain_update(self.changed.1.to_le_bytes())
             .chain_update(path.as_os_str().as_bytes())
             .finalize();
-        digest.iter().map(|byte| format!("{byte:02x}")).collect()
+        text(&digest)
     }
+}
+
+fn text(digest: &[u8]) -> String {
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+pub(super) fn named(name: &str, size: ThumbnailSize) -> String {
+    let (width, height) = size.pixels();
+    let digest = Sha256::new()
+        .chain_update(FORMAT)
+        .chain_update(b"named")
+        .chain_update(width.to_le_bytes())
+        .chain_update(height.to_le_bytes())
+        .chain_update(name)
+        .finalize();
+    text(&digest)
 }
 
 #[derive(Debug)]

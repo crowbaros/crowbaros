@@ -8,7 +8,7 @@
 //! follows it. Base's zone suggestion service is the only caller of
 //! [`look_up`], and makes none while the setting is off or cannot be read.
 
-use crate::curl::{self, Failure, Request};
+use crate::curl::{self, Curl, Failure, Request};
 use crate::error::ActionError;
 use crate::settings_store::{self, StoreSpec};
 use crate::time_zone::TimeZonePaths;
@@ -120,11 +120,11 @@ pub fn look_up(
     zones: &TimeZonePaths,
     cancelled: impl Fn() -> bool,
 ) -> Result<String, ActionError> {
-    look_up_with(curl::PROGRAM_PATH, settings, zones, cancelled)
+    look_up_with(&Curl::default(), settings, zones, cancelled)
 }
 
 fn look_up_with(
-    program: &str,
+    curl: &Curl,
     settings: &ZoneSuggestionsPaths,
     zones: &TimeZonePaths,
     cancelled: impl Fn() -> bool,
@@ -134,7 +134,7 @@ fn look_up_with(
         let on = get(settings).is_ok_and(|setting| setting.enabled);
         if on && !cancelled() { Ok(()) } else { Err(()) }
     };
-    let body = curl::read_https(program, lookup_request(), check).map_err(|failure| match failure {
+    let body = curl::read_https(curl, lookup_request(), check).map_err(|failure| match failure {
         Failure::Stopped(()) => failed("the lookup was stopped."),
         Failure::TooLong => failed("the answer is too long to be a time zone."),
         Failure::Refused(status) => failed(&format!("the service answered with status {status}.")),
@@ -153,6 +153,7 @@ fn lookup_request() -> Request<'static> {
         total_secs: 20,
         ipv4_only: true,
         redirects: false,
+        compressed: false,
     }
 }
 
@@ -209,7 +210,7 @@ mod tests {
 
         fn look_up(&self, script: &str, cancelled: impl Fn() -> bool) -> Result<String, ActionError> {
             let program = stand_in(self.dir.path(), script);
-            look_up_with(&program, &self.settings, &self.zones, cancelled)
+            look_up_with(&Curl::standing_in(program), &self.settings, &self.zones, cancelled)
         }
 
         fn turn(&self, enabled: bool) {

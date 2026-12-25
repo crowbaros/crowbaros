@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MIT
+mod downloads;
 mod editing;
 mod files;
 mod generation;
 mod install;
 mod layout;
 mod library;
+mod market;
 mod sessions;
 mod wallpapers;
 
@@ -25,7 +27,7 @@ impl Desk {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
-        let paths = AppearancePaths::from(&store);
+        let paths = AppearancePaths::from(&store).with_curl("/nonexistent/curl".into());
         Self { dir, store, paths }
     }
 

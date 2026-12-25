@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use super::{ActionDescriptor, ActionId, theme};
+use crowbar_theme::MAX_CREDITS;
 use serde_json::json;
 
 pub(super) fn describe(id: ActionId) -> ActionDescriptor {
@@ -19,7 +20,7 @@ pub(super) fn describe(id: ActionId) -> ActionDescriptor {
             "properties":{"bundle":path,"author":author,"license":license}}
     ]});
     let metadata = json!({"type":"object","additionalProperties":false,"required":["license"],
-        "properties":{"author":author,"credits":author,"license":{"type":"string"}}});
+        "properties":{"author":author,"credits":{"type":"string","minLength":1,"maxLength":MAX_CREDITS},"license":{"type":"string"}}});
     let selection = json!({"type":"object","additionalProperties":false,"required":["variant","wallpapers","original","default"],
         "properties":{"variant":slug,"wallpapers":ids,"original":{"type":["string","null"]},"default":{"type":["string","null"]}}});
     let art = json!({"type":"object","additionalProperties":false,"required":["id","file","bytes","attribution"],

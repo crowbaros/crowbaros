@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: MIT
 
-use super::{ActionError, Imported, MAX_FIELDS, MAX_KEY, Mapping, Palette, label, on_accent, rgb};
+use super::{ActionError, Imported, MAX_FIELDS, MAX_KEY, Mapping, Palette, is_public_label, label, on_accent, rgb};
 use crowbar_theme::{
     color::Rgb,
     editing::{Group, Role},
     extract, hex, mix,
-    validation::public_label_issue,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -205,7 +204,7 @@ impl<'a> Theme<'a> {
         let name = named.cloned().unwrap_or_else(|| {
             path.file_stem()
                 .and_then(|s| s.to_str())
-                .filter(|s| !s.starts_with('.') && public_label_issue(s).is_none())
+                .filter(|s| !s.starts_with('.') && is_public_label(s))
                 .map_or("Imported colors", str::trim)
                 .to_owned()
         });

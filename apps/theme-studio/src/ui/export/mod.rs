@@ -2,13 +2,18 @@
 
 use super::{
     Action, Key, Page, Studio, WorkingTheme,
-    controls::{Choice, Control, Look, RADIUS, heading, quiet, segments, status},
+    controls::{Choice, Control, Look, RADIUS, heading, quiet, segments, status, text_field},
 };
-use crowbar_actions::appearance::export::{ExportReport, ExportSource, ThemeExportArgs, credit_error, name_error};
-use crowbar_ui::{Icon, component_input, scroll};
+use crowbar_actions::appearance::{
+    export::{ExportReport, ExportSource, ThemeExportArgs, credit_error, name_error},
+    library::lacks_license,
+};
+use crowbar_ui::{Icon, scroll};
 use gpui::{prelude::*, *};
 use gpui_component::input::{InputEvent, InputState};
 use std::path::PathBuf;
+
+const UNLICENSED: &str = "These colors came without a license. Ask their author before you share them.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Command {
@@ -156,7 +161,7 @@ fn run(s: &mut Studio, mut args: ThemeExportArgs, theme: &WorkingTheme, w: &mut 
         }
         .await;
         let _ = this.update_in(cx, |s, w, cx| {
-            s.busy = false;
+            s.rest(w, cx);
             s.page_scroll = ScrollHandle::new();
             let Some(Page::Export(page)) = &mut s.page else { return };
             let focus = match result {
@@ -196,12 +201,14 @@ fn options(s: &mut Studio, w: &Window, cx: &mut Context<Studio>) -> Div {
     let focused = author.read(cx).focus_handle(cx).is_focused(w);
     let title = s.theme().map_or_else(String::new, |theme| theme.name.clone());
     let pictures = s.theme().is_some_and(|theme| !theme.pictures().is_empty());
+    let unlicensed = s.theme().and_then(WorkingTheme::credits);
+    let unlicensed = unlicensed.is_some_and(|credits| lacks_license(&credits));
     let credit = div()
         .flex()
         .flex_col()
         .gap(px(6.))
         .child("Credit")
-        .child(component_input(&author, w, cx).aria_label("Credit"))
+        .child(text_field(&author, p, w, cx).aria_label("Credit"))
         .children(problem.map(|text| status("credit-problem", p, text).text_color(rgb(p.danger))));
     let choices = [
         (
@@ -242,6 +249,13 @@ fn options(s: &mut Studio, w: &Window, cx: &mut Context<Studio>) -> Div {
         .flex_col()
         .gap(px(20.))
         .child(heading(p, format!("Export “{title}”")).text_size(p.interface.px(16.)))
+        .when(unlicensed, |d| {
+            d.child(
+                status("no-license", p, UNLICENSED)
+                    .text_size(p.interface.px(12.))
+                    .text_color(rgb(p.muted)),
+            )
+        })
         .child(scroll::target(credit, focused))
         .child(
             div()
@@ -271,6 +285,7 @@ fn review(s: &mut Studio, w: &Window, cx: &mut Context<Studio>) -> Div {
     let Some(review) = &page.review else { return div() };
     let report = &review.report;
     let written = report.written;
+    let unlicensed = report.attribution.credits.as_deref().is_some_and(lacks_license);
     let title = format!("{} “{}”", if written { "Exported" } else { "Export" }, report.name);
     let mut facts = vec![
         ("Folder", review.args.destination.display().to_string()),
@@ -341,8 +356,15 @@ fn review(s: &mut Studio, w: &Window, cx: &mut Context<Studio>) -> Div {
             )
         })
         .when(!written, |d| {
-            d.child(quiet(p, "Export only work you have permission to share."))
-                .child(div().flex().child(write.draw(&mut s.controls, p, w, cx)))
+            d.child(quiet(
+                p,
+                if unlicensed {
+                    UNLICENSED
+                } else {
+                    "Export only work you have permission to share."
+                },
+            ))
+            .child(div().flex().child(write.draw(&mut s.controls, p, w, cx)))
         })
 }
 

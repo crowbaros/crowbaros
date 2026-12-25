@@ -1,18 +1,25 @@
 // SPDX-License-Identifier: MIT
 
 mod github;
-pub use github::import_omarchy;
+pub(super) use github::{import, import_entry};
 
-use super::{ActionError, MAX_FIELDS, MAX_KEY, MAX_PALETTE, Mapping, Palette, backgrounds, invalid, local};
+use super::{
+    ActionError, MAX_FIELDS, MAX_KEY, MAX_PALETTE, Mapping, Palette, backgrounds, check_name, invalid, is_public_label,
+    local,
+    marketplace::{Entry, MAX_NAME},
+    public_credits_issue, unseen,
+};
+use crate::{appearance::library::source::NO_LICENSE, text::plain_line};
 use crowbar_theme::{
-    Appearance, ThemeColors, color::Rgb, contrast_ratio, extract, mix, relative_luminance,
-    validation::public_label_issue,
+    Appearance, MAX_CREDITS, ThemeColors, color::Rgb, contrast_ratio, extract, mix, relative_luminance,
 };
 use std::path::Path;
 
 pub(super) const FILE: &str = "colors.toml";
+const PAGES: &str = "themes.omarchy.org";
 const MARKER: &str = "light.mode";
 const LICENSE: &str = "LICENSE";
+const LICENSES: [&str; 4] = ["license", "licence", "copying", "unlicense"];
 const MAX_LICENSE: u64 = 64 * 1024;
 const MAX_MARKER: u64 = 4096;
 const ANSI: [&str; 16] = [
@@ -67,6 +74,47 @@ fn parse(bytes: &[u8]) -> Result<toml::Table, ActionError> {
         return Err(malformed());
     }
     Ok(table)
+}
+
+/// All that a `colors.toml` says, whether or not it has the colors of a theme.
+fn loose_table(bytes: &[u8]) -> toml::Table {
+    let text = std::str::from_utf8(bytes).unwrap_or_default();
+    toml::from_str(text).unwrap_or_default()
+}
+
+/// Where a theme that was not on this machine came from.
+struct Origin<'a> {
+    project: &'a str,
+    commit: &'a str,
+    listed: Option<&'a Entry>,
+    /// What the repository's `colors.toml` says, even if its colors cannot be used.
+    own: toml::Table,
+    notice: Option<Notice>,
+}
+
+/// A repository's license file, whose text is missing if it cannot be read.
+struct Notice {
+    file: String,
+    text: Option<String>,
+}
+
+fn is_license(file: &str) -> bool {
+    let file = file.to_ascii_lowercase();
+    let stem = [".md", ".txt", ".rst"].iter().find_map(|end| file.strip_suffix(end));
+    LICENSES.contains(&stem.unwrap_or(&file))
+}
+
+/// A license from the network as plain lines, in whatever encoding and markup it came.
+fn loose_text(bytes: &[u8]) -> String {
+    let text = match std::str::from_utf8(bytes) {
+        Ok(text) => text.to_owned(),
+        Err(_) => bytes.iter().copied().map(char::from).collect(),
+    };
+    let line = |line: &str| {
+        let plain: String = line.chars().filter(|c| !unseen(*c)).collect();
+        plain.trim_matches(['#', '*', '_', '=', ' ']).to_owned()
+    };
+    text.lines().map(line).collect::<Vec<_>>().join("\n")
 }
 
 fn label(table: &mut toml::Table, key: &str) -> Result<Option<String>, ActionError> {
@@ -152,6 +200,7 @@ fn elevation_never_reverses_a_gray_ramp_even_when_the_text_is_on_the_other_side(
 fn convert(
     table: &mut toml::Table,
     marker: bool,
+    listed: Option<Appearance>,
     inferred: &mut Vec<String>,
     mapped: &mut Vec<&'static str>,
 ) -> Result<(Appearance, ThemeColors), ActionError> {
@@ -165,7 +214,7 @@ fn convert(
             inferred.push("Light from light.mode".into());
             Appearance::Light
         }
-        None => super::tone(canvas, text, inferred),
+        None => listed.unwrap_or_else(|| super::tone(canvas, text, inferred)),
         _ => return Err(malformed()),
     };
     let accent = if let Some(value) = color(table, "accent")? {
@@ -261,7 +310,7 @@ fn convert(
 }
 
 fn display_name(slug: Option<&str>) -> String {
-    let Some(slug) = slug.filter(|s| !s.starts_with('.') && public_label_issue(s).is_none()) else {
+    let Some(slug) = slug.filter(|s| !s.starts_with('.') && is_public_label(s)) else {
         return "Imported colors".into();
     };
     let Some(name) = slug.strip_prefix("omarchy-").and_then(|s| s.strip_suffix("-theme")) else {
@@ -296,35 +345,30 @@ fn plain_notice(bytes: &[u8]) -> Result<&str, ActionError> {
     Ok(text)
 }
 
-fn credits(table: &mut toml::Table, owner: Option<&str>, notice: Option<&[u8]>) -> Result<String, ActionError> {
+/// The title and copyright line of a license notice.
+fn notice_lines(text: &str) -> (Option<&str>, Option<&str>) {
+    let copyright = |s: &str| s.trim_start().starts_with("Copyright") || s.trim_start().starts_with('©');
+    let title = text
+        .lines()
+        .find(|s| !s.trim().is_empty())
+        .filter(|s| !copyright(s) && (s.to_ascii_lowercase().contains("license") || s.trim() == "MIT"));
+    (title, text.lines().find(|line| copyright(line)))
+}
+
+fn credits(table: &mut toml::Table, notice: Option<&[u8]>) -> Result<String, ActionError> {
     let mut parts = vec!["Omarchy".to_owned()];
-    let author = label(table, "author")?;
+    parts.extend(label(table, "author")?);
     let license = label(table, "license")?;
-    parts.extend(author.clone());
     parts.extend(label(table, "credits")?);
     parts.extend(license.clone());
     let mut credit = parts.join(" · ");
-    let mut add = |s: &str| {
-        let candidate = format!("{credit} · {}", s.trim());
-        if public_label_issue(s).is_none() && public_label_issue(&candidate).is_none() {
-            credit = candidate;
-        }
-    };
-    if let Some(owner) = owner.filter(|_| author.is_none()) {
-        add(&format!("GitHub {owner}"));
-    }
     if let Some(bytes) = notice {
-        let text = plain_notice(bytes)?;
-        let copyright = |s: &str| s.trim_start().starts_with("Copyright") || s.trim_start().starts_with('©');
-        if license.is_none()
-            && let Some(title) = text.lines().find(|s| !s.trim().is_empty())
-            && !copyright(title)
-            && (title.to_ascii_lowercase().contains("license") || title.trim() == "MIT")
-        {
-            add(title);
-        }
-        if let Some(line) = text.lines().find(|line| copyright(line)) {
-            add(line);
+        let (title, copyright) = notice_lines(plain_notice(bytes)?);
+        for line in title.filter(|_| license.is_none()).into_iter().chain(copyright) {
+            let candidate = format!("{credit} · {}", line.trim());
+            if is_public_label(line) && is_public_label(&candidate) {
+                credit = candidate;
+            }
         }
         if credit == "Omarchy" {
             credit.push_str(" · See LICENSE");
@@ -336,23 +380,104 @@ fn credits(table: &mut toml::Table, owner: Option<&str>, notice: Option<&[u8]>) 
     Ok(credit)
 }
 
+/// What someone says about a license.
+enum Stated {
+    Label(String),
+    /// Something that is no safe label, so it has to be read where it stands.
+    Elsewhere,
+}
+
+/// What this text says about a license, or nothing for a placeholder that names none.
+fn stated(text: &str) -> Option<Stated> {
+    let text = plain_line(text, MAX_CREDITS)?.replace(" · ", ", ");
+    let is_empty = ["NOASSERTION", "NONE", NO_LICENSE]
+        .iter()
+        .any(|word| text.eq_ignore_ascii_case(word));
+    let stated = if is_public_label(&text) {
+        Stated::Label(text)
+    } else {
+        Stated::Elsewhere
+    };
+    (!is_empty).then_some(stated)
+}
+
+/// The license by the first of its sources that names one, or where that source can be read.
+fn license(origin: &Origin<'_>, title: Option<&str>, fits: impl Fn(&str) -> bool) -> String {
+    let site = origin.listed.and_then(|entry| stated(entry.license.as_deref()?));
+    let own = origin.own.get("license");
+    let own = own.and_then(|value| value.as_str().map_or(Some(Stated::Elsewhere), stated));
+    let file = origin.notice.as_ref().map(|notice| {
+        let title = title.and_then(stated).unwrap_or(Stated::Elsewhere);
+        (title, notice.file.as_str())
+    });
+    let first = site.map(|site| (site, PAGES)).or(own.map(|own| (own, FILE))).or(file);
+    match first {
+        None => NO_LICENSE.to_owned(),
+        Some((Stated::Label(label), _)) if fits(&label) => label,
+        Some((_, place)) => format!("See {place}"),
+    }
+}
+
+/// Credits that lead back to the repository and version, which come first and are the only part
+/// that [`super::sourced`] trusts, with as much of the rest as fits.
+fn sourced_credits(origin: &Origin<'_>) -> String {
+    let named = |key| plain_line(origin.own.get(key)?.as_str()?, MAX_CREDITS).filter(|text| is_public_label(text));
+    let (author, credited) = (named("author"), named("credits"));
+    let owner = origin.project.split('/').next().unwrap_or_default();
+    let author = author.or_else(|| {
+        let author = origin.listed?.author.clone()?;
+        (!author.eq_ignore_ascii_case(owner)).then_some(author)
+    });
+    let text = origin.notice.as_ref().and_then(|notice| notice.text.as_deref());
+    let (title, copyright) = text.map_or_default(notice_lines);
+    let commit = origin.commit.get(..12).unwrap_or(origin.commit);
+    let source = format!("Omarchy · github.com/{} · {commit}", origin.project);
+    let fits = |credits: &String| public_credits_issue(credits).is_none();
+    let license = license(origin, title, |label| fits(&format!("{source} · {label}")));
+    let mut credits = format!("{source} · {license}");
+    for part in [author, credited, copyright.map(|line| line.trim().to_owned())] {
+        credits = part
+            .map(|part| format!("{credits} · {part}"))
+            .filter(fits)
+            .unwrap_or(credits);
+    }
+    credits
+}
+
 fn palette(
     bytes: &[u8],
     slug: Option<&str>,
-    owner: Option<&str>,
+    origin: Option<&Origin<'_>>,
     marker: bool,
     notice: Option<&[u8]>,
-    executable: impl IntoIterator<Item = &'static str>,
+    executable: impl IntoIterator<Item = impl std::fmt::Display>,
 ) -> Result<Palette, ActionError> {
     let mut table = parse(bytes)?;
-    let name = label(&mut table, "name")?.unwrap_or_else(|| display_name(slug));
-    let credits = credits(&mut table, owner, notice)?;
+    let listed = origin.and_then(|origin| origin.listed);
+    let (name, credits) = match origin {
+        None => (label(&mut table, "name")?, credits(&mut table, notice)?),
+        Some(origin) => {
+            for said in ["name", "author", "credits", "license"] {
+                table.remove(said);
+            }
+            let own = origin.own.get("name").and_then(toml::Value::as_str);
+            let own = own.and_then(|name| plain_line(name, MAX_NAME));
+            let name = listed.map(|entry| entry.name.clone()).or(own);
+            let name = name.filter(|name| check_name(name).is_ok());
+            (name, sourced_credits(origin))
+        }
+    };
+    let name = name.unwrap_or_else(|| display_name(slug));
     let mut inferred = Vec::new();
     let mut mapped = Vec::new();
-    let (tone, colors) = convert(&mut table, marker, &mut inferred, &mut mapped)?;
+    let tone = listed.map(|entry| entry.appearance);
+    let (tone, colors) = convert(&mut table, marker, tone, &mut inferred, &mut mapped)?;
     let mut skipped = table.keys().cloned().collect::<Vec<_>>();
     skipped.sort();
     skipped.push("All scripts and app settings".into());
+    if let Some(notice) = origin.and_then(|origin| origin.notice.as_ref().filter(|notice| notice.text.is_none())) {
+        skipped.push(format!("{}, which cannot be read", notice.file));
+    }
     for file in executable {
         skipped.push(format!("Ignored executable bits on {file}"));
     }

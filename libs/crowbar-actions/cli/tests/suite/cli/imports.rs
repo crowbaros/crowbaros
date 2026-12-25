@@ -92,7 +92,7 @@ fn omarchy_flags_and_json_report_the_same_conversion_and_export_only_colors_and_
 }
 
 #[test]
-fn only_an_explicit_omarchy_repository_can_request_a_github_import() {
+fn only_an_omarchy_address_or_name_can_request_an_import_from_the_network() {
     let home = TempHome::new("github-import");
     let catalog = success(&home, &["describe"]);
     let create = catalog["actions"]
@@ -103,10 +103,10 @@ fn only_an_explicit_omarchy_repository_can_request_a_github_import() {
         .unwrap();
     assert!(create["summary"].as_str().unwrap().contains("Omarchy GitHub"));
     let remote = &create["input_schema"]["properties"]["import"]["oneOf"][1];
-    assert_eq!(remote["required"], json!(["format", "repository"]));
+    assert_eq!(remote["required"], json!(["format", "address"]));
     assert_eq!(remote["properties"]["format"]["enum"], json!(["omarchy"]));
     assert!(
-        remote["properties"]["repository"]["description"]
+        remote["properties"]["address"]["description"]
             .as_str()
             .unwrap()
             .contains("github.com")
@@ -120,23 +120,59 @@ fn only_an_explicit_omarchy_repository_can_request_a_github_import() {
             "Ink",
             "--import",
             "omarchy",
-            "http://github.com/a/b",
+            "http://example.org/a/b",
+            "--json",
+        ],
+        vec![
+            "theme",
+            "create",
+            "Ink",
+            "--import",
+            "omarchy",
+            "HTTPS://example.org/a/b",
             "--json",
         ],
     ] {
         let out = home.run(&args, None);
         assert!(!out.status.success());
         let reason = String::from_utf8(out.stderr).unwrap();
-        assert!(reason.contains("github.com/OWNER/REPO"), "{reason}");
+        assert!(reason.contains("GitHub") && reason.contains("repository"), "{reason}");
         assert!(!reason.contains("unused"));
+    }
+    for page in [
+        "HTTPS://Themes.Omarchy.org",
+        "themes.omarchy.org/",
+        "Themes.omarchy.org/themes/",
+    ] {
+        let out = home.run(&["theme", "create", "Ink", "--import", "omarchy", page], None);
+        assert!(
+            String::from_utf8(out.stderr).unwrap().contains("is not a theme"),
+            "{page}"
+        );
+    }
+    let missing = home.run(
+        &["theme", "create", "Ink", "--import", "omarchy", "./bay", "--json"],
+        None,
+    );
+    assert!(String::from_utf8(missing.stderr).unwrap().contains("colors.toml"));
+    for flags in [
+        &["--all-wallpapers"][..],
+        &["--import", "omarchy", "./bay", "--all-wallpapers"],
+        &["--import", "base16", "bay"],
+    ] {
+        let out = home.run(&[&["theme", "create", "Ink"], flags].concat(), None);
+        assert!(!out.status.success(), "{flags:?}");
     }
     let repo = "https://github.com/example/omarchy-bay-theme";
     for source in [
-        json!({"format":"base16","repository":repo}),
-        json!({"format":"omarchy","repository":repo,"path":"/tmp/unused"}),
+        json!({"format":"base16","address":repo}),
+        json!({"format":"omarchy","address":repo,"path":"/tmp/unused"}),
         json!({"format":"omarchy","path":repo}),
-        json!({"format":"omarchy","repository":null}),
-        json!({"format":"omarchy","repository":bad}),
+        json!({"format":"omarchy","address":null}),
+        json!({"format":"omarchy","path":"/tmp/unused","all_wallpapers":true}),
+        json!({"format":"omarchy","address":bad}),
+        json!({"format":"omarchy","address":"https://themes.omarchy.org/themes/../unused"}),
+        json!({"format":"omarchy","address":"bay","repository":repo}),
     ] {
         let input = json!({"name":"Ink","import":source});
         let out = home.run(&["theme", "create", "--input", "-", "--json"], Some(&input.to_string()));
@@ -465,4 +501,21 @@ fn ghostty_flags_and_json_share_the_report_and_export_only_the_approved_colors_a
     assert_eq!(success(&home, &["appearance", "get", "--json"]), before);
     assert_eq!(fs::read_to_string(config).unwrap(), "font-size = 14\n");
     assert!(!home.appearance_paths().config_dir().join("ghostty.conf").exists());
+}
+
+#[test]
+fn a_marketplace_search_is_refused_before_any_request_when_its_words_are_wrong() {
+    let home = TempHome::new("marketplace");
+    for flags in [
+        &["--tone", "dark"][..],
+        &["--appearance"],
+        &["--appearance", "sepia"],
+        &["--offset", "-1"],
+        &["--offset", "1", "--offset", "2"],
+        &["--input", r#"{"words":"bay"}"#],
+    ] {
+        let out = home.run(&[&["theme", "marketplace"], flags].concat(), None);
+        assert!(!out.status.success(), "{flags:?}");
+    }
+    assert!(!home.root.join(".cache").exists());
 }
