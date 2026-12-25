@@ -64,11 +64,20 @@ fn is_open(model: &Entity<Model>, cx: &TestAppContext) -> bool {
 
 #[gpui::test]
 fn every_app_is_there_once_from_a_to_z_and_nothing_else_is(cx: &mut TestAppContext) {
-    let mut apps: Vec<_> = ["files", "Zed", "Éditeur", "calculator", "Files"]
-        .into_iter()
-        .enumerate()
-        .map(|(i, name)| app_entry(&format!("{i}.desktop"), name))
-        .collect();
+    let mut apps: Vec<_> = [
+        "files",
+        "Zed",
+        "Éditeur",
+        "calculator",
+        "Files",
+        "Edge",
+        "Emacs",
+        "Ångström",
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, name)| app_entry(&format!("{i}.desktop"), name))
+    .collect();
     apps[1].actions.push(crowbar_actions::apps::DesktopAction {
         id: "new-window".into(),
         name: "New Window".into(),
@@ -76,10 +85,22 @@ fn every_app_is_there_once_from_a_to_z_and_nothing_else_is(cx: &mut TestAppConte
         exec: "zed --new".into(),
     });
     let (_, _, mut win) = grid(apps, cx);
-    assert_eq!(shown(&mut win), ["calculator", "files", "Files", "Zed", "Éditeur"]);
+    assert_eq!(
+        shown(&mut win),
+        [
+            "Ångström",
+            "calculator",
+            "Edge",
+            "Éditeur",
+            "Emacs",
+            "files",
+            "Files",
+            "Zed"
+        ]
+    );
     let tree = crowbar_ui::assert_window_tree(&mut win);
     assert!(tree.find(Role::ListBox, "Applications").is_some());
-    assert!(tree.find(Role::Status, "5 apps").is_some());
+    assert!(tree.find(Role::Status, "8 apps").is_some());
     assert!(tree.find(Role::TextInput, "Search applications").is_some());
 }
 
@@ -149,6 +170,14 @@ fn the_arrows_move_between_tiles_while_the_search_has_text(cx: &mut TestAppConte
     assert_eq!(selected(&mut win), format!("App {:02}", columns + 1));
     win.simulate_input(" 0");
     assert_eq!(handle.read_with(cx, |v, _| v.query.clone()).unwrap(), "App 0");
+    win.simulate_keystrokes("ctrl-a backspace");
+    win.simulate_input("Ap 03");
+    assert_eq!(shown(&mut win), ["App 03"]);
+    win.simulate_input("x");
+    assert!(shown(&mut win).is_empty());
+    win.simulate_keystrokes("left left left left");
+    win.simulate_input("p");
+    assert_eq!(handle.read_with(cx, |v, _| v.query.clone()).unwrap(), "App 03x");
 }
 
 #[gpui::test]
@@ -265,34 +294,126 @@ fn an_app_has_the_launchers_actions_and_returns_to_its_place(cx: &mut TestAppCon
     assert_eq!(pinned.1.description(), Some("In Dock"));
 }
 
+fn entry(name: &str) -> AppEntry {
+    app_entry(&format!("{name}.desktop"), name)
+}
+
+fn install(model: &Entity<Model>, apps: Vec<AppEntry>, win: &mut VisualTestContext, cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let catalog = Catalog {
+            apps,
+            ..Default::default()
+        };
+        if handle_events(model, vec![Event::Apps(catalog)], cx) {
+            cx.refresh_windows();
+        }
+    });
+    win.run_until_parked();
+}
+
 #[gpui::test]
 fn an_app_installed_or_removed_while_the_grid_is_open_appears_or_goes(cx: &mut TestAppContext) {
-    let entry = |name: &str| app_entry(&format!("{name}.desktop"), name);
-    let (model, _, mut win) = grid(vec![entry("Files"), entry("Signal")], cx);
-    win.simulate_keystrokes("right");
-    let mut now_has = |names: &[&str]| {
-        let apps = names.iter().map(|name| entry(name)).collect();
-        cx.update(|cx| {
-            let catalog = Catalog {
-                apps,
-                ..Default::default()
-            };
-            if handle_events(&model, vec![Event::Apps(catalog)], cx) {
-                cx.refresh_windows();
-            }
-        });
-        win.run_until_parked();
-        (shown(&mut win), selected(&mut win))
+    for moved in [false, true] {
+        let (model, _, mut win) = grid(vec![entry("Files"), entry("Signal")], cx);
+        if moved {
+            win.simulate_keystrokes("right left");
+        }
+        for names in [&["Calculator", "Files", "Signal"][..], &["Calculator", "Files"]] {
+            install(&model, names.iter().map(|name| entry(name)).collect(), &mut win, cx);
+            assert_eq!(shown(&mut win), names);
+            assert_eq!(selected(&mut win), "Files");
+        }
+        cx.update(|cx| toggle_applications(model.clone(), cx));
+    }
+}
+
+#[gpui::test]
+fn enter_never_opens_the_app_that_took_the_place_of_a_removed_one(cx: &mut TestAppContext) {
+    for (typed, keys) in [("", ""), ("", "right"), ("i", "")] {
+        let (model, handle, mut win) = grid(vec![entry("Files"), entry("Signal"), entry("Video")], cx);
+        win.simulate_input(typed);
+        win.simulate_keystrokes(keys);
+        let gone = selected(&mut win);
+        let rest: Vec<_> = ["Files", "Signal", "Video"]
+            .into_iter()
+            .filter(|name| *name != gone)
+            .map(entry)
+            .collect();
+        for _ in 0..2 {
+            install(&model, rest.clone(), &mut win, cx);
+            let tree = crowbar_ui::assert_window_tree(&mut win);
+            assert_eq!(shown(&mut win).len(), 2);
+            assert!(tree.controls.iter().all(|control| control.selected != Some(true)));
+            assert!(tree.find(Role::Status, "App removed").is_some());
+            win.simulate_keystrokes("enter shift-enter tab");
+            assert!(handle.read_with(cx, |v, _| !v.busy && v.menu.is_none()).unwrap());
+        }
+        win.simulate_keystrokes("right");
+        assert_ne!(selected(&mut win), gone);
+        win.simulate_keystrokes("enter");
+        assert!(handle.read_with(cx, |v, _| v.busy).unwrap());
+        cx.update(|cx| toggle_applications(model.clone(), cx));
+    }
+}
+
+#[gpui::test]
+fn the_launcher_keeps_its_first_app_when_another_is_installed_and_loses_it_when_it_is_removed(cx: &mut TestAppContext) {
+    for typed in ["", "fil"] {
+        let (model, handle, mut win) = grid(vec![entry("Files"), entry("Filer")], cx);
+        cx.update(|cx| toggle(model.clone(), cx));
+        win.simulate_input(typed);
+        let first = selected(&mut win);
+        let mut apps = vec![entry("Fil"), entry("Filer"), entry("Files")];
+        install(&model, apps.clone(), &mut win, cx);
+        assert_eq!(selected(&mut win), first);
+        apps.retain(|app| app.name != first);
+        install(&model, apps, &mut win, cx);
+        let tree = crowbar_ui::assert_window_tree(&mut win);
+        assert!(tree.find(Role::Status, "App removed").is_some());
+        win.simulate_keystrokes("enter");
+        assert!(handle.read_with(cx, |v, _| !v.busy).unwrap());
+        cx.update(|cx| toggle(model.clone(), cx));
+    }
+}
+
+#[gpui::test]
+fn an_open_action_list_follows_its_app_and_says_when_it_is_removed(cx: &mut TestAppContext) {
+    let action = |id: &str| crowbar_actions::apps::DesktopAction {
+        id: id.into(),
+        name: format!("Start {id}"),
+        icon_name: String::new(),
+        exec: format!("signal --{id}"),
     };
-    let (apps, chosen) = now_has(&["Calculator", "Files", "Signal"]);
-    assert_eq!(apps, ["Calculator", "Files", "Signal"]);
-    assert_eq!(chosen, "Signal");
-    let (apps, chosen) = now_has(&["Calculator", "Signal"]);
-    assert_eq!(apps, ["Calculator", "Signal"]);
-    assert_eq!(chosen, "Signal");
-    let (apps, chosen) = now_has(&["Calculator"]);
-    assert_eq!(apps, ["Calculator"]);
-    assert_eq!(chosen, "Calculator");
+    let mut signal = entry("Signal");
+    signal.actions = vec![action("call"), action("note")];
+    let (model, handle, mut win) = grid(vec![entry("Files"), signal.clone()], cx);
+    win.simulate_keystrokes("right tab");
+    signal.description = "Messages and calls".into();
+    signal.path = "/usr/share/applications/new/Signal.desktop".into();
+    signal.actions.remove(1);
+    install(&model, vec![entry("Files"), signal], &mut win, cx);
+    let tree = crowbar_ui::assert_window_tree(&mut win);
+    let disabled = |name: &str| tree.find(Role::MenuItem, name).unwrap().disabled;
+    assert!(tree.find(Role::Heading, "Signal").is_some());
+    for name in ["Open", "Open new window", "Start call", "Keep Signal in Dock"] {
+        assert!(!disabled(name), "{name}");
+    }
+    assert!(disabled("Start note"));
+    install(&model, vec![entry("Files")], &mut win, cx);
+    let tree = crowbar_ui::assert_window_tree(&mut win);
+    assert!(tree.find(Role::Heading, "App removed").is_some());
+    assert!(
+        tree.controls
+            .iter()
+            .filter(|control| control.role == Role::MenuItem)
+            .all(|control| control.disabled)
+    );
+    win.simulate_keystrokes("enter");
+    assert!(handle.read_with(cx, |v, _| !v.busy && v.menu.is_some()).unwrap());
+    win.simulate_keystrokes("escape");
+    let tree = crowbar_ui::assert_window_tree(&mut win);
+    assert_eq!(shown(&mut win), ["Files"]);
+    assert!(tree.find(Role::Status, "App removed").is_some());
 }
 
 #[gpui::test]

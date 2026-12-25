@@ -79,7 +79,6 @@ fn collect_desktop_files(root: &Path, dir: &Path, depth: usize, out: &mut Vec<(S
     }
 }
 
-/// The folders `collect_desktop_files` reads beneath `dir`, `dir` first, whether or not it is there.
 pub(crate) fn entry_folders(dir: PathBuf, out: &mut Vec<PathBuf>) {
     let mut waiting = vec![(dir, 0)];
     while let Some((dir, depth)) = waiting.pop() {

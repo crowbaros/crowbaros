@@ -96,7 +96,7 @@ impl Launcher {
     }
 
     pub(super) fn arrow(&mut self, delta: i32, cx: &mut Context<Self>) {
-        if self.can_choose(cx) {
+        if self.can_choose(cx) && !self.matches.is_empty() {
             cx.stop_propagation();
             self.step_across(delta, cx);
         }
@@ -162,7 +162,7 @@ impl Launcher {
             .font_weight(p.interface.emphasis())
             .text_ellipsis()
             .child(item.title.clone());
-        let selected = self.selected == i;
+        let selected = self.highlights(i);
         let tile = div()
             .id(SharedString::from(format!("application-{}", item.id)))
             .role(Role::ListBoxOption)

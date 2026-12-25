@@ -317,10 +317,18 @@ Frame the selected tile with the signal color over the selection tint. Use
 the accent for nothing else here, including letters that match a search. The
 footer gives the selected app's whole name and its description, then the
 keys. On a narrow display it gives the app's place in the count instead,
-since the field has no room for the number. Type to narrow the apps. The arrows move by tile and by row, with or
-without text in the field. Tab, Shift+F10, Menu and right-click open the
-launcher's actions for an app in the same panel. Escape clears the text,
-then closes. Do not list commands, Settings pages, windows or threads here.
+since the field has no room for the number. Type to narrow the apps. The
+arrows move by tile and by row, with or without text in the field. Tab,
+Shift+F10, Menu and right-click open the launcher's actions for an app in
+the same panel. Escape clears the text, then closes. Do not list commands,
+Settings pages, windows or threads here.
+
+Sort names by their letters without accents, so É stands among the E's.
+When apps are installed or removed, keep the selection on its app. When
+the selected app itself is removed, select nothing and say **App removed**
+in the footer until the person chooses again. Its open action list says so
+in the heading and disables every row. The launcher does the same for an
+app it lists.
 
 In the launcher, **Applications →** ends **Recent** and opens the grid.
 

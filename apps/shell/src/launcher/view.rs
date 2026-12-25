@@ -322,6 +322,7 @@ impl Launcher {
                         }
                     }))
             };
+            let heading = menu.heading(self.lost_selection());
             return div()
                 .h(px(layout.header))
                 .px(px(layout.inset()))
@@ -352,7 +353,7 @@ impl Launcher {
                     div()
                         .id("launcher-menu-target")
                         .role(Role::Heading)
-                        .aria_label(menu.heading())
+                        .aria_label(heading.clone())
                         .debug_selector(|| "Action target".into())
                         .flex_1()
                         .min_w_0()
@@ -362,7 +363,7 @@ impl Launcher {
                         .child(if menu.is_scale() && !layout.holds(286.) {
                             "Scale".to_owned()
                         } else {
-                            menu.heading()
+                            heading
                         }),
                 )
                 .when(menu.matches.len() > layout.rows, |d| {
@@ -488,10 +489,14 @@ impl Launcher {
             }))
     }
 
+    fn highlights(&self, i: usize) -> bool {
+        self.selected == i && self.lost_selection().is_none()
+    }
+
     fn row(&self, i: usize, page: Page, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
         let hit = &self.matches[i];
         let item = &self.items[hit.index];
-        let selected = self.selected == i && self.lost_selection().is_none();
+        let selected = self.highlights(i);
         let enabled = self.can_choose(cx);
         let dock = item.app().is_some_and(pinnable);
         let m = self.model.read(cx);

@@ -341,10 +341,12 @@ exercise the choices and verify which prompts reach the harness.
   launcher can start, once each, from A to Z. Type to narrow it. The arrows
   move in both directions, Page Up and Page Down move by the visible rows,
   and Enter opens the app or switches to its window. Tab, Shift+F10, Menu
-  and right-click open the same actions as in the launcher, such as **Keep in Dock**. The footer gives the
-  selected app's whole name and what it is for. Escape clears the text first,
-  then closes the grid. An app installed or removed while the grid is open
-  appears or goes. Commands, Settings pages, windows and threads stay in the
+  and right-click open the same actions as in the launcher, such as **Keep
+  in Dock**. The footer gives the selected app's whole name and what it is
+  for. Escape clears the text first, then closes the grid. An app installed
+  or removed while the grid is open appears or goes, and the selection stays
+  on its app. When the selected app is removed, the footer says **App
+  removed** and Enter does nothing until you choose another. Commands, Settings pages, windows and threads stay in the
   launcher. On a short display the names stand beside smaller icons.
 - Tap Super or press Super+Space for the launcher. **Waiting for you**
   opens Agent threads with pending requests or asks. **Recent** shows up
@@ -510,7 +512,9 @@ exercise the choices and verify which prompts reach the harness.
   with the icon its `Icon=` names, which the launcher service looks up and
   draws into 48 by 48 pixels, so the shell decodes no image file; an entry
   with no icon it can draw gets the generic one, as does one whose icon the
-  service has not had time to draw yet, until a later read. Base's own
+  service has not had time to draw yet. The shell reads again up to five
+  times, half a second apart, while icons are left to draw or the service
+  does not answer. Base's own
   apps are known by their exact IDs, so no other app's entry takes their
   icons by its name. While the launcher service does not answer, the list
   stays as it was last read.

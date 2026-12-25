@@ -26,8 +26,7 @@ ICON = ('<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">'
         '<circle cx="32" cy="32" r="12" fill="#ffffff"/></svg>')
 # The first result's icon, as the launcher draws it on the guest's display.
 FIRST_ICON = (354, 112, 40, 40)
-# The dock of a fresh guest: Applications · Files · Chromium · Terminal · Settings.
-APPLICATIONS = (560, 935)
+FRESH_DOCK_APPLICATIONS = (560, 935)
 
 
 def _write_entry(session):
@@ -423,7 +422,7 @@ def _applications(session):
         return session.shell_log().count('SHELL applications open=true') > count
 
     opens = session.shell_log().count('SHELL applications open=true')
-    session.click(*APPLICATIONS)
+    session.click(*FRESH_DOCK_APPLICATIONS)
     session.wait("the dock's button opens Applications", lambda: opened(opens))
     time.sleep(1)
     before = totals()[-1]

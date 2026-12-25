@@ -97,6 +97,7 @@ pub(crate) struct PersonEntries {
     /// Each icon's straight RGBA pixels, `ICON_EDGE` on a side, by the
     /// `Icon=` value that names it.
     pub(crate) icons: HashMap<String, Arc<Vec<u8>>>,
+    pub(crate) deferred: usize,
 }
 
 fn person_entries(reply: LauncherEntries) -> PersonEntries {
@@ -112,6 +113,7 @@ fn person_entries(reply: LauncherEntries) -> PersonEntries {
     PersonEntries {
         entries: reply.entries,
         icons,
+        deferred: reply.deferred,
     }
 }
 
@@ -1161,7 +1163,7 @@ mod tests {
                 serde_json::from_str::<Value>(&line).unwrap(),
                 json!({"op": "launcher_entries"})
             );
-            let reply = json!({"ok": true, "omitted": 0, "entries": [{
+            let reply = json!({"ok": true, "omitted": 0, "deferred": 3, "entries": [{
                 "id": "mine.desktop", "path": "/home/alex/.local/share/applications/mine.desktop",
                 "text": "[Desktop Entry]\n",
             }, {"id": "gone.desktop", "hidden": true}], "icons": {
@@ -1193,6 +1195,7 @@ mod tests {
                 }
             ]
         );
+        assert_eq!(got.deferred, 3);
         assert_eq!(got.icons.keys().collect::<Vec<_>>(), ["mine"]);
         assert_eq!(got.icons["mine"].len(), ICON_EDGE * ICON_EDGE * 4);
     }

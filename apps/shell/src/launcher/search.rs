@@ -2,6 +2,7 @@
 
 use super::items::{Domain, ItemKind, LauncherItem, Status};
 use crowbar_protocol::launcher::{LauncherUsage, usage_token};
+use icu_normalizer::DecomposingNormalizerBorrowed;
 use std::{collections::HashMap, ops::Range};
 
 const EXACT: usize = 700;
@@ -150,9 +151,19 @@ pub(super) fn apps(items: &[LauncherItem], text: &str, usage: &LauncherUsage, no
     let mut hits = ranked(items, &query, usage, now);
     hits.retain(|hit| items[hit.index].app().is_some());
     if text.is_empty() {
-        hits.sort_by_key(|hit| (&items[hit.index].folded, &items[hit.index].id));
+        hits.sort_by_cached_key(|hit| {
+            let item = &items[hit.index];
+            (without_accents(&item.folded), &item.folded, &item.id)
+        });
     }
     hits
+}
+
+fn without_accents(name: &str) -> String {
+    DecomposingNormalizerBorrowed::new_nfd()
+        .normalize_iter(name.chars())
+        .filter(|c| !('\u{300}'..='\u{36f}').contains(c))
+        .collect()
 }
 
 fn score(

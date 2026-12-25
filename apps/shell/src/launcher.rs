@@ -466,12 +466,19 @@ impl Launcher {
         let offered_ask = self.ask_fallback().is_some();
         let sending_was_offered = self.ask_sends;
         let updated = self.selection_change == Some(SelectionChange::ThreadUpdated(self.selected));
+        let keeps_app = self.navigated
+            || self.mode == Mode::Applications
+            || items
+                .as_ref()
+                .is_some_and(|items| !apps_of(items).eq(apps_of(&self.items)));
         let current = self.selected_item();
         let (thread, missing) = match current.map(|item| &item.kind) {
             Some(ItemKind::Thread { status, .. }) => (Some(*status), Some("Thread unavailable")),
             Some(ItemKind::Command(Command::AgentActivity(_))) => (None, Some("Activity changed")),
             Some(ItemKind::Project { .. }) => (None, Some("Project unavailable")),
             Some(ItemKind::ProjectAction(_)) => (None, Some("Action unavailable")),
+            Some(ItemKind::App(_)) if keeps_app => (None, Some("App removed")),
+            Some(ItemKind::DesktopAction { .. }) if keeps_app => (None, Some("Action unavailable")),
             _ => (None, self.lost_selection()),
         };
         let selected = current
@@ -508,6 +515,10 @@ impl Launcher {
             } else {
                 self.selection_change = Some(SelectionChange::Lost(reason));
             }
+        }
+        if let Some(mut menu) = self.menu.take() {
+            menu.follow_app(self.selected_item());
+            self.menu = Some(menu);
         }
         self.reveal();
         if let Some(act) = self.confirming
@@ -700,6 +711,10 @@ impl Launcher {
             .launch_from_search(target, m.compositor.clone(), m.tx.carrying(), choice);
         cx.notify();
     }
+}
+
+fn apps_of(items: &[LauncherItem]) -> impl Iterator<Item = &AppEntry> {
+    items.iter().filter_map(LauncherItem::app)
 }
 
 /// Whether an entry is an app the dock can keep: not one of the launcher's

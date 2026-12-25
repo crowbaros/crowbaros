@@ -232,12 +232,23 @@ impl Sheet {
                 .to_owned();
         } else if matches!(self.kind, ItemKind::Window { .. }) {
             let name = self.window(items).map_or("Window closed", |item| item.title.as_str());
-            if name != self.name {
-                self.name = name.to_owned();
-                if let Some(Action::About(label)) = self.actions.last_mut() {
-                    *label = format!("Ask Agent about {name}…");
-                    self.refilter();
-                }
+            self.rename(name);
+        }
+    }
+
+    pub(super) fn follow_app(&mut self, selected: Option<&LauncherItem>) {
+        if let Some(item) = selected.filter(|item| item.id == self.id && item.app().is_some()) {
+            self.kind = item.kind.clone();
+            self.rename(&item.title);
+        }
+    }
+
+    fn rename(&mut self, name: &str) {
+        if name != self.name {
+            self.name = name.to_owned();
+            if let Some(Action::About(label)) = self.actions.last_mut() {
+                *label = format!("Ask Agent about {name}…");
+                self.refilter();
             }
         }
     }
@@ -297,11 +308,14 @@ impl Sheet {
         matches!(self.actions.first(), Some(Action::Scale { .. }))
     }
 
-    pub(super) fn heading(&self) -> String {
+    pub(super) fn heading(&self, lost: Option<&'static str>) -> String {
         match self.actions.first() {
             Some(Action::Scale { output, .. }) => format!("Display Scale · {output}"),
             Some(Action::TextSize { .. }) => "Text Size".to_owned(),
-            _ => self.name.clone(),
+            _ => match (&self.kind, lost) {
+                (ItemKind::App(_) | ItemKind::DesktopAction { .. }, Some(reason)) => reason.to_owned(),
+                _ => self.name.clone(),
+            },
         }
     }
 
@@ -421,6 +435,9 @@ impl Sheet {
                 (*label == "Focus window") == item.app().and_then(|a| m.recent_window(a)).is_some()
             }
             Action::Primary(_) if matches!(item.kind, ItemKind::Ask { .. }) => launcher.ask_sends,
+            Action::Desktop(id, name) => item
+                .app()
+                .is_some_and(|app| app.actions.iter().any(|a| a.id == *id && a.name == *name)),
             _ => true,
         }
     }
