@@ -1,0 +1,84 @@
+// SPDX-License-Identifier: MIT
+
+use super::layout::Layout;
+use super::parts::{actions, lines, muted, page, prose, stack, text};
+use super::view::{Pen, View};
+use crowbar_actions::text::size;
+use crowbaros_software::model::act::{Act, Route};
+use crowbaros_software::model::installed::{NOTHING_YET, PART_OF_THE_SYSTEM, WHAT_COMES_HERE, apps, count_words, line};
+use crowbaros_software::model::item::AppItem;
+use crowbaros_software::model::page::{Button, Look, RowEnd, remove_button, row_end};
+use gpui::{App, Div, Role, Stateful, Window, prelude::*};
+
+pub(super) fn body(view: &View<'_>, w: &mut Window, cx: &mut App) -> Div {
+    let pen = view.pen;
+    let apps = apps(view.shelf);
+    let title = pen.page_title(view.layout, "Installed");
+    let problems = view
+        .shelf
+        .warnings
+        .iter()
+        .enumerate()
+        .map(|(at, warning)| super::parts::small(("warning", at), Role::Label, warning.clone(), pen.p));
+    let end = stack(8.)
+        .child(pen.quiet("page-note", Role::Label, PART_OF_THE_SYSTEM))
+        .children(problems);
+    if apps.is_empty() {
+        let mut browse = Pen::plain("Browse apps", Act::Go(Route::Discover(None)));
+        browse.look = Look::Primary;
+        return page()
+            .children(title)
+            .child(
+                prose(pen.p).child(
+                    stack(12.)
+                        .items_start()
+                        .child(text("page-line", Role::Status, NOTHING_YET).font_weight(pen.p.interface.emphasis()))
+                        .child(muted("what-comes-here", Role::Label, WHAT_COMES_HERE, pen.p))
+                        .child(pen.button("browse", &browse, w, cx)),
+                ),
+            )
+            .child(end);
+    }
+    let count = muted("page-line", Role::Status, count_words(apps.len()), pen.p);
+    let rows: Vec<_> = apps.into_iter().map(|app| row(app, view, w, cx)).collect();
+    page()
+        .child(stack(4.).children(title).child(count))
+        .child(lines(pen.p).children(rows))
+        .child(end)
+}
+
+fn row(app: &AppItem, view: &View<'_>, w: &mut Window, cx: &mut App) -> Stateful<Div> {
+    let pen = view.pen;
+    let key = app.id.name();
+    let (line, is_wide) = (line(app), view.layout == Layout::Sidebar);
+    let bytes = app.bytes.filter(|_| is_wide).map(|bytes| pen.aside(size(bytes)));
+    let end = match row_end(app, view.shelf) {
+        RowEnd::Button(open) => RowEnd::Button(Button {
+            look: Look::Plain,
+            ..open
+        }),
+        end => end,
+    };
+    let is_working = matches!(end, RowEnd::Percent(_) | RowEnd::Working);
+    let remove = remove_button(app, view.shelf)
+        .filter(|_| is_wide && !is_working)
+        .map(|remove| pen.small(&format!("remove-{key}"), &remove, w, cx));
+    let spoken = [
+        Some(app.name.as_str()),
+        Some(line.as_str()),
+        app.tag(),
+        Some("installed"),
+    ];
+    let spoken: Vec<&str> = spoken.into_iter().flatten().collect();
+    pen.row(key, spoken.join(", "))
+        .child(pen.app(app, line, view.layout, w, cx))
+        .children(bytes)
+        .child(
+            actions()
+                .flex_none()
+                .items_center()
+                .gap(gpui::px(12.))
+                .child(pen.row_end(key, end, view.shelf, w, cx))
+                .children(remove),
+        )
+}

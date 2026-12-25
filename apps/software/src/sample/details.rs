@@ -1,0 +1,151 @@
+// SPDX-License-Identifier: MIT
+
+use super::{MB, catalog, own_recipe};
+use crate::model::item::{AppItem, From, ItemId};
+use crate::model::page::{Details, PackageDetails};
+use crowbar_actions::software::SoftwarePackage;
+use crowbar_actions::vendor_apps::{VendorAppDetails, VendorAppKeeps, VendorAppRelease};
+use std::collections::BTreeMap;
+use std::path::Path;
+
+const LATEST: [(&str, &str, u64); 9] = [
+    ("firefox", "162.0.2", 99),
+    ("google-chrome", "159.0.8154.112", 152),
+    ("obsidian", "1.16.2", 135),
+    ("ghostty", "1.4.0", 49),
+    ("signal", "8.39.1", 132),
+    ("slack", "4.53.304", 97),
+    ("spotify", "1.3.4.258", 179),
+    ("tailscale", "1.106.4", 19),
+    ("zed", "1.33.0", 99),
+];
+
+const LOCALSEND: &str = r#"description = "Send files to nearby devices"
+format = "appimage"
+updates_itself = false
+
+[origin]
+github = "localsend/localsend"
+
+[checksum]
+source = "github-digest"
+"#;
+
+/// What the page of an app or a package says.
+pub fn details(id: &ItemId) -> Option<Details> {
+    match id {
+        ItemId::App(_) => {
+            let known = catalog(Path::new("")).into_iter().chain([own_recipe()]);
+            let item = known.into_iter().find(|app| app.id == *id)?;
+            Some(Details::App(Box::new(app(&item))))
+        }
+        ItemId::Package(name) => Some(Details::Package(Box::new(package(name)?))),
+    }
+}
+
+fn package(name: &str) -> Option<PackageDetails> {
+    let row = super::void().into_iter().find(|row| row.name == name)?;
+    let is_there = super::packages().rows.iter().any(|there| there.name == name);
+    Some(PackageDetails {
+        package: SoftwarePackage {
+            name: row.name,
+            description: row.line,
+            installed: is_there,
+            installed_version: is_there.then(|| row.version.clone()),
+            version: row.version,
+            installed_size: Some("12MB".into()),
+            download_size: Some("4MB".into()),
+            license: Some("GPL-3.0-or-later".into()),
+            homepage: None,
+            repository: None,
+            architecture: None,
+        },
+        download: Some(4 * MB),
+        also: Vec::new(),
+    })
+}
+
+fn app(item: &AppItem) -> VendorAppDetails {
+    let name = item.id.name();
+    let own = matches!(item.from, From::Place(_));
+    let latest = LATEST.iter().find(|(latest, ..)| *latest == name);
+    let mut app = VendorAppDetails {
+        name: name.into(),
+        title: item.name.clone(),
+        description: item.line.clone(),
+        group: item.group,
+        maker: match &item.from {
+            From::Maker(maker) => Some(maker.clone()),
+            From::Place(_) | From::Void => None,
+        },
+        about: Some(format!("{}.", item.line)),
+        notes: Vec::new(),
+        homepage: None,
+        format: Some("deb".into()),
+        updates_itself: Some(false),
+        needs_root: false,
+        source: if own { "person" } else { "shipped" }.into(),
+        replaces_shipped: false,
+        recipe_path: None,
+        recipe_error: None,
+        toml: None,
+        origin: Some(format!("https://downloads.example.org/{name}")),
+        entry: Some(format!("{name}.desktop")),
+        installed: item.is_installed(),
+        version: None,
+        version_error: None,
+        installed_path: None,
+        links: BTreeMap::new(),
+        creates: Vec::new(),
+        root_packages: Vec::new(),
+        root_install: Vec::new(),
+        root_remove: Vec::new(),
+        missing_packages: Vec::new(),
+        missing_packages_bytes: None,
+        removes_packages: Vec::new(),
+        keeps: Vec::new(),
+        work: Vec::new(),
+        holds: None,
+        latest: latest.map(|(_, release, megabytes)| VendorAppRelease {
+            release: (*release).into(),
+            bytes: Some(megabytes * MB),
+            checksum_source: "the maker's own index".into(),
+        }),
+        latest_error: None,
+    };
+    match name {
+        "spotify" => {
+            let adds = ["libayatana-appindicator", "libayatana-indicator"].map(String::from);
+            app.about = Some(
+                "Stream music and podcasts, and control playback on your other devices. You sign in the first time you open it."
+                    .into(),
+            );
+            app.origin = Some("https://repository.spotify.com (spotify-client)".into());
+            app.root_packages = adds.to_vec();
+            app.missing_packages = adds.to_vec();
+            app.missing_packages_bytes = Some(200_000);
+            app.needs_root = true;
+        }
+        "google-chrome" => {
+            app.version = Some("158.0.8104.71".into());
+            app.holds = Some("bookmarks, history and saved passwords on this machine".into());
+            app.keeps = vec![VendorAppKeeps {
+                path: ".config/google-chrome".into(),
+                bytes: Some(1_800 * MB),
+                used_by: Vec::new(),
+            }];
+        }
+        "localsend" => {
+            app.about = None;
+            app.origin = Some("github:localsend/localsend".into());
+            app.toml = Some(LOCALSEND.into());
+            app.latest = Some(VendorAppRelease {
+                release: "1.18.0".into(),
+                bytes: None,
+                checksum_source: "GitHub's checksum for the file".into(),
+            });
+        }
+        _ => {}
+    }
+    app
+}

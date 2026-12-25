@@ -33,7 +33,7 @@ fn installed_in(db: &str) -> HashMap<String, String> {
                 .next()
                 .and_then(|line| line.trim().strip_prefix("<string>")?.strip_suffix("</string>"))
                 .unwrap();
-            let (name, version) = split_preview_package_identifier(id).unwrap();
+            let (name, version) = split_row_identifier(id).unwrap();
             installed.insert(name.to_string(), version.to_string());
         }
     }
@@ -62,7 +62,7 @@ impl StandInXbps {
             .lines()
             .filter_map(|line| line.split_once(" : "))
             .filter(|(with, row)| {
-                let (name, version) = split_preview_package_identifier(row.split_whitespace().next().unwrap()).unwrap();
+                let (name, version) = split_row_identifier(row.split_whitespace().next().unwrap()).unwrap();
                 let changes = match installed.get(name) {
                     Some(now) => now != version || row.ends_with(" remove"),
                     None => row.ends_with(" install"),

@@ -559,3 +559,22 @@ fn the_launcher_entries_watcher_hears_entries_in_every_folder_read_and_icons_and
     drop(handle);
     fs::remove_dir_all(&root).unwrap();
 }
+
+#[test]
+fn a_file_is_heard_of_once_it_is_there_and_each_time_another_takes_its_place() {
+    let root = tempfile::tempdir().unwrap();
+    let file = root.path().join("db/packages.plist");
+    let (tell, told) = std::sync::mpsc::channel();
+    let handle = FileWatcher::spawn(file.clone(), move || tell.send(()).is_ok()).unwrap();
+    let hears = |wait| told.recv_timeout(wait).is_ok();
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    for text in ["one", "two"] {
+        let next = file.with_extension("next");
+        fs::write(&next, text).unwrap();
+        fs::rename(&next, &file).unwrap();
+        assert!(hears(Duration::from_secs(20)), "{text}");
+    }
+    fs::write(file.with_file_name("lock"), "").unwrap();
+    assert!(!hears(Duration::from_millis(200)));
+    drop(handle);
+}

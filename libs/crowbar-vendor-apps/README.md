@@ -48,10 +48,12 @@ publication. Theme packages supply no vendor recipe or program to run.
   dispatch, so `crowbar vendor-apps ...` and Lever's tools reach it. It is
   how a person installs a vendor app at a terminal or over SSH, and how
   Base's boot check and the lab's checks do.
-- Packages (`apps/software`) and Lever Settings (`apps/lever-settings`)
-  install in their own process, through `list`, `show`, `install`,
-  `install_at`, `update_at`, and `remove_at`, and Packages checks for
-  updates through `check`.
+- Lever Settings (`apps/lever-settings`) installs in its own process.
+- Software (`apps/software`) reads through `catalog`, which runs nothing and is
+  followed with `watch_catalog`, through `list` for the versions, `size` and
+  `Engine::show`. `packages_in_use` tells it which Void packages the installed
+  apps need. It installs, updates and removes through jobs that the `crowbar`
+  command carries out.
 - `look_up_site` is for a form that shows a website before it is added: its
   address as the browser will open it, its name and icon, and why it could not be
   read, or which app has it already. `JobRequest::AddWebsite` then adds it.

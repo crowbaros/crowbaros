@@ -184,7 +184,7 @@ pub const SCENES: &[Scene] = &[
         &[Muted("Standard"), Terminal("128 ÷ 4"), Text("32"), Button("Clear")],
     ),
     scene(
-        "Packages",
+        "Software",
         Active,
         &[
             Text("Updates  ·  3 available"),

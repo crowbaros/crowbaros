@@ -1,0 +1,503 @@
+// SPDX-License-Identifier: MIT
+
+use super::*;
+use crowbaros_software::model::item::{AppItem, State};
+use crowbaros_software::model::job::{Doing, Ended, How};
+use crowbaros_software::model::search::{LOOKING, NOT_FOUND};
+use crowbaros_software::model::shelf::InstalledPackages;
+use crowbaros_software::sample::{self, app, catalog};
+
+fn ended(job: JobView, how: How, why: Option<&str>) -> JobView {
+    JobView {
+        ended: Some(Ended {
+            how,
+            why: why.map(str::to_owned),
+            notes: Vec::new(),
+        }),
+        ..job
+    }
+}
+
+fn removing_chrome() -> JobView {
+    JobView {
+        item: app("google-chrome"),
+        name: "Google Chrome".into(),
+        doing: Doing::Remove,
+        stage: "Removing",
+        percent: None,
+        can_stop: false,
+        ..sample::installing()
+    }
+}
+
+fn catalog_with(change: impl Fn(&mut Vec<AppItem>)) -> Reading {
+    let mut apps = catalog(Path::new(""));
+    change(&mut apps);
+    Reading::Catalog {
+        apps,
+        warnings: Vec::new(),
+    }
+}
+
+#[gpui::test]
+fn the_keyboard_stays_where_install_was_until_the_app_can_be_opened(cx: &mut TestAppContext) {
+    let mut page = shown(Opening::At(Route::Item(app("spotify"))), cx);
+    page.tab_to("Install Spotify");
+    page.keys("enter");
+    page.job(Some(sample::installing()));
+    assert_eq!(page.focused(), "Cancel Installing Spotify");
+    page.job(Some(JobView {
+        can_stop: false,
+        ..sample::installing()
+    }));
+    assert_eq!(page.focused(), "Installing Spotify");
+    page.machine.set(
+        Part::Catalog,
+        catalog_with(|apps| {
+            let spotify = apps.iter_mut().find(|item| item.id == app("spotify")).unwrap();
+            spotify.state = State::Installed;
+            spotify.opens = Some("spotify.desktop".into());
+        }),
+    );
+    page.job(Some(ended(sample::installing(), How::Done, None)));
+    assert_eq!(page.focused(), "Open Spotify");
+    page.machine.asked();
+    page.keys("enter");
+    assert_eq!(page.machine.asked(), [Asked::Open("spotify.desktop".into())]);
+}
+
+#[gpui::test]
+fn cancel_ends_the_job_that_runs(cx: &mut TestAppContext) {
+    let mut page = shown(Opening::At(Route::Item(app("spotify"))), cx);
+    page.job(Some(sample::installing()));
+    page.machine.asked();
+    page.click(Role::Button, "Cancel Installing Spotify");
+    assert_eq!(page.machine.asked(), [Asked::Cancel(sample::installing().job)]);
+}
+
+#[gpui::test]
+fn a_failed_install_is_said_on_its_page_and_anywhere_else_until_it_is_left(cx: &mut TestAppContext) {
+    let mut page = shown(Opening::At(Route::Installed), cx);
+    page.job(Some(ended(
+        sample::installing(),
+        How::Failed,
+        Some("The download did not match its checksum."),
+    )));
+    page.tree().assert_visible(
+        Role::Alert,
+        "Spotify wasn't installed. The download did not match its checksum.",
+    );
+    page.machine.asked();
+    page.click(Role::Button, "Dismiss Spotify wasn't installed");
+    assert_eq!(page.machine.asked(), [Asked::Seen(sample::installing().job)]);
+
+    page.app
+        .update_in(page.win, |app_, w, cx| app_.go(Route::Item(app("spotify")), w, cx));
+    page.win.run_until_parked();
+    let tree = page.tree();
+    tree.assert_visible(Role::Heading, "Spotify wasn't installed");
+    tree.assert_visible(Role::Alert, "The download did not match its checksum.");
+    assert!(!tree.assert_visible(Role::Button, "Install Spotify").disabled);
+    page.machine.asked();
+    page.keys("alt-left");
+    assert!(page.machine.asked().contains(&Asked::Seen(sample::installing().job)));
+}
+
+#[gpui::test]
+fn removing_asks_first_and_hands_the_keyboard_to_the_next_app(cx: &mut TestAppContext) {
+    let mut page = shown(Opening::At(Route::Installed), cx);
+    page.tab_to("Remove Google Chrome…");
+    page.keys("enter");
+    assert_eq!(page.focused(), "Cancel");
+    page.keys("escape");
+    assert_eq!(page.focused(), "Remove Google Chrome…");
+    page.keys("enter");
+    page.keys("shift-tab space");
+    let tick = page.tree();
+    let tick = tick.assert_visible(Role::CheckBox, "Also move its settings and data to the Trash");
+    assert_eq!(tick.toggled, Some(gpui::accesskit::Toggled::True));
+    page.machine.asked();
+    page.keys("tab tab enter");
+    let request = JobRequest::Remove {
+        name: "google-chrome".into(),
+        trash: true,
+    };
+    assert_eq!(page.machine.asked(), [Asked::Start(request)]);
+    assert_eq!(page.route(), Route::Installed);
+    page.job(Some(removing_chrome()));
+    assert_eq!(page.focused(), "Removing Google Chrome");
+    page.machine.set(
+        Part::Catalog,
+        catalog_with(|apps| {
+            let chrome = apps.iter_mut().find(|item| item.id == app("google-chrome")).unwrap();
+            chrome.state = State::NotInstalled;
+        }),
+    );
+    page.job(Some(ended(removing_chrome(), How::Done, None)));
+    assert_eq!(page.focused(), "Obsidian");
+}
+
+#[gpui::test]
+fn a_question_that_has_to_wait_says_so(cx: &mut TestAppContext) {
+    let mut page = shown(Opening::At(Route::Remove(app("google-chrome"))), cx);
+    page.job(Some(sample::installing()));
+    let tree = page.tree();
+    tree.assert_visible(Role::Status, "Spotify is being installed. One at a time.");
+    assert!(tree.assert_visible(Role::Button, "Remove Google Chrome").disabled);
+    tree.assert_visible(Role::Button, "Back to Installed");
+}
+
+#[gpui::test]
+fn void_is_searched_when_its_list_is_there_and_can_be_asked_again(cx: &mut TestAppContext) {
+    let mut page = shown(Opening::At(Route::Discover(None)), cx);
+    page.keys("ctrl-l");
+    page.win.simulate_input("nothing-has-this-name");
+    page.win.run_until_parked();
+    page.tree()
+        .assert_visible(Role::Heading, "Nothing called “nothing-has-this-name”");
+    page.tree().assert_visible(Role::Status, NOT_FOUND);
+    page.reads(Part::Void, Reading::Void(Loaded::Loading));
+    let tree = page.tree();
+    tree.assert_visible(Role::Heading, "“nothing-has-this-name”");
+    tree.assert_visible(Role::Status, LOOKING);
+    let why = "Void's packages can't be searched right now.";
+    page.reads(Part::Void, Reading::Void(Loaded::Failed(why.into())));
+    page.tree().assert_visible(Role::Alert, why);
+    page.click(Role::Button, "Try again");
+    page.tree().assert_visible(Role::Alert, why);
+}
+
+#[gpui::test]
+fn more_packages_are_shown_when_asked_for(cx: &mut TestAppContext) {
+    let mut page = shown(Opening::At(Route::Discover(None)), cx);
+    page.keys("ctrl-l");
+    page.win.simulate_input("zz-library");
+    page.win.run_until_parked();
+    let rows = |page: &mut Shown<'_>| {
+        let tree = page.tree();
+        let names = tree.controls.iter().filter(|control| control.role == Role::Link);
+        names.count()
+    };
+    assert_eq!(rows(&mut page), PACKAGES_AT_ONCE);
+    page.tab_to("Show more");
+    page.keys("enter");
+    assert_eq!(rows(&mut page), 2 * PACKAGES_AT_ONCE);
+    assert_eq!(page.focused(), "Show more");
+}
+
+#[gpui::test]
+fn a_list_of_thousands_draws_only_what_is_near(cx: &mut TestAppContext) {
+    let mut page = shown(Opening::At(Route::System(Listed::AllOfVoid)), cx);
+    let names = |page: &mut Shown<'_>| -> Vec<String> {
+        let tree = page.tree();
+        let rows = tree.controls.iter().filter(|control| control.role == Role::Link);
+        rows.map(|control| control.name.clone()).collect()
+    };
+    assert!(names(&mut page).len() < 100);
+    page.app.update_in(page.win, |app, _, cx| {
+        app.scroll.set_offset(gpui::point(px(0.), px(-300_000.)));
+        cx.notify();
+    });
+    page.win.run_until_parked();
+    let far = names(&mut page);
+    assert!(far.len() < 100, "{}", far.len());
+    let near = 300_000 / 47;
+    assert!(far.contains(&format!("zz-library-{near:05}")), "{far:?}");
+    let tree = page.tree();
+    let row = tree.find(Role::Link, &format!("zz-library-{:05}", near + 2)).unwrap();
+    let at = row.bounds.unwrap().y0 / f64::from(page.win.update(|w, _| w.scale_factor()));
+    assert!(
+        (0. ..660.).contains(&at),
+        "the row is where its place in the list is: {at}"
+    );
+}
+
+#[gpui::test]
+fn a_package_says_why_it_is_here_and_only_an_added_one_can_go(cx: &mut TestAppContext) {
+    let mut page = shown(Opening::At(Route::System(Listed::Installed)), cx);
+    let tree = page.tree();
+    tree.assert_visible(Role::Tab, "Installed 605");
+    tree.assert_visible(Role::Tab, "All of Void 14,917");
+    tree.assert_visible(
+        Role::ListItem,
+        "krita, Painting and image editing program, 6.0.5.1_1, Added by you",
+    );
+    assert!(tree.find(Role::Button, "Remove git…").is_none());
+    page.click(Role::Button, "Remove krita…");
+    page.tree().assert_visible(Role::Heading, "Remove krita?");
+    page.tree().assert_visible(Role::Button, "Back to System packages");
+    page.keys("escape");
+    assert_eq!(page.focused(), "Remove krita…");
+    page.keys("shift-tab");
+    assert_eq!(page.focused(), "krita");
+    page.keys("up up down");
+    assert_eq!(page.focused(), "htop");
+    page.keys("enter");
+    let tree = page.tree();
+    tree.assert_visible(Role::Heading, "htop");
+    assert!(tree.find(Role::Button, "Remove htop…").is_none());
+
+    let mut rows = sample::packages();
+    rows.rows[0].unfinished = Some("It was not set up.");
+    page.reads(Part::Packages, Reading::Packages(Loaded::Ready(rows)));
+    page.keys("ctrl-4");
+    let tree = page.tree();
+    let rows: Vec<_> = tree
+        .controls
+        .iter()
+        .filter(|row| row.role == Role::ListItem)
+        .map(|row| row.name.as_str())
+        .collect();
+    assert!(rows[0].ends_with("It was not set up."), "{rows:?}");
+}
+
+#[gpui::test]
+fn nothing_installed_leads_to_the_apps_and_a_broken_recipe_is_named(cx: &mut TestAppContext) {
+    let mut page = shown(Opening::At(Route::Installed), cx);
+    page.machine.set(
+        Part::Packages,
+        Reading::Packages(Loaded::Ready(InstalledPackages::default())),
+    );
+    let Reading::Catalog { apps, .. } = catalog_with(|apps| {
+        for app in apps {
+            app.state = State::NotInstalled;
+        }
+    }) else {
+        unreachable!()
+    };
+    let warning = "The recipe zoom cannot be read.";
+    page.reads(
+        Part::Catalog,
+        Reading::Catalog {
+            apps,
+            warnings: vec![warning.into()],
+        },
+    );
+    let tree = page.tree();
+    tree.assert_visible(Role::Status, "Nothing yet");
+    tree.assert_visible(Role::Label, warning);
+    page.click(Role::Button, "Browse apps");
+    assert_eq!(page.route(), Route::Discover(None));
+}
+
+#[gpui::test]
+fn a_long_name_never_pushes_a_button_out(cx: &mut TestAppContext) {
+    let long = "A name that goes on ".repeat(12);
+    let mut page = shown(Opening::At(Route::Installed), cx);
+    page.machine.set(
+        Part::Catalog,
+        catalog_with(|apps| {
+            for item in apps {
+                item.name = format!("{long}{}", item.name);
+                item.line.clone_from(&long);
+                item.version = Some("1".repeat(90));
+            }
+        }),
+    );
+    for route in [
+        Route::Installed,
+        Route::Discover(None),
+        Route::Item(app("google-chrome")),
+        Route::Remove(app("google-chrome")),
+    ] {
+        page.app.update_in(page.win, |app, w, cx| app.go(route.clone(), w, cx));
+        for width in [1120., 460.] {
+            page.resize(width, 760.);
+            let scale = f64::from(page.win.update(|w, _| w.scale_factor()));
+            let tree = page.tree();
+            let buttons = tree
+                .controls
+                .iter()
+                .filter(|control| control.role == Role::Button && !control.hidden);
+            for button in buttons {
+                let edge = button.bounds.unwrap().x1 / scale;
+                assert!(edge <= f64::from(width), "{route:?} {width}: {edge}");
+            }
+        }
+    }
+}
+
+#[gpui::test]
+fn the_recipe_of_the_persons_own_is_folded(cx: &mut TestAppContext) {
+    let mut page = shown(Opening::At(Route::Discover(None)), cx);
+    page.reads(Part::Catalog, catalog_with(|apps| apps.push(sample::own_recipe())));
+    page.app.update_in(page.win, |window, w, cx| {
+        window.go(Route::Item(app("localsend")), w, cx);
+    });
+    page.win.run_until_parked();
+    let tree = page.tree();
+    tree.assert_visible(Role::Heading, "A recipe in your own folder");
+    assert_eq!(tree.assert_visible(Role::Button, "Recipe").expanded, Some(false));
+    page.tab_to("Recipe");
+    page.keys("space");
+    let tree = page.tree();
+    assert_eq!(tree.assert_visible(Role::Button, "Recipe").expanded, Some(true));
+    assert!(
+        tree.controls
+            .iter()
+            .any(|control| control.role == Role::Label && control.name.contains("github = \"localsend/localsend\""))
+    );
+}
+
+#[gpui::test]
+fn a_package_that_went_hands_the_keyboard_to_the_next_one(cx: &mut TestAppContext) {
+    let mut page = shown(Opening::At(Route::System(Listed::Installed)), cx);
+    page.tab_to("Remove krita…");
+    page.keys("enter tab");
+    page.machine.asked();
+    page.keys("enter");
+    let request = JobRequest::RemovePackages {
+        packages: vec!["krita".into()],
+    };
+    assert_eq!(page.machine.asked(), [Asked::Start(request)]);
+    assert_eq!(page.focused(), "Remove krita…");
+    let mut left = sample::packages();
+    let at = left.rows.iter().position(|row| row.name == "krita").unwrap();
+    left.rows.remove(at);
+    left.apps.retain(|app| app.id != ItemId::Package("krita".into()));
+    let next = left.rows[at].name.clone();
+    page.reads(Part::Packages, Reading::Packages(Loaded::Ready(left)));
+    assert_eq!(page.focused(), next);
+}
+
+#[gpui::test]
+fn a_removal_from_the_app_s_page_keeps_the_keyboard_beside_the_name(cx: &mut TestAppContext) {
+    let mut page = shown(Opening::At(Route::Item(app("google-chrome"))), cx);
+    page.tab_to("Remove Google Chrome…");
+    page.keys("enter tab enter");
+    assert_eq!(page.route(), Route::Item(app("google-chrome")));
+    page.job(Some(removing_chrome()));
+    assert_eq!(page.focused(), "Removing Google Chrome");
+    page.machine.set(
+        Part::Catalog,
+        catalog_with(|apps| {
+            let chrome = apps.iter_mut().find(|item| item.id == app("google-chrome")).unwrap();
+            chrome.state = State::NotInstalled;
+        }),
+    );
+    page.job(Some(ended(removing_chrome(), How::Done, None)));
+    assert_eq!(page.focused(), "Install Google Chrome");
+}
+
+#[gpui::test]
+fn a_removal_that_took_what_another_app_needs_says_so_on_every_page(cx: &mut TestAppContext) {
+    let mut page = shown(Opening::At(Route::Installed), cx);
+    let note = "Slack was installed meanwhile and needs libindicator, which went with google-chrome.";
+    let mut removed = ended(removing_chrome(), How::Done, None);
+    removed.ended.as_mut().unwrap().notes = vec![note.into()];
+    page.job(Some(removed));
+    page.tree()
+        .assert_visible(Role::Alert, &format!("Google Chrome is removed. {note}"));
+    page.machine.asked();
+    page.click(Role::Button, "Dismiss Google Chrome is removed");
+    assert_eq!(page.machine.asked(), [Asked::Seen(sample::installing().job)]);
+}
+
+#[gpui::test]
+fn a_page_is_read_again_when_its_app_changes_or_the_network_is_back(cx: &mut TestAppContext) {
+    let mut page = shown(Opening::At(Route::Item(app("spotify"))), cx);
+    let id = app("spotify");
+    let looked_up = |release| Asked::Show {
+        id: id.clone(),
+        release,
+    };
+    page.machine.asked();
+    page.reads(Part::Network, Reading::Network { online: false });
+    assert_eq!(page.machine.asked(), []);
+    page.reads(Part::Network, Reading::Network { online: true });
+    assert_eq!(page.machine.asked(), [looked_up(false), looked_up(true)]);
+    page.reads(Part::Catalog, catalog_with(|_| {}));
+    assert_eq!(page.machine.asked(), []);
+    let installed = catalog_with(|apps| {
+        let spotify = apps.iter_mut().find(|item| item.id == id).unwrap();
+        spotify.state = State::Installed;
+    });
+    page.reads(Part::Catalog, installed);
+    assert_eq!(page.machine.asked(), [looked_up(false), looked_up(true)]);
+}
+
+#[gpui::test]
+fn an_own_recipe_is_told_from_a_shipped_one_in_every_list(cx: &mut TestAppContext) {
+    let mut page = shown(Opening::At(Route::Discover(None)), cx);
+    let own = |state| {
+        catalog_with(move |apps| {
+            let mut own = sample::own_recipe();
+            own.name = "Spotify".into();
+            own.state = state;
+            apps.push(own);
+        })
+    };
+    page.reads(Part::Catalog, own(State::NotInstalled));
+    page.keys("ctrl-l");
+    page.win.simulate_input("spotify");
+    page.win.run_until_parked();
+    let tree = page.tree();
+    tree.assert_visible(Role::Group, "Spotify, Send files to nearby devices, Your recipe");
+    tree.assert_visible(Role::Button, "Install Spotify (localsend)");
+    tree.assert_visible(Role::Button, "Install Spotify");
+    page.reads(Part::Catalog, own(State::Installed));
+    page.keys("ctrl-2");
+    page.tree().assert_visible(
+        Role::Group,
+        "Spotify, From github.com/localsend/localsend, Your recipe, installed",
+    );
+}
+
+#[gpui::test]
+fn an_update_of_everything_waits_for_the_app_that_is_being_installed(cx: &mut TestAppContext) {
+    use crowbaros_software::sample::updates::ready;
+    let mut page = shown(Opening::At(Route::Updates), cx);
+    page.app.update_in(page.win, |app, _, cx| {
+        app.updates
+            .update(cx, |updates, cx| updates.pose(None, ready(3), &[], cx));
+    });
+    let can_begin = |page: &mut Shown<'_>| {
+        let tree = page.tree();
+        !tree.assert_visible(Role::Button, "Update everything").disabled
+    };
+    page.win.run_until_parked();
+    assert!(can_begin(&mut page));
+    page.job(Some(sample::installing()));
+    assert!(!can_begin(&mut page));
+    page.tree()
+        .assert_visible(Role::Status, "Spotify is being installed. One at a time.");
+    page.job(None);
+    assert!(can_begin(&mut page));
+}
+
+#[gpui::test]
+fn a_package_installed_from_the_search_hands_the_keyboard_to_its_new_row(cx: &mut TestAppContext) {
+    for (has_an_entry, focused) in [(true, "Open Notion"), (false, "notion")] {
+        let mut page = shown(Opening::At(Route::Discover(None)), cx);
+        page.keys("ctrl-l");
+        page.win.simulate_input("notion");
+        page.win.run_until_parked();
+        page.tab_to("Install notion");
+        page.keys("enter");
+        let installing = JobView {
+            item: ItemId::Package("notion".into()),
+            name: "notion".into(),
+            ..sample::installing()
+        };
+        page.job(Some(installing.clone()));
+        assert_eq!(page.focused(), "Installing notion");
+        let mut there = sample::packages();
+        let krita = |row: &&crowbaros_software::model::system::SystemRow| row.name == "krita";
+        let mut row = there.rows.iter().find(krita).unwrap().clone();
+        row.name = "notion".into();
+        there.rows.push(row);
+        if has_an_entry {
+            let mut app = sample::own_recipe();
+            app.state = State::Installed;
+            app.id = ItemId::Package("notion".into());
+            app.name = "Notion".into();
+            app.mine = crowbaros_software::model::item::Mine::No;
+            app.opens = Some("notion.desktop".into());
+            there.apps.push(app);
+        }
+        page.machine
+            .set(Part::Packages, Reading::Packages(Loaded::Ready(there)));
+        page.job(Some(ended(installing, How::Done, None)));
+        assert_eq!(page.focused(), focused);
+    }
+}

@@ -46,8 +46,9 @@ pub use crowbar_ipc::line::MAX_LAUNCH_REQUEST_BYTES;
 
 pub use catalog::{
     PERSONAL_APPLICATIONS, PERSONAL_BIN, PERSONAL_ICONS, current_locale, discover_personal_and_system,
-    discover_system_in, list, list_in, merge_entries, personal_application_dir, personal_application_dir_in,
-    read_personal_entries_in, read_personal_entry_names, read_personal_entry_text, system_application_dirs,
+    discover_system_in, entry_files, list, list_in, merge_entries, personal_application_dir,
+    personal_application_dir_in, read_personal_entries_in, read_personal_entry_names, read_personal_entry_text,
+    system_application_dirs,
 };
 pub(crate) use catalog::{entry_folders, valid_id};
 pub use desktop_entry::{
@@ -61,7 +62,7 @@ pub use folder::{FolderApp, FolderApps, FolderCommand, OpenFolderArgs, OpenFolde
 pub use icon_drawing::{DRAWN_EDGES, MAX_ICON_SOURCE_EDGE, draw_icon, draw_icon_at};
 pub use icon_theme::{FoundTheme, INDEX_FILE, IconTheme};
 #[cfg(feature = "icons")]
-pub(crate) use icons::draw_icon_file;
+pub use icons::draw_icon_at_path;
 pub use icons::{IconFolders, MAX_PNG_ICON_BYTES, MAX_SVG_ICON_BYTES, hicolor_png_sizes};
 #[cfg(test)]
 pub(crate) use launch::start_with;

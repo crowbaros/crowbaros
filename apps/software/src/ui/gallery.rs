@@ -1,0 +1,249 @@
+// SPDX-License-Identifier: MIT
+//! The scenes of the design's pictures, and the states beside them, for drawing
+//! them with no real machine behind the window. Built only with `--features gallery`.
+
+use super::Software;
+use super::updates::{Calls, Updates};
+use chrono::{Local, NaiveTime};
+use crowbar_actions::job::Jobs;
+use crowbar_actions::software::updates::ReadyUpdates;
+use crowbar_ui::crowbar_theme::{builtin_themes, typography::TextSize};
+use crowbar_ui::{UiPalette, sync_component_theme};
+use crowbaros_software::model::act::{Listed, Route};
+use crowbaros_software::model::item::{ItemId, State};
+use crowbaros_software::model::job::{Doing, Ended, How, JobView};
+use crowbaros_software::model::links::Opening;
+use crowbaros_software::model::shelf::{Loaded, Part, Reading};
+use crowbaros_software::sample::{self, scripted::Scripted, updates};
+use gpui::{AppContext, Context, Window};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Picture {
+    pub(crate) scene: String,
+    pub(crate) is_light: bool,
+    pub(crate) text: Option<TextSize>,
+    pub(crate) icons: PathBuf,
+}
+
+pub(crate) const SCENES: [&str; 21] = [
+    "discover",
+    "search",
+    "no-match",
+    "own-recipe",
+    "app-page",
+    "installing",
+    "updates",
+    "updating",
+    "update-result",
+    "update-stopped",
+    "up-to-date",
+    "installed",
+    "remove",
+    "system-packages",
+    "offline",
+    "install-failed",
+    "removing",
+    "nothing-installed",
+    "void-away",
+    "package",
+    "all-of-void",
+];
+
+impl Picture {
+    pub(crate) fn read(args: &[String]) -> Result<Self, String> {
+        let mut args = args.iter();
+        let scene = args.next().filter(|scene| SCENES.contains(&scene.as_str()));
+        let mut picture = Self {
+            scene: scene
+                .ok_or_else(|| format!("name one of: {}", SCENES.join(", ")))?
+                .clone(),
+            is_light: false,
+            text: None,
+            icons: PathBuf::new(),
+        };
+        while let Some(arg) = args.next() {
+            match (arg.as_str(), arg.as_str() == "--light") {
+                (_, true) => picture.is_light = true,
+                ("--text", _) => {
+                    let px = args.next().and_then(|px| px.parse().ok()).and_then(TextSize::new);
+                    picture.text = Some(px.ok_or("--text takes a text size, 11 to 20")?);
+                }
+                ("--icons", _) => picture.icons = args.next().ok_or("--icons takes a folder")?.into(),
+                _ => return Err(format!("unknown argument {arg}")),
+            }
+        }
+        Ok(picture)
+    }
+
+    fn palette(&self) -> UiPalette {
+        let id = if self.is_light {
+            "nullkeel-light"
+        } else {
+            "nullkeel-dark"
+        };
+        let theme = builtin_themes().into_iter().find(|theme| theme.id == id);
+        theme
+            .map_or_else(UiPalette::default, |theme| UiPalette::from_theme(&theme))
+            .with_text_size(self.text.unwrap_or_default())
+    }
+}
+
+fn today_at(hour: u32, minute: u32) -> u64 {
+    NaiveTime::from_hms_opt(hour, minute, 0)
+        .and_then(|time| Local::now().with_time(time).single())
+        .and_then(|time| u64::try_from(time.timestamp()).ok())
+        .unwrap_or_default()
+}
+
+fn ready(scene: &str) -> ReadyUpdates {
+    match scene {
+        "update-result" => updates::left(today_at(14, 40)),
+        "up-to-date" => ReadyUpdates {
+            checked_at: today_at(15, 5),
+            ..ReadyUpdates::default()
+        },
+        _ => updates::ready(today_at(14, 40)),
+    }
+}
+
+fn machine(scene: &str, icons: &Path) -> Scripted {
+    let machine = Scripted::new(icons);
+    machine.set(Part::Updates, Reading::Updates(ready(scene)));
+    match scene {
+        "installing" => machine.set(
+            Part::Job,
+            Reading::Job {
+                app: Some(sample::installing()),
+                updating: false,
+            },
+        ),
+        "updating" => machine.set(
+            Part::Job,
+            Reading::Job {
+                app: None,
+                updating: true,
+            },
+        ),
+        "own-recipe" => {
+            let mut apps = sample::catalog(icons);
+            apps.push(sample::own_recipe());
+            machine.set(
+                Part::Catalog,
+                Reading::Catalog {
+                    apps,
+                    warnings: Vec::new(),
+                },
+            );
+        }
+        "install-failed" | "removing" => machine.set(
+            Part::Job,
+            Reading::Job {
+                app: Some(job(scene)),
+                updating: false,
+            },
+        ),
+        "nothing-installed" => {
+            let mut apps = sample::catalog(icons);
+            for app in &mut apps {
+                app.state = State::NotInstalled;
+            }
+            machine.set(
+                Part::Catalog,
+                Reading::Catalog {
+                    apps,
+                    warnings: vec!["The recipe zoom cannot be read.".into()],
+                },
+            );
+        }
+        "void-away" => machine.set(
+            Part::Void,
+            Reading::Void(Loaded::Failed("Void's packages can't be searched right now.".into())),
+        ),
+        "offline" => machine.set(Part::Network, Reading::Network { online: false }),
+        _ => {}
+    }
+    machine
+}
+
+fn job(scene: &str) -> JobView {
+    if scene == "removing" {
+        return JobView {
+            item: sample::app("google-chrome"),
+            name: "Google Chrome".into(),
+            doing: Doing::Remove,
+            stage: "Removing",
+            percent: None,
+            can_stop: false,
+            ..sample::installing()
+        };
+    }
+    JobView {
+        ended: Some(Ended {
+            how: How::Failed,
+            why: Some("The download did not match the checksum Spotify publishes, so it was not installed.".into()),
+            notes: Vec::new(),
+        }),
+        ..sample::installing()
+    }
+}
+
+fn route(scene: &str) -> Route {
+    let app = |name| ItemId::App(String::from(name));
+    match scene {
+        "app-page" | "installing" | "install-failed" => Route::Item(app("spotify")),
+        "own-recipe" => Route::Item(app("localsend")),
+        "remove" => Route::Remove(app("google-chrome")),
+        "installed" | "removing" | "nothing-installed" => Route::Installed,
+        "package" => Route::Item(ItemId::Package("mesa".into())),
+        "all-of-void" => Route::System(Listed::AllOfVoid),
+        "system-packages" => Route::System(Listed::Installed),
+        _ => Route::Discover(None),
+    }
+}
+
+pub(crate) fn window(picture: &Picture, w: &mut Window, cx: &mut Context<Software>) -> Software {
+    let scene = picture.scene.as_str();
+    let jobs = Jobs::at(std::env::temp_dir().join("crowbaros-software-gallery"));
+    let updates = cx.new(|cx| Updates::new(Calls::IDLE, Some(jobs), cx));
+    let opening = Opening::At(route(scene));
+    let mut software = Software::new(
+        Arc::new(machine(scene, &picture.icons)),
+        updates.clone(),
+        opening,
+        w,
+        cx,
+    );
+    let palette = picture.palette();
+    sync_component_theme(palette, cx);
+    software.pen.p = palette;
+    let update = match scene {
+        "updates" => Some(None),
+        "updating" => Some(Some(updates::Scene::Updating)),
+        "update-result" => Some(Some(updates::Scene::Result)),
+        "update-stopped" => Some(Some(updates::Scene::Stopped)),
+        "up-to-date" => Some(Some(updates::Scene::UpToDate)),
+        _ => None,
+    };
+    if let Some(update) = update {
+        software.route = Route::Updates;
+        let report = update.map(|scene| updates::report(scene, today_at(15, 5), today_at(15, 9)));
+        let snapshots = if scene == "up-to-date" {
+            &updates::SNAPSHOTS[..]
+        } else {
+            &[]
+        };
+        updates.update(cx, |page, cx| page.pose(report, ready(scene), snapshots, cx));
+    }
+    updates.update(cx, |page, _| page.wear(palette));
+    let query = match scene {
+        "search" => "notion",
+        "void-away" => "spot",
+        "no-match" => "localsend",
+        _ => return software,
+    };
+    software.search.update(cx, |field, cx| field.set_value(query, w, cx));
+    software.search_for(query.into(), w, cx);
+    software
+}

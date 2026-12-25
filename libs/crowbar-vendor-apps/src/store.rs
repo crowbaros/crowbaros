@@ -378,6 +378,16 @@ impl Home {
         Ok(apps)
     }
 
+    /// The name of each installed app, whether or not its record can be read.
+    pub(crate) fn installed_names(&self) -> Vec<String> {
+        let entries = fs::read_dir(self.apps()).into_iter().flatten().flatten();
+        let names = entries.filter_map(|entry| entry.file_name().into_string().ok());
+        let is_installed = |name: &String| !name.starts_with('.') && self.app(name).join(INSTALL_RECORD).is_file();
+        let mut names: Vec<String> = names.filter(is_installed).collect();
+        names.sort();
+        names
+    }
+
     /// The record of this app, or None when it is not installed.
     pub(crate) fn record(&self, name: &str) -> Result<Option<Record>, String> {
         let path = self.app(name).join(INSTALL_RECORD);

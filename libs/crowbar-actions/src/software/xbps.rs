@@ -1,7 +1,7 @@
 use super::{
-    DEFAULT_XBPS_QUERY, ENV_XBPS_QUERY, InventoryQuery, MAX_QUERY_CHARS, MAX_SEARCH_LIMIT, SoftwarePackage,
-    SoftwareResult, SoftwareSearchHit, SoftwareSearchResult, XBPS_QUERY_NAME, is_valid_xbps_package_selector,
-    split_inventory_row, validate_packages,
+    DEFAULT_XBPS_QUERY, ENV_XBPS_QUERY, InventoryPackage, InventoryQuery, MAX_QUERY_CHARS, MAX_SEARCH_LIMIT,
+    SoftwarePackage, SoftwareResult, SoftwareSearchHit, SoftwareSearchResult, XBPS_QUERY_NAME,
+    is_valid_xbps_package_selector, parse_inventory, split_inventory_row, validate_packages,
 };
 use crate::error::ActionError;
 use crate::root_helper;
@@ -165,6 +165,32 @@ pub fn parse_installed(text: &str) -> Result<HashMap<String, String>, ActionErro
 pub fn installed_versions() -> Result<HashMap<String, String>, ActionError> {
     let query = InventoryQuery::Installed;
     parse_installed(&answer_of(query.command(), &query.to_string())?)
+}
+
+/// The installed packages, each with whether it was installed by hand.
+pub fn inventory() -> Result<Vec<InventoryPackage>, ActionError> {
+    let ask = |query: InventoryQuery| answer_of(query.command(), &query.to_string());
+    parse_inventory(&ask(InventoryQuery::Installed)?, &ask(InventoryQuery::InstalledByHand)?)
+}
+
+/// The installed package that `path` came with, or `None` for a file of no
+/// package's: `xbps-query -o`.
+pub fn owner_of(path: &Path) -> Result<Option<String>, ActionError> {
+    let mut command = Command::new(XBPS_QUERY_NAME);
+    command.arg("-o").arg(path).env("LC_ALL", "C");
+    parse_owner(&answer_of(command, &format!("{XBPS_QUERY_NAME} -o"))?, path)
+}
+
+pub(super) fn parse_owner(text: &str, path: &Path) -> Result<Option<String>, ActionError> {
+    let owned = format!(": {}", path.display());
+    let id = text.lines().find_map(|line| {
+        let (id, kind) = line.split_once(&owned)?;
+        (kind.starts_with(" (") || kind.starts_with(" -> ")).then_some(id)
+    });
+    let Some(id) = id else {
+        return Ok(None);
+    };
+    split_pkgver(id).map(|(name, _)| Some(name.to_owned()))
 }
 
 pub(super) fn answer_of(mut command: Command, shown: &str) -> Result<String, ActionError> {

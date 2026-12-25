@@ -1,0 +1,167 @@
+// SPDX-License-Identifier: MIT
+
+use super::item::ItemId;
+use crowbar_actions::error::{ActionError, ErrorKind};
+use crowbar_actions::job::{AppOutcome, AppResult, Job, JobRequest, JobState, StepName, StepState};
+use crowbar_actions::vendor_apps::LOST_A_PACKAGE;
+
+/// The job for one app or package, as a page and the sidebar show it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JobView {
+    /// The job's own ID, for a cancel.
+    pub job: String,
+    /// What it is for. Its page shows it.
+    pub item: ItemId,
+    pub name: String,
+    pub doing: Doing,
+    /// The part under way: `Downloading`.
+    pub stage: &'static str,
+    /// How far that part is, where that is known.
+    pub percent: Option<u8>,
+    pub can_stop: bool,
+    pub ended: Option<Ended>,
+}
+
+impl JobView {
+    /// What it does, as a screen reader names it: `Installing Spotify`.
+    pub fn title(&self) -> String {
+        format!("{} {}", self.doing.words(), self.name)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Doing {
+    Install,
+    Update,
+    Remove,
+}
+
+impl Doing {
+    pub const fn words(self) -> &'static str {
+        match self {
+            Self::Install => "Installing",
+            Self::Update => "Updating",
+            Self::Remove => "Removing",
+        }
+    }
+}
+
+const NOT_DONE: &str = "It could not be done.";
+const OUT_OF_REACH: &str = "The download could not be reached. Try again in a while.";
+
+/// How a job ended, until the person has moved on from it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ended {
+    pub how: How,
+    /// What went wrong, in words for the person. `None` for a job that is done
+    /// and for one the person called off.
+    pub why: Option<String>,
+    /// What the person should know besides, such as another app that lacks a
+    /// package now.
+    pub notes: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum How {
+    Done,
+    /// The person said no, or called it off.
+    CalledOff,
+    Failed,
+    CutShort,
+}
+
+/// The view of the last job for one app, or `None` when there is nothing to
+/// show of it. `log` is what it printed.
+pub fn view(job: &Job<AppResult>, state: JobState, log: &str) -> Option<JobView> {
+    if job.seen || state == JobState::None {
+        return None;
+    }
+    let (item, doing) = subject(&job.request)?;
+    let running = job.steps.iter().find(|step| step.state == StepState::Running);
+    let percent = running
+        .and_then(|step| step.done.zip(step.total))
+        .filter(|(_, total)| *total > 0)
+        .map(|(done, total)| (done.min(total) as f64 / total as f64 * 100.) as u8);
+    let ended = match (state, &job.result) {
+        (JobState::Looking | JobState::Asking | JobState::Running, _) => None,
+        (JobState::Interrupted, _) => Some(How::CutShort),
+        (_, Some(result)) => Some(match result.outcome {
+            AppOutcome::Done => How::Done,
+            AppOutcome::Refused => How::CalledOff,
+            AppOutcome::Failed => How::Failed,
+        }),
+        (_, None) => Some(How::CalledOff),
+    };
+    Some(JobView {
+        job: job.id.clone(),
+        item,
+        name: job.title.clone(),
+        doing,
+        stage: running.map_or("Starting", |step| stage(step.step)),
+        percent,
+        can_stop: job.can_stop,
+        ended: ended.map(|how| Ended {
+            how,
+            why: why(how, job.result.as_ref()),
+            notes: notes(log),
+        }),
+    })
+}
+
+fn why(how: How, result: Option<&AppResult>) -> Option<String> {
+    let error = result.and_then(|result| result.error.as_ref());
+    match how {
+        How::Done => None,
+        How::CalledOff => error.map(|_| "The answer was no, so nothing was changed.".into()),
+        How::Failed => Some(error.map_or_else(|| NOT_DONE.into(), what_failed)),
+        How::CutShort => Some("It was cut short before it was done. Try it again.".into()),
+    }
+}
+
+fn what_failed(error: &ActionError) -> String {
+    let is_out_of_reach = error.kind == ErrorKind::Unavailable && error.message.contains("://");
+    said(&error.message, if is_out_of_reach { OUT_OF_REACH } else { NOT_DONE })
+}
+
+fn subject(request: &JobRequest) -> Option<(ItemId, Doing)> {
+    let package = |packages: &[String]| packages.first().cloned().map(ItemId::Package);
+    Some(match request {
+        JobRequest::Install { name, .. } => (ItemId::App(name.clone()), Doing::Install),
+        JobRequest::Update { name } => (ItemId::App(name.clone()), Doing::Update),
+        JobRequest::Remove { name, .. } => (ItemId::App(name.clone()), Doing::Remove),
+        JobRequest::InstallPackages { packages } => (package(packages)?, Doing::Install),
+        JobRequest::RemovePackages { packages } => (package(packages)?, Doing::Remove),
+        JobRequest::UpdateEverything { .. } | JobRequest::AddWebsite { .. } => return None,
+    })
+}
+
+const fn stage(step: StepName) -> &'static str {
+    match step {
+        StepName::Look => "Looking it up",
+        StepName::Ask => "Waiting for your yes",
+        StepName::Download => "Downloading",
+        StepName::Remove => "Removing",
+        StepName::SetUp => "Setting up",
+        _ => "Installing",
+    }
+}
+
+fn notes(log: &str) -> Vec<String> {
+    log.lines()
+        .filter_map(|line| line.strip_prefix("crowbar vendor-apps: "))
+        .filter(|line| line.contains(LOST_A_PACKAGE))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The first line of a program's words, or `fallback` for none and for one
+/// that holds an address.
+pub fn said(words: &str, fallback: &str) -> String {
+    words
+        .lines()
+        .next()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.contains("://"))
+        .unwrap_or(fallback)
+        .to_owned()
+}

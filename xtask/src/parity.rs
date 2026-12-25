@@ -133,13 +133,7 @@ impl Exception {
 }
 
 /// Every bypass that stays for now.
-const EXCEPTIONS: &[Exception] = &[Exception {
-    surface: "Packages",
-    rule: "Software — Packages",
-    file: "apps/software/src/lib.rs",
-    token: "InventoryQuery",
-    bypasses: "It lists the installed packages, and the ones installed by hand, by running the two commands `crowbar_actions::software::InventoryQuery` builds. No action lists what is installed. The rule lets the file build no command of its own and spell no command-line option, and lets no file of the app name the query program.",
-}];
+const EXCEPTIONS: &[Exception] = &[];
 
 /// A forbidden token found in the production source of a file a rule scans.
 struct Bypass {
@@ -875,50 +869,44 @@ const COVERED_SURFACES: &[ParityRule] = &[
         actions: &["SoftwareSearch", "SoftwareShow", "SoftwareInstall", "SoftwareRemove"],
         required_calls: &[
             (
-                "apps/software/src/transactions.rs",
+                "apps/software/src/calls/packages.rs",
                 &[
+                    "crowbar_actions::software::inventory",
+                    "crowbar_actions::software::pending_install",
                     "crowbar_actions::software::search",
                     "crowbar_actions::software::show",
-                    "crowbar_actions::software::install_at",
-                    "crowbar_actions::software::remove_at",
                 ],
             ),
             (
-                "apps/software/src/lib.rs",
+                "apps/software/src/calls/jobs.rs",
                 &[
-                    "crowbar_actions::software::InventoryQuery::Installed",
-                    "crowbar_actions::software::InventoryQuery::InstalledByHand",
+                    "crowbar_actions::software::app_job::start",
+                    "crowbar_actions::software::app_job::cancel",
                 ],
             ),
         ],
-        forbidden_writes: &[
-            (
-                Scan::Only(&["apps/software/src"]),
-                &[
-                    "/usr/bin/sudo",
-                    "/usr/bin/foot",
-                    "\"sudo\"",
-                    "--transaction",
-                    "\"-Rs\"",
-                    "\"-MRs\"",
-                    "\"-MR\"",
-                    "\"installed_size: \"",
-                ],
-            ),
-            (
-                Scan::Only(&["apps/software/src"]),
-                &[
-                    "xbps-query",
-                    "XBPS_QUERY_NAME",
-                    "DEFAULT_XBPS_QUERY",
-                    "xbps_query_path",
-                    "InventoryQuery",
-                ],
-            ),
-            (Scan::Only(&["apps/software/src/lib.rs"]), &["Command::new("]),
-        ],
+        forbidden_writes: &[(
+            Scan::Only(&["apps/software/src"]),
+            &[
+                "/usr/bin/sudo",
+                "/usr/bin/foot",
+                "\"sudo\"",
+                "--transaction",
+                "\"-Rs\"",
+                "\"-MRs\"",
+                "\"-MR\"",
+                "\"installed_size: \"",
+                "xbps-query",
+                "XBPS_QUERY_NAME",
+                "DEFAULT_XBPS_QUERY",
+                "xbps_query_path",
+                "crowbar_actions::software::install_at",
+                "crowbar_actions::software::remove_at",
+                "\"app.json\"",
+            ],
+        )],
         forbidden_files: &[],
-        only_options: &[("apps/software/src/lib.rs", &[])],
+        only_options: &[("apps/software/src/calls/packages.rs", &[])],
     },
     ParityRule {
         surface: "Software — Updates",
@@ -930,7 +918,7 @@ const COVERED_SURFACES: &[ParityRule] = &[
         ],
         required_calls: &[
             (
-                "apps/software/src/updates.rs",
+                "apps/software/src/ui/updates/mod.rs",
                 &[
                     "crowbar_actions::software::updates::check",
                     "crowbar_actions::software::updates::start_in_background",
@@ -978,17 +966,16 @@ const COVERED_SURFACES: &[ParityRule] = &[
             "VendorAppsDiscard",
             "VendorAppsAddWebsite",
         ],
-        required_calls: &[(
-            "apps/software/src/transactions.rs",
-            &[
-                "crowbar_vendor_apps::list",
-                "crowbar_vendor_apps::show",
-                "crowbar_vendor_apps::install_at",
-                "crowbar_vendor_apps::update_at",
-                "crowbar_vendor_apps::remove_at",
-                "crowbar_vendor_apps::check",
-            ],
-        )],
+        required_calls: &[
+            (
+                "apps/software/src/calls/catalog.rs",
+                &["crowbar_vendor_apps::catalog", "crowbar_vendor_apps::list"],
+            ),
+            (
+                "apps/software/src/calls/jobs.rs",
+                &["crowbar_actions::software::app_job::start"],
+            ),
+        ],
         forbidden_writes: &[(
             Scan::EveryDesktopSurface,
             &[".crowbar-install.json", "/usr/share/crowbaros/recipes"],
@@ -1862,14 +1849,6 @@ mod tests {
         fn check(&self, rule: &ParityRule) -> Vec<String> {
             let (mut violations, bypasses) = rule_findings(&self.repo(), rule);
             violations.extend(bypasses.iter().map(ToString::to_string));
-            violations
-        }
-
-        /// Every violation of `rule` that no exception of [`EXCEPTIONS`]
-        /// excuses.
-        fn unexcused(&self, rule: &ParityRule) -> Vec<String> {
-            let (mut violations, bypasses) = rule_findings(&self.repo(), rule);
-            violations.extend(unexcused(&bypasses, EXCEPTIONS));
             violations
         }
 
@@ -3163,159 +3142,78 @@ pub fn real_code(given: &str) -> &str {
     }
 
     #[test]
-    fn parity_checker_fails_when_software_runs_xbps_query_for_search_or_details() {
-        let mut fake = FakeRepo::new();
-        fake.write("apps/software/src/main.rs", "fn main() {}\n");
-        fake.write("apps/software/src/workflow.rs", "pub struct Workflow;\n");
-        fake.write(
-            "apps/software/src/transactions.rs",
-            "use crowbar_actions::software;\n\
-             pub fn ok() { let _ = (software::search, software::show, software::install_at, software::remove_at); }\n\
-             pub fn rogue() { let _ = std::process::Command::new(\"/usr/bin/xbps-query\").args([\"-Rs\", \"tree\"]); }\n",
-        );
-
-        let rule = rule_for("SoftwareSearch");
-        let violations = fake.check(rule);
-        assert!(
-            violations
-                .iter()
-                .any(|v| v.contains("apps/software/src/transactions.rs") && v.contains("xbps-query")),
-            "Software parity rule must fail on xbps-query in transactions.rs: {violations:?}"
-        );
-        assert!(
-            violations
-                .iter()
-                .any(|v| v.contains("apps/software/src/transactions.rs") && v.contains("\"-Rs\"")),
-            "Software parity rule must fail on \"-Rs\": {violations:?}"
-        );
-        assert!(
-            violations
-                .iter()
-                .any(|v| v
-                    .contains("must delegate through crowbar-actions (missing 'crowbar_actions::software::search')")),
-            "a function named and not called is no call: {violations:?}"
-        );
-    }
-
-    #[test]
-    fn parity_checker_fails_when_the_packages_inventory_file_runs_any_query_but_the_inventory() {
+    fn parity_checker_fails_when_software_asks_xbps_itself() {
         let mut fake = FakeRepo::new();
         let source = "apps/software/src";
         fake.write(&format!("{source}/main.rs"), "fn main() {}\n");
-        fake.write(&format!("{source}/workflow.rs"), "pub struct Workflow;\n");
         fake.write(
-            &format!("{source}/transactions.rs"),
-            "use crowbar_actions::software;\n\
-             pub fn ok() { let _ = (software::search(), software::show(), software::install_at(), software::remove_at(), software::update_at()); }\n",
+            &format!("{source}/calls/jobs.rs"),
+            "use crowbar_actions::software::app_job;\npub fn ok() { let _ = (app_job::start(), app_job::cancel()); }\n",
         );
-        let inventory = "use crowbar_actions::software::InventoryQuery;\n\
-                         fn answer(query: InventoryQuery) -> Vec<u8> { query.command().output().unwrap().stdout }\n\
-                         pub fn installed() -> (Vec<u8>, Vec<u8>) { (answer(InventoryQuery::Installed), answer(InventoryQuery::InstalledByHand)) }\n\
-                         pub fn name(id: &str) -> Option<&str> { id.rsplit_once('-').map(|(name, _)| name) }\n\
-                         pub const TITLE: &str = \"Software \u{2014} Packages\";\n\
-                         #[cfg(test)]\nmod tests { const FLAGS: &[&str] = &[\"-R\", \"-s\"]; fn stand_in() { let _ = std::process::Command::new(\"xbps-query\"); } }\n";
+        let packages = "use crowbar_actions::software;\n\
+                        pub fn ok() { let _ = (software::inventory(), software::search(), software::show()); }\n\
+                        pub fn plan() { let _ = software::pending_install(); }\n\
+                        #[cfg(test)]\nmod tests { const FLAGS: &[&str] = &[\"-R\", \"-s\"]; fn stand_in() { let _ = std::process::Command::new(\"xbps-query\"); } }\n";
         let rule = rule_for("SoftwareSearch");
-
-        fake.write(&format!("{source}/lib.rs"), inventory);
-        assert_eq!(fake.unexcused(rule), Vec::<String>::new());
-        let excused = fake.check(rule);
-        assert_eq!(excused.len(), 1, "{excused:?}");
-        assert!(
-            excused[0].contains("apps/software/src/lib.rs") && excused[0].contains("'InventoryQuery'"),
-            "{excused:?}"
-        );
+        fake.write(&format!("{source}/calls/packages.rs"), packages);
+        assert_eq!(fake.check(rule), Vec::<String>::new());
 
         for (rogue, found) in [
             (
                 "pub fn search(term: &str) { let _ = std::process::Command::new(\"xbps-query\").args([\"-R\", \"-s\", term]).output(); }\n",
-                &[
-                    "token 'xbps-query'",
-                    "token 'Command::new('",
-                    "option '-R'",
-                    "option '-s'",
-                ][..],
+                &["token 'xbps-query'", "option '-R'", "option '-s'"][..],
             ),
             (
                 "pub fn search(term: &str) { let _ = std::process::Command::new(crowbar_actions::software::XBPS_QUERY_NAME).args([\"--repository\", \"--search\", term]).output(); }\n",
-                &[
-                    "token 'XBPS_QUERY_NAME'",
-                    "token 'Command::new('",
-                    "option '--repository'",
-                    "option '--search'",
-                ][..],
+                &["token 'XBPS_QUERY_NAME'", "option '--repository'", "option '--search'"][..],
             ),
             (
                 "pub fn show(name: &str) { let _ = std::process::Command::new(crowbar_actions::software::DEFAULT_XBPS_QUERY).arg(name).output(); }\n",
-                &["token 'DEFAULT_XBPS_QUERY'", "token 'Command::new('"][..],
+                &["token 'DEFAULT_XBPS_QUERY'"][..],
             ),
             (
                 "pub fn show(name: &str) { let _ = std::process::Command :: new(crowbar_actions::software::xbps_query_path()).arg(name).output(); }\n",
-                &["token 'xbps_query_path'", "token 'Command::new('"][..],
+                &["token 'xbps_query_path'"][..],
             ),
             (
-                "pub fn said() -> String { format!(\"{XBPS_QUERY_NAME} -S\") }\n",
-                &["token 'XBPS_QUERY_NAME'"][..],
-            ),
-            (
-                "pub fn search() -> Vec<u8> { InventoryQuery::Installed.command().arg(r\"-Rs\").output().unwrap().stdout }\n",
+                "pub fn plan_all() { let _ = std::process::Command::new(crowbar_actions::software::XBPS_INSTALL).arg(\"-Rs\").output(); }\n",
                 &["option '-Rs'", "token '\"-Rs\"'"][..],
             ),
-            (
-                "pub fn show() -> Vec<u8> { InventoryQuery::Installed.command().arg(\"-S\").output().unwrap().stdout }\n",
-                &["option '-S'"][..],
-            ),
-            (
-                "pub fn listed() -> Vec<u8> { InventoryQuery::InstalledByHand.command().arg(\"-l\").output().unwrap().stdout }\n",
-                &["option '-l'"][..],
-            ),
         ] {
-            fake.write(&format!("{source}/lib.rs"), &format!("{inventory}{rogue}"));
-            let violations = fake.unexcused(rule);
+            fake.write(&format!("{source}/calls/packages.rs"), &format!("{packages}{rogue}"));
+            let violations = fake.check(rule);
             assert_eq!(violations.len(), found.len(), "{rogue}: {violations:?}");
             for found in found {
                 assert!(
                     violations
                         .iter()
-                        .any(|v| v.contains("apps/software/src/lib.rs") && v.contains(found)),
-                    "the Packages rule must fail on {found} when lib.rs holds {rogue}: {violations:?}"
+                        .any(|v| v.contains("apps/software/src/calls/packages.rs") && v.contains(found)),
+                    "the rule must fail on {found} when packages.rs holds {rogue}: {violations:?}"
                 );
             }
         }
 
-        fake.write(&format!("{source}/lib.rs"), inventory);
         fake.write(
-            &format!("{source}/workflow.rs"),
-            "pub fn show(name: &str) { let _ = std::process::Command::new(crowbar_actions::software::XBPS_QUERY_NAME).arg(name).output(); }\n",
+            &format!("{source}/calls/packages.rs"),
+            "use crowbar_actions::software;\npub fn named() { let _ = (software::inventory, software::search, software::show(), software::pending_install()); }\n",
         );
-        let violations = fake.unexcused(rule);
-        assert_eq!(violations.len(), 1, "{violations:?}");
-        assert!(
-            violations[0].contains("apps/software/src/workflow.rs") && violations[0].contains("'XBPS_QUERY_NAME'"),
-            "{violations:?}"
+        let violations = fake.check(rule);
+        assert_eq!(
+            violations.len(),
+            2,
+            "a function named and not called is no call: {violations:?}"
         );
-        fake.write(&format!("{source}/workflow.rs"), "pub struct Workflow;\n");
-
-        fake.write(&format!("{source}/lib.rs"), "pub fn installed() {}\n");
-        fake.write(&format!("{source}/inventory.rs"), inventory);
-        let violations = fake.unexcused(rule);
-        assert_eq!(violations.len(), 3, "{violations:?}");
         for missing in [
-            "'crowbar_actions::software::InventoryQuery::Installed'",
-            "'crowbar_actions::software::InventoryQuery::InstalledByHand'",
+            "'crowbar_actions::software::inventory'",
+            "'crowbar_actions::software::search'",
         ] {
             assert!(
                 violations
                     .iter()
-                    .any(|v| v.contains("apps/software/src/lib.rs must delegate") && v.contains(missing)),
+                    .any(|v| v.contains("must delegate") && v.contains(missing)),
                 "{violations:?}"
             );
         }
-        assert!(
-            violations
-                .iter()
-                .any(|v| v.contains("apps/software/src/inventory.rs") && v.contains("'InventoryQuery'")),
-            "{violations:?}"
-        );
     }
 
     #[test]

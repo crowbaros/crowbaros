@@ -1,14 +1,15 @@
 //! The catalog as it is on this machine: every app a recipe describes, and
 //! whether it is there. Reading it runs nothing and asks no network.
 
-#[cfg(feature = "icons")]
 mod icon;
 mod presence;
 #[cfg(test)]
 mod tests;
 pub mod void_apps;
+mod watch;
 
 pub use presence::{APPS_FOLDER, INSTALL_RECORD, Machine, is_present};
+pub use watch::CatalogWatcher;
 
 use super::recipe::{Found, Places};
 

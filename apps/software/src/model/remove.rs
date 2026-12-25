@@ -1,0 +1,137 @@
+// SPDX-License-Identifier: MIT
+
+use super::act::Act;
+use super::facts::stays;
+use super::item::{AppItem, ItemId};
+use super::page::{Details, busy};
+use super::shelf::{Loaded, Shelf};
+use crowbar_actions::software::updates::listed;
+use crowbar_actions::text::size;
+use crowbar_actions::vendor_apps::VendorAppKeeps;
+use std::path::Path;
+
+/// The question before an app or a package is removed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RemoveQuestion {
+    /// `Remove Google Chrome?`
+    pub title: String,
+    /// The offer to move what it saved to the Trash.
+    pub offer: Option<TrashOffer>,
+    /// What stays, what goes too, and where the person's own work is, one
+    /// sentence each.
+    pub notes: Vec<String>,
+    /// What **Remove** does.
+    pub act: Act,
+    /// Why **Remove** cannot be used now.
+    pub blocked: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TrashOffer {
+    pub is_ticked: bool,
+    /// `1.8 GB, including bookmarks and history`, or `Measuring…`.
+    pub words: String,
+    /// Each folder it would move, with its size where there is more than one.
+    pub folders: Vec<(String, Option<String>)>,
+}
+
+pub const OFFER: &str = "Also move its settings and data to the Trash";
+pub const LEAVE_IT: &str = "Leave it unticked to pick up where you left off if you install it again.";
+
+const STAYS_AT_HOME: &str = "Its own settings stay in your home folder.";
+
+/// The question about `item`. **Remove** is blocked for what is not there and
+/// for what CrowbarOS or anything else needs, whatever link led here.
+pub fn question(item: &AppItem, details: &Loaded<Details>, trash: bool, shelf: &Shelf) -> RemoveQuestion {
+    let mut offer = None;
+    let mut notes = Vec::new();
+    match details {
+        Loaded::Loading | Loaded::Ready(Details::Package(_)) if matches!(item.id, ItemId::Package(_)) => {
+            notes.push(STAYS_AT_HOME.into());
+        }
+        Loaded::Loading | Loaded::Ready(Details::Package(_)) => {
+            offer = Some(TrashOffer {
+                is_ticked: trash,
+                words: "Measuring…".into(),
+                folders: Vec::new(),
+            });
+        }
+        Loaded::Failed(why) => notes.push(why.clone()),
+        Loaded::Ready(Details::App(app)) => {
+            let (own, shared): (Vec<_>, Vec<_>) = app
+                .keeps
+                .iter()
+                .filter(|kept| kept.bytes.is_some() && !app.work.iter().any(|work| meet(&kept.path, work)))
+                .partition(|kept| kept.used_by.is_empty());
+            if own.is_empty() {
+                notes.push(STAYS_AT_HOME.into());
+            } else {
+                offer = Some(trash_offer(&own, app.holds.as_deref(), trash));
+            }
+            for kept in shared {
+                let others: Vec<String> = kept.used_by.iter().map(|name| named(name, shelf)).collect();
+                let others: Vec<&str> = others.iter().map(String::as_str).collect();
+                notes.push(format!(
+                    "~/{} stays: {} {} it too.",
+                    kept.path,
+                    listed(&others),
+                    if others.len() == 1 { "uses" } else { "use" }
+                ));
+            }
+            if !app.work.is_empty() {
+                let places: Vec<String> = app.work.iter().map(|path| format!("~/{path}")).collect();
+                notes.push(format!("Your own work stays in {}.", places.join(", ")));
+            }
+            if !app.removes_packages.is_empty() {
+                notes.push(format!("Also removes {}.", app.removes_packages.join(", ")));
+            }
+        }
+    }
+    let blocked = if item.is_installed() {
+        stays(&item.needed_by).map(|why| format!("{why}."))
+    } else {
+        Some("It isn't installed.".into())
+    };
+    if blocked.is_some() {
+        offer = None;
+        notes.clear();
+    }
+    RemoveQuestion {
+        title: format!("Remove {}?", item.label()),
+        act: Act::Remove {
+            id: item.id.clone(),
+            trash: trash && offer.is_some(),
+        },
+        offer,
+        notes,
+        blocked: blocked.or_else(|| busy(shelf)),
+    }
+}
+
+fn named(app: &str, shelf: &Shelf) -> String {
+    let known = shelf.item(&ItemId::App(app.into()));
+    known.map_or_else(|| app.into(), |app| app.label())
+}
+
+fn meet(one: &str, other: &str) -> bool {
+    let (one, other) = (Path::new(one), Path::new(other));
+    one.starts_with(other) || other.starts_with(one)
+}
+
+fn trash_offer(own: &[&VendorAppKeeps], holds: Option<&str>, is_ticked: bool) -> TrashOffer {
+    let whole = own.iter().filter_map(|kept| kept.bytes).fold(0, u64::saturating_add);
+    TrashOffer {
+        is_ticked,
+        words: match holds {
+            Some(holds) => format!("{}, including {holds}", size(whole)),
+            None => format!("{}. Everything it saved in your home folder", size(whole)),
+        },
+        folders: own
+            .iter()
+            .map(|kept| {
+                let bytes = kept.bytes.filter(|_| own.len() > 1);
+                (format!("~/{}", kept.path), bytes.map(size))
+            })
+            .collect(),
+    }
+}

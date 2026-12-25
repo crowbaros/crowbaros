@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: MIT
+//! What the window shows, as plain data and words. Nothing here draws, reads
+//! a file or runs a program.
+
+pub mod act;
+pub mod discover;
+mod facts;
+pub mod installed;
+pub mod item;
+pub mod job;
+pub mod links;
+mod matching;
+pub mod page;
+pub mod remove;
+pub mod request;
+pub mod search;
+pub mod shelf;
+pub mod system;
+#[cfg(test)]
+mod tests;
+pub mod version;

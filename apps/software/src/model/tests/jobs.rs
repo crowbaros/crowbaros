@@ -1,0 +1,101 @@
+// SPDX-License-Identifier: MIT
+
+use crate::model::item::ItemId;
+use crate::model::job::{Doing, How, JobView, view};
+use crate::model::page::{Panel, page};
+use crate::model::shelf::{Loaded, Reading};
+use crowbar_actions::error::ActionError;
+use crowbar_actions::job::{AppResult, Job, JobState};
+use serde_json::json;
+
+fn job(changes: &serde_json::Value) -> Job<AppResult> {
+    let mut job = json!({
+        "id": "1-1", "request": {"do": "remove", "name": "first", "trash": false}, "title": "First",
+        "boot": "b", "started_at": 1, "can_stop": false, "seen": false, "steps": [], "result": null
+    });
+    for (key, value) in changes.as_object().unwrap() {
+        job[key] = value.clone();
+    }
+    serde_json::from_value(job).unwrap()
+}
+
+fn ended(outcome: &str, error: Option<ActionError>, log: &str) -> JobView {
+    let result = json!({"finished_at": 2, "outcome": outcome, "error": error});
+    view(&job(&json!({"result": result})), JobState::Finished, log).unwrap()
+}
+
+fn result(shown: &JobView) -> Option<Panel> {
+    let mut shelf = super::SMALL.1.clone();
+    let mut item = shelf.item(&super::app("slack")).unwrap();
+    item.id = shown.item.clone();
+    shelf.take(Reading::Job {
+        app: Some(shown.clone()),
+        updating: false,
+    });
+    page(&item, &Loaded::Loading, &shelf).panel
+}
+
+#[test]
+fn a_download_says_how_far_it_is_and_can_be_called_off() {
+    let steps = json!([
+        {"step": "look", "state": "done"},
+        {"step": "download", "state": "running", "done": 62, "total": 100},
+        {"step": "ask", "state": "waiting"}
+    ]);
+    let request = json!({"do": "install", "name": "spotify", "revision": "0"});
+    let changes = json!({"title": "Spotify", "request": request, "can_stop": true, "steps": steps});
+    let shown = view(&job(&changes), JobState::Running, "").unwrap();
+    assert_eq!(
+        (shown.doing, shown.stage, shown.percent),
+        (Doing::Install, "Downloading", Some(62))
+    );
+    assert_eq!(shown.title(), "Installing Spotify");
+    assert_eq!(shown.item, ItemId::App("spotify".into()));
+    assert!(shown.can_stop);
+    assert_eq!(result(&shown), None);
+}
+
+#[test]
+fn a_job_that_is_done_tells_only_of_another_app_that_lost_a_package() {
+    let done = ended("done", None, "Removed first.\ncrowbar vendor-apps: something else\n");
+    assert_eq!(result(&done), None);
+    let line = "crowbar vendor-apps: Second was installed meanwhile and needs shared, which went with first. Install Second again to have it back.";
+    let told = result(&ended("done", None, &format!("Removed first.\n{line}\n"))).unwrap();
+    assert_eq!(told.title, "First is removed");
+    assert_eq!(told.words, line.trim_start_matches("crowbar vendor-apps: "));
+    assert!(told.is_alert);
+}
+
+#[test]
+fn a_job_that_failed_says_why_without_an_address() {
+    let failed = |message: &str| result(&ended("failed", Some(ActionError::unavailable(message)), "")).unwrap();
+    let running = failed("Close First first, so nothing writes to its folder.");
+    assert_eq!(running.title, "First wasn't removed");
+    assert_eq!(running.words, "Close First first, so nothing writes to its folder.");
+    assert!(running.is_alert);
+    let away = failed("cannot fetch https://example.org/a: timed out");
+    assert_eq!(away.words, "The download could not be reached. Try again in a while.");
+    for raw in ["", "\n"] {
+        assert_eq!(failed(raw).words, "It could not be done.");
+    }
+}
+
+#[test]
+fn a_no_is_acknowledged_a_cancel_is_not_and_a_job_cut_short_is_a_failure() {
+    let no = ended(
+        "refused",
+        Some(ActionError::permission_denied("Refused at Fulcrum's ask.")),
+        "",
+    );
+    assert_eq!(no.ended.as_ref().unwrap().how, How::CalledOff);
+    let told = result(&no).unwrap();
+    assert_eq!(
+        (told.words.as_str(), told.is_alert),
+        ("The answer was no, so nothing was changed.", false)
+    );
+    let called_off = view(&job(&json!({})), JobState::Cancelled, "").unwrap();
+    assert_eq!(result(&called_off), None);
+    let cut_short = result(&view(&job(&json!({})), JobState::Interrupted, "").unwrap()).unwrap();
+    assert!(cut_short.is_alert);
+    assert_eq!(view(&job(&json!({"seen": true})), JobState::Interrupted, ""), None);
+}

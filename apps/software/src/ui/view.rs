@@ -1,0 +1,334 @@
+// SPDX-License-Identifier: MIT
+
+use super::layout::Layout;
+use super::logo::logo;
+use super::parts::{heading, link, marked, numbers, progress, small, small_button};
+use crowbar_ui::{ButtonVariant, FocusPool, UiPalette, action_button, bind_activate};
+use crowbaros_software::model::act::{Act, Route};
+use crowbaros_software::model::item::{AppItem, IconRef, ItemId};
+use crowbaros_software::model::job::JobView;
+use crowbaros_software::model::page::{Button, Details, Look, RowEnd, row_end};
+use crowbaros_software::model::shelf::{Loaded, Shelf};
+use gpui::{
+    AnyElement, App, Div, FocusHandle, Role, ScrollHandle, SharedString, Stateful, Window, div, prelude::*, px, rgb,
+};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+pub(super) type Tell = Rc<dyn Fn(Act, &mut Window, &mut App)>;
+
+pub(super) const MAIN: &str = "main-action";
+
+#[derive(Clone)]
+pub(super) struct Pen {
+    pub(super) p: UiPalette,
+    tell: Tell,
+    focus: Rc<RefCell<FocusPool<String>>>,
+}
+
+pub(super) struct View<'a> {
+    pub(super) pen: &'a Pen,
+    pub(super) shelf: &'a Shelf,
+    pub(super) opened: &'a Opened,
+    pub(super) layout: Layout,
+    pub(super) back: &'a str,
+    pub(super) scroll: &'a ScrollHandle,
+    pub(super) tabs: &'a ScrollHandle,
+}
+
+pub(super) struct Opened {
+    pub(super) details: Loaded<Details>,
+    pub(super) query: String,
+    pub(super) shown: usize,
+    pub(super) is_trash_ticked: bool,
+    pub(super) is_recipe_open: bool,
+    pub(super) are_pages_open: bool,
+}
+
+pub(super) struct Named {
+    pub(super) key: String,
+    pub(super) mark: Div,
+    pub(super) title: Div,
+    pub(super) name: String,
+    pub(super) line: String,
+    pub(super) opens: Act,
+}
+
+impl Pen {
+    pub(super) fn new(p: UiPalette, tell: Tell) -> Self {
+        Self {
+            p,
+            tell,
+            focus: Rc::default(),
+        }
+    }
+
+    pub(super) fn focus(&self, id: &str, cx: &mut App) -> FocusHandle {
+        self.focus.borrow_mut().handle(id.to_owned(), cx)
+    }
+
+    pub(super) fn does(&self, act: Act) -> impl Fn(&mut Window, &mut App) + use<> {
+        let tell = self.tell.clone();
+        move |w, cx| tell(act.clone(), w, cx)
+    }
+
+    pub(super) fn button(&self, id: &str, button: &Button, w: &Window, cx: &mut App) -> Stateful<Div> {
+        let enabled = button.blocked.is_none();
+        let focus = enabled.then(|| self.focus(id, cx));
+        let is_focused = focus.as_ref().is_some_and(|focus| focus.is_focused(w));
+        let drawn = action_button(
+            SharedString::from(id.to_owned()),
+            focus.as_ref(),
+            button.label.clone(),
+            self.p,
+            w,
+            match button.look {
+                Look::Primary => ButtonVariant::Primary,
+                Look::Plain => ButtonVariant::Secondary,
+                Look::Quiet => ButtonVariant::Ghost,
+            },
+            enabled,
+            self.does(button.act.clone()),
+        )
+        .flex_none()
+        .whitespace_nowrap()
+        .aria_label(button.name.clone())
+        .when_some(
+            button.blocked.clone(),
+            gpui::StatefulInteractiveElement::aria_description,
+        );
+        crowbar_ui::scroll::target(drawn, is_focused)
+    }
+
+    pub(super) fn small(&self, id: &str, button: &Button, w: &Window, cx: &mut App) -> Stateful<Div> {
+        small_button(self.button(id, button, w, cx), self.p)
+    }
+
+    pub(super) fn plain(label: &str, act: Act) -> Button {
+        Button {
+            label: label.into(),
+            name: label.into(),
+            act,
+            look: Look::Plain,
+            blocked: None,
+        }
+    }
+
+    pub(super) fn link(
+        &self,
+        id: &str,
+        words: &str,
+        name: impl Into<SharedString>,
+        act: Act,
+        w: &Window,
+        cx: &mut App,
+    ) -> Stateful<Div> {
+        let focus = self.focus(id, cx);
+        let link = link(
+            SharedString::from(id.to_owned()),
+            &focus,
+            words.to_owned(),
+            name,
+            self.p,
+            w,
+        );
+        bind_activate(link, true, self.does(act))
+    }
+
+    pub(super) fn page_title(&self, layout: Layout, words: impl Into<SharedString>) -> Option<Stateful<Div>> {
+        (layout == Layout::Sidebar).then(|| heading("page-title", words, self.p))
+    }
+
+    pub(super) fn named(&self, row: Named, layout: Layout, w: &Window, cx: &mut App) -> Stateful<Div> {
+        let p = self.p;
+        let Named {
+            key,
+            mark,
+            title,
+            name,
+            line,
+            opens,
+        } = row;
+        let id = format!("page-{key}");
+        let focus = self.focus(&id, cx);
+        let named = div()
+            .id(SharedString::from(id))
+            .role(Role::Link)
+            .aria_label(name)
+            .track_focus(&focus)
+            .cursor_pointer()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .items_center()
+            .gap(px(12.))
+            .rounded(px(crowbar_ui::RADIUS_CONTROL))
+            .child(mark)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(title.truncate().font_weight(p.interface.emphasis()))
+                    .child(
+                        numbers(div())
+                            .when(layout == Layout::Sidebar, gpui::Styled::truncate)
+                            .text_size(p.interface.px(12.))
+                            .text_color(rgb(p.muted))
+                            .child(line),
+                    ),
+            );
+        bind_activate(marked(named, &focus, p, w), true, self.does(opens))
+    }
+
+    pub(super) fn app(
+        &self,
+        app: &AppItem,
+        line: String,
+        layout: Layout,
+        w: &mut Window,
+        cx: &mut App,
+    ) -> Stateful<Div> {
+        let row = Named {
+            key: app.id.name().to_owned(),
+            mark: logo(&app.icon, 36., self.p, w, cx),
+            title: self.titled(app),
+            name: app.label(),
+            line,
+            opens: Act::Go(Route::Item(app.id.clone())),
+        };
+        self.named(row, layout, w, cx)
+    }
+
+    fn titled(&self, app: &AppItem) -> Div {
+        let tag = app.tag().map(|tag| {
+            div()
+                .min_w_0()
+                .truncate()
+                .text_size(self.p.interface.px(12.))
+                .font_weight(gpui::FontWeight::NORMAL)
+                .text_color(rgb(self.p.muted))
+                .child(tag)
+        });
+        let name = div().min_w_0().truncate().child(app.name.clone());
+        div().flex().items_baseline().gap(px(8.)).child(name).children(tag)
+    }
+
+    pub(super) fn package(
+        &self,
+        name: &str,
+        line: &str,
+        layout: Layout,
+        w: &mut Window,
+        cx: &mut App,
+    ) -> Stateful<Div> {
+        let p = self.p;
+        let symbol = IconRef::Symbol(crowbaros_software::model::item::Symbol::Package);
+        let row = Named {
+            key: format!("package-{name}"),
+            mark: logo(&symbol, 28., p, w, cx),
+            title: div()
+                .font(p.mono.font())
+                .text_size(p.mono.px(12.))
+                .child(name.to_owned()),
+            name: name.to_owned(),
+            line: line.to_owned(),
+            opens: Act::Go(Route::Item(ItemId::Package(name.to_owned()))),
+        };
+        self.named(row, layout, w, cx)
+    }
+
+    pub(super) fn row(&self, key: &str, name: String) -> Stateful<Div> {
+        div()
+            .id(SharedString::from(format!("row-{key}")))
+            .role(Role::Group)
+            .aria_label(name)
+            .min_w_0()
+            .min_h(self.p.grow(56.))
+            .py(px(8.))
+            .flex()
+            .items_center()
+            .gap(px(12.))
+    }
+
+    pub(super) fn row_end(&self, key: &str, end: RowEnd, shelf: &Shelf, w: &Window, cx: &mut App) -> AnyElement {
+        let id = format!("act-{key}");
+        let (percent, words) = match end {
+            RowEnd::Button(button) => return self.small(&id, &button, w, cx).into_any_element(),
+            RowEnd::Nothing => return div().into_any_element(),
+            RowEnd::Percent(percent) => (Some(percent), format!("{percent}%")),
+            RowEnd::Working => (None, shelf.job.as_ref().map_or("", |job| job.stage).to_owned()),
+        };
+        let focus = self.focus(&id, cx);
+        let title = shelf.job.as_ref().map_or_default(JobView::title);
+        let shown = numbers(div())
+            .id(SharedString::from(id))
+            .role(Role::ProgressIndicator)
+            .aria_label(title)
+            .when_some(percent, |shown, percent| shown.aria_numeric_value(f64::from(percent)))
+            .track_focus(&focus)
+            .flex_none()
+            .px(px(4.))
+            .rounded(px(4.))
+            .text_size(self.p.interface.px(12.))
+            .text_color(rgb(self.p.muted))
+            .child(words);
+        marked(shown, &focus, self.p, w).into_any_element()
+    }
+
+    pub(super) fn app_row(&self, app: &AppItem, view: &View<'_>, w: &mut Window, cx: &mut App) -> Stateful<Div> {
+        let p = self.p;
+        let key = app.id.name();
+        let end = row_end(app, view.shelf);
+        self.row(key, app.spoken())
+            .child(self.app(app, app.line.clone(), view.layout, w, cx))
+            .child(self.row_end(key, end, view.shelf, w, cx))
+            .mx(px(-8.))
+            .px(px(8.))
+            .rounded(px(crowbar_ui::RADIUS_CONTROL))
+            .hover(move |row| row.bg(rgb(crowbar_ui::crowbar_theme::mix(p.canvas, p.surface, 0.62))))
+    }
+
+    pub(super) fn percent_bar(&self, id: &'static str, name: String, percent: Option<u8>) -> Option<Stateful<Div>> {
+        percent.map(|percent| progress(id, name, f64::from(percent), 100., self.p))
+    }
+
+    pub(super) fn stage(&self, words: &'static str) -> Stateful<Div> {
+        super::parts::text("job-stage", Role::Status, words).font_weight(self.p.interface.emphasis())
+    }
+
+    pub(super) fn aside(&self, words: impl Into<SharedString>) -> Div {
+        numbers(div())
+            .flex_none()
+            .text_size(self.p.interface.px(12.))
+            .text_color(rgb(self.p.muted))
+            .child(words.into())
+    }
+
+    pub(super) fn quiet(&self, id: &'static str, role: Role, words: impl Into<SharedString>) -> Stateful<Div> {
+        small(id, role, words, self.p)
+    }
+
+    pub(super) fn tick(&self, is_ticked: bool, focus: &FocusHandle, w: &Window) -> Div {
+        let p = self.p;
+        let edge = if is_ticked { p.accent } else { p.line };
+        let tick = div()
+            .flex_none()
+            .size(px(18.))
+            .mt(px(1.))
+            .rounded(px(5.))
+            .border_2()
+            .border_color(rgb(edge))
+            .bg(if is_ticked { rgb(p.accent) } else { rgb(p.canvas) })
+            .flex()
+            .items_center()
+            .justify_center()
+            .when(is_ticked, |tick| {
+                tick.child(p.icon(crowbar_ui::Icon::Check, p.on_accent, 12.))
+            });
+        if super::parts::is_marked(focus, w) {
+            crowbar_ui::compact::focus_ring(tick, p)
+        } else {
+            tick
+        }
+    }
+}

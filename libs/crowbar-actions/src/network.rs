@@ -17,10 +17,12 @@ pub mod fake_iwd;
 mod passphrase;
 #[cfg(test)]
 mod tests;
+mod way_out;
 mod wired;
 
 pub use bus::SystemNetwork;
 pub use passphrase::{MAX_PASSPHRASE, MIN_PASSPHRASE, NoPassphrasePrompt, PassphraseAnswer, PassphrasePort};
+pub use way_out::{WayOutWatcher, has_a_way_out};
 
 use crate::ActionError;
 use crate::text::printable;

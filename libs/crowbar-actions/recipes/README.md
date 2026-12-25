@@ -1055,7 +1055,8 @@ Nor does one while an app that was cut short in an install cannot be put back. A
 app that is in place, and has only old files that cannot be deleted, holds nothing back.
 A package that was there before the app is in no line, so it stays. `show` gives
 `missing_packages`, what an install adds, `removes_packages`, what a removal takes,
-and `removes_packages_error`, why that is not known.
+and `removes_packages_error`, why that is not known. With `release` true it also gives
+`missing_packages_bytes`, the room those an install adds take.
 
 When `.packages.json` is broken or a link, it is left as it is. An install that adds
 packages still goes on. It says before the ask that they stay when the app is

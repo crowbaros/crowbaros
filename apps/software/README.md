@@ -1,59 +1,87 @@
-# Packages
+# Software
 
-Packages (`crowbaros-software`, application ID `com.crowbaros.Software`)
-opens the installed Void package inventory. It reads the local XBPS database
-as the person's account, including when the machine is offline. The window
-follows the saved CrowbarOS theme.
+Software (`crowbaros-software`, application ID `com.crowbaros.Software`) finds,
+installs, opens, updates and removes apps. The catalog comes first. Every Void
+package is there too, on a page of its own and in the search. The window runs as
+the person, never as root, and starts no terminal.
 
-Choose **Manual** to see packages explicitly installed or **Dependencies** to
-see packages installed automatically. Type a name, version, or description
-to filter the current list. **Refresh** rereads the database. If XBPS fails,
-the window shows its error and offers **Retry**. Ctrl+L focuses the filter,
-Tab moves between controls, and Ctrl+Q closes the window.
+| Page | What it shows |
+| --- | --- |
+| **Discover** | The catalog, by group. **Install** and **Open** work from the list |
+| **Installed** | The apps the person added, with their version and size. The apps that come with CrowbarOS are not listed |
+| **Updates** | [What has an update](#updates), and the way back |
+| **System packages** | The installed packages with why each is there, and all of Void's |
 
-**Repositories** browses the configured XBPS indexes through
-`crowbar_actions::software::search`. Enter a name or description and press
-Enter to search. **Details** calls `crowbar_actions::software::show` and shows
-the repository version, installed version, installed size, and license. Both run
-as the person with no root and no ask. Searches can use the local indexes
-offline. When an index is missing, `crowbar-actions` asks XBPS to fetch it in
-memory. A failed query shows its diagnostic and a Retry control.
+A name leads to the app's page: what it is, where it comes from, its version and
+size, what else it adds and what it needs. It has one primary action, **Install**,
+**Update** or **Open**. The page of a person's own recipe says that CrowbarOS has
+not tested it, and holds the recipe's text under **Recipe**.
 
-Choose **Preview install** in Details or **Remove…** beside an installed
-package. The preview lists each XBPS action and version.
-For a package that is installed it compares the previous installed size with the replacement.
-Remote archive bytes are an upper bound before cache hits. XBPS calculates
-the final download and disk totals when it prepares the transaction.
+The search field looks through the catalog, the installed apps and every Void
+package. Apps come first. Void's packages follow under their own heading, since
+nobody at CrowbarOS tested them.
 
-Choose **Install** or **Remove** from the preview to call
-`crowbar-actions` (`software install` or `software remove`),
-which asks Base's root helper (`crowbar-root-helper`). Fulcrum draws the ask
-directly over the desktop with each exact XBPS command — no Foot terminal and no
-`sudo` password. Press `Ctrl+Alt+Enter` or click **Yes** after the half-second
-wait to run the transaction, or press `Escape` or click **No** to cancel. Live
-XBPS output streams straight from the root helper into the Packages window, and
-Packages refreshes the installed inventory when the transaction finishes,
-including after a partial failure.
+An install, an update or a removal is a [job](../../GLOSSARY.md) that goes on when
+the window is closed. Its progress takes the place of the button on the app's page
+and in its row, and stands in the sidebar. **Cancel** is there while the job can
+still be called off. One runs at a time: until it ends, the other buttons that
+would start one are disabled. A failure is said on the app's page, or above any
+other page until it is dismissed. So is what another app lacks once a removal took
+a package with it.
 
-The app combines `xbps-query -l` and `-m` for the installed inventory.
-Repository search and package details run through `crowbar-actions`
-(`software search` and `software show`). A preview is XBPS's own dry run as
-the person.
-Execution runs through `crowbar-root-helper`, which executes `xbps-install -y`
-(or `-Sy`) or `xbps-remove -y` as root only after Fulcrum confirms the exact
-act bytes. A removal takes the named package alone. XBPS refuses one that would
-break other installed packages. What only the removed one needed stays until an
-update of everything cleans it up.
-The GUI runs as the person and never spawns a terminal or `sudo`.
+**Remove…** asks first. The question names the folders the app keeps, with their
+sizes, and offers to move them to the Trash. The offer is not ticked. It says which
+folders stay because another app uses them, where the person's own work is, and
+which packages go too. A package that CrowbarOS or another package needs has no
+**Remove…**, and says why. Removing a package takes that one alone. What only it
+needed stays until an update of everything cleans it up.
+
+Without a network the pages still open. **Install** and **Update** wait.
+
+## Links
+
+`crowbar-packages://` and a page's name open that page: `discover`, `installed`,
+`updates` or `system`. The others are `app/<name>`, `app/<name>/remove`,
+`package/<name>` and `entry/<launcher entry ID>/remove`.
+`crowbar_actions::software::links` writes and reads them. A link only shows a page.
+None installs or removes anything.
+
+There is one window. A second start hands its link to the window that is open,
+over a [private socket](../../libs/crowbar-ui/README.md#settings-navigation), and
+brings it to the front.
+
+## Keyboard
+
+| Keys | What they do |
+| --- | --- |
+| Ctrl+L | Search |
+| Ctrl+1 to Ctrl+4 | The pages, in the order of the sidebar |
+| Alt+Left | Back, to the row that led here |
+| Escape | Leaves the search, the remove question or the page list |
+| Tab | Stops once in the sidebar and once in a row of tabs |
+| Up, Down, Home, End | Move through the sidebar. Up and Down also move through System packages |
+| Left, Right, Home, End | Turn the tabs |
+| Shift+Page Up, Shift+Page Down | Scroll the page and leave the focus where it is |
+| Ctrl+Q | Closes the window |
+
+After **Install**, the focus stays in the same place: on **Cancel**, then on
+**Open**. After a removal it goes to the next row of the list, or stays beside the
+app's name on its page.
+
+In a window less than 704px wide or 440px high, a bar with the page's name takes
+the place of the sidebar and opens the page list. Larger text needs more room, so
+the sidebar gives way sooner.
 
 ## Updates
 
-**Updates** lists the vendor apps and Void packages that have an update, with
-one button, **Update everything**. The page opens on what the last look found
-and looks again when that is older than 10 minutes or from before the machine
-started, or when the person chooses
-**Check again**. Nothing is installed by a look. An app is named here as under
-[Vendor apps](#vendor-apps), while the ask names its recipe's file.
+**Updates** lists the apps and Void packages that have an update, with one
+button, **Update everything**. The page opens on what the last look found and
+looks again when that is older than 10 minutes or from before the machine
+started, or when the person chooses **Check again**. Nothing is installed by a
+look. An app leads to its page. The Linux kernel and the NVIDIA driver, which
+need a restart, have a row each. The other packages share one, and **Show**
+lists them. An app is named as in the catalog, while the ask names its recipe's
+file.
 
 The button calls `crowbar_actions::software::updates::start_in_background`,
 the same [action](../../libs/crowbar-actions/README.md#updating-everything) the
@@ -63,7 +91,7 @@ snapshot, since none holds the home. Before the yes the
 page offers **Cancel**. After it, the page shows each step in plain words, with
 the raw output behind **Details**. The update runs in a process of its own, so
 closing the window never stops it. While one runs, and until the person has left
-its result, Packages opens on this page. Closing the window while it shows the
+its result, Software opens on this page. Closing the window while it shows the
 result counts as leaving it. A result that came while no window showed it is
 there at the next opening. It gives way to the list once a later look has found
 updates, unless something in it still needs the person: a part that failed, an
@@ -92,34 +120,18 @@ to go back to a snapshot, the page offers that restart in place of an update. Th
 3 updates are listed below the updates. The link `crowbar-packages://updates` opens this page. The
 [updates icon in the bar](../shell/README.md#how-it-behaves-on-the-desktop) and the Command Launcher's **Updates** open it.
 
-## Vendor apps
+## How it is built
 
-Choose **Vendor apps** in the top bar to browse known vendor-app recipes
-(CrowbarOS's shipped recipes in `/usr/share/crowbaros/recipes/` and the
-person's own in `~/.config/crowbaros/recipes/`) through
-`crowbar_vendor_apps::list` and `show`, and to **Install**, **Update**,
-or **Remove** them through `crowbar_vendor_apps`, the vendor-app engine
-([`crowbar-vendor-apps`](../../libs/crowbar-vendor-apps/README.md)).
+`crowbaros_software`, the library, has no window in it. `model` holds what was
+read and turns it into what a page shows: words, facts and buttons. `calls` is
+the one way to the machine, behind the trait `Machine`. The program's `ui` draws
+the model. A page is a function that answers with an `Act`, and `ui/mod.rs`
+carries it out.
 
-Each app is under the name its recipe gives it. A recipe can give any name, so
-an app that is not from a shipped recipe also shows its recipe's file name:
-Google Chrome (fast-web). The row of a personal recipe that takes a shipped
-one's place says **Replaces CrowbarOS's recipe**. When an installed app's recipe is refused, its
-details say why and offer only **Remove**.
-
-Recipes without `[root]` run completely as the person with no ask; recipes
-declaring `[root]` acts send those still needed, in order, to Base's root helper behind one Fulcrum
-ask once the release is downloaded and checked and before anything changes in
-home, streaming live output into the window. Removing an app also asks for the
-Void packages that were installed for it and that nothing else needs.
-
-Opening Vendor apps also runs `crowbar_vendor_apps::check`, which looks up
-each installed app that does not update itself and installs nothing. An app
-with a newer release shows the release and the version installed in its row,
-with an **Update** button, and its details say when the app is running now,
-since updating replaces its program. Packages opens straight on Vendor apps
-when started with the link `crowbar-packages://vendor-apps`, which its launcher
-entry passes on (`Exec=crowbaros-software %u`).
+`sample`, behind the feature of that name, is a made-up machine with the apps and
+sizes of the design. The tests run on it. `--features gallery` adds
+`--gallery <scene>`, which draws one state of a page with no real machine behind
+it, with `--light` and `--text <px>` for the look.
 
 ## Build and run on Void
 
@@ -134,5 +146,4 @@ cargo test --locked
 ```
 
 Run the last command in the person's Wayland session. Base installs the binary
-and desktop entry. The Packages scenario in the graphical guest checks the
-displayed inventory loads and captures the Installed view in Dark and Light.
+and the desktop entry.

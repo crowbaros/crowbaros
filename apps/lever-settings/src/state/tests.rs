@@ -88,6 +88,7 @@ fn recipe_details(recipe: &str) -> VendorAppDetails {
         root_install: vec![],
         root_remove: vec![],
         missing_packages: vec![],
+        missing_packages_bytes: None,
         removes_packages: vec![],
         removes_packages_error: None,
         keeps: vec![],

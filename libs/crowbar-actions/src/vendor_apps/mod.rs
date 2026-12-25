@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-/// The link that opens Packages on Vendor apps, which Packages' launcher entry
+/// The link that opens Software on Updates, which Software's launcher entry
 /// passes on.
 pub const PACKAGES_VENDOR_APPS_LINK: &str = "crowbar-packages://vendor-apps";
 
@@ -201,6 +201,9 @@ pub struct VendorAppDetails {
     pub root_remove: Vec<RootCommand>,
     /// The Void packages of `root_packages` that are not installed.
     pub missing_packages: Vec<String>,
+    /// The room those take once installed, with what they need themselves,
+    /// where the latest release was asked for and Void's index says it.
+    pub missing_packages_bytes: Option<u64>,
     /// The Void packages that go with an installed app when it is removed:
     /// those installed for it that nothing else needs.
     pub removes_packages: Vec<String>,
@@ -331,6 +334,10 @@ pub struct VendorAppRemoveResult {
     /// What was moved to the Trash, by the full path it had.
     pub trashed: Vec<String>,
 }
+
+/// What a removal's output says of another app that lost a package it needs,
+/// between the package and the app that was removed.
+pub const LOST_A_PACKAGE: &str = ", which went with";
 
 /// Result returned by `vendor-apps discard`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

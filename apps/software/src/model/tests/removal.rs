@@ -1,0 +1,149 @@
+// SPDX-License-Identifier: MIT
+
+use super::{app, details, package, shelf};
+use crate::model::act::{Act, Route};
+use crate::model::item::ItemId;
+use crate::model::page::{Details, Head, page, remove_package_button};
+use crate::model::remove::question;
+use crate::model::shelf::{Loaded, Reading, Shelf};
+use crate::model::system::Why;
+use crate::sample;
+use proptest::prelude::*;
+
+fn offers_removal(shelf: &Shelf, id: &ItemId) -> bool {
+    let item = shelf.item(id).unwrap();
+    let Head::Buttons(buttons) = page(&item, &Loaded::Loading, shelf).head else {
+        return false;
+    };
+    buttons
+        .iter()
+        .any(|button| button.act == Act::Go(Route::Remove(id.clone())))
+}
+
+#[test]
+fn the_question_offers_the_trash_only_what_the_app_alone_uses() {
+    let shelf = shelf();
+    let id = app("google-chrome");
+    let item = shelf.item(&id).unwrap();
+    let asked = question(&item, &details(&id), true, &shelf);
+    assert_eq!(asked.title, "Remove Google Chrome?");
+    let offer = asked.offer.unwrap();
+    assert_eq!(
+        offer.words,
+        "1.8 GB, including bookmarks, history and saved passwords on this machine"
+    );
+    assert_eq!(offer.folders, [("~/.config/google-chrome".into(), None)]);
+    assert_eq!(asked.notes, Vec::<String>::new());
+    let act = |trash| Act::Remove { id: id.clone(), trash };
+    assert_eq!(asked.act, act(true));
+
+    let Loaded::Ready(Details::App(chrome)) = details(&id) else {
+        panic!("Chrome has details");
+    };
+    let mut shared = chrome.clone();
+    shared.keeps[0].used_by = vec!["brave-browser".into()];
+    shared.work = vec!["Notes".into()];
+    shared.removes_packages = vec!["libnotify".into()];
+    let asked = question(&item, &Loaded::Ready(Details::App(shared)), true, &shelf);
+    assert_eq!((asked.offer, asked.act), (None, act(false)));
+    assert_eq!(
+        asked.notes,
+        [
+            "Its own settings stay in your home folder.",
+            "~/.config/google-chrome stays: Brave uses it too.",
+            "Your own work stays in ~/Notes.",
+            "Also removes libnotify."
+        ]
+    );
+    let mut work = chrome;
+    work.work = vec![".config/google-chrome/Notes".into()];
+    let asked = question(&item, &Loaded::Ready(Details::App(work)), true, &shelf);
+    assert_eq!((asked.offer, asked.act), (None, act(false)));
+}
+
+#[test]
+fn several_folders_have_a_size_each_and_none_is_known_until_it_is_measured() {
+    let shelf = shelf();
+    let id = app("google-chrome");
+    let item = shelf.item(&id).unwrap();
+    let measuring = question(&item, &Loaded::Loading, false, &shelf).offer.unwrap();
+    assert_eq!((measuring.words.as_str(), measuring.folders), ("Measuring…", vec![]));
+    let Loaded::Ready(Details::App(mut two)) = details(&id) else {
+        panic!("Chrome has details");
+    };
+    let mut second = two.keeps[0].clone();
+    second.path = ".local/state/agent/google-chrome".into();
+    second.bytes = Some(200_000_000);
+    two.keeps.push(second);
+    two.holds = None;
+    let offer = question(&item, &Loaded::Ready(Details::App(two)), false, &shelf)
+        .offer
+        .unwrap();
+    assert_eq!(offer.words, "2.0 GB. Everything it saved in your home folder");
+    assert_eq!(
+        offer.folders,
+        [
+            ("~/.config/google-chrome".into(), Some("1.8 GB".into())),
+            ("~/.local/state/agent/google-chrome".into(), Some("200 MB".into())),
+        ]
+    );
+}
+
+#[test]
+fn a_question_that_a_link_asks_of_what_has_to_stay_cannot_be_answered_with_remove() {
+    let mut shelf = shelf();
+    let blocked = |shelf: &Shelf, id: ItemId| question(&shelf.item(&id).unwrap(), &details(&id), true, shelf).blocked;
+    assert_eq!(blocked(&shelf, package("git")).as_deref(), Some("Part of CrowbarOS."));
+    assert_eq!(blocked(&shelf, package("mesa")).as_deref(), Some("mpv needs it."));
+    assert_eq!(blocked(&shelf, app("slack")).as_deref(), Some("It isn't installed."));
+    assert_eq!(blocked(&shelf, package("krita")), None);
+    shelf.take(Reading::Job {
+        app: None,
+        updating: true,
+    });
+    assert_eq!(
+        blocked(&shelf, package("krita")).as_deref(),
+        Some("An update is running. One at a time.")
+    );
+}
+
+#[test]
+fn a_system_package_leads_to_its_own_question_or_to_its_apps() {
+    let mut shelf = shelf();
+    let leads_to =
+        |shelf: &Shelf, name: &str| remove_package_button(shelf.package(name).unwrap(), shelf).map(|button| button.act);
+    let ask = |id| Some(Act::Go(Route::Remove(id)));
+    assert_eq!(leads_to(&shelf, "krita"), ask(package("krita")));
+    assert_eq!(leads_to(&shelf, "Signal-Desktop"), ask(app("signal")));
+    assert_eq!(leads_to(&shelf, "mesa"), None);
+    shelf.take(Reading::Job {
+        app: Some(sample::installing()),
+        updating: false,
+    });
+    let krita = remove_package_button(shelf.package("krita").unwrap(), &shelf).unwrap();
+    assert_eq!(
+        krita.blocked.as_deref(),
+        Some("Spotify is being installed. One at a time.")
+    );
+}
+
+proptest! {
+    #[test]
+    fn a_package_that_something_needs_is_offered_for_removal_nowhere(
+        why in prop::sample::select(vec![Why::PartOfCrowbar, Why::NeededByOthers, Why::Added, Why::NotNeeded]),
+        others in prop::collection::vec("[a-z]{1,6}", 1..6),
+    ) {
+        let mut there = sample::packages();
+        let at = there.rows.iter().position(|row| row.name == "krita").unwrap();
+        there.rows[at].why = why;
+        there.rows[at].needed_by = if why == Why::NeededByOthers { others } else { Vec::new() };
+        let mut shelf = Shelf::default();
+        shelf.take(Reading::Packages(Loaded::Ready(there)));
+        let id = package("krita");
+        let item = shelf.item(&id).unwrap();
+        let can_go = why.can_be_removed();
+        prop_assert_eq!(offers_removal(&shelf, &id), can_go);
+        prop_assert_eq!(remove_package_button(shelf.package("krita").unwrap(), &shelf).is_some(), can_go);
+        prop_assert_eq!(question(&item, &Loaded::Loading, false, &shelf).blocked.is_none(), can_go);
+    }
+}

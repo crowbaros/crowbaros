@@ -451,7 +451,8 @@ conventions:
 5. **How a program with a setting on screen learns that it changed.**
    `crowbar_actions::watch` provides an event-driven Linux `inotify` watcher
    (`DirFileWatcher`, `AppearanceWatcher`, `DefaultAppsWatcher`,
-   `InputWatcher`, `LauncherEntriesWatcher`, and `PowerWatcher`)
+   `InputWatcher`, `LauncherEntriesWatcher`, `PowerWatcher`, and `FileWatcher`
+   for one file such as XBPS's package database)
    with automatic ancestor directory promotion (for fresh accounts whose config
    folder does not exist yet) and a fixed 60 ms coalescing window from the first
    event. Appearance uses the [theme store's watcher](../crowbar-theme/README.md#change-notifications)
@@ -1068,6 +1069,11 @@ iwd joins no network by itself until you join one or turn the radio off and
 on.
 `network forget` also takes a saved network that is out of range.
 
+A program that only has to know whether the network can be used asks
+`has_a_way_out`, which asks the kernel for a route and sends nothing, and
+follows it with `WayOutWatcher`. A gateway that leads nowhere counts as a way
+out.
+
 ### The passphrase
 
 A saved network or an open one needs no passphrase. Another `psk` network
@@ -1406,7 +1412,7 @@ home.
   says that the job had begun, with its snapshot: the root helper finishes the
   step under way and starts no other.
 - A yes can come so late that the job ends before it notes it. `updates::cancel`,
-  which Packages uses, and a thread's call that runs out of time then look for a
+  which Software uses, and a thread's call that runs out of time then look for a
   snapshot made since the update began. If there is one, they say that the
   update had begun, and its state becomes `interrupted`. For an update without
   a snapshot nothing is looked for, and a job that ends another way in that
@@ -1467,7 +1473,7 @@ of the caller as the person, with no root and no ask:
   XBPS's `installed` / `ii` state counts as installed, never `half-removed`,
   `unpacked`, `broken`, or `not-installed`). Through `crowbar` and `--json` /
   Lever, `limit` accepts `1..=500`. Without one, the answer has the first 200
-  matches, or as many of them as fit in 45,000 bytes of JSON. Packages passes
+  matches, or as many of them as fit in 45,000 bytes of JSON. Software passes
   `limit: None` in-process to browse all matches. Queries over 256 characters, queries
   containing control characters, or `limit: 0` fail `invalid-input` (exit `2`)
   before invoking `xbps-query`; a search with no matches succeeds with
@@ -1891,10 +1897,11 @@ format/origin/checksum rules, `[root]` schema, and crash-recovery guarantees.
   nothing left to send there is no ask. On a `no`
   nothing runs, nothing is put in place and the download is deleted. Expanded `root.remove` commands are
   recorded in `.crowbar-install.json` and run behind one ask before removal.
-- **Software parity.** Packages (`apps/software`) lists, inspects, installs,
-  checks, updates, and removes vendor apps in its own process through
-  `crowbar_vendor_apps`, with the answers' types from
-  `crowbar_actions::vendor_apps`.
+- **Software parity.** Software (`apps/software`) lists and inspects vendor
+  apps in its own process through `crowbar_vendor_apps`, with the answers' types
+  from `crowbar_actions::vendor_apps`. It installs, updates and removes them as
+  jobs. `vendor_apps::catalog::CatalogWatcher` tells it of a recipe saved and of
+  an app installed or removed elsewhere.
 
 - **Web apps.** `apps::check_address` says which address may be written to a
   launcher entry, by the parser that reads what a person types, and `apps::site`

@@ -21,7 +21,7 @@ use crowbar_actions::software::installed_versions;
 use crowbar_actions::text::size;
 use crowbar_actions::vendor_apps::recipe::{Format, Found, WebApp, check_keeps, check_work};
 use crowbar_actions::vendor_apps::{
-    VendorAppCheckItem, VendorAppCheckResult, VendorAppCheckStatus, VendorAppKept, VendorAppProcess,
+    LOST_A_PACKAGE, VendorAppCheckItem, VendorAppCheckResult, VendorAppCheckStatus, VendorAppKept, VendorAppProcess,
     VendorAppRemoveResult, VendorAppUpdateItem, VendorAppUpdateResult, VendorAppsRemoveArgs,
 };
 use crowbar_ipc::root_helper::{MAX_PACKAGES_PER_ACT, RootAct};
@@ -608,7 +608,7 @@ pub(crate) fn remove_app(
         Ok(lacking) => {
             for (other, packages) in lacking {
                 out.err_line(&format!(
-                    "crowbar vendor-apps: {0} needs {1}, which went with {name}. Install {0} again to have it back.",
+                    "crowbar vendor-apps: {0} needs {1}{LOST_A_PACKAGE} {name}. Install {0} again to have it back.",
                     label(cx, &other),
                     packages.join(", ")
                 ));

@@ -1,0 +1,392 @@
+// SPDX-License-Identifier: MIT
+
+use super::MB;
+use crate::model::item::{AppItem, From, IconRef, ItemId, Mine, State, Symbol};
+use crate::model::shelf::{InstalledApp, InstalledPackages, VoidRow};
+use crate::model::system::{SystemRow, Why};
+use crowbar_actions::vendor_apps::recipe::Group::{self, Browsers, Chat, Create, Develop, Services, Work};
+use std::path::Path;
+
+const VOID: &str = "Void";
+
+struct Known {
+    name: &'static str,
+    title: &'static str,
+    line: &'static str,
+    group: Group,
+    from: &'static str,
+    icon: &'static str,
+}
+
+const fn known(
+    name: &'static str,
+    title: &'static str,
+    line: &'static str,
+    group: Group,
+    from: &'static str,
+    icon: &'static str,
+) -> Known {
+    Known {
+        name,
+        title,
+        line,
+        group,
+        from,
+        icon,
+    }
+}
+
+const APPS: [Known; 24] = [
+    known(
+        "blender",
+        "Blender",
+        "3D modelling and animation",
+        Create,
+        VOID,
+        "blender",
+    ),
+    known(
+        "brave-browser",
+        "Brave",
+        "Browser with ads and trackers blocked",
+        Browsers,
+        "Brave",
+        "brave",
+    ),
+    known("chatgpt", "ChatGPT", "OpenAI's assistant", Develop, "OpenAI", "chatgpt"),
+    known(
+        "claude-desktop",
+        "Claude Desktop",
+        "Anthropic's assistant",
+        Develop,
+        "Anthropic",
+        "claude-ai",
+    ),
+    known(
+        "docker",
+        "Docker",
+        "Run software in containers",
+        Develop,
+        VOID,
+        "docker",
+    ),
+    known("firefox", "Firefox", "Mozilla's web browser", Browsers, VOID, "firefox"),
+    known("ghostty", "Ghostty", "Fast terminal", Develop, "pkgforge", "ghostty"),
+    known("gimp", "GIMP", "Photo and image editing", Create, VOID, "gimp"),
+    known(
+        "google-chrome",
+        "Google Chrome",
+        "Google's web browser",
+        Browsers,
+        "Google",
+        "google-chrome",
+    ),
+    known("kdenlive", "Kdenlive", "Video editing", Create, VOID, "si-kdenlive"),
+    known(
+        "libreoffice",
+        "LibreOffice",
+        "Documents, spreadsheets and slides",
+        Work,
+        VOID,
+        "libreoffice",
+    ),
+    known(
+        "microsoft-edge",
+        "Microsoft Edge",
+        "Microsoft's web browser",
+        Browsers,
+        "Microsoft",
+        "microsoft-edge",
+    ),
+    known(
+        "obsidian",
+        "Obsidian",
+        "Notes kept as plain files",
+        Work,
+        "Obsidian",
+        "obsidian",
+    ),
+    known(
+        "ollama",
+        "Ollama",
+        "Run AI models on this machine",
+        Services,
+        "Ollama",
+        "ollama",
+    ),
+    known("signal", "Signal", "Private messages and calls", Chat, VOID, "signal"),
+    known("slack", "Slack", "Team messages and channels", Chat, "Slack", "slack"),
+    known("spotify", "Spotify", "Music and podcasts", Create, "Spotify", "spotify"),
+    known(
+        "syncthing",
+        "Syncthing",
+        "Keep folders in sync between machines",
+        Services,
+        VOID,
+        "syncthing",
+    ),
+    known(
+        "tailscale",
+        "Tailscale",
+        "Reach your own machines from anywhere",
+        Services,
+        VOID,
+        "tailscale",
+    ),
+    known(
+        "telegram",
+        "Telegram",
+        "Fast messages across devices",
+        Chat,
+        VOID,
+        "telegram",
+    ),
+    known(
+        "vscode",
+        "Visual Studio Code",
+        "Microsoft's code editor",
+        Develop,
+        "Microsoft",
+        "vscode",
+    ),
+    known(
+        "vivaldi",
+        "Vivaldi",
+        "Browser with a lot to customize",
+        Browsers,
+        VOID,
+        "vivaldi",
+    ),
+    known("zed", "Zed", "Fast code editor", Develop, "Zed", "si-zedindustries"),
+    known(
+        "zen",
+        "Zen",
+        "Firefox-based browser with side tabs",
+        Browsers,
+        "Zen",
+        "zen-browser",
+    ),
+];
+
+const PLATED: [&str; 6] = ["chatgpt", "kdenlive", "ollama", "tailscale", "zed", "zen"];
+
+const IN_VOID: [(&str, &str); 1] = [("signal", "Signal-Desktop")];
+
+const INSTALLED: [(&str, &str, u64); 4] = [
+    ("ghostty", "1.3.1", 49 * MB),
+    ("google-chrome", "158.0.8104.71", 470 * MB),
+    ("obsidian", "1.16.1", 135 * MB),
+    ("signal", "8.38.0", 369 * MB),
+];
+
+/// The catalog. Each icon is a file of `icons`, or the symbol where that
+/// folder has none.
+pub fn catalog(icons: &Path) -> Vec<AppItem> {
+    APPS.iter().map(|app| app.item(icons)).collect()
+}
+
+impl Known {
+    fn item(&self, icons: &Path) -> AppItem {
+        let file = ["svg", "png"]
+            .iter()
+            .flat_map(|kind| [self.icon, self.name].map(|name| icons.join(format!("{name}.{kind}"))))
+            .find(|file| file.is_file());
+        let is_there = INSTALLED.iter().any(|(name, ..)| *name == self.name);
+        AppItem {
+            id: ItemId::App(self.name.into()),
+            name: self.title.into(),
+            line: self.line.into(),
+            from: if self.from == VOID {
+                From::Void
+            } else {
+                From::Maker(self.from.into())
+            },
+            group: Some(self.group),
+            words: Vec::new(),
+            icon: file.map_or(IconRef::Symbol(Symbol::App), |path| IconRef::File {
+                path,
+                plate: PLATED.contains(&self.name),
+            }),
+            mine: Mine::No,
+            state: if is_there {
+                State::Installed
+            } else {
+                State::NotInstalled
+            },
+            needed_by: Vec::new(),
+            version: None,
+            bytes: None,
+            opens: is_there.then(|| format!("{}.desktop", self.name)),
+            revision: Some("0".repeat(64)),
+            packages: IN_VOID
+                .iter()
+                .filter(|(app, _)| *app == self.name)
+                .map(|(_, package)| (*package).into())
+                .collect(),
+        }
+    }
+}
+
+/// `LocalSend`, from a recipe of the person's own.
+pub fn own_recipe() -> AppItem {
+    AppItem {
+        id: ItemId::App("localsend".into()),
+        name: "LocalSend".into(),
+        line: "Send files to nearby devices".into(),
+        from: From::Place("github.com/localsend/localsend".into()),
+        group: None,
+        words: Vec::new(),
+        icon: IconRef::Symbol(Symbol::App),
+        mine: Mine::Own {
+            replaces_shipped: false,
+        },
+        state: State::NotInstalled,
+        needed_by: Vec::new(),
+        version: None,
+        bytes: None,
+        opens: None,
+        revision: Some("1".repeat(64)),
+        packages: Vec::new(),
+    }
+}
+
+pub fn installed() -> Vec<InstalledApp> {
+    INSTALLED
+        .iter()
+        .map(|(name, version, bytes)| InstalledApp {
+            name: (*name).into(),
+            version: Some((*version).into()),
+            bytes: Some(*bytes),
+        })
+        .collect()
+}
+
+const PACKAGES: [(&str, &str, Why); 18] = [
+    (
+        "acl-2.4.0_1",
+        "Access Control List filesystem support",
+        Why::NeededByOthers,
+    ),
+    (
+        "alsa-lib-1.2.16.1_1",
+        "Advanced Linux Sound Architecture (ALSA) library",
+        Why::NeededByOthers,
+    ),
+    (
+        "atk-2.56.5_1",
+        "Set of interfaces for accessibility",
+        Why::NeededByOthers,
+    ),
+    (
+        "attr-2.6.0_1",
+        "Extended attribute support library for ACL support",
+        Why::NeededByOthers,
+    ),
+    ("btrfs-progs-7.3_1", "Btrfs filesystem utilities", Why::PartOfCrowbar),
+    ("chromium-159.0.8154.58_1", "Web browser", Why::PartOfCrowbar),
+    ("git-2.56.1_1", "Git Tree History Storage Tool", Why::PartOfCrowbar),
+    ("htop-3.4.1_1", "Interactive process viewer", Why::PartOfCrowbar),
+    ("krita-6.0.5.1_1", "Painting and image editing program", Why::Added),
+    (
+        "LuaJIT-2.1.1785192264_1",
+        "Just-In-Time Compiler for Lua",
+        Why::NeededByOthers,
+    ),
+    (
+        "mesa-26.2.8_2",
+        "Open source implementation of OpenGL and Vulkan",
+        Why::NeededByOthers,
+    ),
+    (
+        "mpv-0.42.0_3",
+        "Video player based on MPlayer/mplayer2",
+        Why::PartOfCrowbar,
+    ),
+    ("nvidia-620.85.02_1", "NVIDIA drivers for linux", Why::PartOfCrowbar),
+    ("openssh-10.6p2_1", "OpenSSH client and server", Why::PartOfCrowbar),
+    (
+        "pipewire-1.6.12_2",
+        "Server and user space API for multimedia pipelines",
+        Why::PartOfCrowbar,
+    ),
+    (
+        "python3-3.14.10_1",
+        "Python programming language (3.14 series)",
+        Why::PartOfCrowbar,
+    ),
+    (
+        "SDL2-2.32.10_1",
+        "Simple DirectMedia Layer (version 2)",
+        Why::NeededByOthers,
+    ),
+    (
+        "Signal-Desktop-8.39.1_1",
+        "Signal Private Messenger for Linux",
+        Why::Added,
+    ),
+];
+
+const ONLY_IN_VOID: [(&str, &str); 6] = [
+    ("inkscape-1.4.3_10", "Vector-based drawing program"),
+    ("ncspot-1.5.0_1", "Terminal Spotify client"),
+    ("notion-4.0.4_1", "Tabbed, tiling window manager"),
+    ("spotifyd-0.4.2_1", "Spotify daemon"),
+    ("spotify-player-0.25.2_1", "Spotify player for the terminal"),
+    ("todoist-0.25.0_1", "Todoist CLI Client"),
+];
+
+const HOW_MANY_INSTALLED: usize = 605;
+const HOW_MANY_IN_VOID: usize = 14_917;
+
+fn filler(from: usize, to: usize) -> impl Iterator<Item = String> {
+    (from..to).map(|at| format!("zz-library-{at:05}"))
+}
+
+fn split(package: &str) -> (String, &str) {
+    let (name, version) = package.rsplit_once('-').unwrap_or((package, ""));
+    (name.into(), version)
+}
+
+/// The installed packages, with made-up ones after the drawn ones up to the
+/// number in the pictures.
+pub fn packages() -> InstalledPackages {
+    let row = |name: String, version: &str, line: &str, why| SystemRow {
+        name,
+        version: version.into(),
+        line: line.into(),
+        why,
+        needed_by: match why {
+            Why::NeededByOthers => vec!["mpv".into()],
+            _ => Vec::new(),
+        },
+        unfinished: None,
+        bytes: Some(3 * MB),
+    };
+    let drawn = PACKAGES.iter().map(|(package, line, why)| {
+        let (name, version) = split(package);
+        row(name, version, line, *why)
+    });
+    let rest = filler(PACKAGES.len(), HOW_MANY_INSTALLED)
+        .map(|name| row(name, "1.0_1", "Shared library", Why::NeededByOthers));
+    InstalledPackages {
+        rows: drawn.chain(rest).collect(),
+        apps: Vec::new(),
+    }
+}
+
+/// Void's index, filled up in the same way.
+pub fn void() -> Vec<VoidRow> {
+    let row = |name: String, version: &str, line: &str| VoidRow::new(name, version.into(), line.into());
+    let there = PACKAGES.iter().map(|(package, line, _)| (*package, *line));
+    let mut drawn: Vec<_> = there
+        .chain(ONLY_IN_VOID)
+        .map(|(package, line)| {
+            let (name, version) = split(package);
+            row(name, version, line)
+        })
+        .collect();
+    drawn.sort_by_key(|row| row.name.to_lowercase());
+    let made_up = filler(drawn.len(), HOW_MANY_IN_VOID).map(|name| row(name, "1.0_1", "Shared library"));
+    drawn.extend(made_up);
+    drawn
+}

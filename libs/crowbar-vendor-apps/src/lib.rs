@@ -38,15 +38,19 @@ mod website;
 use crowbar_actions::error::ActionError;
 use crowbar_actions::job::{OnProgress, text_alone};
 use crowbar_actions::root_helper;
+use crowbar_actions::vendor_apps::catalog::{self, CatalogApp, CatalogWatcher};
 use crowbar_actions::vendor_apps::{
     PlannedUpdates, VendorAppCheckResult, VendorAppDetails, VendorAppDiscardResult, VendorAppInstallResult,
-    VendorAppList, VendorAppRemoveResult, VendorAppSaveArgs, VendorAppSaveResult, VendorAppUpdateResult,
-    VendorAppsAddWebsiteArgs, VendorAppsInstallArgs, VendorAppsPort, VendorAppsRemoveArgs, VendorAppsShowArgs,
+    VendorAppList, VendorAppRemoveResult, VendorAppSaveArgs, VendorAppSaveResult, VendorAppSummary,
+    VendorAppUpdateResult, VendorAppsAddWebsiteArgs, VendorAppsInstallArgs, VendorAppsPort, VendorAppsRemoveArgs,
+    VendorAppsShowArgs,
 };
+use crowbar_actions::watch::WatchHandle;
 use crowbar_ipc::root_helper::OutputStream;
 use install::Context;
 use output::Output;
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::path::Path;
 
 /// The engine in this process, as the `vendor-apps` actions reach it.
@@ -130,6 +134,50 @@ impl VendorAppsPort for Engine {
     fn plan_updates(&self, on: OnProgress<'_>) -> Result<Box<dyn PlannedUpdates + '_>, ActionError> {
         Ok(Box::new(install::plan_updates(Context::from_env()?, on)?))
     }
+}
+
+/// The catalog as it is on this machine.
+#[derive(Default)]
+pub struct Catalog {
+    /// Every app the recipes describe, and whether it is there.
+    pub apps: Vec<CatalogApp>,
+    /// The installed apps whose recipe is gone or refused, without versions.
+    pub with_no_recipe: Vec<VendorAppSummary>,
+    /// A line for each recipe that is refused.
+    pub warnings: Vec<String>,
+}
+
+/// Reads the catalog from files alone, so it is far faster than [`list`],
+/// which asks each installed app for its version.
+pub fn catalog() -> Result<Catalog, ActionError> {
+    let cx = Context::from_env()?;
+    let (apps, warnings) = catalog::read(&cx.places, &cx.home.machine());
+    Ok(Catalog {
+        with_no_recipe: install::installed_with_no_recipe(&cx, &apps),
+        apps,
+        warnings,
+    })
+}
+
+/// Calls `on_change` on a thread of its own each time [`catalog`] may read
+/// otherwise, until it answers false or the handle is dropped.
+pub fn watch_catalog(on_change: impl FnMut() -> bool + Send + 'static) -> Result<WatchHandle, ActionError> {
+    let cx = Context::from_env()?;
+    CatalogWatcher::new(&cx.places, &cx.home.machine())
+        .map_err(|e| ActionError::io(format!("Could not follow the catalog: {e}")))?
+        .spawn(on_change)
+}
+
+/// The room an installed app takes in the home: its folder and what its
+/// install step made. It reads every folder of the app's.
+pub fn size(name: &str) -> Option<u64> {
+    install::size(&Context::from_env().ok()?, name)
+}
+
+/// The Void packages that installed apps need, each with the apps that need
+/// it.
+pub fn packages_in_use() -> Result<BTreeMap<String, Vec<String>>, ActionError> {
+    Ok(install::packages_in_use(&Context::from_env()?))
 }
 
 /// Lists all known vendor-app recipes and which are installed, with versions.
@@ -218,51 +266,6 @@ pub fn install_confirmed(
         revision: Some(revision.to_string()),
     };
     Engine.install(&root_helper::default_socket_path(), &args, &text_alone(on_output))
-}
-
-/// Installs a vendor app by recipe name through the root helper at
-/// `root_helper_socket`, streaming live output to `on_output`.
-pub fn install_at(
-    root_helper_socket: &Path,
-    name: &str,
-    on_output: impl FnMut(OutputStream, &str) + Send,
-) -> Result<VendorAppInstallResult, ActionError> {
-    let args = VendorAppsInstallArgs {
-        name: name.to_string(),
-        revision: None,
-    };
-    Engine.install(root_helper_socket, &args, &text_alone(on_output))
-}
-
-/// Removes an installed vendor app through the root helper at
-/// `root_helper_socket`, keeping its settings and data, and streaming live
-/// output to `on_output`.
-pub fn remove_at(
-    root_helper_socket: &Path,
-    name: &str,
-    on_output: impl FnMut(OutputStream, &str) + Send,
-) -> Result<VendorAppRemoveResult, ActionError> {
-    let args = VendorAppsRemoveArgs {
-        name: name.to_string(),
-        trash: false,
-    };
-    Engine.remove(root_helper_socket, &args, &text_alone(on_output))
-}
-
-/// Updates installed vendor apps (or the named subset) through the root
-/// helper at `root_helper_socket`, streaming live output to `on_output`.
-pub fn update_at(
-    root_helper_socket: &Path,
-    names: &[String],
-    on_output: impl FnMut(OutputStream, &str) + Send,
-) -> Result<VendorAppUpdateResult, ActionError> {
-    Engine.update(root_helper_socket, names, &text_alone(on_output))
-}
-
-/// Looks up the latest release of installed vendor apps (or the named
-/// subset) as [`update_at`] does, and installs nothing.
-pub fn check(names: &[String]) -> Result<VendorAppCheckResult, ActionError> {
-    Engine.check(names)
 }
 
 /// Whether this process is the system's root: user ID 0, which is 0 outside

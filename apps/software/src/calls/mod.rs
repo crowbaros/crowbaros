@@ -1,0 +1,181 @@
+// SPDX-License-Identifier: MIT
+//! What the window asks of the machine. [`Machine`] is the port, and
+//! [`ThisMachine`] carries it out through CrowbarOS's actions.
+
+mod catalog;
+mod database;
+pub mod icons;
+mod jobs;
+mod packages;
+
+use crate::model::item::ItemId;
+use crate::model::job::said;
+use crate::model::page::Details;
+use crate::model::shelf::{Part, Reading};
+use crowbar_actions::apps::{self, AppsStartArgs};
+use crowbar_actions::error::ActionError;
+use crowbar_actions::job::JobRequest;
+use crowbar_actions::network::{WayOutWatcher, has_a_way_out};
+use crowbar_actions::vendor_apps::recipe::check_name;
+use crowbar_actions::vendor_apps::{VendorAppDetails, VendorAppsPort, VendorAppsShowArgs};
+use crowbar_actions::watch::WatchHandle;
+use crowbar_vendor_apps::Engine;
+use std::sync::Arc;
+
+/// An answer, or why there is none in words for the person.
+pub type Said<T> = Result<T, String>;
+
+/// Tells the window that a part changed. It answers false once the window is
+/// gone.
+pub type Tell = Arc<dyn Fn(Part) -> bool + Send + Sync>;
+
+/// Every call may take a while, so none is made on the thread that draws but
+/// [`Machine::read`] of [`Part::Catalog`].
+pub trait Machine: Send + Sync {
+    fn read(&self, part: Part) -> Reading;
+
+    /// Calls `tell` for each part that changes, for as long as the answer is
+    /// kept.
+    fn watch(&self, tell: Tell) -> Watching;
+
+    /// What a page says of an app or a package. With `release` its latest
+    /// release is looked up too, which reads the network.
+    fn show(&self, id: &ItemId, release: bool) -> Said<Details>;
+
+    /// What brought the launcher entry of this ID, or `None` for one that no
+    /// app and no package did. Whether that can be removed, the question says.
+    fn owner_of(&self, entry: &str) -> Said<Option<ItemId>>;
+
+    /// Begins a job, which goes on when the window closes.
+    fn start(&self, request: &JobRequest) -> Said<()>;
+
+    fn cancel(&self, job: &str) -> Said<()>;
+
+    /// Notes that the person has moved on from a job's result.
+    fn seen(&self, job: &str) -> Said<()>;
+
+    /// Starts the app that has the launcher entry of this ID.
+    fn open(&self, entry: &str) -> Said<()>;
+
+    fn discard(&self, app: &str) -> Said<()>;
+}
+
+/// The watches [`Machine::watch`] began. They end with it.
+#[derive(Default)]
+pub struct Watching {
+    _watches: Vec<WatchHandle>,
+}
+
+pub struct ThisMachine;
+
+fn in_words(error: &ActionError, instead: &str) -> String {
+    let words = said(&error.message, instead);
+    if words != error.message {
+        eprintln!("crowbaros-software: {error}");
+    }
+    words
+}
+
+fn cannot_look_up(error: ActionError) -> String {
+    in_words(&error, "It can't be looked up right now.")
+}
+
+fn without_addresses(mut app: VendorAppDetails) -> VendorAppDetails {
+    let hidden = |why: String, instead: &str| in_words(&ActionError::unavailable(why), instead);
+    app.latest_error = app
+        .latest_error
+        .map(|why| hidden(why, "Its latest release can't be looked up right now."));
+    app.recipe_error = app.recipe_error.map(|why| hidden(why, "Its recipe is refused."));
+    app
+}
+
+fn watch_all(tell: &Tell) -> Vec<Result<WatchHandle, ActionError>> {
+    let (of_apps, of_packages, of_network) = (tell.clone(), tell.clone(), tell.clone());
+    let mut watches = vec![
+        crowbar_vendor_apps::watch_catalog(move || of_apps(Part::Catalog) && of_apps(Part::Installed)),
+        packages::watch(move || of_packages(Part::Packages) && of_packages(Part::Catalog)),
+        WayOutWatcher::spawn(move |_| of_network(Part::Network)),
+    ];
+    match jobs::watch(tell) {
+        Ok(of_jobs) => watches.extend(of_jobs.map(Ok)),
+        Err(error) => watches.push(Err(error)),
+    }
+    watches
+}
+
+impl Machine for ThisMachine {
+    fn read(&self, part: Part) -> Reading {
+        match part {
+            Part::Catalog => catalog::read(),
+            Part::Installed => Reading::Installed(catalog::installed().into()),
+            Part::Packages => Reading::Packages(packages::installed().into()),
+            Part::Void => Reading::Void(packages::all_of_void().into()),
+            Part::Updates => Reading::Updates(jobs::ready()),
+            Part::Job => jobs::read(),
+            Part::Network => Reading::Network {
+                online: has_a_way_out(),
+            },
+        }
+    }
+
+    fn watch(&self, tell: Tell) -> Watching {
+        let watches = watch_all(&tell)
+            .into_iter()
+            .filter_map(|watch| watch.inspect_err(|error| eprintln!("crowbaros-software: {error}")).ok());
+        Watching {
+            _watches: watches.collect(),
+        }
+    }
+
+    fn show(&self, id: &ItemId, release: bool) -> Said<Details> {
+        match id {
+            ItemId::App(name) => {
+                let args = VendorAppsShowArgs {
+                    name: name.clone(),
+                    release,
+                };
+                Engine
+                    .show(&args)
+                    .map(|app| Details::App(Box::new(without_addresses(app))))
+                    .map_err(cannot_look_up)
+            }
+            ItemId::Package(name) => packages::show(name, release).map(|package| Details::Package(Box::new(package))),
+        }
+    }
+
+    fn owner_of(&self, entry: &str) -> Said<Option<ItemId>> {
+        let app = entry.strip_suffix(".desktop").unwrap_or(entry);
+        if check_name(app).is_ok() && Engine.is_installed(app) {
+            return Ok(Some(ItemId::App(app.into())));
+        }
+        packages::owner_of_entry(entry)
+    }
+
+    fn start(&self, request: &JobRequest) -> Said<()> {
+        jobs::start(request)
+    }
+
+    fn cancel(&self, job: &str) -> Said<()> {
+        jobs::cancel(job)
+    }
+
+    fn seen(&self, job: &str) -> Said<()> {
+        jobs::seen(job)
+    }
+
+    fn open(&self, entry: &str) -> Said<()> {
+        let args = AppsStartArgs {
+            id: entry.into(),
+            files: Vec::new(),
+            link: None,
+            start_for: None,
+        };
+        let opened = apps::start(&args).map(drop);
+        opened.map_err(|error| in_words(&error, "It couldn't be opened."))
+    }
+
+    fn discard(&self, app: &str) -> Said<()> {
+        let discarded = Engine.discard(app).map(drop);
+        discarded.map_err(|error| in_words(&error, "Its recipe couldn't be discarded."))
+    }
+}

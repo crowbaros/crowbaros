@@ -573,11 +573,6 @@ const OUTSIDE_NAMES_STILL_SPELLED: &[(&str, &str)] = &[];
 /// an entry whose function starts nothing so must leave the list.
 const PROGRAMS_NAMED_AS_THEY_RUN: &[(&str, &str, &str)] = &[
     (
-        "apps/software/src/transactions.rs",
-        "preview",
-        "the program of the dry run `crowbar_actions::software` builds",
-    ),
-    (
         "base/helpers/src/root_helper/exec.rs",
         "run_root_act_within",
         "the program of the root act it runs: one `acts.rs` names by its path, or the one an explicit command names",
