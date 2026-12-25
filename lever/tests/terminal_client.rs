@@ -3009,6 +3009,9 @@ fn ctrl_c_while_a_tasks_copy_is_made_gives_no_task_and_leaves_no_copy() {
     wait_for("the copy to begin", || gives.copies() > 0);
     waits.signal(libc::SIGINT);
     assert_eq!(waits.ended(), 130);
+    assert_eq!(gives.children(), 0);
+    fs::remove_file(&held).unwrap();
+    wait_for("the copy to go", || gives.copies() == 0);
     let said = waits.err.lock().unwrap().clone();
     assert!(
         said.ends_with(&format!(
@@ -3018,7 +3021,6 @@ fn ctrl_c_while_a_tasks_copy_is_made_gives_no_task_and_leaves_no_copy() {
         "{said}"
     );
     assert_eq!(waits.out.lock().unwrap().as_str(), "");
-    wait_for("the copy to go", || gives.copies() == 0);
     assert_eq!(gives.children(), 0);
     assert_eq!(gives.tasks(), "No tasks for this thread.\n");
     let project = gives.project.clone();
@@ -3026,7 +3028,6 @@ fn ctrl_c_while_a_tasks_copy_is_made_gives_no_task_and_leaves_no_copy() {
     assert_eq!(kept["copies"], json!([]), "{kept}");
     assert_eq!(fs::read_to_string(gives.book.join("text")).unwrap(), "current");
 
-    fs::remove_file(&held).unwrap();
     let again = Ran::of(run(gives.delegate(&options), ""));
     assert_eq!(again.status, 0, "{again:?}");
     assert_eq!((gives.children(), gives.copies()), (1, 1));

@@ -193,17 +193,15 @@ pub(crate) fn writes_in_a_shared_folder(task: &TaskSummary) -> bool {
 }
 
 fn changed_only_its_copy(task: &TaskSummary) -> bool {
-    let Some(changes) = task.changes.as_deref() else {
-        return false;
-    };
+    let own = task.changes.iter();
+    let own = own.flat_map(|changes| changes.reported.iter().chain(&changes.unattributed));
     let shared = task.overlaps.iter();
     let shared = shared.filter(|overlap| overlap.evidence != OverlapEvidence::Expected);
-    let mut files = changes.reported.iter().chain(&changes.unattributed);
-    let outside = files.any(|file| file.starts_with('/'))
-        || shared
-            .flat_map(|overlap| &overlap.files)
-            .any(|file| file.starts_with('/'));
-    !task.state.is_active() && !outside && task.copy.as_ref().is_some_and(|copy| copy.made.is_some())
+    let mut changed = own.chain(shared.flat_map(|overlap| &overlap.files)).peekable();
+    !task.state.is_active()
+        && task.copy.as_ref().is_some_and(|copy| copy.made.is_some())
+        && changed.peek().is_some()
+        && changed.all(|file| !file.starts_with('/'))
 }
 
 pub(crate) fn task_line(task: &TaskSummary, group_status: Option<RecoveryState>) -> String {
@@ -1608,10 +1606,19 @@ mod tests {
         }
         assert!(!line(&row(json!({"state":"done","copy":made}))).contains(elsewhere));
         let changes = json!({"reported":["src/a.rs"],"reported_count":1});
-        for (evidence, says) in [("reported", false), ("unattributed", false), ("expected", true)] {
-            let overlaps = json!([{"thread":"other","evidence":evidence,"files":["/work/Book/b.rs"],"count":1}]);
+        for (evidence, file, changes, says) in [
+            ("reported", "/work/Book/b.rs", &changes, false),
+            ("unattributed", "/work/Book/b.rs", &changes, false),
+            ("expected", "/work/Book/b.rs", &changes, true),
+            ("reported", "src/b.rs", &Value::Null, true),
+            ("unattributed", "src/b.rs", &Value::Null, true),
+            ("expected", "src/b.rs", &Value::Null, false),
+            ("reported", "/work/Book/b.rs", &Value::Null, false),
+            ("unattributed", "/work/Book/b.rs", &Value::Null, false),
+        ] {
+            let overlaps = json!([{"thread":"other","evidence":evidence,"files":[file],"count":1}]);
             let task = row(json!({"state":"done","copy":made,"changes":changes,"overlaps":overlaps}));
-            assert_eq!(line(&task).contains(elsewhere), says, "{evidence}");
+            assert_eq!(line(&task).contains(elsewhere), says, "{evidence} {file} {changes}");
         }
     }
 
