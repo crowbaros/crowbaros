@@ -2765,6 +2765,273 @@ fn a_terminal_launch_shows_the_copy_it_made_before_it_sends_and_never_falls_back
     );
 }
 
+fn git(root: &Path, args: &[&str]) -> String {
+    let ran = Command::new("git")
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_AUTHOR_NAME", "Test")
+        .env("GIT_AUTHOR_EMAIL", "test@example.org")
+        .env("GIT_COMMITTER_NAME", "Test")
+        .env("GIT_COMMITTER_EMAIL", "test@example.org")
+        .current_dir(root)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        ran.status.success(),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&ran.stderr)
+    );
+    String::from_utf8(ran.stdout).unwrap().trim_end().to_owned()
+}
+
+struct GivesCopies {
+    lab: Lab,
+    person: UnixStream,
+    book: PathBuf,
+    revision: String,
+    project: Value,
+    thread: String,
+}
+
+impl GivesCopies {
+    fn new() -> Self {
+        let mut lab = Lab::empty();
+        let book = lab.directory.join("home/Book");
+        fs::create_dir_all(&book).unwrap();
+        fs::write(book.join("text"), "committed").unwrap();
+        git(&book, &["init", "-b", "main"]);
+        git(&book, &["add", "."]);
+        git(&book, &["commit", "-m", "first"]);
+        let revision = git(&book, &["rev-parse", "HEAD"]);
+        fs::write(book.join("text"), "current").unwrap();
+        fs::write(book.join(".env"), "secret").unwrap();
+        fs::write(book.join("private"), "mine").unwrap();
+        let go = lab.directory.join("go");
+        lab.start_lever(
+            uid(),
+            Some(&json!({
+                "models":[{"id":"writer","name":"Writer","efforts":["high"]}],
+                "default_model":"writer",
+                "modes":true,
+                "turns":[
+                    {"match":"Change it","steps":[{"kind":"await_file","path":go},{"kind":"text","text":"{cwd}"}]},
+                    {"steps":[{"kind":"text","text":"ready"}]}
+                ]
+            })),
+        );
+        let mut person = UnixStream::connect(lab.directory.join("runtime/crowbar-lever/person")).unwrap();
+        write_framed(&mut person, &json!({"version":1}));
+        assert_eq!(read_framed(&mut person)["version"], 1);
+        write_framed(&mut person, &json!({"op":"open-project","path":book}));
+        let project = read_framed(&mut person)["project"].clone();
+        let mut gives = Self {
+            lab,
+            person,
+            book,
+            revision,
+            project,
+            thread: String::new(),
+        };
+        let begun = gives.run(&["--mode", "full-access", "Begin"]);
+        assert_eq!(begun.status, 0, "{begun:?}");
+        gives.thread = only_thread(&gives.lab);
+        for reads in [&["models"][..], &["efforts", "writer"]] {
+            assert_eq!(gives.run(reads).status, 0);
+        }
+        gives
+    }
+
+    fn ask(&mut self, request: Value) -> Value {
+        write_framed(&mut self.person, &request);
+        read_framed(&mut self.person)
+    }
+
+    fn agent(&self, args: &[&str]) -> Command {
+        let mut command = self.lab.agent(args);
+        command.current_dir(&self.book);
+        command
+    }
+
+    fn run(&self, args: &[&str]) -> Ran {
+        Ran::of(run(self.agent(args), ""))
+    }
+
+    fn delegate(&self, options: &[&str]) -> Command {
+        let mut args = vec!["delegate", &self.thread, "1", "--harness", "opencode"];
+        args.extend(["--model", "writer", "--effort", "high"]);
+        args.extend(options);
+        args.push("Change it");
+        self.agent(&args)
+    }
+
+    fn tasks(&self) -> String {
+        let tasks = self.run(&["tasks", &self.thread]);
+        assert_eq!(tasks.status, 0, "{tasks:?}");
+        tasks.out
+    }
+
+    fn copies(&self) -> usize {
+        fs::read_dir(self.lab.state().join("copies")).map_or(0, Iterator::count)
+    }
+
+    fn children(&mut self) -> usize {
+        self.ask(json!({"op":"list"}))["threads"].as_array().unwrap().len() - 1
+    }
+}
+
+#[test]
+fn a_task_from_the_terminal_gets_its_own_copy_and_every_row_says_where_its_child_works() {
+    let mut gives = GivesCopies::new();
+    let book = gives.book.display().to_string();
+    let revision = gives.revision.clone();
+    let preparing = format!("Preparing a copy of {book}. Ctrl-C cancels.\n");
+
+    let options = ["--copy", "current", "--exclude", "private", "--compare-with", &revision];
+    let given = Ran::of(run(gives.delegate(&options), ""));
+    assert_eq!(given.status, 0, "{given:?}");
+    assert!(given.err.ends_with(&preparing), "{given:?}");
+    let lines: Vec<_> = given.out.lines().collect();
+    let [head, place, left @ .., open] = lines.as_slice() else {
+        panic!("{given:?}");
+    };
+    assert!(head.ends_with(" · Full access · own copy"), "{given:?}");
+    let (path, branch) = place.split_once(", branch ").expect(place);
+    assert_eq!(
+        left,
+        [
+            "Left out  1 item with a sensitive name (.env)",
+            "Left out  1 item you left out (private)"
+        ]
+    );
+    let copied = open.rsplit(' ').next().unwrap();
+    let path = Path::new(path);
+    assert_eq!(fs::read_to_string(path.join("text")).unwrap(), "current");
+    assert!(!path.join(".env").exists() && !path.join("private").exists());
+    assert_eq!(git(path, &["branch", "--show-current"]), branch);
+    assert_eq!(git(path, &["rev-parse", "lever-base"]), revision);
+
+    let shares = Ran::of(run(gives.delegate(&["--copy", "none"]), ""));
+    assert_eq!(shares.status, 0, "{shares:?}");
+    assert!(!shares.err.contains("Preparing"), "{shares:?}");
+    assert!(!shares.out.contains("copy"), "{shares:?}");
+    let shared = shares.out.trim_end().rsplit(' ').next().unwrap();
+
+    let row = |tasks: &str, child: &str| {
+        let (_, after) = tasks.split_once(&format!("{child} turn 1")).expect(tasks);
+        let mut lines = after.lines();
+        let first = lines.next().unwrap_or_default();
+        let below = lines.take_while(|line| line.starts_with("    "));
+        std::iter::once(first)
+            .chain(below)
+            .map(|line| format!("{line}\n"))
+            .collect::<String>()
+    };
+    let working = gives.tasks();
+    let place = format!(" · Full access · own copy\n    {}, branch {branch}\n", path.display());
+    assert!(row(&working, copied).starts_with(&place), "{working}");
+    assert!(
+        row(&working, shared).starts_with(" · Full access · project folder\n"),
+        "{working}"
+    );
+
+    fs::write(path.join("made"), "new").unwrap();
+    fs::write(gives.lab.directory.join("go"), "").unwrap();
+    wait_for("both children to end", || {
+        gives.tasks().matches(" · done · ").count() == 2
+    });
+    let ended = gives.tasks();
+    assert!(
+        row(&ended, copied).contains("made changed while this thread worked. Lever can’t tell who changed it.\n    Its changes are in its own copy, not in the project.\n"),
+        "{ended}"
+    );
+    assert!(!row(&ended, shared).contains("copy"), "{ended}");
+    assert_eq!(ended.matches("Its changes are in").count(), 1, "{ended}");
+    let resumed = gives.ask(json!({"op":"resume","thread":copied}));
+    assert_eq!(resumed["turns"][0]["answer"], json!(path));
+    assert!(!gives.book.join("made").exists());
+
+    let within = |args: &[&str]| {
+        let mut args = args.to_vec();
+        args.push("Change it");
+        let mut command = gives.lab.agent(&args);
+        command.current_dir(path);
+        Ran::of(run(command, ""))
+    };
+    let nested = within(&[
+        "delegate",
+        copied,
+        "1",
+        "--harness",
+        "opencode",
+        "--model",
+        "writer",
+        "--effort",
+        "high",
+    ]);
+    assert_eq!(nested.status, 0, "{nested:?}");
+    let nested = gives.run(&["tasks", copied]);
+    assert!(nested.out.contains(" · Full access · parent’s copy\n"), "{nested:?}");
+}
+
+#[test]
+fn a_copy_that_cannot_be_made_gives_no_task_and_names_the_ways_on() {
+    let mut gives = GivesCopies::new();
+    let refused = Ran::of(run(
+        gives.delegate(&["--copy", "commit=0123456789abcdef0123456789abcdef01234567"]),
+        "",
+    ));
+    assert_eq!((refused.status, refused.out.as_str()), (1, ""), "{refused:?}");
+    let (_, why) = refused
+        .err
+        .split_once("A copy could not be made. ")
+        .expect(&refused.err);
+    assert!(
+        why.ends_with(
+            " Nothing was sent.\nTo leave part of a large folder out of the copy, use --exclude PATH.\nTo share the thread’s folder instead, use --copy none.\n"
+        ),
+        "{refused:?}"
+    );
+    assert_eq!((gives.children(), gives.copies()), (0, 0));
+    assert_eq!(gives.tasks(), "No tasks for this thread.\n");
+}
+
+#[test]
+fn ctrl_c_while_a_tasks_copy_is_made_gives_no_task_and_leaves_no_copy() {
+    let mut gives = GivesCopies::new();
+    let held = gives.book.join(".git/index.lock");
+    fs::write(&held, "").unwrap();
+    let options = ["--copy", "current", "--key", "once"];
+    let mut waits = Running::start(gives.delegate(&options));
+    waits.wait_for_err("Ctrl-C cancels.");
+    wait_for("the copy to begin", || gives.copies() > 0);
+    waits.signal(libc::SIGINT);
+    assert_eq!(waits.ended(), 130);
+    let said = waits.err.lock().unwrap().clone();
+    assert!(
+        said.ends_with(&format!(
+            "Cancelled. If the task had already begun, crowbar-agent tasks {} shows it.\n",
+            gives.thread
+        )),
+        "{said}"
+    );
+    assert_eq!(waits.out.lock().unwrap().as_str(), "");
+    wait_for("the copy to go", || gives.copies() == 0);
+    assert_eq!(gives.children(), 0);
+    assert_eq!(gives.tasks(), "No tasks for this thread.\n");
+    let project = gives.project.clone();
+    let kept = gives.ask(json!({"op":"project-copies","project":project}));
+    assert_eq!(kept["copies"], json!([]), "{kept}");
+    assert_eq!(fs::read_to_string(gives.book.join("text")).unwrap(), "current");
+
+    fs::remove_file(&held).unwrap();
+    let again = Ran::of(run(gives.delegate(&options), ""));
+    assert_eq!(again.status, 0, "{again:?}");
+    assert_eq!((gives.children(), gives.copies()), (1, 1));
+}
+
 #[test]
 fn a_folder_named_in_a_terminal_keeps_the_projects_start_and_a_copy_outlives_the_primary_folder() {
     let mut lab = Lab::empty();
