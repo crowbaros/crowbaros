@@ -2,8 +2,8 @@
 use super::*;
 use crate::agent::types::ThreadSummary;
 use crowbar_protocol::lever::{
-    DelegateAccess, PendingRequest, RequestLink, TaskChild, TaskDelegates, TaskParent, TaskPrerequisite, TaskState,
-    TaskSummary,
+    DelegateAccess, PendingRequest, RecoveryState, RequestLink, StartNeed, TaskChanges, TaskChild, TaskDelegates,
+    TaskParent, TaskPrerequisite, TaskRecovery, TaskReport, TaskState, TaskSummary,
 };
 
 const FOLDER: &str = "/home/crowbar/checkouts/tide";
@@ -47,6 +47,7 @@ impl Given {
         row.turns = 1;
         row.mode = Some("full-access".into());
         row.parent = Some(Box::new(self.link()));
+        row.waiting |= self.stands == "interrupted";
         if self.stands == "waiting" {
             row.pending.push(PendingRequest {
                 link: RequestLink {
@@ -85,6 +86,7 @@ impl Given {
             state: match self.stands {
                 "ended" => TaskState::Done,
                 "after" => TaskState::Starting,
+                "interrupted" => TaskState::Interrupted,
                 _ => TaskState::Working,
             },
             instance: "opencode".into(),
@@ -95,11 +97,12 @@ impl Given {
                 turn: 1,
             }),
             started: unix_now() - self.ago,
-            ended: (self.stands == "ended").then(|| unix_now() - 41),
-            error: None,
+            ended: matches!(self.stands, "ended" | "interrupted").then(|| unix_now() - 41),
+            error: (self.stands == "interrupted")
+                .then(|| "The task was interrupted. Check the child thread for saved work before continuing.".into()),
             activity: self.activity.map(str::to_owned),
             progress_turn: None,
-            prompt_may_have_been_sent: None,
+            prompt_may_have_been_sent: (self.stands == "interrupted").then_some(true),
             excerpt: (self.stands == "ended").then(|| "A crash leaves the next attempt without its count.".into()),
             at: None,
             seq: None,
@@ -211,6 +214,48 @@ fn in_order() -> Vec<Given> {
     given
 }
 
+fn broken_off() -> Vec<Given> {
+    let mut given = in_order();
+    given[0].stands = "interrupted";
+    given[0].delegates = None;
+    given[4].stands = "ended";
+    given[4].activity = None;
+    given
+}
+
+fn on_hold(opened: &mut ResumedThread) {
+    let own = opened.thread == "restart";
+    let work = &mut opened.turns[0];
+    if own {
+        work.state = TurnState::Interrupted;
+    }
+    for task in &mut work.tasks {
+        let held = own || task.state == TaskState::Interrupted;
+        let state = if held {
+            RecoveryState::Held
+        } else {
+            RecoveryState::Returning
+        };
+        task.recovery = Some(TaskRecovery { revision: 1, state });
+        if !own {
+            task.report = TaskReport::Each;
+        }
+        if task.id == "worker" {
+            task.changes = Some(Box::new(TaskChanges {
+                reported: vec!["tests/test_worker_crash.py".into()],
+                reported_count: 1,
+                ..Default::default()
+            }));
+        }
+        if task.state == TaskState::Starting {
+            task.needs = Some(StartNeed::Decision);
+            for before in &mut task.after {
+                before.state = TaskState::Done;
+            }
+        }
+    }
+}
+
 fn opened(thread: &str, given: &[Given]) -> ResumedThread {
     let (title, message, answer, state, ago) = match thread {
         "top" => (
@@ -255,14 +300,21 @@ fn opened(thread: &str, given: &[Given]) -> ResumedThread {
 pub(super) fn scene(name: &str) -> Option<Scene> {
     let (front, parent) = match name {
         "delegates-nested" | "delegates-nested-list" => ("top", None),
-        "delegate-waiting" | "delegate-order" => ("restart", Some("top")),
+        "delegate-waiting" | "delegate-order" | "delegate-order-held" => ("restart", Some("top")),
         "delegate-grandchild" => ("store", Some("restart")),
         _ => return None,
     };
-    let given = if name == "delegate-order" {
-        in_order()
-    } else {
-        given().into()
+    let given = match name {
+        "delegate-order" => in_order(),
+        "delegate-order-held" => broken_off(),
+        _ => given().into(),
+    };
+    let opened = |thread| {
+        let mut opened = opened(thread, &given);
+        if name == "delegate-order-held" {
+            on_hold(&mut opened);
+        }
+        opened
     };
     let mut threads = vec![summary("top", "Fix the retry limit", FOLDER, "done", 308, 0)];
     threads.extend(given.iter().filter(|child| child.stands != "after").map(Given::listed));
@@ -274,10 +326,10 @@ pub(super) fn scene(name: &str) -> Option<Scene> {
         9250,
         0,
     ));
-    let mut events = vec![connected(Some(opened(front, &given)))];
+    let mut events = vec![connected(Some(opened(front)))];
     events.extend(parent.map(|parent| AgentEvent::TaskParent {
         thread: front.into(),
-        parent: Some(Box::new(opened(parent, &given))),
+        parent: Some(Box::new(opened(parent))),
     }));
     events.extend([
         home(),

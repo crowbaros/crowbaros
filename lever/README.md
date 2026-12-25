@@ -3997,7 +3997,9 @@ ends the tasks that still wait in it.
 The [checks of an order](tests/in_process/service_in_process/thread_actions/work/order.rs)
 use a harness in the test. The [ordered groups](tests/suite/codex/groups/order.rs)
 run Lever and a scripted Codex app server as programs, also over a restart. One
-of them runs the real Codex CLI.
+of them runs the real Codex CLI. The [branches](tests/suite/codex/nested.rs) do
+the same for an order that a delegate gave, and [real programs](../docs/development/lever-nested-delegates-2026-12-25.md#an-order-under-a-delegate)
+have run one too.
 
 #### Access of a delegate
 

@@ -79,7 +79,7 @@ pub(crate) use dock::run_dock;
 use dock::{DOCK_SCENES, dock_apps, dock_options, dock_snapshot};
 pub(crate) use record::run_record;
 
-pub(crate) const SCENES: [&str; 162] = [
+pub(crate) const SCENES: [&str; 163] = [
     "thread",
     "thread-more",
     "generated-image",
@@ -197,6 +197,7 @@ pub(crate) const SCENES: [&str; 162] = [
     "delegates-nested-list",
     "delegate-waiting",
     "delegate-order",
+    "delegate-order-held",
     "delegate-grandchild",
     "subagents",
     "subagents-open",
@@ -1066,6 +1067,18 @@ mod tests {
                             .map(crowbar_protocol::lever::TaskSummary::waits_to_start)
                             .collect::<Vec<_>>(),
                         [false, false, true]
+                    );
+                }
+                "delegate-order-held" => {
+                    let snapshot = controller.render_snapshot();
+                    let above = &snapshot.parent_state.as_ref().unwrap().turns()[0].tasks;
+                    assert_eq!(above[0].state, crowbar_protocol::lever::TaskState::Interrupted);
+                    let tasks = &state.turns()[0].tasks;
+                    let close = crowbar_protocol::lever::RecoveryAction::ReturnResults {};
+                    assert!(close.request("restart", tasks).is_some());
+                    assert_eq!(
+                        tasks[2].wait_status().as_deref(),
+                        Some("Ready to start. Decide about this thread’s unfinished task or this group to go on.")
                     );
                 }
                 "delegate-waiting" | "delegate-grandchild" => {

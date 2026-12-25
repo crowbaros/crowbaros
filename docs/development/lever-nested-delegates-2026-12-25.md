@@ -47,9 +47,9 @@ Its guide says that it can't give work on.
 
 | Program | Versions | Passed on each |
 | --- | --- | --- |
-| Codex | 0.177.0, 0.180.0 | 26 of 26 tests |
-| OpenCode | 2.4.5, 2.6.7 | 6 of 6 |
-| Claude Code | 2.1.354 | 8 of 8 |
+| Codex | 0.177.0, 0.180.0 | 27 of 27 tests |
+| OpenCode | 2.4.5, 2.6.7 | 7 of 7 |
+| Claude Code | 2.1.354 | 9 of 9 |
 
 The [suite](../../lever/tests/suite/codex/nested.rs) runs the same branch with
 a scripted Codex. It also stops a delegate in the middle, cancels a task from
@@ -58,8 +58,21 @@ that has given work, and has two delegates ask at once for the last place.
 
 ## An order under a delegate
 
-The same suite runs [an order](../../lever/README.md#starting-after-other-tasks)
-that a delegate gave, with a scripted Codex:
+A delegate on each real program gave [an order](../../lever/README.md#starting-after-other-tasks)
+of three tasks: two at once and a third after both. Two levels and four
+delegates were allowed, so the waiting task held the last place.
+
+| | Codex | OpenCode | Claude Code |
+| --- | --- | --- | --- |
+| Versions | 0.177.0, 0.180.0 | 2.4.5, 2.6.7 | 2.1.354 |
+| Third task | Started after both had ended | The same | The same |
+| Access of each | Full access | Full access | Full access |
+| Report to the delegate | One, with all three in order | The same | The same |
+| Report to the parent | One, with the delegate's second answer | The same | The same |
+
+No task in the order could give work on, since it was at the last level.
+
+The suite runs orders inside a branch with a scripted Codex:
 
 - Lever was killed when both tasks before the last one had ended. After the
   restart the last one started by itself. The delegate got one report with all
@@ -68,10 +81,48 @@ that a delegate gave, with a scripted Codex:
 - With four delegates allowed at once, two orders at two levels took all four
   places. A fifth task was refused. The waiting tasks still started, and the one
   that came after the delegate waited for the delegate's last answer.
+- With a task ready to start two levels down, each of these ended it before it
+  started: Stop on the parent, Stop on the delegate, `cancel_task` from the
+  parent and Stop all. Writing to the parent afterwards started nothing.
+- The harness of a delegate stopped after it had given an order. The task that
+  was ready waited, and the terminal said **Decide about this thread’s
+  unfinished task or this group to go on.** Closing the group ended that task and
+  brought the finished one back to the delegate.
+- A delegate that can only read gave two readings in order and answered with both.
+- A delegate made independent took its order along. A Stop on its former parent
+  left it running.
 
-The real Codex ran an order at the top level only.
-[This picture](assets/lever-nested-delegates-2026-12-25/order.jpg) of the sample
-scene shows an order in a delegate beside its parent.
+The pictures show an order [in progress](assets/lever-nested-delegates-2026-12-25/order.jpg)
+and [on hold](assets/lever-nested-delegates-2026-12-25/order-held.jpg) after its
+delegate was interrupted, each beside the parent.
+
+## What an event costs
+
+I timed how long Lever takes to read one event of a delegate, save it and look
+for work that is due. This was a release build with a harness in the test. Each
+figure is the median of five runs of 600 events.
+
+| Branch | No event | Text | An edited file |
+| --- | --- | --- | --- |
+| One delegate at work | 0.6 ms | 0.9 ms | 0.9 ms |
+| Eight at work on two levels | 1.7 ms | 2.0 ms | 2.8 ms |
+| Five at work and three that wait, on two levels | 1.2 ms | 1.5 ms | 2.0 ms |
+
+A task that waits costs no more than one at work. That was not so at first. An
+edit under a waiting task took 4.4 to 4.9 ms with two delegates at work, against
+2.6 ms with no task waiting. Lever kept only 16 prepared database queries, and
+the ones an edit needs pushed out those for work that waits. It now keeps 128,
+and the same edit takes 1.2 ms.
+
+For comparison I timed one parent on the last revision without delegates of
+delegates:
+
+| Under one parent | Text before | Text now | Edit before | Edit now |
+| --- | --- | --- | --- | --- |
+| Three at work | 7.5 ms | 1.1 ms | 5.9 ms | 1.3 ms |
+| Two at work and one that waits | 4.9 ms | 1.0 ms | 5.3 ms | 1.2 ms |
+
+The computer was busy with other work, so read these as upper bounds.
 
 ## What this leaves out
 
