@@ -5,12 +5,12 @@ use std::{
 };
 
 use crowbar_compositor::{IdentityCheckTestState, InputSource, State, ask::ASK_AUTHORITY_MARK, geometry::Rect};
-use crowbar_probe::KeyEvent;
+use crowbar_probe::{Client, KeyEvent};
 
 use super::{
     ask::{
-        RootHelperClient, THREAD, click_rect, install_act, open_drawer, person_ask, press_confirm_chord, screencopy,
-        send_thread_ask, start_with_root_helper, wait_for_ask, wait_for_no_ask,
+        RootHelperClient, THREAD, click_rect, install_act, open_drawer, open_drawer_beside_work, person_ask,
+        press_confirm_chord, screencopy, send_thread_ask, start_with_root_helper, wait_for_ask, wait_for_no_ask,
     },
     root::{give_root_allowance, press_on_drawer},
 };
@@ -24,12 +24,14 @@ const KEY_SHIFT: u32 = 42;
 const KEY_CAPS: u32 = 58;
 const KEY_SUPER: u32 = 125;
 const KEY_A: u32 = 30;
+const BTN_LEFT: u32 = 0x110;
 
 const CHECK: &str = r#"{"op":"check","app":"1Password","sentence":"This unlocks 1Password. It changes nothing on this machine.","says":"Foot wants to use your passwords"}"#;
 const AGAIN: &str = r#"{"op":"check_again"}"#;
 const PASSED: &str = r#"{"op":"check_passed"}"#;
 const OK: &str = r#"{"reply":"ok"}"#;
 const CANCELLED: &str = r#"{"reply":"cancelled"}"#;
+const LEFT: &str = "1Password stopped asking.";
 const LOCKED: &str = r#"{"reply":"error","message":"the desktop is locked"}"#;
 
 struct Desk {
@@ -64,6 +66,25 @@ impl Desk {
 
     fn check(&self) -> Option<IdentityCheckTestState> {
         self.compositor.with(|state| state.identity_check_for_tests())
+    }
+
+    fn app_with_the_keyboard(&self) -> Client {
+        let mut app = self.compositor.app();
+        app.listen_to_keyboard().unwrap();
+        app.open_toplevel("app", "test.app", (600, 500), 0xff20_8040).unwrap();
+        self.compositor.click(80, 80);
+        assert!(app.take_keys().is_ok());
+        press(&self.compositor, KEY_A);
+        assert_eq!(keys_heard(&mut app), [KEY_A, KEY_A]);
+        app
+    }
+
+    fn wait_until(&self, what: &str, done: impl Fn(Option<IdentityCheckTestState>) -> bool) {
+        let deadline = Instant::now() + WAIT;
+        while !done(self.check()) {
+            assert!(Instant::now() < deadline, "{what}: {:?}", self.check());
+            thread::sleep(Duration::from_millis(10));
+        }
     }
 
     fn enter(&self, password: &str) {
@@ -134,7 +155,7 @@ fn the_password_goes_to_the_unlock_helper_until_it_says_the_check_passed() {
     let desk = Desk::start();
     let mut authority = desk.ask_for_a_check();
     assert!(desk.says("1Password wants to check that it\u{2019}s you"));
-    assert!(desk.says("1Password says"));
+    assert!(desk.says("The request says"));
     assert!(desk.says("Foot wants to use your passwords"));
     silent(&mut authority);
 
@@ -176,6 +197,17 @@ fn escape_and_cancel_end_the_check_with_no_password() {
         authority.send(AGAIN);
         assert!(authority.frame().unwrap().contains("no password is being checked"));
     }
+}
+
+#[test]
+fn a_cancel_while_the_password_is_checked_reaches_the_unlock_helper() {
+    let desk = Desk::start();
+    let mut authority = desk.ask_for_a_check();
+    desk.enter("crowbar");
+    assert_eq!(authority.frame().unwrap(), password("crowbar"));
+    press(&desk.compositor, KEY_ESC);
+    assert_eq!(desk.check(), None);
+    assert_eq!(authority.frame().unwrap(), CANCELLED);
 }
 
 #[test]
@@ -313,6 +345,123 @@ fn a_check_waits_behind_an_ask_that_shows_first_the_persons_or_a_threads() {
 }
 
 #[test]
+fn a_threads_ask_waits_while_a_check_is_open_and_no_app_hears_the_password() {
+    let desk = Desk::start();
+    let _drawer = open_drawer_beside_work(&desk.compositor);
+    let mut app = desk.app_with_the_keyboard();
+    let mut authority = desk.ask_for_a_check();
+    type_text(&desk.compositor, "crow");
+    let mut rh = RootHelperClient::connect(&desk.root_helper);
+    send_thread_ask(&mut rh, "midway", "t-1", &install_act("jq"));
+    let deadline = Instant::now() + WAIT;
+    while desk
+        .compositor
+        .with(|state| state.ask_waiting_threads_for_tests())
+        .is_empty()
+    {
+        assert!(Instant::now() < deadline, "the thread's ask never came");
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(desk.check().unwrap().shows);
+    desk.enter("bar");
+    assert_eq!(authority.frame().unwrap(), password("crowbar"));
+
+    drop(authority);
+    desk.wait_until("the card does not say that the app left", |_| desk.says(LEFT));
+    let mut next = desk.authority();
+    next.send(CHECK);
+    desk.wait_until("the next check does not show", |check| {
+        check.is_some_and(|check| check.shows) && !desk.says(LEFT)
+    });
+    desk.enter("crowbar");
+    assert_eq!(next.frame().unwrap(), password("crowbar"));
+    assert_eq!(keys_heard(&mut app), [0; 0]);
+
+    next.send(PASSED);
+    assert_eq!(next.frame().unwrap(), OK);
+    assert_eq!(wait_for_ask(&desk.compositor).id, "midway");
+}
+
+#[test]
+fn when_the_asker_leaves_midway_no_app_hears_the_rest_of_the_password() {
+    for (typed, behind_an_ask, enter) in [
+        ("crow", false, true),
+        ("", false, true),
+        ("crow", false, false),
+        ("crow", true, true),
+    ] {
+        let desk = Desk::start();
+        let mut app = desk.app_with_the_keyboard();
+        let authority = desk.ask_for_a_check();
+        type_text(&desk.compositor, typed);
+        let front = behind_an_ask.then(|| {
+            let mut rh = RootHelperClient::connect(&desk.root_helper);
+            rh.send(&person_ask("front", &install_act("jq")));
+            wait_for_ask(&desk.compositor);
+            rh
+        });
+        let waiting = Instant::now();
+        drop(authority);
+        desk.wait_until("the card does not say that the app left", |_| desk.says(LEFT));
+        drop(front);
+        wait_for_no_ask(&desk.compositor);
+        assert_eq!(desk.check().unwrap().dots, 0);
+        type_text(&desk.compositor, "bar");
+        assert!(desk.check().unwrap().shows);
+        if enter {
+            press(&desk.compositor, KEY_ENTER);
+            assert_eq!(desk.check(), None);
+        } else {
+            desk.wait_until("the card stays when no more is typed", |check| check.is_none());
+            assert!(waiting.elapsed() >= Duration::from_secs(3));
+        }
+        assert_eq!(keys_heard(&mut app), [0; 0]);
+        press(&desk.compositor, KEY_A);
+        assert_eq!(keys_heard(&mut app), [KEY_A, KEY_A]);
+    }
+}
+
+#[test]
+fn a_check_that_comes_out_from_behind_an_ask_ends_a_window_move() {
+    for drawer_goes in [false, true] {
+        let desk = Desk::start();
+        let drawer = open_drawer_beside_work(&desk.compositor);
+        let _app = desk.app_with_the_keyboard();
+        let mut rh = RootHelperClient::connect(&desk.root_helper);
+        send_thread_ask(&mut rh, "first", "t-1", &install_act("jq"));
+        wait_for_ask(&desk.compositor);
+        let mut authority = desk.authority();
+        authority.send(CHECK);
+        desk.wait_until("no check waits", |check| check.is_some());
+        assert!(!desk.check().unwrap().shows);
+
+        let place = || desk.compositor.with(|state| state.window_rects()[0]);
+        let before = place();
+        desk.compositor.pointer(100, 100);
+        desk.compositor.key(KEY_SUPER, true);
+        desk.compositor.with(|state| state.pointer_button(BTN_LEFT, true, 0));
+        desk.compositor.pointer(120, 120);
+        let moved = place();
+        assert_ne!(moved, before);
+        let kept = if drawer_goes {
+            drop(drawer);
+            (Some(rh), None)
+        } else {
+            drop(rh);
+            (None, Some(drawer))
+        };
+        wait_for_check(&desk.compositor);
+        desk.compositor.with(|state| state.pointer_button(BTN_LEFT, false, 0));
+        desk.compositor.key(KEY_SUPER, false);
+        press(&desk.compositor, KEY_ESC);
+        assert_eq!(authority.frame().unwrap(), CANCELLED);
+        desk.compositor.pointer(200, 200);
+        assert_eq!(place(), moved, "with the drawer gone: {drawer_goes}");
+        drop(kept);
+    }
+}
+
+#[test]
 fn the_check_goes_when_the_unlock_helper_does_and_one_shows_at_a_time() {
     let desk = Desk::start();
     let authority = desk.ask_for_a_check();
@@ -322,14 +471,16 @@ fn the_check_goes_when_the_unlock_helper_does_and_one_shows_at_a_time() {
     second.send(PASSED);
     assert!(second.frame().unwrap().contains("no password is being checked"));
     assert!(desk.check().unwrap().shows);
+    type_text(&desk.compositor, "crow");
     drop(authority);
-    let deadline = Instant::now() + WAIT;
-    while desk.check().is_some() {
-        assert!(Instant::now() < deadline, "the check outlived the unlock helper");
-        thread::sleep(Duration::from_millis(10));
-    }
+    desk.wait_until("the check outlived the unlock helper", |_| desk.says(LEFT));
     second.send(CHECK);
-    wait_for_check(&desk.compositor);
+    desk.wait_until("a check that was left keeps the next away", |_| {
+        desk.check().is_some() && !desk.says(LEFT)
+    });
+    assert_eq!(wait_for_check(&desk.compositor).dots, 0);
+    desk.enter("crowbar");
+    assert_eq!(second.frame().unwrap(), password("crowbar"));
 }
 
 #[test]

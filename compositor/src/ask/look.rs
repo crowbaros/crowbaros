@@ -351,6 +351,7 @@ pub(crate) const STATUS_BOTTOM: i32 = 10;
 pub(crate) const NARROW_STATUS_BOTTOM: i32 = 4;
 pub(crate) const MAX_SAYS: usize = 160;
 
+pub(crate) const SAYS_LABEL: &str = "The request says";
 pub(crate) const PASSWORD_LABEL: &str = "Your CrowbarOS password";
 pub(crate) const CANCEL_WORD: &str = "Cancel";
 pub(crate) const CONTINUE_WORD: &str = "Continue";
@@ -360,25 +361,26 @@ pub(crate) fn check_title(app: &str) -> String {
     format!("{app} wants to check that it\u{2019}s you")
 }
 
-pub(crate) fn check_says(app: &str) -> String {
-    format!("{app} says")
-}
-
-pub(crate) fn check_status(look: CheckLook) -> Option<&'static str> {
-    match look {
+pub(crate) fn check_status(app: &str, look: CheckLook) -> Option<String> {
+    let words = match look {
+        CheckLook {
+            stage: CheckStage::Left,
+            ..
+        } => return Some(format!("{app} stopped asking.")),
         CheckLook {
             stage: CheckStage::Checking,
             ..
-        } => Some("Checking\u{2026}"),
+        } => "Checking\u{2026}",
         CheckLook {
             wrong: true,
             caps_lock: true,
             ..
-        } => Some("Wrong password. Caps Lock is on."),
-        CheckLook { wrong: true, .. } => Some("Wrong password. Try again."),
-        CheckLook { caps_lock: true, .. } => Some("Caps Lock is on."),
-        _ => None,
-    }
+        } => "Wrong password. Caps Lock is on.",
+        CheckLook { wrong: true, .. } => "Wrong password. Try again.",
+        CheckLook { caps_lock: true, .. } => "Caps Lock is on.",
+        _ => return None,
+    };
+    Some(words.to_owned())
 }
 
 /// The count of asks waiting behind the one that shows.

@@ -100,10 +100,7 @@ impl Checks {
             }
             let password = match card.hear()? {
                 FromCompositor::Password { password } => Password::from(password),
-                FromCompositor::Cancelled => {
-                    self.cancelled = Some(Instant::now());
-                    return Ok(CheckReply::Cancelled);
-                }
+                FromCompositor::Cancelled => return Ok(self.was_cancelled()),
                 FromCompositor::Error { message } => return Err(message),
                 FromCompositor::Ok => return Err("the compositor's reply is out of place".into()),
             };
@@ -114,10 +111,16 @@ impl Checks {
             card.tell(&ToCompositor::CheckPassed)?;
             return match card.hear()? {
                 FromCompositor::Ok => Ok(CheckReply::Passed),
+                FromCompositor::Cancelled => Ok(self.was_cancelled()),
                 FromCompositor::Error { message } => Err(message),
-                _ => Err("the compositor's reply is out of place".into()),
+                FromCompositor::Password { .. } => Err("the compositor's reply is out of place".into()),
             };
         }
+    }
+
+    fn was_cancelled(&mut self) -> CheckReply {
+        self.cancelled = Some(Instant::now());
+        CheckReply::Cancelled
     }
 
     fn answer(&mut self, asker: &mut UnixStream, identity_uid: u32) -> CheckReply {
@@ -425,11 +428,19 @@ mod tests {
 
     #[test]
     fn a_cancel_refuses_every_check_for_a_while() {
+        let cancelled = r#"{"reply":"cancelled"}"#;
         let mut rig = Rig::new();
-        let fulcrum = rig.compositor(vec![r#"{"reply":"cancelled"}"#.into()]);
-        assert_eq!(rig.ask(), Ok(CheckReply::Cancelled));
-        fulcrum.join().unwrap();
-        assert!(rig.ask().unwrap_err().contains("cancelled"));
+        for replies in [
+            vec![cancelled.into()],
+            vec![typed("wrong"), cancelled.into()],
+            vec![typed(PASSWORD), cancelled.into()],
+        ] {
+            rig.checks.cancelled = None;
+            let fulcrum = rig.compositor(replies);
+            assert_eq!(rig.ask(), Ok(CheckReply::Cancelled));
+            fulcrum.join().unwrap();
+            assert!(rig.ask().unwrap_err().contains("cancelled"));
+        }
         rig.checks.cancelled = Instant::now().checked_sub(REFUSED_AFTER_A_CANCEL);
         let fulcrum = rig.compositor(vec![typed(PASSWORD), passed()]);
         assert_eq!(rig.ask(), Ok(CheckReply::Passed));

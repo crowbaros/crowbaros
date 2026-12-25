@@ -14,6 +14,7 @@ use crate::{
 };
 
 const KEY_BACKSPACE: u32 = 14;
+const LEFT_WAIT: Duration = Duration::from_secs(3);
 const REPLY_START: &[u8] = br#"{"reply":"password","password":""#;
 const REPLY_END: &[u8] = br#""}"#;
 
@@ -22,13 +23,14 @@ impl State {
         if self.locked() {
             return Err("the desktop is locked".into());
         }
-        if self.identity_check().is_some() {
+        if self.identity_check().is_some_and(|check| !check.was_left()) {
             return Err("another identity check is open".into());
         }
         if !self.ask_has_fonts() {
             return Err("no root-owned system font could be loaded".into());
         }
         log::info!("identity check opened id={connection}");
+        self.set_identity_check_timer(None);
         self.set_identity_check(IdentityCheck::new(connection, words, self.ask_tone()));
         if self.identity_check_shows() {
             self.input_taken_by_ask();
@@ -59,7 +61,7 @@ impl State {
             return;
         };
         log::info!("identity check {how} id={}", check.connection());
-        if let Some(timer) = check.replace_repeat(None) {
+        if let Some(timer) = check.replace_timer(None) {
             self.cancel_timer(timer);
         }
         if showed {
@@ -73,9 +75,7 @@ impl State {
         let Some(check) = self.identity_check() else {
             return;
         };
-        if check.waits_for_the_person() {
-            self.answer_authority(check.connection(), r#"{"reply":"cancelled"}"#);
-        }
+        self.answer_authority(check.connection(), r#"{"reply":"cancelled"}"#);
         self.end_identity_check("cancelled");
     }
 
@@ -101,6 +101,14 @@ impl State {
     }
 
     pub(crate) fn identity_check_key(&mut self, key: u32, chord: Chord) {
+        if self.identity_check().is_some_and(IdentityCheck::was_left) {
+            if key == KEY_ESC || ENTER.contains(&key) {
+                self.end_identity_check("closed by the person");
+            } else {
+                self.close_left_identity_check_later();
+            }
+            return;
+        }
         match (key, chord) {
             (KEY_ESC, _) => self.cancel_identity_check(),
             (KEY_BACKSPACE, Chord::Ctrl) => self.erase_from_identity_check(IdentityCheck::erase_all),
@@ -138,10 +146,14 @@ impl State {
     }
 
     fn repeat_erasing_in(&mut self, wait: Duration) {
-        let timer = (self.input_config().repeat_rate > 0)
-            .then(|| self.set_timer(Instant::now() + wait, TimerKey::IdentityCheckRepeat));
+        let repeats = self.input_config().repeat_rate > 0;
+        self.set_identity_check_timer(repeats.then_some((wait, TimerKey::IdentityCheckRepeat)));
+    }
+
+    fn set_identity_check_timer(&mut self, timer: Option<(Duration, TimerKey)>) {
+        let timer = timer.map(|(wait, key)| self.set_timer(Instant::now() + wait, key));
         let before = match self.identity_check_mut() {
-            Some(check) => check.replace_repeat(timer),
+            Some(check) => check.replace_timer(timer),
             None => timer,
         };
         if let Some(before) = before {
@@ -151,7 +163,7 @@ impl State {
 
     pub(crate) fn identity_check_repeats(&mut self) {
         if let Some(check) = self.identity_check_mut() {
-            check.replace_repeat(None);
+            check.replace_timer(None);
         }
         if !self.identity_check_shows() || !self.key_withheld(KEY_BACKSPACE) {
             return;
@@ -159,6 +171,21 @@ impl State {
         self.erase_from_identity_check(IdentityCheck::erase_character);
         let rate = u64::try_from(self.input_config().repeat_rate).unwrap_or(1).max(1);
         self.repeat_erasing_in(Duration::from_millis(1000 / rate));
+    }
+
+    pub(super) fn close_left_identity_check_later(&mut self) {
+        if self.identity_check().is_some_and(IdentityCheck::was_left) {
+            self.set_identity_check_timer(Some((LEFT_WAIT, TimerKey::IdentityCheckLeft)));
+        }
+    }
+
+    pub(crate) fn identity_check_left_long_enough(&mut self) {
+        if let Some(check) = self.identity_check_mut() {
+            check.replace_timer(None);
+        }
+        if self.identity_check_shows() {
+            self.end_identity_check("closed");
+        }
     }
 
     pub(super) fn identity_check_pointer_motion(&mut self) {
@@ -190,12 +217,15 @@ impl State {
     }
 
     pub(crate) fn identity_check_track(&mut self) {
-        let Some(connection) = self.identity_check().map(IdentityCheck::connection) else {
+        let Some(check) = self.identity_check() else {
             return;
         };
-        if !self.authority_connected(connection) {
-            self.end_identity_check("left by the unlock helper");
-            return;
+        if !check.was_left() && !self.authority_connected(check.connection()) {
+            log::info!("identity check left by the unlock helper id={}", check.connection());
+            if let Some(check) = self.identity_check_mut() {
+                check.leave();
+            }
+            self.close_left_identity_check_later();
         }
         let caps_lock = self.caps_lock();
         let place = self.identity_check_place();

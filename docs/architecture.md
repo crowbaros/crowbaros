@@ -1194,8 +1194,10 @@ ask](../compositor/README.md#identity-checks), and it is no way round one.
   the asking process runs, which has to be the action's own, installed where only
   root can write. A yes unlocks nothing and does not reach the root helper.
 - **It proves who is at the machine and not who asked.** Any program of the person's
-  can start the real app and have it ask
-  ([what is not separated](#what-is-not-separated)).
+  can start the real app and have it ask. It can also choose the words on the card and
+  read the answer, over a bus connection that a process opened before it became the
+  real app. The card gives those words as the request's, not the app's, and an answer
+  grants nothing ([what is not separated](#what-is-not-separated)).
 
 ### Art on the idle desktop
 

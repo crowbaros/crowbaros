@@ -191,7 +191,7 @@ fn lay_out_at(shaper: &mut Shaper, words: &CheckWords, look: CheckLook, width: i
         let line = (inner - rows_pad * 2).max(1);
         y += rows_pad;
         for (text, face, kind, colour) in [
-            (look::check_says(&words.app), AskFace::Label, look::LABEL, palette.muted),
+            (look::SAYS_LABEL.to_owned(), AskFace::Label, look::LABEL, palette.muted),
             (cut(says), AskFace::Words, look::WORDS, palette.value),
         ] {
             let text = shaper.text(&text, face, kind, line, colour);
@@ -216,9 +216,9 @@ fn lay_out_at(shaper: &mut Shaper, words: &CheckWords, look: CheckLook, width: i
     y += label_height + look::FIELD_LABEL_GAP;
     let field = Rect::new(pad, y, inner, pick(look::FIELD_HEIGHT, look::NARROW_FIELD_HEIGHT));
     y += field.height + look::STATUS_GAP;
-    if let Some(words) = look::check_status(look) {
+    if let Some(words) = look::check_status(&words.app, look) {
         let colour = if look.wrong { palette.alert } else { palette.asked_for };
-        let status = shaper.text(words, AskFace::Words, look::STATUS, inner, colour);
+        let status = shaper.text(&words, AskFace::Words, look::STATUS, inner, colour);
         texts.push(placed(status, pad, y));
     }
     let foot_top = y + look::STATUS.line as i32 + pick(look::STATUS_BOTTOM, look::NARROW_STATUS_BOTTOM);

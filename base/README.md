@@ -1081,8 +1081,8 @@ unlock, to let its command line in, and to use an SSH key.
 ```
 
 - `crowbar-identity` runs as the account `crowbar-identity`, with no other rights.
-  It hears only a program of the person's that asks about itself, and offers an
-  action only while its program is installed. It never sees a password.
+  It hears only a connection of the person's that asks about the process it belongs to,
+  and offers an action only while its program is installed. It never sees a password.
 - `crowbar-unlock` listens for that account at `/run/crowbar-identity/socket`. It
   reads which program the asking process runs: `/opt/1Password/1password`, a file
   that root owns in folders that root owns, with nothing writable by others. Then it
@@ -1097,7 +1097,11 @@ asks, so `pkexec` always answers "Not authorized". If the person installs Void's
 `polkit`, its `polkitd` cannot take the name while the service runs.
 
 **What it does not hold.** Any program of the person's can start the real app and
-have it ask. The card says which app asked, and its own words are shown as its own.
+have it ask. It can also hold the bus connection of a process that then became the
+real app, and so choose the words on the card and read the answer. The bus and the
+kernel name the process that connected, not the one that sends. So the card shows
+those words as the request's and not as the app's. A yes says that the person typed
+their password and grants nothing, so an answer must never stand for more.
 An app that was replaced by an update while it ran is refused until it is started
 again. The service answers polkit's `EnumerateActions` and `CheckAuthorization`
 and no other call, so a check that an app wants to withdraw stays until the

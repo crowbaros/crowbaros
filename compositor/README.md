@@ -969,9 +969,14 @@ ask, and no ask can pass for it:
 - It takes the keyboard and the pointer as the person's ask does, dims every
   display, and is left out of the same captures.
 - It never shows on a locked desktop. A lock ends the one that shows.
-- An ask goes in front of it, the person's or a thread's. What was typed is
-  gone when it shows again.
-- One shows at a time. It goes when the authority's connection does.
+- The person's own ask goes in front of it, and what was typed is gone when it
+  shows again. A thread's ask takes no keyboard from an app beside it, so one that
+  comes while a check is open waits until the check ends. A check that comes while a
+  thread's ask shows waits behind that.
+- `Escape` while the authority checks a password still tells it that the person cancelled.
+- One shows at a time. When the authority's connection closes, the card says that
+  the app stopped asking, and drops what was typed and every key that follows. It goes
+  on `Escape`, `Enter`, the next check, or after 3 seconds with no key.
 
 ### The root helper's ask socket
 

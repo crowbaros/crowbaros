@@ -23,7 +23,7 @@ pub const SOCKET: &str = "/run/crowbar-identity/socket";
 /// at [`SOCKET`].
 pub const ACCOUNT: &str = "crowbar-identity";
 
-/// The most characters of an app's own words that are passed on.
+/// The most characters of a request's words that are passed on.
 pub const MAX_SAYS: usize = 300;
 
 /// What an app can have the person's identity checked for.
@@ -94,7 +94,8 @@ pub struct CheckRequest {
     pub action: Action,
     /// The process that asked, whose program the helper reads for itself.
     pub pid: u32,
-    /// The app's own words, which are shown as its own.
+    /// The words that came with the request. Another program can have chosen
+    /// them, so they are never shown as the app's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub says: Option<String>,
 }

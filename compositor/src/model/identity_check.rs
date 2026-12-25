@@ -84,6 +84,7 @@ pub(crate) enum CheckButton {
 pub(crate) enum CheckStage {
     Typing,
     Checking,
+    Left,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -124,7 +125,7 @@ pub(crate) struct IdentityCheck {
     composer: Option<Composer>,
     look: CheckLook,
     pressed: Option<CheckButton>,
-    repeat: Option<TimerId>,
+    timer: Option<TimerId>,
     place: Option<CheckPlace>,
     card: Option<CheckCard>,
     drawn: Option<CheckLook>,
@@ -146,7 +147,7 @@ impl IdentityCheck {
                 hovered: None,
             },
             pressed: None,
-            repeat: None,
+            timer: None,
             place: None,
             card: None,
             drawn: None,
@@ -171,6 +172,15 @@ impl IdentityCheck {
 
     pub(crate) fn waits_for_the_person(&self) -> bool {
         self.look.stage == CheckStage::Typing
+    }
+
+    pub(crate) fn was_left(&self) -> bool {
+        self.look.stage == CheckStage::Left
+    }
+
+    pub(crate) fn leave(&mut self) {
+        self.erase_all();
+        self.look.stage = CheckStage::Left;
     }
 
     pub(crate) fn may_continue(&self) -> bool {
@@ -261,8 +271,8 @@ impl IdentityCheck {
         self.pressed.take().filter(|pressed| Some(*pressed) == button)
     }
 
-    pub(crate) fn replace_repeat(&mut self, timer: Option<TimerId>) -> Option<TimerId> {
-        std::mem::replace(&mut self.repeat, timer)
+    pub(crate) fn replace_timer(&mut self, timer: Option<TimerId>) -> Option<TimerId> {
+        std::mem::replace(&mut self.timer, timer)
     }
 
     pub(crate) fn place(&self) -> Option<CheckPlace> {

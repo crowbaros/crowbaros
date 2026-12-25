@@ -17,17 +17,19 @@ Each file is one JSON document, named `<op>.<direction>.json`.
 | `unlock` | [`unlock.request.json`](unlock.request.json) | [`unlock.reply.json`](unlock.reply.json) |
 | `check` | [`check.request.json`](check.request.json) | [`check.password.reply.json`](check.password.reply.json) or [`check.cancelled.reply.json`](check.cancelled.reply.json) |
 | `check_again` | [`check-again.request.json`](check-again.request.json) | As `check` |
-| `check_passed` | [`check-passed.request.json`](check-passed.request.json) | [`check-passed.reply.json`](check-passed.reply.json) |
+| `check_passed` | [`check-passed.request.json`](check-passed.request.json) | [`check-passed.reply.json`](check-passed.reply.json) or [`check.cancelled.reply.json`](check.cancelled.reply.json) |
 
 A request but `check` names its op and nothing else. `lock` is answered once
 every display shows the desktop locked. The authority is sent no events.
 
 `check` shows the card: `app` is the app's name, `sentence` what a yes
-allows, and `says`, which may be left out, the app's own words. Its reply
+allows, and `says`, which may be left out, the words that came
+with the request. Its reply
 waits for the person and holds the password they typed. Then the authority
 sends `check_passed`, which takes the card down, or `check_again`, which says
-that the password was wrong and waits for another. Closing the connection
-takes the card down.
+that the password was wrong and waits for another. A person who cancels in
+between is told of at once, so the next reply the authority reads is
+`cancelled`, to either request. Closing the connection ends the check.
 
 [`error.reply.json`](error.reply.json) is what Fulcrum answers to a request
 it refuses: here, a `snapshot`, which is the shell's to ask and not the

@@ -616,10 +616,11 @@ Fulcrum also draws the card that asks for the person's password when an app such
 | Yes, with Ctrl+Alt+Enter, and never a password | A password field, **Continue** on Enter and **Cancel** on Esc |
 | A green or an amber Yes | Continue in the title's color on the card's, with no green and no amber |
 
-- **Words.** The title is always "1Password wants to check that it's you", with the app's name. The sentence under it is fixed for each thing the app asks for, and says that nothing changes on the machine. The app's own words stand in a well under "1Password says", as the ask shows a caller's words: escaped, on no line of their own making, and cut at 160 characters.
-- **The field.** Its label is above it: "Your CrowbarOS password". A 2px ring in the title's color says that it has the keyboard. It shows one 8px dot for each character, 22 at most. A line kept free below it says "Wrong password. Try again.", "Caps Lock is on." or "Checking…", so nothing moves. What went wrong is red, #FF8A80 on dark and #B3261E on light, and always in words.
+- **Words.** The title is always "1Password wants to check that it's you", with the app's name. The sentence under it is fixed for each thing the app asks for, and says that nothing changes on the machine. The words that came with the request stand in a well under "The request says", never under the app's name, since another program can have chosen them. They show as a caller's words do in an ask: escaped, on no line of their own making, and cut at 160 characters.
+- **The field.** Its label is above it: "Your CrowbarOS password". A 2px ring in the title's color says that it has the keyboard. It shows one 8px dot for each character, 22 at most. A line kept free below it says "Wrong password. Try again.", "Caps Lock is on.", "Checking…" or "1Password stopped asking.", so nothing moves. What went wrong is red, #FF8A80 on dark and #B3261E on light, and always in words.
 - **Continue** is a quiet wash until something is typed.
-- **Size.** 520 wide, on the display with the pointer. It never scrolls. Where it has too little height it takes the narrow ask's spacing, then leaves out the app's own words, then the sentence. The title, the field and both buttons always show.
+- **When the app stops asking**, the card says so and stays until Esc, Enter or 3 seconds with no key, so the rest of a password never lands in the window beneath.
+- **Size.** 520 wide, on the display with the pointer. It never scrolls. Where it has too little height it takes the narrow ask's spacing, then leaves out the request's words, then the sentence. The title, the field and both buttons always show.
 
 ## Do's and Don'ts
 
