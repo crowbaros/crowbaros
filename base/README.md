@@ -1038,8 +1038,9 @@ after it. When the machine's default routes change, as when the network is back,
 check that failed is tried again early: a minute after it the first time, and
 twice as long after it each further time, so that a route that comes and goes adds
 few checks. The waits count from the end of a check, and two checks are always at
-least a minute apart. A check that takes over 5 minutes is ended with the XBPS it
-runs. While an update of everything runs, no check is made.
+least a minute apart. A check made more than 15 minutes late, as after the machine
+slept, starts the waits again at 1 minute if it fails. A check that takes over 5
+minutes is ended with the XBPS it runs. While an update of everything runs, no check is made.
 
 The service also watches XBPS's package database and the install record of each
 app with an update ready. When a package is no longer at the version it was
