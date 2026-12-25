@@ -236,7 +236,14 @@ fn the_wallpaper_chosen_here_and_then_in_settings_is_nothing_to_save(cx: &mut Te
     let tree = tree(cx);
     tree.assert_visible(Role::Button, "Applied");
     assert!(tree.find(Role::Button, "Save").is_none() && tree.find(Role::Button, "Revert").is_none());
-    read(&studio, cx, |s| assert!(s.unsaved().is_empty()));
+    read(&studio, cx, |s| {
+        assert!(s.unsaved().is_empty());
+        assert_eq!(s.session.as_ref().unwrap().steps(), (0, 0), "nothing is left to undo");
+    });
+    keys(cx, "ctrl-4");
+    keys(cx, "ctrl-z");
+    read(&studio, cx, |s| assert_eq!(s.session.as_ref().unwrap().steps(), (0, 1)));
+    assert_eq!(selected(&studio, cx), "c.png");
 }
 
 #[gpui::test]

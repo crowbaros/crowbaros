@@ -9,7 +9,7 @@ use crowbar_actions::appearance::{
     self, AppearanceChange, WallpaperChange, apply,
     library::{WorkingTheme, delete_theme, open_theme, restore_theme, save_theme},
 };
-use crowbar_theme::{ThemeColors, extract::Study};
+use crowbar_theme::{ThemeColors, extract::Study, store::SavedAppearance};
 use gpui::{
     Entity, TestAppContext, VisualTestContext,
     proptest::{collection::vec, prelude::*, sample::select},
@@ -129,7 +129,7 @@ impl Act {
 struct Work {
     theme: WorkingTheme,
     colors: ThemeColors,
-    steps: (usize, usize),
+    steps: [Vec<WorkingTheme>; 2],
 }
 
 impl Work {
@@ -137,17 +137,29 @@ impl Work {
         Self {
             theme: session.theme.clone(),
             colors: session.theme.colors(),
-            steps: session.steps(),
+            steps: session.trail(),
         }
     }
 
-    fn is(&self, other: &Self) -> bool {
-        (&self.colors, self.steps) == (&other.colors, other.steps)
+    fn following(mut self, desktop: &SavedAppearance) -> Self {
+        self.theme.follow_wallpaper(desktop);
+        for steps in &mut self.steps {
+            steps.iter_mut().for_each(|step| step.follow_wallpaper(desktop));
+            steps.dedup_by(|step, earlier| step.same_as(earlier));
+            steps.pop_if(|step| step.same_as(&self.theme));
+        }
+        self
     }
 
-    fn matches_desktop(mut self, desk: &Desk) -> bool {
-        self.theme.follow_wallpaper(&desk.store.display_appearance().unwrap());
-        self.steps.1 == 0 && self.theme.unchanged()
+    fn is(&self, other: &Self) -> bool {
+        let same = |(mine, theirs): (&Vec<WorkingTheme>, &Vec<WorkingTheme>)| {
+            mine.len() == theirs.len() && mine.iter().zip(theirs).all(|(a, b)| a.same_as(b))
+        };
+        self.colors == other.colors && self.steps.iter().zip(&other.steps).all(same)
+    }
+
+    fn needs_nothing(&self) -> bool {
+        self.steps[1].is_empty() && self.theme.unchanged()
     }
 }
 
@@ -464,12 +476,16 @@ fn no_work_is_lost_hidden_or_doubled_and_the_keyboard_stays_whatever_happens(
                 "undoing every edit leaves one"
             );
         });
-        let mut found: Vec<_> = read(&studio, cx, |s| sessions(s).map(Work::of).collect());
-        for work in expected {
+        let desktop = desk.store.display_appearance().unwrap();
+        let mut found: Vec<_> = read(&studio, cx, |s| sessions(s).map(Work::of).collect::<Vec<_>>())
+            .into_iter()
+            .map(|work| work.following(&desktop))
+            .collect();
+        for work in expected.into_iter().map(|work| work.following(&desktop)) {
             if let Some(at) = found.iter().position(|other| other.is(&work)) {
                 found.swap_remove(at);
             } else {
-                assert!(work.matches_desktop(&desk), "{act:?} lost work");
+                assert!(work.needs_nothing(), "{act:?} lost work");
             }
         }
     }

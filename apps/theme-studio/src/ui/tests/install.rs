@@ -186,3 +186,31 @@ fn an_update_that_changes_only_a_picture_can_be_applied(cx: &mut TestAppContext)
     assert_ne!(shown(), before);
     tree(cx).assert_visible(Role::Button, "Applied");
 }
+
+#[gpui::test]
+fn an_update_of_the_package_whose_other_theme_is_in_use_says_to_apply_it(cx: &mut TestAppContext) {
+    let desk = Desk::new();
+    let file = package(&desk);
+    let change = |edit: fn(&mut serde_json::Value)| {
+        let mut source = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        edit(&mut source);
+        fs::write(&file, serde_json::to_vec(&source).unwrap()).unwrap();
+    };
+    change(|source| source["variants"]["night"] = source["variants"]["dark"].clone());
+    let (studio, cx) = desk.open(cx);
+    review(cx, &file);
+    keys(cx, "tab enter");
+    choose(&studio, cx, "harbor-night");
+    keys(cx, "ctrl-shift-a");
+    assert_eq!(desk.store.display_appearance().unwrap().theme_id(), "harbor-night");
+    choose(&studio, cx, "harbor");
+    change(|source| {
+        source["version"] = "2.0.0".into();
+        source["variants"]["night"]["colors"]["accent"] = "#ffb454".into();
+    });
+    update(cx, &file);
+    click(cx, Role::Button, "Accept update");
+    says(cx, "Updated. Apply to update the desktop.");
+    choose(&studio, cx, "harbor-night");
+    tree(cx).assert_visible(Role::Button, "Apply");
+}

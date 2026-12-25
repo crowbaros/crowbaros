@@ -177,6 +177,10 @@ impl Session {
         self.steps_mut().for_each(|step| step.theme.follow_wallpaper(desktop));
         self.saved.theme.follow_wallpaper(desktop);
         self.theme.follow_wallpaper(desktop);
+        for steps in [&mut self.undo, &mut self.redo] {
+            steps.dedup_by(|step, earlier| step.theme.same_as(&earlier.theme));
+            steps.pop_if(|step| step.theme.same_as(&self.theme));
+        }
         if self.dirty() == self.theme.unchanged() {
             self.settle();
         }
@@ -268,6 +272,11 @@ impl Session {
     #[cfg(test)]
     pub(super) fn steps(&self) -> (usize, usize) {
         (self.undo.len(), self.redo.len())
+    }
+
+    #[cfg(test)]
+    pub(super) fn trail(&self) -> [Vec<WorkingTheme>; 2] {
+        [&self.undo, &self.redo].map(|steps| steps.iter().map(|step| step.theme.clone()).collect())
     }
 
     pub(super) fn step_back(&mut self, back: bool) -> bool {

@@ -81,7 +81,7 @@ pub(super) fn show(
             _ => "Updated.",
         };
         let changed = !matches!(report.operation, Operation::Pin | Operation::Unpin);
-        if changed && s.desktop_waits(&args.id) {
+        if changed && desktop_waits(s, &args.id) {
             s.say(format!("{done} Apply to update the desktop."));
         } else {
             s.say(done);
@@ -90,6 +90,14 @@ pub(super) fn show(
         s.enter_page(Page::Versions(Box::new(Workspace { args, report })));
         s.focus_on(Key::Back, w, cx);
     }
+}
+
+fn desktop_waits(s: &Studio, release: &str) -> bool {
+    let store = s.paths.theme_store();
+    s.active.as_deref().is_some_and(|id| {
+        let entry = s.library.entry(id);
+        entry.is_some_and(|entry| store.release_id(&entry.theme) == Some(release)) && s.desktop_waits(id)
+    })
 }
 
 pub(super) fn command(s: &mut Studio, command: Command, w: &mut Window, cx: &mut Context<Studio>) {
