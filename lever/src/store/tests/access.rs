@@ -239,7 +239,10 @@ impl Run {
             own_mode: thread.own,
             session_id,
         };
-        let (_, tasks) = self.store.begin_group(&request, &folder, &[plan], true, 20).unwrap();
+        let (_, tasks) = self
+            .store
+            .begin_group(&request, &folder, &[plan], admission(true, 20))
+            .unwrap();
         self.message(at);
         let turn = tasks[0].child.as_ref().unwrap().turn;
         self.store
