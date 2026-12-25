@@ -1087,7 +1087,7 @@ mod tests {
 
         assert!(fx.service.handle_launch(1, args.clone(), None).reply.is_none());
         let deadline = Instant::now() + Duration::from_secs(20);
-        while fx.service.pending_copy_key(&fx.project).is_none() {
+        while fx.service.pending_copy_keys(&fx.project).is_empty() {
             assert!(fx.service.on_wake(&mut fx.log).replies.is_empty());
             assert!(Instant::now() < deadline);
             std::thread::sleep(Duration::from_millis(1));
@@ -1098,7 +1098,7 @@ mod tests {
         assert!(fx.service.handle_launch(2, args.clone(), None).reply.is_none());
 
         let deadline = Instant::now() + Duration::from_secs(20);
-        while fx.service.pending_copy_key(&fx.project).is_some() {
+        while !fx.service.pending_copy_keys(&fx.project).is_empty() {
             for completion in fx.service.advance_copies(&mut fx.log) {
                 if let CopyCompletion::RetryLaunch(peer) = completion {
                     assert!(fx.service.retry_launch_after_copy(peer).reply.is_none());
@@ -1124,7 +1124,7 @@ mod tests {
 
         let (f3, r3) = checks.remove(&3).unwrap();
         assert!(fx.service.checked_launch(3, &f3, &r3, &mut fx.log).reply.is_none());
-        assert!(fx.service.pending_copy_key(&fx.project).is_some());
+        assert!(!fx.service.pending_copy_keys(&fx.project).is_empty());
 
         let (f2, r2) = checks.remove(&2).unwrap();
         assert!(fx.service.checked_launch(2, &f2, &r2, &mut fx.log).reply.is_none());
@@ -1241,7 +1241,7 @@ mod tests {
                 .reply
                 .is_none()
         );
-        let key = fx.service.pending_copy_key(&fx.project).unwrap().to_owned();
+        let key = fx.service.pending_copy_keys(&fx.project)[0].to_owned();
 
         let cancel = serde_json::json!({"op":"cancel-project-copy","project":fx.project,"key":key});
         let outcome = fx

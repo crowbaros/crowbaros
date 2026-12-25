@@ -82,9 +82,15 @@ fn cancellation_and_disconnect_before_recording_release_workers_and_preserve_the
     assert!(request(&mut svc, &mut log, 1, &start(&one)).is_none());
     assert_eq!(request(&mut svc, &mut log, 2, &start(&one)).unwrap()["code"], "working");
     assert!(request(&mut svc, &mut log, 2, &start(&two)).is_none());
+    let again = json!({"op":"create-project-copy","project":one,"key":"again"});
+    assert!(request(&mut svc, &mut log, 4, &again).is_none());
+    assert!(request(&mut svc, &mut log, 5, &start(&three)).is_none());
+    let more = json!({"op":"create-project-copy","project":two,"key":"more"});
+    let refused = request(&mut svc, &mut log, 3, &more).unwrap();
+    assert_eq!(refused["code"], "working");
     assert_eq!(
-        request(&mut svc, &mut log, 3, &start(&three)).unwrap()["code"],
-        "working"
+        refused["message"],
+        "Four project copies are in progress. Try again shortly."
     );
     assert_eq!(
         request(&mut svc, &mut log, 3, &json!({"op":"projects"})).unwrap()["projects"]
@@ -99,7 +105,9 @@ fn cancellation_and_disconnect_before_recording_release_workers_and_preserve_the
     let denied = svc.handle_request_from(3, true, false, None, &cancel, &mut log);
     assert_eq!(denied.reply.unwrap()["code"], "unauthorized");
     assert_eq!(request(&mut svc, &mut log, 3, &cancel).unwrap()["reply"], "ok");
-    svc.on_peer_gone(2);
+    for peer in [2, 4, 5] {
+        svc.on_peer_gone(peer);
+    }
     let deadline = Instant::now() + LIMIT;
     let mut cancelled = 0;
     while svc.wait_poll_fds().len() > idle {

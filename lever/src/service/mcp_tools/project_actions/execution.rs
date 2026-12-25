@@ -62,7 +62,7 @@ pub(super) fn prepare_run(
         (Some(path), _) => Some(Box::new(
             service
                 .recorded()
-                .action_copy(&project.id, path, service.pending_copy_key(&project.id))
+                .action_copy(&project.id, path, &service.pending_copy_keys(&project.id))
                 .map_err(project_error)?,
         )),
         (None, Caller::Main(main)) => service.recorded().thread_copy(&main.thread).map_err(project_error)?,

@@ -2,7 +2,7 @@ mod moves;
 mod notes;
 
 use super::Service;
-use super::instances::{CancelledCopy, ProjectCheck};
+use super::instances::{CancelledCopy, CopyOrder, ProjectCheck};
 use super::record::ProjectCatalog;
 use super::wire::{
     Broadcast, PROJECTS_SUBSCRIPTION, RequestOutcome, ThreadChange, error_outcome, error_outcome_for_request,
@@ -54,7 +54,7 @@ impl Service {
             Ok(plan) => plan,
             Err(error) => return error_outcome(ErrorCode::ProjectError, error.message()),
         };
-        if self.pending_copy_key(&choice.project) == Some(&plan.copy.key) || self.checking_thread_send(&choice.thread) {
+        if self.copy_pending(&choice.project, &plan.copy.key) || self.checking_thread_send(&choice.thread) {
             return error_outcome(ErrorCode::ProjectError, "Wait for the copy or message to finish.");
         }
         match record.reserved_project_folders() {
@@ -72,14 +72,26 @@ impl Service {
         if let Err(error) = copies::validate(&request) {
             return error_outcome(error.code(), error.message());
         }
-        let pending = self.pending_copy_key(&request.project);
-        let busy = || error_outcome(ErrorCode::Working, "This project already has a copy in progress.");
-        if pending == Some(request.key.as_str()) {
+        let busy = || {
+            error_outcome(
+                ErrorCode::Working,
+                "This copy is still being made or cancelled. Try again shortly.",
+            )
+        };
+        if self.copy_pending(&request.project, &request.key) {
             return busy();
         }
         match self.recorded().copy_plan(&request) {
-            Ok(CopyPlan::New { .. }) if pending.is_some() => busy(),
-            Ok(CopyPlan::New { source, state }) => self.start_copy(peer, request, source, state, launch),
+            Ok(CopyPlan::New { source, state }) => self.start_copy(
+                Some(peer),
+                CopyOrder {
+                    request,
+                    source: source.into(),
+                    state,
+                    launch,
+                    until: None,
+                },
+            ),
             Ok(CopyPlan::Existing(_)) if launch.is_some() => busy(),
             Ok(CopyPlan::Existing(copy)) => self.check_folders(peer, FolderJob::ReopenCopy(copy)),
             Err(error) => error_outcome(error.code(), error.message()),
@@ -97,10 +109,10 @@ impl Service {
         {
             return error_outcome(ErrorCode::InvalidRequest, "Check the project and copy IDs.");
         }
-        let pending = self.pending_copy_key(&request.project);
+        let pending = self.pending_copy_keys(&request.project);
         let record = self.recorded();
         let page = record
-            .project_copies(&request, pending)
+            .project_copies(&request, &pending)
             .and_then(|page| record.copy_uses(&page).map(|uses| (page, uses)));
         match page {
             Ok((page, uses)) => self.check_folders(peer, FolderJob::InspectCopies(page, uses)),

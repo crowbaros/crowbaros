@@ -100,6 +100,7 @@ fn delegate(source: &Path) -> CopySource {
         project: folder(source),
         managed: None,
         task: Some(CopyTask {
+            parent: "t-parent".into(),
             from: None,
             harness: "Claude Code".into(),
             settings: SettingsFiles {

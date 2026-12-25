@@ -18,6 +18,7 @@ use git2::Oid;
 use rustix::fs::FileType;
 use seen::Seen;
 pub use settings::{SettingsAbove, SettingsFiles};
+pub(crate) use stage::{Leftover, leftovers, set_aside};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, Metadata};
 use std::io;
@@ -28,6 +29,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 pub(crate) const TIME_LIMIT: Duration = Duration::from_secs(120);
 pub(crate) const TIMEOUT: &str = "The copy took more than two minutes. Try again or choose another place to work.";
+pub(crate) const BRANCH_TAKEN: &str = "Another copy already uses this branch. Choose a different name.";
 const NO_SPACE: &str =
     "There is not enough free space for this copy. Free some space and try again, or choose another place to work.";
 const TRIES: usize = 3;
@@ -50,6 +52,7 @@ pub(crate) struct CopySource {
 }
 
 pub(crate) struct CopyTask {
+    pub(crate) parent: String,
     pub(crate) from: Option<CopyFolder>,
     pub(crate) harness: String,
     pub(crate) settings: SettingsFiles,
@@ -314,7 +317,9 @@ fn check_places(source: &CopySource, state: &Path, progress: &Progress<'_>) -> R
     let published = |managed: &CopyFolder| {
         let path = Path::new(&managed.path);
         path.parent() == Some(&state.join("copies"))
-            && path.file_name().is_some_and(|name| !stage::is_staging_name(name))
+            && path
+                .file_name()
+                .is_some_and(|name| !name.as_encoded_bytes().starts_with(b"."))
     };
     let inside = |from: &CopyFolder| Path::new(&from.path).starts_with(&source.read().path);
     let from = source.task.as_ref().and_then(|task| task.from.as_ref());
@@ -382,7 +387,7 @@ fn prepare(source: &CopySource, state: &Path, progress: &mut Progress<'_>) -> Re
     let copies = state.join("copies");
     let settings = settings::found(&root, source, &copies, request)?;
     let id = format!("c-{}", crate::sys::random_hex(12));
-    let stage = stage::Stage::new(state, &id)?;
+    let mut stage = stage::Stage::new(state, &id)?;
     let git = git::prepare(&root, source, &settings, &stage.directory, &id, progress)?;
     if git.is_none() {
         files::copy_current(&root, &stage.directory, None, &settings, progress)?;
@@ -393,6 +398,7 @@ fn prepare(source: &CopySource, state: &Path, progress: &mut Progress<'_>) -> Re
     rustix::fs::syncfs(&stage.directory)?;
     progress.check()?;
     source.verify()?;
+    stage.prepared(&id)?;
     let copy = ProjectCopy {
         id,
         project: request.project.clone(),

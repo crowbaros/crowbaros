@@ -1,0 +1,703 @@
+use super::*;
+use crate::factory::ProductionHarnessFactory;
+use crate::harness::HarnessConfig;
+use crate::project::copies::{CopyPlan, CopyTask, SettingsAbove, SettingsFiles};
+use crate::service::wire;
+use crate::store::Store;
+use crowbar_protocol::lever::{CopyStart, HarnessKind};
+use proptest::prelude::*;
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::os::unix::fs::symlink;
+use std::path::Path;
+use std::process::Command;
+
+const LIMIT: Duration = Duration::from_secs(20);
+const PARENT: &str = "t-parent";
+
+struct Desk {
+    dir: PathBuf,
+    source: PathBuf,
+    service: Service,
+    log: Log,
+    person: crate::channel::PeerProcess,
+    project: String,
+}
+
+fn git(root: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .envs([("GIT_AUTHOR_NAME", "Test"), ("GIT_AUTHOR_EMAIL", "test@example.org")])
+        .envs([
+            ("GIT_COMMITTER_NAME", "Test"),
+            ("GIT_COMMITTER_EMAIL", "test@example.org"),
+        ])
+        .current_dir(root)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap()
+}
+
+fn files(root: &Path, git: bool) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut found = BTreeMap::new();
+    let mut folders = vec![root.to_owned()];
+    while let Some(at) = folders.pop() {
+        for entry in fs::read_dir(at).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.strip_prefix(root).unwrap().to_owned();
+            let kind = path.symlink_metadata().unwrap();
+            if kind.is_dir() {
+                if git || name != Path::new(".git") {
+                    folders.push(path);
+                }
+            } else if kind.is_symlink() {
+                found.insert(name, fs::read_link(path).unwrap().into_os_string().into_encoded_bytes());
+            } else {
+                found.insert(name, fs::read(path).unwrap());
+            }
+        }
+    }
+    found
+}
+
+fn until(what: &str, mut done: impl FnMut() -> bool) {
+    let end = Instant::now() + LIMIT;
+    while !done() {
+        assert!(Instant::now() < end, "{what}");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+impl Desk {
+    fn new() -> Self {
+        let dir = std::env::temp_dir().join(format!("crowbar-lever-copies-{}", crate::sys::random_hex(12)));
+        let source = dir.join("Book");
+        fs::create_dir_all(&source).unwrap();
+        fs::write(source.join("text"), "original").unwrap();
+        let state = dir.join("state");
+        fs::create_dir(&state).unwrap();
+        let service = Service::new(
+            Store::open(&state.join("lever.sqlite"), wire::unix_now()).unwrap(),
+            Some(HarnessConfig {
+                id: "fake".into(),
+                name: "Fake".into(),
+                program: "fake-harness".into(),
+                args: Vec::new(),
+                env: Vec::new(),
+                watch_paths: Vec::new(),
+                kind: HarnessKind::Acp,
+            }),
+            Box::new(ProductionHarnessFactory),
+            None,
+            None,
+            dir.join("tool.sock"),
+            Duration::from_secs(1),
+            Duration::from_secs(1),
+            Duration::from_secs(1),
+            Duration::from_secs(1),
+        );
+        let pid = std::process::id();
+        let mut desk = Self {
+            log: Log::open(dir.join("lever.log")).unwrap(),
+            person: crate::channel::PeerProcess {
+                pid,
+                start_time: crate::sys::start_time(pid),
+            },
+            project: String::new(),
+            dir,
+            source,
+            service,
+        };
+        let opened = desk.ask(&json!({"op":"open-project","path":desk.source}));
+        desk.project = opened["project"].as_str().unwrap().to_owned();
+        desk.sql(&format!(
+            "INSERT INTO threads(id,title,cwd,created_at,updated_at) VALUES ('{PARENT}','Parent','/work/Notes',1,1)"
+        ));
+        desk
+    }
+
+    fn ask(&mut self, request: &Value) -> Value {
+        let first = self
+            .service
+            .handle_request_from(90, true, false, Some(self.person), request, &mut self.log);
+        if let Some(reply) = first.reply {
+            return serde_json::to_value(reply).unwrap();
+        }
+        let end = Instant::now() + LIMIT;
+        loop {
+            let replies = self.service.on_wake(&mut self.log).replies;
+            if let Some(reply) = replies.into_iter().find(|reply| reply.peer_id == 90) {
+                return reply.message;
+            }
+            assert!(Instant::now() < end, "{request}");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    fn sql(&self, text: &str) {
+        let db = rusqlite::Connection::open(self.dir.join("state/lever.sqlite")).unwrap();
+        db.execute_batch(text).unwrap();
+    }
+
+    fn rows(&self) -> BTreeMap<String, Option<String>> {
+        let db = rusqlite::Connection::open(self.dir.join("state/lever.sqlite")).unwrap();
+        let mut rows = db.prepare("SELECT id,setup FROM project_copies").unwrap();
+        rows.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    }
+
+    fn copies(&self) -> PathBuf {
+        self.dir.join("state/copies")
+    }
+
+    fn folders(&self) -> BTreeSet<String> {
+        let Ok(found) = fs::read_dir(self.copies()) else {
+            return BTreeSet::new();
+        };
+        found
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect()
+    }
+
+    fn holds_only(&self, copies: &[&ProjectCopy]) {
+        let ids: BTreeSet<_> = copies.iter().map(|copy| copy.id.clone()).collect();
+        until("the other copies go", || self.folders() == ids);
+        assert_eq!(self.rows().into_keys().collect::<BTreeSet<_>>(), ids);
+    }
+
+    fn request(&self, key: &str) -> CreateProjectCopy {
+        CreateProjectCopy {
+            project: self.project.clone(),
+            key: key.into(),
+            folder: None,
+            start: CopyStart::Current,
+            branch: None,
+            exclude: Vec::new(),
+            compare_with: None,
+        }
+    }
+
+    fn order(&mut self, peer: u64, request: CreateProjectCopy, task: bool, until: Option<Instant>) -> Option<Value> {
+        let Ok(CopyPlan::New { source, state }) = self.service.recorded().copy_plan(&request) else {
+            panic!("a new copy");
+        };
+        let mut source = CopySource::from(source);
+        source.task = task.then(|| CopyTask {
+            parent: PARENT.into(),
+            from: None,
+            harness: "Claude Code".into(),
+            settings: SettingsFiles {
+                names: &[],
+                above: SettingsAbove::Never,
+            },
+        });
+        let order = CopyOrder {
+            request,
+            source,
+            state,
+            launch: None,
+            until,
+        };
+        let reply = self.service.start_copy(Some(peer), order).reply?;
+        Some(serde_json::to_value(reply).unwrap())
+    }
+
+    fn give(&mut self, peer: u64, key: &str) {
+        let request = self.request(key);
+        assert_eq!(self.order(peer, request, true, None), None);
+    }
+
+    fn job(&self, key: &str) -> Option<&PendingCopy> {
+        self.service.instances.copies.iter().find(|job| job.request.key == key)
+    }
+
+    fn running(&self, tasks: bool) -> usize {
+        let jobs = self.service.instances.copies.iter();
+        jobs.filter(|job| job.worker.is_some() && (job.task.is_some() || !tasks))
+            .count()
+    }
+
+    fn advance(&mut self, ended: &mut Ended) {
+        for done in self.service.advance_copies(&mut self.log) {
+            let (name, result) = match done {
+                CopyCompletion::Task(key, result) => (key, result),
+                CopyCompletion::Project(reply) => {
+                    let message = serde_json::to_value(&reply.message).unwrap();
+                    let copy = serde_json::from_value(message["copy"].clone());
+                    let said = message["message"].as_str().unwrap_or_default().to_owned();
+                    let result = copy.map_err(|_| ProjectError::Filesystem(said));
+                    (format!("peer {}", reply.peer_id), result)
+                }
+                CopyCompletion::Launch(..) | CopyCompletion::RetryLaunch(_) => panic!("no launch was asked for"),
+            };
+            assert!(ended.insert(name.clone(), result).is_none(), "{name} ended twice");
+        }
+    }
+
+    fn settle(&mut self, ended: &mut Ended) {
+        until("every copy ends", || {
+            self.advance(ended);
+            self.service.instances.copies.is_empty()
+        });
+    }
+
+    fn made(&mut self, key: &str) -> ProjectCopy {
+        self.give(1, key);
+        let mut ended = Ended::new();
+        self.settle(&mut ended);
+        *ended.remove(key).unwrap().unwrap()
+    }
+}
+
+type Ended = BTreeMap<String, Result<Box<ProjectCopy>, ProjectError>>;
+
+impl Drop for Desk {
+    fn drop(&mut self) {
+        self.service.instances.copies.clear();
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn said(result: &Result<Box<ProjectCopy>, ProjectError>) -> &str {
+    result.as_ref().unwrap_err().message()
+}
+
+fn at(copy: &ProjectCopy) -> &Path {
+    Path::new(&copy.working.path)
+}
+
+#[test]
+fn three_copies_for_one_request_and_one_of_the_persons_are_made_at_once_and_each_is_whole() {
+    let mut desk = Desk::new();
+    let source = desk.source.clone();
+    let outside = desk.dir.join("outside");
+    fs::write(&outside, "elsewhere").unwrap();
+    git(&source, &["init", "-q", "-b", "main"]);
+    fs::create_dir(source.join("odd\nname")).unwrap();
+    fs::write(source.join("odd\nname/-page \"two\""), "committed").unwrap();
+    fs::write(source.join("staged"), "before").unwrap();
+    git(&source, &["add", "-A"]);
+    git(&source, &["commit", "-q", "-m", "First"]);
+    fs::write(source.join("staged"), "staged").unwrap();
+    git(&source, &["add", "staged"]);
+    fs::write(source.join("text"), "edited").unwrap();
+    fs::write(source.join("idea"), "untracked").unwrap();
+    symlink(&outside, source.join("link")).unwrap();
+    fs::write(source.join(".git/index.lock"), "").unwrap();
+    let mut before = files(&source, true);
+    for key in ["one", "two", "three"] {
+        desk.give(1, key);
+    }
+    let own = desk.request("own");
+    assert_eq!(desk.order(2, own, false, None), None);
+    let fifth = desk.request("fifth");
+    assert_eq!(
+        desk.order(3, fifth, false, None).unwrap()["message"],
+        "Four project copies are in progress. Try again shortly."
+    );
+    assert_eq!((desk.running(false), desk.running(true)), (4, 3));
+    assert_eq!(desk.service.copy_fds().count(), 4);
+    let archive = json!({"op":"archive-project","project":desk.project,"preview":true});
+    assert_ne!(desk.ask(&archive)["code"], Value::Null);
+    fs::remove_file(source.join(".git/index.lock")).unwrap();
+    before.remove(Path::new(".git/index.lock"));
+    let mut ended = Ended::new();
+    let saved = |desk: &Desk| desk.service.instances.copies.iter().all(|job| job.saved.is_some());
+    until("all four are saved", || {
+        for job in &desk.service.instances.copies {
+            assert!(job.saved.is_none() || !desk.rows().is_empty());
+        }
+        desk.advance(&mut ended);
+        saved(&desk) || !ended.is_empty()
+    });
+    if ended.is_empty() {
+        let keys = desk.service.pending_copy_keys(&desk.project).len();
+        assert_eq!((keys, desk.rows().len()), (4, 4));
+        let pending = desk.service.pending_copy_keys(&desk.project);
+        let listed = desk.service.recorded().project_copies(
+            &crowbar_protocol::lever::ProjectCopies {
+                project: desk.project.clone(),
+                id: None,
+                before: None,
+            },
+            &pending,
+        );
+        assert!(listed.unwrap().copies.is_empty());
+    }
+    desk.settle(&mut ended);
+    let copies: Vec<_> = ended.values().map(|copy| copy.as_ref().unwrap().as_ref()).collect();
+    assert_eq!(copies.len(), 4);
+    let mut expected = files(&source, false);
+    assert!(expected.remove(Path::new("link")).is_some());
+    for copy in &copies {
+        assert_eq!(files(at(copy), false), expected);
+        assert_eq!(git(at(copy), &["diff", "--cached", "--name-only"]), "staged\n");
+    }
+    let branches: BTreeSet<_> = copies.iter().map(|copy| &copy.git.as_ref().unwrap().branch).collect();
+    assert_eq!(branches.len(), 4);
+    fs::write(at(copies[0]).join("text"), "changed in one").unwrap();
+    for copy in &copies[1..] {
+        assert_eq!(files(at(copy), false), expected);
+    }
+    assert_eq!(files(&source, true), before);
+    desk.holds_only(&copies);
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Turn {
+    Person,
+    Task,
+    Gone(usize),
+    Advance,
+}
+
+fn turn() -> impl Strategy<Value = Turn> {
+    prop_oneof![
+        2 => Just(Turn::Person),
+        4 => Just(Turn::Task),
+        1 => (0..12usize).prop_map(Turn::Gone),
+        3 => Just(Turn::Advance),
+    ]
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 16, failure_persistence: None, ..ProptestConfig::default() })]
+
+    #[test]
+    fn at_most_four_copies_are_made_at_once_three_of_them_for_delegates_and_each_order_ends_once(
+        turns in prop::collection::vec(turn(), 1..30),
+    ) {
+        let mut desk = Desk::new();
+        let mut ended = Ended::new();
+        let mut names = Vec::new();
+        let mut gone = BTreeSet::new();
+        for (at, turn) in turns.into_iter().enumerate() {
+            let peer = at as u64 + 1;
+            let free = desk.running(false) < MAX_WORKERS;
+            match turn {
+                Turn::Person => {
+                    let request = desk.request(&format!("own-{at}"));
+                    let refused = desk.order(peer, request, false, None);
+                    prop_assert_eq!(refused.is_none(), free);
+                    if free {
+                        names.push((peer, format!("peer {peer}"), false));
+                    }
+                }
+                Turn::Task => {
+                    let key = format!("task-{at}");
+                    desk.give(peer, &key);
+                    names.push((peer, key, true));
+                }
+                Turn::Gone(index) => if let Some((peer, name, _)) = names.get(index) {
+                    desk.service.on_peer_gone(*peer);
+                    if !ended.contains_key(name) {
+                        gone.insert(name.clone());
+                    }
+                },
+                Turn::Advance => {
+                    desk.advance(&mut ended);
+                    let waits = desk.service.instances.copies.iter().any(|job| job.waiting.is_some());
+                    prop_assert!(!waits || !has_room(&desk.service.instances.copies, true));
+                }
+            }
+            prop_assert!(desk.running(false) <= MAX_WORKERS && desk.running(true) <= MAX_TASK_WORKERS);
+            let tasks = desk.service.instances.copies.iter().filter(|job| job.task.is_some());
+            let waits: Vec<_> = tasks.map(|job| job.waiting.is_some()).collect();
+            prop_assert!(waits.is_sorted(), "{waits:?}");
+        }
+        desk.settle(&mut ended);
+        let mut kept = Vec::new();
+        for (_, name, task) in &names {
+            match (ended.get(name), gone.contains(name)) {
+                (Some(Ok(copy)), false) => kept.push(copy.as_ref()),
+                (Some(Err(ProjectError::Cancelled)), true) => prop_assert!(task),
+                (None, true) => prop_assert!(!task),
+                (found, gone) => prop_assert!(false, "{name}, gone {gone}: {:?}", found.map(|r| r.as_ref().err())),
+            }
+        }
+        prop_assert_eq!(fs::read(desk.source.join("text")).unwrap(), b"original");
+        let kept_ids: BTreeSet<_> = kept.iter().map(|copy| copy.id.clone()).collect();
+        until("cancelled copies go", || {
+            desk.folders().iter().all(|name| name.starts_with("c-"))
+        });
+        prop_assert!(kept_ids.is_subset(&desk.folders()));
+        let late = desk.folders().len() - kept_ids.len();
+        prop_assert!(late <= gone.iter().filter(|name| name.starts_with("peer")).count());
+    }
+}
+
+#[test]
+fn a_lost_caller_ends_all_its_copies_at_any_step_and_leaves_the_others_alone() {
+    for step in ["ordered", "copied", "saved", "published"] {
+        let mut desk = Desk::new();
+        desk.give(2, "other");
+        for key in ["one", "two", "three"] {
+            desk.give(1, key);
+        }
+        assert!(desk.job("three").unwrap().waiting.is_some());
+        let mut ended = Ended::new();
+        match step {
+            "copied" => until(step, || {
+                desk.folders()
+                    .iter()
+                    .filter(|name| name.starts_with(".preparing-"))
+                    .count()
+                    == 3
+            }),
+            "saved" | "published" => until(step, || {
+                desk.advance(&mut ended);
+                desk.job("one").is_none_or(|job| job.saved.is_some())
+            }),
+            _ => {}
+        }
+        if step == "published" {
+            let copy = desk.job("one").and_then(|job| job.saved.clone());
+            until(step, || copy.as_ref().is_none_or(|copy| at(copy).exists()));
+        }
+        let early = ended.contains_key("one");
+        desk.service.on_peer_gone(1);
+        desk.settle(&mut ended);
+        assert_eq!(ended.len(), 4, "{step}");
+        for key in ["one", "two", "three"] {
+            let result = &ended[key];
+            if let Ok(copy) = result {
+                assert!(early || key != "one", "{step}: {key}");
+                desk.service.remove_unstarted_copy(copy, &mut desk.log);
+            } else {
+                assert_eq!(result.as_ref().unwrap_err(), &ProjectError::Cancelled, "{step}: {key}");
+            }
+        }
+        let other = ended["other"].as_ref().unwrap().clone();
+        desk.holds_only(&[&other]);
+        assert_eq!(files(at(&other), false), files(&desk.source, false));
+        assert_eq!(fs::read(desk.source.join("text")).unwrap(), b"original");
+    }
+}
+
+#[test]
+fn a_copy_that_cannot_be_made_ends_alone() {
+    let mut desk = Desk::new();
+    git(&desk.source.clone(), &["init", "-q", "-b", "main"]);
+    git(&desk.source.clone(), &["add", "-A"]);
+    git(&desk.source.clone(), &["commit", "-q", "-m", "First"]);
+    let mut missing = desk.request("missing");
+    missing.start = CopyStart::Branch("nowhere".into());
+    let mut named = desk.request("named");
+    named.branch = Some("try/one".into());
+    let mut same = desk.request("same");
+    same.branch.clone_from(&named.branch);
+    assert_eq!(desk.order(1, missing, true, None), None);
+    assert_eq!(desk.order(1, named, true, None), None);
+    let refused = desk.order(1, same.clone(), true, None).unwrap();
+    assert_eq!(refused["message"], copies::BRANCH_TAKEN);
+    desk.give(1, "plain");
+    let mut ended = Ended::new();
+    desk.settle(&mut ended);
+    assert!(ended["missing"].is_err());
+    let made = [&ended["named"], &ended["plain"]].map(|copy| copy.as_ref().unwrap().as_ref());
+    desk.holds_only(&made);
+
+    let mut again = desk.request("again");
+    again.branch = Some("try/two".into());
+    assert_eq!(desk.order(1, again.clone(), true, None), None);
+    desk.service.on_peer_gone(1);
+    again.key = "after".into();
+    assert_eq!(desk.order(3, again, true, None), None);
+    desk.settle(&mut ended);
+    assert_eq!(said(&ended["again"]), ProjectError::Cancelled.message());
+    assert_eq!(ended["after"].as_ref().unwrap().git.as_ref().unwrap().branch, "try/two");
+}
+
+#[test]
+fn what_is_not_copied_when_the_callers_time_ends_is_refused_and_the_rest_is_kept() {
+    let mut desk = Desk::new();
+    let soon = Instant::now() + Duration::from_millis(80);
+    let (late, last) = (desk.request("late"), desk.request("last"));
+    desk.give(1, "one");
+    desk.give(1, "two");
+    assert_eq!(desk.order(1, late, true, Some(soon)), None);
+    assert_eq!(desk.order(1, last, true, Some(soon)), None);
+    assert!(desk.job("last").unwrap().waiting.is_some());
+    assert!(desk.service.next_copy_deadline().unwrap() <= Duration::from_millis(80));
+    std::thread::sleep(soon.saturating_duration_since(Instant::now()) + Duration::from_millis(20));
+    let mut ended = Ended::new();
+    desk.settle(&mut ended);
+    assert_eq!([said(&ended["late"]), said(&ended["last"])], [NO_TIME; 2]);
+    let made = ["one", "two"].map(|key| ended[key].as_ref().unwrap().as_ref());
+    desk.holds_only(&made);
+
+    desk.give(1, "slow");
+    desk.service.expire_pending_copies_for_test();
+    desk.settle(&mut ended);
+    assert_eq!(said(&ended["slow"]), copies::TIMEOUT);
+
+    let far = desk.request("far");
+    assert_eq!(desk.order(1, far, true, Some(Instant::now() + LIMIT)), None);
+    until("the copy is saved", || {
+        desk.advance(&mut ended);
+        desk.job("far").is_none_or(|job| job.saved.is_some())
+    });
+    if desk.job("far").is_some() {
+        desk.service.expire_pending_copies_for_test();
+        desk.settle(&mut ended);
+        assert_eq!(said(&ended["far"]), NO_TIME);
+        let made = ["one", "two"].map(|key| ended[key].as_ref().unwrap().as_ref());
+        desk.holds_only(&made);
+    }
+}
+
+#[test]
+fn a_copy_made_for_a_delegate_takes_no_other_work_and_goes_when_no_task_takes_it() {
+    let mut desk = Desk::new();
+    let copy = desk.made("work");
+    assert_eq!(desk.rows()[&copy.id].as_deref(), Some(r#"{"task":"t-parent"}"#));
+    let listed = desk.ask(&json!({"op":"project-copies","project":desk.project}));
+    assert_eq!(listed["copies"][0]["held"], true, "{listed}");
+    let launch = json!({"op":"launch-thread","project":desk.project,"message":"Read it",
+        "workspace":{"type":"existing_copy","id":copy.id}});
+    let refused = desk.ask(&launch);
+    let held = "This copy is being prepared for a delegate. Choose a different copy.";
+    assert_eq!(refused["message"], held, "{refused}");
+    let direct = json!({"op":"send","text":"Read it","cwd":copy.working.path});
+    let refused = desk.ask(&direct);
+    assert_eq!(
+        refused["message"],
+        "This copy is unavailable for a direct start. Return to its thread or choose another folder."
+    );
+    let forked = desk.service.recorded().free_copy(&copy).unwrap_err();
+    assert_eq!(forked.message(), held);
+    desk.holds_only(&[&copy]);
+
+    let before = files(&desk.source, true);
+    desk.give(1, "nobody");
+    let mut waits = 0;
+    until("nobody takes it", || {
+        waits += desk.service.on_wake(&mut desk.log).replies.len();
+        desk.service.instances.copies.is_empty()
+    });
+    assert_eq!(waits, 0);
+    desk.holds_only(&[&copy]);
+    desk.sql(&format!("DELETE FROM threads WHERE id='{PARENT}'"));
+    desk.give(1, "orphan");
+    let mut ended = Ended::new();
+    desk.settle(&mut ended);
+    assert_eq!(ended["orphan"].as_ref().unwrap_err(), &ProjectError::Cancelled);
+    desk.holds_only(&[&copy]);
+    assert_eq!(files(&desk.source, true), before);
+}
+
+#[test]
+fn a_copy_that_may_hold_work_is_never_removed() {
+    for change in ["inside", "claimed", "moved", "replaced", "used", "reserved"] {
+        let mut desk = Desk::new();
+        let copy = desk.made("work");
+        fs::write(at(&copy).join("unique"), "keep").unwrap();
+        let id = &copy.id;
+        let path = &copy.working.path;
+        let away = desk.dir.join("away");
+        let thread = |cwd: &str| {
+            format!("INSERT INTO threads(id,title,cwd,created_at,updated_at) VALUES ('t-in','In','{cwd}',1,1);")
+        };
+        match change {
+            "inside" => desk.sql(&thread(&format!("{path}/pages"))),
+            "claimed" => desk.sql(&format!(
+                "{}UPDATE threads SET copy_id='{id}' WHERE id='t-in'",
+                thread("/work/Notes")
+            )),
+            "moved" => desk.sql(&format!(
+                "UPDATE project_copies SET details=json_set(details,'$.working.path','{}/{id}')",
+                away.display()
+            )),
+            "replaced" => {
+                fs::rename(path, &away).unwrap();
+                fs::create_dir(path).unwrap();
+                fs::write(at(&copy).join("unique"), "keep").unwrap();
+            }
+            "used" => desk.sql("UPDATE project_copies SET setup='\"used\"'"),
+            _ => desk.sql(&format!(
+                "INSERT INTO launch_requests(caller,request_id,digest,preparing_copy) VALUES ('','r',zeroblob(32),'{id}')"
+            )),
+        }
+        let given = if change == "moved" {
+            desk.service.recorded().unstarted_copies().unwrap().remove(0)
+        } else {
+            copy.clone()
+        };
+        desk.service.remove_unstarted_copy(&given, &mut desk.log);
+        desk.service.clear_unfinished_copies(&mut desk.log);
+        std::thread::sleep(Duration::from_millis(20));
+        assert_eq!(fs::read(at(&copy).join("unique")).unwrap(), b"keep", "{change}");
+        assert_eq!(change == "replaced", away.join("unique").exists());
+        let setup = desk.rows()[id].clone();
+        assert_eq!(setup.as_deref(), (change == "used").then_some("\"used\""), "{change}");
+    }
+}
+
+#[test]
+fn a_restart_removes_unfinished_and_unstarted_copies_and_keeps_every_other_folder() {
+    let mut desk = Desk::new();
+    let [published, unpublished, gone] = ["published", "unpublished", "gone"].map(|key| desk.made(key));
+    let staged = |copy: &ProjectCopy| at(copy).with_file_name(format!(".preparing-{}", copy.id));
+    fs::rename(at(&unpublished), staged(&unpublished)).unwrap();
+    fs::remove_dir_all(at(&gone)).unwrap();
+    let mut own = Vec::new();
+    for key in ["own", "own-unpublished"] {
+        let request = serde_json::to_value(desk.request(key)).unwrap();
+        let mut request = request.as_object().unwrap().clone();
+        request.insert("op".into(), "create-project-copy".into());
+        let made = desk.ask(&Value::Object(request));
+        own.push(serde_json::from_value::<ProjectCopy>(made["copy"].clone()).unwrap());
+    }
+    fs::rename(at(&own[1]), staged(&own[1])).unwrap();
+    let outside = desk.dir.join("outside");
+    let copies = desk.copies();
+    for folder in [
+        outside.clone(),
+        copies.join(".copying-c-half/pages"),
+        copies.join(".removing-c-half/pages"),
+        copies.join(".preparing-c-unknown"),
+        copies.join("c-unknown"),
+        copies.join("copying-c-mine"),
+    ] {
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("unique"), "keep").unwrap();
+    }
+    symlink(&outside, copies.join(".copying-c-half/link")).unwrap();
+    symlink(&outside, copies.join(".copying-c-link")).unwrap();
+    fs::write(copies.join(".removing-c-file"), "keep").unwrap();
+    let before = files(&desk.source, true);
+    desk.service.clear_unfinished_copies(&mut desk.log);
+    let kept: BTreeSet<_> = [
+        own[0].id.clone(),
+        format!(".preparing-{}", own[1].id),
+        ".preparing-c-unknown".into(),
+        "c-unknown".into(),
+        "copying-c-mine".into(),
+        ".copying-c-link".into(),
+        ".removing-c-file".into(),
+    ]
+    .into();
+    until("the leftovers go", || desk.folders() == kept);
+    assert_eq!(fs::read(outside.join("unique")).unwrap(), b"keep");
+    assert_eq!(
+        desk.rows().into_keys().collect::<BTreeSet<_>>(),
+        own.iter().map(|copy| copy.id.clone()).collect()
+    );
+    assert!(!at(&published).exists());
+    assert_eq!(files(&desk.source, true), before);
+    desk.service.clear_unfinished_copies(&mut desk.log);
+    std::thread::sleep(Duration::from_millis(20));
+    assert_eq!(desk.folders(), kept);
+}

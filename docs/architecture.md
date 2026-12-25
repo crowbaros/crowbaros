@@ -2078,7 +2078,9 @@ today from the deliveries that establish these guarantees.
   that changed while others were read starts the copy over.
   The service records the project, request key, starting choices and
   both folder identities before the worker publishes by a rename that
-  cannot replace another entry. A copy ID grants no authority.
+  cannot replace another entry. Until it is complete, a copy's folder has a
+  name that no record knows, so a start removes what a crash left by that
+  name alone and never decides from a missing record. A copy ID grants no authority.
   An independent launch can prepare a copy or claim an available one
   from the selected project. When approval is required, ask before
   preparation and again with the actual folder and harness choices.

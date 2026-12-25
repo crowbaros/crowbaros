@@ -93,8 +93,7 @@ impl Service {
                     .recorded()
                     .managed_copy(project, id)
                     .map_err(|error| project_refusal(&error))?;
-                if path.as_ref().is_some_and(|path| *path != copy.working.path)
-                    || self.pending_copy_key(project) == Some(copy.key.as_str())
+                if path.as_ref().is_some_and(|path| *path != copy.working.path) || self.copy_pending(project, &copy.key)
                 {
                     return Err(error_outcome(ErrorCode::Refused, UNAVAILABLE));
                 }

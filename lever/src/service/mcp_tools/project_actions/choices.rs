@@ -86,7 +86,7 @@ fn list(service: &Service, caller: &Caller, query: &ListProjects) -> Result<Plan
                     id: None,
                     before: None,
                 },
-                service.pending_copy_key(&id),
+                &service.pending_copy_keys(&id),
             )
             .map_err(project_error)?;
         rows.push(ProjectRow { project, count, copies });
@@ -106,7 +106,7 @@ impl Operation {
                     .edited(change, |path| {
                         service
                             .recorded()
-                            .action_copy(&current.id, path, service.pending_copy_key(&current.id))
+                            .action_copy(&current.id, path, &service.pending_copy_keys(&current.id))
                     })
                     .map_err(|error| match error {
                         ProjectError::Changed(agent) => stale(

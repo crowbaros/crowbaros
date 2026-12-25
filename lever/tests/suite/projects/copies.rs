@@ -6,7 +6,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::{Command, Output};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 fn create(peer: &mut UnixStream, request: &Value) -> Value {
     let reply = ask_lever(peer, request.clone());
@@ -1516,6 +1516,61 @@ fn a_copy_can_be_cancelled_as_soon_as_its_request_is_out() {
         fs::remove_file(book.join(format!("part-0/page-{}", page * 20))).unwrap();
     }
     create(&mut drawer, &start);
+}
+
+#[test]
+fn a_lever_killed_while_it_copies_leaves_no_half_copy_after_the_next_start() {
+    let dir = TempDir::new();
+    let book = dir.0.join("Book");
+    for page in 0..500 {
+        let part = book.join(format!("part-{}", page % 20));
+        fs::create_dir_all(&part).unwrap();
+        fs::write(part.join(format!("page-{page}")), "page").unwrap();
+    }
+    let mut lever = RunningLever::start(&dir.0, my_uid(), my_uid());
+    let mut person = handshake(&lever.person);
+    let project = open(&mut person, &book);
+    let start = |key: &str| json!({"op":"create-project-copy","project":project,"key":key});
+    let first = create(&mut person, &start("first"));
+    fs::write(working(&first).join("unique"), "keep").unwrap();
+    let copies = lever.state.join("copies");
+    let names = || -> Vec<String> {
+        let found = fs::read_dir(&copies).unwrap();
+        found
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect()
+    };
+    let _callers = ["one", "two", "three"].map(|key| {
+        let mut caller = handshake(&lever.surface);
+        write_frame(&mut caller, &start(key)).unwrap();
+        caller
+    });
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while names().len() < 4 {
+        assert!(Instant::now() < deadline, "{:?}", names());
+    }
+    lever.kill_and_wait();
+    let left = names();
+    assert!(left.iter().any(|name| name.starts_with(".copying-")), "{left:?}");
+    let restarted = RunningLever::start(&dir.0, my_uid(), my_uid());
+    while names().iter().any(|name| name.starts_with(".copying-")) {
+        assert!(Instant::now() < deadline, "{:?}", names());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(fs::read(working(&first).join("unique")).unwrap(), b"keep");
+    assert_eq!(fs::read_dir(&book).unwrap().count(), 20);
+    let callers = ["one", "two", "three"].map(|key| {
+        let mut caller = handshake(&restarted.surface);
+        caller.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
+        write_frame(&mut caller, &start(key)).unwrap();
+        caller
+    });
+    for mut caller in callers {
+        let made = read_until(&mut caller, |frame| frame.get("reply").is_some());
+        assert_eq!(made["copy"]["files"], 500, "{made}");
+    }
+    let mut person = handshake(&restarted.person);
+    assert_eq!(listed(&mut person, &project).len(), 4);
 }
 
 #[test]

@@ -6395,9 +6395,10 @@ and Git branch and keeps any edits. A replacement or an occupied
 destination blocks recovery. Lever never overwrites another folder or
 automatically deletes a published copy.
 
-Lever prepares at most two copies at a time and one per project.
-Another creation can return `working`. A retry of a completed request
-still returns its saved copy. A copy never mixes two moments of
+Lever prepares at most four copies at a time, also of one project. A fifth
+creation returns `working`, and so does a `key` whose copy is still being made or cancelled.
+Two copies of one folder can't be made on the same `branch`. A retry of a
+completed request still returns its saved copy. A copy never mixes two moments of
 current work. Lever looks at every file and folder it read once more after
 the last one, and at the revision and the index. If any of them changed,
 it starts over, up to three times. It does the same when Git packs the
@@ -6409,7 +6410,8 @@ deadline, 150,000 entry visits across the tree, index and files, 64
 directory levels, 1 GiB per file and 4 GiB across working files and Git
 blobs. Each Git blob must fit in 64 MiB. If preparation fails, reduce
 the scope or choose another starting point. A disk without room for the
-copy says so and Lever removes what it had copied. No operation falls back to
+copy says so and Lever removes what it had copied. If Lever itself ends while
+it copies, its next start removes that folder. No operation falls back to
 working in the original. A copy can't start from an earlier
 [recovery point](../docs/development/lever-issues.md#7-room-to-experiment)
 yet, since Lever keeps none.
@@ -8081,6 +8083,10 @@ Pushed to every connection that sent `waits` with `watch`:
 Lever stores its state in `--state` (mode `0700`, owned by the person):
 
 - `copies/<copy-id>` holds each [project copy](#create-project-copy-project-copies-cancel-project-copy).
+  `copies/.copying-<copy-id>` is one that Lever is still making and
+  `copies/.removing-<copy-id>` one that it is removing. Lever's next start
+  removes both. `copies/.preparing-<copy-id>` is complete and waits to be
+  published, so Lever keeps it.
   The `projects`, `project_folders` and `project_copies` tables in
   the database keep the IDs, choices and folder identities. A thread's
   `copy_id` links it to its working copy. A keyed `launch_requests` row

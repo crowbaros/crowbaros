@@ -62,18 +62,13 @@ impl Store {
         project(&self.conn, id)
     }
 
-    pub(crate) fn action_copy(
-        &self,
-        project: &str,
-        path: &str,
-        pending: Option<&str>,
-    ) -> Result<ProjectCopy, ProjectError> {
+    pub(crate) fn action_copy(&self, project: &str, path: &str, pending: &[&str]) -> Result<ProjectCopy, ProjectError> {
         let id: String = self
             .conn
             .query_row(
-                "SELECT id FROM project_copies WHERE project=?1 AND request_key IS NOT ?2
+                "SELECT id FROM project_copies WHERE project=?1 AND request_key NOT IN (SELECT value FROM json_each(?2))
              AND json_extract(details,'$.working.path')=?3",
-                params![project, pending, path],
+                params![project, serde_json::to_string(pending).map_err(|_| storage())?, path],
                 |row| row.get(0),
             )
             .optional()?
