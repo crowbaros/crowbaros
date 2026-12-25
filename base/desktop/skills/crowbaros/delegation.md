@@ -117,12 +117,18 @@ Everything else is optional. The `delegate` schema has the details.
 | The work has a clear result or stopping point | `done_when` and `stop_when` |
 | You want one report for the whole group | `"report":"group"` |
 
-**Folder or copy.** Without `workspace` a delegate works in this folder. Lever
-locks nothing there, so give each one different files to change and leave
-those alone until it ends. Ask for a copy for reviewers that build or test,
-for competing versions and for edits that may meet. Lever chooses one itself
-only if the project starts work in copies or named `files` are likely to meet
-other work. The receipt says where each delegate works.
+**Folder or copy.** Lever locks nothing in this folder, so give each delegate
+here different files to change and leave those alone until it ends. Ask for a
+copy for reviewers that build or test, for competing versions and for edits
+that may meet. Only a delegate that can change files gets one. The target's
+`allows` says whether it can.
+
+Without `workspace` a delegate works in this folder, unless the project starts
+work in copies or named `files` are likely to meet other work. Lever then
+chooses a copy. To make sure of the folder, pass
+`"workspace":{"type":"root"}`. Pass it for a change and for the `after` that
+checks it, which doesn't see what is only in a copy. The receipt says where each
+delegate works.
 
 A copy has the project's files as they are now, uncommitted and untracked
 ones included. It has no ignored files, build output, history or remote, so
@@ -133,9 +139,9 @@ branch use what `git merge-base main HEAD` prints. In a project copy use
 `source` that `copies` names in the targets. If that fails, leave it out.
 
 `copies` also says when no copy is possible here. If Lever refuses one, that
-work wasn't sent. Do what the reason says, or share the folder if the person
-didn't ask for a copy. Put a change and the `after` that checks it both in
-the folder. The second task doesn't see what is only in a copy.
+work wasn't sent. Do what the reason says. If the person didn't ask for a copy,
+you can also give the work again under a new key with
+`"workspace":{"type":"root"}`.
 
 Lever starts work with an `after` by itself once the others have succeeded,
 with the access you give now. You can finish your turn. It gives the next task

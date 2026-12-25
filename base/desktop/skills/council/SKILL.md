@@ -39,10 +39,12 @@ which reviewer and give the `why` before starting. Leave `access` out and
 don't ask in chat too. Lever then asks the person once, with each reviewer's
 access and the reason.
 
-Give each reviewer that gets this thread's access a copy of the project, so
-its builds and edits reach nobody else. If `copies` in the targets says that
-isn't possible, tell the person why. The reviewers then share this folder. A
-reviewer that can only read shares it too.
+Give each reviewer that can change files a copy of the project, so its builds
+and edits reach nobody else. The target's `allows` says whether it can. A
+reviewer that can only read gets no copy and shares this folder. That includes
+one with this thread's access while this thread plans or only reads. If `copies`
+in the targets says that no copy is possible, tell the person why. All reviewers
+then share this folder.
 
 ## Give the work once
 
@@ -58,18 +60,21 @@ out. For a reviewer in a copy pass
 
 The copy starts with the current files, uncommitted and untracked ones
 included. `git diff lever-base lever-start` there shows the whole change.
-Say so in the brief. If the change is a commit and other edits are around,
+Say so in its brief. If the change is a commit and other edits are around,
 start from it with `"base_ref":"FULL_ID_OF_THE_COMMIT"`. Without Git leave
 `compare_with` out and name the files.
+
+For a reviewer that shares this folder, leave the `lever-base` command out.
+Name the changed files, uncommitted and untracked ones included. Say that the
+project stays as it is, that builds and tests may write only ignored output or
+temporary files, and that the folder can change meanwhile.
 
 Give everyone the same scope, evidence and checks. Each brief
 should ask for an independent review, the revision examined, actionable
 findings with file and line references, and what the reviewer could not
 check. It should also say “Do this review yourself. Don’t give it to other
-threads.” For a reviewer that shares this folder, add that the project stays
-as it is, that builds and tests may write only ignored output or temporary
-files, and that the folder can change meanwhile. Ask for a score only when
-the person or applicable instructions request one.
+threads.” Ask for a score only when the person or applicable instructions
+request one.
 Keep secrets, unrelated context and other reviewers' answers out.
 
 Use the `delegate` schema to submit all three assignments together in
@@ -83,7 +88,9 @@ keep the group ID and match the receipt's `tasks` to the reviewers in
 order. Each has a `task` ID and a child or a refusal. Tell the person which
 assignments Lever accepted and which it refused. A launch can still fail.
 If a copy was refused, give the reason. Don't put that reviewer in this folder
-unless the person agrees.
+unless the person agrees. Then give it the work under a new key, with
+`"workspace":{"type":"root"}` and the brief for a reviewer that shares this
+folder.
 Finish the turn to wait. The request stays open until the parent weighs the
 results. Lever returns one report when everyone has finished. If you are
 still working, a notice from Lever names each reviewer as it ends.

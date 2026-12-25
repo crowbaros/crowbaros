@@ -3927,7 +3927,7 @@ edits and builds reach nobody else. For example, an assignment can hold
 
 | `workspace` | Where the delegate works |
 | --- | --- |
-| `{"type":"root"}` | In the parent's folder |
+| `{"type":"root"}` | In the parent's folder, also where Lever would choose a copy |
 | `{"type":"copy"}` | In a new copy of the project folder that holds the parent's folder, with its files as they are now, uncommitted and untracked ones included. `start`, `base_ref`, `start_from_origin`, `branch` and `exclude` mean what they do for a [launch](#launch-thread). `compare_with` adds [a commit to compare with](#create-project-copy-project-copies-cancel-project-copy) |
 | Left out | In the parent's folder, or in a copy that Lever chooses |
 

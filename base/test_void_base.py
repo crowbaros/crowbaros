@@ -1192,6 +1192,8 @@ class Desktop(BuildFixture):
             told = ' '.join(told.split())
             for phrase in (
                 '"workspace":{"type":"copy"',
+                '"workspace":{"type":"root"}',
+                '`allows` says whether it can',
                 '`compare_with`',
                 '`git merge-base main HEAD`',
                 '`git -C SOURCE merge-base main $(git rev-list --max-parents=0 HEAD)`',
@@ -1200,7 +1202,22 @@ class Desktop(BuildFixture):
             ):
                 self.assertIn(phrase, told)
             self.assertNotIn('Delegates share this folder', told)
-        self.assertIn("Don't put that reviewer in this folder unless the person agrees.", ' '.join(council.split()))
+        told = ' '.join(council.split())
+        for phrase in (
+            'Give each reviewer that can change files a copy',
+            'A reviewer that can only read gets no copy and shares this folder',
+            "Don't put that reviewer in this folder unless the person agrees.",
+        ):
+            self.assertIn(phrase, told)
+        self.assertNotIn("reviewer that gets this thread's access a copy", told)
+        shares = next(part for part in council.split('\n\n') if 'For a reviewer that shares this folder' in part)
+        shares = ' '.join(shares.split())
+        self.assertIn('Name the changed files, uncommitted and untracked ones included', shares)
+        self.assertIn('leave the `lever-base` command out', shares)
+        told = ' '.join(delegation.split())
+        self.assertIn('Only a delegate that can change files gets one.', told)
+        self.assertIn('To make sure of the folder, pass `"workspace":{"type":"root"}`.', told)
+        self.assertIn('Pass it for a change and for the `after` that checks it', told)
         for line in ('read-tree lever-start', 'add -A', 'diff --cached lever-start'):
             self.assertIn(f'git -C COPY_PATH {line}\n', delegation)
         self.assertIn('Never delete a file here only because a copy lacks it.', ' '.join(delegation.split()))
