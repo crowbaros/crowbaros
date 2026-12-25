@@ -96,7 +96,8 @@ reboot, as soon as you make it.
 The top of the page shows the theme on your desktop: a sample with your
 wallpaper, two windows, the bar and the dock, then its name, its tone and its
 wallpapers. Click a wallpaper to use it. Settings remembers it for that theme.
-**Show all** opens the ones that did not fit.
+**Show all** opens the ones that did not fit. The arrow keys move among them,
+also by row, and Down from the last row goes to the gallery.
 
 **Customize** opens the theme in [Theme Studio](../theme-studio/README.md) in a
 separate window. If you save changes to the theme there, the line under its
@@ -480,8 +481,7 @@ the [sound actions](../../libs/crowbar-actions/README.md#sound) the Agent
 and `crowbar` use. Try `crowbar sound get` to see the same devices. In a
 short window, the footer can show the start of a long device name
 while you use its controls. If the device disappears, focus returns to
-**Refresh** or, during a close confirmation, **Keep editing**. Press F5
-to read the device list again.
+**Refresh**. Press F5 to read the device list again.
 
 ![Two outputs and two microphones with their volume bars, levels and mute switches aligned in One Light](docs/assets/sound-devices.webp)
 
@@ -521,8 +521,7 @@ An update, **Refresh** and F5 keep focus on the device or action when the
 list changes order or a device at the same address reports a new name.
 A device moves only when its pairing or connection changes, or on a refresh.
 If the pairing or connection changes, focus returns to the device.
-If it disappears, focus moves to **Refresh** or, during a close
-confirmation, **Keep editing**.
+If it disappears, focus moves to **Refresh**.
 
 ![One Light showing the Bluetooth switch, Scan and four example devices with their connection and battery details](docs/assets/bluetooth-devices.webp)
 
@@ -722,7 +721,7 @@ you requested the restore. Older images that share a subvolume with
 | Up / Down in a [Style](#desktop-style-and-density), [Typography](#typography), [Icons](#icons), [Input or Power](#input-and-power) list | Browse choices without applying them |
 | Left / Right on the tabs, **All**, **Dark** or **Light** | Open the previous or next one |
 | Arrow keys, Home, End, Page Up and Page Down in the gallery | Move the focus. Enter or Space applies the theme |
-| Up from the first row of themes, Down from the wallpapers | Move between the wallpapers and the gallery |
+| Up from the first row of themes, Down from the last row of wallpapers | Move between the wallpapers and the gallery |
 | Ctrl+Z | [Undo](#undo) on Appearance |
 | Ctrl+Q | Close, once a change on its way is saved |
 | Escape | Clear the theme search, close a choice list or cancel a prompt |
@@ -773,15 +772,30 @@ wallpapers and the gallery, `style/` the desktop-wide choices, `wallpaper.rs`
 the picture chooser and `recovery.rs` the reset. `state/` holds the saved
 desktop and the choices on their way to it.
 
-The window shows a choice before it is written. One write runs at a time in the
-background, and while it does only the newest choice waits, so ten quick clicks
-save the first and the last. A write sends only what changed, so
-[changes made elsewhere](../../libs/crowbar-actions/README.md#concurrent-edits)
-merge. Undo during a write follows it, and the change on its way out never
-shows again. Every notification makes Settings read the store again in the
-background, after a write in progress has finished. That way a delayed
-notification or a store whose revisions start over cannot show an older
-desktop. Closing the window waits for the write.
+The window shows a choice before it is written. `state/queue.rs` holds what is
+on its way, in this order: the one write in progress, at most one Undo of it
+and the newest choice. Ten quick clicks save the first and the last. A write
+sends only what changed, so [changes made
+elsewhere](../../libs/crowbar-actions/README.md#concurrent-edits) merge.
+`state/choice.rs` takes each act and each result. `state/look.rs` works out
+the desktop that this leads to, and that is what the window shows. The
+[property tests](src/pages/appearance/state/tests/promises.rs) hold it to
+these rules:
+
+- What the window shows after the last act is what the desktop becomes. Undo
+  shows the desktop it returns to before it is written.
+- A wallpaper is applied to the theme it was chosen under or not at all. If
+  another program changed the desktop first, the window says so.
+- One Undo takes back one change. If it is refused, a second one behind it is
+  dropped too.
+- A refused choice goes back and later choices still count. The reason stays
+  until the next choice.
+- Closing the window waits for every choice, and for a picture that is still
+  being opened. After a refusal it stays open.
+
+Every notification makes Settings read the store again in the background, after
+a write in progress has finished. That way a delayed notification or a store
+whose revisions start over cannot show an older desktop.
 
 The gallery draws the rows in view and one more on each side.
 [Small pictures](../../libs/crowbar-actions/README.md#small-pictures) come from

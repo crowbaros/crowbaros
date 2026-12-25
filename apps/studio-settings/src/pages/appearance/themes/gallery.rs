@@ -21,10 +21,10 @@ use crowbar_ui::{
     desktop_scene_over,
 };
 use gpui::{
-    Context, Div, Entity, FocusHandle, Focusable, KeyDownEvent, Role, Stateful, Window, canvas, div, prelude::*, px,
-    rgb,
+    ClickEvent, Context, Div, Entity, FocusHandle, Focusable, KeyDownEvent, Role, Stateful, Window, canvas, div,
+    prelude::*, px, rgb,
 };
-use std::{cell::Cell, ops::Range, rc::Rc};
+use std::{cell::Cell, collections::HashMap, ops::Range, rc::Rc};
 
 const TOOLBAR: f32 = 34.;
 const TOOLBAR_GAP: f32 = 12.;
@@ -65,6 +65,11 @@ impl Tone {
     }
 }
 
+struct Found {
+    entry: usize,
+    theme: String,
+}
+
 pub(super) struct Gallery {
     search: Entity<TextInput>,
     clear: FocusHandle,
@@ -72,11 +77,12 @@ pub(super) struct Gallery {
     _subscription: gpui::Subscription,
     tone: Tone,
     tones: [FocusHandle; 3],
-    results: Option<Vec<usize>>,
+    results: Vec<Found>,
     grid: Grid,
     drawn: Range<usize>,
-    cards: Vec<FocusHandle>,
-    cursor: usize,
+    cards: HashMap<String, FocusHandle>,
+    cursor: String,
+    place: usize,
     top: Rc<Cell<f32>>,
 }
 
@@ -93,8 +99,8 @@ impl Gallery {
             let page = &mut this.pages.appearance;
             match event {
                 TextInputEvent::Changed => {
-                    page.themes.gallery.results = None;
-                    page.themes.gallery.cursor = 0;
+                    page.find_themes(cx);
+                    page.themes.gallery.point_at(0);
                     cx.notify();
                 }
                 TextInputEvent::Submit => page.accept_search(window, cx),
@@ -110,29 +116,34 @@ impl Gallery {
             _subscription: subscription,
             tone: Tone::All,
             tones: std::array::from_fn(|_| tab_focus(cx)),
-            results: None,
+            results: Vec::new(),
             grid: Grid::fit(1., None, crowbar_theme::typography::TextSize::default(), 0),
             drawn: 0..0,
-            cards: Vec::new(),
-            cursor: 0,
+            cards: HashMap::new(),
+            cursor: String::new(),
+            place: 0,
             top: Rc::default(),
         }
-    }
-
-    pub(super) fn refresh(&mut self) {
-        self.results = None;
     }
 
     pub(super) fn grid(&self) -> &Grid {
         &self.grid
     }
 
-    fn results(&self) -> &[usize] {
-        self.results.as_deref().unwrap_or_default()
+    fn place_of(&self, theme: &str) -> Option<usize> {
+        self.results.iter().position(|found| found.theme == theme)
     }
 
-    fn focused_card(&self, window: &Window) -> Option<usize> {
-        self.cards.iter().position(|card| card.is_focused(window))
+    fn point_at(&mut self, place: usize) {
+        if let Some(found) = self.results.get(place) {
+            self.cursor.clone_from(&found.theme);
+            self.place = place;
+        }
+    }
+
+    fn focused_card(&self, window: &Window) -> Option<&str> {
+        let (theme, _) = self.cards.iter().find(|(_, card)| card.is_focused(window))?;
+        Some(theme)
     }
 }
 
@@ -156,20 +167,28 @@ fn inline_room(window: &Window, width: f32, toolbar: f32) -> Option<f32> {
 }
 
 impl AppearancePage {
-    fn found(&self, tone: Tone, query: &str) -> Vec<usize> {
+    pub(in super::super) fn find_themes(&mut self, cx: &Context<Settings>) {
+        let gallery = &self.themes.gallery;
+        self.themes.gallery.results = self.found(gallery.tone, gallery.search.read(cx).text());
+    }
+
+    fn found(&self, tone: Tone, query: &str) -> Vec<Found> {
         let query = query.to_lowercase();
         let library = self.state.library().iter().enumerate();
         library
             .filter(|(_, entry)| !entry.listed.hidden && tone.holds(entry) && matches(entry, &query))
-            .map(|(index, _)| index)
+            .map(|(index, entry)| Found {
+                entry: index,
+                theme: entry.theme().id.clone(),
+            })
             .collect()
     }
 
-    fn active_card(&self) -> Option<usize> {
-        let theme = self.state.theme()?;
-        let library = self.state.library();
-        let results = self.themes.gallery.results();
-        results.iter().position(|&index| library[index].theme().id == theme.id)
+    fn active_card(&self) -> usize {
+        let theme = self.state.theme();
+        theme
+            .and_then(|theme| self.themes.gallery.place_of(&theme.id))
+            .unwrap_or(0)
     }
 
     fn page_height(&self, window: &Window) -> f32 {
@@ -191,14 +210,11 @@ impl AppearancePage {
     pub(super) fn prepare_gallery(&mut self, window: &mut Window, cx: &mut Context<Settings>) {
         let search = self.themes.gallery.search.clone();
         let palette = self.palette(&crowbar_ui::FontBook::current(cx));
-        let query = search.update(cx, |input, _| {
+        let searching = search.update(cx, |input, _| {
             input.set_palette(palette);
             input.set_disabled(!self.state.editable());
-            input.text().to_owned()
+            !input.is_empty()
         });
-        if self.themes.gallery.results.is_none() {
-            self.themes.gallery.results = Some(self.found(self.themes.gallery.tone, &query));
-        }
         let text = self.state.preferences().text_size;
         let width = content_width(window, text);
         let beyond = if Layout::fit(window) == Layout::Sidebar {
@@ -209,20 +225,22 @@ impl AppearancePage {
         let inline = inline_room(window, width, text.grow(TOOLBAR));
         let active = self.active_card();
         let gallery = &mut self.themes.gallery;
-        let count = gallery.results().len();
+        let count = gallery.results.len();
         gallery.grid = Grid::fit(width + beyond, inline, text, count);
-        gallery
-            .cards
-            .resize_with(count.max(gallery.cards.len()), || tab_focus(cx));
-        let focused = gallery.focused_card(window);
-        if focused.is_none() && (query.is_empty() || gallery.cursor >= count) {
-            gallery.cursor = active.unwrap_or(0);
+        for found in &gallery.results {
+            if !gallery.cards.contains_key(&found.theme) {
+                gallery.cards.insert(found.theme.clone(), tab_focus(cx));
+            }
         }
-        if count == 0 && focused.is_some() {
-            window.focus(&search.focus_handle(cx), cx);
-        } else if focused.is_some_and(|index| index >= count) {
-            gallery.cursor = active.unwrap_or(0);
-            window.focus(&gallery.cards[gallery.cursor], cx);
+        let focused = gallery.focused_card(window).map(str::to_owned);
+        let place = gallery.place_of(focused.as_ref().unwrap_or(&gallery.cursor));
+        match place {
+            Some(place) if focused.is_some() || searching => gallery.point_at(place),
+            None if focused.is_some() => {
+                gallery.point_at(gallery.place.min(count.saturating_sub(1)));
+                self.focus_card(window, cx);
+            }
+            _ => gallery.point_at(active),
         }
         self.themes.gallery.drawn = self.rows_between(window, 1);
     }
@@ -230,23 +248,22 @@ impl AppearancePage {
     pub(super) fn card_files(&self) -> impl Iterator<Item = &PictureFile> {
         let gallery = &self.themes.gallery;
         let ahead = gallery.drawn.len().max(gallery.grid.columns);
-        let end = (gallery.drawn.end + ahead).min(gallery.results().len());
+        let end = (gallery.drawn.end + ahead).min(gallery.results.len());
         let library = self.state.library();
         gallery
             .drawn
             .clone()
             .chain(gallery.drawn.end..end)
-            .chain(std::iter::once(gallery.cursor))
-            .filter_map(|index| self.state.card_file(&library[*gallery.results().get(index)?]))
+            .chain(std::iter::once(gallery.place))
+            .filter_map(|place| self.state.card_file(&library[gallery.results.get(place)?.entry]))
     }
 
     pub(super) fn focus_card(&mut self, window: &mut Window, cx: &mut Context<Settings>) {
         let gallery = &self.themes.gallery;
-        if gallery.results().is_empty() {
-            window.focus(&gallery.search.focus_handle(cx), cx);
-        } else {
-            window.focus(&gallery.cards[gallery.cursor], cx);
-        }
+        let card = gallery
+            .place_of(&gallery.cursor)
+            .and(gallery.cards.get(&gallery.cursor));
+        window.focus(card.unwrap_or(&gallery.search.focus_handle(cx)), cx);
         cx.notify();
     }
 
@@ -259,12 +276,11 @@ impl AppearancePage {
     }
 
     fn accept_search(&mut self, window: &mut Window, cx: &mut Context<Settings>) {
-        let query = self.themes.gallery.search.read(cx).text().trim().is_empty();
-        if query {
-            self.themes.gallery.cursor = self.active_card().unwrap_or(0);
+        if self.themes.gallery.search.read(cx).text().trim().is_empty() {
+            self.themes.gallery.point_at(self.active_card());
             self.focus_card(window, cx);
-        } else if !self.themes.gallery.results().is_empty() {
-            self.choose_card(0, window, cx);
+        } else if let Some(first) = self.themes.gallery.results.first() {
+            self.choose_card(&first.theme.clone(), window, cx);
         }
     }
 
@@ -274,9 +290,8 @@ impl AppearancePage {
             return false;
         }
         input.update(cx, TextInput::clear);
-        let tone = self.themes.gallery.tone;
-        self.themes.gallery.results = Some(self.found(tone, ""));
-        self.themes.gallery.cursor = self.active_card().unwrap_or(0);
+        self.find_themes(cx);
+        self.themes.gallery.point_at(self.active_card());
         self.focus_card(window, cx);
         true
     }
@@ -286,47 +301,44 @@ impl AppearancePage {
         window.focus(&gallery.tones[tone as usize], cx);
         if gallery.tone != tone {
             gallery.tone = tone;
-            gallery.cursor = 0;
-            gallery.results = None;
+            self.find_themes(cx);
+            self.themes.gallery.point_at(0);
         }
         cx.notify();
     }
 
-    fn choose_card(&mut self, index: usize, window: &mut Window, cx: &mut Context<Settings>) {
-        let Some(&entry) = self.themes.gallery.results().get(index) else {
+    fn choose_card(&mut self, theme: &str, window: &mut Window, cx: &mut Context<Settings>) {
+        let Some(place) = self.themes.gallery.place_of(theme) else {
             return;
         };
-        self.themes.gallery.cursor = index;
+        self.themes.gallery.point_at(place);
         self.focus_card(window, cx);
-        self.use_theme(entry, cx);
+        self.use_theme(theme, cx);
     }
 
-    pub(crate) fn use_theme(&mut self, index: usize, cx: &mut Context<Settings>) {
-        if self.state.choose_theme(index) {
+    pub(crate) fn use_theme(&mut self, theme: &str, cx: &mut Context<Settings>) {
+        if self.state.choose_theme(theme) {
             self.send(cx);
         }
         cx.notify();
     }
 
     pub(super) fn apply_edits(&mut self, cx: &mut Context<Settings>) {
-        let id = self.state.saved().theme_id();
-        let library = self.state.library();
-        if let Some(index) = library.iter().position(|entry| entry.theme().id == id) {
-            self.use_theme(index, cx);
-        }
+        let theme = self.state.record().theme_id().to_owned();
+        self.use_theme(&theme, cx);
     }
 
     fn move_in_grid(&mut self, key: &str, window: &mut Window, cx: &mut Context<Settings>) -> bool {
         let page = self.page_height(window);
         let gallery = &mut self.themes.gallery;
-        if key == "up" && gallery.cursor < gallery.grid.columns {
+        if key == "up" && gallery.place < gallery.grid.columns {
             self.focus_strip(window, cx);
             return true;
         }
-        let Some(next) = gallery.grid.step(gallery.cursor, key, page) else {
+        let Some(next) = gallery.grid.step(gallery.place, key, page) else {
             return false;
         };
-        gallery.cursor = next;
+        gallery.point_at(next);
         self.focus_card(window, cx);
         true
     }
@@ -421,7 +433,7 @@ impl AppearancePage {
     fn toolbar(&self, tools: &Tools<'_, '_>) -> Div {
         let p = tools.palette;
         let width = tools.width();
-        let count = self.themes.gallery.results().len();
+        let count = self.themes.gallery.results.len();
         let search = self.search(tools);
         if width < p.text_size().grow(300.) {
             return div()
@@ -489,23 +501,25 @@ impl AppearancePage {
             })
     }
 
-    fn card(&self, index: usize, tools: &Tools<'_, '_>) -> Stateful<Div> {
+    fn card(&self, place: usize, tools: &Tools<'_, '_>) -> Stateful<Div> {
         let Tools { palette: p, window, cx } = *tools;
         let gallery = &self.themes.gallery;
         let grid = gallery.grid;
-        let entry = &self.state.library()[gallery.results()[index]];
+        let found = &gallery.results[place];
+        let entry = &self.state.library()[found.entry];
         let theme = entry.theme();
         let chosen = self.state.theme().is_some_and(|shown| shown.id == theme.id);
         let favorite = self.state.favorite(theme);
+        let id = theme.id.clone();
         let name = self.state.name_of(theme);
         let colors = Palette::from_theme(theme);
         let size = ThumbnailSize::for_width((grid.scene * window.scale_factor()) as u32);
         let picture = self.state.card_file(entry);
         let image = picture.and_then(|file| self.themes.pictures.image(file, size));
         let style = colors.surface_style(self.state.preferences().visuals);
-        let focus = gallery.cards[index].clone().tab_stop(index == gallery.cursor);
+        let focus = gallery.cards[&found.theme].clone().tab_stop(place == gallery.place);
         let focused = focus.is_focused(window);
-        let (x, y) = grid.origin(index);
+        let (x, y) = grid.origin(place);
         let marks = [favorite, chosen].into_iter().filter(|shown| *shown).count() as f32;
         let beside = if grid.inline { grid.scene + 12. } else { 2. * FRAME };
         let room = grid.width - beside - marks * 22.;
@@ -531,19 +545,22 @@ impl AppearancePage {
             .when(chosen, |row| row.child(p.icon(Icon::Check, signal(p), 15.).flex_none()));
         choice_frame(
             div()
-                .id(("theme", index))
+                .id(format!("theme-{}", theme.id))
                 .role(Role::RadioButton)
                 .aria_label(format!("Theme: {name}"))
                 .aria_description(format!(
-                    "{}{} · {} · {} · {} wallpapers",
+                    "{}{} · {} · {} · {}",
                     if favorite { "Favorite · " } else { "" },
                     theme.variant_label(),
                     origin(&entry.listed),
                     theme.id,
-                    theme.backgrounds.len()
+                    match theme.backgrounds.len() {
+                        1 => "1 wallpaper".to_owned(),
+                        count => format!("{count} wallpapers"),
+                    }
                 ))
                 .aria_toggled(toggled(chosen))
-                .aria_position_in_set(index + 1)
+                .aria_position_in_set(place + 1)
                 .aria_size_of_set(grid.count)
                 .track_focus(&focus)
                 .map(|d| crate::scroll::target(d, focused))
@@ -572,7 +589,11 @@ impl AppearancePage {
             card.tooltip(move |_, cx| cx.new(|_| Hint(full.clone().into(), p)).into())
         })
         .hover(move |s| s.bg(rgb(p.surface_elevated)))
-        .on_click(cx.listener(move |this, _, window, cx| this.pages.appearance.choose_card(index, window, cx)))
+        .on_click(cx.listener(move |this, click: &ClickEvent, window, cx| {
+            if click.click_count() < 2 {
+                this.pages.appearance.choose_card(&id, window, cx);
+            }
+        }))
         .child(desktop_scene_over(image, colors, grid.scene, style))
         .child(label)
     }
@@ -580,10 +601,7 @@ impl AppearancePage {
     fn cards(&self, tools: &Tools<'_, '_>) -> Stateful<Div> {
         let gallery = &self.themes.gallery;
         let grid = gallery.grid;
-        let focused = gallery.focused_card(tools.window);
-        let kept = std::iter::once(gallery.cursor)
-            .chain(focused.filter(|index| *index != gallery.cursor))
-            .filter(|index| !gallery.drawn.contains(index) && *index < grid.count);
+        let kept = Some(gallery.place).filter(|place| !gallery.drawn.contains(place) && *place < grid.count);
         let top = gallery.top.clone();
         let scroll = self.scroll.clone();
         let drawn = gallery.drawn.clone();
@@ -626,7 +644,7 @@ impl AppearancePage {
         let gallery = &self.themes.gallery;
         let searching = gallery.search.focus_handle(tools.cx).is_focused(tools.window);
         let toolbar = f32::from(tools.palette.grow(TOOLBAR)) + 2. * TOOLBAR_GAP;
-        let body = if gallery.results().is_empty() {
+        let body = if gallery.results.is_empty() {
             self.empty(tools).into_any_element()
         } else {
             self.cards(tools).into_any_element()

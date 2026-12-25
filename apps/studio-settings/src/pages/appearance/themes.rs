@@ -10,7 +10,7 @@ mod studio;
 
 use super::{
     AppearancePage, AppearanceState,
-    state::{Entry, Picture},
+    state::{Entry, Picture, PictureFile},
     tools::{Hint, Tools},
 };
 use crate::{
@@ -52,8 +52,8 @@ impl Themes {
         }
     }
 
-    pub(super) fn refresh(&mut self) {
-        self.gallery.refresh();
+    pub(super) fn keep_picture(&mut self, picked: &PictureFile, saved: &PictureFile) {
+        self.pictures.keep(picked, saved);
     }
 }
 
@@ -74,10 +74,10 @@ fn picture_name(state: &AppearanceState) -> String {
     }
     match state.selected_background() {
         Some(name) => artwork_label(state.entry_on_show(), name),
-        None if state.picture() == Picture::Saved && state.saved().wallpaper_info().is_some() => {
+        None if state.picture() == Picture::Saved && state.record().wallpaper_info().is_some() => {
             "Saved wallpaper".into()
         }
-        None => state.saved().builtin_wallpaper().label().into(),
+        None => state.builtin().into(),
     }
 }
 
@@ -96,13 +96,13 @@ impl AppearancePage {
         let shown = self.state.picture_file().into_iter();
         let mut wanted: Vec<_> = shown.map(|file| (file.clone(), sized(header.preview))).collect();
         if tab_shown {
-            let strip = self
-                .strip_files(header.room)
-                .map(|file| (file.clone(), sized(header.tile)));
+            let strip = self.strip_files().map(|file| (file.clone(), sized(header.tile)));
             wanted.extend(strip);
             let card = sized(self.themes.gallery.grid().scene);
             wanted.extend(self.card_files().map(|file| (file.clone(), card)));
         }
+        let before = self.state.picture_before();
+        wanted.extend(before.map(|file| (file.clone(), sized(header.preview))));
         let motion = !self.state.preferences().reduced_motion;
         self.themes.pictures.show(wanted, motion, window);
     }

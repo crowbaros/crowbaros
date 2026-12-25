@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: MIT
 
-use super::*;
+mod promises;
+mod sequences;
+
+use super::{queue::edits, *};
 use crate::{
-    pages::appearance::load,
+    pages::appearance::{load, save},
     tree_tests::{add_harbor, tests::window_paths},
 };
-use crowbar_actions::appearance::{self, AppearancePaths, PersonalPicture, WallpaperChange};
+use crowbar_actions::appearance::{self, AppearancePaths, PersonalPicture, PreferenceEdits, WallpaperChange};
 use crowbar_theme::{
     accessibility::ContrastMode,
     cursor,
@@ -13,7 +16,6 @@ use crowbar_theme::{
     style::{Border, Corners, Density, Shadow, Size, Style, StyleSettings},
     typography::{Font, Interface, Monospace, TextSize, Typography, Weight},
 };
-use proptest::prelude::*;
 use std::fs;
 
 struct Account {
@@ -59,16 +61,7 @@ impl Account {
     }
 
     fn write(&self, state: &mut AppearanceState, step: Step) {
-        let revision = state.revision();
-        let result = match step {
-            Step::Apply(change) => appearance::apply(&self.paths, &change),
-            Step::Undo => appearance::undo(&self.paths, Some(revision)),
-            Step::Reset => appearance::reset(&self.paths),
-        };
-        state.finish(result.map(|saved| Written {
-            picture: PictureFile::read(saved.revision.wallpaper_file(&self.paths)),
-            saved,
-        }));
+        state.finish(save(&self.paths, &step));
     }
 
     fn settle(&self, state: &mut AppearanceState) -> usize {
@@ -95,8 +88,19 @@ impl Account {
 }
 
 fn choose(state: &mut AppearanceState, id: &str) -> bool {
-    let index = state.library.iter().position(|entry| entry.theme().id == id).unwrap();
-    state.choose_theme(index)
+    assert!(state.entry(id).is_some(), "{id}");
+    state.choose_theme(id)
+}
+
+fn choose_nth(state: &mut AppearanceState, index: usize) -> bool {
+    let entry = state.entry_on_show().unwrap();
+    let (theme, name) = (entry.theme().id.clone(), entry.theme().backgrounds[index].clone());
+    state.choose_background(&theme, &name)
+}
+
+fn pick(state: &mut AppearanceState, picked: (PersonalPicture, PictureFile)) {
+    let opening = state.open_picture();
+    state.picture_opened(opening, Ok(picked));
 }
 
 fn motion(allowed: bool) -> PreferenceEdits {
@@ -193,7 +197,7 @@ fn a_choice_shows_before_it_is_written_and_writes_what_the_shared_action_writes(
     let [ui, action] = [Account::new(), Account::new()];
     let mut state = ui.open();
     assert!(choose(&mut state, "nullkeel-light"));
-    assert!(state.choose_background(2));
+    assert!(choose_nth(&mut state, 2));
     state.edit(|preferences| preferences.reduced_motion = false);
     assert_eq!(shown(&state), "nullkeel-light");
     assert_eq!(state.selected_background(), Some("nightwatch.png"));
@@ -256,14 +260,14 @@ fn a_waiting_picture_is_given_up_aloud_when_the_record_turns_out_unreadable() {
     let mut state = account.open();
     let (picture, file) = account.picture();
     assert!(state.reload());
-    state.choose_picture(picture.clone(), file.clone());
-    assert!(state.unsaved() && state.next().is_none());
+    pick(&mut state, (picture.clone(), file.clone()));
+    assert!(state.queue.unsaved() && state.next().is_none());
     fs::write(account.paths.theme_store().active_path(), b"partial").unwrap();
     account.read(&mut state);
-    assert!(!state.unsaved());
+    assert!(!state.queue.unsaved());
     assert_eq!(state.error.take().as_deref(), Some(PICTURE_REFUSED));
-    state.choose_picture(picture, file);
-    assert!(!state.unsaved());
+    pick(&mut state, (picture, file));
+    assert!(!state.queue.unsaved());
     assert_eq!(state.error.as_deref(), Some(PICTURE_REFUSED));
 }
 
@@ -272,7 +276,7 @@ fn ten_quick_choices_write_the_first_and_the_last() {
     let account = Account::new();
     let mut state = account.open();
     let ids: Vec<String> = state.library.iter().map(|entry| entry.theme().id.clone()).collect();
-    assert!(state.choose_theme(1));
+    assert!(choose(&mut state, &ids[1]));
     let first = state.next().unwrap();
     for id in ids.iter().cycle().skip(2).take(9) {
         assert!(choose(&mut state, id));
@@ -285,70 +289,6 @@ fn ten_quick_choices_write_the_first_and_the_last() {
     assert_eq!(shown(&state), last, "an older result never shows over a newer choice");
     assert_eq!(account.settle(&mut state), 1);
     assert_eq!((state.saved().theme_id(), state.saved().revision()), (last.as_str(), 2));
-}
-
-#[derive(Clone, Debug)]
-enum Act {
-    Theme(usize),
-    Background(usize),
-    Motion,
-    Size(u8),
-    Undo,
-    Write,
-}
-
-fn act() -> impl Strategy<Value = Act> {
-    prop_oneof![
-        3 => (0_usize..8).prop_map(Act::Theme),
-        2 => (0_usize..4).prop_map(Act::Background),
-        1 => Just(Act::Motion),
-        1 => proptest::sample::select(vec![11_u8, 13, 16, 20]).prop_map(Act::Size),
-        2 => Just(Act::Undo),
-        3 => Just(Act::Write),
-    ]
-}
-
-fn look(state: &AppearanceState) -> (String, Option<String>, AppearancePreferences) {
-    let picture = state.selected_background().map(str::to_owned);
-    (state.title(), picture, state.preferences())
-}
-
-proptest! {
-    #![proptest_config(ProptestConfig { cases: 24, failure_persistence: None, ..ProptestConfig::default() })]
-    #[test]
-    fn writing_never_changes_what_a_choice_already_shows(acts in proptest::collection::vec(act(), 1..14)) {
-        let account = Account::new();
-        account.apply_theme("nullkeel-dark", "signal-feather.png");
-        let mut state = account.open();
-        let mut sent = None;
-        for act in acts {
-            match act {
-                Act::Theme(index) => { state.choose_theme(index); }
-                Act::Background(index) => { state.choose_background(index); }
-                Act::Motion => state.edit(|preferences| preferences.reduced_motion ^= true),
-                Act::Size(px) => state.edit(|preferences| preferences.text_size = TextSize::new(px).unwrap()),
-                Act::Undo => { state.undo(); }
-                Act::Write => {
-                    if let Some(step) = sent.take() {
-                        let before = look(&state);
-                        let undone = step == Step::Undo;
-                        account.write(&mut state, step);
-                        prop_assert_eq!(&state.error, &None);
-                        prop_assert!(undone || look(&state) == before, "{:?} was {before:?}", look(&state));
-                    }
-                }
-            }
-            sent = sent.or_else(|| state.next());
-        }
-        if let Some(step) = sent {
-            account.write(&mut state, step);
-        }
-        account.settle(&mut state);
-        prop_assert_eq!(&state.error, &None);
-        let stored = account.open();
-        prop_assert_eq!(look(&state), look(&stored));
-        prop_assert_eq!(state.saved(), stored.saved());
-    }
 }
 
 #[test]
@@ -402,7 +342,7 @@ fn a_refused_choice_goes_back_and_says_what_was_not_applied() {
     fs::write(&file, b"broken").unwrap();
     assert!(choose(&mut state, "harbor"));
     let sent = state.next().unwrap();
-    assert!(state.choose_background(1));
+    assert!(choose_nth(&mut state, 1));
     state.edit(|preferences| preferences.reduced_motion = false);
     account.write(&mut state, sent);
     let message = state.error.clone().unwrap();
@@ -445,7 +385,7 @@ fn each_theme_comes_back_with_the_picture_last_chosen_for_it() {
         assert!(choose(&mut state, id));
         let names = &state.theme().unwrap().backgrounds;
         let index = names.iter().position(|b| b == name).unwrap();
-        assert!(state.choose_background(index));
+        assert!(choose_nth(&mut state, index));
         account.settle(&mut state);
         assert_eq!(state.selected_background(), Some(name));
     }
@@ -462,7 +402,7 @@ fn a_picked_picture_stays_through_themes_until_a_wallpaper_of_the_theme_is_chose
     account.apply_theme("harbor", "harbor-west.png");
     let mut state = account.open();
     let (picture, file) = account.picture();
-    state.choose_picture(picture, file.clone());
+    pick(&mut state, (picture, file.clone()));
     assert!(state.pinned());
     assert_eq!(state.picture_file(), Some(&file));
     account.settle(&mut state);
@@ -475,7 +415,7 @@ fn a_picked_picture_stays_through_themes_until_a_wallpaper_of_the_theme_is_chose
     account.settle(&mut state);
     assert!(state.pinned() && state.saved().theme_id() == "nullkeel-light");
 
-    assert!(state.choose_background(1));
+    assert!(choose_nth(&mut state, 1));
     let sent = state.next().unwrap();
     assert!(choose(&mut state, "harbor"));
     assert!(!state.pinned());
@@ -485,7 +425,7 @@ fn a_picked_picture_stays_through_themes_until_a_wallpaper_of_the_theme_is_chose
     account.settle(&mut state);
     assert!(!state.saved().wallpaper_pinned());
     assert_eq!(state.selected_background(), Some("harbor-west.png"));
-    assert!(!state.follow_theme());
+    assert!(!state.follow_theme("harbor"));
 }
 
 #[test]
@@ -494,7 +434,7 @@ fn following_the_theme_returns_to_its_own_wallpaper() {
     account.apply_theme("nullkeel-dark", "nightwatch.png");
     account.pin();
     let mut state = account.open();
-    assert!(state.pinned() && state.follow_theme());
+    assert!(state.pinned() && state.follow_theme("nullkeel-dark"));
     assert_eq!(state.selected_background(), Some("nightwatch.png"));
     account.settle(&mut state);
     assert!(!state.saved().wallpaper_pinned());
@@ -577,7 +517,7 @@ fn a_deleted_theme_on_the_desktop_keeps_its_name_and_wallpapers() {
     assert_eq!(state.title(), "Nullkeel Light");
     assert!(!state.edited_since_applied());
     assert!(!choose(&mut state, "nullkeel-light"));
-    assert!(state.choose_background(2));
+    assert!(choose_nth(&mut state, 2));
     account.settle(&mut state);
     assert_eq!(state.error, None);
     assert_eq!(state.saved().theme_id(), "nullkeel-light");
@@ -679,4 +619,17 @@ fn themes_that_share_a_name_are_told_apart() {
     assert!(choose(&mut state, "nord-copy"));
     assert_eq!(state.title(), "Nord (Personal · nord-copy)");
     assert_eq!(state.selected_background(), None);
+}
+
+#[test]
+fn a_picture_replaced_in_place_is_read_again_even_with_its_old_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sky.png");
+    fs::write(&path, [1; 64]).unwrap();
+    let time = fs::metadata(&path).unwrap().modified().unwrap();
+    let before = PictureFile::read(path.clone());
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    fs::write(&path, [2; 64]).unwrap();
+    fs::File::open(&path).unwrap().set_modified(time).unwrap();
+    assert_ne!(PictureFile::read(path), before);
 }

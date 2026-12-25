@@ -20,6 +20,7 @@ use crate::{
     theme::Palette,
 };
 use crowbar_actions::{
+    ActionError,
     appearance::{self, AppearancePaths, AppearancePreferences},
     fulcrum::FulcrumBridge,
 };
@@ -61,7 +62,6 @@ pub(crate) struct AppearancePage {
     paths: AppearancePaths,
     reading: bool,
     stale: bool,
-    closing: bool,
     tabs: tabs::Tabs,
     themes: themes::Themes,
     style: style::Controls,
@@ -94,6 +94,21 @@ fn load(paths: &AppearancePaths) -> Loaded {
     }
 }
 
+fn save(paths: &AppearancePaths, step: &Step) -> Result<Written, ActionError> {
+    let saved = match step {
+        Step::Apply(change, shown) => appearance::apply(paths, change).map_err(|error| {
+            let depends = change.expected_revision.is_some();
+            wallpaper::moved(paths, *shown).filter(|_| depends).unwrap_or(error)
+        }),
+        Step::Undo(revision) => appearance::undo(paths, Some(*revision)),
+        Step::Reset => appearance::reset(paths),
+    };
+    saved.map(|saved| Written::read(paths, saved)).map_err(|error| {
+        log::warn!("STUDIO event={}-failed {error}", step.event());
+        problem::explained(paths, error)
+    })
+}
+
 fn edit(this: &mut Settings, cx: &mut Context<Settings>, change: impl FnOnce(&mut AppearancePreferences)) {
     let page = &mut this.pages.appearance;
     if !page.state.editable() {
@@ -119,7 +134,6 @@ impl AppearancePage {
             paths,
             reading: false,
             stale: false,
-            closing: false,
             tabs: tabs::Tabs::new(cx),
             style: style::Controls::new(bridge, cx),
             wallpaper: wallpaper::Controls::new(cx),
@@ -155,14 +169,20 @@ impl AppearancePage {
                     if opening {
                         page.state.log("opened");
                     }
-                    page.themes.refresh();
-                    page.send(cx);
-                    page.closing &= page.unsaved();
+                    page.find_themes(cx);
                 }
-                page.catch_up(cx);
+                page.go_on(cx);
             });
         })
         .detach();
+    }
+
+    fn go_on(&mut self, cx: &mut Context<Settings>) {
+        self.send(cx);
+        self.catch_up(cx);
+        if self.state.closes() {
+            cx.quit();
+        }
     }
 
     pub(super) fn send(&mut self, cx: &mut Context<Settings>) {
@@ -175,39 +195,22 @@ impl AppearancePage {
     fn write(&mut self, step: Step, cx: &mut Context<Settings>) {
         self.stale |= self.reading;
         let paths = self.paths.clone();
-        let revision = self.state.revision();
-        let event = if step == Step::Undo { "undone" } else { "saved" };
-        let task = cx.background_executor().spawn(async move {
-            let saved = match step {
-                Step::Apply(change) => appearance::apply(&paths, &change),
-                Step::Undo => appearance::undo(&paths, Some(revision)),
-                Step::Reset => appearance::reset(&paths),
-            }
-            .map_err(|error| {
-                log::warn!("STUDIO event={event}-failed {error}");
-                problem::explained(&paths, error)
-            })?;
-            let picture = PictureFile::read(saved.revision.wallpaper_file(&paths));
-            Ok(Written { saved, picture })
-        });
+        let event = step.event();
+        let task = cx.background_executor().spawn(async move { save(&paths, &step) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
                 let page = &mut this.pages.appearance;
+                if let (Ok(written), Some(picked)) = (&result, page.state.picture_sent()) {
+                    page.themes.keep_picture(picked, written.picture());
+                }
                 let refused = result.is_err();
                 page.stale |= refused;
                 page.state.finish(result);
                 if !refused {
                     page.state.log(event);
                 }
-                page.send(cx);
-                page.catch_up(cx);
-                if page.closing && !page.state.sending() {
-                    page.closing = false;
-                    if !refused {
-                        cx.quit();
-                    }
-                }
+                page.go_on(cx);
             });
         })
         .detach();
@@ -220,13 +223,8 @@ impl AppearancePage {
         }
     }
 
-    fn unsaved(&self) -> bool {
-        self.wallpaper.reading || self.state.unsaved()
-    }
-
     pub(crate) fn close_after_saving(&mut self) -> bool {
-        self.closing = self.unsaved();
-        self.closing
+        self.state.close_once_saved()
     }
 
     pub(crate) fn open_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Settings>) {

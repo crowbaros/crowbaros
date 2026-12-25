@@ -85,8 +85,8 @@ impl AppearancePage {
                 page.themes.studio.opening = false;
                 if let Err(error) = opened {
                     log::warn!("STUDIO event=customize-failed {error}");
-                    page.state.error =
-                        Some("Theme Studio did not open. Try again, or open it from the launcher.".into());
+                    page.state
+                        .refuse("Theme Studio did not open. Try again, or open it from the launcher.");
                 }
                 cx.notify();
             });

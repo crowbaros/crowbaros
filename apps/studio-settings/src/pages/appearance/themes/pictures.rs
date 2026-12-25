@@ -83,6 +83,17 @@ impl Pictures {
         cx.notify();
     }
 
+    pub(super) fn keep(&mut self, shown: &PictureFile, next: &PictureFile) {
+        for size in [ThumbnailSize::Standard, ThumbnailSize::Dense] {
+            let next = request(next, size);
+            if !self.loaded.contains_key(&next)
+                && let Some(picture) = self.loaded.remove(&request(shown, size))
+            {
+                self.loaded.insert(next, picture);
+            }
+        }
+    }
+
     pub(super) fn show(&mut self, wanted: Vec<(PictureFile, ThumbnailSize)>, motion: bool, window: &mut Window) {
         self.motion = motion;
         if motion && self.loaded.values().any(|picture| picture.opacity() < 1.) {
@@ -152,5 +163,54 @@ impl Loaded {
         let Some(arrived) = self.arrived else { return 1. };
         let left = 1. - (arrived.elapsed().as_secs_f32() / FADE.as_secs_f32()).min(1.);
         1. - left * left
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tree_tests::tests::fake_backends;
+    use crowbar_actions::appearance::{self, PersonalPicture};
+    use gpui::TestAppContext;
+
+    #[gpui::test]
+    async fn a_picture_of_ones_own_stays_on_show_while_it_is_saved(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, mut backends) = fake_backends(&dir);
+        backends.draw_pictures = true;
+        let paths = paths.with_cache_dir(dir.path().join("cache"));
+        let picture = dir.path().join("own.png");
+        image::RgbaImage::from_pixel(3, 2, image::Rgba([1, 40, 75, 255]))
+            .save(&picture)
+            .unwrap();
+        let (view, cx) = cx.add_window_view(|window, cx| Settings::new(paths.clone(), backends, window, cx));
+        cx.condition(&view, |this, _| this.pages.appearance.desktop_picture().is_some())
+            .await;
+        cx.update(|_, cx| {
+            view.update(cx, |this, cx| {
+                let state = &mut this.pages.appearance.state;
+                let read = PersonalPicture::read(&picture).unwrap();
+                let opening = state.open_picture();
+                state.picture_opened(opening, Ok((read, PictureFile::read(picture.clone()))));
+                cx.notify();
+            });
+        });
+        let own = |this: &Settings| {
+            let shown = this.pages.appearance.desktop_picture();
+            shown.is_some_and(|image| image.as_bytes(0).unwrap().starts_with(&[75, 40, 1, 255]))
+        };
+        cx.condition(&view, move |this, _| own(this)).await;
+        cx.update(|_, cx| view.update(cx, |this, cx| this.pages.appearance.send(cx)));
+        let mut flashed = false;
+        cx.condition(&view, |this, _| {
+            flashed |= !own(this);
+            !this.pages.appearance.state.sending()
+        })
+        .await;
+        assert!(!flashed);
+        assert!(appearance::get(&paths).unwrap().wallpaper_pinned);
+        cx.run_until_parked();
+        cx.read(|cx| assert!(own(view.read(cx))));
     }
 }

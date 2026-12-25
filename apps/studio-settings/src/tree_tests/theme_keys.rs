@@ -213,3 +213,208 @@ fn a_theme_gone_from_the_library_shows_the_picture_the_desktop_keeps(cx: &mut Te
     let tiles = tree.controls.iter().filter(|item| item.name.starts_with("Wallpaper: "));
     assert_eq!(tiles.count(), 1);
 }
+
+#[gpui::test]
+fn the_keyboard_stays_on_its_theme_when_another_app_adds_or_removes_one(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    for name in ["Middle", "Yarrow", "Zebra"] {
+        personal(&paths, name, &[]);
+    }
+    let (view, cx) = open(cx, &paths, backends);
+    let start = |cx: &mut VisualTestContext| {
+        keypress(cx, "ctrl-f");
+        keypress(cx, "enter");
+        keypress(cx, "end");
+        focused(cx, Role::RadioButton, "Theme: Zebra");
+    };
+    start(cx);
+    let before = paths.theme_store().list_themes().len();
+    let first = personal(&paths, "Aardvark", &[]);
+    assert_eq!(paths.theme_store().list_themes().len(), before + 1);
+    notify(cx, &view);
+    focused(cx, Role::RadioButton, "Theme: Zebra");
+    appearance::library::delete_theme(&paths, &first.id, &first.version()).unwrap();
+    notify(cx, &view);
+    focused(cx, Role::RadioButton, "Theme: Zebra");
+    keypress(cx, "left");
+    focused(cx, Role::RadioButton, "Theme: Yarrow");
+    let gone = paths.theme_store().get_theme("yarrow").unwrap();
+    appearance::library::delete_theme(&paths, &gone.id, &gone.version()).unwrap();
+    notify(cx, &view);
+    focused(cx, Role::RadioButton, "Theme: Zebra");
+    keypress(cx, "enter");
+    assert_eq!(theme_on_desktop(&paths), "zebra");
+}
+
+#[gpui::test]
+fn the_wallpaper_under_the_pointer_stays_there_when_it_is_chosen(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    let evening = personal(&paths, "Evening", &pictures(&dir, 13));
+    apply_theme(&paths, &evening.id, Some("evening-12.png"));
+    let (_, cx) = open(cx, &paths, backends);
+    let strip = |cx: &mut VisualTestContext| -> Vec<_> {
+        let tree = assert_window_tree(cx);
+        let tiles = tree.controls.iter().filter(|item| item.name.starts_with("Wallpaper: "));
+        tiles
+            .map(|item| (item.name.clone(), item.bounds.unwrap().x0 as i64))
+            .collect()
+    };
+    let before = strip(cx);
+    assert!(before.len() > 2 && before.len() < 13);
+    assert_eq!(before.last().unwrap().0, "Wallpaper: evening-12.png");
+    for index in [0, 1, before.len() - 1, 0] {
+        click_control(cx, Role::RadioButton, &before[index].0);
+        assert!(chosen(&assert_window_tree(cx), &before[index].0));
+        assert_eq!(strip(cx), before);
+    }
+    click_control(cx, Role::Button, "Show all 13 wallpapers");
+    click_control(cx, Role::RadioButton, "Wallpaper: evening-01.png");
+    click_control(cx, Role::Button, "Show fewer wallpapers");
+    assert_eq!(strip(cx)[0].0, "Wallpaper: evening-01.png");
+}
+
+#[gpui::test]
+fn a_double_click_is_one_choice(cx: &mut TestAppContext) {
+    use gpui::{MouseButton, MouseDownEvent, MouseUpEvent};
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    let evening = personal(&paths, "Evening", &pictures(&dir, 13));
+    apply_theme(&paths, &evening.id, Some("evening-01.png"));
+    let (shown, _) = appearance::load_for_edit(&paths).unwrap();
+    appearance::set_personal_wallpaper(&paths, &shown, 1, 1, &[42; 4]).unwrap();
+    let (_, cx) = open(cx, &paths, backends);
+    for name in ["Wallpaper: evening-02.png", "Theme: Nullkeel Light"] {
+        let before = appearance::get(&paths).unwrap().revision;
+        let scale = cx.update(|window, _| window.scale_factor());
+        let tree = assert_window_tree(cx);
+        let position = tree
+            .find(Role::RadioButton, name)
+            .unwrap()
+            .center_logical(scale)
+            .unwrap();
+        for click_count in [1, 2] {
+            cx.simulate_event(MouseDownEvent {
+                position,
+                click_count,
+                button: MouseButton::Left,
+                ..Default::default()
+            });
+            cx.simulate_event(MouseUpEvent {
+                position,
+                click_count,
+                button: MouseButton::Left,
+                ..Default::default()
+            });
+        }
+        assert!(chosen(&assert_window_tree(cx), name));
+        assert_eq!(appearance::get(&paths).unwrap().revision, before + 1);
+    }
+}
+
+#[gpui::test]
+fn up_and_down_move_by_row_through_the_open_wallpapers(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    let evening = personal(&paths, "Evening", &pictures(&dir, 16));
+    apply_theme(&paths, &evening.id, Some("evening-01.png"));
+    let (_, cx) = open(cx, &paths, backends);
+    for (width, height) in [(1200., 760.), (360., 560.)] {
+        resize(cx, width, height);
+        click_control(cx, Role::Button, "Show all 16 wallpapers");
+        let tree = assert_window_tree(cx);
+        let place = |index: usize| {
+            let name = format!("Wallpaper: evening-{index:02}.png");
+            tree.find(Role::RadioButton, &name).unwrap().bounds.unwrap()
+        };
+        let room = (1..=16)
+            .filter(|&index| (place(index).y0 - place(1).y0).abs() < 1.)
+            .count();
+        assert!((2..16).contains(&room), "{room}");
+        click_control(cx, Role::RadioButton, "Wallpaper: evening-02.png");
+        let name = |index: usize| format!("Wallpaper: evening-{index:02}.png");
+        let mut at = 2;
+        while (at - 1) / room < 15 / room {
+            keypress(cx, "down");
+            at = (at + room).min(16);
+            focused(cx, Role::RadioButton, &name(at));
+            visible(cx, Role::RadioButton, &name(at));
+        }
+        keypress(cx, "down");
+        focused_radio(cx, "Theme: Evening");
+        keypress(cx, "ctrl-f");
+        keypress(cx, "enter");
+        while focused_control(cx).1.starts_with("Theme: ") {
+            keypress(cx, "up");
+        }
+        focused(cx, Role::RadioButton, &name(2));
+        click_control(cx, Role::RadioButton, &name(1 + room));
+        keypress(cx, "up");
+        focused(cx, Role::RadioButton, &name(1));
+        keypress(cx, "up");
+        focused(cx, Role::RadioButton, &name(1));
+        click_control(cx, Role::Button, "Show fewer wallpapers");
+    }
+}
+
+#[gpui::test]
+fn enter_right_behind_the_last_letter_applies_what_was_typed(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    let (_, cx) = open(cx, &paths, backends);
+    keypress(cx, "ctrl-f");
+    cx.update(|window, cx| {
+        for key in ["w", "a", "r", "m", "enter"] {
+            window.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx);
+        }
+    });
+    cx.run_until_parked();
+    assert_eq!(theme_on_desktop(&paths), "warm-paper");
+}
+
+#[gpui::test]
+fn a_screen_reader_hears_what_the_wallpapers_and_themes_show(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, mut backends) = fake_backends(&dir);
+    backends.draw_pictures = true;
+    cx.executor().allow_parking();
+    let single = personal(&paths, "Single", &pictures(&dir, 1));
+    let harbor = add_harbor(&paths);
+    let damaged = paths
+        .theme_store()
+        .resolve_background_path(&harbor, Some("harbor-west.png"))
+        .unwrap();
+    fs::write(damaged, b"damaged").unwrap();
+    apply_theme(&paths, &harbor.id, Some("harbor-east.png"));
+    let (shown, _) = appearance::load_for_edit(&paths).unwrap();
+    appearance::set_personal_wallpaper(&paths, &shown, 1, 1, &[42; 4]).unwrap();
+    let (_, cx) = open(cx, &paths, backends);
+    resize(cx, 1920., 1080.);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let tree = loop {
+        let tree = crowbar_ui::capture_window_tree(cx).unwrap();
+        let unavailable = |(_, node): &(_, gpui::accesskit::Node)| node.description() == Some("Unavailable");
+        if tree.nodes.iter().any(unavailable) || std::time::Instant::now() > deadline {
+            break tree;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
+    let node = |name: &str| {
+        let found = tree.nodes.iter().find(|(_, node)| node.label() == Some(name));
+        &found.unwrap_or_else(|| panic!("{name}")).1
+    };
+    let said = |name: &str| node(name).description().unwrap_or_default().to_owned();
+    assert!(said(&format!("Theme: {}", single.name)).ends_with(" · 1 wallpaper"));
+    assert!(said("Theme: Harbor").ends_with(" · 2 wallpapers"));
+    assert_eq!(said("Wallpaper: Your picture"), "Kept across themes");
+    assert_eq!(said("Wallpaper: harbor-east.png"), "");
+    assert_eq!(said("Wallpaper: harbor-west.png"), "Unavailable");
+    for (index, name) in ["Your picture", "harbor-east.png", "harbor-west.png"]
+        .iter()
+        .enumerate()
+    {
+        let node = node(&format!("Wallpaper: {name}"));
+        assert_eq!((node.position_in_set(), node.size_of_set()), (Some(index + 1), Some(3)));
+    }
+}

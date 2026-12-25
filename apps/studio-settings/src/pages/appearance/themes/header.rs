@@ -166,7 +166,7 @@ impl AppearancePage {
         let title = state.title();
         let tone = state
             .theme()
-            .map_or_else(|| state.saved().appearance(), |theme| theme.appearance);
+            .map_or_else(|| state.record().appearance(), |theme| theme.appearance);
         let picture = picture_name(state);
         let detail = format!("{} · {picture}", tone.label());
         let favorite = state.theme().is_some_and(|theme| state.favorite(theme));
@@ -243,7 +243,7 @@ impl AppearancePage {
                     .child("Wallpapers"),
             )
             .when(!to_page, |row| {
-                row.child(quiet(self.wallpaper.choose(self.state.editable(), tools)))
+                row.child(quiet(self.wallpaper.choose(&self.state, tools)))
             })
             .when(to_page, |row| {
                 row.child(quiet(tools.link(

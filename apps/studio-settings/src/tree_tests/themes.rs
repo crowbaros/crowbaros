@@ -106,8 +106,8 @@ fn the_window_shows_a_choice_while_it_is_still_being_written(cx: &mut TestAppCon
     cx.update(|_, cx| {
         view.update(cx, |this, cx| {
             let page = &mut this.pages.appearance;
-            page.use_theme(1, cx);
-            page.use_theme(2, cx);
+            page.use_theme("nullkeel-light", cx);
+            page.use_theme("nullkeel-black", cx);
         });
     });
     assert_eq!(palette(cx, &view).canvas, 0);
@@ -125,7 +125,7 @@ fn closing_waits_for_the_last_choice_to_be_written(cx: &mut TestAppContext) {
     cx.update(|window, cx| {
         view.update(cx, |this, cx| {
             let page = &mut this.pages.appearance;
-            page.use_theme(1, cx);
+            page.use_theme("nullkeel-light", cx);
             assert!(!this.request_window_close(window, cx));
         });
     });
@@ -568,7 +568,7 @@ fn a_picture_of_ones_own_is_applied_kept_across_themes_and_released(cx: &mut Tes
     visible(
         cx,
         Role::Status,
-        "The desktop changed. Review the wallpaper and try again.",
+        "The wallpaper was not applied. The desktop changed a moment ago, so choose it again.",
     );
     assert!(
         assert_window_tree(cx)
