@@ -8,6 +8,8 @@ use std::fs::Metadata;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 
+const LISTINGS: usize = 5;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Stamp {
     place: (u64, u64, u32),
@@ -92,7 +94,26 @@ fn gained(root: &File, folder: &Path, only_tracked: bool, progress: &Progress<'_
         at.push(part);
         ignores.read(&dir, &at)?;
     }
-    for entry in Dir::read_from(&dir)? {
+    for _ in 0..LISTINGS {
+        let before = Stamp::from(&dir.metadata()?);
+        if gives_more(&dir, folder, &ignores, only_tracked, progress)? {
+            return Ok(true);
+        }
+        if Stamp::from(&dir.metadata()?) == before {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn gives_more(
+    dir: &File,
+    folder: &Path,
+    ignores: &Ignores,
+    only_tracked: bool,
+    progress: &Progress<'_>,
+) -> Result<bool> {
+    for entry in Dir::read_from(dir)? {
         progress.check()?;
         let entry = entry?;
         let name = OsStr::from_bytes(entry.file_name().to_bytes());
@@ -104,7 +125,7 @@ fn gained(root: &File, folder: &Path, only_tracked: bool, progress: &Progress<'_
         {
             continue;
         }
-        let kind = match statat(&dir, name, AtFlags::SYMLINK_NOFOLLOW) {
+        let kind = match statat(dir, name, AtFlags::SYMLINK_NOFOLLOW) {
             Ok(stat) => FileType::from_raw_mode(stat.st_mode),
             Err(Errno::NOENT) => continue,
             Err(error) => return Err(error.into()),

@@ -192,6 +192,7 @@ impl Walk<'_, '_> {
                         copy_file(self.progress, &path, file, &meta, dest, name)?;
                     }
                 }
+                FileType::RegularFile if stat.st_nlink == 0 => return Err(changed()),
                 FileType::Symlink | FileType::RegularFile => self.progress.skip(&path, CopyExclusion::Link),
                 _ => self.progress.skip(&path, CopyExclusion::Special),
             }

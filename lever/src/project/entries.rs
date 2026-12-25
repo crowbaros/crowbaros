@@ -132,6 +132,9 @@ impl Ignores {
         if kind == FileType::Directory {
             return Ok(());
         }
+        if kind == FileType::RegularFile && stat.st_nlink == 0 {
+            return Err(changed());
+        }
         if kind != FileType::RegularFile || stat.st_nlink != 1 || stat.st_dev != dir.metadata()?.dev() {
             return Err(failure(
                 "Lever needs a local, regular .gitignore file without links. Check the file or exclude the folder.",
