@@ -3693,8 +3693,9 @@ the code still gives.
 CI is [`.github/workflows/ci.yml`](../.github/workflows/ci.yml). Its jobs are
 `Workflow`, `Lab scripts`, `Guardrails`, `Rust`, `Interface`, `Compositor`, `Verify`, and,
 on `main` alone, `Base boots`. `CI passed` passes when the jobs a change needs
-do. `Rust` shares Lever's tests between runners of their own, and `Crates` lints
-every crate and saves the build cache. `Interface` starts only the legs a change needs:
+do. In `Rust`, `Lint` lints every crate and saves the build cache, `Crates` tests
+every crate but Lever, and Lever's tests are shared between runners of their own.
+`Interface` starts only the legs a change needs:
 
 | Leg | What it runs |
 | --- | --- |
