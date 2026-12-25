@@ -217,6 +217,7 @@ impl PlannedUpdates for Plan {
 enum Says {
     Word(RootReply),
     WaitFor(fn(&Job<UpdateResult>) -> bool),
+    WaitForThe(&'static str),
     PutsAFolderInTheWay,
     HangUp,
 }
@@ -397,6 +398,12 @@ impl Rig {
                         let file = self.jobs.folder().join("update.json");
                         std::fs::rename(&file, self.dir.path().join("aside")).unwrap();
                         std::fs::create_dir(&file).unwrap();
+                    }
+                    Says::WaitForThe(act) => {
+                        while !self.did().iter().any(|did| did == act) {
+                            assert!(Instant::now() < soon, "{act} has not begun before the next word");
+                            std::thread::sleep(Duration::from_millis(2));
+                        }
                     }
                     Says::WaitFor(is_so) => {
                         while !UpdateReport::read(&self.jobs).unwrap().job.as_ref().is_some_and(is_so) {
@@ -855,6 +862,7 @@ fn an_app_whose_packages_failed_is_not_waited_for() {
         message: Some("no such package".into()),
     };
     rig.says.extend([
+        Says::WaitForThe("fetch slow"),
         failed("needy"),
         failed("slow"),
         Says::WaitFor(|job| job.step(StepName::Download).unwrap().state == StepState::Done),
