@@ -1164,6 +1164,7 @@ fn a_check_of_a_copy_that_a_waiting_task_no_longer_has_starts_nothing_and_leaves
         task: "task-1".into(),
         folder: "/work/Notes".into(),
         others_wrote: false,
+        for_free_parent: false,
         slot: ordered("second try"),
     });
     desk.ends("second try", Ok(new.clone()));

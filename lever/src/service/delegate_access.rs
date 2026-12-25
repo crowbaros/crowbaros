@@ -19,7 +19,7 @@ const ASKS_OTHERWISE: &str = "This child’s mode and the parent’s differ in w
 const LESS_THAN_PARENT: &str =
     "This child has less access than this thread. Continue it as it is or start a fresh one.";
 const NOW_FORBIDDEN: &str = "This harness’s own policy no longer allows the access this work was given. Give it again.";
-const NO_LONGER_FITS: &str = "The parent’s access changed after this work was given. Give it again.";
+pub(super) const NO_LONGER_FITS: &str = "The parent’s access changed after this work was given. Give it again.";
 pub(super) const MUST_ASK: &str = "The parent has to ask before work like this starts now. Give it again.";
 const HAS_PARENTS: &str = "This child has its parent’s access. Start a fresh one for less.";
 

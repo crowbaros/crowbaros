@@ -55,6 +55,7 @@ pub(in crate::service) struct StartCopy {
     pub(in crate::service) task: String,
     pub(in crate::service) folder: String,
     pub(in crate::service) others_wrote: bool,
+    pub(in crate::service) for_free_parent: bool,
     pub(in crate::service) slot: Slot,
 }
 

@@ -341,6 +341,43 @@ fn what_changes_while_its_copy_is_made_ends_the_task_unsent() {
 }
 
 #[test]
+fn a_copy_ordered_with_full_access_is_not_used_once_the_parent_is_limited_again() {
+    const HAS_COMMANDS: &str = "but not in";
+    const LESS_ACCESS: &str = "The parent’s access changed after this work was given. Give it again.";
+    for (at_the_order, at_the_start, refusal) in [
+        ("ask-first", "ask-first", Some(HAS_COMMANDS)),
+        (FULL, "ask-first", Some(LESS_ACCESS)),
+        (FULL, FULL, None),
+    ] {
+        let mut plan = planned("ask-first", &[in_a_copy("Check it", &[1])]);
+        let commands = plan.working.pair._dir.0.join("state/.opencode/command");
+        fs::create_dir_all(&commands).unwrap();
+        fs::write(commands.join("publish.md"), "Publish it.").unwrap();
+        if at_the_order == FULL {
+            parent_reports(&mut plan.working, HarnessKind::OpenCode, FULL);
+            plan.working.pair.service.hold_copies_for_test(true);
+            plan.ends(0, "Twelve calls.", TurnOutcome::Done);
+            plan.copies_begin();
+            parent_reports(&mut plan.working, HarnessKind::OpenCode, at_the_start);
+            plan.working.pair.service.hold_copies_for_test(false);
+        } else {
+            plan.ends(0, "Twelve calls.", TurnOutcome::Done);
+        }
+        let Some(refusal) = refusal else {
+            plan.starts_in_a_copy(1);
+            continue;
+        };
+        plan.until("the task ends or starts", |plan| {
+            plan.child(1).is_some() || plan.row(1).get("ended").is_some()
+        });
+        let row = plan.row(1);
+        assert_eq!((&row["state"], plan.child(1)), (&json!("failed"), None), "{row}");
+        assert!(row["error"].as_str().unwrap().contains(refusal), "{row}");
+        plan.copy_goes();
+    }
+}
+
+#[test]
 fn a_folder_that_moves_while_it_is_copied_ends_the_task_unsent() {
     let mut plan = Plan::due(FULL, &[in_a_copy("Check it", &[1])]);
     let project = plan.working.pair.project.clone();
