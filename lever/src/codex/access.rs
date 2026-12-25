@@ -1,4 +1,4 @@
-use crate::harness::{Failure, GIVEN};
+use crate::harness::{Failure, GIVEN, kept_access};
 use crowbar_protocol::lever::{AccessMode, CONFIGURED_ACCESS, Review, WriteScope};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -282,13 +282,9 @@ impl Access {
         } else {
             let (baseline, mode) = requested.split_once('/').unwrap_or((requested, requested));
             let previous = AccessMode::parse(mode).ok_or(invalid)?;
-            if AccessMode::parse(baseline).is_some_and(|before| before.within(next.configured)) {
-                previous
-            } else if next.configured.within(previous) {
-                next.configured
-            } else {
-                return Err("Codex access has changed. Choose access before continuing this thread.".into());
-            }
+            let before = AccessMode::parse(baseline).unwrap_or(previous);
+            kept_access(previous, before, next.configured)
+                .ok_or("Codex access has changed. Choose access before continuing this thread.")?
         };
         if !next.requirements.permits(selected) {
             if requested.starts_with(GIVEN) {
@@ -476,7 +472,7 @@ mod tests {
     }
 
     #[test]
-    fn a_choice_stands_unless_codex_allows_less_by_default_than_when_it_was_made() {
+    fn a_choice_stands_unless_it_is_more_than_a_default_that_became_stricter() {
         let modes = every_mode();
         let mut access = Access::read(&json!({"config":{}})).unwrap();
         for now in &modes {
@@ -486,13 +482,15 @@ mod tests {
                 for chosen in &modes {
                     let kept = access.select(&format!("{}/{}", before.id(), chosen.id()), "/work");
                     let kept = kept.ok().map(|access| access.selected);
-                    let expected = if before.within(*now) {
+                    let expected = if before.within(*now) || chosen.within(*now) {
                         Some(*chosen)
                     } else {
                         Some(*now).filter(|now| now.within(*chosen))
                     };
                     assert_eq!(kept, expected, "{before:?} {now:?} {chosen:?}");
                     assert!(kept.is_none_or(|kept| kept.within(*chosen)));
+                    assert!(kept.is_none_or(|kept| kept.within(*now) || before.within(*now)));
+                    assert!(kept.is_some() || !chosen.within(*now) && !now.within(*chosen));
                 }
             }
         }

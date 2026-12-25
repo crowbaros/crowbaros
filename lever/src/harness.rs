@@ -28,6 +28,14 @@ pub const STARTING_MODE: &str = "ask-first";
 pub(crate) const FULL_ACCESS: &str = "full-access";
 pub(crate) const GIVEN: &str = "given:";
 
+pub(crate) fn kept_access(mode: AccessMode, before: AccessMode, now: AccessMode) -> Option<AccessMode> {
+    if before.within(now) || mode.within(now) {
+        Some(mode)
+    } else {
+        now.within(mode).then_some(now)
+    }
+}
+
 /// The person's name for one of Lever's modes.
 pub fn mode_name(lever_id: &str) -> Option<&'static str> {
     crowbar_protocol::lever::canonical_mode_name(lever_id).or_else(|| crowbar_protocol::lever::access_label(lever_id))

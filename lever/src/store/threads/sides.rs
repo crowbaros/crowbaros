@@ -1,8 +1,8 @@
 use super::Store;
 use crate::excerpts;
-use crate::harness::{ForkTurn, LIMITED_ACCESS, NativeFork, STARTING_MODE};
+use crate::harness::{ForkTurn, LIMITED_ACCESS, NativeFork, STARTING_MODE, kept_access};
 use crate::store::{CheckedFolder, HandoffKind, PriorMessage, SideLink, SideStart};
-use crowbar_protocol::lever::{SideContext, SideOrigin, SideSource};
+use crowbar_protocol::lever::{AccessMode, SideContext, SideOrigin, SideSource};
 use rusqlite::{OptionalExtension, Row, params};
 use std::path::Path;
 
@@ -202,6 +202,32 @@ impl Store {
                 .prepare_cached(forget)
                 .and_then(|mut q| q.execute([child]))
                 .map_err(failed)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn keep_side_choice(&self, child: &str, before: AccessMode, now: AccessMode) -> Result<(), String> {
+        let chosen: Vec<String> = self
+            .conn
+            .prepare_cached(
+                "SELECT chosen FROM thread_sides WHERE child=?1 AND chosen IS NOT NULL
+                 UNION SELECT chosen FROM tasks WHERE child_thread=?1 AND chosen IS NOT NULL",
+            )
+            .and_then(|mut q| q.query_map([child], |row| row.get(0))?.collect())
+            .map_err(failed)?;
+        for own in chosen {
+            let kept = AccessMode::parse(&own)
+                .and_then(|own| kept_access(own, before, now))
+                .map(AccessMode::id);
+            for keep in [
+                "UPDATE thread_sides SET chosen=?1 WHERE child=?2 AND chosen=?3",
+                "UPDATE tasks SET chosen=?1 WHERE child_thread=?2 AND chosen=?3",
+            ] {
+                self.conn
+                    .prepare_cached(keep)
+                    .and_then(|mut q| q.execute(params![kept, child, own]))
+                    .map_err(failed)?;
+            }
         }
         Ok(())
     }

@@ -2601,13 +2601,8 @@ impl Store {
         self.all_or_none("record thread access", || {
             let saved = self.saved_access(thread_id)?;
             let before = saved.baseline.as_deref().filter(|_| confirmed && !saved.named);
-            let default = AccessMode::parse(configured);
-            if before
-                .and_then(AccessMode::parse)
-                .zip(default)
-                .is_some_and(|(before, now)| !before.within(now))
-            {
-                self.forget_side_choice(thread_id)?;
+            if let Some((before, now)) = before.and_then(AccessMode::parse).zip(AccessMode::parse(configured)) {
+                self.keep_side_choice(thread_id, before, now)?;
             }
             self.conn
                 .execute(

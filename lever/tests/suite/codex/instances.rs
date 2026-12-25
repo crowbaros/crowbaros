@@ -418,15 +418,31 @@ fn remove_sessions(db: &rusqlite::Connection) {
 
 #[test]
 fn a_fork_and_its_source_are_lowered_alike_whatever_happens_to_the_other_first() {
-    for first in ["fork", "source", "deleted", "moved", "picked again", "restarted"] {
+    let full = "unrestricted";
+    let stricter = json!({"sandbox_mode":"read-only","approval_policy":"never"});
+    let between = json!({"sandbox_mode":"workspace-write"});
+    let cases = [(full, stricter, LOWERED), ("read-only", between, "read-only")];
+    let events = [
+        "fork",
+        "source",
+        "deleted",
+        "moved",
+        "picked again",
+        "restarted",
+        "removed",
+    ];
+    for (first, (mode, default, kept)) in events.iter().flat_map(|first| cases.iter().map(|case| (*first, case))) {
         let dir = TempDir::new();
-        let full = "unrestricted";
         let mut pair = pair_that_starts(&dir.0, "danger-full-access", full);
         let source = pair.parent.clone();
+        if *mode != full {
+            pair.picks(&source, mode);
+            pair.goes_on(&source, mode);
+        }
         let fork = pair.fork("fork");
-        codex_starts(&dir.0, "read-only");
+        replace(&dir.0.join("giver"), "configured", default);
         match first {
-            "source" => pair.goes_on(&source, LOWERED),
+            "source" => pair.goes_on(&source, kept),
             "deleted" => {
                 let deleted = call(&mut pair.peer, json!({"op":"delete","thread":source}));
                 assert_eq!(deleted["reply"], "deleted", "{deleted}");
@@ -437,11 +453,12 @@ fn a_fork_and_its_source_are_lowered_alike_whatever_happens_to_the_other_first()
                 pair.goes_on(&source, full);
             }
             "restarted" => pair.restarts(&dir.0, |_| {}),
+            "removed" => pair.restarts(&dir.0, remove_sessions),
             _ => {}
         }
-        pair.goes_on(&fork, LOWERED);
-        if first == "fork" {
-            pair.goes_on(&source, LOWERED);
+        pair.goes_on(&fork, kept);
+        if matches!(first, "fork" | "removed") {
+            pair.goes_on(&source, kept);
         }
     }
 }

@@ -26,15 +26,18 @@ struct Expected {
 
 impl Expected {
     fn opens(&self, default: &str) -> Option<String> {
-        let mode = AccessMode::parse(&self.mode)?;
         if self.picked {
             return Some(self.mode.clone());
         }
-        let now = AccessMode::parse(default)?;
-        if AccessMode::parse(self.baseline.as_ref()?)?.within(now) {
-            return Some(self.mode.clone());
+        self.keeps(&self.mode, default)
+    }
+
+    fn keeps(&self, mode: &str, default: &str) -> Option<String> {
+        let [before, had, now] = [self.baseline.as_ref()?, mode, default].map(|mode| AccessMode::parse(mode).unwrap());
+        if before.within(now) || had.within(now) {
+            return Some(mode.to_owned());
         }
-        now.within(mode).then(|| now.id())
+        now.within(had).then(|| now.id())
     }
 }
 
@@ -58,6 +61,40 @@ struct Run {
 }
 
 impl Run {
+    fn starts(mode: &'static str) -> Self {
+        let store = store_in_temp("next-access");
+        store.conn.execute_batch(UNSYNCED).unwrap();
+        project(&store);
+        store
+            .conn
+            .execute_batch("UPDATE turns SET answer='Monday'; UPDATE threads SET title_by='person';")
+            .unwrap();
+        store.finish_turn("parent", 1, &TurnState::Done, None, 12).unwrap();
+        store
+            .set_effective_access("parent", None, mode, mode, "/tmp", Some("session"))
+            .unwrap();
+        let parent = Expected {
+            id: "parent".into(),
+            mode: mode.into(),
+            own: mode.into(),
+            attached: false,
+            picked: false,
+            baseline: Some(mode.into()),
+        };
+        Self {
+            store,
+            threads: vec![parent],
+            default: mode,
+            made: 0,
+        }
+    }
+
+    fn ends(self) {
+        let path = self.store.path().to_owned();
+        self.store.close().unwrap();
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
     fn message(&mut self, at: usize) {
         let thread = &mut self.threads[at];
         let id = thread.id.as_str();
@@ -77,12 +114,10 @@ impl Run {
         self.store
             .set_effective_access(id, None, &opened, self.default, "/tmp", Some(&session))
             .unwrap();
-        let within = |before: &String| {
-            let [before, now] = [before, self.default].map(|mode| AccessMode::parse(mode).unwrap());
-            before.within(now)
-        };
-        if !thread.picked && !thread.baseline.as_ref().is_some_and(within) {
-            thread.own.clone_from(&opened);
+        if !thread.picked {
+            thread.own = thread
+                .keeps(&thread.own, self.default)
+                .unwrap_or_else(|| opened.clone());
         }
         thread.mode = opened;
         thread.picked = false;
@@ -278,32 +313,7 @@ impl Run {
 fn a_thread_goes_on_with_what_it_had_unless_codex_allows_less_than_at_its_last_message() {
     for seed in 0..40 {
         let mut draws = Draws(seed);
-        let store = store_in_temp("next-access");
-        store.conn.execute_batch(UNSYNCED).unwrap();
-        project(&store);
-        store
-            .conn
-            .execute_batch("UPDATE turns SET answer='Monday'; UPDATE threads SET title_by='person';")
-            .unwrap();
-        store.finish_turn("parent", 1, &TurnState::Done, None, 12).unwrap();
-        let mode = DEFAULTS[draws.below(5)];
-        store
-            .set_effective_access("parent", None, mode, mode, "/tmp", Some("session"))
-            .unwrap();
-        let parent = Expected {
-            id: "parent".into(),
-            mode: mode.into(),
-            own: mode.into(),
-            attached: false,
-            picked: false,
-            baseline: Some(mode.into()),
-        };
-        let mut run = Run {
-            store,
-            threads: vec![parent],
-            default: mode,
-            made: 0,
-        };
+        let mut run = Run::starts(DEFAULTS[draws.below(5)]);
         for _ in 0..200 {
             let at = draws.below(run.threads.len());
             let mode = DEFAULTS[draws.below(5)];
@@ -335,8 +345,27 @@ fn a_thread_goes_on_with_what_it_had_unless_codex_allows_less_than_at_its_last_m
                 _ => run.message(at),
             }
         }
-        let path = run.store.path().to_owned();
-        run.store.close().unwrap();
-        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+        run.ends();
     }
+}
+
+#[test]
+fn a_limited_child_returns_to_what_codex_now_allows_of_its_own_mode() {
+    let mut run = Run::starts("unrestricted");
+    run.begins(1);
+    assert!(run.threads[1].attached);
+    for before in DEFAULTS {
+        for own in DEFAULTS {
+            for now in DEFAULTS {
+                run.picks(1, own);
+                run.default = before;
+                run.message(1);
+                run.limits(1, true);
+                run.default = now;
+                run.message(1);
+                run.limits(1, false);
+            }
+        }
+    }
+    run.ends();
 }
