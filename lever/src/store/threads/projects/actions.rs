@@ -1,5 +1,6 @@
+use super::copies::COPY_FOR_TASK;
 use super::{ProjectError, Store, projects, read_start, switches_column};
-use crate::project::actions::ActionProject;
+use crate::project::actions::{ActionProject, CopySetup};
 use crowbar_protocol::lever::{CopyFolder, ListProjects, ProjectCopy, ProjectIcon, ProjectScript, ProjectSummary};
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -73,7 +74,11 @@ impl Store {
             )
             .optional()?
             .ok_or_else(|| ProjectError::Invalid("Choose a managed copy listed for this project.".into()))?;
-        self.managed_copy(project, &id).map(|copy| *copy)
+        let copy = self.managed_copy(project, &id)?;
+        if matches!(self.copy_setup(&copy)?, Some(CopySetup::Task(_))) {
+            return Err(ProjectError::Invalid(COPY_FOR_TASK.into()));
+        }
+        Ok(*copy)
     }
 
     pub(crate) fn save_action_project(

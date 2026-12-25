@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 const PAGE_SIZE: usize = 16;
 const COPY_IN_USE: &str = "Another thread already uses this copy. Choose a different copy.";
-const COPY_FOR_TASK: &str = "This copy is being prepared for a delegate. Choose a different copy.";
+pub(super) const COPY_FOR_TASK: &str = "This copy is being prepared for a delegate. Choose a different copy.";
 
 fn invalid(message: &str) -> ProjectError {
     ProjectError::Invalid(message.into())

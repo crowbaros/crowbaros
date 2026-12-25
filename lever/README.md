@@ -5802,7 +5802,7 @@ Each entry in the `project-list` reply's `projects` has an `id`, a
 `defaults`, `default_workspace`, `scripts`, `thread_count`, `exists_on_disk`
 and `is_git_repo`. The Git flag checks for a local Git marker. The
 `copies` field lists verified destinations on the newest page of managed
-copies. Use `copies_before` as `before` with [`project-copies`](#create-project-copy-project-copies-cancel-project-copy)
+copies, without those held for a delegate's task. Use `copies_before` as `before` with [`project-copies`](#create-project-copy-project-copies-cancel-project-copy)
 for earlier pages. Only the person socket includes `trusted_setup`.
 
 ```json
@@ -5954,8 +5954,8 @@ message until it confirms the action's control group is empty. When
 Lever starts, it ends any action an earlier Lever left running on one
 of its threads. It does not end one whose thread is in [another version's
 database](#which-databases-lever-opens). An existing conversation's allowances are never borrowed. Include `copy_path` to work in a managed copy of
-the action's folder. A missing, replaced or unrelated copy stops the
-request. Lever never retries in the original folder.
+the action's folder. A missing, replaced or unrelated copy, or one held for
+a delegate's task, stops the request. Lever never retries in the original folder.
 
 Lever starts `/bin/sh` in the chosen directory. The command can affect
 files outside that folder with the account's normal access. Protected
@@ -6351,7 +6351,8 @@ List up to 16 copies, newest first. Each entry has `copy`,
 `source_available` and `working_available`. The two checks verify the
 folder identities on disk. `used_by` has the `thread` and `title` of the
 thread that works in the copy, archived threads included. `held` is `true`
-while a launch by another caller, or setup, has not finished there. A copy
+while a launch by another caller, or setup, has not finished there, and
+while the copy waits for a delegate's task. A copy
 that your own refused launch left is free. A thread can start only in a copy
 with neither. Keep unavailable copies visible. Send the
 returned `before` value to get the next page, or supply `id` alone with
@@ -6392,8 +6393,19 @@ If Lever stopped after recording a copy but before publishing it, the
 list can show the working folder as unavailable. Repeat the request to
 finish publication. Lever checks the original staging folder, source
 and Git branch and keeps any edits. A replacement or an occupied
-destination blocks recovery. Lever never overwrites another folder or
-automatically deletes a published copy.
+destination blocks recovery. Lever never overwrites another folder. It
+never deletes a published copy by itself either, except a copy made for a
+delegate that no task took.
+
+A copy made for a delegate is held for its task from the moment it is
+recorded. Until the task takes it, no launch, direct start, fork or project
+action can use it, and its setup can't be trusted. If no task takes it,
+Lever removes the copy and its record, published or not: at once when the
+work is cancelled or its caller is lost, otherwise at Lever's next start.
+Lever first checks that no thread or launch uses the copy and that its
+folder is still the one it made. If one of these checks fails, Lever keeps
+the folder and ends the hold, so the copy is then like any other. A copy
+that a task took is never removed this way.
 
 Lever prepares at most four copies at a time, also of one project. A fifth
 creation returns `working`, and so does a `key` whose copy is still being made or cancelled.
@@ -8086,7 +8098,8 @@ Lever stores its state in `--state` (mode `0700`, owned by the person):
   `copies/.copying-<copy-id>` is one that Lever is still making and
   `copies/.removing-<copy-id>` one that it is removing. Lever's next start
   removes both. `copies/.preparing-<copy-id>` is complete and waits to be
-  published, so Lever keeps it.
+  published. Lever keeps it, unless it was made for a delegate and no task
+  took it. Such a copy is removed under either name.
   The `projects`, `project_folders` and `project_copies` tables in
   the database keep the IDs, choices and folder identities. A thread's
   `copy_id` links it to its working copy. A keyed `launch_requests` row

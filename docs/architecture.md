@@ -2079,8 +2079,14 @@ today from the deliveries that establish these guarantees.
   The service records the project, request key, starting choices and
   both folder identities before the worker publishes by a rename that
   cannot replace another entry. Until it is complete, a copy's folder has a
-  name that no record knows, so a start removes what a crash left by that
-  name alone and never decides from a missing record. A copy ID grants no authority.
+  name that no record knows, so a start removes a half-made copy by that
+  name alone and never decides from a missing record. A complete copy stays,
+  published or not, with one exception. A copy made for a delegate is
+  recorded as held for its task, and no launch, direct start, fork or project
+  action can use it until the task takes it. If none does, Lever removes it
+  at once or at its next start, after checking that no thread or launch uses
+  it and that the folder is the one it made. If a check fails, the copy stays
+  and the hold ends. A copy ID grants no authority.
   An independent launch can prepare a copy or claim an available one
   from the selected project. When approval is required, ask before
   preparation and again with the actual folder and harness choices.

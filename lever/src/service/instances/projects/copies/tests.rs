@@ -578,6 +578,26 @@ fn a_copy_made_for_a_delegate_takes_no_other_work_and_goes_when_no_task_takes_it
     );
     let forked = desk.service.recorded().free_copy(&copy).unwrap_err();
     assert_eq!(forked.message(), held);
+    let action = json!({"id":"make","name":"Make","command":"touch made","run_on_copy_create":true});
+    let edited = desk.ask(&json!({"op":"update-project","project":desk.project,"scripts":[action]}));
+    let list = json!({"op":"list-projects"});
+    let listed = desk.ask(&list);
+    let project = &listed["projects"][0];
+    assert_eq!(project["scripts"][0]["id"], "make", "{edited} {listed}");
+    assert_eq!(project["copies"], json!([]));
+    let run = json!({"op":"run-project-script","project":desk.project,"script_id":"make",
+        "copy_path":copy.working.path,"expected_revision":project["revision"]});
+    let trust = json!({"op":"update-project","project":desk.project,"expected_revision":project["revision"],
+        "trusted_setup":[{"script_id":"make","command":"touch made","copy_path":copy.working.path}]});
+    for request in [&run, &trust] {
+        let refused = desk.ask(request);
+        assert_eq!(refused["message"], held, "{refused}");
+    }
+    assert_eq!(files(at(&copy), false), files(&desk.source, false));
+    desk.sql("UPDATE project_copies SET setup='\"used\"'");
+    assert_eq!(desk.ask(&list)["projects"][0]["copies"][0]["id"], copy.id);
+    let trusted = desk.ask(&trust);
+    assert_eq!(trusted["reply"], "project-updated", "{trusted}");
     desk.holds_only(&[&copy]);
 
     let before = files(&desk.source, true);

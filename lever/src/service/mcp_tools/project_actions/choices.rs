@@ -77,9 +77,10 @@ fn list(service: &Service, caller: &Caller, query: &ListProjects) -> Result<Plan
     let cursor = (ids.len() > limit as usize).then(|| query.cursor.unwrap_or_default().saturating_add(limit));
     ids.truncate(limit as usize);
     let mut rows = Vec::new();
+    let held = record.unstarted_copies().map_err(project_error)?;
     for (id, count) in ids {
         let project = record.action_project(&id).map_err(project_error)?;
-        let copies = record
+        let mut copies = record
             .project_copies(
                 &ProjectCopies {
                     project: id.clone(),
@@ -89,6 +90,7 @@ fn list(service: &Service, caller: &Caller, query: &ListProjects) -> Result<Plan
                 &service.pending_copy_keys(&id),
             )
             .map_err(project_error)?;
+        copies.copies.retain(|copy| !held.contains(copy));
         rows.push(ProjectRow { project, count, copies });
     }
     Ok(Plan::Page { rows, cursor })
