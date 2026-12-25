@@ -1,3 +1,5 @@
+use std::time::{Duration, Instant};
+
 use fulcrum_sys::{
     secret::wipe,
     xkb::{Composer, TYPED_ROOM},
@@ -6,6 +8,8 @@ use fulcrum_sys::{
 use crate::{event_loop::TimerId, geometry::Rect, image::Image, model::ask_act::AskTone};
 
 pub(crate) const MAX_PASSWORD_BYTES: usize = 1024;
+const LEFT_AFTER_A_KEY: Duration = Duration::from_secs(3);
+const LEFT_AT_MOST: Duration = Duration::from_secs(10);
 
 pub(crate) struct Secret {
     bytes: Box<[u8]>,
@@ -125,6 +129,8 @@ pub(crate) struct IdentityCheck {
     composer: Option<Composer>,
     look: CheckLook,
     pressed: Option<CheckButton>,
+    seen: bool,
+    closes_by: Option<Instant>,
     timer: Option<TimerId>,
     place: Option<CheckPlace>,
     card: Option<CheckCard>,
@@ -147,6 +153,8 @@ impl IdentityCheck {
                 hovered: None,
             },
             pressed: None,
+            seen: false,
+            closes_by: None,
             timer: None,
             place: None,
             card: None,
@@ -183,6 +191,24 @@ impl IdentityCheck {
         self.look.stage = CheckStage::Left;
     }
 
+    pub(crate) fn was_seen(&self) -> bool {
+        self.seen
+    }
+
+    pub(crate) fn set_seen(&mut self) {
+        self.seen = true;
+    }
+
+    pub(crate) fn shows_that_it_was_left(&mut self, now: Instant) {
+        self.closes_by = Some(now + LEFT_AT_MOST);
+    }
+
+    pub(crate) fn closes_in(&self, now: Instant) -> Duration {
+        self.closes_by.map_or(LEFT_AFTER_A_KEY, |end| {
+            end.saturating_duration_since(now).min(LEFT_AFTER_A_KEY)
+        })
+    }
+
     pub(crate) fn may_continue(&self) -> bool {
         self.waits_for_the_person() && !self.typed.is_empty()
     }
@@ -197,7 +223,7 @@ impl IdentityCheck {
 
     pub(crate) fn type_text(&mut self, text: &mut [u8; TYPED_ROOM], length: usize) {
         let is_text = std::str::from_utf8(&text[..length]).is_ok_and(|text| !text.chars().any(char::is_control));
-        if is_text && self.waits_for_the_person() && self.typed.push(&text[..length]) {
+        if length > 0 && is_text && self.waits_for_the_person() && self.typed.push(&text[..length]) {
             self.edited();
         }
         wipe(text);
@@ -358,6 +384,37 @@ mod tests {
             assert_eq!(submitted.as_ref().map_or(&[][..], Secret::bytes), expected.as_bytes());
             assert!(check.typed.bytes.iter().all(|byte| *byte == 0));
             assert_eq!(check.look().characters, 0);
+        }
+    }
+
+    #[test]
+    fn what_a_key_left_in_the_buffer_is_wiped_though_it_typed_nothing() {
+        let mut check = check();
+        check.was_wrong();
+        let mut text = [b'c'; TYPED_ROOM];
+        check.type_text(&mut text, 0);
+        assert_eq!(text, [0; TYPED_ROOM]);
+        assert_eq!((check.look().characters, check.look().wrong), (0, true));
+    }
+
+    #[test]
+    fn a_left_card_waits_three_seconds_after_a_key_and_ten_in_all() {
+        let start = Instant::now();
+        for between in (0..=3500).step_by(50).map(Duration::from_millis) {
+            let mut check = check();
+            check.leave();
+            check.shows_that_it_was_left(start);
+            let mut key = start;
+            while between < check.closes_in(key) && !between.is_zero() {
+                key += between;
+                assert!(key < start + LEFT_AT_MOST, "{between:?}");
+            }
+            let closes = key + check.closes_in(key);
+            assert!(closes <= start + LEFT_AT_MOST, "{between:?}");
+            assert!(
+                closes == key + LEFT_AFTER_A_KEY || closes == start + LEFT_AT_MOST,
+                "{between:?}"
+            );
         }
     }
 

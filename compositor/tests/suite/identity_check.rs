@@ -265,7 +265,7 @@ fn a_locked_desktop_shows_no_check_and_a_lock_ends_the_one_that_shows() {
     let mut waiting = desk.ask_for_a_check();
     type_text(&desk.compositor, "crowbar");
     desk.compositor.with(|state| state.lock("test"));
-    assert_eq!(waiting.frame().unwrap(), LOCKED);
+    assert_eq!(waiting.frame().unwrap(), CANCELLED);
     assert_eq!(desk.check(), None);
 
     let mut asker = desk.authority();
@@ -288,7 +288,7 @@ fn a_lock_while_a_password_is_checked_leaves_nothing_to_pass() {
         state.lock("test");
         state.unlock();
     });
-    silent(&mut authority);
+    assert_eq!(authority.frame().unwrap(), CANCELLED);
     authority.send(PASSED);
     assert!(authority.frame().unwrap().contains("no password is being checked"));
 }
@@ -418,6 +418,91 @@ fn when_the_asker_leaves_midway_no_app_hears_the_rest_of_the_password() {
         assert_eq!(keys_heard(&mut app), [0; 0]);
         press(&desk.compositor, KEY_A);
         assert_eq!(keys_heard(&mut app), [KEY_A, KEY_A]);
+    }
+}
+
+#[test]
+fn a_check_that_was_left_before_the_person_saw_it_never_shows() {
+    let desk = Desk::start();
+    let _drawer = open_drawer_beside_work(&desk.compositor);
+    let mut app = desk.app_with_the_keyboard();
+    let mut rh = RootHelperClient::connect(&desk.root_helper);
+    send_thread_ask(&mut rh, "first", "t-1", &install_act("jq"));
+    wait_for_ask(&desk.compositor);
+    let mut authority = desk.authority();
+    authority.send(CHECK);
+    desk.wait_until("no check waits", |check| check.is_some());
+    drop(authority);
+    desk.wait_until("a check nobody saw waits on", |check| check.is_none());
+    drop(rh);
+    wait_for_no_ask(&desk.compositor);
+    type_text(&desk.compositor, "a");
+    assert_eq!(desk.check(), None);
+    assert_eq!(keys_heard(&mut app), [KEY_A, KEY_A]);
+}
+
+#[test]
+fn typing_keeps_the_card_of_a_check_that_was_left_for_ten_seconds_at_most() {
+    let desk = Desk::start();
+    let mut app = desk.app_with_the_keyboard();
+    let authority = desk.ask_for_a_check();
+    type_text(&desk.compositor, "crow");
+    let left = Instant::now();
+    drop(authority);
+    desk.wait_until("the card does not say that the app left", |_| desk.says(LEFT));
+    while desk.check().is_some() {
+        assert!(left.elapsed() < Duration::from_secs(20), "typing keeps the card");
+        assert_eq!(keys_heard(&mut app), [0; 0]);
+        press(&desk.compositor, KEY_BACKSPACE);
+        thread::sleep(Duration::from_millis(200));
+    }
+    assert!(left.elapsed() >= Duration::from_secs(10), "{:?}", left.elapsed());
+}
+
+#[test]
+fn a_check_that_no_display_shows_takes_no_password_and_no_app_hears_the_keys() {
+    const WAYS: [&str; 4] = ["no display", "unplugged", "covered at first", "covered midway"];
+    for way in WAYS {
+        let desk = Desk::start();
+        let mut app = desk.app_with_the_keyboard();
+        let gone = move |state: &mut State| {
+            if way.starts_with("covered") {
+                state.ask_set_covered(true);
+            } else {
+                let number = state.outputs()[0].number;
+                state.remove_output(number);
+            }
+        };
+        let mut authority = if way == "unplugged" || way == "covered midway" {
+            let authority = desk.ask_for_a_check();
+            type_text(&desk.compositor, "crow");
+            desk.compositor.with(gone);
+            authority
+        } else {
+            desk.compositor.with(gone);
+            let mut authority = desk.authority();
+            authority.send(CHECK);
+            authority
+        };
+        silent(&mut authority);
+        desk.enter("bar");
+        silent(&mut authority);
+        desk.compositor.with(move |state| {
+            if way.starts_with("covered") {
+                state.ask_set_covered(false);
+            } else {
+                state.add_output("BACK-1", OUTPUT_SIZE, 60_000);
+            }
+        });
+        assert_eq!(wait_for_check(&desk.compositor).dots, 0, "{way}");
+        desk.enter("crowbar");
+        assert_eq!(authority.frame().unwrap(), password("crowbar"), "{way}");
+        authority.send(AGAIN);
+        wait_for_check(&desk.compositor);
+        desk.compositor.with(gone);
+        press(&desk.compositor, KEY_ESC);
+        assert_eq!(authority.frame().unwrap(), CANCELLED, "{way}");
+        assert_eq!(keys_heard(&mut app), [0; 0], "{way}");
     }
 }
 
@@ -581,7 +666,7 @@ fn a_check_with_other_fields_or_words_out_of_bounds_is_refused() {
         r#"{"op":"check","app":"","sentence":"It is you."}"#.to_string(),
         r#"{"op":"check","app":7,"sentence":"It is you."}"#.to_string(),
         r#"{"op":"check","app":"1Password","sentence":"It is you.","password":"crowbar"}"#.to_string(),
-        format!(r#"{{"op":"check","app":"{}","sentence":"It is you."}}"#, "x".repeat(65)),
+        format!(r#"{{"op":"check","app":"{}","sentence":"It is you."}}"#, "x".repeat(21)),
         r#"{"op":"check_again"}"#.to_string(),
         r#"{"op":"check_passed","app":"1Password"}"#.to_string(),
     ] {
@@ -599,16 +684,45 @@ fn inside(inner: Rect, outer: Rect) -> bool {
         && inner.y + inner.height <= outer.y + outer.height
 }
 
+fn holds_its_floors(check: &IdentityCheckTestState, region: Rect, case: &str) {
+    assert!(inside(check.card_rect, region), "{case}: {check:?}");
+    let buttons = [
+        ("Cancel", "Esc", check.cancel_rect),
+        ("Continue", "Enter", check.continue_rect),
+    ];
+    assert!(!buttons[0].2.overlaps(&buttons[1].2), "{case}: {check:?}");
+    for (index, (text, rect, type_size)) in check.texts.iter().enumerate() {
+        assert!(*type_size >= 12.0, "{case}: {text} is under 12 logical pixels");
+        assert!(inside(*rect, check.card_rect), "{case}: {text} is clipped");
+        for (other, beside, _) in &check.texts[index + 1..] {
+            assert!(!rect.overlaps(beside), "{case}: {text} overlaps {other}");
+        }
+        for (word, key, button) in buttons {
+            assert!(
+                text == word || text == key || !rect.overlaps(&button),
+                "{case}: {text} runs over {word}"
+            );
+        }
+    }
+    for word in ["Your CrowbarOS password", "Continue", "Cancel"] {
+        assert!(check.texts.iter().any(|(text, ..)| text == word), "{case}: no {word}");
+    }
+}
+
 #[test]
 fn the_card_holds_its_floors_at_every_size_and_scale() {
-    for (size, scale) in [
+    let longest = "W".repeat(20);
+    for ((size, scale), app) in [
         ((1280, 800), 120),
         ((1280, 800), 360),
         ((480, 600), 120),
         ((480, 600), 240),
         ((640, 480), 120),
-    ] {
-        let case = format!("{size:?} at {scale}");
+    ]
+    .into_iter()
+    .flat_map(|display| ["1Password", longest.as_str()].map(|app| (display, app)))
+    {
+        let case = format!("{size:?} at {scale}, {app}");
         let desk = Desk::start();
         let (left, top) = desk.compositor.with(move |state| {
             let first = state.outputs()[0].number;
@@ -619,37 +733,31 @@ fn the_card_holds_its_floors_at_every_size_and_scale() {
             state.pointer_moved(f64::from(x), f64::from(y));
             (x, y)
         });
-        let mut authority = desk.ask_for_a_check();
-        for wrong in [false, true] {
-            if wrong {
-                desk.enter("wrong");
-                authority.frame().unwrap();
-                authority.send(AGAIN);
-            }
-            let check = wait_for_check(&desk.compositor);
-            let region = Rect::new(left, top, size.0 * 120 / scale as i32, size.1 * 120 / scale as i32);
-            assert!(inside(check.card_rect, region), "{case}: {check:?}");
-            let buttons = [check.continue_rect, check.cancel_rect];
-            assert!(!buttons[0].overlaps(&buttons[1]), "{case}: {check:?}");
-            for (index, (text, rect, type_size)) in check.texts.iter().enumerate() {
-                assert!(*type_size >= 12.0, "{case}: {text} is under 12 logical pixels");
-                assert!(inside(*rect, check.card_rect), "{case}: {text} is clipped");
-                for (other, beside, _) in &check.texts[index + 1..] {
-                    assert!(!rect.overlaps(beside), "{case}: {text} overlaps {other}");
-                }
-            }
-            for word in ["Your CrowbarOS password", "Continue", "Cancel"] {
-                assert!(check.texts.iter().any(|(text, ..)| text == word), "{case}: no {word}");
-            }
-            assert_eq!(
-                check
-                    .texts
-                    .iter()
-                    .any(|(text, ..)| text == "Wrong password. Try again."),
-                wrong,
-                "{case}"
-            );
-        }
+        let region = Rect::new(left, top, size.0 * 120 / scale as i32, size.1 * 120 / scale as i32);
+        let mut authority = desk.authority();
+        authority.send(&CHECK.replacen("1Password", app, 1));
+        let first = wait_for_check(&desk.compositor);
+        let holds = |status: &str| {
+            assert!(desk.says(status), "{case}: no {status}: {:?}", desk.check());
+            let check = desk.check().unwrap();
+            assert_eq!(check.card_rect, first.card_rect, "{case}: the card moved for {status}");
+            holds_its_floors(&check, region, &format!("{case}, {status}"));
+        };
+        holds("Your CrowbarOS password");
+        press(&desk.compositor, KEY_CAPS);
+        holds("Caps Lock is on.");
+        desk.enter("wrong");
+        holds("Checking\u{2026}");
+        authority.frame().unwrap();
+        authority.send(AGAIN);
+        wait_for_check(&desk.compositor);
+        holds("Wrong password. Caps Lock is on.");
+        press(&desk.compositor, KEY_CAPS);
+        holds("Wrong password. Try again.");
+        drop(authority);
+        let stopped = format!("{app} stopped asking.");
+        desk.wait_until("the card does not say that the app left", |_| desk.says(&stopped));
+        holds(&stopped);
     }
 }
 

@@ -106,9 +106,9 @@ pub struct CheckRequest {
 pub enum CheckReply {
     /// The person gave their password.
     Passed,
-    /// The person would not.
+    /// The person would not, or the desktop locked first.
     Cancelled,
-    /// They were not asked, or the desktop locked first.
+    /// They were not asked, or the program that asked went away.
     Refused,
 }
 

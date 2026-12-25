@@ -20,7 +20,7 @@ use crate::{
 
 mod displays;
 
-const MAX_APP_BYTES: usize = 64;
+const MAX_APP_BYTES: usize = 20;
 const MAX_SENTENCE_BYTES: usize = 512;
 
 fn check_words(mut fields: BTreeMap<String, Value>) -> Result<CheckWords, String> {

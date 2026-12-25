@@ -13,18 +13,69 @@ use std::time::{Duration, Instant};
 
 const HANDSHAKE_WAIT: Duration = Duration::from_secs(5);
 const REQUEST_WAIT: Duration = Duration::from_secs(2);
-const REFUSED_AFTER_A_CANCEL: Duration = Duration::from_secs(5);
+const FIRST_PAUSE: Duration = Duration::from_secs(5);
+const LONGEST_PAUSE: Duration = Duration::from_secs(60);
 const MAX_COMPOSITOR_MESSAGE: usize = 4096;
 const FOREVER: i32 = -1;
+const OUT_OF_PLACE: &str = "the compositor's reply is out of place";
 
-type FindProcess = Box<dyn Fn(u32, Action) -> Result<OwnedFd, String> + Send>;
+type FindAsker = Box<dyn Fn(u32, Action) -> Result<Asker, String> + Send>;
+
+struct Asker {
+    pid: u32,
+    process: OwnedFd,
+    program: (u64, u64),
+}
+
+impl Asker {
+    fn running(pid: u32, installed: &Metadata) -> Result<Self, String> {
+        let asker = Self {
+            pid,
+            process: sys::process(pid).map_err(|error| error.to_string())?,
+            program: (installed.dev(), installed.ino()),
+        };
+        asker.still_runs_its_program()?;
+        Ok(asker)
+    }
+
+    fn still_runs_its_program(&self) -> Result<(), String> {
+        let ended = || "the program that asked has ended".to_string();
+        let running = std::fs::metadata(format!("/proc/{}/exe", self.pid)).map_err(|_| ended())?;
+        if (running.dev(), running.ino()) != self.program {
+            return Err("another program asked".into());
+        }
+        match sys::first_ready(&[self.process.as_fd()], 0) {
+            Ok(None) => Ok(()),
+            _ => Err(ended()),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Pause {
+    until: Instant,
+    length: Duration,
+}
+
+impl Pause {
+    fn after(before: Option<Self>, now: Instant) -> Self {
+        let length = match before {
+            Some(last) if now < last.until + LONGEST_PAUSE => (last.length * 2).min(LONGEST_PAUSE),
+            _ => FIRST_PAUSE,
+        };
+        Self {
+            until: now + length,
+            length,
+        }
+    }
+}
 
 struct Checks {
     compositor: PathBuf,
-    process: FindProcess,
+    asker: FindAsker,
     stored_hash: Box<dyn Fn() -> Option<Vec<u8>> + Send>,
-    pause: Box<dyn Fn() + Send>,
-    cancelled: Option<Instant>,
+    wrong: Box<dyn Fn() + Send>,
+    pause: Option<Pause>,
 }
 
 #[derive(Serialize)]
@@ -49,15 +100,21 @@ enum FromCompositor {
     Error { message: String },
 }
 
-struct Card(FramedStream);
+struct Card {
+    stream: FramedStream,
+    was_refused: bool,
+}
 
 impl Card {
     fn open(compositor: &Path, action: Action, says: Option<&str>) -> Result<Self, String> {
         let deadline = Instant::now() + HANDSHAKE_WAIT;
         let mut card = FramedStream::connect_before(compositor, MAX_COMPOSITOR_MESSAGE, deadline)
-            .map(Card)
+            .map(|stream| Self {
+                stream,
+                was_refused: false,
+            })
             .map_err(|error| error.to_string())?;
-        card.0
+        card.stream
             .handshake_before(VERSION_1, deadline)
             .map_err(|error| error.to_string())?;
         card.tell(&ToCompositor::Check {
@@ -69,29 +126,45 @@ impl Card {
     }
 
     fn tell(&mut self, message: &ToCompositor<'_>) -> Result<(), String> {
-        self.0
+        self.stream
             .write_frame_before(message, Instant::now() + HANDSHAKE_WAIT)
             .map_err(|error| error.to_string())
     }
 
     fn hear(&mut self) -> Result<FromCompositor, String> {
         let message = self
-            .0
+            .stream
             .read_secret_frame_before(MAX_COMPOSITOR_MESSAGE, Instant::now() + HANDSHAKE_WAIT)
             .map_err(|error| error.to_string())?;
-        serde_json::from_slice(message.as_bytes()).map_err(|_| "the compositor's reply cannot be read".into())
+        match serde_json::from_slice(message.as_bytes()) {
+            Ok(FromCompositor::Error { message }) => {
+                self.was_refused = true;
+                Err(message)
+            }
+            reply => reply.map_err(|_| "the compositor's reply cannot be read".into()),
+        }
     }
 }
 
 impl Checks {
-    fn check(&mut self, request: &CheckRequest, asker: &UnixStream) -> Result<CheckReply, String> {
-        if self.cancelled.is_some_and(|at| at.elapsed() < REFUSED_AFTER_A_CANCEL) {
-            return Err("the person cancelled one a moment ago".into());
+    fn check(&mut self, request: &CheckRequest, service: &UnixStream) -> Result<CheckReply, String> {
+        if self.pause.is_some_and(|pause| Instant::now() < pause.until) {
+            return Err("one ended without the password a moment ago".into());
         }
-        let process = (self.process)(request.pid, request.action)?;
+        let asker = (self.asker)(request.pid, request.action)?;
         let mut card = Card::open(&self.compositor, request.action, request.says.as_deref())?;
+        let answer = self.ask_the_person(&asker, service, &mut card);
+        if answer == Ok(CheckReply::Passed) {
+            self.pause = None;
+        } else if !card.was_refused {
+            self.pause = Some(Pause::after(self.pause, Instant::now()));
+        }
+        answer
+    }
+
+    fn ask_the_person(&self, asker: &Asker, service: &UnixStream, card: &mut Card) -> Result<CheckReply, String> {
         loop {
-            match sys::first_ready(&[process.as_fd(), asker.as_fd(), card.0.as_fd()], FOREVER)
+            match sys::first_ready(&[asker.process.as_fd(), service.as_fd(), card.stream.as_fd()], FOREVER)
                 .map_err(|error| error.to_string())?
             {
                 Some(0) => return Err("the program that asked has ended".into()),
@@ -100,27 +173,22 @@ impl Checks {
             }
             let password = match card.hear()? {
                 FromCompositor::Password { password } => Password::from(password),
-                FromCompositor::Cancelled => return Ok(self.was_cancelled()),
-                FromCompositor::Error { message } => return Err(message),
-                FromCompositor::Ok => return Err("the compositor's reply is out of place".into()),
+                FromCompositor::Cancelled => return Ok(CheckReply::Cancelled),
+                _ => return Err(OUT_OF_PLACE.into()),
             };
-            if !password::matches(&password, (self.stored_hash)().as_deref(), &self.pause) {
+            let matches = password::matches(&password, (self.stored_hash)().as_deref(), &self.wrong);
+            asker.still_runs_its_program()?;
+            if !matches {
                 card.tell(&ToCompositor::CheckAgain)?;
                 continue;
             }
             card.tell(&ToCompositor::CheckPassed)?;
             return match card.hear()? {
                 FromCompositor::Ok => Ok(CheckReply::Passed),
-                FromCompositor::Cancelled => Ok(self.was_cancelled()),
-                FromCompositor::Error { message } => Err(message),
-                FromCompositor::Password { .. } => Err("the compositor's reply is out of place".into()),
+                FromCompositor::Cancelled => Ok(CheckReply::Cancelled),
+                _ => Err(OUT_OF_PLACE.into()),
             };
         }
-    }
-
-    fn was_cancelled(&mut self) -> CheckReply {
-        self.cancelled = Some(Instant::now());
-        CheckReply::Cancelled
     }
 
     fn answer(&mut self, asker: &mut UnixStream, identity_uid: u32) -> CheckReply {
@@ -166,21 +234,9 @@ fn read_request(asker: &mut UnixStream) -> Result<CheckRequest, String> {
     serde_json::from_slice(&request).map_err(|error| error.to_string())
 }
 
-fn asking_process(pid: u32, action: Action) -> Result<OwnedFd, String> {
+fn asker(pid: u32, action: Action) -> Result<Asker, String> {
     let installed = installed_program(action.program()).ok_or("its program is not installed for the whole machine")?;
-    process_running(pid, &installed)
-}
-
-fn process_running(pid: u32, installed: &Metadata) -> Result<OwnedFd, String> {
-    let process = sys::process(pid).map_err(|error| error.to_string())?;
-    let running = std::fs::metadata(format!("/proc/{pid}/exe")).map_err(|error| error.to_string())?;
-    if (running.dev(), running.ino()) != (installed.dev(), installed.ino()) {
-        return Err("another program asked".into());
-    }
-    match sys::first_ready(&[process.as_fd()], 0) {
-        Ok(None) => Ok(process),
-        _ => Err("the program that asked has ended".into()),
-    }
+    Asker::running(pid, &installed)
 }
 
 pub(crate) fn start(compositor: &Path) -> Result<(), String> {
@@ -188,10 +244,10 @@ pub(crate) fn start(compositor: &Path) -> Result<(), String> {
     let listener = sys::listen_as(Path::new(SOCKET), 0, identity.gid).map_err(|error| error.to_string())?;
     let mut checks = Checks {
         compositor: compositor.to_path_buf(),
-        process: Box::new(asking_process),
+        asker: Box::new(asker),
         stored_hash: Box::new(password::stored_hash),
-        pause: Box::new(password::pause),
-        cancelled: None,
+        wrong: Box::new(password::pause),
+        pause: None,
     };
     std::thread::Builder::new()
         .name("identity".into())
@@ -212,7 +268,7 @@ mod tests {
     use serde_json::{Value, json};
     use std::collections::BTreeSet;
     use std::io::{Read, Write};
-    use std::process::{Child, Command, Stdio};
+    use std::process::{Child, ChildStdin, Command, Stdio};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::thread::JoinHandle;
@@ -268,8 +324,13 @@ mod tests {
 
     impl Rig {
         fn new() -> Self {
+            Self::asked_by(&["cat"])
+        }
+
+        fn asked_by(command: &[&str]) -> Self {
             let dir = tempfile::TempDir::new().unwrap();
-            let child = Command::new("cat")
+            let child = Command::new(command[0])
+                .args(&command[1..])
                 .stdin(Stdio::piped())
                 .stdout(Stdio::null())
                 .spawn()
@@ -282,12 +343,12 @@ mod tests {
             let stored = crypt::hash(PASSWORD.as_bytes());
             let checks = Checks {
                 compositor: dir.path().join("compositor"),
-                process: Box::new(|pid, _| sys::process(pid).map_err(|error| error.to_string())),
+                asker: Box::new(|pid, _| Asker::running(pid, &program(pid))),
                 stored_hash: Box::new(move || stored.clone()),
-                pause: Box::new(move || {
+                wrong: Box::new(move || {
                     paused.fetch_add(1, Ordering::Relaxed);
                 }),
-                cancelled: None,
+                pause: None,
             };
             Self {
                 dir,
@@ -327,6 +388,24 @@ mod tests {
                 }
                 heard
             })
+        }
+
+        fn while_the_password_is_compared(&mut self, act: impl Fn(u32, &ChildStdin) + Send + 'static) {
+            let (pid, input) = (self.child.id(), self.child.stdin.take().unwrap());
+            self.checks.stored_hash = Box::new(move || {
+                act(pid, &input);
+                crypt::hash(PASSWORD.as_bytes())
+            });
+        }
+
+        fn no_card_comes(&mut self) {
+            let path = self.dir.path().join("compositor");
+            let _ = std::fs::remove_file(&path);
+            let listener = UnixListener::bind(path).unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let refused = self.ask().unwrap_err();
+            assert!(refused.contains("ended without the password"), "{refused}");
+            assert!(listener.accept().is_err(), "the compositor was asked");
         }
 
         fn ask(&mut self) -> Result<CheckReply, String> {
@@ -412,7 +491,7 @@ mod tests {
         let locked = r#"{"reply":"error","message":"the desktop is locked"}"#.to_string();
         for replies in [
             vec![locked.clone()],
-            vec![typed(PASSWORD), locked],
+            vec![typed(PASSWORD), locked.clone()],
             vec![passed()],
             vec![typed(PASSWORD), typed(PASSWORD)],
             vec!["[]".into()],
@@ -422,12 +501,18 @@ mod tests {
             assert!(rig.ask().is_err(), "{replies:?}");
             fulcrum.join().unwrap();
         }
+        let mut refused = Rig::new();
+        for _ in 0..2 {
+            let fulcrum = refused.compositor(vec![locked.clone()]);
+            assert_eq!(refused.ask().unwrap_err(), "the desktop is locked");
+            fulcrum.join().unwrap();
+        }
         let mut away = Rig::new();
         assert!(away.ask().is_err());
     }
 
     #[test]
-    fn a_cancel_refuses_every_check_for_a_while() {
+    fn a_check_that_is_cancelled_refuses_every_other_for_a_while_and_one_that_passes_none() {
         let cancelled = r#"{"reply":"cancelled"}"#;
         let mut rig = Rig::new();
         for replies in [
@@ -435,16 +520,75 @@ mod tests {
             vec![typed("wrong"), cancelled.into()],
             vec![typed(PASSWORD), cancelled.into()],
         ] {
-            rig.checks.cancelled = None;
+            rig.checks.pause = None;
             let fulcrum = rig.compositor(replies);
             assert_eq!(rig.ask(), Ok(CheckReply::Cancelled));
             fulcrum.join().unwrap();
-            assert!(rig.ask().unwrap_err().contains("cancelled"));
+            rig.no_card_comes();
         }
-        rig.checks.cancelled = Instant::now().checked_sub(REFUSED_AFTER_A_CANCEL);
-        let fulcrum = rig.compositor(vec![typed(PASSWORD), passed()]);
-        assert_eq!(rig.ask(), Ok(CheckReply::Passed));
-        fulcrum.join().unwrap();
+        rig.checks.pause = Some(Pause {
+            until: Instant::now(),
+            length: LONGEST_PAUSE,
+        });
+        for _ in 0..2 {
+            let fulcrum = rig.compositor(vec![typed(PASSWORD), passed()]);
+            assert_eq!(rig.ask(), Ok(CheckReply::Passed));
+            fulcrum.join().unwrap();
+        }
+        assert_eq!(rig.checks.pause, None);
+    }
+
+    proptest! {
+        #[test]
+        fn checks_that_keep_ending_without_the_password_come_a_minute_apart_and_no_more(
+            seconds_after_each_pause in proptest::collection::vec(0_u64..100, 1..20),
+        ) {
+            let mut now = Instant::now();
+            let mut pause = Pause::after(None, now);
+            prop_assert_eq!(pause.length, FIRST_PAUSE);
+            for seconds in seconds_after_each_pause {
+                let quiet = Duration::from_secs(seconds);
+                let last = pause;
+                now = last.until + quiet;
+                pause = Pause::after(Some(last), now);
+                prop_assert_eq!(pause.until, now + pause.length);
+                let expected = if quiet < LONGEST_PAUSE {
+                    LONGEST_PAUSE.min(last.length * 2)
+                } else {
+                    FIRST_PAUSE
+                };
+                prop_assert_eq!(pause.length, expected);
+            }
+        }
+    }
+
+    #[test]
+    fn a_program_that_ends_or_becomes_another_while_the_password_is_compared_gets_no_yes() {
+        for typed_password in [PASSWORD, "wrong"] {
+            let mut ends = Rig::new();
+            ends.while_the_password_is_compared(|pid, _| {
+                assert!(Command::new("kill").arg(pid.to_string()).status().unwrap().success());
+                while std::fs::metadata(format!("/proc/{pid}/exe")).is_ok() {
+                    std::thread::yield_now();
+                }
+            });
+            let mut becomes_another = Rig::asked_by(&["sh", "-c", "read -r line; exec cat"]);
+            becomes_another.while_the_password_is_compared(|pid, mut input| {
+                let before = program(pid).ino();
+                input.write_all(b"\n").unwrap();
+                while program(pid).ino() == before {
+                    std::thread::yield_now();
+                }
+            });
+            for (mut rig, expected) in [
+                (ends, "the program that asked has ended"),
+                (becomes_another, "another program asked"),
+            ] {
+                let fulcrum = rig.compositor(vec![typed(typed_password), passed()]);
+                assert_eq!(rig.ask().unwrap_err(), expected);
+                assert_eq!(fulcrum.join().unwrap().len(), 1, "the card was told how it went");
+            }
+        }
     }
 
     #[test]
@@ -468,6 +612,7 @@ mod tests {
             assert!(error.contains(if ends { "has ended" } else { "hung up" }), "{error}");
             assert_eq!(fulcrum.join().unwrap().len(), 1);
             leaves.join().unwrap();
+            rig.no_card_comes();
         }
     }
 
@@ -513,10 +658,11 @@ mod tests {
         let mut rig = Rig::new();
         let pid = rig.child.id();
         let (its_own, another) = (program(pid), program(std::process::id()));
-        assert!(process_running(pid, &its_own).is_ok());
-        assert_eq!(process_running(pid, &another).unwrap_err(), "another program asked");
+        let asker = |installed| Asker::running(pid, installed).map(drop);
+        assert_eq!(asker(&its_own), Ok(()));
+        assert_eq!(asker(&another), Err("another program asked".into()));
         rig.child.kill().unwrap();
         rig.child.wait().unwrap();
-        assert!(process_running(pid, &its_own).is_err());
+        assert!(asker(&its_own).is_err());
     }
 }

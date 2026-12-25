@@ -7,14 +7,12 @@ use crate::geometry::Rect;
 use crate::{
     State,
     event_loop::TimerKey,
-    json::quote,
     log,
     model::identity_check::{CheckButton, CheckWords, Chord, IdentityCheck, MAX_PASSWORD_BYTES, Secret},
     seat::{ENTER, KEY_ESC},
 };
 
 const KEY_BACKSPACE: u32 = 14;
-const LEFT_WAIT: Duration = Duration::from_secs(3);
 const REPLY_START: &[u8] = br#"{"reply":"password","password":""#;
 const REPLY_END: &[u8] = br#""}"#;
 
@@ -71,23 +69,14 @@ impl State {
         self.queue_redraw_all();
     }
 
-    fn cancel_identity_check(&mut self) {
+    pub(super) fn cancel_identity_check(&mut self, how: &str) {
         let Some(check) = self.identity_check() else {
             return;
         };
-        self.answer_authority(check.connection(), r#"{"reply":"cancelled"}"#);
-        self.end_identity_check("cancelled");
-    }
-
-    pub(super) fn identity_check_on_lock(&mut self) {
-        let Some(check) = self.identity_check() else {
-            return;
-        };
-        if check.waits_for_the_person() {
-            let reply = format!(r#"{{"reply":"error","message":{}}}"#, quote("the desktop is locked"));
-            self.answer_authority(check.connection(), &reply);
+        if !check.was_left() {
+            self.answer_authority(check.connection(), r#"{"reply":"cancelled"}"#);
         }
-        self.end_identity_check("ended by the lock");
+        self.end_identity_check(how);
     }
 
     fn submit_password(&mut self) {
@@ -110,7 +99,8 @@ impl State {
             return;
         }
         match (key, chord) {
-            (KEY_ESC, _) => self.cancel_identity_check(),
+            (KEY_ESC, _) => self.cancel_identity_check("cancelled"),
+            _ if !self.identity_check_is_seen() => {}
             (KEY_BACKSPACE, Chord::Ctrl) => self.erase_from_identity_check(IdentityCheck::erase_all),
             (KEY_BACKSPACE, Chord::Plain) => {
                 self.erase_from_identity_check(IdentityCheck::erase_character);
@@ -131,9 +121,7 @@ impl State {
         let length = self.key_types(key, composer.as_mut(), &mut text);
         if let Some(check) = self.identity_check_mut() {
             check.return_composer(composer);
-            if length > 0 {
-                check.type_text(&mut text, length);
-            }
+            check.type_text(&mut text, length);
         }
     }
 
@@ -173,9 +161,17 @@ impl State {
         self.repeat_erasing_in(Duration::from_millis(1000 / rate));
     }
 
-    pub(super) fn close_left_identity_check_later(&mut self) {
-        if self.identity_check().is_some_and(IdentityCheck::was_left) {
-            self.set_identity_check_timer(Some((LEFT_WAIT, TimerKey::IdentityCheckLeft)));
+    pub(super) fn left_identity_check_shows(&mut self) {
+        if let Some(check) = self.identity_check_mut().filter(|check| check.was_left()) {
+            check.shows_that_it_was_left(Instant::now());
+            self.close_left_identity_check_later();
+        }
+    }
+
+    fn close_left_identity_check_later(&mut self) {
+        if let Some(check) = self.identity_check() {
+            let wait = check.closes_in(Instant::now());
+            self.set_identity_check_timer(Some((wait, TimerKey::IdentityCheckLeft)));
         }
     }
 
@@ -206,12 +202,15 @@ impl State {
         }
         match check.release(button) {
             Some(CheckButton::Continue) => self.submit_password(),
-            Some(CheckButton::Cancel) => self.cancel_identity_check(),
+            Some(CheckButton::Cancel) => self.cancel_identity_check("cancelled"),
             None => {}
         }
     }
 
     fn identity_check_button_under_pointer(&self) -> Option<CheckButton> {
+        if !self.identity_check_is_seen() {
+            return None;
+        }
         let (x, y) = self.pointer_at();
         self.identity_check()?.button_at(x.floor() as i32, y.floor() as i32)
     }
@@ -222,19 +221,31 @@ impl State {
         };
         if !check.was_left() && !self.authority_connected(check.connection()) {
             log::info!("identity check left by the unlock helper id={}", check.connection());
+            if !check.was_seen() {
+                self.end_identity_check("left before it was seen");
+                return;
+            }
             if let Some(check) = self.identity_check_mut() {
                 check.leave();
             }
-            self.close_left_identity_check_later();
+            self.left_identity_check_shows();
         }
         let caps_lock = self.caps_lock();
         let place = self.identity_check_place();
         if let Some(check) = self.identity_check_mut() {
             check.set_caps_lock(caps_lock);
+            if place.is_none() {
+                check.hidden();
+            }
             if !check.is_drawn_at(place) {
                 self.draw_identity_check(place);
                 self.queue_redraw_all();
             }
+        }
+        if self.identity_check_is_seen()
+            && let Some(check) = self.identity_check_mut()
+        {
+            check.set_seen();
         }
     }
 }

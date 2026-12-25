@@ -383,6 +383,24 @@ pub(crate) fn check_status(app: &str, look: CheckLook) -> Option<String> {
     Some(words.to_owned())
 }
 
+pub(crate) fn check_statuses(app: &str) -> Vec<String> {
+    let mut all = Vec::new();
+    for stage in [CheckStage::Typing, CheckStage::Checking, CheckStage::Left] {
+        for (wrong, caps_lock) in [(false, false), (true, false), (false, true), (true, true)] {
+            let look = CheckLook {
+                stage,
+                wrong,
+                caps_lock,
+                characters: 0,
+                hovered: None,
+            };
+            all.extend(check_status(app, look));
+        }
+    }
+    all.dedup();
+    all
+}
+
 /// The count of asks waiting behind the one that shows.
 pub(crate) fn waiting(count: usize) -> Option<String> {
     (count > 0).then(|| format!("{count} more waiting"))

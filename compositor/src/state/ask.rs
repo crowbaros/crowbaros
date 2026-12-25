@@ -43,6 +43,16 @@ impl State {
         !self.locked() && self.asks.active().is_none() && self.asks.identity_check().is_some()
     }
 
+    pub(crate) fn identity_check_is_seen(&self) -> bool {
+        self.identity_check_shows()
+            && !self.asks.covered()
+            && self
+                .asks
+                .identity_check()
+                .and_then(IdentityCheck::place)
+                .is_some_and(|place| self.outputs().iter().any(|output| output.number == place.number))
+    }
+
     /// Whether an ask can be answered now: the person's, open on the
     /// unlocked desktop, or a thread's, shown over the Agent's surface. An
     /// identity check counts while no ask is in front of it.

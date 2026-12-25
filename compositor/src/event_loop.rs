@@ -157,7 +157,7 @@ pub enum TimerKey {
     AskProgress(u64),
     /// Backspace is held over an identity check's field, and erases again.
     IdentityCheckRepeat,
-    /// No key came for a while after an identity check's asker left, and its card closes.
+    /// An identity check's asker left a while ago, and its card closes.
     IdentityCheckLeft,
     /// A window asked to close through `crowbar_windows_v1` neither went
     /// nor opened a dialog in time.

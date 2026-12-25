@@ -221,7 +221,17 @@ fn lay_out_at(shaper: &mut Shaper, words: &CheckWords, look: CheckLook, width: i
         let status = shaper.text(&words, AskFace::Words, look::STATUS, inner, colour);
         texts.push(placed(status, pad, y));
     }
-    let foot_top = y + look::STATUS.line as i32 + pick(look::STATUS_BOTTOM, look::NARROW_STATUS_BOTTOM);
+    let status_height = look::check_statuses(&words.app)
+        .iter()
+        .map(|status| {
+            shaper
+                .text(status, AskFace::Words, look::STATUS, inner, palette.asked_for)
+                .size
+                .1
+        })
+        .max()
+        .unwrap_or(0);
+    let foot_top = y + status_height + pick(look::STATUS_BOTTOM, look::NARROW_STATUS_BOTTOM);
 
     let mut foot = lay_out_foot(shaper, width, pad, narrow, &ANSWERS, false);
     for button in [&mut foot.no, &mut foot.yes] {

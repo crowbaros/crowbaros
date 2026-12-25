@@ -968,7 +968,10 @@ ask, and no ask can pass for it:
   log says that a check was opened and how it ended.
 - It takes the keyboard and the pointer as the person's ask does, dims every
   display, and is left out of the same captures.
-- It never shows on a locked desktop. A lock ends the one that shows.
+- It takes nothing while no display shows it, with none connected or another virtual
+  terminal in front. What was typed is dropped, keys still reach no app, and `Escape`
+  still cancels.
+- It never shows on a locked desktop. A lock cancels the one that is open.
 - The person's own ask goes in front of it, and what was typed is gone when it
   shows again. A thread's ask takes no keyboard from an app beside it, so one that
   comes while a check is open waits until the check ends. A check that comes while a
@@ -976,7 +979,10 @@ ask, and no ask can pass for it:
 - `Escape` while the authority checks a password still tells it that the person cancelled.
 - One shows at a time. When the authority's connection closes, the card says that
   the app stopped asking, and drops what was typed and every key that follows. It goes
-  on `Escape`, `Enter`, the next check, or after 3 seconds with no key.
+  on `Escape`, `Enter`, the next check, or after 3 seconds with no key, and after 10
+  seconds whatever is typed. At forty words a minute that is time for some thirty more
+  characters of a password, and no app can hold the keyboard by leaving. A check
+  that was left before a display showed it is dropped, and never shows.
 
 ### The root helper's ask socket
 

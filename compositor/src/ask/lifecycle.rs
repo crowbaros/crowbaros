@@ -71,7 +71,7 @@ impl State {
     fn input_goes_on_after_ask(&mut self) {
         if self.identity_check_shows() {
             self.input_taken_by_ask();
-            self.close_left_identity_check_later();
+            self.left_identity_check_shows();
         } else {
             self.refresh_keyboard_focus();
             self.refresh_pointer_focus();
@@ -357,7 +357,7 @@ impl State {
 
     /// Called when the desktop locks: hides the ask and resets its dwell wait.
     pub(crate) fn ask_on_lock(&mut self) {
-        self.identity_check_on_lock();
+        self.cancel_identity_check("ended by the lock");
         if self.asks.active().is_some() {
             self.reset_active_ask_dwell();
             if let Some(active) = self.asks.active_mut() {
