@@ -142,7 +142,7 @@ fn archive_recovery_drops_queued_follow_ups_only_inside_the_attached_branch() {
         ("sibling", QueuedState::Queued),
     ] {
         store.finish_turn(thread_id, 1, &TurnState::Done, None, 18).unwrap();
-        store.finish_task(thread_id, 1, 19).unwrap().unwrap();
+        store.finish_task(thread_id, 1, 19).unwrap().finished().unwrap();
         store
             .insert_queued(NewQueuedTurn {
                 thread_id,
@@ -216,7 +216,7 @@ fn promotion_rechecks_the_target_and_never_claims_a_ready_return() {
         store.conn.execute("UPDATE threads SET mode=?1,harness_instance='claude-code',model='example',cwd='/tmp',effort='high',archived=0 WHERE id='branch'",[LIMITED_ACCESS.id()]).unwrap();
     }
     store.finish_turn("branch", 1, &TurnState::Done, None, 19).unwrap();
-    let result = store.finish_task("branch", 1, 20).unwrap().unwrap();
+    let result = store.finish_task("branch", 1, 20).unwrap().finished().unwrap();
     let mut task = result.assignment.1;
     assert!(result.ready.is_some());
     expect_scope(&store, "branch", None, "ready");
@@ -228,7 +228,7 @@ fn promotion_rechecks_the_target_and_never_claims_a_ready_return() {
     assert!(!task.supersedes(&promoted));
     task.independent = true;
     assert_eq!(task, promoted);
-    assert!(store.finish_task("branch", 1, 21).unwrap().is_none());
+    assert!(store.finish_task("branch", 1, 21).unwrap().finished().is_none());
     expect_scope(&store, "branch", None, "ready");
     store.stop_tasks(Some("parent"), None, None).unwrap();
     expect_scope(&store, "branch", None, "suppressed");

@@ -58,7 +58,9 @@ impl PendingStop {
             Self::AllQueues => true,
             Self::Queue(thread) => thread == id,
             Self::Delegate(child) => child.thread == id,
-            Self::Group(stop) => stop.children.iter().any(|child| child.thread == id),
+            Self::Group(stop) => {
+                stop.children.iter().any(|child| child.thread == id) || stop.attached.iter().any(|thread| thread == id)
+            }
             Self::Waits(thread) | Self::NewWaits(thread) => thread.as_deref().is_none_or(|t| t == id),
             Self::Tasks { thread, children, .. } => {
                 thread.as_deref().is_none_or(|t| t == id) || children.iter().any(|c| c == id)

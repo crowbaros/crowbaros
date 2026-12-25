@@ -32,8 +32,8 @@ use crate::mcp::Delivery;
 use crate::project::copies::CopyLimits;
 use crate::project::{Folder, FolderFingerprint, ProjectError};
 use crate::store::{
-    CheckedFolder, DelegatePlan, HandoffKind, NewThread, QueuedFolder, QueuedRecord, TaskEvidence, TaskReturn,
-    ThreadMeta, ThreadRecord, WaitRecord,
+    Admission, CheckedFolder, DelegatePlan, HandoffKind, NewThread, QueuedFolder, QueuedRecord, TaskEvidence,
+    TaskReturn, ThreadMeta, ThreadRecord, WaitRecord,
 };
 use crate::sys;
 use crate::version::LEVER_VERSION;
@@ -4320,14 +4320,16 @@ impl Service {
             launches.push((target, message, access, plan.access()));
         }
         let started_at = unix_now();
+        let admission = Admission {
+            by_person,
+            limits: self.branch_limits(),
+            now: started_at,
+        };
         let super::record::RecordedGroup {
             mut receipt,
             mut broadcasts,
             turns,
-        } = match self
-            .record()
-            .begin_group(request, folder, &plans, by_person, started_at, log)
-        {
+        } = match self.record().begin_group(request, folder, &plans, admission, log) {
             Ok(saved) => saved,
             Err(err) => return turn_write_failed(Vec::new(), &err, log),
         };
@@ -4395,7 +4397,8 @@ impl Service {
             launches.push((target, message, saved.access));
         }
         let now = unix_now();
-        let turns = match self.record().begin_recovery(request, folder, &plan, now) {
+        let limits = self.branch_limits();
+        let turns = match self.record().begin_recovery(request, folder, &plan, limits, now) {
             Ok(turns) => turns,
             Err(err) => return turn_write_failed(Vec::new(), &err, log),
         };

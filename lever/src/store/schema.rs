@@ -1,6 +1,6 @@
 //! SQLite schema definition and startup crash recovery.
 
-use super::threads::{ATTACHED_BRANCH, UNSETTLED_ASSIGNMENT_WORK};
+use super::threads::{ATTACHED_BRANCH, UNSETTLED_ASSIGNMENT_WORK, waiting_for_delegates};
 use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
 use std::path::Path;
@@ -32,6 +32,11 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
     create_if_empty(conn).map_err(failed)?;
 
     recover_tasks(conn, now)?;
+    conn.execute_batch(&format!(
+        "CREATE TEMP VIEW tasks_waiting_for_delegates AS {}",
+        waiting_for_delegates()
+    ))
+    .map_err(|e| format!("could not follow the work of delegates: {e}"))?;
     conn.execute_batch(
         "CREATE TEMP TRIGGER interrupted_return AFTER UPDATE OF state ON main.turns
          WHEN NEW.origin='task-result' AND NEW.state='interrupted'
@@ -254,19 +259,20 @@ pub(super) fn recover_tasks(conn: &Connection, now: i64) -> Result<(), String> {
         [now],
     )
     .map_err(failed)?;
+    let waiting = waiting_for_delegates();
     tx.execute(
         &format!(
             "UPDATE tasks AS t SET state=c.state, ended_at=c.ended_at
              FROM turns c
              WHERE t.ended_at IS NULL AND c.thread_id=t.child_thread AND c.turn_number=t.child_turn
                AND c.state IN ('done','failed','stopped','interrupted') AND c.ended_at IS NOT NULL
-               AND NOT {UNSETTLED_ASSIGNMENT_WORK}"
+               AND NOT {UNSETTLED_ASSIGNMENT_WORK} AND t.id NOT IN ({waiting})"
         ),
         [],
     )
     .map_err(failed)?;
     tx.execute(
-        "UPDATE tasks SET state='interrupted',ended_at=?1 WHERE ended_at IS NULL",
+        &format!("UPDATE tasks SET state='interrupted',ended_at=?1 WHERE ended_at IS NULL AND id NOT IN ({waiting})"),
         [now],
     )
     .map_err(failed)?;
@@ -410,6 +416,7 @@ CREATE TABLE turns (
     from_person INTEGER NOT NULL DEFAULT 0,
     sent_by INTEGER,
     prompted INTEGER NOT NULL DEFAULT 0,
+    continues INTEGER,
     UNIQUE(thread_id, turn_number)
 );
 CREATE INDEX working_turns ON turns(thread_id, turn_number) WHERE state = 'working';
@@ -598,6 +605,7 @@ CREATE TABLE task_groups (
     report TEXT NOT NULL DEFAULT 'group',
     on_hold INTEGER NOT NULL DEFAULT 0,
     heard_turn INTEGER,
+    within_task TEXT,
     FOREIGN KEY(parent_thread, parent_turn) REFERENCES turns(thread_id, turn_number) ON DELETE CASCADE,
     FOREIGN KEY(parent_thread, return_turn) REFERENCES turns(thread_id, turn_number) ON DELETE CASCADE,
     UNIQUE(parent_thread, parent_turn, caller_key),
@@ -607,6 +615,7 @@ CREATE TABLE task_groups (
 CREATE INDEX task_groups_history ON task_groups(parent_thread, seq);
 CREATE INDEX held_task_groups ON task_groups(parent_thread, parent_turn, seq) WHERE delivery='held';
 CREATE INDEX ready_task_groups ON task_groups(parent_thread,id) WHERE delivery='ready';
+CREATE INDEX groups_within_task ON task_groups(within_task) WHERE within_task IS NOT NULL;
 CREATE TABLE task_discussions (
     group_id TEXT PRIMARY KEY NOT NULL REFERENCES task_groups(id) ON DELETE CASCADE,
     revision INTEGER NOT NULL DEFAULT 0,
@@ -663,6 +672,7 @@ CREATE TABLE tasks (
     return_turn INTEGER,
     read_turn INTEGER,
     notice_turn INTEGER,
+    can_delegate INTEGER NOT NULL DEFAULT 0 CHECK(can_delegate IN (0,1)),
     UNIQUE(child_thread, child_turn),
     FOREIGN KEY(child_thread, child_turn) REFERENCES turns(thread_id, turn_number) ON DELETE SET NULL,
     UNIQUE(group_id, position),
@@ -688,7 +698,8 @@ CREATE TABLE promotions (
     limited_to TEXT NOT NULL CHECK (limited_to IN ('parent','files-only','commands','commands-with-scratch')),
     child_turn INTEGER,
     folder_id TEXT,
-    discussion_profile INTEGER NOT NULL DEFAULT 0
+    discussion_profile INTEGER NOT NULL DEFAULT 0,
+    can_delegate INTEGER NOT NULL DEFAULT 0 CHECK(can_delegate IN (0,1))
 );
 CREATE TABLE projects (
     id TEXT PRIMARY KEY NOT NULL,

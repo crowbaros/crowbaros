@@ -22,7 +22,9 @@ fn give(store: &Store, child: &str, mode: &str) -> String {
         cwd: "/tmp".into(),
         identity: "folder".into(),
     };
-    let (_, tasks) = store.begin_group(&work(child), &folder, &[plan], true, 12).unwrap();
+    let (_, tasks) = store
+        .begin_group(&work(child), &folder, &[plan], admission(true, 12))
+        .unwrap();
     tasks[0].id.clone()
 }
 
@@ -64,7 +66,9 @@ fn every_access_records_who_chose_its_target_and_a_failure_carries_the_choice_on
                     session_id: None,
                 }
             };
-            store.begin_group(&request, &folder, &[plan], by_person, 12).unwrap();
+            store
+                .begin_group(&request, &folder, &[plan], admission(by_person, 12))
+                .unwrap();
             assert!(store.prior_group(&request).unwrap().unwrap().1);
             chose(&store, child)
         };
@@ -191,7 +195,9 @@ impl Family {
             cwd: cwd.into(),
             identity: "folder".into(),
         };
-        self.store.begin_group(&request, &folder, &[plan], true, 12).unwrap();
+        self.store
+            .begin_group(&request, &folder, &[plan], admission(true, 12))
+            .unwrap();
         self.store.note_overlaps(child, 1).unwrap();
     }
 
@@ -283,7 +289,7 @@ fn an_edit_the_parent_made_before_the_child_began_or_after_it_reported_is_no_ove
     family.give("one", &[]);
     family.edits("one", 1, "/tmp/a.rs", 13);
     family.store.finish_turn("one", 1, &TurnState::Done, None, 14).unwrap();
-    let ended = family.store.finish_task("one", 1, 14).unwrap().unwrap();
+    let ended = family.store.finish_task("one", 1, 14).unwrap().finished().unwrap();
     let mut ready = ended.ready.unwrap();
     ready.tasks.push(ended.assignment.1.id);
     family.store.begin_result_turn(&ready, "Results", 14).unwrap();
@@ -423,7 +429,7 @@ fn what_the_parent_changes_after_the_results_is_its_own() {
     family.give("one", &[]);
     family.edits("one", 1, "a.md", 13);
     family.store.finish_turn("one", 1, &TurnState::Done, None, 14).unwrap();
-    let ended = family.store.finish_task("one", 1, 14).unwrap().unwrap();
+    let ended = family.store.finish_task("one", 1, 14).unwrap().finished().unwrap();
     let mut ready = ended.ready.unwrap();
     ready.tasks.push(ended.assignment.1.id);
     family.compares("one", &["a.md", "b.md"]);

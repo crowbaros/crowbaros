@@ -1156,7 +1156,7 @@ mod tests {
         use crate::factory::ProductionHarnessFactory;
         use crate::log::Log;
         use crate::service::{HarnessKey, Service, turns::PendingDelete};
-        use crate::store::{DelegatePlan, NewThread, Store};
+        use crate::store::{Admission, BranchLimits, DelegatePlan, NewThread, Store};
         use crowbar_protocol::lever::{DelegateRequest, TurnState};
         use serde_json::json;
         use std::time::Duration;
@@ -1193,7 +1193,18 @@ mod tests {
             cwd: "/project".into(),
             identity: "1:2".into(),
         };
-        let (_, tasks) = store.begin_group(&request.into(), &folder, &[launch], true, 4).unwrap();
+        let (_, tasks) = store
+            .begin_group(
+                &request.into(),
+                &folder,
+                &[launch],
+                Admission {
+                    by_person: true,
+                    limits: BranchLimits::default(),
+                    now: 4,
+                },
+            )
+            .unwrap();
         store.finish_turn("child", 1, &TurnState::Done, None, 5).unwrap();
         store.finish_task("child", 1, 5).unwrap();
         let mut service = Service::new(

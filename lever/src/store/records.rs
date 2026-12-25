@@ -247,6 +247,30 @@ pub(crate) struct NewNotice<'a> {
 pub(crate) struct FinishedTask {
     pub assignment: (String, TaskSummary),
     pub ready: Option<TaskReturn>,
+    pub held: Vec<String>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Admission {
+    pub by_person: bool,
+    pub limits: super::BranchLimits,
+    pub now: i64,
+}
+
+pub(crate) enum TaskEnding {
+    Finished(Box<FinishedTask>),
+    Awaits,
+    NotAssigned,
+}
+
+#[cfg(test)]
+impl TaskEnding {
+    pub(crate) fn finished(self) -> Option<FinishedTask> {
+        match self {
+            Self::Finished(finished) => Some(*finished),
+            Self::Awaits | Self::NotAssigned => None,
+        }
+    }
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -254,6 +278,7 @@ pub(crate) struct GroupStop {
     pub parent: String,
     pub group: String,
     pub children: Vec<TaskChild>,
+    pub attached: Vec<String>,
     pub by_person: bool,
 }
 

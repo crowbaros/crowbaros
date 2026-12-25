@@ -21,12 +21,13 @@ use crate::project::actions::{ActionProject, CopySetup};
 use crate::project::copies::{CopyPage, CopyPlan, CopyUse};
 use crate::project::{Folder, ForkChoice, PreparedProject, ProjectError, ProjectPaths};
 use crate::store::{
-    ActPatch, ActPlace, ActRecord, ArchiveScope, CheckedFolder, CommitThreadMove, CopyLaunch, DelegateGroup,
-    DelegatePlan, DiscussionPage, DiscussionScope, DiscussionSeat, GroupStop, LeftAct, NewNotice, NewQueuedTurn,
-    NewRequest, NewTaskMessage, NewThread, NewThreadMove, NewVideo, PendingMoveUpdate, PostResult, PriorMessage,
-    ProjectStop, QueuedRecord, RequestRecord, Said, SameSessionTarget, SideLink, Speaker, Store, SubagentActPatch,
-    SubagentPatch, SubagentRecord, TaskEvidence, TaskResult, TaskResultPage, TaskReturn, ThreadMeta, ThreadMoveRecord,
-    ThreadRecord, ThreadSummary, TitleBy, TurnRecord, UntoldTask, VideoSource, ViewedFiles, WaitRecord,
+    ActPatch, ActPlace, ActRecord, Admission, ArchiveScope, BranchLimits, CheckedFolder, CommitThreadMove, CopyLaunch,
+    DelegateGroup, DelegatePlan, DiscussionPage, DiscussionScope, DiscussionSeat, GroupStop, LeftAct, NewNotice,
+    NewQueuedTurn, NewRequest, NewTaskMessage, NewThread, NewThreadMove, NewVideo, PendingMoveUpdate, PostResult,
+    PriorMessage, ProjectStop, QueuedRecord, RequestRecord, Said, SameSessionTarget, SideLink, Speaker, Store,
+    SubagentActPatch, SubagentPatch, SubagentRecord, TaskEnding, TaskEvidence, TaskResult, TaskResultPage, TaskReturn,
+    ThreadMeta, ThreadMoveRecord, ThreadRecord, ThreadSummary, TitleBy, TurnRecord, UntoldTask, VideoSource,
+    ViewedFiles, WaitRecord,
 };
 use crowbar_protocol::lever::{ActState, Assignment, ErrorCode, RECORDING_ACT, TOOL_GENERATE_IMAGE};
 use crowbar_protocol::lever::{
@@ -1865,11 +1866,10 @@ impl<'a> Recorder<'a> {
         request: &DelegateGroup,
         folder: &CheckedFolder,
         plans: &[DelegatePlan],
-        by_person: bool,
-        now: i64,
+        admission: Admission,
         log: &mut Log,
     ) -> Result<RecordedGroup, String> {
-        let (mut receipt, tasks) = self.store.begin_group(request, folder, plans, by_person, now)?;
+        let (mut receipt, tasks) = self.store.begin_group(request, folder, plans, admission)?;
         let mut turns = Vec::new();
         let mut writers = Vec::new();
         let mut broadcasts = Vec::new();
@@ -1951,9 +1951,10 @@ impl<'a> Recorder<'a> {
         request: &crowbar_protocol::lever::RecoverTasks,
         folder: &CheckedFolder,
         plan: &crate::store::RecoveryPlan,
+        limits: BranchLimits,
         now: i64,
     ) -> Result<Vec<u64>, String> {
-        let tasks = self.store.recover_assignments(request, folder, plan, now)?;
+        let tasks = self.store.recover_assignments(request, folder, plan, limits, now)?;
         let mut turns = Vec::new();
         for task in tasks {
             if let Some(child) = task.child.clone()
@@ -2187,16 +2188,28 @@ impl<'a> Recorder<'a> {
 
     pub(super) fn finish_tasks(&mut self, buffered: impl Fn(&str) -> bool, log: &mut Log) -> Vec<Broadcast> {
         let mut events = Vec::new();
-        for (thread, turn) in self.journal.take_task_endings() {
+        let endings = self.journal.take_task_endings();
+        let mut ended = self.store.tasks_to_finish().unwrap_or_else(|err| {
+            store_failed(log, &err);
+            Vec::new()
+        });
+        ended.retain(|task| !endings.contains(task));
+        let endings = endings.into_iter().map(|ending| (ending, true));
+        for ((thread, turn), kept) in endings.chain(ended.into_iter().map(|task| (task, false))) {
             if self.turns.has_live_session_work(&thread)
                 || self.journal.task_waits_for_writes(&thread)
                 || buffered(&thread)
             {
-                self.journal.keep_task_ending(thread, turn, false);
+                if kept {
+                    self.journal.keep_task_ending(thread, turn, false);
+                }
                 continue;
             }
             match self.store.finish_task(&thread, turn, unix_now()) {
-                Ok(Some(finished)) => {
+                Ok(TaskEnding::Finished(finished)) => {
+                    for group in &finished.held {
+                        self.journal.group_changed(&thread, group);
+                    }
                     let mut assignment = finished.assignment;
                     self.turns.look_for_notices(&assignment.0);
                     if let Some(ready) = finished.ready {
@@ -2208,7 +2221,7 @@ impl<'a> Recorder<'a> {
                     self.turns.remember_parent(&thread, Some(&assignment));
                     events.push(task_event(assignment.0, assignment.1));
                 }
-                Ok(None) => {}
+                Ok(TaskEnding::Awaits | TaskEnding::NotAssigned) => {}
                 Err(err) => {
                     store_failed(log, &err);
                     self.journal.keep_task_ending(thread, turn, true);

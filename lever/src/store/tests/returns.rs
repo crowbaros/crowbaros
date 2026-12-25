@@ -17,13 +17,15 @@ fn give(store: &Store, child: &str) -> String {
         cwd: "/tmp".into(),
         identity: "folder".into(),
     };
-    let (_, tasks) = store.begin_group(&request, &folder, &[plan], true, 12).unwrap();
+    let (_, tasks) = store
+        .begin_group(&request, &folder, &[plan], admission(true, 12))
+        .unwrap();
     tasks[0].id.clone()
 }
 
 fn finish(store: &Store, child: &str) {
     store.finish_turn(child, 1, &TurnState::Done, None, 13).unwrap();
-    let ended = store.finish_task(child, 1, 13).unwrap().unwrap();
+    let ended = store.finish_task(child, 1, 13).unwrap().finished().unwrap();
     if child == "reported" {
         let mut ready = ended.ready.unwrap();
         ready.tasks.push(ended.assignment.1.id);
@@ -88,13 +90,15 @@ fn give_both(store: &Store, report: &TaskReport) -> [String; 2] {
         cwd: "/tmp".into(),
         identity: "folder".into(),
     };
-    let (_, tasks) = store.begin_group(&request, &folder, &plans, true, 12).unwrap();
+    let (_, tasks) = store
+        .begin_group(&request, &folder, &plans, admission(true, 12))
+        .unwrap();
     [tasks[0].id.clone(), tasks[1].id.clone()]
 }
 
 fn end(store: &Store, child: &str, state: &TurnState) -> Option<TaskReturn> {
     store.finish_turn(child, 1, state, None, 13).unwrap();
-    let ended = store.finish_task(child, 1, 13).unwrap().unwrap();
+    let ended = store.finish_task(child, 1, 13).unwrap().finished().unwrap();
     ended.ready.map(|mut ready| {
         ready.tasks.push(ended.assignment.1.id);
         ready
@@ -277,6 +281,7 @@ fn hears(store: &Store, way: &str, [chosen, other]: [&str; 2], others: bool, end
         parent: "parent".into(),
         group: group.clone(),
         children: vec![child.clone()],
+        attached: Vec::new(),
         by_person,
     };
     let stopped = |done: bool| {
@@ -335,7 +340,7 @@ fn hears(store: &Store, way: &str, [chosen, other]: [&str; 2], others: bool, end
                 cwd: "/tmp".into(),
                 identity: "folder".into(),
             };
-            let give = |child: &str| store.begin_group(&request, &folder, &[plan(child)], false, 18);
+            let give = |child: &str| store.begin_group(&request, &folder, &[plan(child)], admission(false, 18));
             assert!(give("parent").is_err());
             let settled = "SELECT count(*) FROM tasks WHERE replaced_turn IS NOT NULL";
             let settled = || store.conn.query_row(settled, [], |row| row.get::<_, i64>(0)).unwrap();

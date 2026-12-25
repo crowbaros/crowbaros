@@ -64,7 +64,16 @@ impl Store {
             return Ok(Vec::new());
         }
         let links = self.delegate_links(
-            "NOT c.archived AND (g.parent_thread IN (SELECT id FROM delegates_to_check) OR c.id IN (SELECT id FROM delegates_to_check))",
+            "NOT c.archived AND c.id IN (
+                 WITH RECURSIVE changed(id) AS (
+                     SELECT id FROM delegates_to_check
+                     UNION
+                     SELECT b.child_thread FROM changed p JOIN task_groups o ON o.parent_thread=p.id
+                       JOIN tasks b ON b.group_id=o.id
+                      WHERE b.child_thread IS NOT NULL
+                        AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=b.child_thread)
+                 )
+                 SELECT id FROM changed)",
             [],
         )?;
         self.conn

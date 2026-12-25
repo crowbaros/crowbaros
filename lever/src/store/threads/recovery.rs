@@ -1,5 +1,7 @@
 use super::returns::Arrival;
-use super::{CheckedFolder, RecoveryPlan, RecoveryTurn, Store, TASK_COLUMNS, TaskReturn, TaskSummary, task_summary};
+use super::{
+    BranchLimits, CheckedFolder, RecoveryPlan, RecoveryTurn, Store, TASK_COLUMNS, TaskReturn, TaskSummary, task_summary,
+};
 use crate::harness::LIMITED_ACCESS;
 use crowbar_protocol::lever::{
     MAX_ACTIVE_DELEGATES, RecoverTasks, RecoveryAction, RecoveryState, TaskRecovery, TurnOrigin,
@@ -227,13 +229,16 @@ impl Store {
         request: &RecoverTasks,
         folder: &CheckedFolder,
         plan: &RecoveryPlan,
+        limits: BranchLimits,
         now: i64,
     ) -> Result<Vec<TaskSummary>, String> {
         let changed = "The group changed. Check the assignments again.";
         self.all_or_none("resume the assignments", || {
             if self.recovery_plan(request, folder)?.as_ref() != Some(plan)
                 || !plan.turns.is_empty()
-                    && self.active_delegates(&request.thread)?.len() + plan.turns.len() > MAX_ACTIVE_DELEGATES
+                    && !limits
+                        .places(self.places_taken(&request.thread)?)
+                        .is_ok_and(|places| plan.turns.len() <= places)
             {
                 return Err(changed.into());
             }

@@ -169,7 +169,9 @@ impl Store {
                 .query_row(
                     "UPDATE tasks SET read_turn=?3 WHERE id=?2 AND ended_at IS NOT NULL
                        AND return_turn IS NULL AND read_turn IS NULL
-                       AND group_id IN (SELECT id FROM task_groups WHERE parent_thread=?1)
+                       AND group_id IN (SELECT g.id FROM task_groups g WHERE g.parent_thread=?1
+                         AND NOT EXISTS (SELECT 1 FROM tasks w WHERE w.id=g.within_task AND w.ended_at IS NULL
+                           AND w.child_turn<>?3))
                      RETURNING group_id",
                     params![parent, task, turn as i64],
                     |row| row.get(0),

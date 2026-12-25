@@ -25,12 +25,16 @@ const RELATED: &str = "WITH parents(id) AS (
               CROSS JOIN tasks t ON t.group_id=g.id WHERE t.limited_to='parent' AND t.child_thread IS NOT NULL)
     WHERE id<>?1";
 
+const ASSIGNMENT: &str = "w.thread_id=?1 AND w.turn_number>=(SELECT coalesce(c.continues,c.turn_number) FROM turns c
+        WHERE c.thread_id=?1 AND c.turn_number=?2)
+    AND f.turn_number=(SELECT coalesce(c.continues,c.turn_number) FROM turns c WHERE c.thread_id=?1 AND c.turn_number=?2)";
+
 fn failed(e: rusqlite::Error) -> String {
     format!("could not check which threads change the same files: {e}")
 }
 
 struct Assigned {
-    id: i64,
+    first: i64,
     turn: u64,
 }
 
@@ -56,12 +60,15 @@ impl Writer {
     const COLUMNS: &str = "w.id,w.thread_id,w.turn_number,w.state='working',w.created_at,
         CASE WHEN w.ended_at IS NOT NULL THEN
             max(w.ended_at,coalesce((SELECT max(edited_at) FROM turn_edits WHERE turn_id=w.id),0)) END,
-        t.id,t.files,g.parent_thread,COALESCE(t.read_turn,t.return_turn),a.id,a.turn_number,
+        t.id,t.files,g.parent_thread,COALESCE(t.read_turn,t.return_turn),f.id,t.child_turn,
         t.read_turn IS NOT NULL";
     const FROM: &str = "turns w
         LEFT JOIN turns a ON a.id=(SELECT s.id FROM turns s WHERE s.thread_id=w.thread_id
             AND s.turn_number<=w.turn_number AND s.origin IS NOT 'harness' ORDER BY s.turn_number DESC LIMIT 1)
-        LEFT JOIN tasks t ON t.child_thread=a.thread_id AND t.child_turn=a.turn_number AND t.limited_to='parent'
+        LEFT JOIN turns f ON f.thread_id=a.thread_id AND f.turn_number=coalesce(a.continues,a.turn_number)
+        LEFT JOIN tasks t ON t.child_thread=f.thread_id AND t.limited_to='parent'
+            AND f.turn_number=(SELECT coalesce(c.continues,c.turn_number) FROM turns c
+                WHERE c.thread_id=t.child_thread AND c.turn_number=t.child_turn)
         LEFT JOIN task_groups g ON g.id=t.group_id";
 
     fn read(row: &Row<'_>) -> rusqlite::Result<Self> {
@@ -80,8 +87,8 @@ impl Writer {
             parent: row.get(8)?,
             return_turn: row.get::<_, Option<i64>>(9)?.map(|turn| turn as u64),
             assigned: match (row.get(6)?, row.get(10)?) {
-                (Some::<String>(_), Some(id)) => Some(Assigned {
-                    id,
+                (Some::<String>(_), Some(first)) => Some(Assigned {
+                    first,
                     turn: row.get::<_, i64>(11)? as u64,
                 }),
                 _ => None,
@@ -91,7 +98,7 @@ impl Writer {
     }
 
     fn first_turn(&self) -> i64 {
-        self.assigned.as_ref().map_or(self.id, |assigned| assigned.id)
+        self.assigned.as_ref().map_or(self.id, |assigned| assigned.first)
     }
 
     fn assignment(&self) -> Option<(String, u64)> {
@@ -268,7 +275,7 @@ impl Store {
 
     fn task_turns(&self, child: &str, turn: u64) -> Result<Vec<Writer>, String> {
         self.writers(
-            "w.thread_id=?1 AND w.turn_number>=?2 AND a.turn_number=?2 ORDER BY w.turn_number",
+            &format!("{ASSIGNMENT} ORDER BY w.turn_number"),
             params![child, turn as i64],
         )
     }
@@ -296,12 +303,7 @@ impl Store {
         let turns = self.task_turns(child, turn)?;
         let first = turns.first().ok_or("The child's turn is gone.")?;
         let reported = self.edits_since(&turns.iter().map(|turn| turn.id).collect::<Vec<_>>(), 0)?;
-        let compared = self
-            .compared(
-                "w.thread_id=?1 AND w.turn_number>=?2 AND a.turn_number=?2",
-                params![child, turn as i64],
-            )
-            .map_err(failed)?;
+        let compared = self.compared(ASSIGNMENT, params![child, turn as i64]).map_err(failed)?;
         let comparison = if compared.is_empty() {
             "unavailable"
         } else if compared.len() < turns.len() || compared.iter().any(|compared| compared.incomplete) {
@@ -331,7 +333,8 @@ impl Store {
         self.conn
             .prepare_cached(
                 "SELECT e.path FROM turn_edits e JOIN turns w ON w.id=e.turn_id
-                 WHERE w.thread_id=?1 AND w.turn_number>=?2",
+                 WHERE w.thread_id=?1 AND w.turn_number>=coalesce(
+                     (SELECT coalesce(c.continues,c.turn_number) FROM turns c WHERE c.thread_id=?1 AND c.turn_number=?2),?2)",
             )
             .and_then(|mut q| {
                 q.query_map(params![thread, turn as i64], |row| row.get::<_, String>(0))?

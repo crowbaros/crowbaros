@@ -79,7 +79,7 @@ impl Store {
                 "SELECT t.child_thread,t.child_turn FROM tasks t JOIN threads c ON c.id=t.child_thread
              JOIN turns a ON a.thread_id=c.id AND a.turn_number=t.child_turn
              WHERE t.group_id=?1 AND t.ended_at IS NULL AND t.stop_scope IS NULL
-               AND NOT c.archived AND NOT c.waits_stopped AND a.state='working' AND a.origin='assignment'
+               AND NOT c.archived AND NOT c.waits_stopped AND a.state='working' AND a.origin IN ('assignment','task-result')
                AND c.cwd=t.cwd AND c.harness_instance=t.instance AND c.model=t.model AND c.effort=t.effort
                AND (t.limited_to='parent' OR t.access=?2 AND c.mode=t.access AND a.mode=t.access)
                AND NOT EXISTS(SELECT 1 FROM promotions WHERE child_thread=c.id)

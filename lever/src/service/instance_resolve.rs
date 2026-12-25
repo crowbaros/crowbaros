@@ -7,7 +7,7 @@ use crate::harness::{HarnessConfig, ModelCatalog};
 use crate::keyring::{KEYRING_LOCKED_DETAIL, KeyringError};
 use crate::probe::ProbeResult;
 use crate::settings;
-use crate::store::{PendingMoveSnapshot, PendingMoveTarget, ThreadMeta};
+use crate::store::{BranchLimits, PendingMoveSnapshot, PendingMoveTarget, ThreadMeta};
 use crowbar_protocol::lever::{
     DelegationSettings, ErrorCode, HarnessInfo, HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind,
     InstanceModelsConfig, InstanceState, InstancesSnapshot, LastPick, ModelInfo, NewThreadStart, PendingMoveWire,
@@ -164,6 +164,11 @@ impl Service {
             return None;
         }
         Some(&self.instances.settings().delegation)
+    }
+
+    pub(super) fn branch_limits(&self) -> BranchLimits {
+        self.delegation_settings()
+            .map_or_else(BranchLimits::default, BranchLimits::from)
     }
 
     pub(super) fn instances_for_query(&self, id: Option<&str>) -> Result<&[HarnessInstanceConfig], RequestOutcome> {

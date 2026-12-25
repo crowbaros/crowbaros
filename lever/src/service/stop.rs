@@ -106,12 +106,10 @@ impl Service {
         for child in &stop.children {
             broadcasts.extend(self.stop_assignment(child, stop.by_person, log));
         }
+        broadcasts.extend(self.stop_attached(&stop.attached, log));
         let record = self.recorded();
-        let reply = if record.group_stop_pending(&stop.group)
-            || stop
-                .children
-                .iter()
-                .any(|child| record.work_stop_pending(&child.thread))
+        let mut threads = stop.children.iter().map(|child| &child.thread).chain(&stop.attached);
+        let reply = if record.group_stop_pending(&stop.group) || threads.any(|thread| record.work_stop_pending(thread))
         {
             error_reply(ErrorCode::StorageError, STOP_UNSAVED)
         } else {

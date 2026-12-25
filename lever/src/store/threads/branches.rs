@@ -1,0 +1,423 @@
+use super::delegates::AT_WORK;
+use super::{ATTACHED_BRANCH, DELEGATE_THREADS, Store, UNSETTLED_ASSIGNMENT_WORK};
+use crate::project::ProjectError;
+use crowbar_protocol::lever::{DelegationSettings, MAX_ACTIVE_DELEGATES, TaskChild, TaskDelegates};
+use rusqlite::{OptionalExtension, params};
+use std::collections::{BTreeSet, HashSet};
+
+const MOST_LEVELS: usize = 16;
+
+const RESULTS_CAN_RETURN: &str =
+    "EXISTS (SELECT 1 FROM task_groups o WHERE o.within_task=t.id AND o.delivery IN ('collecting','ready','held'))";
+
+const OPEN_TASK: &str = "t.child_thread=?1 AND t.ended_at IS NULL AND ?2>=t.child_turn
+    AND NOT EXISTS (SELECT 1 FROM turns l WHERE l.thread_id=?1 AND l.turn_number>t.child_turn
+        AND l.turn_number<=?2 AND l.origin IS NOT 'harness')";
+
+const WORK_BELOW: &str = "WITH RECURSIVE below(id,depth) AS (
+    SELECT value,0 FROM json_each(?1)
+    UNION ALL
+    SELECT b.id,w.depth+1 FROM below w CROSS JOIN task_groups o ON o.within_task=w.id CROSS JOIN tasks b ON b.group_id=o.id
+     WHERE w.depth<?2 AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=b.child_thread)
+)";
+
+pub(in crate::store) fn waiting_for_delegates() -> String {
+    format!(
+        "SELECT t.id AS task FROM tasks t JOIN turns c ON c.thread_id=t.child_thread AND c.turn_number=t.child_turn
+         WHERE t.ended_at IS NULL AND t.stop_scope IS NULL AND c.state IN ('done','failed') AND c.ended_at IS NOT NULL
+           AND {RESULTS_CAN_RETURN} AND NOT {UNSETTLED_ASSIGNMENT_WORK}"
+    )
+}
+
+fn failed(e: rusqlite::Error) -> String {
+    format!("could not follow the work of delegates: {e}")
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Lineage {
+    pub origin: String,
+    pub level: u8,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct BranchLimits {
+    pub levels: u8,
+    pub active: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PlacesTaken {
+    pub parent: usize,
+    pub branch: usize,
+    pub level: u8,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Full {
+    LastLevel,
+    Parent,
+    Branch,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct BelowTask {
+    pub task: String,
+    pub child: Option<TaskChild>,
+}
+
+pub(crate) struct OpenTask {
+    pub id: String,
+    pub stopped: bool,
+}
+
+#[derive(Default, serde::Deserialize)]
+pub(super) struct Below {
+    working: u32,
+    awaited: u8,
+    waiting: u8,
+}
+
+impl Below {
+    pub(super) fn waiting(&self) -> bool {
+        self.waiting != 0
+    }
+
+    pub(super) fn delegates(&self) -> Option<TaskDelegates> {
+        let delegates = TaskDelegates {
+            working: self.working,
+            awaited: self.awaited != 0,
+        };
+        (delegates.working > 0 || delegates.awaited).then_some(delegates)
+    }
+}
+
+pub(super) fn below(row: &rusqlite::Row<'_>) -> rusqlite::Result<Below> {
+    let Some(saved) = row.get::<_, Option<String>>("below")? else {
+        return Ok(Below::default());
+    };
+    serde_json::from_str(&saved).map_err(|error| {
+        let column = row.as_ref().column_index("below").unwrap_or_default();
+        rusqlite::Error::FromSqlConversionFailure(column, rusqlite::types::Type::Text, Box::new(error))
+    })
+}
+
+impl From<&DelegationSettings> for BranchLimits {
+    fn from(settings: &DelegationSettings) -> Self {
+        Self {
+            levels: settings.levels,
+            active: settings.active.into(),
+        }
+    }
+}
+
+impl Default for BranchLimits {
+    fn default() -> Self {
+        Self::from(&DelegationSettings::default())
+    }
+}
+
+impl BranchLimits {
+    pub(crate) fn places(self, taken: PlacesTaken) -> Result<usize, Full> {
+        let parent = MAX_ACTIVE_DELEGATES.saturating_sub(taken.parent);
+        let branch = self.active.saturating_sub(taken.branch);
+        match parent.min(branch) {
+            0 if parent == 0 => Err(Full::Parent),
+            0 => Err(Full::Branch),
+            free => Ok(free),
+        }
+    }
+
+    pub(crate) fn room(self, taken: PlacesTaken) -> Result<usize, Full> {
+        if taken.level >= self.levels {
+            return Err(Full::LastLevel);
+        }
+        self.places(taken)
+    }
+}
+
+impl Store {
+    pub(crate) fn threads_above(&self, thread: &str) -> Result<Vec<String>, String> {
+        let mut parent = self
+            .conn
+            .prepare_cached(
+                "SELECT g.parent_thread FROM tasks t JOIN task_groups g ON g.id=t.group_id
+                 WHERE t.child_thread=?1 AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=?1)
+                 ORDER BY t.child_turn DESC LIMIT 1",
+            )
+            .map_err(failed)?;
+        let mut above: Vec<String> = Vec::new();
+        while let Some(next) = parent
+            .query_row([above.last().map_or(thread, String::as_str)], |row| row.get(0))
+            .optional()
+            .map_err(failed)?
+        {
+            if above.len() == MOST_LEVELS {
+                return Err("could not find the thread at the top of this work".into());
+            }
+            above.push(next);
+        }
+        Ok(above)
+    }
+
+    pub(crate) fn lineage(&self, thread: &str) -> Result<Lineage, String> {
+        let mut above = self.threads_above(thread)?;
+        Ok(Lineage {
+            level: above.len() as u8,
+            origin: above.pop().unwrap_or_else(|| thread.to_owned()),
+        })
+    }
+
+    pub(crate) fn active_in_branch(&self, origin: &str) -> Result<HashSet<String>, String> {
+        self.conn
+            .prepare_cached(&format!(
+                "WITH RECURSIVE branch(id) AS (
+                     SELECT ?1
+                     UNION
+                     SELECT t.child_thread FROM branch b CROSS JOIN task_groups g ON g.parent_thread=b.id
+                       CROSS JOIN tasks t ON t.group_id=g.id
+                      WHERE t.child_thread IS NOT NULL
+                        AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=t.child_thread)
+                 )
+                 SELECT DISTINCT COALESCE(t.child_thread,t.id) FROM branch b
+                   CROSS JOIN task_groups g ON g.parent_thread=b.id CROSS JOIN tasks t ON t.group_id=g.id WHERE {AT_WORK}"
+            ))
+            .and_then(|mut q| q.query_map([origin], |row| row.get(0))?.collect())
+            .map_err(failed)
+    }
+
+    pub(crate) fn places_taken(&self, thread: &str) -> Result<PlacesTaken, String> {
+        let lineage = self.lineage(thread)?;
+        Ok(PlacesTaken {
+            parent: self.active_delegates(thread)?.len(),
+            branch: self.active_in_branch(&lineage.origin)?.len(),
+            level: lineage.level,
+        })
+    }
+
+    pub(crate) fn open_task(&self, thread: &str, turn: u64) -> Result<Option<OpenTask>, String> {
+        self.conn
+            .query_row(
+                &format!("SELECT t.id,t.stop_scope IS NOT NULL FROM tasks t WHERE {OPEN_TASK}"),
+                params![thread, turn as i64],
+                |row| {
+                    Ok(OpenTask {
+                        id: row.get(0)?,
+                        stopped: row.get(1)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(failed)
+    }
+
+    fn tasks_below(&self, tasks: &[String]) -> Result<Vec<(BelowTask, bool)>, String> {
+        let tasks = serde_json::to_string(tasks).map_err(|e| e.to_string())?;
+        self.conn
+            .prepare_cached(&format!(
+                "{WORK_BELOW} SELECT t.id,t.child_thread,t.child_turn,t.ended_at IS NULL
+                 FROM below w CROSS JOIN tasks t ON t.id=w.id WHERE w.depth>0 ORDER BY w.depth,t.rowid"
+            ))
+            .and_then(|mut q| {
+                q.query_map(params![tasks, MOST_LEVELS as i64], |row| {
+                    let thread: Option<String> = row.get(1)?;
+                    let turn: Option<i64> = row.get(2)?;
+                    let below = BelowTask {
+                        task: row.get(0)?,
+                        child: thread.zip(turn).map(|(thread, turn)| TaskChild {
+                            thread,
+                            turn: turn as u64,
+                        }),
+                    };
+                    Ok((below, row.get(3)?))
+                })?
+                .collect()
+            })
+            .map_err(failed)
+    }
+
+    pub(crate) fn work_below(&self, tasks: &[String]) -> Result<Vec<BelowTask>, String> {
+        let below = self.tasks_below(tasks)?;
+        Ok(below
+            .into_iter()
+            .filter_map(|(task, open)| open.then_some(task))
+            .collect())
+    }
+
+    pub(super) fn threads_attached_below(&self, children: &[String]) -> Result<BTreeSet<String>, String> {
+        let children = serde_json::to_string(children).map_err(|e| e.to_string())?;
+        self.conn
+            .prepare_cached(&format!(
+                "WITH RECURSIVE roots(id,turn) AS (SELECT value,NULL FROM json_each(?1)), {ATTACHED_BRANCH}
+                 SELECT child FROM branch"
+            ))
+            .and_then(|mut q| q.query_map([children], |row| row.get(0))?.collect())
+            .map_err(failed)
+    }
+
+    pub(super) fn stop_work_below(&self, tasks: &[String], by_person: bool) -> Result<(), String> {
+        let below = self.tasks_below(tasks)?.into_iter().map(|(task, _)| task.task);
+        let all: Vec<_> = tasks.iter().cloned().chain(below).collect();
+        let (given, below) = (serde_json::json!(tasks).to_string(), serde_json::json!(all).to_string());
+        self.conn
+            .execute(
+                "UPDATE tasks SET stop_scope=COALESCE(stop_scope,'task'),
+                    stop_queue_through=CASE WHEN ?3 THEN (SELECT MAX(seq) FROM queued) ELSE stop_queue_through END
+                 WHERE ended_at IS NULL AND id IN (SELECT value FROM json_each(?2))
+                   AND id NOT IN (SELECT value FROM json_each(?1))",
+                params![given, below, by_person],
+            )
+            .and_then(|_| {
+                self.conn.execute(
+                    "UPDATE task_groups SET delivery='suppressed'
+                     WHERE delivery IN ('collecting','ready','held') AND within_task IN (SELECT value FROM json_each(?1))",
+                    [&below],
+                )
+            })
+            .map(drop)
+            .map_err(|e| format!("could not stop the work given under the assignment: {e}"))
+    }
+
+    pub(super) fn stop_attached_work(&self, children: &[String]) -> Result<(), String> {
+        let attached = self.threads_attached_below(children)?;
+        let owners: Vec<_> = children.iter().chain(&attached).collect();
+        let (attached, owners) = (
+            serde_json::json!(attached).to_string(),
+            serde_json::json!(owners).to_string(),
+        );
+        self.conn
+            .execute(
+                "UPDATE tasks SET stop_scope=COALESCE(stop_scope,'task'),stop_queue_through=(SELECT MAX(seq) FROM queued)
+                 WHERE ended_at IS NULL AND child_thread IN (SELECT value FROM json_each(?1))",
+                [attached],
+            )
+            .and_then(|_| {
+                self.conn.execute(
+                    "UPDATE task_groups SET delivery='suppressed'
+                     WHERE delivery IN ('collecting','ready','held') AND parent_thread IN (SELECT value FROM json_each(?1))",
+                    [owners],
+                )
+            })
+            .map(drop)
+            .map_err(|e| format!("could not stop the work of the attached threads: {e}"))
+    }
+
+    pub(super) fn stop_unanswered(&self, tasks: &[String]) -> Result<(), String> {
+        if tasks.is_empty() {
+            return Ok(());
+        }
+        self.conn
+            .execute(
+                &format!(
+                    "UPDATE tasks AS t SET stop_scope='task'
+                     WHERE t.id IN (SELECT value FROM json_each(?1)) AND t.ended_at IS NULL AND t.stop_scope IS NULL
+                       AND NOT {RESULTS_CAN_RETURN} AND EXISTS (SELECT 1 FROM turns c
+                         WHERE c.thread_id=t.child_thread AND c.turn_number=t.child_turn AND c.state<>'working')"
+                ),
+                [serde_json::json!(tasks).to_string()],
+            )
+            .map(drop)
+            .map_err(|e| format!("could not stop the assignment that waited for this work: {e}"))
+    }
+
+    pub(super) fn hold_results_for(&self, task: &str) -> Result<Vec<String>, String> {
+        self.conn
+            .prepare_cached(
+                "UPDATE task_groups SET delivery='held',on_hold=1
+                 WHERE within_task=?1 AND delivery IN ('collecting','ready','held') RETURNING id",
+            )
+            .and_then(|mut q| q.query_map([task], |row| row.get(0))?.collect())
+            .map_err(|e| format!("could not hold the results of the interrupted assignment: {e}"))
+    }
+
+    pub(super) fn waits_for_delegates(&self, thread: &str, turn: u64) -> Result<bool, String> {
+        self.conn
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM tasks_waiting_for_delegates WHERE task IN (
+                     SELECT id FROM tasks WHERE child_thread=?1 AND child_turn=?2 AND ended_at IS NULL))",
+                params![thread, turn as i64],
+                |row| row.get(0),
+            )
+            .map_err(failed)
+    }
+
+    pub(crate) fn tasks_to_finish(&self) -> Result<Vec<(String, u64)>, String> {
+        self.conn
+            .prepare_cached(
+                "SELECT t.child_thread,t.child_turn FROM tasks t
+                 CROSS JOIN turns c ON c.thread_id=t.child_thread AND c.turn_number=t.child_turn
+                 WHERE t.child_thread IS NOT NULL AND t.ended_at IS NULL AND c.ended_at IS NOT NULL
+                   AND c.state IN ('done','failed','stopped','interrupted')
+                   AND NOT EXISTS (SELECT 1 FROM tasks_waiting_for_delegates w WHERE w.task=t.id)",
+            )
+            .and_then(|mut q| {
+                q.query_map([], |row| Ok((row.get(0)?, row.get::<_, i64>(1)? as u64)))?
+                    .collect()
+            })
+            .map_err(failed)
+    }
+
+    pub(super) fn carry_assignment(&self, group: &str, turn: u64) -> Result<(), String> {
+        let task: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT t.id FROM task_groups g JOIN tasks t ON t.id=g.within_task
+                 WHERE g.id=?1 AND t.child_thread=g.parent_thread AND t.ended_at IS NULL AND t.stop_scope IS NULL",
+                [group],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(failed)?;
+        let Some(task) = task else { return Ok(()) };
+        self.conn
+            .execute(
+                "UPDATE turns AS n SET continues=COALESCE(a.continues,a.turn_number),done_when=a.done_when,
+                    stop_when=a.stop_when,started_from=CASE WHEN t.limited_to='parent' THEN a.started_from END
+                 FROM tasks t JOIN turns a ON a.thread_id=t.child_thread AND a.turn_number=t.child_turn
+                 WHERE t.id=?1 AND n.thread_id=t.child_thread AND n.turn_number=?2",
+                params![task, turn as i64],
+            )
+            .and_then(|_| {
+                self.conn
+                    .execute("UPDATE tasks SET child_turn=?2 WHERE id=?1", params![task, turn as i64])
+            })
+            .map(drop)
+            .map_err(|e| format!("could not go on with the assignment: {e}"))
+    }
+
+    pub(crate) fn copy_owner(&self, thread: &str) -> Result<Option<String>, ProjectError> {
+        let mut current = thread.to_owned();
+        let mut inside: Option<String> = None;
+        for _ in 0..=MOST_LEVELS {
+            let folder = self
+                .conn
+                .prepare_cached("SELECT copy_id,cwd FROM threads WHERE id=?1")?
+                .query_row([&current], |row| {
+                    Ok((row.get::<_, Option<String>>(0)?, row.get::<_, String>(1)?))
+                })
+                .optional()?;
+            let Some((owned, cwd)) = folder else { return Ok(None) };
+            let Some((copy, _)) = self.copy_id_in_path(&cwd)? else {
+                return Ok(None);
+            };
+            if inside.as_ref().is_some_and(|inside| *inside != copy) {
+                return Ok(None);
+            }
+            if owned.as_ref() == Some(&copy) {
+                return Ok(Some(current));
+            }
+            inside = Some(copy);
+            let parent = self
+                .conn
+                .prepare_cached(&format!(
+                    "{DELEGATE_THREADS} SELECT parent_thread FROM delegates WHERE child_thread=?1"
+                ))?
+                .query_row([&current], |row| row.get(0))
+                .optional()?;
+            let Some(parent) = parent else { return Ok(None) };
+            current = parent;
+        }
+        Err(ProjectError::Storage(
+            "Could not find the thread that owns this copy.".into(),
+        ))
+    }
+}
