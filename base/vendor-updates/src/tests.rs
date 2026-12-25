@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: MIT
 
 use super::*;
-use crate::plan::{FIRST_RETRY, INTERVAL};
+use crate::plan::{INTERVAL, SHORTEST};
 use serde_json::{Value, json};
 use std::fs;
 
 const START: u64 = 1_000_000_000;
+const UP: u64 = 9_000_000;
 
 struct Rig {
     home: tempfile::TempDir,
@@ -28,6 +29,10 @@ fn mesa() -> Value {
     json!({"name": "mesa", "action": "update", "from": "1_1", "to": "2_1", "download": 1, "size": 1})
 }
 
+fn gone() -> Value {
+    json!({"name": "zoom", "label": "Zoom", "status": "unreachable", "message": "404"})
+}
+
 fn zoom() -> Value {
     json!({"name": "zoom", "label": "Zoom", "status": "available", "release": "v2"})
 }
@@ -35,19 +40,21 @@ fn zoom() -> Value {
 impl Rig {
     fn new() -> Self {
         let home = tempfile::tempdir().unwrap();
+        let up = home.path().join("up");
         let service = Service {
             jobs: Jobs::of(home.path()),
             machine: Machine {
                 home: home.path().into(),
             },
             installed: mesa_as_it_was,
-            uptime: || u64::MAX,
+            uptime: Box::new(move || fs::read_to_string(&up).unwrap().trim().parse().unwrap()),
             plan: Plan::default(),
             changed: true,
         };
         fs::create_dir_all(service.jobs.folder()).unwrap();
         let rig = Self { home, service };
         rig.another_process_writes_the_command("exit 9");
+        rig.has_been_up(UP);
         rig
     }
 
@@ -89,6 +96,10 @@ impl Rig {
         fs::write(file, ready.to_string()).unwrap();
     }
 
+    fn has_been_up(&self, seconds: u64) {
+        fs::write(self.home.path().join("up"), seconds.to_string()).unwrap();
+    }
+
     fn crowbar(&self) -> PathBuf {
         self.home.path().join("crowbar")
     }
@@ -98,6 +109,7 @@ impl Rig {
     }
 
     fn look_on(&mut self, gateway: &str, now: u64) {
+        self.has_been_up(UP + now - START);
         self.service.look(&self.crowbar(), now, routes(gateway));
     }
 
@@ -140,45 +152,80 @@ fn a_look_somebody_else_took_puts_the_next_check_off() {
 }
 
 #[test]
+fn a_whole_look_after_a_check_that_failed_puts_the_next_one_off_too() {
+    for one_side_answered in [false, true] {
+        let mut rig = Rig::new();
+        if one_side_answered {
+            rig.a_look_finds(START, &json!([mesa()]), &json!([gone()]), &json!([]));
+        }
+        rig.look(START);
+        rig.keep(START + 30, 0, &json!([mesa()]), &json!([]), "");
+        rig.look(START + SHORTEST);
+        assert_eq!(rig.asked().len(), 2);
+        let looked = START + SHORTEST + 30;
+        rig.keep(looked, looked, &json!([]), &json!([]), "");
+        for later in [SHORTEST, INTERVAL - 1] {
+            rig.look(looked + later);
+        }
+        assert_eq!(rig.asked().len(), 2);
+        rig.look(looked + INTERVAL);
+        assert_eq!(rig.asked().len(), 3);
+    }
+}
+
+#[test]
+fn a_check_that_took_long_to_fail_is_made_again_only_after_the_whole_wait() {
+    let mut rig = Rig::new();
+    let up = rig.home.path().join("up");
+    rig.another_process_writes_the_command(&format!("echo {} > '{}'; exit 9", UP + 300, up.display()));
+    rig.look(START);
+    for (later, asked) in [(301, 1), (300 + SHORTEST - 1, 1), (300 + SHORTEST, 2)] {
+        rig.look(START + later);
+        assert_eq!(rig.asked().len(), asked, "{later}");
+    }
+}
+
+#[test]
 fn a_start_of_the_machine_since_the_last_check_makes_one_soon() {
     let mut rig = Rig::new();
     rig.keep(START, START, &json!([]), &json!([]), "");
     rig.a_look_finds(START + 900, &json!([mesa()]), &json!([]), &json!([]));
-    rig.service.uptime = || 1000;
-    rig.look(START + 900);
+    let look = |rig: &mut Rig, up, now| {
+        rig.has_been_up(up);
+        rig.service.look(&rig.crowbar(), now, routes("1"));
+    };
+    look(&mut rig, 1000, START + 900);
     assert_eq!((rig.asked().len(), rig.ready()), (0, 0));
-    rig.service.uptime = || 300;
-    rig.look(START + 900);
-    rig.service.uptime = || 360;
-    rig.look(START + 960);
+    look(&mut rig, 300, START + 900);
+    look(&mut rig, 360, START + 960);
     assert_eq!((rig.asked().len(), rig.ready()), (1, 1));
 }
 
 #[test]
 fn a_check_that_did_not_reach_both_sides_is_made_again() {
-    let unreachable = json!([{"name": "zoom", "label": "Zoom", "status": "unreachable", "message": "offline"}]);
     let no_void = json!([{"source": "void", "message": "503"}]);
     for (packages, apps, problems) in [
         (json!(null), json!([zoom()]), no_void),
-        (json!([]), unreachable, json!([])),
+        (json!([]), json!([gone()]), json!([])),
     ] {
         let mut rig = Rig::new();
         rig.a_look_finds(START, &packages, &apps, &problems);
         rig.look(START);
-        rig.look(START + FIRST_RETRY - 1);
+        rig.look(START + SHORTEST - 1);
         assert_eq!(rig.asked().len(), 1);
-        rig.look(START + FIRST_RETRY);
+        rig.look(START + SHORTEST);
         assert_eq!(rig.asked().len(), 2);
-        rig.look_on("2", START + FIRST_RETRY + 1);
+        rig.look_on("2", START + 2 * SHORTEST - 1);
+        assert_eq!(rig.asked().len(), 2);
+        rig.look_on("2", START + 2 * SHORTEST);
         assert_eq!(rig.asked().len(), 3);
     }
 }
 
 #[test]
 fn a_side_that_never_answers_does_not_have_the_other_asked_all_day() {
-    let gone = json!([{"name": "zoom", "label": "Zoom", "status": "unreachable", "message": "404"}]);
     let mut rig = Rig::new();
-    rig.a_look_finds(START, &json!([mesa()]), &gone, &json!([]));
+    rig.a_look_finds(START, &json!([mesa()]), &json!([gone()]), &json!([]));
     let day = 24 * 60;
     for minute in 0..day {
         rig.look(START + minute * 60);
@@ -198,11 +245,48 @@ fn a_check_that_fails_shows_nothing_new_and_keeps_what_was_ready() {
         rig.service.plan = Plan::default();
         rig.look(now);
         assert_eq!(rig.ready(), 1);
-        rig.look(now + FIRST_RETRY);
+        rig.look(now + SHORTEST);
     }
     assert_eq!(rig.asked().len(), 4);
-    let error = check(Path::new("/nonexistent/crowbar")).unwrap_err();
+    let error = check(Path::new("/nonexistent/crowbar"), CHECK_TIME).unwrap_err();
     assert!(error.contains("could not start"), "{error}");
+}
+
+#[test]
+fn a_check_that_takes_too_long_ends_with_its_process_group() {
+    let rig = Rig::new();
+    let started = rig.home.path().join("started");
+    rig.another_process_writes_the_command(&format!("sleep 600 &\necho $! > '{}'\nwait", started.display()));
+    let error = check(&rig.crowbar(), Duration::from_secs(2)).unwrap_err();
+    assert!(error.contains("longer than 2 s"), "{error}");
+    let started = fs::read_to_string(started).unwrap();
+    let is_over =
+        || fs::read_to_string(format!("/proc/{}/stat", started.trim())).map_or(true, |stat| stat.contains(") Z "));
+    let give_up_at = Instant::now() + Duration::from_secs(20);
+    while !is_over() {
+        assert!(Instant::now() < give_up_at, "{started} still runs");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn an_app_updated_while_nobody_watched_is_taken_out_before_the_next_check() {
+    let mut rig = Rig::new();
+    let looked = now() - INTERVAL - 3600;
+    let record = rig.service.machine.install_record("zoom");
+    fs::create_dir_all(record.parent().unwrap()).unwrap();
+    fs::write(&record, "{}").unwrap();
+    rig.keep(looked, looked, &json!([]), &json!([zoom()]), "");
+    let ready = rig.service.jobs.folder().join("ready.json");
+    let at = now() + 1;
+    let found = json!({"checked_at": at, "packages": [], "apps": [gone()], "problems": []});
+    rig.another_process_writes_the_command(&format!(
+        "sed -i 's/\"checked_at\":[0-9]*/\"checked_at\":{at}/' '{}'\necho '{found}'",
+        ready.display()
+    ));
+    rig.look(at);
+    assert_eq!((rig.asked().len(), rig.ready()), (1, 0));
+    assert_eq!(ReadyUpdates::read(&rig.service.jobs).checked_at, at);
 }
 
 #[test]

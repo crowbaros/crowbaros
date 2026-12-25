@@ -18,8 +18,10 @@ use crowbar_actions::vendor_apps::catalog::Machine;
 use crowbar_protocol::describe::CROWBAR_PROGRAM;
 use network::Routes;
 use plan::{INTERVAL, Plan, RETRY};
+use rustix::process::{Pid, Signal, kill_process_group};
 use std::collections::HashMap;
 use std::io;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -32,7 +34,7 @@ struct Service {
     jobs: Jobs,
     machine: Machine,
     installed: fn() -> Result<HashMap<String, String>, ActionError>,
-    uptime: fn() -> u64,
+    uptime: Box<dyn Fn() -> u64>,
     plan: Plan,
     changed: bool,
 }
@@ -49,7 +51,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         jobs,
         machine,
         installed: software::installed_versions,
-        uptime: updates::uptime,
+        uptime: Box::new(updates::uptime),
         plan: Plan::default(),
         changed: true,
     };
@@ -75,26 +77,29 @@ impl Service {
         if UpdateReport::read(&self.jobs).is_ok_and(|update| update.state.is_under_way()) {
             return;
         }
-        let complete_at = ReadyUpdates::read(&self.jobs).complete_at;
-        if self.plan.is_due(now, complete_at, (self.uptime)()) {
-            match check(crowbar) {
-                Ok(None) => self.plan.checked(),
-                Ok(Some(missed)) => {
-                    eprintln!("a part of the update check failed: {missed}");
-                    self.plan.check_failed(now, INTERVAL);
-                }
-                Err(error) => {
-                    eprintln!("the update check failed: {error}");
-                    self.plan.check_failed(now, RETRY);
-                }
-            }
-        }
         if self.changed {
             let left = (self.installed)()
                 .and_then(|installed| updates::leave_what_waits(&self.jobs, &installed, &self.machine));
             match left {
                 Ok(()) => self.changed = false,
                 Err(error) => eprintln!("could not compare the updates with what is installed: {error}"),
+            }
+        }
+        let complete_at = ReadyUpdates::read(&self.jobs).complete_at;
+        if !self.plan.is_due(now, (self.uptime)(), complete_at) {
+            return;
+        }
+        let found = check(crowbar, CHECK_TIME);
+        let up = (self.uptime)();
+        match found {
+            Ok(None) => self.plan.checked(up),
+            Ok(Some(missed)) => {
+                eprintln!("a part of the update check failed: {missed}");
+                self.plan.check_failed(up, complete_at, INTERVAL);
+            }
+            Err(error) => {
+                eprintln!("the update check failed: {error}");
+                self.plan.check_failed(up, complete_at, RETRY);
             }
         }
     }
@@ -106,9 +111,10 @@ fn now() -> u64 {
         .map_or(0, |since| since.as_secs())
 }
 
-fn check(crowbar: &Path) -> Result<Option<String>, String> {
+fn check(crowbar: &Path, patience: Duration) -> Result<Option<String>, String> {
     let mut child = Command::new(crowbar)
         .args(["software", "check", "--json"])
+        .process_group(0)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -125,15 +131,15 @@ fn check(crowbar: &Path) -> Result<Option<String>, String> {
     };
     let stdout = read(child.stdout.take().map(|p| Box::new(p) as Box<dyn io::Read + Send>));
     let stderr = read(child.stderr.take().map(|p| Box::new(p) as Box<dyn io::Read + Send>));
-    let deadline = Instant::now() + CHECK_TIME;
+    let deadline = Instant::now() + patience;
     let status = loop {
         if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
             break status;
         }
         if Instant::now() >= deadline {
-            let _ = child.kill();
+            let _ = kill_process_group(Pid::from_child(&child), Signal::KILL);
             let _ = child.wait();
-            return Err(format!("it took longer than {} s", CHECK_TIME.as_secs()));
+            return Err(format!("it took longer than {} s", patience.as_secs()));
         }
         std::thread::sleep(Duration::from_millis(100));
     };

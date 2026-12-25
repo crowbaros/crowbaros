@@ -1335,7 +1335,11 @@ app's old version is kept with it in `failed`.
 ### Jobs
 
 [`src/job/`](src/job/mod.rs) runs a change in a process that outlives what began
-it. Its folder is `$XDG_STATE_HOME/crowbaros/software/`, for the person alone:
+it. Its folder is `~/.local/state/crowbaros/software/`, for the person alone. It
+stays there whatever `XDG_STATE_HOME` says, because programs with different
+environments meet in it: a terminal's, a thread's, an app's and Base's services'.
+A program finds it with `Jobs::for_user`, or with `Jobs::of` when it knows the
+home.
 
 | File | What it holds |
 | --- | --- |

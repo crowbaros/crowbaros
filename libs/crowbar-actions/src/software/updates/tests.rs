@@ -1328,6 +1328,12 @@ fn an_app_waits_until_it_is_installed_again_or_removed() {
         std::fs::File::open(&record).unwrap().set_modified(written_at).unwrap();
         assert_eq!(waits_at(2000), waits, "{written}");
     }
+    let written_at = |at| UNIX_EPOCH + Duration::from_secs(at);
+    std::fs::File::open(&record)
+        .unwrap()
+        .set_modified(written_at(2000))
+        .unwrap();
+    assert!(!machine.was_changed_between("zoom", u64::MAX, u64::MAX));
     std::fs::rename(record.parent().unwrap(), dir.path().join("elsewhere")).unwrap();
     assert!(!waits_at(2000));
 }
@@ -1454,16 +1460,18 @@ fn the_installed_watcher_hears_a_new_list_a_package_and_an_app_that_has_an_updat
         assert!(still(&mut watcher));
         change();
         assert!(watcher.wait(Duration::from_secs(20)).unwrap());
-        while watcher.wait(Duration::from_millis(200)).unwrap() {}
+        assert!(still(&mut watcher));
     };
     hears(&|| write(&packages));
-    hears(&|| {
-        let app = json!({"name": "zoom", "label": "Zoom", "status": "available"});
-        let ready =
-            json!({"checked_at": 1, "complete_at": 1, "settled_at": 0, "packages": [], "apps": [app]}).to_string();
-        fs::create_dir_all(jobs.folder()).unwrap();
-        crowbar_fs::write_private_atomic(&jobs.folder().join("ready.json"), ready.as_bytes()).unwrap();
-    });
+    for app in ["codex", "zoom"] {
+        hears(&|| {
+            let app = json!({"name": app, "label": app, "status": "available"});
+            let ready =
+                json!({"checked_at": 1, "complete_at": 1, "settled_at": 0, "packages": [], "apps": [app]}).to_string();
+            fs::create_dir_all(jobs.folder()).unwrap();
+            crowbar_fs::write_private_atomic(&jobs.folder().join("ready.json"), ready.as_bytes()).unwrap();
+        });
+    }
     hears(&|| write(&record("zoom")));
     let folder = record("zoom").parent().unwrap().to_owned();
     hears(&|| fs::rename(&folder, root.join("aside")).unwrap());

@@ -6,9 +6,9 @@ use crate::error::ActionError;
 use crate::job::{Jobs, keep, kept, lock_in, now};
 use crate::vendor_apps::catalog::Machine;
 use crate::vendor_apps::{VendorAppCheckItem, VendorAppCheckStatus};
+use rustix::time::{ClockId, clock_gettime};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::fs;
 
 pub(super) const FILE: &str = "ready.json";
 const LOCK: &str = "ready.lock";
@@ -16,10 +16,7 @@ const LOOK_AGAIN_AFTER: u64 = 10 * 60;
 
 /// How long ago the machine started, in seconds, its sleep included.
 pub fn uptime() -> u64 {
-    fs::read_to_string("/proc/uptime")
-        .ok()
-        .and_then(|up| up.split('.').next()?.parse().ok())
-        .unwrap_or(u64::MAX)
+    clock_gettime(ClockId::Boottime).tv_sec.unsigned_abs()
 }
 
 /// The updates that wait, as the last look and the last update left them.

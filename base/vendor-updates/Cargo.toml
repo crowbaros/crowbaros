@@ -13,6 +13,7 @@ path = "src/main.rs"
 [dependencies]
 crowbar-actions = { path = "../../libs/crowbar-actions" }
 crowbar-protocol = { path = "../../libs/crowbar-protocol" }
+rustix = { workspace = true, features = ["process"] }
 serde_json = { workspace = true }
 
 [dev-dependencies]

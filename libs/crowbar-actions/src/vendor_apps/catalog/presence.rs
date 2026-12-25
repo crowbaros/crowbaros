@@ -27,7 +27,7 @@ impl Machine {
         match record.metadata().and_then(|about| about.modified()) {
             Ok(written) => written
                 .duration_since(UNIX_EPOCH)
-                .is_ok_and(|written| (since + 1..=now).contains(&written.as_secs())),
+                .is_ok_and(|written| written.as_secs() > since && written.as_secs() <= now),
             Err(_) => record.parent().is_none_or(|folder| !folder.exists()),
         }
     }

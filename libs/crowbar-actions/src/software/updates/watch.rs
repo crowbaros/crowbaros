@@ -104,6 +104,7 @@ impl InstalledWatcher {
         files.extend(ready.apps.iter().map(|app| self.machine.install_record(&app.name)));
         if files != self.followed {
             self.watcher.follow_files(&files)?;
+            self.watcher.drain_changed();
             self.followed = files;
             return Ok(true);
         }

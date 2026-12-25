@@ -1032,14 +1032,21 @@ be on a snapshot from before an update. A look by Software or at a terminal
 counts as well. A check that reached neither Void nor a vendor shows nothing new
 and is tried again after 1 minute, then 2, 4 and 8, and every 15 minutes after
 that. When only one side answered, what it has is kept, and the wait goes on
-doubling up to 6 hours, since each check fetches Void's whole index. When the machine's
-default routes change, as when the network is back, a check that failed is tried
-again within a minute. While an update of everything runs, no check is made.
+doubling up to 6 hours, since each check fetches Void's whole index. A look by the
+person that reached both sides ends these waits, and the next check is 6 hours
+after it. When the machine's default routes change, as when the network is back, a
+check that failed is tried again early: a minute after it the first time, and
+twice as long after it each further time, so that a route that comes and goes adds
+few checks. The waits count from the end of a check, and two checks are always at
+least a minute apart. A check that takes over 5 minutes is ended with the XBPS it
+runs. While an update of everything runs, no check is made.
 
 The service also watches XBPS's package database and the install record of each
 app with an update ready. When a package is no longer at the version it was
 found at, or an app was installed again or removed, that update is taken out
-within seconds, with no other check, whichever program made the change.
+within seconds, with no other check, whichever program made the change. An
+update made while the service was stopped is taken out when it starts, before it
+looks again.
 
 ## Time zone suggestions
 

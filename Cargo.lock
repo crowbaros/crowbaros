@@ -1820,6 +1820,7 @@ dependencies = [
  "crowbar-actions",
  "crowbar-protocol",
  "proptest",
+ "rustix",
  "serde_json",
  "tempfile",
 ]
