@@ -18,6 +18,7 @@ use crowbar_actions::{
 };
 use crowbar_theme::{
     Theme, ThemeColors,
+    preferences::Wallpaper,
     store::{LibraryTheme, SavedAppearance},
     wallpaper::{Plain, Source, Status},
 };
@@ -75,13 +76,16 @@ impl PictureFile {
 pub(in crate::pages) struct Desktop {
     pub(in crate::pages) revision: AppearanceRevision,
     pub(in crate::pages) picture: Option<PictureFile>,
+    builtins: [PictureFile; Wallpaper::ALL.len()],
     pub(in crate::pages) undone: Option<Box<Desktop>>,
 }
 
 impl Desktop {
     fn of(paths: &AppearancePaths, revision: AppearanceRevision) -> Self {
+        let store = paths.theme_store();
         Self {
             picture: revision.wallpaper_file(paths).map(PictureFile::read),
+            builtins: Wallpaper::ALL.map(|builtin| PictureFile::read(store.wallpaper_path(builtin))),
             revision,
             undone: None,
         }

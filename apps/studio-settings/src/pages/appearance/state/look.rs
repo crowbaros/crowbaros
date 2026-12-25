@@ -384,8 +384,15 @@ impl AppearanceState {
         let look = self.look();
         match look.picture {
             Picture::Saved => look.desktop?.picture.as_ref(),
+            Picture::Builtin => self.builtin_file(),
             _ => self.file_of(&look.source()?),
         }
+    }
+
+    pub(in crate::pages) fn builtin_file(&self) -> Option<&PictureFile> {
+        let look = self.look();
+        let index = Wallpaper::ALL.iter().position(|builtin| *builtin == look.builtin)?;
+        look.desktop?.builtins.get(index)
     }
 
     pub(in crate::pages) fn listed_file(&self) -> Option<&PictureFile> {

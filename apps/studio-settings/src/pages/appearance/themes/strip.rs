@@ -151,11 +151,7 @@ impl AppearancePage {
         match tile {
             Tile::Kept => self.state.picture_file(),
             Tile::Background(name) => self.state.entry_on_show()?.picture(name),
-            Tile::Builtin => self
-                .state
-                .shows_own_wallpaper()
-                .then(|| self.state.picture_file())
-                .flatten(),
+            Tile::Builtin => self.state.builtin_file(),
         }
     }
 
@@ -248,6 +244,7 @@ impl AppearancePage {
             Tile::Background(name) => format!("wallpaper-{name}"),
         };
         let (theme, choice) = (strip.theme.clone(), tile.clone());
+        let drawn = format!("Picture of {id}");
         let picture = div()
             .relative()
             .w(px(width))
@@ -267,6 +264,7 @@ impl AppearancePage {
             .when_some(image, |d, image| {
                 d.child(
                     image
+                        .debug_selector(|| drawn)
                         .absolute()
                         .inset_0()
                         .size_full()

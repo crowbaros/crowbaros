@@ -10,7 +10,12 @@ use crowbar_actions::{
     ActionError,
     appearance::{self, AppearanceChange, AppearancePaths, WallpaperChange},
 };
-use crowbar_theme::{Theme, contrast_ratio, typography::TextSize};
+use crowbar_theme::{
+    Theme, contrast_ratio,
+    preferences::Wallpaper,
+    typography::TextSize,
+    wallpaper::{Plain, SetupEdits},
+};
 use crowbar_ui::{TreeReport, assert_window_tree, bind_text_input_keys, capture_window_tree};
 use gpui::{Entity, Role, TestAppContext, Toggled, VisualTestContext, px};
 use std::{
@@ -594,6 +599,64 @@ fn a_theme_without_pictures_shows_the_built_in_one(cx: &mut TestAppContext) {
             .is_some()
     );
     focused_radio(cx, &format!("Wallpaper: {label}"));
+}
+
+#[gpui::test]
+fn the_built_in_picture_of_a_theme_stays_in_the_strip_beside_whatever_is_on_the_desktop(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, mut backends) = fake_backends(&dir);
+    backends.draw_pictures = true;
+    let store = paths.theme_store();
+    for (index, builtin) in Wallpaper::ALL.into_iter().enumerate() {
+        let file = store.wallpaper_path(builtin);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        image::RgbImage::from_pixel(320, 180, image::Rgb([60 * index as u8, 80, 120]))
+            .save(file)
+            .unwrap();
+    }
+    let zenith = personal(&paths, "Zenith", &[]);
+    apply_theme(&paths, &zenith.id, None);
+    let label = appearance::load_for_edit(&paths)
+        .unwrap()
+        .0
+        .choice()
+        .builtin_wallpaper()
+        .label();
+    cx.executor().allow_parking();
+    let (_, cx) = open(cx, &paths, backends);
+    let change = |wallpaper, keep| {
+        let setup = SetupEdits {
+            keep: Some(keep),
+            ..Default::default()
+        };
+        let change = AppearanceChange {
+            wallpaper,
+            setup,
+            ..Default::default()
+        };
+        appearance::apply(&paths, &change).unwrap();
+    };
+    for (wallpaper, keep) in [
+        (None, false),
+        (Some(WallpaperChange::Plain(Plain::Gradient)), false),
+        (Some(WallpaperChange::Plain(Plain::Solid)), true),
+        (Some(WallpaperChange::Follow), true),
+    ] {
+        let case = format!("{wallpaper:?}, keep {keep}");
+        change(wallpaper, keep);
+        keypress(cx, "f5");
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        loop {
+            cx.run_until_parked();
+            let tree = assert_window_tree(cx);
+            let tile = tree.find(Role::RadioButton, &format!("Wallpaper: {label}")).is_some();
+            if tile && cx.debug_bounds("Picture of wallpaper/built-in").is_some() {
+                break;
+            }
+            assert!(std::time::Instant::now() < until, "{case}: no picture");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
 }
 
 #[gpui::test]
