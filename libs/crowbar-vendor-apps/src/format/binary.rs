@@ -84,6 +84,15 @@ mod tests {
         assert!(!to.exists());
         decompress(&download, &to, 5000).unwrap();
         assert_eq!(fs::read(&to).unwrap().len(), 5000);
+        let of_600 = compress_to_vec(&[7u8; 600][..], CompressionLevel::Fastest);
+        fs::write(&download, [of_600.clone(), of_600].concat()).unwrap();
+        let to = dir.path().join("two");
+        let error = decompress(&download, &to, 1000).unwrap_err();
+        assert!(
+            error.contains("more than 1000 bytes"),
+            "one limit for both frames: {error}"
+        );
+        assert!(!to.exists());
     }
 
     #[test]
@@ -91,7 +100,9 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let download = dir.path().join("download");
         let program = b"#!/bin/sh\necho 'tool 1.0.0'\n".repeat(100);
-        fs::write(&download, compress_to_vec(&program[..], CompressionLevel::Fastest)).unwrap();
+        let (start, end) = program.split_at(1000);
+        let frames = [start, end].map(|part| compress_to_vec(part, CompressionLevel::Fastest));
+        fs::write(&download, frames.concat()).unwrap();
         let into = dir.path().join("app");
         unpack(&download, "1.0.0/linux-x64/tool.zst", &into).unwrap();
         assert_eq!(fs::read(into.join("tool")).unwrap(), program);

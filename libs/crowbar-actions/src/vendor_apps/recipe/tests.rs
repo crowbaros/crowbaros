@@ -812,6 +812,22 @@ fn the_version_command_s_variables_are_named_as_variables_and_belong_to_a_comman
         let error = parse(&OLLAMA.replace(set, &format!("version_env = {bad}"))).unwrap_err();
         assert!(error.contains("`version_env") && error.contains(what), "{bad}: {error}");
     }
+    let sized = |count: usize, name: usize, value: usize| {
+        let variables: Vec<String> = (0..count)
+            .map(|i| format!("{i:A>name$} = \"{}\"", "x".repeat(value)))
+            .collect();
+        parse(&OLLAMA.replace(set, &format!("version_env = {{ {} }}", variables.join(", "))))
+    };
+    assert_eq!(sized(16, 64, 1024).unwrap().version_env.len(), 16);
+    for (count, name, value, what) in [
+        (17, 64, 1024, "more than 16 variables"),
+        (1, 65, 1, "longer than 64 bytes"),
+        (1, 1, 1, "not an environment variable"),
+        (1, 2, 1025, "longer than 1024"),
+    ] {
+        let error = sized(count, name, value).unwrap_err();
+        assert!(error.contains("`version_env`") && error.contains(what), "{error}");
+    }
     let image = format!("version_env = {{ A = \"x\" }}\n{T3_CODE}");
     let error = parse(&image).unwrap_err();
     assert!(error.contains("this recipe names none"), "{error}");
@@ -883,11 +899,16 @@ fn a_launcher_entry_is_a_path_in_an_unpacked_app_s_folder_and_a_tarball_s_recipe
             ZED.replace("app_id = \"dev.zed.Zed\"", "app_id = \"a\\nExec=b\""),
             "`desktop.app_id`",
         ),
+        (
+            ZED.replace("dev.zed.Zed\"", &format!("{}\"", "a".repeat(256))),
+            "at most 255",
+        ),
     ] {
         let error = parse(&text).unwrap_err();
         assert!(error.contains(what), "{what}: {error}");
     }
     parse(&SPOTIFY.replace("entry = \"usr/share/spotify/spotify.desktop\"\n", "")).unwrap();
+    parse(&ZED.replace("dev.zed.Zed\"", &format!("{}\"", "a".repeat(255)))).unwrap();
 
     let step = "\n[install]\nrun = [\"zed.app/install\"]\ncreates = [\".local/bin/other\"]\n";
     let made = ZED.replace("version = [\"zed\"", "version = [\"other\"") + step;

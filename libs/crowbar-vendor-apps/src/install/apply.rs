@@ -138,11 +138,11 @@ fn stage_launcher(cx: &Context, found: &Found, staged: &Path) -> Result<launcher
     let actions = found.recipe.start.as_ref().map_or(&[][..], |start| &start.actions);
     let rewritten = desktop_entry::rewrite(&text, &kept, icon)
         .and_then(|entry| desktop_entry::add_actions(&entry, &kept, actions))
+        .and_then(|entry| match &desktop.app_id {
+            Some(id) => desktop_entry::with_app_id(&entry, id),
+            None => Ok(entry),
+        })
         .map_err(|e| format!("the app's launcher entry {entry} is refused: {e}"))?;
-    let rewritten = match &desktop.app_id {
-        Some(id) => desktop_entry::with_app_id(&rewritten, id),
-        None => rewritten,
-    };
     Ok(launcher::files(&cx.home, name, rewritten, icons))
 }
 
@@ -197,11 +197,11 @@ fn stage_appimage(
     };
     let icon = (!icons.is_empty()).then_some(name.as_str());
     let rewritten = desktop_entry::rewrite(&text, &kept_appimage(cx, name), icon)
+        .and_then(|entry| match desktop.and_then(|d| d.app_id.as_deref()) {
+            Some(id) => desktop_entry::with_app_id(&entry, id),
+            None => Ok(entry),
+        })
         .map_err(|e| format!("the AppImage's launcher entry for {name} is refused: {e}"))?;
-    let rewritten = match desktop.and_then(|d| d.app_id.as_deref()) {
-        Some(id) => desktop_entry::with_app_id(&rewritten, id),
-        None => rewritten,
-    };
     Ok(StagedAppImage {
         record: AppImageRecord { file, version },
         files: launcher::files(&cx.home, name, rewritten, icons),

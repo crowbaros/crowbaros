@@ -2,8 +2,11 @@
 //! on this machine's loopback address, which is how the tests serve one.
 
 use std::fs::File;
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::time::Duration;
 
 use sha2::{Digest, Sha256, Sha512};
@@ -13,19 +16,22 @@ use super::digest::Hashes;
 /// The most a release's description or a file of checksums may take.
 const SMALL_LIMIT: u64 = 16 * 1024 * 1024;
 /// The most a download may take: far more than any app's release.
-pub(crate) const DOWNLOAD_LIMIT: u64 = 2 << 30;
+pub(crate) const DOWNLOAD_LIMIT: u64 = 8 << 30;
 
 struct Patience {
     stalled: Duration,
+    least: u64,
     whole: Duration,
 }
 
 const FOR_TEXT: Patience = Patience {
     stalled: Duration::from_secs(60),
+    least: 64 * 1024,
     whole: Duration::from_secs(60 * 30),
 };
 const FOR_DOWNLOAD: Patience = Patience {
     stalled: Duration::from_secs(60),
+    least: 64 * 1024,
     whole: Duration::from_secs(60 * 60 * 24),
 };
 
@@ -107,7 +113,7 @@ fn follow(
     home: &str,
     hosts: &[String],
     patience: &Patience,
-) -> Result<ureq::http::Response<ureq::Body>, String> {
+) -> Result<(ureq::Agent, ureq::http::Response<ureq::Body>), String> {
     let client = agent(url)?;
     let mut current = url.to_string();
     for _ in 0..=MAX_REDIRECTS {
@@ -144,9 +150,50 @@ fn follow(
                 without_query(&current)
             ));
         }
-        return Ok(response);
+        return Ok((client, response));
     }
     Err(format!("{url} redirected more than {MAX_REDIRECTS} times"))
+}
+
+struct Paced<R> {
+    body: R,
+    came: Arc<AtomicU64>,
+    too_slow: Arc<AtomicBool>,
+    _reading: Sender<()>,
+}
+
+fn paced<R: Read>(client: ureq::Agent, body: R, patience: &Patience) -> io::Result<Paced<R>> {
+    let (reading, read) = mpsc::channel();
+    let paced = Paced {
+        body,
+        came: Arc::default(),
+        too_slow: Arc::default(),
+        _reading: reading,
+    };
+    let (came, too_slow) = (paced.came.clone(), paced.too_slow.clone());
+    let (stalled, least) = (patience.stalled, patience.least);
+    std::thread::Builder::new().name("fetch-pace".into()).spawn(move || {
+        while read.recv_timeout(stalled) == Err(RecvTimeoutError::Timeout) {
+            if came.swap(0, Ordering::Relaxed) < least {
+                too_slow.store(true, Ordering::Release);
+                return client.shutdown();
+            }
+        }
+    })?;
+    Ok(paced)
+}
+
+impl<R: Read> Read for Paced<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let read = self.body.read(buf);
+        if self.too_slow.load(Ordering::Acquire) {
+            return Err(io::Error::other("it came too slowly"));
+        }
+        if let Ok(n) = read {
+            self.came.fetch_add(n as u64, Ordering::Relaxed);
+        }
+        read
+    }
 }
 
 fn redirected(current: &str, location: &str, home: &str, hosts: &[String]) -> Result<String, String> {
@@ -171,8 +218,10 @@ fn without_query(url: &str) -> &str {
 fn check_destination(url: &str, home: &str, hosts: &[String]) -> Result<(), String> {
     let origin = |url| split_origin_raw_path(url).map(|(origin, _)| origin);
     let there = origin(url).ok_or("whose host cannot be told")?;
-    let (_, host) = there.split_once("://").ok_or("whose host cannot be told")?;
-    if is_under_prefix(url, home) || hosts.iter().any(|named| named.eq_ignore_ascii_case(host)) {
+    let (scheme, host) = there.split_once("://").ok_or("whose host cannot be told")?;
+    let is_there =
+        |named: &String| own_host(&format!("{scheme}://{named}")).is_ok_and(|named| named.eq_ignore_ascii_case(there));
+    if is_under_prefix(url, home) || hosts.iter().any(is_there) {
         Ok(())
     } else if origin(home).is_some_and(|own| own.eq_ignore_ascii_case(there)) {
         Err(format!("outside the pinned origin {home}"))
@@ -186,7 +235,7 @@ fn check_destination(url: &str, home: &str, hosts: &[String]) -> Result<(), Stri
 /// A small text, such as a release's description or a file of checksums.
 /// Redirects are followed on its own host and to `hosts`.
 pub(crate) fn text(url: &str, accept: &str, hosts: &[String]) -> Result<String, String> {
-    small_text(url, follow(url, accept, own_host(url)?, hosts, &FOR_TEXT)?)
+    small_text(url, accept, own_host(url)?, hosts, &FOR_TEXT)
 }
 
 /// A small text fetched only from under `prefix`: redirects are followed
@@ -198,16 +247,17 @@ pub(crate) fn text_under(url: &str, accept: &str, prefix: &str, hosts: &[String]
     if !is_under_prefix(url, prefix) {
         return Err(format!("{url} leaves the pinned origin {prefix}, so it is refused"));
     }
-    small_text(url, follow(url, accept, prefix, hosts, &FOR_TEXT)?)
+    small_text(url, accept, prefix, hosts, &FOR_TEXT)
 }
 
-fn small_text(url: &str, response: ureq::http::Response<ureq::Body>) -> Result<String, String> {
-    response
-        .into_body()
-        .with_config()
-        .limit(SMALL_LIMIT)
-        .read_to_string()
-        .map_err(|e| format!("cannot read {url}: {e}"))
+fn small_text(url: &str, accept: &str, home: &str, hosts: &[String], patience: &Patience) -> Result<String, String> {
+    let (client, response) = follow(url, accept, home, hosts, patience)?;
+    let body = response.into_body().into_with_config().limit(SMALL_LIMIT).reader();
+    let mut text = String::new();
+    paced(client, body, patience)
+        .and_then(|mut body| body.read_to_string(&mut text))
+        .map_err(|e| format!("cannot read {url}: {e}"))?;
+    Ok(text)
 }
 
 fn own_host(url: &str) -> Result<&str, String> {
@@ -225,7 +275,11 @@ fn split_origin_raw_path(url: &str) -> Option<(&str, &str)> {
     if authority.is_empty() || authority.contains('@') {
         return None;
     }
-    let origin = &url[..scheme_end + 3 + path_start];
+    let spelled = &url[..scheme_end + 3 + path_start];
+    let origin = match spelled.strip_suffix(":443") {
+        Some(plain) if url.starts_with("https://") => plain,
+        _ => spelled,
+    };
     let after = &rest[path_start..];
     let raw_path = after.split(['?', '#']).next().unwrap_or("");
     Some((origin, raw_path))
@@ -333,7 +387,7 @@ pub(crate) fn download(url: &str, to: &Path, hosts: &[String]) -> Result<Hashes,
 /// kept.
 fn download_at_most(url: &str, to: &Path, hosts: &[String], limit: u64, patience: &Patience) -> Result<Hashes, String> {
     let too_large = || format!("{url} is larger than {limit} bytes, so it is refused");
-    let response = follow(url, "application/octet-stream", own_host(url)?, hosts, patience)?;
+    let (client, response) = follow(url, "application/octet-stream", own_host(url)?, hosts, patience)?;
     let said = response
         .headers()
         .get("content-length")
@@ -342,7 +396,8 @@ fn download_at_most(url: &str, to: &Path, hosts: &[String], limit: u64, patience
     if said.is_some_and(|n| n > limit) {
         return Err(too_large());
     }
-    let mut body = response.into_body().into_reader();
+    let mut body = paced(client, response.into_body().into_reader(), patience)
+        .map_err(|e| format!("cannot download {url}: {e}"))?;
     let mut file = File::create_new(to).map_err(|e| format!("cannot make {}: {e}", to.display()))?;
     let result = read_into(url, &mut body, &mut file, to, limit, too_large);
     if result.is_err() {
@@ -526,6 +581,27 @@ mod tests {
         assert_eq!(std::fs::read(&to).unwrap().len(), 500);
     }
 
+    #[test]
+    fn a_release_of_several_gib_is_taken_and_one_over_8_gib_is_refused() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let to = dir.path().join("download");
+        let said_to_be = |length: u64| {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let _ = stream.read(&mut [0; 4096]);
+                let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {length}\r\n\r\nstart");
+            });
+            download(&format!("http://127.0.0.1:{port}/file"), &to, &[]).unwrap_err()
+        };
+        let error = said_to_be(8 << 30);
+        assert!(error.contains("broke off"), "{error}");
+        let error = said_to_be((8 << 30) + 1);
+        assert!(error.contains("so it is refused"), "{error}");
+        assert!(!to.exists());
+    }
+
     fn serve_slowly(parts: usize, apart: Duration, then_hold: bool) -> String {
         use std::io::{BufRead, BufReader};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -552,6 +628,7 @@ mod tests {
         let dir = tempfile::TempDir::new().unwrap();
         let patience = Patience {
             stalled: Duration::from_secs(2),
+            least: 1,
             whole: FOR_DOWNLOAD.whole,
         };
         let get = |url: &str, name: &str| download_at_most(url, &dir.path().join(name), &[], 1000, &patience);
@@ -564,9 +641,53 @@ mod tests {
         assert!(!dir.path().join("stopped").exists());
         let slowest = DOWNLOAD_LIMIT / FOR_DOWNLOAD.whole.as_secs();
         assert!(
-            slowest < 32 * 1024,
+            slowest < 100 * 1024,
             "the largest download needs {slowest} bytes a second"
         );
+    }
+
+    #[test]
+    fn a_transfer_that_only_trickles_is_given_up_even_where_no_data_reaches_the_reader() {
+        use std::io::{BufRead, BufReader};
+        let patience = Patience {
+            stalled: Duration::from_secs(1),
+            least: 1000,
+            whole: FOR_DOWNLOAD.whole,
+        };
+        let trickle = |start: &'static str, part: &'static [u8]| {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let lines = BufReader::new(stream.try_clone().unwrap()).lines();
+                for _ in lines.map_while(Result::ok).take_while(|line| !line.is_empty()) {}
+                let _ = write!(stream, "HTTP/1.1 200 OK\r\n{start}");
+                let until = std::time::Instant::now() + Duration::from_secs(20);
+                while std::time::Instant::now() < until && stream.write_all(part).is_ok() {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            });
+            format!("http://127.0.0.1:{port}/file")
+        };
+        let dir = tempfile::TempDir::new().unwrap();
+        let to = dir.path().join("download");
+        for (start, part) in [
+            ("Content-Length: 100000\r\n\r\n", &b"x"[..]),
+            ("Connection: close\r\n\r\n", b"x"),
+            ("Transfer-Encoding: chunked\r\n\r\n1\r\nx\r\n0\r\n", b"trailer: 1\r\n"),
+        ] {
+            let begun = std::time::Instant::now();
+            let error = download_at_most(&trickle(start, part), &to, &[], 1 << 20, &patience).unwrap_err();
+            assert!(error.contains("broke off: it came too slowly"), "{start}: {error}");
+            assert!(!to.exists());
+            let url = trickle(start, part);
+            let error = small_text(&url, "text/plain", own_host(&url).unwrap(), &[], &patience).unwrap_err();
+            assert!(error.contains("it came too slowly"), "{start}: {error}");
+            assert!(begun.elapsed() < Duration::from_secs(15), "{:?}", begun.elapsed());
+        }
+        for patience in [FOR_TEXT, FOR_DOWNLOAD] {
+            assert_eq!((patience.stalled.as_secs(), patience.least), (60, 64 * 1024));
+        }
     }
 
     #[test]
@@ -685,31 +806,59 @@ mod tests {
         assert!(error.contains("redirected more than 10 times"), "{error}");
     }
 
+    #[test]
+    fn https_s_own_port_spelled_out_is_the_same_host() {
+        let (own, with_port) = ("https://a.example/repo", "https://a.example:443/repo");
+        let named = |host: &str| [host.to_string()];
+        for (from, to, home, hosts) in [
+            (own, with_port, "https://a.example", &[][..]),
+            (with_port, own, "https://a.example:443", &[]),
+            (own, with_port, own, &[]),
+            (with_port, own, with_port, &[]),
+            (own, "https://b.example:443/x", own, &named("b.example")),
+            (own, "https://b.example/x", own, &named("b.example:443")),
+        ] {
+            redirected(from, to, home, hosts).unwrap_or_else(|e| panic!("{from} to {to}: {e}"));
+        }
+        for (from, to, hosts) in [
+            (own, "https://a.example:8443/repo", &[][..]),
+            (own, "https://a.example:4430/repo", &[]),
+            (own, "https://b.example:443/x", &[]),
+            (own, "https://b.example:443/x", &named("b.example:8443")),
+            ("http://localhost:80/x", "http://localhost:443/x", &named("localhost")),
+        ] {
+            redirected(from, to, from, hosts).unwrap_err();
+        }
+    }
+
     proptest! {
         #[test]
         fn a_redirect_leads_only_over_https_to_its_own_host_or_one_named(
-            named in prop::collection::vec("[a-c]{1,2}\\.example(:8443)?", 0..3),
+            named in prop::collection::vec("[a-c]{1,2}\\.example(:8443|:443)?", 0..3),
             scheme in prop_oneof![
                 4 => Just("https://"), 1 => Just("http://"), 1 => Just("//"), 1 => Just("HTTPS://"), 1 => Just("")
             ],
             before in prop_oneof![4 => Just(""), 1 => Just("a.example@"), 1 => Just("a.example\\@"), 1 => Just("x.")],
-            host in "[a-c]{1,2}\\.example(:8443)?",
+            host in "[a-c]{1,2}\\.example(:8443|:443)?",
             after in prop_oneof![4 => Just(""), 1 => Just("."), 1 => Just(".evil"), 1 => Just("\\"), 1 => Just("@evil")],
             path in "(/[a-z.%2]{0,5}){0,3}(\\?[a-z/:.]{0,9})?",
         ) {
             let home = "https://a.example";
+            let plain_port = |host: &str| host.strip_suffix(":443").unwrap_or(host).to_string();
+            let named_plainly: Vec<String> = named.iter().map(|n| plain_port(n)).collect();
             let location = format!("{scheme}{before}{host}{after}{path}");
             if let Ok(next) = redirected("https://a.example/repo/index", &location, home, &named) {
                 let uri: ureq::http::Uri = next.parse().unwrap();
-                let reached = uri.authority().unwrap().as_str();
+                let reached = plain_port(uri.authority().unwrap().as_str());
                 prop_assert_eq!(uri.scheme_str(), Some("https"));
                 prop_assert!(
-                    reached == "a.example" || named.iter().any(|n| n == reached),
+                    reached == "a.example" || named_plainly.contains(&reached),
                     "{} from {} with {:?}", reached, location, named
                 );
             } else {
                 let plain = matches!(scheme, "https://" | "//") && before.is_empty() && after.is_empty();
-                prop_assert!(!plain || (host != "a.example" && !named.contains(&host)), "{}", location);
+                let host = plain_port(&host);
+                prop_assert!(!plain || (host != "a.example" && !named_plainly.contains(&host)), "{}", location);
             }
         }
     }

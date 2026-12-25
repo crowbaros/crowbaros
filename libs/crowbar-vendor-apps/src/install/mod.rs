@@ -114,6 +114,7 @@ pub(super) fn reported_version(cx: &Context, name: &str, record: &Record) -> Res
         .ok_or("its record names no version command")?;
     let path = installed_program(cx, name, record, program)
         .ok_or_else(|| format!("its version command names {program}, which it does not link"))?;
+    crowbar_actions::vendor_apps::recipe::check_version_env(&record.version_env)?;
     version::reported(&path, args, &record.version_env)
 }
 
@@ -378,6 +379,34 @@ mod tests {
         assert_eq!(error.kind, ErrorKind::Conflict, "{error}");
         assert!(error.message.contains("changed"));
         assert!(cx.home.record(name).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_record_s_variables_are_checked_before_the_version_command_runs_with_them() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at(dir.path());
+        let program = home.app("codex").join("codex-1");
+        std::fs::create_dir_all(home.app("codex")).unwrap();
+        std::fs::write(&program, "#!/bin/sh\necho \"codex 1.0 $A\"\n").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let places = Places::new(home.recipes());
+        let cx = Context {
+            home,
+            places,
+            arch: "x86_64",
+            musl: false,
+        };
+        let mut record = crate::journal::tests::record("1");
+        let mut reported = |name: &str, value: String| {
+            record.version_env = [(name.to_string(), value)].into();
+            reported_version(&cx, "codex", &record)
+        };
+        assert_eq!(reported("A", "set".into()).unwrap(), "codex 1.0 set");
+        for (name, value) in [("A", "x".repeat(1025)), ("A", "x\ny".into()), ("1A", "x".into())] {
+            let error = reported(name, value).unwrap_err();
+            assert!(error.contains("`version_env"), "{error}");
+        }
     }
 
     #[test]

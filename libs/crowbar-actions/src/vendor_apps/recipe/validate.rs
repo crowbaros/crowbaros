@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use crowbar_ipc::root_helper::{MAX_BATCH_ACTS, MAX_PACKAGES_PER_ACT, is_valid_xbps_package_name};
@@ -17,6 +18,12 @@ const SHARED: &[&str] = &[
     crate::apps::PERSONAL_ICONS,
     ".local/state",
 ];
+
+/// The most variables `version_env` may set.
+pub const MAX_VERSION_ENV: usize = 16;
+const MAX_VARIABLE_NAME_BYTES: usize = 64;
+const MAX_VARIABLE_VALUE_BYTES: usize = 1024;
+const MAX_APP_ID_BYTES: usize = 255;
 
 /// An app's name: what its recipe file, its folder, and its record are called.
 pub fn check_name(name: &str) -> Result<(), String> {
@@ -60,9 +67,7 @@ impl Recipe {
         if self.version.is_empty() && !self.version_env.is_empty() {
             return Err("`version_env` is for the command `version` names, and this recipe names none".into());
         }
-        for (name, value) in &self.version_env {
-            check_variable(name, value)?;
-        }
+        check_version_env(&self.version_env)?;
         let origin = &self.origin;
         let apt_keys = [
             ("suite", &origin.suite),
@@ -221,9 +226,13 @@ impl Recipe {
         }
         if let Some(desktop) = &self.desktop
             && let Some(id) = &desktop.app_id
-            && (id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)))
+            && (id.is_empty()
+                || id.len() > MAX_APP_ID_BYTES
+                || !id.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)))
         {
-            return Err("`desktop.app_id` must be made of letters, digits, dots, underscores or hyphens".into());
+            return Err(format!(
+                "`desktop.app_id` must be made of letters, digits, dots, underscores or hyphens, at most {MAX_APP_ID_BYTES}"
+            ));
         }
         if let Some(file) = self.desktop.as_ref().and_then(|d| d.icon_file.as_deref()) {
             check_file_name(file).map_err(|e| format!("`desktop.icon_file`: {e}"))?;
@@ -356,7 +365,23 @@ impl Recipe {
     }
 }
 
+/// The environment variables of a recipe's `version_env`, or of the copy an
+/// install's record keeps.
+pub fn check_version_env(variables: &BTreeMap<String, String>) -> Result<(), String> {
+    if variables.len() > MAX_VERSION_ENV {
+        return Err(format!("`version_env` names more than {MAX_VERSION_ENV} variables"));
+    }
+    variables
+        .iter()
+        .try_for_each(|(name, value)| check_variable(name, value))
+}
+
 fn check_variable(name: &str, value: &str) -> Result<(), String> {
+    if name.len() > MAX_VARIABLE_NAME_BYTES || value.len() > MAX_VARIABLE_VALUE_BYTES {
+        return Err(format!(
+            "`version_env` names a variable longer than {MAX_VARIABLE_NAME_BYTES} bytes, or gives one a value longer than {MAX_VARIABLE_VALUE_BYTES}"
+        ));
+    }
     let named = name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
         && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
     if !named {

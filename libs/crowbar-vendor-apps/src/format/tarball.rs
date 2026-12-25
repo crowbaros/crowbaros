@@ -14,7 +14,7 @@ use super::zstd::{self, SUFFIX};
 use crate::store::RECORD;
 
 /// The most a tarball may unpack to: far more than any app's release.
-pub(crate) const UNPACKED_LIMIT: u64 = 4 << 30;
+pub(crate) const UNPACKED_LIMIT: u64 = 16 << 30;
 /// The most entries a tarball or `.deb` may hold.
 pub(crate) const MAX_ENTRIES: usize = 65_536;
 /// The most decoded bytes allowed for tar headers, extension metadata,
@@ -352,7 +352,13 @@ pub(crate) mod tests {
             }
             let tar = builder.into_inner().unwrap();
             let total: u64 = files.values().map(|contents| contents.len() as u64).sum();
-            for (asset, packed) in [("app.tar.gz", gzip(&tar)), ("app.tar.zst", zstd(&tar))] {
+            let (start, end) = tar.split_at(tar.len() / 2);
+            let two_frames = [zstd(start), zstd(end)].concat();
+            for (asset, packed) in [
+                ("app.tar.gz", gzip(&tar)),
+                ("app.tar.zst", zstd(&tar)),
+                ("app.tar.zst", two_frames),
+            ] {
                 let dir = TempDir::new().unwrap();
                 let download = dir.path().join("download");
                 std::fs::write(&download, &packed).unwrap();
@@ -517,6 +523,24 @@ pub(crate) mod tests {
         assert!(error.contains("more than 1000 bytes"), "{error}");
         assert!(!dir.path().join("app/b").exists());
         unpack_at_most(&download, GZIP, &dir.path().join("app2"), 1200).unwrap();
+    }
+
+    #[test]
+    fn a_release_of_several_gib_is_unpacked_and_one_over_16_gib_is_refused() {
+        let dir = TempDir::new().unwrap();
+        let entry_of = |size: u64| {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(size);
+            header.set_mode(0o644);
+            header.set_path("model").unwrap();
+            header.set_cksum();
+            unpack_tar(&header.as_bytes()[..], &dir.path().join("app"), UNPACKED_LIMIT, &|_| {
+                true
+            })
+            .unwrap_err()
+        };
+        assert!(entry_of(16 << 30).contains("ended partway"), "{}", entry_of(16 << 30));
+        assert!(entry_of((16 << 30) + 1).contains("so it is refused"));
     }
 
     #[test]

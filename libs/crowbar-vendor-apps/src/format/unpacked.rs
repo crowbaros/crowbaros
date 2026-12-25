@@ -85,9 +85,9 @@ pub(crate) fn icons(app: &Path, icon: Option<&str>, pattern: Option<&str>) -> Ve
             }
         }
     }
-    let one = match (name, icon.and_then(|icon| icon.strip_prefix('/'))) {
+    let one = match (name, icon.filter(|icon| icon.starts_with('/'))) {
         (Some(name), _) => Some(format!("usr/share/pixmaps/{name}.png")),
-        (None, path) => path.map(str::to_string),
+        (None, path) => path.map(|path| path.trim_start_matches('/').to_string()),
     };
     if icons.is_empty()
         && let Some(bytes) = one.and_then(|path| read_inside(app, Path::new(&path), MAX_ICON_BYTES))
@@ -186,10 +186,16 @@ mod tests {
             |icon: &str| -> Vec<String> { icons(&app, Some(icon), None).into_iter().map(|i| i.folder).collect() };
         assert_eq!(taken("/usr/share/vendor/logo.png"), ["hicolor/512x512/apps"]);
         assert_eq!(taken("/usr/share/vendor/logo.svg"), ["hicolor/scalable/apps"]);
+        for slashes in ["//", "///"] {
+            let icon = format!("{slashes}usr/share//vendor/logo.png");
+            assert_eq!(taken(&icon), ["hicolor/512x512/apps"], "{icon}");
+        }
         let outside = dir.path().join("outside.png");
         for none in [
             "/usr/share/vendor/logo.xpm",
             "/../outside.png",
+            "//../outside.png",
+            "//",
             outside.to_str().unwrap(),
         ] {
             assert!(taken(none).is_empty(), "{none}");

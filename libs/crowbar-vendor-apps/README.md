@@ -26,10 +26,10 @@ publication. Theme packages supply no vendor recipe or program to run.
 | Module | What it does |
 | --- | --- |
 | `origin/` | Finds the release to take: on GitHub, on a vendor's own site, in a vendor's apt repository, or from a vendor's release manifests |
-| `fetch.rs`, `digest.rs` | Downloads over HTTPS with `ureq`, follows a redirect only on the same host or to one the recipe names, gives up on a transfer that stops for a minute, takes the SHA-256 and SHA-512 of what it downloads, and holds them beside the checksum a file must have |
+| `fetch.rs`, `digest.rs` | Downloads over HTTPS with `ureq`, follows a redirect only on the same host or to one the recipe names, gives up on a transfer that brings less than 64 KiB in a minute, takes the SHA-256 and SHA-512 of what it downloads, and holds them beside the checksum a file must have |
 | `theme.rs` | Reads one tar or tar.gz stream for the theme action with the [package limits](../../docs/appearance/theme-spec.md#installable-packages) |
 | `checksum/` | Finds the checksum the release publishes and compares it |
-| `format/` | Makes the app's folder from the download: a tarball, one bare program, a Debian package's files, or an AppImage kept whole. `unpacked.rs` finds the launcher entry and icons of an unpacked app, and `zstd.rs` is the one zstd reader, which bounds the memory a frame may take |
+| `format/` | Makes the app's folder from the download: a tarball, one bare program, a Debian package's files, or an AppImage kept whole. `unpacked.rs` finds the launcher entry and icons of an unpacked app, and `zstd.rs` is the one zstd reader, which reads every frame of a file and bounds the memory one may take |
 | `step.rs`, `exec.rs` | Runs a recipe's install step as a process group of its own, and stops what it leaves running; runs the version command and the step before removal with a time limit |
 | `sys.rs` | The crate's only `unsafe` code: the hook that ties a step's life to the command's, and the handlers of the signals that stop the command while a step runs |
 | `journal/`, `store.rs` | The record of each install in the person's home, the lock, and putting right an install that was stopped partway |

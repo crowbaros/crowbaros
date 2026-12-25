@@ -50,9 +50,9 @@ pub(crate) fn number(text: &str) -> Option<&str> {
     None
 }
 
-/// What the app prints when asked its version: the first line it writes that
-/// holds a version number, or the first of all where none does, without a
-/// `Warning: ` before it.
+/// What the app prints when asked its version: the first line that holds a
+/// version number, on its output or else on its errors, or the first of all
+/// where none does, without a `Warning: ` before it.
 pub(crate) fn reported(program: &Path, args: &[String], env: &BTreeMap<String, String>) -> Result<String, String> {
     reported_within(program, args, env, TIMEOUT)
 }
@@ -76,19 +76,15 @@ fn reported_within(
                 timeout.as_secs()
             )
         })?;
-    let first = |bytes: &[u8]| {
-        let text = String::from_utf8_lossy(bytes);
-        let mut lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
-        lines
-            .clone()
-            .find(|line| number(line).is_some())
-            .or_else(|| lines.next())
-            .map(|line| line.strip_prefix("Warning: ").unwrap_or(line).to_string())
+    let first = |wanted: fn(&str) -> bool| {
+        [&output.stdout, &output.stderr].into_iter().find_map(|bytes| {
+            let text = String::from_utf8_lossy(bytes);
+            let line = text.lines().map(str::trim).find(|line| wanted(line))?;
+            Some(line.strip_prefix("Warning: ").unwrap_or(line).to_string())
+        })
     };
-    match (
-        output.status.success(),
-        first(&output.stdout).or_else(|| first(&output.stderr)),
-    ) {
+    let line = first(|line| number(line).is_some()).or_else(|| first(|line| !line.is_empty()));
+    match (output.status.success(), line) {
         (true, Some(line)) => Ok(line),
         (true, None) => Err(format!("{} printed no version", program.display())),
         (false, line) => Err(format!(
@@ -131,7 +127,20 @@ mod tests {
             reported(Path::new("/bin/sh"), &warned, &BTreeMap::new()).unwrap(),
             "version is 0.40.26"
         );
-        let none = ["-c".to_string(), "echo tool; echo more".to_string()];
+        let beside = [
+            "-c".to_string(),
+            "echo 'loading settings'; echo 'tool 1.2.3' >&2".to_string(),
+        ];
+        assert_eq!(
+            reported(Path::new("/bin/sh"), &beside, &BTreeMap::new()).unwrap(),
+            "tool 1.2.3"
+        );
+        let both = ["-c".to_string(), "echo 'lib 9.9' >&2; echo 'tool 1.2.3'".to_string()];
+        assert_eq!(
+            reported(Path::new("/bin/sh"), &both, &BTreeMap::new()).unwrap(),
+            "tool 1.2.3"
+        );
+        let none = ["-c".to_string(), "echo tool; echo more; echo other >&2".to_string()];
         assert_eq!(reported(Path::new("/bin/sh"), &none, &BTreeMap::new()).unwrap(), "tool");
         let failing = ["-c".to_string(), "echo broken >&2; exit 3".to_string()];
         assert!(

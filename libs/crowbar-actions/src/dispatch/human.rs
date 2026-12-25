@@ -27,7 +27,7 @@ use crate::text::printable;
 use crate::theme::ValidationReport;
 use crate::vendor_apps::{
     VendorAppCheckResult, VendorAppCheckStatus, VendorAppDetails, VendorAppInstallResult, VendorAppList,
-    VendorAppRemoveResult, VendorAppSaveResult, VendorAppUpdateResult,
+    VendorAppRemoveResult, VendorAppSaveResult, VendorAppUpdateResult, recipe,
 };
 use crate::windows::placement::{AppRule, Placement, PlacementReport};
 use crate::windows::{
@@ -921,6 +921,14 @@ fn format_vendor_app_show(details: &VendorAppDetails) -> String {
     }
     if let Some(origin) = &details.origin {
         lines.push(format!("origin: {}", printable(origin)));
+    }
+    if let Some(recipe) = details.toml.as_deref().and_then(|toml| recipe::parse(toml).ok()) {
+        if !recipe.origin.redirects.is_empty() {
+            lines.push(format!("redirects: {}", printable(&recipe.origin.redirects.join(", "))));
+        }
+        for (name, value) in &recipe.version_env {
+            lines.push(format!("version-env: {}", printable(&format!("{name}={value}"))));
+        }
     }
     if let Some(updates_itself) = details.updates_itself {
         lines.push(format!("updates-itself: {updates_itself}"));

@@ -116,7 +116,14 @@ pub(crate) fn rewrite(text: &str, kept: &Path, icon: Option<&str>) -> Result<Str
     if main {
         finish_main(&mut out, try_exec, icon, wrote_try_exec, wrote_icon);
     }
-    Ok(out)
+    within_limit(out)
+}
+
+fn within_limit(entry: String) -> Result<String, String> {
+    if entry.len() > MAX_BYTES {
+        return Err(format!("its launcher entry is larger than {MAX_BYTES} bytes"));
+    }
+    Ok(entry)
 }
 
 /// An entry [`rewrite`] made, with `actions` added after the vendor's own.
@@ -152,13 +159,10 @@ pub(crate) fn add_actions(entry: &str, kept: &Path, actions: &[StartAction]) -> 
     for StartAction { id, name, argument } in actions {
         let _ = write!(out, "\n[Desktop Action {id}]\nName={name}\nExec={program} {argument}\n");
     }
-    if out.len() > MAX_BYTES {
-        return Err(format!("its launcher entry is larger than {MAX_BYTES} bytes"));
-    }
-    Ok(out)
+    within_limit(out)
 }
 
-pub(crate) fn with_app_id(entry: &str, app_id: &str) -> String {
+pub(crate) fn with_app_id(entry: &str, app_id: &str) -> Result<String, String> {
     let mut out = String::with_capacity(entry.len() + app_id.len() + 32);
     let mut main = false;
     for line in entry.lines() {
@@ -178,7 +182,7 @@ pub(crate) fn with_app_id(entry: &str, app_id: &str) -> String {
             let _ = writeln!(out, "StartupWMClass={app_id}");
         }
     }
-    out
+    within_limit(out)
 }
 
 /// What the main group must hold that the vendor's did not.
@@ -282,11 +286,27 @@ Categories=Development;
     fn an_app_id_takes_the_place_of_the_vendor_s_window_class_in_the_main_group_alone() {
         let entry = "[Desktop Entry]\nName=App\nStartupWMClass=old\n\n[Desktop Action a]\nName=A\nStartupWMClass=a\n";
         assert_eq!(
-            with_app_id(entry, "dev.vendor.App"),
+            with_app_id(entry, "dev.vendor.App").unwrap(),
             "[Desktop Entry]\nStartupWMClass=dev.vendor.App\nName=App\n\n[Desktop Action a]\nName=A\nStartupWMClass=a\n"
         );
-        let none = with_app_id("[Desktop Entry]\nName=App\n", "dev.vendor.App");
+        let none = with_app_id("[Desktop Entry]\nName=App\n", "dev.vendor.App").unwrap();
         assert_eq!(value(&none, "StartupWMClass"), Some("dev.vendor.App"));
+    }
+
+    #[test]
+    fn an_entry_grown_past_what_the_launcher_reads_is_refused_whatever_grew_it() {
+        let filled = |spare: usize| {
+            let start = "[Desktop Entry]\nType=Application\nExec=a\nComment=";
+            format!("{start}{}\n", "x".repeat(MAX_BYTES - start.len() - 1 - spare))
+        };
+        let line = "StartupWMClass=dev.vendor.App\n".len();
+        assert_eq!(with_app_id(&filled(line), "dev.vendor.App").unwrap().len(), MAX_BYTES);
+        for grown in [
+            with_app_id(&filled(line - 1), "dev.vendor.App"),
+            rewrite(&filled(0), Path::new(APPIMAGE), None),
+        ] {
+            assert!(grown.unwrap_err().contains("larger"));
+        }
     }
 
     #[test]

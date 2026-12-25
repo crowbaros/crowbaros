@@ -365,3 +365,69 @@ fn ollama_s_tarball_compressed_with_zstd_is_unpacked_and_its_version_is_its_own_
     person.ok(&["vendor-apps", "remove", "ollama"]);
     assert!(person.files_in_local().is_empty());
 }
+
+#[test]
+fn show_says_which_hosts_a_recipe_may_redirect_to_and_what_its_version_command_runs_with() {
+    let person = Person::new();
+    for (name, recipe) in [("slack", SLACK), ("ollama", OLLAMA), ("zed", ZED)] {
+        ship(&person, name, recipe, &[]);
+    }
+    let show = |name: &str| person.ok(&["vendor-apps", "show", name]);
+    let (slack, ollama, zed) = (show("slack"), show("ollama"), show("zed"));
+    assert!(
+        slack.contains("\nredirects: d3fo0g5hm7lbuv.cloudfront.net\n"),
+        "{slack}"
+    );
+    assert!(ollama.contains("\nversion-env: OLLAMA_HOST=127.0.0.1:1\n"), "{ollama}");
+    for (said, key) in [
+        (&slack, "version-env"),
+        (&ollama, "redirects"),
+        (&zed, "version-env"),
+        (&zed, "redirects"),
+    ] {
+        assert!(!said.contains(key), "{said}");
+    }
+}
+
+#[test]
+fn a_file_that_cannot_be_written_whole_ends_the_install_and_leaves_nothing() {
+    let person = Person::new();
+    let mut seed = 1u32;
+    let noise: Vec<u8> = std::iter::repeat_with(|| {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed as u8
+    })
+    .take(3 << 20)
+    .collect();
+    let zeros = vec![0; 3 << 20];
+    for (library, stage) in [(&noise, "cannot write"), (&zeros, "cannot unpack lib/ollama/model")] {
+        let files = tar(&[
+            ("bin/ollama", 0o755, b"#!/bin/sh\necho 1.0.0\n"),
+            ("lib/ollama/model", 0o644, library),
+        ]);
+        let tarball = ruzstd::encoding::compress_to_vec(&files[..], ruzstd::encoding::CompressionLevel::Fastest);
+        publish_on_github(&person, "ollama", OLLAMA, "ollama/ollama", "v1.0.0", &tarball);
+        let out = std::process::Command::new("/bin/sh")
+            .args(["-c", "trap '' XFSZ; ulimit -f 2000; exec \"$0\" \"$@\""])
+            .args([env!("CARGO_BIN_EXE_crowbar"), "vendor-apps", "install", "ollama"])
+            .env_clear()
+            .env("HOME", &person.home)
+            .env("PATH", "/usr/bin:/bin")
+            .env("CROWBAR_INSTALL_SHIPPED_RECIPES", person.root.join("shipped"))
+            .output()
+            .unwrap();
+        let said = Person::said(&out);
+        assert!(!out.status.success(), "{said}");
+        assert!(said.contains(stage) && said.contains("File too large"), "{said}");
+        let left: Vec<_> = std::fs::read_dir(person.at(".local/share/crowbaros/apps"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(left, [".lock"]);
+        assert!(person.files_in_local().is_empty());
+        person.ok(&["vendor-apps", "install", "ollama"]);
+        person.ok(&["vendor-apps", "remove", "ollama"]);
+    }
+}

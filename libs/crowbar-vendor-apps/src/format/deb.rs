@@ -253,15 +253,18 @@ pub(crate) mod tests {
             encoder.write_all(&files).unwrap();
             encoder.finish().unwrap()
         };
-        // A zstd frame of one raw block, its size in two bytes less 256.
-        let zst = {
-            let mut frame = vec![0x28, 0xb5, 0x2f, 0xfd, 0x60];
-            frame.extend_from_slice(&((files.len() - 256) as u16).to_le_bytes());
-            let block = ((files.len() as u32) << 3) | 1;
-            frame.extend_from_slice(&block.to_le_bytes()[..3]);
-            frame.extend_from_slice(&files);
-            frame
-        };
+        // Two zstd frames of one raw block each, its size in two bytes less 256.
+        let zst: Vec<u8> = files
+            .chunks(files.len() / 2)
+            .flat_map(|part| {
+                let mut frame = vec![0x28, 0xb5, 0x2f, 0xfd, 0x60];
+                frame.extend_from_slice(&((part.len() - 256) as u16).to_le_bytes());
+                let block = ((part.len() as u32) << 3) | 1;
+                frame.extend_from_slice(&block.to_le_bytes()[..3]);
+                frame.extend_from_slice(part);
+                frame
+            })
+            .collect();
         for (name, data) in [("data.tar.gz", gz), ("data.tar", files.clone())] {
             let dir = TempDir::new().unwrap();
             let download = dir.path().join("download");

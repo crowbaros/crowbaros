@@ -152,7 +152,8 @@ fn vendor_app_save_input_schema() -> Value {
                     },
                     "version_env": {
                         "type": "object",
-                        "description": "Optional environment variables for the version command, when it would otherwise report something other than the installed program, such as a server it finds (e.g. {'OLLAMA_HOST': '127.0.0.1:1'}, where no server answers).",
+                        "description": "Optional environment variables for the version command, when it would otherwise report something other than the installed program, such as a server it finds (e.g. {'OLLAMA_HOST': '127.0.0.1:1'}, where no server answers). Each name is at most 64 bytes, and each value 1024.",
+                        "maxProperties": crate::vendor_apps::recipe::MAX_VERSION_ENV,
                         "additionalProperties": { "type": "string" }
                     },
                     "origin": {
