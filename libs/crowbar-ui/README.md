@@ -62,7 +62,8 @@ like `blue-vent.webp` into **Blue Vent**. Keep personal filenames intact.
 
 [`SampleWallpaper`](src/backdrop.rs) draws the
 [fit, dim and tint](../crowbar-theme/README.md#wallpapers) of the desktop in
-a scene of any size, the way the shell draws them on a display.
+a scene of any size, the way the shell draws them on a display. `layer` shows
+the whole display and `piece` the middle of one, for a sample of another shape.
 `render_wallpaper` makes an image for the GPU. It repeats the pixels of a very
 small picture, whose edges would otherwise mix with whatever lies next to it
 in the texture atlas.

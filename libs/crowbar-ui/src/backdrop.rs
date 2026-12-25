@@ -6,8 +6,8 @@ use crowbar_theme::{
     wallpaper::{Fit, Ground, Placement, Veil},
 };
 use gpui::{
-    Background, Bounds, ContentMask, Corners, Div, ObjectFit, RenderImage, Rgba, canvas, div, img, linear_color_stop,
-    linear_gradient, point, prelude::*, px, rgb, size,
+    Background, Bounds, ContentMask, Corners, Div, ObjectFit, Pixels, RenderImage, Rgba, canvas, div, img,
+    linear_color_stop, linear_gradient, point, prelude::*, px, rgb, size,
 };
 use std::sync::Arc;
 
@@ -186,33 +186,39 @@ impl SampleWallpaper {
             layer = layer.bg(part_of_ground(ground, from, from + area.1 / whole.height));
         } else if let Some((image, picture)) = self.image {
             let across = self.display.unwrap_or(1920.);
-            let scale = whole.width / across;
-            let at = self
-                .fit
-                .place((picture.0 as f32, picture.1 as f32), (across, across * 9. / 16.));
-            let at = Placement {
-                x: at.x * scale + whole.x,
-                y: at.y * scale + whole.y,
-                width: at.width * scale,
-                height: at.height * scale,
-            };
+            let at = place_on_piece(picture, self.fit, across, whole);
             layer = layer.child(part_of_picture(image, at, area, corner).opacity(self.arriving.unwrap_or(1.)));
         }
         layer.children(self.veil.map(|veil| veil_layer(veil).rounded(px(corner))))
     }
 }
 
-fn part_of_picture(image: Arc<RenderImage>, at: Placement, area: (f32, f32), corner: f32) -> Div {
-    let (beside, above) = spill(&image, at);
+fn place_on_piece(picture: (u32, u32), fit: Fit, across: f32, whole: Placement) -> Placement {
+    let scale = whole.width / across;
+    let at = fit.place((picture.0 as f32, picture.1 as f32), (across, across * 9. / 16.));
+    Placement {
+        x: at.x * scale + whole.x,
+        y: at.y * scale + whole.y,
+        width: at.width * scale,
+        height: at.height * scale,
+    }
+}
+
+fn rounded_corners(at: Placement, area: (f32, f32), corner: f32) -> Corners<Pixels> {
     let (left, top) = (at.x <= 0., at.y <= 0.);
     let (right, bottom) = (at.x + at.width >= area.0, at.y + at.height >= area.1);
-    let round = |reaches: bool| px(if reaches { corner } else { 0. });
-    let corners = Corners {
+    let round = |reached: bool| px(if reached { corner } else { 0. });
+    Corners {
         top_left: round(left && top),
         top_right: round(right && top),
         bottom_right: round(right && bottom),
         bottom_left: round(left && bottom),
-    };
+    }
+}
+
+fn part_of_picture(image: Arc<RenderImage>, at: Placement, area: (f32, f32), corner: f32) -> Div {
+    let (beside, above) = spill(&image, at);
+    let corners = rounded_corners(at, area, corner);
     let paint = canvas(
         |_, _, _| (),
         move |piece, (), window, _| {
@@ -242,8 +248,74 @@ fn part_of_picture(image: Arc<RenderImage>, at: Placement, area: (f32, f32), cor
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crowbar_theme::{builtin_themes, wallpaper::Plain};
+    use crowbar_theme::{builtin_themes, color::Rgb, wallpaper::Plain};
     use gpui::{Context, TestAppContext, Window};
+    use proptest::prelude::*;
+
+    proptest! {
+        #[test]
+        fn a_piece_shows_what_the_same_part_of_the_display_shows(
+            picture in (1_u32..6000, 1_u32..6000),
+            fit in proptest::sample::select(Fit::ALL.to_vec()),
+            across in 800_f32..5000.,
+            area in (100_f32..2000., 100_f32..2000.),
+        ) {
+            let whole = Fit::Fill.place((16., 9.), area);
+            let at = place_on_piece(picture, fit, across, whole);
+            let near = |one: f32, other: f32| (one - other).abs() <= 0.01 * one.abs().max(other.abs()).max(10.);
+            prop_assert!(near(at.x + at.width / 2., area.0 / 2.) && near(at.y + at.height / 2., area.1 / 2.));
+            let display = (across, across * 9. / 16.);
+            let there = fit.place((picture.0 as f32, picture.1 as f32), display);
+            let shown = (at.width / whole.width, at.height / whole.height);
+            prop_assert!(near(shown.0 * 1000., there.width / display.0 * 1000.), "{at:?} {there:?}");
+            prop_assert!(near(shown.1 * 1000., there.height / display.1 * 1000.), "{at:?} {there:?}");
+            if fit == Fit::Fill {
+                prop_assert!(at.width >= area.0 - 0.1 && at.height >= area.1 - 0.1);
+            }
+        }
+    }
+
+    #[test]
+    fn a_corner_of_a_piece_is_round_only_where_the_picture_reaches_it() {
+        let place = |x, y, width, height| Placement { x, y, width, height };
+        let area = (300., 400.);
+        let corners = |at| {
+            let Corners {
+                top_left,
+                top_right,
+                bottom_right,
+                bottom_left,
+            } = rounded_corners(at, area, 10.);
+            [top_left, top_right, bottom_right, bottom_left].map(f32::from)
+        };
+        assert_eq!(corners(place(-50., 0., 400., 400.)), [10.; 4]);
+        assert_eq!(corners(place(-50., 60., 400., 280.)), [0.; 4]);
+        assert_eq!(corners(place(80., -20., 140., 440.)), [0.; 4]);
+        assert_eq!(corners(place(0., 0., 200., 400.)), [10., 0., 0., 10.]);
+    }
+
+    #[test]
+    fn a_piece_of_a_gradient_starts_and_ends_between_its_colors() {
+        let ground = |top, bottom| Ground {
+            top: Rgb::from_color(top),
+            bottom: Rgb::from_color(bottom),
+        };
+        let gray = |level: f32| Rgba {
+            r: level,
+            g: level,
+            b: level,
+            a: 1.,
+        };
+        let stops = |from, to| {
+            let (from, to) = (linear_color_stop(gray(from), 0.), linear_color_stop(gray(to), 1.));
+            linear_gradient(180., from, to)
+        };
+        let fading = ground(0x00_0000, 0xff_ffff);
+        assert_eq!(part_of_ground(fading, 0.25, 0.75), stops(0.25, 0.75));
+        assert_eq!(ground_fill(fading), stops(0., 1.));
+        let solid = ground(0x12_3456, 0x12_3456);
+        assert_eq!(part_of_ground(solid, 0.25, 0.75), ground_fill(solid));
+    }
 
     #[test]
     fn a_tiny_picture_is_enlarged_without_changing_its_colors_or_shape() {
