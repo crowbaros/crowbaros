@@ -4,8 +4,8 @@ use crate::diagnostic;
 use chrono::{DateTime, Local};
 use crowbar_actions::job::{Step, StepName, StepState};
 use crowbar_actions::software::updates::{
-    FailedKind, NoSnapshot, NoSnapshotReason, NotUpdated, RestartReason, UpdateOutcome, UpdateResult, UpdateSource,
-    UpdatesFound, listed,
+    CleanedUp, FailedKind, NoSnapshot, NoSnapshotReason, NotUpdated, RestartReason, UpdateOutcome, UpdateResult,
+    UpdateSource, UpdatesFound, cleaned_words, listed,
 };
 use crowbar_actions::time_format::clock;
 use crowbar_actions::vendor_apps::VendorAppCheckStatus;
@@ -191,6 +191,23 @@ pub(super) fn not_updated_words(failed: &NotUpdated) -> (String, String, String)
         ),
     };
     (title, again, why)
+}
+
+pub(super) fn cleaned_up_words(cleaned: &CleanedUp) -> Option<(String, String)> {
+    let left = "What could not be removed is under Details.";
+    match cleaned_words(cleaned) {
+        Some(what) => {
+            let title = format!("Cleaned up {}", file_size(cleaned.bytes));
+            let what = capitalized(&what);
+            let what = if cleaned.problems.is_empty() {
+                what
+            } else {
+                format!("{what}. {left}")
+            };
+            Some((title, what))
+        }
+        None => (!cleaned.problems.is_empty()).then(|| ("Nothing was cleaned up".into(), left.into())),
+    }
 }
 
 pub(super) fn capitalized(words: &str) -> String {

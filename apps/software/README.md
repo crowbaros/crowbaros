@@ -79,6 +79,8 @@ The result puts first what needs the person:
   checked, with **Try again**. An app tried again leaves the list once it is
   updated, and the rest of the result stays.
 - Each app that still runs its old version.
+- What was cleaned up, and how much space it held. What could not be removed is
+  under **Details**, with the names of what went.
 - **Go back…**, which has the system return to the snapshot at the next restart.
 
 When no snapshot can be made, nothing is updated. The page says why and offers

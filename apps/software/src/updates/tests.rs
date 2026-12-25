@@ -5,7 +5,7 @@ use crate::workflow::tree_tests::window;
 use crowbar_actions::job::{Job, JobRequest, NewJob, PastUpdate, UpdateNotes, Writer};
 use crowbar_actions::snapshots::Snapshot;
 use crowbar_actions::software::PendingPackage;
-use crowbar_actions::software::updates::{RestartReason, UpdatedKind};
+use crowbar_actions::software::updates::{CleanedUp, RestartReason, UpdatedKind};
 use crowbar_actions::vendor_apps::{VendorAppCheckItem, VendorAppCheckStatus};
 use crowbar_ui::{assert_window_omits, assert_window_tree};
 use crowbaros_software::transactions::VendorOperation;
@@ -108,6 +108,7 @@ fn result(outcome: UpdateOutcome) -> UpdateResult {
         failed: Vec::new(),
         reopen: Vec::new(),
         restart: Vec::new(),
+        cleaned: None,
     }
 }
 
@@ -359,6 +360,7 @@ fn an_update_under_way_says_each_step_and_keeps_raw_output_private(cx: &mut Test
         },
         step(StepName::System, StepState::Waiting),
         step(StepName::Apps, StepState::Skipped),
+        step(StepName::CleanUp, StepState::Waiting),
     ];
     page.shows(JobState::Running, running);
     let tree = assert_window_tree(page.win);
@@ -368,6 +370,7 @@ fn an_update_under_way_says_each_step_and_keeps_raw_output_private(cx: &mut Test
     tree.assert_visible(Role::ProgressIndicator, "Downloading");
     tree.assert_visible(Role::Group, "Updating the system");
     tree.assert_visible(Role::Group, "Updating apps · Not needed");
+    tree.assert_visible(Role::Group, "Cleaning up");
     assert!(tree.find(Role::Button, "Cancel").is_none());
     page.set(|app, _| {
         app.log = "private-command-output".into();
@@ -394,6 +397,44 @@ fn two_parts_under_way_each_have_a_bar_of_their_own(cx: &mut TestAppContext) {
     });
     assert_ne!(bars[0].0, bars[1].0);
     assert!(bars[0].1 < bars[1].1, "{bars:?}");
+}
+
+#[gpui::test]
+fn a_result_says_what_was_cleaned_up_and_points_to_what_was_not(cx: &mut TestAppContext) {
+    let mut page = Screen::open(cx);
+    let mut cleaned = CleanedUp {
+        kernels: vec!["6.18.60_1".into()],
+        packages: vec!["libmid".into(), "orphan".into()],
+        downloads: 28,
+        bytes: 1_100_000_000,
+        problems: Vec::new(),
+    };
+    let said = [
+        "Cleaned up 1.1 GB · An old kernel, 2 packages nothing used and old downloads",
+        "Cleaned up 1.1 GB · An old kernel, 2 packages nothing used and old downloads. What could not be removed is under Details.",
+        "Nothing was cleaned up · What could not be removed is under Details.",
+    ];
+    for words in said {
+        let mut done = result(UpdateOutcome::Updated);
+        done.cleaned = Some(cleaned.clone());
+        page.shows(JobState::Finished, job(Some(done)));
+        assert_window_tree(page.win).assert_visible(Role::Group, words);
+        if cleaned.problems.is_empty() {
+            cleaned
+                .problems
+                .push("/usr/bin/xbps-remove private-command-output".into());
+        } else {
+            cleaned = CleanedUp {
+                problems: cleaned.problems,
+                ..CleanedUp::default()
+            };
+        }
+    }
+    assert_window_omits(page.win, "private-command-output");
+    let mut done = result(UpdateOutcome::Updated);
+    done.cleaned = Some(CleanedUp::default());
+    page.shows(JobState::Finished, job(Some(done)));
+    assert_window_omits(page.win, "cleaned up");
 }
 
 #[gpui::test]

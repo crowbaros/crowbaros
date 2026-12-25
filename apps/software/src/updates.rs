@@ -23,8 +23,8 @@ use gpui::{
 };
 use std::time::Duration;
 use words::{
-    APPS_ALONE, SNAPSHOT_FIRST, capitalized, day_and_time, from_to, how_far, no_snapshot_words, not_looked_up,
-    not_updated_words, restart_words, result_words, shown_log, snapshot_words, step_words,
+    APPS_ALONE, SNAPSHOT_FIRST, capitalized, cleaned_up_words, day_and_time, from_to, how_far, no_snapshot_words,
+    not_looked_up, not_updated_words, restart_words, result_words, shown_log, snapshot_words, step_words,
 };
 
 const LOG_EVERY: Duration = Duration::from_millis(500);
@@ -848,6 +848,9 @@ impl Updates {
                 "Close it and open it again to use the new one.".into(),
                 None,
             ));
+        }
+        if let Some((title, what)) = result.cleaned.as_ref().and_then(cleaned_up_words) {
+            rows = rows.child(self.row("cleaned-up".into(), title, what, None));
         }
         if let Some(row) = self.way_back("Something not right?", w, cx) {
             rows = rows.child(row);
