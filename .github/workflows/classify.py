@@ -165,6 +165,7 @@ SCRIPT_TEST_SOURCES = {
     b"libs/crowbar-actions/src/apps/output.rs",
     b"libs/crowbar-actions/src/idle_art.rs",
     b"libs/crowbar-actions/src/idle_art/edition.rs",
+    b"libs/crowbar-actions/src/vendor_apps/catalog/void_apps.rs",
     b"libs/crowbar-actions/src/windows/door.rs",
     b"libs/crowbar-ipc/src/cgroup.rs",
     b"libs/crowbar-ipc/src/root_helper.rs",

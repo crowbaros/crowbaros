@@ -418,6 +418,9 @@ fn run(raw_args: &[String]) -> Result<(String, bool), (ActionError, bool)> {
         refused(e)
     })?;
     if json_requested {
+        if id == ActionId::SoftwareSearch {
+            return Ok((output.to_string(), true));
+        }
         let mut encoded = serde_json::to_string_pretty(&output)
             .map_err(|e| (ActionError::internal(e.to_string()), json_requested))?;
         if encoded.len() >= 256 * 1024

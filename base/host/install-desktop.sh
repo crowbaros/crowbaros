@@ -1,8 +1,9 @@
 #!/bin/sh
 # SPDX-License-Identifier: MIT
 # Install CrowbarOS desktop assets, service definitions, system hooks, skills,
-# spelling dictionaries, and bundled OpenCode into a target root ($1, "/" for
-# the live system) for both Base image assembly and live-apply.
+# spelling dictionaries, names of Void's apps, and bundled OpenCode into a
+# target root ($1, "/" for the live system) for both Base image assembly and
+# live-apply.
 set -eu
 
 if [ "$#" -lt 2 ]; then
@@ -239,6 +240,18 @@ install_spelling() {
   sh "$REPO_ROOT/base/host/install-spelling.sh" "$ROOT_ARG"
 }
 
+install_void_apps() {
+  folder="$R/usr/share/crowbaros/void-apps"
+  rm -rf "$folder.new"
+  install -d -m 755 "$folder.new"
+  for part in README apps.json SOURCES.tsv icons licenses; do
+    cp -R "$VOID_APPS/$part" "$folder.new/"
+  done
+  chmod -R u=rwX,go=rX "$folder.new"
+  rm -rf "$folder"
+  mv "$folder.new" "$folder"
+}
+
 install_opencode() {
   install_bin 755 "$OPENCODE" "$R/usr/local/bin/opencode"
   install -D -m 644 "$OPENCODE_LICENSE" "$R/usr/share/licenses/opencode/LICENSE"
@@ -252,6 +265,7 @@ for mode in "$@"; do
       install_assets
       install_skills
       install_spelling
+      install_void_apps
       install_opencode
       ;;
     system) install_system ;;
@@ -260,6 +274,7 @@ for mode in "$@"; do
     assets) install_assets ;;
     skills) install_skills ;;
     spelling) install_spelling ;;
+    void-apps) install_void_apps ;;
     opencode) install_opencode ;;
     *)
       echo "unknown install mode: $mode" >&2

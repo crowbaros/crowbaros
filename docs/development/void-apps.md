@@ -6,7 +6,7 @@ categories a person knows an app by are inside the package. The
 every package that has a launcher entry and publishes one archive. It runs
 each week and by hand, never on a pull request, and is not part of
 `CI passed`. [`void_apps.py`](../../.github/workflows/void_apps.py) does the
-work. Base does not ship the archive yet.
+work. Base ships [the archive it pins](#in-base).
 
 ## What a run does
 
@@ -87,6 +87,28 @@ the day this was measured.
 | `build.json` | Each package that was read, and the others its apps came from, so the next run knows what changed |
 
 It is compressed with xz, which the Python on every build machine can unpack.
+
+## In Base
+
+[`base/config.json`](../../base/config.json) pins one archive by its SHA-256
+(`void_apps_url`, `void_apps_sha256`). The image has it in
+`/usr/share/crowbaros/void-apps/`, all but `build.json`, which only the next run
+needs. That is 12 MB in 1,690 files, and a 9 MB download for the build. A live
+apply of the `void-apps` layer replaces the folder whole. No program on the
+machine fetches a newer archive.
+
+`crowbar_actions::vendor_apps::catalog::void_apps` reads `apps.json`, and
+`software search` and `software show` take
+[the names, lines, categories and icon paths](../../libs/crowbar-actions/README.md#searching-and-showing-packages)
+from it. A file that is missing, larger than 1 MiB, broken or of another
+`schema` gives no names, and packages then show as Void's index has them. So
+does a package that came to Void after the archive was made. A row with a bad
+name, line, launcher entry or package is passed over. Nothing opens an icon
+here: who draws one gets its path.
+
+A package may hold several apps. It is known by the one whose name or launcher
+entry is the package's own, then by one whose name begins the package's, as
+Emacs does for `emacs-gtk3`, then by the one with the shortest name.
 
 ## Licences
 

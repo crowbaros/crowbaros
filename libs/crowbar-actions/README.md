@@ -174,12 +174,13 @@ conventions:
        Void's repositories for packages matching a name or description as the
        person with no root and no ask (`crowbar software search <query> [--limit <1..500>]`),
        returning each match's version, description, and installed version if
-       installed.
+       installed, with the name and icon of the app in it. An app's name finds
+       its package too.
      - `software show` (`mutates: false`, `needs_root: false`) — shows one Void
        package's repository version, description, installed and download sizes,
        license, homepage, repository, architecture, and whether and what
-       version is installed, as the person with no root and no ask
-       (`crowbar software show <package>`).
+       version is installed, with the apps in it, as the person with no root
+       and no ask (`crowbar software show <package>`).
      - `software install` (`mutates: true`, `needs_root: true`) — installs one
        or more Void packages through Base's root helper behind Fulcrum's ask
        (`crowbar software install <pkg>... [--sync true|false]`), marks them as
@@ -1465,12 +1466,24 @@ of the caller as the person, with no root and no ask:
   versions still report `installed: true` and `installed_version` (only
   XBPS's `installed` / `ii` state counts as installed, never `half-removed`,
   `unpacked`, `broken`, or `not-installed`). Through `crowbar` and `--json` /
-  Lever, `limit` defaults to `200` and accepts `1..=500` (so broad queries stay
-  well below Lever's 256 KiB output limit), while Packages passes `limit: None`
+  Lever, `limit` defaults to `100` and accepts `1..=500`, while Packages passes `limit: None`
   in-process to browse all matches. Queries over 256 characters, queries
   containing control characters, or `limit: 0` fail `invalid-input` (exit `2`)
   before invoking `xbps-query`; a search with no matches succeeds with
   `packages: []` and `total: 0`.
+- Both take the names, lines, categories and icon paths of the apps in a
+  package from [the file Base ships](../../docs/development/void-apps.md#in-base).
+  A match of `software search` has `app`, the one the package is known by, and
+  `other_apps`, the names of the rest. Both are left out where there are none.
+  `software show` has all of them in `apps`, the one it is known by first. A
+  package with an app whose name holds the query is a match as well. When XBPS
+  did not find such a package itself, it is asked once more, for every package.
+  The package or app of the very name asked for comes first, then those found by
+  an app's name, so that a limit keeps them.
+- The JSON of `software search` has no white space. A broad query then
+  takes about 37 KB for 100 matches, and the 100 largest matches there can be
+  take 46 KB. A harness cuts the middle out of a result of about 53 KB. The 500
+  largest take 205 KB, below Lever's limit of 256 KiB.
 - `software show` queries the repository record (`-R` / `-MR`) and looks up
   the canonical `pkgname` in the local database (`xbps-query -- <pkgname>`),
   falling back to the local database alone if a package is only installed

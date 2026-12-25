@@ -636,6 +636,7 @@ class BuildFixture(unittest.TestCase):
                      ('BUILD_ROOT', self.work / 'buildroot'), ('KEY', self.work / 'id_ed25519'),
                      ('preflight', lambda **kw: None), ('opencode', lambda: Path('/opencode')),
                      ('opencode_license', lambda: Path('/opencode-license')),
+                     ('void_apps', lambda: Path('/void-apps')),
                      ('spelling_files', lambda: dict(SPELLING_AFF='/rules', SPELLING_DIC='/words',
                                                      SPELLING_NOTICE='/notice')),
                      ('rust_toolchain', lambda: Path('/rust')),
@@ -1042,6 +1043,7 @@ class Desktop(BuildFixture):
         for env in (person, lab):
             self.assertEqual((env['SPELLING_AFF'], env['SPELLING_DIC'], env['SPELLING_NOTICE']),
                              ('/rules', '/words', '/notice'))
+            self.assertEqual(env['VOID_APPS'], '/void-apps')
         self.assertIn('sh "$REPO_ROOT/base/host/install-spelling.sh" "$ROOT_ARG"',
                       image_install_scripts())
 
@@ -5109,6 +5111,14 @@ class VendorAppsChecks(unittest.TestCase):
                           script)
         self.assertIn('install -m 644 "$REPO_ROOT/libs/crowbar-actions/recipes/ICONS.md" "$R/usr/share/crowbaros/recipes/"',
                       script)
+
+    def test_the_names_of_voids_apps_are_the_pinned_ones(self):
+        with patch.object(rootfs, 'pinned', return_value=Path('/unpacked')) as pinned:
+            self.assertEqual(image.void_apps(), Path('/unpacked'))
+        url, digest = rootfs.CFG['void_apps_url'], rootfs.CFG['void_apps_sha256']
+        pinned.assert_called_once_with('void-apps', url, digest, 'apps.json')
+        self.assertRegex(url, r'^https://github\.com/crowbaros/crowbaros/releases/download/void-apps-[\d-]+/void-apps\.tar\.xz$')
+        self.assertRegex(digest, r'^[0-9a-f]{64}$')
 
     def test_the_check_runs_as_the_person_and_the_root_check_as_root(self):
         command, _, as_person = self.checks[self.NAME]

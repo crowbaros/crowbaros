@@ -26,7 +26,7 @@ class SharedInstallDesktop(unittest.TestCase):
 
     def test_image_sh_calls_install_desktop_for_every_shared_mode(self):
         image_sh = (rootfs.HERE / "host/image.sh").read_text(encoding="utf-8")
-        for mode in ("system", "services", "spelling", "skills", "assets"):
+        for mode in ("system", "services", "spelling void-apps", "skills", "assets"):
             self.assertIn(f'sh "$REPO_ROOT/base/host/install-desktop.sh" "$R" {mode}', image_sh)
         self.assertIn('sh "$REPO_ROOT/base/host/install-desktop.sh" "$R" helpers opencode', image_sh)
         self.assertLess(
@@ -95,6 +95,34 @@ class SharedInstallDesktop(unittest.TestCase):
                 (stage / "home/person/.agents/skills/crowbaros").readlink(),
                 Path("/usr/share/crowbaros/skills/crowbaros"),
             )
+
+    def test_the_names_of_void_s_apps_replace_the_last_ones_whole_with_their_licences(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            names, stage = Path(tmp) / "names", Path(tmp) / "root"
+            for part in ("icons/krita.png", "licenses/krita/COPYING", "README", "SOURCES.tsv", "apps.json", "build.json"):
+                (names / part).parent.mkdir(parents=True, exist_ok=True)
+                (names / part).write_text(part, encoding="utf-8")
+            (names / "icons").chmod(0o700)
+            (names / "apps.json").chmod(0o600)
+            shipped = stage / "usr/share/crowbaros/void-apps"
+            (shipped / "icons").mkdir(parents=True)
+            (shipped / "icons/gone.png").touch()
+            Path(f"{shipped}.new").mkdir()
+            Path(f"{shipped}.new/half").touch()
+            subprocess.run(
+                ["sh", str(rootfs.HERE / "host/install-desktop.sh"), str(stage), "void-apps"],
+                env=dict(os.environ, VOID_APPS=str(names)),
+                check=True,
+            )
+            self.assertEqual(
+                {str(path.relative_to(shipped)) for path in shipped.rglob("*") if path.is_file()},
+                {"icons/krita.png", "licenses/krita/COPYING", "README", "SOURCES.tsv", "apps.json"},
+            )
+            self.assertEqual([path.name for path in shipped.parent.iterdir()], ["void-apps"])
+            for path in (shipped, *shipped.rglob("*")):
+                self.assertEqual(path.stat().st_mode & 0o777, 0o755 if path.is_dir() else 0o644, path)
+        reader = (rootfs.ROOT / "libs/crowbar-actions/src/vendor_apps/catalog/void_apps.rs").read_text(encoding="utf-8")
+        self.assertIn('pub const VOID_APPS: &str = "/usr/share/crowbaros/void-apps";', reader)
 
 
 class SystemServices(unittest.TestCase):
@@ -312,7 +340,7 @@ class TargetResolutionAndClassification(unittest.TestCase):
         self.assertEqual(progs, {})
         self.assertEqual(
             set(layers),
-            {"services", "system", "skills", "assets", "packages", "opencode", "spelling"},
+            {"services", "system", "skills", "assets", "packages", "opencode", "spelling", "void-apps"},
         )
 
     def test_a_change_of_base_s_packages_brings_the_list_of_them_too(self):

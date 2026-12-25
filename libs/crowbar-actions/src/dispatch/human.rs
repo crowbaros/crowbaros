@@ -1405,7 +1405,14 @@ fn format_software_search(res: &SoftwareSearchResult) -> String {
                 Some(v) => format!("installed {}", printable(v)),
                 None => "available".to_string(),
             };
-            [id, state, printable(&hit.description)]
+            let apps = hit.app.iter().map(|app| &app.name).chain(&hit.other_apps);
+            let apps: Vec<String> = apps.map(|name| printable(name)).collect();
+            let known_as = if apps.is_empty() {
+                String::new()
+            } else {
+                format!(" · {}", apps.join(", "))
+            };
+            [id, state, printable(&hit.description) + &known_as]
         })
         .collect();
     let id_w = rows.iter().map(|r| r[0].chars().count()).max().unwrap_or(0);
@@ -1445,6 +1452,22 @@ fn format_software_show(pkg: &SoftwarePackage) -> String {
         if let Some(val) = value {
             lines.push(format!("{label}: {}", printable(val)));
         }
+    }
+    for app in &pkg.apps {
+        let icon = app.icon.as_ref().map(|icon| icon.display().to_string());
+        let parts = [
+            Some(app.name.clone()),
+            Some(app.line.clone()),
+            Some(app.categories.join(", ")),
+            icon,
+        ];
+        let said: Vec<String> = parts
+            .iter()
+            .flatten()
+            .filter(|part| !part.is_empty())
+            .map(|part| printable(part))
+            .collect();
+        lines.push(format!("app: {}", said.join(" · ")));
     }
     lines.join("\n")
 }

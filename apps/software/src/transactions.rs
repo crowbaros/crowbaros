@@ -375,7 +375,7 @@ esac
         assert_eq!(rows.len(), 3);
         assert_eq!(rows[0].name, "a-lib");
         assert_eq!(rows[0].installed_version.as_deref(), Some("1_1"));
-        assert_eq!(rows[1].description, "Tool");
+        assert_eq!(rows[2].description, "Tool");
 
         assert!(search_with(&script, "nothing").unwrap().is_empty());
 
@@ -384,7 +384,7 @@ esac
         assert_eq!(pkg.installed_version.as_deref(), Some("1_1"));
         assert_eq!(format_details(&pkg), "Installed size 200KB   ·   License MIT");
 
-        let newer = details_with(&script, &rows[2]).unwrap();
+        let newer = details_with(&script, &rows[1]).unwrap();
         assert_eq!(newer.version, "3_1");
         assert_eq!(newer.description, "New library");
         assert_eq!(newer.installed_version.as_deref(), Some("1_1"));
@@ -413,6 +413,8 @@ esac
             description: String::new(),
             installed: false,
             installed_version: None,
+            app: None,
+            other_apps: Vec::new(),
         };
         assert!(details_with(&script, &missing_hit).is_err());
 
@@ -428,6 +430,7 @@ esac
             homepage: None,
             repository: None,
             architecture: None,
+            apps: Vec::new(),
         };
         assert_eq!(
             format_details(&missing_meta),

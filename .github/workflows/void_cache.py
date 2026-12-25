@@ -25,7 +25,7 @@ def prepare(lab, cache, staging):
             signature = archive.with_suffix('.xbps.sig2')
             if signature.exists():
                 downloads.append(signature)
-    for tool in ('rust', 'opencode', 'xbps_static'):
+    for tool in ('rust', 'opencode', 'xbps_static', 'void_apps'):
         name = config[tool + '_url'].rsplit('/', 1)[1]
         archive = cache / f'{config[tool + "_sha256"]}-{name}'
         if archive.is_file():

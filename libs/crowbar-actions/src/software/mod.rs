@@ -29,6 +29,7 @@ pub use xbps::{
 
 use crate::error::ActionError;
 use crate::settings_store::deserialize_some;
+use crate::vendor_apps::catalog::void_apps::PackagedApp;
 pub use crowbar_ipc::root_helper::SoftwareResult;
 use crowbar_ipc::root_helper::{MAX_PACKAGES_PER_ACT, is_valid_xbps_package_name};
 use serde::{Deserialize, Serialize};
@@ -44,8 +45,9 @@ pub const DEFAULT_XBPS_QUERY: &str = "/usr/bin/xbps-query";
 pub const ENV_XBPS_QUERY: &str = "CROWBAR_XBPS_QUERY";
 
 /// Default search result cap applied by `crowbar software search` so broad
-/// queries stay comfortably below Lever's 256 KiB output limit.
-pub const DEFAULT_SEARCH_LIMIT: usize = 200;
+/// queries reach the Agent whole: a harness cuts the middle out of a tool's
+/// result of about 53 KB.
+pub const DEFAULT_SEARCH_LIMIT: usize = 100;
 
 /// Maximum explicit `limit` accepted by `crowbar software search`.
 pub const MAX_SEARCH_LIMIT: usize = 500;
@@ -94,6 +96,13 @@ pub struct SoftwareSearchHit {
     pub description: String,
     pub installed: bool,
     pub installed_version: Option<String>,
+    /// The app a person knows the package by. None for a package with no
+    /// launcher entry, or one newer than the names Base ships.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<Box<PackagedApp>>,
+    /// The names of the other apps in the package.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub other_apps: Vec<String>,
 }
 
 /// Result returned by `software search`.
@@ -121,6 +130,9 @@ pub struct SoftwarePackage {
     pub homepage: Option<String>,
     pub repository: Option<String>,
     pub architecture: Option<String>,
+    /// The apps in it, the one a person knows the package by first.
+    #[serde(default)]
+    pub apps: Vec<PackagedApp>,
 }
 
 /// Arguments for `software install`.

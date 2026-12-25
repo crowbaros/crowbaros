@@ -6,6 +6,7 @@ use super::{
 use crate::error::ActionError;
 use crate::root_helper;
 use crate::vendor_apps::VendorAppsPort;
+use crate::vendor_apps::catalog::void_apps::{self, VoidApps};
 use crowbar_ipc::package_use::{PackageFiles, read_packages};
 use crowbar_ipc::root_helper::{OutputStream, RootAct, is_valid_xbps_package_name};
 use std::collections::{BTreeMap, HashMap};
@@ -224,6 +225,8 @@ pub fn parse_search(text: &str, installed: &HashMap<String, String>) -> Result<V
             description: desc.trim().to_owned(),
             installed: installed_version.is_some(),
             installed_version,
+            app: None,
+            other_apps: Vec::new(),
         });
     }
     Ok(hits)
@@ -295,6 +298,7 @@ fn parse_show_record(text: &str) -> Result<(SoftwarePackage, Option<String>), Ac
             homepage,
             repository,
             architecture,
+            apps: Vec::new(),
         },
         state,
     ))
@@ -315,13 +319,25 @@ pub fn validate_search_limit(limit: usize) -> Result<usize, ActionError> {
     Ok(limit)
 }
 
-/// Searches Void repositories as the person (no root, no ask).
+/// Searches Void repositories as the person (no root, no ask), by name and
+/// description as XBPS does and by the names of the apps in the packages. The
+/// package or app of that very name comes first, then those found by an app's
+/// name.
 pub fn search(query: &str, limit: Option<usize>) -> Result<SoftwareSearchResult, ActionError> {
     search_with(&xbps_query_path(), query, limit)
 }
 
 /// Same as [`search`] targeting an explicit `xbps-query` binary path.
 pub fn search_with(xbps_query: &Path, query: &str, limit: Option<usize>) -> Result<SoftwareSearchResult, ActionError> {
+    search_among(xbps_query, &void_apps::shipped(), query, limit)
+}
+
+pub(super) fn search_among(
+    xbps_query: &Path,
+    void_apps: &VoidApps,
+    query: &str,
+    limit: Option<usize>,
+) -> Result<SoftwareSearchResult, ActionError> {
     if query.chars().count() > MAX_QUERY_CHARS {
         return Err(ActionError::invalid_input(format!(
             "Search query exceeds {MAX_QUERY_CHARS} characters."
@@ -337,17 +353,26 @@ pub fn search_with(xbps_query: &Path, query: &str, limit: Option<usize>) -> Resu
     }
 
     let mode = if needs_index_with(xbps_query)? { "-MRs" } else { "-Rs" };
-    let search_text = run_xbps_ok(xbps_query, &[mode, "--", query])?;
-    let has_rows = search_text.lines().any(|line| {
-        let trimmed = line.trim();
-        !trimmed.is_empty() && !trimmed.starts_with("[*] Updating repository ")
+    let installed = parse_installed(&run_xbps_ok(xbps_query, &["-l"])?)?;
+    let ask = |query: &str| parse_search(&run_xbps_ok(xbps_query, &[mode, "--", query])?, &installed);
+    let mut hits = ask(query)?;
+    let named = void_apps.named(query);
+    let mut unseen = named.clone();
+    for hit in &hits {
+        unseen.remove(hit.name.as_str());
+    }
+    if !unseen.is_empty() {
+        let every = ask("")?;
+        hits.extend(every.into_iter().filter(|hit| unseen.contains(hit.name.as_str())));
+    }
+    let asked_for = query.trim().to_lowercase();
+    hits.sort_by_cached_key(|hit| {
+        let apps = void_apps.of(&hit.name).iter().map(|app| app.name.as_str());
+        let is_it = apps
+            .chain([hit.name.as_str()])
+            .any(|name| name.to_lowercase() == asked_for);
+        (!is_it, !named.contains(hit.name.as_str()))
     });
-    let installed = if has_rows {
-        parse_installed(&run_xbps_ok(xbps_query, &["-l"])?)?
-    } else {
-        HashMap::new()
-    };
-    let mut hits = parse_search(&search_text, &installed)?;
     let total = hits.len();
     if let Some(max) = limit
         && hits.len() > max
@@ -355,6 +380,12 @@ pub fn search_with(xbps_query: &Path, query: &str, limit: Option<usize>) -> Resu
         hits.truncate(max);
     }
     let truncated = total > hits.len();
+    for hit in &mut hits {
+        if let Some((app, others)) = void_apps.of(&hit.name).split_first() {
+            hit.app = Some(Box::new(app.clone()));
+            hit.other_apps = others.iter().map(|app| app.name.clone()).collect();
+        }
+    }
     Ok(SoftwareSearchResult {
         query: query.to_owned(),
         packages: hits,
@@ -371,6 +402,12 @@ pub fn show(package: &str) -> Result<SoftwarePackage, ActionError> {
 
 /// Same as [`show`] targeting an explicit `xbps-query` binary path.
 pub fn show_with(xbps_query: &Path, package: &str) -> Result<SoftwarePackage, ActionError> {
+    let mut found = look_up(xbps_query, package)?;
+    found.apps = void_apps::shipped().of(&found.name).to_vec();
+    Ok(found)
+}
+
+fn look_up(xbps_query: &Path, package: &str) -> Result<SoftwarePackage, ActionError> {
     if !is_valid_xbps_package_selector(package) {
         return Err(ActionError::invalid_input(format!(
             "Invalid XBPS package name '{package}'."
