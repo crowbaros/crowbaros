@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use super::{Context, Other, label, other_apps, removal_now};
 use crate::store::Record;
-use crate::{leftovers, trash};
+use crate::{journal, leftovers, trash};
 use crowbar_actions::error::ActionError;
 use crowbar_actions::vendor_apps::catalog::INSTALL_RECORD;
 use crowbar_actions::vendor_apps::recipe::{Removal, check_creates, check_keeps, check_work};
@@ -83,12 +83,7 @@ pub(super) struct ForTheTrash {
 }
 
 pub(super) fn for_the_trash(cx: &Context, name: &str, record: &Record) -> Result<ForTheTrash, ActionError> {
-    let unknown = |e: String| {
-        ActionError::corrupt_state(format!(
-            "{}, so nothing goes to the Trash: {e}",
-            whose_is_unknown(&label(cx, name))
-        ))
-    };
+    let unknown = |e: String| nothing_goes(cx, name, &e);
     let removal = removal_of(cx, name, record).map_err(unknown)?;
     let others = if removal.keeps.is_empty() {
         OthersPaths::default()
@@ -107,6 +102,21 @@ pub(super) fn for_the_trash(cx: &Context, name: &str, record: &Record) -> Result
         paths,
         trash,
     })
+}
+
+pub(super) fn for_the_trash_alone(cx: &Context, name: &str, record: &Record) -> Result<ForTheTrash, ActionError> {
+    let to_trash = for_the_trash(cx, name, record)?;
+    if !to_trash.paths.is_empty() {
+        journal::refuse_while_any_kept(&cx.home).map_err(|e| nothing_goes(cx, name, &e))?;
+    }
+    Ok(to_trash)
+}
+
+fn nothing_goes(cx: &Context, name: &str, why: &str) -> ActionError {
+    ActionError::corrupt_state(format!(
+        "{}, so nothing goes to the Trash: {why}",
+        whose_is_unknown(&label(cx, name))
+    ))
 }
 
 pub(super) fn whose_is_unknown(app: &str) -> String {

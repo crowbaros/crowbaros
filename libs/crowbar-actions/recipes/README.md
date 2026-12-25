@@ -362,7 +362,8 @@ runs. The record says what the app keeps only where there is no recipe. A recipe
 that is there and cannot be read may say otherwise than the record, so then
 nothing of the app goes to the Trash, no command to delete it is given and
 no Void package goes. Removing the app without `--trash` still works, from the
-record.
+record. The same holds while another app that was cut short in an install cannot
+be put back: what it keeps is not known.
 
 | Recipe | `remove.work` | What is there |
 | --- | --- | --- |

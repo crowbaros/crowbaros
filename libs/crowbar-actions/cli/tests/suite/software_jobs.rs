@@ -1138,11 +1138,7 @@ fn a_removal_takes_no_package_while_another_app_cannot_be_put_back() {
         finish(&machine, start(&machine, &install(&machine, "second"))).outcome,
         AppOutcome::Done
     );
-    let apps = home(&machine, ".local/share/crowbaros/apps");
-    fs::rename(apps.join("second"), apps.join(".backup-second")).unwrap();
-    let journal = r#"{"id":"2","entries":[{"path":".local/bin/in-the-way","had":false}]}"#;
-    fs::write(apps.join(".journal-second.json"), journal).unwrap();
-    fs::create_dir_all(home(&machine, ".local/bin/in-the-way")).unwrap();
+    cannot_be_put_back(&machine, "second");
 
     answer.send(done()).unwrap();
     let removed = machine.run(&["vendor-apps", "remove", "first"]);
@@ -1153,6 +1149,41 @@ fn a_removal_takes_no_package_while_another_app_cannot_be_put_back() {
         "{said}"
     );
     assert!(asked.try_recv().is_err());
+}
+
+fn cannot_be_put_back(machine: &Machine, app: &str) {
+    let apps = home(machine, ".local/share/crowbaros/apps");
+    fs::rename(apps.join(app), apps.join(format!(".backup-{app}"))).unwrap();
+    let journal = r#"{"id":"2","entries":[{"path":".local/bin/in-the-way","had":false}]}"#;
+    fs::write(apps.join(format!(".journal-{app}.json")), journal).unwrap();
+    fs::create_dir_all(home(machine, ".local/bin/in-the-way")).unwrap();
+}
+
+#[test]
+fn a_removal_leaves_what_an_app_that_cannot_be_put_back_may_keep_too() {
+    let machine = Machine::new();
+    for app in ["first", "second"] {
+        machine.recipe(app, "\n[remove]\nkeeps = [\".shared\"]\n");
+        machine.publish(app, "1.0");
+        assert!(machine.run(&["vendor-apps", "install", app]).status.success());
+    }
+    fs::create_dir_all(home(&machine, ".shared")).unwrap();
+    fs::write(home(&machine, ".shared/file"), "12345").unwrap();
+    cannot_be_put_back(&machine, "second");
+
+    let refused = machine.run(&["vendor-apps", "remove", "first", "--trash"]);
+    let said = String::from_utf8_lossy(&refused.stderr);
+    assert!(!refused.status.success());
+    assert!(
+        said.contains("so nothing goes to the Trash: second: what its last install changed"),
+        "{said}"
+    );
+    assert!(home(&machine, ".local/bin/first").exists());
+
+    let removed = machine.json(&["vendor-apps", "remove", "first", "--json"]);
+    let why = removed["kept_error"].as_str().unwrap();
+    assert!(why.contains("second: what its last install changed"), "{why}");
+    assert!(home(&machine, ".shared/file").exists());
 }
 
 const KEEPS: &str = "\n[remove]\nkeeps = [\".config/tool\", \".local/state/tool\", \".tool/settings\"]\n\
