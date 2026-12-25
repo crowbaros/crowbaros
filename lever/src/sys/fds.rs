@@ -1,8 +1,9 @@
 //! Non-blocking pipes, wake self-pipes, polling, descriptor mode helpers, random IDs, and lexical/date utilities.
 
+use rustix::event::{PollFd, PollFlags, Timespec};
 use rustix::pipe::{PipeFlags, pipe_with};
 use std::io;
-use std::os::fd::{AsRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsFd, AsRawFd, OwnedFd, RawFd};
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -88,6 +89,12 @@ pub fn poll(fds: &mut [libc::pollfd], timeout_ms: libc::c_int) -> io::Result<usi
         return Err(err);
     }
     Ok(rc as usize)
+}
+
+pub(crate) fn ready_now(fd: &impl AsFd, flags: PollFlags) -> rustix::io::Result<PollFlags> {
+    let mut fds = [PollFd::new(fd, flags)];
+    rustix::io::retry_on_intr(|| rustix::event::poll(&mut fds, Some(&Timespec::default())))?;
+    Ok(fds[0].revents())
 }
 
 /// Marks a file descriptor non-blocking.
