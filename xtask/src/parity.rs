@@ -1137,6 +1137,7 @@ const COVERED_SURFACES: &[ParityRule] = &[
             "ThemePreview",
             "ThemeCancel",
             "ThemeApply",
+            "ThemeMarketplace",
         ],
         required_calls: &[
             (

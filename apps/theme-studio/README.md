@@ -194,13 +194,80 @@ These are in the menu at the right end of the bar. Each asks first, with
 
 ## Import
 
-Choose **Import** (Ctrl+P), then **File** or **GitHub**. The theme opens as a
-new, unsaved one with its colors, credits and any pictures. **What was
-imported** lists the source, the roles Theme Studio had to infer and what it
-left out. Your desktop and the original files stay as they are.
+Choose **Import** (Ctrl+P), then where the theme comes from.
 
-A file that cannot be read leaves your work open and says what is wrong.
+| Tab | Takes | The theme |
+| --- | --- | --- |
+| **File** | A file on this computer | Opens as a new one. Nothing is saved until you choose **Save** |
+| **Link** | A page of the Omarchy Marketplace, the name of a theme there or a GitHub repository | Goes into your library and opens |
+| **Marketplace** | A click on one of the community's Omarchy themes | Goes into your library and opens |
+
+**What was imported** lists the source and credits, the roles Theme Studio had
+to infer and what it left out. Your desktop and the original files stay as they
+are until you choose **Apply**. If the theme's colors are hard to read, the
+[preview](#preview) says so and offers **Repair**.
+
+A file or link that cannot be read leaves your work open and says what is wrong.
 Check that you have permission before you share imported colors.
+
+### Browse the Omarchy Marketplace
+
+![The marketplace, with a card for each theme](docs/assets/marketplace.webp)
+
+**Marketplace** shows the themes of [themes.omarchy.org](https://themes.omarchy.org),
+featured ones first, then the ones with the most stars. Search by name, author
+or tag (Ctrl+F), or choose **All**, **Dark** or **Light**. A card is drawn from
+the theme's own colors until its picture is there. The arrow keys, Page Up, Page
+Down, Home and End move among the cards. Escape clears the search, then leaves.
+
+Click a card or press Enter to import it. The bar below shows how much has come,
+and **Cancel** or Escape stops it and leaves nothing behind. If the theme was in
+your library by then, Theme Studio says so and it stays there. A check marks a
+theme that is in your library already, and clicking that one opens it. If you
+have another theme of the same name, the new one gets a number.
+
+- The theme comes at the version the marketplace has checked by now, which may be
+  newer than the list on your screen. If it comes from another repository than
+  the card says, nothing is imported. Theme Studio reads the list again and shows
+  you the theme as it is now.
+- Up to 16 wallpapers come along. If they take more than 25 MB together, only
+  the colors come at first. **Download** under [Wallpapers](#wallpapers) gets
+  the pictures, while you keep working. The offer stays with the theme, also
+  after you close the window, until you save the theme with one of these
+  wallpapers, downloaded or added by hand, or delete it.
+- Video wallpapers are left out, and so are links, damaged pictures and ones that
+  are too large. **What was imported** counts them.
+- The credits name the repository, the version, the license and the author. They
+  say **See LICENSE** or name another place if the license is no short name, and
+  **No license** if there is none. [Export](#export-a-theme) says so too.
+
+If the list cannot be renewed, the one from before stays, with its age and the
+reason. **Try again** is there when that can help.
+
+When you come back to **Import**, the tab, your search and your place are as you
+left them.
+
+#### What leaves this computer
+
+Nothing does until you open **Marketplace**, import a link or run
+`crowbar theme marketplace`. Then these are
+asked, over HTTPS, without a cookie, an account or anything that names you or
+this computer. Each sees your network's address, as any website does.
+
+| Who | When | What for |
+| --- | --- | --- |
+| `cdn.themes.omarchy.org` | You open **Marketplace** or run `crowbar theme marketplace`, at most once an hour | The list of themes, or whether it changed |
+| `cdn.themes.omarchy.org` | A card comes into view | Its picture, once. If the site is away it is asked again now and then while you look at the card |
+| `cdn.themes.omarchy.org` | You choose **Try again**, or a card is no longer what the marketplace has | The list |
+| `cdn.themes.omarchy.org` | You import a theme by a name that is not its address there | The list, at most once an hour |
+| `cdn.themes.omarchy.org` | You import a theme from its card, page or name | Where it is kept, the version that was checked and its license |
+| `api.github.com`, `raw.githubusercontent.com` | You import any theme that is not a file | The colors, the license and the wallpapers. GitHub is told that CrowbarOS asks |
+
+CrowbarOS does not count or report what you look at or import. The list and up
+to 64 MiB of pictures stay in `~/.cache/crowbaros/omarchy-marketplace`, so the
+tab opens at once and also works offline. It then says how old the list is. You
+can delete that folder at any time. Themes then no longer offer the wallpapers
+that stayed on GitHub.
 
 ### Import a Base16 scheme
 
@@ -235,9 +302,15 @@ Use each index from 0 to 255 at most once. For example,
 
 - For a local theme, choose its `colors.toml`. Theme Studio also takes up to
   16 pictures from the `backgrounds` folder beside it.
-- For a theme on GitHub, paste its public address, such as
+- For a link, choose **Link** and paste the theme's page, such as
+  `themes.omarchy.org/themes/coffee-day`, or a public repository, such as
   `https://github.com/OWNER/REPO`. Add `/tree/REF` for a branch, tag or
-  commit. GitHub sees the request. **Back** or Escape stops the download.
+  commit. For a marketplace theme its name is enough, as its card or its address
+  has it. If several share a name, Theme Studio lists the ones to choose from.
+  The search field of **Marketplace** takes a link too.
+
+A marketplace theme comes at the version the marketplace has checked, even if
+its author has changed it since. A repository comes as it is now.
 
 Scripts and app settings in the theme are never read. The
 [format checks](../../docs/appearance/theme-spec.md#omarchy-import) say what

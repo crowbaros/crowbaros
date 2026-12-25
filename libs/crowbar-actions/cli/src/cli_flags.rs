@@ -5,7 +5,7 @@ mod record;
 mod system_copy;
 
 use super::MAX_INPUT_BYTES;
-use crowbar_actions::appearance::TextSize;
+use crowbar_actions::appearance::{TextSize, library::marketplace};
 use crowbar_actions::describe::ActionId;
 use crowbar_actions::error::ActionError;
 use crowbar_actions::sound::{Change, EndpointKind, SoundSetArgs, Target};
@@ -141,6 +141,36 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
         | ActionId::ThemeDelete
         | ActionId::ThemeRestore
         | ActionId::ThemeArtwork => parse_theme_flags(id, flags),
+        ActionId::ThemeMarketplace => {
+            let usage = || ActionError::invalid_input(super::action_help(id).trim_end());
+            let mut args = Map::new();
+            let mut query = Vec::new();
+            let mut words = flags.iter().map(String::as_str);
+            while let Some(word) = words.next() {
+                let (key, value) = match split_flag(word) {
+                    ("--appearance", inline) => (
+                        "appearance",
+                        Value::from(inline.or_else(|| words.next()).ok_or_else(usage)?),
+                    ),
+                    ("--offset", inline) => {
+                        let offset = inline.or_else(|| words.next()).ok_or_else(usage)?;
+                        ("offset", Value::from(offset.parse::<usize>().map_err(|_| usage())?))
+                    }
+                    _ if word.starts_with('-') => return Err(usage()),
+                    _ => {
+                        query.push(word);
+                        continue;
+                    }
+                };
+                if args.insert(key.into(), value).is_some() {
+                    return Err(usage());
+                }
+            }
+            if !query.is_empty() {
+                args.insert("query".into(), Value::from(query.join(" ")));
+            }
+            Ok(Value::Object(args))
+        }
         ActionId::ThemeList => {
             let usage = || ActionError::invalid_input(super::action_help(id).trim_end());
             let mut args = Map::new();
@@ -916,6 +946,16 @@ fn parse_wallpaper_adjust_flags(flags: &[String]) -> Result<Value, ActionError> 
     }
 }
 
+/// Whether an Omarchy source is an address or a marketplace name. A file or folder that is there
+/// comes before a name.
+fn is_remote_theme(source: &str) -> bool {
+    marketplace::has_host(source)
+        || !source.contains('/')
+            && !source.starts_with('.')
+            && source != "colors.toml"
+            && std::path::Path::new(source).symlink_metadata().is_err()
+}
+
 fn parse_theme_flags(id: ActionId, flags: &[String]) -> Result<Value, ActionError> {
     let usage = || ActionError::invalid_input(super::action_help(id).trim_end());
     let mut args = Map::new();
@@ -943,14 +983,15 @@ fn parse_theme_flags(id: ActionId, flags: &[String]) -> Result<Value, ActionErro
                     .next()
                     .filter(|v| !v.is_empty() && !v.starts_with("--"))
                     .ok_or_else(usage)?;
-                let import = if source.starts_with("https://") || source.starts_with("http://") {
-                    json!({"format":format,"repository":source})
+                let import = if format == "omarchy" && is_remote_theme(source) {
+                    json!({"format":format,"address":source})
                 } else {
                     let path = std::path::absolute(source).map_err(|_| usage())?;
                     json!({"format":format,"path":path.to_str().ok_or_else(usage)?})
                 };
                 ("import", import)
             }
+            (ActionId::ThemeCreate, "--all-wallpapers") if inline.is_none() => ("all_wallpapers", Value::Bool(true)),
             (ActionId::ThemeCreate | ActionId::ThemeEdit, "--image") | (ActionId::ThemeEdit, "--add") => {
                 let path = std::path::absolute(value()?).map_err(|_| usage())?;
                 (&flag[2..], Value::from(path.to_str().ok_or_else(usage)?))
@@ -988,6 +1029,13 @@ fn parse_theme_flags(id: ActionId, flags: &[String]) -> Result<Value, ActionErro
             }
             _ => Err(usage()),
         };
+    }
+    if let Some(all) = args.remove("all_wallpapers") {
+        let import = args.get_mut("import").and_then(Value::as_object_mut);
+        import
+            .filter(|import| import.contains_key("address"))
+            .ok_or_else(usage)?
+            .insert("all_wallpapers".into(), all);
     }
     if !colors.is_empty() {
         args.insert("colors".into(), Value::Array(colors));

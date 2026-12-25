@@ -2,7 +2,7 @@
 
 use super::{
     Action, Key, Studio,
-    controls::{Choice, Control, RADIUS, quiet, ringed, tabs},
+    controls::{Choice, Control, RADIUS, quiet, ringed, tabs, text_field},
     library::{Row, RowId},
 };
 use crowbar_theme::{Appearance, ThemeColors};
@@ -194,7 +194,7 @@ fn heading(s: &mut Studio, w: &Window, cx: &mut Context<Studio>) -> Div {
         action: Action::Filter(tone),
     });
     column
-        .child(crowbar_ui::component_input(&s.find, w, cx).aria_label("Search themes"))
+        .child(text_field(&s.find, p, w, cx).aria_label("Search themes"))
         .child(
             div()
                 .px(px(8.))

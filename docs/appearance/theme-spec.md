@@ -30,7 +30,7 @@ beside it. The [theme library](../../libs/crowbar-theme/README.md#the-theme-libr
 says where those folders are and how an edited theme keeps the pictures of
 its original. The optional
 `credits` field carries the source palette's credit, a nonblank string
-of up to 128 characters without controls. A duplicate copies the chosen
+of up to 256 characters without controls. A duplicate copies the chosen
 variant and its credits. The v2 family manifest and its other variants
 stay untouched. Trying unsaved colors on the desktop creates no bundle.
 
@@ -207,8 +207,10 @@ Apply agree.
 
 ### Omarchy import
 
-Choose a local theme folder, its `colors.toml` or a public GitHub
-repository to [start a theme from it](architecture.md#local-color-imports).
+Choose a local theme folder, its `colors.toml`, a page or name of the Omarchy
+Marketplace or a public GitHub repository to
+[start a theme from it](architecture.md#local-color-imports).
+A marketplace theme is read at the commit the marketplace validated.
 Use `https://github.com/OWNER/REPO` for the default branch or append
 `/tree/REF` for a branch, tag or commit. Read one resolved commit and
 show it in the report. Import only the root palette, optional marker
@@ -216,7 +218,7 @@ and license notice, and pictures directly inside `backgrounds/`. Ignore
 installers, hooks and app settings. Import never installs a package.
 The GitHub reader needs a direct HTTPS connection. It ignores proxy
 settings and personal credentials and never follows redirects. The root
-and `backgrounds/` listings must each fit 256 KiB and 64 entries.
+and `backgrounds/` listings must each fit 256 KiB and 512 entries.
 
 The palette is flat UTF-8 TOML up to 256 KiB with at most 128 fields. Use one
 assignment per line, simple keys of up to 32 ASCII letters, digits,
@@ -262,6 +264,24 @@ Other scalar settings contribute only their field names to the report.
   over the notice title. Keep a suitable copyright line when it fits
   the remaining public credit.
   A credit or license label cannot establish permission to redistribute.
+- Text from the network becomes one line in which a control, invisible or
+  direction character counts as a space. A label that is still unsafe is left
+  out and the import goes on. The credit always names the source, as in
+  `Omarchy · github.com/OWNER/REPO · 0123456789ab · MIT`, with the first twelve
+  digits of the commit. It may have 256 characters, so the longest project on
+  GitHub keeps its commit and license. The author, other credits and the
+  copyright line follow where they fit. Only the start says where the theme came from, whatever
+  addresses the author adds. The marketplace's name for the theme and its license
+  come before what the repository suggests, which is the `license` of its
+  `colors.toml` and then its license file. The first of the three that names a
+  license decides. `NOASSERTION` and `NONE` name none, in any case. A license that
+  is no safe label or does not fit is told by its place: `See themes.omarchy.org`,
+  `See colors.toml` or `See LICENSE`. The author, credits and license in
+  `colors.toml` count even if its colors cannot be used. A license file may be
+  named `LICENSE`, `LICENCE`, `COPYING` or `UNLICENSE`, in any case and with
+  `.md`, `.txt` or `.rst`. One that cannot be read or has no title does not stop
+  the import. Only if none of the three names a license does the credit say
+  `No license`.
 
 Only the direct entries of `backgrounds/` are considered for pictures.
 Read at most 64 entries, including skipped items. Take the first 16
@@ -272,7 +292,12 @@ mismatched image extensions.
 Apply the [image limits](../../apps/theme-studio/README.md) and a
 combined 128 MiB limit to the pictures read, including mismatches.
 An absent folder or no matching pictures leaves an editable palette.
-A corrupt picture or a byte or decode limit violation stops the import.
+A corrupt picture or a byte or decode limit violation stops a local import.
+From the network, up to 512 entries are listed. Links, pictures beyond the limits
+and ones that cannot be read are counted, and the others still come. A
+`light.mode` or `backgrounds` that is a link or too large is left out and
+reported. A marketplace theme whose `colors.toml` is one takes the marketplace's
+colors.
 
 Read regular files only. Ignore and report ordinary executable bits on
 the palette, marker, license notice and pictures. Reject symbolic
@@ -504,7 +529,7 @@ wallpaper needs an author or credit and one of `CC0`, `CC0-1.0`,
 same license string throughout its chain. Wallpaper terms stay with each
 work. Keep names and credits public and free of local paths and contact
 details. The combined credit, including parent pins and attribution,
-must fit 128 characters. Each inherited parent reference stays separate
+must fit 256 characters. Each inherited parent reference stays separate
 so a portable release can itself serve as a parent. Export refuses an
 incomplete design credit or incompatible design terms. Review lists
 each omitted picture and why.

@@ -2,7 +2,8 @@
 
 use super::{
     Action, Key, Page, Studio,
-    controls::{RADIUS, quiet, ringed},
+    controls::{RADIUS, quiet, ringed, text_field},
+    grid::{GAP, Grid},
     work::Job,
 };
 use crowbar_actions::appearance::{
@@ -25,7 +26,6 @@ use std::{
 };
 
 const TILE: f32 = 208.;
-const GAP: f32 = 16.;
 
 struct Listed {
     file: PathBuf,
@@ -173,39 +173,28 @@ pub(super) fn answered(s: &mut Studio, added: bool) {
     }
 }
 
-fn columns(s: &Studio) -> usize {
-    let room = s.layout.width - 2. * side(s);
-    (((room + GAP) / (s.palette.text_size().grow(TILE) + GAP)) as usize).max(1)
-}
-
-fn side(s: &Studio) -> f32 {
-    if s.layout.width < 480. { 12. } else { 24. }
+fn grid(s: &Studio) -> Grid {
+    let p = s.palette;
+    Grid::fit(s.layout, p.text_size().grow(TILE), f32::from(p.grow(28.)))
 }
 
 fn grid_key(s: &mut Studio, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Studio>) {
-    let across = columns(s);
-    let Some(Page::Gallery(page)) = &s.page else { return };
+    let grid = grid(s);
+    let room = s.layout.height * 0.7;
+    let Some(Page::Gallery(page)) = &mut s.page else { return };
     let count = page.shown.len();
-    if count == 0 || event.keystroke.modifiers.modified() {
+    if event.keystroke.modifiers.modified() {
         return;
     }
-    let at = page.at.min(count - 1);
     let searching = page.query.read(cx).focus_handle(cx).is_focused(w);
     let next = match event.keystroke.key.as_str() {
-        "down" if searching => at,
-        _ if searching => return,
-        "left" => at.saturating_sub(1),
-        "right" => (at + 1).min(count - 1),
-        "up" => at.checked_sub(across).unwrap_or(at),
-        "down" => (at + across).min(count - 1),
-        "home" => 0,
-        "end" => count - 1,
-        _ => return,
+        "down" if searching && count > 0 => Some(page.at.min(count - 1)),
+        _ if searching => None,
+        key => grid.step(page.at, key, count, room),
     };
-    if let Some(Page::Gallery(page)) = &mut s.page {
-        page.at = next;
-        page.scroll.scroll_to_item(next / across, ScrollStrategy::Nearest);
-    }
+    let Some(next) = next else { return };
+    page.at = next;
+    page.scroll.scroll_to_item(grid.row_of(next), ScrollStrategy::Nearest);
     s.focus_on(Key::Wallpaper(next), w, cx);
     cx.stop_propagation();
     cx.notify();
@@ -298,24 +287,20 @@ fn tile(
 
 pub(super) fn body(s: &mut Studio, w: &mut Window, cx: &mut Context<Studio>) -> Div {
     let p = s.palette;
-    let (side, across) = (side(s), columns(s));
+    let grid = grid(s);
+    let side = grid.side;
     let Some(Page::Gallery(page)) = &s.page else {
         return div();
     };
-    let width = (s.layout.width - 2. * side - GAP * (across - 1) as f32) / across as f32;
-    let tile_size = size(px(width), px((width * 9. / 16.).round()));
-    let row_height = tile_size.height + p.grow(28.) + px(GAP);
     let count = page.shown.len();
     let empty = page.read && count == 0;
-    let thumbnail = ThumbnailSize::for_width((width * w.scale_factor()) as u32);
+    let thumbnail = ThumbnailSize::for_width((grid.width * w.scale_factor()) as u32);
     let list = uniform_list(
         "wallpaper-grid",
-        count.div_ceil(across),
+        grid.rows(count),
         cx.processor(move |s: &mut Studio, range: std::ops::Range<usize>, w, cx| {
             if let Some(Page::Gallery(page)) = &s.page {
-                let from = range.start * across;
-                let to = ((range.end + 2) * across).min(page.shown.len());
-                let wanted: Vec<_> = page.shown[from.min(to)..to]
+                let wanted: Vec<_> = page.shown[grid.places(range.start..range.end + 2, page.shown.len())]
                     .iter()
                     .map(|&index| page.listed[index].file.clone())
                     .filter(|file| !page.pictures.contains_key(file))
@@ -325,9 +310,9 @@ pub(super) fn body(s: &mut Studio, w: &mut Window, cx: &mut Context<Studio>) -> 
             }
             range
                 .map(|row| {
-                    let mut line = div().flex().h(row_height).pt(px(4.)).px(px(side)).gap(px(GAP));
-                    for index in row * across..(row + 1) * across {
-                        line = line.children(tile(s, index, tile_size, w, cx));
+                    let mut line = div().flex().h(px(grid.row)).pt(px(4.)).px(px(side)).gap(px(GAP));
+                    for index in grid.places(row..row + 1, count) {
+                        line = line.children(tile(s, index, grid.picture, w, cx));
                     }
                     line
                 })
@@ -337,7 +322,7 @@ pub(super) fn body(s: &mut Studio, w: &mut Window, cx: &mut Context<Studio>) -> 
     .track_scroll(&page.scroll)
     .flex_1()
     .min_h_0();
-    let query = crowbar_ui::component_input(&page.query, w, cx).aria_label("Search wallpapers");
+    let query = text_field(&page.query, p, w, cx).aria_label("Search wallpapers");
     div()
         .flex_1()
         .min_h_0()

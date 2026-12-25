@@ -3,7 +3,7 @@
 mod selection;
 
 use super::{MAX_JSON_BYTES, read_bundle_file, revisions::files};
-use crate::{SCHEMA_VERSION, Theme, validate_filename, validate_label, validate_slug};
+use crate::{SCHEMA_VERSION, Theme, validate_credits, validate_filename, validate_label, validate_slug};
 pub(super) use selection::SELECTION;
 pub use selection::{Installation, ReleaseRef, Selection, VERSIONS};
 use serde::{Deserialize, Serialize};
@@ -64,12 +64,9 @@ impl Remote {
         if owner.is_empty()
             || owner.len() > 39
             || owner.starts_with('-')
-            || owner.ends_with('-')
             || !owner.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-            || repo.is_empty()
+            || matches!(repo, "" | "." | "..")
             || repo.len() > 100
-            || repo.starts_with('.')
-            || repo.contains("..")
             || repo.ends_with(".git")
             || !repo.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
         {
@@ -119,7 +116,7 @@ impl Release {
                     && theme.name.len() <= 128
                     && validate_label(&theme.name).is_ok()
                     && (theme.author.is_empty() || validate_label(&theme.author).is_ok())
-                    && theme.credits.as_deref().is_none_or(|c| validate_label(c).is_ok())
+                    && theme.credits.as_deref().is_none_or(|c| validate_credits(c).is_ok())
                     && theme.backgrounds.len() <= 16
                     && theme
                         .backgrounds

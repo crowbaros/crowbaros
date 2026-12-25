@@ -4,7 +4,7 @@ use super::{
     Artwork, Attribution, LocalCatalog, MAX_ITEMS, ResolvedBundle, Result, ValidationError, notices::Notices,
     resolution::MAX_ART_BYTES, resolve_bundle,
 };
-use crate::images;
+use crate::{images, store::releases::Remote};
 use image::codecs::png::PngEncoder;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -115,18 +115,35 @@ pub enum LabelIssue {
     Address,
 }
 
-/// Check a public design name or author credit before opening an export destination.
+/// Check a public design name or author credit before opening an export destination. The only
+/// address it may hold is the plain one of a public project, `github.com/OWNER/REPO`.
 pub fn public_label_issue(text: &str) -> Option<LabelIssue> {
-    if crate::validate_label(text).is_err()
-        || text.contains("..")
+    public_text_issue(text, crate::validate_label)
+}
+
+/// Check credits as [`public_label_issue`] checks a label. They may be longer.
+pub fn public_credits_issue(text: &str) -> Option<LabelIssue> {
+    public_text_issue(text, crate::validate_credits)
+}
+
+fn public_text_issue(
+    text: &str,
+    validate: impl FnOnce(&str) -> std::result::Result<(), &'static str>,
+) -> Option<LabelIssue> {
+    let is_project = |word: &str| Remote::github_project(&format!("https://{word}")).is_some();
+    let rest = || text.split(' ').filter(|word| !is_project(word));
+    if validate(text).is_err()
+        || rest().any(|word| word.contains(".."))
         || text.contains(|c| matches!(c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
     {
         return Some(LabelIssue::Text);
     }
-    if let Some(symbol) = text.chars().find(|c| matches!(c, '/' | '\\' | ':' | '~' | '@')) {
+    let private = |c: &char| matches!(c, '/' | '\\' | ':' | '~' | '@');
+    if let Some(symbol) = rest().find_map(|word| word.chars().find(private)) {
         return Some(LabelIssue::Symbol(symbol));
     }
-    text.split(|c: char| !c.is_ascii_digit() && c != '.')
+    rest()
+        .flat_map(|word| word.split(|c: char| !c.is_ascii_digit() && c != '.'))
         .any(|part| part.trim_matches('.').parse::<std::net::Ipv4Addr>().is_ok())
         .then_some(LabelIssue::Address)
 }
@@ -136,7 +153,7 @@ fn public_label(text: &str) -> bool {
 }
 
 fn public_credit(line: &str) -> bool {
-    if public_label(line) {
+    if public_credits_issue(line).is_none() {
         return true;
     }
     let Some((id, rest)) = line.split_once('@') else {
@@ -164,10 +181,9 @@ impl Attribution {
         ) {
             Some("Unsupported redistribution terms")
         } else if self.author.iter().any(|s| !public_label(s))
-            || self
-                .credits
-                .iter()
-                .any(|s| !public_label(s) && !notices.outside_collection(s).split(" · ").all(public_credit))
+            || self.credits.iter().any(|s| {
+                public_credits_issue(s).is_some() && !notices.outside_collection(s).split(" · ").all(public_credit)
+            })
         {
             Some("Use public credits without paths or addresses")
         } else {

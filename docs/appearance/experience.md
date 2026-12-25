@@ -158,8 +158,10 @@ Choose **Import** to start from
 [Base24 YAML](../../apps/theme-studio/README.md#import-a-base24-scheme),
 a [Ghostty theme](../../apps/theme-studio/README.md#import-a-ghostty-theme)
 or an [Omarchy theme](../../apps/theme-studio/README.md#import-an-omarchy-theme),
-from a local file or a public GitHub address. The theme opens unsaved with
-its credits, the roles that were inferred and the fields that were skipped.
+from a local file. It opens unsaved with its credits, the roles that were
+inferred and the fields that were skipped. An Omarchy theme also comes from a
+link or from the [marketplace](../../apps/theme-studio/README.md#browse-the-omarchy-marketplace),
+one click away from the library.
 Importing and saving leave the live terminal configuration alone.
 
 For an original picture, [**Generate with Agent…**](../../apps/theme-studio/README.md#agent-artwork)

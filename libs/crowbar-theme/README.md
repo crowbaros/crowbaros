@@ -424,9 +424,9 @@ bundle is independent of the person's saved appearance.
 
 - Give every v2 theme a slug, a name, an exact semantic version and a
   `default_variant` in its `variants` map. Slugs use 1–64 lowercase ASCII
-  letters, digits and internal hyphens. Names and optional `author`,
-  `license` and `credits` strings are nonblank, with at most 128 characters
-  and no control characters. A release string has at most 128 bytes.
+  letters, digits and internal hyphens. Names and optional `author` and
+  `license` strings are nonblank, with at most 128 characters
+  and no control characters. `credits` may have 256. A release string has at most 128 bytes.
   Its major, minor and patch numbers fit unsigned 64-bit integers.
 - Use inline variants or a single `{"file":"light.json"}` reference to
   `variants/light.json`. Each variant must resolve to an `appearance` and
@@ -451,7 +451,7 @@ bundle is independent of the person's saved appearance.
   The validator refuses links, special files, missing or corrupt images
   and repeated file destinations within a group. V1 retains `backgrounds/`
   and the built-in wallpaper mapping. Its optional `credits` string
-  follows the v2 label limits. A personal copy retains the source
+  follows the v2 limits. A personal copy retains the source
   palette's credit through subsequent duplication and export.
 
 ### Resolve a local family
@@ -482,7 +482,7 @@ with attribution and terms survive. Pass `&[]` for palettes alone.
 The bundle omits previews and drops any excluded wallpaper default. It
 keeps ancestor credits and leaves the license unset when design terms
 differ or attribution or terms are incomplete. It refuses more than 16
-selected wallpapers or combined credits longer than 128 characters.
+selected wallpapers or combined credits longer than 256 characters.
 The private bundle keeps the child's ID and version. Give a changed design a
 new release and review rights before publication. V1 imports have no release
 version and cannot be flattened directly.

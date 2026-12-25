@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: MIT
 
-use super::WorkingTheme;
+use super::{WorkingTheme, source::blob_id};
 use crate::{
     ActionError,
     appearance::{
         AppearancePaths, BackgroundPreview,
         pictures::PictureFile,
         selection::{own_background, stays},
-        thumbnails::{ThumbnailRequest, ThumbnailSize, Thumbnails},
+        thumbnails::{self, ThumbnailRequest, ThumbnailSize, Thumbnails},
     },
 };
 use crowbar_fs::FileTarget;
@@ -32,6 +32,7 @@ pub struct Picture {
     file: PictureFile,
     preview: Arc<BackgroundPreview>,
     samples: Vec<Rgb>,
+    blob: Option<String>,
 }
 
 impl Picture {
@@ -44,11 +45,21 @@ impl Picture {
         &self.preview
     }
 
+    pub(super) fn is_blob(&self, id: &str) -> bool {
+        self.blob.as_deref() == Some(id)
+    }
+
     pub(super) fn digest(&self) -> [u8; 32] {
         self.preview.digest
     }
 
-    pub(super) fn from_theme(thumbnails: &Thumbnails, path: &Path, name: String) -> Result<Self, ActionError> {
+    /// `lacks` tells whether the theme still lacks wallpapers of its import, which this may be one of.
+    pub(super) fn from_theme(
+        thumbnails: &Thumbnails,
+        path: &Path,
+        name: String,
+        lacks: bool,
+    ) -> Result<Self, ActionError> {
         let unreadable = || {
             ActionError::corrupt_state(format!(
                 "The wallpaper {name} cannot be read. Restore or remove its file, then open the theme again."
@@ -59,6 +70,7 @@ impl Picture {
         };
         let file = PictureFile::open(root, Path::new(file)).map_err(|_| unreadable())?;
         let bytes = file.read().map_err(|_| unreadable())?;
+        let blob = lacks.then(|| blob_id(&bytes));
         let request = ThumbnailRequest {
             file: path.to_owned(),
             size: ThumbnailSize::Standard,
@@ -75,6 +87,7 @@ impl Picture {
             name,
             preview: Arc::new(preview),
             samples: Vec::new(),
+            blob,
         })
     }
 
@@ -86,6 +99,24 @@ impl Picture {
             name,
             preview: Arc::new(preview),
             samples: Vec::new(),
+            blob: None,
+        })
+    }
+
+    /// A picture from the network with its own private copy.
+    pub(super) fn fetched(name: String, blob: String, file: File, bytes: &[u8]) -> Result<Self, ActionError> {
+        let small = thumbnails::shrink(bytes)?;
+        Ok(Self {
+            file: PictureFile::new(file, bytes.len() as u64),
+            name,
+            preview: Arc::new(BackgroundPreview {
+                width: small.width,
+                height: small.height,
+                rgba: small.rgba,
+                digest: Sha256::digest(bytes).into(),
+            }),
+            samples: Vec::new(),
+            blob: Some(blob),
         })
     }
 
@@ -113,6 +144,7 @@ impl Picture {
         let bytes = file.read().map_err(|_| changed())?;
         let name = images::picture_name(target.path(), &bytes).map_err(ActionError::invalid_input)?;
         let digest = Sha256::digest(&bytes).into();
+        let blob = Some(blob_id(&bytes));
         let pixels = images::wallpaper_pixels(bytes).map_err(ActionError::invalid_input)?;
         let samples = sample(&pixels)?;
         let thumb = images::thumbnail_from_pixels(pixels);
@@ -126,6 +158,7 @@ impl Picture {
                 digest,
             }),
             samples,
+            blob,
         })
     }
 
@@ -157,6 +190,24 @@ impl Picture {
             return Err(changed());
         }
         Ok(bytes)
+    }
+}
+
+/// What came of pictures that joined a theme together.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PicturesAdded {
+    pub added: usize,
+    /// How many the theme had already.
+    pub known: usize,
+}
+
+/// The format that a picture's name promises, or nothing for another kind of file.
+pub(super) fn raster(path: &Path) -> Option<String> {
+    match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+        "jpeg" | "jpg" => Some("jpg".into()),
+        "tif" | "tiff" => Some("tiff".into()),
+        other @ ("png" | "webp" | "bmp" | "gif") => Some(other.into()),
+        _ => None,
     }
 }
 
@@ -214,8 +265,8 @@ impl WorkingTheme {
     /// that stays, unless a picture was chosen here.
     pub fn follow_wallpaper(&mut self, desktop: &SavedAppearance) {
         let first = (!self.pictures.is_empty()).then_some(0);
-        let Some(theme) = &self.saved else {
-            let left_alone = !desktop.wallpaper_pinned() && stays(desktop, None);
+        let Some(theme) = self.illustrated() else {
+            let left_alone = !desktop.wallpaper_pinned() && stays(desktop, self.id());
             if !self.chose_wallpaper() {
                 self.selected = self.selected.or(first).filter(|_| !left_alone);
                 self.kept = self.wallpaper().map(str::to_owned);
@@ -243,7 +294,8 @@ impl WorkingTheme {
     }
 
     /// Take a picture out. If it was the selected one, what the desktop has with this theme is
-    /// selected again, or the next one if that is gone too. A new theme has the next one until
+    /// selected again, or the next one if that is gone too. A theme without saved wallpapers has the
+    /// next one until
     /// [`follow_wallpaper`](Self::follow_wallpaper).
     pub fn remove(&mut self, index: usize) -> Result<(), ActionError> {
         if index >= self.pictures.len() {
@@ -253,7 +305,7 @@ impl WorkingTheme {
         let removed_selected = self.selected == Some(index);
         self.selected = match self.selected {
             Some(at) if at == index => {
-                let had = self.saved.as_ref().is_some_and(|theme| !theme.backgrounds.is_empty());
+                let had = self.illustrated().is_some();
                 match &self.kept {
                     None if had => None,
                     kept => {
@@ -266,7 +318,7 @@ impl WorkingTheme {
             Some(at) if at > index => Some(at - 1),
             other => other,
         };
-        if self.saved.is_none() && removed_selected {
+        if self.illustrated().is_none() && removed_selected {
             self.kept = self.wallpaper().map(str::to_owned);
         }
         Ok(())
@@ -317,7 +369,34 @@ impl WorkingTheme {
         {
             return Err(ActionError::invalid_input("This picture is already in the theme."));
         }
-        self.place(paths, picture, replace)
+        let index = self.place(paths, picture, replace)?;
+        self.select(index)
+    }
+
+    /// Add wallpapers that came after the theme, as many as fit. One that is already in it stays as
+    /// it is, and so does the selected wallpaper. A theme that had none now has its first one by
+    /// itself, unless the desktop has a wallpaper that stays.
+    pub fn add_pictures(
+        &mut self,
+        paths: &AppearancePaths,
+        pictures: Vec<Picture>,
+    ) -> Result<PicturesAdded, ActionError> {
+        let before = self.pictures.len();
+        let mut known = 0;
+        for picture in pictures {
+            if self.pictures.iter().any(|other| other.digest() == picture.digest()) {
+                known += 1;
+            } else if self.pictures.len() < PICTURE_LIMIT {
+                self.place(paths, picture, None)?;
+            }
+        }
+        if self.selected.is_none() {
+            self.follow_wallpaper(&paths.theme_store().display_appearance().unwrap_or_default());
+        }
+        Ok(PicturesAdded {
+            added: self.pictures.len() - before,
+            known,
+        })
     }
 
     fn place(
@@ -325,7 +404,7 @@ impl WorkingTheme {
         paths: &AppearancePaths,
         mut picture: Picture,
         replace: Option<usize>,
-    ) -> Result<(), ActionError> {
+    ) -> Result<usize, ActionError> {
         if replace.is_none() && self.pictures.len() >= PICTURE_LIMIT {
             return Err(full());
         }
@@ -343,6 +422,6 @@ impl WorkingTheme {
         } else {
             self.pictures[index] = picture;
         }
-        self.select(index)
+        Ok(index)
     }
 }

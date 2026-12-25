@@ -1324,8 +1324,8 @@ Wi-Fi passphrase (`PassphrasePort`).
 actions library. The command supplies both, and asks for the passphrase at
 its terminal. Theme Studio can install and review updates
 from local folders through the actions library without linking an HTTP
-client or archive reader. For a public Omarchy theme, Studio and the
-command use the same [GitHub reader](appearance/architecture.md#local-color-imports)
+client or archive reader. For an Omarchy theme from the marketplace or GitHub,
+Studio and the command use the same [readers](appearance/architecture.md#local-color-imports)
 in `crowbar-actions`. It needs only the palette, its attribution and
 selected pictures, so it can skip release archives and the installer.
 
@@ -1413,7 +1413,7 @@ never changes the desktop. Applying is a separate choice.
 For [color imports](appearance/architecture.md#local-color-imports)
 the editor and `theme create` use the reader in `crowbar-actions`.
 The reader applies the same conversion and image checks to local themes
-and public Omarchy themes from GitHub. It returns the palette, verified
+and Omarchy themes from the marketplace or GitHub. It returns the palette, verified
 pictures and a report for review. [Color plans](../libs/crowbar-theme/src/editing/)
 resolve role links, opposite tones and corrections in `crowbar-theme`.
 [Wallpapers](appearance/architecture.md#wallpapers) of every theme and the
@@ -3370,8 +3370,9 @@ person's decision at the pull request ([`AGENTS.md`](../AGENTS.md#checks)).
   a nearby device over HTTPS, pins its certificate and disables proxies and
   redirects. Lever calls configured direct Providers on cancellable workers
   with redirects disabled. Only a worker reads the selected API key.
-- **Public Omarchy imports, the time zone lookup, and fonts and icon packs use Base's `curl`.** Only
+- **Omarchy imports, the time zone lookup, and fonts and icon packs use Base's `curl`.** Only
   `crowbar-actions` starts it, in its `curl` module, for bounded HTTPS reads:
+  from the [Omarchy Marketplace's published files](appearance/architecture.md#the-marketplaces-files),
   from GitHub's API and raw file host at one revision, from the
   [time zone lookup](#where-the-machine-is), and for a font or an
   [icon pack](appearance/architecture.md#fonts-and-icon-packs) the person asked

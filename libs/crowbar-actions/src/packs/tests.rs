@@ -65,7 +65,7 @@ impl Account {
         output.stdout
     }
 
-    fn curl(&self, body: &[u8], after: &str) -> String {
+    fn curl(&self, body: &[u8], after: &str) -> Curl {
         self.write("body", body);
         let body = self.dir.path().join("body");
         let text = format!(
@@ -73,7 +73,7 @@ impl Account {
             self.dir.path().display(),
             body.display()
         );
-        script(self.dir.path(), "curl", &text)
+        Curl::standing_in(script(self.dir.path(), "curl", &text))
     }
 
     fn inside(&self, folder: &str) -> Vec<String> {
@@ -85,12 +85,12 @@ impl Account {
         names
     }
 
-    fn install(&self, program: &str, pack: &'static Pack) -> Result<Installed, ActionError> {
+    fn install(&self, curl: &Curl, pack: &'static Pack) -> Result<Installed, ActionError> {
         let progress = Progress {
             downloaded: &|_| (),
             cancelled: &|| false,
         };
-        self.packs.install_with(program, pack, &progress)
+        self.packs.install_with(curl, pack, &progress)
     }
 }
 
@@ -193,7 +193,12 @@ fn an_install_keeps_the_named_files_and_a_second_one_downloads_nothing() {
     );
     assert_eq!(account.inside(FONTS), ["crowbaros-sample"]);
     assert!(account.packs.has(pack));
-    assert_eq!(account.install("/nonexistent", pack).unwrap(), Installed::Already);
+    assert_eq!(
+        account
+            .install(&Curl::standing_in("/nonexistent".into()), pack)
+            .unwrap(),
+        Installed::Already
+    );
 
     fs::remove_file(account.path(&format!("{FONTS}/crowbaros-sample/A.ttf"))).unwrap();
     assert!(!account.packs.has(pack));
@@ -236,7 +241,10 @@ fn a_download_that_is_not_the_release_leaves_nothing_behind() {
         assert_eq!(account.inside(FONTS), Vec::<String>::new());
     }
     assert_eq!(
-        account.install("/nonexistent", pack).unwrap_err().kind,
+        account
+            .install(&Curl::standing_in("/nonexistent".into()), pack)
+            .unwrap_err()
+            .kind,
         ErrorKind::Unavailable
     );
     let asked = fs::read_to_string(account.path("asked")).unwrap();
@@ -1145,7 +1153,7 @@ fn only_whole_files_of_the_asked_family_within_the_bounds_are_handed_over() {
 
 #[test]
 fn without_a_connection_curl_itself_leads_to_words_about_the_connection() {
-    if !Path::new(curl::PROGRAM_PATH).exists() {
+    if !Path::new(crate::curl::PROGRAM_PATH).exists() {
         return;
     }
     let account = Account::new();
@@ -1160,7 +1168,7 @@ fn without_a_connection_curl_itself_leads_to_words_about_the_connection() {
         downloads: Box::leak(Box::new([download])),
         ..*known
     }));
-    let error = account.install(curl::PROGRAM_PATH, pack).unwrap_err();
+    let error = account.install(&Curl::default(), pack).unwrap_err();
     assert_eq!(error.kind, ErrorKind::Unavailable);
     assert!(error.message.contains("Check the connection"), "{error}");
     assert_eq!(account.inside(FONTS), Vec::<String>::new());

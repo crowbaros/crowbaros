@@ -2,7 +2,7 @@
 
 use super::super::{
     Action, Key, Studio,
-    controls::{Choice, Control, RADIUS, quiet, ringed, segments},
+    controls::{Choice, Control, RADIUS, quiet, ringed, segments, text_field},
 };
 use super::{Target, color};
 use crowbar_theme::{
@@ -95,7 +95,7 @@ fn field(s: &mut Studio, w: &Window, cx: &mut Context<Studio>) -> Div {
                         .flex_1()
                         .min_w_0()
                         .font(p.mono.font())
-                        .child(crowbar_ui::component_input(&s.picker.field, w, cx).aria_label("Color value")),
+                        .child(text_field(&s.picker.field, p, w, cx).aria_label("Color value")),
                 )
                 .child(sample.draw(&mut s.controls, p, w, cx)),
         )

@@ -297,22 +297,48 @@ fn validation_refuses_linked_directories_even_with_a_trailing_separator_or_dot()
 }
 
 #[test]
-fn v1_palette_credits_are_optional_and_follow_the_public_label_limits() {
+fn v1_palette_credits_are_optional_and_bounded() {
     let mut theme = serde_json::to_value(builtin::warm_paper()).unwrap();
     theme["backgrounds"] = json!([]);
     assert!(theme.get("credits").is_none());
     assert!(check(&theme).is_ok());
-    theme["credits"] = json!("é".repeat(128));
+    theme["credits"] = json!("é".repeat(256));
     assert!(check(&theme).is_ok());
     for invalid in [
         Value::Null,
         json!(true),
         json!(" "),
         json!("a\nb"),
-        json!("é".repeat(129)),
+        json!("é".repeat(257)),
     ] {
         theme["credits"] = invalid;
         rejected(check(&theme), "credits");
+    }
+}
+
+#[test]
+fn a_public_label_holds_no_address_but_that_of_a_public_project() {
+    for text in [
+        "Harbor Studio",
+        "Omarchy · github.com/tide/omarchy-bay-theme · 0123456789ab · MIT",
+        "github.com/tide/v1.2.3.4",
+        "github.com/tide/.bay..night",
+    ] {
+        assert_eq!(public_label_issue(text), None, "{text}");
+    }
+    for (text, issue) in [
+        ("https://github.com/tide/bay", LabelIssue::Symbol(':')),
+        ("github.com/tide", LabelIssue::Symbol('/')),
+        ("github.com/tide/bay/tree/main", LabelIssue::Symbol('/')),
+        ("github.com/tide/bay?key=1", LabelIssue::Symbol('/')),
+        ("github.com/tide/bay /home/tide", LabelIssue::Symbol('/')),
+        ("example.org/tide/bay", LabelIssue::Symbol('/')),
+        ("tide@example.org github.com/tide/bay", LabelIssue::Symbol('@')),
+        ("github.com/tide/bay 192.0.2.7", LabelIssue::Address),
+        ("github.com/tide/../bay", LabelIssue::Text),
+        ("github.com/tide/..", LabelIssue::Text),
+    ] {
+        assert_eq!(public_label_issue(text), Some(issue), "{text}");
     }
 }
 

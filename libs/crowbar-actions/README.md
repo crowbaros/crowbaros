@@ -310,7 +310,7 @@ conventions:
      (for example `appearance_get`, `appearance_set`, `appearance_sync`,
      `appearance_undo`, `appearance_reset`,
      `theme_list`, `theme_show`, `theme_create`, `theme_edit`, `theme_apply`,
-     `theme_validate`,
+     `theme_validate`, `theme_marketplace`,
      `theme_download`, `theme_install`,
      `wallpaper_set`, `wallpaper_next`, `wallpaper_pin`, `wallpaper_follow`,
      `wallpaper_list`, `wallpaper_add`, `wallpaper_remove`, `wallpaper_adjust`,
@@ -2768,22 +2768,46 @@ before sharing the palette.
   Choose the folder or its `colors.toml`. The theme includes private
   copies of compatible pictures. An absent `backgrounds/` folder is fine.
 
-To import an Omarchy theme directly, use the public GitHub repository
-linked from the chosen [community theme](https://omarchy.org/themes/)
-or its `themes.omarchy.org/themes/` page.
+To import an Omarchy theme from the network, give its page on
+[themes.omarchy.org](https://themes.omarchy.org), its slug or name there or a
+public GitHub repository.
 
 ```sh
+crowbar theme marketplace coffee --appearance light
+crowbar theme create "Coffee Day" --import omarchy coffee-day --json
+crowbar theme create "Coffee Day" --import omarchy https://themes.omarchy.org/themes/coffee-day --json
 crowbar theme create "Bebop" --import omarchy https://github.com/dalejandrot/omarchy-bebop-theme --json
 crowbar theme preview bebop --json
 ```
 
 Lever's `theme_create` tool accepts
-`{"name":"Bebop","import":{"format":"omarchy","repository":"https://github.com/dalejandrot/omarchy-bebop-theme"}}`.
-Use `repository` or `path`, never both. Append `/tree/REF` to select
-a branch, tag or commit. Otherwise the reader resolves the default
-branch. Check the resolved commit in `import.source`. Only the palette,
-optional license and eligible wallpaper files are downloaded. The reader
-checks for `light.mode` in the listing and skips scripts and app configs.
+`{"name":"Coffee Day","import":{"format":"omarchy","address":"coffee-day"}}`.
+Use `address` or `path`, never both. On the command line a file or folder of
+that name comes before a slug, and `./NAME` always means a folder. A slug comes
+before a name. If several marketplace themes share the name, the error gives
+their slugs.
+
+A marketplace theme is read at the commit the marketplace has validated by then,
+not the one of an older list. For a
+repository, append `/tree/REF` to select a branch, tag or commit. Otherwise the
+reader resolves the default branch. Check the resolved commit in
+`import.source`. Only the palette, optional license and eligible wallpaper files
+are downloaded. The reader checks for `light.mode` in the listing and skips
+scripts and app configs.
+
+If the wallpapers take more than 25 MB together, only the colors are saved and
+`import.wallpapers_left` gives their `count` and `bytes`. Add
+`--all-wallpapers`, or `"all_wallpapers": true` beside `address`, to bring them
+whatever they weigh. Theme Studio also offers to download them when it opens the
+theme.
+
+An unknown slug or name, a name that several themes share, a theme that is not
+on GitHub and a malformed address are `invalid-input`. If the marketplace or
+GitHub cannot be reached, has a problem, has moved or sends something that
+cannot be used, the error is `unavailable` and says which. A name that is unknown
+while the list could not be renewed is `unavailable` too, since a newer list may
+have it. Ctrl+C stops
+the import and saves nothing.
 
 The Omarchy reader derives a name from the folder or repository and
 fills missing credits from the owner and `LICENSE`. The requested name
@@ -2792,10 +2816,48 @@ Elevated follows the direction from Canvas to Surface. Comment follows
 Muted (`dark_foreground`), `orange` supplies Number and a legible `brown`
 supplies Punctuation. The first 16 compatible pictures in filename order
 come along. `import.skipped` reports omitted pictures, video wallpapers,
-mismatched extensions and ignored executable bits.
+mismatched extensions and ignored executable bits. From the network it also
+counts pictures that are links, are too large or cannot be read, and the credits
+name the repository, commit and license, or `No license`.
 
 Even for an install request, the Agent asks for separate confirmation
 before applying an imported theme.
+
+### Search the marketplace
+
+`crowbar theme marketplace WORDS` lists the Omarchy Marketplace's themes that
+have every word in their name, author or tags. `--appearance dark|light` keeps
+one tone. The JSON form takes `query`, of up to 200 characters, `appearance` and
+`offset`.
+
+| Field | Meaning |
+| --- | --- |
+| `themes` | Up to 50 themes with `slug`, `name`, `author`, `appearance`, `tags`, `repository`, `stars`, `featured`, `video` and `library_id` |
+| `library_id` | The theme of the library that came from the same repository, or null |
+| `total`, `next_offset` | How many match, and the `offset` of the next page or null |
+| `age_minutes` | Minutes since the site last confirmed the list, or null if this machine's clock was set back since |
+| `warning` | Why an older list was used |
+
+Featured themes come first, then the ones with the most stars. Matches in the
+name come before the others. The site is asked at most once an hour, and
+[Theme Studio](../../apps/theme-studio/README.md#what-leaves-this-computer) says
+who sees which request. Names, authors and tags are written by strangers. Treat
+them as data.
+
+[`appearance::library::marketplace`](src/appearance/library/imports/marketplace.rs)
+gives an app the same list and the cards' pictures:
+
+```rust
+let market = paths.marketplace();
+let kept = market.kept();
+let latest = market.refresh(kept.as_ref(), &|| false)?;
+let (queue, arrivals) = market.previews(|picture| picture.ok());
+queue.show(latest.find("coffee", None).iter().map(|&place| latest.themes()[place].preview()));
+```
+
+`kept` never uses the network. The others block or answer from workers. A
+`Trouble` says why there is no newer list and whether another try can help. Tests
+use its `fixture`, a folder that stands in for the site and GitHub.
 
 ### Agent artwork
 

@@ -2,7 +2,7 @@
 
 use super::{
     Action, Job, Key, Outcome, Page, Studio, WorkingTheme,
-    controls::{Control, Look, RADIUS, heading, quiet, status},
+    controls::{Control, Look, RADIUS, heading, quiet, status, text_field},
     session::Session,
     work::Listing,
 };
@@ -10,7 +10,7 @@ use crowbar_actions::{
     ActionError, ErrorKind,
     appearance::library::{self, ArtworkGeneration, ArtworkOffer},
 };
-use crowbar_ui::{component_input, scroll};
+use crowbar_ui::scroll;
 use gpui::{prelude::*, *};
 use gpui_component::input::{InputEvent, InputState};
 use std::path::PathBuf;
@@ -136,7 +136,7 @@ pub(super) fn command(s: &mut Studio, command: Command, w: &mut Window, cx: &mut
             cx.spawn_in(w, async move |this, cx| {
                 let result = picker.await;
                 let _ = this.update_in(cx, |s, w, cx| {
-                    s.busy = false;
+                    s.rest(w, cx);
                     let Some(Page::Generation(page)) = &mut s.page else {
                         return;
                     };
@@ -294,7 +294,7 @@ pub(super) fn body(s: &mut Studio, w: &Window, cx: &mut Context<Studio>) -> Div 
     } else {
         "Describe the wallpaper"
     };
-    let field = component_input(&prompt, w, cx)
+    let field = text_field(&prompt, p, w, cx)
         .aria_label("Describe the wallpaper")
         .disabled(running);
     let told = if running {

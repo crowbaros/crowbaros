@@ -370,7 +370,7 @@ fn gated(
     let (begun, started) = mpsc::channel();
     let gate = Arc::new(Barrier::new(2));
     let (held, runs) = (gate.clone(), AtomicU64::new(0));
-    let (queue, arrivals) = queue::start(workers, move |request| {
+    let (queue, arrivals) = ThumbnailQueue::start(workers, move |request: &ThumbnailRequest, _| {
         begun.send(request.file.clone()).unwrap();
         held.wait();
         runs.fetch_add(1, Ordering::SeqCst)
@@ -416,7 +416,7 @@ fn a_restart_drops_what_was_read_before_it() {
 
 #[test]
 fn arrivals_end_with_the_queue() {
-    let (queue, mut arrivals) = queue::start(1, |_| ());
+    let (queue, mut arrivals) = ThumbnailQueue::start(1, |_: &ThumbnailRequest, _| ());
     let waiting = thread::spawn(move || next(&mut arrivals));
     drop(queue);
     assert_eq!(waiting.join().unwrap(), None);
@@ -426,7 +426,7 @@ fn arrivals_end_with_the_queue() {
 fn a_queue_never_runs_more_than_its_workers() {
     let (now, most) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
     let (running, peak) = (now.clone(), most.clone());
-    let (queue, mut arrivals) = queue::start(3, move |_| {
+    let (queue, mut arrivals) = ThumbnailQueue::start(3, move |_: &ThumbnailRequest, _| {
         peak.fetch_max(running.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
         thread::sleep(Duration::from_millis(1));
         running.fetch_sub(1, Ordering::SeqCst);

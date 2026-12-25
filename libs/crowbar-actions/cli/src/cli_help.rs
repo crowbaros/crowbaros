@@ -86,7 +86,7 @@ pub(crate) fn action_help(id: ActionId) -> String {
         ),
         ActionId::ThemeCreate | ActionId::ThemeEdit => {
             let arguments = if id == ActionId::ThemeCreate {
-                "<name> [--from <theme-id> | --counterpart <theme-id> | --image <path>\n        | --import omarchy <folder-or-colors.toml>\n        | --import omarchy https://github.com/OWNER/REPO[/tree/REF]\n        | --import base16 <scheme.yaml> | --import base24 <scheme.yaml>\n        | --import ghostty <theme-file>]\n       [--color <role>=#rrggbb]..."
+                "<name> [--from <theme-id> | --counterpart <theme-id> | --image <path>\n        | --import omarchy <folder-or-colors.toml>\n        | --import omarchy https://themes.omarchy.org/themes/SLUG [--all-wallpapers]\n        | --import omarchy <marketplace-slug> [--all-wallpapers]\n        | --import omarchy https://github.com/OWNER/REPO[/tree/REF] [--all-wallpapers]\n        | --import base16 <scheme.yaml> | --import base24 <scheme.yaml>\n        | --import ghostty <theme-file>]\n       [--color <role>=#rrggbb]..."
             } else {
                 "<id> --expected-version <version> [--name <name>]\n       [--image <path> | --add <path> | --select <index> | --remove <index>]\n       [(--color <role>=#rrggbb)... | --relink <role> | --correct]"
             };
@@ -110,6 +110,10 @@ pub(crate) fn action_help(id: ActionId) -> String {
         ),
         ActionId::ThemeFavorite => format!(
             "Usage: crowbar theme favorite <id> [--remove] [--json]\n       crowbar theme favorite --input <json|-> [--json]\n\n{}\n",
+            desc.description
+        ),
+        ActionId::ThemeMarketplace => format!(
+            "Usage: crowbar theme marketplace [<words>] [--appearance dark|light] [--offset <number>] [--json]\n       crowbar theme marketplace --input <json|-> [--json]\n\n{}\n",
             desc.description
         ),
         ActionId::ThemeList => format!(

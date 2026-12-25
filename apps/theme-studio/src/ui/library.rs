@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use super::session::Session;
-use crowbar_actions::appearance::library::{LibraryTheme, WorkingTheme};
+use crowbar_actions::appearance::library::{LibraryTheme, WorkingTheme, marketplace::MarketTheme};
 use crowbar_theme::{Appearance, ThemeColors};
 use gpui::ScrollHandle;
 
@@ -64,6 +64,14 @@ impl Library {
 
     pub(super) fn entry(&self, id: &str) -> Option<&LibraryTheme> {
         self.themes.iter().find(|entry| entry.theme.id == id)
+    }
+
+    pub(super) fn credited(&self, theme: &MarketTheme) -> Option<&str> {
+        let entry = self.themes.iter().find(|entry| {
+            let credits = entry.theme.credits.as_deref();
+            credits.is_some_and(|credits| theme.is_credited_in(credits))
+        })?;
+        Some(&entry.theme.id)
     }
 
     pub(super) fn hidden_name(&self, id: &str) -> Option<&str> {

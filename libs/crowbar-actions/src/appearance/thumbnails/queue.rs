@@ -2,8 +2,10 @@
 
 use super::ThumbnailRequest;
 use std::{
+    cell::Cell,
     collections::{HashSet, VecDeque},
     future::poll_fn,
+    hash::Hash,
     num::NonZero,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     task::{Poll, Waker},
@@ -17,10 +19,10 @@ pub(super) fn workers() -> usize {
     cores.saturating_sub(1).clamp(1, MAX_WORKERS)
 }
 
-pub(super) fn start<T: Send + 'static>(
+fn start<T: Send + 'static, R: Clone + Eq + Hash + Send + 'static>(
     workers: usize,
-    make: impl Fn(&ThumbnailRequest) -> T + Send + Sync + 'static,
-) -> (ThumbnailQueue<T>, ThumbnailArrivals<T>) {
+    make: impl Fn(&R, &dyn Fn() -> bool) -> T + Send + Sync + 'static,
+) -> (ThumbnailQueue<T, R>, ThumbnailArrivals<T, R>) {
     let shared = Arc::new(Shared {
         make: Box::new(make),
         limit: workers,
@@ -38,17 +40,19 @@ pub(super) fn start<T: Send + 'static>(
     (ThumbnailQueue(shared.clone()), ThumbnailArrivals(shared))
 }
 
-struct Shared<T> {
-    make: Box<dyn Fn(&ThumbnailRequest) -> T + Send + Sync>,
+type Make<T, R> = Box<dyn Fn(&R, &dyn Fn() -> bool) -> T + Send + Sync>;
+
+struct Shared<T, R> {
+    make: Make<T, R>,
     limit: usize,
-    state: Mutex<State<T>>,
+    state: Mutex<State<T, R>>,
 }
 
-struct State<T> {
-    wanted: HashSet<ThumbnailRequest>,
-    waiting: VecDeque<ThumbnailRequest>,
-    running: Vec<(u64, ThumbnailRequest)>,
-    ready: VecDeque<(ThumbnailRequest, T)>,
+struct State<T, R> {
+    wanted: HashSet<R>,
+    waiting: VecDeque<R>,
+    running: Vec<(u64, R)>,
+    ready: VecDeque<(R, T)>,
     started: u64,
     workers: usize,
     closed: bool,
@@ -56,16 +60,25 @@ struct State<T> {
 }
 
 /// Asks for a view's pictures. Dropping it ends the arrivals.
-pub struct ThumbnailQueue<T>(Arc<Shared<T>>);
+pub struct ThumbnailQueue<T, R = ThumbnailRequest>(Arc<Shared<T, R>>);
 
 /// The finished pictures of one [`ThumbnailQueue`]. Dropping it stops the work.
-pub struct ThumbnailArrivals<T>(Arc<Shared<T>>);
+pub struct ThumbnailArrivals<T, R = ThumbnailRequest>(Arc<Shared<T, R>>);
 
-impl<T: Send + 'static> ThumbnailQueue<T> {
+impl<T: Send + 'static, R: Clone + Eq + Hash + Send + 'static> ThumbnailQueue<T, R> {
+    /// `make` can ask whether its picture is still wanted. One it gives up on is made anew if it is
+    /// wanted again by then.
+    pub(in crate::appearance) fn start(
+        workers: usize,
+        make: impl Fn(&R, &dyn Fn() -> bool) -> T + Send + Sync + 'static,
+    ) -> (Self, ThumbnailArrivals<T, R>) {
+        start(workers, make)
+    }
+
     /// Ask for exactly these pictures, the first ones first. Anything asked for before and not
     /// named again is dropped, and a picture that is already on its way is not started twice.
     /// Call it as often as the view changes, with the pictures it does not have yet.
-    pub fn show(&self, pictures: impl IntoIterator<Item = ThumbnailRequest>) {
+    pub fn show(&self, pictures: impl IntoIterator<Item = R>) {
         let mut state = self.0.state();
         if state.closed {
             return;
@@ -106,9 +119,9 @@ impl<T: Send + 'static> ThumbnailQueue<T> {
     }
 }
 
-impl<T> ThumbnailArrivals<T> {
+impl<T, R> ThumbnailArrivals<T, R> {
     /// Wait for the next picture. Returns `None` once the queue is gone. Any executor can poll it.
-    pub async fn next(&mut self) -> Option<(ThumbnailRequest, T)> {
+    pub async fn next(&mut self) -> Option<(R, T)> {
         poll_fn(|context| {
             let mut state = self.0.state();
             if state.closed {
@@ -124,11 +137,7 @@ impl<T> ThumbnailArrivals<T> {
     }
 }
 
-impl<T> Shared<T> {
-    fn state(&self) -> MutexGuard<'_, State<T>> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
+impl<T, R: Clone + Eq + Hash> Shared<T, R> {
     fn work(&self) {
         let mut state = self.state();
         while let Some(request) = state.waiting.pop_front() {
@@ -136,13 +145,21 @@ impl<T> Shared<T> {
             let id = state.started;
             state.running.push((id, request.clone()));
             drop(state);
-            let made = (self.make)(&request);
+            let given_up = Cell::new(false);
+            let made = (self.make)(&request, &|| {
+                let state = self.state();
+                let unwanted = state.closed || !state.wanted.contains(&request);
+                given_up.set(given_up.get() || unwanted);
+                unwanted
+            });
             state = self.state();
             let Some(index) = state.running.iter().position(|(running, _)| *running == id) else {
                 continue;
             };
             state.running.swap_remove(index);
-            if state.wanted.contains(&request) {
+            if given_up.get() && !state.closed && state.wanted.contains(&request) {
+                state.waiting.push_front(request);
+            } else if state.wanted.contains(&request) {
                 state.ready.push_back((request, made));
                 if let Some(waker) = state.waker.take() {
                     drop(state);
@@ -152,6 +169,12 @@ impl<T> Shared<T> {
             }
         }
         state.workers -= 1;
+    }
+}
+
+impl<T, R> Shared<T, R> {
+    fn state(&self) -> MutexGuard<'_, State<T, R>> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn close(&self) {
@@ -166,13 +189,13 @@ impl<T> Shared<T> {
     }
 }
 
-impl<T> Drop for ThumbnailQueue<T> {
+impl<T, R> Drop for ThumbnailQueue<T, R> {
     fn drop(&mut self) {
         self.0.close();
     }
 }
 
-impl<T> Drop for ThumbnailArrivals<T> {
+impl<T, R> Drop for ThumbnailArrivals<T, R> {
     fn drop(&mut self) {
         self.0.close();
     }

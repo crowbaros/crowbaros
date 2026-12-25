@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::{LibraryTheme, Picture, WorkingTheme, check_name, pictures::shown_names, renamed};
+use super::{LibraryTheme, Picture, WorkingTheme, check_name, left, pictures::shown_names, renamed};
 use crate::{
     ActionError,
     appearance::{
@@ -50,7 +50,7 @@ pub fn open_theme(paths: &AppearancePaths, id: &str) -> Result<WorkingTheme, Act
 /// The picture the desktop has with a theme after this save. If another one was chosen there in the
 /// meantime, the working copy keeps what it knew, for [`WorkingTheme::follow_wallpaper`] to see.
 fn kept_after(store: &ThemeStore, theme: &WorkingTheme, saved: &Theme) -> Option<String> {
-    if theme.saved.is_none() && theme.selected.is_some() && !theme.chose_wallpaper() {
+    if theme.illustrated().is_none() && theme.selected.is_some() && !theme.chose_wallpaper() {
         return saved.backgrounds.first().cloned();
     }
     let desktop = store.display_appearance().unwrap_or_default();
@@ -73,9 +73,10 @@ pub(super) fn read_theme(paths: &AppearancePaths, id: &str) -> Result<WorkingThe
     }
     let theme = entry.theme;
     let thumbnails = paths.thumbnails();
+    let left = left::of(paths, id, theme.credits.as_deref());
     let read = |name: &String| {
         let path = store.resolve_background_path(&theme, Some(name)).ok_or_else(stale)?;
-        Picture::from_theme(&thumbnails, &path, name.clone())
+        Picture::from_theme(&thumbnails, &path, name.clone(), left.is_some())
     };
     let pictures = std::thread::scope(|scope| {
         let readers: Vec<_> = theme
@@ -90,6 +91,7 @@ pub(super) fn read_theme(paths: &AppearancePaths, id: &str) -> Result<WorkingThe
     })?;
     Ok(WorkingTheme {
         pictures,
+        left,
         names: theme.backgrounds.iter().cloned().collect(),
         kept: theme.backgrounds.first().cloned(),
         selected: (!theme.backgrounds.is_empty()).then_some(0),
@@ -161,6 +163,8 @@ pub(super) fn save_unless(
     let entry = lock
         .save_theme(staged, version.as_deref())
         .map_err(revision::store_error)?;
+    let lacks = theme.left().cloned();
+    left::keep(paths, &entry.theme.id, lacks.as_deref());
     let pictures = pictures
         .into_iter()
         .map(
@@ -176,6 +180,7 @@ pub(super) fn save_unless(
         selected: theme.selected.map(|at| if theme.puts_first() { 0 } else { at }),
         kept: kept_after(&store, theme, &entry.theme),
         saved: Some(entry.theme),
+        left: lacks,
         ..theme.clone()
     })
 }
@@ -266,6 +271,7 @@ pub fn reset_theme(paths: &AppearancePaths, id: &str, expected_version: &str) ->
 pub fn delete_theme(paths: &AppearancePaths, id: &str, expected_version: &str) -> Result<ThemeDeletion, ActionError> {
     let mut lock = revision::lock(paths)?;
     let deleted = lock.delete_theme(id, expected_version).map_err(revision::store_error)?;
+    left::keep(paths, id, None);
     let desktop = deleted
         .desktop_theme
         .is_some()

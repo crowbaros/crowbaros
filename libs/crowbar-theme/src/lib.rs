@@ -371,11 +371,24 @@ fn validate_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn is_plain(text: &str, limit: usize) -> bool {
+    !text.trim().is_empty() && text.chars().count() <= limit && !text.contains(char::is_control)
+}
+
 fn validate_label(text: &str) -> Result<(), &'static str> {
-    if text.trim().is_empty() || text.chars().count() > 128 || text.contains(char::is_control) {
-        return Err("expected a nonblank label of at most 128 characters without controls");
-    }
-    Ok(())
+    is_plain(text, 128)
+        .then_some(())
+        .ok_or("expected a nonblank label of at most 128 characters without controls")
+}
+
+/// The most characters of a theme's credits, enough for the longest GitHub project, its commit and
+/// a license.
+pub const MAX_CREDITS: usize = 256;
+
+fn validate_credits(text: &str) -> Result<(), &'static str> {
+    is_plain(text, MAX_CREDITS)
+        .then_some(())
+        .ok_or("expected nonblank credits of at most 256 characters without controls")
 }
 
 /// Validate a theme ID slug: non-empty, <= 64 chars, only ASCII `[a-z0-9-]`,

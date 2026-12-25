@@ -1,7 +1,9 @@
 use super::*;
 use crate::appearance::export::ThemeExportArgs;
 use crate::appearance::install::{ThemeDownloadArgs, ThemeInstallArgs, ThemeUpdateArgs};
-use crate::appearance::library::{ThemeArtworkArgs, ThemeCreateArgs, ThemeEditArgs, ThemeIdArgs, ThemeVersionArgs};
+use crate::appearance::library::{
+    ThemeArtworkArgs, ThemeCreateArgs, ThemeEditArgs, ThemeIdArgs, ThemeVersionArgs, marketplace::MarketplaceArgs,
+};
 use crate::appearance::{
     AppearanceChange, AppearanceGetArgs, AppearanceResetArgs, AppearanceSetArgs, AppearanceSyncArgs,
     AppearanceUndoArgs, ThemeApplyArgs, ThemeCancelArgs, ThemeFavoriteArgs, ThemeListArgs, ThemePreviewArgs,
@@ -183,6 +185,7 @@ fn args_type_of(id: ActionId) -> ArgsType {
         ActionId::ThemeUpdate => args_type::<ThemeUpdateArgs>(),
         ActionId::ThemeArtwork => args_type::<ThemeArtworkArgs>(),
         ActionId::ThemeFavorite => args_type::<ThemeFavoriteArgs>(),
+        ActionId::ThemeMarketplace => args_type::<MarketplaceArgs>(),
         ActionId::ThemeApply => args_type::<ThemeApplyArgs>(),
         ActionId::ThemePreview => args_type::<ThemePreviewArgs>(),
         ActionId::ThemeCancel => args_type::<ThemeCancelArgs>(),

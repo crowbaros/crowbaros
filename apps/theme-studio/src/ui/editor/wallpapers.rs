@@ -5,6 +5,7 @@ use super::super::{
     controls::{Control, RADIUS, heading, quiet, ringed, status},
     topbar,
 };
+use super::left;
 use crowbar_theme::{
     store::SavedAppearance,
     wallpaper::{Plain, Source},
@@ -141,6 +142,7 @@ pub(super) fn view(s: &mut Studio, width: f32, w: &Window, cx: &mut Context<Stud
     } else {
         session.theme.pictures().len()
     };
+    let waits = left::is_shown(session);
     let narrow = width < p.text_size().grow(440.);
     let button = |key, icon, label: &'static str, action| {
         if narrow {
@@ -219,14 +221,15 @@ pub(super) fn view(s: &mut Studio, width: f32, w: &Window, cx: &mut Context<Stud
         .child(head)
         .when(count > 0, |d| d.child(strip))
         .children(match left_alone {
-            Some(note) => Some(
+            Some(note) if count > 0 || !waits => Some(
                 status("wallpapers-note", p, note)
                     .text_color(rgb(p.muted))
                     .into_any_element(),
             ),
-            None if count > 0 => None,
-            None => {
+            None if count == 0 && !waits => {
                 Some(quiet(p, "None yet. The desktop shows its built-in wallpaper with this theme.").into_any_element())
             }
+            _ => None,
         })
+        .children(left::view(s, width, w, cx))
 }
