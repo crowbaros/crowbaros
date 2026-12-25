@@ -4,8 +4,9 @@ use super::layout::Layout;
 use super::parts::{group_title, heading, lines, muted, page, prose, stack};
 use super::view::{Pen, View};
 use crowbaros_software::model::act::Act;
-use crowbaros_software::model::page::{RowEnd, package_end};
-use crowbaros_software::model::search::{LOOKING, NOT_FOUND, NOT_TESTED, PackageHit, search};
+use crowbaros_software::model::item::ItemId;
+use crowbaros_software::model::page::package_end;
+use crowbaros_software::model::search::{NOT_FOUND, NOT_TESTED, PackageHit, search};
 use crowbaros_software::model::shelf::{Loaded, Part};
 use gpui::{App, Div, Role, Stateful, Window, prelude::*, px};
 
@@ -32,14 +33,10 @@ pub(super) fn body(view: &View<'_>, w: &mut Window, cx: &mut App) -> Div {
                 .child(lines(p).children(rows)),
         );
     }
-    let packages = match found.void {
-        Loaded::Loading => stack(8.).child(muted("void-state", Role::Status, LOOKING, p)),
-        Loaded::Failed(why) => stack(12.)
-            .items_start()
-            .child(muted("void-state", Role::Alert, why, p))
-            .child(pen.button("void-again", &Pen::plain("Try again", Act::Retry(Part::Void)), w, cx)),
-        Loaded::Ready(()) if found.packages.is_empty() => return body,
-        Loaded::Ready(()) => {
+    let packages = match pen.unread(&found.void, Part::Void, w, cx) {
+        Some(unread) => unread,
+        None if found.packages.is_empty() => return body,
+        None => {
             let rows: Vec<_> = found.packages.iter().map(|hit| package(hit, view, w, cx)).collect();
             let more = (found.more > 0).then(|| {
                 pen.button("more", &Pen::plain("Show more", Act::ShowMore), w, cx)
@@ -47,6 +44,7 @@ pub(super) fn body(view: &View<'_>, w: &mut Window, cx: &mut App) -> Div {
             });
             stack(8.)
                 .child(pen.quiet("not-tested", Role::Label, NOT_TESTED))
+                .children(pen.unread(&view.shelf.packages, Part::Packages, w, cx))
                 .child(lines(p).children(rows))
                 .children(more)
         }
@@ -61,10 +59,13 @@ pub(super) fn body(view: &View<'_>, w: &mut Window, cx: &mut App) -> Div {
 fn package(hit: &PackageHit<'_>, view: &View<'_>, w: &mut Window, cx: &mut App) -> Stateful<Div> {
     let pen = view.pen;
     let row = hit.row;
-    let key = format!("package-{}", row.name);
-    let end = package_end(&row.name, hit.is_installed, view.shelf);
-    let is_there = matches!(end, RowEnd::Nothing).then(|| pen.aside("Installed"));
-    let installed = if hit.is_installed { ", installed" } else { "" };
+    let key = ItemId::Package(row.name.clone()).key();
+    let end = package_end(&row.name, view.shelf);
+    let installed = if view.shelf.package(&row.name).is_some() {
+        ", installed"
+    } else {
+        ""
+    };
     let version = (view.layout == Layout::Sidebar).then(|| {
         pen.aside(row.version.clone())
             .font(pen.p.mono.font())
@@ -74,5 +75,4 @@ fn package(hit: &PackageHit<'_>, view: &View<'_>, w: &mut Window, cx: &mut App) 
         .child(pen.package(&row.name, &row.line, view.layout, w, cx))
         .children(version)
         .child(pen.row_end(&key, end, view.shelf, w, cx))
-        .children(is_there)
 }

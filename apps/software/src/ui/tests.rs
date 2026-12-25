@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MIT
 
+mod keyboard;
 mod navigation;
 mod pages;
+mod presses;
+mod unread;
 
 use super::updates::{Calls, Updates};
 use super::*;
@@ -92,7 +95,7 @@ impl Shown<'_> {
             Part::Job,
             Reading::Job {
                 app: job,
-                updating: false,
+                updating: None,
             },
         );
     }

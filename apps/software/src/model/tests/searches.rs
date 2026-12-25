@@ -30,6 +30,7 @@ fn a_search_puts_names_before_lines_and_apps_before_packages() {
     assert_eq!(names("google chr").0, ["Google Chrome"]);
     assert_eq!(names("localsend"), (vec![], vec![]));
     assert_eq!(names("signal"), (vec!["Signal".into()], vec![]));
+    assert_eq!(names("private messenger"), (vec!["Signal".into()], vec![]));
     assert_eq!(names("  "), (vec![], vec![]));
     let many = search(&shelf, "zz-library", 50);
     assert_eq!((many.packages.len(), many.more), (50, 14_893 - 50));
@@ -38,12 +39,8 @@ fn a_search_puts_names_before_lines_and_apps_before_packages() {
 #[test]
 fn a_package_has_an_install_until_it_is_there() {
     let shelf = shelf();
-    assert!(
-        matches!(package_end("notion", false, &shelf), RowEnd::Button(install) if install.name == "Install notion")
-    );
-    assert_eq!(package_end("krita", true, &shelf), RowEnd::Nothing);
-    let hit = &search(&shelf, "krita", 50).packages[0];
-    assert!(hit.is_installed);
+    assert!(matches!(package_end("notion", &shelf), RowEnd::Button(install) if install.name == "Install notion"));
+    assert_eq!(package_end("krita", &shelf), RowEnd::Installed);
 }
 
 const LETTERS: &str = "[a-c]{1,3}";
@@ -145,10 +142,13 @@ proptest! {
             }
         }
         for row in shelf.void.ready().unwrap() {
-            let is_an_app = shelf.catalog.iter().any(|app| app.packages.contains(&row.name))
-                || shelf.added.iter().any(|app| app.id.name() == row.name);
-            let is_listed = whole.packages.iter().any(|hit| hit.row == row);
-            prop_assert!(!is_in_the_name(&query, &row.name) || is_an_app != is_listed, "{:?}", row);
+            let its_app = shelf.apps().find(|app| app.stands_for().any(|package| package == row.name));
+            let is_found = match its_app {
+                Some(app) => whole.apps.iter().any(|found| found.id == app.id),
+                None => whole.packages.iter().any(|hit| hit.row == row),
+            };
+            let matches = is_in_the_name(&query, &row.name) || row.line.contains(&query);
+            prop_assert!(!matches || is_found, "{:?} is not found by {:?}", row, query);
         }
         for app in shelf.apps() {
             prop_assert!(!is_in_the_name(&query, &app.name) || whole.apps.contains(&app), "{:?}", app);

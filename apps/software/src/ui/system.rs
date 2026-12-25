@@ -2,18 +2,17 @@
 
 use super::layout::Layout;
 use super::parts::{marked, muted, page, rule, stack};
-use super::view::{Pen, View};
+use super::view::View;
 use crowbar_ui::{UiPalette, bind_activate};
 use crowbaros_software::model::act::{Act, Listed, Route};
 use crowbaros_software::model::item::ItemId;
-use crowbaros_software::model::page::{RowEnd, package_end, remove_package_button};
-use crowbaros_software::model::search::LOOKING;
-use crowbaros_software::model::shelf::{Loaded, Part, VoidRow};
-use crowbaros_software::model::system::{READING, SystemRow, WHAT_THEY_ARE, count_words};
+use crowbaros_software::model::page::{package_end, remove_package_button};
+use crowbaros_software::model::shelf::{Part, VoidRow};
+use crowbaros_software::model::system::{SystemRow, WHAT_THEY_ARE, count_words};
 use gpui::{
     AnyElement, App, Div, KeyDownEvent, Pixels, Role, SharedString, Stateful, Window, div, prelude::*, px, rgb,
 };
-use std::collections::HashSet;
+use std::collections::BTreeSet;
 use std::ops::Range;
 
 const NAME: f32 = 137.;
@@ -50,48 +49,32 @@ pub(super) fn body(view: &View<'_>, listed: Listed, w: &mut Window, cx: &mut App
         .child(muted("page-line", Role::Label, WHAT_THEY_ARE, p))
         .child(super::tabs::tabs(view, "Which packages", choices, w, cx));
     let list = match listed {
-        Listed::Installed => match &shelf.packages {
-            Loaded::Loading => waits(READING, p),
-            Loaded::Failed(why) => failed(why, Part::Packages, view, w, cx),
-            Loaded::Ready(rows) => {
-                let drawn = |at: usize, w: &mut Window, cx: &mut App| installed(&rows[at], view, w, cx);
-                table(view, "Why it's here", rows.len(), p.grow(35.), &drawn, w, cx)
-            }
-        },
-        Listed::AllOfVoid => match &shelf.void {
-            Loaded::Loading => waits(LOOKING, p),
-            Loaded::Failed(why) => failed(why, Part::Void, view, w, cx),
-            Loaded::Ready(rows) => {
-                let there: HashSet<&str> = shelf
-                    .packages
-                    .ready()
-                    .into_iter()
-                    .flatten()
-                    .map(|row| row.name.as_str())
-                    .collect();
-                let drawn = |at: usize, w: &mut Window, cx: &mut App| {
-                    let row = &rows[at];
-                    offered(row, there.contains(row.name.as_str()), view, w, cx)
-                };
-                table(view, "", rows.len(), p.grow(47.), &drawn, w, cx)
-            }
-        },
+        Listed::Installed => shelf.packages.ready().map(|rows| {
+            let rows = Rows {
+                reason: "Why it's here",
+                count: rows.len(),
+                height: p.grow(35.),
+                name: &|at| &rows[at].name,
+                draw: &|at, w, cx| installed(&rows[at], view, w, cx),
+            };
+            table(view, &rows, w, cx)
+        }),
+        Listed::AllOfVoid => shelf.void.ready().map(|rows| {
+            let rows = Rows {
+                reason: "",
+                count: rows.len(),
+                height: p.grow(47.),
+                name: &|at| &rows[at].name,
+                draw: &|at, w, cx| offered(&rows[at], view, w, cx),
+            };
+            table(view, &rows, w, cx)
+        }),
     };
-    page().child(top).child(list)
-}
-
-fn waits(words: &'static str, p: UiPalette) -> Div {
-    div().child(muted("list-state", Role::Status, words, p))
-}
-
-fn failed(why: &str, part: Part, view: &View<'_>, w: &Window, cx: &mut App) -> Div {
-    stack(12.)
-        .items_start()
-        .child(muted("list-state", Role::Alert, why.to_owned(), view.pen.p))
-        .child(
-            view.pen
-                .button("list-again", &Pen::plain("Try again", Act::Retry(part)), w, cx),
-        )
+    let of_void = pen
+        .unread(&shelf.void, Part::Void, w, cx)
+        .filter(|_| listed == Listed::AllOfVoid);
+    let unread = of_void.or_else(|| pen.unread(&shelf.packages, Part::Packages, w, cx));
+    page().child(top).children(unread).children(list)
 }
 
 fn in_view(view: &View<'_>, row: Pixels, count: usize) -> Range<usize> {
@@ -123,7 +106,29 @@ impl Columns {
     }
 }
 
-type Draw<'a> = &'a dyn Fn(usize, &mut Window, &mut App) -> Cells;
+struct Rows<'a> {
+    reason: &'static str,
+    count: usize,
+    height: Pixels,
+    name: &'a dyn Fn(usize) -> &'a str,
+    draw: &'a dyn Fn(usize, &mut Window, &mut App) -> Cells,
+}
+
+fn beside(row: usize, count: usize) -> Range<usize> {
+    row.saturating_sub(1)..(row + 2).min(count)
+}
+
+fn row_held(view: &View<'_>, rows: &Rows<'_>, w: &Window, cx: &mut App) -> Option<usize> {
+    let held = view.held.borrow();
+    let (at, name) = held.as_ref()?;
+    let is_it = |at: &usize| (rows.name)(*at) == name;
+    let stayed = Some(*at).filter(|at| *at < rows.count && is_it(at));
+    let at = stayed.or_else(|| (0..rows.count).find(is_it))?;
+    beside(at, rows.count).find(|at| {
+        let key = ItemId::Package((rows.name)(*at).to_owned()).key();
+        view.pen.is_in_row(&key, w, cx)
+    })
+}
 
 struct Cells {
     name: String,
@@ -134,18 +139,12 @@ struct Cells {
     end: AnyElement,
 }
 
-fn table(
-    view: &View<'_>,
-    reason: &'static str,
-    count: usize,
-    height: Pixels,
-    draw: Draw<'_>,
-    w: &mut Window,
-    cx: &mut App,
-) -> Div {
+fn table(view: &View<'_>, rows: &Rows<'_>, w: &mut Window, cx: &mut App) -> Div {
     let p = view.pen.p;
+    let (count, height) = (rows.count, rows.height);
     let columns = Columns::fit(view, w);
-    let shown = in_view(view, height, count);
+    let held = row_held(view, rows, w, cx).map(|at| beside(at, count));
+    let drawn: BTreeSet<usize> = in_view(view, height, count).chain(held.into_iter().flatten()).collect();
     let title = |words: &'static str| {
         div()
             .text_size(p.interface.px(12.))
@@ -157,43 +156,48 @@ fn table(
         div().h(p.grow(31.)).border_b_1().border_color(rgb(rule(p))),
         title("Package"),
         (title("What it is"), title("Version")),
-        title(reason).into_any_element(),
+        title(rows.reason).into_any_element(),
         columns,
         p,
     );
+    let gap = |rows: usize| div().h(height * rows as f32).into_any_element();
     let mut names = Vec::new();
-    let mut rows = Vec::new();
-    for at in shown.clone() {
-        let cells = draw(at, w, cx);
-        names.push(view.pen.focus(&format!("page-package-{}", cells.name), cx));
-        rows.push(row(cells, view, height, columns, w, cx));
+    let mut children = Vec::new();
+    let mut next = 0;
+    for at in drawn {
+        let cells = (rows.draw)(at, w, cx);
+        let key = ItemId::Package(cells.name.clone()).key();
+        names.push(view.pen.focus(&format!("page-{key}"), cx));
+        if view.pen.is_in_row(&key, w, cx) {
+            view.held.replace(Some((at, cells.name.clone())));
+        }
+        children.push(gap(at - next));
+        children.push(row(cells, view, height, columns, w, cx).into_any_element());
+        next = at + 1;
     }
-    div()
-        .child(head)
-        .child(div().h(height * shown.start as f32))
-        .child(
-            div()
-                .id("packages")
-                .role(Role::List)
-                .aria_label("Packages")
-                .on_key_down(move |event: &KeyDownEvent, w, cx| {
-                    let Some(at) = names.iter().position(|name| name.is_focused(w)) else {
-                        return;
-                    };
-                    let to = match event.keystroke.key.as_str() {
-                        _ if event.keystroke.modifiers.modified() => return,
-                        "up" => at.checked_sub(1),
-                        "down" => Some(at + 1),
-                        _ => return,
-                    };
-                    if let Some(name) = to.and_then(|to| names.get(to)) {
-                        w.focus(name, cx);
-                    }
-                    cx.stop_propagation();
-                })
-                .children(rows),
-        )
-        .child(div().h(height * (count - shown.end) as f32))
+    children.push(gap(count - next));
+    div().child(head).child(
+        div()
+            .id("packages")
+            .role(Role::List)
+            .aria_label("Packages")
+            .on_key_down(move |event: &KeyDownEvent, w, cx| {
+                let Some(at) = names.iter().position(|name| name.is_focused(w)) else {
+                    return;
+                };
+                let to = match event.keystroke.key.as_str() {
+                    _ if event.keystroke.modifiers.modified() => return,
+                    "up" => at.checked_sub(1),
+                    "down" => Some(at + 1),
+                    _ => return,
+                };
+                if let Some(name) = to.and_then(|to| names.get(to)) {
+                    w.focus(name, cx);
+                }
+                cx.stop_propagation();
+            })
+            .children(children),
+    )
 }
 
 fn laid_out(row: Div, name: Div, (what, version): (Div, Div), end: AnyElement, columns: Columns, p: UiPalette) -> Div {
@@ -279,15 +283,16 @@ fn installed(row: &SystemRow, view: &View<'_>, w: &Window, cx: &mut App) -> Cell
     }
 }
 
-fn offered(row: &VoidRow, is_there: bool, view: &View<'_>, w: &Window, cx: &mut App) -> Cells {
+fn offered(row: &VoidRow, view: &View<'_>, w: &Window, cx: &mut App) -> Cells {
     let pen = view.pen;
-    let key = format!("package-{}", row.name);
-    let end = package_end(&row.name, is_there, view.shelf);
-    let end = match end {
-        RowEnd::Nothing => pen.aside("Installed").into_any_element(),
-        end => pen.row_end(&key, end, view.shelf, w, cx),
+    let key = ItemId::Package(row.name.clone()).key();
+    let end = package_end(&row.name, view.shelf);
+    let end = pen.row_end(&key, end, view.shelf, w, cx);
+    let installed = if view.shelf.package(&row.name).is_some() {
+        ", installed"
+    } else {
+        ""
     };
-    let installed = if is_there { ", installed" } else { "" };
     Cells {
         name: row.name.clone(),
         line: row.line.clone(),

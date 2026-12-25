@@ -52,6 +52,17 @@ pub enum Act {
     ShowMore,
 }
 
+impl Act {
+    /// Whether it changes what is installed, or the person's own recipes. One
+    /// begins at a time.
+    pub const fn changes_the_machine(&self) -> bool {
+        matches!(
+            self,
+            Self::Install(_) | Self::Update(_) | Self::Remove { .. } | Self::Discard(_)
+        )
+    }
+}
+
 /// What a page keeps closed until it is asked for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fold {

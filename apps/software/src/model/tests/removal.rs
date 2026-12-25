@@ -3,6 +3,7 @@
 use super::{app, details, package, shelf};
 use crate::model::act::{Act, Route};
 use crate::model::item::ItemId;
+use crate::model::job::Underway;
 use crate::model::page::{Details, Head, page, remove_package_button};
 use crate::model::remove::question;
 use crate::model::shelf::{Loaded, Reading, Shelf};
@@ -66,6 +67,11 @@ fn several_folders_have_a_size_each_and_none_is_known_until_it_is_measured() {
     let shelf = shelf();
     let id = app("google-chrome");
     let item = shelf.item(&id).unwrap();
+    let blocked = |trash| question(&item, &Loaded::Loading, trash, &shelf).blocked;
+    assert_eq!(blocked(false), None);
+    let still = "What would go to the Trash is still being measured.";
+    assert_eq!(blocked(true).as_deref(), Some(still));
+    assert_eq!(question(&item, &details(&id), true, &shelf).blocked, None);
     let measuring = question(&item, &Loaded::Loading, false, &shelf).offer.unwrap();
     assert_eq!((measuring.words.as_str(), measuring.folders), ("Measuring…", vec![]));
     let Loaded::Ready(Details::App(mut two)) = details(&id) else {
@@ -99,7 +105,7 @@ fn a_question_that_a_link_asks_of_what_has_to_stay_cannot_be_answered_with_remov
     assert_eq!(blocked(&shelf, package("krita")), None);
     shelf.take(Reading::Job {
         app: None,
-        updating: true,
+        updating: Some(Underway::of(&[])),
     });
     assert_eq!(
         blocked(&shelf, package("krita")).as_deref(),
@@ -118,7 +124,7 @@ fn a_system_package_leads_to_its_own_question_or_to_its_apps() {
     assert_eq!(leads_to(&shelf, "mesa"), None);
     shelf.take(Reading::Job {
         app: Some(sample::installing()),
-        updating: false,
+        updating: None,
     });
     let krita = remove_package_button(shelf.package("krita").unwrap(), &shelf).unwrap();
     assert_eq!(

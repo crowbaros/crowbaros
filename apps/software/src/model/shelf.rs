@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use super::item::{AppItem, IconRef, ItemId, State, Symbol};
-use super::job::JobView;
+use super::job::{JobView, Underway};
 use super::matching::Lowered;
 use super::system::{SystemRow, Why};
 use super::version::version_in;
@@ -29,8 +29,8 @@ pub struct Shelf {
     pub updates: ReadyUpdates,
     /// The job for one app that runs, or the last one until its result is left.
     pub job: Option<JobView>,
-    /// Whether an update of everything runs.
-    pub updating: bool,
+    /// How far an update of everything is, while one runs.
+    pub updating: Option<Underway>,
     pub online: bool,
     measured: Vec<InstalledApp>,
     rows: HashMap<String, usize>,
@@ -120,13 +120,21 @@ impl Part {
 /// What reading one [`Part`] gave.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Reading {
-    Catalog { apps: Vec<AppItem>, warnings: Vec<String> },
+    Catalog {
+        apps: Vec<AppItem>,
+        warnings: Vec<String>,
+    },
     Installed(Loaded<Vec<InstalledApp>>),
     Packages(Loaded<InstalledPackages>),
     Void(Loaded<Vec<VoidRow>>),
     Updates(ReadyUpdates),
-    Job { app: Option<JobView>, updating: bool },
-    Network { online: bool },
+    Job {
+        app: Option<JobView>,
+        updating: Option<Underway>,
+    },
+    Network {
+        online: bool,
+    },
 }
 
 /// What is known of an installed app only by asking it or measuring it.
@@ -154,7 +162,7 @@ impl Default for Shelf {
             void: Loaded::Loading,
             updates: ReadyUpdates::default(),
             job: None,
-            updating: false,
+            updating: None,
             online: true,
             measured: Vec::new(),
             rows: HashMap::new(),
@@ -226,7 +234,7 @@ impl Shelf {
     /// Whether anything is being installed, updated or removed, so that
     /// nothing else can begin.
     pub fn is_busy(&self) -> bool {
-        self.updating || self.job.as_ref().is_some_and(|job| job.ended.is_none())
+        self.updating.is_some() || self.job.as_ref().is_some_and(|job| job.ended.is_none())
     }
 
     /// Every app there is a row for: the catalog's, the person's own and those
@@ -246,6 +254,16 @@ impl Shelf {
     /// The installed package of this name.
     pub fn package(&self, name: &str) -> Option<&SystemRow> {
         self.packages.ready()?.get(*self.rows.get(name)?)
+    }
+
+    /// Whether no app and no package answers to `id`, once all that could say
+    /// so is read.
+    pub fn is_gone(&self, id: &ItemId) -> bool {
+        let is_read = match id {
+            ItemId::App(_) => true,
+            ItemId::Package(_) => self.packages.ready().is_some() && self.void.ready().is_some(),
+        };
+        is_read && self.item(id).is_none()
     }
 
     /// The app or package a page is about.
@@ -271,7 +289,11 @@ impl Shelf {
             words: Vec::new(),
             icon: IconRef::Symbol(Symbol::Package),
             mine: Mine::No,
-            state: installed.map_or(State::NotInstalled, |_| package_state(&self.updates, name)),
+            state: match (installed, &self.packages) {
+                (Some(_), _) => package_state(&self.updates, name),
+                (None, Loaded::Ready(_)) => State::NotInstalled,
+                (None, Loaded::Loading | Loaded::Failed(_)) => State::NotKnown,
+            },
             needed_by: installed.map_or_else(Vec::new, |row| match row.why {
                 Why::PartOfCrowbar => vec![CROWBAR.into()],
                 Why::NeededByOthers => row.needed_by.clone(),

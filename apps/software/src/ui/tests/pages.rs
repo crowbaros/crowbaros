@@ -413,7 +413,7 @@ fn a_page_is_read_again_when_its_app_changes_or_the_network_is_back(cx: &mut Tes
         spotify.state = State::Installed;
     });
     page.reads(Part::Catalog, installed);
-    assert_eq!(page.machine.asked(), [looked_up(false), looked_up(true)]);
+    assert_eq!(page.machine.asked(), [looked_up(false)]);
 }
 
 #[gpui::test]

@@ -50,7 +50,7 @@ fn fact(label: &'static str, value: impl Into<String>) -> Fact {
 pub(super) fn about(item: &AppItem, details: &Details) -> Vec<String> {
     match details {
         Details::App(app) => app.about.as_deref().map_or_else(Vec::new, paragraphs),
-        Details::Package(_) if !item.needed_by.is_empty() => Vec::new(),
+        Details::Package(_) if !item.needed_by.is_empty() || item.state == State::NotKnown => Vec::new(),
         Details::Package(_) => vec![NOT_TESTED.into()],
     }
 }

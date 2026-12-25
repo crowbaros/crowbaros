@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: MIT
 
+use super::Notice;
 use super::layout::Layout;
-use super::parts::{across, link, strip};
+use super::parts::{across, link, numbers, strip};
 use super::view::View;
 use crowbar_ui::compact::{PageTab, disclosure, page_after, page_tab};
 use crowbar_ui::{Icon, RADIUS_CONTROL, UiPalette, bind_activate};
 use crowbaros_software::model::act::{Act, Fold, Listed, Route};
-use crowbaros_software::model::page::result;
+use crowbaros_software::model::page::{Working, result, working};
 use crowbaros_software::model::shelf::OFFLINE;
 use gpui::{
     AnyElement, App, Div, Entity, FocusHandle, Focusable, KeyDownEvent, MouseButton, Role, Stateful, Window, div,
@@ -67,7 +68,8 @@ pub(super) fn pages(view: &View<'_>, page: usize, w: &Window, cx: &mut App) -> S
         tabs.push(tab);
     }
     let system = tabs.pop();
-    let job = job(view, w, cx);
+    let working = working(view.shelf).filter(|working| page != UPDATES || working.at != Route::Updates);
+    let job = working.map(|working| under_way(view, working, w, cx));
     div()
         .id("page-list")
         .role(Role::TabList)
@@ -91,19 +93,15 @@ pub(super) fn pages(view: &View<'_>, page: usize, w: &Window, cx: &mut App) -> S
         .children(system)
 }
 
-fn job(view: &View<'_>, w: &Window, cx: &mut App) -> Option<Stateful<Div>> {
+fn under_way(view: &View<'_>, working: Working, w: &Window, cx: &mut App) -> Stateful<Div> {
     let pen = view.pen;
     let p = pen.p;
-    let job = view.shelf.job.as_ref().filter(|job| job.ended.is_none())?;
-    let stage = match job.percent {
-        Some(percent) => format!("{} · {percent}%", job.stage),
-        None => job.stage.to_owned(),
-    };
+    let stage = working.how_far();
     let focus = pen.focus("page-list-job", cx);
     let shown = div()
         .id("page-list-job")
         .role(Role::Button)
-        .aria_label(format!("{}, {stage}", job.title()))
+        .aria_label(format!("{}, {stage}", working.title))
         .track_focus(&focus)
         .flex_none()
         .px(px(12.))
@@ -114,37 +112,30 @@ fn job(view: &View<'_>, w: &Window, cx: &mut App) -> Option<Stateful<Div>> {
         .gap(px(6.))
         .cursor_pointer()
         .text_size(p.interface.px(12.))
-        .child(
-            div()
-                .truncate()
-                .font_weight(p.interface.emphasis())
-                .child(job.name.clone()),
-        )
-        .children(pen.percent_bar("page-list-progress", job.title(), job.percent))
-        .child(div().text_color(rgb(p.muted)).child(stage));
+        .child(div().truncate().font_weight(p.interface.emphasis()).child(working.name))
+        .children(pen.percent_bar("page-list-progress", working.title, working.percent))
+        .child(numbers(div()).text_color(rgb(p.muted)).child(stage));
     let shown = super::parts::marked(shown, &focus, p, w);
-    Some(bind_activate(
-        shown,
-        true,
-        pen.does(Act::Go(Route::Item(job.item.clone()))),
-    ))
+    bind_activate(shown, true, pen.does(Act::Go(working.at)))
 }
 
-pub(super) fn bar(view: &View<'_>, page: usize, w: &Window, cx: &mut App) -> Stateful<Div> {
+pub(super) fn bar(view: &View<'_>, route: &Route, page: usize, w: &Window, cx: &mut App) -> Stateful<Div> {
     let pen = view.pen;
     let p = pen.p;
     let is_open = view.opened.are_pages_open;
     let name = PAGES[page].0;
     let focus = pen.focus(BAR, cx);
+    let working = working(view.shelf).filter(|working| working.at != *route);
+    let working = working.map(|working| working.in_short());
+    let spoken = match &working {
+        _ if is_open => "Back".to_owned(),
+        Some(working) => format!("Pages: {name}. {working}"),
+        None => format!("Pages: {name}"),
+    };
     let waiting = match view.shelf.updates.count() {
         0 => None,
         1 => Some("1 update".to_owned()),
         count => Some(format!("{count} updates")),
-    };
-    let spoken = if is_open {
-        "Back".to_owned()
-    } else {
-        format!("Pages: {name}")
     };
     let bar = div()
         .id(BAR)
@@ -162,6 +153,7 @@ pub(super) fn bar(view: &View<'_>, page: usize, w: &Window, cx: &mut App) -> Sta
         .cursor_pointer()
         .child(
             div()
+                .flex_none()
                 .px(px(4.))
                 .mx(px(-4.))
                 .rounded(px(4.))
@@ -173,7 +165,11 @@ pub(super) fn bar(view: &View<'_>, page: usize, w: &Window, cx: &mut App) -> Sta
         )
         .child(disclosure(p, is_open))
         .child(div().flex_1())
-        .children(waiting.map(|waiting| pen.aside(waiting)));
+        .children(
+            working
+                .or(waiting)
+                .map(|words| pen.aside(words).flex_shrink_1().min_w_0().truncate()),
+        );
     bind_activate(bar, true, pen.does(Act::Fold(Fold::Pages)))
 }
 
@@ -227,7 +223,7 @@ pub(super) fn field(search: &Entity<InputState>, layout: Layout, p: UiPalette, w
 pub(super) fn strips(
     view: &View<'_>,
     route: &Route,
-    notice: Option<&str>,
+    notice: Option<&Notice>,
     w: &Window,
     cx: &mut App,
 ) -> Vec<AnyElement> {
@@ -246,15 +242,11 @@ pub(super) fn strips(
         strips.push(strip);
     }
     if let Some(notice) = notice {
-        let strip = strip(
-            "notice",
-            Role::Alert,
-            (Icon::Info, p.danger),
-            notice.to_owned(),
-            None,
-            view.layout,
-            p,
-        );
+        let (role, sign, words) = match notice {
+            Notice::Problem(words) => (Role::Alert, (Icon::Info, p.danger), words),
+            Notice::Done(words) => (Role::Status, (Icon::Check, p.success), words),
+        };
+        let strip = strip("notice", role, sign, words.to_owned(), None, view.layout, p);
         strips.push(strip);
     }
     strips.extend(ended(view, route, w, cx));
@@ -265,10 +257,10 @@ fn ended(view: &View<'_>, route: &Route, w: &Window, cx: &mut App) -> Option<Any
     let pen = view.pen;
     let p = pen.p;
     let job = view.shelf.job.as_ref()?;
-    if matches!(route, Route::Item(id) if *id == job.item) {
+    if matches!(route, Route::Item(id) if *id == job.item) && view.shelf.item(&job.item).is_some() {
         return None;
     }
-    let panel = result(job).filter(|panel| panel.is_alert)?;
+    let panel = result(job, view.shelf).filter(|panel| panel.is_alert)?;
     let focus = pen.focus("ended-dismiss", cx);
     let dismiss = link(
         "ended-dismiss",

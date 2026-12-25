@@ -6,11 +6,13 @@ use super::parts::{actions, fold, heading, message, muted, numbers, page, panel,
 use super::view::{MAIN, View};
 use crowbar_ui::{Icon, bind_activate};
 use crowbaros_software::model::act::{Act, Fold};
-use crowbaros_software::model::item::{AppItem, IconRef};
+use crowbaros_software::model::item::{AppItem, IconRef, State};
 use crowbaros_software::model::job::JobView;
 use crowbaros_software::model::page::{Button, Fact, Head, Missing, Panel, page as page_of};
+use crowbaros_software::model::shelf::Part;
 use gpui::{AnyElement, App, Div, FontWeight, Role, SharedString, Stateful, Window, div, prelude::*, px, rgb};
 
+pub(super) const BACK: &str = "back";
 const FACT_NAMES: f32 = 132.;
 const READING: &str = "Reading…";
 
@@ -23,8 +25,9 @@ pub(super) fn body(view: &View<'_>, item: &AppItem, w: &mut Window, cx: &mut App
         _ => None,
     };
     let at_the_end = match &shown.head {
-        Head::Job(job) => under_way(view, job, w, cx).into_any_element(),
-        Head::Buttons(buttons) => choices(view, buttons, w, cx).into_any_element(),
+        Head::Job(job) => Some(under_way(view, job, w, cx).into_any_element()),
+        Head::Buttons(buttons) if buttons.is_empty() => None,
+        Head::Buttons(buttons) => Some(choices(view, buttons, w, cx).into_any_element()),
     };
     let title = Title {
         name: &shown.name,
@@ -51,14 +54,24 @@ pub(super) fn body(view: &View<'_>, item: &AppItem, w: &mut Window, cx: &mut App
                 )
             })
     });
-    let missing = shown.missing.map(|missing| match missing {
-        Missing::Reading => muted("page-state", Role::Status, READING, p),
-        Missing::Failed(why) => muted("page-state", Role::Alert, why, p),
+    let unread = pen
+        .unread(&view.shelf.packages, Part::Packages, w, cx)
+        .filter(|_| item.state == State::NotKnown);
+    let missing = unread.or_else(|| {
+        shown.missing.map(|missing| {
+            div().child(match missing {
+                Missing::Reading => muted("page-state", Role::Status, READING, p),
+                Missing::Failed(why) => muted("page-state", Role::Alert, why, p),
+            })
+        })
     });
+    let panels: Vec<_> = shown.panels.into_iter().enumerate().collect();
+    let panels = panels.into_iter().map(|(at, panel)| said(view, at, panel, w, cx));
+    let panels: Vec<_> = panels.collect();
     page()
-        .child(top(view, &title, Some(at_the_end), w, cx))
+        .child(top(view, &title, at_the_end, w, cx))
         .children(waits.map(|why| pen.quiet("page-waits", Role::Status, why)))
-        .children(shown.panel.map(|panel| said(view, panel, w, cx)))
+        .children(panels)
         .children(about)
         .when(!shown.facts.is_empty(), |page| page.child(facts(view, shown.facts)))
         .children(missing)
@@ -72,13 +85,12 @@ pub(super) struct Title<'a> {
     pub(super) icon: &'a IconRef,
 }
 
-pub(super) fn top(view: &View<'_>, title: &Title<'_>, end: Option<AnyElement>, w: &mut Window, cx: &mut App) -> Div {
+fn back(view: &View<'_>, w: &Window, cx: &mut App) -> Stateful<Div> {
     let pen = view.pen;
     let p = pen.p;
-    let is_compact = view.layout == Layout::Compact;
-    let focus = pen.focus("back", cx);
+    let focus = pen.focus(BACK, cx);
     let back = div()
-        .id("back")
+        .id(BACK)
         .role(Role::Button)
         .aria_label(format!("Back to {}", view.back))
         .aria_keyshortcuts("Alt+Left")
@@ -94,7 +106,24 @@ pub(super) fn top(view: &View<'_>, title: &Title<'_>, end: Option<AnyElement>, w
         .hover(move |back| back.text_color(rgb(p.text)))
         .child(p.icon(Icon::ChevronLeft, p.muted, 14.).flex_none())
         .child(SharedString::from(view.back.to_owned()));
-    let back = bind_activate(super::parts::marked(back, &focus, p, w), true, pen.does(Act::Back));
+    bind_activate(super::parts::marked(back, &focus, p, w), true, pen.does(Act::Back))
+}
+
+pub(super) fn absent(view: &View<'_>, name: &str, w: &Window, cx: &mut App) -> Div {
+    let title = heading("page-title", format!("{name} isn't here"), view.pen.p);
+    page().child(back(view, w, cx)).child(title)
+}
+
+pub(super) fn unread(view: &View<'_>, w: &Window, cx: &mut App) -> Div {
+    let pen = view.pen;
+    let packages = pen.unread(&view.shelf.packages, Part::Packages, w, cx);
+    let unread = pen.unread(&view.shelf.void, Part::Void, w, cx).or(packages);
+    page().child(back(view, w, cx)).children(unread)
+}
+
+pub(super) fn top(view: &View<'_>, title: &Title<'_>, end: Option<AnyElement>, w: &mut Window, cx: &mut App) -> Div {
+    let p = view.pen.p;
+    let is_compact = view.layout == Layout::Compact;
     let name = heading("page-title", title.name.to_owned(), p).when(title.is_technical, |name| {
         name.font(p.mono.font()).font_weight(FontWeight::BOLD)
     });
@@ -116,7 +145,7 @@ pub(super) fn top(view: &View<'_>, title: &Title<'_>, end: Option<AnyElement>, w
     } else {
         div().flex().items_center().gap(px(20.)).child(who)
     };
-    stack(28.).child(back).child(head.children(end))
+    stack(28.).child(back(view, w, cx)).child(head.children(end))
 }
 
 fn choices(view: &View<'_>, buttons: &[Button], w: &Window, cx: &mut App) -> Div {
@@ -187,7 +216,7 @@ fn under_way(view: &View<'_>, job: &JobView, w: &Window, cx: &mut App) -> Statef
     }
 }
 
-fn said(view: &View<'_>, shown: Panel, w: &Window, cx: &mut App) -> Div {
+fn said(view: &View<'_>, at: usize, shown: Panel, w: &Window, cx: &mut App) -> Div {
     let pen = view.pen;
     let p = pen.p;
     let (icon, ink, role) = if shown.is_alert {
@@ -198,13 +227,13 @@ fn said(view: &View<'_>, shown: Panel, w: &Window, cx: &mut App) -> Div {
     let button = shown.button.map(|button| {
         actions()
             .justify_end()
-            .child(pen.button("panel-action", &button, w, cx))
+            .child(pen.button(&format!("panel-action-{at}"), &button, w, cx))
     });
     panel(p)
         .child(message(
             (icon, ink, 24.),
-            text("panel-title", Role::Heading, shown.title),
-            text("panel-words", role, shown.words),
+            text(("panel-title", at), Role::Heading, shown.title),
+            text(("panel-words", at), role, shown.words),
             p,
         ))
         .children(button)
@@ -230,7 +259,7 @@ fn facts(view: &View<'_>, facts: Vec<Fact>) -> Div {
                 .min_w_0()
                 .child(numbers(div()).child(fact.value))
                 .children(fact.small.map(|small| {
-                    div()
+                    numbers(div())
                         .text_size(p.interface.px(12.))
                         .text_color(rgb(p.muted))
                         .child(small)

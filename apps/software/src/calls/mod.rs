@@ -46,8 +46,8 @@ pub trait Machine: Send + Sync {
     /// app and no package did. Whether that can be removed, the question says.
     fn owner_of(&self, entry: &str) -> Said<Option<ItemId>>;
 
-    /// Begins a job, which goes on when the window closes.
-    fn start(&self, request: &JobRequest) -> Said<()>;
+    /// Begins a job, which goes on when the window closes, and answers its ID.
+    fn start(&self, request: &JobRequest) -> Said<String>;
 
     fn cancel(&self, job: &str) -> Said<()>;
 
@@ -57,6 +57,7 @@ pub trait Machine: Send + Sync {
     /// Starts the app that has the launcher entry of this ID.
     fn open(&self, entry: &str) -> Said<()>;
 
+    /// Moves the person's own recipe of an app to the Trash.
     fn discard(&self, app: &str) -> Said<()>;
 }
 
@@ -151,7 +152,7 @@ impl Machine for ThisMachine {
         packages::owner_of_entry(entry)
     }
 
-    fn start(&self, request: &JobRequest) -> Said<()> {
+    fn start(&self, request: &JobRequest) -> Said<String> {
         jobs::start(request)
     }
 

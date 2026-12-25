@@ -1041,7 +1041,10 @@ fn the_quiet_state_lists_each_snapshot_with_what_its_update_changed(cx: &mut Tes
     });
     page.shows(JobState::Finished, last);
     page.set(|app, _| {
-        app.ready.checked_at = 1_798_211_000;
+        app.ready = ReadyUpdates {
+            checked_at: 1_798_211_000,
+            ..ReadyUpdates::default()
+        };
         app.snapshots = vec![
             LABEL.into(),
             "update-20261217-091200".into(),
@@ -1066,6 +1069,57 @@ fn the_quiet_state_lists_each_snapshot_with_what_its_update_changed(cx: &mut Tes
     page.click("Check again");
     assert!(page.did("checked"));
     assert_window_tree(page.win).assert_visible(Role::Alert, "no network");
+}
+
+#[gpui::test]
+fn the_second_click_on_update_everything_does_not_call_it_off(cx: &mut TestAppContext) {
+    let mut page = Screen::open(cx);
+    page.set(|app, _| app.ready = ready());
+    let press = |page: &mut Screen<'_>, name: &str, click_count| {
+        let scale = page.win.update(|w, _| w.scale_factor());
+        let tree = assert_window_tree(page.win);
+        let position = tree.assert_visible(Role::Button, name).center_logical(scale).unwrap();
+        let (modifiers, button) = (gpui::Modifiers::none(), gpui::MouseButton::Left);
+        page.win.simulate_mouse_move(position, None, modifiers);
+        page.win.simulate_event(gpui::MouseDownEvent {
+            position,
+            modifiers,
+            button,
+            click_count,
+            first_mouse: false,
+        });
+        page.win.simulate_event(gpui::MouseUpEvent {
+            position,
+            modifiers,
+            button,
+            click_count,
+        });
+        page.win.run_until_parked();
+    };
+    let too_late = |page: &mut Screen<'_>| {
+        let tree = assert_window_tree(page.win);
+        tree.find(Role::Alert, "It had already begun.").is_some()
+    };
+    press(&mut page, "Update everything", 1);
+    press(&mut page, "Cancel", 2);
+    assert!(!too_late(&mut page));
+    press(&mut page, "Cancel", 1);
+    assert!(too_late(&mut page));
+}
+
+#[gpui::test]
+fn an_update_has_the_icon_of_its_own_app_whatever_another_is_called(cx: &mut TestAppContext) {
+    let mut page = Screen::open(cx);
+    let mut own = crowbaros_software::sample::own_recipe();
+    own.name = "Zed".into();
+    page.set(|app, _| app.apps.insert(0, own));
+    page.win.update(|_, cx| {
+        let known = |name: &str| page.page.read(cx).known(name).map(|app| app.id.name().to_owned());
+        assert_eq!(known("Zed").as_deref(), Some("zed"));
+        assert_eq!(known("Zed (localsend)").as_deref(), Some("localsend"));
+        assert_eq!(known("localsend").as_deref(), Some("localsend"));
+        assert_eq!(known("Nobody"), None);
+    });
 }
 
 #[gpui::test]

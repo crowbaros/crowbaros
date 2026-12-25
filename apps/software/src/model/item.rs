@@ -17,6 +17,14 @@ impl ItemId {
             Self::App(name) | Self::Package(name) => name,
         }
     }
+
+    /// Its name with its kind, which no other app or package has.
+    pub fn key(&self) -> String {
+        match self {
+            Self::App(name) => format!("app-{name}"),
+            Self::Package(name) => format!("package-{name}"),
+        }
+    }
 }
 
 /// One app or package, as a row and the head of its page show it.
@@ -53,7 +61,7 @@ pub struct AppItem {
 
 impl AppItem {
     pub const fn is_installed(&self) -> bool {
-        !matches!(self.state, State::NotInstalled)
+        matches!(self.state, State::Installed | State::UpdateReady)
     }
 
     /// Whether it is an installed app whose recipe is gone or refused, so that
@@ -134,6 +142,8 @@ pub enum Mine {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
+    /// The installed packages are not read, or could not be.
+    NotKnown,
     NotInstalled,
     Installed,
     UpdateReady,

@@ -11,7 +11,7 @@ use crowbar_actions::text::size as file_size;
 use crowbar_actions::time_format::clock;
 use crowbar_actions::vendor_apps::{VendorAppCheckItem, VendorAppCheckStatus};
 use crowbar_ui::Icon;
-use crowbaros_software::model::job::said as diagnostic;
+use crowbaros_software::model::job::{said as diagnostic, stage};
 use crowbaros_software::model::version::version_in;
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -114,7 +114,7 @@ pub(super) fn up_to_date_words(last: Option<u64>, cx: &gpui::App) -> String {
 pub(super) enum SystemPart<'a> {
     Package {
         icon: Icon,
-        title: String,
+        title: Option<&'static str>,
         under: String,
         package: &'a PendingPackage,
     },
@@ -162,7 +162,7 @@ pub(super) fn system_parts(packages: &[PendingPackage]) -> Vec<SystemPart<'_>> {
         match needs_a_restart(package).filter(|_| package.to.is_some()) {
             Some((title, icon)) => parts.push(SystemPart::Package {
                 icon,
-                title: title.into(),
+                title: Some(title),
                 under: format!("{} · Needs a restart", without_revisions(package)),
                 package,
             }),
@@ -172,7 +172,7 @@ pub(super) fn system_parts(packages: &[PendingPackage]) -> Vec<SystemPart<'_>> {
     if rest.len() <= NAMED_ALONE {
         parts.extend(rest.into_iter().map(|package| SystemPart::Package {
             icon: Icon::Package,
-            title: package.name.clone(),
+            title: None,
             under: from_to(package.from.as_deref(), package.to.as_deref()),
             package,
         }));
@@ -200,20 +200,11 @@ pub(super) fn step_words(step: StepName, state: StepState) -> &'static str {
     let done = state == StepState::Done;
     match step {
         StepName::Snapshot if done => "Took a snapshot",
-        StepName::Snapshot => "Taking a snapshot",
         StepName::Download if done => "Downloaded",
-        StepName::Download => "Downloading",
         StepName::System if done => "Updated the system",
-        StepName::System => "Updating the system",
         StepName::Apps if done => "Updated apps",
-        StepName::Apps => "Updating apps",
         StepName::CleanUp if done => "Cleaned up",
-        StepName::CleanUp => "Cleaning up",
-        StepName::Look => "Looking for updates",
-        StepName::Ask => "Waiting for your yes",
-        StepName::Install => "Installing",
-        StepName::SetUp => "Setting up",
-        StepName::Remove => "Removing",
+        _ => stage(step),
     }
 }
 

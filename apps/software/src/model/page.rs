@@ -17,7 +17,7 @@ pub struct AppPage {
     pub line: String,
     pub icon: IconRef,
     pub head: Head,
-    pub panel: Option<Panel>,
+    pub panels: Vec<Panel>,
     pub about: Vec<String>,
     pub facts: Vec<Fact>,
     /// The text of the person's own recipe.
@@ -76,14 +76,65 @@ pub enum RowEnd {
     /// The job for it, before it can say how far it is.
     Working,
     Button(Button),
+    /// It is there, and there is nothing to do with it from a list.
+    Installed,
     Nothing,
 }
 
 const WAITS: &str = "It waits for the network.";
 
+/// What runs now, for the pages that are not about it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Working {
+    pub name: String,
+    /// What it does, as a screen reader names it.
+    pub title: String,
+    pub stage: &'static str,
+    pub percent: Option<u8>,
+    /// The page that shows it.
+    pub at: Route,
+}
+
+impl Working {
+    /// `Downloading · 62%`.
+    pub fn how_far(&self) -> String {
+        with_percent(self.stage, self.percent)
+    }
+
+    /// `Installing Spotify · 62%`.
+    pub fn in_short(&self) -> String {
+        with_percent(&self.title, self.percent)
+    }
+}
+
+fn with_percent(words: &str, percent: Option<u8>) -> String {
+    percent.map_or_else(|| words.to_owned(), |percent| format!("{words} · {percent}%"))
+}
+
+pub fn working(shelf: &Shelf) -> Option<Working> {
+    if let Some(update) = shelf.updating {
+        let title = "Updating everything";
+        return Some(Working {
+            name: title.into(),
+            title: title.into(),
+            stage: update.stage,
+            percent: update.percent,
+            at: Route::Updates,
+        });
+    }
+    let job = shelf.job.as_ref().filter(|job| job.ended.is_none())?;
+    Some(Working {
+        name: job.name.clone(),
+        title: job.title(),
+        stage: job.stage,
+        percent: job.percent,
+        at: Route::Item(job.item.clone()),
+    })
+}
+
 /// Why nothing else can begin now, or `None` when something can.
 pub fn busy(shelf: &Shelf) -> Option<String> {
-    if shelf.updating {
+    if shelf.updating.is_some() {
         return Some("An update is running. One at a time.".into());
     }
     let job = shelf.job.as_ref().filter(|job| job.ended.is_none())?;
@@ -123,17 +174,19 @@ pub fn row_end(item: &AppItem, shelf: &Shelf) -> RowEnd {
     match (&item.opens, item.state) {
         (_, State::NotInstalled) => RowEnd::Button(install(&item.id, &item.label(), Look::Plain, shelf)),
         (Some(entry), _) => RowEnd::Button(open(item, entry, Look::Quiet)),
-        (None, _) => RowEnd::Nothing,
+        (None, State::NotKnown) => RowEnd::Nothing,
+        (None, State::Installed | State::UpdateReady) => RowEnd::Installed,
     }
 }
 
 /// What stands at the end of a package's row, which has no [`AppItem`] of its
 /// own.
-pub fn package_end(name: &str, is_installed: bool, shelf: &Shelf) -> RowEnd {
+pub fn package_end(name: &str, shelf: &Shelf) -> RowEnd {
     let id = ItemId::Package(name.into());
     match running(&id, shelf) {
         Some(job) => job.percent.map_or(RowEnd::Working, RowEnd::Percent),
-        None if is_installed => RowEnd::Nothing,
+        None if shelf.packages.ready().is_none() => RowEnd::Nothing,
+        None if shelf.package(name).is_some() => RowEnd::Installed,
         None => RowEnd::Button(install(&id, name, Look::Plain, shelf)),
     }
 }
@@ -164,11 +217,20 @@ fn open(item: &AppItem, entry: &str, look: Look) -> Button {
 
 fn buttons(item: &AppItem, shelf: &Shelf) -> Vec<Button> {
     let mut buttons = Vec::new();
+    if item.state == State::NotKnown {
+        return buttons;
+    }
     if item.state == State::NotInstalled {
         buttons.push(install(&item.id, &item.label(), Look::Primary, shelf));
         if item.mine != Mine::No {
             let discard = Act::Discard(item.id.name().into());
-            buttons.push(button("Discard", &item.label(), discard, Look::Plain, busy(shelf)));
+            buttons.push(button(
+                "Discard recipe",
+                &item.label(),
+                discard,
+                Look::Plain,
+                busy(shelf),
+            ));
         }
         return buttons;
     }
@@ -206,7 +268,7 @@ pub fn page(item: &AppItem, details: &Loaded<Details>, shelf: &Shelf) -> AppPage
             Some(job) => Head::Job(job.clone()),
             None => Head::Buttons(buttons(item, shelf)),
         },
-        panel: panel(item, read, shelf),
+        panels: panels(item, read, shelf),
         about: read.map_or_else(Vec::new, |read| facts::about(item, read)),
         facts: read.map_or_else(Vec::new, |read| facts::facts(item, read, shelf)),
         recipe: match read {
@@ -232,33 +294,45 @@ fn missing(item: &AppItem, details: &Loaded<Details>, shelf: &Shelf) -> Option<M
     }
 }
 
-fn panel(item: &AppItem, details: Option<&Details>, shelf: &Shelf) -> Option<Panel> {
-    let ended = shelf.job.as_ref().filter(|job| job.item == item.id).and_then(result);
-    ended
-        .or_else(|| no_recipe(item, details))
+fn panels(item: &AppItem, details: Option<&Details>, shelf: &Shelf) -> Vec<Panel> {
+    let job = shelf.job.as_ref().filter(|job| job.item == item.id);
+    let ended = job.and_then(|job| result(job, shelf));
+    let standing = no_recipe(item, details)
         .or_else(|| own_recipe(item))
-        .or_else(|| waiting_update(item))
+        .or_else(|| waiting_update(item));
+    ended.into_iter().chain(standing).collect()
 }
 
 /// What a job that ended has to tell the person, or `None` when the lists and
 /// the app's page show all there is to know.
-pub fn result(job: &JobView) -> Option<Panel> {
+pub fn result(job: &JobView, shelf: &Shelf) -> Option<Panel> {
     let ended = job.ended.as_ref()?;
     let done = job.doing.done();
-    let mut words: Vec<&str> = ended.why.as_deref().into_iter().collect();
+    let is_done = format!("{} is {done}", job.name);
+    let is_there = shelf.item(&job.item).map(|item| item.state);
+    let it_went = job.doing == Doing::Remove && (is_there == Some(State::NotInstalled) || shelf.is_gone(&job.item));
+    let why = ended.why.as_deref();
+    let why = why.map(|why| why.strip_prefix(&format!("{is_done}. ")).unwrap_or(why));
+    let mut words: Vec<&str> = why.into_iter().collect();
     words.extend(ended.notes.iter().map(String::as_str));
     if words.is_empty() {
         return None;
     }
     Some(Panel {
         title: match ended.how {
-            How::Done => format!("{} is {done}", job.name),
+            How::Done => is_done,
+            How::Failed if it_went => is_done,
             How::CalledOff | How::Failed | How::CutShort => format!("{} wasn't {done}", job.name),
         },
         words: words.join(" "),
         is_alert: ended.how != How::CalledOff,
         button: None,
     })
+}
+
+/// What is said once the person's own recipe of `app` is discarded.
+pub fn in_the_trash(app: &str) -> String {
+    format!("{app}.toml is in the Trash.")
 }
 
 fn no_recipe(item: &AppItem, details: Option<&Details>) -> Option<Panel> {

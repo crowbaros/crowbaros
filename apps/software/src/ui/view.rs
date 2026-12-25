@@ -2,13 +2,15 @@
 
 use super::layout::Layout;
 use super::logo::logo;
-use super::parts::{heading, link, marked, numbers, progress, small, small_button};
+use super::parts::{beside_a_line, heading, held, link, marked, muted, numbers, progress, small, small_button, stack};
 use crowbar_ui::{ButtonVariant, FocusPool, UiPalette, action_button, bind_activate};
 use crowbaros_software::model::act::{Act, Route};
 use crowbaros_software::model::item::{AppItem, IconRef, ItemId};
 use crowbaros_software::model::job::JobView;
 use crowbaros_software::model::page::{Button, Details, Look, RowEnd, row_end};
-use crowbaros_software::model::shelf::{Loaded, Shelf};
+use crowbaros_software::model::search::LOOKING;
+use crowbaros_software::model::shelf::{Loaded, Part, Shelf};
+use crowbaros_software::model::system::READING;
 use gpui::{
     AnyElement, App, Div, FocusHandle, Role, ScrollHandle, SharedString, Stateful, Window, div, prelude::*, px, rgb,
 };
@@ -18,6 +20,7 @@ use std::rc::Rc;
 pub(super) type Tell = Rc<dyn Fn(Act, &mut Window, &mut App)>;
 
 pub(super) const MAIN: &str = "main-action";
+const BEFORE_THE_NAME: f32 = 1000.;
 
 #[derive(Clone)]
 pub(super) struct Pen {
@@ -34,6 +37,7 @@ pub(super) struct View<'a> {
     pub(super) back: &'a str,
     pub(super) scroll: &'a ScrollHandle,
     pub(super) tabs: &'a ScrollHandle,
+    pub(super) held: &'a RefCell<Option<(usize, String)>>,
 }
 
 pub(super) struct Opened {
@@ -74,8 +78,9 @@ impl Pen {
 
     pub(super) fn button(&self, id: &str, button: &Button, w: &Window, cx: &mut App) -> Stateful<Div> {
         let enabled = button.blocked.is_none();
-        let focus = enabled.then(|| self.focus(id, cx));
-        let is_focused = focus.as_ref().is_some_and(|focus| focus.is_focused(w));
+        let focus = self.focus(id, cx);
+        let is_focused = focus.is_focused(w);
+        let focus = held(focus, enabled, w);
         let drawn = action_button(
             SharedString::from(id.to_owned()),
             focus.as_ref(),
@@ -101,7 +106,34 @@ impl Pen {
     }
 
     pub(super) fn small(&self, id: &str, button: &Button, w: &Window, cx: &mut App) -> Stateful<Div> {
-        small_button(self.button(id, button, w, cx), self.p)
+        let is_focused = self.focus(id, cx).is_focused(w);
+        small_button(self.button(id, button, w, cx), is_focused, self.p)
+    }
+
+    pub(super) fn is_in_row(&self, key: &str, w: &Window, cx: &mut App) -> bool {
+        ["page", "remove", "act"]
+            .iter()
+            .any(|stop| self.focus(&format!("{stop}-{key}"), cx).is_focused(w))
+    }
+
+    pub(super) fn unread<T>(&self, read: &Loaded<T>, part: Part, w: &Window, cx: &mut App) -> Option<Div> {
+        let (reading, id) = match part {
+            Part::Void => (LOOKING, "unread-void"),
+            _ => (READING, "unread-packages"),
+        };
+        match read {
+            Loaded::Ready(_) => None,
+            Loaded::Loading => Some(stack(8.).child(muted(id, Role::Status, reading, self.p))),
+            Loaded::Failed(why) => {
+                let again = Self::plain("Try again", Act::Retry(part));
+                Some(
+                    stack(12.)
+                        .items_start()
+                        .child(muted(id, Role::Alert, why.clone(), self.p))
+                        .child(self.button(&format!("{id}-again"), &again, w, cx)),
+                )
+            }
+        }
     }
 
     pub(super) fn plain(label: &str, act: Act) -> Button {
@@ -189,7 +221,7 @@ impl Pen {
         cx: &mut App,
     ) -> Stateful<Div> {
         let row = Named {
-            key: app.id.name().to_owned(),
+            key: app.id.key(),
             mark: logo(&app.icon, 36., self.p, w, cx),
             title: self.titled(app),
             name: app.label(),
@@ -203,6 +235,7 @@ impl Pen {
         let tag = app.tag().map(|tag| {
             div()
                 .min_w_0()
+                .flex_shrink(BEFORE_THE_NAME)
                 .truncate()
                 .text_size(self.p.interface.px(12.))
                 .font_weight(gpui::FontWeight::NORMAL)
@@ -222,9 +255,10 @@ impl Pen {
         cx: &mut App,
     ) -> Stateful<Div> {
         let p = self.p;
+        let id = ItemId::Package(name.to_owned());
         let symbol = IconRef::Symbol(crowbaros_software::model::item::Symbol::Package);
         let row = Named {
-            key: format!("package-{name}"),
+            key: id.key(),
             mark: logo(&symbol, 28., p, w, cx),
             title: div()
                 .font(p.mono.font())
@@ -232,7 +266,7 @@ impl Pen {
                 .child(name.to_owned()),
             name: name.to_owned(),
             line: line.to_owned(),
-            opens: Act::Go(Route::Item(ItemId::Package(name.to_owned()))),
+            opens: Act::Go(Route::Item(id)),
         };
         self.named(row, layout, w, cx)
     }
@@ -254,6 +288,7 @@ impl Pen {
         let id = format!("act-{key}");
         let (percent, words) = match end {
             RowEnd::Button(button) => return self.small(&id, &button, w, cx).into_any_element(),
+            RowEnd::Installed => return self.aside("Installed").into_any_element(),
             RowEnd::Nothing => return div().into_any_element(),
             RowEnd::Percent(percent) => (Some(percent), format!("{percent}%")),
             RowEnd::Working => (None, shelf.job.as_ref().map_or("", |job| job.stage).to_owned()),
@@ -277,11 +312,11 @@ impl Pen {
 
     pub(super) fn app_row(&self, app: &AppItem, view: &View<'_>, w: &mut Window, cx: &mut App) -> Stateful<Div> {
         let p = self.p;
-        let key = app.id.name();
+        let key = app.id.key();
         let end = row_end(app, view.shelf);
-        self.row(key, app.spoken())
+        self.row(&key, app.spoken())
             .child(self.app(app, app.line.clone(), view.layout, w, cx))
-            .child(self.row_end(key, end, view.shelf, w, cx))
+            .child(self.row_end(&key, end, view.shelf, w, cx))
             .mx(px(-8.))
             .px(px(8.))
             .rounded(px(crowbar_ui::RADIUS_CONTROL))
@@ -314,7 +349,7 @@ impl Pen {
         let tick = div()
             .flex_none()
             .size(px(18.))
-            .mt(px(1.))
+            .mt(beside_a_line(p))
             .rounded(px(5.))
             .border_2()
             .border_color(rgb(edge))

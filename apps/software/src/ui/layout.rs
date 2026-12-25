@@ -27,6 +27,10 @@ impl Layout {
         }
     }
 
+    pub(super) fn is_short(p: UiPalette, window: &Window) -> bool {
+        window.viewport_size().height < p.grow(Self::TALL)
+    }
+
     pub(super) fn room(self, p: UiPalette, window: &Window) -> Pixels {
         let sidebar = match self {
             Self::Sidebar => p.grow(SIDEBAR_WIDTH),

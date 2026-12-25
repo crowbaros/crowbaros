@@ -10,8 +10,8 @@ use crowbar_actions::software::updates::ReadyUpdates;
 use crowbar_ui::crowbar_theme::{builtin_themes, typography::TextSize};
 use crowbar_ui::{UiPalette, sync_component_theme};
 use crowbaros_software::model::act::{Listed, Route};
-use crowbaros_software::model::item::{ItemId, State};
-use crowbaros_software::model::job::{Doing, Ended, How, JobView};
+use crowbaros_software::model::item::{ItemId, Mine, State};
+use crowbaros_software::model::job::{Doing, Ended, How, JobView, Underway};
 use crowbaros_software::model::links::Opening;
 use crowbaros_software::model::shelf::{Loaded, Part, Reading};
 use crowbaros_software::sample::{self, scripted::Scripted, updates};
@@ -27,7 +27,7 @@ pub(crate) struct Picture {
     pub(crate) icons: PathBuf,
 }
 
-pub(crate) const SCENES: [&str; 21] = [
+pub(crate) const SCENES: [&str; 24] = [
     "discover",
     "search",
     "no-match",
@@ -49,6 +49,9 @@ pub(crate) const SCENES: [&str; 21] = [
     "void-away",
     "package",
     "all-of-void",
+    "update-under-way",
+    "packages-away",
+    "failed-and-offline",
 ];
 
 impl Picture {
@@ -116,19 +119,25 @@ fn machine(scene: &str, icons: &Path) -> Scripted {
             Part::Job,
             Reading::Job {
                 app: Some(sample::installing()),
-                updating: false,
+                updating: None,
             },
         ),
-        "updating" => machine.set(
+        "updating" | "update-under-way" => machine.set(
             Part::Job,
             Reading::Job {
                 app: None,
-                updating: true,
+                updating: Some(Underway {
+                    stage: "Downloading",
+                    percent: Some(53),
+                }),
             },
         ),
         "own-recipe" => {
             let mut apps = sample::catalog(icons);
             apps.push(sample::own_recipe());
+            for ghostty in apps.iter_mut().filter(|item| item.id == sample::app("ghostty")) {
+                ghostty.mine = Mine::Own { replaces_shipped: true };
+            }
             machine.set(
                 Part::Catalog,
                 Reading::Catalog {
@@ -141,7 +150,7 @@ fn machine(scene: &str, icons: &Path) -> Scripted {
             Part::Job,
             Reading::Job {
                 app: Some(job(scene)),
-                updating: false,
+                updating: None,
             },
         ),
         "nothing-installed" => {
@@ -162,6 +171,20 @@ fn machine(scene: &str, icons: &Path) -> Scripted {
             Reading::Void(Loaded::Failed("Void's packages can't be searched right now.".into())),
         ),
         "offline" => machine.set(Part::Network, Reading::Network { online: false }),
+        "packages-away" => machine.set(
+            Part::Packages,
+            Reading::Packages(Loaded::Failed("The installed packages can't be read right now.".into())),
+        ),
+        "failed-and-offline" => {
+            machine.set(Part::Network, Reading::Network { online: false });
+            machine.set(
+                Part::Job,
+                Reading::Job {
+                    app: Some(job(scene)),
+                    updating: None,
+                },
+            );
+        }
         _ => {}
     }
     machine
@@ -195,7 +218,8 @@ fn route(scene: &str) -> Route {
         "app-page" | "installing" | "install-failed" => Route::Item(app("spotify")),
         "own-recipe" => Route::Item(app("localsend")),
         "remove" => Route::Remove(app("google-chrome")),
-        "installed" | "removing" | "nothing-installed" => Route::Installed,
+        "installed" | "removing" | "nothing-installed" | "failed-and-offline" => Route::Installed,
+        "packages-away" => Route::Item(ItemId::Package("git".into())),
         "package" => Route::Item(ItemId::Package("mesa".into())),
         "all-of-void" => Route::System(Listed::AllOfVoid),
         "system-packages" => Route::System(Listed::Installed),

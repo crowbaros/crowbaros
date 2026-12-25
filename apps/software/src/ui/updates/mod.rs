@@ -11,8 +11,8 @@ mod words;
 use super::layout::Layout;
 use super::logo::{logo, sign, symbol};
 use super::parts::{
-    self, Lines, actions, fold, group_title, heading, lines, link, message, muted, numbers, panel, printed, progress,
-    small, small_button, stack, text,
+    self, Lines, actions, fold, group_title, heading, held, lines, link, message, muted, numbers, panel, printed,
+    progress, small, small_button, stack, text,
 };
 use crowbar_actions::error::ActionError;
 use crowbar_actions::job::{Job, JobKind, JobState, JobWatcher, Jobs, Step, StepName, StepState};
@@ -24,6 +24,7 @@ use crowbar_actions::software::updates::{
     UpdateResult, UpdatesFound,
 };
 use crowbar_actions::text::size as file_size;
+use crowbar_actions::vendor_apps::VendorAppCheckItem;
 use crowbar_actions::watch::WatchHandle;
 use crowbar_ui::{ButtonVariant, FocusPool, Icon, UiPalette, action_button, bind_activate, watch_component_theme};
 use crowbaros_software::model::item::{AppItem, ItemId};
@@ -42,6 +43,9 @@ use words::{
 const LOG_EVERY: Duration = Duration::from_millis(500);
 const LIST: &str = "Updates";
 const RESTART_BACK: &str = "restart-back";
+const MAIN: &str = "update-everything";
+const LOOK: &str = "update-look";
+const DETAILS: &str = "update-details";
 const SHOWN_STEPS: [StepName; 5] = [
     StepName::Snapshot,
     StepName::Download,
@@ -103,6 +107,8 @@ pub(crate) struct Updates {
     acting: bool,
     said: Option<String>,
     waits_for: Option<String>,
+    online: bool,
+    turn: u64,
     goes_back_to: Option<String>,
     details: bool,
     every_package: bool,
@@ -119,6 +125,11 @@ struct Shown {
     line: AnyElement,
     action: Option<Stateful<Div>>,
     rest: Vec<AnyElement>,
+}
+
+enum Title {
+    Words(String),
+    Package(String),
 }
 
 enum View<'a> {
@@ -180,6 +191,8 @@ impl Updates {
             acting: false,
             said: None,
             waits_for: None,
+            online: true,
+            turn: 0,
             goes_back_to: None,
             details: false,
             every_package: false,
@@ -236,9 +249,7 @@ impl Updates {
         if self.the_result_gives_way() {
             self.leave_the_result(cx);
         }
-        if self.ready.is_old() && matches!(self.view(), View::List) {
-            self.look_for_updates(cx);
-        }
+        self.look_when_old(cx);
         self.read_snapshots(cx);
         cx.notify();
     }
@@ -255,14 +266,44 @@ impl Updates {
         found_since && went_well && !old_versions_run
     }
 
+    pub(crate) fn look_when_old(&mut self, cx: &mut Context<Self>) {
+        if self.online && self.ready.is_old() && matches!(self.view(), View::List) {
+            self.look_for_updates(cx);
+        }
+    }
+
+    pub(crate) fn found(&mut self, ready: ReadyUpdates, cx: &mut Context<Self>) {
+        if self.ready.checked_at != ready.checked_at && !self.looking {
+            self.not_looked_up.clear();
+        }
+        self.ready = ready;
+        cx.notify();
+    }
+
+    pub(crate) const fn turn(&self) -> u64 {
+        self.turn
+    }
+
+    pub(crate) fn resting_place(&mut self, cx: &mut Context<Self>) -> FocusHandle {
+        let id = match self.view() {
+            View::BeforeTheYes(_) => MAIN,
+            View::List if self.goes_back_to.is_some() => RESTART_BACK,
+            View::List if self.ready.count() > 0 => MAIN,
+            View::List => LOOK,
+            _ => DETAILS,
+        };
+        self.buttons.handle(id.into(), cx)
+    }
+
     pub(crate) fn know(&mut self, apps: Vec<AppItem>, cx: &mut Context<Self>) {
         self.apps = apps;
         cx.notify();
     }
 
-    pub(crate) fn wait_for(&mut self, what: Option<String>, cx: &mut Context<Self>) {
-        if self.waits_for != what {
+    pub(crate) fn wait_for(&mut self, what: Option<String>, online: bool, cx: &mut Context<Self>) {
+        if self.waits_for != what || self.online != online {
             self.waits_for = what;
+            self.online = online;
             cx.notify();
         }
     }
@@ -405,6 +446,7 @@ impl Updates {
             return;
         }
         self.acting = true;
+        self.turn += 1;
         self.said = None;
         cx.notify();
         cx.spawn_in(w, async move |this, cx| {
@@ -458,7 +500,7 @@ impl Updates {
     }
 
     const fn can_begin(&self) -> bool {
-        !self.acting && self.waits_for.is_none()
+        !self.acting && self.online && self.waits_for.is_none()
     }
 
     fn can_update_the_system(&self) -> bool {
@@ -478,6 +520,7 @@ impl Updates {
         let Some(id) = self.ended_and_unseen().map(str::to_string) else {
             return;
         };
+        self.turn += 1;
         if let Some(job) = &mut self.report.job {
             job.seen = true;
         }
@@ -552,7 +595,7 @@ impl Updates {
         cx: &mut Context<Self>,
         act: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> Stateful<Div> {
-        let handle = enabled.then(|| self.buttons.handle(id.clone(), cx));
+        let handle = held(self.buttons.handle(id.clone(), cx), enabled, w);
         let page = cx.weak_entity();
         action_button(
             gpui::SharedString::from(id),
@@ -578,20 +621,25 @@ impl Updates {
         act: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> Stateful<Div> {
         let p = self.palette;
-        small_button(self.plain_button(id, label, enabled, w, cx, act), p)
+        let is_focused = self.buttons.handle(id.clone(), cx).is_focused(w);
+        small_button(self.plain_button(id, label, enabled, w, cx, act), is_focused, p)
     }
 
     fn text_button(
         &mut self,
         (id, words): (&'static str, &'static str),
         name: String,
+        enabled: bool,
         w: &Window,
         cx: &mut Context<Self>,
         act: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> Stateful<Div> {
-        let focus = self.buttons.handle(id.into(), cx);
+        let focus = self.buttons.handle(id.into(), cx).tab_stop(enabled);
         let page = cx.weak_entity();
-        bind_activate(link(id, &focus, words, name, self.palette, w), true, move |w, cx| {
+        let link = link(id, &focus, words, name, self.palette, w)
+            .aria_disabled(!enabled)
+            .when(!enabled, |link| link.opacity(0.5).cursor_default());
+        bind_activate(link, enabled, move |w, cx| {
             let _ = page.update(cx, |page, cx| act(page, w, cx));
         })
     }
@@ -604,14 +652,56 @@ impl Updates {
         under: String,
         right: Option<AnyElement>,
     ) -> Stateful<Div> {
-        let p = self.palette;
+        let content = self.content(mark, Title::Words(title.clone()), self.under(under.clone()), right);
+        self.group_of(id, format!("{title} · {under}"), content)
+    }
+
+    fn package_row(
+        &self,
+        mark: Option<AnyElement>,
+        name: &str,
+        under: String,
+        right: Option<AnyElement>,
+    ) -> Stateful<Div> {
+        let content = self.content(mark, Title::Package(name.to_owned()), self.under(under.clone()), right);
+        self.group_of(format!("package-{name}"), format!("{name} · {under}"), content)
+    }
+
+    fn group_of(&self, id: String, name: String, content: impl IntoElement) -> Stateful<Div> {
         div()
             .id(gpui::SharedString::from(id))
             .role(Role::Group)
-            .aria_label(format!("{title} · {under}"))
+            .aria_label(name)
             .w_full()
-            .min_h(p.grow(56.))
+            .min_h(self.palette.grow(56.))
             .py(px(8.))
+            .flex()
+            .items_center()
+            .child(content)
+    }
+
+    fn under(&self, words: String) -> Div {
+        numbers(div())
+            .text_size(self.palette.interface.px(12.))
+            .text_color(rgb(self.palette.muted))
+            .child(words)
+    }
+
+    fn content(
+        &self,
+        mark: Option<AnyElement>,
+        title: Title,
+        under: impl IntoElement,
+        right: Option<AnyElement>,
+    ) -> Div {
+        let p = self.palette;
+        let title = match title {
+            Title::Words(words) => div().child(words),
+            Title::Package(name) => div().font(p.mono.font()).text_size(p.mono.px(12.)).child(name),
+        };
+        div()
+            .flex_1()
+            .min_w_0()
             .flex()
             .items_center()
             .gap(px(12.))
@@ -620,13 +710,8 @@ impl Updates {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .child(div().font_weight(p.interface.emphasis()).child(title))
-                    .child(
-                        numbers(div())
-                            .text_size(p.interface.px(12.))
-                            .text_color(rgb(p.muted))
-                            .child(under),
-                    ),
+                    .child(title.font_weight(p.interface.emphasis()))
+                    .child(under),
             )
             .children(right)
     }
@@ -696,7 +781,7 @@ impl Updates {
 
     fn before_the_yes(&mut self, words: &'static str, w: &Window, cx: &mut Context<Self>) -> Shown {
         let enabled = !self.acting;
-        let cancel = self.plain_button("update-cancel".into(), "Cancel", enabled, w, cx, |page, w, cx| {
+        let cancel = self.plain_button(MAIN.into(), "Cancel", enabled, w, cx, |page, w, cx| {
             page.cancel_the_update(w, cx);
         });
         let note = muted(
@@ -828,9 +913,9 @@ impl Updates {
     fn output_details(&mut self, w: &Window, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
         let open = self.details;
-        let focus = self.buttons.handle("update-details".into(), cx);
+        let focus = self.buttons.handle(DETAILS.into(), cx);
         let page = cx.weak_entity();
-        let toggle = fold("update-details", &focus, "Details", open, p, w);
+        let toggle = fold(DETAILS, &focus, "Details", open, p, w);
         let toggle = bind_activate(toggle, true, move |_, cx| {
             let _ = page.update(cx, |page, cx| {
                 page.details = !page.details;
@@ -846,9 +931,9 @@ impl Updates {
     }
 
     fn known(&self, name: &str) -> Option<&AppItem> {
-        self.apps
-            .iter()
-            .find(|app| matches!(&app.id, ItemId::App(id) if id == name) || app.name == name)
+        let by_id = |app: &&AppItem| matches!(&app.id, ItemId::App(id) if id == name);
+        let by_label = |app: &&AppItem| app.label() == name;
+        self.apps.iter().find(by_id).or_else(|| self.apps.iter().find(by_label))
     }
 
     fn app_mark(&self, name: &str, edge: f32, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -1066,7 +1151,7 @@ impl Updates {
             return None;
         }
         Some(self.varied_button(
-            ("update-everything".into(), "Update everything"),
+            (MAIN.into(), "Update everything"),
             ButtonVariant::Primary,
             self.can_begin(),
             w,
@@ -1131,27 +1216,27 @@ impl Updates {
             .join(" · ")
         };
         let looking = self.looking;
+        let can_look = !looking && self.online;
         let missed = self.not_looked_up.clone();
         let is_up_to_date = count == 0 && !looking && ready.checked_at > 0 && missed.is_empty() && self.said.is_none();
         let look = "Check again";
         let state = numbers(muted("update-state", Role::Status, state, p)).max_w_full();
         let (line, action) = if count > 0 {
-            let again = (!looking).then(|| {
-                self.text_button(("update-look", look), look.into(), w, cx, |page, _, cx| {
+            let again = self
+                .text_button((LOOK, look), look.into(), can_look, w, cx, |page, _, cx| {
                     page.look_for_updates(cx);
                 })
-                .min_h(px(18.))
-            });
+                .min_h(px(18.));
             let line = div()
                 .flex()
                 .flex_wrap()
                 .items_center()
                 .gap_x(px(10.))
                 .child(state)
-                .children(again);
+                .child(again);
             (line.into_any_element(), self.update_button(w, cx))
         } else {
-            let again = self.plain_button("update-look".into(), look, !looking, w, cx, |page, _, cx| {
+            let again = self.plain_button(LOOK.into(), look, can_look, w, cx, |page, _, cx| {
                 page.look_for_updates(cx);
             });
             (state.into_any_element(), Some(again))
@@ -1189,14 +1274,7 @@ impl Updates {
             for app in &ready.apps {
                 let mark = self.app_mark(&app.name, 36., w, cx);
                 let size = app.download.map(|bytes| self.size_words(bytes));
-                let row = self.row(
-                    Some(mark),
-                    format!("app-{}", app.name),
-                    app.label.clone(),
-                    app_words(app),
-                    size,
-                );
-                rows = rows.child(self.opens(row, &app.name, &app.label, w, cx));
+                rows = rows.child(self.app_row(app, mark, size, w, cx));
             }
             rest.push(self.group("update-apps", "Apps", rows));
         }
@@ -1221,38 +1299,37 @@ impl Updates {
         result.is_some_and(|result| result.outcome == UpdateOutcome::Updated && !result.updated.is_empty())
     }
 
-    fn opens(
+    fn app_row(
         &mut self,
-        row: Stateful<Div>,
-        name: &str,
-        label: &str,
+        app: &VendorAppCheckItem,
+        mark: AnyElement,
+        size: Option<AnyElement>,
         w: &Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        if self.known(name).is_none() {
-            return row;
+        let under = app_words(app);
+        let (id, spoken) = (format!("app-{}", app.name), format!("{} · {under}", app.label));
+        let title = Title::Words(app.label.clone());
+        if self.known(&app.name).is_none() {
+            let content = self.content(Some(mark), title, self.under(under), size);
+            return self.group_of(id, spoken, content);
         }
-        let focus = self.buttons.handle(format!("page-{name}"), cx);
-        let (page, name) = (cx.weak_entity(), name.to_string());
+        let under = numbers(small("versions", Role::Label, under, self.palette));
+        let content = self.content(Some(mark), title, under, size);
+        let focus = self.buttons.handle(format!("page-{}", app.name), cx);
+        let (page, name) = (cx.weak_entity(), app.name.clone());
         let open = move |_: &mut Window, cx: &mut App| {
             let _ = page.update(cx, |_, cx| cx.emit(UpdatesEvent::ShowApp(name.clone())));
         };
-        let link = div()
+        let link = content
             .id("open")
             .role(Role::Link)
-            .aria_label(label.to_string())
+            .aria_label(app.label.clone())
             .track_focus(&focus)
-            .absolute()
-            .inset_0()
             .rounded(px(crowbar_ui::RADIUS_CONTROL))
             .cursor_pointer();
-        let link = if parts::is_marked(&focus, w) {
-            crowbar_ui::compact::focus_ring(link, self.palette)
-        } else {
-            link
-        };
-        let row = crowbar_ui::scroll::target(row, focus.is_focused(w));
-        row.relative().child(bind_activate(link, true, open))
+        let link = parts::marked(link, &focus, self.palette, w);
+        self.group_of(id, spoken, bind_activate(link, true, open))
     }
 
     fn system_rows(&mut self, ready: &ReadyUpdates, w: &Window, cx: &mut Context<Self>) -> Lines {
@@ -1267,8 +1344,11 @@ impl Updates {
                     package,
                 } => {
                     let size = (package.download > 0).then(|| self.size_words(package.download));
-                    let mark = symbol(icon, 36., p).into_any_element();
-                    rows = rows.child(self.row(Some(mark), format!("package-{}", package.name), title, under, size));
+                    let mark = Some(symbol(icon, 36., p).into_any_element());
+                    rows = rows.child(match title {
+                        Some(title) => self.row(mark, format!("package-{}", package.name), title.into(), under, size),
+                        None => self.package_row(mark, &package.name, under, size),
+                    });
                 }
                 SystemPart::Rest { title, under, packages } => {
                     let is_open = self.every_package;
@@ -1278,7 +1358,7 @@ impl Updates {
                         ("Show", format!("Show the {title}"))
                     };
                     let toggle = self
-                        .text_button(("update-packages", words), name, w, cx, |page, _, cx| {
+                        .text_button(("update-packages", words), name, true, w, cx, |page, _, cx| {
                             page.every_package = !page.every_package;
                             cx.notify();
                         })
@@ -1302,10 +1382,9 @@ impl Updates {
                     for package in packages.into_iter().filter(|_| is_open) {
                         let size = (package.download > 0).then(|| self.size_words(package.download));
                         rows = rows.child(
-                            self.row(
+                            self.package_row(
                                 None,
-                                format!("package-{}", package.name),
-                                package.name.clone(),
+                                &package.name,
                                 from_to(package.from.as_deref(), package.to.as_deref()),
                                 size,
                             )
@@ -1371,21 +1450,14 @@ impl Updates {
 
 impl EventEmitter<UpdatesEvent> for Updates {}
 
-impl Render for Updates {
-    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+impl Updates {
+    pub(crate) fn page(&mut self, above: Vec<AnyElement>, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         self.drawn = self.ended_and_unseen().map(str::to_string);
         let p = self.palette;
         let layout = Layout::fit(p, w);
         let is_revealing = parts::reveals(&mut self.seen, w, cx);
         let body = self.body(layout, w, cx);
-        div().size_full().flex().flex_col().child(parts::scrolled(
-            "updates",
-            &self.scroll,
-            body,
-            is_revealing,
-            layout,
-            p,
-        ))
+        parts::scrolled("updates", &self.scroll, above, body, is_revealing, layout, p)
     }
 }
 

@@ -3,6 +3,7 @@
 use super::{SMALL, app, details, labels, package, shelf};
 use crate::model::act::{Act, Route};
 use crate::model::item::{AppItem, From, ItemId, Mine, State};
+use crate::model::job::{Ended, How, JobView};
 use crate::model::page::{AppPage, Details, Fact, Head, Look, Missing, page};
 use crate::model::shelf::{Loaded, Reading, Shelf};
 use crate::sample;
@@ -44,7 +45,7 @@ fn with_own_recipe(replaces_shipped: bool) -> Shelf {
 fn the_page_of_an_app_says_what_the_picture_says() {
     let page = page_of(&shelf(), &app("spotify"));
     assert_eq!(labels(&page.head), ["Install"]);
-    assert_eq!((page.panel.as_ref(), page.missing.as_ref()), (None, None));
+    assert_eq!((page.panels.as_slice(), page.missing.as_ref()), (&[][..], None));
     assert_eq!(
         facts(&page),
         [
@@ -69,8 +70,10 @@ fn the_page_of_an_app_says_what_the_picture_says() {
 fn the_page_of_an_own_recipe_says_where_it_comes_from_and_shows_its_text() {
     let id = app("localsend");
     let page = page_of(&with_own_recipe(false), &id);
-    assert_eq!(labels(&page.head), ["Install", "Discard"]);
-    let panel = page.panel.as_ref().unwrap();
+    assert_eq!(labels(&page.head), ["Install", "Discard recipe"]);
+    let [panel] = &page.panels[..] else {
+        panic!("one panel: {:?}", page.panels);
+    };
     assert_eq!(panel.title, "A recipe in your own folder");
     assert_eq!(
         panel.words,
@@ -98,7 +101,28 @@ fn the_page_of_an_own_recipe_says_where_it_comes_from_and_shows_its_text() {
             ("Updates", "With everything else", ""),
         ]
     );
-    let replacing = page_of(&with_own_recipe(true), &id).panel.unwrap();
+    let mut shelf = with_own_recipe(false);
+    for how in [How::Failed, How::CalledOff] {
+        shelf.take(Reading::Job {
+            app: Some(JobView {
+                item: id.clone(),
+                ended: Some(Ended {
+                    how,
+                    why: Some("Why.".into()),
+                    notes: Vec::new(),
+                }),
+                ..sample::installing()
+            }),
+            updating: None,
+        });
+        let titles: Vec<String> = page_of(&shelf, &id)
+            .panels
+            .into_iter()
+            .map(|panel| panel.title)
+            .collect();
+        assert_eq!(titles, ["Spotify wasn't installed", "A recipe in your own folder"]);
+    }
+    let replacing = page_of(&with_own_recipe(true), &id).panels.remove(0);
     assert!(replacing.words.ends_with("It replaces CrowbarOS's own for LocalSend."));
 }
 
@@ -189,9 +213,9 @@ fn an_update_that_is_ready_is_the_primary_act_of_an_app_and_waits_for_the_rest_o
     krita.state = State::UpdateReady;
     let krita = page(&krita, &details(&package("krita")), &shelf);
     assert_eq!(labels(&krita.head), ["Remove…"]);
-    let panel = krita.panel.unwrap();
+    let panel = &krita.panels[0];
     assert_eq!(panel.title, "An update is ready");
-    assert_eq!(panel.button.unwrap().act, Act::Go(Route::Updates));
+    assert_eq!(panel.button.as_ref().unwrap().act, Act::Go(Route::Updates));
 }
 
 #[test]
@@ -269,7 +293,7 @@ fn an_installed_app_without_a_recipe_says_so_and_can_still_be_opened_and_removed
     assert_eq!(item.label(), "LocalSend (localsend)");
     let page = page(&item, &refused, &shelf);
     assert_eq!(labels(&page.head), ["Open", "Remove…"]);
-    let panel = page.panel.unwrap();
+    let panel = &page.panels[0];
     assert_eq!(panel.title, "Its recipe can't be used");
     assert!(panel.words.starts_with(why), "{}", panel.words);
     assert_eq!((page.missing, page.recipe), (None, None));
@@ -352,12 +376,12 @@ proptest! {
     ) {
         let mut shelf = SMALL.1.clone();
         shelf.take(Reading::Network { online });
-        shelf.take(Reading::Job { app: runs.then(sample::installing), updating: false });
+        shelf.take(Reading::Job { app: runs.then(sample::installing), updating: None });
         let page = page(&item, &Loaded::Loading, &shelf);
         let Head::Buttons(mut buttons) = page.head else {
             panic!("another app's job is not this page's");
         };
-        buttons.extend(page.panel.and_then(|panel| panel.button));
+        buttons.extend(page.panels.into_iter().filter_map(|panel| panel.button));
         prop_assert!(buttons.iter().filter(|button| button.look == Look::Primary).count() <= 1);
         for button in &buttons {
             let is_free = matches!(button.act, Act::Open(_) | Act::Go(Route::Updates));

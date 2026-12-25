@@ -2,7 +2,7 @@
 
 use super::item::ItemId;
 use crowbar_actions::error::{ActionError, ErrorKind};
-use crowbar_actions::job::{AppOutcome, AppResult, Job, JobRequest, JobState, StepName, StepState};
+use crowbar_actions::job::{AppOutcome, AppResult, Job, JobRequest, JobState, Step, StepName, StepState};
 use crowbar_actions::vendor_apps::LOST_A_PACKAGE;
 
 /// The job for one app or package, as a page and the sidebar show it.
@@ -26,6 +26,28 @@ impl JobView {
     /// What it does, as a screen reader names it: `Installing Spotify`.
     pub fn title(&self) -> String {
         format!("{} {}", self.doing.words(), self.name)
+    }
+}
+
+/// How far an update of everything is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Underway {
+    /// The part under way: `Downloading`.
+    pub stage: &'static str,
+    pub percent: Option<u8>,
+}
+
+impl Underway {
+    pub fn of(steps: &[Step]) -> Self {
+        let running = steps.iter().find(|step| step.state == StepState::Running);
+        let percent = running
+            .and_then(|step| step.done.zip(step.total))
+            .filter(|(_, total)| *total > 0)
+            .map(|(done, total)| (done.min(total) as f64 / total as f64 * 100.) as u8);
+        Self {
+            stage: running.map_or("Starting", |step| stage(step.step)),
+            percent,
+        }
     }
 }
 
@@ -77,11 +99,7 @@ pub fn view(job: &Job<AppResult>, state: JobState, log: &str) -> Option<JobView>
         return None;
     }
     let (item, doing) = subject(&job.request)?;
-    let running = job.steps.iter().find(|step| step.state == StepState::Running);
-    let percent = running
-        .and_then(|step| step.done.zip(step.total))
-        .filter(|(_, total)| *total > 0)
-        .map(|(done, total)| (done.min(total) as f64 / total as f64 * 100.) as u8);
+    let Underway { stage, percent } = Underway::of(&job.steps);
     let ended = match (state, &job.result) {
         (JobState::Looking | JobState::Asking | JobState::Running, _) => None,
         (JobState::Interrupted, _) => Some(How::CutShort),
@@ -97,7 +115,7 @@ pub fn view(job: &Job<AppResult>, state: JobState, log: &str) -> Option<JobView>
         item,
         name: job.title.clone(),
         doing,
-        stage: running.map_or("Starting", |step| stage(step.step)),
+        stage,
         percent,
         can_stop: job.can_stop,
         ended: ended.map(|how| Ended {
@@ -135,14 +153,19 @@ fn subject(request: &JobRequest) -> Option<(ItemId, Doing)> {
     })
 }
 
-const fn stage(step: StepName) -> &'static str {
+/// What a step does while it runs.
+pub const fn stage(step: StepName) -> &'static str {
     match step {
         StepName::Look => "Looking it up",
         StepName::Ask => "Waiting for your yes",
+        StepName::Snapshot => "Taking a snapshot",
         StepName::Download => "Downloading",
-        StepName::Remove => "Removing",
+        StepName::Install => "Installing",
         StepName::SetUp => "Setting up",
-        _ => "Installing",
+        StepName::Remove => "Removing",
+        StepName::System => "Updating the system",
+        StepName::Apps => "Updating apps",
+        StepName::CleanUp => "Cleaning up",
     }
 }
 

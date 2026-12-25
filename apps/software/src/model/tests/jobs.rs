@@ -26,13 +26,14 @@ fn ended(outcome: &str, error: Option<ActionError>, log: &str) -> JobView {
 
 fn result(shown: &JobView) -> Option<Panel> {
     let mut shelf = super::SMALL.1.clone();
-    let mut item = shelf.item(&super::app("slack")).unwrap();
+    let mut item = shelf.item(&super::app("obsidian")).unwrap();
     item.id = shown.item.clone();
+    shelf.catalog.push(item.clone());
     shelf.take(Reading::Job {
         app: Some(shown.clone()),
-        updating: false,
+        updating: None,
     });
-    page(&item, &Loaded::Loading, &shelf).panel
+    page(&item, &Loaded::Loading, &shelf).panels.into_iter().next()
 }
 
 #[test]
@@ -75,6 +76,18 @@ fn a_job_that_failed_says_why_without_an_address() {
     assert!(running.is_alert);
     let away = failed("cannot fetch https://example.org/a: timed out");
     assert_eq!(away.words, "The download could not be reached. Try again in a while.");
+    let its_data = "First is removed. Its settings and data are where they were: the disk is full.";
+    let mut shelf = super::SMALL.1.clone();
+    shelf.take(Reading::Job {
+        app: Some(ended("failed", Some(ActionError::io(its_data)), "")),
+        updating: None,
+    });
+    let gone = crate::model::page::result(shelf.job.as_ref().unwrap(), &shelf).unwrap();
+    assert_eq!(gone.title, "First is removed");
+    assert_eq!(
+        gone.words,
+        "Its settings and data are where they were: the disk is full."
+    );
     for raw in ["", "\n"] {
         assert_eq!(failed(raw).words, "It could not be done.");
     }

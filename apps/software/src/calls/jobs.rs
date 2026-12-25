@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use super::{Said, Tell, in_words};
-use crate::model::job;
+use crate::model::job::{self, Underway};
 use crate::model::shelf::{Part, Reading};
 use crowbar_actions::error::ActionError;
 use crowbar_actions::job::{AppResult, JobKind, JobRequest, JobWatcher, Jobs};
@@ -26,7 +26,7 @@ pub(super) fn read() -> Reading {
     let Ok(jobs) = Jobs::for_user() else {
         return Reading::Job {
             app: None,
-            updating: false,
+            updating: None,
         };
     };
     let last = jobs.read::<AppResult>(JobKind::App).ok().flatten();
@@ -38,7 +38,10 @@ pub(super) fn read() -> Reading {
         };
         job::view(&job, state, &log)
     });
-    let updating = UpdateReport::read(&jobs).is_ok_and(|report| report.state.is_under_way());
+    let update = UpdateReport::read(&jobs)
+        .ok()
+        .filter(|report| report.state.is_under_way());
+    let updating = update.map(|report| Underway::of(report.job.as_ref().map_or(&[], |job| &job.steps)));
     Reading::Job { app, updating }
 }
 
@@ -54,8 +57,8 @@ pub(super) fn watch(tell: &Tell) -> Result<[WatchHandle; 3], ActionError> {
     ])
 }
 
-pub(super) fn start(request: &JobRequest) -> Said<()> {
-    app_job::start(request).map(drop).map_err(cannot_begin)
+pub(super) fn start(request: &JobRequest) -> Said<String> {
+    app_job::start(request).map_err(cannot_begin)
 }
 
 pub(super) fn cancel(job: &str) -> Said<()> {

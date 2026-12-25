@@ -46,8 +46,8 @@ fn item(known: &CatalogApp) -> AppItem {
         name: app.name.clone(),
         line: found.entry.description.clone(),
         from: match &app.maker {
-            Some(maker) => From::Maker(maker.clone()),
-            None => From::Place(place(&recipe.origin_summary())),
+            Some(maker) if !found.mine => From::Maker(maker.clone()),
+            _ => From::Place(place(&recipe.origin_summary())),
         },
         group: app.group,
         words: app.words.clone(),
@@ -202,6 +202,22 @@ fast-web = "fast-web.AppImage"
         assert_eq!(own.spoken(), "Google Chrome, Google's web browser, Your recipe");
         assert_eq!((shipped.tag(), shipped.label()), (None, "Google Chrome".into()));
         assert_eq!(own.from, From::Place("github.com/example/fast-web".into()));
+    }
+
+    #[test]
+    fn only_a_shipped_recipe_is_believed_about_its_maker() {
+        let made = |mine| {
+            let toml = RECIPE.replace(
+                "name = \"Google Chrome\"",
+                "name = \"Google Chrome\"\nmaker = \"Google\"",
+            );
+            let mut app = known("fast-web", mine, true);
+            app.found.entry = Entry::parse("fast-web", &toml).unwrap();
+            item(&app)
+        };
+        let words = |mine| crate::model::installed::line(&made(mine));
+        assert_eq!(words(false), "From Google");
+        assert_eq!(words(true), "From github.com/example/fast-web");
     }
 
     #[test]

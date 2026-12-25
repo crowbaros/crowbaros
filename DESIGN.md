@@ -531,13 +531,13 @@ Use the 176px sidebar with **Discover**, **Installed** and **Updates** at the to
 
 Give each view one filled button at most. In a list, **Install** is a 32px button with a 1px edge and **Open** has no edge, so that what is not there yet stands out. On an app's page the same action is the primary one, beside a 72px icon, the name and one line. Put facts below in two columns, the label 132px wide, or stack them in a narrow window.
 
-Draw an app's own icon at 36px in a list and 28px in the result of an update. Where a dark theme would hide it, set it at 72% on a light plate. An app with no icon of its own gets the shared symbol on a surface tile of the same size.
+Draw an app's own icon at 36px in a list and 28px in the result of an update. Set one that a dark theme would hide at 72% of its place in both themes, on a light plate in the dark one. An app with no icon of its own gets the shared symbol on a surface tile of the same size.
 
-Show progress where the button was: the step in words, the percentage, a 6px bar and **Cancel**. Repeat it in the sidebar, where it leads back to the app. Leave the bar out while nobody can say how far a step is. Keep the focus in that place from **Install** to **Open**.
+Show progress where the button was: the step in words, the percentage, a 6px bar and **Cancel**. Repeat it in the sidebar, where it leads back to the app, and in short in a narrow window's bar. An update of everything stands there too on every page but Updates. Leave the bar out while nobody can say how far a step is. Keep the focus in that place from **Install** to **Open**.
 
 Ask before a removal in a bordered panel on the app's page, never in a dialog. **Cancel** has the focus. Say what goes, what stays and how much room each folder takes, and leave the offer to move them to the Trash unticked.
 
-Separate rows with a hairline at 38% of the line color. Set versions, sizes and percentages in figures of equal width, and package names in the technical type. Say that the machine is offline in one strip under the search field, and disable only what needs the network.
+Separate rows with a hairline at 38% of the line color. Set versions, sizes and percentages in figures of equal width, and package names in the technical type. Say that the machine is offline in one strip under the search field, and disable only what needs the network. In a window less than 440px high the strips scroll with the page, so that it keeps its room.
 
 ### Style & Text
 

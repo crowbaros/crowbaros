@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::{catalog, details, installed, packages, updates, void};
+use super::{catalog, details, installed, installing, packages, updates, void};
 use crate::calls::{Machine, Said, Tell, Watching};
 use crate::model::item::ItemId;
 use crate::model::page::Details;
@@ -54,7 +54,7 @@ impl Scripted {
                 Part::Job,
                 Reading::Job {
                     app: None,
-                    updating: false,
+                    updating: None,
                 },
             ),
             (Part::Network, Reading::Network { online: true }),
@@ -131,8 +131,8 @@ impl Machine for Scripted {
         Ok(self.script().owners.get(entry).cloned())
     }
 
-    fn start(&self, request: &JobRequest) -> Said<()> {
-        self.act(Asked::Start(request.clone()))
+    fn start(&self, request: &JobRequest) -> Said<String> {
+        self.act(Asked::Start(request.clone())).map(|()| installing().job)
     }
 
     fn cancel(&self, job: &str) -> Said<()> {

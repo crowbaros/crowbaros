@@ -47,7 +47,7 @@ pub(super) fn sign(icon: Icon, ink: u32, p: UiPalette) -> Div {
 }
 
 pub(super) fn logo(icon: &IconRef, edge: f32, p: UiPalette, w: &mut Window, cx: &mut App) -> Div {
-    let on_plate = matches!(icon, IconRef::File { plate: true, .. }) && p.is_dark;
+    let on_plate = matches!(icon, IconRef::File { plate: true, .. });
     let drawn = if on_plate { edge * ON_A_PLATE } else { edge };
     let pixels = (drawn * w.scale_factor()).ceil().min(LARGEST) as u32;
     let image = match icon {
@@ -56,7 +56,7 @@ pub(super) fn logo(icon: &IconRef, edge: f32, p: UiPalette, w: &mut Window, cx: 
     };
     match image {
         Some(image) => place(edge)
-            .when(on_plate, |place| place.bg(rgb(PLATE)))
+            .when(on_plate && p.is_dark, |place| place.bg(rgb(PLATE)))
             .child(img(image).size(px(drawn))),
         None => symbol(
             match icon {

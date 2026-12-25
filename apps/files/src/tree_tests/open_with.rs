@@ -307,7 +307,7 @@ fn a_file_no_app_opens_says_what_to_do_next(cx: &mut TestAppContext) {
     let (_, win) = files(cx, dir.path(), &launcher);
     show(win).assert_visible(
         Role::Status,
-        "No installed app opens this type of file. Choose from the other apps, or find one in Packages.",
+        "No installed app opens this type of file. Choose from the other apps, or find one in Software.",
     );
     assert_focus(win, "Other apps…");
     press(win, "enter");
@@ -455,7 +455,7 @@ fn focus_starts_on_the_way_on_when_no_app_is_listed(cx: &mut TestAppContext) {
     let (_, win) = files(cx, dir.path(), &launcher);
     show(win).assert_visible(
         Role::Status,
-        "No installed app opens this type of file. Find one in Packages.",
+        "No installed app opens this type of file. Find one in Software.",
     );
     assert_focus(win, "Change default apps…");
 }

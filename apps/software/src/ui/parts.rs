@@ -6,8 +6,8 @@ use crowbar_ui::compact::focus_ring;
 use crowbar_ui::crowbar_theme::{accessibility::ContrastMode, mix};
 use crowbar_ui::{Icon, RADIUS_CONTROL, UiPalette, scroll};
 use gpui::{
-    AnyElement, App, Div, ElementId, FocusHandle, FontFeatures, FontWeight, Role, ScrollHandle, SharedString, Stateful,
-    Window, div, prelude::*, px, relative, rgb,
+    AnyElement, App, Div, ElementId, FocusHandle, FontFeatures, FontWeight, Pixels, Role, ScrollHandle, SharedString,
+    Stateful, Window, div, prelude::*, px, relative, rgb,
 };
 
 const PROSE_WIDTH: f32 = 540.;
@@ -71,8 +71,21 @@ pub(super) fn stack(gap: f32) -> Div {
     div().flex().flex_col().min_w_0().gap(px(gap))
 }
 
-pub(super) fn small_button(button: Stateful<Div>, p: UiPalette) -> Stateful<Div> {
-    button.h(p.grow(32.)).flex_none().px(px(12.)).border_1()
+pub(super) fn small_button(button: Stateful<Div>, is_focused: bool, p: UiPalette) -> Stateful<Div> {
+    let button = button.h(p.grow(32.)).flex_none();
+    if is_focused {
+        button.px(px(11.)).border_2()
+    } else {
+        button.px(px(12.)).border_1()
+    }
+}
+
+pub(super) fn held(focus: FocusHandle, enabled: bool, w: &Window) -> Option<FocusHandle> {
+    (enabled || focus.is_focused(w)).then_some(focus)
+}
+
+pub(super) fn beside_a_line(p: UiPalette) -> Pixels {
+    (p.grow(20.) - px(20.)) * 0.5 + px(1.)
 }
 
 pub(super) fn is_marked(focus: &FocusHandle, w: &Window) -> bool {
@@ -185,12 +198,12 @@ pub(super) fn message(
         .flex()
         .items_start()
         .gap(px(12.))
-        .child(p.icon(icon, ink, edge).flex_none().mt(px(1.)))
+        .child(p.icon(icon, ink, edge).flex_none().mt(beside_a_line(p)))
         .child(
             stack(2.)
                 .flex_1()
                 .child(title.font_weight(p.interface.emphasis()))
-                .child(words.text_color(rgb(p.muted))),
+                .child(numbers(words).text_color(rgb(p.muted))),
         )
 }
 
@@ -299,14 +312,20 @@ pub(super) fn reveals(seen: &mut Option<FocusHandle>, w: &Window, cx: &App) -> b
 pub(super) fn scrolled(
     id: &'static str,
     handle: &ScrollHandle,
+    above: Vec<AnyElement>,
     content: impl IntoElement,
     is_revealing: bool,
     layout: Layout,
     p: UiPalette,
 ) -> AnyElement {
     let inset = px(layout.inset());
-    let content = div().w_full().max_w(px(CONTENT_WIDTH)).mx_auto().child(content);
     let is_compact = layout == Layout::Compact;
+    let content = div()
+        .px(inset)
+        .pt(px(8.))
+        .pb(px(if is_compact { 24. } else { 32. }))
+        .child(across().child(content));
+    let content = div().children(above).child(content);
     div()
         .relative()
         .flex_1()
@@ -317,9 +336,6 @@ pub(super) fn scrolled(
                 .size_full()
                 .overflow_y_scroll()
                 .track_scroll(handle)
-                .px(inset)
-                .pt(px(8.))
-                .pb(px(if is_compact { 24. } else { 32. }))
                 .child(scroll::follow(content, handle, is_revealing, None)),
         )
         .child(scroll::bar("page-bar", handle, p, is_compact))

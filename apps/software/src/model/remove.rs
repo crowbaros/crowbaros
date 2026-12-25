@@ -2,9 +2,10 @@
 
 use super::act::Act;
 use super::facts::stays;
-use super::item::{AppItem, ItemId};
+use super::item::{AppItem, ItemId, State};
 use super::page::{Details, busy};
 use super::shelf::{Loaded, Shelf};
+use super::system::READING;
 use crowbar_actions::software::updates::listed;
 use crowbar_actions::text::size;
 use crowbar_actions::vendor_apps::VendorAppKeeps;
@@ -38,6 +39,7 @@ pub struct TrashOffer {
 pub const OFFER: &str = "Also move its settings and data to the Trash";
 pub const LEAVE_IT: &str = "Leave it unticked to pick up where you left off if you install it again.";
 
+const STILL_MEASURING: &str = "What would go to the Trash is still being measured.";
 const STAYS_AT_HOME: &str = "Its own settings stay in your home folder.";
 
 /// The question about `item`. **Remove** is blocked for what is not there and
@@ -87,15 +89,20 @@ pub fn question(item: &AppItem, details: &Loaded<Details>, trash: bool, shelf: &
             }
         }
     }
-    let blocked = if item.is_installed() {
-        stays(&item.needed_by).map(|why| format!("{why}."))
-    } else {
-        Some("It isn't installed.".into())
+    let blocked = match (item.state, &shelf.packages) {
+        (State::NotInstalled, _) => Some("It isn't installed.".into()),
+        (State::NotKnown, Loaded::Failed(why)) => Some(why.clone()),
+        (State::NotKnown, _) => Some(READING.into()),
+        (State::Installed | State::UpdateReady, _) => stays(&item.needed_by).map(|why| format!("{why}.")),
     };
     if blocked.is_some() {
         offer = None;
         notes.clear();
     }
+    let is_measuring = offer
+        .as_ref()
+        .filter(|offer| offer.is_ticked && offer.folders.is_empty())
+        .map(|_| STILL_MEASURING.into());
     RemoveQuestion {
         title: format!("Remove {}?", item.label()),
         act: Act::Remove {
@@ -104,7 +111,7 @@ pub fn question(item: &AppItem, details: &Loaded<Details>, trash: bool, shelf: &
         },
         offer,
         notes,
-        blocked: blocked.or_else(|| busy(shelf)),
+        blocked: blocked.or_else(|| busy(shelf)).or(is_measuring),
     }
 }
 

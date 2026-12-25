@@ -88,7 +88,7 @@ proptest! {
 #[test]
 fn a_job_that_ends_has_what_it_changed_read_again_and_nothing_else_begins_before() {
     let mut shelf = shelf();
-    let job = |app| Reading::Job { app, updating: false };
+    let job = |app| Reading::Job { app, updating: None };
     assert_eq!(shelf.take(job(Some(sample::installing()))), []);
     assert!(shelf.is_busy());
     assert_eq!(

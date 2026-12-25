@@ -15,15 +15,19 @@ the person, never as root, and starts no terminal.
 A name leads to the app's page: what it is, where it comes from, its version and
 size, what else it adds and what it needs. It has one primary action, **Install**,
 **Update** or **Open**. The page of a person's own recipe says that CrowbarOS has
-not tested it, and holds the recipe's text under **Recipe**.
+not tested it, names where its download is and not the maker it claims, and holds
+the recipe's text under **Recipe**. **Discard recipe** moves the file and its icon
+to the Trash while the app is not installed.
 
 The search field looks through the catalog, the installed apps and every Void
 package. Apps come first. Void's packages follow under their own heading, since
-nobody at CrowbarOS tested them.
+nobody at CrowbarOS tested them. An app is found by what Void says of its package
+too. Until the installed packages are read, no package is offered for install.
 
 An install, an update or a removal is a [job](../../GLOSSARY.md) that goes on when
 the window is closed. Its progress takes the place of the button on the app's page
-and in its row, and stands in the sidebar. **Cancel** is there while the job can
+and in its row, and stands in the sidebar, or in the bar of a narrow window. An
+update of everything stands there too. **Cancel** is there while the job can
 still be called off. One runs at a time: until it ends, the other buttons that
 would start one are disabled. A failure is said on the app's page, or above any
 other page until it is dismissed. So is what another app lacks once a removal took
@@ -36,7 +40,8 @@ which packages go too. A package that CrowbarOS or another package needs has no
 **Remove…**, and says why. Removing a package takes that one alone. What only it
 needed stays until an update of everything cleans it up.
 
-Without a network the pages still open. **Install** and **Update** wait.
+Without a network the pages still open. **Install**, **Update**, **Update
+everything** and **Check again** wait.
 
 ## Links
 
@@ -65,8 +70,12 @@ brings it to the front.
 | Ctrl+Q | Closes the window |
 
 After **Install**, the focus stays in the same place: on **Cancel**, then on
-**Open**. After a removal it goes to the next row of the list, or stays beside the
-app's name on its page.
+**Open**. An app that has nothing to open leaves it on its name. **Update
+everything** hands it to **Cancel** in the same way. After a removal it goes to the
+next row of the list, or stays beside the app's name on its page.
+
+The later clicks of a double click count only where the first changed nothing, so
+they never press a button that came up under the pointer.
 
 In a window less than 704px wide or 440px high, a bar with the page's name takes
 the place of the sidebar and opens the page list. Larger text needs more room, so

@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 
-use super::item::AppItem;
+use super::item::{AppItem, ItemId};
 use super::matching::{Lowered, Query, Rank};
 use super::shelf::{Loaded, Shelf, VoidRow};
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 /// How many packages are listed before **Show more**, and how many it adds.
 pub const PACKAGES_AT_ONCE: usize = 50;
@@ -29,7 +29,6 @@ pub struct Results<'a> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PackageHit<'a> {
     pub row: &'a VoidRow,
-    pub is_installed: bool,
 }
 
 impl Results<'_> {
@@ -38,28 +37,41 @@ impl Results<'_> {
     }
 }
 
-/// Finds `query` in every name, and in the lines and words of the apps. At
-/// most `shown` packages are listed.
+/// Finds `query` in every name, and in the lines and words of the apps. A
+/// package that an app stands for finds that app. At most `shown` packages are
+/// listed.
 pub fn search<'a>(shelf: &'a Shelf, query: &str, shown: usize) -> Results<'a> {
     let query = Query::new(query);
+    let stands_for: HashMap<&str, &ItemId> = shelf
+        .apps()
+        .flat_map(|app| app.stands_for().map(move |package| (package, &app.id)))
+        .collect();
+    let mut by_package: HashMap<&ItemId, Rank> = HashMap::new();
+    let mut packages: Vec<Placed<'_>> = Vec::new();
+    for row in shelf.void.ready().into_iter().flatten() {
+        let Some(rank) = query.rank(row.lowered(), &[]) else {
+            continue;
+        };
+        if let Some(app) = stands_for.get(row.name.as_str()) {
+            let rank = rank.max(Rank::SearchWord);
+            by_package
+                .entry(app)
+                .and_modify(|best| *best = rank.min(*best))
+                .or_insert(rank);
+        } else {
+            let is_part = rank != Rank::WholeName && is_part_of_another(&row.name);
+            packages.push((is_part, rank, row));
+        }
+    }
     let mut apps: Vec<_> = shelf
         .apps()
         .filter_map(|app| {
             let there = Lowered::of(&app.name, &app.line);
-            Some((query.rank(&there, &app.words)?, there.name, &app.id, app))
+            let ranks = [query.rank(&there, &app.words), by_package.get(&app.id).copied()];
+            Some((ranks.into_iter().flatten().min()?, there.name, &app.id, app))
         })
         .collect();
     apps.sort_by(|a, b| (a.0, &a.1, a.2).cmp(&(b.0, &b.1, b.2)));
-    let listed: HashSet<&str> = shelf.apps().flat_map(AppItem::stands_for).collect();
-    let mut packages: Vec<Placed<'_>> = shelf
-        .void
-        .ready()
-        .into_iter()
-        .flatten()
-        .filter_map(|row| Some((query.rank(row.lowered(), &[])?, row)))
-        .filter(|(_, row)| !listed.contains(row.name.as_str()))
-        .map(|(rank, row)| (rank != Rank::WholeName && is_part_of_another(&row.name), rank, row))
-        .collect();
     let in_order = |a: &Placed<'a>, b: &Placed<'a>| key(*a).cmp(&key(*b));
     let more = packages.len().saturating_sub(shown);
     if more > 0 {
@@ -69,13 +81,7 @@ pub fn search<'a>(shelf: &'a Shelf, query: &str, shown: usize) -> Results<'a> {
     packages.sort_unstable_by(in_order);
     Results {
         apps: apps.into_iter().map(|(.., app)| app).collect(),
-        packages: packages
-            .into_iter()
-            .map(|(.., row)| PackageHit {
-                row,
-                is_installed: shelf.package(&row.name).is_some(),
-            })
-            .collect(),
+        packages: packages.into_iter().map(|(.., row)| PackageHit { row }).collect(),
         more,
         void: match &shelf.void {
             Loaded::Loading => Loaded::Loading,
