@@ -3,6 +3,7 @@
 
 mod apply;
 mod claims;
+mod installed;
 mod keeps;
 mod left_behind;
 mod lifecycle;
@@ -30,7 +31,6 @@ use crowbar_actions::job::StepName;
 use crowbar_actions::root_helper;
 use crowbar_actions::software::{XBPS_INSTALL_NAME, installed_versions};
 use crowbar_actions::vendor_apps;
-use crowbar_actions::vendor_apps::catalog::is_present;
 use crowbar_actions::vendor_apps::recipe::{App, Entry, Format, Found, Places, Recipe, Removal, Start};
 
 pub(crate) use apply::install_app;
@@ -106,9 +106,14 @@ pub(super) fn other_apps(cx: &Context, app: &str) -> Result<Vec<Other>, String> 
 }
 
 pub(super) fn void_apps_but(cx: &Context, app: Option<&str>) -> Result<Vec<Found>, String> {
-    let machine = cx.home.machine();
-    let is_one = |found: &Found| is_present(&found.name, &found.entry, &machine);
-    Ok(cx.places.void_apps_but(app)?.into_iter().filter(is_one).collect())
+    let names = cx.places.shipped_names()?.into_iter();
+    let others = names.filter(|name| app != Some(name.as_str()));
+    let found = others.filter_map(|name| cx.places.void_app(&name).transpose());
+    let is_there = |found: &Result<Found, String>| {
+        let app = found.as_ref().ok().and_then(|found| found.entry.void());
+        app.is_none_or(|app| cx.home.machine().has_package(app.package()))
+    };
+    found.filter(is_there).collect()
 }
 
 fn carried_by_void(name: &str) -> String {

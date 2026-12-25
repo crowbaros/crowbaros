@@ -233,8 +233,8 @@ conventions:
        it is not known what may go, and `trash_waits_for` names what has to be
        closed before its data can go to the Trash. With `release` it also looks up the latest release
        and its size, which reads the network. An installed
-       app whose recipe is refused, or is for a website where a download is
-       installed or the other way round, is shown from its install record, with
+       app whose recipe is refused, or is for another kind of app than is
+       installed, is shown as what is installed, with
        `source` `refused` and the reason in `recipe_error`.
      - `vendor-apps save` (`mutates: true`, `needs_root: false`) — validates
        and atomically writes a person's recipe to

@@ -226,7 +226,15 @@ fn carry_out(dir: &Path, act: &RootAct) -> Vec<String> {
             for package in packages() {
                 let row = format!("ii {package}-1_1 A package\n");
                 fs::write(&rows, fs::read_to_string(&rows).unwrap() + &row).unwrap();
-                fs::write(database(&package), "").unwrap();
+                let files = fs::read_to_string(dir.join(format!("bin/files-{package}"))).unwrap_or_default();
+                let system = dir.join("system").display().to_string();
+                let file = |path: &str| {
+                    let path = path.strip_prefix(&system).unwrap_or(path);
+                    format!("<dict><key>file</key><string>{path}</string></dict>")
+                };
+                let files: String = files.lines().map(file).collect();
+                let list = format!("<plist><dict><key>files</key><array>{files}</array></dict></plist>");
+                fs::write(database(&package), list).unwrap();
                 said.push(format!("{package}-1_1.x86_64.xbps: 1000B [avg rate: 1MB/s]\n"));
                 said.push("[*] Collecting package files\n".to_string());
                 said.push(format!("{package}-1_1: configuring ...\n"));
@@ -427,6 +435,140 @@ fn what_another_app_needs_stays_whatever_the_person_s_own_recipe_of_that_name_sa
     let said = void.refused(&["vendor-apps", "remove", "one"]);
     assert!(said.contains("two.toml"), "{said}");
     assert_eq!(asked(&told), [""; 0]);
+}
+
+#[test]
+fn a_void_app_whose_recipe_is_now_for_another_kind_is_shown_and_removed_as_the_void_app_it_is() {
+    const SITE: &str = "description = \"A site\"\n[web]\naddress = \"https://tailscale.example.org/\"\n";
+    for (own, why, now) in [
+        (
+            None,
+            "It is installed as a Void app, but its recipe is for a download now.",
+            Some("download"),
+        ),
+        (
+            Some(SITE),
+            "It is installed as a Void app, but its recipe is for a website now.",
+            Some("web"),
+        ),
+        (Some("broken = "), "is refused", None),
+    ] {
+        let void = Void::new();
+        void.tailscale();
+        let told = void.answers(Answer::Yes);
+        void.json(&["vendor-apps", "install", "tailscale"]);
+        asked(&told);
+        void.machine.own_recipe("tailscale", "");
+        let path = void.machine.dir.0.join("home/.config/crowbaros/recipes/tailscale.toml");
+        if let Some(own) = own {
+            fs::write(&path, own).unwrap();
+        }
+
+        let shown = void.show("tailscale");
+        for told in [&void.listed("tailscale"), &shown] {
+            assert_eq!(
+                [&told["kind"], &told["source"], &told["title"], &told["version"]],
+                [&json!("void"), &json!("refused"), &json!("Tailscale"), &json!("1_1")]
+            );
+            assert_eq!(told["recipe_path"], path.to_str().unwrap());
+        }
+        let refused = shown["recipe_error"].as_str().unwrap();
+        assert!(refused.contains(why), "{refused}");
+        assert_eq!(
+            (&shown["installed_path"], &shown["origin"]),
+            (&Value::Null, &json!("Void"))
+        );
+        assert_eq!(
+            (&shown["removes_packages"], &shown["setup"]["turns_off"]),
+            (&json!(["tailscale"]), &json!(["tailscaled"]))
+        );
+        assert_eq!(shown["trash_error"], Value::Null);
+        assert_eq!(
+            (&shown["next"]["label"], &void.next(&[])["done"]),
+            (&json!("Sign in"), &json!(false))
+        );
+        void.refused(&["vendor-apps", "install", "tailscale"]);
+        let with_system = void.json(&["vendor-apps", "update", "tailscale"]);
+        assert_eq!(with_system["results"][0]["status"], "with_system");
+        assert_eq!(asked(&told), [""; 0]);
+
+        let removed = void.json(&["vendor-apps", "remove", "tailscale"]);
+        assert_eq!(
+            asked(&told),
+            ["services disable tailscaled", "software remove tailscale"]
+        );
+        assert_eq!(
+            (&removed["stays"], &removed["removed_recipe"]),
+            (&json!(STAYS), &Value::Null)
+        );
+        assert!(path.is_file());
+        if let Some(now) = now {
+            let listed = void.listed("tailscale");
+            assert_eq!([&listed["kind"], &listed["installed"]], [&json!(now), &json!(false)]);
+        }
+    }
+}
+
+#[test]
+fn the_person_s_own_recipe_in_the_place_of_an_installed_void_app_s_can_be_discarded() {
+    let void = Void::new();
+    void.tailscale();
+    let _told = void.answers(Answer::Yes);
+    void.json(&["vendor-apps", "install", "tailscale"]);
+    void.machine.own_recipe("tailscale", "");
+    void.json(&["vendor-apps", "discard", "tailscale"]);
+    let shown = void.show("tailscale");
+    assert_eq!(
+        [&shown["source"], &shown["installed"]],
+        [&json!("shipped"), &json!(true)]
+    );
+}
+
+#[test]
+fn a_download_whose_recipe_is_now_for_a_void_app_is_shown_and_removed_as_the_download_it_is() {
+    let void = Void::new();
+    void.recipe("tailscale", TAILSCALE);
+    let app = void.machine.dir.0.join("home/.local/share/crowbaros/apps/tailscale");
+    fs::create_dir_all(&app).unwrap();
+    let record = json!({
+        "recipe": "/gone/tailscale.toml",
+        "origin": "github:example/tailscale",
+        "removal": { "keeps": [".config/tailscale"] },
+    });
+    fs::write(app.join(".crowbar-install.json"), record.to_string()).unwrap();
+    let kept = void.machine.dir.0.join("home/.config/tailscale");
+    fs::create_dir_all(&kept).unwrap();
+    fs::write(kept.join("data"), "kept").unwrap();
+
+    let told = void.answers(Answer::Yes);
+    for has_package in [false, true] {
+        if has_package {
+            void.has("tailscale");
+        }
+        let shown = void.show("tailscale");
+        for told in [&void.listed("tailscale"), &shown] {
+            assert_eq!(
+                [&told["kind"], &told["source"]],
+                [&json!("download"), &json!("refused")]
+            );
+            assert_eq!(told["origin"], "github:example/tailscale");
+        }
+        let why = shown["recipe_error"].as_str().unwrap();
+        assert!(
+            why.contains("installed as a download, but its recipe is for a Void app now"),
+            "{why}"
+        );
+        assert_eq!((&shown["setup"], &shown["next"]), (&Value::Null, &Value::Null));
+        assert_eq!(shown["keeps"], json!([{ "path": ".config/tailscale", "bytes": 4 }]));
+        let said = void.refused(&["vendor-apps", "install", "tailscale"]);
+        assert!(said.contains("Remove it before you install that"), "{said}");
+    }
+    let gone = void.json(&["vendor-apps", "remove", "tailscale", "--trash"]);
+    assert_eq!(gone["trashed"], json!([kept]));
+    assert!(!app.exists());
+    assert_eq!(asked(&told), [""; 0]);
+    let listed = void.listed("tailscale");
+    assert_eq!([&listed["kind"], &listed["installed"]], [&json!("void"), &json!(true)]);
 }
 
 #[test]

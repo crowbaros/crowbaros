@@ -11,7 +11,7 @@ use std::time::Duration;
 use crowbar_actions::apps::{PERSONAL_BIN, PERSONAL_ICONS};
 use crowbar_actions::error::ActionError;
 use crowbar_actions::vendor_apps::catalog::{APPS_FOLDER, INSTALL_RECORD, Machine};
-use crowbar_actions::vendor_apps::recipe::AppKind;
+use crowbar_actions::vendor_apps::recipe::{AppKind, Entry, VoidApp};
 use crowbar_ipc::root_helper::is_valid_xbps_package_name;
 use serde::{Deserialize, Serialize};
 
@@ -554,12 +554,16 @@ impl Drop for Staging {
 /// What the command keeps of an install: enough to list, update, and remove
 /// the app with no recipe at hand. No version: an app that updates itself
 /// would make it wrong.
-#[derive(Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Default, Serialize, Deserialize, PartialEq)]
 pub(crate) struct Record {
     pub(crate) recipe: PathBuf,
     pub(crate) origin: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) web: Option<String>,
+    /// The recipe of an installed Void app, of which nothing is written: XBPS
+    /// says that it is there.
+    #[serde(skip)]
+    pub(crate) void: Option<Box<Entry>>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub(crate) asset: String,
     /// The SHA-256 of the file installed.
@@ -607,10 +611,23 @@ pub(crate) struct Record {
 }
 
 impl Record {
+    pub(crate) fn of_void(entry: Entry) -> Self {
+        Self {
+            removal: entry.removal().cloned(),
+            void: Some(Box::new(entry)),
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn void_app(&self) -> Option<&VoidApp> {
+        self.void.as_deref().and_then(Entry::void)
+    }
+
     pub(crate) fn kind(&self) -> AppKind {
-        match self.web {
-            Some(_) => AppKind::Web,
-            None => AppKind::Download,
+        match (&self.void, &self.web) {
+            (Some(_), _) => AppKind::Void,
+            (None, Some(_)) => AppKind::Web,
+            (None, None) => AppKind::Download,
         }
     }
 

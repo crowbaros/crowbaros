@@ -5,9 +5,10 @@ use crate::model::act::{Act, Route};
 use crate::model::item::{AppItem, From, ItemId, Mine, State};
 use crate::model::job::{Ended, How, JobView};
 use crate::model::page::{AppPage, Details, Fact, Head, Look, Missing, page};
+use crate::model::request;
 use crate::model::shelf::{Loaded, Reading, Shelf};
 use crate::sample;
-use crowbar_actions::vendor_apps::VendorAppDetails;
+use crowbar_actions::vendor_apps::{VendorAppDetails, VendorAppSetup};
 use proptest::prelude::*;
 
 fn facts(page: &AppPage) -> Vec<(&str, &str, &str)> {
@@ -56,6 +57,110 @@ fn the_page_of_an_app_says_what_the_picture_says() {
             ("Needs", "Your yes once, to add the 2 Void packages", ""),
         ]
     );
+}
+
+#[test]
+fn the_page_of_a_void_app_says_nothing_of_a_maker_a_home_folder_or_a_terminal() {
+    let shelf = shelf();
+    let id = app("tailscale");
+    let item = shelf.item(&id).unwrap();
+    let page_with = |change: &dyn Fn(&mut VendorAppDetails)| page(&item, &told(&id, change), &shelf);
+    let from = (
+        "From",
+        "Void Linux",
+        "Signed by Void, the system CrowbarOS is built on.",
+    );
+    let shown = page_with(&|_| {});
+    assert_eq!((labels(&shown.head), &shown.missing), (vec!["Install"], &None));
+    assert_eq!(
+        facts(&shown),
+        [
+            from,
+            ("Version", "1.106.4", ""),
+            ("Download", "19 MB", ""),
+            ("Needs", "Your yes once, to install it and set it up", ""),
+        ]
+    );
+    let plain = page_with(&|app| {
+        app.setup = Some(VendorAppSetup::default());
+        app.missing_packages = vec!["tailscale".into(), "client".into()];
+        app.missing_packages_bytes = Some(1_000);
+    });
+    assert_eq!(
+        facts(&plain)[3..],
+        [
+            ("Also adds", "1 Void package", "client"),
+            ("Needs", "Your yes once, to install a system package", ""),
+        ]
+    );
+
+    let mut there = shelf;
+    let at = there.catalog.iter().position(|app| app.id == id).unwrap();
+    there.catalog[at].state = State::Installed;
+    let installed = |there: &Shelf, needed_by: &[&str]| {
+        let details = told(&id, |app| {
+            app.installed = true;
+            app.version = Some("1.106.4_1".into());
+            app.setup.as_mut().unwrap().needed_by = needed_by.iter().map(|name| (*name).into()).collect();
+        });
+        page(&there.item(&id).unwrap(), &details, there)
+    };
+    let shown = installed(&there, &[]);
+    assert_eq!(labels(&shown.head), ["Remove…"]);
+    assert_eq!(facts(&shown), [from, ("Version", "1.106.4_1", "")]);
+    let shown = installed(&there, &["CrowbarOS"]);
+    assert_eq!(labels(&shown.head), [""; 0]);
+    assert_eq!(facts(&shown).last(), Some(&("Stays", "Part of CrowbarOS", "")));
+
+    there.catalog[at].revision = None;
+    let [panel] = &installed(&there, &[]).panels[..] else {
+        panic!("its recipe cannot be used");
+    };
+    assert_eq!(
+        panel.words,
+        "It still works, and it is updated with the system. You can remove it."
+    );
+}
+
+#[test]
+fn a_setup_that_failed_is_told_of_an_installed_app_and_begins_again() {
+    let mut shelf = shelf();
+    let id = app("tailscale");
+    let why = "Batch failed at act 2 of 3: no answer. Tailscale is installed, and its setup is unfinished.";
+    let job = Reading::Job {
+        app: Some(JobView {
+            item: id.clone(),
+            name: "Tailscale".into(),
+            ended: Some(Ended {
+                how: How::Failed,
+                why: Some(why.into()),
+                notes: Vec::new(),
+                printed: None,
+            }),
+            ..sample::installing()
+        }),
+        updating: None,
+    };
+    shelf.take(job);
+    let panel = |shelf: &Shelf| page_of(shelf, &id).panels.remove(0);
+    let before = panel(&shelf);
+    assert_eq!(
+        (before.title.as_str(), before.button),
+        ("Tailscale wasn't installed", None)
+    );
+    let at = shelf.catalog.iter().position(|app| app.id == id).unwrap();
+    shelf.catalog[at].state = State::Installed;
+    let after = panel(&shelf);
+    assert_eq!(
+        (after.title.as_str(), after.words.as_str()),
+        ("Tailscale is installed", why)
+    );
+    let again = after.button.unwrap();
+    assert_eq!(
+        (again.name.as_str(), &again.act),
+        ("Install Tailscale again", &Act::Install(id.clone()))
+    );
+    assert!(request::of(&again.act, &shelf).is_some());
 }
 
 #[test]

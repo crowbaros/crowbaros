@@ -1,12 +1,12 @@
 use std::time::Duration;
 
-use super::{Context, StepOf, missing_recipe_error, refuse_systems_root, step_command, void_app};
+use super::{Context, StepOf, installed, missing_recipe_error, refuse_systems_root, step_command, void_app};
 use crate::exec::{self, NotFound};
 use crate::leftovers::printable;
 use crate::store::Record;
 use crowbar_actions::error::ActionError;
 use crowbar_actions::job::NextStep;
-use crowbar_actions::vendor_apps::recipe::{Found, Next, check_name};
+use crowbar_actions::vendor_apps::recipe::{Entry, Found, Next, check_name};
 use crowbar_actions::vendor_apps::{VendorAppNextResult, VendorAppsNextArgs};
 
 const SAYS_WHETHER_IT_IS_DONE_WITHIN: Duration = Duration::from_secs(5);
@@ -14,10 +14,10 @@ const SAYS_WHERE_WITHIN: Duration = Duration::from_secs(20);
 const MOST_IT_SAYS: usize = 64 << 10;
 const MOST_SHOWN_OF_IT: usize = 1000;
 
-fn installed_as<'r>(cx: &Context, found: &Found, record: Option<&'r Record>) -> Option<StepOf<'r>> {
-    match (record, found.entry.void()) {
+fn installed_as<'r>(cx: &Context, name: &str, entry: &Entry, record: Option<&'r Record>) -> Option<StepOf<'r>> {
+    match (record, entry.void()) {
         (Some(record), None) => Some(StepOf::Download(record)),
-        (None, Some(_)) => void_app::installed(cx, &found.name).map(|_| StepOf::Package),
+        (None, Some(_)) => installed::void_app(cx, name).map(|_| StepOf::Package),
         _ => None,
     }
 }
@@ -43,7 +43,7 @@ fn on_one_line(said: &str) -> String {
 pub(super) fn left_after_install(cx: &Context, found: &Found) -> Option<NextStep> {
     let next = found.entry.next.as_ref()?;
     let record = cx.home.record(&found.name).ok().flatten();
-    let of = installed_as(cx, found, record.as_ref())?;
+    let of = installed_as(cx, &found.name, &found.entry, record.as_ref())?;
     let is_done = is_done(cx, &found.name, of, next).unwrap_or(false);
     (!is_done).then(|| NextStep::from(next))
 }
@@ -52,22 +52,26 @@ pub(crate) fn next(cx: &Context, args: &VendorAppsNextArgs) -> Result<VendorAppN
     refuse_systems_root()?;
     let name = args.name.as_str();
     check_name(name).map_err(ActionError::invalid_input)?;
-    let Some(found) = cx.places.find(name).map_err(ActionError::invalid_input)? else {
-        return Err(missing_recipe_error(cx, name));
+    let record = cx.home.record(name).map_err(ActionError::io)?;
+    let entry = match installed::void_app(cx, name).filter(|_| record.is_none()) {
+        Some(entry) => entry,
+        None => match cx.places.find(name).map_err(ActionError::invalid_input)? {
+            Some(found) => found.entry,
+            None => return Err(missing_recipe_error(cx, name)),
+        },
     };
-    let title = &found.entry.app.name;
-    let Some(next) = &found.entry.next else {
+    let title = &entry.app.name;
+    let Some(next) = &entry.next else {
         return Err(ActionError::invalid_input(format!(
             "{title} leaves no step to you once it is installed."
         )));
     };
-    let record = cx.home.record(name).map_err(ActionError::io)?;
-    let Some(of) = installed_as(cx, &found, record.as_ref()) else {
+    let Some(of) = installed_as(cx, name, &entry, record.as_ref()) else {
         return Err(ActionError::invalid_input(format!("{title} is not installed.")));
     };
     if args.begin
-        && let Some(app) = found.entry.void()
-        && void_app::left_of(cx, &found, app).is_any()
+        && let Some(app) = entry.void()
+        && void_app::left_of(cx, name, app).is_any()
     {
         return Err(ActionError::conflict(format!(
             "{title}'s setup is unfinished. Install it again to finish that first."
@@ -104,8 +108,8 @@ pub(crate) fn next(cx: &Context, args: &VendorAppsNextArgs) -> Result<VendorAppN
                 said if said.is_empty() => "it gave no address.".to_string(),
                 said => format!("it gave no address, and said: {said}"),
             };
-            let is_due = |app| void_app::has_to_be_repeated(cx, &found, app);
-            if has_ended && found.entry.void().is_some_and(is_due) {
+            let is_due = |app| void_app::has_to_be_repeated(cx, name, app);
+            if has_ended && entry.void().is_some_and(is_due) {
                 return Err(ActionError::unavailable(format!(
                     "{unknown}. Install it again to repeat its setup, then begin once more. This time {why}"
                 )));

@@ -130,7 +130,5 @@ fn base_apps(file: &Path) -> Option<BTreeSet<String>> {
 }
 
 fn machine(places: &Places) -> Machine {
-    Machine {
-        home: places.home.clone(),
-    }
+    Machine::of(places.home.clone())
 }

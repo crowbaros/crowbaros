@@ -6,7 +6,9 @@ use crate::model::page::{Details, PackageDetails, WebDetails};
 use crate::model::shelf::VoidRow;
 use crowbar_actions::software::SoftwarePackage;
 use crowbar_actions::vendor_apps::recipe::AppKind;
-use crowbar_actions::vendor_apps::{VendorAppDetails, VendorAppKeeps, VendorAppProcess, VendorAppRelease};
+use crowbar_actions::vendor_apps::{
+    VendorAppDetails, VendorAppKeeps, VendorAppProcess, VendorAppRelease, VendorAppSetup,
+};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::LazyLock;
@@ -97,6 +99,29 @@ fn website(item: &AppItem, place: &str) -> VendorAppDetails {
     }
 }
 
+fn of_void(app: &mut VendorAppDetails, item: &AppItem) {
+    let is_tailscale = app.name == "tailscale";
+    let services = Vec::from_iter(is_tailscale.then(|| String::from("tailscaled")));
+    app.kind = AppKind::Void;
+    app.origin = Some("Void".into());
+    app.format = None;
+    app.updates_itself = None;
+    app.entry = (!is_tailscale).then(|| format!("{}.desktop", app.name));
+    app.needs_root = true;
+    app.root_packages.clone_from(&item.packages);
+    app.setup = Some(VendorAppSetup {
+        services: services.clone(),
+        turns_off: if app.installed { services } else { Vec::new() },
+        stays: is_tailscale.then(|| "This machine's sign-in stays, in /var/lib/tailscale.".into()),
+        ..VendorAppSetup::default()
+    });
+    if app.installed {
+        app.removes_packages.clone_from(&item.packages);
+    } else {
+        app.missing_packages.clone_from(&item.packages);
+    }
+}
+
 fn app(item: &AppItem) -> VendorAppDetails {
     let name = item.id.name();
     let own = item.mine != Mine::No;
@@ -150,7 +175,12 @@ fn app(item: &AppItem) -> VendorAppDetails {
             checksum_source: "the maker's own index".into(),
         }),
         latest_error: None,
+        setup: None,
+        next: None,
     };
+    if item.from == From::Void {
+        of_void(&mut app, item);
+    }
     match name {
         "spotify" => {
             let adds = ["libayatana-appindicator", "libayatana-indicator"].map(String::from);

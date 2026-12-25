@@ -7,10 +7,9 @@ use super::apply::{
 use super::claims::{self, For};
 use super::keeps::{for_the_trash, removal_of, running_now};
 use super::left_behind::{refuse_while_used, say_what_is_left};
-use super::query::as_installed;
 use super::side_by_side::side_by_side;
 use super::{
-    AsRoot, Context, check_home, check_root_acts, label, packages, refuse_systems_root, reported_version,
+    AsRoot, Context, check_home, check_root_acts, installed, label, packages, refuse_systems_root, reported_version,
     run_before_removal, run_root_acts, run_unmet_root_acts, void_app,
 };
 use crate::origin::{Asset, Release};
@@ -179,7 +178,7 @@ fn chosen(
     let (mut chosen, mut with_system) = (BTreeMap::new(), BTreeSet::new());
     for name in names {
         crowbar_actions::vendor_apps::recipe::check_name(name).map_err(ActionError::invalid_input)?;
-        if !installed.contains_key(name) && void_app::installed(cx, name).is_some() {
+        if !installed.contains_key(name) && installed::void_app(cx, name).is_some() {
             with_system.insert(name.clone());
             continue;
         }
@@ -255,7 +254,7 @@ pub(super) fn look_up(cx: &Context, name: &str, record: &Record) -> Result<Looku
     let Some(found) = cx.places.find(name).map_err(ActionError::invalid_input)? else {
         return Err(ActionError::invalid_input("its recipe is gone, so it cannot be updated").into());
     };
-    let found = as_installed(found, Some(record)).map_err(ActionError::invalid_input)?;
+    let found = installed::as_installed(found, Some(record)).map_err(ActionError::invalid_input)?;
     let recipe = found.download().map_err(ActionError::invalid_input)?;
     if recipe.updates_itself {
         return Ok(Lookup::UpdatesItself {
@@ -536,10 +535,10 @@ pub(crate) fn remove_app(
     let name = args.name.as_str();
     crowbar_actions::vendor_apps::recipe::check_name(name).map_err(ActionError::invalid_input)?;
     if cx.home.record(name).map_err(ActionError::io)?.is_none()
-        && let Some(found) = void_app::installed(cx, name)
-        && let Some(app) = found.entry.void()
+        && let Some(entry) = installed::void_app(cx, name)
+        && let Some(app) = entry.void()
     {
-        return void_app::remove(cx, root_helper_socket, &found, app, args, out);
+        return void_app::remove(cx, root_helper_socket, &entry, app, args, out);
     }
     let folder = cx.home.app(name);
     let lock = journal::lock(&cx.home, out).map_err(ActionError::io)?;

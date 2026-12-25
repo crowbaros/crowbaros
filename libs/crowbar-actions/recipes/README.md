@@ -665,6 +665,16 @@ a service that does not go with a package stays on.
 **It updates with the system.** `update` and `check` pass a Void app over, and say so
 of one they are given by name.
 
+**A recipe of the person's own under the same name** changes nothing that is installed.
+The Void app is shown and removed as what it is, and that recipe can be installed once it
+is gone, or discarded before. In the same way an app that was downloaded stays a download
+when its recipe becomes a Void app's. What a Void app is comes from CrowbarOS's recipe
+alone: where CrowbarOS has none of the name any more, what is left are packages like any
+others.
+
+**What runs of it** is each process whose program is in one of its packages. While one
+runs, what the app keeps in the home does not go to the Trash.
+
 ### The step after the install
 
 `[next]` is for a Void app or a download, and all its keys but `done_says` are needed:

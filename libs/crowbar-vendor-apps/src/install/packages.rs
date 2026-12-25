@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use super::claims::{self, Claim, For, Held};
-use super::{Context, Other, label, other_apps};
+use super::{Context, Other, installed, label, other_apps};
 use crate::beneath::Dir;
 use crate::journal;
 use crate::output::Output;
@@ -97,7 +97,8 @@ fn others(
 }
 
 /// The Void packages the installed apps need, each with those apps as they
-/// are named to people. A record that cannot be read hides none that its app's
+/// are named to people. The package that is a Void app is not in it for that
+/// app. A record that cannot be read hides none that its app's
 /// recipe names or that was installed for it.
 pub(crate) fn in_use(cx: &Context) -> BTreeMap<String, Vec<String>> {
     let mut added = cx.home.added_packages().unwrap_or_default();
@@ -105,12 +106,21 @@ pub(crate) fn in_use(cx: &Context) -> BTreeMap<String, Vec<String>> {
     for app in cx.home.installed_names() {
         let record = cx.home.record(&app).ok().flatten();
         let recipe = cx.places.find(&app).ok().flatten();
-        let root = recipe.and_then(|found| found.entry.download()?.root.clone());
+        let recipe = recipe.and_then(|found| installed::as_installed(found, record.as_ref()).ok());
         let mut named = added.remove(&app).unwrap_or_default();
         named.extend(record.map_or_default(|record| record.packages));
-        named.extend(root.map_or_default(|root| root.packages));
+        named.extend(recipe.map_or_default(|found| found.entry.void_packages().to_vec()));
         for package in named {
             in_use.entry(package).or_default().push(label(cx, &app));
+        }
+    }
+    for (name, record) in installed::void_apps(cx) {
+        let Some(app) = record.void_app() else { continue };
+        let mut named = added.remove(&name).unwrap_or_default();
+        named.extend(app.packages.iter().cloned());
+        named.remove(app.package());
+        for package in named {
+            in_use.entry(package).or_default().push(label(cx, &name));
         }
     }
     in_use
@@ -208,7 +218,9 @@ fn set_of(
     if own.is_empty() {
         return Ok(Taken::default());
     }
-    cx.places.find(app).map_err(ActionError::corrupt_state)?;
+    if itself.is_none() {
+        cx.places.find(app).map_err(ActionError::corrupt_state)?;
+    }
     let others = others(cx, app, alone, &added).map_err(ActionError::corrupt_state)?;
     let there: BTreeSet<String> = installed_versions()?.into_keys().collect();
     let base = software::base_packages()?;

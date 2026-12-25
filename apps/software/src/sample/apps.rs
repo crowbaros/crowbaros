@@ -277,11 +277,12 @@ impl Known {
             bytes: None,
             opens: is_there.then(|| format!("{}.desktop", self.name)),
             revision: Some("0".repeat(64)),
-            packages: IN_VOID
-                .iter()
-                .filter(|(app, _)| *app == self.name)
-                .map(|(_, package)| (*package).into())
-                .collect(),
+            packages: if self.from == VOID {
+                let named = IN_VOID.iter().find(|(app, _)| *app == self.name);
+                vec![named.map_or(self.name, |(_, package)| package).into()]
+            } else {
+                Vec::new()
+            },
         }
     }
 }

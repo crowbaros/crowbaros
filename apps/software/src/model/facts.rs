@@ -14,6 +14,7 @@ const A_LITTLE: u64 = 5_000_000;
 const NAMED_AT_MOST: usize = 3;
 /// What is said of a web app that no installed browser can open.
 pub const NO_BROWSER: &str = "None of your browsers can open it in a window of its own. Install Chromium for it.";
+const A_SYSTEM_PACKAGE: &str = "Your yes once, to install a system package";
 const RUNS_NOW: &str = "It is running now. Reopen it afterwards.";
 
 /// What is read of one app or package once its page opens.
@@ -69,6 +70,15 @@ fn fact(label: &'static str, value: impl Into<String>) -> Fact {
     }
 }
 
+/// `item` with what its details say needs it.
+pub(super) fn with_needs(item: &AppItem, details: Option<&Details>) -> AppItem {
+    let setup = details.and_then(Details::of_an_app).and_then(|app| app.setup.as_ref());
+    let mut item = item.clone();
+    item.needed_by
+        .extend(setup.map_or_default(|setup| setup.needed_by.clone()));
+    item
+}
+
 pub(super) fn about(item: &AppItem, details: &Details) -> Vec<String> {
     if let Some(app) = details.of_an_app() {
         return app.about.as_deref().map_or_else(Vec::new, paragraphs);
@@ -90,7 +100,13 @@ pub(super) fn facts(item: &AppItem, details: &Details, shelf: &Shelf) -> Vec<Fac
 
 fn of_an_app(item: &AppItem, app: &VendorAppDetails, shelf: &Shelf) -> Vec<Option<Fact>> {
     let is_own = item.mine != Mine::No;
-    let adds = if app.installed { &[][..] } else { &app.missing_packages };
+    let of_void = app.setup.as_ref();
+    let itself = item.packages.first().filter(|_| of_void.is_some());
+    let adds = app
+        .missing_packages
+        .iter()
+        .filter(|name| !app.installed && Some(*name) != itself);
+    let adds: Vec<String> = adds.cloned().collect();
     let update = shelf
         .updates
         .apps
@@ -120,19 +136,26 @@ fn of_an_app(item: &AppItem, app: &VendorAppDetails, shelf: &Shelf) -> Vec<Optio
         item.bytes
             .filter(|_| app.installed)
             .and_then(|bytes| installed_size(size(bytes))),
-        also_adds(adds, app.missing_packages_bytes),
+        also_adds(&adds, app.missing_packages_bytes.filter(|_| of_void.is_none())),
         (!app.installed).then(|| Fact {
             small: is_own.then(|| "A recipe of your own can never install the maker's files as root.".into()),
-            ..fact("Needs", needs(adds.len()))
+            ..match of_void {
+                Some(setup) if !(setup.services.is_empty() && app.root_install.is_empty()) => {
+                    fact("Needs", "Your yes once, to install it and set it up")
+                }
+                Some(_) => fact("Needs", A_SYSTEM_PACKAGE),
+                None => fact("Needs", needs(adds.len())),
+            }
         }),
         match app.updates_itself {
             Some(true) => Some(fact("Updates", "It updates itself")),
             _ => (is_own && !item.has_no_recipe()).then(|| fact("Updates", "With everything else")),
         },
-        (app.installed && item.opens.is_none()).then(|| {
+        (app.installed && item.opens.is_none() && of_void.is_none()).then(|| {
             let program = app.links.keys().next().map_or(app.name.as_str(), String::as_str);
             fact("Start", format!("Type {program} in a terminal"))
         }),
+        stays(&item.needed_by).map(|why| fact("Stays", why)),
         notes(app),
     ]
 }
@@ -252,7 +275,7 @@ fn of_a_package(item: &AppItem, details: &PackageDetails, shelf: &Shelf) -> Vec<
         },
         also_adds(&details.also, None).filter(|_| is_new),
         package.license.as_ref().map(|license| fact("Licence", license)),
-        is_new.then(|| fact("Needs", "Your yes once, to install a system package")),
+        is_new.then(|| fact("Needs", A_SYSTEM_PACKAGE)),
         stays(&item.needed_by).map(|why| fact("Stays", why)),
     ]
 }

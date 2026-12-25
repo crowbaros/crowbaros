@@ -44,7 +44,13 @@ impl Machine {
 
     /// Whether XBPS has this package installed, by the file it keeps of each.
     pub fn has_package(&self, name: &str) -> bool {
-        self.at(XBPS_DATABASE).join(format!(".{name}-files.plist")).is_file()
+        self.package_list(name).is_file()
+    }
+
+    /// The list XBPS keeps of an installed package's files, a property list in
+    /// XML.
+    pub fn package_list(&self, name: &str) -> PathBuf {
+        self.at(XBPS_DATABASE).join(format!(".{name}-files.plist"))
     }
 
     /// Whether this service is on: started with the machine.

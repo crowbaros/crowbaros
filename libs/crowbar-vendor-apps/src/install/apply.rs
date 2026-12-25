@@ -3,8 +3,8 @@ use std::sync::Arc;
 
 use super::claims::{self, For, Held};
 use super::{
-    AsRoot, Context, START_FILE, check_home, check_root_acts, kept_appimage, kept_program, label, next_step, packages,
-    refuse_systems_root, reported_version, run_unmet_root_acts, void_app, web, write_start,
+    AsRoot, Context, START_FILE, check_home, check_root_acts, installed, kept_appimage, kept_program, label, next_step,
+    packages, refuse_systems_root, reported_version, run_unmet_root_acts, void_app, web, write_start,
 };
 use crate::format::appimage::{self, AppImage};
 use crate::format::unpacked;
@@ -16,7 +16,7 @@ use crate::{RecipeRevision, checksum, desktop_entry, digest, fetch, format, laun
 use crowbar_actions::error::ActionError;
 use crowbar_actions::job::StepName;
 use crowbar_actions::software::installed_versions;
-use crowbar_actions::vendor_apps::recipe::{Format, Found, with_version};
+use crowbar_actions::vendor_apps::recipe::{AppKind, Format, Found, with_version};
 use crowbar_actions::vendor_apps::{VendorAppInstallResult, VendorAppsInstallArgs};
 
 /// Typed `vendor-apps install`: carries out the recipe. The release is
@@ -41,6 +41,11 @@ pub(crate) fn install_app(
         return Err(ActionError::conflict(format!(
             "The {name} recipe changed. Review it again before installing."
         )));
+    }
+    if let Some(record) = installed::now(cx, name)?
+        && [record.kind(), found.entry.source.kind()].contains(&AppKind::Void)
+    {
+        installed::check_kind(&found.entry, &record).map_err(ActionError::conflict)?;
     }
     if let Some(web) = found.entry.web().cloned() {
         return web::install(cx, found, &web, out);
@@ -441,6 +446,7 @@ pub(super) fn put_in_place(
     }
     let mut record = Record {
         web: None,
+        void: None,
         recipe: found.path.clone(),
         origin: release.origin.clone(),
         asset: asset.name.clone(),

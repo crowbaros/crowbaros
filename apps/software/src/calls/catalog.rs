@@ -4,9 +4,9 @@ use super::{Said, in_words};
 use crate::model::failure::said;
 use crate::model::item::{AppItem, From, IconRef, ItemId, Mine, Picture, State, Symbol};
 use crate::model::shelf::{InstalledApp, Reading};
-use crowbar_actions::apps::personal_application_dir;
+use crowbar_actions::apps::{entry_files, personal_application_dir};
 use crowbar_actions::vendor_apps::catalog::CatalogApp;
-use crowbar_actions::vendor_apps::recipe::Source;
+use crowbar_actions::vendor_apps::recipe::{AppKind, Source};
 use crowbar_actions::vendor_apps::{VendorAppList, VendorAppSummary};
 use crowbar_vendor_apps::{Catalog, RecipeRevision};
 
@@ -15,8 +15,21 @@ pub(super) fn read() -> Reading {
         warnings: vec![error.message],
         ..Catalog::default()
     });
-    let is_there = |entry: &String| personal_application_dir().is_some_and(|folder| folder.join(entry).is_file());
+    let is_there = |entry: &String| {
+        personal_application_dir().is_some_and(|folder| folder.join(entry).is_file())
+            || is_of_a_void_app(entry, &catalog) && !entry_files(entry).is_empty()
+    };
     of(&catalog, &is_there)
+}
+
+fn is_of_a_void_app(entry: &str, catalog: &Catalog) -> bool {
+    let of_recipes = catalog.apps.iter().filter_map(|app| app.found.entry.void());
+    let others = catalog.with_no_recipe.iter().filter(|app| app.kind == AppKind::Void);
+    let mut entries = of_recipes
+        .map(|app| &app.entry)
+        .chain(others.map(|app| &app.entry))
+        .flatten();
+    entries.any(|of_it| of_it == entry)
 }
 
 fn of(catalog: &Catalog, is_there: &dyn Fn(&String) -> bool) -> Reading {
@@ -47,19 +60,21 @@ pub(super) fn is_a_web_app(entry: &str, catalog: &Reading) -> bool {
 fn item(known: &CatalogApp) -> AppItem {
     let found = &known.found;
     let app = &found.entry.app;
-    let (has_an_entry, line, from) = match &found.entry.source {
+    let its_own = || format!("{}.desktop", found.name);
+    let (entry, line, from) = match &found.entry.source {
         Source::Download(recipe) => (
-            recipe.has_launcher_entry(),
+            recipe.has_launcher_entry().then(its_own),
             found.entry.description.clone(),
             match &app.maker {
                 Some(maker) if !found.mine => From::Maker(maker.clone()),
                 _ => From::Place(place(&recipe.origin_summary())),
             },
         ),
-        Source::Web(web) if found.mine => (true, web.description(), From::Web(shown(&web.address))),
-        Source::Web(web) => (true, found.entry.description.clone(), From::Web(web.host())),
+        Source::Void(app) => (app.entry.clone(), found.entry.description.clone(), From::Void),
+        Source::Web(web) if found.mine => (Some(its_own()), web.description(), From::Web(shown(&web.address))),
+        Source::Web(web) => (Some(its_own()), found.entry.description.clone(), From::Web(web.host())),
     };
-    let opens = (has_an_entry && known.present).then(|| format!("{}.desktop", found.name));
+    let opens = entry.filter(|_| known.present);
     let file = known.icon_file().map(|path| Picture::File { path, plate: app.plate });
     AppItem {
         id: ItemId::App(found.name.clone()),
@@ -90,6 +105,7 @@ fn item(known: &CatalogApp) -> AppItem {
         opens,
         revision: Some(RecipeRevision::of(&found.toml).to_string()),
         packages: match &found.entry.source {
+            Source::Void(app) => app.packages.clone(),
             Source::Download(_) | Source::Web(_) => Vec::new(),
         },
     }
@@ -99,6 +115,7 @@ fn with_no_recipe(app: &VendorAppSummary) -> AppItem {
     let is_refused = app.recipe_path.is_some();
     let from = match &app.address {
         Some(address) => From::Web(shown(address)),
+        None if app.kind == AppKind::Void => From::Void,
         None => From::Place(place(app.origin.as_deref().unwrap_or_default())),
     };
     AppItem {
@@ -124,7 +141,7 @@ fn with_no_recipe(app: &VendorAppSummary) -> AppItem {
         bytes: None,
         opens: app.entry.clone(),
         revision: None,
-        packages: Vec::new(),
+        packages: app.packages.clone(),
     }
 }
 
@@ -312,6 +329,36 @@ fast-web = "fast-web.AppImage"
         let website = asked("web", Some("https://localsend.org/"));
         assert!(website.says.unwrap().contains("Your browser keeps"));
         assert_eq!((website.offer, website.notes), (None, Vec::new()));
+    }
+
+    #[test]
+    fn a_void_app_comes_from_void_stands_for_its_packages_and_opens_by_their_entry() {
+        let mut app = known("notes", false, true);
+        let toml = "description = \"Notes\"\n[void]\npackages = [\"Notes-Desktop\", \"more\"]\nentry = \"org.notes.desktop\"\n";
+        app.found.entry = Entry::parse("notes", toml).unwrap();
+        let summary = serde_json::json!({
+            "name": "tailscale", "title": "Tailscale", "description": "", "kind": "void", "needs_root": true,
+            "source": "refused", "recipe_path": "/nowhere/tailscale.toml", "packages": ["tailscale"],
+            "entry": "tailscale.desktop", "installed": true,
+        });
+        let catalog = Catalog {
+            apps: vec![app, known("fast-web", false, true)],
+            with_no_recipe: vec![serde_json::from_value(summary).unwrap()],
+            ..Catalog::default()
+        };
+        let [_, notes, tailscale] = &apps(of(&catalog, &|_| true))[..] else {
+            panic!("there are three");
+        };
+        assert_eq!(
+            (&notes.from, notes.opens.as_deref()),
+            (&From::Void, Some("org.notes.desktop"))
+        );
+        assert_eq!(notes.packages, ["Notes-Desktop", "more"]);
+        assert_eq!((&tailscale.from, tailscale.has_no_recipe()), (&From::Void, true));
+        assert_eq!(tailscale.packages, ["tailscale"]);
+        let of_void = |entry| is_of_a_void_app(entry, &catalog);
+        assert!(of_void("org.notes.desktop") && of_void("tailscale.desktop"));
+        assert!(!of_void("fast-web.desktop") && !of_void("notes.desktop"));
     }
 
     #[test]

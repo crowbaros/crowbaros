@@ -181,8 +181,8 @@ pub fn watch_catalog(on_change: impl FnMut() -> bool + Send + 'static) -> Result
 }
 
 /// The room an installed app takes in the home: its folder and what its
-/// install step made. None for a web app, which keeps nothing there. It reads
-/// every folder of the app's.
+/// install step made. None for a web app and for a Void app, which have nothing
+/// there. It reads every folder of the app's.
 pub fn size(name: &str) -> Option<u64> {
     install::size(&Context::from_env().ok()?, name)
 }

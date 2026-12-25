@@ -93,9 +93,7 @@ fn the_shipped_recipes_are_read_alone_but_for_those_left_out_and_a_refused_one()
         std::fs::copy(recipes().join(name), shipped.join(name)).unwrap();
     }
     std::fs::write(shipped.join("broken.toml"), "not valid = [").unwrap();
-    let machine = Machine {
-        home: dir.path().into(),
-    };
+    let machine = Machine::of(dir.path().into());
     let apps = read_shipped(&shipped, &machine, |name| name == "slack");
     let told: Vec<_> = apps
         .iter()

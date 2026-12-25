@@ -185,22 +185,28 @@ impl Places {
         self.file(name).map(|file| file.read(name)).transpose()
     }
 
-    /// Every Void app CrowbarOS ships but `app`, whatever the person has under
-    /// the same names. A recipe that cannot be used is an error where its text
+    /// The Void app of this name that CrowbarOS ships, whatever the person has
+    /// under that name. A recipe that cannot be used is an error where its text
     /// may be a Void app's.
-    pub fn void_apps_but(&self, app: Option<&str>) -> Result<Vec<Found>, String> {
+    pub fn void_app(&self, name: &str) -> Result<Option<Found>, String> {
+        check_name(name)?;
+        let file = RecipeFile::shipped(&self.shipped, name);
+        let is_missing = |e: std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
+        if std::fs::symlink_metadata(&file.path).is_err_and(is_missing) {
+            return Ok(None);
+        }
+        let toml = file.text()?;
+        if !toml.contains("void") {
+            return Ok(None);
+        }
+        Ok(Some(file.checked(name, toml)?).filter(|found| found.entry.void().is_some()))
+    }
+
+    /// The name of every recipe CrowbarOS ships.
+    pub fn shipped_names(&self) -> Result<BTreeSet<String>, String> {
         let mut names = BTreeSet::new();
         add_names(&self.shipped, &mut names)?;
-        let mut found = Vec::new();
-        for name in names.iter().filter(|name| app != Some(name.as_str())) {
-            let file = RecipeFile::shipped(&self.shipped, name);
-            let toml = file.text()?;
-            if toml.contains("void") {
-                found.push(file.checked(name, toml)?);
-            }
-        }
-        found.retain(|found| found.entry.void().is_some());
-        Ok(found)
+        Ok(names)
     }
 
     /// Lists every valid recipe known across the person's folder and

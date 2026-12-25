@@ -1,13 +1,13 @@
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 use super::claims::{self, For};
 use super::keeps::{self, for_the_trash};
 use super::left_behind::{refuse_while_used, say_what_is_left};
 use super::packages::PART_OF_THE_SYSTEM;
-use super::{AsRoot, Context, Other, label, noting_packages, other_apps, packages, run_root_acts};
+use super::{AsRoot, Context, Other, installed, label, noting_packages, other_apps, packages, run_root_acts};
 use crate::output::Output;
 use crate::store::{Record, SetUp, SetUpApps};
 use crate::{journal, trash};
@@ -15,8 +15,7 @@ use crowbar_actions::error::ActionError;
 use crowbar_actions::job::StepName;
 use crowbar_actions::services::{self, Service, ServiceState};
 use crowbar_actions::software::{self, installed_versions};
-use crowbar_actions::vendor_apps::catalog::is_present;
-use crowbar_actions::vendor_apps::recipe::{Found, PERSON, RootCommand, VoidApp};
+use crowbar_actions::vendor_apps::recipe::{Entry, Found, PERSON, RootCommand, VoidApp};
 use crowbar_actions::vendor_apps::{
     VendorAppInstallResult, VendorAppRelease, VendorAppRemoveResult, VendorAppSetup, VendorAppsRemoveArgs,
 };
@@ -91,14 +90,14 @@ fn running_since_set_up(cx: &Context) -> BTreeMap<String, bool> {
     report.services.into_iter().filter_map(runs).collect()
 }
 
-pub(super) fn has_to_be_repeated(cx: &Context, found: &Found, app: &VoidApp) -> bool {
+pub(super) fn has_to_be_repeated(cx: &Context, name: &str, app: &VoidApp) -> bool {
     if app.services.is_empty() && app.setup.is_empty() {
         return false;
     }
     let noted = cx
         .home
-        .change_set_up(|apps| apps.entry(found.name.clone()).or_default().unfinished = true);
-    noted.is_ok() && left_of(cx, found, app).is_any()
+        .change_set_up(|apps| apps.entry(name.to_owned()).or_default().unfinished = true);
+    noted.is_ok() && left_of(cx, name, app).is_any()
 }
 
 pub(super) fn note_that_its_setup_holds(cx: &Context, name: &str) {
@@ -112,15 +111,10 @@ pub(super) fn note_that_its_setup_holds(cx: &Context, name: &str) {
     }
 }
 
-pub(super) fn installed(cx: &Context, name: &str) -> Option<Found> {
-    let found = cx.places.find(name).ok().flatten()?;
-    (found.entry.void().is_some() && is_present(name, &found.entry, &cx.home.machine())).then_some(found)
-}
-
-pub(super) fn left_of(cx: &Context, found: &Found, app: &VoidApp) -> Left {
+pub(super) fn left_of(cx: &Context, name: &str, app: &VoidApp) -> Left {
     let machine = cx.home.machine();
     let set_up = cx.home.set_up().unwrap_or_default();
-    Left::of(cx, app, set_up.get(&found.name), |name| machine.has_package(name))
+    Left::of(cx, app, set_up.get(name), |package| machine.has_package(package))
 }
 
 pub(super) fn commands_shown(cx: &Context, app: &VoidApp) -> (Vec<String>, Vec<RootCommand>, Vec<RootCommand>) {
@@ -339,22 +333,22 @@ pub(super) struct Shown {
     pub(super) removes: Result<Vec<String>, String>,
 }
 
-pub(super) fn shown(cx: &Context, found: &Found, app: &VoidApp, others_known: &Result<(), String>) -> Shown {
+pub(super) fn shown(cx: &Context, name: &str, app: &VoidApp, others_known: &Result<(), String>) -> Shown {
     let mut setup = VendorAppSetup {
         services: app.services.clone(),
         stays: app.stays.clone(),
         ..VendorAppSetup::default()
     };
-    if !is_present(&found.name, &found.entry, &cx.home.machine()) {
+    if !cx.home.machine().has_package(app.package()) {
         return Shown {
             setup,
             removes: Ok(Vec::new()),
         };
     }
-    let left = left_of(cx, found, app);
+    let left = left_of(cx, name, app);
     setup.unfinished = left.is_any();
     setup.services_off = left.services_that_need(&[ServiceNeeds::TurningOn, ServiceNeeds::Starting]);
-    let removes = packages::app_going(cx, &found.name, app.package(), others_known).and_then(|going| {
+    let removes = packages::app_going(cx, name, app.package(), others_known).and_then(|going| {
         let going = match going {
             Ok(going) => going,
             Err(needed_by) => {
@@ -363,7 +357,7 @@ pub(super) fn shown(cx: &Context, found: &Found, app: &VoidApp, others_known: &R
             }
         };
         let set_up = cx.home.set_up().unwrap_or_default();
-        setup.turns_off = turned_off(cx, &found.name, app, &going, set_up.get(&found.name))?;
+        setup.turns_off = turned_off(cx, name, app, &going, set_up.get(name))?;
         Ok(going.into_iter().collect())
     });
     Shown {
@@ -385,13 +379,13 @@ fn stays(cx: &Context, name: &str, needed_by: &[String]) -> ActionError {
 pub(super) fn remove(
     cx: &Context,
     root_helper_socket: &Path,
-    found: &Found,
+    entry: &Entry,
     app: &VoidApp,
     args: &VendorAppsRemoveArgs,
     out: &Output<'_>,
 ) -> Result<VendorAppRemoveResult, ActionError> {
-    let name = found.name.as_str();
-    let mut record = Record::default();
+    let name = args.name.as_str();
+    let record = Record::of_void(entry.clone());
     let others_known = || journal::refuse_while_any_kept(&cx.home);
     let lock = journal::lock(&cx.home, out).map_err(ActionError::io)?;
     let taken = match packages::take_app(cx, name, app.package())? {
@@ -399,10 +393,10 @@ pub(super) fn remove(
         Err(needed_by) => return Err(stays(cx, name, &needed_by)),
     };
     let going: Vec<String> = taken.going.iter().cloned().collect();
-    let mut programs: Vec<PathBuf> = Vec::new();
-    for package in &going {
-        programs.extend(software::files_of(package)?);
-    }
+    let programs = installed::programs(cx, app).unwrap_or_else(|e| {
+        out.err_line(&format!("crowbar vendor-apps: What still runs of it is not known: {e}"));
+        Vec::new()
+    });
     let to_trash = || {
         let mut to_trash = for_the_trash(cx, name, &record, &others_known())?;
         to_trash.folders.extend(programs.iter().cloned());
@@ -467,7 +461,7 @@ pub(super) fn remove(
     if let Err(e) = noted {
         out.err_line(&format!("crowbar vendor-apps: {e}"));
     }
-    let title = &found.entry.app.name;
+    let title = &entry.app.name;
     let root_acts_ran = ran.map_err(|e| {
         let is_there = there.as_ref().is_ok_and(|there| there.contains_key(app.package()));
         if !began.get() || !is_there {
@@ -507,7 +501,6 @@ pub(super) fn remove(
         out.out_line(&format!("Moved {} to the Trash.", cx.home.show(path)));
     }
     let kept_error = keeps::removal_of(cx, name, &record).err().or(others_known().err());
-    record.removal.clone_from(&app.removal);
     let left = say_what_is_left(cx, name, &record, kept_error, &programs, app.stays.as_deref(), out);
     Ok(VendorAppRemoveResult {
         name: name.to_string(),
