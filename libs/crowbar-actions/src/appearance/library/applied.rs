@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 
+use super::{LibraryTheme, WorkingTheme};
 use crate::{
     ActionError,
     appearance::{AppearancePaths, pictures, selection::draws_its_picture},
@@ -16,9 +17,41 @@ type Compared = (PathBuf, [i64; 6], String);
 
 static LAST: Mutex<Option<(Compared, bool)>> = Mutex::new(None);
 
-/// Whether the desktop shows this theme down to the pixels of its wallpaper, so applying it would
-/// change nothing. This may decode a picture, so call it on a worker.
-pub fn is_applied(paths: &AppearancePaths, saved: &SavedAppearance, theme: &Theme) -> bool {
+/// The theme the desktop shows as it is in the library now, down to the pixels of its wallpaper.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OnDesktop {
+    version: String,
+    wallpaper: Option<String>,
+    pinned: bool,
+}
+
+impl OnDesktop {
+    /// Read what the desktop shows, or none if its theme has changed or left the library since. This
+    /// may decode a picture, so call it on a worker.
+    pub fn read(paths: &AppearancePaths, saved: &SavedAppearance, library: &[LibraryTheme]) -> Option<Self> {
+        let shown = |entry: &&LibraryTheme| !entry.hidden && is_current(paths, saved, &entry.theme);
+        Some(Self {
+            version: library.iter().find(shown)?.theme.version(),
+            wallpaper: saved.background().map(str::to_owned),
+            pinned: saved.wallpaper_pinned(),
+        })
+    }
+
+    /// Whether applying this theme would change nothing: it is saved, the desktop has this version of
+    /// it, and shows the selected picture or a pinned one that stays.
+    pub fn shows(&self, theme: &WorkingTheme) -> bool {
+        theme.version().is_some_and(|version| self.has(&version))
+            && theme.unchanged()
+            && (self.pinned || self.wallpaper.as_deref() == theme.wallpaper())
+    }
+
+    /// Whether the desktop has this version of a theme, with any of its wallpapers.
+    pub fn has(&self, version: &str) -> bool {
+        self.version == version
+    }
+}
+
+fn is_current(paths: &AppearancePaths, saved: &SavedAppearance, theme: &Theme) -> bool {
     let store = paths.theme_store();
     if !saved.is_theme(theme) || !saved.shows_edition(theme) {
         return false;

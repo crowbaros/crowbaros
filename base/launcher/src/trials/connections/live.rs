@@ -131,7 +131,7 @@ fn an_unsaved_design_shows_its_picture_respects_the_pinned_photo_and_ends_on_sav
     theme
         .picture(&paths, &d.home.path().join("east.png"), PictureUse::Study)
         .unwrap();
-    theme.appearance = Appearance::Light;
+    theme.set_tone(Appearance::Light);
     live.update(&paths, Some(LiveEdit::design(&theme, None)));
     changed();
     assert!(live.showing());
@@ -156,7 +156,7 @@ fn an_unsaved_design_shows_its_picture_respects_the_pinned_photo_and_ends_on_sav
     assert!(!live.showing());
     let pinned = d.snapshot();
     assert!(pinned["trial_sequence"].is_null());
-    theme.appearance = Appearance::Dark;
+    theme.set_tone(Appearance::Dark);
     live.update(&paths, Some(LiveEdit::design(&theme, None)));
     changed();
     assert!(live.showing());

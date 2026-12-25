@@ -3,7 +3,7 @@
 use super::{Group, Role, formats::retone};
 use crate::{Appearance, ThemeColors, accessibility, color::Rgb, contrast_ratio, ensure_contrast, extract::Study, mix};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -25,7 +25,6 @@ impl Link {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ColorPlan {
     custom: BTreeMap<Role, Rgb>,
-    opened: BTreeSet<Role>,
 }
 
 pub(super) fn on_accent(accent: u32) -> u32 {
@@ -81,27 +80,12 @@ impl ColorPlan {
                 role.write(colors, Rgb::from_color(linked));
             }
         }
-        let mut plan = Self {
-            custom,
-            opened: BTreeSet::new(),
-        };
+        let mut plan = Self { custom };
         let shown = plan.resolve(colors);
         for role in derived() {
             let color = role.rgb(&authored);
             if role.rgb(&shown) != color {
                 plan.custom.insert(role, Rgb::from_color(color));
-            }
-        }
-        plan.opened = plan.custom.keys().copied().collect();
-        plan
-    }
-
-    /// Only the colors chosen since the palette was opened, for a base in the other tone.
-    pub fn since_opened(&self) -> Self {
-        let mut plan = Self::default();
-        for (&role, &color) in &self.custom {
-            if !self.opened.contains(&role) {
-                plan.set(role, color);
             }
         }
         plan
@@ -126,12 +110,10 @@ impl ColorPlan {
 
     pub fn set(&mut self, role: Role, color: Rgb) {
         self.custom.insert(role, color);
-        self.opened.remove(&role);
     }
 
     pub fn relink(&mut self, role: Role) {
         self.custom.remove(&role);
-        self.opened.remove(&role);
     }
 
     pub fn resolve(&self, base: &ThemeColors) -> ThemeColors {

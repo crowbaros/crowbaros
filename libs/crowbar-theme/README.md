@@ -179,7 +179,8 @@ person with a single link. Paths cannot traverse symbolic links.
 A desktop is a copy of the theme's ID, name, tone and colors, its wallpaper and the
 person's preferences. Changing or removing a theme's folder leaves it as it is.
 `SavedAppearance::is_theme` says whether a theme is the applied one, and
-`shows_edition` whether applying it again would change nothing.
+`shows_edition` whether the desktop has its present name, tone and colors with
+any of its wallpapers.
 
 `AppearanceLock::publish` saves a `DesktopChange`: a theme, a wallpaper,
 preferences or any of them together. The desktop it replaces is kept for

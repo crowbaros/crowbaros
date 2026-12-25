@@ -6,6 +6,7 @@ use crate::{
     appearance::{
         AppearancePaths, BackgroundPreview,
         pictures::PictureFile,
+        selection::usual_background,
         thumbnails::{ThumbnailRequest, ThumbnailSize, Thumbnails},
     },
 };
@@ -15,6 +16,7 @@ use crowbar_theme::{
     artwork::{self, Recipe},
     color::Rgb,
     extract, images,
+    store::SavedAppearance,
 };
 use sha2::{Digest, Sha256};
 use std::{fs::File, path::Path, sync::Arc};
@@ -80,6 +82,10 @@ impl Picture {
 
     pub fn preview(&self) -> &BackgroundPreview {
         &self.preview
+    }
+
+    pub(super) fn digest(&self) -> [u8; 32] {
+        self.preview.digest
     }
 
     pub fn recipe(&self) -> Option<Recipe> {
@@ -262,9 +268,21 @@ impl WorkingTheme {
         &self.pictures
     }
 
-    /// The picture that will be the theme's first wallpaper.
+    /// The picture that applying this theme shows, unless the person pinned one of their own.
     pub fn selected(&self) -> Option<usize> {
         (!self.pictures.is_empty()).then_some(self.selected)
+    }
+
+    /// Select the picture this desktop has with the theme, unless another one was chosen here.
+    pub fn follow_wallpaper(&mut self, desktop: &SavedAppearance) {
+        let Some(theme) = &self.saved else { return };
+        let usual = usual_background(desktop, theme);
+        if !self.chose_wallpaper()
+            && let Some(index) = self.pictures.iter().position(|picture| Some(picture.name()) == usual)
+        {
+            self.selected = index;
+        }
+        self.kept = usual.map(str::to_owned);
     }
 
     pub fn select(&mut self, index: usize) -> Result<(), ActionError> {
@@ -272,7 +290,6 @@ impl WorkingTheme {
             return Err(ActionError::invalid_input("Choose a picture in this theme."));
         }
         self.selected = index;
-        self.chosen = true;
         Ok(())
     }
 
@@ -333,8 +350,7 @@ impl WorkingTheme {
         let replace = (usage == PictureUse::Study).then(|| self.selected()).flatten();
         self.add_picture(paths, picture, replace)?;
         if usage == PictureUse::Study {
-            self.start = None;
-            self.accent = samples[0];
+            self.choose_accent(samples[0]);
             self.samples = samples;
         }
         Ok(())
@@ -347,8 +363,7 @@ impl WorkingTheme {
             .and_then(|index| self.pictures.get(index))
             .ok_or_else(|| ActionError::invalid_input("Add a picture first."))?;
         self.samples = picture.colors()?;
-        self.restudy(self.study);
-        self.accent = self.samples[0];
+        self.choose_accent(self.samples[0]);
         Ok(())
     }
 
@@ -363,7 +378,7 @@ impl WorkingTheme {
             .pictures
             .iter()
             .enumerate()
-            .any(|(index, other)| Some(index) != replace && other.preview.digest == picture.preview.digest)
+            .any(|(index, other)| Some(index) != replace && other.digest() == picture.digest())
         {
             return Err(ActionError::invalid_input("This picture is already in the theme."));
         }

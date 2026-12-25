@@ -429,20 +429,19 @@ lists what the desktop shows. Undo brings back the look and not the theme.
 
 [Color studies](../../libs/crowbar-theme/src/extract.rs) use up to eight
 deterministic samples of a picture. A vivid color ranks above a duller one
-that covers more, and shades of one hue count once. The study, tone and chosen accent generate the
-palette locally. An opened theme and a copy start from their own colors and
-no study. Choosing a study, Natural included, or a picture's colors replaces
-that starting point, in Theme Studio and with `--study` alike. A new accent
-in Theme Studio leaves the rest of a finished palette alone. Adding a
-wallpaper leaves the colors alone.
+that covers more, and shades of one hue count once. The study, tone and
+chosen accent generate the palette locally. An opened theme and a copy start
+from their own colors and no study. A study, Natural included, the other
+tone, an accent or a picture's colors replaces the whole palette, colors set
+by hand and repairs included, in Theme Studio and from the command alike.
+Every pair of the new one passes. Adding a wallpaper leaves the colors alone.
 
 The [color plan](../../libs/crowbar-theme/src/editing/plan.rs) holds the
 colors chosen by hand over that palette. The rest follow their source, such
-as Keyword following Focus. A new study or tone drops the choices the theme
-was opened with, since they were made for another palette. A saved theme holds only its colors. When it is
-opened again, a color that is not what its source would give counts as
-chosen by hand, so a new accent leaves it alone. Relinking lets it follow
-its source again.
+as Keyword following Focus. A new palette starts with an empty plan. A saved
+theme holds only its colors. When it is opened again, a color that is not
+what its source would give counts as chosen by hand, so setting its source
+leaves it alone. Relinking lets it follow its source again.
 
 [Measurements](../../libs/crowbar-theme/src/editing/contrast.rs) use
 the author's colors, including selection after compositing. The three

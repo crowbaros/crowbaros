@@ -144,7 +144,8 @@ impl SavedAppearance {
         self.theme_id() == theme.id
     }
 
-    /// Whether the desktop shows this theme as it is now, so applying it would change nothing.
+    /// Whether the desktop shows this theme as it is now, with a pinned picture or any wallpaper the
+    /// theme lists.
     pub fn shows_edition(&self, theme: &Theme) -> bool {
         let shows_its_picture = self.wallpaper_pinned()
             || self.background().map_or(theme.backgrounds.is_empty(), |name| {

@@ -2420,8 +2420,8 @@ lighter in a light one.
 The other 15 roles, such as `canvas`, `text`, `accent` and `danger`, have
 no source. A new study, accent or tone replaces the whole palette, custom
 colors included, so that everything in it fits and can be read. Colors given
-in the same edit apply last and always hold. To keep a palette and change its accent, set the role with
-`--color accent=#rrggbb` instead of `--accent`.
+in the same edit apply last and always hold. To keep a palette and change its
+accent, set the role with `--color accent=#rrggbb` instead of `--accent`.
 
 A study without an accent grows from the accent the theme has now. Going
 from `muted` back to `natural` keeps the softer accent unless you also pass
@@ -2710,10 +2710,17 @@ one step for the person. If the theme was saved elsewhere since it was
 opened, saving is a conflict and the open copy keeps the edits. If saving
 succeeds and the desktop refuses, the theme stays saved and the error says
 why. `returned_to` goes back to an earlier copy and keeps the version saved
-last, so an editor can undo past a save. `restudy`, `choose_accent` and
-`use_picture_colors` change the palette as `--study`, a role color and
-`--image` do. `is_applied` compares a theme with the desktop down to the
-pixels of its wallpaper. [The store](../crowbar-theme/README.md#the-theme-library)
+last and the names its pictures got, so an editor can undo past a save.
+`restudy`, `set_tone`, `choose_accent` and `use_picture_colors` replace the
+palette as `--study`, `--appearance`, `--accent` and `--image` do.
+
+`open_theme` selects the wallpaper the desktop has with the theme, or its
+first, and `follow_wallpaper` keeps an open one in step. `save_and_apply`
+shows the selected one, and a save puts it first if it is another one than
+the desktop has. So a wallpaper the person picked in Settings stays, and does
+not reorder the theme. A pinned picture always stays. `OnDesktop::shows` is
+the one test of whether a theme is applied: true exactly when
+`save_and_apply` would change nothing, down to the pixels of the wallpaper. [The store](../crowbar-theme/README.md#the-theme-library)
 describes the files.
 
 A save stages and verifies any new pixels and the complete record before

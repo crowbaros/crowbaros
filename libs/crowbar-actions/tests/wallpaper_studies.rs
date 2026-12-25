@@ -58,7 +58,7 @@ fn a_saved_recipe_reopens_and_becomes_the_same_static_picture_in_a_trial_and_on_
     work.use_wallpaper(&paths, &study, None).unwrap();
     assert_eq!(work.selected(), Some(1));
     assert_eq!(work.pictures()[1].preview(), study.preview());
-    work.appearance = Appearance::Light;
+    work.set_tone(Appearance::Light);
     assert!(save_theme(&paths, &work).unwrap().unchanged());
     let theme = store.get_theme("breakers").unwrap();
     let root = theme.root_dir.as_ref().unwrap();

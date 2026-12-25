@@ -2,8 +2,8 @@
 
 use super::{
     ColorChange, ContrastReport, ImportReport, ImportSource, Imported, Picture, PictureUse, RoleColor, RoleColors,
-    ThemeDeletion, WallpaperStudy, WorkingTheme, credit, delete_theme, open_theme, reset_theme, restore_theme,
-    save::save_unless,
+    ThemeDeletion, WallpaperStudy, WorkingTheme, credit, delete_theme, reset_theme, restore_theme,
+    save::{read_theme, save_unless},
 };
 use crate::{
     ActionError,
@@ -230,11 +230,15 @@ pub fn show(paths: &AppearancePaths, args: &ThemeIdArgs) -> Result<ThemeDetails,
 }
 
 fn derive(theme: &mut WorkingTheme, appearance: Option<Appearance>, study: Option<Study>, accent: Option<Rgb>) {
-    if study.is_some() || accent.is_some() {
-        theme.restudy(study.unwrap_or(theme.study));
+    if let Some(tone) = appearance {
+        theme.set_tone(tone);
     }
-    theme.appearance = appearance.unwrap_or(theme.appearance);
-    theme.accent = accent.unwrap_or(theme.accent);
+    if let Some(study) = study {
+        theme.restudy(study);
+    }
+    if let Some(accent) = accent {
+        theme.choose_accent(accent);
+    }
 }
 
 /// Save a new theme from a blank canvas, another theme, a palette or one picture.
@@ -254,8 +258,8 @@ pub fn create(
     let mut import = None;
     let mut theme = match (&args.from, &args.counterpart, &args.image, &args.import) {
         (None, None, None, None) => WorkingTheme::blank(),
-        (Some(id), None, None, None) => open_theme(paths, id)?.duplicate(),
-        (None, Some(id), None, None) => open_theme(paths, id)?.counterpart(),
+        (Some(id), None, None, None) => read_theme(paths, id)?.duplicate(),
+        (None, Some(id), None, None) => read_theme(paths, id)?.counterpart(),
         (None, None, Some(path), None) => {
             let mut theme = WorkingTheme::blank();
             theme.picture(paths, path, PictureUse::Study)?;
@@ -279,7 +283,7 @@ pub fn create(
 
 /// Change only the requested parts of a theme, in its place.
 pub fn edit(paths: &AppearancePaths, args: &ThemeEditArgs) -> Result<ThemeReceipt, ActionError> {
-    let mut theme = open_theme(paths, &args.id)?;
+    let mut theme = read_theme(paths, &args.id)?;
     if theme.version().as_ref() != Some(&args.expected_version) {
         return Err(ActionError::conflict(
             "This theme changed. Read its latest version with theme show.",

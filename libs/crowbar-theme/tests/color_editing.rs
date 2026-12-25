@@ -345,7 +345,6 @@ fn a_color_set_by_hand_outlives_a_later_accent_and_an_automatic_one_follows_it()
     }
     let mut saved = plan.resolve(&base);
     let mut plan = ColorPlan::from_palette(&mut saved);
-    assert!(plan.since_opened().is_empty());
     assert_eq!(plan.link(Role::Ansi14), Link::Linked);
     plan.set(Role::Accent, Rgb::from_color(0xffcc66));
     let edited = plan.resolve(&saved);
@@ -353,9 +352,6 @@ fn a_color_set_by_hand_outlives_a_later_accent_and_an_automatic_one_follows_it()
         assert_eq!(role.rgb(&edited), 0xe9f8fa, "{role}");
     }
     assert_eq!(edited.ansi[14], 0xffcc66);
-    let fresh = plan.since_opened();
-    assert_eq!(fresh.link(Role::Accent), Link::Custom);
-    assert!(chosen.iter().all(|&role| fresh.link(role) == Link::Linked));
 }
 
 #[test]

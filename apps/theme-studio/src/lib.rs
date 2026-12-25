@@ -96,7 +96,7 @@ fn extract(
     let absolute = |path: &str| std::path::absolute(path).map_err(|e| ActionError::invalid_input(e.to_string()));
     let mut theme = WorkingTheme::blank();
     name.clone_into(&mut theme.name);
-    theme.appearance = appearance;
+    theme.set_tone(appearance);
     theme.picture(paths, &absolute(image)?, PictureUse::Study)?;
     for path in backgrounds {
         theme.picture(paths, &absolute(path)?, PictureUse::Add)?;
