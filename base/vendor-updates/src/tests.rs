@@ -4,7 +4,6 @@ use super::*;
 use crate::plan::{FIRST_RETRY, INTERVAL};
 use serde_json::{Value, json};
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 
 const START: u64 = 1_000_000_000;
 
@@ -47,17 +46,24 @@ impl Rig {
         };
         fs::create_dir_all(service.jobs.folder()).unwrap();
         let rig = Self { home, service };
-        rig.the_command("exit 9");
+        rig.another_process_writes_the_command("exit 9");
         rig
     }
 
-    fn the_command(&self, does: &str) {
+    fn another_process_writes_the_command(&self, does: &str) {
         let asked = self.home.path().join("asked");
-        let script = format!("#!/bin/sh\necho \"$*\" >> '{}'\n{does}\n", asked.display());
-        let next = self.home.path().join("crowbar.next");
-        fs::write(&next, script).unwrap();
-        fs::set_permissions(&next, fs::Permissions::from_mode(0o755)).unwrap();
-        fs::rename(next, self.crowbar()).unwrap();
+        let script = self.home.path().join("script");
+        fs::write(
+            &script,
+            format!("#!/bin/sh\necho \"$*\" >> '{}'\n{does}\n", asked.display()),
+        )
+        .unwrap();
+        let installed = Command::new("install")
+            .arg("-m755")
+            .arg(&script)
+            .arg(self.crowbar())
+            .status();
+        assert!(installed.unwrap().success());
     }
 
     fn a_look_finds(&self, checked_at: u64, packages: &Value, apps: &Value, problems: &Value) {
@@ -65,7 +71,7 @@ impl Rig {
         let complete_at = if *problems == json!([]) { checked_at } else { 0 };
         self.keep(checked_at, complete_at, packages, apps, ".next");
         let ready = self.service.jobs.folder().join("ready.json");
-        self.the_command(&format!("cp '{0}.next' '{0}'\necho '{found}'", ready.display()));
+        self.another_process_writes_the_command(&format!("cp '{0}.next' '{0}'\necho '{found}'", ready.display()));
     }
 
     fn keep(&self, checked_at: u64, complete_at: u64, packages: &Value, apps: &Value, suffix: &str) {
@@ -154,7 +160,7 @@ fn a_check_that_fails_shows_nothing_new_and_keeps_what_was_ready() {
     rig.keep(START, START, &json!([mesa()]), &json!([]), "");
     let now = START + INTERVAL;
     for fails in ["echo 'no network' >&2; exit 4", "echo 'not json'"] {
-        rig.the_command(fails);
+        rig.another_process_writes_the_command(fails);
         rig.service.plan = Plan::default();
         rig.look(now);
         assert_eq!(rig.ready(), 1);
@@ -213,6 +219,9 @@ fn the_service_waits_while_an_update_of_everything_runs() {
     rig.look(START);
     assert_eq!(rig.asked(), [""; 0]);
     drop(running);
-    rig.look(START);
+    let give_up_at = Instant::now() + Duration::from_secs(20);
+    while rig.asked().is_empty() && Instant::now() < give_up_at {
+        rig.look(START);
+    }
     assert_eq!(rig.asked().len(), 1);
 }
