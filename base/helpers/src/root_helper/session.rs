@@ -1,9 +1,11 @@
-use super::acts::{ResolvedAct, ResolvedPlan, against_the_system, refused_before_ask, sanitize_token};
-use super::exec::{result_value, run_approved_plan};
+use super::acts::{ResolvedAct, against_the_system, refused_before_ask, sanitize_token};
+use super::exec::run_approved_plan;
 use super::fulcrum::{AskOutcome, ask_fulcrum_waiting_for_thread, is_protocol_refusal};
+use super::plan::ResolvedPlan;
+use super::update::UpdatePlan;
 use super::{
     AtomicSlot, AuditEvent, Backend, MAX_BATCH_ACTS, MAX_FULCRUM_ACT_BYTES, MAX_FULCRUM_FRAME, MAX_THREAD_ACTS,
-    REPLY_TIMEOUT, REQUEST_TIMEOUT,
+    REPLY_TIMEOUT, REQUEST_TIMEOUT, result_value,
 };
 use crate::root_password::{self, PasswordWord, Taken, Taking};
 use crowbar_ipc::cgroup::{CgroupCaller, is_valid_thread_cgroup_name};
@@ -12,8 +14,8 @@ use crowbar_ipc::peer::PeerCred;
 #[cfg(test)]
 use crowbar_ipc::peer::peer_cred;
 use crowbar_ipc::root_helper::{
-    AskAct, AskRefusal, CallerIdentity, FulcrumAskRequest, MAX_PASSWORD_FRAME, MAX_REQUEST_FRAME, OutputStream,
-    PROTOCOL_VERSION, RootAct, RootAction, RootErrorCode, RootReply, RootRequest, password_from_frame,
+    AskAct, AskRefusal, CallerIdentity, FulcrumAskRequest, MAX_PASSWORD_FRAME, MAX_REQUEST_FRAME, PROTOCOL_VERSION,
+    RootAct, RootAction, RootErrorCode, RootReply, RootRequest, password_from_frame,
 };
 use serde_json::Value;
 use std::cell::RefCell;
@@ -125,6 +127,9 @@ fn resolve_one(
         match RootAction::named(thing, act) {
             Some(RootAction::SystemCopyApply) => return backend.files().apply(args, caller).map(ResolvedPlan::Files),
             Some(RootAction::SystemCopyUndo) => return backend.files().undo(args, caller).map(ResolvedPlan::Files),
+            Some(RootAction::SoftwareUpdateEverything) => {
+                return UpdatePlan::resolve(args, backend).map(ResolvedPlan::Update);
+            }
             _ => {}
         }
     }
@@ -134,7 +139,7 @@ fn resolve_one(
 }
 
 /// Handles one parsed, authenticated, and attributed request, streaming any
-/// intermediate [`RootReply::Output`] frames directly via `emit_output`.
+/// intermediate [`RootReply::Output`] frames directly via `emit`.
 ///
 /// Returns `(terminal_reply, audit_op, audit_outcome)`.
 fn handle_request(
@@ -142,7 +147,7 @@ fn handle_request(
     caller: CallerIdentity,
     caller_closed: &dyn Fn() -> bool,
     backend: &dyn Backend,
-    emit_output: &mut dyn FnMut(Option<OutputStream>, &str),
+    emit: &mut dyn FnMut(RootReply),
     link: &mut CallerLink,
 ) -> (RootReply, String, String) {
     match request {
@@ -183,7 +188,7 @@ fn handle_request(
                         return (RootReply::Error { code, message }, label, outcome);
                     }
                 };
-                execute_plan_behind_ask(plan, &caller, caller_closed, backend, emit_output, link)
+                execute_plan_behind_ask(plan, &caller, caller_closed, backend, emit, link)
             }
         },
         RootRequest::Batch { acts, .. } => {
@@ -215,7 +220,7 @@ fn handle_request(
                 &caller,
                 caller_closed,
                 backend,
-                emit_output,
+                emit,
                 link,
             )
         }
@@ -313,7 +318,7 @@ fn execute_plan_behind_ask(
     caller: &CallerIdentity,
     caller_closed: &dyn Fn() -> bool,
     backend: &dyn Backend,
-    emit_output: &mut dyn FnMut(Option<OutputStream>, &str),
+    emit: &mut dyn FnMut(RootReply),
     link: &mut CallerLink,
 ) -> (RootReply, String, String) {
     let op = plan.audit_op();
@@ -364,7 +369,7 @@ fn execute_plan_behind_ask(
             word: PasswordWord::Right,
             ..
         }) => {
-            let (reply, op, outcome) = run_approved_plan(plan, op, caller_closed, backend, emit_output);
+            let (reply, op, outcome) = run_approved_plan(plan, op, caller_closed, backend, emit);
             // Record password auth and wrong-try count in the audit outcome even when the act fails.
             let outcome = match taking {
                 Some(taking) if outcome == "ok" => taking.outcome(true),
@@ -601,18 +606,10 @@ pub(super) fn serve_connection(stream: UnixStream, cred: PeerCred, expected_uid:
     let caller_closed = || probe_stream.as_ref().is_some_and(FramedStream::is_peer_closed);
     let framed = RefCell::new(framed);
     let mut client_broken = false;
-    let mut emit_output = |stream: Option<OutputStream>, text: &str| {
-        if client_broken {
+    let mut emit = |frame: RootReply| {
+        if client_broken || matches!(&frame, RootReply::Output { text, .. } if text.is_empty()) {
             return;
         }
-        let frame = match stream {
-            None => RootReply::Running,
-            Some(_) if text.is_empty() => return,
-            Some(stream) => RootReply::Output {
-                stream,
-                text: text.to_string(),
-            },
-        };
         if framed
             .borrow_mut()
             .write_frame_before(&frame, Instant::now() + REPLY_TIMEOUT)
@@ -646,14 +643,7 @@ pub(super) fn serve_connection(stream: UnixStream, cred: PeerCred, expected_uid:
         persons_own: matches!(cgroup, CgroupCaller::Other),
         take_password: &mut take_password,
     };
-    let (reply, op, outcome) = handle_request(
-        request,
-        caller.clone(),
-        &caller_closed,
-        backend,
-        &mut emit_output,
-        &mut link,
-    );
+    let (reply, op, outcome) = handle_request(request, caller.clone(), &caller_closed, backend, &mut emit, &mut link);
     backend.record(AuditEvent {
         uid: cred.uid,
         pid: cred.pid,

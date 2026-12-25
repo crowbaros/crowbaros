@@ -1,12 +1,11 @@
 use super::Backend;
-use super::files::FilesAct;
 use super::quote::quote_word;
 use crate::snapshots::Change;
 use crowbar_ipc::root_helper::{
-    ARG_LABEL, ARG_NAME, ARG_PACKAGES, ARG_SYNC, ARG_ZONE, ActRow, ActWords, AskAct, CORES_DIR, CORES_IN_HOME,
+    ARG_LABEL, ARG_NAME, ARG_PACKAGES, ARG_SYNC, ARG_ZONE, ActRow, ActWords, CORES_DIR, CORES_IN_HOME,
     MAX_COMMAND_ARG_BYTES, MAX_COMMAND_ARGS, MAX_PACKAGES_PER_ACT, RootAct, RootAction, RootErrorCode, SERVICE_DIR,
-    SnapshotChange, core_program, is_valid_service_name, is_valid_snapshot_label, is_valid_xbps_package_name,
-    service_act_refusal,
+    SnapshotChange, UPDATE_LABEL_REFUSED, core_program, is_update_snapshot_label, is_valid_service_name,
+    is_valid_snapshot_label, is_valid_xbps_package_name, service_act_refusal,
 };
 pub(super) use crowbar_ipc::root_helper::{PowerAct, ServiceAct};
 use crowbar_ipc::time_zone::{ZONEINFO_DIR, is_valid_zone_name};
@@ -348,6 +347,9 @@ impl ResolvedAct {
             }
             Some(RootAction::SnapshotsCreate) => {
                 let label = parse_snapshot_label(args, act)?;
+                if is_update_snapshot_label(&label) {
+                    return Err((RootErrorCode::InvalidInput, UPDATE_LABEL_REFUSED.into()));
+                }
                 Ok(Self::Snapshots(SnapshotAct::Create { label }))
             }
             Some(RootAction::SnapshotsRestore) => {
@@ -371,10 +373,12 @@ impl ResolvedAct {
                 }))
             }
             Some(RootAction::TimeZoneSet) => Ok(Self::TimeZone(parse_zone_name(args)?)),
-            Some(RootAction::SystemCopyApply | RootAction::SystemCopyUndo) => Err((
-                RootErrorCode::InvalidInput,
-                format!("Ask for '{thing} {act}' by itself. It cannot be one act of a list."),
-            )),
+            Some(RootAction::SoftwareUpdateEverything | RootAction::SystemCopyApply | RootAction::SystemCopyUndo) => {
+                Err((
+                    RootErrorCode::InvalidInput,
+                    format!("Ask for '{thing} {act}' by itself. It cannot be one act of a list."),
+                ))
+            }
             Some(RootAction::SnapshotsList | RootAction::SystemCopyApplied) | None => Err((
                 RootErrorCode::PermissionDenied,
                 format!(
@@ -654,41 +658,4 @@ pub(super) fn sanitize_token(raw: &str) -> String {
         }
     }
     if out.is_empty() { "empty".to_string() } else { out }
-}
-
-/// One validated act or ordered list of acts placed behind a single Fulcrum ask.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum ResolvedPlan {
-    Single(ResolvedAct),
-    Batch(Vec<ResolvedAct>),
-    /// Files changed from a system copy, or an undo of that. It is one act,
-    /// asked for by itself.
-    Files(FilesAct),
-}
-
-impl ResolvedPlan {
-    /// The act or acts as their ask shows them: one act's words, or a
-    /// batch titled by its count with each act's words in order.
-    pub(super) fn ask_act(&self) -> AskAct {
-        match self {
-            Self::Single(act) => AskAct::One(act.words()),
-            Self::Batch(acts) => AskAct::batch(acts.iter().map(ResolvedAct::words).collect()),
-            Self::Files(act) => act.words(),
-        }
-    }
-
-    pub(super) fn audit_op(&self) -> String {
-        match self {
-            Self::Single(act) => act.audit_label().to_string(),
-            Self::Batch(acts) => format!("batch:{}", acts.len()),
-            Self::Files(act) => act.audit_label().to_string(),
-        }
-    }
-
-    /// Whether the person's own program on the desktop makes this change with
-    /// no ask: the machine's time zone alone, which only ever becomes another
-    /// zone the system ships and is changed back the same way.
-    pub(super) fn is_the_persons_to_make(&self) -> bool {
-        matches!(self, Self::Single(ResolvedAct::TimeZone(_)))
-    }
 }

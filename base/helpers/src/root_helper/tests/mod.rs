@@ -8,6 +8,7 @@ mod password;
 mod requests;
 mod results;
 mod time_zone;
+mod update;
 mod words;
 mod yolo;
 
@@ -15,13 +16,14 @@ use super::acts::ResolvedAct;
 use super::files::Files;
 use super::fulcrum::{AskOutcome, ask_fulcrum_on_socket};
 use super::{AuditEvent, Backend};
+use crate::snapshots::Pruned;
 use crowbar_ipc::cgroup::{CgroupCaller, DEFAULT_LEVER_CGROUP_PATH, caller_from_proc_cgroup_under};
 use crowbar_ipc::frames::{self, FrameError, FramedStream};
 use crowbar_ipc::peer::PeerCred;
 use crowbar_ipc::root_helper::{
     AskAct, CallerIdentity, FULCRUM_ASK_VERSION, FulcrumAskDecision, FulcrumAskReply, FulcrumAskRequest,
-    MAX_REPLY_FRAME, MAX_REQUEST_FRAME, OutputStream, PROTOCOL_VERSION, RootAct, RootErrorCode, RootReply, RootRequest,
-    Snapshot, SnapshotInventory,
+    MAX_REPLY_FRAME, MAX_REQUEST_FRAME, OutputStream, PROTOCOL_VERSION, RestartReason, RootAct, RootErrorCode,
+    RootReply, RootRequest, Snapshot, SnapshotInventory,
 };
 use serde_json::{Value, json};
 use std::io;
@@ -38,6 +40,8 @@ pub(super) const OTHER_UID: u32 = 1002;
 pub(super) const PERSON_HOME: &str = "/home/crowbar";
 /// The person's password in these tests alone.
 pub(super) const TEST_PASSWORD: &[u8] = b"test-only-pw";
+
+pub(super) const NOW: u64 = 1_798_211_100;
 
 pub(super) struct FakeBackend {
     pub(super) cgroup_proc_text: String,
@@ -71,6 +75,10 @@ pub(super) struct FakeBackend {
     pub(super) yolo_on: bool,
     /// The cores in the stand-in's cores directory, with their sizes.
     pub(super) cores: Vec<(&'static str, u64)>,
+    pub(super) update_snapshots: Result<Vec<String>, (RootErrorCode, String)>,
+    pub(super) snapshot_fails: Option<(RootErrorCode, String)>,
+    pub(super) made_for_updates: Mutex<Vec<(String, Vec<String>)>>,
+    pub(super) restart: Vec<RestartReason>,
     /// A stand-in for `/etc` and the records of what was changed there.
     pub(super) files: Files,
 }
@@ -111,6 +119,10 @@ impl FakeBackend {
             password_pauses: AtomicUsize::new(0),
             yolo_on: false,
             cores: vec![("core.crowbar-lever.812.1765300000", 3 << 20)],
+            update_snapshots: Ok(Vec::new()),
+            snapshot_fails: None,
+            made_for_updates: Mutex::new(Vec::new()),
+            restart: Vec::new(),
             files: Files::under("/nonexistent".as_ref()),
         }
     }
@@ -228,6 +240,41 @@ impl Backend for FakeBackend {
 
     fn files(&self) -> &Files {
         &self.files
+    }
+
+    fn update_snapshots(&self) -> Result<Vec<String>, (RootErrorCode, String)> {
+        self.update_snapshots.clone()
+    }
+
+    fn snapshot_for_update(
+        &self,
+        label: &str,
+        then_removes: &[String],
+        made: &mut dyn FnMut(&str),
+    ) -> Result<Pruned, (RootErrorCode, String)> {
+        if let Some(gate) = &self.holds {
+            let _ = gate.lock().unwrap().recv_timeout(Duration::from_secs(20));
+        }
+        if let Some(failure) = &self.snapshot_fails {
+            return Err(failure.clone());
+        }
+        self.made_for_updates
+            .lock()
+            .unwrap()
+            .push((label.to_string(), then_removes.to_vec()));
+        made(label);
+        Ok(Pruned {
+            removed: then_removes.to_vec(),
+            problems: Vec::new(),
+        })
+    }
+
+    fn restart_reasons(&self) -> Vec<RestartReason> {
+        self.restart.clone()
+    }
+
+    fn unix_now(&self) -> u64 {
+        NOW
     }
 
     fn record(&self, event: AuditEvent) {

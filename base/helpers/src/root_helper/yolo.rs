@@ -21,6 +21,7 @@
 //! it: it is logged and left, and YOLO mode is off.
 
 use crowbar_ipc::root_helper::YoloMode;
+use crowbar_ipc::utc;
 use std::fs::{self, File, OpenOptions, Permissions};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
@@ -153,60 +154,13 @@ pub(super) fn mode_of_rule(account: &str, text: &str) -> Option<YoloMode> {
 
 /// `until` as sudo's `NOTAFTER` writes a time: `YYYYMMDDHHMMSSZ`, in UTC.
 pub(super) fn notafter(until: u64) -> String {
-    let days = until / 86_400;
-    let of_day = until % 86_400;
-    let (year, month, day) = civil_from_days(days);
-    format!(
-        "{year:04}{month:02}{day:02}{:02}{:02}{:02}Z",
-        of_day / 3600,
-        of_day % 3600 / 60,
-        of_day % 60
-    )
+    format!("{}Z", utc::compact(until))
 }
 
 /// The Unix seconds a `YYYYMMDDHHMMSSZ` stamp names, when it is one
 /// [`notafter`] writes.
 pub(super) fn notafter_seconds(stamp: &str) -> Option<u64> {
-    let digits = stamp.strip_suffix('Z')?;
-    if digits.len() != 14 || !digits.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    let field = |range: std::ops::Range<usize>| digits[range].parse::<u64>().ok();
-    let (year, month, day) = (field(0..4)?, field(4..6)?, field(6..8)?);
-    let (hour, minute, second) = (field(8..10)?, field(10..12)?, field(12..14)?);
-    if year < 1970 || !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || minute > 59 || second > 59
-    {
-        return None;
-    }
-    let seconds = days_from_civil(year, month, day) * 86_400 + hour * 3600 + minute * 60 + second;
-    (notafter(seconds) == stamp).then_some(seconds)
-}
-
-fn days_from_civil(year: u64, month: u64, day: u64) -> u64 {
-    let year = if month <= 2 { year - 1 } else { year };
-    let era = year / 400;
-    let year_of_era = year - era * 400;
-    let month_from_march = (month + 9) % 12;
-    let day_of_year = (153 * month_from_march + 2) / 5 + day - 1;
-    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
-    era * 146_097 + day_of_era - 719_468
-}
-
-fn civil_from_days(days: u64) -> (u64, u64, u64) {
-    let shifted = days + 719_468;
-    let era = shifted / 146_097;
-    let day_of_era = shifted - era * 146_097;
-    let year_of_era = (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let month_from_march = (5 * day_of_year + 2) / 153;
-    let day = day_of_year - (153 * month_from_march + 2) / 5 + 1;
-    let month = if month_from_march < 10 {
-        month_from_march + 3
-    } else {
-        month_from_march - 9
-    };
-    let year = year_of_era + era * 400 + u64::from(month <= 2);
-    (year, month, day)
+    utc::from_compact(stamp.strip_suffix('Z')?)
 }
 
 fn sync_directory(dir: &Path) -> io::Result<()> {

@@ -281,6 +281,7 @@ fn run_root_request(stream: UnixStream, request: &RootRequest, on_running: &mut 
     loop {
         match exchange.next_reply() {
             Ok(RootReply::Running) => on_running(),
+            Ok(RootReply::Step { .. }) => {}
             Ok(RootReply::Output { text, .. }) => {
                 output.push_str(&text);
                 if output.len() > MAX_OUTPUT_TAIL * 2 {
