@@ -547,8 +547,11 @@ fn real_codex_keeps_a_child_inside_its_parents_limits() {
     assert!(heard[4].to_string().contains("/dev/tcp"), "{heard:?}");
     assert!(listener.accept().is_err(), "{heard:?}");
     let tools = heard[6].to_string();
-    for tool in ["delegate", "launch_thread", "send_thread", "spawn_agent"] {
+    for tool in ["launch_thread", "send_thread", "spawn_agent"] {
         assert!(!tools.contains(tool), "{tool}: {tools}");
+    }
+    for tool in ["delegate_targets", "delegate", "task_result", "cancel_task"] {
+        assert!(tools.contains(&format!("mcp__crowbar__{tool}\"")), "{tool}: {tools}");
     }
     std::thread::sleep(Duration::from_millis(1200));
     assert_eq!(fs::read_dir(&outside.0).unwrap().count(), 0, "{heard:?}");
