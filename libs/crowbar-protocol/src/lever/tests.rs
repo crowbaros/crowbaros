@@ -2929,16 +2929,23 @@ fn a_waiting_task_says_what_it_waits_for_until_it_ends() {
     };
     assert!(serde_json::to_value(&working).unwrap().get("delegates").is_none());
     assert_eq!(working.delegates_status(), None);
-    for (count, awaited, said) in [
-        (0, false, None),
-        (1, false, Some("1 delegate working")),
-        (2, false, Some("2 delegates working")),
-        (0, true, Some("Waiting for its delegates")),
-        (1, true, Some("Waiting for 1 delegate")),
-        (8, true, Some("Waiting for 8 delegates")),
+    for (count, starting, awaited, said) in [
+        (0, 0, false, None),
+        (1, 0, false, Some("1 delegate working")),
+        (2, 1, false, Some("2 delegates working")),
+        (0, 1, false, Some("1 task waits to start")),
+        (0, 2, false, Some("2 tasks wait to start")),
+        (0, 0, true, Some("Waiting for its delegates")),
+        (0, 1, true, Some("Waiting for 1 task to start")),
+        (0, 2, true, Some("Waiting for 2 tasks to start")),
+        (1, 2, true, Some("Waiting for 1 delegate")),
+        (8, 0, true, Some("Waiting for 8 delegates")),
     ] {
         let mut wire = serde_json::to_value(&working).unwrap();
         wire["delegates"] = json!({"working":count});
+        if starting > 0 {
+            wire["delegates"]["starting"] = json!(starting);
+        }
         if awaited {
             wire["delegates"]["awaited"] = json!(true);
         }

@@ -527,7 +527,7 @@ fn the_terminal_shows_each_level_and_says_what_goes_along_with_a_delegate() {
         );
     }
     let (ok, targets) = terminal(&["targets", &second], "");
-    let taken = format!("3 of 8 delegates at work under {parent} · level 2 of 3");
+    let taken = format!("3 of 8 places taken under {parent} · level 2 of 3");
     assert!(ok && targets.contains(&taken), "{targets}");
     let (ok, asked) = terminal(&["promote", &second], "no\n");
     assert!(

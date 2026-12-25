@@ -46,7 +46,7 @@ Its scenes are `thread`, `thread-more`, `generated-image`, `generated-image-miss
 `delegates`, `delegates-done`, `delegates-failed`, `delegates-retrying`, `delegates-retry-spent`, `delegates-waiting`, the [assignment recovery scenes](#assignment-recovery-scenes),
 `delegate-child`, `delegate-brief`, `delegate-brief-whole`, `delegate-child-retrying`, `delegate-question`,
 `delegate-finding`, `delegate-stale`, `delegate-proof`, `delegate-recheck`,
-`delegate-unknown`, `delegates-editing`, `delegate-editing`, `delegates-nested`, `delegates-nested-list`, `delegate-waiting`, `delegate-grandchild`, `delegate-ask`, `delegate-ask-group`, `delegate-picker`, `delegate-empty`, `timeline`, `timeline-expanded`, `live-reasoning`, `live-command-tail`, `live-compaction`, `waits`, `waits-list`, `waits-folded`, and `waits-many`.
+`delegate-unknown`, `delegates-editing`, `delegate-editing`, `delegates-nested`, `delegates-nested-list`, `delegate-waiting`, `delegate-order`, `delegate-grandchild`, `delegate-ask`, `delegate-ask-group`, `delegate-picker`, `delegate-empty`, `timeline`, `timeline-expanded`, `live-reasoning`, `live-command-tail`, `live-compaction`, `waits`, `waits-list`, `waits-folded`, and `waits-many`.
 
 The [gallery walkthrough](../../docs/development/lever-workflows-2026-12-15.md)
 shows the Model picker, a pending move, tasks and their evidence.
@@ -1483,7 +1483,8 @@ exercise the choices and verify which prompts reach the harness.
   child got less than its parent, or less than was chosen for its target, a
   line below gives the reason.
   When the child gave work to others, the line below says **2 delegates
-  working**, or **Waiting for 2 delegates** once its turn has ended. The badge
+  working**, or **Waiting for 2 delegates** once its turn has ended. With only
+  tasks left that wait for others, it says **Waiting for 1 task to start**. The badge
   takes its place while the child or one of them needs you. Open the child to
   see its own rows. An answer it gave before their results came is labelled
   **Answer so far**, then **Earlier answer**. **Task answer** is the one that

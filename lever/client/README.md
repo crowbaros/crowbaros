@@ -213,7 +213,8 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   runs and `Finished on attempt 2` if it succeeds. After the last attempt,
   the failure is followed by `Tried 3 times. No prompt was sent.` A child that
   gave work to others adds `2 delegates working`, or `Waiting for 2 delegates`
-  once its turn has ended and it waits for their results. The command that lists
+  once its turn has ended and it waits for their results. With only tasks left that
+  have yet to start, it says `Waiting for 1 task to start`. The command that lists
   them is below its line. A task that
   [comes after others](../README.md#starting-after-other-tasks) says
   `waiting to start · Waits for “Check the API”`. When only you can let it go on,
@@ -242,8 +243,9 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   If its Models have not been read in the thread's folder yet, the line names
   the `crowbar-agent models` command that reads them.
   The Models and efforts follow, and what to pass to `--access` for less. Add
-  `--harness ID` to check one instance. In a child, or while delegates work, a
-  line says how many work under the originating thread and which level this is.
+  `--harness ID` to check one instance. In a child, or while delegates work or wait
+  to start, a line says how many places are taken under the originating thread and
+  which level this is.
   This [query](../README.md#delegate-targets) starts no work.
 
   ```
@@ -251,7 +253,7 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   t-example · Ask first
   Delegation · Whenever useful
   2 of 3 places free
-  1 of 8 delegates at work under t-example · level 0 of 3
+  1 of 8 places taken under t-example · level 0 of 3
   claude-code  Claude Code · Ask first · the parent’s access
     Can change files and run commands with network access. The harness can contact its provider.
     opus  low, medium, high

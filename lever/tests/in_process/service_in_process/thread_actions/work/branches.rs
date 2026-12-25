@@ -56,7 +56,7 @@ impl Working {
                 return rows;
             }
             last = done(self);
-            assert!(Instant::now() < deadline, "{:?}", self.pair.harness.calls());
+            assert!(last || Instant::now() < deadline, "{:?}", self.pair.harness.calls());
             std::thread::sleep(Duration::from_millis(1));
         }
     }

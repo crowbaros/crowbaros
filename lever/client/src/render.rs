@@ -1520,6 +1520,10 @@ mod tests {
                 row(1, "working", awaits(0), false),
                 line("working", 1, " · Waiting for its delegates"),
             ),
+            (
+                row(1, "working", json!({"working":0,"starting":1,"awaited":true}), false),
+                line("working", 1, " · Waiting for 1 task to start"),
+            ),
             (row(2, "working", json!(null), false), line("working", 2, "")),
             (row(2, "done", json!(null), false), line("done", 2, "")),
         ] {

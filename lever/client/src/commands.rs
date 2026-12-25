@@ -829,7 +829,7 @@ fn originating<'a>(threads: &'a [ThreadSummary], thread: &'a str) -> &'a str {
 
 fn branch_line(branch: BranchCapacity, depth: DelegateDepth, originating: &str) -> String {
     format!(
-        "{} of {} delegates at work under {} · level {} of {}",
+        "{} of {} places taken under {} · level {} of {}",
         branch.active,
         branch.limit,
         plain(originating),
@@ -2021,7 +2021,7 @@ mod tests {
             DelegateDepth { level: 1, levels: 3 },
             "t-top\u{1b}[2J",
         );
-        assert_eq!(line, "6 of 8 delegates at work under t-top␛[2J · level 1 of 3");
+        assert_eq!(line, "6 of 8 places taken under t-top␛[2J · level 1 of 3");
     }
 
     #[test]

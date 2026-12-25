@@ -2551,8 +2551,13 @@ from what [Lever supports today](../lever/README.md#delegate).
   due and which can no longer start. One transaction ends the waiting and
   creates the child, so a task starts at most once. The start gives the approved
   access or nothing. It never asks the person, and it checks the parent, folder,
-  limits, Model and policy again. A waiting task takes one of its parent's
-  places from the request until it ends.
+  limits, Model and policy again. The parent must still fit under every thread
+  above it. A waiting task takes one of its parent's places, and one of the
+  branch's, from the request until it ends. So a full branch never holds it up, and
+  its level counts when it is given. It keeps the task of the child that gave it
+  open like any work below. It would keep it open for good behind an interrupted
+  task, so it ends once the turn that answers has read that result. Under a child
+  whose own task ended early, nothing starts before the person decides.
 - **An overlap is a warning, with its evidence.** Threads that work together
   share a folder with no lock. [One
   module](../lever/src/store/turns/overlap.rs) finds the files that a delegate
@@ -2645,7 +2650,11 @@ from what [Lever supports today](../lever/README.md#delegate).
 - **Recover only on the person's decision.** A harness lost after dispatch
   or a restart holds an unclaimed group. Interrupted work wakes no parent.
   In a group that reports each result, the others still return while Lever
-  runs. Silence alone leaves a command or request
+  runs. The group records whether its hold waits for the person or only until the
+  parent can take the results. The views `releasing_tasks` and `released_groups`
+  in the [schema](../lever/src/store/schema.rs) alone say which endings and
+  readings lift one. A hold that waits for the person is lifted only by work they
+  sent on since the last restart, at any level. Silence alone leaves a command or request
   active. Only a delegate that was limited to reading can be resumed or sent
   its brief again. Lever can't know which effects one with its parent's access
   had, so it offers the saved results, and the parent checks the folder and

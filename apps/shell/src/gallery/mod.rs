@@ -79,7 +79,7 @@ pub(crate) use dock::run_dock;
 use dock::{DOCK_SCENES, dock_apps, dock_options, dock_snapshot};
 pub(crate) use record::run_record;
 
-pub(crate) const SCENES: [&str; 161] = [
+pub(crate) const SCENES: [&str; 162] = [
     "thread",
     "thread-more",
     "generated-image",
@@ -196,6 +196,7 @@ pub(crate) const SCENES: [&str; 161] = [
     "delegates-nested",
     "delegates-nested-list",
     "delegate-waiting",
+    "delegate-order",
     "delegate-grandchild",
     "subagents",
     "subagents-open",
@@ -1052,6 +1053,17 @@ mod tests {
                         ]
                     );
                     assert_eq!(state.list_view(), name == "delegates-nested-list");
+                }
+                "delegate-order" => {
+                    let snapshot = controller.render_snapshot();
+                    let said = |tasks: &[crowbar_protocol::lever::TaskSummary]| tasks[0].delegates_status();
+                    let above = &snapshot.parent_state.as_ref().unwrap().turns()[0].tasks;
+                    assert_eq!(said(above).as_deref(), Some("Waiting for 1 delegate"));
+                    let tasks = &state.turns()[0].tasks;
+                    assert_eq!(
+                        tasks.iter().map(|task| task.waits_to_start()).collect::<Vec<_>>(),
+                        [false, false, true]
+                    );
                 }
                 "delegate-waiting" | "delegate-grandchild" => {
                     let snapshot = controller.render_snapshot();

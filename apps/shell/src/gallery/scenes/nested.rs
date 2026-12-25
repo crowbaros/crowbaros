@@ -2,11 +2,13 @@
 use super::*;
 use crate::agent::types::ThreadSummary;
 use crowbar_protocol::lever::{
-    DelegateAccess, PendingRequest, RequestLink, TaskChild, TaskDelegates, TaskParent, TaskState, TaskSummary,
+    DelegateAccess, PendingRequest, RequestLink, TaskChild, TaskDelegates, TaskParent, TaskPrerequisite, TaskState,
+    TaskSummary,
 };
 
 const FOLDER: &str = "/home/crowbar/checkouts/tide";
 
+#[derive(Clone, Copy)]
 struct Given {
     thread: &'static str,
     title: &'static str,
@@ -17,6 +19,8 @@ struct Given {
     delegates: Option<TaskDelegates>,
     activity: Option<&'static str>,
 }
+
+const AFTER: &str = "Check the worker after a crash";
 
 impl Given {
     fn group(&self) -> String {
@@ -37,7 +41,8 @@ impl Given {
     }
 
     fn listed(&self) -> ThreadSummary {
-        let mut row = summary(self.thread, self.title, FOLDER, self.stands, 4, 0);
+        let stands = if self.stands == "ended" { "done" } else { self.stands };
+        let mut row = summary(self.thread, self.title, FOLDER, stands, 4, 0);
         row.started = unix_now() - self.ago;
         row.turns = 1;
         row.mode = Some("full-access".into());
@@ -77,25 +82,38 @@ impl Given {
             purpose: Some(self.title.into()),
             turn: 1,
             position,
-            state: TaskState::Working,
+            state: match self.stands {
+                "ended" => TaskState::Done,
+                "after" => TaskState::Starting,
+                _ => TaskState::Working,
+            },
             instance: "opencode".into(),
             model: "anthropic/claude-sonnet-5-5".into(),
             effort: None,
-            child: Some(TaskChild {
+            child: (self.stands != "after").then(|| TaskChild {
                 thread: self.thread.into(),
                 turn: 1,
             }),
             started: unix_now() - self.ago,
-            ended: None,
+            ended: (self.stands == "ended").then(|| unix_now() - 41),
             error: None,
             activity: self.activity.map(str::to_owned),
             progress_turn: None,
             prompt_may_have_been_sent: None,
-            excerpt: None,
+            excerpt: (self.stands == "ended").then(|| "A crash leaves the next attempt without its count.".into()),
             at: None,
             seq: None,
             overlaps: Vec::new(),
-            after: Vec::new(),
+            after: if self.stands == "after" {
+                vec![TaskPrerequisite {
+                    task: "worker".into(),
+                    position: 1,
+                    purpose: Some(AFTER.into()),
+                    state: TaskState::Working,
+                }]
+            } else {
+                Vec::new()
+            },
             needs: None,
         }
     }
@@ -156,7 +174,7 @@ fn given() -> [Given; 7] {
             "restart",
             crash,
             "worker",
-            "Check the worker after a crash",
+            AFTER,
             "working",
             190,
             Some("pytest tests/test_recovery.py"),
@@ -174,8 +192,26 @@ fn given() -> [Given; 7] {
     ]
 }
 
-fn opened(thread: &str) -> ResumedThread {
-    let given = given();
+fn in_order() -> Vec<Given> {
+    let mut given = Vec::from(given());
+    given[0].delegates = Some(TaskDelegates {
+        working: 1,
+        starting: 1,
+        awaited: true,
+    });
+    given[3].stands = "ended";
+    given[3].activity = None;
+    given.push(Given {
+        thread: "join",
+        title: "Fix what both found",
+        stands: "after",
+        activity: None,
+        ..given[4]
+    });
+    given
+}
+
+fn opened(thread: &str, given: &[Given]) -> ResumedThread {
     let (title, message, answer, state, ago) = match thread {
         "top" => (
             "Fix the retry limit",
@@ -219,12 +255,17 @@ fn opened(thread: &str) -> ResumedThread {
 pub(super) fn scene(name: &str) -> Option<Scene> {
     let (front, parent) = match name {
         "delegates-nested" | "delegates-nested-list" => ("top", None),
-        "delegate-waiting" => ("restart", Some("top")),
+        "delegate-waiting" | "delegate-order" => ("restart", Some("top")),
         "delegate-grandchild" => ("store", Some("restart")),
         _ => return None,
     };
+    let given = if name == "delegate-order" {
+        in_order()
+    } else {
+        given().into()
+    };
     let mut threads = vec![summary("top", "Fix the retry limit", FOLDER, "done", 308, 0)];
-    threads.extend(given().iter().map(Given::listed));
+    threads.extend(given.iter().filter(|child| child.stands != "after").map(Given::listed));
     threads.push(summary(
         "deploys",
         "Check the queue after deploys",
@@ -233,10 +274,10 @@ pub(super) fn scene(name: &str) -> Option<Scene> {
         9250,
         0,
     ));
-    let mut events = vec![connected(Some(opened(front)))];
+    let mut events = vec![connected(Some(opened(front, &given)))];
     events.extend(parent.map(|parent| AgentEvent::TaskParent {
         thread: front.into(),
-        parent: Some(Box::new(opened(parent))),
+        parent: Some(Box::new(opened(parent, &given))),
     }));
     events.extend([
         home(),

@@ -2055,7 +2055,7 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
         "t-01a2b3c4d5e6 · Ask first\n\
          Delegation · Whenever useful\n\
          2 of 3 places free\n\
-         1 of 8 delegates at work under t-01a2b3c4d5e6 · level 0 of 3\n\
+         1 of 8 places taken under t-01a2b3c4d5e6 · level 0 of 3\n\
          work  Work · Ask first · the parent’s access\n  \
          Can change files and run commands with network access. The harness can contact its provider.\n  \
          work/one  low, high\n  \

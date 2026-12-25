@@ -92,7 +92,8 @@ If `targets` is still empty, give the person the returned `message` and stop.
 Keep folder paths, internal IDs and capacity counts out of the explanation.
 If all places are taken, explain that a task or follow-up needs to finish
 first. This thread has three places, and Lever Settings limit how many can work
-at once under the thread you all started from. At the last level the tools to
+at once under the thread you all started from. A task that waits for others takes
+its place from the request on. At the last level the tools to
 give work are absent: do it here or report what remains.
 
 Write a brief that stands on its own. Say what the work is, which files or
@@ -137,9 +138,10 @@ in its own workspace. If the work needs a window the person shared with you,
 keep it in this thread. Clipboard, desktop shares and root allowances stay
 with the source, and a delegate asks the person for its own.
 
-It can give part of its work to others within the limits in Lever Settings.
-Say in the brief if it shouldn't. Its task stays open until their results are
-back, and its last answer covers them.
+It can give part of its work to others within the limits in Lever Settings,
+also in order with `after`. Say in the brief if it shouldn't. Its task stays open
+until their results are back, and its last answer covers them. A task that comes
+after it starts only then.
 
 Lever may show the person the work before it starts. Wait for their decision
 and keep the briefs short enough to read there. Keep private details out of
@@ -193,6 +195,11 @@ project alone, tell the person which delegate reported a change to which
 file. `overlaps` names files another thread changed too, or may. Before you
 combine such edits, read the file again and keep everyone's changes. Give a
 correction to the same child with `continue_child`.
+
+When this thread answers a task of its own, its answer waits until you have read
+each interrupted result with `task_result`. Tasks that wait for that work then end
+without starting. If the work should go on instead, leave the result unread and
+say that the person can decide.
 
 For a failed or interrupted task, use its `error`, `partial` and `files`
 to explain the cause, what ran and what can still be done. `prompt_sent`

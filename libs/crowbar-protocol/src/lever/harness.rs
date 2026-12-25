@@ -1139,7 +1139,7 @@ pub struct DelegateCapacity {
     /// How many delegates can start now, within the parent's places and the
     /// room under its originating thread. Zero at the last level.
     pub available: usize,
-    /// The delegates at work under the originating thread.
+    /// The delegates at work or waiting to start under the originating thread.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<BranchCapacity>,
     #[serde(flatten)]

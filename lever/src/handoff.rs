@@ -277,6 +277,7 @@ impl GivesWork {
         match self {
             Self::Yes => "You can give parts of this task to other threads with delegate. They get no more access than you have, \
                  and their results come back to you. Do small or connected work yourself. \
+                 Use after for a part that needs what another finds or changes. \
                  If you wait for them, finish your turn. Lever wakes you with the results, and your last answer goes to the parent, \
                  so make it cover the whole task and name the files they changed."
                 .into(),

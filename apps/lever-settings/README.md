@@ -183,7 +183,8 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
   as asking. **Levels of delegates** (1 to 5, 3 by default) says how far a
   delegate can pass on part of its work. At 1 a delegate can’t give work to
   others. **Delegates at once** (1 to 16, 8 by default) is the most that can work
-  under one thread, counting every level. A lower limit stops nothing that
+  under one thread, counting every level and each task that has yet to start.
+  A lower limit stops nothing that
   already works. Under **Titles**, choose which harness and
   Model write a thread's title. Use the thread's own harness or one
   instance for every thread.

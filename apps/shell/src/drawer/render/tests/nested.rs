@@ -42,6 +42,11 @@ fn a_task_row_says_what_its_child_waits_for_at_every_width(cx: &mut TestAppConte
             false,
             Some("Waiting for its delegates"),
         ),
+        (
+            json!({"working":0,"starting":1,"awaited":true}),
+            false,
+            Some("Waiting for 1 task to start"),
+        ),
     ] {
         drawer.hear(&json!({"reply":"resumed","thread":"parent","instance":"work","turns":[{
             "turn":1,"message":"Split this","state":"done","answer":"I gave it out.","tasks":[task("one", &delegates)]}]}));
@@ -54,6 +59,7 @@ fn a_task_row_says_what_its_child_waits_for_at_every_width(cx: &mut TestAppConte
                 "1 delegate working",
                 "Waiting for 2 delegates",
                 "Waiting for its delegates",
+                "Waiting for 1 task to start",
             ] {
                 assert_eq!(name.contains(text), said == Some(text), "{name}");
             }
