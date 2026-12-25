@@ -68,10 +68,6 @@ pub(crate) fn output_within(command: &mut Command, timeout: Duration) -> std::io
     }
 }
 
-/// Runs `command` as [`output_within`] does, and hands what it said so far on
-/// each of its outputs to `find`, with whether that is all of it, until one
-/// answers. The command ends then, or at the end of `timeout`, or once it has
-/// said more than `most` bytes. Without an answer it gives what was said.
 pub(crate) fn read_until<T>(
     command: &mut Command,
     timeout: Duration,

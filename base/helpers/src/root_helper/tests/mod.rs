@@ -74,7 +74,6 @@ pub(super) struct FakeBackend {
     pub(super) thread_acts: AtomicUsize,
     /// The services enabled in the stand-in's `/var/service`.
     pub(super) services: Vec<&'static str>,
-    /// The services there that are not turned on.
     pub(super) services_off: Vec<&'static str>,
     /// Whether the caller came from a login: off the desktop.
     pub(super) logged_in: bool,

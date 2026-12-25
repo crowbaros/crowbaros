@@ -40,15 +40,12 @@ pub(crate) type AddedPackages = BTreeMap<String, BTreeSet<String>>;
 
 const SET_UP: &str = ".set-up.json";
 
-/// What installing an app of Void's packages did besides, by the app's name.
 pub(crate) type SetUpApps = BTreeMap<String, SetUp>;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct SetUp {
-    /// The services it turned on.
     #[serde(default)]
     pub(crate) services: BTreeSet<String>,
-    /// Whether its recipe's setup commands ran.
     #[serde(default)]
     pub(crate) commands_ran: bool,
 }

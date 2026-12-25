@@ -207,7 +207,8 @@ pub fn is_listable_name(name: &str) -> bool {
     (1..=255).contains(&name.len()) && !name.starts_with('.') && !name.chars().any(|c| c == '/' || c.is_control())
 }
 
-/// Whether an act on a service takes `name` at all: the root helper's own rule, [`is_valid_service_name`].
+/// Whether an act on a service takes `name` at all: the root helper's own
+/// rule, [`is_valid_service_name`].
 pub fn can_change(name: &str) -> bool {
     is_valid_service_name(name)
 }

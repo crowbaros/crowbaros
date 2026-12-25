@@ -154,8 +154,6 @@ fn hold(cx: &Context, app: &str, alone: &Dir, taken: Taken) -> Result<Taken, Act
     })
 }
 
-/// What goes with an app that is a package itself, or the names of what needs
-/// that package.
 pub(super) fn app_going(
     cx: &Context,
     app: &str,

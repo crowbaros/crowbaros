@@ -648,9 +648,9 @@ impl<'a> Resolver<'a> {
 
 /// What the system says of an act before its ask: an act on a service that is
 /// not there for it, or a core Base does not have, is refused, but a service
-/// may be turned on that an earlier act of the same request installs;
-/// a core is given its size and where the person's copy goes, which the
-/// ask shows, an install learns which packages are there already, and an
+/// may be turned on that an earlier act of the same request installs. A core
+/// is given its size and where the person's copy goes, which the ask shows,
+/// an install learns which packages are there already, and an
 /// update learns whether XBPS is on hold.
 fn against_the_system(
     act: ResolvedAct,

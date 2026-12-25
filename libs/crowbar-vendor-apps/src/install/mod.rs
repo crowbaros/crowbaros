@@ -212,8 +212,6 @@ pub(super) enum StepOf<'a> {
     Package,
 }
 
-/// The command `argv` names of an installed app's own, where the app keeps the
-/// program.
 pub(super) fn step_command(cx: &Context, name: &str, of: StepOf<'_>, argv: &[String]) -> Result<Command, String> {
     let (program, args) = argv.split_first().ok_or("it names no program")?;
     let path = match of {
@@ -225,9 +223,10 @@ pub(super) fn step_command(cx: &Context, name: &str, of: StepOf<'_>, argv: &[Str
     Ok(command)
 }
 
-/// The program an app's own step names, where the installed app keeps it: a link's target only as a plain path inside the app's
-/// folder, and a program in `~/.local/bin` only where that folder is not a
-/// link to storage elsewhere.
+/// The program an app's own step names, where the installed app keeps it: a
+/// link's target only as a plain path inside the app's folder, and a program
+/// in `~/.local/bin` only where that folder is not a link to storage
+/// elsewhere.
 fn own_program(cx: &Context, name: &str, record: &Record, program: &str) -> Result<PathBuf, String> {
     crowbar_actions::vendor_apps::recipe::check_name(program)?;
     let plain = |path: &Path| path.components().all(|c| matches!(c, std::path::Component::Normal(_)));
