@@ -189,6 +189,7 @@ fn app(item: &AppItem) -> VendorAppDetails {
         root_packages: Vec::new(),
         root_install: Vec::new(),
         root_remove: Vec::new(),
+        system: None,
         missing_packages: Vec::new(),
         missing_packages_bytes: None,
         removes_packages: Vec::new(),

@@ -1,7 +1,8 @@
 use super::*;
-use crowbar_ipc::root_helper::RootAct;
+use crowbar_ipc::root_helper::{MAX_ACTS_BESIDE_SYSTEM_FILES, RootAct, SYSTEM_FILES_DIR, SystemFilesRule};
 use proptest::prelude::*;
 use serde_json::json;
+use std::path::Path;
 
 const CODEX: &str = include_str!("../../../recipes/codex.toml");
 const T3_CODE: &str = include_str!("../../../recipes/t3-code.toml");
@@ -20,6 +21,8 @@ const OBSIDIAN: &str = include_str!("../../../recipes/obsidian.toml");
 const VSCODE: &str = include_str!("../../../recipes/vscode.toml");
 const CLAUDE_DESKTOP: &str = include_str!("../../../recipes/claude-desktop.toml");
 const CHATGPT: &str = include_str!("../../../recipes/chatgpt.toml");
+const ONE_PASSWORD: &str = include_str!("../../../tests/fixtures/system-files/1password.toml");
+const ONE_PASSWORD_FILES: &str = include_str!("../../../tests/fixtures/system-files/1password.json");
 
 fn parse(text: &str) -> Result<Recipe, String> {
     Entry::parse("app", text).map(|entry| entry.download().unwrap().clone())
@@ -1575,4 +1578,130 @@ proptest! {
         expected.extend(vec![command.to_root_act(None).unwrap(); commands]);
         prop_assert_eq!(recipe.install_root_acts("1.2.3", |name| packages[name]).unwrap(), expected);
     }
+}
+
+fn one_password(text: &str) -> Result<Entry, String> {
+    Entry::parse("1password", text)
+}
+
+#[test]
+fn a_recipe_with_system_files_reads_with_the_list_it_names() {
+    let entry = one_password(ONE_PASSWORD).unwrap();
+    let recipe = entry.download().unwrap();
+    recipe.check_supported().unwrap();
+    assert!(recipe.needs_root());
+    assert_eq!(recipe.origin.every_package(), ["1password", "1password-cli"]);
+    assert_eq!(
+        recipe.origin_summary(),
+        "https://downloads.1password.com/linux/debian/amd64 (1password, 1password-cli)"
+    );
+    assert_eq!(one_password(&entry.to_toml()).unwrap(), entry);
+    let rule: SystemFilesRule = serde_json::from_str(ONE_PASSWORD_FILES).unwrap();
+    rule.check().unwrap();
+    assert!(rule.special.contains_key(&recipe.links["op"]));
+    let listed: Vec<&str> = rule.release.packages.keys().map(String::as_str).collect();
+    assert_eq!(listed, recipe.origin.every_package());
+}
+
+#[test]
+fn system_files_are_for_a_deb_under_its_own_name_and_stay_inside_their_folder() {
+    let files = "files = \"1password\"";
+    let from = "from = \"opt/1Password\"";
+    let also = "op = \"usr/bin/op\"";
+    let apt = "component = \"main\"";
+    for (was, is, what) in [
+        (files, "files = \"other\"", "`system.files` must be `1password`"),
+        (files, "files = \"../x\"", "`system.files`"),
+        (from, "from = \"/opt\"", "`system.from`"),
+        ("\"pam-mcp\"", "\"../pam-mcp\"", "`system.leave`"),
+        (also, "op = \"../op\"", "`system.also`"),
+        (also, "\"../op\" = \"usr/bin/op\"", "`system.also`"),
+        ("[remove]\n", "[remove]\nbefore = [\"op\"]\n", "`remove.before`"),
+        ("[system]\n", "[start]\nwith = \"x\"\n\n[system]\n", "`[start]`"),
+        (
+            "[system]\n",
+            "[next]\nlabel = \"Sign in\"\nsays = \"Sign in.\"\ndone = [\"op\"]\nrun = [\"op\"]\nlink = \"https://example.org/\"\n\n[system]\n",
+            "`[next]` is not for a recipe with `[system]`",
+        ),
+        (
+            "[system]\n",
+            "[void]\npackages = [\"1password\"]\n\n[system]\n",
+            "`[void]` is for an app in Void's packages, which has no `",
+        ),
+        (
+            "[system]\n",
+            "[web]\naddress = \"https://example.org/\"\n\n[system]\n",
+            "`[web]` is for a web app, which has no `",
+        ),
+        (apt, "component = \"main\"\ntag = \"8.12.50\"", "`origin.tag`"),
+        (
+            apt,
+            "component = \"main\"\npackage = \"1password\"",
+            "either `package` or `packages`",
+        ),
+        ("\"1password-cli\"]", "\"1password\"]", "named twice"),
+        ("\"1password-cli\"]", "\"a/b\"]", "`origin.packages`"),
+    ] {
+        assert!(ONE_PASSWORD.contains(was), "{was}");
+        let error = one_password(&ONE_PASSWORD.replace(was, is)).unwrap_err();
+        assert!(error.contains(what), "{is}: {error}");
+    }
+    let (_, system) = ONE_PASSWORD.split_once("[system]").unwrap();
+    let codex = CODEX.to_string() + "\n[system]" + &system.replace("1password\"", "app\"");
+    assert!(parse(&codex).unwrap_err().contains("`[system]` is for a `.deb`"));
+    let packages = CODEX.replace("[origin]\n", "[origin]\npackages = [\"codex\"]\n");
+    assert!(
+        parse(&packages)
+            .unwrap_err()
+            .contains("`origin.packages` is for an apt repository")
+    );
+}
+
+#[test]
+fn a_recipe_has_no_more_root_acts_beside_its_system_files_than_one_ask_shows() {
+    let command = |of: &str| format!("[[root.{of}]]\nargv = [\"/usr/bin/true\"]\n\n");
+    let with = |packages: &str, of: &str, commands: usize| {
+        let root = format!(
+            "[root]\npackages = [{packages}]\n\n{}[system]\n",
+            command(of).repeat(commands)
+        );
+        one_password(&ONE_PASSWORD.replace("[system]\n", &root))
+    };
+    for (packages, others) in [("", 0), ("\"libnotify\"", 1)] {
+        for of in ["install", "remove"] {
+            let most = MAX_ACTS_BESIDE_SYSTEM_FILES - others;
+            with(packages, of, most).unwrap();
+            let error = with(packages, of, most + 1).unwrap_err();
+            assert!(error.contains("more than the 6 one ask shows"), "{error}");
+        }
+    }
+}
+
+#[test]
+fn a_recipe_of_the_person_s_own_never_has_root_put_a_file_in_place() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let places = Places {
+        person: dir.path().join("person"),
+        shipped: dir.path().join("shipped/recipes"),
+    };
+    assert_eq!(places.system_files(), dir.path().join("shipped/system-files"));
+    for folder in [&places.shipped, &places.person] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    std::fs::write(places.shipped.join("1password.toml"), ONE_PASSWORD).unwrap();
+    assert!(places.find("1password").unwrap().is_some());
+    std::fs::write(places.person.join("1password.toml"), ONE_PASSWORD).unwrap();
+    let Err(error) = places.find("1password") else {
+        panic!("the person's own took the shipped one's place");
+    };
+    assert!(
+        error.contains("only a recipe that comes with CrowbarOS can add files as root"),
+        "{error}"
+    );
+    assert_eq!(places.list_all().1, [error]);
+    let shipped = Places {
+        person: places.person,
+        shipped: SHIPPED_RECIPES_DIR.into(),
+    };
+    assert_eq!(shipped.system_files(), Path::new(SYSTEM_FILES_DIR));
 }

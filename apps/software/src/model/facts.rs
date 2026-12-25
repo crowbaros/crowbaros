@@ -188,12 +188,13 @@ pub(super) fn facts(item: &AppItem, details: &Details, shelf: &Shelf) -> Vec<Fac
 
 fn of_an_app(item: &AppItem, app: &VendorAppDetails, shelf: &Shelf) -> Vec<Option<Fact>> {
     let is_own = item.mine != Mine::No;
+    let is_new = !app.installed && item.can_be_installed();
     let of_void = app.setup.as_ref();
     let itself = item.packages.first().filter(|_| of_void.is_some());
     let adds = app
         .missing_packages
         .iter()
-        .filter(|name| !app.installed && Some(*name) != itself);
+        .filter(|name| is_new && Some(*name) != itself);
     let adds: Vec<String> = adds.cloned().collect();
     let update = shelf
         .updates
@@ -225,14 +226,14 @@ fn of_an_app(item: &AppItem, app: &VendorAppDetails, shelf: &Shelf) -> Vec<Optio
             .filter(|_| app.installed)
             .and_then(|bytes| installed_size(size(bytes))),
         also_adds(&adds, app.missing_packages_bytes.filter(|_| of_void.is_none())),
-        (!app.installed).then(|| Fact {
+        is_new.then(|| Fact {
             small: is_own.then(|| "A recipe of your own can never install the maker's files as root.".into()),
             ..match of_void {
                 Some(setup) if !(setup.services.is_empty() && app.root_install.is_empty()) => {
                     fact("Needs", "Your yes once, to install it and set it up")
                 }
                 Some(_) => fact("Needs", A_SYSTEM_PACKAGE),
-                None => fact("Needs", needs(adds.len())),
+                None => fact("Needs", needs(adds.len(), app.system.is_some())),
             }
         }),
         match app.updates_itself {
@@ -261,7 +262,7 @@ fn of_a_website(item: &AppItem, web: &WebDetails) -> Vec<Option<Fact>> {
             }),
             ..origin(item, &web.app)
         }),
-        (!web.app.installed).then(|| fact("Needs", needs(0))),
+        (!web.app.installed).then(|| fact("Needs", needs(0, false))),
         notes(&web.app),
     ]
 }
@@ -321,12 +322,18 @@ fn also_adds(names: &[String], bytes: Option<u64>) -> Option<Fact> {
     })
 }
 
-fn needs(adds: usize) -> String {
-    match adds {
-        0 => "Nothing. It installs in your home folder".into(),
-        1 => "Your yes once, to add the Void package".into(),
-        _ => format!("Your yes once, to add the {adds} Void packages"),
+fn needs(adds: usize, has_system_files: bool) -> String {
+    let packages = match adds {
+        0 => None,
+        1 => Some("the Void package".into()),
+        _ => Some(format!("the {adds} Void packages")),
+    };
+    let files = has_system_files.then(|| "files that only root can change".into());
+    let added: Vec<String> = packages.into_iter().chain(files).collect();
+    if added.is_empty() {
+        return "Nothing. It installs in your home folder".into();
     }
+    format!("Your yes once, to add {}", added.join(" and "))
 }
 
 fn void() -> Fact {

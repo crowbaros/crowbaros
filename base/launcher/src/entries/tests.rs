@@ -1759,6 +1759,30 @@ fn an_app_installed_as_a_download_is_not_offered_when_its_recipe_is_for_a_void_a
 }
 
 #[test]
+fn an_app_whose_system_files_are_missing_is_shown_and_removed_as_the_person_s_and_not_offered_a_second_time() {
+    let home = Fixture::new();
+    let system = "[system]\nfiles = \"harbor\"\nfrom = \"opt/Harbor\"\n";
+    home.write(
+        "recipes/harbor.toml",
+        format!(
+            "description = \"A harbor\"\nformat = \"deb\"\nupdates_itself = false\nversion = [\"harbor\", \"--version\"]\n\
+             [origin]\napt = \"https://harbor.example.org\"\nsuite = \"stable\"\ncomponent = \"main\"\npackage = \"harbor\"\n\
+             [assets]\nx86_64 = \"amd64\"\naarch64 = \"arm64\"\n[checksum]\nsource = \"apt\"\n[links]\nharbor = \"harbor\"\n{system}"
+        ),
+    );
+    home.write("base-apps", "");
+    assert_eq!(offered(&home), ["harbor"]);
+    home.write(RECORD, "{\"system\": \"/opt/crowbar-check-gone\"}");
+    assert_eq!(offered(&home), [""; 0]);
+    home.write(
+        "home/.local/share/applications/harbor.desktop",
+        "[Desktop Entry]\nType=Application\nName=Harbor\nExec=harbor\n",
+    );
+    assert_eq!(offered(&home), [""; 0]);
+    assert_eq!(home.reply()["removable"], json!(["harbor.desktop"]));
+}
+
+#[test]
 fn every_app_the_image_ships_a_recipe_for_is_offered_and_each_icon_is_drawn() {
     let home = Fixture::new();
     let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../libs/crowbar-actions/recipes");

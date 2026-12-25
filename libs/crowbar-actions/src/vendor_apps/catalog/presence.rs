@@ -80,7 +80,9 @@ impl Machine {
 }
 
 /// Whether the app is installed, by looking for one file: the record of its
-/// install, or the one XBPS keeps of the package that is the app.
+/// install, or the one XBPS keeps of the package that is the app. An app keeps
+/// its record when the files root had in place for it are missing, and
+/// `crowbar-vendor-apps` tells those apart.
 pub fn is_present(name: &str, entry: &Entry, machine: &Machine) -> bool {
     match &entry.source {
         Source::Download(_) | Source::Web(_) => machine.install_record(name).is_file(),

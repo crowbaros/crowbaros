@@ -231,7 +231,9 @@ conventions:
        its services, those that are off or do not run, those a removal turns off, whether the
        setup is unfinished, what needs the app and what a removal leaves on the machine. `next` is the step an install leaves to the person. `trash_error` and `removes_packages_error` say why
        it is not known what may go, and `trash_waits_for` names what has to be
-       closed before its data can go to the Trash. With `release` it also looks up the latest release
+       closed before its data can go to the Trash. `system` says which
+       [files root puts in place](recipes/README.md#an-app-with-system-files), for
+       an app that has any. With `release` it also looks up the latest release
        and its size, which reads the network. An installed
        app whose recipe is refused, or is for another kind of app than is
        installed, is shown as what is installed, with
@@ -1905,7 +1907,7 @@ format/origin/checksum rules, `[root]` schema, and crash-recovery guarantees.
   SSH with `crowbar vendor-apps install <name>`, `list`, `update [<name>...]`,
   `check [<name>...]`, and `remove <name>`, the same actions the Agent calls, and Base's boot check
   and the lab's checks install with them too. Run as the system's root, each
-  refuses: nothing a vendor ships is installed as root. Off the desktop, a
+  refuses: it asks for what an app needs root for. Off the desktop, a
   recipe's root acts take the person's password at the terminal.
 - **Creating recipes from Lever or the CLI.** `vendor-apps save` publishes the
   complete recipe schema through `crowbar describe` so Lever and any Model can

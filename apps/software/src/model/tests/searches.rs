@@ -187,17 +187,13 @@ fn an_installed_package_has_its_apps_whether_or_not_void_s_index_names_it() {
     }
 }
 
-fn ghostty(from: From, mine: Mine, is_there: bool) -> AppItem {
+fn ghostty(from: From, mine: Mine, state: State) -> AppItem {
     AppItem {
         id: app("ghostty"),
         name: "Ghostty".into(),
         line: "Fast terminal".into(),
         group: Some(Group::Develop),
-        state: if is_there {
-            State::Installed
-        } else {
-            State::NotInstalled
-        },
+        state,
         from,
         mine,
         ..sample::own_recipe()
@@ -217,9 +213,14 @@ fn an_app_and_the_package_of_void_s_that_is_the_same_app_have_a_row_for_each_tha
         (From::Web("ghostty.org".into()), Mine::No, Some("Ghostty"), false),
     ] {
         let later = [None, Some(Loaded::Failed("Busy.".to_owned())), Some(Loaded::Loading)];
-        for (bits, later) in (0..16).flat_map(|bits| later.clone().map(|later| (bits, later))) {
-            let [has_app, has_package, is_added, is_read] = [1, 2, 4, 8].map(|bit| bits & bit != 0);
-            let case = format!("{from:?} {mine:?} {title:?} {has_app} {has_package} {is_added} {is_read} {later:?}");
+        let states = [State::NotInstalled, State::Installed, State::FilesMissing];
+        let cases = states
+            .into_iter()
+            .flat_map(|state| (0..8).map(move |bits| (state, bits)));
+        for ((state, bits), later) in cases.flat_map(|case| later.clone().map(|later| (case, later))) {
+            let has_app = state != State::NotInstalled;
+            let [has_package, is_added, is_read] = [1, 2, 4].map(|bit| bits & bit != 0);
+            let case = format!("{from:?} {mine:?} {title:?} {state:?} {has_package} {is_added} {is_read} {later:?}");
             let row = VoidRow::new("ghostty".into(), "1.1.3_1".into(), "Terminal emulator".into());
             let row = row.with_apps(title.map(packaged), Vec::new());
             let installed = has_package.then(|| SystemRow {
@@ -238,7 +239,7 @@ fn an_app_and_the_package_of_void_s_that_is_the_same_app_have_a_row_for_each_tha
             };
             let mut shelf = Shelf::default();
             shelf.take(Reading::Catalog {
-                apps: vec![ghostty(from.clone(), mine, has_app)],
+                apps: vec![ghostty(from.clone(), mine, state)],
                 warnings: Vec::new(),
             });
             shelf.take(Reading::Packages(Loaded::Ready(InstalledPackages {

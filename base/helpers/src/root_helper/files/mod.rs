@@ -28,7 +28,8 @@ use std::collections::BTreeSet;
 use std::io;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use tree::Tree;
+
+pub(super) use tree::Tree;
 
 type Refusal = (RootErrorCode, String);
 

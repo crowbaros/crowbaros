@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::Context;
 use crate::store::Record;
@@ -10,6 +10,15 @@ use crowbar_actions::vendor_apps::recipe::{AppKind, Entry, Found, Source};
 pub(super) fn now(cx: &Context, name: &str) -> Result<Option<Record>, ActionError> {
     let record = cx.home.record(name).map_err(ActionError::io)?;
     Ok(record.or_else(|| void_app(cx, name).map(Record::of_void)))
+}
+
+pub(super) fn is_there(record: &Record) -> bool {
+    record.system.as_ref().is_none_or(|folder| Path::new(folder).is_dir())
+}
+
+pub(super) fn folder(cx: &Context, name: &str, record: &Record) -> Option<String> {
+    let is_in_the_home = record.void.is_none();
+    is_in_the_home.then(|| cx.home.app(name).display().to_string())
 }
 
 pub(super) fn as_installed(mut found: Found, record: Option<&Record>) -> Result<Found, String> {

@@ -9,6 +9,7 @@ mod password;
 mod requests;
 mod results;
 mod services;
+mod system_files;
 mod time_zone;
 mod update;
 mod words;
@@ -19,6 +20,7 @@ use super::clean_up::Leftovers;
 use super::files::Files;
 use super::fulcrum::{AskOutcome, ask_fulcrum_on_socket};
 use super::installed::Installed;
+use super::system_files::SystemFiles;
 use super::{AuditEvent, Backend};
 use crate::snapshots::Pruned;
 use crowbar_ipc::cgroup::{CgroupCaller, DEFAULT_LEVER_CGROUP_PATH, caller_from_proc_cgroup_under};
@@ -92,6 +94,7 @@ pub(super) struct FakeBackend {
     pub(super) system: Option<clean_up::StandIn>,
     /// A stand-in for `/etc` and the records of what was changed there.
     pub(super) files: Files,
+    pub(super) system_files: SystemFiles,
 }
 
 impl FakeBackend {
@@ -140,6 +143,7 @@ impl FakeBackend {
             restart: Vec::new(),
             system: None,
             files: Files::under("/nonexistent".as_ref()),
+            system_files: SystemFiles::under("/nonexistent".as_ref()),
         }
     }
 
@@ -256,6 +260,10 @@ impl Backend for FakeBackend {
             list.len() - 1
         };
         on_output(OutputStream::Stdout, &format!("running {}\n", act.audit_label()));
+        if let ResolvedAct::SystemFiles(act) = act {
+            let mut said = |text: String| on_output(OutputStream::Stdout, &text);
+            return self.system_files.run(act, &mut said).map(|change| json!(change));
+        }
         std::thread::sleep(self.act_takes);
         if let Some(gate) = &self.holds {
             let _ = gate.lock().unwrap().recv_timeout(Duration::from_secs(20));
@@ -269,6 +277,10 @@ impl Backend for FakeBackend {
 
     fn files(&self) -> &Files {
         &self.files
+    }
+
+    fn system_files(&self) -> &SystemFiles {
+        &self.system_files
     }
 
     fn update_snapshots(&self) -> Result<Vec<String>, (RootErrorCode, String)> {

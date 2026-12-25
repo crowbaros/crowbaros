@@ -353,7 +353,7 @@ impl Shelf {
             let row = self.row(name).or_else(|| self.named.get(name));
             let same = row.filter(|row| row.is_known_as(&app.name)).map(|row| row.name.clone());
             let is_there = same.as_ref().is_some_and(|name| self.rows.contains_key(name));
-            if is_there && !app.is_installed() {
+            if is_there && !app.can_be_removed() {
                 let package = self.item(&ItemId::Package(name.into()));
                 instead.extend(package.map(|package| (name.to_owned(), package)));
             }

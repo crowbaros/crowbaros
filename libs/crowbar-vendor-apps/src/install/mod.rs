@@ -12,6 +12,7 @@ mod packages;
 mod planned;
 mod query;
 mod side_by_side;
+mod system;
 mod void_app;
 mod web;
 
@@ -40,7 +41,9 @@ pub(crate) use next_step::next;
 pub(crate) use packages::in_use as packages_in_use;
 pub(crate) use packages::settle_all as settle_packages;
 pub(crate) use planned::plan_updates;
-pub(crate) use query::{discard_recipe, is_installed, kind, list_apps, save_recipe, show_app, size, told_by_recipe};
+pub(crate) use query::{
+    discard_recipe, is_installed, kind, list_apps, save_recipe, show_app, size, told_by_recipe, with_files_missing,
+};
 pub(crate) use web::{NAMED_FOR_A_WEBSITE, add_shown_website, add_website, look_up_site};
 
 pub(crate) struct Context {
@@ -140,7 +143,7 @@ pub(super) fn missing_recipe_error(cx: &Context, name: &str) -> ActionError {
 pub(super) fn refuse_systems_root() -> Result<(), ActionError> {
     if is_systems_root() {
         return Err(ActionError::permission_denied(
-            "crowbar vendor-apps runs as the person, never as root: nothing a vendor ships is installed as root",
+            "crowbar vendor-apps runs as the person, never as root: it asks for what an app needs root for",
         ));
     }
     Ok(())
@@ -343,18 +346,21 @@ pub(super) fn unmet_packages(recipe: &Recipe, out: &Output<'_>) -> Vec<String> {
 pub(super) struct AsRoot {
     pub(super) acts: usize,
     packages: Vec<String>,
+    files_in: Option<String>,
 }
 
 impl AsRoot {
     pub(super) fn naming_what_stays(&self, error: ActionError) -> ActionError {
-        if self.packages.is_empty() {
-            return error;
-        }
-        let packages = self.packages.join(", ");
-        ActionError::new(
-            error.kind,
-            format!("{} The Void packages installed for it stay: {packages}.", error.message),
-        )
+        let packages = Some(self.packages.join(", "))
+            .filter(|packages| !packages.is_empty())
+            .map(|packages| format!(" The Void packages installed for it stay: {packages}."));
+        let files = (self.files_in.as_ref())
+            .map(|folder| format!(" Its files are in {folder}. Install it again, or remove it to take them away."));
+        let message = [Some(error.message), packages, files]
+            .into_iter()
+            .flatten()
+            .collect::<String>();
+        ActionError::new(error.kind, message)
     }
 }
 
@@ -372,15 +378,21 @@ fn run_unmet_root_acts(
     found: &Found,
     of: For,
     tag: &str,
+    unpacked: Option<&system::Unpacked>,
     out: &Output<'_>,
 ) -> Result<AsRoot, ActionError> {
     let recipe = found.download().map_err(ActionError::invalid_input)?;
     let missing = unmet_packages(recipe, out);
-    let acts = recipe
+    let mut acts = recipe
         .install_root_acts(tag, |name| !missing.iter().any(|package| package == name))
         .map_err(ActionError::invalid_input)?;
-    noting_packages(cx, &found.name, of, &missing, out, |on_the_yes| {
+    acts.extend(unpacked.map(system::Unpacked::act));
+    let as_root = noting_packages(cx, &found.name, of, &missing, out, |on_the_yes| {
         run_root_acts(root_helper_socket, "root", &acts, StepName::Install, on_the_yes, out)
+    })?;
+    Ok(AsRoot {
+        files_in: unpacked.map(|unpacked| unpacked.goes_in.clone()),
+        ..as_root
     })
 }
 
@@ -395,7 +407,7 @@ fn noting_packages(
     if missing.is_empty() {
         return ask(&|| {}).map(|acts| AsRoot {
             acts,
-            packages: Vec::new(),
+            ..AsRoot::default()
         });
     }
     let stay = |why: &dyn std::fmt::Display| {
@@ -427,8 +439,16 @@ fn noting_packages(
         }
     }
     match ran {
-        Ok(acts) => Ok(AsRoot { acts, packages }),
-        Err(e) => Err(AsRoot { acts: 0, packages }.naming_what_stays(e)),
+        Ok(acts) => Ok(AsRoot {
+            acts,
+            packages,
+            files_in: None,
+        }),
+        Err(e) => Err(AsRoot {
+            packages,
+            ..AsRoot::default()
+        }
+        .naming_what_stays(e)),
     }
 }
 
@@ -587,7 +607,7 @@ mod tests {
             name: name.into(),
             release: false,
         };
-        let shown = show_app(&cx, &show, &out).unwrap();
+        let shown = show_app(&cx, dir.path(), &show, &out).unwrap();
         assert_eq!(shown.toml.as_deref(), Some(shipped));
         let confirmed = VendorAppsInstallArgs {
             name: name.into(),
@@ -604,6 +624,41 @@ mod tests {
         assert_eq!(error.kind, ErrorKind::Conflict, "{error}");
         assert!(error.message.contains("changed"));
         assert!(cx.home.record(name).unwrap().is_none());
+    }
+
+    #[test]
+    fn what_root_has_in_place_is_asked_of_the_root_helper_that_was_named() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at(dir.path());
+        let places = Places {
+            person: home.recipes(),
+            shipped: dir.path().join("shipped"),
+        };
+        let cx = Context {
+            home,
+            places,
+            arch: "x86_64",
+            musl: false,
+        };
+        let record = Record {
+            system: Some("/opt/crowbar-check-example".into()),
+            ..crate::journal::tests::record("1")
+        };
+        let asks: [fn(&Context, &Path, &Record); 2] = [
+            |cx, socket, record| assert!(lifecycle::look_up(cx, socket, "example", record).is_err()),
+            |cx, socket, record| assert!(system::details(cx, socket, "example", Some(record)).error.is_some()),
+        ];
+        for (number, ask) in asks.into_iter().enumerate() {
+            let socket = dir.path().join(format!("{number}.sock"));
+            let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+            let asked = std::thread::spawn(move || listener.accept().is_ok());
+            ask(&cx, &socket, &record);
+            let given_up = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while !asked.is_finished() && std::time::Instant::now() < given_up {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert!(asked.is_finished(), "another root helper was asked: {number}");
+        }
     }
 
     #[test]

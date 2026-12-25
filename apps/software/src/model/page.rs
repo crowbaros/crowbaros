@@ -3,7 +3,7 @@
 use super::act::{Act, Route};
 use super::facts;
 pub use super::facts::{Details, Fact, InIt, NO_BROWSER, PackageDetails, WebDetails, Within};
-use super::item::{AppItem, From, IconRef, ItemId, Mine, State, WEB_APP};
+use super::item::{AppItem, FILES_MISSING, From, IconRef, ItemId, Mine, State, WEB_APP};
 use super::job::{Doing, How, JobView};
 use super::shelf::{Loaded, Shelf};
 use super::system::SystemRow;
@@ -199,10 +199,12 @@ pub fn row_end(item: &AppItem, shelf: &Shelf) -> RowEnd {
     if let Some(job) = running(&item.id, shelf) {
         return job.percent.map_or(RowEnd::Working, RowEnd::Percent);
     }
+    if item.can_be_installed() {
+        return RowEnd::Button(install(&item.id, &item.label(), Look::Plain, shelf));
+    }
     match (&item.opens, item.state) {
-        (_, State::NotInstalled) => RowEnd::Button(install(&item.id, &item.label(), Look::Plain, shelf)),
         (Some(entry), _) => RowEnd::Button(open(item, entry, Look::Quiet)),
-        (None, State::NotKnown) => RowEnd::Nothing,
+        (None, State::NotKnown | State::NotInstalled | State::FilesMissing) => RowEnd::Nothing,
         (None, State::Installed | State::UpdateReady) => RowEnd::Installed,
     }
 }
@@ -222,7 +224,7 @@ pub fn package_end(name: &str, shelf: &Shelf) -> RowEnd {
 /// The button that asks whether to remove an installed app, or `None` for one
 /// that stays.
 pub fn remove_button(item: &AppItem, shelf: &Shelf) -> Option<Button> {
-    let can_go = item.is_installed() && item.needed_by.is_empty();
+    let can_go = item.can_be_removed() && item.needed_by.is_empty();
     let ask = Act::Go(Route::Remove(item.id.clone()));
     can_go.then(|| button("Remove…", &item.label(), ask, Look::Quiet, busy(shelf)))
 }
@@ -259,8 +261,10 @@ fn buttons(item: &AppItem, shelf: &Shelf) -> Vec<Button> {
     if item.state == State::NotKnown {
         return buttons;
     }
-    if item.state == State::NotInstalled {
+    if item.can_be_installed() {
         buttons.push(install(&item.id, &item.label(), Look::Primary, shelf));
+    }
+    if item.state == State::NotInstalled {
         if item.mine != Mine::No {
             let discard = Act::Discard(item.id.name().into());
             buttons.push(button(
@@ -333,7 +337,9 @@ fn missing(item: &AppItem, details: &Loaded<Details>, shelf: &Shelf) -> Option<M
     match details {
         Loaded::Loading => Some(Missing::Reading),
         Loaded::Failed(why) => Some(Missing::Failed(why.clone())),
-        Loaded::Ready(Details::App(app)) if !app.installed && app.latest.is_none() && shelf.online => {
+        Loaded::Ready(Details::App(app))
+            if item.can_be_installed() && !app.installed && app.latest.is_none() && shelf.online =>
+        {
             match &app.latest_error {
                 None => Some(Missing::Reading),
                 Some(why) if item.mine == Mine::No => Some(Missing::Failed(why.clone())),
@@ -355,7 +361,11 @@ fn panels(item: &AppItem, details: Option<&Details>, shelf: &Shelf) -> Vec<Panel
     let standing = no_recipe(item, details)
         .or_else(|| own_recipe(item))
         .or_else(|| waiting_update(item));
-    of_the_setup.into_iter().chain(standing).collect()
+    of_the_setup
+        .into_iter()
+        .chain(files_missing(item, details))
+        .chain(standing)
+        .collect()
 }
 
 fn unfinished_setup(item: &AppItem, details: Option<&Details>, shelf: &Shelf) -> Option<Panel> {
@@ -414,12 +424,39 @@ pub fn in_the_trash(app: &str) -> String {
     format!("{app}.toml is in the Trash.")
 }
 
-fn no_recipe(item: &AppItem, details: Option<&Details>) -> Option<Panel> {
-    if !item.has_no_recipe() {
+fn files_missing(item: &AppItem, details: Option<&Details>) -> Option<Panel> {
+    if item.state != State::FilesMissing {
         return None;
     }
-    let refused = details.and_then(Details::of_an_app);
-    let refused = refused.and_then(|app| app.recipe_error.as_deref());
+    let system = details.and_then(Details::of_an_app).and_then(|app| app.system.as_ref());
+    let folder = system.and_then(|system| system.folder.as_deref());
+    let gone = format!(
+        "{} is gone, as after a snapshot is restored.",
+        folder.unwrap_or("The folder they were in")
+    );
+    let next = match refusal(details) {
+        _ if item.can_be_installed() => "Install the app again, or remove it.".into(),
+        Some(why) => format!("You can only remove the app: {why}"),
+        None => format!("{}, so you can only remove the app.", item.line),
+    };
+    Some(Panel {
+        title: FILES_MISSING.into(),
+        words: format!("{gone} {next}"),
+        is_alert: true,
+        button: None,
+        printed: None,
+    })
+}
+
+fn refusal(details: Option<&Details>) -> Option<&str> {
+    details?.of_an_app()?.recipe_error.as_deref()
+}
+
+fn no_recipe(item: &AppItem, details: Option<&Details>) -> Option<Panel> {
+    if !item.has_no_recipe() || item.state == State::FilesMissing {
+        return None;
+    }
+    let refused = refusal(details);
     let still = match item.from {
         From::Web(_) => "It still works. You can remove it.",
         From::Void => "It still works, and it is updated with the system. You can remove it.",

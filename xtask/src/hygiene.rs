@@ -34,7 +34,7 @@ const UNSAFE_FILES: &[(&str, &str)] = &[
     ),
     (
         "base/helpers/src/sys.rs",
-        "a command takes its account in its child before it runs, which only `pre_exec` can do, a descriptor is kept across exec, a process is held and waited on by a descriptor, and init and a process group are sent signals",
+        "a command takes its account in its child before it runs, which only `pre_exec` can do, a descriptor is kept across exec, a process is held and waited on by a descriptor, init and a process group are sent signals, a file says which mount it is on, a file system says what room it has and is written out, and two folders are swapped in one step",
     ),
     (
         "base/launcher/src/sys.rs",
@@ -133,6 +133,7 @@ const SETTINGS_FILE_OWNERS: &[(&str, &str)] = &[
     ("/usr/share/crowbaros/recipes", "libs/crowbar-actions"),
     ("/usr/share/crowbaros/void-apps", "libs/crowbar-actions"),
     ("/usr/share/crowbaros/spelling", "libs/crowbar-spelling"),
+    ("/usr/share/crowbaros/system-files", "libs/crowbar-ipc"),
     ("/usr/local/bin/opencode", "libs/crowbar-protocol"),
 ];
 
@@ -434,6 +435,16 @@ const OUTSIDE_INTERFACE_OWNERS: &[OutsideInterface] = &[
         started_by: &["apps/lever-settings", "base/launcher"],
     },
     OutsideInterface {
+        name: "groupadd",
+        spelled_by: &[],
+        started_by: &["base/helpers"],
+    },
+    OutsideInterface {
+        name: "groupdel",
+        spelled_by: &[],
+        started_by: &["base/helpers"],
+    },
+    OutsideInterface {
         name: "install",
         spelled_by: &[],
         started_by: &["base/helpers"],
@@ -505,6 +516,11 @@ const OUTSIDE_INTERFACE_OWNERS: &[OutsideInterface] = &[
     },
     OutsideInterface {
         name: "rm",
+        spelled_by: &[],
+        started_by: &["base/helpers"],
+    },
+    OutsideInterface {
+        name: "sha256sum",
         spelled_by: &[],
         started_by: &["base/helpers"],
     },

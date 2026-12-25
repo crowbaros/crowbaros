@@ -65,8 +65,12 @@ _Avoid_: System app, native app
 The file that describes one app of the catalog. For a web app it is what people see of it and its address. For a Void app, which only CrowbarOS ships, it is what people see of it, its packages, the services to turn on and any root commands that set it up, all behind one ask, and the step left to the person. For a vendor app it is what people see of it, where its releases come from, which file to take, how the download is checked, what the app keeps in the home, and any optional root acts to run through Base's root helper behind one ask, once the download is checked.
 _Avoid_: Manifest, formula, package
 
+**System files**:
+The files of a vendor app that root puts in a folder of its own under `/opt`, where no program of the person's can change them, for an app that needs that to work. They are the files of the one release CrowbarOS lists, and the ask names each.
+_Avoid_: Privileged files, system install
+
 **Update snapshot**:
-The read-only snapshot of the system files that an update of everything takes before it changes anything, labelled `update-` and the date and time. The last 3 are kept, and an older one goes with the next update. The person's own snapshots are never removed.
+The read-only snapshot of the system that an update of everything takes before it changes anything, labelled `update-` and the date and time. The last 3 are kept, and an older one goes with the next update. The person's own snapshots are never removed.
 _Avoid_: Backup, restore point
 
 **Job**:

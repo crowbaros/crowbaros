@@ -54,6 +54,10 @@ pub struct Recipe {
     /// no root and no ask.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub root: Option<RootSteps>,
+    /// The app's files that root puts in a folder of its own. Only a recipe
+    /// CrowbarOS ships may have this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system: Option<System>,
     /// The place for the signature a release carries. It is read, and no
     /// signature is checked yet: each install says so.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -108,6 +112,10 @@ pub struct Origin {
     /// The package to take from the apt repository.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub package: Option<String>,
+    /// The packages to take from the apt repository, in place of `package`,
+    /// for an app with `[system]` that comes in several.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub packages: Vec<String>,
     /// A vendor's folder of release manifests, one for each machine, each
     /// a JSON object that gives the latest version, its file's address,
     /// and the file's checksum. `assets` names each machine's manifest.
@@ -129,6 +137,13 @@ pub struct Origin {
     /// GitHub's own hosts with `github`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub redirects: Vec<String>,
+}
+
+impl Origin {
+    /// Each package to take from the apt repository.
+    pub fn every_package(&self) -> Vec<&str> {
+        self.package.iter().chain(&self.packages).map(String::as_str).collect()
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -420,6 +435,26 @@ impl RootSteps {
     }
 }
 
+/// The files of an app that go in a folder of root's under `/opt`, in place of
+/// the app's folder in the home. They are the files of the one release that
+/// CrowbarOS lists for the app
+/// ([`crowbar_ipc::root_helper::SystemFilesRule`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct System {
+    /// The list CrowbarOS ships, by name: the recipe's own.
+    pub files: String,
+    /// The folder in the packages whose files go there.
+    pub from: String,
+    /// What is left out of that folder, each a path in it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub leave: Vec<String>,
+    /// Files from elsewhere in the packages that go there too: the path each
+    /// gets there, and the one it has in the packages.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub also: BTreeMap<String, String>,
+}
+
 impl Recipe {
     /// The Void packages the app needs. An update never removes one of them.
     pub fn void_packages(&self) -> &[String] {
@@ -433,7 +468,7 @@ impl Recipe {
 
     /// Whether this recipe declares any privileged acts for the root helper.
     pub fn needs_root(&self) -> bool {
-        self.root.is_some()
+        self.root.is_some() || self.system.is_some()
     }
 
     /// Ordered list of root acts to run behind one ask during install or
@@ -467,11 +502,9 @@ impl Recipe {
         } else if let Some(folder) = &self.origin.manifests {
             folder.clone()
         } else if let Some(apt) = &self.origin.apt {
-            let pkg = self.origin.package.as_deref().unwrap_or("");
-            if pkg.is_empty() {
-                apt.clone()
-            } else {
-                format!("{apt} ({pkg})")
+            match self.origin.every_package().join(", ") {
+                packages if packages.is_empty() => apt.clone(),
+                packages => format!("{apt} ({packages})"),
             }
         } else {
             String::new()

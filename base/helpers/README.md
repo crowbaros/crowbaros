@@ -16,7 +16,7 @@ service, `crowbar-launcher`, is a program of its own, in
 
 | Command | Runs as | What it does |
 | --- | --- | --- |
-| `crowbar-root-helper` | root | Base's root helper. Listens on `/run/crowbar-root-helper/socket` in a `0750` `root:<person_group>` directory, checks every caller's user ID with `SO_PEERCRED` against the person's account (`1003`) alone (refusing `crowbar-shell`, root, and every other account before reading a byte), attributes each caller to a Lever thread or the person's own program via its control group (`crowbar_ipc::cgroup`), runs read-only root queries (`snapshots list`, `system-copy applied`, `status`) with no ask, and for `software install`, `software remove`, `software update` (XBPS itself first unless it is on hold, then everything else; each act followed by `crowbar-boot-kernel`'s check), `power restart`, `power off`, `power sleep`, `snapshots create`, `snapshots restore`, `services start`, `services stop`, `services restart`, `services enable`, `services disable`, `diagnostics core`, and `time-zone set` acts, an explicit root command (`argv` and a working directory), and ordered lists of them, and for [`software update-everything`](#a-whole-update) and [`system-copy apply` and `system-copy undo`](#changed-files), from the person or a thread, sends the exact act in its own words, a title, a sentence, and rows, to Fulcrum's root-only ask socket (`--fulcrum-socket /run/crowbar-trusted/root-helper/compositor`) marked as the person's or that thread's, carries it out only on Fulcrum's matching `yes` (XBPS, or Void's `reboot`, `poweroff`, or `zzz`, `sv` on a service in `/var/service` and the link there that turns it on or off, the snapshot change itself, a copy of a core in `/var/log/crowbar-cores` that the person's own account writes to `~/.cache/crowbaros/cores`, or the link at `/etc/localtime`). The person's own `time-zone set` on the desktop needs no ask. It refuses to stop, restart, or turn off [a service Base keeps up](#the-services-base-keeps-up), with the reason, before any ask, and streams any output straight back to the caller. One confirmed act or batch runs at a time, so the machine never restarts partway through a package transaction. A thread's ask waits through Fulcrum's restart. The person's own act from a text console or over SSH, or with Fulcrum away, takes their password at the caller's terminal instead, checked against `/etc/shadow`, or no password while YOLO mode is on; a thread's never does. It keeps YOLO mode's record, the sudoers rule `--yolo-rule /etc/sudoers.d/90-crowbaros-yolo`, and holds a link to Fulcrum's ask socket so Fulcrum follows it. |
+| `crowbar-root-helper` | root | Base's root helper. Listens on `/run/crowbar-root-helper/socket` in a `0750` `root:<person_group>` directory, checks every caller's user ID with `SO_PEERCRED` against the person's account (`1003`) alone (refusing `crowbar-shell`, root, and every other account before reading a byte), attributes each caller to a Lever thread or the person's own program via its control group (`crowbar_ipc::cgroup`), runs read-only root queries (`snapshots list`, `system-copy applied`, `system-files installed`, `status`) with no ask, and for `software install`, `software remove`, `software update` (XBPS itself first unless it is on hold, then everything else; each act followed by `crowbar-boot-kernel`'s check), `power restart`, `power off`, `power sleep`, `snapshots create`, `snapshots restore`, `services start`, `services stop`, `services restart`, `services enable`, `services disable`, `diagnostics core`, `time-zone set`, and [`system-files install` and `system-files remove`](#system-files) acts, an explicit root command (`argv` and a working directory), and ordered lists of them, and for [`software update-everything`](#a-whole-update) and [`system-copy apply` and `system-copy undo`](#changed-files), from the person or a thread, sends the exact act in its own words, a title, a sentence, and rows, to Fulcrum's root-only ask socket (`--fulcrum-socket /run/crowbar-trusted/root-helper/compositor`) marked as the person's or that thread's, carries it out only on Fulcrum's matching `yes` (XBPS, or Void's `reboot`, `poweroff`, or `zzz`, `sv` on a service in `/var/service` and the link there that turns it on or off, the snapshot change itself, a copy of a core in `/var/log/crowbar-cores` that the person's own account writes to `~/.cache/crowbaros/cores`, the link at `/etc/localtime`, or an app's folder under `/opt`). The person's own `time-zone set` on the desktop needs no ask. It refuses to stop, restart, or turn off [a service Base keeps up](#the-services-base-keeps-up), with the reason, before any ask, and streams any output straight back to the caller. One confirmed act or batch runs at a time, so the machine never restarts partway through a package transaction. A thread's ask waits through Fulcrum's restart. The person's own act from a text console or over SSH, or with Fulcrum away, takes their password at the caller's terminal instead, checked against `/etc/shadow`, or no password while YOLO mode is on; a thread's never does. It keeps YOLO mode's record, the sudoers rule `--yolo-rule /etc/sudoers.d/90-crowbaros-yolo`, and holds a link to Fulcrum's ask socket so Fulcrum follows it. |
 | `crowbar-snapshots` | root | Verifies the permanent home and reads or stages snapshots in Base's private Btrfs store. On the desktop, `crowbar-root-helper` lists, makes, and restores system snapshots with this same code, behind Fulcrum's ask for a change. At a console, `sudo crowbar-snapshots create LABEL` or `rollback LABEL` asks the person to type `yes` at the terminal first. |
 | `crowbar-boot-kernel` | root | Settles which kernel the system root boots. Base's boot menu names one kernel, and a package update leaves the kernels it replaces in `/boot`. The menu moves to the newest Void kernel there, newer than the one it boots, whose initramfs is built and, while NVIDIA's driver is installed (`/var/lib/dkms/nvidia`, its source in `/usr/src/nvidia-*`, or the booted kernel's module), whose `modules.dep` lists NVIDIA's `nvidia`, `nvidia-modeset`, `nvidia-drm`, and `nvidia-uvm` with their files there. A newer kernel that is not ready is held back with a warning that names what it lacks and where DKMS's `make.log` is. It fails when the kernel the menu keeps lacks something, as after a driver update whose build failed. Void runs it as the kernel hook `/etc/kernel.d/post-install/90-crowbar-boot-menu` (`--hook`), after DKMS and dracut, on the root the hook runs in; there, before an update's new driver is built, a kernel that is not ready is only noted. `crowbar-root-helper` runs the same check after every `software` act: it writes the warning in the act's output, fails `software update` on it, and fails any act when the kernel the menu keeps is not ready, since xbps reports success when DKMS fails. |
 | `crowbar-unlock` | root | The compositor's unlock authority. It takes the person's password from the shell's user ID alone, checks it against `/etc/shadow` through libcrypt, and only then tells the compositor to unlock. A wrong password costs a pause, and it hears one attempt at a time. Once it has answered, the password that matched unlocks the person's keyring: `gnome-keyring-daemon --replace --unlock`, run as the person in the apps' environment, gets it on its standard input alone, and the helper logs whether the keyring unlocked, never the password. That runs on a thread of its own, one at a time, so the next unlock is answered at once; one that comes while the keyring is still being unlocked skips it. Locking leaves the keyring as it is. `crowbar-unlock lock` locks, as zzz's suspend hook does; `crowbar-unlock hash PASSWORD` prints a hash for `/etc/shadow`, as the image build sets the lab's password. For the identity service's account alone, at a socket of its own, it has the compositor ask for the password on a card and answers whether it was the person's ([identity checks](../README.md#identity-checks)) |
@@ -117,15 +117,16 @@ The decisions settled here:
      `power restart`, `power off`, `power sleep`, `snapshots create`,
      `snapshots restore`, `services start`, `services stop`,
      `services restart`, `services enable`, `services disable`,
-     `diagnostics core`, `software update-everything`, an
+     `diagnostics core`, `system-files install`, `system-files remove`,
+     `software update-everything`, an
      explicit command, or a batch of those that may be in one), the
      helper words the exact act: a title that names it, the
      sentence that says what it does, and rows of label and value, such as
      each exact argv it will run, in order and with no shell, a snapshot's
      label, or a core, its program, its size, and where the person's copy
      goes; a batch is titled by its count, with each act in order. An act whose
-     words pass 128 KiB, or whose ask would pass Fulcrum's 256 KiB frame, is
-     refused with `invalid-input` before any ask. It connects to
+     words pass 128 KiB, that has more than 32 parts to show, or whose ask would
+     pass Fulcrum's 256 KiB frame, is refused with `invalid-input` before any ask. It connects to
      Fulcrum's root-only ask socket
      (`/run/crowbar-trusted/root-helper/compositor`, or the path
      `--fulcrum-socket` names), states version 2, sends `ask` with
@@ -169,8 +170,8 @@ The decisions settled here:
    - **Room for the person:** threads' acts may hold at most 8 of the 16
      connections at once, waiting on their asks or running, so the person's
      own asks always have room.
-   - **Current policy:** `status`, read-only `snapshots list` and
-     `system-copy applied` run with
+   - **Current policy:** `status`, read-only `snapshots list`,
+     `system-copy applied` and `system-files installed` run with
      no ask and no password (`snapshots list` using a shared flock so concurrent listings do
      not conflict with each other while conflicting with writes). Software,
      power, snapshot, service, and diagnostics acts and explicit commands run behind
@@ -658,6 +659,136 @@ always has room, and never drops the record it takes back.
 An undo builds the way back for each file that is still as the act left it, and
 goes through the same checks, ask and record. Files that something else changed
 since are named on the card and in the answer, and stay as they are.
+
+### System files
+
+Some apps check that only root can change them, and refuse to work from a home.
+`system-files install` puts the files of such an app in a folder of its own
+under `/opt`, and `system-files remove` takes them away
+(`root_helper/system_files/`). Either may be one act of a list, so an app's Void
+packages and its files take one yes.
+
+```json
+{"thing":"system-files","act":"install","args":{"name":"1password","version":"8.12.50",
+  "from":"/home/<person>/…/files","files":[
+  {"path":"1password","mode":"0755","group":"root","sha256":"1197928f…"}]}}
+{"thing":"system-files","act":"remove","args":{"name":"1password"}}
+{"thing":"system-files","act":"installed","args":{"name":"1password"}}
+```
+
+**What may go there.** A rule that CrowbarOS ships for the app,
+`/usr/share/crowbaros/system-files/<name>.json`, which root owns
+(`crowbar_ipc::root_helper::SystemFilesRule`). It names the folder, the programs
+that run in a group of their own, the one release allowed with its packages, how
+many files there are, how many `bytes` they hold together, and `list_sha256`. That is the SHA-256 of the list of files
+as `list_text` writes it: a line `<sha256>  <mode> <group> <path>` for each, in
+the order of their paths. The helper writes the request's own list the same way
+and refuses any other SHA-256. So a caller chooses no path, permission, group
+or content. The environment that points the installer at other recipes has no
+effect here. CrowbarOS ships no rule yet.
+
+- At most 256 files, with plain paths, of which 6 run in a group of their own. Permissions are `0644`, `0755`, or `2755`
+  for a program the rule names, in the group the rule gives it. There is no way
+  to write another, such as a setuid one.
+- `from` and every folder and file in it must be the person's own. They and each
+  folder on the way to `from` are reached with no link followed and are not on
+  FUSE, which is seen before anything of them is opened: a FUSE server that does
+  not answer would hold the act lock. A file must be a regular one. Together they
+  must hold the rule's `bytes`. That is checked again as each is copied, so a file
+  made larger after the ask is not copied.
+- A group a program needs may be there already only if its ID is 1000 or more and
+  nobody is a member. An account whose primary group it is counts as a member. So
+  a group of the system's, such as `disk`, is never given to an app. One that root
+  made for another app is held to the same. One that root made for this app needs
+  an ID of 1000 or more too. If someone has joined it since, the ask says so and
+  the act goes on.
+- `/opt` must be root's as for [changed files](#changed-files), with room for the
+  files. The folder must not be there, or the helper's record must say that it
+  put it there. Nothing may be mounted in it. The refusal names what is, and the
+  helper looks again before it removes anything, also after a restart.
+
+All of this comes before the ask. Any of it that fails is refused with nothing
+changed.
+
+**What the ask shows.** **Install 1Password 8.12.50 for the whole machine**. First
+the folder, how many files, the release it replaces, and each group it adds, uses
+as it is or removes. A group that root made for the app and that has to stay is
+named with the reason.
+Then each program that runs in a group of its own, with that group. Then each
+file in the folder that is not on the list, since it goes too. Then every other
+file with its permissions, 16 to a section. A removal shows the same, and the
+groups that go. In a batch each section is a part of its own, named for the app,
+under a title such as **2 acts as root, in 9 parts**.
+
+**What happens on a yes.** The helper writes a record, makes the groups that are
+missing with `groupadd`, and copies the files into a new folder beside the
+app's, `/opt/.crowbar-<name>`, which only root can open. It holds its copies to
+the hashes with `sha256sum`, gives each file its group and permissions, sees that
+all reach the disk with one `syncfs`, and swaps the two folders in one step. If
+the app's folder is not the one that was there when the act began, or one is there
+now where none was, something else changed it. The helper then swaps nothing,
+leaves that folder alone and says so. After a swap the old folder goes. If the
+folders are not swapped after 10 minutes, the act ends and the app stays as it was.
+A running program keeps the files it has open, but may end by itself when it sees
+its folder replaced, as 1Password does. An act that has begun goes on even if its
+caller goes.
+
+A group gets an ordinary ID from `groupadd`, of 1000 or more. 1Password turns its
+own browser helper away when that runs in a group with a lower one. Nobody joins
+the group. If the folder holds other files than the ask showed when the yes comes,
+or another release, or the act would add, use or remove another group, it is a
+`conflict` and nothing changes. An install is told as done only if the folders
+were swapped. The answer's `kept_groups` names each group that the app no longer
+needs and that stays, and why: its ID is now one of the system's, someone is a
+member, another app uses it or may use it, or `groupdel` failed.
+
+**When it is cut short.** The helper looks at its record when it next starts, or
+before the next install of that app, which then says what was settled first:
+
+1. It decides which release is in place. The record says which folder was there
+   when the act began, and, before the two are swapped, which one is about to go
+   there: its inode and when it was made.
+   - The folder that was there, or no folder: the act changed nothing, and the
+     record stays as it was.
+   - The new folder, with its files whole: the new release is in place.
+   - The new folder, with a file that is another or has another owner or
+     permission: the folders are swapped back if the old release is whole beside
+     it. If not, the folder goes, since no program may keep a group's permission
+     in a folder that is not the listed one. An app that was there before is then
+     told as gone, to be installed again or removed.
+   - Any other folder: somebody made it since. It is left alone, and the record goes.
+
+   An app that was being removed loses its folder only if it is the one that was
+   there. A file that cannot be read is an error, and so is something mounted at
+   the folder. Neither says what is there, so nothing is decided. Before an
+   install, files that cannot be read are taken as not whole, so an app whose files
+   can never be read again can still be replaced.
+2. It clears the folder beside the app's.
+3. It removes the groups that nothing needs.
+4. It saves the record, or removes it when no release is in place.
+
+The record says that an act is under way until the last step, so a step that
+fails is tried again. Space is freed before anything is written, so a full disk
+does not stop the recovery. Btrfs has a reserve that a removal can use on a full
+disk, and gives the space back when the removal is written out, so the helper has
+that done with `syncfs` before it saves the record. If the reserve is used up too,
+the folder beside stays until the next try.
+A removal does not ask which release is whole. It takes the app's folder if that is
+one of those the record names, and leaves any other alone, which its answer says.
+What cannot be deleted is an error, and is tried again.
+Each app is settled by itself: a record that cannot be read is logged and left,
+and the others are settled.
+
+**Records.** They are in `/var/lib/crowbar-root-helper/system-files`, one for each
+app: its folder, the release and files in it, what is under way, and the groups
+the helper made. A removal takes a group only if the helper made it, its ID is
+1000 or more, no other app's files need it and nobody is a member. If another app's
+record cannot be read, the group stays. A snapshot of the system holds the files,
+the groups and the record, so a restore brings them back together.
+`installed` says of the one app it is asked about which release is in its folder,
+or none when the folder is gone. It reads that app's record alone, so another one
+that cannot be read stops no update or removal. If the app's own cannot be read,
+the answer is an error.
 
 ### The services Base keeps up
 

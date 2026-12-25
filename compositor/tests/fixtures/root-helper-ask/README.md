@@ -37,6 +37,9 @@ Changed files are one act of the root helper's, shown in the same shape as a
 batch. The first of its `acts` has a row for every file, and says in its
 `sentence` what the whole act does. Each of the others is a file, or the rest of
 one with more lines than an act has rows.
+An app's system files are shown so too: the first of the `acts` says what
+changes, and the others name every file. In a batch with other acts these are
+numbered parts, and the `title` counts both, as in `2 acts as root, in 9 parts`.
 A whole update is one act too: each of its `acts` is a part of it, and its
 `title` says what it is in place of a count.
 

@@ -34,6 +34,7 @@ fn recipes_folder() -> PathBuf {
 }
 
 pub(crate) const DOWNLOAD: &str = ".download-";
+pub(crate) const UNPACKED: &str = ".unpacked-";
 
 const ADDED_PACKAGES: &str = ".packages.json";
 
@@ -262,6 +263,10 @@ impl Home {
 
     pub(crate) fn download(&self, name: &str) -> PathBuf {
         self.apps().join(format!("{DOWNLOAD}{name}-{}", std::process::id()))
+    }
+
+    pub(crate) fn unpacked(&self, name: &str) -> PathBuf {
+        self.apps().join(format!("{UNPACKED}{name}-{}", std::process::id()))
     }
 
     pub(crate) fn added_packages(&self) -> Result<AddedPackages, String> {
@@ -605,6 +610,8 @@ pub(crate) struct Record {
     pub(crate) root_remove: Vec<crowbar_actions::vendor_apps::recipe::RootCommand>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) packages: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) system: Option<String>,
     /// What removing the app runs first, and what the app keeps of its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) removal: Option<crowbar_actions::vendor_apps::recipe::Removal>,

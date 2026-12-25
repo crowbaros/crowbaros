@@ -3,10 +3,13 @@
 //! keeps is. Nothing here stops or deletes anything.
 
 use std::ffi::OsStr;
+use std::io::ErrorKind;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use crowbar_actions::vendor_apps::VendorAppProcess;
+use crowbar_ipc::peer::current_euid;
 
 const PROC: &str = "/proc";
 
@@ -52,7 +55,7 @@ fn processes_in(proc: &Path, own: u32, wanted: impl Fn(&Path, &Path) -> bool) ->
             if pid == own {
                 return None;
             }
-            let program = without_deleted(&std::fs::read_link(entry.path().join("exe")).ok()?);
+            let program = program_of(&entry.path())?;
             if !wanted(&entry.path(), &program) {
                 return None;
             }
@@ -66,6 +69,31 @@ fn processes_in(proc: &Path, own: u32, wanted: impl Fn(&Path, &Path) -> bool) ->
         .collect();
     found.sort_by_key(|process| process.pid);
     found
+}
+
+fn program_of(process: &Path) -> Option<PathBuf> {
+    match std::fs::read_link(process.join("exe")) {
+        Ok(exe) => Some(without_deleted(&exe)),
+        Err(e) if e.kind() == ErrorKind::NotFound => None,
+        Err(_) => program_it_was_started_as(process),
+    }
+}
+
+fn program_it_was_started_as(process: &Path) -> Option<PathBuf> {
+    if std::fs::metadata(process).ok()?.uid() != current_euid() {
+        return None;
+    }
+    let line = std::fs::read(process.join("cmdline")).ok()?;
+    let word = Path::new(OsStr::from_bytes(line.split(|byte| *byte == 0).next()?));
+    if word.is_absolute() {
+        return Some(resolved(word));
+    }
+    let is_bare = word.components().count() == 1;
+    let searched = std::env::var_os("PATH").filter(|_| is_bare)?;
+    let found = std::env::split_paths(&searched)
+        .map(|folder| folder.join(word))
+        .find(|path| path.is_file())?;
+    Some(resolved(&found))
 }
 
 fn without_deleted(exe: &Path) -> PathBuf {
@@ -203,6 +231,35 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn a_process_that_hides_its_program_is_found_by_the_name_it_was_started_with() {
+        let dir = TempDir::new().unwrap();
+        let (proc, app) = (dir.path().join("proc"), dir.path().join("App"));
+        std::fs::create_dir_all(&app).unwrap();
+        std::fs::write(app.join("helper"), "").unwrap();
+        symlink(app.join("helper"), dir.path().join("link")).unwrap();
+        let hidden = |pid: u32, cmdline: &[u8]| {
+            let process = proc.join(pid.to_string());
+            std::fs::create_dir_all(&process).unwrap();
+            std::fs::write(process.join("exe"), "").unwrap();
+            std::fs::write(process.join("cmdline"), cmdline).unwrap();
+        };
+        let named = |path: &Path| format!("{}\0--serve\0", path.display()).into_bytes();
+        hidden(3, &named(&app.join("helper")));
+        hidden(4, &named(&dir.path().join("link")));
+        hidden(5, &named(&app.join("gone")));
+        hidden(6, b"/usr/bin/ssh-agent\0");
+        hidden(7, b"sh\0");
+        hidden(8, b"./helper\0");
+        hidden(9, b"");
+        let folders = [resolved(&app)];
+        let found: Vec<u32> = using_in(&proc, 99, &folders)
+            .iter()
+            .map(|process| process.pid)
+            .collect();
+        assert_eq!(found, [3, 4, 5]);
     }
 
     #[test]
