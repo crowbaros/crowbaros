@@ -109,6 +109,11 @@ fn a_page_a_repository_and_a_name_are_all_understood_as_a_person_pastes_them() {
         ("github.com/a/b/tree/main", github("https://github.com/a/b/tree/main")),
         ("HTTP://github.com/a/b", github("https://github.com/a/b")),
         ("GitHub.com/A/b/", github("https://github.com/A/b")),
+        ("https://www.github.com/a/b", github("https://github.com/a/b")),
+        (
+            "WWW.GitHub.com/a/b/tree/main",
+            github("https://github.com/a/b/tree/main"),
+        ),
         ("http://themes.omarchy.org/themes/nord", listed("nord")),
         (
             "https://github.com/a/b?tab=readme-ov-file",
@@ -124,6 +129,8 @@ fn a_page_a_repository_and_a_name_are_all_understood_as_a_person_pastes_them() {
         ("  ", "Give a theme's page"),
         ("http://example.org/a/b", foreign),
         ("https://github.com.example.org/a/b", foreign),
+        ("https://www.github.com.example.org/a/b", foreign),
+        ("https://www.example.org/github.com/a/b", foreign),
         ("https://themes.omarchy.org.example.org/themes/nord", foreign),
         ("https://themes.omarchy.org/themes/", elsewhere),
         ("https://themes.omarchy.org/themes", elsewhere),

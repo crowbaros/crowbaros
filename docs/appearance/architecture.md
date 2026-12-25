@@ -602,8 +602,9 @@ The site publishes `catalog.min.json`, `themes/SLUG.json` and
 CrowbarOS reads only these, at addresses it builds itself. Everything in them is
 untrusted:
 
-- A list over 4 MiB, an entry over 64 KiB or a picture over 1 MiB is refused,
-  and so is another `schema_version` than 1.
+- A list over 4 MiB, an entry over 64 KiB or a picture over 1 MiB is refused.
+  A list must have `schema_version` 1. An entry of a later version is refused
+  too, and one that names none is read by its fields alone.
 - A slug is up to 64 lowercase letters, digits, hyphens, underscores and dots,
   and a commit 40 hexadecimal digits, before either goes into an address. A
   repository must be a plain `https://github.com/OWNER/REPO`. The list leaves

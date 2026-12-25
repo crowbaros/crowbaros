@@ -40,11 +40,18 @@ fn after<'a>(text: &'a str, start: &str) -> Option<&'a str> {
     given.eq_ignore_ascii_case(start).then(|| &text[start.len()..])
 }
 
-/// The address with its scheme, or nothing if the text names no site.
+fn short(text: &str) -> &str {
+    after(text, "www.")
+        .filter(|rest| after(rest, "github.com").is_some())
+        .unwrap_or(text)
+}
+
+/// The address with its scheme and without the `www.` of GitHub, or nothing if the text names no site.
 fn whole(text: &str) -> Option<String> {
     if let Some(rest) = ["https://", "http://"].iter().find_map(|scheme| after(text, scheme)) {
-        return Some(format!("https://{rest}"));
+        return Some(format!("https://{}", short(rest)));
     }
+    let text = short(text);
     let on_site =
         |host: &&str| after(text, host).is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '?', '#']));
     ["themes.omarchy.org", "github.com"]
