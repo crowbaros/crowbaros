@@ -92,7 +92,12 @@ impl Thumbnails {
     pub fn get(&self, request: &ThumbnailRequest) -> Result<Thumbnail, ActionError> {
         let ThumbnailRequest { file: path, size } = request;
         let unreadable = |error: crowbar_fs::ReadError| ActionError::io(format!("Cannot read this picture: {error}"));
-        let (mut file, meta) = crowbar_fs::open_regular_nonblock(path, Some(images::MAX_FILE)).map_err(unreadable)?;
+        let limit = if artwork::is_recipe(path) {
+            artwork::MAX_RECIPE_BYTES
+        } else {
+            images::MAX_FILE
+        };
+        let (mut file, meta) = crowbar_fs::open_regular_nonblock(path, Some(limit)).map_err(unreadable)?;
         let stamp = Stamp::of(&meta);
         let key = stamp.key(path, *size);
         if let Some(kept) = self.cache.as_ref().and_then(|cache| cache.load(&key, *size)) {
@@ -102,7 +107,7 @@ impl Thumbnails {
         let _admitted = SOURCES.admit(meta.len());
         let mut bytes = Vec::with_capacity(meta.len() as usize);
         (&mut file)
-            .take(images::MAX_FILE)
+            .take(limit)
             .read_to_end(&mut bytes)
             .map_err(|error| unreadable(error.into()))?;
         let unchanged = settled && file.metadata().is_ok_and(|now| Stamp::of(&now) == stamp);

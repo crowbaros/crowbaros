@@ -351,6 +351,15 @@ fn recipes_and_saved_pixels_have_pictures_too() {
 }
 
 #[test]
+fn a_recipe_is_never_read_past_its_own_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("huge.cbart");
+    fs::write(&file, vec![b' '; artwork::MAX_RECIPE_BYTES as usize + 1]).unwrap();
+    let refused = thumbnails(dir.path()).get(&request(file)).unwrap_err();
+    assert!(refused.message.starts_with("Cannot read this picture: "), "{refused}");
+}
+
+#[test]
 fn an_account_without_a_saved_picture_shows_the_built_in_one() {
     let dir = tempfile::tempdir().unwrap();
     let paths = AppearancePaths::in_dir(dir.path().join("config"), dir.path().join("themes"));
