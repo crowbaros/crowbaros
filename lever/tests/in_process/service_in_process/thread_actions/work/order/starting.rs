@@ -176,15 +176,77 @@ fn a_change_of_the_parents_access_while_work_waits_never_changes_what_it_gets() 
 }
 
 #[test]
+fn a_codex_parent_whose_access_changed_while_idle_gives_the_work_once_its_next_turn_confirms_it() {
+    let more = "workspace-write+network";
+    for (before, now, starts) in [
+        (WORKSPACE, more, true),
+        (WORKSPACE, WORKSPACE, true),
+        (more, WORKSPACE, false),
+    ] {
+        let steps = [step("claude", "Check the API", &[]), step("codex", "Write it", &[1])];
+        let mut plan = Plan::on(parent_on(HarnessKind::Codex, before), "each", &steps);
+        plan.open(0);
+        plan.end_parent(1);
+        let parent = plan.working.parent.clone();
+        let chosen = plan.working.choose_mode(&parent, now);
+        assert_eq!(chosen["reply"], "mode-set", "{chosen}");
+        plan.ends(0, "Twelve calls.", TurnOutcome::Done);
+        plan.waits(1);
+        assert_eq!(plan.parent_turns(), "1");
+        let sent = json!({"op":"send","thread":parent,"text":"Go on."});
+        assert_eq!(person(&mut plan.working.pair, &sent)["reply"], "sent");
+        parent_reports(&mut plan.working, HarnessKind::Codex, now);
+        assert!(plan.working.prompt_in(&parent, 2).is_some());
+        if starts {
+            let child = plan.started(1);
+            assert_eq!(
+                plan.working.text("SELECT mode FROM threads WHERE id=?1", &child),
+                before
+            );
+        } else {
+            plan.never_starts(1, ACCESS_CHANGED);
+        }
+    }
+}
+
+#[test]
+fn a_codex_parent_that_can_no_longer_confirm_its_access_does_not_hold_the_work() {
+    for why in ["harness off", "mode unknown"] {
+        let steps = [step("claude", "Check the API", &[]), step("codex", "Write it", &[1])];
+        let mut plan = Plan::on(parent_on(HarnessKind::Codex, WORKSPACE), "each", &steps);
+        plan.open(0);
+        plan.end_parent(1);
+        let parent = plan.working.parent.clone();
+        let chosen = plan.working.choose_mode(&parent, WORKSPACE);
+        assert_eq!(chosen["reply"], "mode-set", "{chosen}");
+        if why == "harness off" {
+            change_instance(&mut plan, "fake", |instance| instance["enabled"] = json!(false));
+        } else {
+            plan.working.pair.harness.set_session_mode("main", "somewhere");
+            let unknown = "UPDATE threads SET mode='somewhere' WHERE id=?1";
+            plan.working.pair.db.execute(unknown, [&parent]).unwrap();
+        }
+        plan.ends(0, "Twelve calls.", TurnOutcome::Done);
+        plan.never_starts(1, UNCONFIRMED);
+    }
+}
+
+#[test]
 fn work_that_can_no_longer_be_given_ends_with_the_reason_a_request_would_get() {
     for (change, reason) in [
-        ("harness", "switched off"),
+        ("harness", "codex can’t take this work: switched off."),
         (
             "model",
             "This harness does not offer the requested Model in the parent’s folder.",
         ),
-        ("delegation", "delegation is off for this harness"),
-        ("project", "this project does not allow delegation to this harness"),
+        (
+            "delegation",
+            "codex can’t take this work: delegation is off for this harness.",
+        ),
+        (
+            "project",
+            "codex can’t take this work: this project does not allow delegation to this harness.",
+        ),
         (
             "folder",
             "The parent’s folder changed after this work was given. Give it again.",

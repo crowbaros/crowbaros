@@ -108,14 +108,10 @@ impl Service {
 
     pub(in crate::service) fn next_task_start(&self) -> Option<Duration> {
         let starts = &self.turns.task_starts;
-        let now = Instant::now();
-        starts
-            .put_off
-            .values()
-            .filter_map(|start| start.until)
-            .chain(starts.look_again)
-            .map(|at| at.saturating_duration_since(now))
-            .min()
+        let next = starts
+            .look_again
+            .or_else(|| starts.put_off.values().filter_map(|start| start.until).min())?;
+        Some(next.saturating_duration_since(Instant::now()))
     }
 
     pub(super) fn start_failed(

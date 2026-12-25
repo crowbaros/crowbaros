@@ -1,10 +1,12 @@
+use super::super::catalog::UnreadOffer;
 use super::super::delegate_access::{MUST_ASK, same_harness, still_given};
 use super::super::instances::{ProjectCheck, ProjectResult, StartCheck};
 use super::super::journal::UNSAVED_RETRY;
+use super::super::sides;
 use super::super::thread_access::live_session;
 use super::super::wire::{Broadcast, ReplyFrame, RequestOutcome, ok_reply, store_failed};
 use super::plan::{Planning, Refusal, UNVERIFIED};
-use super::{DelegatePlan, DelegateStatus, FolderFingerprint, Service, refused, storage};
+use super::{DelegatePlan, DelegateStatus, FolderFingerprint, Service, ThreadMeta, refused, storage};
 use crate::log::Log;
 use crate::store::WaitingTask;
 use crowbar_protocol::lever::{ErrorCode, InstanceState, same_folder};
@@ -25,6 +27,7 @@ pub(in crate::service) enum NoStart {
     LookAgain,
     CheckBindings(Box<StartCheck>),
     Unchecked(&'static str),
+    Unread(Box<UnreadOffer>, String),
     Unsaved(String),
     Refused(String),
 }
@@ -37,15 +40,6 @@ impl From<RequestOutcome> for NoStart {
             Self::Unsaved(reason)
         } else {
             Self::Refused(reason)
-        }
-    }
-}
-
-impl From<Refusal> for NoStart {
-    fn from(refusal: Refusal) -> Self {
-        match refusal {
-            Refusal::Access(reason) | Refusal::Unavailable(reason) => Self::Refused(reason),
-            Refusal::Request(outcome) => outcome.into(),
         }
     }
 }
@@ -110,6 +104,7 @@ impl Service {
             || self.session_change_pending(parent)
             || self.turn_starting(parent)
             || !live_session(self, parent, &meta)
+            || self.access_unconfirmed(parent, &meta)?
             || self.checking_instances()
             || self.instance_settles(&waiting.assignment.instance, &waiting.folder.cwd)
         {
@@ -122,6 +117,14 @@ impl Service {
                     .is_some_and(|child| record.comparing_turn(&child.thread, child.turn))
         });
         Ok(compared)
+    }
+
+    fn access_unconfirmed(&self, parent: &str, meta: &ThreadMeta) -> Result<bool, String> {
+        let confirms = self
+            .resolve_session_instance(meta)
+            .and_then(|id| self.instance_config(&id))
+            .is_some_and(|instance| instance.enabled && instance.kind.configured_access());
+        Ok(confirms && sides::known(&meta.mode) && !self.recorded().source_access(parent, &meta.cwd)?)
     }
 
     fn instance_settles(&self, id: &str, cwd: &str) -> bool {
@@ -154,6 +157,10 @@ impl Service {
             NoStart::Waits => return Vec::new(),
             NoStart::CheckBindings(check) => return self.check_task_start(*check, log),
             NoStart::Unchecked(_) if self.turns.task_start_unanswered(task, now) => return Vec::new(),
+            NoStart::Unread(offer, _) if self.turns.task_start_unanswered(task, now) => {
+                self.read_offer(*offer, log);
+                return Vec::new();
+            }
             NoStart::LookAgain => {
                 self.turns.put_off_task_start(task, now + UNSAVED_RETRY);
                 return Vec::new();
@@ -164,13 +171,20 @@ impl Service {
                 return Vec::new();
             }
             NoStart::Unchecked(reason) => reason.to_owned(),
-            NoStart::Refused(reason) => reason,
+            NoStart::Unread(_, reason) | NoStart::Refused(reason) => reason,
         };
         self.record().not_started(task, &reason).unwrap_or_else(|err| {
             store_failed(log, &err);
             self.turns.put_off_task_start(task, now + UNSAVED_RETRY);
             Vec::new()
         })
+    }
+
+    fn cannot_take(&self, instance: &str, status: DelegateStatus) -> String {
+        let name = self
+            .instance_config(instance)
+            .map_or(instance, |instance| instance.name.as_str());
+        format!("{name} can’t take this work: {}.", status.label())
     }
 
     pub(in crate::service) fn plan_start(
@@ -187,8 +201,9 @@ impl Service {
             return Err(NoStart::Unchecked(FOLDER_UNCHECKED));
         }
         let choice = &waiting.assignment;
+        let cannot_take = |status| NoStart::Refused(self.cannot_take(&choice.instance, status));
         self.delegate_permission(&choice.instance, Some(&[]))
-            .map_err(|status| refused(status.label()))?;
+            .map_err(cannot_take)?;
         if !self.project_settings_current(check.folders.revision) {
             return Err(NoStart::LookAgain);
         }
@@ -206,11 +221,11 @@ impl Service {
             .instance_config(&choice.instance)
             .ok_or_else(|| refused("There is no such harness."))?;
         if !instance.enabled {
-            return Err(refused(DelegateStatus::Off.label()).into());
+            return Err(cannot_take(DelegateStatus::Off));
         }
         let limits = self.delegate_project_limits(&folder.cwd, &check.folders, result.matches())?;
         self.delegate_permission(&choice.instance, Some(&limits))
-            .map_err(|status| refused(status.label()))?;
+            .map_err(cannot_take)?;
         if self.asks_before_delegating() && !waiting.allowed {
             return Err(refused(MUST_ASK).into());
         }
@@ -231,7 +246,18 @@ impl Service {
             result,
             bindings_checked: check.targets.is_some(),
         };
-        let plan = self.plan_delegate(&planning, choice, &given)?;
+        let unread = self.unread_offer(&choice.instance, planning.directory, &choice.model);
+        let plan = self.plan_delegate(&planning, choice, &given).map_err(|refusal| {
+            let reason = match refusal {
+                Refusal::Access(reason) | Refusal::Unavailable(reason) => reason,
+                Refusal::Status(status) => self.cannot_take(&choice.instance, status),
+                Refusal::Request(outcome) => return outcome.into(),
+            };
+            match unread {
+                Some(offer) => NoStart::Unread(Box::new(offer), reason),
+                None => NoStart::Refused(reason),
+            }
+        })?;
         if self.binding_needed(choice, &plan) {
             let Some((checked, targets)) = &check.targets else {
                 check.targets = Some((folder.clone(), BTreeSet::from([choice.instance.clone()])));

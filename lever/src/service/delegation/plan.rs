@@ -31,6 +31,7 @@ pub(in crate::service) enum DelegatePlans {
 pub(super) enum Refusal {
     Access(String),
     Unavailable(String),
+    Status(DelegateStatus),
     Request(RequestOutcome),
 }
 
@@ -52,6 +53,7 @@ impl Refusal {
         let (reason, unavailable) = match self {
             Self::Access(reason) => (reason, false),
             Self::Unavailable(reason) => (reason, true),
+            Self::Status(status) => (status.label().to_owned(), true),
             Self::Request(outcome) => return Err(outcome),
         };
         Ok(Proposed::Refused {
@@ -85,14 +87,17 @@ pub(super) struct Planning<'a> {
 
 fn offers(
     status: DelegateStatus,
-    reason: &str,
+    detail: Option<&str>,
     models: &[DelegateModel],
     model: &str,
     effort: &str,
 ) -> Result<(), Refusal> {
     let unavailable = |reason: &str| Err(Refusal::Unavailable(reason.to_owned()));
     if status != DelegateStatus::Available {
-        return unavailable(reason);
+        return match detail {
+            Some(detail) => unavailable(detail),
+            None => Err(Refusal::Status(status)),
+        };
     }
     let Some(offered) = models.iter().find(|offered| offered.id == model) else {
         return unavailable("This harness does not offer the requested Model in the parent’s folder.");
@@ -205,12 +210,12 @@ impl Service {
         chosen: Option<DelegateAccess>,
     ) -> Result<Proposed, Refusal> {
         self.delegate_permission(&choice.instance, Some(&[]))
-            .map_err(|status| Refusal::Unavailable(status.label().into()))?;
+            .map_err(Refusal::Status)?;
         let inst = self
             .instance_config(&choice.instance)
             .ok_or_else(|| Refusal::Unavailable("There is no such harness.".into()))?;
         if !inst.enabled {
-            return Err(Refusal::Unavailable(DelegateStatus::Off.label().into()));
+            return Err(Refusal::Status(DelegateStatus::Off));
         }
         let earlier = match &choice.continue_child {
             Some(child) => Some((child, self.idle_child(&request.thread, child)?)),
@@ -369,7 +374,7 @@ impl Service {
                 let target = self.read_only_target(inst, planning.directory, Some(&planning.limits));
                 offers(
                     target.status,
-                    target.reason(),
+                    target.detail.as_deref(),
                     &target.models,
                     &choice.model,
                     &choice.effort,
@@ -392,7 +397,7 @@ impl Service {
             }
             Given::Parent(mode) => {
                 let (status, models) = self.ordinary_models(inst, planning.directory, Some(&planning.limits));
-                offers(status, status.label(), &models, &choice.model, &choice.effort)?;
+                offers(status, None, &models, &choice.model, &choice.effort)?;
                 if let Some(child) = &choice.continue_child {
                     return self.continue_ordinary(planning, choice, child, mode, name);
                 }
@@ -528,10 +533,17 @@ impl Service {
         let target = self.read_only_target(inst, directory, Some(limits));
         let choice = |outcome| match outcome {
             Err(Refusal::Access(reason) | Refusal::Unavailable(reason)) => Err(refused(&reason)),
+            Err(Refusal::Status(status)) => Err(refused(status.label())),
             Err(Refusal::Request(outcome)) => Err(outcome),
             Ok(()) => Ok(()),
         };
-        choice(offers(target.status, target.reason(), &target.models, model, effort))?;
+        choice(offers(
+            target.status,
+            target.detail.as_deref(),
+            &target.models,
+            model,
+            effort,
+        ))?;
         let offer = self
             .read_only_offer(inst, directory.cwd.unwrap_or_default())
             .map_err(refused)?;

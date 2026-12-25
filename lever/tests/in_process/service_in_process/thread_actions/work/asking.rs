@@ -82,7 +82,9 @@ pub(super) fn answer_models(pair: &mut Pair, model: &str) {
         unreachable!()
     };
     let mut catalog = one_model_catalog(model);
-    catalog.modes = ["ask-first", FULL, "plan", WORKSPACE].map(str::to_owned).into();
+    catalog.modes = ["ask-first", FULL, "plan", WORKSPACE, "workspace-write+network"]
+        .map(str::to_owned)
+        .into();
     let high = EffortOption {
         id: "high".into(),
         name: "High".into(),

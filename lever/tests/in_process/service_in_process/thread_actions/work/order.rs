@@ -1,6 +1,6 @@
 use super::asking::{
-    FULL, answer_models, ask_before, asks, assign, by_person, offer_model, parent_on, parent_reports, receipt,
-    serve_fleet, with,
+    FULL, WORKSPACE, answer_models, ask_before, asks, assign, by_person, offer_model, parent_on, parent_reports,
+    receipt, serve_fleet, with,
 };
 use super::groups::open_on;
 use super::*;
@@ -14,6 +14,7 @@ struct Plan {
     working: Working,
     ids: Vec<String>,
     shown: Vec<Value>,
+    notes: Vec<String>,
     heard: Option<u64>,
 }
 
@@ -47,6 +48,7 @@ impl Plan {
             working,
             ids: Vec::new(),
             shown: Vec::new(),
+            notes: Vec::new(),
             heard: None,
         };
         let given = plan.give(&request(report, assignments));
@@ -89,11 +91,13 @@ impl Plan {
             pair.service.on_probe_ready(&mut pair.log),
             pair.service.on_wake(&mut pair.log),
         ] {
-            let asked = effects
-                .broadcasts
-                .into_iter()
-                .filter(|event| event.message["event"] == "request");
-            self.shown.extend(asked.map(|event| event.message));
+            for event in effects.broadcasts {
+                match event.message["event"].as_str() {
+                    Some("request") => self.shown.push(event.message),
+                    Some("note") => self.notes.push(event.message["text"].as_str().unwrap().to_owned()),
+                    _ => {}
+                }
+            }
         }
     }
 
@@ -267,6 +271,7 @@ impl Plan {
             working: Working { pair, parent, child },
             ids,
             shown: Vec::new(),
+            notes: Vec::new(),
             heard: None,
         }
     }

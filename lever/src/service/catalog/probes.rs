@@ -38,6 +38,12 @@ pub(super) struct Probe {
     pub(super) model: Option<String>,
 }
 
+pub(in crate::service) struct UnreadOffer {
+    pub(super) instance: String,
+    pub(super) target: Probe,
+    pub(super) folders: Option<Vec<Folder>>,
+}
+
 pub(super) const FOLDER_CHANGED: &str = "The working folder is missing or changed. Check its location and try again.";
 pub(super) const FOLDER_BUSY: &str = "Lever could not check the working folder. Try again shortly.";
 

@@ -18,6 +18,7 @@ fn a_start_waits_for_what_passes_by_itself() {
         "parent mode",
         "parent turn",
         "parent move",
+        "move of a closed parent",
         "Models",
     ] {
         let mut plan = chain();
@@ -33,8 +34,12 @@ fn a_start_waits_for_what_passes_by_itself() {
                 let sent = json!({"op":"send","thread":parent,"text":"Think harder.","effort":"high"});
                 assert_eq!(person(&mut plan.working.pair, &sent)["reply"], "sent");
             }
-            "parent move" => {
+            "parent move" | "move of a closed parent" => {
                 plan.end_parent(1);
+                if what != "parent move" {
+                    plan.working.pair.harness.mark_exited(&parent);
+                    plan.rest();
+                }
                 let choose = json!({"op":"set-model","thread":parent,"instance":"antigravity","model":"gemini-4-neon"});
                 let reply = person(&mut plan.working.pair, &choose);
                 assert_eq!(reply["reply"], "model-set", "{reply}");
@@ -48,7 +53,7 @@ fn a_start_waits_for_what_passes_by_itself() {
             "parent session" => plan.end_parent(1),
             "parent mode" => plan.working.pair.harness.set_session_mode("main", FULL),
             "parent turn" => assert!(plan.working.prompt_in(&parent, 2).is_some()),
-            "parent move" => {
+            "parent move" | "move of a closed parent" => {
                 let choose = json!({"op":"set-model","thread":parent,"instance":"fake","model":MODEL});
                 let reply = person(&mut plan.working.pair, &choose);
                 assert_eq!(reply["reply"], "model-set", "{reply}");
@@ -59,24 +64,127 @@ fn a_start_waits_for_what_passes_by_itself() {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+enum Answer {
+    Offered,
+    EffortsLater,
+    Gone,
+    Fails,
+}
+
 #[test]
-fn a_start_waits_while_a_harness_still_runs_with_the_free_models_it_had() {
-    let steps = [
-        step("opencode", "Check the API", &[]),
-        step("opencode", "Write it", &[1]),
-    ];
-    let mut plan = Plan::new(FULL, "each", &steps);
+fn a_start_waits_for_the_free_models_a_harness_had_and_then_reads_what_it_offers_now() {
+    for answer in [Answer::Offered, Answer::EffortsLater, Answer::Gone, Answer::Fails] {
+        let mut working = parent_on(HarnessKind::OpenCode, FULL);
+        refresh(&mut working.pair, "opencode");
+        answer_models(&mut working.pair, "house/large");
+        working.pair.harness.take_calls();
+        let paid = with("opencode", &json!({"model":"house/large"}));
+        let mut last = paid.clone();
+        last["after"] = json!([1]);
+        let mut plan = Plan::on(working, "each", &[paid.clone(), last]);
+        plan.working.pair.service.set_start_again_after(Duration::ZERO);
+        plan.open(0);
+        let beside = plan.give(&json!({"key":"beside","assignments":[paid]}));
+        let beside = beside["tasks"][0]["child"].as_str().unwrap().to_owned();
+        open_on(&mut plan.working, &beside, "beside", FULL, "house/large");
+        assert!(plan.working.prompt_in(&beside, 1).is_some());
+        let off = json!({"op":"set-free-models","instance":"opencode","enabled":false});
+        assert_eq!(by_person(&mut plan.working.pair, &off)["reply"], "free-models");
+        plan.ends(0, "Twelve calls.", TurnOutcome::Done);
+        plan.working.pair.harness.take_calls();
+        plan.waits(1);
+        let read = |call: &RecordedCall| matches!(call, RecordedCall::ProbeModels { .. });
+        assert!(!plan.working.pair.harness.calls().iter().any(read), "{answer:?}");
+        plan.working.end(&beside, 1);
+        match answer {
+            Answer::Offered => answer_models(&mut plan.working.pair, "house/large"),
+            Answer::Gone => answer_models(&mut plan.working.pair, "house/small"),
+            Answer::EffortsLater => {
+                let pair = &mut plan.working.pair;
+                pair.wait_for(|call| matches!(call, RecordedCall::Spawn { .. }));
+                pair.selected(HarnessEvent::Initialized);
+                let RecordedCall::ProbeModels { cwd } = pair.wait_for(read) else {
+                    unreachable!()
+                };
+                let mut offered = one_model_catalog("house/large");
+                offered.efforts.clear();
+                pair.selected(HarnessEvent::ModelsProbed {
+                    cwd,
+                    result: Ok(offered),
+                });
+                let RecordedCall::ProbeEfforts { cwd, model } =
+                    pair.wait_for(|call| matches!(call, RecordedCall::ProbeEfforts { .. }))
+                else {
+                    unreachable!()
+                };
+                assert_eq!(model, "house/large");
+                pair.selected(HarnessEvent::EffortsProbed {
+                    target: EffortTarget::new(cwd, model),
+                    result: Ok(vec![EffortOption {
+                        id: "high".into(),
+                        name: "High".into(),
+                    }]),
+                });
+            }
+            Answer::Fails => {
+                let pair = &mut plan.working.pair;
+                pair.wait_for(|call| matches!(call, RecordedCall::Spawn { .. }));
+                pair.selected(HarnessEvent::Initialized);
+                for _ in 0..2 {
+                    let RecordedCall::ProbeModels { cwd } = pair.wait_for(read) else {
+                        unreachable!()
+                    };
+                    pair.selected(HarnessEvent::ModelsProbed {
+                        cwd,
+                        result: Err("It broke.".into()),
+                    });
+                }
+            }
+        }
+        match answer {
+            Answer::Offered | Answer::EffortsLater => {
+                let child = plan.started(1);
+                let sql = "SELECT model FROM threads WHERE id=?1";
+                assert_eq!(plan.working.text(sql, &child), "house/large");
+            }
+            Answer::Gone => plan.never_starts(
+                1,
+                "This harness does not offer the requested Model in the parent’s folder.",
+            ),
+            Answer::Fails => plan.never_starts(
+                1,
+                "opencode can’t take this work: Models for this folder have not been checked.",
+            ),
+        }
+    }
+}
+
+#[test]
+fn lever_rests_between_tries_when_neither_a_start_nor_an_ending_can_be_saved() {
+    let mut plan = chain();
     plan.open(0);
-    let beside = plan.give(&json!({"key":"beside","assignments":[assign("opencode")]}));
-    let beside = beside["tasks"][0]["child"].as_str().unwrap().to_owned();
-    open_on(&mut plan.working, &beside, "beside", FULL, "opencode/sample-free");
-    assert!(plan.working.prompt_in(&beside, 1).is_some());
-    let off = json!({"op":"set-free-models","instance":"opencode","enabled":false});
-    assert_eq!(by_person(&mut plan.working.pair, &off)["reply"], "free-models");
+    let full = "CREATE TRIGGER full BEFORE UPDATE OF state ON tasks
+         WHEN OLD.state='starting' BEGIN SELECT RAISE(ABORT,'full'); END";
+    plan.working.pair.db.execute_batch(full).unwrap();
     plan.ends(0, "Twelve calls.", TurnOutcome::Done);
     plan.waits(1);
-    plan.working.end(&beside, 1);
-    plan.never_starts(1, "Models for this folder have not been checked");
+    let steps = [step("opencode", "Check the tests", &[]), step("claude", "Sum up", &[1])];
+    let mut other = request("each", &steps);
+    other["key"] = json!("other");
+    let given = plan.give(&other);
+    let second = plan.ids.len();
+    let tasks = given["tasks"].as_array().unwrap().iter();
+    plan.ids
+        .extend(tasks.map(|task| task["task"].as_str().unwrap().to_owned()));
+    plan.fail(second);
+    std::thread::sleep(Duration::from_millis(300));
+    plan.wake();
+    let wait = plan.working.pair.service.poll_timeout_ms();
+    assert!(wait > 0, "{wait}");
+    plan.working.pair.db.execute_batch("DROP TRIGGER full").unwrap();
+    plan.started(1);
+    plan.never_starts(second + 1, "This task waited for “Check the tests”, which failed.");
 }
 
 #[test]
@@ -257,6 +365,18 @@ fn a_task_that_ends_unstarted_is_told_in_the_turn_that_heard_of_the_others() {
     let second = plan.takes_notice();
     assert!(second.contains("didn’t start") && second.contains(reason), "{second}");
     assert!(second.contains("No other task is running."), "{second}");
+
+    let mut plan = chain();
+    plan.open(0);
+    let off = json!({"op":"set-delegation","expected":{},"delegation":{"disabled":["claude"]}});
+    assert_eq!(by_person(&mut plan.working.pair, &off)["reply"], "ok");
+    plan.ends(0, "Twelve calls.", TurnOutcome::Done);
+    plan.never_starts(1, "claude can’t take this work: delegation is off for this harness.");
+    while !plan.takes_notice().contains("didn’t start") {}
+    let note = plan.notes.pop().unwrap();
+    let told = "“Write it” didn’t start. claude can’t take this work: \
+                delegation is off for this harness. No other task is running.";
+    assert!(note.ends_with(told), "{note}");
 }
 
 #[test]
@@ -351,6 +471,7 @@ fn a_target_the_person_chose_stays_theirs_when_the_work_never_starts() {
         working,
         ids: Vec::new(),
         shown: Vec::new(),
+        notes: Vec::new(),
         heard: None,
     };
     let receipt = by_person(&mut plan.working.pair, &given);
@@ -459,6 +580,8 @@ impl crowbar_lever::probe::InstanceProber for Keyed {
         crowbar_lever::probe::ProbeResult {
             state: if locked {
                 InstanceState::Locked
+            } else if instance.name == "Signed out" {
+                InstanceState::NotSignedIn
             } else {
                 InstanceState::Ready
             },
@@ -571,9 +694,31 @@ fn a_start_waits_until_lever_has_read_changed_settings_and_ends_when_it_cannot_r
         if readable {
             plan.started(1);
         } else {
-            plan.never_starts(1, "check Lever Settings before delegating");
+            plan.never_starts(
+                1,
+                "Secret can’t take this work: check Lever Settings before delegating.",
+            );
         }
     }
+}
+
+#[test]
+fn a_changed_harness_whose_models_show_its_sign_in_is_read_again_before_the_start() {
+    let mut plan = on_two_harnesses(&MemoryKeyring::unlocked(), |dir| {
+        let mut settings = two_harnesses(dir);
+        settings["instances"][1]["kind"] = json!("opencode");
+        settings["instances"][1]["name"] = json!("Signed out");
+        SettingsManager::in_memory(serde_json::from_value(settings).unwrap())
+    });
+    change_instance(&mut plan, "secret", |instance| instance["args"] = json!(["again"]));
+    plan.working.pair.harness.take_calls();
+    plan.working.pair.harness.set_session_mode("main", FULL);
+    plan.until("Lever starts the harness", |plan| {
+        let calls = plan.working.pair.harness.calls();
+        calls.iter().any(|call| matches!(call, RecordedCall::Spawn { .. }))
+    });
+    answer_models(&mut plan.working.pair, MODEL);
+    plan.started(1);
 }
 
 #[test]

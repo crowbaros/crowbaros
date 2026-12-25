@@ -666,7 +666,7 @@ impl Service {
             {
                 None
             }
-            _ => return Err(refused(DelegateStatus::ProjectUnavailable.label())),
+            _ => return Err(refused("Check the project folders in Lever Settings.")),
         };
         Ok(CatalogDirectory {
             cwd: Some(cwd),

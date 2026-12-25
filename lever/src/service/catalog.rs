@@ -10,8 +10,8 @@ mod selection;
 mod starts;
 
 pub(super) use launch::{LaunchChoice, LaunchSelection};
-pub(super) use probes::ProbeAnswer;
 use probes::{Probe, Reader};
+pub(super) use probes::{ProbeAnswer, UnreadOffer};
 pub(super) use search::Search;
 pub(super) use selection::CatalogChoice;
 pub(super) use starts::{FirstChoices, StartRequest};
@@ -1007,12 +1007,56 @@ impl Service {
     /// probe process if need be: its Models, its modes, and the commands that
     /// follow.
     pub(super) fn read_what_the_harness_offers(&mut self, instance_id: &str, dir: String, log: &mut Log) {
-        let probe_key = HarnessKey::Probe(instance_id.to_string());
-        if self.ensure_harness(probe_key.clone(), instance_id, log).is_err() {
+        let offer = UnreadOffer {
+            instance: instance_id.to_owned(),
+            target: Probe::models(dir),
+            folders: None,
+        };
+        self.read_offer(offer, log);
+    }
+
+    pub(super) fn read_offer(&mut self, offer: UnreadOffer, log: &mut Log) {
+        let UnreadOffer {
+            instance,
+            target,
+            folders,
+        } = offer;
+        let probe_key = HarnessKey::Probe(instance.clone());
+        if self.ensure_harness(probe_key.clone(), &instance, log).is_err() {
             return;
         }
         self.clear_idle_since(&probe_key);
-        self.request_probe(instance_id, Probe::models(dir), None, Reader::Background(None));
+        self.request_probe(&instance, target, folders.as_deref(), Reader::Background(None));
+    }
+
+    pub(super) fn unread_offer(
+        &self,
+        instance_id: &str,
+        directory: CatalogDirectory<'_>,
+        model: &str,
+    ) -> Option<UnreadOffer> {
+        let instance = self.instance_config(instance_id)?;
+        let answers = match self.instance_status(instance).state.for_work(instance.kind) {
+            InstanceState::SignedIn | InstanceState::Ready => true,
+            InstanceState::NotSignedIn => factory::describe(instance.kind).live_models_imply_signin,
+            _ => false,
+        };
+        let dir = self.models_dir(instance_id, directory.cwd);
+        let target = match self.matching_model_catalog(instance_id, &dir, directory.folders) {
+            None => Probe::models(dir),
+            Some(catalog)
+                if catalog.models.iter().any(|offered| offered.id == model)
+                    && self.effort_levels(instance_id, &dir, model).is_none() =>
+            {
+                Probe::efforts(&EffortTarget::new(dir, model))
+            }
+            Some(_) => return None,
+        };
+        answers.then(|| UnreadOffer {
+            instance: instance_id.to_owned(),
+            target,
+            folders: directory.folders.map(<[_]>::to_vec),
+        })
     }
 
     pub(super) fn handle_commands(
@@ -2276,12 +2320,12 @@ impl Service {
     }
 
     pub(super) fn reading_models(&self, instance_id: &str, cwd: &str) -> bool {
-        let reads = Probe::models(self.models_dir(instance_id, Some(cwd)));
+        let dir = self.models_dir(instance_id, Some(cwd));
         self.models_refresh_pending(instance_id)
             || self
                 .catalog
                 .instance(instance_id)
-                .is_some_and(|c| c.probe(&reads).is_some())
+                .is_some_and(|c| c.probes.iter().any(|probe| probe.target.dir == dir))
     }
 
     /// Stops an instance's idle probe harness and reads what the instance
