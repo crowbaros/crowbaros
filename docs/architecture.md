@@ -3787,3 +3787,7 @@ own commands no longer use before `main` saves a cache.
 [`Harness releases`](../.github/workflows/harnesses.yml) runs every day, apart
 from CI. It tests Lever on the latest release of each harness and reports what
 fails [on an issue](development/lever-harness-releases.md).
+
+[`Void apps`](../.github/workflows/void-apps.yml) runs every week, apart from
+CI. It collects the [names and icons of Void's apps](development/void-apps.md)
+from their packages and publishes them as one archive.

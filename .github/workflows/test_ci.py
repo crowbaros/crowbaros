@@ -998,6 +998,14 @@ class Changes(unittest.TestCase):
             self.assertEqual(needs['lab_scripts'], 'true')
             self.assertEqual(needs['boot'], 'true')
 
+    def test_the_void_apps_job_is_checked_without_building_anything(self):
+        for name in ('void_apps.py', 'test_void_apps.py', 'void-apps.yml'):
+            with self.subTest(name=name):
+                before = self.git('rev-parse', 'HEAD')
+                needs = self.needs(base=before, head=self.commit({f'.github/workflows/{name}': 'changed'}))
+                self.assertEqual((needs['lab_scripts'], needs['boot'], needs['compositor']), ('true', 'false', 'false'))
+                self.assertEqual((needs['rust_packages'], needs['interface_packages']), ('', ''))
+
     def test_guardrail_config_and_manifest_changes_trigger_expected_jobs(self):
         for path in ('rustfmt.toml', 'clippy.toml'):
             with self.subTest(path=path):
