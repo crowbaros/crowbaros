@@ -606,6 +606,21 @@ Fulcrum draws the ask card itself, on the CPU, from root-owned system fonts. Its
 
 **The Trusted Rule.** Only the canvas tone guides the choice among Fulcrum’s system palettes. Themes supply no ask colors, fonts or artwork. No app may use the amber mark, its keyhole or the card’s layout.
 
+### The identity check
+
+Fulcrum also draws the card that asks for the person's password when an app such as 1Password wants to know that it is them. It uses the ask's palettes, type, shadow and scrim, and must never pass for an ask, since the two are answered in different ways.
+
+| An ask | An identity check |
+| --- | --- |
+| The amber line and the keyhole | Neither. A plain 1px edge all round, and a 36px round person mark at the title's left |
+| Yes, with Ctrl+Alt+Enter, and never a password | A password field, **Continue** on Enter and **Cancel** on Esc |
+| A green or an amber Yes | Continue in the title's color on the card's, with no green and no amber |
+
+- **Words.** The title is always "1Password wants to check that it's you", with the app's name. The sentence under it is fixed for each thing the app asks for, and says that nothing changes on the machine. The app's own words stand in a well under "1Password says", as the ask shows a caller's words: escaped, on no line of their own making, and cut at 160 characters.
+- **The field.** Its label is above it: "Your CrowbarOS password". A 2px ring in the title's color says that it has the keyboard. It shows one 8px dot for each character, 22 at most. A line kept free below it says "Wrong password. Try again.", "Caps Lock is on." or "Checking…", so nothing moves. What went wrong is red, #FF8A80 on dark and #B3261E on light, and always in words.
+- **Continue** is a quiet wash until something is typed.
+- **Size.** 520 wide, on the display with the pointer. It never scrolls. Where it has too little height it takes the narrow ask's spacing, then leaves out the app's own words, then the sentence. The title, the field and both buttons always show.
+
 ## Do's and Don'ts
 
 ### Do:

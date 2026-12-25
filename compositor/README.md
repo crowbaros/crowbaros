@@ -947,8 +947,31 @@ the ask down and gives that reason. A window's title in the ask is cut to 80 cha
 Where `--unlock-socket` is given, the unlock authority has a socket of its
 own, which takes `--unlock-uid` alone. It speaks the same framing and the
 same version, and is served by the same code. The authority may send `lock`
-and `unlock`, with no other field, and nothing else, and it is sent no
-events. Base's `crowbar-unlock` is its one peer.
+and `unlock`, with no other field, and the three requests of an
+[identity check](#identity-checks), and nothing else. It is sent no events.
+Every message is in
+[`tests/fixtures/unlock-authority/`](tests/fixtures/unlock-authority/README.md).
+Base's `crowbar-unlock` is its one peer.
+
+### Identity checks
+
+An app such as 1Password can ask the system whether the person is at the
+machine. The unlock authority sends `check`, and Fulcrum asks for the person's
+password on [a card of its own](../DESIGN.md#the-identity-check). It is no
+ask, and no ask can pass for it:
+
+- Only the password answers it, typed on the person's own keyboard. YOLO mode,
+  a root allowance and `Ctrl+Alt+Enter` do nothing. `Enter` or **Continue** sends
+  what was typed to the authority, which checks it. `Escape` or **Cancel** ends it.
+- The password goes to the authority's connection and nowhere else. It is kept in one
+  buffer that never moves and is zeroed once it is sent, erased or let go of. The
+  log says that a check was opened and how it ended.
+- It takes the keyboard and the pointer as the person's ask does, dims every
+  display, and is left out of the same captures.
+- It never shows on a locked desktop. A lock ends the one that shows.
+- An ask goes in front of it, the person's or a thread's. What was typed is
+  gone when it shows again.
+- One shows at a time. It goes when the authority's connection does.
 
 ### The root helper's ask socket
 
@@ -1505,7 +1528,7 @@ alike.
 | `src/minimize.rs` | Minimizing and restoring windows, parent/child families, output refit on restore, and hidden-prompt auto-restore |
 | `src/grabs.rs` | Moving and resizing windows with the pointer |
 | `src/control/`, `src/frames.rs`, `src/json.rs` | The shell's control channel and the unlock authority's socket (`mod.rs` for the two sockets and what the shell is told, `requests.rs` for each request and its reply, `shares.rs` for the requests that grant, bind, revoke, and list shares), the framing of both channels, and the flat JSON a request is |
-| `src/ask/`, `src/text.rs` | Fulcrum's asks: `socket.rs` (the root helper's ask socket), `render.rs` (self-rendered ask cards), `look.rs` (system palettes and type), `input.rs` (the confirm chord, the buttons, and scrolling), `lifecycle.rs` (which ask shows, the 500 ms dwell, and what resets it), `authority.rs` (YOLO mode and a thread's root allowance, each through an ask of Fulcrum's own, and YOLO mode's record, its keeper on the ask socket, and its deadline), and `cosmic-text` shaping from root-owned system fonts |
+| `src/ask/`, `src/text.rs` | Fulcrum's asks and its identity check (`identity_check.rs`, `render/identity_check.rs`): `socket.rs` (the root helper's ask socket), `render.rs` (self-rendered ask cards), `look.rs` (system palettes and type), `input.rs` (the confirm chord, the buttons, and scrolling), `lifecycle.rs` (which ask shows, the 500 ms dwell, and what resets it), `authority.rs` (YOLO mode and a thread's root allowance, each through an ask of Fulcrum's own, and YOLO mode's record, its keeper on the ask socket, and its deadline), and `cosmic-text` shaping from root-owned system fonts |
 | `src/data_device.rs` | Data sources and offers, and the clipboard the shell and the apps share |
 | `src/selection.rs` | The clipboard and the primary selection on the wire: offering a source to a client, sending it, and cancelling it |
 | `src/clipboard.rs` | The clipboard history, kept for the shell alone |

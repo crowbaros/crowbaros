@@ -1,6 +1,8 @@
 # The unlock authority's channel's contract
 
-Where an unlock authority listens, only its word unlocks the desktop.
+Where an unlock authority listens, only its word unlocks the desktop. It
+also has Fulcrum ask who the person is, for an
+[identity check](../../../README.md#identity-checks).
 The unlock helper, `crowbar-unlock`, connects to the socket `--unlock-socket`
 names, both ends state the version ([`frames/`](../frames/README.md)), and
 then each message is one frame. These files are every message of that
@@ -13,14 +15,25 @@ Each file is one JSON document, named `<op>.<direction>.json`.
 | --- | --- | --- |
 | `lock` | [`lock.request.json`](lock.request.json) | [`lock.reply.json`](lock.reply.json) |
 | `unlock` | [`unlock.request.json`](unlock.request.json) | [`unlock.reply.json`](unlock.reply.json) |
+| `check` | [`check.request.json`](check.request.json) | [`check.password.reply.json`](check.password.reply.json) or [`check.cancelled.reply.json`](check.cancelled.reply.json) |
+| `check_again` | [`check-again.request.json`](check-again.request.json) | As `check` |
+| `check_passed` | [`check-passed.request.json`](check-passed.request.json) | [`check-passed.reply.json`](check-passed.reply.json) |
 
-A request names its op and nothing else. `lock` is answered once every
-display shows the desktop locked. The authority is sent no events.
+A request but `check` names its op and nothing else. `lock` is answered once
+every display shows the desktop locked. The authority is sent no events.
+
+`check` shows the card: `app` is the app's name, `sentence` what a yes
+allows, and `says`, which may be left out, the app's own words. Its reply
+waits for the person and holds the password they typed. Then the authority
+sends `check_passed`, which takes the card down, or `check_again`, which says
+that the password was wrong and waits for another. Closing the connection
+takes the card down.
 
 [`error.reply.json`](error.reply.json) is what Fulcrum answers to a request
 it refuses: here, a `snapshot`, which is the shell's to ask and not the
-authority's. The unlock helper sends nothing that draws a refusal. It reads
-`reply`, and gives `message` as its own error. The text is Fulcrum's to word.
+authority's. The unlock helper reads `reply`, and gives `message` as its own
+error. A `check` is refused so while the desktop is locked, and so is one that
+the lock ends. The text is Fulcrum's to word.
 
 ## The tests that read them
 
@@ -29,8 +42,9 @@ test compares parsed JSON, so the spacing here means nothing.
 
 | End | Where | What its test holds |
 | --- | --- | --- |
-| Fulcrum | `fulcrum_takes_and_answers_every_message_of_the_unlock_authoritys_channel`, in [`tests/suite/contract_unlock.rs`](../../suite/contract_unlock.rs) | Each request is taken and locks or unlocks the desktop, and each reply is what Fulcrum sends |
-| The unlock helper | `the_helper_sends_and_reads_the_messages_of_fulcrums_unlock_authority_contract`, in [`base/helpers/src/unlock.rs`](../../../../base/helpers/src/unlock.rs) | `tell_compositor` sends each request, reads `ok` as done, and gives a refusal's `message` as its own error |
+| Fulcrum | `fulcrum_takes_and_answers_every_message_of_the_unlock_authoritys_channel`, in [`tests/suite/contract_unlock.rs`](../../suite/contract_unlock.rs) | Each request is taken and locks or unlocks the desktop or shows the card, and each reply is what Fulcrum sends |
+| The unlock helper | `the_helper_sends_and_reads_the_messages_of_fulcrums_unlock_authority_contract`, in [`base/helpers/src/unlock.rs`](../../../../base/helpers/src/unlock.rs) | `tell_compositor` sends `lock` and `unlock`, reads `ok` as done, and gives a refusal's `message` as its own error |
+| The unlock helper | `the_helper_sends_and_reads_the_checks_messages_of_fulcrums_contract`, in [`base/helpers/src/identity_check.rs`](../../../../base/helpers/src/identity_check.rs) | A check sends each `check` request and passes or ends on the reply |
 
 An op renamed at one end fails that end's test. Renamed here to match, it
 fails the test at the other end. Each test also fails when a file is here

@@ -1,7 +1,7 @@
 # Architecture
 
 CrowbarOS is a set of separate programs on Base that talk over Unix sockets.
-Each runs as one of four accounts, and every listener checks which account
+Each runs as one of five accounts, and every listener checks which account
 is at the other end.
 The shape, in the terms the rest of this guide uses:
 
@@ -61,6 +61,7 @@ in `PROGRAMS`.
 | The Agent's terminal client, `crowbar-agent` | The person at a terminal | The person's account |
 | The root helper, `crowbar-root-helper` | runit (`root-helper-run`) | root |
 | The unlock helper, `crowbar-unlock` | runit (`unlock-run`), and zzz's suspend hook to lock | root |
+| The identity service, `crowbar-identity` | runit (`identity-run`) | `crowbar-identity` |
 | `crowbar-ctrl-alt-del` | runit (`ctrl-alt-del-run`) | root |
 | PipeWire | runit (`pipewire-run`) | The person's account |
 | chrony, `chronyd` | runit, with Void's own service and its default pool | root, then its own account, `chrony` |
@@ -87,6 +88,7 @@ flowchart TD
     lever["Lever"]
     roothelper["Root helper"]
     unlock["Unlock helper"]
+    identity["Identity service"]
     cad["crowbar-ctrl-alt-del"]
     bus["Session bus"]
     apps["Apps"]
@@ -103,6 +105,7 @@ flowchart TD
     runit --> lever
     runit --> roothelper
     runit --> unlock
+    runit --> identity
     runit --> cad
     launcher --> bus
     launcher --> apps
@@ -513,6 +516,7 @@ flowchart LR
     notify["Notification service"]
     roothelper["Root helper"]
     unlock["Unlock helper"]
+    identity["Identity service"]
     cad["crowbar-ctrl-alt-del"]
 
     shell -->|"Wayland and control channel"| fulcrum
@@ -521,7 +525,8 @@ flowchart LR
     lever -->|"Agent's Wayland wire"| fulcrum
     crowbar -->|"actions socket"| fulcrum
     roothelper -->|"ask"| fulcrum
-    unlock -->|"lock and unlock"| fulcrum
+    unlock -->|"lock, unlock and identity checks"| fulcrum
+    identity -->|"identity checks"| unlock
     fulcrum -->|"reboot shortcut"| cad
     shell -->|"password"| unlock
     shell -->|"launch and settings"| launcher
@@ -551,9 +556,11 @@ on Base. `<uid>` is the person's user ID.
 | `/run/crowbar-trusted/recorder/wayland` | Fulcrum, for the person's account, one connection at a time, in a folder open to the recorder's group alone. It refuses a process in Lever's control group | The recorder | Wayland with the capture globals and `crowbar_recorder_source_manager_v1`: `fulcrum-wire`. `policy.rs` lists what it is offered |
 | `/run/crowbar-apps/actions` | Fulcrum, for the person's account. It holds a caller in Lever's control group to a thread's rules | The `crowbar` command, Transfer, Viewer, Studio Settings and Lever Settings through `crowbar_actions::windows` | `crowbar_windows_v1`: `fulcrum-wire` |
 | `/run/crowbar-trusted/root-helper/compositor` | Fulcrum, for root alone | The root helper | The ask channel: `crowbar_ipc::root_helper` on the helper's side, held by the fixtures [`root-helper-ask/`](../compositor/tests/fixtures/root-helper-ask/README.md) |
-| `/run/crowbar-trusted/unlock/compositor` | Fulcrum, for root alone | The unlock helper | `lock` and `unlock`, held by the fixtures [`unlock-authority/`](../compositor/tests/fixtures/unlock-authority/README.md) |
+| `/run/crowbar-trusted/unlock/compositor` | Fulcrum, for root alone | The unlock helper | `lock`, `unlock` and an identity check, held by the fixtures [`unlock-authority/`](../compositor/tests/fixtures/unlock-authority/README.md) |
 | `/run/crowbar-ctrl-alt-del/socket` | `crowbar-ctrl-alt-del`, for Fulcrum's account | Fulcrum | One line, held by the fixture [`ctrl-alt-del/`](../compositor/tests/fixtures/ctrl-alt-del/README.md) |
 | `/run/crowbar-unlock/socket` | The unlock helper, for the shell's account | The shell's lock screen | `crowbar_ipc::unlock`, with its messages in [`libs/crowbar-ipc/fixtures/unlock/`](../libs/crowbar-ipc/fixtures/unlock/README.md) |
+| `/run/crowbar-identity/socket` | The unlock helper, for the identity service's account | The identity service | `crowbar_ipc::identity_check` |
+| The system bus, as `org.freedesktop.PolicyKit1` | The identity service, for a program of the person's that asks about itself | An app whose check Base knows, such as 1Password | polkit's `EnumerateActions` and `CheckAuthorization`, for the actions in `crowbar_ipc::identity_check` |
 | `/run/crowbar-root-helper/socket` | The root helper, for the person's account | `crowbar-actions`, in an app, the launcher service, the zone suggestions, or the `crowbar` command, and Lever | `crowbar_ipc::root_helper` |
 | `/run/crowbar-launch/socket` | The launcher service, for the shell's account | The shell | `crowbar_protocol::launcher` |
 | `/run/user/<uid>/crowbar-launcher/socket` | The launcher service, for the person's account | `crowbar-actions` for apps and theme trials, `crowbar-ui` for trial palettes, and Lever Settings | `crowbar_protocol::launcher` |
@@ -651,7 +658,7 @@ the version stated first. On Lever's sockets alone, a message longer than
 message. `crowbar_ipc::frames` holds the framing for the root
 workspace, and Fulcrum holds its own in
 [`compositor/src/frames.rs`](../compositor/src/frames.rs). The launcher's
-sockets and the unlock helper's take an initial JSON line
+sockets and the unlock helper's two take an initial JSON line
 (`crowbar_ipc::line`). The shell's [appearance subscription](../base/launcher/README.md#what-it-serves-the-shell)
 and native apps' [palette subscriptions](../base/launcher/README.md#desktop-previews)
 receive bounded streams of JSON lines. The shell reports lock changes on
@@ -692,9 +699,9 @@ that takes no other program's word for who is asking.
 
 ### Who a program is
 
-- **Four accounts.** Fulcrum runs as `crowbar-compositor`, the shell as
-  `crowbar-shell`, and the root helper, the unlock helper, and
-  `crowbar-ctrl-alt-del` as root. Everything else runs as the person's
+- **Five accounts.** Fulcrum runs as `crowbar-compositor`, the shell as
+  `crowbar-shell`, the identity service as `crowbar-identity`, and the root
+  helper, the unlock helper, and `crowbar-ctrl-alt-del` as root. Everything else runs as the person's
   account: the launcher service, every app, Lever, every harness, and the
   `crowbar` command ([Base's accounts](../base/README.md#the-desktops-accounts)).
 - **Local sockets use the kernel's account identity.** Each Unix listener reads its peer's
@@ -1168,6 +1175,28 @@ outside service where the machine is, with nobody asking it to.
 - **Nothing of the person's is taken or used while the desktop is locked.**
   A thread goes on working in its own windows.
 
+### An identity check
+
+An app such as 1Password asks the system whether the person is at the machine
+before it unlocks. That is no act as root, so it is [no
+ask](../compositor/README.md#identity-checks), and it is no way round one.
+
+- **Fulcrum draws the card and takes the password**, and gives it to the unlock
+  helper alone. No app, no part of the shell and not the identity service ever has
+  it. Nothing but the password answers: neither YOLO mode, nor a root allowance, nor
+  the confirm chord. It never shows while the desktop is locked.
+- **The identity service holds polkit's name and grants nothing.** It answers for the
+  actions in `crowbar_ipc::identity_check` alone and refuses every other. It
+  runs as an account of its own, and only that account may hold the name.
+  Base has no polkit, no session tracker and no setuid file for this. The cost:
+  an app that uses more of polkit than its two calls does not work.
+- **The unlock helper decides.** It speaks no D-Bus. It reads for itself which program
+  the asking process runs, which has to be the action's own, installed where only
+  root can write. A yes unlocks nothing and does not reach the root helper.
+- **It proves who is at the machine and not who asked.** Any program of the person's
+  can start the real app and have it ask
+  ([what is not separated](#what-is-not-separated)).
+
 ### Art on the idle desktop
 
 [Base](../base/README.md#murmuration-idle-art) bundles a pinned
@@ -1598,7 +1627,7 @@ CrowbarOS organizes its Rust crates into two Cargo workspaces:
 | **UI toolkit** | `crowbar-ui` | `crowbar-theme`, `crowbar-spelling`, Foundation crates, `gpui-pre` / `gpui-component` | `crowbar-actions`, `apps/*`, `base/*`, `lever/*`, `compositor/*` |
 | **Apps** | `apps/*` (11 workspace crates) | `libs/*` except the `crowbar` command and `crowbar-transfer`, GPUI crates | Other `apps/*`, `base/*`, `lever/*`, `compositor/*` |
 | **Command** | `crowbar-cli`, the `crowbar` command (`libs/crowbar-actions/cli`) | Foundation and Domain crates except `crowbar-transfer`. It hands `crowbar-vendor-apps`'s engine to `crowbar-actions`'s dispatch. Its tests alone use `fulcrum-wire`, to stand in for Fulcrum | `crowbar-ui`, GPUI/UI crates, `apps/*`, `base/*`, `lever/*`, `compositor/*`; no crate may depend on it |
-| **Base** | `crowbar-helpers`, `crowbar-launcher`, `crowbar-notify`, `crowbar-portal`, `crowbar-recorder`, `crowbar-transfer-service`, `crowbar-vendor-updates`, `crowbar-zone-suggestions`, and the library `crowbar-person` | Foundation crates. Only `crowbar-transfer-service` may link `crowbar-transfer`, the LocalSend engine. `crowbar-recorder` may also use `fulcrum-wire`, to capture. `crowbar-helpers` and `crowbar-launcher` may also use `crowbar-person`, the one library in Base, which holds the person's account and the environment their programs start with, and itself takes Foundation crates only. `crowbar-launcher`, `crowbar-notify`, and `crowbar-portal` may also use `crowbar-theme`, and `crowbar-launcher` uses `crowbar-actions` for power, spelling, time format, desktop entries, how many updates are ready, Transfer discovery and applying a theme. `crowbar-vendor-updates` uses `crowbar-actions` for the check's answer and for what is ready, and starts the `crowbar` command for the check instead of linking `crowbar-vendor-apps`. `crowbar-zone-suggestions` uses `crowbar-actions` for its setting, the lookup, the time format and `time-zone set` | `crowbar-ui`, GPUI/UI crates, `apps/*`, other `base/*` but for `crowbar-person`, `lever/*`, `compositor/*`; `crowbar-helpers`, which holds the root helper, and `crowbar-person` also take no Domain crate and never `crowbar-protocol`; nothing outside `crowbar-helpers` and `crowbar-launcher` may depend on `crowbar-person` |
+| **Base** | `crowbar-helpers`, `crowbar-identity`, `crowbar-launcher`, `crowbar-notify`, `crowbar-portal`, `crowbar-recorder`, `crowbar-transfer-service`, `crowbar-vendor-updates`, `crowbar-zone-suggestions`, and the library `crowbar-person` | Foundation crates. Only `crowbar-transfer-service` may link `crowbar-transfer`, the LocalSend engine. `crowbar-recorder` may also use `fulcrum-wire`, to capture. `crowbar-helpers`, `crowbar-identity` and `crowbar-launcher` may also use `crowbar-person`, the one library in Base, which holds the person's account and the environment their programs start with, and itself takes Foundation crates only. `crowbar-launcher`, `crowbar-notify`, and `crowbar-portal` may also use `crowbar-theme`, and `crowbar-launcher` uses `crowbar-actions` for power, spelling, time format, desktop entries, how many updates are ready, Transfer discovery and applying a theme. `crowbar-vendor-updates` uses `crowbar-actions` for the check's answer and for what is ready, and starts the `crowbar` command for the check instead of linking `crowbar-vendor-apps`. `crowbar-zone-suggestions` uses `crowbar-actions` for its setting, the lookup, the time format and `time-zone set` | `crowbar-ui`, GPUI/UI crates, `apps/*`, other `base/*` but for `crowbar-person`, `lever/*`, `compositor/*`; `crowbar-helpers`, which holds the root helper, and `crowbar-person` also take no Domain crate and never `crowbar-protocol`; nothing outside `crowbar-helpers`, `crowbar-identity` and `crowbar-launcher` may depend on `crowbar-person` |
 | **Lever** | `crowbar-lever`, `crowbar-agent` | Foundation crates; `crowbar-lever` also uses `fulcrum-wire`. `crowbar-lever`'s tests alone use `crowbar-agent`'s library, to build the terminal client they start against Lever | `crowbar-actions` (it discovers actions dynamically via `crowbar describe`), `crowbar-theme`, `crowbar-ui`, GPUI/UI crates, `apps/*`, `base/*`, `crowbar-agent -> crowbar-lever`, `crowbar-lever -> crowbar-agent` outside tests, `crowbar-compositor`, `fulcrum-sys` |
 | **Tooling** | `xtask` | Standard library and workspace metadata parsers | No crate may depend on `xtask`, and Base never builds it |
 
@@ -3693,11 +3722,12 @@ its one reader of Rust source ([`xtask/src/source.rs`](../xtask/src/source.rs)).
   decodes Fulcrum's messages into `IncomingMessage`, `WireEvent`,
   `IncomingReply`, and their payload types, held to the `shell-control`
   fixtures, with hand-written readers where lenient decoding is required.
-  The seven other channel ends in `OTHER_ENDS` (Lever Settings' backend, the
+  The eight other channel ends in `OTHER_ENDS` (Lever Settings' backend, the
   shell's settings-bridge relay in
   [`apps/shell/src/control_server.rs`](../apps/shell/src/control_server.rs),
   its launcher client and notification link, the unlock helper in
-  [`base/helpers/src/unlock.rs`](../base/helpers/src/unlock.rs), the
+  [`base/helpers/src/unlock.rs`](../base/helpers/src/unlock.rs) and
+  [`identity_check.rs`](../base/helpers/src/identity_check.rs), the
   notification service's link, and `crowbar-agent`'s connection) are held to
   both. The relay reads each request with
   `crowbar_protocol::settings_bridge::Request::read`, which names what it
@@ -3762,7 +3792,7 @@ its one reader of Rust source ([`xtask/src/source.rs`](../xtask/src/source.rs)).
 | --- | --- | --- |
 | [`settings-bridge/`](../compositor/tests/fixtures/settings-bridge/README.md) | The nine display, input and power exchanges | `crowbar-actions`, `crowbar-protocol`, the shell |
 | [`root-helper-ask/`](../compositor/tests/fixtures/root-helper-ask/README.md) | Every message of the root helper's ask channel | `crowbar-helpers`, `crowbar-ipc` |
-| [`unlock-authority/`](../compositor/tests/fixtures/unlock-authority/README.md) | `lock`, `unlock`, and a refusal | `crowbar-helpers` |
+| [`unlock-authority/`](../compositor/tests/fixtures/unlock-authority/README.md) | `lock`, `unlock`, an identity check, and a refusal | `crowbar-helpers` |
 | [`shell-control/`](../compositor/tests/fixtures/shell-control/README.md) | The shell's control channel, including the shared `frame_capabilities` query | `crowbar-actions`, `crowbar-protocol`, `crowbar-theme`, the shell |
 | [`shell-layers/`](../compositor/tests/fixtures/shell-layers/README.md) | The names of the layers Fulcrum treats apart | The shell |
 | [`app-ids/`](../compositor/tests/fixtures/app-ids/README.md) | The two app IDs Fulcrum treats apart | The shell, Lever Settings |
