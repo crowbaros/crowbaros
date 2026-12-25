@@ -260,6 +260,14 @@ install_void_apps() {
     "$VOID_APPS/README" "$VOID_APPS/apps.json" "$VOID_APPS/SOURCES.tsv" "$VOID_APPS/icons" "$VOID_APPS/licenses"
 }
 
+list_base_apps() {
+  [ -n "$R" ] || { echo "base-apps lists what comes with an image: a running system has the person's apps too" >&2; exit 2; }
+  for folder in "$R/usr/local/share/applications" "$R/usr/share/applications"; do
+    [ ! -d "$folder" ] || find "$folder" -name '*.desktop' -printf '%P\n'
+  done | tr / - | LC_ALL=C sort -u > "$R/usr/share/crowbaros/base-apps"
+  chmod 644 "$R/usr/share/crowbaros/base-apps"
+}
+
 install_opencode() {
   install_bin 755 "$OPENCODE" "$R/usr/local/bin/opencode"
   install -D -m 644 "$OPENCODE_LICENSE" "$R/usr/share/licenses/opencode/LICENSE"
@@ -284,6 +292,7 @@ for mode in "$@"; do
     spelling) install_spelling ;;
     void-apps) install_void_apps ;;
     opencode) install_opencode ;;
+    base-apps) list_base_apps ;;
     *)
       echo "unknown install mode: $mode" >&2
       exit 2

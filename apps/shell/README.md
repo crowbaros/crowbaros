@@ -350,6 +350,11 @@ exercise the choices and verify which prompts reach the harness.
   removed** and Enter does nothing until you choose another or the app
   comes back. Commands, Settings pages, windows and threads stay in the
   launcher. On a short display the names stand beside smaller icons.
+  The last tile, **Get more apps**, opens Discover in Software. It goes
+  while you type.
+- **Remove…** in an app's actions, in the grid and the launcher, opens
+  Software on the question that removes the app. Apps that come with
+  CrowbarOS do not have it, and neither does an entry you made yourself.
 - Tap Super or press Super+Space for the launcher. **Waiting for you**
   opens Agent threads with pending requests or asks. **Recent** shows up
   to six choices, filling spare places with dock pins and built-in apps,
@@ -359,6 +364,13 @@ exercise the choices and verify which prompts reach the harness.
   skipped (`stset` finds Studio Settings) and words can be in any order.
   Highlighted letters show matches in the name. A keyword such as
   `snip` also finds Screenshot.
+- Type the name of an app in Software's catalog that is not installed, and
+  the last rows offer it: **Install Spotify**, with **Not installed** and what
+  the app is below. Enter opens its page in Software, where you decide. The
+  launcher installs nothing itself. Up to three such rows show, from two
+  letters on, and only for a match in an app's name or its search words. They
+  stay out of **Recent** and of the search history. Your own recipes and other
+  Void packages are found in Software alone.
 - While the Agent shows **Waiting** or **Working**, type
   `>agent activity` to see how many requests are waiting and how many
   other threads are working. Press Escape to leave the drawer as it is,
@@ -520,6 +532,10 @@ exercise the choices and verify which prompts reach the harness.
   apps are known by their exact IDs, so no other app's entry takes their
   icons by its name. While the launcher service does not answer, the list
   stays as it was last read.
+  The same reply names the catalog's apps that are not installed, with their
+  icons drawn, and the entries whose app Software can remove. The shell reads
+  no recipe and does not link the installer. It hands Software a link
+  (`crowbar_actions::software::links`) and Software does the rest.
 - Workspace and window focus requests go over the compositor's control
   channel, and the compositor tells the shell of each change to the windows
   and workspaces as it happens, so the bar shows it at once. The bar always

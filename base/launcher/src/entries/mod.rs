@@ -1,5 +1,5 @@
-//! The person's own launcher entries, and the icon every launcher entry names,
-//! for the shell.
+//! The person's own launcher entries, the icon every launcher entry names, and
+//! what Software can add or remove, for the shell.
 //!
 //! The shell runs as its own account and never reads the person's home, so the launcher service,
 //! which runs as the person, reads the entries in
@@ -10,6 +10,7 @@
 //! the time spent drawing, so it never holds the launcher service for long.
 
 mod icon_cache;
+mod offers;
 #[cfg(test)]
 mod tests;
 
@@ -19,14 +20,17 @@ use crate::sys::Account;
 use base64::Engine;
 use crowbar_actions::{
     apps::{self as actions_apps, IconFolders, draw_icon},
+    vendor_apps::recipe,
     watch::LauncherEntriesWatcher,
 };
-use crowbar_fs::open_regular_nonblock;
+use crowbar_fs::{PERSON_CONFIG_DIR, open_regular_nonblock};
 use crowbar_ipc::line::write_json_line;
 use crowbar_protocol::launcher::{
     Done, ICON_EDGE, LauncherEntries, MAX_ENTRIES_REPLY_BYTES, PersonEntry, Reply, WireIcon,
 };
 use icon_cache::{DRAW_BUDGET, LATE, Lookup};
+use offers::{BASE_APPS, Installed, offers, removable};
+use serde::Serialize;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
@@ -45,7 +49,7 @@ const MAX_ENTRIES: usize = 64;
 const MAX_ENTRY_READS: usize = 1024;
 /// The largest entry read, in bytes.
 const MAX_ENTRY_BYTES: u64 = actions_apps::MAX_DESKTOP_ENTRY_BYTES;
-/// The most icons one reply carries, the person's entries' first.
+/// The most icons of entries one reply carries, the person's entries' first.
 const MAX_ICONS: usize = 128;
 /// How many icon names one request looks up, at most. A name already known
 /// to be in none of the icon folders costs no lookup.
@@ -84,6 +88,8 @@ pub(super) struct Places {
     system_applications: Vec<PathBuf>,
     /// The folders the icons the entries name are in.
     icons: IconFolders,
+    recipes: recipe::Places,
+    base_apps: PathBuf,
     /// How long one reply waits for icons to be drawn, in all.
     draw_budget: Duration,
     /// How many icons are still drawing after the replies that asked for
@@ -117,6 +123,8 @@ impl Places {
             system_uid: 0,
             system_applications: vec!["/usr/local/share/applications".into(), "/usr/share/applications".into()],
             icons: IconFolders::for_person(person.dir.clone()),
+            recipes: recipe::Places::new(person.dir.join(PERSON_CONFIG_DIR).join("recipes")),
+            base_apps: BASE_APPS.into(),
             draw_budget: DRAW_BUDGET,
             late: &LATE,
             lstat,
@@ -136,9 +144,11 @@ impl Places {
 /// The reply to `launcher_entries`: the person's entries the launcher would
 /// list, each with its text and its full path; the IDs alone of those it
 /// would not, which still take the place of a system entry of the same ID;
-/// and the icons the listed entries and the system's name, by the `Icon=`
-/// value that names each. `omitted` counts the entries left out for the
-/// reply's bounds, and `deferred` the icons left to draw for a later reply.
+/// the icons the listed entries and the system's name, by the `Icon=` value
+/// that names each; the apps of the catalog that are not installed, with their
+/// icons; and the entries whose app Software can remove. `omitted` counts the
+/// entries left out for the reply's bounds, and `deferred` the icons left to
+/// draw for a later reply.
 pub(super) fn reply(places: &Places, path: &str) -> Value {
     match entries(places, path) {
         Ok(entries) => Reply::Accepted(entries).to_value(),
@@ -161,13 +171,14 @@ pub(super) fn watch(places: &Places, mut stream: UnixStream) {
 }
 
 fn entries(places: &Places, path: &str) -> Result<LauncherEntries, serde_json::Error> {
-    let mut budget = MAX_ENTRIES_REPLY_BYTES - 256;
+    let mut budget = Budget(MAX_ENTRIES_REPLY_BYTES - 256);
     let mut omitted = 0;
     let mut entries = Vec::new();
     let mut listed = 0;
     let mut reads = 0;
     let mut names = Vec::new();
     let mut actions = BTreeSet::new();
+    let mut installed = Installed::default();
     let locale = actions_apps::current_locale();
     for id in person_entry_names(places) {
         if reads == MAX_ENTRY_READS {
@@ -179,6 +190,9 @@ fn entries(places: &Places, path: &str) -> Result<LauncherEntries, serde_json::E
             continue;
         };
         let keys = desktop_keys(&text);
+        if keys.is_an_app(path, places) {
+            installed.add_persons(&id, &keys);
+        }
         let shown = keys.listed(path, places);
         if shown && listed == MAX_ENTRIES {
             omitted += 1;
@@ -191,12 +205,10 @@ fn entries(places: &Places, path: &str) -> Result<LauncherEntries, serde_json::E
         } else {
             PersonEntry::unlisted(id)
         };
-        let cost = serde_json::to_string(&entry)?.len() + 1;
-        if cost > budget {
+        if !budget.takes(&entry, 1)? {
             omitted += 1;
             continue;
         }
-        budget -= cost;
         if shown {
             listed += 1;
             names.extend(icon);
@@ -204,8 +216,20 @@ fn entries(places: &Places, path: &str) -> Result<LauncherEntries, serde_json::E
         }
         entries.push(entry);
     }
-    names.extend(system_icon_names(places, &mut actions));
+    names.extend(system_icon_names(places, path, &mut actions, &mut installed));
     names.extend(actions);
+    let mut offered = Vec::new();
+    for (offer, file) in offers(places, &installed) {
+        if budget.takes(&offer, 1)? {
+            offered.push((offer, file));
+        }
+    }
+    let mut can_go = Vec::new();
+    for id in removable(places, &installed) {
+        if budget.takes(&id, 1)? {
+            can_go.push(id);
+        }
+    }
     let mut lookup = Lookup::new(places, MAX_ICON_LOOKUPS);
     let mut icons = BTreeMap::new();
     let mut seen = BTreeSet::new();
@@ -216,24 +240,47 @@ fn entries(places: &Places, path: &str) -> Result<LauncherEntries, serde_json::E
         let Some(rgba) = lookup.icon(&name) else {
             continue;
         };
-        let icon = WireIcon {
-            width: ICON_EDGE as usize,
-            height: ICON_EDGE as usize,
-            rgba: base64::engine::general_purpose::STANDARD.encode(rgba),
-        };
-        let cost = serde_json::to_string(&icon)?.len() + name.len() * 6 + 4;
-        if cost > budget {
-            continue;
+        let icon = wire_icon(&rgba);
+        if budget.takes(&icon, name.len() * 6 + 4)? {
+            icons.insert(name, icon);
         }
-        budget -= cost;
-        icons.insert(name, icon);
+    }
+    let mut offers = Vec::new();
+    for (offer, file) in offered {
+        if let Some(rgba) = file.and_then(|file| lookup.file(&file)) {
+            let icon = wire_icon(&rgba);
+            if budget.takes(&icon, offer.icon.len() * 6 + 4)? {
+                icons.insert(offer.icon.clone(), icon);
+            }
+        }
+        offers.push(offer);
     }
     Ok(LauncherEntries {
         entries,
         icons,
+        offers,
+        removable: can_go,
         omitted,
         deferred: lookup.deferred,
     })
+}
+
+fn wire_icon(rgba: &[u8]) -> WireIcon {
+    WireIcon {
+        width: ICON_EDGE as usize,
+        height: ICON_EDGE as usize,
+        rgba: base64::engine::general_purpose::STANDARD.encode(rgba),
+    }
+}
+
+struct Budget(usize);
+
+impl Budget {
+    fn takes(&mut self, value: &impl Serialize, more: usize) -> Result<bool, serde_json::Error> {
+        let left = self.0.checked_sub(serde_json::to_string(value)?.len() + more);
+        self.0 = left.unwrap_or(self.0);
+        Ok(left.is_some())
+    }
 }
 
 /// What the launcher needs of an entry's `[Desktop Entry]` group.
@@ -250,16 +297,21 @@ struct Keys<'a> {
 }
 
 impl Keys<'_> {
-    /// Whether the launcher would list the entry: an application, neither
-    /// hidden nor kept from display, with a name and a way to start it, and
-    /// its `TryExec` program on the person's `PATH`.
-    fn listed(&self, path: &str, places: &Places) -> bool {
+    /// Whether the entry is of an app that is there: an application that is
+    /// not hidden, with a name and a way to start it, and its `TryExec`
+    /// program on the person's `PATH`.
+    fn is_an_app(&self, path: &str, places: &Places) -> bool {
         self.kind == Some("Application")
             && !self.hidden
-            && !self.no_display
             && self.name.is_some()
             && (self.exec.is_some() || self.dbus_activatable)
             && self.try_exec.is_none_or(|program| executable(program, path, places))
+    }
+
+    /// Whether the launcher would list the entry: one of an app that is
+    /// there, not kept from display.
+    fn listed(&self, path: &str, places: &Places) -> bool {
+        !self.no_display && self.is_an_app(path, places)
     }
 }
 
@@ -348,8 +400,14 @@ fn person_entry(places: &Places, name: &str) -> Option<String> {
 
 /// The `Icon=` values the system's entries name, sorted, from the folders and
 /// one level of folders beneath them, but for entries that are hidden or kept
-/// from display. At most `MAX_ENTRY_READS` entries are read.
-fn system_icon_names(places: &Places, actions: &mut BTreeSet<String>) -> BTreeSet<String> {
+/// from display, and their apps in `installed`. At most `MAX_ENTRY_READS`
+/// entries are read.
+fn system_icon_names(
+    places: &Places,
+    path: &str,
+    actions: &mut BTreeSet<String>,
+    installed: &mut Installed,
+) -> BTreeSet<String> {
     let mut names = BTreeSet::new();
     let mut files = Vec::new();
     let locale = actions_apps::current_locale();
@@ -360,23 +418,24 @@ fn system_icon_names(places: &Places, actions: &mut BTreeSet<String>) -> BTreeSe
                 continue;
             };
             for entry in listing.take(MAX_LISTED).flatten() {
-                let path = entry.path();
+                let file = entry.path();
                 match entry.file_type() {
-                    Ok(kind) if kind.is_dir() && depth == 0 => queue.push((path, 1)),
+                    Ok(kind) if kind.is_dir() && depth == 0 => queue.push((file, 1)),
                     // Root's own folder: an entry may be a link to another of root's files.
                     Ok(kind)
-                        if (kind.is_file() || kind.is_symlink() && path.is_file())
-                            && path.extension().is_some_and(|e| e == "desktop") =>
+                        if (kind.is_file() || kind.is_symlink() && file.is_file())
+                            && file.extension().is_some_and(|e| e == "desktop") =>
                     {
-                        files.push(path);
+                        let id = file.strip_prefix(folder).unwrap_or(&file).to_string_lossy();
+                        files.push((id.replace('/', "-"), file));
                     }
                     _ => {}
                 }
             }
         }
     }
-    for path in files.into_iter().take(MAX_ENTRY_READS) {
-        let Ok((file, _)) = open_regular_nonblock(&path, None) else {
+    for (id, file) in files.into_iter().take(MAX_ENTRY_READS) {
+        let Ok((file, _)) = open_regular_nonblock(&file, None) else {
             continue;
         };
         let Ok(data) = read_owned(file, places.owners(), Owner::System, MAX_ENTRY_BYTES) else {
@@ -389,6 +448,9 @@ fn system_icon_names(places: &Places, actions: &mut BTreeSet<String>) -> BTreeSe
         if !keys.hidden && !keys.no_display {
             names.extend(keys.icon.map(str::to_owned));
             actions.extend(actions_apps::action_icons(text, &locale));
+        }
+        if keys.is_an_app(path, places) {
+            installed.add_systems(id, &keys);
         }
     }
     names

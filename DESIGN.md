@@ -258,6 +258,15 @@ setup. Keep Ctrl+Enter for sending and Shift+Ctrl+Enter for a draft.
 **Ask Agent about…** names the selected item in an unsent draft.
 Sharing its contents requires an explicit choice.
 
+Offer an app of the catalog that is not installed last, under everything
+that is there, and at most three of them. Title the row **Install Spotify**
+and begin its second line with **Not installed**. Enter opens the app's page
+in Software and never installs anything. Give the row the app's own icon, on
+a light plate where a dark theme would hide it, and the symbol for a website
+or an app where it has none. Two letters of its name or of its search words
+bring it up, never its description. Leave it out of Home. When a word of its
+name matches, **Ask Agent** does not come before it.
+
 Use palette swatches for installed themes, a quiet **Theme** label
 and separate **Active** and **Favorite** cues. Enter or Tab on
 **Themes →** filters the list to installed themes. There, the design
@@ -322,6 +331,14 @@ arrows move by tile and by row, with or without text in the field. Tab,
 Shift+F10, Menu and right-click open the launcher's actions for an app in
 the same panel. Escape clears the text, then closes. Do not list commands,
 Settings pages, windows or threads here.
+
+End the grid with **Get more apps**, a plus drawn as a CrowbarOS app's symbol
+is, which opens Discover in Software. It is not counted as an app and goes
+while there is text in the field.
+
+An app's actions end their dock choice with **Remove…** where Software can
+remove the app. It opens the question in Software and removes nothing itself.
+An app that comes with CrowbarOS has none.
 
 Sort names by their letters without accents, so É stands among the E's.
 When apps are installed or removed, keep the selection on its app. When

@@ -556,8 +556,8 @@ The `fonts` number of `watch_appearance` changes when a font file comes,
 changes or goes in the person's or the system's font folders, and the shell
 then asks again for the fonts it shows.
 
-`launcher_entries` gives the shell the person's launcher entries and the
-icons launcher entries name.
+`launcher_entries` gives the shell the person's launcher entries, the icons
+launcher entries name, and [what Software can add or remove](#what-software-can-add-or-remove).
 It takes no argument, and keeps the shell-only peer check. The launcher
 service reads `~/.local/share/applications` through directory descriptors,
 following no symlink, and reads each `.desktop` file there that is a regular
@@ -625,12 +625,45 @@ entries and the folders beneath them, and every folder an icon's name is looked 
 ([`LauncherEntriesWatcher`](../../libs/crowbar-actions/src/watch/entries.rs)),
 whether or not they are there yet. The folders inside an icon pack are left out:
 the shell reads the entries again when the person chooses another pack, and
-when a pack comes or goes. It sends `{"ok":true}` once the watch is
+when a pack comes or goes. The recipes, and the installs of apps with no
+entry, are not followed either: the shell reads the entries again each time
+the launcher opens. It sends `{"ok":true}` once the watch is
 in place and one more after each burst of changes, an icon that comes after
 its entry included. The line says nothing of what changed. The watch has its
 own slot and sleeps while nothing changes. The shell reconnects with
 increasing delays after a lost connection, and reads the entries again when
 the watch is back in place.
+
+### What Software can add or remove
+
+`offers` has the apps of the catalog that are not installed, at most 64, each
+with its name in the catalog, its name for people, its one line, its search
+words, and what names its icon. The launcher service reads the recipes in
+`/usr/share/crowbaros/recipes` as data, runs nothing and asks no network. A
+recipe of the person's own is not offered, whether it stands alone or takes
+the place of one of CrowbarOS's. An app is there, and so not offered, when any
+of these holds:
+
+- the catalog says it is installed
+  (`crowbar_actions::vendor_apps::catalog::is_present`);
+- a launcher entry of the person's or the system's has its ID, `<name>.desktop`;
+- one has its name for people, whatever its ID, as Void's package of the same
+  app does. An entry kept from display counts. One that is `Hidden`, or whose
+  `TryExec` program is missing, does not.
+
+An offer's icon is the file beside its recipe, drawn and remembered as an
+entry's is, after all of those and beside the 128 they may take. It is in
+`icons` under `catalog:<name>`. A website without one names
+`applications-internet`, for which the shell has a symbol.
+
+`removable` has the IDs of the entries whose app Software can be asked to
+remove: the person's `<name>.desktop` where that app is installed in the home,
+and each of the system's that is not in `/usr/share/crowbaros/base-apps`. The
+image build writes that list last
+([`install-desktop.sh`](../host/install-desktop.sh), `base-apps`), from the
+entries the image comes with. A running system never writes it. Without the
+list no entry of the system's is in `removable`. Software still says no when
+CrowbarOS or another package needs the app.
 
 ## Build and test
 

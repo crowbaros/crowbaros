@@ -522,8 +522,9 @@ pub enum Request {
         )]
         query: Option<String>,
     },
-    /// The person's own launcher entries, and the icons launcher entries
-    /// name, drawn. Replies with [`LauncherEntries`].
+    /// The person's own launcher entries, the icons launcher entries name,
+    /// drawn, and what Software can add or remove. Replies with
+    /// [`LauncherEntries`].
     LauncherEntries {},
     /// Receive [`Done`] when armed and after each change to a launcher entry
     /// or to a folder of the icons they name. Read [`Request::LauncherEntries`]
@@ -1070,6 +1071,26 @@ pub struct WireIcon {
     pub rgba: String,
 }
 
+/// An app of the catalog that is not installed, in a [`LauncherEntries`]
+/// reply.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppOffer {
+    /// Its name in the catalog, which Software's link to its page takes.
+    pub name: String,
+    /// Its name as people know it.
+    pub title: String,
+    /// One line that says what it is, without its name.
+    pub line: String,
+    /// Lowercase words that find it besides its name, a space between each two.
+    pub words: String,
+    /// What names its icon, as an entry's `Icon=` does: its key in the
+    /// reply's `icons`, or the name of a symbol. Empty where it has neither.
+    pub icon: String,
+    /// Whether a dark theme would hide its icon without a light plate behind
+    /// it.
+    pub plate: bool,
+}
+
 /// The reply to [`Request::LauncherEntries`].
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LauncherEntries {
@@ -1077,8 +1098,16 @@ pub struct LauncherEntries {
     /// IDs alone of those it does not.
     pub entries: Vec<PersonEntry>,
     /// The icons the listed entries and the system's entries name, by the
-    /// `Icon=` value that names each.
+    /// `Icon=` value that names each, then those of the offers.
     pub icons: BTreeMap<String, WireIcon>,
+    /// Apps of the catalog that are not installed, for the launcher to offer.
+    #[serde(default)]
+    pub offers: Vec<AppOffer>,
+    /// The IDs of the listed entries whose app Software can be asked to
+    /// remove: every one but those that come with CrowbarOS or that the person
+    /// made.
+    #[serde(default)]
+    pub removable: Vec<String>,
     /// How many entries were left out for the reply's bounds.
     #[serde(default, deserialize_with = "lenient")]
     pub omitted: usize,
@@ -2588,6 +2617,15 @@ mod tests {
                     rgba: "AAAA".into(),
                 },
             )]),
+            offers: vec![AppOffer {
+                name: "zed".into(),
+                title: "Zed".into(),
+                line: "Fast code editor".into(),
+                words: "ide programming".into(),
+                icon: "catalog:zed".into(),
+                plate: true,
+            }],
+            removable: vec!["mine.desktop".into()],
             omitted: 2,
             deferred: 1,
         }
@@ -2723,13 +2761,25 @@ mod tests {
                         },
                     ],
                     "icons": {"mine": {"width": 48, "height": 48, "rgba": "AAAA"}},
+                    "offers": [{
+                        "name": "zed",
+                        "title": "Zed",
+                        "line": "Fast code editor",
+                        "words": "ide programming",
+                        "icon": "catalog:zed",
+                        "plate": true,
+                    }],
+                    "removable": ["mine.desktop"],
                     "omitted": 2,
                     "deferred": 1,
                 }),
             ),
             (
                 accepted(LauncherEntries::default()),
-                json!({"ok": true, "entries": [], "icons": {}, "omitted": 0, "deferred": 0}),
+                json!({
+                    "ok": true, "entries": [], "icons": {}, "offers": [], "removable": [],
+                    "omitted": 0, "deferred": 0,
+                }),
             ),
             (
                 accepted(RecordingFound { missing: true }),
@@ -3161,8 +3211,7 @@ mod tests {
                         rgba: String::new(),
                     }
                 )]),
-                omitted: 0,
-                deferred: 0,
+                ..Default::default()
             }))
         );
         assert_eq!(

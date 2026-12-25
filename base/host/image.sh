@@ -124,7 +124,7 @@ printf 'Match User %s\n    SetEnv XDG_RUNTIME_DIR=/run/user/%s DBUS_SESSION_BUS_
   "$PERSON" "$PERSON_UID" "$PERSON_UID" "$PERSON_HOME" > "$R/etc/ssh/sshd_config.d/20-crowbaros-person.conf"
 test -f "$R/usr/lib/security/pam_gnome_keyring.so"
 printf 'password\toptional\tpam_gnome_keyring.so\n' >> "$R/etc/pam.d/passwd"
-sh "$REPO_ROOT/base/host/install-desktop.sh" "$R" assets
+sh "$REPO_ROOT/base/host/install-desktop.sh" "$R" assets base-apps
 # Void ships libc-locales commented out; uncomment and generate LANG from locale.conf so glibc apps do not warn.
 LOCALE=$(sed -n 's/^LANG=//p' "$R/etc/locale.conf" | tr -d '"')
 [ -n "$LOCALE" ] || { echo "/etc/locale.conf sets no LANG" >&2; exit 1; }

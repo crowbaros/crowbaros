@@ -15,6 +15,7 @@ const ALIAS: usize = 300;
 const ALIAS_PREFIX: usize = 200;
 const SCATTERED: usize = 150;
 const METADATA: usize = 100;
+const OFFERS: usize = 3;
 
 #[derive(Debug, PartialEq)]
 pub(super) struct Query<'a> {
@@ -81,6 +82,8 @@ pub(super) fn ranked(items: &[LauncherItem], query: &Query<'_>, usage: &Launcher
     let mut waiting = Vec::new();
     let mut active = Vec::new();
     let mut matches = Vec::new();
+    let mut offers = Vec::new();
+    let offered = Offered::new(phrase, &terms).filter(|_| query.domain.is_none());
     let mut ask = None;
     let mut spans = Vec::new();
     for (index, item) in items.iter().enumerate() {
@@ -90,6 +93,15 @@ pub(super) fn ranked(items: &[LauncherItem], query: &Query<'_>, usage: &Launcher
         if matches!(item.kind, ItemKind::Ask { .. }) {
             if !text.is_empty() && !numbered && activity.is_none() {
                 ask = Some(index);
+            }
+            continue;
+        }
+        if matches!(item.kind, ItemKind::MoreApps) {
+            continue;
+        }
+        if matches!(item.kind, ItemKind::Offer(_)) {
+            if let Some((score, spans)) = offered.as_ref().and_then(|wanted| wanted.matched(item)) {
+                offers.push((score, &item.folded, &item.id, Hit { index, spans }));
             }
             continue;
         }
@@ -104,7 +116,7 @@ pub(super) fn ranked(items: &[LauncherItem], query: &Query<'_>, usage: &Launcher
             }
         }
         spans.clear();
-        if let Some(score) = score(item, phrase, &terms, agent_search, &mut spans) {
+        if let Some(score) = score(item, &item.folded, phrase, &terms, agent_search, &mut spans) {
             let score = match &item.kind {
                 ItemKind::Command(command) if command.matches_intent(phrase) => EXACT,
                 ItemKind::Setting(page) if super::settings::matches_intent(page, phrase) => EXACT,
@@ -130,7 +142,11 @@ pub(super) fn ranked(items: &[LauncherItem], query: &Query<'_>, usage: &Launcher
         }
     }
     matches.sort_unstable_by_key(|(score, name, tie, _)| (std::cmp::Reverse(*score), *name, *tie));
-    let fallback = ask.filter(|_| matches.first().is_none_or(|(score, ..)| *score < ALIAS_PREFIX));
+    offers.sort_unstable_by_key(|(score, name, id, _)| (std::cmp::Reverse(*score), *name, *id));
+    offers.truncate(OFFERS);
+    let is_found = matches.first().is_some_and(|(score, ..)| *score >= ALIAS_PREFIX)
+        || offers.first().is_some_and(|(score, ..)| *score >= WORD);
+    let fallback = ask.filter(|_| !is_found);
     waiting
         .into_iter()
         .chain(active)
@@ -140,7 +156,34 @@ pub(super) fn ranked(items: &[LauncherItem], query: &Query<'_>, usage: &Launcher
             spans: Vec::new(),
         })
         .chain(matches.into_iter().map(|(_, _, _, hit)| hit))
+        .chain(offers.into_iter().map(|(_, _, _, hit)| hit))
         .collect()
+}
+
+struct Offered<'a> {
+    phrase: &'a str,
+    terms: &'a [&'a str],
+}
+
+impl<'a> Offered<'a> {
+    fn new(phrase: &'a str, terms: &'a [&'a str]) -> Option<Self> {
+        let wanted = match (terms, phrase.split_once(' ')) {
+            (["install", terms @ ..], Some((_, phrase))) => Self { phrase, terms },
+            _ => Self { phrase, terms },
+        };
+        wanted.phrase.chars().nth(1).map(|_| wanted)
+    }
+
+    fn matched(&self, item: &LauncherItem) -> Option<(usize, Vec<Range<usize>>)> {
+        let before = item.before_name();
+        let mut spans = Vec::new();
+        let score = score(item, &item.folded[before..], self.phrase, self.terms, false, &mut spans)?;
+        for span in &mut spans {
+            *span = span.start + before..span.end + before;
+        }
+        title_ranges(item, &mut spans);
+        (score >= ALIAS_PREFIX).then_some((score, spans))
+    }
 }
 
 pub(super) fn apps(items: &[LauncherItem], text: &str, usage: &LauncherUsage, now: u64) -> Vec<Hit> {
@@ -155,6 +198,11 @@ pub(super) fn apps(items: &[LauncherItem], text: &str, usage: &LauncherUsage, no
             let item = &items[hit.index];
             (without_accents(&item.folded), &item.folded, &item.id)
         });
+        let more = items.iter().position(|item| matches!(item.kind, ItemKind::MoreApps));
+        hits.extend(more.map(|index| Hit {
+            index,
+            spans: Vec::new(),
+        }));
     }
     hits
 }
@@ -168,6 +216,7 @@ fn without_accents(name: &str) -> String {
 
 fn score(
     item: &LauncherItem,
+    name: &str,
     text: &str,
     terms: &[&str],
     agent_search: bool,
@@ -182,25 +231,30 @@ fn score(
         _ => false,
     };
     if named {
-        if item.folded.starts_with(text) {
+        if name.starts_with(text) {
             spans.push(0..text.len());
         }
         return Some(EXACT);
     }
-    if item.folded.starts_with(text) {
+    if name.starts_with(text) {
         spans.push(0..text.len());
-        return Some(if item.folded == text { EXACT } else { PREFIX });
+        return Some(if name == text { EXACT } else { PREFIX });
     }
     let mut weakest = WORD;
     for &term in terms {
-        let value = term_score(item, term, agent_search, spans)?;
+        let value = term_score(item, name, term, agent_search, spans)?;
         weakest = weakest.min(value);
     }
     Some(weakest)
 }
 
-fn term_score(item: &LauncherItem, term: &str, agent_search: bool, spans: &mut Vec<Range<usize>>) -> Option<usize> {
-    let name = &item.folded;
+fn term_score(
+    item: &LauncherItem,
+    name: &str,
+    term: &str,
+    agent_search: bool,
+    spans: &mut Vec<Range<usize>>,
+) -> Option<usize> {
     let mut occurrences = name.match_indices(term).map(|(i, _)| i);
     if let Some(first) = occurrences.next() {
         let boundary = std::iter::once(first)

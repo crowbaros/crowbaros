@@ -19,7 +19,7 @@ use crate::launcher_client::SearchLaunch;
 use crate::launcher_client::usage::{self, Choice, History};
 use crate::{agent::ThreadAction, drawer};
 use actions::Sheet;
-use crowbar_actions::power::PowerAct;
+use crowbar_actions::{power::PowerAct, software::links::SoftwareLink};
 use items::{Command, ItemKind, LauncherItem, entries};
 use search::{Hit, Query};
 use themes::{Command as ThemeCommand, Primary as ThemePrimary};
@@ -478,6 +478,7 @@ impl Launcher {
             Some(ItemKind::Project { .. }) => (None, Some("Project unavailable")),
             Some(ItemKind::ProjectAction(_)) => (None, Some("Action unavailable")),
             Some(ItemKind::App(_)) if keeps_app => (None, Some("App removed")),
+            Some(ItemKind::Offer(_)) if self.navigated => (None, Some("App installed")),
             Some(ItemKind::DesktopAction { .. }) if keeps_app => (None, Some("Action unavailable")),
             _ => (None, self.lost_selection()),
         };
@@ -702,13 +703,21 @@ impl Launcher {
 
     fn launch(&mut self, target: SearchLaunch, cx: &mut Context<Self>) {
         let Some(item) = self.selected_item() else { return };
-        let m = self.model.read(cx);
         let choice = match &item.kind {
             ItemKind::Window { app: Some(id), .. } => Choice::new(id, ""),
             _ => Choice::new(&item.id, Query::parse(&self.query).text),
         };
+        self.start(target, Some(choice), cx);
+    }
+
+    fn open_software(&mut self, link: SoftwareLink, cx: &mut Context<Self>) {
+        self.start(SearchLaunch::Software(link), None, cx);
+    }
+
+    fn start(&mut self, target: SearchLaunch, choice: Option<Choice>, cx: &mut Context<Self>) {
         self.busy = true;
         self.error = None;
+        let m = self.model.read(cx);
         m.launcher_client
             .launch_from_search(target, m.compositor.clone(), m.tx.carrying(), choice);
         cx.notify();

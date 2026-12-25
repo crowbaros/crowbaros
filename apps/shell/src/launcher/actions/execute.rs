@@ -9,7 +9,7 @@ use crate::{
     quick_settings,
     quick_status::Change,
 };
-use crowbar_actions::power::PowerAct;
+use crowbar_actions::{power::PowerAct, software::links::SoftwareLink};
 use crowbar_theme::typography::TextSize;
 use gpui::{Context, Focusable, Window};
 
@@ -128,6 +128,8 @@ impl Launcher {
                 self.close(window, cx);
                 compositor.show_agent_workspace(thread);
             }
+            ItemKind::Offer(offer) => self.open_software(SoftwareLink::App(offer.name.clone()), cx),
+            ItemKind::MoreApps => self.open_software(SoftwareLink::Discover, cx),
             ItemKind::DesktopAction { app, action } => self.launch_action(app.clone(), action.clone(), cx),
             ItemKind::App(app) => {
                 if let Some(client) = m.recent_window(app) {
@@ -220,7 +222,7 @@ impl Launcher {
                 self.finish_agent_action(opened, None, window, cx);
             }
             Command::Scale | Command::TextSize => self.show_menu(window, cx),
-            Command::Updates => self.launch(SearchLaunch::Updates, cx),
+            Command::Updates => self.launch(SearchLaunch::Software(SoftwareLink::Updates), cx),
             Command::Yolo(on) => {
                 if model.agent.state().yolo_mode() != on {
                     self.error = Some("YOLO mode changed. Choose it again.".into());

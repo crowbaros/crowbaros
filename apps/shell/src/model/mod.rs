@@ -238,6 +238,7 @@ pub(crate) struct Model {
     pub(crate) agent_tx: Option<agent::CommandSender>,
     pub(crate) agent_view: Arc<Mutex<agent::AgentViewSnapshot>>,
     pub(crate) apps: Vec<catalog::AppEntry>,
+    pub(crate) software: launcher_client::Software,
     /// What the dock holds: the person's pins and the apps that run.
     pub(crate) dock: dock::Dock,
     /// Where the dock's pins are kept between one start and the next.
@@ -337,6 +338,7 @@ impl Model {
             agent_tx: init.agent_tx,
             agent_view: init.agent_view,
             apps: catalog::discover(),
+            software: Default::default(),
             dock: Default::default(),
             dock_keeper: Default::default(),
             dock_launching: HashMap::new(),

@@ -9,7 +9,7 @@ use super::{
     pinnable,
 };
 use crate::{
-    icons::app_icon,
+    icons::{app_icon, offer_icon},
     model::Popover,
     theme::Palette,
     ui::{Close, Edges, LayerArea, Next, Previous, hint},
@@ -204,6 +204,8 @@ fn item_details(
         .size(px(size))
         .object_fit(ObjectFit::Contain)
         .into_any_element()
+    } else if let ItemKind::Offer(offer) = &item.kind {
+        offer_icon(offer, &m.icons, p.ui, ink, size)
     } else if let Some((_, image)) = action_icon {
         img(image.clone()).size(px(size)).into_any_element()
     } else {
