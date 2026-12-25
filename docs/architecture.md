@@ -1182,9 +1182,11 @@ before it unlocks. That is no act as root, so it is [no
 ask](../compositor/README.md#identity-checks), and it is no way round one.
 
 - **Fulcrum draws the card and takes the password**, and gives it to the unlock
-  helper alone. No app, no part of the shell and not the identity service ever has
-  it. Nothing but the password answers: neither YOLO mode, nor a root allowance, nor
-  the confirm chord. It never shows while the desktop is locked.
+  helper alone. The person's CrowbarOS password belongs only on the compositor's own
+  cards, an ask as root or an identity check. No app, no part of the shell and not
+  the identity service ever has it. Nothing but the password answers: neither YOLO mode, nor a root allowance, nor
+  the confirm chord. It never shows while the desktop is locked, and takes no password
+  while no display shows it.
 - **The identity service holds polkit's name and grants nothing.** It answers for the
   actions in `crowbar_ipc::identity_check` alone and refuses every other. It
   runs as an account of its own, and only that account may hold the name.
@@ -1192,12 +1194,16 @@ ask](../compositor/README.md#identity-checks), and it is no way round one.
   an app that uses more of polkit than its two calls does not work.
 - **The unlock helper decides.** It speaks no D-Bus. It reads for itself which program
   the asking process runs, which has to be the action's own, installed where only
-  root can write. A yes unlocks nothing and does not reach the root helper.
-- **It proves who is at the machine and not who asked.** Any program of the person's
-  can start the real app and have it ask. It can also choose the words on the card and
-  read the answer, over a bus connection that a process opened before it became the
-  real app. The card gives those words as the request's, not the app's, and an answer
-  grants nothing ([what is not separated](#what-is-not-separated)).
+  root can write, and looks again once the password was right. A yes unlocks nothing
+  and does not reach the root helper. After a card that ended without the password
+  it refuses every check for a while, so no program can hold the desktop with cards.
+- **A yes is no proof against another program of the person's.** It says which program
+  asked, and that it was still there when the password was right. Another program of
+  theirs can start the real app and have it ask. It can also choose the words on the
+  card and read the answer, over a bus connection that a process opened before it
+  became the real app, and a process can become another program after the last look.
+  The card gives those words as the request's, not the app's, and an answer
+  grants nothing on the machine ([what is not separated](#what-is-not-separated)).
 
 ### Art on the idle desktop
 

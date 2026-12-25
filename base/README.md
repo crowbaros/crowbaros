@@ -482,7 +482,7 @@ the system's root, and says so.
 | The system's log and the kernel's messages | `/var/log/socklog`, as above | The `socklog` group |
 | The kernel's messages from this boot | `/var/log/dmesg.log`, which Void writes at the end of stage 1 | The `socklog` group. Void makes it root's alone, as `kernel.dmesg_restrict` is set, and Base opens it to the group that already reads the kernel's messages in `socklog/kernel` |
 | The last kernel messages before a panic | `/var/log/crowbar-pstore/<time>/`, one directory for each boot that found records, the newest twenty kept. A directory may hold an oops the kernel recorded as well as the panic | The `socklog` group |
-| Core dumps | `/var/log/crowbar-cores/core.<program>.<process>.<time>`, the newest five kept | Root alone, though the `socklog` group, the person among it, lists them. A core holds whatever its program held, which for the shell, the unlock helper, or the root helper may be the person's password, and for Lever, a harness, or the keyring's daemon values from the keyring. `crowbar diagnostics core <name>` copies one to the person's `~/.cache/crowbaros/cores/`, their account's alone, behind Fulcrum's ask |
+| Core dumps | `/var/log/crowbar-cores/core.<program>.<process>.<time>`, the newest five kept | Root alone, though the `socklog` group, the person among it, lists them. A core holds whatever its program held, which for the shell, Fulcrum, the unlock helper, or the root helper may be the person's password, and for Lever, a harness, or the keyring's daemon values from the keyring. `crowbar diagnostics core <name>` copies one to the person's `~/.cache/crowbaros/cores/`, their account's alone, behind Fulcrum's ask |
 
 - **A panic.** The kernel's `efi_pstore` backend writes up to the last 10 KiB
   of its messages into UEFI variables as it panics, where the firmware takes
@@ -1088,20 +1088,29 @@ unlock, to let its command line in, and to use an SSH key.
   that root owns in folders that root owns, with nothing writable by others. Then it
   has [Fulcrum ask for the person's password](../compositor/README.md#identity-checks)
   and checks it as the lock screen's is checked, with the same pause after a wrong
-  one and one attempt at a time over both. It answers yes or no and unlocks nothing.
-  After a cancel it refuses every check for 5 seconds.
+  one and one attempt at a time over both. Before it says yes, it looks once more: the
+  same process has to live and still run that same file. It answers yes or no and
+  unlocks nothing.
+- After a card that ended without the right password, whoever ended it, `crowbar-unlock`
+  refuses every check for 5 seconds. When another card ends so within a minute of that
+  pause, the next pause is twice as long, to a minute at most. So no program can keep
+  the person from their desktop with cards. The right password sets it back.
 - The answer goes back to the app. The root helper never hears of it.
 
 A check gives no right on the machine. Every other action is refused, whoever
 asks, so `pkexec` always answers "Not authorized". If the person installs Void's
 `polkit`, its `polkitd` cannot take the name while the service runs.
 
-**What it does not hold.** Any program of the person's can start the real app and
-have it ask. It can also hold the bus connection of a process that then became the
-real app, and so choose the words on the card and read the answer. The bus and the
-kernel name the process that connected, not the one that sends. So the card shows
-those words as the request's and not as the app's. A yes says that the person typed
-their password and grants nothing, so an answer must never stand for more.
+**What a yes says, and what it does not.** A yes says that the person typed their
+password, and that the process that asked ran the real app when the card opened and
+still did when the password was right. It is no proof against another program of the
+person's, since their programs are not separated from each other. One can start the
+real app and have it ask. It can hold the bus connection of a process that then became
+the real app, and so choose the words on the card and read the answer: the bus and the
+kernel name the process that connected, not the one that sends. And a process can
+become another program right after the last look. So the card shows those words as the
+request's and not as the app's, and a yes grants nothing on the machine.
+
 An app that was replaced by an update while it ran is refused until it is started
 again. The service answers polkit's `EnumerateActions` and `CheckAuthorization`
 and no other call, so a check that an app wants to withdraw stays until the

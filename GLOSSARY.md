@@ -379,7 +379,7 @@ The person's answer that lets an ask's act run: the confirm chord, or a click on
 _Avoid_: Approval, consent
 
 **Identity check**:
-A question whether it is the person at the machine, asked for one of the few apps Base knows, such as 1Password when it unlocks. The compositor draws it on a card of its own and takes the person's password, which only the unlock helper sees and checks. It allows nothing on the machine, so it is no ask: it has no yes, never wears the authority mark, and neither YOLO mode nor a root allowance answers it.
+A question whether it is the person at the machine, asked for one of the few apps Base knows, such as 1Password when it unlocks. The compositor draws it on a card of its own and takes the person's password, which only the unlock helper sees and checks. The person's CrowbarOS password belongs only on the compositor's own cards, an ask as root or an identity check. It allows nothing on the machine, so it is no ask: it has no yes, never wears the authority mark, and neither YOLO mode nor a root allowance answers it.
 _Avoid_: Authentication prompt, polkit prompt
 
 **Confirm chord**:
