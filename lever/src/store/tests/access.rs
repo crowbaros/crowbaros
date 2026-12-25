@@ -317,7 +317,7 @@ fn a_thread_goes_on_with_what_it_had_unless_codex_allows_less_than_at_its_last_m
                         .mark_session_deleted(&id, &format!("session-{id}"), 20)
                         .unwrap();
                 }
-                7 => run.moves(at, Some(mode).filter(|_| draws.below(2) == 0), draws.below(4)),
+                7 => run.moves(at, (draws.below(2) == 0).then_some(mode), draws.below(4)),
                 8 if draws.below(4) == 0 && run.threads.len() > 1 && run.threads[0].id == "parent" => {
                     run.store.delete_thread("parent", 20).unwrap();
                     run.threads.remove(0);
