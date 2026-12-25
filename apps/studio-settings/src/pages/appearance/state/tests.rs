@@ -511,7 +511,6 @@ fn a_deleted_theme_on_the_desktop_keeps_its_name_and_wallpapers() {
         .unwrap()
         .version();
     appearance::library::delete_theme(&account.paths, "nullkeel-light", &version).unwrap();
-    account.apply_theme("nullkeel-dark", "nightwatch.png");
     appearance::undo(&account.paths, None).unwrap();
     let mut state = account.open();
     assert_eq!(state.saved().theme_id(), "nullkeel-light");
