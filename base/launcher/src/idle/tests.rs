@@ -430,6 +430,7 @@ fn a_stalled_or_crashed_player_leaves_no_child_or_display_behind() {
 fn cancelled_before_launch_never_spawns() {
     let (host, permission, _screen) = offer(INVITE, 1);
     let display = invitation(&permission, sys::uid()).unwrap().display;
+    let _copy_in_a_starting_program = host.try_clone().unwrap();
     withdraw(host);
     visit(
         &permission,
