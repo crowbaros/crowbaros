@@ -239,7 +239,8 @@ impl Browser {
     }
 
     pub(crate) fn loading_marks(&self) -> bool {
-        self.filter != Filter::All && self.loading.is_some() && self.hints.iter().all(Option::is_none)
+        let known = !self.hints.is_empty() && self.hints.iter().all(Option::is_some);
+        self.filter != Filter::All && self.loading.is_some() && !known
     }
 
     pub(crate) fn cursor_listed(&self) -> bool {

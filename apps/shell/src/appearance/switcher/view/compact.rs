@@ -58,6 +58,7 @@ impl ThemeSwitcher {
             let clear = self
                 .clear_label(false)
                 .map(|title| self.small_action(Control::Clear, ButtonLabel::icon(Icon::Close, title), true, w, cx));
+            self.focus_visible |= self.input.focus_handle(cx).is_focused(w);
             let search = search_field(&self.input, clear, p.ui, w, cx)
                 .flex_1()
                 .h(p.grow(SMALL_HEADING))

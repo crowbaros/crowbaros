@@ -235,7 +235,10 @@ impl ThemeView for ThemeSwitcher {
             return;
         }
         let focused = self.cursor_focused(w);
-        let waiting = self.browser.cursor.is_none() && self.browser.query.is_empty();
+        let waiting = self.browser.cursor.is_none()
+            && self.browser.query.is_empty()
+            && !self.menu_open
+            && self.input.focus_handle(cx).is_focused(w);
         self.browser.narrow();
         if focused || waiting && self.browser.cursor.is_some() {
             self.focus_cursor(w, cx);

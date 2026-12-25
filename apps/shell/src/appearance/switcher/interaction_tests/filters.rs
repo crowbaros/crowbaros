@@ -795,3 +795,91 @@ fn focus_tone(ui: &mut Switcher, tone: Option<Appearance>) -> bool {
     ui.window.run_until_parked();
     focused
 }
+
+#[gpui::test]
+fn escape_works_after_the_search_field_gives_way_to_the_wallpapers(cx: &mut TestAppContext) {
+    for (width, height) in [(1024., 768.), (320., 200.)] {
+        let mut ui = Switcher::open(false, cx);
+        let saved = ui.model.read_with(cx, |m, _| m.themes.clone());
+        cx.update(|cx| {
+            super::toggle(ui.model.clone(), cx);
+            ui.model.update(cx, |m, _| {
+                m.trial_sequence = Some(71);
+                m.themes.as_mut().unwrap().active = crowbar_theme::ActiveTheme::from_theme(&super::nord(), None);
+            });
+            super::super::open_backgrounds(ui.model.clone(), cx);
+        });
+        cx.run_until_parked();
+        let handle = ui.model.read_with(cx, |m, _| m.popover::<ThemeSwitcher>().unwrap());
+        ui.window = gpui::VisualTestContext::from_window(*handle, cx);
+        resize(&mut ui, width, height);
+        focus_search(&mut ui);
+        ui.window.update(|_, cx| {
+            ui.model.update(cx, |m, _| {
+                m.trial_sequence = None;
+                m.themes = saved;
+            });
+            cx.refresh_windows();
+        });
+        ui.window.run_until_parked();
+        assert_eq!(focused(&mut ui).name, "Wallpaper: Signal Feather", "{width}");
+        ui.keys("escape");
+        assert!(ui.model.read_with(cx, |m, _| m.active_popover.is_none()), "{width}");
+    }
+}
+
+#[gpui::test]
+fn an_edited_favorite_is_loading_until_its_fresh_mark_arrives(cx: &mut TestAppContext) {
+    let mut ui = Switcher::open(false, cx);
+    resize(&mut ui, 1024., 768.);
+    ui.keys("ctrl-2");
+    assert_eq!(cards(&mut ui).len(), 1);
+    ui.window.update(|w, cx| {
+        let view = w.root::<ThemeSwitcher>().unwrap().unwrap();
+        view.update(cx, |this, cx| {
+            let browser = &mut this.browser;
+            let mut themes = browser.model.read(cx).themes.as_ref().unwrap().themes.clone();
+            themes
+                .iter_mut()
+                .find(|theme| theme.id == "nord")
+                .unwrap()
+                .colors
+                .accent ^= 1;
+            browser
+                .model
+                .update(cx, |m, _| m.themes.as_mut().unwrap().themes = themes);
+            browser.refresh(cx);
+            browser.loading = Some(gpui::Task::ready(()));
+            assert!(browser.results().is_empty());
+            assert!(browser.loading_marks() && !this.offers_more());
+            this.browser.loading = None;
+            assert!(!this.browser.loading_marks() && this.offers_more());
+        });
+    });
+}
+
+#[gpui::test]
+fn favorites_that_arrive_late_leave_the_keyboard_where_the_person_put_it(cx: &mut TestAppContext) {
+    for searching in [true, false] {
+        let mut ui = Switcher::open(false, cx);
+        resize(&mut ui, 1024., 768.);
+        guide(&mut ui, &[]);
+        ui.keys("ctrl-2");
+        assert!(cards(&mut ui).is_empty());
+        if !searching {
+            assert!(focus_tone(&mut ui, None));
+        }
+        guide(&mut ui, &["nord"]);
+        let expected = if searching { "Theme: Nord" } else { "All" };
+        assert!(focused(&mut ui).name.starts_with(expected), "{searching}");
+    }
+}
+
+fn focus_search(ui: &mut Switcher) {
+    ui.window.update(|w, cx| {
+        let view = w.root::<ThemeSwitcher>().unwrap().unwrap();
+        let handle = gpui::Focusable::focus_handle(view.read(cx).input.read(cx), cx);
+        w.focus(&handle, cx);
+    });
+    ui.window.run_until_parked();
+}

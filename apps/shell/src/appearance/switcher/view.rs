@@ -930,6 +930,7 @@ impl ThemeSwitcher {
             let clear = self
                 .clear_label(tones)
                 .map(|title| self.action(Control::Clear, ButtonLabel::icon(Icon::Close, title), true, w, cx));
+            self.focus_visible |= self.input.focus_handle(cx).is_focused(w);
             search_field(&self.input, clear, p.ui, w, cx)
                 .h(p.grow(HEADING))
                 .w(p.grow(216.))
@@ -1088,7 +1089,7 @@ impl ThemeSwitcher {
 impl Render for ThemeSwitcher {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync(w, cx);
-        self.focus_visible = self.input.focus_handle(cx).is_focused(w);
+        self.focus_visible = false;
         let p = self.browser.model.read(cx).palette();
         let layout = Layout::new(self, w, p.text_size());
         self.prepare_tiles(&layout, w, cx);
