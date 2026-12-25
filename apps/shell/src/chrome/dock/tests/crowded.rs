@@ -842,3 +842,19 @@ fn dock_material_and_frame_weight_leave_the_icons_and_input_strip_in_place(cx: &
         });
     }
 }
+
+#[gpui::test]
+fn the_applications_button_opens_and_closes_the_grid(cx: &mut TestAppContext) {
+    use crate::launcher::Launcher;
+
+    let (dock, win) = crowded(cx, 4, 0);
+    let model = win.update(|_, cx| dock.read(cx).model.clone());
+    for open in [true, false] {
+        page(win, "Applications");
+        let grid = model.read_with(win, |m, _| m.popover::<Launcher>());
+        assert_eq!(grid.is_some(), open);
+        if let Some(grid) = grid {
+            assert!(grid.read_with(win, |view, _| view.shows_applications()).unwrap());
+        }
+    }
+}

@@ -192,7 +192,7 @@ impl Menu {
         match action {
             Action::Workspace(id) => model.read(cx).compositor.focus_workspace(*id),
             Action::Thread(thread) => model.read(cx).compositor.show_agent_workspace(thread.clone()),
-            Action::Apps => launcher::toggle(model, cx),
+            Action::Apps => launcher::toggle_applications(model, cx),
             Action::Agent => drawer::toggle_from_bar(&model, width, display, cx),
             Action::Themes => appearance::toggle_theme_switcher(model, cx),
             Action::Lock => model.read(cx).compositor.lock(true),

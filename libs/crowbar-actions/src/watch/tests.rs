@@ -508,3 +508,54 @@ fn the_zone_suggestions_watcher_delivers_the_setting_at_once_and_each_change() {
         assert_eq!(heard(), enabled);
     }
 }
+
+#[test]
+fn the_launcher_entries_watcher_hears_entries_in_every_folder_read_and_icons_and_packs_that_come_later() {
+    use crate::apps::IconFolders;
+
+    let root = temp_root("entries");
+    let home = root.join("home");
+    let system = root.join("system/applications");
+    let icons = IconFolders::in_places(
+        home.clone(),
+        vec![root.join("system/icons")],
+        root.join("system/pixmaps"),
+    );
+    fs::create_dir_all(&system).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let handle =
+        LauncherEntriesWatcher::spawn_with(&home, vec![system.clone()], &icons, move || tx.send(()).is_ok()).unwrap();
+    let heard = |what: &str| {
+        rx.recv_timeout(Duration::from_secs(20)).expect(what);
+        while rx.recv_timeout(Duration::from_millis(300)).is_ok() {}
+    };
+    heard("the watch in place");
+    let personal = home.join(".local/share/applications");
+    let nested = system.join("office/tools");
+    for path in [
+        system.join("signal.desktop"),
+        personal.join("mine.desktop"),
+        nested.join("writer.desktop"),
+        nested.join("sheets.desktop"),
+        home.join(".local/share/icons/hicolor/scalable/apps/mine.svg"),
+        root.join("system/icons/hicolor/48x48/apps/signal.png"),
+        home.join(".local/share/icons/harbor/index.theme"),
+        root.join("system/icons/kettle/index.theme"),
+    ] {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "[Desktop Entry]").unwrap();
+        heard(&format!("{} written", path.display()));
+    }
+    for path in [
+        nested.join("sheets.desktop"),
+        personal.join("mine.desktop"),
+        system.join("signal.desktop"),
+    ] {
+        fs::remove_file(&path).unwrap();
+        heard(&format!("{} removed", path.display()));
+    }
+    fs::write(home.join("letter.txt"), "").unwrap();
+    assert!(rx.recv_timeout(Duration::from_millis(300)).is_err());
+    drop(handle);
+    fs::remove_dir_all(&root).unwrap();
+}

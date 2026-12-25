@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 mod agent;
+mod applications;
 mod commands;
 mod compact;
 mod windows;
@@ -504,11 +505,7 @@ fn pin_state_changes_do_not_reverse_an_open_action(cx: &mut gpui::TestAppContext
     win.simulate_keystrokes("enter");
     assert!(model.read_with(cx, |m, _| m.dock.is_pinned("0.desktop")));
     let tree = crowbar_ui::assert_window_tree(&mut win);
-    assert!(
-        tree.find(gpui::Role::MenuItem, "Dock action for App 00 unavailable")
-            .unwrap()
-            .disabled
-    );
+    assert!(tree.find(gpui::Role::MenuItem, "Keep App 00 in Dock").unwrap().disabled);
     win.simulate_keystrokes("escape");
     assert!(handle.read_with(cx, |v, _| !v.busy && v.menu.is_none()).unwrap());
 }
@@ -862,7 +859,8 @@ fn home_puts_each_waiting_thread_before_recent_apps_and_opens_the_chosen_thread(
                 .iter()
                 .map(|hit| view.items[hit.index].id.as_str())
                 .collect::<Vec<_>>();
-            assert_eq!(ids.len(), 8);
+            assert_eq!(ids.len(), 9);
+            assert_eq!(ids[8], "crowbaros:applications");
             assert_eq!(
                 &ids[..4],
                 ["crowbaros:thread/a", "crowbaros:thread/b", "10.desktop", "11.desktop"]
@@ -908,7 +906,7 @@ fn home_remembers_the_command_offline_and_does_not_store_calculations(cx: &mut g
     handle
         .read_with(cx, |v, _| {
             assert_eq!(v.selected_item().unwrap().title, "Screenshot");
-            assert_eq!(v.matches.len(), 6);
+            assert_eq!(v.matches.len(), 7);
         })
         .unwrap();
     win.simulate_input("7+17");

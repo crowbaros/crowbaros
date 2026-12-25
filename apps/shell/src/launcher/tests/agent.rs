@@ -1155,7 +1155,8 @@ fn finishing_the_selected_request_cannot_give_enter_to_another_thread(cx: &mut T
                     assert_eq!(row.id, "crowbaros:thread/a", "{query:?} pending {pending}");
                     assert_eq!(row.kind.label(), if pending { "Waiting for you" } else { "Done" });
                     if query.is_empty() && !pending {
-                        assert_eq!(v.matches.len(), 7);
+                        assert_eq!(v.matches.len(), 8);
+                        assert_eq!(v.items[v.matches[7].index].id, "crowbaros:applications");
                         assert!(v.items[v.matches[0].index].kind.waiting());
                         assert_eq!(v.selected, 1);
                     }

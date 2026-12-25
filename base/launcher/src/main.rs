@@ -25,6 +25,7 @@ mod app;
 mod appearance_watch;
 mod bus_group;
 mod entries;
+mod feed;
 mod file_picker;
 mod gtk_text;
 mod idle;
@@ -56,6 +57,7 @@ use crowbar_protocol::launcher::{
     MAX_SHELL_REQUEST_BYTES, PersonRequest, PickedFiles, Reply, Request, ResetRefusal, SHELL_SOCKET, SavedDockPins,
     SavedDrawerPlace, SavedPreferences, ScreenshotSaved, person_socket,
 };
+use crowbar_theme::icons::AppIcons;
 use serde_json::Value;
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
@@ -349,6 +351,7 @@ fn dispatch(
         Request::ThemeTrial { .. } => Err("A theme trial needs a connection".into()),
         Request::WatchSpelling {} => Err("A spelling watch needs a connection".into()),
         Request::ChangeSpelling { edit } => spelling::change(person, edit).map(|()| done()),
+        Request::WatchLauncherEntries {} => Err("A launcher entries watch needs a connection".into()),
         Request::WatchTimeFormat {} => Err("A time format watch needs a connection".into()),
         Request::WatchAppearance {} => Err("An appearance watch needs a connection".into()),
         Request::Appearance {} => Ok(Reply::Accepted(person_state::snapshot(
@@ -712,6 +715,7 @@ struct ShellServer {
     appearance_watch: Arc<InFlight>,
     spelling_watch: Arc<InFlight>,
     time_format_watch: Arc<InFlight>,
+    entries_watch: Arc<InFlight>,
     writes: Arc<WriteLocks>,
     in_flight: Arc<InFlight>,
 }
@@ -850,6 +854,22 @@ impl ShellServer {
                 "time-format-watch",
                 move |stream| {
                     time_format::serve(&person, stream);
+                },
+            ));
+            return;
+        }
+        if let Request::WatchLauncherEntries {} = parsed {
+            if !reader.buffer().is_empty() {
+                return;
+            }
+            drop(reader);
+            let places = entries::Places::for_person(&self.person, Some(AppIcons::Own));
+            drop(spawn_bounded(
+                &self.entries_watch,
+                connection,
+                "entries-watch",
+                move |stream| {
+                    entries::watch(&places, stream);
                 },
             ));
             return;
@@ -1049,6 +1069,7 @@ fn run(args: &[String]) -> Result<(), String> {
         appearance_watch: InFlight::new(1),
         spelling_watch: InFlight::new(1),
         time_format_watch: InFlight::new(1),
+        entries_watch: InFlight::new(1),
         writes,
         in_flight: InFlight::new(MAX_IN_FLIGHT),
     });
@@ -2124,6 +2145,7 @@ mod tests {
             appearance_watch: InFlight::new(1),
             spelling_watch: InFlight::new(1),
             time_format_watch: InFlight::new(1),
+            entries_watch: InFlight::new(1),
             writes: Arc::new(WriteLocks::default()),
             in_flight: InFlight::new(MAX_IN_FLIGHT),
         };
@@ -3417,6 +3439,7 @@ mod tests {
             appearance_watch: InFlight::new(1),
             spelling_watch: InFlight::new(1),
             time_format_watch: InFlight::new(1),
+            entries_watch: InFlight::new(1),
             writes: Arc::new(WriteLocks::default()),
             in_flight: InFlight::new(MAX_IN_FLIGHT),
         };
@@ -3482,6 +3505,7 @@ esac
             appearance_watch: InFlight::new(1),
             spelling_watch: InFlight::new(1),
             time_format_watch: InFlight::new(1),
+            entries_watch: InFlight::new(1),
             writes: Arc::new(WriteLocks::default()),
             in_flight: InFlight::new(MAX_IN_FLIGHT),
         };
@@ -3590,6 +3614,7 @@ esac
             appearance_watch: InFlight::new(1),
             spelling_watch: InFlight::new(1),
             time_format_watch: InFlight::new(1),
+            entries_watch: InFlight::new(1),
             writes: Arc::new(WriteLocks::default()),
             in_flight: InFlight::new(limit),
         })
@@ -3647,6 +3672,61 @@ esac
             Duration::from_secs(2),
         );
         assert_eq!(next(&mut connect()), said(TimeFormat::TwentyFourHour));
+        accept.join().unwrap();
+    }
+
+    #[test]
+    fn the_shell_hears_of_each_entry_installed_or_removed_and_reads_it_then() {
+        use crowbar_protocol::launcher::{MAX_ENTRIES_CHANGED_BYTES, MAX_ENTRIES_REPLY_BYTES};
+        let home = Home::new();
+        let backlight = TempDir::new().unwrap();
+        let socket = backlight.path().join("shell.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let server = test_shell_server(&home, &backlight, 1);
+        let accept = accept_shell_connections(Arc::clone(&server), listener, 5, FakeRunner::new);
+        let idle = || {
+            wait_until(
+                || server.in_flight.active.load(Ordering::Acquire) == 0,
+                Duration::from_secs(2),
+            );
+        };
+        let ask = |request: &Request| {
+            idle();
+            let mut stream = UnixStream::connect(&socket).unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+            line::write_json_line(&mut stream, request).unwrap();
+            io::BufReader::new(stream)
+        };
+        let read = |reader: &mut io::BufReader<UnixStream>, limit| {
+            let line = line::read_buffered_bounded_bytes(reader, limit, false).unwrap();
+            serde_json::from_slice::<Value>(&line).unwrap()
+        };
+        let watch = || ask(&Request::WatchLauncherEntries {});
+        let next = |events: &mut _| read(events, MAX_ENTRIES_CHANGED_BYTES);
+        let listed = || {
+            let reply = read(&mut ask(&Request::LauncherEntries {}), MAX_ENTRIES_REPLY_BYTES);
+            let entries = reply["entries"].as_array().unwrap();
+            entries.iter().any(|entry| entry["id"] == "mine.desktop")
+        };
+        let folder = home.path().join(".local/share/applications");
+        std::fs::create_dir_all(&folder).unwrap();
+        let (written, entry) = (home.path().join("written"), folder.join("mine.desktop"));
+        std::fs::write(&written, "[Desktop Entry]\nType=Application\nName=Mine\nExec=mine\n").unwrap();
+        let mut events = watch();
+        assert_eq!(next(&mut events), json!({"ok":true}));
+        std::fs::rename(&written, &entry).unwrap();
+        assert_eq!(next(&mut events), json!({"ok":true}));
+        assert!(listed());
+        assert_eq!(next(&mut watch())["ok"], false);
+        std::fs::remove_file(&entry).unwrap();
+        assert_eq!(next(&mut events), json!({"ok":true}));
+        assert!(!listed());
+        drop(events);
+        wait_until(
+            || server.entries_watch.active.load(Ordering::Acquire) == 0,
+            Duration::from_secs(2),
+        );
+        assert_eq!(next(&mut watch()), json!({"ok":true}));
         accept.join().unwrap();
     }
 
@@ -3989,6 +4069,7 @@ esac
             appearance_watch: InFlight::new(1),
             spelling_watch: InFlight::new(1),
             time_format_watch: InFlight::new(1),
+            entries_watch: InFlight::new(1),
             writes: Arc::clone(&writes),
             in_flight: InFlight::new(MAX_IN_FLIGHT),
         });

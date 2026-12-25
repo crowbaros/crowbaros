@@ -31,6 +31,10 @@ _Avoid_: Compartment, principal, Tool
 **Command Launcher**:
 The shell's search menu. Super+Space opens it to pending Agent requests and recent choices. The person can search for apps, commands and projects, or type a calculation.
 
+**Applications**:
+The shell's grid of every installed app, from A to Z. The dock's and the bar's Applications buttons open it, and so does the Applications row in the Command Launcher.
+_Avoid_: App menu, app drawer, start menu
+
 **Launcher service**:
 The Base service that starts apps as the person and handles requests from the shell that need access to the person's account.
 

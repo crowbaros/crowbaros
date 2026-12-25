@@ -405,7 +405,7 @@ conventions:
 5. **How a program with a setting on screen learns that it changed.**
    `crowbar_actions::watch` provides an event-driven Linux `inotify` watcher
    (`DirFileWatcher`, `AppearanceWatcher`, `DefaultAppsWatcher`,
-   `InputWatcher`, and `PowerWatcher`)
+   `InputWatcher`, `LauncherEntriesWatcher`, and `PowerWatcher`)
    with automatic ancestor directory promotion (for fresh accounts whose config
    folder does not exist yet) and a fixed 60 ms coalescing window from the first
    event. Appearance uses the [theme store's watcher](../crowbar-theme/README.md#change-notifications)

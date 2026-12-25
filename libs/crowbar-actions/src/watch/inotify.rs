@@ -42,6 +42,16 @@ impl DirFileWatcher {
         Ok(Self { watcher })
     }
 
+    pub(super) fn for_folders(folders: &[PathBuf]) -> io::Result<Self> {
+        let (watcher, unplaced) = DirWatcher::replacing(whole(folders), TARGET_MASK)?;
+        report(&unplaced);
+        Ok(Self { watcher })
+    }
+
+    pub(super) fn follow_folders(&mut self, folders: &[PathBuf]) {
+        report(&self.watcher.replace_targets(whole(folders)));
+    }
+
     pub fn new(dir: PathBuf, filenames: Vec<String>) -> io::Result<Self> {
         let (watcher, unplaced) = DirWatcher::keeping(Target { dir, filenames }, TARGET_MASK)?;
         report(&unplaced);
@@ -65,6 +75,16 @@ impl ChangeSource for DirFileWatcher {
     fn drain_changed(&mut self) -> io::Result<bool> {
         Ok(self.drain_changed())
     }
+}
+
+fn whole(folders: &[PathBuf]) -> Vec<Target> {
+    folders
+        .iter()
+        .map(|dir| Target {
+            dir: dir.clone(),
+            filenames: Vec::new(),
+        })
+        .collect()
 }
 
 fn report(unplaced: &[Unplaced]) {

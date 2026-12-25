@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: MIT
 
-use crate::sys::{self, Account};
+use crate::{
+    feed::Feed,
+    sys::{self, Account},
+};
 use crowbar_actions::{
     spelling::{self, SpellingPaths, SpellingWordArgs},
     watch::SpellingWatcher,
 };
 use crowbar_ipc::line::write_json_line;
 use crowbar_protocol::launcher::{Reply, SpellingEdit, SpellingSnapshot};
-use std::{io::Read, net::Shutdown, os::unix::net::UnixStream};
+use std::{io::Read, os::unix::net::UnixStream};
 
 fn paths(person: &Account) -> Result<SpellingPaths, String> {
     if sys::uid() != person.uid {
@@ -24,14 +27,6 @@ pub(super) fn change(person: &Account, edit: SpellingEdit) -> Result<(), String>
     }
     .map(drop)
     .map_err(|_| "Could not save the personal dictionary.".to_owned())
-}
-
-struct Feed(UnixStream);
-
-impl Drop for Feed {
-    fn drop(&mut self) {
-        let _ = self.0.shutdown(Shutdown::Both);
-    }
 }
 
 pub(super) fn serve(person: &Account, mut stream: UnixStream) {

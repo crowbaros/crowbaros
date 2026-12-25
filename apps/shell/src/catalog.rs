@@ -9,15 +9,18 @@
 //! system entry of the same ID.
 use crowbar_actions::apps as actions_apps;
 use crowbar_ui::Icon;
+use gpui::{App, Global};
 use serde::Serialize;
 use std::{
     collections::HashMap,
+    os::unix::net::UnixStream,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
 use crate::channel::Sender;
-use crate::launcher_client::{LauncherClient, PersonEntry};
+use crate::launcher_client::{LauncherClient, PersonEntry, entries};
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub(crate) struct AppEntry {
@@ -178,6 +181,33 @@ impl Reads {
     }
 }
 
+const RETRY_AFTER: Duration = Duration::from_millis(500);
+const RETRIES: usize = 5;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Outcome {
+    Complete,
+    Incomplete,
+    Unwanted,
+}
+
+fn read_until_complete(reads: &Mutex<Reads>, pause: impl Fn(Duration), mut read: impl FnMut() -> Outcome) {
+    let state = || reads.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut retries = RETRIES;
+    while state().next() {
+        match read() {
+            Outcome::Complete => retries = RETRIES,
+            Outcome::Incomplete if retries > 0 => {
+                retries -= 1;
+                pause(RETRY_AFTER);
+                state().ask();
+            }
+            Outcome::Incomplete => {}
+            Outcome::Unwanted => return,
+        }
+    }
+}
+
 /// The one state of the launcher's reads, behind one lock, so a read asked
 /// for is never missed between them.
 static READS: Mutex<Reads> = Mutex::new(Reads {
@@ -193,7 +223,8 @@ fn reads() -> std::sync::MutexGuard<'static, Reads> {
 /// person's, on a thread of its own, and sends what it found. A call while a read runs has that thread read once more
 /// when it is done, so what is sent last is never older than the last call.
 /// When the launcher service cannot answer, nothing is sent, and the shell
-/// keeps the list it has.
+/// keeps the list it has. It asks again a few times, and also while icons
+/// are left to draw.
 pub(crate) fn refresh(client: LauncherClient, tx: Sender<Catalog>) {
     if !reads().ask() {
         return;
@@ -209,13 +240,17 @@ pub(crate) fn refresh(client: LauncherClient, tx: Sender<Catalog>) {
     }
     std::thread::spawn(move || {
         let _reading = Reading;
-        while reads().next() {
+        read_until_complete(&READS, std::thread::sleep, || {
             let system = discover();
             let person = match client.launcher_entries() {
                 Ok(person) => person,
                 Err(error) => {
                     log::warn!("SHELL person-entries error={error}");
-                    continue;
+                    return if client.is_configured() {
+                        Outcome::Incomplete
+                    } else {
+                        Outcome::Complete
+                    };
                 }
             };
             let apps = merge(&person.entries, system, &locale());
@@ -230,10 +265,32 @@ pub(crate) fn refresh(client: LauncherClient, tx: Sender<Catalog>) {
                 icons: person.icons,
             };
             if tx.send(catalog).is_err() {
-                return;
+                Outcome::Unwanted
+            } else if person.deferred > 0 {
+                Outcome::Incomplete
+            } else {
+                Outcome::Complete
             }
-        }
+        });
     });
+}
+
+struct Watch {
+    _stop: UnixStream,
+}
+
+impl Global for Watch {}
+
+pub(crate) fn follow(client: LauncherClient, tx: Sender<Catalog>, cx: &mut App) {
+    refresh(client.clone(), tx.clone());
+    if !client.is_configured() {
+        return;
+    }
+    let reader = client.clone();
+    match entries::subscribe(client, move || refresh(reader.clone(), tx.clone())) {
+        Ok(stop) => cx.set_global(Watch { _stop: stop }),
+        Err(error) => log::warn!("SHELL entries-watch error={error}"),
+    }
 }
 
 #[cfg(test)]
@@ -424,6 +481,31 @@ mod tests {
         assert!(!reads.next());
         assert_eq!(reads, Reads::default());
         assert!(reads.ask());
+    }
+
+    #[test]
+    fn a_read_that_misses_something_is_repeated_a_few_times() {
+        for missing in [0, 1, RETRIES, RETRIES + 1, usize::MAX] {
+            let reads = Mutex::new(Reads::default());
+            assert!(reads.lock().unwrap().ask());
+            let pauses = std::cell::Cell::new(0);
+            let mut count = 0;
+            read_until_complete(
+                &reads,
+                |_| pauses.set(pauses.get() + 1),
+                || {
+                    count += 1;
+                    if count <= missing {
+                        Outcome::Incomplete
+                    } else {
+                        Outcome::Complete
+                    }
+                },
+            );
+            assert_eq!(count, 1 + missing.min(RETRIES));
+            assert_eq!(pauses.get(), count - 1);
+            assert_eq!(*reads.lock().unwrap(), Reads::default());
+        }
     }
 
     #[test]

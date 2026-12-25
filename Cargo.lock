@@ -1960,6 +1960,7 @@ dependencies = [
  "env_logger",
  "gpui-pre",
  "gpui-pre-platform",
+ "icu_normalizer",
  "image",
  "log",
  "proptest",

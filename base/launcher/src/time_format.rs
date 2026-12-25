@@ -1,18 +1,13 @@
 // SPDX-License-Identifier: MIT
 
-use crate::sys::{self, Account};
+use crate::{
+    feed::Feed,
+    sys::{self, Account},
+};
 use crowbar_actions::{time_format::TimeFormatPaths, watch::TimeFormatWatcher};
 use crowbar_ipc::line::write_json_line;
 use crowbar_protocol::launcher::{Reply, TimeFormatSnapshot};
-use std::{io::Read, net::Shutdown, os::unix::net::UnixStream};
-
-struct Feed(UnixStream);
-
-impl Drop for Feed {
-    fn drop(&mut self) {
-        let _ = self.0.shutdown(Shutdown::Both);
-    }
-}
+use std::{io::Read, os::unix::net::UnixStream};
 
 pub(super) fn serve(person: &Account, mut stream: UnixStream) {
     if sys::uid() != person.uid {

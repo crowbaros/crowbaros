@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT
 
+mod applications;
 mod review;
 
 use super::{
-    Command, ItemKind, Launcher, PAGE_SIZE, ROW_GAP, ROW_HEIGHT, SelectionChange,
+    Command, ItemKind, Launcher, Mode, PAGE_SIZE, ROW_GAP, ROW_HEIGHT, SelectionChange,
     actions::{Action, Sheet},
     pinnable,
 };
@@ -13,11 +14,14 @@ use crate::{
     theme::Palette,
     ui::{Close, Edges, LayerArea, Next, Previous, hint},
 };
+pub(super) use applications::CRAMPED_BELOW;
+use applications::Tiles;
 use crowbar_theme::typography::TextSize;
 use crowbar_ui::Icon;
 use crowbar_ui::{
     TextInput,
     compact::{keycap, shortcut, signal},
+    text_input,
 };
 use gpui::{prelude::*, *};
 
@@ -32,10 +36,11 @@ pub(super) struct Layout {
     heading: f32,
     text: TextSize,
     pub(super) rows: usize,
+    tiles: Option<Tiles>,
 }
 
 impl Layout {
-    pub(super) fn fit(size: Size<Pixels>, sections: usize, edges: impl Into<Edges>) -> Self {
+    pub(super) fn fit(size: Size<Pixels>, sections: usize, edges: impl Into<Edges>, mode: Mode) -> Self {
         let edges = edges.into();
         let text = edges.text;
         let area = LayerArea::new(size).between(edges);
@@ -46,7 +51,11 @@ impl Layout {
         } else {
             (grow(52.), grow(38.), grow(ROW_HEIGHT), 12., 16.)
         };
-        let width = area.width_inside(margin, grow(600.));
+        let widest = match mode {
+            Mode::Search => 600.,
+            Mode::Applications => 660.,
+        };
+        let width = area.width_inside(margin, grow(widest));
         let stride = row + ROW_GAP;
         let heading = grow(20.);
         let heading = if sections > 0
@@ -58,7 +67,9 @@ impl Layout {
         };
         let fixed = header + footer + heading * sections as f32;
         let rows = area.rows(fixed + room, stride, PAGE_SIZE);
-        let panel_height = fixed + rows as f32 * stride;
+        let tiles = (mode == Mode::Applications)
+            .then(|| Tiles::fit(area, width - 2. * (inset(compact) + 1.), fixed + room, row, text));
+        let panel_height = fixed + tiles.map_or(0., Tiles::shown_height).max(rows as f32 * stride);
         let top = if compact {
             area.centered_top(panel_height)
         } else {
@@ -75,7 +86,16 @@ impl Layout {
             heading,
             text,
             rows,
+            tiles,
         }
+    }
+
+    pub(super) fn shape(self) -> (usize, usize) {
+        self.tiles.map_or((1, self.rows), |tiles| (tiles.columns, tiles.rows))
+    }
+
+    pub(super) fn row_stride(self) -> f32 {
+        self.tiles.map_or(self.stride(), Tiles::stride)
     }
 
     fn holds(self, designed: f32) -> bool {
@@ -89,6 +109,8 @@ impl Layout {
     pub(super) fn placeholder(self) -> &'static str {
         if !self.holds(286.) {
             "Search…"
+        } else if self.tiles.is_some() {
+            "Search applications…"
         } else if !self.holds(385.) {
             "Search the launcher…"
         } else {
@@ -123,8 +145,12 @@ impl Layout {
     }
 
     fn inset(self) -> f32 {
-        if self.compact { 6. } else { 8. }
+        inset(self.compact)
     }
+}
+
+fn inset(compact: bool) -> f32 {
+    if compact { 6. } else { 8. }
 }
 
 #[derive(Clone, Copy)]
@@ -296,6 +322,11 @@ impl Launcher {
                         }
                     }))
             };
+            let heading = menu.heading(self.lost_selection());
+            let back = match self.mode {
+                Mode::Search => "Back to search",
+                Mode::Applications => "Back to applications",
+            };
             return div()
                 .h(px(layout.header))
                 .px(px(layout.inset()))
@@ -306,7 +337,7 @@ impl Launcher {
                     div()
                         .id("launcher-dismiss-menu")
                         .role(Role::Button)
-                        .aria_label("Back to search")
+                        .aria_label(back)
                         .size(px(28.))
                         .flex_none()
                         .flex()
@@ -326,7 +357,7 @@ impl Launcher {
                     div()
                         .id("launcher-menu-target")
                         .role(Role::Heading)
-                        .aria_label(menu.heading())
+                        .aria_label(heading.clone())
                         .debug_selector(|| "Action target".into())
                         .flex_1()
                         .min_w_0()
@@ -336,7 +367,7 @@ impl Launcher {
                         .child(if menu.is_scale() && !layout.holds(286.) {
                             "Scale".to_owned()
                         } else {
-                            menu.heading()
+                            heading
                         }),
                 )
                 .when(menu.matches.len() > layout.rows, |d| {
@@ -350,7 +381,15 @@ impl Launcher {
                 });
         }
         let clear = !self.query.is_empty();
-        let label = if clear { "Clear search" } else { "Close launcher" };
+        let clear_ink = match self.mode {
+            Mode::Search => signal(p.ui),
+            Mode::Applications => p.text,
+        };
+        let label = match self.mode {
+            _ if clear => "Clear search",
+            Mode::Search => "Close launcher",
+            Mode::Applications => "Close applications",
+        };
         let button = div()
             .id(if clear { "launcher-clear" } else { "launcher-close" })
             .role(Role::Button)
@@ -365,7 +404,7 @@ impl Launcher {
             .cursor_pointer()
             .hover(move |s| s.bg(rgb(p.surface)))
             .when(clear, |d| {
-                d.text_color(rgb(signal(p.ui)))
+                d.text_color(rgb(clear_ink))
                     .text_size(p.interface.px(12.5))
                     .font_weight(p.interface.emphasis())
                     .child("Clear")
@@ -423,13 +462,45 @@ impl Launcher {
                     .line_height(p.interface.line(22.))
                     .child(self.input.clone()),
             )
+            .when(
+                self.mode == Mode::Applications && layout.holds(applications::COUNT_FROM),
+                |d| d.child(self.app_count(p)),
+            )
             .child(hint(button, label.into(), p))
+    }
+
+    fn choosable(&self, item: Stateful<Div>, i: usize, page: Page, cx: &mut Context<Self>) -> Stateful<Div> {
+        item.when(self.can_choose(cx), gpui::Styled::cursor_pointer)
+            .on_mouse_move(cx.listener(move |this, _, _, cx| {
+                if page.can_select(this, cx)
+                    && (this.selected != i || !this.navigated || this.lost_selection().is_some())
+                {
+                    this.select_result(i);
+                    cx.notify();
+                }
+            }))
+            .on_click(cx.listener(move |this, event: &ClickEvent, w, cx| {
+                if page.can_select(this, cx) && event.click_count() == 1 {
+                    this.select_result(i);
+                    this.open(w, cx);
+                }
+            }))
+            .on_aux_click(cx.listener(move |this, event: &ClickEvent, w, cx| {
+                if event.is_right_click() && page.can_select(this, cx) {
+                    this.select_result(i);
+                    this.show_menu(w, cx);
+                }
+            }))
+    }
+
+    fn highlights(&self, i: usize) -> bool {
+        self.selected == i && self.lost_selection().is_none()
     }
 
     fn row(&self, i: usize, page: Page, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
         let hit = &self.matches[i];
         let item = &self.items[hit.index];
-        let selected = self.selected == i && self.lost_selection().is_none();
+        let selected = self.highlights(i);
         let enabled = self.can_choose(cx);
         let dock = item.app().is_some_and(pinnable);
         let m = self.model.read(cx);
@@ -487,7 +558,7 @@ impl Launcher {
         } else {
             0.
         };
-        div()
+        let row = div()
             .id(SharedString::from(format!("launcher-result-{}", item.id)))
             .role(Role::ListBoxOption)
             .aria_label(crate::dock::spoken(&name, item.agent, None))
@@ -512,7 +583,6 @@ impl Launcher {
             .rounded(px(8.))
             .overflow_hidden()
             .when(selected, |d| d.bg(rgb(bg)))
-            .when(enabled, gpui::Styled::cursor_pointer)
             .when(confirming, |row| {
                 row.child(
                     div()
@@ -593,7 +663,7 @@ impl Launcher {
                             this.show_menu(w, cx);
                         }
                     }));
-                let tip = if matches!(item.kind, ItemKind::Themes) {
+                let tip = if item.kind.opens_list() {
                     "Actions"
                 } else if pinned && !self.layout.show_pin() {
                     "In Dock · Tab"
@@ -601,27 +671,8 @@ impl Launcher {
                     "Actions · Tab"
                 };
                 d.child(hint(more, tip.into(), p))
-            })
-            .on_mouse_move(cx.listener(move |this, _, _, cx| {
-                if page.can_select(this, cx)
-                    && (this.selected != i || !this.navigated || this.lost_selection().is_some())
-                {
-                    this.select_result(i);
-                    cx.notify();
-                }
-            }))
-            .on_click(cx.listener(move |this, event: &ClickEvent, w, cx| {
-                if page.can_select(this, cx) && event.click_count() == 1 {
-                    this.select_result(i);
-                    this.open(w, cx);
-                }
-            }))
-            .on_aux_click(cx.listener(move |this, event: &ClickEvent, w, cx| {
-                if event.is_right_click() && page.can_select(this, cx) {
-                    this.select_result(i);
-                    this.show_menu(w, cx);
-                }
-            }))
+            });
+        self.choosable(row, i, page, cx)
     }
 
     fn waiting(&self, index: usize) -> bool {
@@ -662,7 +713,6 @@ impl Launcher {
             let selected = menu.selected == index;
             let name = &menu.name;
             let label = match action {
-                Action::Keep | Action::Remove if !enabled => "Unavailable".to_owned(),
                 Action::Scale {
                     output,
                     scale_120,
@@ -676,7 +726,6 @@ impl Launcher {
                 _ => action.label().to_owned(),
             };
             let spoken = match action {
-                Action::Keep | Action::Remove if !enabled => format!("Dock action for {name} unavailable"),
                 Action::Keep => format!("Keep {name} in Dock"),
                 Action::Remove => format!("Remove {name} from Dock"),
                 _ => label.clone(),
@@ -886,7 +935,8 @@ impl Launcher {
                     d.child(shortcut("↑ ↓", "choose", p.ui))
                 });
         }
-        let show_ask = layout.holds(530.) && !super::Query::parse(&self.query).text.is_empty();
+        let show_ask =
+            self.mode == Mode::Search && layout.holds(530.) && !super::Query::parse(&self.query).text.is_empty();
         let ask_hint = |d: Div| {
             d.child(
                 shortcut("Ctrl+Enter", "Ask Agent", p.ui)
@@ -908,6 +958,9 @@ impl Launcher {
                 .child(div().min_w_0().text_ellipsis().child(prompt))
                 .when(show_ask, ask_hint)
                 .when(math == Some(true), |d| d.child(shortcut("Enter", "copy", p.ui)));
+        }
+        if layout.tiles.is_some() {
+            return self.app_footer(bar, p, cx);
         }
         let offset = self.offset();
         let updated = self.selection_change == Some(SelectionChange::ThreadUpdated(self.selected));
@@ -951,7 +1004,31 @@ impl Launcher {
                     .child(project.clone()),
             );
         }
-        let label = match self.selected_item().map(|item| &item.kind) {
+        let label = self.enter_label(cx);
+        bar.child(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(12.))
+                .when(show_ask, ask_hint)
+                .when(total > 1 && layout.holds(355.) && !show_ask, |d| {
+                    d.child(shortcut("↑ ↓", "choose", p.ui))
+                })
+                .when(
+                    layout.holds(440.) && !self.selected_item().is_some_and(|item| item.kind.opens_list()),
+                    |d| d.child(shortcut("Tab", "actions", p.ui)),
+                )
+                .child(enter_hint(label, p))
+                .when(layout.holds(355.), |d| {
+                    let exit = if self.themes.parent.is_some() { "back" } else { "close" };
+                    d.child(shortcut("Esc", exit, p.ui))
+                }),
+        )
+    }
+
+    fn enter_label(&self, cx: &App) -> &'static str {
+        match self.selected_item().map(|item| &item.kind) {
             Some(ItemKind::Theme(_) | ItemKind::Tone(_)) => self
                 .selected_theme()
                 .map_or("preview", |index| self.themes.primary(index, cx).label()),
@@ -965,51 +1042,27 @@ impl Launcher {
             Some(ItemKind::Ask { .. }) if self.ask_sends => "send",
             Some(super::ItemKind::ProjectAction(_)) => "review",
             _ => "open",
-        };
-        bar.child(
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(px(12.))
-                .when(show_ask, ask_hint)
-                .when(total > 1 && layout.holds(355.) && !show_ask, |d| {
-                    d.child(shortcut("↑ ↓", "choose", p.ui))
-                })
-                .when(
-                    layout.holds(440.)
-                        && !self
-                            .selected_item()
-                            .is_some_and(|item| matches!(item.kind, super::ItemKind::Themes)),
-                    |d| d.child(shortcut("Tab", "actions", p.ui)),
-                )
-                .child(
-                    shortcut("Enter", label, p.ui)
-                        .id("launcher-enter")
-                        .role(Role::Status)
-                        .aria_label(format!("Enter {label}")),
-                )
-                .when(layout.holds(355.), |d| {
-                    let exit = if self.themes.parent.is_some() { "back" } else { "close" };
-                    d.child(shortcut("Esc", exit, p.ui))
-                }),
-        )
+        }
     }
+}
+
+fn enter_hint(label: &'static str, p: Palette) -> Stateful<Div> {
+    shortcut("Enter", label, p.ui)
+        .id("launcher-enter")
+        .role(Role::Status)
+        .aria_label(format!("Enter {label}"))
 }
 
 impl Render for Launcher {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let sections = if self.menu.is_none()
-            && self.themes.parent.is_none()
-            && self.query.trim().is_empty()
-            && !self.matches.is_empty()
-        {
-            1 + usize::from(self.waiting(0) != self.waiting(self.matches.len() - 1))
-        } else {
-            0
-        };
-        let p = self.model.read(cx).palette();
-        let layout = Layout::fit(w.viewport_size(), sections, p);
+        let sections =
+            if self.menu.is_none() && !self.listing() && self.query.trim().is_empty() && !self.matches.is_empty() {
+                1 + usize::from(self.waiting(0) != self.waiting(self.matches.len() - 1))
+            } else {
+                0
+            };
+        let p = self.palette(w, cx);
+        let layout = Layout::fit(w.viewport_size(), sections, p, self.mode);
         self.input.update(cx, |input, cx| {
             input.set_palette(p.ui);
             if self.themes.parent.is_none() && layout.placeholder() != self.layout.placeholder() {
@@ -1031,10 +1084,7 @@ impl Render for Launcher {
         {
             menu.set_review(review::lines(action, layout, p, w).unwrap_or_default(), layout.rows);
         }
-        let calculation = self
-            .themes
-            .parent
-            .is_none()
+        let calculation = (!self.listing())
             .then(|| crowbar_calc::launcher_result(&self.query))
             .flatten();
         let math = calculation.as_ref().map(Result::is_ok);
@@ -1050,11 +1100,15 @@ impl Render for Launcher {
         } else if let Some(result) = calculation {
             body = body.child(self.math(result, wrap_error, page, p, cx));
         } else if self.matches.is_empty() {
+            let message = match self.mode {
+                Mode::Search => "No results found",
+                Mode::Applications => "No apps found",
+            };
             body = body.child(
                 div()
                     .id("launcher-empty")
                     .role(Role::Status)
-                    .aria_label("No results found")
+                    .aria_label(message)
                     .flex()
                     .items_center()
                     .rounded(px(8.))
@@ -1062,8 +1116,10 @@ impl Render for Launcher {
                     .h(px(layout.result_height(54.)))
                     .px(px(if layout.compact { 8. } else { 12. }))
                     .font_weight(p.interface.emphasis())
-                    .child("No results found"),
+                    .child(message),
             );
+        } else if let Some(tiles) = layout.tiles {
+            body = self.tiles(body, tiles, page, p, cx);
         } else {
             body = body
                 .role(Role::ListBox)
@@ -1151,7 +1207,7 @@ impl Render for Launcher {
         }
         backdrop
             .key_context("Launcher")
-            .capture_action(cx.listener(|this, _: &crowbar_ui::text_input::Backspace, w, cx| {
+            .capture_action(cx.listener(|this, _: &text_input::Backspace, w, cx| {
                 if this.themes.parent.is_some() && this.input.read(cx).text().is_empty() && this.can_choose(cx) {
                     cx.stop_propagation();
                     this.back_from_themes(w, cx);
@@ -1162,10 +1218,16 @@ impl Render for Launcher {
             .on_action(cx.listener(|this, _: &Close, w, cx| {
                 if this.themes.parent.is_some() && this.can_choose(cx) {
                     this.back_from_themes(w, cx);
+                } else if this.mode == Mode::Applications && !this.query.is_empty() && this.can_choose(cx) {
+                    this.input.update(cx, TextInput::clear);
                 } else {
                     this.dismiss(w, cx);
                 }
             }))
+            .when(layout.tiles.is_some(), |d| {
+                d.capture_action(cx.listener(|this, _: &text_input::Left, _, cx| this.arrow(-1, cx)))
+                    .capture_action(cx.listener(|this, _: &text_input::Right, _, cx| this.arrow(1, cx)))
+            })
             .on_key_down(cx.listener(Self::key))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, w, cx| this.dismiss(w, cx)))
             .when(self.menu.is_some(), |d| {
