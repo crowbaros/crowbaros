@@ -1912,7 +1912,8 @@ format/origin/checksum rules, `[root]` schema, and crash-recovery guarantees.
   no icon of its own names `apps::WEBSITE_ICON`, for which the shell and Studio
   Settings draw their symbol for a website. The entry
   runs `crowbar web-app <address>`, a plain command like `crowbar quote` and no
-  action, which becomes the browser through `apps::open_web_app`. Five browsers
+  action, which becomes the browser through `apps::open_web_app`.
+  `apps::web_app_browser` names that browser for Software. Five browsers
   built on Chromium are known by the program and launcher entry they share a name
   with: Chromium, Google Chrome, Brave, Microsoft Edge and Vivaldi. An unknown one
   as the default means Chromium. For a thread Vivaldi is left out: only the other

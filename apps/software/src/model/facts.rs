@@ -12,13 +12,33 @@ use crowbar_actions::vendor_apps::recipe::paragraphs;
 
 const A_LITTLE: u64 = 5_000_000;
 const NAMED_AT_MOST: usize = 3;
+const NO_BROWSER: &str = "None of your browsers can open it in a window of its own. Install Chromium for it.";
 const RUNS_NOW: &str = "It is running now. Reopen it afterwards.";
 
 /// What is read of one app or package once its page opens.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Details {
     App(Box<VendorAppDetails>),
+    Web(Box<WebDetails>),
     Package(Box<PackageDetails>),
+}
+
+impl Details {
+    /// What is read of an app of the catalog, a web app or not.
+    pub fn of_an_app(&self) -> Option<&VendorAppDetails> {
+        match self {
+            Self::App(app) => Some(app),
+            Self::Web(web) => Some(&web.app),
+            Self::Package(_) => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct WebDetails {
+    pub app: VendorAppDetails,
+    /// The browser it opens in, or `None` when none that can is installed.
+    pub browser: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -49,16 +69,19 @@ fn fact(label: &'static str, value: impl Into<String>) -> Fact {
 }
 
 pub(super) fn about(item: &AppItem, details: &Details) -> Vec<String> {
-    match details {
-        Details::App(app) => app.about.as_deref().map_or_else(Vec::new, paragraphs),
-        Details::Package(_) if !item.needed_by.is_empty() || item.state == State::NotKnown => Vec::new(),
-        Details::Package(_) => vec![NOT_TESTED.into()],
+    if let Some(app) = details.of_an_app() {
+        return app.about.as_deref().map_or_else(Vec::new, paragraphs);
     }
+    if !item.needed_by.is_empty() || item.state == State::NotKnown {
+        return Vec::new();
+    }
+    vec![NOT_TESTED.into()]
 }
 
 pub(super) fn facts(item: &AppItem, details: &Details, shelf: &Shelf) -> Vec<Fact> {
     let of_it = match details {
         Details::App(app) => of_an_app(item, app, shelf),
+        Details::Web(web) => of_a_website(item, web),
         Details::Package(package) => of_a_package(item, package),
     };
     of_it.into_iter().flatten().collect()
@@ -109,7 +132,25 @@ fn of_an_app(item: &AppItem, app: &VendorAppDetails, shelf: &Shelf) -> Vec<Optio
             let program = app.links.keys().next().map_or(app.name.as_str(), String::as_str);
             fact("Start", format!("Type {program} in a terminal"))
         }),
-        (!app.notes.is_empty()).then(|| fact("Good to know", app.notes.join(" "))),
+        notes(app),
+    ]
+}
+
+fn notes(app: &VendorAppDetails) -> Option<Fact> {
+    (!app.notes.is_empty()).then(|| fact("Good to know", app.notes.join(" ")))
+}
+
+fn of_a_website(item: &AppItem, web: &WebDetails) -> Vec<Option<Fact>> {
+    vec![
+        Some(Fact {
+            small: Some(match &web.browser {
+                Some(browser) => format!("Opens in its own window in {browser}, with your sign-ins there."),
+                None => NO_BROWSER.into(),
+            }),
+            ..origin(item, &web.app)
+        }),
+        (!web.app.installed).then(|| fact("Needs", needs(0))),
+        notes(&web.app),
     ]
 }
 
@@ -131,6 +172,7 @@ fn origin(item: &AppItem, app: &VendorAppDetails) -> Fact {
             small: github.map(|_| "The project's own releases on GitHub.".into()),
             ..fact("From", place)
         },
+        From::Web(place) => fact("From", place),
         From::Void => void(),
     }
 }

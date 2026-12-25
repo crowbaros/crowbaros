@@ -21,7 +21,7 @@ fn found(shelf: &Shelf, query: &str) -> (Vec<String>, Vec<String>) {
 fn a_search_puts_names_before_lines_and_apps_before_packages() {
     let shelf = shelf();
     let names = |query| found(&shelf, query);
-    assert_eq!(names("notion"), (vec![], vec!["notion".into()]));
+    assert_eq!(names("notion"), (vec!["Notion".into()], vec!["notion".into()]));
     assert_eq!(names(" Spotify ").0, ["Spotify"]);
     assert_eq!(names("spotify").1, ["spotify-player", "spotifyd", "ncspot"]);
     assert_eq!(names("zen").0, ["Zen"]);

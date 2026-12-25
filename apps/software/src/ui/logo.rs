@@ -2,7 +2,7 @@
 
 use crowbar_ui::{Icon, UiPalette, render_image_from_rgba};
 use crowbaros_software::calls::icons;
-use crowbaros_software::model::item::{IconRef, Symbol};
+use crowbaros_software::model::item::{IconRef, Picture, Symbol};
 use gpui::{App, Asset, Div, ImageCacheError, RenderImage, Window, div, img, prelude::*, px, rgb};
 use std::sync::Arc;
 
@@ -14,7 +14,7 @@ const CORNER: f32 = 0.22;
 struct Logo;
 
 impl Asset for Logo {
-    type Source = (IconRef, u32);
+    type Source = (Picture, u32);
     type Output = Result<Arc<RenderImage>, ImageCacheError>;
 
     fn load(source: Self::Source, _: &mut App) -> impl Future<Output = Self::Output> + Send + 'static {
@@ -22,8 +22,8 @@ impl Asset for Logo {
     }
 }
 
-async fn drawn((icon, edge): (IconRef, u32)) -> Result<Arc<RenderImage>, ImageCacheError> {
-    icons::draw(&icon, edge)
+async fn drawn((picture, edge): (Picture, u32)) -> Result<Arc<RenderImage>, ImageCacheError> {
+    icons::draw(&picture, edge)
         .and_then(|pixels| render_image_from_rgba(edge, edge, pixels))
         .ok_or_else(|| ImageCacheError::Asset("no icon".into()))
 }
@@ -47,21 +47,20 @@ pub(super) fn sign(icon: Icon, ink: u32, p: UiPalette) -> Div {
 }
 
 pub(super) fn logo(icon: &IconRef, edge: f32, p: UiPalette, w: &mut Window, cx: &mut App) -> Div {
-    let on_plate = matches!(icon, IconRef::File { plate: true, .. });
+    let on_plate = matches!(icon.picture, Some(Picture::File { plate: true, .. }));
     let drawn = if on_plate { edge * ON_A_PLATE } else { edge };
     let pixels = (drawn * w.scale_factor()).ceil().min(LARGEST) as u32;
-    let image = match icon {
-        IconRef::Symbol(_) => None,
-        icon => w.use_asset::<Logo>(&(icon.clone(), pixels), cx).and_then(Result::ok),
-    };
+    let picture = icon.picture.clone();
+    let image = picture.and_then(|picture| w.use_asset::<Logo>(&(picture, pixels), cx)?.ok());
     match image {
         Some(image) => place(edge)
             .when(on_plate && p.is_dark, |place| place.bg(rgb(PLATE)))
             .child(img(image).size(px(drawn))),
         None => symbol(
-            match icon {
-                IconRef::Symbol(Symbol::Package) => Icon::Package,
-                IconRef::Symbol(Symbol::App) | IconRef::File { .. } | IconRef::Entry(_) => Icon::Application,
+            match icon.symbol {
+                Symbol::App => Icon::Application,
+                Symbol::Website => Icon::Browser,
+                Symbol::Package => Icon::Package,
             },
             edge,
             p,

@@ -2,7 +2,7 @@
 
 use super::act::Act;
 use super::facts::stays;
-use super::item::{AppItem, ItemId, State};
+use super::item::{AppItem, ItemId, Mine, State};
 use super::job::why_it_stays;
 use super::page::{Details, busy};
 use super::shelf::{Loaded, Shelf};
@@ -17,6 +17,8 @@ use std::path::Path;
 pub struct RemoveQuestion {
     /// `Remove Google Chrome?`
     pub title: String,
+    /// What goes with a web app and what stays, in place of an offer.
+    pub says: Option<&'static str>,
     /// The offer to move what it saved to the Trash.
     pub offer: Option<TrashOffer>,
     /// What stays, what goes too, and where the person's own work is, one
@@ -40,6 +42,8 @@ pub struct TrashOffer {
 pub const OFFER: &str = "Also move its settings and data to the Trash";
 pub const LEAVE_IT: &str = "Leave it unticked to pick up where you left off if you install it again.";
 
+const WEB_GOES: &str = "Its window and launcher entry go. Your browser keeps the site's data and sign-in.";
+const RECIPE_GOES: &str = "Your own recipe for it goes too.";
 const STILL_MEASURING: &str = "What would go to the Trash is still being measured.";
 const STAYS_AT_HOME: &str = "Its own settings stay in your home folder.";
 const PACKAGES_STAY: &str = "Any Void packages installed for it stay. It isn't known what else needs them.";
@@ -49,11 +53,16 @@ const PACKAGES_STAY: &str = "Any Void packages installed for it stay. It isn't k
 pub fn question(item: &AppItem, details: &Loaded<Details>, trash: bool, shelf: &Shelf) -> RemoveQuestion {
     let mut offer = None;
     let mut notes = Vec::new();
+    let mut says = None;
     match details {
+        _ if item.is_web() => {
+            says = Some(WEB_GOES);
+            notes.extend((item.mine != Mine::No).then(|| RECIPE_GOES.into()));
+        }
         Loaded::Loading | Loaded::Ready(Details::Package(_)) if matches!(item.id, ItemId::Package(_)) => {
             notes.push(STAYS_AT_HOME.into());
         }
-        Loaded::Loading | Loaded::Ready(Details::Package(_)) => {
+        Loaded::Loading | Loaded::Ready(Details::Package(_) | Details::Web(_)) => {
             offer = Some(TrashOffer {
                 is_ticked: trash,
                 words: "Measuring…".into(),
@@ -102,6 +111,7 @@ pub fn question(item: &AppItem, details: &Loaded<Details>, trash: bool, shelf: &
     };
     if blocked.is_some() {
         offer = None;
+        says = None;
         notes.clear();
     }
     let is_measuring = offer
@@ -114,6 +124,7 @@ pub fn question(item: &AppItem, details: &Loaded<Details>, trash: bool, shelf: &
             id: item.id.clone(),
             trash: trash && offer.is_some(),
         },
+        says,
         offer,
         notes,
         blocked: blocked.or_else(|| busy(shelf)).or(is_measuring),

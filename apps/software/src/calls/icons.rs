@@ -1,21 +1,20 @@
 // SPDX-License-Identifier: MIT
 
-use crate::model::item::IconRef;
+use crate::model::item::Picture;
 use crowbar_actions::appearance::{self, AppearancePaths};
 use crowbar_actions::apps::{IconFolders, draw_icon_at_path, entry_files, main_group_pairs};
 use std::path::PathBuf;
 
 /// Draws an app's icon `edge` pixels on a side as straight RGBA, or `None`
-/// where there is none to draw and its symbol stands in. It reads files, so it
+/// where it cannot be drawn and the app's symbol stands in. It reads files, so it
 /// is not for the thread that draws.
-pub fn draw(icon: &IconRef, edge: u32) -> Option<Vec<u8>> {
-    match icon {
-        IconRef::File { path, .. } => draw_icon_at_path(path, edge),
-        IconRef::Entry(id) => {
+pub fn draw(picture: &Picture, edge: u32) -> Option<Vec<u8>> {
+    match picture {
+        Picture::File { path, .. } => draw_icon_at_path(path, edge),
+        Picture::Entry(id) => {
             let (_, text) = entry_files(id).into_iter().next()?;
             folders()?.draw_at(&named(&text)?, edge)
         }
-        IconRef::Symbol(_) => None,
     }
 }
 

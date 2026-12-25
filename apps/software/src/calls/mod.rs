@@ -10,13 +10,13 @@ mod packages;
 
 use crate::model::item::ItemId;
 use crate::model::job::said;
-use crate::model::page::Details;
+use crate::model::page::{Details, WebDetails};
 use crate::model::shelf::{Part, Reading};
 use crowbar_actions::apps::{self, AppsStartArgs};
 use crowbar_actions::error::ActionError;
 use crowbar_actions::job::JobRequest;
 use crowbar_actions::network::{WayOutWatcher, has_a_way_out};
-use crowbar_actions::vendor_apps::recipe::check_name;
+use crowbar_actions::vendor_apps::recipe::{AppKind, check_name};
 use crowbar_actions::vendor_apps::{VendorAppDetails, VendorAppsPort, VendorAppsShowArgs};
 use crowbar_actions::watch::WatchHandle;
 use crowbar_vendor_apps::Engine;
@@ -138,10 +138,17 @@ impl Machine for ThisMachine {
                     name: name.clone(),
                     release,
                 };
-                Engine
-                    .show(&args)
-                    .map(|app| Details::App(Box::new(without_addresses(app))))
-                    .map_err(cannot_look_up)
+                let app = without_addresses(Engine.show(&args).map_err(cannot_look_up)?);
+                Ok(match app.kind {
+                    AppKind::Download => Details::App(Box::new(app)),
+                    AppKind::Web => Details::Web(Box::new(WebDetails {
+                        browser: apps::web_app_browser().unwrap_or_else(|error| {
+                            eprintln!("crowbaros-software: {error}");
+                            Some("your browser".into())
+                        }),
+                        app,
+                    })),
+                })
             }
             ItemId::Package(name) => packages::show(name, release).map(|package| Details::Package(Box::new(package))),
         }

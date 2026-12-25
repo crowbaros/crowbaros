@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use super::item_page::{Title, top};
-use super::parts::{actions, group_title, page, panel, stack};
+use super::parts::{actions, group_title, muted, page, panel, stack};
 use super::view::{Pen, View};
 use crowbar_ui::bind_activate;
 use crowbaros_software::model::act::Act;
@@ -41,6 +41,7 @@ pub(super) fn body(view: &View<'_>, item: &AppItem, w: &mut Window, cx: &mut App
         .border_1()
         .border_color(rgb(p.line))
         .child(group_title("remove-question", asked.title, p))
+        .children(asked.says.map(|says| muted("remove-says", Role::Label, says, p)))
         .children(asked.offer.map(|offer| tick(view, offer, w, cx)))
         .children(has_offer.then(|| pen.quiet("remove-leave", Role::Label, LEAVE_IT)))
         .children(notes)

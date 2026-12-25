@@ -340,7 +340,7 @@ impl Software {
         let is_new = self
             .shelf
             .item(&id)
-            .is_some_and(|item| item.state == State::NotInstalled);
+            .is_some_and(|item| item.state == State::NotInstalled && !item.is_web());
         let looks_up = is_new && matches!(self.route, Route::Item(_));
         cx.spawn(async move |this, cx| {
             for release in std::iter::once(false).chain(looks_up.then_some(true)) {

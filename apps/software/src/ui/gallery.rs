@@ -7,6 +7,7 @@ use super::updates::{Calls, Updates};
 use chrono::{Local, NaiveTime};
 use crowbar_actions::job::Jobs;
 use crowbar_actions::software::updates::ReadyUpdates;
+use crowbar_actions::vendor_apps::recipe::Group;
 use crowbar_ui::crowbar_theme::{builtin_themes, typography::TextSize};
 use crowbar_ui::{UiPalette, sync_component_theme};
 use crowbaros_software::model::act::{Listed, Route};
@@ -27,7 +28,7 @@ pub(crate) struct Picture {
     pub(crate) icons: PathBuf,
 }
 
-pub(crate) const SCENES: [&str; 24] = [
+pub(crate) const SCENES: [&str; 28] = [
     "discover",
     "search",
     "no-match",
@@ -52,6 +53,10 @@ pub(crate) const SCENES: [&str; 24] = [
     "update-under-way",
     "packages-away",
     "failed-and-offline",
+    "discover-chat",
+    "web-app",
+    "own-website",
+    "remove-web-app",
 ];
 
 impl Picture {
@@ -146,6 +151,12 @@ fn machine(scene: &str, icons: &Path) -> Scripted {
                 },
             );
         }
+        "own-website" => {
+            let mut apps = sample::catalog(icons);
+            apps.push(sample::own_website());
+            let warnings = Vec::new();
+            machine.set(Part::Catalog, Reading::Catalog { apps, warnings });
+        }
         "install-failed" | "removing" => machine.set(
             Part::Job,
             Reading::Job {
@@ -217,7 +228,11 @@ fn route(scene: &str) -> Route {
     match scene {
         "app-page" | "installing" | "install-failed" => Route::Item(app("spotify")),
         "own-recipe" => Route::Item(app("localsend")),
+        "discover-chat" => Route::Discover(Some(Group::Chat)),
+        "web-app" => Route::Item(app("discord")),
+        "own-website" => Route::Item(app("website-news.ycombinator.com")),
         "remove" => Route::Remove(app("google-chrome")),
+        "remove-web-app" => Route::Remove(app("linear")),
         "installed" | "removing" | "nothing-installed" | "failed-and-offline" => Route::Installed,
         "packages-away" => Route::Item(ItemId::Package("git".into())),
         "package" => Route::Item(ItemId::Package("mesa".into())),

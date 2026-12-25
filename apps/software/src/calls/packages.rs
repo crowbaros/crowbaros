@@ -3,7 +3,7 @@
 
 use super::database::{self, Kept};
 use super::{Said, in_words};
-use crate::model::item::{AppItem, From, IconRef, ItemId, Mine, State};
+use crate::model::item::{AppItem, From, IconRef, ItemId, Mine, Picture, State, Symbol};
 use crate::model::page::PackageDetails;
 use crate::model::shelf::{InstalledPackages, VoidRow};
 use crate::model::system::{self, InstalledPackage, SystemRow, Why};
@@ -111,7 +111,10 @@ fn added_app(row: &SystemRow, entry: &DesktopEntry) -> AppItem {
         from: From::Void,
         group: None,
         words: vec![row.name.to_lowercase()],
-        icon: IconRef::Entry(entry.id.clone()),
+        icon: IconRef {
+            picture: Some(Picture::Entry(entry.id.clone())),
+            symbol: Symbol::App,
+        },
         mine: Mine::No,
         state: State::Installed,
         needed_by: Vec::new(),

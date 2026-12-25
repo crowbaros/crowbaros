@@ -73,12 +73,12 @@ fn row(app: &AppItem, view: &View<'_>, w: &mut Window, cx: &mut App) -> Stateful
     let spoken = [
         Some(app.name.as_str()),
         Some(line.as_str()),
-        app.tag(),
+        app.whose(),
         Some("installed"),
     ];
     let spoken: Vec<&str> = spoken.into_iter().flatten().collect();
     pen.row(&key, spoken.join(", "))
-        .child(pen.app(app, line, view.layout, w, cx))
+        .child(pen.app(app, app.whose(), line, view.layout, w, cx))
         .children(bytes)
         .child(
             actions()

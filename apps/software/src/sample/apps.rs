@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: MIT
 
 use super::MB;
-use crate::model::item::{AppItem, From, IconRef, ItemId, Mine, State, Symbol};
+use crate::model::item::{AppItem, From, IconRef, ItemId, Mine, Picture, State, Symbol};
 use crate::model::shelf::{InstalledApp, InstalledPackages, VoidRow};
 use crate::model::system::{SystemRow, Why};
 use crowbar_actions::vendor_apps::recipe::Group::{self, Browsers, Chat, Create, Develop, Services, Work};
 use std::path::Path;
 
 const VOID: &str = "Void";
+const WEB: &str = "web";
 
 struct Known {
     name: &'static str,
@@ -36,7 +37,7 @@ const fn known(
     }
 }
 
-const APPS: [Known; 24] = [
+const APPS: [Known; 32] = [
     known(
         "blender",
         "Blender",
@@ -63,6 +64,14 @@ const APPS: [Known; 24] = [
         "claude-ai",
     ),
     known(
+        "discord",
+        "Discord",
+        "Voice, video and text communities",
+        Chat,
+        WEB,
+        "discord",
+    ),
+    known(
         "docker",
         "Docker",
         "Run software in containers",
@@ -70,6 +79,7 @@ const APPS: [Known; 24] = [
         VOID,
         "docker",
     ),
+    known("figma", "Figma", "Interface design in the browser", Work, WEB, "figma"),
     known("firefox", "Firefox", "Mozilla's web browser", Browsers, VOID, "firefox"),
     known("ghostty", "Ghostty", "Fast terminal", Develop, "pkgforge", "ghostty"),
     known("gimp", "GIMP", "Photo and image editing", Create, VOID, "gimp"),
@@ -90,6 +100,7 @@ const APPS: [Known; 24] = [
         VOID,
         "libreoffice",
     ),
+    known("linear", "Linear", "Issues and project planning", Work, WEB, "linear"),
     known(
         "microsoft-edge",
         "Microsoft Edge",
@@ -98,6 +109,15 @@ const APPS: [Known; 24] = [
         "Microsoft",
         "microsoft-edge",
     ),
+    known(
+        "microsoft-teams",
+        "Microsoft Teams",
+        "Meetings and chat for work",
+        Chat,
+        WEB,
+        "microsoft-teams",
+    ),
+    known("notion", "Notion", "Notes, docs and team projects", Work, WEB, "notion"),
     known(
         "obsidian",
         "Obsidian",
@@ -141,6 +161,7 @@ const APPS: [Known; 24] = [
         VOID,
         "telegram",
     ),
+    known("todoist", "Todoist", "To-do lists and reminders", Work, WEB, "todoist"),
     known(
         "vscode",
         "Visual Studio Code",
@@ -157,6 +178,14 @@ const APPS: [Known; 24] = [
         VOID,
         "vivaldi",
     ),
+    known(
+        "whatsapp",
+        "WhatsApp",
+        "Messages linked to your phone",
+        Chat,
+        WEB,
+        "whatsapp",
+    ),
     known("zed", "Zed", "Fast code editor", Develop, "Zed", "si-zedindustries"),
     known(
         "zen",
@@ -166,17 +195,39 @@ const APPS: [Known; 24] = [
         "Zen",
         "zen-browser",
     ),
+    known("zoom", "Zoom", "Video meetings", Chat, WEB, "zoom"),
 ];
 
-const PLATED: [&str; 6] = ["chatgpt", "kdenlive", "ollama", "tailscale", "zed", "zen"];
+const PLATED: [&str; 8] = [
+    "chatgpt",
+    "kdenlive",
+    "linear",
+    "notion",
+    "ollama",
+    "tailscale",
+    "zed",
+    "zen",
+];
+
+const HOSTS: [(&str, &str); 8] = [
+    ("discord", "discord.com"),
+    ("figma", "www.figma.com"),
+    ("linear", "linear.app"),
+    ("microsoft-teams", "teams.microsoft.com"),
+    ("notion", "app.notion.com"),
+    ("todoist", "app.todoist.com"),
+    ("whatsapp", "web.whatsapp.com"),
+    ("zoom", "app.zoom.us"),
+];
 
 const IN_VOID: [(&str, &str); 1] = [("signal", "Signal-Desktop")];
 
-const INSTALLED: [(&str, &str, u64); 4] = [
-    ("ghostty", "1.3.1", 49 * MB),
-    ("google-chrome", "158.0.8104.71", 470 * MB),
-    ("obsidian", "1.16.1", 135 * MB),
-    ("signal", "8.38.0", 369 * MB),
+const INSTALLED: [(&str, Option<(&str, u64)>); 5] = [
+    ("ghostty", Some(("1.3.1", 49 * MB))),
+    ("google-chrome", Some(("158.0.8104.71", 470 * MB))),
+    ("linear", None),
+    ("obsidian", Some(("1.16.1", 135 * MB))),
+    ("signal", Some(("8.38.0", 369 * MB))),
 ];
 
 /// The catalog. Each icon is a file of `icons`, or the symbol where that
@@ -186,6 +237,11 @@ pub fn catalog(icons: &Path) -> Vec<AppItem> {
 }
 
 impl Known {
+    fn host(&self) -> &'static str {
+        let of_it = HOSTS.iter().find(|(name, _)| *name == self.name);
+        of_it.map_or("", |(_, host)| host)
+    }
+
     fn item(&self, icons: &Path) -> AppItem {
         let file = ["svg", "png"]
             .iter()
@@ -196,17 +252,20 @@ impl Known {
             id: ItemId::App(self.name.into()),
             name: self.title.into(),
             line: self.line.into(),
-            from: if self.from == VOID {
-                From::Void
-            } else {
-                From::Maker(self.from.into())
+            from: match self.from {
+                VOID => From::Void,
+                WEB => From::Web(self.host().into()),
+                maker => From::Maker(maker.into()),
             },
             group: Some(self.group),
             words: Vec::new(),
-            icon: file.map_or(IconRef::Symbol(Symbol::App), |path| IconRef::File {
-                path,
-                plate: PLATED.contains(&self.name),
-            }),
+            icon: IconRef {
+                picture: file.map(|path| Picture::File {
+                    path,
+                    plate: PLATED.contains(&self.name),
+                }),
+                symbol: if self.from == WEB { Symbol::Website } else { Symbol::App },
+            },
             mine: Mine::No,
             state: if is_there {
                 State::Installed
@@ -236,7 +295,7 @@ pub fn own_recipe() -> AppItem {
         from: From::Place("github.com/localsend/localsend".into()),
         group: None,
         words: Vec::new(),
-        icon: IconRef::Symbol(Symbol::App),
+        icon: IconRef::symbol(Symbol::App),
         mine: Mine::Own {
             replaces_shipped: false,
         },
@@ -250,13 +309,27 @@ pub fn own_recipe() -> AppItem {
     }
 }
 
+/// `Hacker News`, a website the person added.
+pub fn own_website() -> AppItem {
+    AppItem {
+        id: ItemId::App("website-news.ycombinator.com".into()),
+        name: "Hacker News".into(),
+        line: "Website at news.ycombinator.com".into(),
+        from: From::Web("news.ycombinator.com".into()),
+        icon: IconRef::symbol(Symbol::Website),
+        state: State::Installed,
+        opens: Some("website-news.ycombinator.com.desktop".into()),
+        ..own_recipe()
+    }
+}
+
 pub fn installed() -> Vec<InstalledApp> {
     INSTALLED
         .iter()
-        .map(|(name, version, bytes)| InstalledApp {
+        .map(|(name, measured)| InstalledApp {
             name: (*name).into(),
-            version: Some((*version).into()),
-            bytes: Some(*bytes),
+            version: measured.map(|(version, _)| version.into()),
+            bytes: measured.map(|(_, bytes)| bytes),
         })
         .collect()
 }

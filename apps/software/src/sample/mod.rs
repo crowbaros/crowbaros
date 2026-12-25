@@ -8,7 +8,7 @@ mod details;
 pub mod scripted;
 pub mod updates;
 
-pub use apps::{catalog, installed, own_recipe, packages, void};
+pub use apps::{catalog, installed, own_recipe, own_website, packages, void};
 pub use details::details;
 
 use crate::model::item::ItemId;

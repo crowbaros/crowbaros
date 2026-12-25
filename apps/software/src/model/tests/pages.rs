@@ -382,6 +382,7 @@ fn any_item() -> impl Strategy<Value = AppItem> {
         From::Void,
         From::Maker("Maker".into()),
         From::Place("example.org".into()),
+        From::Web("example.org".into()),
     ]);
     let id = prop::sample::select(vec![app("slack"), package("krita")]);
     let needed_by = prop::collection::vec("[a-z]{1,4}", 0..5);

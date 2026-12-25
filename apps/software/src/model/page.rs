@@ -2,8 +2,8 @@
 
 use super::act::{Act, Route};
 use super::facts;
-pub use super::facts::{Details, Fact, PackageDetails};
-use super::item::{AppItem, IconRef, ItemId, Mine, State};
+pub use super::facts::{Details, Fact, PackageDetails, WebDetails};
+use super::item::{AppItem, IconRef, ItemId, Mine, State, WEB_APP};
 use super::job::{Doing, How, JobView};
 use super::shelf::{Loaded, Shelf};
 use super::system::SystemRow;
@@ -262,7 +262,11 @@ pub fn page(item: &AppItem, details: &Loaded<Details>, shelf: &Shelf) -> AppPage
     AppPage {
         name: item.name.clone(),
         is_technical: matches!(&item.id, ItemId::Package(name) if *name == item.name),
-        line: item.line.clone(),
+        line: if item.is_web() {
+            format!("{} · {WEB_APP}", item.line)
+        } else {
+            item.line.clone()
+        },
         icon: item.icon.clone(),
         head: match running(&item.id, shelf) {
             Some(job) => Head::Job(job.clone()),
@@ -271,10 +275,10 @@ pub fn page(item: &AppItem, details: &Loaded<Details>, shelf: &Shelf) -> AppPage
         panels: panels(item, read, shelf),
         about: read.map_or_else(Vec::new, |read| facts::about(item, read)),
         facts: read.map_or_else(Vec::new, |read| facts::facts(item, read, shelf)),
-        recipe: match read {
-            Some(Details::App(app)) if item.mine != Mine::No => app.toml.clone(),
-            _ => None,
-        },
+        recipe: read
+            .and_then(Details::of_an_app)
+            .filter(|_| item.mine != Mine::No)
+            .and_then(|app| app.toml.clone()),
         missing: missing(item, details, shelf),
     }
 }
@@ -339,11 +343,13 @@ fn no_recipe(item: &AppItem, details: Option<&Details>) -> Option<Panel> {
     if !item.has_no_recipe() {
         return None;
     }
-    let refused = match details {
-        Some(Details::App(app)) => app.recipe_error.as_deref(),
-        _ => None,
+    let refused = details.and_then(Details::of_an_app);
+    let refused = refused.and_then(|app| app.recipe_error.as_deref());
+    let still = if item.is_web() {
+        "It still works. You can remove it."
+    } else {
+        "It still works, and nothing updates it. You can remove it."
     };
-    let still = "It still works, and nothing updates it. You can remove it.";
     Some(Panel {
         title: item.line.clone(),
         words: refused.map_or_else(|| still.into(), |why| format!("{why} {still}")),
@@ -361,10 +367,15 @@ fn own_recipe(item: &AppItem) -> Option<Panel> {
     } else {
         String::new()
     };
+    let check = if item.is_web() {
+        "Check that this is the website you expect."
+    } else {
+        "Check that this is where you expect it to come from."
+    };
     Some(Panel {
         title: "A recipe in your own folder".into(),
         words: format!(
-            "CrowbarOS hasn't tested it. Check that this is where you expect it to come from. The recipe is {}.toml.{replaces}",
+            "CrowbarOS hasn't tested it. {check} The recipe is {}.toml.{replaces}",
             item.id.name()
         ),
         is_alert: false,

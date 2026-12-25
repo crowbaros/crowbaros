@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT
 
-use super::{MB, catalog, own_recipe};
-use crate::model::item::{AppItem, From, ItemId};
-use crate::model::page::{Details, PackageDetails};
+use super::{MB, catalog, own_recipe, own_website};
+use crate::model::item::{AppItem, From, ItemId, Mine};
+use crate::model::page::{Details, PackageDetails, WebDetails};
 use crowbar_actions::software::SoftwarePackage;
+use crowbar_actions::vendor_apps::recipe::AppKind;
 use crowbar_actions::vendor_apps::{VendorAppDetails, VendorAppKeeps, VendorAppProcess, VendorAppRelease};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -35,9 +36,15 @@ source = "github-digest"
 pub fn details(id: &ItemId) -> Option<Details> {
     match id {
         ItemId::App(_) => {
-            let known = catalog(Path::new("")).into_iter().chain([own_recipe()]);
+            let known = catalog(Path::new("")).into_iter().chain([own_recipe(), own_website()]);
             let item = known.into_iter().find(|app| app.id == *id)?;
-            Some(Details::App(Box::new(app(&item))))
+            Some(match &item.from {
+                From::Web(place) => Details::Web(Box::new(WebDetails {
+                    app: website(&item, place),
+                    browser: Some("Chromium".into()),
+                })),
+                _ => Details::App(Box::new(app(&item))),
+            })
         }
         ItemId::Package(name) => Some(Details::Package(Box::new(package(name)?))),
     }
@@ -65,18 +72,40 @@ fn package(name: &str) -> Option<PackageDetails> {
     })
 }
 
+fn website(item: &AppItem, place: &str) -> VendorAppDetails {
+    let in_calls = ["discord", "microsoft-teams", "zoom"].contains(&item.id.name());
+    let note = in_calls.then(|| "Screen sharing in calls doesn't work on CrowbarOS yet.".into());
+    let address = format!("https://{place}/");
+    VendorAppDetails {
+        kind: AppKind::Web,
+        about: None,
+        notes: note.into_iter().collect(),
+        format: None,
+        updates_itself: None,
+        toml: Some(format!(
+            "description = {:?}\n\n[web]\naddress = {address:?}\n",
+            item.line
+        )),
+        origin: Some(place.into()),
+        address: Some(address),
+        ..app(item)
+    }
+}
+
 fn app(item: &AppItem) -> VendorAppDetails {
     let name = item.id.name();
-    let own = matches!(item.from, From::Place(_));
+    let own = item.mine != Mine::No;
     let latest = LATEST.iter().find(|(latest, ..)| *latest == name);
     let mut app = VendorAppDetails {
         name: name.into(),
         title: item.name.clone(),
         description: item.line.clone(),
+        kind: AppKind::Download,
+        address: None,
         group: item.group,
         maker: match &item.from {
             From::Maker(maker) => Some(maker.clone()),
-            From::Place(_) | From::Void => None,
+            From::Place(_) | From::Void | From::Web(_) => None,
         },
         about: Some(format!("{}.", item.line)),
         notes: Vec::new(),

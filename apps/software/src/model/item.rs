@@ -79,16 +79,27 @@ impl AppItem {
         itself.into_iter().chain(&self.packages).map(String::as_str)
     }
 
-    /// The word beside its name in a row, which tells the person's own recipe
-    /// from one that CrowbarOS ships under the same name.
-    pub const fn tag(&self) -> Option<&'static str> {
+    /// Whether it is a website in a window of its own.
+    pub const fn is_web(&self) -> bool {
+        matches!(self.from, From::Web(_))
+    }
+
+    /// The words that tell the person's own recipe from one that CrowbarOS
+    /// ships under the same name. The line of a website of their own does.
+    pub const fn whose(&self) -> Option<&'static str> {
         match self.mine {
-            Mine::No => None,
+            Mine::Own { replaces_shipped: true } => Some("Your recipe, in place of CrowbarOS's"),
             Mine::Own {
                 replaces_shipped: false,
-            } => Some("Your recipe"),
-            Mine::Own { replaces_shipped: true } => Some("Your recipe, in place of CrowbarOS's"),
+            } if !self.is_web() => Some("Your recipe"),
+            Mine::Own { .. } | Mine::No => None,
         }
+    }
+
+    /// The word beside its name in a row: whose recipe it has, or that it is a
+    /// web app.
+    pub fn tag(&self) -> Option<&'static str> {
+        self.whose().or(self.is_web().then_some(WEB_APP))
     }
 
     /// Its name where no tag stands beside it, with its recipe's file name
@@ -112,6 +123,8 @@ impl AppItem {
     }
 }
 
+pub const WEB_APP: &str = "Web app";
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum From {
     /// Its maker's own release.
@@ -120,6 +133,9 @@ pub enum From {
     /// `github.com/localsend/localsend`.
     Place(String),
     Void,
+    /// The website a web app opens: its host, or the whole address of one that
+    /// CrowbarOS does not ship.
+    Web(String),
 }
 
 impl From {
@@ -127,6 +143,7 @@ impl From {
         match self {
             Self::Maker(name) | Self::Place(name) => format!("From {name}"),
             Self::Void => "From Void".into(),
+            Self::Web(_) => WEB_APP.into(),
         }
     }
 }
@@ -149,23 +166,34 @@ pub enum State {
     UpdateReady,
 }
 
+/// What an app is shown by.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IconRef {
+    pub picture: Option<Picture>,
+    /// What stands in where there is no picture, or none that can be drawn.
+    pub symbol: Symbol,
+}
+
+impl IconRef {
+    pub const fn symbol(symbol: Symbol) -> Self {
+        Self { picture: None, symbol }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub enum IconRef {
+pub enum Picture {
     /// A file beside a recipe. `plate` puts a light plate behind it on a dark
     /// theme.
-    File {
-        path: PathBuf,
-        plate: bool,
-    },
+    File { path: PathBuf, plate: bool },
     /// The icon the launcher entry of this ID names.
     Entry(String),
-    Symbol(Symbol),
 }
 
 /// A symbol in place of an app's own icon, which the window draws as one of
 /// CrowbarOS's.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Symbol {
     App,
+    Website,
     Package,
 }

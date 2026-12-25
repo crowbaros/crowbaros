@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use super::{Said, in_words};
-use crate::model::item::{AppItem, From, IconRef, ItemId, Mine, State, Symbol};
+use crate::model::item::{AppItem, From, IconRef, ItemId, Mine, Picture, State, Symbol};
 use crate::model::job::said;
 use crate::model::shelf::{InstalledApp, Reading};
 use crowbar_actions::apps::personal_application_dir;
@@ -24,9 +24,10 @@ fn of(catalog: &Catalog, is_there: &dyn Fn(&String) -> bool) -> Reading {
     let mut apps: Vec<AppItem> = catalog.apps.iter().map(item).chain(with_no_recipe).collect();
     for app in &mut apps {
         app.opens = app.opens.take().filter(is_there);
-        if app.opens.is_none() && matches!(app.icon, IconRef::Entry(_)) {
-            app.icon = IconRef::Symbol(Symbol::App);
-        }
+        let has_no_entry = app.opens.is_none();
+        app.icon
+            .picture
+            .take_if(|picture| has_no_entry && matches!(picture, Picture::Entry(_)));
     }
     apps.sort_by_cached_key(|app| (app.name.to_lowercase(), app.id.clone()));
     Reading::Catalog {
@@ -38,24 +39,31 @@ fn of(catalog: &Catalog, is_there: &dyn Fn(&String) -> bool) -> Reading {
 fn item(known: &CatalogApp) -> AppItem {
     let found = &known.found;
     let app = &found.entry.app;
-    let recipe = found.entry.download();
-    let entry = recipe.has_launcher_entry().then(|| format!("{}.desktop", found.name));
-    let opens = entry.filter(|_| known.present);
+    let (has_an_entry, line, from) = match &found.entry.source {
+        Source::Download(recipe) => (
+            recipe.has_launcher_entry(),
+            found.entry.description.clone(),
+            match &app.maker {
+                Some(maker) if !found.mine => From::Maker(maker.clone()),
+                _ => From::Place(place(&recipe.origin_summary())),
+            },
+        ),
+        Source::Web(web) if found.mine => (true, web.description(), From::Web(shown(&web.address))),
+        Source::Web(web) => (true, found.entry.description.clone(), From::Web(web.host())),
+    };
+    let opens = (has_an_entry && known.present).then(|| format!("{}.desktop", found.name));
+    let file = known.icon_file().map(|path| Picture::File { path, plate: app.plate });
     AppItem {
         id: ItemId::App(found.name.clone()),
         name: app.name.clone(),
-        line: found.entry.description.clone(),
-        from: match &app.maker {
-            Some(maker) if !found.mine => From::Maker(maker.clone()),
-            _ => From::Place(place(&recipe.origin_summary())),
+        line,
+        icon: IconRef {
+            picture: file.or_else(|| opens.clone().map(Picture::Entry)),
+            symbol: symbol(&from),
         },
+        from,
         group: app.group,
         words: app.words.clone(),
-        icon: match (known.icon_file(), &opens) {
-            (Some(path), _) => IconRef::File { path, plate: app.plate },
-            (None, Some(entry)) => IconRef::Entry(entry.clone()),
-            (None, None) => IconRef::Symbol(Symbol::App),
-        },
         mine: if found.mine {
             Mine::Own {
                 replaces_shipped: found.replaces.is_some(),
@@ -74,13 +82,17 @@ fn item(known: &CatalogApp) -> AppItem {
         opens,
         revision: Some(RecipeRevision::of(&found.toml).to_string()),
         packages: match &found.entry.source {
-            Source::Download(_) => Vec::new(),
+            Source::Download(_) | Source::Web(_) => Vec::new(),
         },
     }
 }
 
 fn with_no_recipe(app: &VendorAppSummary) -> AppItem {
     let is_refused = app.recipe_path.is_some();
+    let from = match &app.address {
+        Some(address) => From::Web(shown(address)),
+        None => From::Place(place(app.origin.as_deref().unwrap_or_default())),
+    };
     AppItem {
         id: ItemId::App(app.name.clone()),
         name: app.title.clone(),
@@ -90,10 +102,13 @@ fn with_no_recipe(app: &VendorAppSummary) -> AppItem {
             "Its recipe is gone"
         }
         .into(),
-        from: From::Place(place(app.origin.as_deref().unwrap_or_default())),
+        icon: IconRef {
+            picture: app.entry.clone().map(Picture::Entry),
+            symbol: symbol(&from),
+        },
+        from,
         group: None,
         words: Vec::new(),
-        icon: app.entry.clone().map_or(IconRef::Symbol(Symbol::App), IconRef::Entry),
         mine: Mine::No,
         state: State::Installed,
         needed_by: Vec::new(),
@@ -103,6 +118,18 @@ fn with_no_recipe(app: &VendorAppSummary) -> AppItem {
         revision: None,
         packages: Vec::new(),
     }
+}
+
+const fn symbol(from: &From) -> Symbol {
+    match from {
+        From::Web(_) => Symbol::Website,
+        From::Maker(_) | From::Place(_) | From::Void => Symbol::App,
+    }
+}
+
+fn shown(address: &str) -> String {
+    let rest = address.strip_prefix("https://").unwrap_or(address);
+    rest.strip_suffix('/').unwrap_or(rest).to_owned()
 }
 
 fn place(origin: &str) -> String {
@@ -220,6 +247,44 @@ fast-web = "fast-web.AppImage"
         assert_eq!(words(true), "From github.com/example/fast-web");
     }
 
+    fn website(name: &str, mine: bool, present: bool) -> CatalogApp {
+        let toml = "description = \"Notes, docs and team projects\"\n[app]\nname = \"Notion\"\n[web]\naddress = \"https://app.notion.com/x/\"\n";
+        let mut app = known(name, mine, present);
+        app.found.entry = Entry::parse(name, toml).unwrap();
+        app
+    }
+
+    #[test]
+    fn a_website_says_its_own_address_unless_crowbar_ships_it() {
+        let shipped = item(&website("notion", false, false));
+        assert_eq!(shipped.line, "Notes, docs and team projects");
+        assert_eq!(shipped.from, From::Web("app.notion.com".into()));
+        assert_eq!(shipped.spoken(), "Notion, Notes, docs and team projects, Web app");
+        let own = item(&website("notes", true, false));
+        assert_eq!(own.from, From::Web("app.notion.com/x".into()));
+        assert_eq!(own.spoken(), "Notion, Website at app.notion.com, Web app");
+        assert_eq!(own.label(), "Notion (notes)");
+        let mut replacing = website("notion", true, false);
+        replacing.found.replaces = Some("/usr/share/notion.toml".into());
+        assert_eq!(item(&replacing).tag(), Some("Your recipe, in place of CrowbarOS's"));
+    }
+
+    #[test]
+    fn a_website_has_the_symbol_of_one_until_a_picture_of_its_own_can_be_drawn() {
+        let icon = |present, is_there: bool| {
+            let catalog = Catalog {
+                apps: vec![website("notion", false, present)],
+                ..Catalog::default()
+            };
+            apps(of(&catalog, &|_| is_there)).remove(0).icon
+        };
+        let picture = Some(Picture::Entry("notion.desktop".into()));
+        assert_eq!(icon(false, true), IconRef::symbol(Symbol::Website));
+        assert_eq!(icon(true, false), IconRef::symbol(Symbol::Website));
+        let symbol = Symbol::Website;
+        assert_eq!(icon(true, true), IconRef { picture, symbol });
+    }
+
     #[test]
     fn an_app_opens_by_its_launcher_entry_only_while_that_is_there() {
         let catalog = Catalog {
@@ -228,9 +293,15 @@ fast-web = "fast-web.AppImage"
         };
         let there = &apps(of(&catalog, &|_| true))[0];
         assert_eq!(there.opens.as_deref(), Some("fast-web.desktop"));
-        assert_eq!(there.icon, IconRef::Entry("fast-web.desktop".into()));
+        assert_eq!(
+            there.icon,
+            IconRef {
+                picture: Some(Picture::Entry("fast-web.desktop".into())),
+                symbol: Symbol::App,
+            }
+        );
         let gone = &apps(of(&catalog, &|_| false))[0];
-        assert_eq!((&gone.opens, &gone.icon), (&None, &IconRef::Symbol(Symbol::App)));
+        assert_eq!((&gone.opens, &gone.icon), (&None, &IconRef::symbol(Symbol::App)));
         assert!(gone.is_installed());
     }
 

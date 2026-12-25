@@ -113,6 +113,9 @@ pub(crate) fn installed_with_no_recipe(cx: &Context, known: &[CatalogApp]) -> Ve
 
 pub(crate) fn size(cx: &Context, name: &str) -> Option<u64> {
     let record = cx.home.record(name).ok()??;
+    if record.web.is_some() {
+        return None;
+    }
     let made = record.creates.iter().filter(|path| check_creates(path).is_ok());
     let made = made.filter_map(|path| leftovers::size(&cx.home.root().join(path)));
     Some(made.fold(leftovers::size(&cx.home.app(name))?, u64::saturating_add))
@@ -543,6 +546,11 @@ packages = ["libplayer"]
         fs::write(cx.home.app("player").join("program"), [0; 1000]).unwrap();
         assert_eq!(size(&cx, "player"), Some(before + 1000));
         assert_eq!(size(&cx, "absent"), None);
+        let mut website = record("site");
+        website.web = Some("https://notes.example.org/".into());
+        fs::create_dir_all(cx.home.app("site")).unwrap();
+        cx.home.write_record("site", &website).unwrap();
+        assert_eq!(size(&cx, "site"), None);
     }
 
     #[test]

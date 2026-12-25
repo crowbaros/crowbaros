@@ -215,6 +215,7 @@ impl Pen {
     pub(super) fn app(
         &self,
         app: &AppItem,
+        tag: Option<&'static str>,
         line: String,
         layout: Layout,
         w: &mut Window,
@@ -223,7 +224,7 @@ impl Pen {
         let row = Named {
             key: app.id.key(),
             mark: logo(&app.icon, 36., self.p, w, cx),
-            title: self.titled(app),
+            title: self.titled(app, tag),
             name: app.label(),
             line,
             opens: Act::Go(Route::Item(app.id.clone())),
@@ -231,8 +232,8 @@ impl Pen {
         self.named(row, layout, w, cx)
     }
 
-    fn titled(&self, app: &AppItem) -> Div {
-        let tag = app.tag().map(|tag| {
+    fn titled(&self, app: &AppItem, tag: Option<&'static str>) -> Div {
+        let tag = tag.map(|tag| {
             div()
                 .min_w_0()
                 .flex_shrink(BEFORE_THE_NAME)
@@ -243,7 +244,7 @@ impl Pen {
                 .child(tag)
         });
         let name = div().min_w_0().truncate().child(app.name.clone());
-        div().flex().items_baseline().gap(px(8.)).child(name).children(tag)
+        div().flex().items_baseline().gap(px(6.)).child(name).children(tag)
     }
 
     pub(super) fn package(
@@ -256,7 +257,7 @@ impl Pen {
     ) -> Stateful<Div> {
         let p = self.p;
         let id = ItemId::Package(name.to_owned());
-        let symbol = IconRef::Symbol(crowbaros_software::model::item::Symbol::Package);
+        let symbol = IconRef::symbol(crowbaros_software::model::item::Symbol::Package);
         let row = Named {
             key: id.key(),
             mark: logo(&symbol, 28., p, w, cx),
@@ -315,7 +316,7 @@ impl Pen {
         let key = app.id.key();
         let end = row_end(app, view.shelf);
         self.row(&key, app.spoken())
-            .child(self.app(app, app.line.clone(), view.layout, w, cx))
+            .child(self.app(app, app.tag(), app.line.clone(), view.layout, w, cx))
             .child(self.row_end(&key, end, view.shelf, w, cx))
             .mx(px(-8.))
             .px(px(8.))

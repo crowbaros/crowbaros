@@ -287,7 +287,7 @@ impl Shelf {
             from: item::From::Void,
             group: None,
             words: Vec::new(),
-            icon: IconRef::Symbol(Symbol::Package),
+            icon: IconRef::symbol(Symbol::Package),
             mine: Mine::No,
             state: match (installed, &self.packages) {
                 (Some(_), _) => package_state(&self.updates, name),

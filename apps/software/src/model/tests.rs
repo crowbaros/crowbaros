@@ -4,6 +4,7 @@ mod jobs;
 mod pages;
 mod removal;
 mod searches;
+mod websites;
 
 use super::act::Route;
 use super::item::{ItemId, State};
@@ -151,7 +152,10 @@ fn an_app_from_void_is_one_app_wherever_it_is_listed() {
     there.apps = vec![as_an_app("krita", "Krita"), as_an_app("Signal-Desktop", "Signal")];
     shelf.take(Reading::Packages(Loaded::Ready(there)));
     let names: Vec<&str> = installed::apps(&shelf).iter().map(|app| app.name.as_str()).collect();
-    assert_eq!(names, ["Ghostty", "Google Chrome", "Krita", "Obsidian", "Signal"]);
+    assert_eq!(
+        names,
+        ["Ghostty", "Google Chrome", "Krita", "Linear", "Obsidian", "Signal"]
+    );
     let krita = shelf.item(&package("krita")).unwrap();
     assert_eq!(installed::line(&krita), "From Void · 6.0.5.1");
 }

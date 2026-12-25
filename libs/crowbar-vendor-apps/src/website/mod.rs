@@ -7,7 +7,7 @@ mod tests;
 pub(crate) use icon::{from_catalog, from_file};
 pub(crate) use net::Online;
 
-use crowbar_actions::apps::check_address;
+use crowbar_actions::apps::{check_address, end_of_host};
 use crowbar_actions::vendor_apps::recipe::{App, check_app_name};
 use std::fmt::Write as _;
 use std::time::Duration;
@@ -228,14 +228,6 @@ fn usable_name(name: &str) -> Option<String> {
     let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
     let is_shown_whole = !name.contains(char::REPLACEMENT_CHARACTER) && check_app_name(&name).is_ok();
     is_shown_whole.then_some(name)
-}
-
-pub(crate) fn end_of_host(host: &str, most: usize) -> String {
-    let before = host.chars().count().saturating_sub(most);
-    if before == 0 {
-        return host.to_string();
-    }
-    std::iter::once('…').chain(host.chars().skip(before + 1)).collect()
 }
 
 fn name_of_host(asked: &Url) -> String {

@@ -153,7 +153,7 @@ fn the_groups_are_tabs_that_the_arrows_turn_and_leave_no_way_back(cx: &mut TestA
     tree.assert_visible(Role::Heading, "Chat");
     assert!(tree.find(Role::Heading, "Browsers").is_none());
     page.keys("tab");
-    assert_eq!(page.focused(), "Signal");
+    assert_eq!(page.focused(), "Discord");
     page.keys("shift-tab home left");
     assert_eq!(page.focused(), "Services");
     page.keys("alt-left");

@@ -19,6 +19,11 @@ not tested it, names where its download is and not the maker it claims, and hold
 the recipe's text under **Recipe**. **Discard recipe** moves the file and its icon
 to the Trash while the app is not installed.
 
+A web app has **Web app** beside its name. Its page says which website it is, and
+in which browser it opens now. It has no version, size or update. A website that
+CrowbarOS does not ship is always shown with its own address, whatever its recipe
+says of it. One with no icon that can be drawn has the symbol of a website.
+
 The search field looks through the catalog, the installed apps and every Void
 package. Apps come first. Void's packages follow under their own heading, since
 nobody at CrowbarOS tested them. An app is found by what Void says of its package
@@ -37,7 +42,9 @@ page of an app with an update says when it is running now.
 **Remove…** asks first. The question names the folders the app keeps, with their
 sizes, and offers to move them to the Trash. The offer is not ticked. It says which
 folders stay because another app uses them, where the person's own work is, and
-which packages go too. When it is not known whether another app uses the folders,
+which packages go too. For a web app there is no offer: its window and launcher
+entry go, with the person's own recipe if it has one, and the browser keeps the
+site's data and sign-in. When it is not known whether another app uses the folders,
 or the Trash cannot be used, there is no offer and the question says why. When it
 is not known what else needs the app's packages, it says that they stay. A package
 that CrowbarOS or another package needs has no **Remove…**, and says why. Removing

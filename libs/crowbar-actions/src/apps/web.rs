@@ -68,6 +68,16 @@ pub fn site(address: &str) -> String {
     format!("{host}__{}", path.replace(['/', ':', '*'], "_"))
 }
 
+/// The last `most` characters of a host, after an ellipsis where it has more:
+/// its end says whose it is.
+pub fn end_of_host(host: &str, most: usize) -> String {
+    let before = host.chars().count().saturating_sub(most);
+    if before == 0 {
+        return host.to_string();
+    }
+    std::iter::once('…').chain(host.chars().skip(before + 1)).collect()
+}
+
 /// The app ID that Chromium's first profile gives the windows of the web app
 /// at `address`, for its launcher entry's `StartupWMClass`. Another browser or
 /// profile gives another, which [`matches_app_id`](super::matches_app_id)

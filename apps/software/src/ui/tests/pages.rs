@@ -134,7 +134,67 @@ fn removing_asks_first_and_hands_the_keyboard_to_the_next_app(cx: &mut TestAppCo
         }),
     );
     page.job(Some(ended(removing_chrome(), How::Done, None)));
-    assert_eq!(page.focused(), "Obsidian");
+    assert_eq!(page.focused(), "Linear");
+}
+
+#[gpui::test]
+fn a_web_app_is_marked_in_a_list_and_no_release_of_it_is_looked_up(cx: &mut TestAppContext) {
+    let mut page = shown(Opening::At(Route::Discover(None)), cx);
+    let tree = page.tree();
+    tree.assert_visible(Role::Group, "Discord, Voice, video and text communities, Web app");
+    page.machine.asked();
+    page.click(Role::Link, "Discord");
+    let id = app("discord");
+    assert_eq!(page.machine.asked(), [Asked::Show { id, release: false }]);
+    let tree = page.tree();
+    tree.assert_visible(Role::Label, "Voice, video and text communities · Web app");
+    tree.assert_visible(
+        Role::Group,
+        "From: discord.com. Opens in its own window in Chromium, with your sign-ins there.",
+    );
+    page.tab_to("Install Discord");
+    page.keys("enter");
+    let request = JobRequest::Install {
+        name: "discord".into(),
+        revision: "0".repeat(64),
+    };
+    assert!(page.machine.asked().contains(&Asked::Start(request)));
+}
+
+#[gpui::test]
+fn a_website_that_goes_with_its_recipe_hands_the_keyboard_to_the_next_app(cx: &mut TestAppContext) {
+    let mut page = shown(Opening::At(Route::Installed), cx);
+    page.reads(Part::Catalog, catalog_with(|apps| apps.push(sample::own_website())));
+    let name = "Hacker News (website-news.ycombinator.com)";
+    page.tab_to(&format!("Remove {name}…"));
+    page.keys("enter");
+    assert_eq!(page.focused(), "Cancel");
+    let tree = page.tree();
+    tree.assert_visible(Role::Heading, &format!("Remove {name}?"));
+    tree.assert_visible(
+        Role::Label,
+        "Its window and launcher entry go. Your browser keeps the site's data and sign-in.",
+    );
+    tree.assert_visible(Role::Label, "Your own recipe for it goes too.");
+    assert!(tree.controls.iter().all(|control| control.role != Role::CheckBox));
+    page.machine.asked();
+    page.keys("tab enter");
+    let request = JobRequest::Remove {
+        name: "website-news.ycombinator.com".into(),
+        trash: false,
+    };
+    assert_eq!(page.machine.asked(), [Asked::Start(request)]);
+    let removing = JobView {
+        item: sample::own_website().id,
+        name: name.into(),
+        ..removing_chrome()
+    };
+    page.job(Some(removing.clone()));
+    assert_eq!(page.focused(), format!("Removing {name}"));
+    page.reads(Part::Catalog, catalog_with(|_| {}));
+    page.job(Some(ended(removing, How::Done, None)));
+    assert_eq!(page.focused(), "Linear");
+    assert_eq!(page.route(), Route::Installed);
 }
 
 #[gpui::test]
