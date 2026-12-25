@@ -4,6 +4,11 @@ on:
   schedule:
     - cron: "41 11 * * 2"
   workflow_dispatch:
+    inputs:
+      fresh:
+        description: Leave the last archive aside. Nothing is compared with it.
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -17,6 +22,8 @@ jobs:
     if: github.repository == 'crowbaros/crowbaros'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    outputs:
+      changed: ${{ steps.build.outputs.changed }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -33,15 +40,22 @@ jobs:
         run: python3 .github/workflows/test_void_apps.py
 
       - name: Fetch the last archive
+        if: ${{ !inputs.fresh }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 .github/workflows/void_apps.py last "$RUNNER_TEMP/last.tar.xz"
 
       - name: Build the archive
+        id: build
+        env:
+          FRESH: ${{ inputs.fresh && '--fresh' || '' }}
         run: |
-          python3 .github/workflows/void_apps.py build "$RUNNER_TEMP/void-apps" \
+          python3 .github/workflows/void_apps.py build "$RUNNER_TEMP/void-apps" ${FRESH:+"$FRESH"} \
             --last "$RUNNER_TEMP/last.tar.xz" --summary "$RUNNER_TEMP/void-apps/summary.md"
           cat "$RUNNER_TEMP/void-apps/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          if [ -e "$RUNNER_TEMP/void-apps/void-apps.tar.xz" ]; then
+            echo changed=true >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Keep the archive
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -54,7 +68,7 @@ jobs:
   publish:
     name: Publish
     needs: build
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && needs.build.outputs.changed == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:

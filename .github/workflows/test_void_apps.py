@@ -81,17 +81,40 @@ class Reply(io.BytesIO):
         super().__init__(data)
         self.given = 0
 
-    def read(self, size=-1):
-        data = super().read(size)
+    def read1(self, size=-1):
+        data = super().read1(size)
         self.given += len(data)
         return data
+
+
+class Endless:
+    """What a server sends without end: the start of a package, then frames that unpack to nothing."""
+
+    def __init__(self, start):
+        self.start, self.given = start, 0
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        pass
+
+    def read1(self, size):
+        if self.given > 64 << 20:
+            raise AssertionError('It is still being read.')
+        frame = self.start or b'\x50\x2a\x4d\x18' + struct.pack('<I', 1 << 15) + bytes(1 << 15)
+        data, self.start = frame[:size], frame[size:]
+        self.given += len(data)
+        return data
+
+    read = read1
 
 
 class Void:
     """A repository of Void's, and what was asked of it."""
 
     def __init__(self):
-        self.packages, self.asked, self.broken, self.late = {}, [], set(), {}
+        self.packages, self.asked, self.broken, self.late, self.unlisted = {}, [], set(), {}, set()
         self.add('papirus-icon-theme', {f'{PAPIRUS}/plain.svg': picture('blue'), f'{PAPIRUS}/locked.svg': picture('blue')},
                  licence='GPL-3.0-or-later')
         self.add('base-files', {'/usr/share/licenses/GPL-3': b'The GNU GPL.'}, licence='Public Domain')
@@ -126,7 +149,9 @@ class Void:
         raise urllib.error.URLError('Not Found')
 
     def file_index(self, folder):
-        for package in {**self.packages, **self.late}.values():
+        for name, package in {**self.packages, **self.late}.items():
+            if name in self.unlisted:
+                continue
             lines = [f'{path} -> {data}' if isinstance(data, str) else path for path, data in package['files'].items()]
             Path(folder, package['facts']['pkgver']).write_text('\n'.join(lines) + '\n')
         git = ['git', '-C', folder, '-c', 'user.name=A test', '-c', 'user.email=test@example.org']
@@ -199,8 +224,8 @@ class Collecting(unittest.TestCase):
             f'{APPS}/away.desktop': '../../../../etc/passwd', f'{APPS}/round.desktop': 'round.desktop',
             f'{APPS}/odd.desktop': entry('Odd', 'odd'), '/usr/share/pixmaps/odd.svg': '/etc/shadow'})
         apps, work, _ = self.apps()
-        self.assertEqual((list(apps), apps['odd.desktop'].icon), (['odd.desktop'], None))
-        self.assertIn('leads to a file no package beside it has', work.unread['odd'])
+        self.assertEqual((list(apps), apps['odd.desktop'].icon, work.unread), (['odd.desktop'], None, {}))
+        self.assertEqual(set(work.without), {('odd', 'away.desktop'), ('odd', 'round.desktop')})
 
     def test_an_entry_that_is_a_link_into_a_package_beside_it_is_followed(self):
         for name in ('writer', 'calc', 'hidden'):
@@ -218,7 +243,7 @@ class Collecting(unittest.TestCase):
         self.void.add('office-writer', self.void.packages['office-writer']['files'], version='2_1', sourcepkg='office')
         self.void.broken = {'office-common-1.0_1.x86_64.xbps'}
         apps, work, second = self.apps(last)
-        self.assertEqual((apps['writer.desktop'].pkgver, list(work.unread)), ('office-writer-1.0_1', ['office-writer']))
+        self.assertEqual((apps['writer.desktop'].pkgver, list(work.unread)), ('office-writer-1.0_1', ['office-common']))
         self.assertNotIn('office-writer-2_1', second.read)
 
     def test_only_packages_with_an_entry_are_opened(self):
@@ -273,10 +298,10 @@ class Collecting(unittest.TestCase):
         self.void.add('bare', {f'{APPS}/bare.desktop': entry('Bare', None)}, licence='custom:other')
         apps, work, edition = self.apps()
         self.assertEqual((apps['bare.desktop'].name, apps['bare.desktop'].icon), ('Bare', None))
-        text = void_apps.summary(edition, work, 7_300_000, 61.4)
+        text = void_apps.summary(edition, work, '7.30 MB', 61.4)
         self.assertIn('### No icon (1)\n\n- `bare` `bare.desktop`\n', text)
-        self.assertIn('### Licences to review\n\n- `bare`: `custom:other`\n', text)
-        for row in ('| Apps | 1 in 1 packages |', '| Size | 7.30 MB |', '| Time | 61 s |', '| Read | 0.00 GB |'):
+        self.assertIn('### Licences to review (1)\n\n- `bare`: `custom:other`\n', text)
+        for row in ('| Apps | 1 in 1 packages |', '| Archive | 7.30 MB |', '| Time | 61 s |', '| Read | 0.00 GB |'):
             self.assertIn(row, text)
 
     def test_what_has_not_changed_is_kept_and_its_package_is_not_opened(self):
@@ -299,7 +324,7 @@ class Collecting(unittest.TestCase):
         self.assertEqual(apps['one.desktop'], next(app for app in first.apps if app.package == 'one'))
         self.assertEqual((apps['two.desktop'].name, colour(apps['two.desktop'].icon)), ('Two again', BLUE))
         self.assertEqual(second.licences['one'], first.licences['one'])
-        self.assertEqual(second.read, {'one-1.0_1', 'two-1.1_1', 'hidden-1.0_1'})
+        self.assertEqual(second.read, {'one-1.0_1': set(), 'two-1.1_1': set(), 'hidden-1.0_1': set()})
 
     def test_a_kept_icon_is_read_again_when_where_it_came_from_changes(self):
         self.void.add('plain', {f'{APPS}/plain.desktop': entry('Plain', 'plain')})
@@ -338,13 +363,13 @@ class Collecting(unittest.TestCase):
         self.void.update('library', {})
         apps, work, second = self.apps(last)
         self.assertEqual((apps, second.licences), ({'app.desktop': last.apps[0]}, last.licences))
-        self.assertEqual((work.waiting, work.unread, second.read), ({'app'}, {}, set()))
-        self.assertIn("### Waiting for Void's file index\n\n- `app-2_1`\n", void_apps.summary(second, work, 0, 0))
+        self.assertEqual((work.waiting, work.unread, second.read), ({'app'}, {}, {}))
+        self.assertIn("### Waiting for Void's file index (1)\n\n- `app-2_1`\n", void_apps.summary(second, work, '', 0))
         apps, work, _ = self.apps()
         self.assertEqual((apps, work.waiting), ({}, {'app'}))
         self.void.late = {}
         apps, work, third = self.apps(second)
-        self.assertEqual((apps['app.desktop'].name, work.waiting, third.read), ('After', set(), {'app-2_1'}))
+        self.assertEqual((apps['app.desktop'].name, work.waiting, third.read), ('After', set(), {'app-2_1': set()}))
         self.void.update('app', {})
         self.void.late = {}
         self.assertEqual(self.apps(third)[0], {})
@@ -363,13 +388,13 @@ class Collecting(unittest.TestCase):
         late = self.apps(last)
         for apps, work, edition in (unread, late):
             self.assertEqual((apps['tool.desktop'].name, apps['tool.desktop'].icon), ('Tool again', last.apps[0].icon))
-            self.assertEqual((edition.licences, edition.read), (last.licences, set()))
+            self.assertEqual((edition.licences, edition.read), (last.licences, {}))
         self.assertEqual([(list(work.unread), work.waiting) for _, work, _ in (unread, late)],
                          [(['art'], set()), ([], {'art'})])
         self.assertIsNone(self.apps()[0]['tool.desktop'].icon)
         self.void.late = {}
         apps, _, edition = self.apps(late[2])
-        self.assertEqual((colour(apps['tool.desktop'].icon), edition.read), (BLUE, {'tool-2_1'}))
+        self.assertEqual((colour(apps['tool.desktop'].icon), edition.read), (BLUE, {'tool-2_1': {'art-2_1'}}))
 
     def test_a_linked_entry_stays_when_the_file_index_is_behind_on_the_package_it_leads_into(self):
         self.void.add('writer', {f'{APPS}/writer.desktop': '/usr/lib/office/writer.desktop',
@@ -382,7 +407,7 @@ class Collecting(unittest.TestCase):
                          late=False)
         apps, work, second = self.apps(last)
         self.assertEqual((apps['writer.desktop'], apps['other.desktop'].name), (last.apps[1], 'New'))
-        self.assertEqual((work.waiting, work.unread, second.read), ({'common'}, {}, set()))
+        self.assertEqual((work.waiting, work.unread, second.read), ({'common'}, {}, {}))
 
     def test_the_themes_icons_and_the_common_licences_stay_when_the_file_index_is_behind_on_them(self):
         self.void.add('plain', {f'{APPS}/plain.desktop': entry('Plain', 'plain')})
@@ -392,14 +417,14 @@ class Collecting(unittest.TestCase):
         self.void.add('locked', {f'{APPS}/locked.desktop': entry('Locked', 'locked')})
         apps, work, second = self.apps(last)
         self.assertEqual((apps['plain.desktop'].icon, apps['locked.desktop'].icon), (last.apps[0].icon, None))
-        self.assertEqual((second.licences, second.read), (last.licences, set()))
+        self.assertEqual((second.licences, second.read), (last.licences, {}))
         self.assertEqual((work.waiting, work.unread), ({'papirus-icon-theme', 'base-files'}, {}))
-        with self.assertRaisesRegex(Refused, 'behind base-files-2_1'):
+        with self.assertRaisesRegex(Refused, 'licences in base-files-2_1'):
             self.apps()
         self.void.late = {}
         apps, _, third = self.apps(second)
         self.assertEqual((apps['plain.desktop'].icon.version, colour(apps['locked.desktop'].icon)), ('2_1', BLUE))
-        self.assertEqual(third.read, {'plain-1.0_1', 'locked-1.0_1'})
+        self.assertEqual(third.read, dict.fromkeys(('plain-1.0_1', 'locked-1.0_1'), {'papirus-icon-theme-2_1'}))
 
     def test_an_entry_in_a_folder_below_is_found_and_named_as_launchers_name_it(self):
         self.void.add('godots', {f'{APPS}/org.example.Godots.desktop/godots.desktop': entry('Godots', None),
@@ -412,6 +437,162 @@ class Collecting(unittest.TestCase):
         self.assertEqual(list(apps), ['org.example.Godots.desktop-godots.desktop', 'below-linked.desktop'])
         self.assertEqual(colour(apps['org.example.Godots.desktop-godots.desktop'].icon), RED)
         self.assertEqual(self.apps(last)[0], apps)
+
+    def test_an_icon_the_theme_is_about_to_add_is_waited_for(self):
+        self.void.add('fresh', {f'{APPS}/fresh.desktop': entry('Fresh', 'fresh')})
+        theme = self.void.packages['papirus-icon-theme']['files']
+        self.void.update('papirus-icon-theme', theme | {f'{PAPIRUS}/fresh.svg': picture()})
+        apps, work, last = self.apps()
+        self.assertEqual((apps['fresh.desktop'].icon, work.waiting, last.read), (None, {'papirus-icon-theme'}, {}))
+        self.void.late = {}
+        self.assertEqual(colour(self.apps(last)[0]['fresh.desktop'].icon), RED)
+
+    def test_a_package_that_asks_for_too_much_keeps_what_it_had_and_the_run_goes_on(self):
+        files = {f'{APPS}/app.desktop': entry('Before'), '/usr/share/pixmaps/app.svg': picture()}
+        self.void.add('app', files)
+        self.void.add('other', {f'{APPS}/other.desktop': entry('Other', 'app'), '/usr/share/pixmaps/app.svg': picture()})
+        last = self.apps()[2]
+        files[f'{APPS}/app.desktop'] = entry('After')
+        many = range(void_apps.MOST_WANTED + 1)
+        licence = '/usr/share/licenses/app'
+        for why, more, drawing in (
+                ('licence files are too large', {f'{licence}/{number}': bytes(1 << 20) for number in range(3)}, 120),
+                ('licence files are too large', {f'{licence}/COPYING': bytes(void_apps.MOST_LICENCE + 1)}, 120),
+                ('launcher entries', {f'{APPS}/{number}.desktop': entry() for number in many[:void_apps.MOST_ENTRIES]}, 120),
+                ('icons and licences', {f'/usr/share/pixmaps/{number}.png': b'' for number in many}, 120),
+                ('longer to draw', {f'{HICOLOR}/{size}x{size}/apps/app.png': b'x' for size in (32, 48, 64)}, -1)):
+            with self.subTest(why), mock.patch.object(void_apps, 'MOST_DRAWING', drawing):
+                self.void.add('app', files | more, version='2_1')
+                self.void.add('other', {f'{APPS}/other.desktop': entry('Other', None)}, version='2_1')
+                apps, work, edition = self.apps(last)
+                self.assertIn(why, work.unread['app'])
+                self.assertEqual((apps['app.desktop'], apps['other.desktop'].pkgver), (last.apps[0], 'other-2_1'))
+                self.assertEqual(edition.read, {'other-2_1': {'papirus-icon-theme-1.0_1'}})
+
+    def test_a_file_name_that_would_break_a_list_is_passed_over(self):
+        self.void.add('app', {f'{APPS}/app.desktop': entry(), '/usr/share/a\tb/app.svg': picture('blue'),
+                              '/usr/share/a\x85b/app.svg': picture('blue'), '/usr/share/a b/app.svg': picture(),
+                              f'/usr/share/{"a" * void_apps.MOST_PATH}/app.svg': picture('blue'),
+                              f'{APPS}/a\tb.desktop': entry(), f'{APPS}/{"a" * 200}.desktop': entry()})
+        _, work, edition = self.apps()
+        self.assertEqual(([app.icon.file for app in edition.apps], work.unread), (['/usr/share/a b/app.svg'], {}))
+        self.assertEqual(set(work.without.values()), {'its file has an odd name'})
+        with tempfile.TemporaryDirectory() as folder:
+            void_apps.save(edition, '2026-12-25', Path(folder, 'archive'))
+            self.assertEqual(void_apps.load(Path(folder, 'archive')), edition)
+
+    def test_an_app_that_is_gone_is_named_with_the_reason(self):
+        for name in ('removed', 'unlisted', 'hidden', 'renamed', 'large', 'same', 'cut'):
+            self.void.add(name, {f'{APPS}/{name}.desktop': entry(name)})
+        last = self.apps()[2]
+        del self.void.packages['removed']
+        self.void.unlisted = {'unlisted'}
+        for name, files in {'unlisted': {}, 'hidden': {f'{APPS}/hidden.desktop': entry(NoDisplay='true')},
+                            'renamed': {f'{APPS}/new.desktop': entry()}, 'cut': {f'{APPS}/cut.desktop': '/gone'},
+                            'large': {f'{APPS}/large.desktop': entry() + b'#' * void_apps.MOST_ENTRY,
+                                      f'{APPS}/an odd name.desktop': entry()}}.items():
+            self.void.add(name, files, version='2_1')
+        apps, work, edition = self.apps(last)
+        self.assertEqual(sorted(apps), ['new.desktop', 'same.desktop'])
+        self.assertEqual({entry: why for (_, entry), why in work.gone().items()}, {
+            'removed.desktop': 'Void no longer has the package',
+            'unlisted.desktop': "Void's file index lists nothing for the package",
+            'hidden.desktop': 'no launcher shows it', 'renamed.desktop': 'the package no longer has this entry',
+            'large.desktop': 'it is over 64 KiB, or not a plain file',
+            'cut.desktop': 'it leads to a file no package beside it has'})
+        text = void_apps.summary(edition, work, '', 0)
+        self.assertIn('### Gone since the last archive (6)\n\n- `cut` `cut.desktop`: `it leads', text)
+        unused = text.partition('### Entries that could not be used (3)\n\n')[2].partition('\n\n')[0]
+        self.assertEqual(sorted(line.split('`')[3] for line in unused.splitlines()),
+                         ['an odd name.desktop', 'cut.desktop', 'large.desktop'])
+
+    def test_an_icon_brings_the_licence_text_of_its_project_or_is_named_without_one(self):
+        def add(name, licence, texts=(), **facts):
+            self.void.add(name, {f'{APPS}/{name}.desktop': entry(name, name), f'/usr/share/pixmaps/{name}.svg': picture(),
+                                 **{f'/usr/share/licenses/{name}/{text}': text.encode() for text in texts}},
+                          licence=licence, **facts)
+        home = {'homepage': 'https://example.org/project'}
+        add('suite-gui', 'MIT', sourcepkg='suite')
+        add('suite', 'MIT', ['COPYING'], sourcepkg='suite')
+        add('tool-gtk', 'BSD-3-Clause', run_depends=['stranger>=1_1', 'sounds>=1_1', 'tool>=1_1'], **home)
+        add('stranger', 'BSD-3-Clause', ['STRANGER'])
+        add('sounds', 'CC-BY-4.0', ['SOUNDS'], **home)
+        add('tool', 'BSD-3-Clause', ['TOOL'], **home)
+        add('common', 'GPL-3.0-or-later')
+        add('bare', 'GPL-3.0-only, EPL-1.0')
+        _, work, last = self.apps()
+        self.assertEqual((last.licences['suite-gui'], last.licences['tool-gtk']),
+                         ({'COPYING': b'COPYING'}, {'TOOL': b'TOOL'}))
+        self.assertEqual(work.without_text(), {'bare': ['EPL-1.0']})
+        self.assertIn('### Licences with no text (1)\n\n- `bare`: `EPL-1.0`\n', void_apps.summary(last, work, '', 0))
+        _, work, second = self.apps(last)
+        self.assertEqual((second, work.without_text()), (last, {'bare': ['EPL-1.0']}))
+        self.assertEqual(self.void.opened(), {'base-files-1.0_1'})
+        self.void.add('suite-gui', self.void.packages['suite-gui']['files'], version='2_1', sourcepkg='suite')
+        self.void.broken = {'suite-1.0_1.x86_64.xbps'}
+        self.assertEqual(self.apps(last)[2].licences, last.licences)
+
+    def test_an_app_that_waits_keeps_an_icon_whose_package_and_licence_text_are_gone(self):
+        app = {f'{APPS}/tool.desktop': entry('Tool', 'tool')}
+        self.void.add('tool', app, sourcepkg='suite')
+        self.void.add('art', {'/usr/share/pixmaps/tool.svg': picture()}, sourcepkg='suite')
+        last = self.apps()[2]
+        self.void.update('tool', app)
+        del self.void.packages['art']
+        _, work, second = self.apps(last)
+        self.assertEqual((second.apps, work.without_text()), (last.apps, {'art': ['MIT']}))
+        self.void.unlisted = {'base-files'}
+        self.assertEqual(self.apps(last)[2].licences, last.licences)
+
+    def test_the_themes_own_licence_comes_with_its_icons(self):
+        self.void.add('plain', {f'{APPS}/plain.desktop': entry('Plain', 'plain')})
+        theme = self.void.packages['papirus-icon-theme']['files']
+        self.void.add('papirus-icon-theme', theme | {'/usr/share/licenses/papirus-icon-theme/LICENSE': b'Free.'},
+                      licence='GPL-3.0-or-later')
+        self.assertEqual(self.apps()[2].licences['papirus-icon-theme'], {'LICENSE': b'Free.'})
+
+    def test_a_linked_entry_is_read_again_when_the_package_it_leads_into_changes(self):
+        self.void.add('writer', {f'{APPS}/writer.desktop': '/usr/lib/writer.desktop',
+                                 '/usr/share/pixmaps/writer.svg': picture()}, sourcepkg='office')
+        self.void.add('common', {'/usr/lib/writer.desktop': entry('Old', 'writer')}, sourcepkg='office')
+        apps, _, last = self.apps()
+        self.assertEqual((apps['writer.desktop'].name, apps['writer.desktop'].icon.package), ('Old', 'writer'))
+        self.void.add('common', {'/usr/lib/writer.desktop': entry('New', 'writer')}, version='2_1', sourcepkg='office')
+        self.assertEqual(self.apps(last)[0]['writer.desktop'].name, 'New')
+
+    def test_a_package_that_cannot_be_read_mixes_nothing_of_its_new_version_in(self):
+        def files(target):
+            return {f'{APPS}/writer.desktop': target, f'{APPS}/other.desktop': entry('Other')}
+        self.void.add('writer', files('/usr/lib/old.desktop'), sourcepkg='office')
+        self.void.add('common', {f'/usr/lib/{name}.desktop': entry(name) for name in ('old', 'new')}, sourcepkg='office')
+        last = self.apps()[2]
+        self.void.update('writer', files('/usr/lib/new.desktop'), late=False)
+        self.void.broken = {'writer-2_1.x86_64.xbps'}
+        _, work, second = self.apps(last)
+        self.assertEqual((second.apps, list(work.unread), second.read), (last.apps, ['writer'], {}))
+
+    def test_an_icon_that_is_a_link_to_nothing_is_not_waited_for(self):
+        self.void.add('tool', {f'{APPS}/tool.desktop': entry('Tool', 'tool')}, sourcepkg='suite')
+        self.void.add('art', {'/usr/share/pixmaps/tool.svg': picture()}, sourcepkg='suite')
+        last = self.apps()[2]
+        self.void.update('tool', self.void.packages['tool']['files'], late=False)
+        self.void.update('art', {'/usr/share/pixmaps/tool.svg': '/nowhere.svg'}, late=False)
+        apps, work, second = self.apps(last)
+        self.assertEqual((apps['tool.desktop'].icon, work.unread, work.waiting), (None, {}, set()))
+        self.assertEqual(second.read, {'tool-2_1': {'papirus-icon-theme-1.0_1'}})
+
+    def test_a_neighbours_picture_that_takes_too_long_leaves_the_last_icon(self):
+        self.void.add('tool', {f'{APPS}/tool.desktop': entry('Tool', 'tool')}, sourcepkg='suite')
+        self.void.add('art', {'/usr/share/pixmaps/tool.svg': picture()}, sourcepkg='suite')
+        last = self.apps()[2]
+        self.void.update('tool', self.void.packages['tool']['files'], late=False)
+        with mock.patch.object(void_apps, 'MOST_DRAWING', -1):
+            apps, work, second = self.apps(last)
+        self.assertEqual((apps['tool.desktop'].icon, list(work.unread), second.read), (last.apps[0].icon, ['art'], {}))
+
+    def test_an_icon_whose_kind_is_in_capitals_is_found(self):
+        self.void.add('old', {f'{APPS}/old.desktop': entry('Old', 'old'), '/usr/share/pixmaps/old.PNG': png()})
+        self.assertEqual(self.apps()[0]['old.desktop'].icon.file, '/usr/share/pixmaps/old.PNG')
 
     def test_the_very_file_an_entry_names_comes_before_another_of_that_name(self):
         self.void.add('tool', {f'{APPS}/tool.desktop': entry('Tool', '/usr/share/tool/logo.svg'),
@@ -437,6 +618,18 @@ class Collecting(unittest.TestCase):
             apps, work, _ = self.apps()
         self.assertEqual((apps['app.desktop'].name, work.unread), ('An app', {}))
         self.assertLess(work.bytes, 5 << 20)
+
+    def test_a_server_that_sends_more_than_the_index_says_or_never_ends_is_left(self):
+        start = subprocess.run(['zstd', '-qc'], input=tarfile.TarInfo('app').tobuf(), check=True,
+                               capture_output=True).stdout
+        for size, whole, seconds, why in ((1 << 20, 0, 600, 'larger than'), (1 << 20, 8 << 20, 600, 'larger than'),
+                                          (-5, 8 << 20, 600, 'larger than'), (1 << 40, 0, 0, 'takes longer')):
+            package = void_apps.Package('app-1_1', 'app', 'main', '', '', '', 'x86_64', size, '', '', ())
+            with self.subTest(size=size, whole=whole), \
+                    mock.patch.object(void_apps.OPENER, 'open', lambda *_, **__: Endless(start)), \
+                    mock.patch.object(void_apps, 'WHOLE', whole), mock.patch.object(void_apps.time, 'sleep'), \
+                    mock.patch.object(void_apps, 'MOST_READING', seconds), self.assertRaisesRegex(Unread, why):
+                void_apps.read_package(package, {f'{APPS}/app.desktop'})
 
 
 @unpacks
@@ -532,6 +725,10 @@ class Drawing(unittest.TestCase):
                 'an entity from a file': picture(head='<!DOCTYPE svg [<!ENTITY a SYSTEM "file:///etc/passwd">]>'),
                 'a long entity': picture(head=f'<!DOCTYPE svg [<!ENTITY a "{"a" * 257}">]>'),
                 'an encoding of its own': picture(head='<?xml version="1.0" encoding="ansi"?>'),
+                'a type of its own': picture(head='<!DOCTYPE svg SYSTEM "https://example.org/a.dtd">'),
+                'a type from a file': picture(head='<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "file:///etc/passwd">'),
+                'an SVG inside it': picture(extra='<image href=" data:image/svg+xml;base64,PHN2Zz4="/>'),
+                'something inside it': picture(extra='<image href="data:;base64,PHN2Zz4="/>'),
                 'not XML': b'<svg', 'nothing': b''}.items():
             with self.subTest(name):
                 self.assertFalse(void_apps.plain_svg(data))
@@ -539,6 +736,8 @@ class Drawing(unittest.TestCase):
                 'a part of itself': picture(extra='<use xlink:href="#a"/>'),
                 'a picture inside it': picture(extra='<image xlink:href="data:image/png;base64,"/>'),
                 'a link to a page': picture(extra='<a href="https://example.org"/>'),
+                "the W3C's own type": picture(head='<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" '
+                                              '"http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">'),
                 "Illustrator's entities": picture(head='<!DOCTYPE svg [<!ENTITY ns "http://ns.adobe.com/">]>')}.items():
             with self.subTest(name):
                 self.assertTrue(void_apps.plain_svg(data))
@@ -669,8 +868,8 @@ def edition(count=3, drawn=None, **changes):
     apps = [App(f'app{number}', f'app{number}-1_1', 'app.desktop', f'App {number}', 'A line', ('Game',),
                 Icon(png(), f'app{number}', '1_1', 'MIT', 'https://example.org', '/a.png', '0' * 64)
                 if number < drawn else None) for number in range(count)]
-    return Edition(**{'apps': apps, 'licences': {'app0': {'COPYING': b'text'}}, 'rules': 'r', 'theme': 't-1_1',
-                      'read': {'app0-1_1'}, **changes})
+    return Edition(**{'apps': apps, 'licences': {'app0': {'COPYING': b'text'}}, 'rules': 'r',
+                      'read': {'app0-1_1': {'t-1_1'}, 'app1-1_1': set()}, **changes})
 
 
 class Archive(unittest.TestCase):
@@ -684,7 +883,7 @@ class Archive(unittest.TestCase):
         whole = edition(drawn=2)
         whole.apps.insert(1, second)
         void_apps.save(whole, '2026-12-25', self.path)
-        self.assertEqual(void_apps.load(self.path), whole)
+        self.assertEqual((void_apps.load(self.path), void_apps.load(self.path).made), (whole, '2026-12-25'))
         before = self.path.read_bytes()
         void_apps.save(void_apps.load(self.path), '2026-12-25', self.path)
         self.assertEqual(self.path.read_bytes(), before)
@@ -764,13 +963,39 @@ class Archive(unittest.TestCase):
             with self.assertRaisesRegex(Refused, 'Only 1 apps'):
                 void_apps.build(out, None, told)
             self.assertEqual((list(out.iterdir()), told.exists()), ([], False))
-            Path(folder, 'last').write_bytes(b'damaged')
+            self.assertIn('| Archive | Refused |', said.getvalue())
             with mock.patch.object(void_apps, 'LEAST_APPS', 1):
-                void_apps.build(out, Path(folder, 'last'), told)
-            self.assertIn('The last archive is left aside.', said.getvalue())
-            self.assertIn('| Apps | 1 in 1 packages |', told.read_text())
-            digest = hashlib.sha256((out / void_apps.ARCHIVE).read_bytes()).hexdigest()
-            self.assertEqual((out / f'{void_apps.ARCHIVE}.sha256').read_text(), f'{digest}  {void_apps.ARCHIVE}\n')
+                last = Path(folder, 'last')
+                last.write_bytes(b'damaged')
+                with self.assertRaisesRegex(Refused, 'last cannot be read'):
+                    void_apps.build(out, last, told)
+                self.assertEqual((list(out.iterdir()), told.exists()), ([], False))
+                void_apps.build(out, last, told, fresh=True)
+                self.assertIn('| Before | Left aside, as this run was asked to.', told.read_text())
+                void_apps.build(out, Path(folder, 'none'), told)
+                self.assertIn('| Before | There is no earlier archive |', told.read_text())
+                self.assertIn('| Apps | 1 in 1 packages |', told.read_text())
+                made = out / void_apps.ARCHIVE
+                digest = hashlib.sha256(made.read_bytes()).hexdigest()
+                self.assertEqual((out / f'{void_apps.ARCHIVE}.sha256').read_text(), f'{digest}  {void_apps.ARCHIVE}\n')
+                again = Path(folder, 'again')
+                void_apps.build(again, made, told)
+                self.assertEqual(list(again.iterdir()), [])
+                self.assertIn('| Before | 1 |', told.read_text())
+                self.assertIn('| Archive | The same as the last one, so there is nothing to publish |', told.read_text())
+
+    def test_nothing_from_a_package_can_give_the_runner_a_command(self):
+        def build(*asked):
+            print('::error::from a package')
+            self.assertEqual(asked, (Path('out'), None, None, True))
+        for env, lines in (({'GITHUB_ACTIONS': 'true'}, r'::stop-commands::[0-9a-f]{32}\n::error::'), ({}, '::error::')):
+            with self.subTest(env), mock.patch.object(void_apps, 'build', build), \
+                    mock.patch.dict(os.environ, env), mock.patch.object(sys, 'argv', ['', 'build', 'out', '--fresh']), \
+                    contextlib.redirect_stdout(io.StringIO()) as said:
+                if not env:
+                    os.environ.pop('GITHUB_ACTIONS', None)
+                void_apps.main()
+                self.assertRegex(said.getvalue(), '^' + lines)
 
 
 class Pinning(unittest.TestCase):
@@ -848,7 +1073,7 @@ class Workflow(unittest.TestCase):
     def test_no_pull_request_starts_it_and_only_publishing_can_write(self):
         head, _, jobs = self.TEXT.partition('\njobs:\n')
         build, _, publish = jobs.partition('\n  publish:\n')
-        self.assertRegex(head, r'on:\n  schedule:\n    - cron: "\d+ \d+ \* \* \d"\n  workflow_dispatch:\n\n')
+        self.assertRegex(head, r'on:\n  schedule:\n    - cron: "\d+ \d+ \* \* \d"\n  workflow_dispatch:\n    inputs:\n      fresh:\n')
         self.assertIn('permissions:\n  contents: read\n\n', head)
         self.assertNotIn('permissions:', build)
         self.assertIn("    if: github.repository == 'crowbaros/crowbaros'\n", build)
@@ -859,7 +1084,8 @@ class Workflow(unittest.TestCase):
 
     def test_what_publishes_runs_nothing_of_ours_and_needs_a_whole_build_on_main(self):
         publish = self.TEXT.partition('\n  publish:\n')[2]
-        self.assertIn("    needs: build\n    if: github.ref == 'refs/heads/main'\n", publish)
+        self.assertIn("    needs: build\n    if: github.ref == 'refs/heads/main' && needs.build.outputs.changed == 'true'\n",
+                      publish)
         self.assertNotIn('checkout', publish)
         self.assertNotIn('python', publish)
         self.assertLess(publish.index('sha256sum -c'), publish.index('gh release create'))
@@ -867,6 +1093,26 @@ class Workflow(unittest.TestCase):
         self.assertIn(f'tag="{void_apps.TAG}$', publish)
         self.assertNotIn('continue-on-error', self.TEXT)
         self.assertNotIn('always()', self.TEXT)
+
+    def test_only_a_run_started_by_hand_leaves_the_last_archive_aside_and_only_a_new_one_is_published(self):
+        self.assertIn('      - name: Fetch the last archive\n        if: ${{ !inputs.fresh }}\n', self.TEXT)
+        script = textwrap.dedent(self.TEXT.partition("        id: build\n")[2].partition('run: |\n')[2].partition(
+            '\n\n')[0])
+        with tempfile.TemporaryDirectory() as folder:
+            tool = Path(folder, 'python3')
+            tool.write_text('#!/bin/sh\necho "$@" > "$RUNNER_TEMP/asked"\nmkdir -p "$3"\necho told > "$3/summary.md"\n'
+                            '[ -z "$MADE" ] || echo made > "$3/void-apps.tar.xz"\n')
+            tool.chmod(0o755)
+            for fresh, made in (('', ''), ('--fresh', 'made')):
+                out = Path(folder, f'out{made}')
+                out.touch()
+                env = {'PATH': f'{folder}:{os.environ["PATH"]}', 'RUNNER_TEMP': f'{folder}/temp{made}', 'FRESH': fresh,
+                       'MADE': made, 'GITHUB_OUTPUT': str(out), 'GITHUB_STEP_SUMMARY': f'{folder}/summary{made}'}
+                Path(env['RUNNER_TEMP']).mkdir()
+                subprocess.run(['bash', '-euo', 'pipefail', '-c', script], check=True, env=env)
+                self.assertEqual(out.read_text(), 'changed=true\n' if made else '')
+                asked = Path(env['RUNNER_TEMP'], 'asked').read_text().split()
+                self.assertEqual(('--fresh' in asked, '' in asked, '--last' in asked), (bool(fresh), False, True))
 
     def test_every_job_ends_on_a_hosted_runner_with_pinned_actions(self):
         for line in ('runs-on: ubuntu-24.04', 'runs-on:', '\n    timeout-minutes:'):
