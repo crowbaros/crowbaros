@@ -245,7 +245,7 @@ impl Sheet {
 
     fn rename(&mut self, name: &str) {
         if name != self.name {
-            self.name = name.to_owned();
+            name.clone_into(&mut self.name);
             if let Some(Action::About(label)) = self.actions.last_mut() {
                 *label = format!("Ask Agent about {name}…");
                 self.refilter();
