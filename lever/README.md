@@ -1349,8 +1349,19 @@ ACP today:
     `CLAUDE_CODE_CHILD_SESSION`, `CLAUDE_CODE_SESSION_ATTENDED`,
     `CLAUDE_CODE_MESSAGING_SOCKET`, `CLAUDE_CODE_MESSAGING_TOKEN`,
     `CLAUDE_CODE_EXECPATH`, `CLAUDE_CODE_DESKTOP_APP_VERSION`, `CLAUDE_EFFORT`,
-    `CLAUDE_PID`, `CLAUDE_AGENT_SDK_VERSION`, and `CLAUDE_CONFIG_DIR` unless
-    the instance configures its own `CLAUDE_CONFIG_DIR`).
+    `CLAUDE_PID`, `CLAUDE_AGENT_SDK_VERSION`, `MCP_CONNECTION_NONBLOCKING`, and
+    `CLAUDE_CONFIG_DIR` unless the instance configures its own
+    `CLAUDE_CONFIG_DIR`).
+  - *Tools before the first message.* Which tools Lever offers depends on the
+    version in the `initialize` answer, so Lever lists them only after it.
+    Claude Code answers at once, then holds the first message until it has the
+    list. After about 30 seconds it goes on without the tools and tells the
+    Model that they are missing. With `MCP_CONNECTION_NONBLOCKING=0` Claude
+    Code holds the answer itself for up to five seconds until it has the list,
+    so each side waits for the other and the session can end up without some of
+    Lever's tools. An agent session can set that value for the programs it
+    starts, so Lever never passes on the one it inherits. A `0` in an
+    instance's own `env` or in Claude Code's settings file still applies.
   - *Private `0600` `--mcp-config` hygiene.* `CROWBAR_MCP_AUTH`,
     `CROWBAR_MCP_SOCKET`, `CROWBAR_MCP_SESSION`, and
     `CROWBAR_MCP_META_SESSION_KEY` are never placed on `claude`'s argv or in

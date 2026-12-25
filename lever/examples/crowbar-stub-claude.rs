@@ -252,6 +252,8 @@ struct Script {
     #[serde(default)]
     init_exit_after_error: bool,
     #[serde(default)]
+    lists_tools: bool,
+    #[serde(default)]
     account: Option<Value>,
     #[serde(default)]
     models: Vec<StubModel>,
@@ -724,6 +726,36 @@ fn shortened_failure(text: String) -> String {
 }
 
 fn run_mcp_tool_call(servers: &Value, server: &str, tool: &str, arguments: &Value, id: &str) -> Result<String, String> {
+    let params = json!({"name": tool, "arguments": arguments, "_meta": {"claudecode/toolUseId": id}});
+    let resp = ask_mcp_server(servers, server, "tools/call", &params)?;
+    let text = resp
+        .get("result")
+        .and_then(|r| r.get("content"))
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.first())
+        .and_then(|b| b.get("text"))
+        .and_then(Value::as_str)
+        .unwrap_or("mcp ok")
+        .to_string();
+    if resp["result"]["isError"] == true {
+        Err(text)
+    } else {
+        Ok(text)
+    }
+}
+
+fn list_mcp_tools(servers: &Value, log: Option<&Path>) {
+    let listed = ask_mcp_server(servers, "crowbar", "tools/list", &json!({})).unwrap();
+    let names: Vec<_> = listed["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| &tool["name"])
+        .collect();
+    append_log(log, &json!({"event":"tools","names":names}));
+}
+
+fn ask_mcp_server(servers: &Value, server: &str, method: &str, params: &Value) -> Result<Value, String> {
     let entry = servers
         .get("mcpServers")
         .and_then(|m| m.get(server))
@@ -778,12 +810,8 @@ fn run_mcp_tool_call(servers: &Value, server: &str, tool: &str, arguments: &Valu
     let call = json!({
         "jsonrpc": "2.0",
         "id": 2,
-        "method": "tools/call",
-        "params": {
-            "name": tool,
-            "arguments": arguments,
-            "_meta":{"claudecode/toolUseId":id},
-        }
+        "method": method,
+        "params": params,
     });
     writeln!(stdin, "{call}").map_err(|e| e.to_string())?;
     stdin.flush().map_err(|e| e.to_string())?;
@@ -792,21 +820,7 @@ fn run_mcp_tool_call(servers: &Value, server: &str, tool: &str, arguments: &Valu
     drop(stdin);
     let _ = child.wait();
 
-    let resp: Value = serde_json::from_str(line.trim()).map_err(|e| e.to_string())?;
-    let text = resp
-        .get("result")
-        .and_then(|r| r.get("content"))
-        .and_then(Value::as_array)
-        .and_then(|arr| arr.first())
-        .and_then(|b| b.get("text"))
-        .and_then(Value::as_str)
-        .unwrap_or("mcp ok")
-        .to_string();
-    if resp["result"]["isError"] == true {
-        Err(text)
-    } else {
-        Ok(text)
-    }
+    serde_json::from_str(line.trim()).map_err(|e| e.to_string())
 }
 
 fn execute_steps(ctx: &StubCtx<'_>, steps: &[Step], parent_tool_use_id: Option<&str>, task_id_scope: Option<&str>) {
@@ -1813,6 +1827,11 @@ fn main() -> ExitCode {
                                 thread::sleep(Duration::from_millis(10));
                             }
                         }
+                        let lists_tools = guard.hooks.is_object() && guard.script.lists_tools;
+                        let waits_for_tools = std::env::var("MCP_CONNECTION_NONBLOCKING").is_ok_and(|v| v == "0");
+                        if lists_tools && waits_for_tools {
+                            list_mcp_tools(&guard.mcp_servers, guard.log_path.as_deref());
+                        }
                         let init_err = std::env::var("STUB_CLAUDE_INIT_ERROR")
                             .ok()
                             .filter(|s| !s.is_empty())
@@ -1911,6 +1930,9 @@ fn main() -> ExitCode {
                             }
                         });
                         emit(&out, &resp);
+                        if lists_tools && !waits_for_tools {
+                            list_mcp_tools(&guard.mcp_servers, guard.log_path.as_deref());
+                        }
                     }
                     "get_context_usage" => {
                         assert!(!limited);

@@ -853,6 +853,21 @@ fn claude_code_keeps_the_chosen_model_unless_the_instance_says_otherwise() {
 }
 
 #[test]
+fn claude_code_never_inherits_a_setting_to_wait_for_its_tools() {
+    let name = "MCP_CONNECTION_NONBLOCKING";
+    for is_probe in [false, true] {
+        let (set, removed) = prepare_spawn_env(&[], Some("t-1"), None, is_probe);
+        assert!(removed.contains(&name));
+        assert!(!set.iter().any(|(k, _)| k == name));
+
+        let own = [(name.to_owned(), "0".to_owned())];
+        let (set, removed) = prepare_spawn_env(&own, Some("t-1"), None, is_probe);
+        assert!(!removed.contains(&name));
+        assert!(set.contains(&own[0]));
+    }
+}
+
+#[test]
 fn initialize_error_and_version_floor_clear_pending_state_without_retry() {
     use super::*;
     use crate::harness::{Harness, HarnessConfig, HarnessEvent, HarnessLaunchOptions};
