@@ -1,6 +1,3 @@
-//! What a website says of itself: the name and the icon that its app takes
-//! when the person gives none.
-
 mod icon;
 mod net;
 mod page;
@@ -22,31 +19,22 @@ const PAGE_BYTES: u64 = 512 << 10;
 const MANIFEST_BYTES: u64 = 256 << 10;
 const ICON_BYTES: u64 = 1 << 20;
 
-/// What a server answered one request with.
 pub(crate) struct Answer {
-    /// Where it sends the reader instead.
     pub(crate) location: Option<String>,
-    /// No more than was asked for and one byte over.
     pub(crate) body: Vec<u8>,
 }
 
-/// How a page or an icon is read: one request, with no redirect followed.
 pub(crate) trait Reader {
     fn get(&self, url: &Url, accept: &str, most: u64, within: Duration) -> Result<Answer, String>;
 }
 
-/// What a website's own page says of it.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Found {
     pub(crate) name: String,
-    /// A PNG drawn here from the site's icon.
     pub(crate) icon: Option<Vec<u8>>,
-    /// Why its page could not be read.
     pub(crate) unread: Option<String>,
 }
 
-/// The address to open for what a person typed, as a Chromium browser would
-/// write it, or why that is no website.
 pub(crate) fn address_of(typed: &str) -> Result<String, String> {
     let typed = typed.trim();
     if typed.is_empty() {
@@ -105,8 +93,6 @@ fn encoded(url: &str) -> String {
     address
 }
 
-/// Reads the page at `address` for its name and icon. Nothing is read from a
-/// page the address does not belong to, such as the sign-in page it leads to.
 pub(crate) fn look_up(reader: &dyn Reader, address: &str) -> Found {
     let Ok(asked) = Url::parse(address) else {
         return Found {
@@ -210,8 +196,6 @@ fn is_its_own(asked: &Url, at: &Url) -> bool {
     one == other || (are_named && owner(one) == owner(other) && !is_sign_in)
 }
 
-/// The part of a host its owner registered: its last two labels, or three
-/// where the last two are a country's own, such as `co.uk`.
 fn owner(host: &str) -> &str {
     let host = host.trim_end_matches('.');
     let labels: Vec<&str> = host.split('.').collect();
@@ -229,8 +213,6 @@ fn usable_name(name: &str) -> Option<String> {
     is_shown_whole.then_some(name)
 }
 
-/// What to call a website by its host alone: `calendar.google.com` is Google
-/// Calendar.
 fn name_of_host(asked: &Url) -> String {
     let host = asked.host_str().unwrap_or_default();
     let is_plain = matches!(asked.host(), Some(Host::Domain(_))) && !host.contains("xn--");

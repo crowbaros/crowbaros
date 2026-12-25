@@ -473,7 +473,6 @@ impl Drop for Staging {
 pub(crate) struct Record {
     pub(crate) recipe: PathBuf,
     pub(crate) origin: String,
-    /// For a web app, the page it opens at. It has no file and no program.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) web: Option<String>,
     #[serde(default, skip_serializing_if = "String::is_empty")]

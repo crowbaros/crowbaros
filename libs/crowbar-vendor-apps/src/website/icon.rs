@@ -4,7 +4,6 @@ use image::{ImageFormat, ImageReader, Limits, Rgba, RgbaImage};
 use std::io::Cursor;
 use std::path::Path;
 
-/// The edge of the icon an app from a website keeps.
 pub(super) const EDGE: u32 = 256;
 
 const PLATE: [u8; 3] = [0xee, 0xf3, 0xf6];
@@ -13,8 +12,6 @@ const MARK_EDGE: u32 = 184;
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
 const ICO: &[u8] = b"\0\0\x01\0";
 
-/// The icon a site gave, drawn into a PNG of our own. What it is comes from
-/// its bytes, not from what the site calls it.
 pub(super) fn from_site(bytes: &[u8]) -> Option<Vec<u8>> {
     let pixels = if bytes.starts_with(PNG) {
         draw_icon_at(bytes, false, EDGE)
@@ -38,8 +35,6 @@ fn largest_of(ico: &[u8]) -> Option<Vec<u8>> {
     written(&reader.decode().ok()?.into_rgba8())
 }
 
-/// The picture file a person chose, a PNG or an SVG, drawn into a PNG of our
-/// own.
 pub(crate) fn from_file(path: &Path) -> Result<Vec<u8>, String> {
     let cannot = |why: &str| format!("{} can't be the icon: {why}", path.display());
     let bytes = crowbar_fs::read_regular_bounded(path, MAX_PNG_ICON_BYTES)
@@ -53,9 +48,6 @@ pub(crate) fn from_file(path: &Path) -> Result<Vec<u8>, String> {
         .ok_or_else(|| cannot("it isn't a PNG of up to 1024 pixels a side or an SVG that can be drawn."))
 }
 
-/// The icon the catalog has of an app, as the PNG its launcher entry names. A
-/// dark mark is put on the light plate the catalog shows it on, since the
-/// launcher and the dock have none.
 pub(crate) fn from_catalog(app: &CatalogApp) -> Option<Vec<u8>> {
     if !app.found.entry.app.plate {
         return png(app.draw_icon(EDGE)?);
@@ -72,8 +64,6 @@ pub(crate) fn from_catalog(app: &CatalogApp) -> Option<Vec<u8>> {
     written(&plate)
 }
 
-/// A PNG of these pixels, [`EDGE`] a side, or none when nothing in them is
-/// seen.
 fn png(pixels: Vec<u8>) -> Option<Vec<u8>> {
     let is_seen = pixels.iter().skip(3).step_by(4).any(|alpha| *alpha > 0);
     written(&RgbaImage::from_raw(EDGE, EDGE, pixels).filter(|_| is_seen)?)

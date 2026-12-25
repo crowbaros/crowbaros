@@ -65,8 +65,6 @@ pub fn web_app_id(address: &str) -> String {
     format!("chrome-{}-Default", site(address))
 }
 
-/// The [`site`] in the app ID of a web app's window, which a Chromium browser
-/// makes of its own name, the site and the profile's folder.
 fn window_site(app_id: &str) -> Option<&str> {
     let (browser, rest) = app_id.split_once('-')?;
     let (site, profile) = rest.rsplit_once('-')?;

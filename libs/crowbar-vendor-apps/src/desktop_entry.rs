@@ -13,9 +13,7 @@ pub(crate) const MAX_BYTES: usize = MAX_DESKTOP_ENTRY_BYTES as usize;
 
 /// The group every launcher entry starts with.
 const MAIN: &str = "[Desktop Entry]";
-/// The command, where Base keeps it.
 const CROWBAR: &str = "/usr/local/bin/crowbar";
-/// The icon a theme has for a website.
 const NO_ICON: &str = "applications-internet";
 
 /// The path as one argument of an entry's `Exec` line, or why it cannot be
@@ -45,9 +43,6 @@ pub(crate) fn exec_argument(path: &Path) -> Result<String, String> {
     }
 }
 
-/// The launcher entry of a web app, which starts it through `crowbar web-app`
-/// so that the browser is chosen each time it opens. A web app's address holds
-/// nothing that an entry reads inside double quotes but `%`, which is doubled.
 pub(crate) fn of_web_app(name: &str, entry: &Entry, web: &WebApp, has_icon: bool) -> String {
     let icon = if has_icon { name } else { NO_ICON };
     let line = |text: &str| text.replace('\\', "\\\\");

@@ -1,7 +1,3 @@
-//! Web apps as the `crowbar` command installs, opens and removes them. No
-//! test reads the internet: each website here has its icon in the catalog or
-//! an address no page is read from, and the browsers are stand-ins.
-
 use super::vendor_apps_actions::TempDir;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;

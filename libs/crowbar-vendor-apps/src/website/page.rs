@@ -8,7 +8,6 @@ const TOUCH_ICON_EDGE: u32 = 180;
 const PLAIN_ICON_EDGE: u32 = 32;
 const BETWEEN_A_TITLES_PARTS: [&str; 7] = [" | ", " – ", " — ", " - ", " · ", " • ", " » "];
 
-/// An icon a site names, before it is read.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Icon {
     pub(super) at: Url,
@@ -17,7 +16,6 @@ pub(super) struct Icon {
 }
 
 impl Icon {
-    /// The order icons are tried in, the best first.
     pub(super) fn rank(&self) -> (bool, Reverse<u32>) {
         let edge = if self.edge > crowbar_actions::apps::MAX_ICON_SOURCE_EDGE {
             0
@@ -28,10 +26,8 @@ impl Icon {
     }
 }
 
-/// What a site's page and its manifest say of it.
 #[derive(Debug, Default)]
 pub(super) struct Page {
-    /// Its names, the best first.
     pub(super) names: Vec<String>,
     pub(super) manifest: Option<Url>,
     pub(super) icons: Vec<Icon>,
@@ -81,8 +77,6 @@ fn edge(sizes: Option<&str>, at: &Url, otherwise: u32) -> u32 {
         .unwrap_or(otherwise)
 }
 
-/// Reads what the page `html` at `at` says of its site in the tags of its
-/// head. Nothing in the page runs.
 pub(super) fn read(at: &Url, html: &str) -> Page {
     let mut base = None;
     let mut links = Vec::new();
@@ -180,7 +174,6 @@ impl Tag<'_> {
     }
 }
 
-/// The start tags of a page, one after the other.
 struct Tags<'a> {
     rest: &'a str,
 }
@@ -247,7 +240,6 @@ impl<'a> Tags<'a> {
         value
     }
 
-    /// The text up to the end of the element `name`, whose start was read.
     fn text_of(&mut self, name: &str) -> &'a str {
         if self.skip_to('>').is_none() {
             return "";

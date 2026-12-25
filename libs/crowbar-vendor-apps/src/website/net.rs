@@ -10,8 +10,6 @@ use url::Url;
 
 const IN_ALL: Duration = Duration::from_secs(45);
 
-/// Reads websites over HTTPS, each request to an address on the public
-/// internet alone.
 pub(crate) struct Online {
     agent: ureq::Agent,
     until: Instant,
@@ -106,9 +104,6 @@ impl std::fmt::Display for NotPublic {
 
 impl std::error::Error for NotPublic {}
 
-/// Gives the addresses of a name only when each is on the public internet.
-/// They are the ones connected to, so a name cannot mean one address here and
-/// another afterwards.
 #[derive(Debug)]
 struct PublicAlone<R> {
     names: R,
@@ -126,9 +121,6 @@ impl<R: Resolver> Resolver for PublicAlone<R> {
     }
 }
 
-/// The IPv6 networks this machine is in, each by its first 64 bits, from the
-/// lines of `/proc/net/if_inet6`. A neighbour at home can have an address
-/// there that looks public.
 fn networks(addresses: &str) -> Vec<u64> {
     let network = |line: &str| u64::from_str_radix(line.get(..16)?, 16).ok();
     addresses.lines().filter_map(network).collect()
@@ -171,8 +163,6 @@ fn is_public_v6(address: Ipv6Addr) -> bool {
     }
 }
 
-/// The IPv4 address an IPv6 one stands for, as a mapped one or as the
-/// translator of a network with no IPv4 writes it.
 fn v4_within(address: Ipv6Addr) -> Option<Ipv4Addr> {
     match address.segments() {
         [0, 0, 0, 0, 0, 0xffff, ..] | [0x64, 0xff9b, 0, 0, 0, 0, ..] => {

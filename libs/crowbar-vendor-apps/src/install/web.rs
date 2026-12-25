@@ -114,7 +114,6 @@ fn put_in_place(
     })
 }
 
-/// The app that has this website already, by its recipe's name.
 pub(crate) fn known(cx: &Context, address: &str) -> Option<String> {
     let (recipes, _) = cx.places.list_all();
     let is_it = |found: &Found| found.entry.web().is_some_and(|web| web.is_at(address));
@@ -133,9 +132,6 @@ fn refuse_known(cx: &Context, address: &str) -> Result<(), ActionError> {
     }))
 }
 
-/// Typed `vendor-apps add-website`: reads what the site says of itself, saves
-/// a recipe for it among the person's own, and installs it. A failure leaves
-/// no recipe.
 pub(crate) fn add_website(
     cx: &Context,
     args: &VendorAppsAddWebsiteArgs,
