@@ -1853,6 +1853,7 @@ case "$1 ${3:-}" in
   "-L ") echo "14809 https://repo.example.org/current (RSA signed)" ;;
   "-l ") ;;
   "-Rs app") seq -f '[-] an-app-of-voids-%03g-1.0.0_1 An app with a line of the length that they often have' 0 499 ;;
+  "-Rs plain") seq -f '[-] a-plain-package-%03g-1.0_1 A program with no launcher entry' 0 249 ;;
   "-Rs "*) echo "[-] krita-6.0.5.1_1 Painting and image editing program" ;;
   "-R krita") printf 'pkgname: krita\npkgver: krita-6.0.5.1_1\n' ;;
   *) exit 2 ;;
@@ -1894,7 +1895,7 @@ esac
     let found: Value = serde_json::from_str(&said(&["software", "search", "krita", "--json"])).unwrap();
     assert_eq!(found["packages"][0]["app"], krita);
     let shown: Value = serde_json::from_str(&said(&["software", "show", "krita", "--json"])).unwrap();
-    assert_eq!(shown["apps"], json!([krita]));
+    assert_eq!((&shown["app"], shown.get("other_apps")), (&krita, None));
     let found = said(&["software", "search", "krita"]);
     assert!(found.contains("Painting and image editing program · Krita"), "{found}");
     let shown = said(&["software", "show", "krita"]);
@@ -1904,13 +1905,20 @@ esac
     );
     assert!(shown.contains("icons/krita.png"), "{shown}");
 
-    for (limit, matches, most) in [(None, 100, 50_000), (Some("500"), 500, 256 * 1024)] {
-        let mut args = vec!["software", "search", "app", "--json"];
+    for (query, limit, matches, most) in [
+        ("plain", None, 200..=200, 45_000),
+        ("app", None, 50..=199, 45_000),
+        ("app", Some("200"), 200..=200, 256 * 1024),
+        ("app", Some("500"), 500..=500, 256 * 1024),
+    ] {
+        let mut args = vec!["software", "search", query, "--json"];
         args.extend(limit.into_iter().flat_map(|limit| ["--limit", limit]));
         let answer = said(&args);
         let found: Value = serde_json::from_str(&answer).unwrap();
-        assert_eq!(found["packages"].as_array().unwrap().len(), matches);
-        assert!(answer.len() < most, "{matches} matches take {} bytes", answer.len());
+        let count = found["packages"].as_array().unwrap().len();
+        assert!(matches.contains(&count), "{query} {limit:?} gives {count}");
+        assert_eq!(found["truncated"], json!(found["total"] != json!(count)));
+        assert!(answer.trim_end().len() <= most, "{count} take {} bytes", answer.len());
     }
 
     let nowhere = home.root.join("nowhere");

@@ -5,6 +5,7 @@ use crate::test_scripts::write_script;
 use crate::vendor_apps::catalog::void_apps;
 use crowbar_ipc::frames::{self, FramedStream};
 use crowbar_ipc::root_helper::{MAX_REQUEST_FRAME, OutputStream, PROTOCOL_VERSION, RootAct, RootReply, RootRequest};
+use proptest::prelude::*;
 use serde_json::json;
 use std::collections::HashMap;
 use std::os::unix::net::UnixListener;
@@ -327,7 +328,8 @@ sourcepkg: foot
             homepage: Some("https://codeberg.org/dnkl/foot".into()),
             repository: Some("https://repo-default.voidlinux.org/current".into()),
             architecture: Some("x86_64".into()),
-            apps: Vec::new(),
+            app: None,
+            other_apps: Vec::new(),
         }
     );
 
@@ -486,6 +488,11 @@ echo "[-] aview-1_1 ASCII art viewer"
 echo "[-] zathura-1_1 Document viewer"
 ;;
   "-Rs Zathura") echo "[-] zathura-1_1 Document viewer" ;;
+  "-Rs Fuse")
+echo "[-] diffuse-1_1 Merging tool"
+echo "[-] fuse-2.9.9_1 Filesystem in Userspace"
+echo "[-] fuse-emulator-1_1 Spectrum emulator"
+;;
   "-Rs ")
 echo "[-] aview-1_1 ASCII art viewer"
 echo "[*] calibre-9.1_1 Ebook management"
@@ -548,6 +555,22 @@ esac
     let named_so = list(&[row("krita", "krita", "Zathura Painter")]);
     let found = xbps::search_among(&script, &named_so, "Zathura", None).unwrap();
     assert_eq!(names(&found), ["zathura", "krita"]);
+    let named_so = list(&[
+        row("diffuse", "diffuse", "Diffuse"),
+        row("fuse-emulator", "fuse", "Fuse"),
+    ]);
+    let found = xbps::search_among(&script, &named_so, "Fuse", None).unwrap();
+    assert_eq!(names(&found), ["fuse", "fuse-emulator", "diffuse"]);
+    let found = xbps::search_among(&script, &named_so, "Fuse", Some(1)).unwrap();
+    assert_eq!((names(&found), found.total), (vec!["fuse".to_string()], 3));
+
+    let collection = list(&[
+        row("krita", "one", "Viewer One"),
+        row("krita", "another", "Another Viewer"),
+    ]);
+    let found = xbps::search_among(&script, &collection, "viewer", None).unwrap();
+    assert_eq!((names(&found)[0].as_str(), &found.packages[0].app), ("krita", &None));
+    assert_eq!(found.packages[0].other_apps, ["Viewer One", "Another Viewer"]);
 
     std::fs::write(&log, "").unwrap();
     let found = xbps::search_among(&script, &list(&[zathura]), "viewer", None).unwrap();
@@ -822,5 +845,41 @@ echo "14809 https://repo-default.voidlinux.org/current (RSA signed)"
         let res = needs_index_with(&wrapper);
         assert_eq!(has_xbps_stderr_error(stderr), is_err, "stderr={stderr:?}");
         assert_eq!(res.is_err(), is_err, "stderr={stderr:?}, res={res:?}");
+    }
+}
+
+proptest! {
+    #[test]
+    fn an_answer_kept_within_a_size_has_the_first_packages_that_fit(
+        descriptions in prop::collection::vec(".{0,40}", 0..12),
+        beyond in 0_usize..3,
+        most in 90_usize..2_000,
+    ) {
+        let packages: Vec<SoftwareSearchHit> = descriptions
+            .iter()
+            .map(|description| SoftwareSearchHit {
+                name: "tree".into(),
+                version: "1_1".into(),
+                description: description.clone(),
+                installed: false,
+                installed_version: None,
+                app: None,
+                other_apps: Vec::new(),
+            })
+            .collect();
+        let total = packages.len() + beyond;
+        let with = |count: usize| SoftwareSearchResult {
+            query: "\"q\"".into(),
+            packages: packages[..count].to_vec(),
+            total,
+            truncated: count < total,
+        };
+        let bytes = |result: &SoftwareSearchResult| serde_json::to_string(result).unwrap().len();
+        let mut kept = with(packages.len());
+        kept.keep_within(most).unwrap();
+        let count = kept.packages.len();
+        prop_assert_eq!(&kept, &with(count));
+        prop_assert!(bytes(&kept) <= most);
+        prop_assert!(count == packages.len() || bytes(&with(count + 1)) + 2 > most);
     }
 }

@@ -108,7 +108,9 @@ here: who draws one gets its path.
 
 A package may hold several apps. It is known by the one whose name or launcher
 entry is the package's own, then by one whose name begins the package's, as
-Emacs does for `emacs-gtk3`, then by the one with the shortest name.
+Emacs does for `emacs-gtk3`. Where no app does, as in the 40 games of `puzzles`,
+the package is a collection and keeps its own name. That is so for 27 packages of
+this archive.
 
 ## Licences
 

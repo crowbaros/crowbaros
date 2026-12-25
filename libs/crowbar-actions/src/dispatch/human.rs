@@ -1453,7 +1453,7 @@ fn format_software_show(pkg: &SoftwarePackage) -> String {
             lines.push(format!("{label}: {}", printable(val)));
         }
     }
-    for app in &pkg.apps {
+    for app in pkg.app.as_deref().into_iter().chain(&pkg.other_apps) {
         let icon = app.icon.as_ref().map(|icon| icon.display().to_string());
         let parts = [
             Some(app.name.clone()),

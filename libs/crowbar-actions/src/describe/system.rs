@@ -262,7 +262,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
             summary: "Search Void packages by name or description.".to_string(),
-            description: "Search Void Linux repositories for packages matching a name or description, returning each match's version, summary, and installed version if installed. A package with a launcher entry has an app, whose name is the one to use with the person, and is found by that name too. Runs as the person with no root and no ask. For programs Void does not carry (such as antigravity-cli, claude-code, codex, google-chrome, or t3-code), check vendor-apps list or create a recipe with vendor-apps save.".to_string(),
+            description: "Search Void Linux repositories for packages matching a name or description, returning each match's version, summary, and installed version if installed. A package is found by the names of the apps in it too. Where it has an app, use its name with the person. A package with only other_apps is a collection: use the package's own name. Runs as the person with no root and no ask. For programs Void does not carry (such as antigravity-cli, claude-code, codex, google-chrome, or t3-code), check vendor-apps list or create a recipe with vendor-apps save.".to_string(),
             mutates: false,
             needs_root: false,
             input_schema: json!({
@@ -277,7 +277,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
                         "type": "integer",
                         "minimum": 1,
                         "maximum": MAX_SEARCH_LIMIT,
-                        "description": "Maximum number of matches to return (defaults to 100, up to 500). The package or app of that very name comes first, then packages with an app whose name matches."
+                        "description": "Maximum number of matches to return (up to 500). Without it, up to 200 that fit in 45 KB. The package of that very name comes first, then one with an app of that name, then packages with an app whose name matches."
                     }
                 },
                 "required": ["query"],
@@ -301,7 +301,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
                                 "other_apps": {
                                     "type": "array",
                                     "items": { "type": "string" },
-                                    "description": "The names of the other apps in the package. software show has more on each."
+                                    "description": "The names of the other apps in the package, which are installed and removed with it. software show has more on each."
                                 }
                             },
                             "required": ["name", "version", "description", "installed", "installed_version"],
@@ -350,10 +350,11 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
                     "homepage": { "type": ["string", "null"] },
                     "repository": { "type": ["string", "null"] },
                     "architecture": { "type": ["string", "null"] },
-                    "apps": {
+                    "app": packaged_app_schema(),
+                    "other_apps": {
                         "type": "array",
                         "items": packaged_app_schema(),
-                        "description": "The apps in the package, the one a person knows it by first. Empty for a package with no launcher entry."
+                        "description": "The other apps in the package, which are installed and removed with it."
                     }
                 },
                 "required": [
@@ -367,8 +368,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
                     "license",
                     "homepage",
                     "repository",
-                    "architecture",
-                    "apps"
+                    "architecture"
                 ],
                 "additionalProperties": false
             }),

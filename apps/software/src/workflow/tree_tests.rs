@@ -215,7 +215,8 @@ fn repository_search_names_each_version_and_shows_pending_failed_and_ready_detai
             homepage: None,
             repository: None,
             architecture: None,
-            apps: Vec::new(),
+            app: None,
+            other_apps: Vec::new(),
         });
     });
     let ready = assert_window_tree(win);

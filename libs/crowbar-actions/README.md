@@ -1466,24 +1466,27 @@ of the caller as the person, with no root and no ask:
   versions still report `installed: true` and `installed_version` (only
   XBPS's `installed` / `ii` state counts as installed, never `half-removed`,
   `unpacked`, `broken`, or `not-installed`). Through `crowbar` and `--json` /
-  Lever, `limit` defaults to `100` and accepts `1..=500`, while Packages passes `limit: None`
-  in-process to browse all matches. Queries over 256 characters, queries
+  Lever, `limit` accepts `1..=500`. Without one, the answer has the first 200
+  matches, or as many of them as fit in 45,000 bytes of JSON. Packages passes
+  `limit: None` in-process to browse all matches. Queries over 256 characters, queries
   containing control characters, or `limit: 0` fail `invalid-input` (exit `2`)
   before invoking `xbps-query`; a search with no matches succeeds with
   `packages: []` and `total: 0`.
 - Both take the names, lines, categories and icon paths of the apps in a
   package from [the file Base ships](../../docs/development/void-apps.md#in-base).
-  A match of `software search` has `app`, the one the package is known by, and
-  `other_apps`, the names of the rest. Both are left out where there are none.
-  `software show` has all of them in `apps`, the one it is known by first. A
-  package with an app whose name holds the query is a match as well. When XBPS
-  did not find such a package itself, it is asked once more, for every package.
-  The package or app of the very name asked for comes first, then those found by
+  `app` is the one the package is known by, and `other_apps` are the rest, by
+  name in `software search` and in full in `software show`. Each is left out
+  where there is none. A collection such as `puzzles`, which is named for none
+  of its apps, has only `other_apps`. A package with an app whose name holds
+  the query is a match as well. When XBPS did not find such a package itself,
+  it is asked once more, for every package. The package of the very name asked
+  for comes first, then one with an app of that very name, then those found by
   an app's name, so that a limit keeps them.
-- The JSON of `software search` has no white space. A broad query then
-  takes about 37 KB for 100 matches, and the 100 largest matches there can be
-  take 46 KB. A harness cuts the middle out of a result of about 53 KB. The 500
-  largest take 205 KB, below Lever's limit of 256 KiB.
+- The JSON of `software search` has no white space. Most broad queries then
+  take 30 to 43 KB for 200 matches. Where nearly every match has an app,
+  45,000 bytes hold about 120. A harness cuts the middle out of a result of
+  about 53 KB. The 500 largest matches take 205 KB, below Lever's limit of
+  256 KiB.
 - `software show` queries the repository record (`-R` / `-MR`) and looks up
   the canonical `pkgname` in the local database (`xbps-query -- <pkgname>`),
   falling back to the local database alone if a package is only installed

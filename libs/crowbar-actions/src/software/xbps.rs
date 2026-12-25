@@ -298,7 +298,8 @@ fn parse_show_record(text: &str) -> Result<(SoftwarePackage, Option<String>), Ac
             homepage,
             repository,
             architecture,
-            apps: Vec::new(),
+            app: None,
+            other_apps: Vec::new(),
         },
         state,
     ))
@@ -321,8 +322,8 @@ pub fn validate_search_limit(limit: usize) -> Result<usize, ActionError> {
 
 /// Searches Void repositories as the person (no root, no ask), by name and
 /// description as XBPS does and by the names of the apps in the packages. The
-/// package or app of that very name comes first, then those found by an app's
-/// name.
+/// package of that very name comes first, then one with an app of that very
+/// name, then those found by an app's name.
 pub fn search(query: &str, limit: Option<usize>) -> Result<SoftwareSearchResult, ActionError> {
     search_with(&xbps_query_path(), query, limit)
 }
@@ -367,11 +368,9 @@ pub(super) fn search_among(
     }
     let asked_for = query.trim().to_lowercase();
     hits.sort_by_cached_key(|hit| {
-        let apps = void_apps.of(&hit.name).iter().map(|app| app.name.as_str());
-        let is_it = apps
-            .chain([hit.name.as_str()])
-            .any(|name| name.to_lowercase() == asked_for);
-        (!is_it, !named.contains(hit.name.as_str()))
+        let is_it = |name: &str| name.to_lowercase() == asked_for;
+        let has_it = void_apps.of(&hit.name).iter().any(|app| is_it(&app.name));
+        (!is_it(&hit.name), !has_it, !named.contains(hit.name.as_str()))
     });
     let total = hits.len();
     if let Some(max) = limit
@@ -381,10 +380,9 @@ pub(super) fn search_among(
     }
     let truncated = total > hits.len();
     for hit in &mut hits {
-        if let Some((app, others)) = void_apps.of(&hit.name).split_first() {
-            hit.app = Some(Box::new(app.clone()));
-            hit.other_apps = others.iter().map(|app| app.name.clone()).collect();
-        }
+        let (app, others) = void_apps.known_by(&hit.name);
+        hit.app = app.cloned().map(Box::new);
+        hit.other_apps = others.iter().map(|app| app.name.clone()).collect();
     }
     Ok(SoftwareSearchResult {
         query: query.to_owned(),
@@ -403,7 +401,10 @@ pub fn show(package: &str) -> Result<SoftwarePackage, ActionError> {
 /// Same as [`show`] targeting an explicit `xbps-query` binary path.
 pub fn show_with(xbps_query: &Path, package: &str) -> Result<SoftwarePackage, ActionError> {
     let mut found = look_up(xbps_query, package)?;
-    found.apps = void_apps::shipped().of(&found.name).to_vec();
+    let void_apps = void_apps::shipped();
+    let (app, others) = void_apps.known_by(&found.name);
+    found.app = app.cloned().map(Box::new);
+    found.other_apps = others.to_vec();
     Ok(found)
 }
 

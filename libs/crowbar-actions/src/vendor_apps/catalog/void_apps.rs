@@ -41,10 +41,22 @@ pub struct PackagedApp {
 pub struct VoidApps(HashMap<String, Vec<PackagedApp>>);
 
 impl VoidApps {
-    /// The apps in `package`. The first is the one that the package is named
-    /// for, or else the one with the shortest name.
+    /// The apps in `package`.
     pub fn of(&self, package: &str) -> &[PackagedApp] {
         self.0.get(package).map_or(&[], Vec::as_slice)
+    }
+
+    /// The app that a person knows `package` by, and the others in it. That
+    /// is its only app, or the one it is named for. A collection, which is
+    /// named for none of its apps, has only others.
+    pub fn known_by(&self, package: &str) -> (Option<&PackagedApp>, &[PackagedApp]) {
+        let apps = self.of(package);
+        match apps.split_first() {
+            Some((app, others)) if others.is_empty() || likeness(package, app) != Likeness::Other => {
+                (Some(app), others)
+            }
+            _ => (None, apps),
+        }
     }
 
     /// The packages with an app whose name holds `query`, whatever the case

@@ -2,8 +2,10 @@
 
 Search Void's repositories with `crowbar software search <query>` or
 `xbps-query -Rs <name>`. The first also finds a package by the name of an app
-in it: with the person, call the package by its `app.name`. Use
-`crowbar software install <pkg>` or `crowbar software remove <pkg>` for changes.
+in it. With the person, call a package by its `app.name`, or by its own name when
+it has no `app`. Its `other_apps` come and go with it: say so before an install
+or removal. Use `crowbar software install <pkg>` or
+`crowbar software remove <pkg>` for changes.
 A removal takes the named packages alone. These actions go through
 the root helper. Fulcrum presents any required ask on the desktop.
 

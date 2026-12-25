@@ -108,7 +108,7 @@ fn a_row_that_is_not_as_it_should_be_leaves_the_others() {
 }
 
 #[test]
-fn a_package_with_several_apps_is_known_by_the_one_it_is_named_for_else_the_plainest() {
+fn a_package_with_several_apps_is_known_by_the_one_it_is_named_for() {
     for (package, others, first) in [
         ("kmail", [("org.kde.ktnef", "KTnef")], ("org.kde.kmail2", "KMail")),
         (
@@ -136,20 +136,32 @@ fn a_package_with_several_apps_is_known_by_the_one_it_is_named_for_else_the_plai
             [("nextcloud-kwallet", "Nextcloud Desktop - use kwallet")],
             ("com.nextcloud.desktopclient.nextcloud", "Nextcloud Desktop"),
         ),
-        (
-            "qt5-tools",
-            [("assistant-qt5", "Qt5 Assistant")],
-            ("designer-qt5", "Qt5 Designer"),
-        ),
     ] {
         let entry = |(id, name): (&str, &str)| row(package, &format!("{id}.desktop"), name);
         let mut rows = vec![entry(first)];
         rows.extend(others.map(entry));
         for _ in 0..2 {
-            assert_eq!(names(&read_rows(&rows), package)[0], first.1, "{package}");
+            let apps = read_rows(&rows);
+            let (known_by, others) = apps.known_by(package);
+            assert_eq!(known_by.unwrap().name, first.1, "{package}");
+            assert_eq!(others.len(), rows.len() - 1, "{package}");
             rows.reverse();
         }
     }
+}
+
+#[test]
+fn a_collection_is_known_by_none_of_its_apps_and_a_lone_app_whatever_its_name_names_its_package() {
+    let apps = read_rows(&[
+        row("puzzles", "puzzles-map.desktop", "Map"),
+        row("puzzles", "puzzles-net.desktop", "Net"),
+        row("sgt-map", "map.desktop", "Chart"),
+    ]);
+    let (known_by, others) = apps.known_by("puzzles");
+    assert_eq!((known_by, others.len()), (None, 2));
+    let (known_by, others) = apps.known_by("sgt-map");
+    assert_eq!((known_by.unwrap().name.as_str(), others.len()), ("Chart", 0));
+    assert_eq!(apps.known_by("gone"), (None, &[][..]));
 }
 
 #[test]

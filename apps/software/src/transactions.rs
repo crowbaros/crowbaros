@@ -430,7 +430,8 @@ esac
             homepage: None,
             repository: None,
             architecture: None,
-            apps: Vec::new(),
+            app: None,
+            other_apps: Vec::new(),
         };
         assert_eq!(
             format_details(&missing_meta),
