@@ -16,7 +16,7 @@ use crate::acp::{self, AcpHarness};
 use crate::discovery::{SessionDiscoverer, watch_specs_from_paths};
 use crate::harness::{
     FirstTitleTiming, GuidanceFiles, Harness, HarnessConfig, HarnessKindSpec, HarnessLaunchOptions, HarnessSpawnError,
-    InstructionChannel,
+    InstructionChannel, SettingsAbove, SettingsFiles,
 };
 use crate::keyring::Keyring;
 use crowbar_protocol::lever::{
@@ -193,12 +193,15 @@ pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
         names: &[&["AGENTS.md", "CLAUDE.md"]],
         within_repository: true,
     },
-    settings_files: &[
-        "opencode.json",
-        "opencode.jsonc",
-        ".opencode/opencode.json",
-        ".opencode/opencode.jsonc",
-    ],
+    settings_files: SettingsFiles {
+        names: &[
+            "opencode.json",
+            "opencode.jsonc",
+            ".opencode/opencode.json",
+            ".opencode/opencode.jsonc",
+        ],
+        above: SettingsAbove::RepositoryOrRoot,
+    },
     continuation_key: opencode_continuation_key,
     known_modes: OPENCODE_KNOWN_MODES,
     models_follow_cwd: true,

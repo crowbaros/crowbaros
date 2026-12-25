@@ -1,13 +1,14 @@
-use super::super::{CopyExclusion, Path, Progress, Result, Written, text};
+use super::super::{CopyExclusion, CopyStart, Path, Progress, Result, Written, text};
 use super::source::{GitSource, OWN_RULES};
 use super::{MAX_BLOB, entry};
 use crate::project::entries::IGNORE_BYTES;
-use git2::{AttrCheckFlags, AttrValue, Index, Oid, Repository, Signature};
+use git2::{AttrCheckFlags, AttrValue, Config, Index, Oid, Repository, Signature};
 use std::collections::BTreeMap;
 use std::fs;
 
 const MAX_START: u64 = 256 * 1024 * 1024;
 const MAX_RULES: usize = 2000;
+const FILES_AS_COMMITTED: &str = "* !working-tree-encoding\n";
 
 pub(super) struct LineEnds {
     has_nul: bool,
@@ -29,8 +30,7 @@ impl LineEnds {
             return Ok(true);
         }
         for name in ["text", "crlf", "eol"] {
-            let value = repository.get_attr(path, name, AttrCheckFlags::FILE_THEN_INDEX)?;
-            match AttrValue::from_string(value) {
+            match attribute(repository, path, name)? {
                 AttrValue::Unspecified | AttrValue::False | AttrValue::String("auto") => {}
                 _ => return Ok(true),
             }
@@ -39,13 +39,49 @@ impl LineEnds {
     }
 }
 
-pub(super) fn keep_rules(repository: &Repository, source: &GitSource) -> Result<()> {
+fn attribute<'a>(repository: &'a Repository, path: &Path, name: &str) -> Result<AttrValue<'a>> {
+    let value = repository.get_attr(path, name, AttrCheckFlags::FILE_THEN_INDEX)?;
+    Ok(AttrValue::from_string(value))
+}
+
+fn converts(config: &Config, filter: &str) -> bool {
+    ["clean", "process"].iter().any(|way| {
+        config
+            .get_string(&format!("filter.{filter}.{way}"))
+            .is_ok_and(|command| !command.is_empty())
+    })
+}
+
+struct Converted<'a> {
+    repository: &'a Repository,
+    config: Config,
+    crlf: &'a BTreeMap<Oid, LineEnds>,
+}
+
+impl Converted<'_> {
+    fn differs(&self, path: &Path, known: Oid) -> Result<bool> {
+        if let AttrValue::String(filter) = attribute(self.repository, path, "filter")? {
+            return Ok(!converts(&self.config, filter));
+        }
+        if matches!(attribute(self.repository, path, "ident")?, AttrValue::True) {
+            return Ok(true);
+        }
+        self.crlf
+            .get(&known)
+            .map_or(Ok(false), |ends| ends.may_change(self.repository, path))
+    }
+}
+
+pub(super) fn keep_rules(repository: &Repository, source: &GitSource, start: &CopyStart) -> Result<()> {
     let info = repository.path().join("info");
     fs::create_dir_all(&info)?;
     fs::write(info.join("exclude"), source.exclude()?.unwrap_or_default())?;
-    if let Some(rules) = source.attributes() {
-        fs::write(info.join("attributes"), rules)?;
+    let mut attributes = source.attributes().unwrap_or_default();
+    if *start != CopyStart::Current && !attributes.ends_with(FILES_AS_COMMITTED) {
+        attributes.push('\n');
+        attributes.push_str(FILES_AS_COMMITTED);
     }
+    fs::write(info.join("attributes"), attributes)?;
     let mut config = repository.config()?;
     config.set_str("core.safecrlf", "false")?;
     for (name, value) in source.line_endings() {
@@ -103,6 +139,11 @@ pub(super) fn save(
     };
     let mut written = std::mem::take(&mut progress.written);
     written.sort_by(|a, b| (a.bytes, &a.path).cmp(&(b.bytes, &b.path)));
+    let converted = Converted {
+        repository,
+        config: repository.config()?.snapshot()?,
+        crlf,
+    };
     let mut left = MAX_START;
     let mut hidden = Vec::new();
     for file in &written {
@@ -111,12 +152,8 @@ pub(super) fn save(
         if indexed.is_none() && progress.is_setting(&file.path) && repository.is_path_ignored(&file.path)? {
             continue;
         }
-        let converted = match file.known.and_then(|id| crlf.get(&id)) {
-            Some(ends) => ends.may_change(repository, &file.path)?,
-            None => false,
-        };
         let id = match file.known {
-            Some(_) if converted => repository.blob_path(&folder.join(&file.path))?,
+            Some(id) if converted.differs(&file.path, id)? => repository.blob_path(&folder.join(&file.path))?,
             Some(id) => id,
             None if file.bytes <= left.min(MAX_BLOB as u64) => {
                 left -= file.bytes;
@@ -155,4 +192,37 @@ pub(super) fn save(
     };
     repository.reference("refs/lever-start", commit, false, "start of the copy")?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_filter_converts_only_with_a_command_that_git_runs_when_it_adds_a_file() {
+        let path = std::env::temp_dir().join(format!("lever-filters-{}", crate::sys::random_hex(8)));
+        let config = r#"
+            [filter "clean"]
+                clean = tidy
+            [filter "process"]
+                process = tidy
+            [filter "of.two"]
+                clean =
+                process = tidy
+            [filter "empty"]
+                clean =
+            [filter "smudge"]
+                smudge = tidy
+                required = true
+        "#;
+        fs::write(&path, config).unwrap();
+        let config = Config::open(&path).unwrap();
+        fs::remove_file(&path).unwrap();
+        for name in ["clean", "process", "of.two"] {
+            assert!(converts(&config, name), "{name}");
+        }
+        for name in ["empty", "smudge", "missing", "Clean", ""] {
+            assert!(!converts(&config, name), "{name}");
+        }
+    }
 }

@@ -25,7 +25,7 @@ use crate::actions::ActionPermission;
 use crate::harness::{
     Departing, EffortSelector, EffortTarget, Failure, FirstTitleTiming, GivenInstructions, GuidanceFiles, Harness,
     HarnessCapabilities, HarnessCommand, HarnessConfig, HarnessEvent, HarnessKindSpec, HarnessLaunchOptions,
-    HarnessSpawnError, InstructionChannel, ModelCatalog, Switches, TurnOutcome,
+    HarnessSpawnError, InstructionChannel, ModelCatalog, SettingsAbove, SettingsFiles, Switches, TurnOutcome,
 };
 use crate::mcp::McpServerSpec;
 use crate::sys::normalize_lexical;
@@ -203,7 +203,10 @@ pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
         names: &[&["CLAUDE.md"], &[".claude/CLAUDE.md"], &["CLAUDE.local.md"]],
         within_repository: false,
     },
-    settings_files: &[".claude/settings.json", ".claude/settings.local.json"],
+    settings_files: SettingsFiles {
+        names: &[".claude/settings.json", ".claude/settings.local.json"],
+        above: SettingsAbove::Never,
+    },
     continuation_key: claude_continuation_key,
     known_modes: &format::CLAUDE_MODES,
     models_follow_cwd: false,

@@ -5,9 +5,37 @@ use super::stage::{DIRECTORY, PRIVATE};
 use super::{CopyFolder, CopySource, CopyTask, CreateProjectCopy, File, Path, Progress, Result, failure};
 use rustix::fs::{AtFlags, FileType, Mode, mkdirat, openat, statat};
 use rustix::io::Errno;
+use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::fs::Metadata;
+use std::io::ErrorKind;
 use std::os::unix::fs::MetadataExt;
+
+/// How far above the working folder a harness kind reads a settings file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettingsAbove {
+    Never,
+    /// Up to the top of the Git repository around the working folder.
+    Repository,
+    /// As `Repository`, and up to `/` outside a repository.
+    RepositoryOrRoot,
+}
+
+/// The files of a project whose settings can limit what a harness kind does
+/// there. It reads them by itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SettingsFiles {
+    /// Paths from the working folder.
+    pub names: &'static [&'static str],
+    pub above: SettingsAbove,
+}
+
+impl SettingsFiles {
+    pub const NONE: Self = Self {
+        names: &[],
+        above: SettingsAbove::Never,
+    };
+}
 
 enum Found {
     Missing,
@@ -32,6 +60,7 @@ fn look(root: &File, path: &Path) -> Result<Found> {
                 let (file, meta) = open_entry(&dir, part, READ_FILE, &stat)?;
                 return Ok(Found::File(file, meta));
             }
+            (FileType::RegularFile, true) if stat.st_nlink == 0 => return Err(changed()),
             (FileType::RegularFile, false) => return Ok(Found::Missing),
             _ => return Ok(Found::Other),
         }
@@ -55,17 +84,50 @@ fn between<'a>(root: &'a CopyFolder, from: &'a CopyFolder) -> impl Iterator<Item
         .filter(|path| !path.as_os_str().is_empty())
 }
 
-pub(super) fn found(root: &File, source: &CopySource, request: &CreateProjectCopy) -> Result<Vec<&'static Path>> {
+fn above(folder: &Path, reads: SettingsAbove) -> impl Iterator<Item = &Path> {
+    let is_top = |folder: &&Path| folder.join(".git").symlink_metadata().is_ok();
+    let top = match (reads, folder.ancestors().find(is_top)) {
+        (SettingsAbove::Never, _) | (SettingsAbove::Repository, None) => folder,
+        (SettingsAbove::RepositoryOrRoot, None) => Path::new("/"),
+        (_, Some(top)) => top,
+    };
+    folder.ancestors().skip(1).take_while(move |at| at.starts_with(top))
+}
+
+fn is_missing(path: &Path) -> bool {
+    path.symlink_metadata()
+        .is_err_and(|error| matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory))
+}
+
+pub(super) fn found(
+    root: &File,
+    source: &CopySource,
+    copies: &Path,
+    request: &CreateProjectCopy,
+) -> Result<Vec<&'static Path>> {
     let Some(task) = &source.task else {
         return Ok(Vec::new());
     };
+    let reads = task.settings.above;
+    let copy = copies.join("copy");
+    let kept: BTreeSet<_> = above(&copy, reads).collect();
+    let lost: Vec<_> = above(Path::new(&source.project.path), reads)
+        .filter(|folder| !kept.contains(folder))
+        .collect();
     let mut files = Vec::new();
-    for name in task.settings.iter().map(Path::new) {
+    for name in task.settings.names.iter().map(Path::new) {
         for folder in task.from.iter().flat_map(|from| between(source.read(), from)) {
             let path = folder.join(name);
             if !matches!(look(root, &path)?, Found::Missing) {
                 return Err(refused(&path, task));
             }
+        }
+        if let Some(path) = lost
+            .iter()
+            .map(|folder| folder.join(name))
+            .find(|path| !is_missing(path))
+        {
+            return Err(refused(&path, task));
         }
         match look(root, name)? {
             Found::Missing => {}
@@ -80,10 +142,11 @@ pub(super) fn confirm(
     settings: &[&'static Path],
     root: &File,
     source: &CopySource,
+    copies: &Path,
     dest: &File,
     request: &CreateProjectCopy,
 ) -> Result<()> {
-    if found(root, source, request)? != settings {
+    if found(root, source, copies, request)? != settings {
         return Err(changed());
     }
     for name in settings {

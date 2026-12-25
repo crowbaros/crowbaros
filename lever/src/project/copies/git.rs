@@ -8,8 +8,8 @@ use super::{
 };
 use crowbar_protocol::lever::{ComparedCommit, CopyGit};
 use git2::{
-    ErrorClass, ErrorCode, Index, IndexEntry, IndexEntryExtendedFlag, IndexTime, ObjectType, Odb, Oid, Repository,
-    RepositoryInitOptions, Signature,
+    Index, IndexEntry, IndexEntryExtendedFlag, IndexTime, ObjectType, Odb, Oid, Repository, RepositoryInitOptions,
+    Signature,
 };
 use objects::Objects;
 use source::GitSource;
@@ -31,7 +31,7 @@ impl From<git2::Error> for ProjectError {
         if error.message().ends_with(NO_SPACE_LEFT) {
             return std::io::Error::from(std::io::ErrorKind::StorageFull).into();
         }
-        if (error.code(), error.class()) == (ErrorCode::NotFound, ErrorClass::Odb) {
+        if objects::is_missing(&error) {
             return failure(
                 "This repository does not have every file of that Git revision. Fetch them or choose another one.",
             );
@@ -85,8 +85,7 @@ impl Indexed {
     }
 }
 
-fn check_object(odb: &Odb<'_>, id: Oid, expected: ObjectType) -> Result<u64> {
-    let (size, kind) = odb.read_header(id)?;
+fn check_object((size, kind): (usize, ObjectType), expected: ObjectType) -> Result<u64> {
     let limit = if expected == ObjectType::Blob {
         MAX_BLOB
     } else {
@@ -129,7 +128,7 @@ impl<'a> Snapshot<'a> {
     }
 
     fn metadata(&mut self, id: Oid, kind: ObjectType) -> Result<()> {
-        let bytes = check_object(&self.from, id, kind)?;
+        let bytes = check_object(self.source.found(self.from.read_header(id))?, kind)?;
         self.remaining_metadata = self
             .remaining_metadata
             .checked_sub(bytes)
@@ -160,9 +159,9 @@ impl<'a> Snapshot<'a> {
         }
         if output.is_some() || !self.to.exists(id) {
             let _file = self.source.pin(id)?;
-            let size = check_object(&self.from, id, ObjectType::Blob)?;
+            let size = check_object(self.source.found(self.from.read_header(id))?, ObjectType::Blob)?;
             progress.charge(size)?;
-            let object = self.from.read(id)?;
+            let object = self.source.found(self.from.read(id))?;
             if object.len() as u64 != size || self.to.write(ObjectType::Blob, object.data())? != id {
                 return Err(failure("A Git file changed during the copy."));
             }
@@ -189,7 +188,7 @@ impl<'a> Snapshot<'a> {
     ) -> Result<()> {
         let _file = self.source.pin(id)?;
         self.metadata(id, ObjectType::Tree)?;
-        let tree = self.source.repository.find_tree(id)?;
+        let tree = self.source.found(self.source.repository.find_tree(id))?;
         for item in &tree {
             let name = item.name_bytes();
             if matches!(name, b"" | b"." | b"..") || name.contains(&b'/') {
@@ -228,11 +227,11 @@ impl<'a> Snapshot<'a> {
     ) -> Result<Based> {
         let _file = self.source.pin(id)?;
         self.metadata(id, ObjectType::Commit)?;
-        let commit = self.source.repository.find_commit(id)?;
+        let commit = self.source.found(self.source.repository.find_commit(id))?;
         self.tree(progress, commit.tree_id(), Path::new(""), output, false)?;
         let tree = self.index.write_tree_to(dest)?;
         if tree == commit.tree_id() {
-            let object = self.from.read(id)?;
+            let object = self.source.found(self.from.read(id))?;
             if self.to.write(ObjectType::Commit, object.data())? != id {
                 return Err(failure("The Git commit did not match the selected revision."));
             }
@@ -406,7 +405,7 @@ pub(super) fn prepare(
         .mkpath(false);
     let repository = Repository::init_opts(pinned(dest), &options)?;
     if progress.task.is_some() {
-        start::keep_rules(&repository, &git)?;
+        start::keep_rules(&repository, &git, &request.start)?;
     }
     let objects = Objects::open(&git, dest, "lever-source", progress)?;
     let mut snapshot = Snapshot::new(&objects, &repository, repository.index()?, true)?;
@@ -450,7 +449,51 @@ pub(super) fn prepare(
 
 #[cfg(test)]
 mod tests {
+    use super::super::tests::repository::{git, put};
+    use super::super::tests::{Fixture, request};
+    use super::super::{TIME_LIMIT, open_folder};
     use super::*;
+    use std::time::Instant;
+
+    #[test]
+    fn objects_that_git_packs_while_they_are_read_are_a_change_and_missing_ones_are_not() {
+        let fixture = Fixture::repository();
+        let source = &fixture.source;
+        put(source, "note", "note");
+        let head = Oid::from_str(&fixture.commit("first")).unwrap();
+        let asked = request();
+        let reads = |name: &str, during: &dyn Fn()| {
+            let mut progress = Progress::new(&asked, None, &fixture.cancel, Instant::now() + TIME_LIMIT);
+            let place = fixture.source.with_file_name(name);
+            let dest = Repository::init(&place).unwrap();
+            let folder = open_folder(&place).unwrap();
+            let from = GitSource::open(source, &asked.start, "try", &progress)
+                .unwrap()
+                .unwrap();
+            let objects = Objects::open(&from, &folder, "lever-source", &progress).unwrap();
+            during();
+            let has = objects.has_commit(head);
+            let mut snapshot = Snapshot::new(&objects, &dest, Index::new().unwrap(), true).unwrap();
+            let based = snapshot.base(&mut progress, &dest, head, None).map(|based| based.id);
+            (has, based)
+        };
+        assert_eq!(reads("loose", &|| {}), (Ok(true), Ok(head)));
+        let (has, based) = reads("packing", &|| drop(git(source, &["gc", "-q", "--prune=now"])));
+        assert!(matches!(has, Err(ProjectError::SourceChanged(_))), "{has:?}");
+        assert!(matches!(based, Err(ProjectError::SourceChanged(_))), "{based:?}");
+        let repack = || {
+            git(source, &["commit", "-q", "--allow-empty", "-m", "next"]);
+            git(source, &["gc", "-q", "--prune=now"]);
+        };
+        assert_eq!(reads("packed", &repack), (Ok(true), Ok(head)));
+        for entry in std::fs::read_dir(source.join(".git/objects/pack")).unwrap() {
+            std::fs::remove_file(entry.unwrap().path()).unwrap();
+        }
+        let (has, based) = reads("missing", &|| {});
+        assert_eq!(has, Ok(false));
+        let error = based.unwrap_err();
+        assert!(error.message().contains("does not have every file"), "{error:?}");
+    }
 
     #[test]
     fn only_a_file_older_than_the_index_with_the_same_size_and_times_is_unedited() {

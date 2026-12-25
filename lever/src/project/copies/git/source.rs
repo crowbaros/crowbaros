@@ -3,7 +3,7 @@ mod tests;
 
 use super::super::stage::{DIRECTORY, pinned};
 use super::super::{CopyStart, File, Path, PathBuf, Progress, Result, failure, invalid, open_folder, text};
-use crate::project::entries::{IGNORE_BYTES, changed};
+use crate::project::entries::{IGNORE_BYTES, changed, vanished};
 use crowbar_fs::{ReadError, open_regular_beneath_nofollow};
 use crowbar_protocol::lever::GitStarts;
 use git2::{Branch, Config, Index, IndexEntry, Oid, Reference};
@@ -154,9 +154,11 @@ fn loose_reference(common: &Path, name: &str) -> Result<Option<Oid>> {
             Err(_) => return Err(bad_git()),
         };
         match (FileType::from_raw_mode(stat.st_mode), parts.peek().is_none()) {
-            (FileType::Directory, false) => dir = openat(&dir, part, DIRECTORY, Mode::empty())?.into(),
+            (FileType::Directory, false) => {
+                dir = openat(&dir, part, DIRECTORY, Mode::empty()).map_err(vanished)?.into();
+            }
             (FileType::RegularFile, true) => {
-                let raw = read(&common.join(name), 128)?.ok_or_else(bad_git)?;
+                let raw = read(&common.join(name), 128)?.ok_or_else(changed)?;
                 return oid(raw.trim_end()).map(Some);
             }
             (FileType::RegularFile, false) | (FileType::Directory, true) => return Ok(None),

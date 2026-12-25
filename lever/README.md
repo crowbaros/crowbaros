@@ -6400,7 +6400,8 @@ Another creation can return `working`. A retry of a completed request
 still returns its saved copy. A copy never mixes two moments of
 current work. Lever looks at every file and folder it read once more after
 the last one, and at the revision and the index. If any of them changed,
-it starts over, up to three times. After that the request fails and names
+it starts over, up to three times. It does the same when Git packs the
+repository's objects while they are read. After that the request fails and names
 the folder that kept changing. New files that the copy would leave out
 anyway, and `git status` refreshing the index, are no change. While Git
 holds the index lock, Lever waits up to two seconds. The worker checks a two-minute

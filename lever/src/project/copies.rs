@@ -17,6 +17,7 @@ pub(super) use git::{info_exclude, starts};
 use git2::Oid;
 use rustix::fs::FileType;
 use seen::Seen;
+pub use settings::{SettingsAbove, SettingsFiles};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, Metadata};
 use std::io;
@@ -51,7 +52,7 @@ pub(crate) struct CopySource {
 pub(crate) struct CopyTask {
     pub(crate) from: Option<CopyFolder>,
     pub(crate) harness: String,
-    pub(crate) settings: &'static [&'static str],
+    pub(crate) settings: SettingsFiles,
 }
 
 impl From<CopyFolder> for CopySource {
@@ -378,7 +379,8 @@ fn prepare(source: &CopySource, state: &Path, progress: &mut Progress<'_>) -> Re
     let root = source.verify()?;
     check_places(source, state, progress)?;
     let request = progress.request;
-    let settings = settings::found(&root, source, request)?;
+    let copies = state.join("copies");
+    let settings = settings::found(&root, source, &copies, request)?;
     let id = format!("c-{}", crate::sys::random_hex(12));
     let stage = stage::Stage::new(state, &id)?;
     let git = git::prepare(&root, source, &settings, &stage.directory, &id, progress)?;
@@ -386,7 +388,7 @@ fn prepare(source: &CopySource, state: &Path, progress: &mut Progress<'_>) -> Re
         files::copy_current(&root, &stage.directory, None, &settings, progress)?;
         seen::confirm(&root, progress)?;
     }
-    settings::confirm(&settings, &root, source, &stage.directory, request)?;
+    settings::confirm(&settings, &root, source, &copies, &stage.directory, request)?;
     progress.check()?;
     rustix::fs::syncfs(&stage.directory)?;
     progress.check()?;
@@ -494,7 +496,7 @@ impl<'a> Progress<'a> {
 
     fn is_setting(&self, path: &Path) -> bool {
         self.task
-            .is_some_and(|task| task.settings.iter().any(|name| path == Path::new(name)))
+            .is_some_and(|task| task.settings.names.iter().any(|name| path == Path::new(name)))
     }
 
     fn wrote(&mut self, path: &Path, executable: bool, bytes: u64, known: Option<Oid>) {

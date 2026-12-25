@@ -102,7 +102,10 @@ fn delegate(source: &Path) -> CopySource {
         task: Some(CopyTask {
             from: None,
             harness: "Claude Code".into(),
-            settings: SETTINGS,
+            settings: SettingsFiles {
+                names: SETTINGS,
+                above: SettingsAbove::Never,
+            },
         }),
     }
 }
@@ -244,6 +247,7 @@ proptest! {
         states in proptest::collection::vec(state(), NAMES.len()),
         attributes in proptest::sample::select(vec![
             "", "* text=auto\n", "*.txt text\n", "* text=auto eol=crlf\n", "*.txt eol=crlf\n", "* -text\n",
+            "*.txt filter=own\n", "* text=auto filter=own\n",
         ]),
         shared_attributes: bool,
         attributes_later: bool,
@@ -260,6 +264,7 @@ proptest! {
         fs::write(source.join(".gitignore"), "*.log\n").unwrap();
         fs::write(source.join(".git/info/exclude"), "*.tmp\n").unwrap();
         let rules = if shared_attributes { ".gitattributes" } else { ".git/info/attributes" };
+        git(source, &["config", "filter.own.clean", "tr nN Nn"]);
         let set_rules = || {
             put(source, rules, attributes);
             if let Some(value) = endings {
@@ -325,10 +330,13 @@ proptest! {
                 expected.insert(path.clone(), data);
             }
         }
-        expected.insert("page".into(), b"original".to_vec());
+        let page = clean.then(|| committed(Path::new("page"))).flatten();
+        expected.insert("page".into(), page.unwrap_or_else(|| b"original".to_vec()));
         expected.insert(".gitignore".into(), b"*.log\n".to_vec());
         if shared_attributes && !(clean && attributes_later) {
-            expected.insert(".gitattributes".into(), attributes.into());
+            let name = Path::new(".gitattributes");
+            let saved = clean.then(|| committed(name)).flatten();
+            expected.insert(name.into(), saved.unwrap_or_else(|| attributes.into()));
         }
         prop_assert_eq!(files(path), expected.clone());
         let objects = git_as(path, None, &["cat-file", "--batch-all-objects", "--batch"]);
@@ -702,6 +710,69 @@ fn a_delegates_copy_takes_the_settings_that_limit_its_harness_from_the_folder_or
 }
 
 #[test]
+fn a_settings_file_above_the_project_folder_that_the_copy_would_lose_refuses_a_delegates_copy() {
+    use SettingsAbove::{Never, Repository, RepositoryOrRoot};
+    const NAMES: &[&str] = &["tool.json", ".tool/config"];
+    let made = |fixture: &Fixture, project: &Path, above: SettingsAbove| {
+        let mut source = delegate(project);
+        source.task.as_mut().unwrap().settings = SettingsFiles { names: NAMES, above };
+        fixture
+            .made(&request(), source)
+            .map_err(|error| error.message().to_owned())
+    };
+    for (depth, name) in [("mono", NAMES[0]), ("mono/apps", NAMES[1])] {
+        let fixture = Fixture::new();
+        let project = fixture.root.join("mono/apps/one");
+        put(&project, "page", "one");
+        let file = fixture.root.join(depth).join(name);
+        put(&fixture.root, &file, "denies");
+        let refused = Err(format!(
+            "A copy can’t take {}, which can limit what Claude Code may do here. Work in the folder, or ask the person.",
+            file.display()
+        ));
+        let check = |outcomes: [bool; 3]| {
+            for (above, taken) in [Never, Repository, RepositoryOrRoot].into_iter().zip(outcomes) {
+                let made = made(&fixture, &project, above).map(|_| ());
+                let expected = if taken { Ok(()) } else { refused.clone() };
+                assert_eq!(made, expected, "{file:?} {above:?}");
+            }
+        };
+        check([true, true, false]);
+        fs::create_dir(fixture.root.join("mono/.git")).unwrap();
+        check([true, false, false]);
+        fs::rename(&file, fixture.root.join("moved")).unwrap();
+        check([true, true, true]);
+        symlink(fixture.root.join("moved"), &file).unwrap();
+        check([true, false, false]);
+        fs::rename(&file, fixture.root.join("link")).unwrap();
+        put(&fixture.root, NAMES[0], "above the repository");
+        check([true, true, true]);
+        fs::rename(fixture.root.join("link"), &file).unwrap();
+        fs::rename(fixture.root.join("mono/.git"), project.join(".git")).unwrap();
+        fs::create_dir(project.join(".git/info")).unwrap();
+        fs::rename(project.join(".git"), fixture.root.join("mono/apps/.git")).unwrap();
+        check([true, depth == "mono", depth == "mono"]);
+    }
+
+    let fixture = Fixture::repository();
+    fixture.commit("first");
+    put(&fixture.root, NAMES[0], "denies");
+    for above in [Never, Repository, RepositoryOrRoot] {
+        made(&fixture, &fixture.source, above).unwrap();
+    }
+    let around = Fixture::new();
+    put(&around.root, NAMES[0], "holds in both");
+    for repository in [false, true] {
+        if repository {
+            fs::create_dir(around.root.join(".git")).unwrap();
+        }
+        for above in [Never, Repository, RepositoryOrRoot] {
+            made(&around, &around.source, above).unwrap();
+        }
+    }
+}
+
+#[test]
 fn a_copy_is_read_only_from_the_project_or_a_published_copy_and_keeps_where_the_work_was_given() {
     let fixture = Fixture::repository();
     fixture.commit("first");
@@ -888,6 +959,57 @@ fn a_file_stored_with_other_line_ends_than_the_rules_ask_for_is_not_shown_as_cha
     let changed = git(at(&copy), &["diff", "--name-only", "HEAD", "lever-start"]);
     assert_eq!(changed, "note.txt\nodd.txt");
     assert_eq!(files(at(&copy)), files(source));
+}
+
+#[test]
+fn a_file_that_the_projects_own_git_settings_convert_is_not_shown_as_changed() {
+    let utf16 = |text: &str| -> Vec<u8> {
+        [0xfeff]
+            .into_iter()
+            .chain(text.encode_utf16())
+            .flat_map(u16::to_le_bytes)
+            .collect()
+    };
+    let rules = "*.enc filter=own\n*.txt ident\n*.rc text working-tree-encoding=UTF-16LE-BOM";
+    for place in [".gitattributes", ".git/info/attributes"] {
+        let fixture = Fixture::repository();
+        let source = &fixture.source;
+        put(source, "stamped.txt", "$Id: earlier $\n");
+        fixture.commit("first");
+        put(source, place, rules);
+        git(source, &["config", "filter.own.clean", "tr nN Nn"]);
+        git(source, &["config", "filter.own.required", "true"]);
+        put(source, "kept.enc", "one\r\nnine\r\n");
+        put(source, "edited.enc", "one\n");
+        put(source, "text.rc", utf16("one\r\ntwo\r\n"));
+        if place == ".gitattributes" {
+            git(source, &["add", place]);
+        }
+        git(source, &["add", "kept.enc", "edited.enc", "text.rc"]);
+        git(source, &["commit", "-q", "-m", "second"]);
+        assert_eq!(git(source, &["show", "HEAD:text.rc"]), "one\ntwo");
+        assert_eq!(git(source, &["show", "HEAD:edited.enc"]), "oNe");
+        for start in [CopyStart::Current, CopyStart::Revision("HEAD".into())] {
+            let clean = start != CopyStart::Current;
+            let copy = fixture
+                .made(&CreateProjectCopy { start, ..request() }, delegate(source))
+                .unwrap();
+            let path = at(&copy);
+            if !clean {
+                assert_eq!(files(path), files(source));
+            }
+            assert_eq!(changed_in(path, None), BTreeMap::new(), "{place} {clean}");
+            let words = |text: &str| if clean { text.as_bytes().to_vec() } else { utf16(text) };
+            put(path, "text.rc", words("one\nthree\n"));
+            put(path, "new.rc", words("new\n"));
+            put(path, "edited.enc", "two\n");
+            let shown = [("edited.enc", 'M'), ("new.rc", 'A'), ("text.rc", 'M')];
+            assert_eq!(
+                changed_in(path, None),
+                shown.map(|(name, how)| (name.into(), how)).into()
+            );
+        }
+    }
 }
 
 #[test]
