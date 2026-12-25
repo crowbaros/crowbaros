@@ -1127,6 +1127,19 @@ pub(crate) fn delegate(lever: &mut Connection, mut request: DelegateRequest) -> 
             println!("Open the task with crowbar-agent --resume {}", plain(child));
             Ok(Ended::Done)
         }
+        DelegateOutcome::Waits {
+            after,
+            access,
+            mode,
+            why,
+        } => {
+            println!("{place} · {}", access_name(*access, mode));
+            if let Some(line) = why {
+                println!("{}", plain(line));
+            }
+            println!("{} waits for {}", plain(&member.task), plain(&after.join(" and ")));
+            Ok(Ended::Done)
+        }
     }
 }
 

@@ -939,7 +939,7 @@ impl Service {
         if record.results_read(&target.group)? {
             rest.push_str(" This leaves out what you already read with task_result.");
         }
-        if running > 0 {
+        if running.working + running.waiting > 0 {
             let running = super::notices::still_running(running);
             let _ = write!(
                 rest,

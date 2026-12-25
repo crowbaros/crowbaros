@@ -1492,6 +1492,7 @@ mod tests {
             activity: Some("Reading files".into()),
             progress_turn: None,
             overlaps: Vec::new(),
+            after: Vec::new(),
             prompt_may_have_been_sent: None,
             excerpt: None,
             at: None,

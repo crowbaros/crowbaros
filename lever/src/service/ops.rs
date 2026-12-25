@@ -4294,7 +4294,7 @@ impl Service {
                     Ok(access) => (child, name, session_id, mode.clone(), access),
                     Err(outcome) => return outcome,
                 },
-                DelegatePlan::Refused { .. } => continue,
+                DelegatePlan::Waits { .. } | DelegatePlan::Refused { .. } => continue,
             };
             let mut message = match SendRequest::to_thread(child, &request.prompt(choice)) {
                 Ok(message) => message,

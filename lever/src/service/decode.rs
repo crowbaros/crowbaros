@@ -2347,6 +2347,7 @@ mod tests {
                     files: Vec::new(),
                     done_when: some("Name a line."),
                     stop_when: some("Stop before pushing."),
+                    after: Vec::new(),
                 }],
             }),
             ClientRequest::DelegateTargets {

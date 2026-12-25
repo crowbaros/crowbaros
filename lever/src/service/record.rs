@@ -24,9 +24,10 @@ use crate::store::{
     ActPatch, ActPlace, ActRecord, ArchiveScope, CheckedFolder, CommitThreadMove, CopyLaunch, DelegateGroup,
     DelegatePlan, DiscussionPage, DiscussionScope, DiscussionSeat, GroupStop, LeftAct, NewNotice, NewQueuedTurn,
     NewRequest, NewTaskMessage, NewThread, NewThreadMove, NewVideo, PendingMoveUpdate, PostResult, PriorMessage,
-    ProjectStop, QueuedRecord, RequestRecord, Said, SameSessionTarget, SideLink, Speaker, Store, SubagentActPatch,
-    SubagentPatch, SubagentRecord, TaskEvidence, TaskResult, TaskResultPage, TaskReturn, ThreadMeta, ThreadMoveRecord,
-    ThreadRecord, ThreadSummary, TitleBy, TurnRecord, UntoldTask, VideoSource, ViewedFiles, WaitRecord,
+    ProjectStop, QueuedRecord, RequestRecord, RunningTasks, Said, SameSessionTarget, SideLink, Speaker, Store,
+    SubagentActPatch, SubagentPatch, SubagentRecord, TaskEvidence, TaskResult, TaskResultPage, TaskReturn, ThreadMeta,
+    ThreadMoveRecord, ThreadRecord, ThreadSummary, TitleBy, TurnRecord, UntoldTask, VideoSource, ViewedFiles,
+    WaitRecord,
 };
 use crowbar_protocol::lever::{ActState, Assignment, ErrorCode, RECORDING_ACT, TOOL_GENERATE_IMAGE};
 use crowbar_protocol::lever::{
@@ -1060,7 +1061,7 @@ impl<'a> Recorded<'a> {
         self.store.results_read(group)
     }
 
-    pub(super) fn tasks_still_running(&self, parent: &str, group: Option<&str>) -> Result<usize, String> {
+    pub(super) fn tasks_still_running(&self, parent: &str, group: Option<&str>) -> Result<RunningTasks, String> {
         self.store.tasks_still_running(parent, group)
     }
 

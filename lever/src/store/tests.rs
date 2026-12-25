@@ -5,6 +5,7 @@ mod generated_images;
 mod launches;
 mod limits;
 mod notes;
+mod order;
 mod projects;
 mod promotion;
 mod repeat;
@@ -3159,6 +3160,7 @@ fn an_interrupted_group_keeps_its_ordered_receipt_and_never_starts_a_return_on_r
                 brief: format!("Read {instance}"),
                 done_when: None,
                 stop_when: None,
+                after: Vec::new(),
             })
             .collect(),
         replaces: Vec::new(),

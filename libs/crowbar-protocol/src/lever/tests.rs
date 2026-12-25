@@ -3118,3 +3118,167 @@ fn a_task_says_how_its_starts_went_and_an_older_start_never_returns() {
     );
     assert_eq!(ended(2, "started", TaskState::Failed), "Tried twice.");
 }
+
+const TASK_STATES: [&str; 8] = [
+    "starting",
+    "working",
+    "done",
+    "failed",
+    "stopped",
+    "interrupted",
+    "refused",
+    "future",
+];
+
+fn prerequisite(position: u64, purpose: Option<&str>, state: &str) -> TaskPrerequisite {
+    TaskPrerequisite {
+        task: format!("task-{position}"),
+        position,
+        purpose: purpose.map(str::to_owned),
+        state: TaskState::from(state),
+    }
+}
+
+#[test]
+fn an_update_shows_that_a_waiting_task_started_and_never_takes_it_back() {
+    let mut tasks = Vec::new();
+    for state in TASK_STATES {
+        for waited in [false, true] {
+            for child in [false, true] {
+                let state = TaskState::from(state);
+                tasks.push(TaskSummary {
+                    ended: (!state.is_active()).then_some(2),
+                    state,
+                    child: child.then(|| TaskChild {
+                        thread: "child".into(),
+                        turn: 1,
+                    }),
+                    after: if waited {
+                        vec![prerequisite(0, None, "working")]
+                    } else {
+                        Vec::new()
+                    },
+                    recovery: None,
+                    ..held_assignment()
+                });
+            }
+        }
+    }
+    for old in &tasks {
+        assert_eq!(
+            old.waits_to_start(),
+            old.state == TaskState::Starting && !old.after.is_empty()
+        );
+        assert_eq!(
+            old.never_started(),
+            old.state == TaskState::Failed && !old.after.is_empty()
+        );
+        for new in &tasks {
+            let told = new.supersedes(old);
+            let what = format!("{new:?} over {old:?}");
+            if old.waits_to_start() {
+                assert_eq!(told, new != old, "{what}");
+            } else {
+                assert!(!told || !new.waits_to_start(), "{what}");
+                assert!(!told || old.child.is_some() || new.child.is_none(), "{what}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_waiting_task_names_only_what_has_yet_to_succeed() {
+    let waiting = |after: Vec<TaskPrerequisite>| TaskSummary {
+        state: TaskState::Starting,
+        ended: None,
+        child: None,
+        recovery: None,
+        after,
+        ..held_assignment()
+    };
+    let api = |state| prerequisite(0, Some("Check the API"), state);
+    let tests = |state| prerequisite(1, Some("Check the tests"), state);
+    for (after, said) in [
+        (vec![api("working")], "Waits for “Check the API”"),
+        (
+            vec![api("working"), tests("starting")],
+            "Waits for “Check the API” and “Check the tests”",
+        ),
+        (vec![api("done"), tests("working")], "Waits for “Check the tests”"),
+        (
+            vec![api("interrupted")],
+            "Waits for “Check the API”, which was interrupted",
+        ),
+        (
+            vec![api("interrupted"), tests("working")],
+            "Waits for “Check the tests” and “Check the API”, which was interrupted",
+        ),
+        (
+            vec![api("interrupted"), tests("interrupted")],
+            "Waits for “Check the API” and “Check the tests”, which were interrupted",
+        ),
+        (vec![prerequisite(1, None, "working")], "Waits for task 2"),
+        (
+            vec![prerequisite(0, Some("One\nmore"), "working")],
+            "Waits for “One more”",
+        ),
+        (vec![api("done"), tests("done")], "Ready to start"),
+    ] {
+        let mut task = waiting(after);
+        assert_eq!(task.wait_status().as_deref(), Some(said));
+        for state in TASK_STATES.iter().filter(|state| **state != "starting") {
+            task.state = TaskState::from(*state);
+            assert_eq!(task.wait_status(), None, "{state}");
+        }
+    }
+    assert_eq!(waiting(Vec::new()).wait_status(), None);
+}
+
+#[test]
+fn an_order_is_in_the_request_the_receipt_and_the_task_and_only_when_there_is_one() {
+    let mut assignment =
+        json!({"instance":"work","model":"example","effort":"high","brief":"Write it.","after":[1, 2]});
+    let typed: Assignment = serde_json::from_value(assignment.clone()).unwrap();
+    assert_eq!(typed.after, [1, 2]);
+    assert_eq!(serde_json::to_value(&typed).unwrap(), assignment);
+    assignment.as_object_mut().unwrap().remove("after");
+    let plain: Assignment = serde_json::from_value(assignment.clone()).unwrap();
+    assert_eq!(serde_json::to_value(plain).unwrap(), assignment);
+
+    let member = json!({"task":"c","after":["a","b"],"access":"parent","mode":"full-access"});
+    let typed: DelegateMember = serde_json::from_value(member.clone()).unwrap();
+    assert!(matches!(&typed.outcome, DelegateOutcome::Waits { after, .. } if after == &["a", "b"]));
+    assert_eq!(serde_json::to_value(typed).unwrap(), member);
+
+    let mut task = json!({"access":"parent","mode":"auto","id":"c","group":"g","turn":1,"position":2,"state":"starting",
+        "instance":"i","model":"m","started":1,
+        "after":[{"task":"a","position":0,"purpose":"Check the API","state":"done"},{"task":"b","position":1,"state":"working"}]});
+    let typed: TaskSummary = serde_json::from_value(task.clone()).unwrap();
+    assert!(typed.waits_to_start() && typed.can_stop_group());
+    assert_eq!(serde_json::to_value(typed).unwrap(), task);
+    task.as_object_mut().unwrap().remove("after");
+    assert!(!serde_json::from_value::<TaskSummary>(task).unwrap().waits_to_start());
+}
+
+#[test]
+fn a_held_group_can_be_closed_while_a_task_waits_but_not_while_one_works() {
+    let held = held_assignment();
+    let mut other = held.clone();
+    other.id = "other".into();
+    other.position = 1;
+    other.child = None;
+    other.ended = None;
+    other.state = TaskState::Starting;
+    other.recovery.as_mut().unwrap().state = RecoveryState::Returning;
+    let close = |other: &TaskSummary| {
+        RecoveryAction::ReturnResults {}
+            .request("parent", &[held.clone(), other.clone()])
+            .is_some()
+    };
+    assert!(!close(&other));
+    other.after = vec![prerequisite(0, None, "interrupted")];
+    assert!(close(&other));
+    assert!(RecoveryAction::for_task(&other).is_none());
+    other.state = TaskState::Working;
+    assert!(!close(&other));
+}

@@ -2,7 +2,7 @@ use super::Service;
 use super::wire::{Effects, store_failed};
 use crate::harness::PromptAttachments;
 use crate::log::Log;
-use crate::store::{NewNotice, UntoldTask};
+use crate::store::{NewNotice, RunningTasks, UntoldTask};
 use crowbar_protocol::lever::{TaskState, TaskSummary};
 use serde_json::json;
 use std::fmt::Write as _;
@@ -45,11 +45,22 @@ fn outcome(state: &TaskState) -> &str {
     }
 }
 
-pub(super) fn still_running(count: usize) -> String {
-    match count {
-        0 => "No other task is running.".into(),
-        1 => "1 other task is still running.".into(),
-        n => format!("{n} other tasks are still running."),
+pub(super) fn still_running(tasks: RunningTasks) -> String {
+    let working = match tasks.working {
+        0 => None,
+        1 => Some("1 other task is still running.".into()),
+        n => Some(format!("{n} other tasks are still running.")),
+    };
+    let waiting = match tasks.waiting {
+        0 => None,
+        1 => Some("1 task waits to start.".into()),
+        n => Some(format!("{n} tasks wait to start.")),
+    };
+    let said: Vec<String> = working.into_iter().chain(waiting).collect();
+    if said.is_empty() {
+        "No other task is running.".into()
+    } else {
+        said.join(" ")
     }
 }
 
@@ -204,5 +215,23 @@ impl Service {
             self.set_notices(&notice.thread, notice.turn, Notices::Declined);
         }
         effects
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{RunningTasks, still_running};
+
+    #[test]
+    fn the_parent_hears_how_many_tasks_work_and_how_many_wait_to_start() {
+        for (working, waiting, said) in [
+            (0, 0, "No other task is running."),
+            (1, 0, "1 other task is still running."),
+            (2, 0, "2 other tasks are still running."),
+            (0, 1, "1 task waits to start."),
+            (1, 2, "1 other task is still running. 2 tasks wait to start."),
+        ] {
+            assert_eq!(still_running(RunningTasks { working, waiting }), said);
+        }
     }
 }

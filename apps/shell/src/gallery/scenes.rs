@@ -2461,6 +2461,7 @@ fn delegates(name: &str) -> Scene {
                 "tests" if work => vec![shared("restart", "Save the retry count")],
                 _ => Vec::new(),
             },
+            after: Vec::new(),
         });
         if failed && status == "failed" {
             let mut work = turn(

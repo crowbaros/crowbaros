@@ -237,6 +237,9 @@ impl Store {
             {
                 return Err(changed.into());
             }
+            if plan.turns.is_empty() {
+                self.close_waiting(&request.group, now)?;
+            }
             let updated = self
                 .conn
                 .execute(
