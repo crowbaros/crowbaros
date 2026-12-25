@@ -246,10 +246,11 @@ os.write(fd, sys.stdin.buffer.readline() + b'end')
             let mut marker = [0];
             screen.read_exact(&mut marker).unwrap();
             assert_eq!(marker, *b"?");
+            let _copy_in_a_starting_program = host.try_clone().unwrap();
             match change {
                 "disable" => idle_art::disable(&paths).unwrap(),
                 "untrusted" => fs::write(edition.path().join(PACK), b"fake").unwrap(),
-                "cancel" => drop(host),
+                "cancel" => withdraw(host),
                 _ => {
                     let settings = IdleArtSettings {
                         profile: idle_art::Profile::Eco,
