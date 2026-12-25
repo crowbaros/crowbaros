@@ -4,7 +4,7 @@
 
 use super::windows::{self, Desk};
 use super::*;
-use crate::common::wait_within;
+use crate::common::{ask_lever, wait_within};
 use rustix::net::{self, AddressFamily, SocketType};
 use std::fs;
 use std::io::{BufRead, BufReader};
@@ -513,6 +513,49 @@ pub(super) fn an_order_under_a_delegate(
     });
     assert_eq!(reported(person, &parent), [child]);
     heard_by
+}
+
+pub(super) fn hidden_setting(work: &Path, name: &str, rules: &Value) {
+    let file = work.join(name);
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(file, rules.to_string()).unwrap();
+    fs::write(work.join(".gitignore"), format!("/{name}\n")).unwrap();
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &["add", "-A"],
+        &["commit", "-q", "-m", "first"],
+    ] {
+        crate::projects::copies::git(work, args);
+    }
+}
+
+pub(super) fn a_delegate_in_a_copy(
+    lever: &RunningLever,
+    person: &mut UnixStream,
+    work: &Path,
+    model: &str,
+) -> (PathBuf, Vec<Value>) {
+    let opened = ask_lever(person, json!({"op":"open-project","path":work}));
+    let sent = ask_lever(
+        person,
+        json!({"op":"send","cwd":work,"project":opened["project"],"instance":"real","model":model,
+            "mode":"full-access","text":"Plan it"}),
+    );
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    let parent = sent["thread"].as_str().unwrap().to_owned();
+    turn_events(person, &parent, 1);
+    let mut watcher = super::real_opencode::watching(lever, &parent);
+    let receipt = ask_lever(
+        person,
+        json!({"op":"delegate","thread":parent,"turn":1,"key":"one","assignments":[
+            {"instance":"real","model":model,"effort":"high","brief":"Make the calls.","workspace":{"type":"copy"}}]}),
+    );
+    assert_eq!(receipt["reply"], "delegated", "{receipt}");
+    let ended = task_ended(&mut watcher, &receipt);
+    let child = receipt["tasks"][0]["child"].as_str().unwrap();
+    assert_eq!(ended["state"], "done", "{ended} {}", resume(person, child));
+    let copy = PathBuf::from(receipt["tasks"][0]["copy"]["copy_path"].as_str().unwrap());
+    (copy, heard(person, child))
 }
 
 pub(super) fn three_levels(

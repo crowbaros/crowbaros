@@ -2,8 +2,8 @@
 //! loopback. The tests of its switches are in `switches/real_client.rs`.
 
 use super::real_client::{
-    Model, PATIENCE, an_order_under_a_delegate, heard, only_loopback, parts_in_order, ready_when, shares_a_message,
-    start_script, three_levels,
+    Model, PATIENCE, a_delegate_in_a_copy, an_order_under_a_delegate, heard, hidden_setting, only_loopback,
+    parts_in_order, ready_when, shares_a_message, start_script, three_levels,
 };
 use super::real_opencode::{project, watching};
 use super::*;
@@ -228,4 +228,25 @@ fn real_claude_shares_a_message_with_the_parent() {
         json!({"instance":"real","model":model,"effort":"high","brief":"Make the calls.","access":"parent"});
     let heard = shares_a_message(&lever, &mut peer, &dir.0, &parent, &assignment);
     assert_eq!(heard[1]["messages"], json!([heard[0]]), "{heard:?}");
+}
+
+#[test]
+#[ignore = "needs CROWBAR_CLAUDE, an installed Claude Code"]
+fn real_claude_follows_the_projects_ignored_settings_in_its_own_copy() {
+    let dir = TempDir::new();
+    let work = project(&dir.0);
+    let name = ".claude/settings.local.json";
+    hidden_setting(&work, name, &json!({"permissions":{"deny":["Bash(touch:*)"]}}));
+    let run = |command: &str| json!({"name":"Bash","arguments":{"command":command,"description":"Check it"}});
+    let calls = json!([run("touch denied"), run("echo ran > made && cat made")]);
+    let (_model, instance) = real_claude(&dir.0, &calls);
+    let lever = start_with_instances(&dir.0, vec![instance]);
+    let mut person = handshake(&lever.person);
+    let model = ready(&mut person, &work);
+    let (copy, heard) = a_delegate_in_a_copy(&lever, &mut person, &work, &model);
+    assert!(copy.join(name).exists());
+    assert!(heard[0].to_string().contains("denied"), "{heard:?}");
+    assert!(!copy.join("denied").exists(), "{heard:?}");
+    assert_eq!(fs::read_to_string(copy.join("made")).unwrap(), "ran\n", "{heard:?}");
+    assert!(!work.join("made").exists() && !work.join("denied").exists());
 }

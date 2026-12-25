@@ -1147,6 +1147,24 @@ fn a_late_copy_of_an_ended_request_never_goes_to_the_next_one_with_the_same_key(
 }
 
 #[test]
+fn copies_that_were_ordered_and_not_begun_end_with_their_request_without_waiting_for_an_event() {
+    let mut desk = Desk::new();
+    let keys = ["one", "two", "three", "four"];
+    for key in keys {
+        desk.give(1, key);
+    }
+    desk.prepares(1, "work", 4, keys.map(ordered).into());
+    assert!(desk.job("four").unwrap().worker.is_none());
+    assert_ne!(desk.service.next_copy_deadline(), Some(Duration::ZERO));
+    desk.service.cancel_checks(Some(PARENT), None);
+    assert_eq!(desk.service.next_copy_deadline(), Some(Duration::ZERO));
+    let mut ended = Ended::new();
+    desk.settle(&mut ended);
+    assert!(keys.iter().all(|key| ended[*key] == Err(ProjectError::Cancelled)));
+    desk.holds_only(&[]);
+}
+
+#[test]
 fn work_the_person_gave_ends_when_its_parent_is_archived_deleted_or_stopping() {
     for (how, sql) in [
         ("archived", "UPDATE threads SET archived=1"),

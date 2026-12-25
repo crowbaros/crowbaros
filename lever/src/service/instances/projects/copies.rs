@@ -384,6 +384,10 @@ impl Service {
     }
 
     pub(in crate::service) fn next_copy_deadline(&self) -> Option<Duration> {
+        let mut jobs = self.instances.copies.iter();
+        if jobs.any(|job| job.worker.is_none() && job.cancelled()) {
+            return Some(Duration::ZERO);
+        }
         self.instances
             .copies
             .iter()
