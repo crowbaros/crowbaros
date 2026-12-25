@@ -87,13 +87,15 @@ crowbar vendor-apps save --json --input -    # validate and write a custom recip
   `codex app-server daemon stop`, which stops the background server Codex
   runs from its own copy of itself in `~/.codex`. A step that fails, or does
   not end within 30 seconds, is said, and the app is removed all the same.
-  What the app keeps in the home of its own, such as `~/.codex`, `~/.claude`
-  and `~/.claude.json`, or `~/.t3` and `~/.config/t3code-v2`, stays. Then the
+  What the app keeps in the home of its own, such as `~/.codex/sessions`,
+  `~/.claude.json` or `~/.t3/userdata`, stays. Then the
   command names each process still running whose program is in the app's
   folder or in a path `remove.keeps` lists, with `kill` and the process ids
-  to stop them, and each of those paths with its size and `rm -r` to delete
-  it. It stops and deletes none of them itself, and `--json` gives them as
-  `still_running` and `kept`.
+  to stop them, and each of those paths with its size, and one `rm -r` that
+  deletes them. It stops and deletes none of them itself, and `--json` gives
+  them as `still_running` and `kept`. A folder `remove.work` lists stays too.
+  Where it holds anything, the command says that the person's own work can be
+  in it, and gives no command to delete it. `--json` gives it as `work`.
   So do the files an app writes for itself as it runs. T3 Code, when it
   first starts, registers itself for its `t3code:` links: it writes
   `~/.local/share/applications/com.t3tools.T3Code.desktop`, an entry with
@@ -129,7 +131,7 @@ lowercase letters, digits, `.`, `_`, and `-`. The command looks for it in
 the person's `~/.config/crowbaros/recipes/` first, then in CrowbarOS's
 `/usr/share/crowbaros/recipes/`, which root owns. A person's recipe takes
 the place of a shipped one of the same name, and the command says so. A
-key the command does not know, or one a recipe must have and lacks, is
+recipe is a plain file, or a link to one, of up to 128 KiB. A key the command does not know, or one a recipe must have and lacks, is
 refused, and the message names it.
 
 [`recipes/codex.toml`](codex.toml) takes the
@@ -167,12 +169,15 @@ codex = "bin/codex"
 
 [remove]
 before = ["codex", "app-server", "daemon", "stop"]
-keeps = [".codex"]
+keeps = [".codex/config.toml", ".codex/auth.json", ".codex/sessions"]
+work = [".codex/worktrees", ".codex/generated_images"]
 holds = "settings, sign-in and past sessions"
 ```
 
-The examples after this one leave out their `[app]` table and `remove.holds`.
-See [What people see](#what-people-see).
+The recipe itself names more of what Codex keeps in `~/.codex`. The examples
+after this one leave out their `[app]` table and all of `[remove]` but
+`before`. See [What people see](#what-people-see) and
+[The person's own work](#the-persons-own-work).
 
 [`recipes/claude-code.toml`](claude-code.toml) takes one program,
 compressed with zstd, from Anthropic's own site, checks it against a field
@@ -233,7 +238,7 @@ see [Release manifests](#release-manifests).
 apt repository on x86-64 and ARM64. Run `crowbar vendor-apps install cursor`,
 then open a project with `cursor .`. The launcher uses the name in
 `cursor.desktop`, which is **Grok Build** in Cursor 3.34.14.
-Removing the editor leaves `~/.config/Cursor` and `~/.cursor` in place.
+Removing the editor leaves `~/.config/Cursor` and all of `~/.cursor` in place.
 
 [`recipes/spotify.toml`](spotify.toml) and [`recipes/slack.toml`](slack.toml)
 take a Debian package for x86-64, the only architecture either vendor's
@@ -267,7 +272,7 @@ Every key:
 | `[install]` | no, and never for a `.deb` | The vendor's own install step, run after the download is checked: `run`, the program in the app's folder and its arguments, and `creates`, what the step makes, as paths from the home, so removing the app undoes it. Each path is under `.local` or `.cache`, and none is a folder other apps share, such as `.local/bin` or `.cache` itself. An AppImage's recipe names none. |
 | `[desktop]` | no | For a DwarFS terminal AppImage, `desktop.terminal` gives the display name. For other apps the release supplies the launcher entry. An AppImage recipe can supply a square PNG with `desktop.icon_file`. `desktop.entry`: the launcher entry to take, at an AppImage's top or in a package's `usr/share/applications`, such as `t3code.desktop`, which it needs only when there is more than one. For a `.deb` that keeps its entry elsewhere, and always for a tarball, its path in the app's folder: `usr/share/spotify/spotify.desktop`. `desktop.icons`: for a tarball, or a `.deb` whose icons are not in the hicolor theme, where each size is in the app's folder, with `{size}` for the edge: `opt/google/chrome/product_logo_{size}.png`. `desktop.app_id`: the Wayland application ID of the app's windows, written as the entry's `StartupWMClass`, for an app whose own entry does not name it, at most 255 characters. |
 | `[start]` | no, and only for a `.deb` with `[desktop]` | A program Base ships in `/usr/local/lib/crowbaros/start` that starts the app. `start.with`: its name there. The app's folder gets a script, `crowbar-start`, which gives that program the path of the one `version` names, then the arguments. On a Base without it, the script starts the app's own program, and refuses the actions below and any start by a thread, whose windows would open in the person's app. The link and the launcher entry both run the script. `[[start.actions]]`: actions to add to the launcher entry, each with an `id`, the `name` the launcher shows and the one `argument` it passes, such as `--sign-in`. |
-| `[remove]` | no | What removing the app does besides deleting what was installed. `remove.before`: a command run as the person before the app's files are removed, and after any `[[root.remove]]` acts, its first word one of the programs in `links` or one `install.creates` makes in `.local/bin`. `remove.keeps`: what the app keeps of its own, as paths from the home, each a dot folder or file of the home or a path under one, written as `install.creates` is, never a folder other apps share, and never one that holds the person's keys or shell settings, such as `.ssh`, `.gnupg`, `.local/share/keyrings`, or `.bashrc`. Removing the app leaves them and says how large each is and how to delete it. `remove.holds`: one line of up to 120 characters that says what is in them, such as `settings and sign-in`. It is only for a recipe with `keeps`, and a shipped recipe with `keeps` has it. |
+| `[remove]` | no | What removing the app does besides deleting what was installed. `remove.before`: a command run as the person before the app's files are removed, and after any `[[root.remove]]` acts, its first word one of the programs in `links` or one `install.creates` makes in `.local/bin`. `remove.keeps`: what the app keeps of its own, as paths from the home, each a dot folder or file of the home or a path under one, written as `install.creates` is, never a folder other apps share, and never one that holds the person's keys or shell settings, such as `.ssh`, `.gnupg`, `.local/share/keyrings`, or `.bashrc`. Removing the app leaves them and says how large each is and how to delete it. `remove.work`: where the person's own work can be, written the same way. See [below](#the-persons-own-work). `remove.holds`: one line of up to 120 characters that says what is in them, such as `settings and sign-in`. It is only for a recipe with `keeps`, and a shipped recipe with `keeps` has it. |
 | `[root]` | no | Void packages the app needs and, in a shipped recipe, commands to run as root. See [below](#optional-root-section-behind-one-ask). |
 | `[signature]` | no | The place for a signature the release carries. It is read, and not checked yet: the install says so. |
 
@@ -278,15 +283,20 @@ In asset names, `{version-no-v}` drops one leading `v` from the tag.
 ### What people see
 
 `description` and the `[app]` table are for people. They are plain text on one
-line, with no space at either end and no character that cannot be seen.
-`app.about` alone may have several lines.
+line, with no space at either end and no character that is drawn as nothing or
+as another space. `app.about` alone may have several lines.
+
+Every script is taken, with its accents and its emoji. The characters refused
+include the ones that only change how a neighbour is drawn: the variation
+selector after an emoji, U+FE0F, and the joiners U+200C and U+200D. Two names
+that differ by one of those look the same. Write such a name without it.
 
 | Key | Must have | What it says |
 | --- | --- | --- |
 | `app.name` | in `[app]` | The app's name as people know it, up to 40 characters: `Google Chrome`. With no `[app]`, the name is the recipe's file name, each word capitalised: `my-tool` is **My Tool**. |
 | `app.group` | shipped | `browsers`, `chat`, `work`, `develop`, `create` or `services`. |
 | `app.maker` | shipped | Who publishes the release, up to 40 characters: `Google`. For Ghostty it is `pkgforge`, which builds the package. |
-| `app.about` | no | More than the description says, up to 600 characters. A blank line starts a paragraph. |
+| `app.about` | no | More than the description says, up to 600 characters, with no space or blank line at either end. A blank line starts a paragraph. A single line break reads as a space. |
 | `app.notes` | no | What to know before installing it, such as what does not work: up to 3 lines of up to 160 characters. |
 | `app.words` | no | Up to 12 lowercase words that find the app besides its name, each 2 to 24 characters. |
 | `app.homepage` | no | The app's own page, an `https` address. |
@@ -296,6 +306,35 @@ line, with no space at either end and no character that cannot be seen.
 the recipe. An SVG is at most 256 KiB, and a PNG at most 1 MiB and 1024 pixels
 on a side. A link is not followed. Each shipped icon has its source and licence
 in [`ICONS.md`](ICONS.md), and so does each shipped app that has none.
+
+### The person's own work
+
+**`remove.keeps` names only what the app keeps of its own, and never a folder
+where the person's work can be.** Once the app is removed, the person is told
+how to delete those paths, and what runs from them is listed as the app's own.
+
+The person's work is what they, or an agent working for them, made with the
+app: a git worktree, a project, a picture. Many coding agents keep worktrees in
+the same folder as their settings. Name such a folder in `remove.work`, and in
+`remove.keeps` name the app's own paths beside it, not the folder around both.
+Removing the app then says that the work stays. A recipe where a path of
+`keeps` is, holds, or is in a path of `work` is refused.
+
+| Recipe | `remove.work` | What is there |
+| --- | --- | --- |
+| `antigravity-cli` | `~/.gemini/antigravity-cli/scratch` | What older versions made when started outside a folder the person trusts |
+| `claude-code` | `~/.claude/worktrees` | Git worktrees, when the home is itself a repository |
+| `codex` | `~/.codex/worktrees`, `~/.codex/generated_images` | Git worktrees from `codex --worktree`, and images Codex drew |
+| `cursor` | `~/.cursor/worktrees` | Git worktrees of its agents |
+| `t3-code` | `~/.t3/worktrees`, `~/.t3/scratch`, `~/.t3/projects` | Git worktrees, the folders of threads with no project, and projects made in the app |
+
+An app may have a new folder in its next version, so list what is known to be
+the app's and leave out what is not known. A path left out stays, and nothing
+is said of it.
+
+Some of what a person wrote cannot be parted from the app's own files: text an
+editor holds that was never saved to a file, or instructions and skills written
+for an agent. Say in `remove.holds` that it is there.
 
 ### The vendor's install step
 
@@ -729,7 +768,12 @@ own may name only `packages`. One that names a root command is refused when it
 is read: by `show`, `save`, `install` and `update`, while `list` gives a warning
 and goes on. An app installed from such a recipe before is still shown, from
 its record, and can be removed. This is a rule of the installer, not a wall:
-any program of the person's can send the root helper an ask of its own.
+any program of the person's can send the root helper an ask of its own, and
+`CROWBAR_INSTALL_SHIPPED_RECIPES`, which the tests set, makes the folder it
+names count as the one CrowbarOS ships.
+
+An argument or a `cwd` that holds a control character, or one that is drawn as
+nothing or as another space, is refused when the recipe is read.
 
 ```toml
 [root]

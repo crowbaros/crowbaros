@@ -10,7 +10,7 @@ mod render;
 mod tests;
 mod validate;
 
-pub use app::{App, Group};
+pub use app::{App, Group, paragraphs};
 pub use discovery::{Found, Places, RecipeFile, SHIPPED_RECIPES_DIR};
 pub use entry::{Entry, EntryInput, Source};
 pub use model::with_version;
@@ -18,4 +18,4 @@ pub use model::{
     Checksum, Desktop, Field, Format, InstallStep, Origin, Recipe, Removal, RootCommand, RootSteps, Start, StartAction,
     makes_program,
 };
-pub use validate::{MAX_VERSION_ENV, check_creates, check_keeps, check_name, check_version_env};
+pub use validate::{MAX_VERSION_ENV, check_creates, check_keeps, check_name, check_version_env, check_work};

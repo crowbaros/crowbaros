@@ -106,6 +106,15 @@ impl Workflow {
         self.generation
     }
 
+    fn details_loaded(&mut self, details: VendorAppDetails) {
+        if let Some(row) = self.vendor_apps.iter_mut().find(|app| app.name == details.name) {
+            row.title.clone_from(&details.title);
+            row.source.clone_from(&details.source);
+            row.replaces_shipped = details.replaces_shipped;
+        }
+        self.vendor_details = Some(details);
+    }
+
     fn append_output(&mut self, chunk: &str) {
         let log = &mut self.output;
         log.extend(
@@ -351,7 +360,7 @@ impl Packages {
             Page::VendorDetails(name),
             cx,
             move || transactions::vendor_show(&query),
-            |flow, details| flow.vendor_details = Some(details),
+            Workflow::details_loaded,
         );
     }
 
@@ -864,16 +873,21 @@ impl Packages {
                                             "refused" => "Recipe refused",
                                             _ => "Shipped",
                                         };
-                                        let meta = if row.needs_root {
-                                            format!("{badge} · May ask for root")
+                                        let meta = [
+                                            Some(badge),
+                                            row.replaces_shipped.then_some("Replaces CrowbarOS's recipe"),
+                                            row.needs_root.then_some("May ask for root"),
+                                        ]
+                                        .into_iter()
+                                        .flatten()
+                                        .collect::<Vec<_>>()
+                                        .join(" · ");
+                                        let line = if row.description.is_empty() {
+                                            meta.clone()
                                         } else {
-                                            badge.to_string()
+                                            format!("{meta} · {}", row.description)
                                         };
-                                        let line = match row.source.as_str() {
-                                            "shipped" => row.description.clone(),
-                                            _ if row.description.is_empty() => name.clone(),
-                                            _ => format!("{name} · {}", row.description),
-                                        };
+                                        let file = (row.source != "shipped").then(|| format!("({name})"));
                                         let check =
                                             app.workflow.vendor_checks.get(&name).filter(|c| {
                                                 row.installed && c.status == VendorAppCheckStatus::Available
@@ -913,16 +927,25 @@ impl Packages {
                                                     .min_w_0()
                                                     .child(
                                                         div()
+                                                            .debug_selector(|| format!("vendor-name {name}"))
                                                             .flex()
                                                             .items_center()
-                                                            .gap(px(8.))
+                                                            .gap(px(4.))
+                                                            .overflow_hidden()
                                                             .child(div().truncate().child(row.title.clone()))
-                                                            .child(
-                                                                div()
-                                                                    .text_size(p.interface.px(12.))
-                                                                    .text_color(rgb(p.muted))
-                                                                    .child(meta),
-                                                            ),
+                                                            .when_some(file, |line, file| {
+                                                                line.child(
+                                                                    div()
+                                                                        .debug_selector(|| {
+                                                                            format!("vendor-file {name}")
+                                                                        })
+                                                                        .flex_none()
+                                                                        .max_w(gpui::relative(0.65))
+                                                                        .truncate()
+                                                                        .text_size(p.interface.px(14.))
+                                                                        .child(file),
+                                                                )
+                                                            }),
                                                     )
                                                     .child(
                                                         div()
@@ -1070,7 +1093,7 @@ impl Packages {
                             body = body.child(text(
                                 "running-warning",
                                 Role::Alert,
-                                running_warning(&details.title, check),
+                                running_warning(&self.vendor_label(&name), check),
                             ));
                         }
                     }

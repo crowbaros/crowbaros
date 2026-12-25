@@ -28,4 +28,4 @@ ollama = "bin/ollama"
 
 [remove]
 keeps = [".ollama"]
-holds = "the models you downloaded"
+holds = "the models you downloaded or made, the key you sign in with, and past prompts"

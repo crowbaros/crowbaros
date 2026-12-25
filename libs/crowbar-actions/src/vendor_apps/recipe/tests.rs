@@ -441,21 +441,18 @@ fn the_shipped_codex_recipe_reads_and_is_supported() {
     );
     assert_eq!(recipe.links_for("x86_64")["codex"], "bin/codex");
     assert_eq!(recipe.version, ["codex", "--version"]);
-    assert_eq!(
-        recipe.remove,
-        Some(Removal {
-            before: ["codex", "app-server", "daemon", "stop"].map(String::from).to_vec(),
-            keeps: vec![".codex".into()],
-            holds: Some("settings, sign-in and past sessions".into()),
-        })
-    );
+    let removal = recipe.remove.as_ref().unwrap();
+    assert_eq!(removal.before, ["codex", "app-server", "daemon", "stop"]);
+    assert!(removal.keeps.iter().any(|path| path == ".codex/sessions"));
     assert_survives_rendering(CODEX);
 }
 
 #[test]
 fn removal_runs_a_program_the_app_has_and_keeps_only_the_app_s_own_dot_paths() {
-    let keeps = "keeps = [\".codex\"]";
-    assert!(CODEX.contains(keeps));
+    let removal = "[remove]\nbefore = [\"codex\", \"app-server\", \"daemon\", \"stop\"]\n";
+    let keeps = "keeps = [\".codex/sessions\"]";
+    let holds = "holds = \"past sessions\"";
+    let codex = format!("{}{removal}{keeps}\n{holds}\n", CODEX.split_once(removal).unwrap().0);
     for (bad, what) in [
         ("keeps = [\".config\"]", "holds more than this app's files"),
         ("keeps = [\".local/share\"]", "holds more than this app's files"),
@@ -479,19 +476,19 @@ fn removal_runs_a_program_the_app_has_and_keeps_only_the_app_s_own_dot_paths() {
         ("keeps = [\"/etc\"]", "written plainly"),
         ("keeps = [\".codex/\"]", "written plainly"),
     ] {
-        let error = parse(&CODEX.replace(keeps, bad)).unwrap_err();
+        let error = parse(&codex.replace(keeps, bad)).unwrap_err();
         assert!(
             error.contains(what) && error.contains("`remove.keeps`"),
             "{bad}: {error}"
         );
     }
-    let recipe = parse(&CODEX.replace(keeps, "keeps = [\".config/T3 Code\", \".claude.json\"]")).unwrap();
+    let recipe = parse(&codex.replace(keeps, "keeps = [\".config/T3 Code\", \".claude.json\"]")).unwrap();
     recipe.check_supported().unwrap();
 
     let before = "before = [\"codex\", \"app-server\", \"daemon\", \"stop\"]";
-    let error = parse(&CODEX.replace(before, "before = [\"../codex\"]")).unwrap_err();
+    let error = parse(&codex.replace(before, "before = [\"../codex\"]")).unwrap_err();
     assert!(error.contains("`remove.before`"), "{error}");
-    let error = parse(&CODEX.replace(before, "before = [\"other\", \"stop\"]"))
+    let error = parse(&codex.replace(before, "before = [\"other\", \"stop\"]"))
         .unwrap()
         .check_supported()
         .unwrap_err();
@@ -499,24 +496,21 @@ fn removal_runs_a_program_the_app_has_and_keeps_only_the_app_s_own_dot_paths() {
         error.contains("`remove.before` starts with `other`, which is neither one of the programs in `links`"),
         "{error}"
     );
-    let holds = "holds = \"settings, sign-in and past sessions\"";
-    let error = parse(&CODEX.replace(&format!("{before}\n{keeps}\n{holds}\n"), "")).unwrap_err();
+    let error = parse(&codex.replace(&format!("{before}\n{keeps}\n{holds}\n"), "")).unwrap_err();
     assert!(error.contains("`[remove]` names neither"), "{error}");
-    let kept = "keeps = [\".claude\", \".claude.json\"]";
-    assert!(CLAUDE_CODE.contains(kept));
-    let error = parse(&CLAUDE_CODE.replace(kept, "keeps = [\".local/share/claude/data\"]")).unwrap_err();
+    let error = parse(&CLAUDE_CODE.replace("\".claude.json\"", "\".local/share/claude/data\"")).unwrap_err();
     assert!(
         error.contains("overlaps .local/share/claude in `install.creates`"),
         "{error}"
     );
     parse(CLAUDE_CODE).unwrap().check_supported().unwrap();
-    let error = parse(&CODEX.replace(keeps, "kept = []")).unwrap_err();
+    let error = parse(&codex.replace(keeps, "kept = []")).unwrap_err();
     assert!(error.contains("unknown field `kept`"), "{error}");
 
-    let error = parse(&CODEX.replace(&format!("{keeps}\n"), "")).unwrap_err();
+    let error = parse(&codex.replace(&format!("{keeps}\n"), "")).unwrap_err();
     assert!(error.contains("`remove.holds`"), "{error}");
     let long = format!("holds = \"{}\"", "a".repeat(121));
-    let error = parse(&CODEX.replace(holds, &long)).unwrap_err();
+    let error = parse(&codex.replace(holds, &long)).unwrap_err();
     assert!(error.contains("`remove.holds`"), "{error}");
 }
 
@@ -1010,6 +1004,135 @@ fn each_value_people_see_is_held_to_its_length_and_to_text_that_can_be_seen() {
 }
 
 #[test]
+fn what_people_see_holds_nothing_drawn_as_nothing_or_as_another_space() {
+    for (key, bad) in [
+        ("name", "\u{2800}"),
+        ("name", "\u{a0}"),
+        ("name", "\u{3000}"),
+        ("name", "\u{fe0f}"),
+        ("name", "Google\u{3000}Chrome"),
+        ("name", "Google\u{a0}Chrome"),
+        ("name", "Codex\u{2800}"),
+        ("name", "Codex\u{fff9}"),
+        ("name", "Codex\u{fe00}"),
+        ("name", "\u{2764}\u{fe0f} Notes"),
+        ("name", "a\u{200d}b"),
+        ("maker", "\u{2800}"),
+        ("description", "Fast\u{2003}editor"),
+        ("about", "\u{2800}"),
+        ("about", " \n\n "),
+        ("about", "\nOne."),
+        ("about", "One.\n"),
+        ("about", "One.\u{3000}Two."),
+    ] {
+        let text = serde_json::to_string(bad).unwrap();
+        let error = codex_with(key, &text).expect_err(&text);
+        assert!(error.contains(&format!("{key}`")), "{key} = {text}: {error}");
+    }
+    for (key, bad) in [
+        ("notes", "\u{2800}"),
+        ("words", "\u{2800}\u{2800}"),
+        ("words", "  "),
+        ("words", "ab\u{fe0f}"),
+    ] {
+        let text = serde_json::to_string(&[bad]).unwrap();
+        assert!(codex_with(key, &text).is_err(), "{key} = {text}");
+    }
+    for name in [
+        "Café",
+        "Cafe\u{301}",
+        "中文输入",
+        "Блокнот",
+        "ملاحظات",
+        "नोट्स",
+        "\u{2764} Notes",
+        "🎨 Paint",
+    ] {
+        let entry = codex_with("name", &serde_json::to_string(name).unwrap()).unwrap();
+        assert_eq!(entry.app.name, name);
+    }
+    codex_with("about", "\"One line\\nof two.\\n\\nTwo.\"").unwrap();
+}
+
+#[test]
+fn a_root_command_holds_nothing_that_reads_as_something_else() {
+    let with = |argument: &str, cwd: &str| {
+        let argv = serde_json::to_string(&["/usr/bin/install", argument]).unwrap();
+        let cwd = serde_json::to_string(cwd).unwrap();
+        parse(&format!("{CODEX}\n[[root.install]]\nargv = {argv}\ncwd = {cwd}\n"))
+    };
+    with("-d /etc/exámple", "/var/lib").unwrap();
+    for bad in ["a\nb", "a\u{1b}[2Jb", "a\u{202e}b", "a\u{a0}b", "a\u{2800}b"] {
+        for error in [with(bad, "/").unwrap_err(), with("a", &format!("/{bad}")).unwrap_err()] {
+            assert!(error.contains("`root.install[0]`"), "{bad:?}: {error}");
+        }
+    }
+}
+
+#[test]
+fn a_recipe_file_that_is_no_plain_file_or_too_large_is_refused_and_the_rest_are_read() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let places = Places {
+        person: dir.path().join("person"),
+        shipped: dir.path().join("shipped"),
+    };
+    for folder in [&places.person, &places.shipped] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    std::fs::write(places.shipped.join("codex.toml"), CODEX).unwrap();
+    let padded = |length: usize| format!("{CODEX}#{}\n", "x".repeat(length - CODEX.len() - 2));
+    std::fs::write(places.person.join("most.toml"), padded(128 << 10)).unwrap();
+    std::fs::write(places.person.join("large.toml"), padded((128 << 10) + 1)).unwrap();
+    rustix::fs::mknodat(
+        rustix::fs::CWD,
+        places.person.join("pipe.toml"),
+        rustix::fs::FileType::Fifo,
+        rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
+        0,
+    )
+    .unwrap();
+    let (tell, told) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let (found, warnings) = places.list_all();
+        let names: Vec<String> = found.into_iter().map(|recipe| recipe.name).collect();
+        let _ = tell.send((names, warnings));
+    });
+    let (names, warnings) = told
+        .recv_timeout(std::time::Duration::from_secs(20))
+        .expect("the reader waits for a pipe's writer");
+    assert_eq!(names, ["codex", "most"]);
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    assert!(warnings[0].contains("large.toml") && warnings[1].contains("pipe.toml"));
+    assert!(Entry::parse("codex", &padded((128 << 10) + 1)).is_err());
+}
+
+#[test]
+fn a_name_that_is_not_an_app_s_leads_to_no_file() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let places = Places {
+        person: dir.path().join("person"),
+        shipped: dir.path().join("shipped"),
+    };
+    std::fs::create_dir_all(&places.shipped).unwrap();
+    std::fs::write(dir.path().join("other.toml"), CODEX).unwrap();
+    std::fs::write(places.shipped.join("codex.toml"), CODEX).unwrap();
+    assert!(places.file("codex").is_some());
+    assert!(places.file("../other").is_none());
+}
+
+#[test]
+fn only_a_blank_line_starts_a_paragraph_of_what_is_said_about_an_app() {
+    for (about, said) in [
+        ("One.", vec!["One."]),
+        ("One line\nof two.\n\nTwo.", vec!["One line of two.", "Two."]),
+        ("One.\n \n\n\n  Two.  \nStill two.", vec!["One.", "Two. Still two."]),
+        ("", vec![]),
+    ] {
+        assert_eq!(paragraphs(about), said, "{about:?}");
+    }
+}
+
+#[test]
 fn a_recipe_with_no_app_table_is_named_for_its_file() {
     let (before, rest) = CODEX.split_once("[app]\n").unwrap();
     let (_, after) = rest.split_once("\n\n").unwrap();
@@ -1098,7 +1221,28 @@ fn app() -> impl Strategy<Value = App> {
         })
 }
 
+fn dot_path() -> impl Strategy<Value = String> {
+    prop::collection::vec("[ab]", 1..4).prop_map(|parts| format!(".{}", parts.join("/")))
+}
+
 proptest! {
+    #[test]
+    fn no_path_offered_for_deletion_is_holds_or_is_in_one_where_the_person_s_work_can_be(
+        keeps in prop::collection::vec(dot_path(), 1..4),
+        work in prop::collection::vec(dot_path(), 0..4),
+    ) {
+        let list = |paths: &[String]| serde_json::to_string(paths).unwrap();
+        let (before, _) = CODEX.split_once("[remove]\n").unwrap();
+        let read = parse(&format!("{before}[remove]\nkeeps = {}\nwork = {}\n", list(&keeps), list(&work)));
+        let apart = keeps.iter().all(|kept| {
+            work.iter().all(|work| {
+                let (kept, work) = (std::path::Path::new(kept), std::path::Path::new(work));
+                !kept.starts_with(work) && !work.starts_with(kept)
+            })
+        });
+        prop_assert_eq!(read.is_ok(), apart, "{:?}", read);
+    }
+
     #[test]
     fn an_entry_is_the_same_after_it_is_written_and_read_again(
         app in prop::option::of(app()),

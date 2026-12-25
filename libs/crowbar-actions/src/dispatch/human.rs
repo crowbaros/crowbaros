@@ -27,7 +27,8 @@ use crate::text::printable;
 use crate::theme::ValidationReport;
 use crate::vendor_apps::{
     VendorAppCheckResult, VendorAppCheckStatus, VendorAppDetails, VendorAppInstallResult, VendorAppList,
-    VendorAppRemoveResult, VendorAppSaveResult, VendorAppUpdateResult, recipe::Entry,
+    VendorAppRemoveResult, VendorAppSaveResult, VendorAppUpdateResult,
+    recipe::{Entry, paragraphs},
 };
 use crate::windows::placement::{AppRule, Placement, PlacementReport};
 use crate::windows::{
@@ -931,13 +932,8 @@ fn format_vendor_app_show(details: &VendorAppDetails) -> String {
             lines.push(format!("{key}: {}", printable(value)));
         }
     }
-    for paragraph in details
-        .about
-        .iter()
-        .flat_map(|about| about.lines())
-        .filter(|line| !line.is_empty())
-    {
-        lines.push(format!("about: {}", printable(paragraph)));
+    for paragraph in details.about.iter().flat_map(|about| paragraphs(about)) {
+        lines.push(format!("about: {}", printable(&paragraph)));
     }
     for note in &details.notes {
         lines.push(format!("note: {}", printable(note)));
@@ -1006,6 +1002,9 @@ fn format_vendor_app_show(details: &VendorAppDetails) -> String {
     }
     if let Some(holds) = &details.holds {
         lines.push(format!("holds: {}", printable(holds)));
+    }
+    for path in &details.work {
+        lines.push(format!("your-work: ~/{}", printable(path)));
     }
     lines.join("\n")
 }

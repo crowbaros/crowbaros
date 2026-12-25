@@ -199,20 +199,31 @@ impl IconFolders {
     pub fn draw(&self, value: &str) -> Option<Vec<u8>> {
         self.candidates(value)
             .into_iter()
-            .find_map(|(folder, relative, system)| draw_file_beneath(&folder, &relative, system, ICON_EDGE))
+            .find_map(|(folder, relative, system)| {
+                draw_icon_file(&relative, ICON_EDGE, |most| {
+                    Self::open(&folder, &relative, system, Some(most))
+                })
+            })
     }
 }
 
-/// The icon file at `relative` in `folder`, drawn `edge` pixels on a side.
-/// None for one too large to read or that cannot be drawn. A link is
-/// followed only with `links`.
+/// The icon file named `name`, which `open` opens when it is no larger than
+/// the size it is given, drawn `edge` pixels on a side. None for one too
+/// large to read or that cannot be drawn.
 #[cfg(feature = "icons")]
-pub(crate) fn draw_file_beneath(folder: &Path, relative: &Path, system: bool, edge: u32) -> Option<Vec<u8>> {
-    let svg = relative.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg"));
-    let max = if svg { MAX_SVG_ICON_BYTES } else { MAX_PNG_ICON_BYTES };
-    let (file, _) = IconFolders::open(folder, relative, system, Some(max)).ok()?;
+pub(crate) fn draw_icon_file(
+    name: &Path,
+    edge: u32,
+    open: impl FnOnce(u64) -> Result<(fs::File, fs::Metadata), crowbar_fs::ReadError>,
+) -> Option<Vec<u8>> {
+    let svg = name.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg"));
+    let most = if svg { MAX_SVG_ICON_BYTES } else { MAX_PNG_ICON_BYTES };
+    let (file, _) = open(most).ok()?;
     let mut bytes = Vec::new();
-    file.take(max).read_to_end(&mut bytes).ok()?;
+    file.take(most + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() as u64 > most {
+        return None;
+    }
     draw_icon_at(&bytes, svg, edge)
 }
 
@@ -348,6 +359,18 @@ mod tests {
         for refused in [format!("{red}{padding}").as_bytes(), b"<svg", COMPRESSED_RED] {
             fs::write(&scalable, refused).unwrap();
             assert_eq!(icons.drawn("x"), Some(GREEN));
+        }
+    }
+
+    #[test]
+    fn a_file_that_grows_past_the_limit_once_it_is_opened_is_not_drawn() {
+        let icons = Icons::new();
+        let path = icons.at("x.svg");
+        let red = svg(16, r#"<rect width="16" height="16" fill="red"/>"#);
+        for (length, drawn) in [(MAX_SVG_ICON_BYTES, true), (MAX_SVG_ICON_BYTES + 1, false)] {
+            fs::write(&path, red.clone() + &" ".repeat(length as usize - red.len())).unwrap();
+            let pixels = draw_icon_file(&path, ICON_EDGE, |_| crowbar_fs::open_regular_nonblock(&path, None));
+            assert_eq!(pixels.is_some(), drawn, "{length}");
         }
     }
 

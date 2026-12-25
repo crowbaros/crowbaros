@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use crowbar_ipc::root_helper::{MAX_COMMAND_ARG_BYTES, MAX_COMMAND_ARGS, RootAct};
+use crowbar_ipc::root_helper::{MAX_COMMAND_ARG_BYTES, MAX_COMMAND_ARGS, RootAct, misleads};
 use serde::{Deserialize, Serialize};
 
 /// The architectures a recipe may name a file for, as Rust names them.
@@ -246,9 +246,14 @@ pub struct Removal {
     pub before: Vec<String>,
     /// What the app keeps of its own, as paths from the person's home.
     /// Removing the app leaves each, and says how large it is and how to
-    /// delete it.
+    /// delete it. None is, holds or is in a path `work` names.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keeps: Vec<String>,
+    /// Where the person's own work can be beside what the app keeps, such
+    /// as its git worktrees, as paths from the home. Removing the app leaves
+    /// each, and never offers to delete it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub work: Vec<String>,
     /// One line that says what is in the paths `keeps` names.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub holds: Option<String>,
@@ -321,6 +326,16 @@ pub(super) fn check_root_command(cmd: &RootCommand) -> Result<(), String> {
     }
     if !cmd.cwd.starts_with('/') || cmd.cwd.len() > MAX_COMMAND_ARG_BYTES || cmd.cwd.contains('\0') {
         return Err(format!("`cwd` ({:?}) must be an absolute path", cmd.cwd));
+    }
+    if let Some(text) = cmd
+        .argv
+        .iter()
+        .chain([&cmd.cwd])
+        .find(|text| text.chars().any(misleads))
+    {
+        return Err(format!(
+            "{text:?} holds a control character, or one that is drawn as nothing or as another space"
+        ));
     }
     Ok(())
 }

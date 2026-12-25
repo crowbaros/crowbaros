@@ -628,7 +628,7 @@ fn check_says_a_running_app_runs_and_leaves_an_app_that_updates_itself_unasked()
     assert_eq!(answer["results"][0]["status"], "available", "{answer}");
     assert_eq!(answer["results"][0]["running"][0]["pid"], running.id(), "{answer}");
 
-    let kept = person.home().join(".codex/server");
+    let kept = person.home().join(".codex/packages/server");
     std::fs::create_dir_all(&kept).unwrap();
     let server = kept.join("codex-server");
     std::fs::copy("/bin/sleep", &server).unwrap();
@@ -819,11 +819,10 @@ fn removing_codex_stops_its_own_server_first_and_says_what_it_keeps_and_how_to_d
     assert!(daemon.has_ended(), "{out}");
     assert!(!out.contains("still run"), "{out}");
     assert!(
-        out.contains("codex keeps its own settings and data in ~/.codex, ")
-            && out.contains("To delete them: rm -r ~/.codex"),
+        out.contains("codex's own settings and data in your home are kept:\n  ~/.codex/auth.json  1.2 KB\n")
+            && out.contains("To delete them: rm -r ~/.codex/auth.json ~/.codex/packages\n"),
         "{out}"
     );
-    assert!(!out.contains("own settings and data in your home are kept"), "{out}");
     assert!(person.home().join(".codex/auth.json").is_file());
     assert_eq!(person.files_in_local(), Vec::<String>::new());
 }
@@ -843,7 +842,7 @@ fn codex_installed_before_its_recipe_named_a_removal_still_has_its_server_stoppe
     let daemon = Daemon::start(&person);
     let out = person.ok(&["vendor-apps", "remove", "codex"]);
     assert!(daemon.has_ended(), "{out}");
-    assert!(out.contains("To delete them: rm -r ~/.codex"), "{out}");
+    assert!(out.contains("To delete them: rm -r ~/.codex/packages\n"), "{out}");
 }
 
 #[test]
@@ -870,9 +869,7 @@ fn a_server_is_found_through_a_home_reached_by_a_link_and_after_its_folder_is_de
 #[test]
 fn a_server_is_found_after_its_folder_under_a_linked_config_is_deleted() {
     let person = Person::new();
-    let recipe = person
-        .recipe()
-        .replace("keeps = [\".codex\"]", "keeps = [\".config/codex\"]");
+    let recipe = person.recipe().replace("\".codex/packages\"", "\".config/codex\"");
     person.write_recipe(&person.person_recipes(), &recipe);
     person.stand_in.publish("0.1.0", None, None);
     person.ok(&["vendor-apps", "install", "codex"]);
@@ -1003,14 +1000,28 @@ fn the_result_of_removing_codex_names_what_still_runs_and_what_it_keeps() {
         result["still_running"],
         serde_json::json!([{ "pid": daemon.pid, "command": format!("{} 300", program.display()) }])
     );
-    let bytes = std::fs::metadata(&program).unwrap().len()
-        + std::fs::metadata(person.home().join(".codex/daemon.pid"))
-            .unwrap()
-            .len();
+    let bytes = std::fs::metadata(&program).unwrap().len();
     assert_eq!(
         result["kept"],
-        serde_json::json!([{ "path": ".codex", "bytes": bytes }])
+        serde_json::json!([{ "path": ".codex/packages", "bytes": bytes }])
     );
+    assert_eq!(result["work"], serde_json::json!([]));
+}
+
+#[test]
+fn a_program_run_from_a_worktree_is_not_the_app_s_to_stop_nor_the_worktree_to_delete() {
+    let person = Person::new();
+    person.write_recipe(&person.person_recipes(), &person.recipe());
+    person.stand_in.publish("0.1.0", None, None);
+    person.ok(&["vendor-apps", "install", "codex"]);
+    let server = Daemon::start_in(&person, ".codex/worktrees/site");
+    std::fs::create_dir_all(person.home().join(".codex/generated_images")).unwrap();
+    let printed = person.ok(&["vendor-apps", "remove", "codex", "--json"]);
+    let result: serde_json::Value = serde_json::from_str(&printed).unwrap();
+    assert_eq!(result["still_running"], serde_json::json!([]));
+    assert_eq!(result["kept"], serde_json::json!([]));
+    assert_eq!(result["work"], serde_json::json!([".codex/worktrees"]));
+    assert!(Path::new(&format!("/proc/{}", server.pid)).exists());
 }
 
 #[test]
@@ -1546,12 +1557,10 @@ fn removing_claude_code_deletes_what_its_step_made_and_keeps_its_settings_and_si
             "{out}"
         );
     }
-    for kept in [".claude", ".claude.json"] {
-        assert!(
-            out.contains(&format!("claude-code keeps its own settings and data in ~/{kept}, ")),
-            "{out}"
-        );
-    }
+    assert!(
+        out.contains("To delete them: rm -r ~/.claude.json ~/.claude/settings.json\n"),
+        "{out}"
+    );
     assert_eq!(person.files_in_local(), Vec::<String>::new());
     assert!(!person.home().join(".cache/claude").exists());
     assert_eq!(

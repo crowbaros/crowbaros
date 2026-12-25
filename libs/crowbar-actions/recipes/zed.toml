@@ -31,4 +31,4 @@ app_id = "dev.zed.Zed"
 
 [remove]
 keeps = [".config/zed", ".local/share/zed", ".cache/zed"]
-holds = "settings, extensions and history"
+holds = "settings, extensions, threads, and text you had not saved to a file"

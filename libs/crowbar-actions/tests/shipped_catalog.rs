@@ -4,7 +4,7 @@
 
 use crowbar_actions::vendor_apps::catalog::{CatalogApp, Machine, read};
 use crowbar_actions::vendor_apps::recipe::Places;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 fn recipes() -> PathBuf {
@@ -60,6 +60,31 @@ fn every_shipped_app_has_what_the_catalog_shows_of_it() {
         }
     }
     assert_eq!(names_nothing_it_keeps, ["ghostty"]);
+}
+
+#[test]
+fn what_an_app_keeps_never_takes_in_a_folder_where_the_person_s_work_is_known_to_be() {
+    let known: BTreeMap<&str, &[&str]> = BTreeMap::from([
+        ("antigravity-cli", &[".gemini/antigravity-cli/scratch"][..]),
+        ("claude-code", &[".claude/worktrees"]),
+        ("codex", &[".codex/worktrees", ".codex/generated_images"]),
+        ("cursor", &[".cursor/worktrees"]),
+        ("t3-code", &[".t3/worktrees", ".t3/scratch", ".t3/projects"]),
+    ]);
+    for app in shipped() {
+        let removal = app.found.entry.download().remove.clone().unwrap_or_default();
+        let work = known.get(app.found.name.as_str()).copied().unwrap_or_default();
+        assert_eq!(removal.work, work, "{}", app.found.name);
+        for kept in &removal.keeps {
+            for work in known.values().copied().flatten() {
+                assert!(
+                    !Path::new(work).starts_with(kept),
+                    "{}: {kept} holds {work}",
+                    app.found.name
+                );
+            }
+        }
+    }
 }
 
 #[test]

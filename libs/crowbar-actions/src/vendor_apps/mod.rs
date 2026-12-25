@@ -149,6 +149,8 @@ pub struct VendorAppDetails {
     pub root_remove: Vec<RootCommand>,
     /// What removing the app leaves in the home, as paths from it.
     pub keeps: Vec<String>,
+    /// Where the person's own work can be, which is not the app's to delete.
+    pub work: Vec<String>,
     /// What is in those paths.
     pub holds: Option<String>,
 }
@@ -214,6 +216,9 @@ pub struct VendorAppRemoveResult {
     pub still_running: Vec<VendorAppProcess>,
     /// What the app keeps of its own in the home, and left there.
     pub kept: Vec<VendorAppKept>,
+    /// Where the person's own work can be, of the folders left that hold
+    /// anything. It is not the app's to delete.
+    pub work: Vec<String>,
 }
 
 /// A process of the app's own, left running.

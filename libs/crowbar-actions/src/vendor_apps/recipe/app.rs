@@ -1,4 +1,4 @@
-use crowbar_ipc::root_helper::unseen;
+use crowbar_ipc::root_helper::misleads;
 use serde::{Deserialize, Serialize};
 
 const MAX_DESCRIPTION: usize = 80;
@@ -86,6 +86,25 @@ impl Group {
     }
 }
 
+/// The paragraphs of an `app.about`. A blank line parts two, and a single
+/// line break is a space, so that a recipe's text may be wrapped.
+pub fn paragraphs(about: &str) -> Vec<String> {
+    let mut paragraphs: Vec<String> = Vec::new();
+    let mut within = false;
+    for line in about.lines().map(str::trim) {
+        match paragraphs.last_mut() {
+            Some(paragraph) if within && !line.is_empty() => {
+                paragraph.push(' ');
+                paragraph.push_str(line);
+            }
+            _ if !line.is_empty() => paragraphs.push(line.to_string()),
+            _ => {}
+        }
+        within = !line.is_empty();
+    }
+    paragraphs
+}
+
 impl App {
     /// The app of a recipe with no `[app]`, named for the recipe's file:
     /// `my-tool` is `My Tool`.
@@ -120,12 +139,13 @@ impl App {
             check_line("app.maker", maker, MAX_NAME)?;
         }
         if let Some(about) = &self.about
-            && (about.trim().is_empty()
+            && (about.is_empty()
+                || about.trim() != about
                 || about.chars().count() > MAX_ABOUT
-                || about.chars().any(|c| c != '\n' && unseen(c)))
+                || about.chars().any(|c| c != '\n' && misleads(c)))
         {
             return Err(format!(
-                "`app.about` must be up to {MAX_ABOUT} characters of plain text, its paragraphs parted by a blank line"
+                "`app.about` must be up to {MAX_ABOUT} characters of plain text, its paragraphs parted by a blank line, with no space or blank line at either end"
             ));
         }
         if self.notes.len() > MAX_NOTES {
@@ -153,7 +173,7 @@ impl App {
 
 fn is_search_word(word: &str) -> bool {
     WORD_LENGTH.contains(&word.chars().count())
-        && !word.chars().any(|c| c.is_whitespace() || unseen(c))
+        && !word.chars().any(|c| c == ' ' || misleads(c))
         && word.to_lowercase() == word
 }
 
@@ -162,9 +182,9 @@ pub(super) fn check_description(description: &str) -> Result<(), String> {
 }
 
 pub(super) fn check_line(key: &str, text: &str, most: usize) -> Result<(), String> {
-    if text.is_empty() || text.trim() != text || text.chars().count() > most || text.chars().any(unseen) {
+    if text.is_empty() || text.trim() != text || text.chars().count() > most || text.chars().any(misleads) {
         return Err(format!(
-            "`{key}` must be one line of 1 to {most} characters, with no space at either end and nothing that cannot be seen"
+            "`{key}` must be one line of 1 to {most} characters, with no space at either end, and no character that is drawn as nothing or as another space"
         ));
     }
     Ok(())

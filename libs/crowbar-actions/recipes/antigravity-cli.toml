@@ -8,7 +8,8 @@
 # ~/.local/bin to PATH in the shell's profiles; Base puts it on PATH
 # already, so this recipe names no install step. `agy` updates itself in
 # place. Its settings and conversations are in ~/.gemini/antigravity-cli,
-# which removing it leaves. The rest of ~/.gemini is for Google's other
+# which removing it leaves. Older versions started outside a folder the person
+# trusts wrote what they made in its scratch folder. The rest of ~/.gemini is for Google's other
 # tools too. A sign-in is in the keyring, or in that folder without one.
 description = "Google's coding agent for the terminal"
 format = "tarball"
@@ -38,5 +39,24 @@ source = "manifests"
 agy = "antigravity"
 
 [remove]
-keeps = [".gemini/antigravity-cli"]
-holds = "settings and past conversations"
+keeps = [
+    ".gemini/antigravity-cli/settings.json",
+    ".gemini/antigravity-cli/keybindings.json",
+    ".gemini/antigravity-cli/antigravity-oauth-token",
+    ".gemini/antigravity-cli/plugins",
+    ".gemini/antigravity-cli/skills",
+    ".gemini/antigravity-cli/history.jsonl",
+    ".gemini/antigravity-cli/conversations",
+    ".gemini/antigravity-cli/brain",
+    ".gemini/antigravity-cli/implicit",
+    ".gemini/antigravity-cli/media_cas",
+    ".gemini/antigravity-cli/builtin",
+    ".gemini/antigravity-cli/cache",
+    ".gemini/antigravity-cli/crashes",
+    ".gemini/antigravity-cli/log",
+    ".gemini/antigravity-cli/mcp",
+    ".gemini/antigravity-cli/presence",
+    ".gemini/antigravity-cli/updater",
+]
+work = [".gemini/antigravity-cli/scratch"]
+holds = "settings, sign-in, and past conversations with the plans and notes made in them"

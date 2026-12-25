@@ -60,7 +60,7 @@ pub use folder::{FolderApp, FolderApps, FolderCommand, OpenFolderArgs, OpenFolde
 pub use icon_drawing::{DRAWN_EDGES, MAX_ICON_SOURCE_EDGE, draw_icon, draw_icon_at};
 pub use icon_theme::{FoundTheme, INDEX_FILE, IconTheme};
 #[cfg(feature = "icons")]
-pub(crate) use icons::draw_file_beneath;
+pub(crate) use icons::draw_icon_file;
 pub use icons::{IconFolders, MAX_PNG_ICON_BYTES, MAX_SVG_ICON_BYTES, hicolor_png_sizes};
 #[cfg(test)]
 pub(crate) use launch::start_with;

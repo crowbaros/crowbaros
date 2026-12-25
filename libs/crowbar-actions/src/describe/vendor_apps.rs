@@ -136,6 +136,7 @@ fn vendor_app_details_schema() -> Value {
             "root_install": { "type": "array", "items": root_command_schema() },
             "root_remove": { "type": "array", "items": root_command_schema() },
             "keeps": { "type": "array", "items": { "type": "string" } },
+            "work": { "type": "array", "items": { "type": "string" }, "description": "Folders where the person's own work can be, such as git worktrees. Never offer to delete them with the app." },
             "holds": { "type": ["string", "null"] }
         },
         "required": [
@@ -167,6 +168,7 @@ fn vendor_app_details_schema() -> Value {
             "root_install",
             "root_remove",
             "keeps",
+            "work",
             "holds"
         ],
         "additionalProperties": false
@@ -214,7 +216,7 @@ fn vendor_app_save_input_schema() -> Value {
                     },
                     "version_env": {
                         "type": "object",
-                        "description": "Optional environment variables for the version command, when it would otherwise report something other than the installed program, such as a server it finds (e.g. {'OLLAMA_HOST': '127.0.0.1:1'}, where no server answers). Each name is at most 64 bytes, and each value 1024.",
+                        "description": "Optional environment variables for the version command, when it would otherwise report something else, such as a server it finds (e.g. {'OLLAMA_HOST': '127.0.0.1:1'}). Each name is at most 64 bytes, and each value 1024.",
                         "maxProperties": crate::vendor_apps::recipe::MAX_VERSION_ENV,
                         "additionalProperties": { "type": "string" }
                     },
@@ -222,14 +224,14 @@ fn vendor_app_save_input_schema() -> Value {
                         "type": "object",
                         "description": "Exactly one of github ('owner/repo'), url (+ latest or tag), apt (+ suite, component, package), or manifests (a folder of per-machine JSON release manifests, each giving version, url, and sha512 or sha256).",
                         "properties": {
-                            "github": { "type": "string", "description": "GitHub repository 'owner/name'." },
+                            "github": { "type": "string" },
                             "url": { "type": "string", "description": "HTTPS base URL on the vendor's site." },
                             "latest": { "type": "string", "description": "Path under url holding the latest version string." },
                             "apt": { "type": "string", "description": "HTTPS base URL of an apt repository (format='deb' only)." },
                             "suite": { "type": "string", "description": "Apt suite (e.g. 'stable')." },
                             "component": { "type": "string", "description": "Apt component (e.g. 'main')." },
                             "package": { "type": "string", "description": "Debian package name in the apt index." },
-                            "manifests": { "type": "string", "description": "HTTPS address of a vendor's folder of release manifests; assets names each machine's manifest under it, and checksum.source must be 'manifests'." },
+                            "manifests": { "type": "string", "description": "HTTPS address of that folder; assets names each machine's manifest under it." },
                             "tag": { "type": "string", "description": "Optional pinned release tag or version." },
                             "redirects": {
                                 "type": "array",
@@ -323,7 +325,12 @@ fn vendor_app_save_input_schema() -> Value {
                             "keeps": {
                                 "type": "array",
                                 "items": { "type": "string" },
-                                "description": "What the app keeps of its own, as dot paths from the home (e.g. '.codex'). Removing the app leaves them."
+                                "description": "What the app keeps of its own, as dot paths from the home (e.g. '.config/Slack'). Removing leaves them. Never a folder the person's work can be in."
+                            },
+                            "work": {
+                                "type": "array",
+                                "items": { "type": "string" },
+                                "description": "Where the person's work can be beside keeps (e.g. '.codex/worktrees')."
                             },
                             "holds": {
                                 "type": "string",
@@ -398,7 +405,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
             summary: "Show one vendor app's recipe, version, and root acts.".to_string(),
-            description: "Show full details for one vendor app or recipe by name, including what people are told about it, its recipe TOML, origin, format, installed version, links, install-step paths, any root acts, and what its recipe says removing it leaves in home (keeps, holds). Empty keeps means none is recorded, not that nothing stays. Useful before installing or when inspecting an existing shipped recipe (such as claude-code or codex) as a template for vendor-apps save. Runs as the person with no root and no ask.".to_string(),
+            description: "Show full details for one vendor app or recipe by name, including what people are told about it, its recipe TOML, origin, format, installed version, links, install-step paths, any root acts, and what its recipe says removing it leaves in home (keeps, holds, work). Empty keeps means none is recorded, not that nothing stays. Useful before installing or when inspecting an existing shipped recipe (such as claude-code or codex) as a template for vendor-apps save. Runs as the person with no root and no ask.".to_string(),
             mutates: false,
             needs_root: false,
             input_schema: json!({
@@ -495,7 +502,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
             summary: "Remove a vendor app, keeping its settings. Removal may require acts as root.".to_string(),
-            description: "Remove an installed vendor app's files, ~/.local/bin links, vendor install-step paths, and launcher entries while keeping the app's own settings and sign-in data in home. If the app recorded root removal commands, they run through Base's root helper behind one Fulcrum ask first, and nothing is removed on a refusal. A recipe's remove.before step (such as stopping the app's own background server) then runs as the person. The result names the app's own processes still running (still_running) and what it keeps in home with sizes (kept); nothing stops or deletes those.".to_string(),
+            description: "Remove an installed vendor app's files, ~/.local/bin links, vendor install-step paths, and launcher entries while keeping the app's own settings and sign-in data in home. If the app recorded root removal commands, they run through Base's root helper behind one Fulcrum ask first, and nothing is removed on a refusal. A recipe's remove.before step (such as stopping the app's own background server) then runs as the person. The result names the app's own processes still running (still_running) and what it keeps in home with sizes (kept); nothing stops or deletes those. Folders in work can hold the person's own work: never delete them as the app's.".to_string(),
             mutates: true,
             needs_root: false,
             input_schema: json!({
@@ -540,6 +547,11 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
                             "required": ["path", "bytes"],
                             "additionalProperties": false
                         }
+                    },
+                    "work": {
+                        "type": "array",
+                        "description": "Folders left in the home where the person's own work can be, such as git worktrees.",
+                        "items": { "type": "string" }
                     }
                 },
                 "required": [
@@ -550,7 +562,8 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
                     "removed_desktop_files",
                     "root_acts_ran",
                     "still_running",
-                    "kept"
+                    "kept",
+                    "work"
                 ],
                 "additionalProperties": false
             }),

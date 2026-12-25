@@ -424,6 +424,7 @@ impl VendorAppsPort for FakeVendorApps {
             root_acts_ran: 0,
             still_running: Vec::new(),
             kept: Vec::new(),
+            work: Vec::new(),
         })
     }
 

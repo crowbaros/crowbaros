@@ -340,6 +340,7 @@ fn details() -> VendorAppDetails {
         root_install: vec![],
         root_remove: vec![],
         keeps: vec![],
+        work: vec![],
         holds: None,
     }
 }
@@ -514,6 +515,77 @@ fn an_app_from_another_recipe_never_passes_for_one_that_is_shipped(cx: &mut Test
         };
         show(&view, win, page, |_| {});
         assert_window_tree(win).assert_visible(Role::Heading, heading);
+    }
+}
+
+#[gpui::test]
+fn an_app_s_details_name_its_recipe_when_it_changed_since_the_list_was_read(cx: &mut TestAppContext) {
+    let (view, win) = window(cx);
+    show(&view, win, Page::VendorDetails("draw".into()), |flow| {
+        flow.vendor_apps = vec![vendor("draw", "Fine Draw", true)];
+        flow.details_loaded(VendorAppDetails {
+            title: "Google Chrome".into(),
+            source: "person".into(),
+            replaces_shipped: true,
+            ..details()
+        });
+        flow.vendor_checks.insert(
+            "draw".into(),
+            VendorAppCheckItem {
+                name: "draw".into(),
+                status: VendorAppCheckStatus::Available,
+                release: Some("2".into()),
+                version: None,
+                message: None,
+                running: vec![crowbar_actions::vendor_apps::VendorAppProcess {
+                    pid: 7,
+                    command: "draw".into(),
+                }],
+            },
+        );
+    });
+    let tree = assert_window_tree(win);
+    tree.assert_visible(Role::Heading, "Google Chrome (draw)");
+    tree.assert_visible(
+        Role::Alert,
+        "Google Chrome (draw) is running now (process 7). Updating replaces its program; restart it afterwards.",
+    );
+    show(
+        &view,
+        win,
+        Page::VendorExecuting(VendorOperation::Install("draw".into())),
+        |_| {},
+    );
+    assert_window_tree(win).assert_visible(Role::Heading, "Install Google Chrome (draw)");
+}
+
+#[gpui::test]
+fn a_row_shows_a_recipe_s_file_name_and_says_when_it_replaces_a_shipped_one(cx: &mut TestAppContext) {
+    let (view, win) = window(cx);
+    show(&view, win, Page::VendorApps, |flow| {
+        flow.vendor_apps = vec![
+            VendorAppSummary {
+                source: "person".into(),
+                replaces_shipped: true,
+                ..vendor("google-chrome", "Google Chrome with a very long title", false)
+            },
+            vendor("sketch", "Sketch It", false),
+        ];
+    });
+    for width in [940., 440.] {
+        win.simulate_resize(size(px(width), px(660.)));
+        win.run_until_parked();
+        let file = win.debug_bounds("vendor-file google-chrome").unwrap();
+        let row = win.debug_bounds("vendor-name google-chrome").unwrap();
+        assert!(file.size.width > px(80.), "{width}: {file:?}");
+        assert!(file.left() > row.left() + px(40.), "{width}: {file:?} {row:?}");
+        assert!(file.right() <= row.right() + px(1.), "{width}: {file:?} {row:?}");
+        assert!(win.debug_bounds("vendor-file sketch").is_none());
+        assert_window_tree(win).assert_visible(
+            Role::Group,
+            "Google Chrome with a very long title (google-chrome) · Drawing tool · \
+             Custom · Replaces CrowbarOS's recipe · Available",
+        );
     }
 }
 

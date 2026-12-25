@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-use super::entry::Entry;
+use super::entry::{Entry, MAX_RECIPE_BYTES};
 use super::validate::check_name;
 
 /// Where CrowbarOS's own recipes are, owned by root.
@@ -82,8 +82,9 @@ impl Places {
     }
 
     /// The file `find` reads for this name, or None when neither folder has
-    /// one. It says nothing of whether the recipe in it can be used.
+    /// one, or the name is not an app's. It says nothing of whether the recipe in it can be used.
     pub fn file(&self, name: &str) -> Option<RecipeFile> {
+        check_name(name).ok()?;
         let file = format!("{name}.toml");
         let person = self.person.join(&file);
         let shipped = self.shipped.join(&file);
@@ -106,8 +107,9 @@ impl Places {
         let Some(RecipeFile { path, mine, replaces }) = self.file(name) else {
             return Ok(None);
         };
-        let toml =
-            std::fs::read_to_string(&path).map_err(|e| format!("cannot read the recipe {}: {e}", path.display()))?;
+        let unread = |e: String| format!("cannot read the recipe {}: {e}", path.display());
+        let bytes = crowbar_fs::read_regular_bounded(&path, MAX_RECIPE_BYTES).map_err(|e| unread(e.to_string()))?;
+        let toml = String::from_utf8(bytes).map_err(|e| unread(e.to_string()))?;
         let refused = |e: String| format!("the recipe {file} is refused: {e}", file = path.display());
         let entry = Entry::parse(name, &toml).map_err(refused)?;
         let found = Found {

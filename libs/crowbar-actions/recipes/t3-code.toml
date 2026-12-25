@@ -24,5 +24,15 @@ source = "github-digest"
 entry = "t3code.desktop"
 
 [remove]
-keeps = [".t3", ".config/t3code-v2"]
-holds = "settings, sign-in and threads"
+keeps = [
+    ".config/t3code-v2",
+    ".t3/userdata",
+    ".t3/workflows",
+    ".t3/bin",
+    ".t3/caches",
+    ".t3/runtime",
+    ".t3/ssh-launch",
+    ".t3/tools",
+]
+work = [".t3/worktrees", ".t3/scratch", ".t3/projects"]
+holds = "settings, sign-in, threads and saved workflows"

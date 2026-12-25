@@ -51,6 +51,9 @@ fn an_app_s_icon_is_a_file_of_its_name_beside_its_recipe_and_never_a_link() {
     assert_eq!(icon(), None);
     std::os::unix::fs::symlink(recipes().join("codex.svg"), person.join("codex.svg")).unwrap();
     assert_eq!(icon(), None);
-    std::fs::copy(recipes().join("ghostty.png"), person.join("codex.png")).unwrap();
+    std::fs::copy(recipes().join("ghostty.png"), person.join("real.png")).unwrap();
+    std::os::unix::fs::symlink("real.png", person.join("codex.png")).unwrap();
+    assert_eq!(icon(), None);
+    std::fs::rename(person.join("real.png"), person.join("codex.png")).unwrap();
     assert!(icon().is_some());
 }

@@ -60,7 +60,8 @@ or **Remove** them through `crowbar_vendor_apps`, the vendor-app engine
 
 Each app is under the name its recipe gives it. A recipe can give any name, so
 an app that is not from a shipped recipe also shows its recipe's file name:
-Google Chrome (fast-web). When an installed app's recipe is refused, its
+Google Chrome (fast-web). The row of a personal recipe that takes a shipped
+one's place says **Replaces CrowbarOS's recipe**. When an installed app's recipe is refused, its
 details say why and offer only **Remove**.
 
 Recipes without `[root]` run completely as the person with no ask; recipes

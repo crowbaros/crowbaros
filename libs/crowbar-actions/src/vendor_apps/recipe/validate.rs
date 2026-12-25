@@ -297,12 +297,28 @@ impl Recipe {
             }
             let creates = self.install.as_ref().map_or(&[][..], |step| &step.creates[..]);
             let within = |inner: &str, outer: &str| inner == outer || inner.starts_with(&format!("{outer}/"));
+            let overlaps = |path: &str, others: &[String]| {
+                let other = others.iter().find(|other| within(path, other) || within(other, path));
+                other.cloned()
+            };
+            for path in &removal.work {
+                check_work(path)?;
+            }
             for path in &removal.keeps {
                 check_keeps(path)?;
-                if let Some(made) = creates.iter().find(|made| within(path, made) || within(made, path)) {
+                if let Some(work) = overlaps(path, &removal.work) {
                     return Err(format!(
-                        "`remove.keeps` names {path}, which overlaps {made} in `install.creates`, which removing the app deletes"
+                        "`remove.keeps` names {path}, which overlaps {work} in `remove.work`, where the person's own work can be: name only what the app keeps beside it"
                     ));
+                }
+            }
+            for (key, paths) in [("keeps", &removal.keeps), ("work", &removal.work)] {
+                for path in paths {
+                    if let Some(made) = overlaps(path, creates) {
+                        return Err(format!(
+                            "`remove.{key}` names {path}, which overlaps {made} in `install.creates`, which removing the app deletes"
+                        ));
+                    }
                 }
             }
         }
@@ -512,13 +528,25 @@ pub fn check_keeps(path: &str) -> Result<(), String> {
             "`remove.keeps` names {path}, which holds the person's own keys or settings, not an app's"
         ));
     }
-    if !path.starts_with('.') {
-        return Err(format!(
-            "`remove.keeps` names {path}: what an app keeps of its own is a dot folder or file of the home, \
-             or a path under one"
-        ));
+    check_dot_path("remove.keeps", path)
+}
+
+/// A path where the person's own work can be beside what an app keeps, from
+/// the home, as `remove.work` and an install's record name it: written as
+/// `remove.keeps` is.
+pub fn check_work(path: &str) -> Result<(), String> {
+    check_own_path("remove.work", path)?;
+    check_dot_path("remove.work", path)
+}
+
+fn check_dot_path(key: &str, path: &str) -> Result<(), String> {
+    if path.starts_with('.') {
+        Ok(())
+    } else {
+        Err(format!(
+            "`{key}` names {path}: it is a dot folder or file of the home, or a path under one"
+        ))
     }
-    Ok(())
 }
 
 fn check_own_path(key: &str, path: &str) -> Result<(), String> {

@@ -497,7 +497,7 @@ pub(crate) fn remove_app(
     let real_folder = leftovers::resolved(&folder);
     cx.home.remove_app(name).map_err(ActionError::io)?;
     out.out_line(&format!("Removed {}.", cx.home.show(&folder)));
-    let (still_running, kept) = say_what_is_left(cx, name, &record, [folder.clone(), real_folder], out);
+    let (still_running, kept, work) = say_what_is_left(cx, name, &record, [folder.clone(), real_folder], out);
     Ok(VendorAppRemoveResult {
         name: name.to_string(),
         removed_path: folder.display().to_string(),
@@ -507,6 +507,7 @@ pub(crate) fn remove_app(
         root_acts_ran,
         still_running,
         kept,
+        work,
     })
 }
 
@@ -531,14 +532,15 @@ fn own_folders<'k>(cx: &Context, app_folders: [PathBuf; 2], keeps: &'k [String])
 
 /// Says which of the app's own processes still run, from its folder or
 /// from what it keeps, and what it keeps, with each one's size and how to
-/// stop or delete it. Nothing is stopped or deleted.
+/// stop or delete it. Where the person's own work can be is named apart, with
+/// no such command. Nothing is stopped or deleted.
 fn say_what_is_left(
     cx: &Context,
     name: &str,
     record: &Record,
     app_folders: [PathBuf; 2],
     out: &mut Output<'_>,
-) -> (Vec<VendorAppProcess>, Vec<VendorAppKept>) {
+) -> (Vec<VendorAppProcess>, Vec<VendorAppKept>, Vec<String>) {
     let keeps: &[String] = record.removal.as_ref().map_or(&[], |removal| &removal.keeps);
     let (folders, named) = own_folders(cx, app_folders, keeps);
     for path in keeps {
@@ -568,15 +570,27 @@ fn say_what_is_left(
     }
     if named.is_empty() {
         out.out_line(&format!("{name}'s own settings and data in your home are kept."));
-    } else {
+    } else if !kept.is_empty() {
+        out.out_line(&format!("{name}'s own settings and data in your home are kept:"));
+        let mut delete = String::new();
         for k in &kept {
-            out.out_line(&format!(
-                "{name} keeps its own settings and data in ~/{}, {}, which are kept. To delete them: rm -r ~/{}",
-                k.path,
-                leftovers::shown(k.bytes),
-                leftovers::quoted(&k.path)
-            ));
+            out.out_line(&format!("  ~/{}  {}", k.path, leftovers::shown(k.bytes)));
+            delete.push_str(" ~/");
+            delete.push_str(&leftovers::quoted(&k.path));
         }
+        out.out_line(&format!("To delete them: rm -r{delete}"));
     }
-    (still_running, kept)
+    let work: Vec<String> = record.removal.as_ref().map_or_default(|removal| {
+        let holds_any = |path: &&String| {
+            crowbar_actions::vendor_apps::recipe::check_work(path).is_ok()
+                && std::fs::read_dir(cx.home.root().join(path)).is_ok_and(|mut files| files.next().is_some())
+        };
+        removal.work.iter().filter(holds_any).cloned().collect()
+    });
+    for path in &work {
+        out.out_line(&format!(
+            "Your own work can be in ~/{path}. It stays, and is not the app's to delete."
+        ));
+    }
+    (still_running, kept, work)
 }

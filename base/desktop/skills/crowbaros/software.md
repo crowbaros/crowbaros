@@ -31,7 +31,10 @@ When you write a recipe:
   raise an ask, on install and on update. A recipe you save runs no other
   command as root. If the app needs one, say so and write no recipe.
 - List what the app keeps in the home in `remove.keeps`, and say what is in it
-  in `remove.holds`.
+  in `remove.holds`. The person is told how to delete those paths, so never
+  name a folder where their own work can be, such as one with git worktrees.
+  Name that folder in `remove.work`, and the app's own paths beside it in
+  `remove.keeps`.
 
 ## Browsers and sign-ins
 

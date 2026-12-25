@@ -5,6 +5,9 @@ use serde_json::{Map, Value};
 use super::app::{App, check_description};
 use super::model::Recipe;
 
+/// The largest recipe file read, in bytes.
+pub(super) const MAX_RECIPE_BYTES: u64 = 128 << 10;
+
 const KEYS: &[&str] = &[
     "description",
     "app",
@@ -96,6 +99,9 @@ impl EntryInput {
 impl Entry {
     /// Reads the recipe file `<name>.toml` from its text.
     pub fn parse(name: &str, text: &str) -> Result<Self, String> {
+        if text.len() as u64 > MAX_RECIPE_BYTES {
+            return Err(format!("a recipe is at most {MAX_RECIPE_BYTES} bytes"));
+        }
         let input: EntryInput = toml::from_str(text).map_err(|e| e.message().to_string())?;
         input.named(name)
     }

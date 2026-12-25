@@ -86,6 +86,7 @@ fn recipe_details(recipe: &str) -> VendorAppDetails {
         root_install: vec![],
         root_remove: vec![],
         keeps: vec![],
+        work: vec![],
         holds: None,
     }
 }
