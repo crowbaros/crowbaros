@@ -75,7 +75,10 @@ fn a_package_transaction_answers_with_its_word_its_packages_and_xbps_exit_code()
             },
             r#"{"action":"remove","packages":["tree","jq"],"exit_code":0}"#,
         ),
-        (SoftwareAct::Update, r#"{"action":"update","exit_code":0}"#),
+        (
+            SoftwareAct::Update { xbps_on_hold: false },
+            r#"{"action":"update","exit_code":0}"#,
+        ),
     ] {
         assert_eq!(ran_result(&ResolvedAct::Software(act)).unwrap(), written(text));
     }
