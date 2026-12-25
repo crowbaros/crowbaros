@@ -21,6 +21,7 @@ mod tests;
 use super::DEFAULT_XBPS_QUERY;
 use super::xbps::split_package_identifier;
 use crate::error::ActionError;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 
 /// Void's program that installs and updates packages.
@@ -214,24 +215,37 @@ pub fn holds_updates_back(updates: &str) -> Result<bool, ActionError> {
 /// The rows of a whole update: those of `xbps_first`, the update of
 /// [`XBPS_PACKAGE`], then those of `rest`, the dry run once that is made.
 ///
-/// A package in both keeps its first row, unless the rest removes it. One the
+/// A package in both has one row. It keeps its first, unless the rest removes
+/// it. One the first removes and the rest installs is an update. One the
 /// first installs and the rest removes has no row, since the update leaves it
 /// as absent as it was.
 pub fn join_update_dry_runs(xbps_first: &str, rest: &str) -> String {
     let actions = |text| -> HashMap<_, _> { str::lines(text).filter_map(row_package_and_action).collect() };
     let (first_actions, rest_actions) = (actions(xbps_first), actions(rest));
-    let removed_after = |name| rest_actions.get(name) == Some(&"remove") && first_actions[name] != "remove";
-    let kept_first = xbps_first
-        .lines()
-        .filter(|row| row_package_and_action(row).is_none_or(|(name, _)| !removed_after(name)));
-    let kept_rest = rest.lines().filter(|row| {
-        row_package_and_action(row).is_none_or(|(name, _)| {
-            first_actions
-                .get(name)
-                .is_none_or(|first| *first != "install" && removed_after(name))
+    let first_stays = |row: &&str| {
+        row_package_and_action(row).is_none_or(|(name, first)| match rest_actions.get(name) {
+            Some(&"remove") => first == "remove",
+            Some(&"install") => first != "remove",
+            _ => true,
         })
-    });
-    kept_first.chain(kept_rest).collect::<Vec<_>>().join("\n")
+    };
+    let rest_stays = |row| {
+        let Some((name, action)) = row_package_and_action(row) else {
+            return Some(Cow::Borrowed(row));
+        };
+        match (first_actions.get(name).copied(), action) {
+            (None, _) => Some(Cow::Borrowed(row)),
+            (Some("remove"), "install") => Some(Cow::Owned(row.replacen(" install ", " update ", 1))),
+            (Some("remove" | "install"), _) => None,
+            (Some(_), "remove") => Some(Cow::Borrowed(row)),
+            (Some(_), _) => None,
+        }
+    };
+    let kept_first = xbps_first.lines().filter(first_stays).map(Cow::Borrowed);
+    kept_first
+        .chain(rest.lines().filter_map(rest_stays))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// The installed packages by name: each one's identifier and its installed

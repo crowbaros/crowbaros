@@ -254,6 +254,18 @@ fn a_package_updated_and_then_removed_is_shown_as_it_is_installed_now() {
 }
 
 #[test]
+fn a_package_removed_and_then_installed_again_is_shown_as_an_update() {
+    let installed = InstalledSizes::from([("old".to_owned(), ("old-1_1".to_owned(), 10))]);
+    let joined = join_update_dry_runs(
+        "old-1_1 remove noarch repo 10 5",
+        "old-2_1 install noarch https://example.org 12 5",
+    );
+    let plan = summarize_dry_run(&joined, &installed).unwrap();
+    assert_eq!(plan.rows, ["update   old-1_1 → old-2_1"]);
+    assert_eq!((plan.download, plan.disk_change), (5, 2));
+}
+
+#[test]
 fn an_unreadable_row_of_either_dry_run_is_still_refused() {
     let row = "tool-2_1 install noarch repo 1 1";
     for (first, rest) in [("malformed", row), (row, "malformed")] {
@@ -292,6 +304,9 @@ proptest! {
                     expected.remove(name);
                 }
                 (_, Some(&"remove")) => (),
+                ("remove", Some(&"install")) => {
+                    expected.insert(name.clone(), "update");
+                }
                 _ => {
                     expected.insert(name.clone(), action);
                 }
