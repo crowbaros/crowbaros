@@ -59,6 +59,7 @@ pub struct WorkingTheme {
     samples: Vec<Rgb>,
     pictures: Vec<Picture>,
     selected: Option<usize>,
+    chosen: bool,
     kept: Option<String>,
     names: BTreeSet<String>,
     saved: Option<Theme>,
@@ -89,6 +90,7 @@ impl WorkingTheme {
             samples: samples.into(),
             pictures: Vec::new(),
             selected: None,
+            chosen: false,
             kept: None,
             names: BTreeSet::new(),
             saved: None,
@@ -151,6 +153,7 @@ impl WorkingTheme {
         Self {
             pictures: self.pictures.clone(),
             selected: self.selected,
+            chosen: self.chosen,
             kept: self.kept.clone(),
             left: self.left.clone(),
             ..Self::from_palette(renamed(&self.name, tone.label()), tone, colors, self.credits())
@@ -172,9 +175,13 @@ impl WorkingTheme {
         self.pictures.get(self.selected?).map(Picture::name)
     }
 
-    /// Whether another picture is selected than the one the desktop has with this theme, or than the
-    /// one a theme without saved wallpapers has by itself.
+    /// Whether the selected picture was chosen here, and is another one than the desktop has with this
+    /// theme or than a theme without saved wallpapers has by itself.
     pub fn chose_wallpaper(&self) -> bool {
+        self.chosen && self.selects_another()
+    }
+
+    fn selects_another(&self) -> bool {
         self.selected.is_some() && self.wallpaper() != self.kept.as_deref()
     }
 
@@ -187,7 +194,7 @@ impl WorkingTheme {
     /// Whether a save puts the selected picture first. One the desktop merely has stays in its place.
     pub(super) fn puts_first(&self) -> bool {
         let first = self.saved.as_ref().and_then(|theme| theme.backgrounds.first());
-        self.illustrated().is_none() || self.chose_wallpaper() || self.wallpaper() == first.map(String::as_str)
+        self.illustrated().is_none() || self.selects_another() || self.wallpaper() == first.map(String::as_str)
     }
 
     /// The pictures in the order a save gives them.
@@ -227,21 +234,23 @@ impl WorkingTheme {
 
     /// Go to another state of this theme, such as an earlier one. What is saved now stays saved, so
     /// the next save still expects the latest version, and a picture keeps the name it was saved under.
+    /// Going back past a save that gave the desktop another wallpaper chooses the earlier one.
     pub fn returned_to(&self, other: &Self) -> Self {
         let known = |picture: &Picture| {
             let same = self.pictures.iter().find(|saved| saved.digest() == picture.digest());
             same.unwrap_or(picture).clone()
         };
+        let (kept, chosen) = if self.illustrated().is_some() {
+            (&self.kept, other.chosen || other.kept != self.kept)
+        } else {
+            (&other.kept, other.chosen)
+        };
         Self {
             pictures: other.pictures.iter().map(known).collect(),
             names: self.names.union(&other.names).cloned().collect(),
             credits: self.credits.clone(),
-            kept: if self.illustrated().is_some() {
-                &self.kept
-            } else {
-                &other.kept
-            }
-            .clone(),
+            kept: kept.clone(),
+            chosen,
             saved: self.saved.clone(),
             left: self.left.clone(),
             ..other.clone()

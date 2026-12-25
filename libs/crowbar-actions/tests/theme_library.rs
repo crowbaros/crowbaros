@@ -939,7 +939,7 @@ fn acts() -> impl Strategy<Value = Vec<Act>> {
         3 => (0..3_usize).prop_map(Act::Select),
         1 => Just(Act::Add),
         2 => Just(Act::Arrive),
-        1 => (0..3_usize).prop_map(Act::Remove),
+        3 => (0..3_usize).prop_map(Act::Remove),
         1 => (0..=0xff_ffff_u32).prop_map(Act::Color),
         3 => Just(Act::Save),
         2 => Just(Act::Reopen),
@@ -977,6 +977,28 @@ fn arriving(home: &Home, number: u8) -> [Picture; 2] {
     source.pictures().to_vec().try_into().unwrap()
 }
 
+fn back_as_opened(home: &Home, followed: u64, theme: &WorkingTheme, steps: Option<&[WorkingTheme]>) -> Checked {
+    let Some(steps) = steps else { return Ok(()) };
+    let undone = steps
+        .iter()
+        .rev()
+        .fold(theme.clone(), |theme, step| theme.returned_to(step));
+    let reverted = steps
+        .first()
+        .map_or_else(|| theme.clone(), |step| theme.returned_to(step));
+    let desktop = home.store().display_appearance().unwrap();
+    let fresh = home.open("bay");
+    for mut back in [undone, reverted] {
+        if desktop.revision() != followed {
+            back.follow_wallpaper(&desktop);
+        }
+        prop_assert!(back.same_as(&fresh));
+        prop_assert_eq!(back.chose_wallpaper(), fresh.chose_wallpaper());
+        prop_assert_eq!(back.unchanged(), fresh.unchanged());
+    }
+    Ok(())
+}
+
 fn counts_as_applied_exactly_when_applying_changes_nothing(bare: bool, acts: Vec<Act>) -> Checked {
     let home = Home::new();
     let mut theme = named("Bay");
@@ -996,6 +1018,7 @@ fn counts_as_applied_exactly_when_applying_changes_nothing(bare: bool, acts: Vec
     );
     home.save(&reef);
     let mut steps: Vec<WorkingTheme> = Vec::new();
+    let mut opened: Option<usize> = None;
     let mut added = 0;
     let mut followed = 0;
     let choose = |wallpaper| {
@@ -1088,6 +1111,8 @@ fn counts_as_applied_exactly_when_applying_changes_nothing(bare: bool, acts: Vec
                 if let Some(step) = steps.pop() {
                     theme = theme.returned_to(&step);
                 }
+                opened = opened.filter(|&at| at <= steps.len());
+                back_as_opened(&home, followed, &theme, opened.map(|at| &steps[at..]))?;
                 continue;
             }
             Act::Elsewhere(index) => {
@@ -1127,6 +1152,7 @@ fn counts_as_applied_exactly_when_applying_changes_nothing(bare: bool, acts: Vec
                     .for_each(|theme| theme.follow_wallpaper(&desktop));
                 followed = desktop.revision();
                 prop_assert!(before.chose_wallpaper() || !theme.chose_wallpaper());
+                back_as_opened(&home, followed, &theme, opened.map(|at| &steps[at..]))?;
                 continue;
             }
             Act::Apply => {
@@ -1156,6 +1182,12 @@ fn counts_as_applied_exactly_when_applying_changes_nothing(bare: bool, acts: Vec
         if !before.same_as(&theme) {
             steps.push(before);
         }
+        match act {
+            Act::Reopen => opened = Some(steps.len()),
+            Act::Save | Act::Apply => opened = None,
+            _ => {}
+        }
+        back_as_opened(&home, followed, &theme, opened.map(|at| &steps[at..]))?;
         let desktop = home.store().display_appearance().unwrap();
         if desktop.theme_id() == "bay"
             && let Some(source) = shown_by_id().filter(is_listed)
@@ -1192,6 +1224,15 @@ fn a_picture_pinned_after_the_first_wallpaper_was_chosen_again_leaves_the_theme_
         Act::Remove(2),
     ];
     counts_as_applied_exactly_when_applying_changes_nothing(false, acts.into()).unwrap();
+}
+
+#[test]
+fn removed_wallpapers_that_come_back_are_nobodys_choice() {
+    for undo in [vec![Act::Undo; 2], vec![Act::Arrive, Act::Follow]] {
+        let removed = [Act::Reopen, Act::Remove(0), Act::Remove(0), Act::Follow];
+        counts_as_applied_exactly_when_applying_changes_nothing(false, removed.into_iter().chain(undo).collect())
+            .unwrap();
+    }
 }
 
 #[test]

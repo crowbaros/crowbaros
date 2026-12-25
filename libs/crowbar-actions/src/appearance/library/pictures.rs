@@ -241,6 +241,7 @@ impl WorkingTheme {
             samples,
             pictures: vec![picture],
             selected: Some(0),
+            chosen: true,
             ..Self::blank()
         })
     }
@@ -270,20 +271,22 @@ impl WorkingTheme {
             if !self.chose_wallpaper() {
                 self.selected = self.selected.or(first).filter(|_| !left_alone);
                 self.kept = self.wallpaper().map(str::to_owned);
+                self.chosen = false;
             } else if left_alone {
                 self.kept = None;
             }
             return;
         };
         let own = own_background(desktop, theme).map(str::to_owned);
-        let place = |name: &String| self.pictures.iter().position(|picture| picture.name() == name);
-        let listed = own.as_ref().and_then(place);
-        if self.chose_wallpaper() {
-            self.kept = own;
-        } else {
-            self.selected = own.as_ref().and_then(|_| listed.or(self.selected).or(first));
-            self.kept = self.wallpaper().map(str::to_owned);
+        if !self.chose_wallpaper() {
+            self.selected = own.as_deref().and_then(|name| {
+                let listed = self.pictures.iter().position(|picture| picture.name() == name);
+                listed.or(self.selected).or(first)
+            });
+            self.chosen = false;
         }
+        self.kept = own;
+        self.chosen = self.chose_wallpaper();
     }
 
     pub fn select(&mut self, index: usize) -> Result<(), ActionError> {
@@ -291,13 +294,12 @@ impl WorkingTheme {
             return Err(ActionError::invalid_input("Choose a picture in this theme."));
         }
         self.selected = Some(index);
+        self.chosen = true;
         Ok(())
     }
 
     /// Take a picture out. If it was the selected one, what the desktop has with this theme is
-    /// selected again, or the next one if that is gone too. A theme without saved wallpapers has the
-    /// next one until
-    /// [`follow_wallpaper`](Self::follow_wallpaper).
+    /// selected again, or the next one if that is gone too, which nobody chose.
     pub fn remove(&mut self, index: usize) -> Result<(), ActionError> {
         if index >= self.pictures.len() {
             return Err(ActionError::invalid_input("Choose a picture in this theme."));
@@ -319,8 +321,11 @@ impl WorkingTheme {
             Some(at) if at > index => Some(at - 1),
             other => other,
         };
-        if self.illustrated().is_none() && removed_selected {
-            self.kept = self.wallpaper().map(str::to_owned);
+        if removed_selected {
+            self.chosen = false;
+            if self.illustrated().is_none() {
+                self.kept = self.wallpaper().map(str::to_owned);
+            }
         }
         Ok(())
     }

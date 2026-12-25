@@ -170,7 +170,8 @@ saved, and the desktop has these colors and the selected wallpaper, or one
 that stays. A wallpaper you chose waits for **Apply**, saved or not,
 also if the theme changes somewhere else meanwhile. If you choose one in
 [Studio Settings](../studio-settings/README.md) instead, Theme Studio leaves
-it on the desktop and selects it. Undo and Revert of other edits keep it.
+it on the desktop and selects it. Undo and Revert of other edits keep it, and
+a wallpaper that they bring back is chosen only if it was before.
 Your fonts, icons, cursor and a pinned wallpaper stay. To go back, use Undo in
 [Studio Settings](../studio-settings/README.md) or run
 `crowbar appearance undo`. If the desktop refuses, the theme is still saved

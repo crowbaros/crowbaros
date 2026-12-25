@@ -3034,7 +3034,9 @@ one step for the person. If the theme was saved elsewhere since it was
 opened, saving is a conflict and the open copy keeps the edits. If saving
 succeeds and the desktop refuses, the theme stays saved and the error says
 why. `returned_to` goes back to an earlier copy and keeps the version saved
-last and the names its pictures got, so an editor can undo past a save.
+last and the names its pictures got, so an editor can undo past a save. A
+wallpaper nobody chose is not chosen by going back to it, unless a save in
+between gave the desktop another one.
 `restudy`, `set_tone`, `choose_accent` and `use_picture_colors` replace the
 palette as `--study`, `--appearance`, `--accent` and `--image` do.
 
