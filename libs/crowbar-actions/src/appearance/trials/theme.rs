@@ -7,10 +7,9 @@ use crate::{
         selection::{Picture, Selection},
     },
 };
-use crowbar_protocol::launcher::{EditPreview, EditSettings};
+use crowbar_protocol::launcher::EditPreview;
 use crowbar_theme::{
     ActiveTheme, Theme,
-    icons::AppIcons,
     preferences::PreferenceEdits,
     store::SavedAppearance,
     wallpaper::{self, SetupEdits},
@@ -64,10 +63,12 @@ impl ThemeTrial {
         })
     }
 
-    /// Validate a path-free edit before making it visible. An edit cannot be applied through its trial.
+    /// Validate a path-free edit before making it visible. Only its theme and picture are the
+    /// client's: a pinned wallpaper stays, and the preferences and a kept wallpaper are the saved
+    /// ones. An edit cannot be applied through its trial.
     pub fn stage_edit(
         paths: &AppearancePaths,
-        preview: EditPreview<ActiveTheme>,
+        mut preview: EditPreview<ActiveTheme>,
         pixels: Option<Arc<Vec<u8>>>,
     ) -> Result<Self, ActionError> {
         let saved = paths
@@ -79,6 +80,7 @@ impl ThemeTrial {
         if !preview.active.valid_preview()
             || pixels.as_ref().map_or(0, |data| data.len()) != preview.wallpaper_bytes as usize
             || preview.keep_wallpaper && pixels.is_some()
+            || saved.wallpaper_pinned() && !preview.keep_wallpaper
         {
             return Err(invalid());
         }
@@ -91,6 +93,17 @@ impl ThemeTrial {
             && wallpaper.as_ref().map(|info| &info.revision) != preview.active.background_revision.as_ref()
         {
             return Err(invalid());
+        }
+        let shown = saved.active_without_path();
+        let active = &mut preview.active;
+        active.follow_saved(&shown);
+        active.builtin_wallpaper = shown.builtin_wallpaper;
+        active.wallpaper.clear();
+        if preview.keep_wallpaper {
+            active.wallpaper.plain = shown.wallpaper.plain;
+            active.wallpaper.source = shown.wallpaper.source;
+            active.background = None;
+            active.background_revision = None;
         }
         Ok(Self {
             choice: Choice::Edit(Edit { preview, saved, pixels }),
@@ -121,25 +134,6 @@ impl ThemeTrial {
         matches!(self.choice, Choice::Edit(_))
     }
 
-    /// The app icons an edit shows, or none if they follow the saved choice.
-    pub fn app_icons(&self) -> Option<AppIcons> {
-        match &self.choice {
-            Choice::Library(_) => None,
-            Choice::Edit(edit) => Some(edit.preview.active.icons.apps),
-        }
-    }
-
-    /// The unsaved preferences an edit shows, or none if it follows the saved ones.
-    pub fn settings(&self) -> Option<EditSettings> {
-        let Choice::Edit(edit) = &self.choice else {
-            return None;
-        };
-        Some(EditSettings {
-            base_revision: edit.preview.base_revision,
-            reduced_motion: edit.preview.reduced_motion?,
-        })
-    }
-
     pub fn edit_pixels(&self) -> Option<Arc<Vec<u8>>> {
         match &self.choice {
             Choice::Edit(edit) => edit.pixels.clone(),
@@ -147,12 +141,9 @@ impl ThemeTrial {
         }
     }
 
-    /// Whether the trial can stay on screen over this saved desktop. Unsaved preferences end with the
-    /// next save. A theme stays until the saved theme or wallpaper changes.
+    /// Whether the trial can stay on screen over this saved desktop. It stays until the saved theme or
+    /// wallpaper changes.
     pub fn applies_to(&self, saved: &SavedAppearance) -> bool {
-        if self.settings().is_some() {
-            return self.base_revision() == saved.revision();
-        }
         revision::same_look(self.saved(), saved)
     }
 
@@ -182,7 +173,7 @@ impl ThemeTrial {
         self.saved().wallpaper_pinned() && !self.keeps_photo()
     }
 
-    /// The desktop to show, with the saved preferences unless the edit brings its own.
+    /// The desktop to show, with the saved preferences.
     pub fn active(&self) -> ActiveTheme {
         let selection = match &self.choice {
             Choice::Library(selection) => selection,

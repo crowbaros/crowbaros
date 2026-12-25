@@ -1,12 +1,9 @@
 // SPDX-License-Identifier: MIT
 
-use super::{
-    Appearance, AppearancePaths, AppearanceRevision, BackgroundPreview, ThemeEntry, ThemeList, ThemeListArgs, revision,
-};
+use super::{Appearance, AppearancePaths, BackgroundPreview, ThemeEntry, ThemeList, ThemeListArgs, revision};
 use crate::error::ActionError;
 use crowbar_theme::{
     Theme, ThemeStore,
-    preferences::Wallpaper,
     store::{LibraryTheme, SavedAppearance},
 };
 use serde::{Deserialize, Serialize};
@@ -135,28 +132,4 @@ pub fn preview_background(
         .resolve_background_path(theme, Some(name))
         .ok_or_else(|| ActionError::invalid_input("Theme background is missing."))?;
     BackgroundPreview::catalog(&source)
-}
-
-/// Decode a thumbnail of the saved wallpaper, or of a built-in one.
-pub fn preview_wallpaper(
-    paths: &AppearancePaths,
-    revision: &AppearanceRevision,
-    builtin: Option<Wallpaper>,
-) -> Result<BackgroundPreview, ActionError> {
-    let store = paths.theme_store();
-    if builtin.is_none()
-        && let Some(bytes) = revision
-            .choice()
-            .wallpaper_bytes(&store)
-            .map_err(revision::store_error)?
-    {
-        return BackgroundPreview::stored(&bytes);
-    }
-    if builtin.is_none()
-        && let Some(ground) = revision.choice().active_without_path().ground()
-    {
-        return Ok(BackgroundPreview::plain(ground));
-    }
-    let wallpaper = builtin.unwrap_or(revision.choice().builtin_wallpaper());
-    BackgroundPreview::file(&store.wallpaper_path(wallpaper))
 }

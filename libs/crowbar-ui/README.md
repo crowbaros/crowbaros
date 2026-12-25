@@ -238,8 +238,7 @@ frame. Every view uses the same subscription through `watch_user_theme`,
 starts from the current snapshot.
 
 Every app follows the desktop, including a theme on trial. A trial keeps its own
-theme while every saved preference applies to it. Apps use a live edit from Studio
-Settings only while its base matches the saved revision. Losing the connection
+theme while every saved preference applies to it. Losing the connection
 restores the latest saved appearance.
 
 `watch_user_wallpaper` uses the same store subscription. It reports the

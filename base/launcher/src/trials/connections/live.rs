@@ -7,8 +7,7 @@ use crowbar_actions::appearance::{
 };
 use crowbar_theme::{
     ActiveTheme, Appearance,
-    style::Style,
-    typography::{FontEdits, FontName},
+    icons::{AppIcons, IconEdits, PackName},
     wallpaper,
 };
 use std::{io::Read, sync::mpsc, time::Duration};
@@ -36,7 +35,7 @@ fn pixels(desktop: &Desktop, revision: &str) -> Vec<u8> {
 }
 
 #[test]
-fn settings_replaces_the_live_palette_and_reuses_wallpaper_without_publishing_a_revision() {
+fn a_design_replaces_the_live_palette_and_reuses_its_wallpaper_without_publishing_a_revision() {
     let d = Desktop::new();
     let mut shell = d.watch();
     let mut native = d.person(PersonRequest::WatchThemeTrial {});
@@ -44,36 +43,23 @@ fn settings_replaces_the_live_palette_and_reuses_wallpaper_without_publishing_a_
     let (paths, server) = d.endpoint(2);
     let (mut live, changed) = controller();
     let store = d.home.store();
-    let theme = store.get_theme("harbor").unwrap();
-    let mut active = ActiveTheme::from_theme(&theme, Some("west.png"));
+    let mut theme = WorkingTheme::blank();
+    theme
+        .picture(&paths, &d.home.path().join("west.png"), PictureUse::Study)
+        .unwrap();
     let mut picture = None;
-    for font in ["Inter", "Geist"] {
-        FontEdits {
-            interface: FontName::new(font).ok(),
-            ..Default::default()
-        }
-        .apply(&mut active.typography);
-        active.visuals.style = Style::Sharp;
-        let edit = LiveEdit::settings(0, active.clone(), true).catalog(&theme, "west.png", None);
-        live.update(&paths, Some(edit.clone()));
+    for tone in [Appearance::Light, Appearance::Dark] {
+        theme.set_tone(tone);
+        live.update(&paths, Some(LiveEdit::design(&theme)));
         changed();
         assert!(live.showing());
-        live.update(&paths, Some(edit));
+        live.update(&paths, Some(LiveEdit::design(&theme)));
         assert_eq!(next(&mut shell)["revision"], 0);
         let notice = next(&mut native);
-        assert_eq!(notice["active"]["theme_id"], "harbor");
-        assert_eq!(
-            notice["edit"],
-            serde_json::json!({"base_revision":0,"reduced_motion":true})
-        );
+        assert_eq!(notice["active"]["theme_id"], "theme-preview");
         let shown = d.snapshot();
         assert_eq!(shown["active"], notice["active"]);
-        assert_eq!(shown["active"]["visuals"]["style"], "sharp");
-        assert_eq!(
-            shown["active"]["typography"],
-            serde_json::to_value(active.typography).unwrap()
-        );
-        assert_eq!(shown["preferences"]["reduced_motion"], true);
+        assert_eq!(shown["active"]["colors"], serde_json::to_value(theme.colors()).unwrap());
         let revision = shown["wallpaper"]["revision"].as_str().unwrap();
         assert_eq!(picture.get_or_insert_with(|| revision.to_owned()), revision);
         assert_eq!(pixels(&d, revision), [170, 30, 60, 255].repeat(2));
@@ -85,7 +71,7 @@ fn settings_replaces_the_live_palette_and_reuses_wallpaper_without_publishing_a_
     let id = current["trial"]["trial_id"].as_str().unwrap();
     assert_eq!(
         d.command(TrialCommand::Apply {
-            id: "harbor".into(),
+            id: "theme-preview".into(),
             background: None,
             trial_id: Some(id.into()),
         })["ok"],
@@ -170,6 +156,53 @@ fn an_unsaved_design_shows_its_picture_respects_the_pinned_photo_and_ends_on_sav
 }
 
 #[test]
+fn an_icon_pack_saved_while_a_design_is_shown_reaches_the_launcher_entries() {
+    let d = Desktop::new();
+    let _watch = d.watch();
+    let share = d.home.path().join(".local/share");
+    let write = |path: &str, text: &str| {
+        let path = share.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    let square = |color| {
+        format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48"><rect width="48" height="48" fill="{color}"/></svg>"#
+        )
+    };
+    write(
+        "applications/drawn.desktop",
+        "[Desktop Entry]\nType=Application\nName=Drawn\nExec=true\nIcon=drawn\n",
+    );
+    write("icons/hicolor/scalable/apps/drawn.svg", &square("blue"));
+    write(
+        "icons/pack/index.theme",
+        "[Icon Theme]\nName=Pack\nDirectories=apps\n[apps]\nSize=48\nType=Scalable\nContext=Applications\n",
+    );
+    write("icons/pack/apps/drawn.svg", &square("red"));
+    let icon = || next(&mut d.shell(Request::LauncherEntries {}))["icons"]["drawn"].clone();
+    let own = icon();
+    assert!(own.is_object(), "{own}");
+    let (paths, server) = d.endpoint(1);
+    let (mut live, changed) = controller();
+    live.update(&paths, Some(LiveEdit::design(&WorkingTheme::blank())));
+    changed();
+    d.set(PreferenceEdits {
+        icons: IconEdits {
+            apps: Some(AppIcons::Pack(PackName::new("pack").unwrap())),
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    assert!(d.snapshot()["trial_sequence"].is_number());
+    let packed = icon();
+    assert_ne!(packed, own);
+    live.cancel();
+    server.join().unwrap();
+    assert_eq!(icon(), packed);
+}
+
+#[test]
 fn a_design_without_artwork_previews_the_same_wallpaper_as_apply() {
     let d = Desktop::new();
     d.apply("harbor", Some("west.png"));
@@ -210,7 +243,6 @@ fn the_launcher_rejects_stale_path_bearing_and_oversized_live_edits() {
     let mut edit = EditPreview {
         base_revision: 0,
         active,
-        reduced_motion: Some(false),
         keep_wallpaper: false,
         wallpaper_bytes: 0,
     };

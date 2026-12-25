@@ -116,16 +116,13 @@ links none of what is here (`xtask` checks it,
   before sending a bounded `EditPreview<Active>` line. A new picture
   follows as a wallpaper record with the declared length. A matching
   wallpaper revision in `EditReady` allows the editor to omit that
-  transfer. This trial can be canceled or replaced, never applied. With
-  `reduced_motion` the edit holds unsaved preferences and ends at the next
-  saved revision. Without it the edit is a theme alone. It is shown with the
-  saved preferences and ends when the saved theme or wallpaper changes.
+  transfer. This trial can be canceled or replaced, never applied. The edit
+  is a theme alone. It is shown with the saved preferences and ends when the
+  saved theme or wallpaper changes.
   The shell's connected `browse` adds a `TrialReview` to check the staged
   choice. `ONE_SHOT_TRIAL` and `CONNECTED_TRIAL` bound the
   lifetime. A native palette watch streams `Reply<TrialPalette<Active>>`
   lines up to 8 KiB with a sequence and a required nullable palette.
-  For unsaved preferences the optional `edit` field carries the base
-  revision and the reduced motion choice.
   Customize opens Theme Studio through `launch`, with `THEME_STUDIO_DESKTOP`
   and the [`theme_link`](../../base/launcher/README.md#desktop-previews) of a
   theme.

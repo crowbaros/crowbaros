@@ -748,7 +748,7 @@ that takes no other program's word for who is asking.
   shell's text engine parses font files, and those come from the person's
   home, so they are untrusted input to it. The shell cannot open them. It asks
   the launcher service for a family by name with `desktop_font`, and gets
-  only a font that the saved appearance or the trial on it uses. The
+  only a font that the saved appearance uses. The
   launcher reads the files as the person, at most 6 and 64 MiB together,
   regular files that begin as a font does. Fontconfig's `fc-scan` parses the
   same bytes in a process of its own first. They must hold that family, and no
@@ -3508,10 +3508,10 @@ check decides it that way.
   share: `crowbar-actions` turns both on for its tests, and `crowbar-lever`
   the second. Transfer uses `crowbar-protocol`'s test support to exercise
   Browser Drop over a private socket pair. Studio Settings and Theme Studio enable `test-support` on
-  their `crowbar-actions` dev-dependency. Both use `preview_fixture` to
-  receive a desktop preview and check when the editor releases it.
-  Theme Studio also uses `artwork_fixture` to stand in for Lever's image
-  generation without contacting a harness.
+  their `crowbar-actions` dev-dependency. Both use `artwork_fixture` to stand
+  in for Lever's image generation without contacting a harness.
+  Theme Studio also uses `preview_fixture` to receive a desktop preview and
+  check when the editor releases it.
   `crowbar-vendor-apps` has it for the points a test stops an
   install at, and the `crowbar` command's turns that on. No dev-dependency
   turns the command's on, so the tests that need it run with every feature

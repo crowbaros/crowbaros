@@ -31,8 +31,8 @@ mod usage;
 pub use activation::ActivationToken;
 pub use browse::{ThemeGuide, ThemeHint, ThemePicture};
 pub use trial::{
-    EditPreview, EditReady, EditSettings, TrialApplied, TrialCanceled, TrialCommand, TrialInfo, TrialLock,
-    TrialPalette, TrialReview, TrialStatus,
+    EditPreview, EditReady, TrialApplied, TrialCanceled, TrialCommand, TrialInfo, TrialLock, TrialPalette, TrialReview,
+    TrialStatus,
 };
 pub use usage::{LauncherUsage, UsageEntry, usage_token};
 
@@ -453,8 +453,8 @@ pub enum Request {
     WallpaperPixels {
         revision: String,
     },
-    /// The files of a font the desktop uses now, saved or on trial. One JSON reply with
-    /// [`FontFiles`], followed on success by the files' bytes, one after another.
+    /// The files of a font the desktop uses now. One JSON reply with [`FontFiles`], followed on
+    /// success by the files' bytes, one after another.
     DesktopFont {
         family: String,
     },
@@ -1944,17 +1944,12 @@ mod tests {
     }
 
     #[test]
-    fn a_desktop_edit_says_whether_it_holds_unsaved_preferences() {
+    fn a_desktop_edit_holds_a_theme_and_no_preferences() {
         let theme = json!({"base_revision":4,"active":"nord","keep_wallpaper":true,"wallpaper_bytes":0});
         let read = |line: &Value| serde_json::from_value::<EditPreview<String>>(line.clone());
-        let decoded = read(&theme).unwrap();
-        assert_eq!(decoded.reduced_motion, None);
-        assert_eq!(serde_json::to_value(decoded).unwrap(), theme);
-        let mut preferences = theme;
-        preferences["reduced_motion"] = json!(false);
-        assert_eq!(read(&preferences).unwrap().reduced_motion, Some(false));
-        for (field, value) in [("reduced_motion", Value::Null), ("path", json!("picture"))] {
-            let mut invalid = preferences.clone();
+        assert_eq!(serde_json::to_value(read(&theme).unwrap()).unwrap(), theme);
+        for (field, value) in [("reduced_motion", json!(false)), ("path", json!("picture"))] {
+            let mut invalid = theme.clone();
             invalid[field] = value;
             assert!(read(&invalid).is_err(), "{field}");
         }

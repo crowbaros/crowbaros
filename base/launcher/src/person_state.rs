@@ -208,13 +208,9 @@ pub(super) fn desktop_picture<T>(
     picture(&store, choice.active(), info, bytes, send)
 }
 
-pub(super) fn desktop_font(
-    person: &Account,
-    family: &str,
-    trial: Option<Overlay>,
-) -> Result<Result<Vec<Vec<u8>>, FontRefusal>, String> {
+pub(super) fn desktop_font(person: &Account, family: &str) -> Result<Result<Vec<Vec<u8>>, FontRefusal>, String> {
     let wanted = FontName::new(family).map_err(|error| error.to_string())?;
-    let fonts = snapshot(&person.dir, person.uid, trial)?.catalog.active.typography;
+    let fonts = snapshot(&person.dir, person.uid, None)?.catalog.active.typography;
     if ![fonts.interface, fonts.monospace].contains(&wanted) {
         return Err("The desktop does not use this font.".into());
     }
@@ -288,22 +284,10 @@ pub(super) fn recover_applications(person: &Account) {
 fn snapshot_in(store: &ThemeStore, uid: u32, trial: Option<Overlay>) -> Result<Snapshot, String> {
     let saved = read_appearance(store, uid)?;
     let trial = trial.filter(|shown| shown.choice.applies_to(&saved));
-    let mut preferences = *saved.preferences();
     let mut wallpaper = saved.wallpaper_info().cloned();
     let mut active = if let Some(Overlay { choice, .. }) = &trial {
         let mut active = choice.active();
-        if let Some(edit) = choice.settings() {
-            preferences = AppearancePreferences {
-                visuals: active.visuals,
-                typography: active.typography,
-                text_size: active.text_size,
-                icons: active.icons,
-                cursor: active.cursor,
-                reduced_motion: edit.reduced_motion,
-            };
-        } else {
-            active.follow_saved(&saved.active_without_path());
-        }
+        active.follow_saved(&saved.active_without_path());
         if !choice.keeps_photo() {
             wallpaper = choice.wallpaper().cloned();
         }
@@ -333,7 +317,7 @@ fn snapshot_in(store: &ThemeStore, uid: u32, trial: Option<Overlay>) -> Result<S
         trial_sequence: trial.as_ref().map(|shown| shown.sequence),
         requires_receipt: trial.as_ref().is_some_and(|shown| shown.requires_receipt),
         revision: saved.revision(),
-        preferences,
+        preferences: *saved.preferences(),
         catalog: Themes {
             active,
             active_in_catalog: selected.is_some(),

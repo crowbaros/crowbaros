@@ -363,9 +363,8 @@ The editor sends up to 8 KiB of JSON and, for a new picture, exactly
 the declared number of bytes in the desktop wallpaper format. The
 launcher checks the size, pixel record, palette, absence of paths and
 saved base revision before publishing the preview. A different process
-cannot reuse the picture. An edit with `reduced_motion` holds unsaved
-preferences and ends with the next saved revision. One without it is a theme
-being edited and follows the saved preferences like any other trial. It shows
+cannot reuse the picture. The edit is a theme alone
+and follows the saved preferences like any other trial. It shows
 the name **Theme preview** and a generic wallpaper name. The editor saves
 through its normal action. The preview receipt cannot be applied, and its owner
 must end it before applying a theme.
@@ -413,8 +412,7 @@ On the person's socket, `watch_theme_trial` immediately sends the current
 palette and then any changes. Each line fits in 8 KiB and has a sequence
 and `active`, which is null when the overlay ends. The launcher sends
 readable trial colors. Apps combine a theme on trial with the latest saved
-preferences. An edit of preferences adds `edit` with its base revision and
-motion choice. The shell snapshot and palette watch omit the owner, trial ID
+preferences. The shell snapshot and palette watch omit the owner, trial ID
 and personal paths.
 
 ## What it serves the shell
@@ -442,8 +440,7 @@ the desktop is still and ends when the shell disconnects.
 The shell reads `appearance` on a separate connection. The launcher takes
 preferences, palette and picture header from one [saved revision](../../libs/crowbar-theme/README.md#saved-revisions).
 A trial adds `trial_sequence` and overlays its design and picture while
-keeping the committed revision and preferences, unless the trial is an edit of
-those preferences.
+keeping the committed revision and preferences.
 A connected shell trial also sets `requires_receipt`. The watch can
 announce the trial before the switcher gets its reply. The shell matches
 the sequence to that reply before showing the trial.
@@ -544,7 +541,7 @@ still the original's.
 
 `desktop_font` gives the shell the files of a font, which are in folders its
 own account cannot read. It takes one family name, and only a font the saved
-appearance or the trial on it uses is answered. The launcher asks `fc-list`
+appearance uses is answered. The launcher asks `fc-list`
 as the person for the files of that family. It takes at most six, the ones
 nearest to regular, semibold and bold, upright and italic, and at most 64 MiB
 together. Each must be a regular file that begins as a TrueType or
@@ -579,9 +576,9 @@ entries in `/usr/local/share/applications` and `/usr/share/applications`
 name but for hidden ones, it looks for a PNG or an SVG in the person's
 `~/.local/share/icons`, then `/usr/local/share/icons` and `/usr/share/icons`:
 first in the folders of app icons of the
-[icon pack](../../libs/crowbar-actions/README.md#icon-packs) the person chose or
-has on trial, and of the themes that pack inherits; then
-in the hicolor theme's `scalable/apps`, then each of its PNG sizes, from 48
+[icon pack](../../libs/crowbar-actions/README.md#icon-packs) the person
+chose, and of the themes that pack inherits; then in the hicolor theme's
+`scalable/apps`, then each of its PNG sizes, from 48
 up to 1024 and then down to 16, then as a file of its own; then in
 `/usr/share/pixmaps`. Or it takes the full path `Icon=` gives, if that is in
 the person's home or one of those icon folders, and nowhere else. A PNG file may

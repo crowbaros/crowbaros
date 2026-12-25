@@ -7,7 +7,7 @@ use crate::{
         AppearanceChange, ThemeTrial, WallpaperAddArgs, WallpaperChange, WallpaperKind, add_wallpaper, apply, get,
         keep_generated,
         library::{Picture, PictureUse, WorkingTheme, delete_theme},
-        list_wallpapers, load_for_edit, remove_wallpaper, set_personal_wallpaper, undo, wallpapers,
+        list_wallpapers, remove_wallpaper, set_personal_wallpaper, undo, wallpapers,
     },
 };
 use crowbar_theme::{
@@ -550,9 +550,6 @@ fn a_plain_wallpaper_takes_the_colors_of_each_theme_unless_it_is_kept() {
     assert_eq!(ground(&fx), of("nord"), "letting go returns to the theme's colors");
     undo(&fx.paths, None).unwrap();
     assert_eq!(ground(&fx), of("nullkeel-light"));
-    let (shown, _) = load_for_edit(&fx.paths).unwrap();
-    let small = super::super::preview_wallpaper(&fx.paths, &shown, None).unwrap();
-    assert_eq!(small.rgba, of("nullkeel-light").pixels(384, 216));
 }
 
 #[test]
