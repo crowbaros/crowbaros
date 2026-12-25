@@ -222,17 +222,24 @@ impl Machine<'_> {
                 };
                 vendor_apps.remove(socket, &args, &on)?;
             }
-            JobRequest::InstallPackages { packages } => self.install_packages(packages, tell)?,
+            JobRequest::InstallPackages { packages } => {
+                self.install_packages(packages, tell)?;
+                self.settle_packages(packages, tell);
+            }
             JobRequest::RemovePackages { packages } => {
                 let went = self.as_root(&RootAct::software_remove(packages), StepName::Remove, tell, |_| {});
-                if let Err(e) = vendor_apps.settle_packages() {
-                    tell.writer.log(&format!("{e}\n"));
-                }
+                self.settle_packages(&[], tell);
                 went?;
             }
             JobRequest::UpdateEverything { .. } | JobRequest::AddWebsite { .. } => return Err(not_for_one_app()),
         }
         Ok(Went::Done)
+    }
+
+    fn settle_packages(&self, chosen: &[String], tell: &Teller<'_>) {
+        if let Err(e) = self.vendor_apps.settle_packages(chosen) {
+            tell.writer.log(&format!("{e}\n"));
+        }
     }
 
     fn install_packages(&self, packages: &[String], tell: &Teller<'_>) -> Result<(), ActionError> {

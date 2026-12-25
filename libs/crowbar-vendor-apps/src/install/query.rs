@@ -124,13 +124,20 @@ pub(crate) fn show_app(
     }
     let (version, version_error) = record_version(cx, name, record.as_ref());
     let installed_path = record.as_ref().map(|_| cx.home.app(name).display().to_string());
+    let others_known = match &lock {
+        Some(_) => journal::refuse_while_any_kept(&cx.home),
+        None => Ok(()),
+    };
     drop(lock);
-    let going = record.as_ref().map(|_| packages::going_with(cx, name)).transpose();
+    let going = record
+        .as_ref()
+        .map(|_| packages::going_with(cx, name, &others_known))
+        .transpose();
     let removes_packages_error = going.as_ref().err().map(|e| e.message.clone());
     let removes_packages: Vec<String> = going.ok().flatten().unwrap_or_default().into_iter().collect();
     let trash_error = record
         .as_ref()
-        .and_then(|record| keeps::for_the_trash(cx, name, record).err())
+        .and_then(|record| keeps::for_the_trash(cx, name, record, &others_known).err())
         .map(|e| e.message);
     let others = match &record {
         Some(_) => keeps::of_others(cx, name).unwrap_or_default(),

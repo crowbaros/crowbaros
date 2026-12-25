@@ -57,7 +57,7 @@ impl VendorAppsPort for NoVendorApps {
         Vec::new()
     }
 
-    fn settle_packages(&self) -> Result<(), ActionError> {
+    fn settle_packages(&self, _: &[String]) -> Result<(), ActionError> {
         Ok(())
     }
 
@@ -427,7 +427,7 @@ impl VendorAppsPort for FakeVendorApps {
         Vec::new()
     }
 
-    fn settle_packages(&self) -> Result<(), ActionError> {
+    fn settle_packages(&self, _: &[String]) -> Result<(), ActionError> {
         Ok(())
     }
 

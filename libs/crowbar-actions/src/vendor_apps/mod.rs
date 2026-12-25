@@ -445,10 +445,11 @@ pub trait VendorAppsPort {
     /// takes none.
     fn packages_added(&self, name: &str) -> Vec<String>;
 
-    /// Drops each package that is no longer installed from what is noted for
-    /// every app, once packages were removed by name. One the person installs
-    /// again later is then theirs, and stays when the app goes.
-    fn settle_packages(&self) -> Result<(), ActionError>;
+    /// Drops from what is noted for every app the `chosen` packages, which
+    /// were just installed by name, and each that is no longer installed. A
+    /// package the person installed by name is then theirs, and stays when the
+    /// app goes.
+    fn settle_packages(&self, chosen: &[String]) -> Result<(), ActionError>;
 
     /// Validates and saves a person's recipe in `~/.config/crowbaros/recipes/<name>.toml`.
     fn save(&self, args: &VendorAppSaveArgs) -> Result<VendorAppSaveResult, ActionError>;

@@ -349,7 +349,8 @@ pub(crate) fn refuse_while_kept(home: &Home, app: &str, what: &str) -> Result<()
 }
 
 pub(crate) fn refuse_while_any_kept(home: &Home) -> Result<(), String> {
-    let Some(app) = journals(&names_in(home)?, &Output::Discard).into_iter().min() else {
+    let mut kept = journals(&names_in(home)?, &Output::Discard).into_iter();
+    let Some(app) = kept.find(|app| !is_in_place(home, app)) else {
         return Ok(());
     };
     Err(format!(
@@ -357,6 +358,16 @@ pub(crate) fn refuse_while_any_kept(home: &Home) -> Result<(), String> {
          it can be",
         home.show(&home.apps().join(file_name(&app)))
     ))
+}
+
+fn is_in_place(home: &Home, app: &str) -> bool {
+    let text = std::fs::read_to_string(home.apps().join(file_name(app))).unwrap_or_default();
+    serde_json::from_str(&text).is_ok_and(|written: Written| is_committed(home, app, &written.id))
+}
+
+fn is_committed(home: &Home, app: &str, id: &str) -> bool {
+    let record = home.record(app).ok().flatten();
+    !id.is_empty() && record.is_some_and(|record| record.install_id == id)
 }
 
 /// Stops what is left of the install's step, if it had one, before it is
@@ -543,13 +554,7 @@ pub(crate) fn recover(home: &Home, app: &str, out: &Output<'_>) -> Result<(), St
         report_kept(app, &e, out);
         return Ok(());
     }
-    let committed = !written.id.is_empty()
-        && home
-            .record(app)
-            .ok()
-            .flatten()
-            .is_some_and(|r| r.install_id == written.id);
-    if committed {
+    if is_committed(home, app, &written.id) {
         for problem in clean_up(home, app, &written.entries) {
             out.err_line(&format!(
                 "crowbar vendor-apps: {app} is installed, but {problem}; the next run tries again"

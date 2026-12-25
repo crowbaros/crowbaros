@@ -122,7 +122,7 @@ fn install_streams_output_and_returns_typed_result() {
     });
 
     let mut chunks = Vec::new();
-    let res = install_at(&sock.0, &["ripgrep".into()], None, |stream, text| {
+    let res = install_at(&sock.0, &NoVendorApps, &["ripgrep".into()], None, |stream, text| {
         chunks.push((stream, text.to_string()));
     })
     .unwrap();
@@ -136,7 +136,7 @@ fn install_streams_output_and_returns_typed_result() {
 #[test]
 fn rejects_invalid_package_names_locally() {
     let missing = TempSocket::new("invalid");
-    let err = install_at(&missing.0, &["--repository".into()], None, |_, _| {}).unwrap_err();
+    let err = install_at(&missing.0, &NoVendorApps, &["--repository".into()], None, |_, _| {}).unwrap_err();
     assert_eq!(err.kind, ErrorKind::InvalidInput);
     let err = remove_at(&missing.0, &NoVendorApps, &[], |_, _| {}).unwrap_err();
     assert_eq!(err.kind, ErrorKind::InvalidInput);

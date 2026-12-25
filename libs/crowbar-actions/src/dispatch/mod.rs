@@ -1049,7 +1049,13 @@ pub fn run_json_streaming_in(
         ActionId::SoftwareInstall => {
             let parsed: SoftwareInstallArgs = serde_json::from_value(args)
                 .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for software install: {e}")))?;
-            let result = software::install_at(ctx.root_helper_socket, &parsed.packages, parsed.sync, on_output)?;
+            let result = software::install_at(
+                ctx.root_helper_socket,
+                ctx.vendor_apps,
+                &parsed.packages,
+                parsed.sync,
+                on_output,
+            )?;
             serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
         }
         ActionId::SoftwareRemove => {

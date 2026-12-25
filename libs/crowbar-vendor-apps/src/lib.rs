@@ -75,8 +75,8 @@ impl VendorAppsPort for Engine {
         })
     }
 
-    fn settle_packages(&self) -> Result<(), ActionError> {
-        install::settle_packages(&Context::from_env()?)
+    fn settle_packages(&self, chosen: &[String]) -> Result<(), ActionError> {
+        install::settle_packages(&Context::from_env()?, chosen)
     }
 
     fn save(&self, args: &VendorAppSaveArgs) -> Result<VendorAppSaveResult, ActionError> {

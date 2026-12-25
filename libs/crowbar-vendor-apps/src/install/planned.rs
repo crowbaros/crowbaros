@@ -448,5 +448,16 @@ mod tests {
 
         fs::rename(home.bin().join("app"), home.bin().join("mine")).unwrap();
         assert_eq!(apps.in_use().unwrap(), ["nss"]);
+
+        apps.install("app", &[], |record| record.install_id = "3".into());
+        let journal = r#"{"id":"3","entries":[{"path":".local/bin/old","had":true}]}"#;
+        fs::write(home.apps().join(".journal-app.json"), journal).unwrap();
+        fs::create_dir_all(home.bin().join(".old.crowbar-install-backup")).unwrap();
+        assert_eq!(
+            apps.in_use().unwrap(),
+            ["nss"],
+            "it is in place, and its old files alone are in the way"
+        );
+        assert!(home.apps().join(".journal-app.json").exists());
     }
 }

@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use super::{Context, Other, label, other_apps, removal_now};
 use crate::store::Record;
-use crate::{journal, leftovers, trash};
+use crate::{leftovers, trash};
 use crowbar_actions::error::ActionError;
 use crowbar_actions::vendor_apps::catalog::INSTALL_RECORD;
 use crowbar_actions::vendor_apps::recipe::{Removal, check_creates, check_keeps, check_work};
@@ -82,7 +82,12 @@ pub(super) struct ForTheTrash {
     pub(super) trash: PathBuf,
 }
 
-pub(super) fn for_the_trash(cx: &Context, name: &str, record: &Record) -> Result<ForTheTrash, ActionError> {
+pub(super) fn for_the_trash(
+    cx: &Context,
+    name: &str,
+    record: &Record,
+    others_known: &Result<(), String>,
+) -> Result<ForTheTrash, ActionError> {
     let unknown = |e: String| nothing_goes(cx, name, &e);
     let removal = removal_of(cx, name, record).map_err(unknown)?;
     let others = if removal.keeps.is_empty() {
@@ -94,6 +99,7 @@ pub(super) fn for_the_trash(cx: &Context, name: &str, record: &Record) -> Result
     let paths: Vec<String> = paths.into_iter().cloned().collect();
     let trash = crowbar_fs::trash::trash_root().map_err(ActionError::io)?;
     if !paths.is_empty() {
+        others_known.clone().map_err(unknown)?;
         trash::check(&cx.home, &paths, &trash).map_err(ActionError::io)?;
     }
     Ok(ForTheTrash {
@@ -102,14 +108,6 @@ pub(super) fn for_the_trash(cx: &Context, name: &str, record: &Record) -> Result
         paths,
         trash,
     })
-}
-
-pub(super) fn for_the_trash_alone(cx: &Context, name: &str, record: &Record) -> Result<ForTheTrash, ActionError> {
-    let to_trash = for_the_trash(cx, name, record)?;
-    if !to_trash.paths.is_empty() {
-        journal::refuse_while_any_kept(&cx.home).map_err(|e| nothing_goes(cx, name, &e))?;
-    }
-    Ok(to_trash)
 }
 
 fn nothing_goes(cx: &Context, name: &str, why: &str) -> ActionError {

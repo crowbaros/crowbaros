@@ -5,7 +5,7 @@ use super::apply::{
     Checked, Fetched, Preflight, classify_install_error, fetch_checked, preflight_install, put_in_place,
 };
 use super::claims::{self, For};
-use super::keeps::{self, for_the_trash_alone, own_folders, removal_of};
+use super::keeps::{self, for_the_trash, own_folders, removal_of};
 use super::side_by_side::side_by_side;
 use super::{
     AsRoot, Context, check_home, check_root_acts, label, packages, refuse_systems_root, removal_now, reported_version,
@@ -471,7 +471,7 @@ pub(crate) fn remove_app(
     let lock = journal::lock(&cx.home, out).map_err(ActionError::io)?;
     let expected = recorded(cx, name)?;
     if args.trash {
-        let to_trash = for_the_trash_alone(cx, name, &expected)?;
+        let to_trash = for_the_trash(cx, name, &expected, &journal::refuse_while_any_kept(&cx.home))?;
         if to_trash.removal.before.is_empty() {
             refuse_while_used(cx, name, &to_trash.folders, out)?;
         }
@@ -525,7 +525,7 @@ pub(crate) fn remove_app(
     run_before_removal(cx, name, &record, out);
     let to_trash = if args.trash {
         let ready = || {
-            let to_trash = for_the_trash_alone(cx, name, &record)?;
+            let to_trash = for_the_trash(cx, name, &record, &journal::refuse_while_any_kept(&cx.home))?;
             refuse_while_used(cx, name, &to_trash.folders, out)?;
             Ok(to_trash)
         };

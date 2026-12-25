@@ -111,7 +111,7 @@ impl VendorAppsPort for Vendors {
     fn packages_added(&self, _: &str) -> Vec<String> {
         Vec::new()
     }
-    fn settle_packages(&self) -> Result<(), ActionError> {
+    fn settle_packages(&self, _: &[String]) -> Result<(), ActionError> {
         Ok(())
     }
     fn discard(&self, _: &str) -> Result<VendorAppDiscardResult, ActionError> {

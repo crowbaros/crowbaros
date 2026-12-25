@@ -38,10 +38,17 @@ pub(super) fn settle(cx: &Context, own: &[&str], there: &HashMap<String, String>
     })
 }
 
-pub(crate) fn settle_all(cx: &Context) -> Result<(), ActionError> {
+pub(crate) fn settle_all(cx: &Context, chosen: &[String]) -> Result<(), ActionError> {
     if cx.home.added_packages().map_err(ActionError::io)?.is_empty() {
         return Ok(());
     }
+    let left = cx.home.change_added_packages(|_, added| {
+        for line in added.values_mut() {
+            line.retain(|name| !chosen.contains(name));
+        }
+        Ok(())
+    });
+    left.map_err(ActionError::io)?;
     settle(cx, &[], &installed_versions()?).map_err(ActionError::io)
 }
 
@@ -91,18 +98,21 @@ pub(super) struct Taken {
     _claim: Option<Held>,
 }
 
-pub(super) fn going_with(cx: &Context, app: &str) -> Result<BTreeSet<String>, ActionError> {
+pub(super) fn going_with(
+    cx: &Context,
+    app: &str,
+    others_known: &Result<(), String>,
+) -> Result<BTreeSet<String>, ActionError> {
     let alone = cx.home.apps_alone().map_err(ActionError::io)?;
-    set_of(cx, app, &alone).map(|taken| taken.going)
+    set_of(cx, app, &alone, others_known).map(|taken| taken.going)
 }
 
 pub(super) fn take(cx: &Context, app: &str) -> Result<Taken, ActionError> {
     let alone = cx.home.apps_alone().map_err(ActionError::io)?;
-    let taken = set_of(cx, app, &alone)?;
+    let taken = set_of(cx, app, &alone, &journal::refuse_while_any_kept(&cx.home))?;
     if taken.going.is_empty() {
         return Ok(taken);
     }
-    journal::refuse_while_any_kept(&cx.home).map_err(ActionError::io)?;
     let claim = Claim {
         app: app.to_string(),
         of: For::Removal,
@@ -115,7 +125,7 @@ pub(super) fn take(cx: &Context, app: &str) -> Result<Taken, ActionError> {
     })
 }
 
-fn set_of(cx: &Context, app: &str, alone: &Dir) -> Result<Taken, ActionError> {
+fn set_of(cx: &Context, app: &str, alone: &Dir, others_known: &Result<(), String>) -> Result<Taken, ActionError> {
     let mut added = cx.home.added_packages_in(alone).map_err(ActionError::io)?;
     let own = added.remove(app).unwrap_or_default();
     if own.is_empty() {
@@ -128,9 +138,14 @@ fn set_of(cx: &Context, app: &str, alone: &Dir) -> Result<Taken, ActionError> {
     let its_installs = others.iter().filter(|(name, _)| name == app);
     let needed: BTreeSet<&String> = its_installs.flat_map(|(_, needed)| needed).collect();
     let is_kept = |name: &&String| needed.contains(name) && there.contains(*name);
+    let kept_for_an_install = own.iter().filter(is_kept).cloned().collect();
+    let going = going(own, &there, &base, &others, software::needed_by)?;
+    if !going.is_empty() {
+        others_known.clone().map_err(ActionError::io)?;
+    }
     Ok(Taken {
-        kept_for_an_install: own.iter().filter(is_kept).cloned().collect(),
-        going: going(own, &there, &base, &others, software::needed_by)?,
+        going,
+        kept_for_an_install,
         _claim: None,
     })
 }

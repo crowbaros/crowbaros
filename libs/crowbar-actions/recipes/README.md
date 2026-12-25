@@ -938,9 +938,10 @@ or an update cut short before that step leaves nothing there, so a package the
 person installs later is theirs, and so is one they install while the ask waits.
 Once the act is over, however it ended, only those that are installed stay in it.
 After `software remove`, those that went leave every app's line, so one that the
-person installs again is theirs. A package removed with XBPS itself leaves the
-lines at the next of these acts, and one installed again before that still counts
-as the app's.
+person installs again is theirs. So is one that an app brought and the person then
+installs by name with `software install`: it leaves every app's line too. A package
+removed with XBPS itself leaves the lines at the next of these acts, and one
+installed again before that still counts as the app's.
 
 Removing the app removes the packages in its line, in the same ask as its
 `[[root.remove]]` commands, but for each one that
@@ -957,7 +958,8 @@ the next [update of everything](../README.md#updating-everything), which takes n
 package that is in a line here or claimed as below.
 
 Where any of that cannot be read, or the app's own recipe cannot, no package goes.
-Nor does one while an app that was cut short in an install cannot be put back.
+Nor does one while an app that was cut short in an install cannot be put back. An
+app that is in place, and has only old files that cannot be deleted, holds nothing back.
 A package that was there before the app is in no line, so it stays. `show` gives
 `missing_packages`, what an install adds, `removes_packages`, what a removal takes,
 and `removes_packages_error`, why that is not known.
@@ -972,11 +974,12 @@ hold locked until they are over. An install or update that needs a package which
 a removal takes is refused before it changes anything, and names the app being
 removed. A removal leaves what an install under way needs. When that install is of
 the app being removed, the removal names the packages that stay for it, and if it
-then fails, they leave the app's line. An update under way needs nothing for an app
-that is gone, or whose packages a removal is about to take. It skips that app,
-even when its own yes comes first, and writes no line for one that is gone. The
-kernel lets go of the lock with the process, so a claim whose process has ended
-counts for nothing. The root helper may still be removing packages for a removal
+then fails or is refused, they leave the app's line. Called off or killed, it leaves
+them there, and they count as the app's when it is installed again. An update under
+way needs nothing for an app that is gone, or whose packages a removal is about to
+take. It skips that app, even when its own yes comes first, and writes no line for
+one that is gone. The kernel lets go of the lock with the process, so a claim whose
+process has ended counts for nothing. The root helper may still be removing packages for a removal
 that was cut short. An app installed in that moment is told, once it is in place,
 which of its packages are not installed.
 

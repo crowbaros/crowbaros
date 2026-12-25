@@ -777,10 +777,10 @@ fn an_update_that_waits_keeps_a_package_for_its_app_only_while_that_app_is_insta
 
 #[test]
 fn an_app_removed_while_it_is_being_installed_again_says_its_packages_stay_for_that_install() {
-    for is_allowed in [false, true] {
+    for ends in ["yes", "no", "cancel"] {
         let machine = installed_with_what_it_needs("");
         machine.recipe("needy", "\n[root]\npackages = [\"nss\", \"nspr\", \"more\"]\n");
-        let (child, answer) = ask_for_what_needy_needs(&machine, false);
+        let (mut child, answer) = ask_for_what_needy_needs(&machine, false);
         let out = machine.run(&["vendor-apps", "remove", "needy"]);
         assert!(out.status.success(), "{out:?}");
         let said = String::from_utf8_lossy(&out.stdout).into_owned();
@@ -789,10 +789,14 @@ fn an_app_removed_while_it_is_being_installed_again_says_its_packages_stay_for_t
             "{said}"
         );
         assert!(!app_file(&machine, "needy").exists());
-        if is_allowed {
+        if ends == "yes" {
             is_carried_out(&machine, &answer, &format!("{WITH_BOTH}ii more-1_1 c\n"));
             assert_eq!(finish(&machine, child).outcome, AppOutcome::Done);
             assert_eq!(added(&machine), json!({"needy": ["more", "nspr", "nss"]}));
+        } else if ends == "cancel" {
+            jobs(&machine).cancel(&job(&machine).0.id).unwrap();
+            child.wait().unwrap();
+            assert_eq!(added(&machine), json!({"needy": ["nspr", "nss"]}));
         } else {
             answer.send(a_no()).unwrap();
             assert_eq!(finish(&machine, child).outcome, AppOutcome::Refused);
@@ -885,6 +889,35 @@ fn a_package_the_person_removes_by_name_and_installs_again_stays_when_the_app_go
 }
 
 #[test]
+fn a_package_an_app_brought_stays_when_the_app_goes_once_the_person_installs_it_by_name() {
+    let there = "ERROR: Package \\`nss' already installed.";
+    for as_a_job in [false, true] {
+        let machine = installed_with_what_it_needs("");
+        machine.program("xbps-install", &format!("echo \"{there}\" >&2"));
+        let note = app_file(&machine, ".packages.json");
+        fs::write(&note, r#"{"needy": ["nspr", "nss"], "other": ["nss"]}"#).unwrap();
+        let (_asked, answer) = answers(&machine);
+        let installs = |replies: Vec<RootReply>| {
+            answer.send(replies).unwrap();
+            if as_a_job {
+                let packages = vec!["nss".to_string()];
+                let child = start(&machine, &JobRequest::InstallPackages { packages });
+                finish(&machine, child).outcome == AppOutcome::Done
+            } else {
+                machine.run(&["software", "install", "nss"]).status.success()
+            }
+        };
+        assert!(!installs(a_no()));
+        assert_eq!(added(&machine), json!({"needy": ["nspr", "nss"], "other": ["nss"]}));
+        let result = json!({"action": "install", "packages": ["nss"], "exit_code": 0});
+        assert!(installs(vec![RootReply::Running, RootReply::Ok { result }]));
+        assert_eq!(added(&machine), json!({"needy": ["nspr"]}), "{as_a_job}");
+        let shown = machine.json(&["vendor-apps", "show", "needy", "--json"]);
+        assert_eq!(shown["removes_packages"], json!(["nspr"]), "{as_a_job}");
+    }
+}
+
+#[test]
 fn a_package_the_person_installs_during_the_ask_stays_when_the_app_goes() {
     let machine = needy(false);
     let (child, answer) = ask_for_what_needy_needs(&machine, false);
@@ -925,7 +958,7 @@ const SETTLES: &str = "SOFTWARE_NOTES_TO_SETTLE";
 #[test]
 fn a_process_that_settles() {
     if std::env::var_os(SETTLES).is_some() {
-        VendorAppsPort::settle_packages(&crowbar_vendor_apps::Engine).unwrap();
+        VendorAppsPort::settle_packages(&crowbar_vendor_apps::Engine, &[]).unwrap();
     }
 }
 
@@ -1140,6 +1173,10 @@ fn a_removal_takes_no_package_while_another_app_cannot_be_put_back() {
     );
     cannot_be_put_back(&machine, "second");
 
+    let shown = machine.json(&["vendor-apps", "show", "first", "--json"]);
+    let why = shown["removes_packages_error"].as_str().unwrap();
+    assert!(why.starts_with("second: what its last install changed"), "{why}");
+    assert_eq!(shown["removes_packages"], json!([]));
     answer.send(done()).unwrap();
     let removed = machine.run(&["vendor-apps", "remove", "first"]);
     let said = String::from_utf8_lossy(&removed.stderr);
@@ -1159,6 +1196,37 @@ fn cannot_be_put_back(machine: &Machine, app: &str) {
     fs::create_dir_all(home(machine, ".local/bin/in-the-way")).unwrap();
 }
 
+fn cannot_be_cleaned_up(machine: &Machine, app: &str) -> PathBuf {
+    let record = fs::read(app_file(machine, app).join(".crowbar-install.json")).unwrap();
+    let id = &serde_json::from_slice::<Value>(&record).unwrap()["install_id"];
+    let journal = json!({"id": id, "entries": [{"path": ".local/bin/old", "had": true}]});
+    let file = app_file(machine, &format!(".journal-{app}.json"));
+    fs::write(&file, journal.to_string()).unwrap();
+    fs::create_dir_all(home(machine, ".local/bin/.old.crowbar-install-backup")).unwrap();
+    file
+}
+
+#[test]
+fn an_app_in_place_whose_old_files_cannot_be_deleted_holds_nothing_of_another_app_back() {
+    let machine = installed_with_what_it_needs("\n[remove]\nkeeps = [\".needy\"]\n");
+    fs::create_dir_all(home(&machine, ".needy")).unwrap();
+    machine.install("other");
+    let journal = cannot_be_cleaned_up(&machine, "other");
+    let shown = machine.json(&["vendor-apps", "show", "needy", "--json"]);
+    assert_eq!(shown["removes_packages"], json!(["nspr", "nss"]), "{shown}");
+    assert_eq!(shown["trash_error"], Value::Null);
+    let (_asked, answer) = answers(&machine);
+    answer.send(done()).unwrap();
+    let removed = machine.json(&["vendor-apps", "remove", "needy", "--trash", "--json"]);
+    assert_eq!(removed["removed_packages"], json!(["nspr", "nss"]));
+    assert_eq!(
+        removed["trashed"],
+        json!([home(&machine, ".needy").display().to_string()])
+    );
+    assert_eq!(removed["kept_error"], Value::Null);
+    assert!(journal.exists(), "the next run tries again");
+}
+
 #[test]
 fn a_removal_leaves_what_an_app_that_cannot_be_put_back_may_keep_too() {
     let machine = Machine::new();
@@ -1171,6 +1239,17 @@ fn a_removal_leaves_what_an_app_that_cannot_be_put_back_may_keep_too() {
     fs::write(home(&machine, ".shared/file"), "12345").unwrap();
     cannot_be_put_back(&machine, "second");
 
+    let trash_error = || machine.json(&["vendor-apps", "show", "first", "--json"])["trash_error"].clone();
+    let why = trash_error().to_string();
+    assert!(why.contains("second: what its last install changed"), "{why}");
+    let lock = fs::File::open(app_file(&machine, ".lock")).unwrap();
+    lock.lock().unwrap();
+    assert_eq!(
+        trash_error(),
+        Value::Null,
+        "whoever holds the lock may be installing it"
+    );
+    drop(lock);
     let refused = machine.run(&["vendor-apps", "remove", "first", "--trash"]);
     let said = String::from_utf8_lossy(&refused.stderr);
     assert!(!refused.status.success());
