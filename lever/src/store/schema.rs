@@ -332,6 +332,7 @@ CREATE TABLE threads (
     moved_from_cwd TEXT,
     moved_from_folder BLOB,
     planning_session TEXT,
+    chosen_mode TEXT,
     project_id TEXT REFERENCES projects(id),
     project_choices TEXT,
     project_state TEXT NOT NULL DEFAULT 'pending' CHECK(project_state IN ('pending','opening','matched','chosen','unavailable'))

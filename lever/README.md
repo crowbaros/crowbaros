@@ -407,7 +407,8 @@ Harness instances are never passed on Lever's command line.
   write there begins. That neither widens a thread nor makes the person
   choose again. If the default becomes stricter, a delegate stops before its
   brief is sent, and any other thread goes on with the stricter access or,
-  where the two can't be compared, asks the person to choose. An access that
+  where the two can't be compared, asks the person to choose. A mode the
+  person then picks in that thread holds from its next message. An access that
   Codex's requirements rule out is never used.
 - **Terminal sessions.** Enabled instances list top-level Codex CLI sessions
   for the current account. Opening one reads its history without loading it

@@ -152,7 +152,7 @@ impl Store {
             .map_err(|e| format!("could not settle the draft send: {e}"))
     }
 
-    fn choose_turn_mode(&self, thread: &str, mode: &str) -> Result<(), String> {
+    fn choose_turn_mode(&self, thread: &str, mode: &str, from_person: bool) -> Result<(), String> {
         self.conn
             .execute(
                 "UPDATE threads SET mode=?1, pending_mode_tightened=0,
@@ -160,7 +160,11 @@ impl Store {
                 params![mode, thread],
             )
             .map_err(|e| format!("could not set thread mode: {e}"))?;
-        self.forget_side_choice(thread)
+        if from_person {
+            self.keep_chosen_mode(thread)
+        } else {
+            self.forget_side_choice(thread)
+        }
     }
 
     /// Begins a turn with the person's message, in a new thread when
@@ -185,7 +189,7 @@ impl Store {
             self.create_thread(thread_id, &thread, now)?;
         }
         if let Some(mode) = mode {
-            self.choose_turn_mode(thread_id, mode)?;
+            self.choose_turn_mode(thread_id, mode, true)?;
         }
         let turn = self.create_turn(thread_id, message, context, None, now)?;
         self.person_wrote(thread_id, turn, None)?;
@@ -221,7 +225,7 @@ impl Store {
                 .map_err(|error| error.message().to_owned())?;
         }
         if let Some(mode) = mode {
-            self.choose_turn_mode(thread_id, mode)?;
+            self.choose_turn_mode(thread_id, mode, attachments.from_person)?;
         }
         let turn = self.create_turn(thread_id, message, None, attachments.origin.cloned(), now)?;
         if attachments.from_person {

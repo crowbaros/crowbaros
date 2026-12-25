@@ -1464,6 +1464,10 @@ impl<'a> Recorded<'a> {
         )
     }
 
+    pub(super) fn person_chose(&self, thread: &str, mode: &str) -> Result<bool, String> {
+        self.store.person_chose(thread, mode)
+    }
+
     pub(super) fn fork_source(&self, thread: &str) -> Result<Option<String>, String> {
         self.store.fork_source(thread)
     }
@@ -2021,8 +2025,8 @@ impl<'a> Recorder<'a> {
         }
     }
 
-    pub(super) fn forget_side_choice(&mut self, side: &str) -> Result<(), String> {
-        self.store.forget_side_choice(side)
+    pub(super) fn keep_chosen_mode(&mut self, thread: &str) -> Result<(), String> {
+        self.store.keep_chosen_mode(thread)
     }
 
     pub(super) fn set_planning(&mut self, thread: &str, session: Option<&str>) -> Result<(), String> {

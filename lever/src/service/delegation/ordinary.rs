@@ -90,6 +90,9 @@ impl Service {
         mode: &str,
     ) -> Result<Option<String>, RequestOutcome> {
         let record = self.recorded();
+        if record.person_chose(thread, mode).map_err(storage)? {
+            return Ok(None);
+        }
         let source = match record.held_link(thread).map_err(storage)? {
             Some(link) => Some(link.parent),
             None => record.fork_source(thread).map_err(storage)?,

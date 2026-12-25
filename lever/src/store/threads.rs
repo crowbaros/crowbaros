@@ -2593,6 +2593,13 @@ impl Store {
         Ok(())
     }
 
+    pub(crate) fn choose_thread_mode(&self, thread_id: &str, mode: &str, now: i64) -> Result<(), String> {
+        self.all_or_none("save the chosen mode", || {
+            self.set_thread_mode(thread_id, mode, now)?;
+            self.keep_chosen_mode(thread_id)
+        })
+    }
+
     pub(crate) fn set_mode_before_move(&self, thread_id: &str, mode: &str, now: i64) -> Result<(), String> {
         self.conn
             .execute(

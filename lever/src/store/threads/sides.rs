@@ -184,6 +184,25 @@ impl Store {
         })
     }
 
+    pub(crate) fn keep_chosen_mode(&self, thread: &str) -> Result<(), String> {
+        self.conn
+            .execute("UPDATE threads SET chosen_mode=mode WHERE id=?1", [thread])
+            .map_err(failed)?;
+        self.forget_side_choice(thread)
+    }
+
+    pub(crate) fn person_chose(&self, thread: &str, mode: &str) -> Result<bool, String> {
+        self.conn
+            .query_row(
+                "SELECT chosen_mode IS ?2 FROM threads WHERE id=?1",
+                [thread, mode],
+                |r| r.get(0),
+            )
+            .optional()
+            .map(Option::unwrap_or_default)
+            .map_err(failed)
+    }
+
     /// Forgets the wider mode a thread would return to, since the person chose
     /// the one it has.
     pub(crate) fn forget_side_choice(&self, child: &str) -> Result<(), String> {
@@ -260,7 +279,7 @@ impl Store {
             }
             self.conn
                 .execute(
-                    "UPDATE threads SET mode=?1,harness_session_id=NULL,session_continuation_key=NULL,access_config=NULL,
+                    "UPDATE threads SET mode=?1,chosen_mode=?1,harness_session_id=NULL,session_continuation_key=NULL,access_config=NULL,
                          access_session_id=NULL,needs_handoff=1,handoff_kind=?2,updated_at=?3 WHERE id=?4",
                     params![mode, HandoffKind::Side.as_str(), now, child],
                 )

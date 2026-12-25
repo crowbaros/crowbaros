@@ -2341,7 +2341,7 @@ impl Service {
             Err(err) => return error_outcome(ErrorCode::StorageError, &err),
         }
         if meta.has_pending_move() {
-            if let Err(err) = self.store.set_thread_mode(thread_id, mode, unix_now()) {
+            if let Err(err) = self.store.choose_thread_mode(thread_id, mode, unix_now()) {
                 store_failed(log, &err);
                 return error_outcome(ErrorCode::StorageError, &err);
             }
@@ -2448,12 +2448,9 @@ impl Service {
     }
 
     fn save_mode(&mut self, thread_id: &str, mode: &str, log: &mut Log) -> RequestOutcome {
-        if let Err(err) = self.store.set_thread_mode(thread_id, mode, unix_now()) {
+        if let Err(err) = self.store.choose_thread_mode(thread_id, mode, unix_now()) {
             store_failed(log, &err);
             return error_outcome(ErrorCode::StorageError, &err);
-        }
-        if let Err(err) = self.record().forget_side_choice(thread_id) {
-            store_failed(log, &err);
         }
         mode_set(thread_id, mode)
     }

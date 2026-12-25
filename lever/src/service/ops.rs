@@ -3139,6 +3139,7 @@ impl Service {
                     }
                     None => (meta, None),
                 };
+                self.keep_named_mode(tid, &wanted, log);
                 let mut outcome = self.queue_message(
                     client,
                     PendingTurnInput {

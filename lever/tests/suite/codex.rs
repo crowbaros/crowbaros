@@ -2310,7 +2310,7 @@ fn start_with_manager(dir: &Path, socket: &Path, mut instances: Vec<Value>) -> R
             "--settings".into(),
             file.display().to_string(),
             "--cgroup-dir".into(),
-            dir.join("no-cgroups").display().to_string(),
+            dir.join("groups").display().to_string(),
             "--fulcrum-wayland-socket".into(),
             socket.display().to_string(),
         ],

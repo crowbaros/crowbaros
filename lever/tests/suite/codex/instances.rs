@@ -79,6 +79,30 @@ impl Pair {
         self.ends_well(thread, sent["turn"].as_u64().unwrap(), mode);
     }
 
+    fn picks(&mut self, thread: &str, mode: &str) {
+        let picked = call(&mut self.peer, json!({"op":"set-mode","thread":thread,"mode":mode}));
+        assert_eq!(picked["reply"], "mode-set", "{picked}");
+        assert_eq!(resume(&mut self.peer, thread)["mode"], mode);
+    }
+
+    fn fork(&mut self, key: &str) -> String {
+        let fork = json!({"op":"fork-thread","thread":self.parent,"key":key,"point":{"turn":1,"message":"reply"}});
+        let fork = call(&mut self.peer, fork);
+        assert_eq!(fork["reply"], "forked", "{fork}");
+        fork["thread"].as_str().unwrap().to_owned()
+    }
+
+    fn side(&mut self, key: &str) -> String {
+        let side = call(
+            &mut handshake(&self.lever.surface),
+            json!({"op":"ask-side","draft_key":key.repeat(32),"text":"What is left?","source":{
+                "thread":self.parent,"instance":"giver","cwd":self.folder,"project":null,
+                "model":"fixture","effort":"high"}}),
+        );
+        assert_eq!(side["reply"], "sent", "{side}");
+        side["thread"].as_str().unwrap().to_owned()
+    }
+
     fn target(&mut self) -> Value {
         let query = json!({"op":"delegate-targets","thread":self.parent,"instance":"taker"});
         call(&mut self.peer, query)["targets"][0].clone()
@@ -142,6 +166,11 @@ fn stub(dir: &Path, id: &str, flags: &[(&str, Value)]) -> Value {
         std::fs::write(home.join(flag), value.to_string()).unwrap();
     }
     codex_instance(id, id, &home)
+}
+
+fn sessions_open(home: &Path, open: bool) {
+    let broken = if open { "" } else { "thread/start\nthread/fork" };
+    std::fs::write(home.join("broken"), broken).unwrap();
 }
 
 fn never_asks() -> (&'static str, Value) {
@@ -267,17 +296,14 @@ fn a_fork_keeps_a_mode_codex_no_longer_lists_as_its_source_does() {
     let taker = stub(&dir.0, "taker", &[]);
     let mode = "workspace-write+never";
     let mut pair = pair(&dir.0, "fixture", giver, taker, mode);
-    let source = pair.parent.clone();
     let configure = |sandbox: &str| {
         let config = json!({"sandbox_mode":sandbox,"approval_policy":"never"});
         std::fs::write(dir.0.join("giver/configured"), config.to_string()).unwrap();
     };
     for (sandbox, kept) in [("danger-full-access", mode), ("read-only", "read-only+never")] {
-        let fork = json!({"op":"fork-thread","thread":source,"key":sandbox,"point":{"turn":1,"message":"reply"}});
-        let fork = call(&mut pair.peer, fork);
-        assert_eq!(fork["reply"], "forked", "{fork}");
+        let fork = pair.fork(sandbox);
         configure(sandbox);
-        pair.goes_on(fork["thread"].as_str().unwrap(), kept);
+        pair.goes_on(&fork, kept);
     }
 }
 
@@ -290,28 +316,53 @@ fn a_child_or_side_whose_session_never_opened_takes_the_next_message_in_the_mode
     let mut pair = pair(&dir.0, "fixture", giver, taker, mode);
     let wider = json!({"sandbox_mode":"danger-full-access","approval_policy":"never"});
     std::fs::write(dir.0.join("giver/configured"), wider.to_string()).unwrap();
-    let broken = |home: &str, broken: bool| {
-        let methods = if broken { "thread/start\nthread/fork" } else { "" };
-        std::fs::write(dir.0.join(home).join("broken"), methods).unwrap();
-    };
-    broken("giver", true);
-    broken("taker", true);
+    sessions_open(&dir.0.join("giver"), false);
+    sessions_open(&dir.0.join("taker"), false);
     let receipt = pair.give("one", &json!({"access":"parent"}));
     let child = receipt["tasks"][0]["child"].as_str().unwrap().to_owned();
-    let mut drawer = handshake(&pair.lever.surface);
-    let side = call(
-        &mut drawer,
-        json!({"op":"ask-side","draft_key":"0".repeat(32),"text":"What is left?","source":{
-            "thread":pair.parent,"instance":"giver","cwd":pair.folder,"project":null,
-            "model":"fixture","effort":"high"}}),
-    );
-    assert_eq!(side["reply"], "sent", "{side}");
-    let side = side["thread"].as_str().unwrap().to_owned();
+    let side = pair.side("0");
     for (thread, home) in [(child, "taker"), (side, "giver")] {
         let record = pair.ends(&thread, 1);
         assert_eq!(record["turns"][0]["state"], "failed", "{record}");
-        broken(home, false);
+        sessions_open(&dir.0.join(home), true);
         pair.goes_on(&thread, mode);
+    }
+}
+
+#[test]
+fn a_mode_the_person_picks_in_a_fork_side_or_child_runs_though_codex_now_starts_stricter() {
+    let dir = TempDir::new();
+    let full = json!({"sandbox_mode":"danger-full-access","approval_policy":"never"});
+    let giver = stub(&dir.0, "giver", &[("configured", full)]);
+    let taker = stub(&dir.0, "taker", &[]);
+    let mode = "unrestricted";
+    let mut pair = pair(&dir.0, "fixture", giver, taker, mode);
+    let home = dir.0.join("giver");
+    let child = |pair: &mut Pair, key: &str| {
+        let receipt = pair.give(key, &json!({"instance":"giver","access":"parent"}));
+        assert_eq!(receipt["reply"], "delegated", "{receipt}");
+        receipt["tasks"][0]["child"].as_str().unwrap().to_owned()
+    };
+    let opened = [pair.fork("opened"), pair.side("0"), child(&mut pair, "opened")];
+    pair.goes_on(&opened[0], mode);
+    for thread in &opened[1..] {
+        pair.ends_well(thread, 1, mode);
+    }
+    sessions_open(&home, false);
+    let unopened = [pair.fork("unopened"), pair.side("1"), child(&mut pair, "unopened")];
+    for thread in &unopened[1..] {
+        let record = pair.ends(thread, 1);
+        assert_eq!(record["turns"][0]["state"], "failed", "{record}");
+    }
+    sessions_open(&home, true);
+    std::fs::write(home.join("configured"), json!({"sandbox_mode":"read-only"}).to_string()).unwrap();
+    for thread in &opened {
+        pair.goes_on(thread, "read-only");
+    }
+    for thread in opened.iter().chain(&unopened) {
+        pair.picks(thread, mode);
+        pair.goes_on(thread, mode);
+        pair.goes_on(thread, mode);
     }
 }
 
