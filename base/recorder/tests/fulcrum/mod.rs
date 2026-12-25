@@ -50,6 +50,7 @@ const GLOBALS: [(&str, u32); 9] = [
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Do {
     Lock,
+    Unlock,
     CloseWindow,
     /// Another window comes and goes.
     PassingWindow,
@@ -122,7 +123,7 @@ pub(crate) struct Fulcrum {
 }
 
 impl Fulcrum {
-    pub(crate) fn start(folder: &Path, scene: Scene) -> Self {
+    pub(crate) fn start(folder: &Path, mut scene: Scene) -> Self {
         let socket = folder.join("fulcrum");
         let listener = UnixListener::bind(&socket).unwrap();
         let (orders, told) = channel();
@@ -146,6 +147,7 @@ impl Fulcrum {
                 if client.serve(&told).is_none() {
                     return;
                 }
+                scene.locked = client.scene.locked;
             }
         });
         Self {
@@ -271,13 +273,21 @@ impl Client {
         seen.heard_to_the_end |= heard;
     }
 
+    fn set_locked(&mut self, locked: bool) {
+        self.scene.locked = locked;
+        if self.lock != 0 {
+            let state = u32::from(locked);
+            self.send(self.lock, recorder::Event::LockState { state });
+        }
+    }
+
     fn obey(&mut self, order: Do) {
         match order {
             Do::Lock => {
-                let state = recorder::lock_state::LOCKED;
-                self.send(self.lock, recorder::Event::LockState { state });
+                self.set_locked(true);
                 self.stop();
             }
+            Do::Unlock => self.set_locked(false),
             Do::CloseWindow => {
                 self.stop();
                 self.send(WINDOW_HANDLE, handle::Event::Closed);
@@ -310,7 +320,9 @@ impl Client {
 
     fn stop(&mut self) {
         self.fail(frame::failure_reason::STOPPED);
-        self.send(self.session, session::Event::Stopped);
+        if self.session != 0 {
+            self.send(self.session, session::Event::Stopped);
+        }
     }
 
     fn fail(&mut self, reason: u32) {

@@ -3623,7 +3623,7 @@ fn a_threads_recording_opens_from_its_turn_and_its_sound_can_be_taken_back(cx: &
                 super::click_drawer_control(&view, win, "viewer-inspect:rec");
             }
             win.run_until_parked();
-            let request = given.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+            let request = given.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
             assert_eq!(
                 request,
                 json!({"op": "inspect_viewer", "presentation": {"open": {"paths": [path], "page": null, "at": null}}}),

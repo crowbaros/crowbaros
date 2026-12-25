@@ -697,6 +697,7 @@ fn whether_a_restricted_session_can_delegate_stays_with_the_child() {
     let mut request = tree.request("top", 1, &TaskReport::Each);
     request.assignments[0].continue_child = Some("a".into());
     let plan = crate::store::DelegatePlan::Limited {
+        why: None,
         access: DelegateAccess::Commands,
         child: "a".into(),
         name: "Example".into(),

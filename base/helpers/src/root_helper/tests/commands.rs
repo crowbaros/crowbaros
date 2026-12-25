@@ -1,6 +1,7 @@
 use super::super::acts::{PowerAct, ResolvedAct, SERVICE_ACT_DEADLINE, ServiceAct, SnapshotAct, SoftwareAct};
 use super::super::exec::{StderrScanner, Utf8ChunkDecoder, failure_detail, run_root_act, run_root_act_within};
 use crowbar_ipc::root_helper::{ActRow, MAX_COMMAND_ARGS, RootAct, RootErrorCode};
+use std::cell::RefCell;
 use std::time::{Duration, Instant};
 
 #[test]
@@ -129,6 +130,14 @@ fn a_root_command_runs_in_its_directory_with_a_plain_environment_and_fails_on_it
     assert!(message.contains("timeout: down: /var/service/x"), "{message}");
 }
 
+fn is_gone(pid: u32) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat")).map_or(true, |stat| {
+        stat.rsplit(')')
+            .next()
+            .is_some_and(|rest| rest.trim_start().starts_with('Z'))
+    })
+}
+
 /// A service act whose `sv` hangs, as on a service's own `check` program
 /// that never returns, is ended with its process group, so the act lock is
 /// never held for good (#587).
@@ -152,34 +161,32 @@ fn an_act_past_its_deadline_is_ended_with_its_process_group() {
     let pidfile = dir.join("child.pid");
     let hung = ResolvedAct::Command {
         program: "/bin/sh".into(),
-        args: vec!["-c".into(), format!("sleep 30 & echo $! > {}; wait", pidfile.display())],
+        args: vec!["-c".into(), format!("sleep 60 & echo $! > {}; wait", pidfile.display())],
         cwd: "/".into(),
     };
     assert!(hung.leads_own_group());
-    let started = Instant::now();
-    let (code, message) =
-        run_root_act_within(&hung, &|| false, &mut |_, _| {}, Some(Duration::from_millis(300))).unwrap_err();
-    assert_eq!(code, RootErrorCode::IoError);
-    assert!(message.contains("did not finish within"), "{message}");
-    // Coarse upper bound only to show early abort; the pidfile check below proves group termination.
-    assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
-    let child: u32 = std::fs::read_to_string(&pidfile)
-        .expect("the shell wrote its background child's pid before the deadline")
-        .trim()
-        .parse()
-        .expect("a pid");
-    let gone = |pid: u32| {
-        std::fs::read_to_string(format!("/proc/{pid}/stat")).map_or(true, |stat| {
-            stat.rsplit(')')
-                .next()
-                .is_some_and(|rest| rest.trim_start().starts_with('Z'))
-        })
-    };
-    let deadline = Instant::now() + Duration::from_secs(2);
-    while !gone(child) && Instant::now() < deadline {
+    let mut child = None;
+    for deadline in [
+        Duration::from_millis(300),
+        Duration::from_secs(3),
+        Duration::from_secs(15),
+    ] {
+        let (code, message) = run_root_act_within(&hung, &|| false, &mut |_, _| {}, Some(deadline)).unwrap_err();
+        assert_eq!(code, RootErrorCode::IoError);
+        assert!(message.contains("did not finish within"), "{message}");
+        child = std::fs::read_to_string(&pidfile)
+            .ok()
+            .and_then(|pid| pid.trim().parse::<u32>().ok());
+        if child.is_some() {
+            break;
+        }
+    }
+    let child = child.expect("the shell wrote its background child's pid before the deadline");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !is_gone(child) && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(20));
     }
-    assert!(gone(child), "the background child {child} outlived the deadline");
+    assert!(is_gone(child), "the background child {child} outlived the deadline");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -258,22 +265,24 @@ fn a_command_that_leaves_a_child_holding_its_output_still_ends() {
 
 #[test]
 fn a_stop_ends_an_explicit_command_and_all_it_began() {
-    let marker = std::env::temp_dir().join(format!("cb-rh-stop-{}", std::process::id()));
-    let _ = std::fs::remove_file(&marker);
     let act = ResolvedAct::Command {
         program: "/bin/sh".into(),
-        args: vec!["-c".into(), format!("(sleep 2; touch {}) & sleep 30", marker.display())],
+        args: vec!["-c".into(), "sleep 60 & echo $!; wait".into()],
         cwd: "/".into(),
     };
-    let started = Instant::now();
-    let gone_after = started + Duration::from_millis(300);
-    let result = run_root_act(&act, &|| Instant::now() >= gone_after, &mut |_, _| {});
+    let out = RefCell::new(String::new());
+    let result = run_root_act(&act, &|| out.borrow().contains('\n'), &mut |_, text| {
+        out.borrow_mut().push_str(text);
+    });
     let (code, message) = result.unwrap_err();
     assert_eq!(code, RootErrorCode::Unavailable);
     assert!(message.contains("ended"), "{message}");
-    assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
-    std::thread::sleep(Duration::from_millis(2500));
-    assert!(!marker.exists(), "a child the command began went on after the Stop");
+    let child: u32 = out.borrow().trim().parse().expect("the child's pid");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !is_gone(child) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(is_gone(child), "a child the command began went on after the Stop");
 }
 
 #[test]

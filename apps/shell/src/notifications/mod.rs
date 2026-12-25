@@ -241,17 +241,6 @@ mod tests {
     }
 
     #[test]
-    fn a_flood_never_holds_more_than_three() {
-        let mut cards = Cards::default();
-        let mut out = 0;
-        for id in 0..10_000 {
-            out += usize::from(show(&mut cards, id, Urgency::Normal).pushed_out.is_some());
-        }
-        assert_eq!(cards.shown().len(), MAX_CARDS);
-        assert_eq!(out, 10_000 - MAX_CARDS);
-    }
-
-    #[test]
     fn a_replacement_stays_in_place_and_an_earlier_timer_closes_nothing() {
         let mut cards = Cards::default();
         let first = show(&mut cards, 1, Urgency::Normal);

@@ -25,9 +25,9 @@ use crate::store::{
     CommitThreadMove, CopyLaunch, DelegateGroup, DelegatePlan, DelegateThread, DiscussionPage, DiscussionScope,
     DiscussionSeat, GroupStop, LeftAct, NewNotice, NewQueuedTurn, NewRequest, NewTaskMessage, NewThread, NewThreadMove,
     NewVideo, PendingMoveUpdate, PlacesTaken, PostResult, PriorMessage, ProjectStop, QueuedRecord, RequestRecord, Said,
-    SameSessionTarget, SideLink, Speaker, Store, SubagentActPatch, SubagentPatch, SubagentRecord, TaskEnding,
-    TaskEvidence, TaskResult, TaskResultPage, TaskReturn, TaskStop, ThreadMeta, ThreadMoveRecord, ThreadRecord,
-    ThreadSummary, TitleBy, TurnRecord, UntoldTask, VideoSource, ViewedFiles, WaitRecord,
+    SameSessionTarget, SavedAccess, SideLink, Speaker, Store, SubagentActPatch, SubagentPatch, SubagentRecord,
+    TaskEnding, TaskEvidence, TaskResult, TaskResultPage, TaskReturn, TaskStop, ThreadMeta, ThreadMoveRecord,
+    ThreadRecord, ThreadSummary, TitleBy, TurnRecord, UntoldTask, VideoSource, ViewedFiles, WaitRecord,
 };
 use crowbar_protocol::lever::{ActState, Assignment, ErrorCode, RECORDING_ACT, TOOL_GENERATE_IMAGE};
 use crowbar_protocol::lever::{
@@ -563,6 +563,10 @@ impl<'a> Recorded<'a> {
 
     pub(super) fn access_config(&self, thread_id: &str) -> Result<Option<(String, String)>, String> {
         self.store.access_config(thread_id)
+    }
+
+    pub(super) fn saved_access(&self, thread: &str) -> Result<SavedAccess, String> {
+        self.store.saved_access(thread)
     }
 
     pub(super) fn source_access(&self, thread: &str, cwd: &str) -> Result<bool, String> {
@@ -1909,8 +1913,9 @@ impl<'a> Recorder<'a> {
         &self,
         target: &crate::store::ChangeTarget,
         result: &crate::project::history::Comparison,
+        compared_at: i64,
     ) -> Result<crowbar_protocol::lever::ChangeSummary, ProjectError> {
-        self.store.save_changes(target, result)
+        self.store.save_changes(target, result, compared_at)
     }
 
     pub(super) fn retry_stop(&mut self, stop: PendingStop) {
@@ -2112,8 +2117,8 @@ impl<'a> Recorder<'a> {
         }
     }
 
-    pub(super) fn forget_side_choice(&mut self, side: &str) -> Result<(), String> {
-        self.store.forget_side_choice(side)
+    pub(super) fn mode_named(&mut self, thread: &str) -> Result<(), String> {
+        self.store.mode_named(thread)
     }
 
     pub(super) fn set_planning(&mut self, thread: &str, session: Option<&str>) -> Result<(), String> {
@@ -2407,6 +2412,12 @@ impl<'a> Recorder<'a> {
 
     pub(super) fn turn_failure(&mut self, thread_id: &str, turn: u64, failure: &TurnFailure, log: &mut Log) {
         if let Err(err) = self.store.set_turn_failure(thread_id, turn, failure) {
+            self.lost_part(thread_id, turn, &err, log);
+        }
+    }
+
+    pub(super) fn error_is_ours(&mut self, thread_id: &str, turn: u64, log: &mut Log) {
+        if let Err(err) = self.store.mark_error_ours(thread_id, turn) {
             self.lost_part(thread_id, turn, &err, log);
         }
     }

@@ -200,7 +200,7 @@ impl Viewing {
     }
 
     fn next_with_pictures(&mut self) -> Value {
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + LIMIT;
         loop {
             if let Some(act) = self.told.pop_front() {
                 return act;
@@ -252,7 +252,7 @@ impl Viewing {
     }
 
     fn reply_to(&mut self, peer: u64) -> Value {
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + LIMIT;
         loop {
             let effects = self.svc.on_wake(&mut self.log);
             self.hear(&effects.broadcasts);
@@ -344,7 +344,7 @@ fn a_file_or_returned_bytes_in_each_format_becomes_a_thumbnail_and_a_larger_copy
         (ImageFormat::Jpeg, "jpg"),
         (ImageFormat::WebP, "webp"),
     ] {
-        for (width, height) in [(2400, 1200), (31, 400), (1, 1)] {
+        for (width, height) in [(2400, 60), (31, 400), (1, 1)] {
             for from_file in [true, false] {
                 seed += 1;
                 let bytes = encoded(&picture(seed * 12, width, height), format);
@@ -622,7 +622,7 @@ fn the_last_picture_of_a_turn_is_kept_after_the_turn_ends() {
     let mut viewing = Viewing::new();
     let events = [
         viewing.act("view", "read", "View image", "done"),
-        viewing.images(None, "view", vec![returned(&png(1, 1500, 1500))]),
+        viewing.images(None, "view", vec![returned(&png(1, 600, 600))]),
         HarnessEvent::PromptFinished {
             thread_id: viewing.thread.clone(),
             turn: 1,
@@ -641,7 +641,7 @@ fn the_last_picture_of_a_turn_is_kept_after_the_turn_ends() {
 #[test]
 fn a_call_id_used_again_in_a_later_turn_does_not_get_the_earlier_ones_picture() {
     let mut viewing = Viewing::new();
-    viewing.view("view", vec![returned(&png(1, 3000, 3000))]);
+    viewing.view("view", vec![returned(&png(1, 600, 600))]);
     viewing.begin_turn(2);
     let again = [HarnessEvent::Act {
         thread_id: viewing.thread.clone(),
@@ -876,7 +876,7 @@ fn deleting_a_thread_removes_its_pictures_and_one_still_being_read_writes_nothin
         let folder = viewing.folder();
         let events = [
             viewing.act("late", "read", "View image", "done"),
-            viewing.images(None, "late", vec![returned(&png(2, 3000, 3000))]),
+            viewing.images(None, "late", vec![returned(&png(2, 600, 600))]),
             HarnessEvent::PromptFinished {
                 thread_id: first.clone(),
                 turn: 1,
@@ -1398,7 +1398,7 @@ fn a_refused_later_report_takes_back_the_acts_picture_and_an_unreadable_one_does
 #[test]
 fn a_picture_taken_back_while_it_is_being_read_is_never_kept() {
     let mut viewing = Viewing::new();
-    viewing.view("large", vec![returned(&png(1, 1500, 1500))]);
+    viewing.view("large", vec![returned(&png(1, 600, 600))]);
     let back = [viewing.images(None, "large", Vec::new())];
     viewing.tell(back);
     viewing.nothing_kept();

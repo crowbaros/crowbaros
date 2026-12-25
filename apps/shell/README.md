@@ -1451,7 +1451,11 @@ exercise the choices and verify which prompts reach the harness.
   optional `Draft` / `May be stale` indicators, and elapsed time or completion time.
   In a narrow drawer the access shows as its icon alone, and beside **Waiting for
   you** it can give way entirely. The row’s spoken name
-  gives it in a sentence, such as **Has its parent’s access: Ask first.**
+  gives it in a sentence, such as **Has its parent’s access: Ask first.** It
+  says that only while the two are the same. A child with another mode than
+  its parent has now is named by its own, such as **Access: Ask first.** When a
+  child got less than its parent, or less than was chosen for its target, a
+  line below gives the reason.
   A failure, interruption or refusal can add a reason and next step
   within the same keyboard target. So can the files that changed while a
   thread with its parent’s access worked. **Changed worker/store.rs and 2 other
@@ -1497,8 +1501,7 @@ exercise the choices and verify which prompts reach the harness.
   partial progress to the parent without repeating work. If the parent
   already claimed the report, open the indicated turn to see how far it got.
 - The child shows the Agent’s brief, the Model, effort, access and
-  a separate conversation. The access is the mode of a thread with its
-  parent’s access, or a limit such as **Read-only commands**. Type a follow-up or answer a question there.
+  a separate conversation. The access is the thread’s mode, or a limit such as **Read-only commands**. Type a follow-up or answer a question there.
   It can reference paths. Its assignment fixes the Model and access.
   Attachments, Shares and permission changes stay with the parent.
   **Back** (`review-back`) returns to the parent. At 760 pixels wide the
@@ -2723,8 +2726,22 @@ or scroll over the strip to try a choice. The arrows at either end
 appear when there are more choices. **Keep** appears when the desktop
 has shown the preview. A check mark follows the selection.
 
-Open **•••** for favorites, recent choices and **Create theme…**. Use the arrow keys in the menu. Escape dismisses
-the menu first and a second Escape leaves the switcher.
+Choose **All**, **Dark** or **Light** beside the search field to see
+themes in one tone. Open **•••** for favorites, recent choices and
+**Create theme…**. Use the arrow keys in the menu. Escape dismisses the
+menu first and a second Escape leaves the switcher.
+
+The tone combines with **Favorites** and **Recent**, and the search looks
+inside both. For example, press Ctrl+2 and then Ctrl+T for your dark
+favorites. The first tab says **Favorites** or **Recent** while one is on.
+The switcher keeps the filter until you close it, even if the desktop
+changes meanwhile, and opens on **All** again. When only the filter hides
+what you typed, press Enter for **Search all themes**, which drops the
+filter and keeps the words.
+
+With large text on a narrow desktop the tone moves into **•••**, and the
+first tab names the whole filter, such as **Dark favorites**. It also moves on
+a small desktop, where the line at the bottom names it.
 
 On a small desktop, the arrows frame one choice. Use the picture button
 beside search for **Wallpapers** and **‹ Themes** to return. On the
@@ -2744,8 +2761,9 @@ could not preview, even when you return to **Themes**.
 | --- | --- |
 | Left or Right, Home or End | Try a choice in the current row |
 | Down or Up | Switch between **Themes** and **Wallpapers** |
-| Type or Ctrl+F | Search by name or catalog ID. Enter tries the result |
-| Ctrl+1, Ctrl+2, Ctrl+3 | Show all themes, favorites or recent choices |
+| Type or Ctrl+F | Search by name or catalog ID. Enter tries the result, or widens a search that found nothing |
+| Ctrl+1, Ctrl+2, Ctrl+3 | Show all themes, favorites or recent choices in the chosen tone |
+| Ctrl+T | Change the tone from All to Dark to Light |
 | Ctrl+D | Add or remove a favorite |
 | Ctrl+L | Clear the search and filters |
 | Enter on a displayed preview or **Keep** | Save that preview once |
@@ -2753,19 +2771,22 @@ could not preview, even when you return to **Themes**.
 | Escape or a click outside | Drop the preview and return to your work |
 
 The outer ring marks keyboard focus. Tab and Shift+Tab move it without
-trying a choice. Immediately after opening, Shift+Tab goes to **Create
-theme…**. While typing, Left and Right edit the search. Press Down to
+trying a choice. They stop once at **All**, **Dark** or **Light**, on the
+chosen one. Left and Right change the tone there, and Enter goes on to the
+themes. Immediately after opening,
+Shift+Tab goes to **Create theme…**. While typing, Left and Right edit the search. Press Down to
 return to the themes. **Wallpapers** shows the design name in place of
 the search field. Press Ctrl+F to return to the same search. An empty
-result keeps the preview in place. Choose **Show all themes** to clear
-both the query and the filter.
-**Create theme…** opens Theme Studio. For example, try **Ember**, then
+result keeps the preview in place. Press Enter or choose **Show all
+themes** to clear both the query and the filter. **Clear search** in the field clears only
+the words. **Create theme…** opens Theme Studio. For example, try **Ember**, then
 press Down and Right to browse its five studies. Each card shows its own
 colors in the saved desktop style and density.
 
 **Edited** marks the applied theme when its colors, name or tone changed
 after you applied it. Press Enter to preview the new version, then
-**Keep** it.
+**Keep** it. If the applied theme is no longer in the library, **Customize**
+waits until you preview another one.
 
 [**Contrast adjusted**](docs/assets/contrast-adjusted.webp) identifies
 a design that needs more legible ink. On a narrow desktop, look for

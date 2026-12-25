@@ -29,6 +29,8 @@ pub(super) struct FulcrumLink {
     generation: u64,
     idle_windows: IdleWindows,
     closings: Closings,
+    #[cfg(any(test, feature = "test-support"))]
+    patience: Duration,
 }
 
 impl FulcrumLink {
@@ -45,7 +47,24 @@ impl FulcrumLink {
             generation,
             idle_windows: IdleWindows::default(),
             closings: Closings::default(),
+            #[cfg(any(test, feature = "test-support"))]
+            patience: Duration::ZERO,
         }
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) fn set_patience(&mut self, patience: Duration) {
+        self.patience = patience;
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    fn limit(&self, timeout: Duration) -> Duration {
+        timeout.max(self.patience)
+    }
+
+    #[cfg(not(any(test, feature = "test-support")))]
+    fn limit(&self, timeout: Duration) -> Duration {
+        timeout
     }
 
     pub(super) fn is_configured(&self) -> bool {
@@ -96,9 +115,8 @@ impl FulcrumLink {
         target: &str,
         alias: Option<String>,
     ) -> Option<crate::wayland::AllowanceCheck> {
-        self.manager
-            .as_mut()?
-            .check_allowances(caller, target, alias, fulcrum::SNAPSHOT_TIMEOUT)
+        let timeout = self.limit(fulcrum::SNAPSHOT_TIMEOUT);
+        self.manager.as_mut()?.check_allowances(caller, target, alias, timeout)
     }
 
     pub(super) fn allowance_wait(&self, check: &crate::wayland::AllowanceCheck) -> Duration {
@@ -118,10 +136,12 @@ impl FulcrumLink {
     }
 
     pub(super) fn fetch_snapshot(&mut self, timeout: Duration) -> Option<DesktopContext> {
+        let timeout = self.limit(timeout);
         self.manager.as_mut().and_then(|mgr| mgr.fetch_snapshot(timeout))
     }
 
     pub(super) fn reconnect_if_needed(&mut self, timeout: Duration, interval: Duration, force: bool) {
+        let timeout = self.limit(timeout);
         if let Some(mgr) = self.manager.as_mut() {
             mgr.reconnect_if_needed(timeout, interval, force);
         }
@@ -136,11 +156,11 @@ impl FulcrumLink {
     }
 
     pub(super) fn poll_thread_socket(&mut self, thread_id: &str) -> Poll<Result<Option<PathBuf>, String>> {
+        let timeout = self.limit(fulcrum::SNAPSHOT_TIMEOUT);
         let Some(mgr) = self.manager.as_mut() else {
             return Poll::Ready(Ok(None));
         };
-        mgr.poll_thread_socket(thread_id, fulcrum::SNAPSHOT_TIMEOUT)
-            .map_ok(Some)
+        mgr.poll_thread_socket(thread_id, timeout).map_ok(Some)
     }
 
     pub(super) fn socket_wait(&self, thread_id: &str) -> Duration {
@@ -158,6 +178,7 @@ impl FulcrumLink {
         thread_id: &str,
         timeout: Duration,
     ) -> Option<Result<PathBuf, String>> {
+        let timeout = self.limit(timeout);
         self.manager
             .as_mut()
             .map(|mgr| mgr.ensure_thread_socket(thread_id, timeout))
@@ -168,6 +189,7 @@ impl FulcrumLink {
         key: &str,
         timeout: Duration,
     ) -> Option<Result<(u32, PathBuf), String>> {
+        let timeout = self.limit(timeout);
         self.manager
             .as_mut()
             .map(|mgr| mgr.create_ephemeral_socket(key, timeout))
@@ -178,6 +200,7 @@ impl FulcrumLink {
         key: &str,
         timeout: Duration,
     ) -> Option<Result<(u64, u32, PathBuf), String>> {
+        let timeout = self.limit(timeout);
         self.manager.as_mut().map(|mgr| {
             let (id, path) = mgr.create_ephemeral_socket(key, timeout)?;
             Ok((mgr.reconnect_generation(), id, path))

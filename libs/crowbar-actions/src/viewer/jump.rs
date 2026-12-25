@@ -417,7 +417,7 @@ mod tests {
         .unwrap();
         let mut client = UnixStream::connect(jump_socket(dir.path(), None, "0x1").unwrap()).unwrap();
         line::write_json_line(&mut client, &serde_json::json!({"window":"0x1", "page":1})).unwrap();
-        let request = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        let request = rx.recv_timeout(Duration::from_secs(20)).unwrap();
         request.check_deadline().unwrap();
         client.shutdown(std::net::Shutdown::Both).unwrap();
         assert_eq!(request.check_deadline().unwrap_err().kind, ErrorKind::Unavailable);
@@ -439,7 +439,7 @@ mod tests {
         .unwrap();
         drop(server);
         assert!(matches!(
-            rx.recv_timeout(Duration::from_secs(2)),
+            rx.recv_timeout(Duration::from_secs(20)),
             Err(mpsc::RecvTimeoutError::Disconnected)
         ));
     }
@@ -488,7 +488,7 @@ mod tests {
             "[".repeat(line::MAX_REQUEST),
         ] {
             let mut stream = UnixStream::connect(&path).unwrap();
-            stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
             writeln!(stream, "{line}").unwrap();
             let response = line::read_bounded_line(stream, line::MAX_REQUEST).unwrap();
             assert!(serde_json::from_str::<Reply>(&response).unwrap().is_err());

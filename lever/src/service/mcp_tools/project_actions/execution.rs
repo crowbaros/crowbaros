@@ -4,6 +4,7 @@ use super::{
 };
 use super::{label, selected_project, stale};
 use crate::actions::project::{Printed, Script};
+use crate::service::thread_access::acts_freely;
 use crate::service::wire::{Broadcast, Effects, PROJECTS_SUBSCRIPTION, PeerReply, ok_reply};
 use crowbar_protocol::lever::{
     CopyFolder, Event, ProjectCopy, ProjectScript, ProjectScriptRun, ProjectScriptStatus as Status, RunProjectScript,
@@ -30,10 +31,7 @@ pub(super) struct RunPlan {
 }
 
 pub(in crate::service::mcp_tools) fn supported(mode: &str) -> bool {
-    matches!(
-        mode,
-        "ask-first" | "accept-edits" | "auto" | "full-access" | "unrestricted"
-    )
+    matches!(mode, "ask-first" | "accept-edits" | "auto") || acts_freely(mode)
 }
 
 pub(super) fn prepare_run(

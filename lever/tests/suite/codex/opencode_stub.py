@@ -176,7 +176,7 @@ for line in sys.stdin:
         result = {}
     elif method == "session/new":
         assert not is_limited
-        opened = f"probe-{os.getpid()}" if case == "side-parent" else "probe"
+        opened = f"probe-{os.getpid()}" if case in ("parent", "side-parent") else "probe"
         result = {"sessionId": opened, "configOptions": options(False)}
     elif method == "session/set_config_option":
         opts = options(False)
@@ -204,9 +204,9 @@ for line in sys.stdin:
         if case == "low":
             opts[1]["currentValue"] = "low"
         result = {"configOptions": opts}
-    elif method == "session/prompt" and not is_limited and case == "side-parent":
+    elif method == "session/prompt" and not is_limited and case in ("parent", "side-parent"):
         texts = [block["text"] for block in params["prompt"]]
-        assert texts == ["Check dates"] or "This is Side" in texts[0] and texts[-1] == "Which day?", texts
+        assert case == "parent" or texts == ["Check dates"] or "This is Side" in texts[0] and texts[-1] == "Which day?", texts
         send(method="session/update", params={"sessionId": params["sessionId"], "update": {
             "sessionUpdate": "tool_call", "kind": "read", "name": "read", "title": "read",
             "toolCallId": "parent-read", "status": "completed"}})

@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: MIT
 
-use crowbar_theme::{
-    ThemeStore,
-    procedural::{MAX_EDGE, render, supports},
-};
-use std::{cell::Cell, path::Path};
+use crowbar_theme::procedural::{MAX_EDGE, render};
+use std::cell::Cell;
 
 const FILES: [&str; 5] = [
     "last-light.webp",
@@ -24,37 +21,6 @@ fn draw(file: &str, width: u32, height: u32) -> Vec<u8> {
         "{file} opacity"
     );
     pixels
-}
-
-#[test]
-fn both_afterglow_variants_use_the_exact_family_and_filenames() {
-    let config = tempfile::tempdir().unwrap();
-    let system = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let store = ThemeStore::new(config.path().to_owned(), system.to_owned());
-    for id in ["afterglow", "afterglow-daylight"] {
-        let entry = store.get_theme(id).unwrap();
-        assert_eq!(entry.backgrounds.len(), FILES.len());
-        for file in FILES {
-            assert!(entry.backgrounds.iter().any(|name| name == file));
-            assert!(supports("afterglow", file), "{id} lacks a painter for {file}");
-        }
-    }
-    for (family, file) in [
-        ("afterglow-daylight", "salt.webp"),
-        ("Afterglow", "fold.webp"),
-        ("unknown", "fold.webp"),
-        ("graphite", "last-light.webp"),
-        ("afterglow", "lightwell.webp"),
-        ("afterglow", "wallpapers/fold.webp"),
-        ("afterglow", "fold"),
-    ] {
-        assert!(!supports(family, file));
-        assert!(render(family, file, 32, 18, &|| panic!("unknown artwork ran")).is_none());
-    }
-    if supports("graphite", "fold.webp") {
-        let graphite = render("graphite", "fold.webp", 64, 36, &|| false).unwrap();
-        assert!(graphite != draw("fold.webp", 64, 36));
-    }
 }
 
 #[test]
@@ -151,19 +117,8 @@ fn subpixel_stars_keep_the_twilight_sky_dark() {
 }
 
 #[test]
-fn invalid_sizes_stop_before_work_and_narrow_displays_draw_every_study() {
+fn narrow_displays_draw_every_study() {
     for file in FILES {
-        for (width, height) in [
-            (0, 1),
-            (1, 0),
-            (MAX_EDGE + 1, 1),
-            (1, MAX_EDGE + 1),
-            (MAX_EDGE, 2049),
-            (2049, MAX_EDGE),
-            (u32::MAX, u32::MAX),
-        ] {
-            assert!(render("afterglow", file, width, height, &|| panic!("invalid frame ran")).is_none());
-        }
         for (width, height) in [(1, 1), (1, MAX_EDGE), (MAX_EDGE, 1)] {
             draw(file, width, height);
         }

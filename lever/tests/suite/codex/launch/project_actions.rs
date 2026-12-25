@@ -1,4 +1,5 @@
 use super::*;
+use crate::claude_code::project_actions::simulated_action_group;
 
 #[test]
 fn only_the_verified_main_session_can_change_or_run_actions_in_the_callers_project() {
@@ -154,5 +155,51 @@ fn project_tools_require_the_callers_checked_subfolder_even_when_the_project_is_
         );
         let result = tool_results(&mut peer, &parent, turn);
         assert_eq!(result["replies"][0]["projects"][0]["id"], project, "{result}");
+    }
+}
+
+#[test]
+fn full_access_runs_saved_actions_and_copy_setup_with_and_without_automatic_review() {
+    for (mode, flags) in [
+        ("unrestricted", &[] as &[&str]),
+        ("unrestricted+automatic", &["reviews-itself"]),
+    ] {
+        let dir = TempDir::new();
+        for flag in flags {
+            fs::write(dir.0.join(flag), "").unwrap();
+        }
+        let groups = thread_groups(&dir.0);
+        fs::create_dir(&groups).unwrap();
+        fs::write(groups.join("cgroup.procs"), "").unwrap();
+        let book = dir.0.join("Book");
+        fs::create_dir(&book).unwrap();
+        let fulcrum = manager_with_allowances(&dir.0);
+        let lever = start_with_manager(&dir.0, &fulcrum.socket, Vec::new());
+        let mut peer = handshake(&lever.person);
+        let project = open(&mut peer, &book);
+        let print = json!({"id":"print","name":"Print","command":"printf page > result","run_on_copy_create":true});
+        let saved = call(
+            &mut peer,
+            json!({"op":"update-project","project":project,"scripts":[print]}),
+        );
+        assert_eq!(saved["reply"], "project-updated", "{saved}");
+        let idle = json!({"project":project,"instance":"fixture","mode":mode,"request_id":"parent"});
+        let idle = call(&mut peer, request(idle));
+        assert_eq!(idle["reply"], "thread-launched", "{idle}");
+        let parent = idle["thread_id"].as_str().unwrap().to_owned();
+        simulated_action_group(&groups, &parent);
+        let run = json!({"name":"run_project_script","arguments":{"project":project,"script_id":"print"}});
+        let n = send_calls(&dir.0, &mut peer, &parent, json!([run]));
+        let ran = tool_results(&mut peer, &parent, n)["replies"][0].clone();
+        assert_eq!(resume(&mut peer, &parent)["mode"], mode);
+        assert_eq!(ran["status"], "succeeded", "{mode} {ran}");
+        assert_eq!(fs::read_to_string(book.join("result")).unwrap(), "page");
+
+        let copy = json!({"project":project,"workspace":{"type":"copy"},"mode":mode});
+        let n = send_calls(&dir.0, &mut peer, &parent, json!([launch(copy)]));
+        let card = copies::approval(&mut peer, "Start an independent thread?", &["printf page > result"]);
+        let mut person = handshake(&lever.person);
+        assert_eq!(copies::answer(&mut person, &parent, &card, "no")["reply"], "ok");
+        assert!(tool_results(&mut peer, &parent, n)["replies"][0]["error"].is_string());
     }
 }

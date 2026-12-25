@@ -6,9 +6,9 @@
 
 use crate::common;
 
-use common::TempDir;
 use common::fake_harness::FakeHarnessHandle;
 use common::fake_root_helper::{Answer, FakeRootHelper, echo, result_of};
+use common::{LIMIT, TempDir};
 use crowbar_lever::harness::{HarnessCapabilities, HarnessConfig, HarnessEvent};
 use crowbar_lever::log::Log;
 use crowbar_lever::service::{
@@ -122,7 +122,7 @@ fn call(svc: &mut Service, log: &mut Log, turn: &Turn, tool: &str, arguments: Va
 
 /// Wakes Lever until the tool call is answered.
 fn answer_of_call(svc: &mut Service, log: &mut Log) -> Value {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + LIMIT;
     loop {
         let woke = svc.on_wake(log);
         if let Some(reply) = woke.replies.into_iter().find(|r| r.peer_id == PEER) {
@@ -135,7 +135,7 @@ fn answer_of_call(svc: &mut Service, log: &mut Log) -> Value {
 
 /// Wakes Lever until the record holds a message waiting for the thread.
 fn queued_message(svc: &mut Service, log: &mut Log, dir: &Path, thread: &str) -> String {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + LIMIT;
     loop {
         svc.on_wake(log);
         let store = Store::open(&dir.join("lever.db"), unix_now()).unwrap();
@@ -152,7 +152,7 @@ fn queued_message(svc: &mut Service, log: &mut Log, dir: &Path, thread: &str) ->
 /// returns the prompt the harness was sent.
 fn next_turn_prompt(svc: &mut Service, handle: &FakeHarnessHandle, log: &mut Log, thread: &str) -> String {
     use common::fake_harness::RecordedCall;
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + LIMIT;
     let (mut initialized, mut readied) = (false, false);
     loop {
         svc.on_wake(log);
@@ -293,7 +293,7 @@ fn a_threads_act_never_gives_a_password_and_hangs_up_when_asked_for_one() {
     assert_eq!(answer["ok"], false, "{answer}");
     let text = answer["text"].as_str().unwrap();
     assert!(text.contains("password") && text.contains("Nothing ran"), "{text}");
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + LIMIT;
     while root.withdrawn.lock().unwrap().is_empty() {
         assert!(Instant::now() < deadline, "Lever never hung up");
         std::thread::sleep(Duration::from_millis(10));
@@ -386,7 +386,7 @@ fn a_command_in_a_system_copy_reaches_no_ask_and_is_never_run_again_after_a_rest
         let turn = working_turn(&mut svc, &handle, &mut log);
         let arguments = json!({ "id": "c-00000000", "argv": ["true"] });
         assert!(call(&mut svc, &mut log, &turn, "system_copy_run", arguments).is_none());
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + LIMIT;
         while ran().is_empty() {
             assert!(Instant::now() < deadline, "the command never ran");
             std::thread::sleep(Duration::from_millis(10));
@@ -445,10 +445,16 @@ fn changes_from_a_system_copy_are_worked_out_once_and_asked_for_as_the_threads_a
     let thread = {
         let (mut svc, handle, mut log) = service(&dir.0, &root.path);
         svc.set_crowbar_bin_for_test(bin.clone());
-        svc.set_root_ask_in_turn_wait_for_test(Duration::from_millis(1500));
         let turn = working_turn(&mut svc, &handle, &mut log);
         let arguments: Value = serde_json::from_str(APPLY).unwrap();
         assert!(call(&mut svc, &mut log, &turn, "system_copy_apply", arguments).is_none());
+        let deadline = Instant::now() + LIMIT;
+        while root.requests().is_empty() {
+            svc.on_wake(&mut log);
+            assert!(Instant::now() < deadline, "the act never reached the root helper");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        svc.expire_root_asks_in_turn_for_test();
         let parked = answer_of_call(&mut svc, &mut log);
         assert!(
             parked["text"].as_str().unwrap().contains("still waits for the person"),
@@ -606,7 +612,7 @@ fn a_parked_act_refused_by_a_stop_at_fulcrum_begins_no_turn() {
     root.wait_for_requests(1);
 
     answer_tx.send(Answer::Stopped).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + LIMIT;
     while kept_root_asks(&dir.0) > 0 {
         svc.on_wake(&mut log);
         assert!(Instant::now() < deadline, "the stopped act is still kept");
@@ -673,9 +679,15 @@ fn an_act_that_has_begun_is_kept_no_more_and_is_never_asked_for_again_after_a_re
     });
     {
         let (mut svc, handle, mut log) = service(&dir.0, &first_root);
-        svc.set_root_ask_in_turn_wait_for_test(Duration::from_millis(300));
         let turn = working_turn(&mut svc, &handle, &mut log);
         assert!(call(&mut svc, &mut log, &turn, "run_as_root", json!({ "argv": ["true"] })).is_none());
+        let deadline = Instant::now() + LIMIT;
+        while kept_root_asks(&dir.0) > 0 {
+            svc.on_wake(&mut log);
+            assert!(Instant::now() < deadline, "the act never began");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        svc.expire_root_asks_in_turn_for_test();
         let parked = answer_of_call(&mut svc, &mut log);
         assert!(parked["text"].as_str().unwrap().contains("still running"), "{parked}");
         assert_eq!(kept_root_asks(&dir.0), 0, "an act that has begun is kept no more");

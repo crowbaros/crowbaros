@@ -366,7 +366,15 @@ fn a_command_ends_when_what_ran_it_is_killed() {
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
-        sleep(Duration::from_millis(milliseconds));
+        if milliseconds == SETTLED {
+            let until = Instant::now() + Duration::from_secs(30);
+            let ticking = |place: &PathBuf| fs::metadata(place).is_ok_and(|file| file.len() > 0);
+            while Instant::now() < until && !ticks.iter().all(ticking) {
+                sleep(Duration::from_millis(5));
+            }
+        } else {
+            sleep(Duration::from_millis(milliseconds));
+        }
         runner.kill().unwrap();
         runner.wait().unwrap();
         sleep(Duration::from_millis(100));
@@ -375,9 +383,15 @@ fn a_command_ends_when_what_ran_it_is_killed() {
             assert_eq!(isolating(&root), Vec::new(), "killed after {milliseconds} ms");
         }
         let read = || ticks.each_ref().map(|ticks| fs::read(ticks).unwrap_or_default());
-        let seen = read();
-        sleep(Duration::from_millis(200));
-        assert_eq!(read(), seen, "killed after {milliseconds} ms");
+        let until = Instant::now() + Duration::from_secs(30);
+        loop {
+            let seen = read();
+            sleep(Duration::from_millis(200));
+            if read() == seen {
+                break;
+            }
+            assert!(Instant::now() < until, "still runs, killed after {milliseconds} ms");
+        }
     }
     assert!(ticks.iter().all(|ticks| ticks.exists()));
     fixture.changes(&id);

@@ -1,6 +1,7 @@
 mod antigravity;
 mod forks;
 mod groups;
+mod instances;
 mod launch;
 mod opencode;
 mod promotion;
@@ -9,6 +10,7 @@ mod real_client;
 mod real_opencode;
 mod research;
 mod side;
+mod trust;
 mod unanswered;
 mod versions;
 mod windows;
@@ -18,7 +20,7 @@ use crate::common::{
 };
 use serde_json::{Value, json};
 use std::os::unix::net::UnixStream;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub(crate) fn start(dir: &Path) -> RunningLever {
     start_with_instances(dir, Vec::new())
@@ -610,7 +612,7 @@ fn project_access_tightens_the_folder_and_cannot_override_a_stricter_configurati
 }
 
 #[test]
-fn access_tightens_live_then_blocks_a_wider_resume_before_opening_the_session() {
+fn access_tightens_live_and_stays_so_when_the_configuration_widens_again() {
     let dir = TempDir::new();
     let full = dir.0.join("full");
     let opened = dir.0.join("opened");
@@ -634,18 +636,6 @@ fn access_tightens_live_then_blocks_a_wider_resume_before_opening_the_session() 
     std::fs::write(&full, "").unwrap();
     let lever = start(&dir.0);
     let mut peer = handshake(&lever.person);
-    let (_, n) = send(&mut peer, Some(&tid), "continue");
-    let events = turn_events(&mut peer, &tid, n);
-    assert_eq!(events.last().unwrap()["event"], "failed", "{events:?}");
-    assert!(
-        events.last().unwrap()["message"]
-            .as_str()
-            .unwrap()
-            .contains("Choose access")
-    );
-    assert!(!opened.exists());
-    let choice = call(&mut peer, json!({"op":"set-mode","thread":tid,"mode":"read-only"}));
-    assert_eq!(choice["reply"], "mode-set", "{choice}");
     let (_, n) = send(&mut peer, Some(&tid), "continue");
     let events = turn_events(&mut peer, &tid, n);
     assert_eq!(text_of(&events), "answered", "{events:?}");
@@ -2305,6 +2295,24 @@ fn codex_surface_compact_on_resume_leaves_the_snapshot_for_the_next_prompt() {
     }
 }
 
+fn thread_groups(dir: &Path) -> PathBuf {
+    dir.join("groups")
+}
+
+fn manager_with_groups(dir: &Path) -> crate::common::fake_fulcrum::FakeFulcrum {
+    let groups = thread_groups(dir);
+    std::fs::create_dir(&groups).unwrap();
+    std::fs::write(groups.join("cgroup.procs"), "").unwrap();
+    let fulcrum = crate::common::fake_fulcrum::FakeFulcrum::start(dir, Vec::new());
+    {
+        let mut state = fulcrum.state.lock().unwrap();
+        state.manager_version = 3;
+        state.thread_allowances = Some(true);
+        state.simulated_cgroups = Some(groups);
+    }
+    fulcrum
+}
+
 fn start_with_manager(dir: &Path, socket: &Path, mut instances: Vec<Value>) -> RunningLever {
     std::fs::write(dir.join("full"), "").unwrap();
     std::fs::write(dir.join("workspace"), "example").unwrap();
@@ -2320,7 +2328,7 @@ fn start_with_manager(dir: &Path, socket: &Path, mut instances: Vec<Value>) -> R
             "--settings".into(),
             file.display().to_string(),
             "--cgroup-dir".into(),
-            dir.join("no-cgroups").display().to_string(),
+            thread_groups(dir).display().to_string(),
             "--fulcrum-wayland-socket".into(),
             socket.display().to_string(),
         ],

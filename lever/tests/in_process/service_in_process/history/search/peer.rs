@@ -18,7 +18,7 @@ impl Surface {
     fn connect_as(id: u64, svc: &mut Service, log: &mut Log) -> Self {
         let (server, client) = UnixStream::pair().unwrap();
         server.set_nonblocking(true).unwrap();
-        client.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        client.set_read_timeout(Some(LIMIT)).unwrap();
         let channel = Channel {
             peer: "surface",
             whose: "surface",
@@ -337,7 +337,7 @@ fn held_page(count: i64, older: bool, blocked_by: BlockedBy) {
         let mut client = surface.client.try_clone().unwrap();
         let reader =
             std::thread::spawn(move || frames::read_frame::<Value>(&mut client, frames::DEFAULT_MAX_FRAME).unwrap());
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let deadline = std::time::Instant::now() + LIMIT;
         while surface.peer.wants_write() {
             assert!(std::time::Instant::now() < deadline);
             assert!(surface.peer.on_writable());
@@ -439,7 +439,7 @@ fn an_abandoned_peer_frees_a_paused_reader_even_when_every_search_slot_is_full()
         events: 0,
         revents: 0,
     }];
-    assert_eq!(crowbar_lever::sys::poll(&mut fds, 3000).unwrap(), 1);
+    assert_eq!(crowbar_lever::sys::poll(&mut fds, LIMIT.as_millis() as i32).unwrap(), 1);
     assert_ne!(fds[0].revents & libc::POLLHUP, 0);
     assert!(!abandoned.peer.wants_read());
     svc.on_peer_gone(abandoned.peer.id());

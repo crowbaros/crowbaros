@@ -73,7 +73,7 @@ impl Service {
                     self.folder_rules(target.cwd.clone()).revision,
                     folder.first,
                     folder.configured_access && !chose_mode,
-                    folder.project_baseline.filter(|_| !chose_mode),
+                    None,
                 )
             }
         };

@@ -12,6 +12,7 @@ fn work(key: &str) -> DelegateGroup {
 
 fn give(store: &Store, child: &str, mode: &str) -> String {
     let plan = DelegatePlan::Parent {
+        why: None,
         child: child.into(),
         name: "Example".into(),
         mode: mode.into(),
@@ -51,6 +52,7 @@ fn every_access_records_who_chose_its_target_and_a_failure_carries_the_choice_on
             request.assignments[0].model = model.into();
             let plan = if access == DelegateAccess::Parent {
                 DelegatePlan::Parent {
+                    why: None,
                     child: child.into(),
                     name: "Example".into(),
                     mode: "full-access".into(),
@@ -59,6 +61,7 @@ fn every_access_records_who_chose_its_target_and_a_failure_carries_the_choice_on
                 }
             } else {
                 DelegatePlan::Limited {
+                    why: None,
                     access,
                     child: child.into(),
                     name: "Example".into(),
@@ -185,6 +188,7 @@ impl Family {
         let mut request = work(child);
         request.assignments[0].files = files.iter().map(|file| (*file).to_owned()).collect();
         let plan = DelegatePlan::Parent {
+            why: None,
             child: child.into(),
             name: child.into(),
             mode: "full-access".into(),
@@ -213,6 +217,12 @@ impl Family {
     }
 
     fn compares(&self, thread: &str, files: &[&str]) {
+        let ended = "SELECT max(ended_at) FROM turns WHERE thread_id=?1";
+        let at = self.store.conn.query_row(ended, [thread], |row| row.get(0)).unwrap();
+        self.compares_at(thread, files, at);
+    }
+
+    fn compares_at(&self, thread: &str, files: &[&str], at: i64) {
         let files: Vec<_> = files
             .iter()
             .map(|path| serde_json::json!({"path":path,"kind":"modified","detail":"text"}))
@@ -227,12 +237,13 @@ impl Family {
         self.store
             .conn
             .execute(
-                "INSERT INTO turn_changes(turn_id,project,files,file_count,incomplete,base)
-                 SELECT id,'p',?2,?3,0,'/tmp' FROM turns WHERE thread_id=?1 ORDER BY turn_number DESC LIMIT 1",
-                rusqlite::params![thread, serde_json::json!(files).to_string(), files.len() as i64],
+                "INSERT INTO turn_changes(turn_id,project,files,file_count,incomplete,base,compared_at)
+                 SELECT id,'p',?2,?3,0,'/tmp',?4 FROM turns WHERE thread_id=?1 ORDER BY turn_number DESC LIMIT 1",
+                rusqlite::params![thread, serde_json::json!(files).to_string(), files.len() as i64, at],
             )
             .unwrap();
-        self.store.note_overlaps(thread, 1).unwrap();
+        let (turn, ..) = self.store.latest_turn(thread).unwrap().unwrap();
+        self.store.note_overlaps(thread, turn).unwrap();
     }
 
     fn warnings(&self, child: &str) -> Vec<String> {
@@ -590,8 +601,8 @@ fn each_child_is_told_its_own_files_and_what_nobody_accounts_for_and_never_anoth
 }
 
 #[test]
-fn a_file_the_harness_reports_in_a_later_turn_of_its_own_is_that_childs_for_every_child() {
-    for two_ends in [14, 30] {
+fn a_late_report_is_its_childs_own_and_accounts_for_the_file_only_where_the_folder_is_read_after_it() {
+    for (two_ends, known) in [(14, false), (30, true)] {
         let family = Family::new("changes-later");
         family.give("one", &[]);
         family.give("two", &[]);
@@ -604,13 +615,15 @@ fn a_file_the_harness_reports_in_a_later_turn_of_its_own_is_that_childs_for_ever
         assert_eq!(family.store.create_turn("one", "", None, harness, 16).unwrap(), 2);
         let mut told = family.edits("one", 2, "a.md", 17);
         told.sort();
-        assert_eq!(told, [("one".to_owned(), 1), ("two".to_owned(), 1)], "{two_ends}");
-        assert_eq!(family.store.tasks_beside("one", 2).unwrap(), told);
-        for child in ["one", "two"] {
-            assert!(family.warnings(child).is_empty(), "{child} {two_ends}");
+        let both = [("one".to_owned(), 1), ("two".to_owned(), 1)];
+        assert_eq!(told, both[..if known { 2 } else { 1 }], "{two_ends}");
+        assert_eq!(family.store.tasks_beside("one", 2).unwrap(), both);
+        for (child, known) in [("one", true), ("two", known)] {
+            assert_eq!(family.warnings(child).is_empty(), known, "{child} {two_ends}");
+            let expected = if known { vec![] } else { vec!["a.md"] };
             assert_eq!(
                 family.files(child)["unattributed"],
-                serde_json::json!([]),
+                serde_json::json!(expected),
                 "{child} {two_ends}"
             );
         }
@@ -665,6 +678,116 @@ fn a_file_another_thread_edits_again_after_a_child_began_is_not_held_against_the
     family.edits("before", 1, "early.md", 19);
     assert_eq!(unattributed(), serde_json::json!([]));
     family.close();
+}
+
+#[test]
+fn another_threads_edit_accounts_for_a_file_only_when_made_while_the_child_worked() {
+    for (editor, own_turns) in [("parent", false), ("two", false), ("two", true)] {
+        for made in 0..16 {
+            let [before, during, between, during_next] = [1, 2, 4, 8].map(|bit| made & bit != 0);
+            for next in [None, Some("b.md"), Some("a.md")] {
+                let skipped = if next.is_none() { during_next } else { before };
+                if skipped {
+                    continue;
+                }
+                let case = format!("{editor} {own_turns} {made} {next:?}");
+                let family = Family::new("changes-when");
+                family.store.create_turn("parent", "Go on", None, None, 6).unwrap();
+                family.give("two", &[]);
+                let edits = |made: bool, at| {
+                    if !made {
+                        return;
+                    }
+                    let (mut turn, ..) = family.store.latest_turn(editor).unwrap().unwrap();
+                    if own_turns {
+                        family
+                            .store
+                            .finish_turn(editor, turn, &TurnState::Done, None, at)
+                            .unwrap();
+                        let harness = Some(TurnOrigin::Harness);
+                        turn = family.store.create_turn(editor, "", None, harness, at).unwrap();
+                    }
+                    family.edits(editor, turn, "a.md", at);
+                    if own_turns {
+                        family
+                            .store
+                            .finish_turn(editor, turn, &TurnState::Done, None, at)
+                            .unwrap();
+                    }
+                };
+                let told = || {
+                    let (_, task) = family.store.task_for_child("quiet").unwrap().unwrap();
+                    (family.files("quiet")["unattributed"].clone(), task.changes)
+                };
+                edits(before, 12);
+                family.give("quiet", &[]);
+                edits(during, 15);
+                family.ends("quiet", 20);
+                family.compares("quiet", &["a.md"]);
+                let first = told();
+                assert_eq!(first.0, serde_json::json!(if during { vec![] } else { vec!["a.md"] }));
+                assert_eq!(first.1.is_none(), during, "{case}");
+                edits(between, 50);
+                assert_eq!(told(), first, "{case}");
+                let mut unattributed = if during { vec![] } else { vec!["a.md"] };
+                if let Some(file) = next {
+                    let harness = Some(TurnOrigin::Harness);
+                    let turn = family.store.create_turn("quiet", "", None, harness, 80).unwrap();
+                    edits(during_next, 90);
+                    family
+                        .store
+                        .finish_turn("quiet", turn, &TurnState::Done, None, 100)
+                        .unwrap();
+                    family.compares("quiet", &[file]);
+                    if file == "b.md" || (during && !during_next) {
+                        unattributed.push(file);
+                    }
+                }
+                let last = told();
+                assert_eq!(last.0, serde_json::json!(unattributed), "{case}");
+                edits(true, 110);
+                assert_eq!(told(), last, "{case}");
+                family.ends("two", 120);
+                family.compares("two", &["a.md"]);
+                assert_eq!(told().0, last.0, "{case}");
+                let warned = family.warnings("quiet");
+                let doubted = unattributed.contains(&"a.md") && !own_turns;
+                assert_eq!(warned.len(), usize::from(doubted), "{case} {warned:?}");
+                family.close();
+            }
+        }
+    }
+}
+
+#[test]
+fn an_edit_made_before_the_folder_was_compared_accounts_for_the_file() {
+    for reported_first in [true, false] {
+        for (edited, accounted) in [(20, true), (21, true), (22, false)] {
+            let family = Family::new("changes-compared");
+            family.give("one", &[]);
+            family.give("two", &[]);
+            family.ends("one", 20);
+            let steps = [reported_first, !reported_first];
+            for reports in steps {
+                if reports {
+                    family.edits("two", 1, "a.md", edited);
+                } else {
+                    family.compares_at("one", &["a.md"], 21);
+                }
+            }
+            family.ends("two", 30);
+            family.compares("two", &["a.md"]);
+            let expected = if accounted { vec![] } else { vec!["a.md"] };
+            let case = format!("{reported_first} {edited}");
+            assert_eq!(
+                family.files("one")["unattributed"],
+                serde_json::json!(expected),
+                "{case}"
+            );
+            assert_eq!(family.warnings("one").is_empty(), accounted, "{case}");
+            family.close();
+        }
+    }
 }
 
 #[test]

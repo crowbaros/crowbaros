@@ -2,12 +2,12 @@ use super::Service;
 use super::decode::MainCaller;
 use super::instances::{ProjectScope, ScopeCheck, ScopeStart, VerifiedScope};
 use super::wire::{ReplyFrame, RequestOutcome, error_outcome, mcp_result, thread_receipt};
-use crate::harness::Harness;
+use crate::harness::{FULL_ACCESS, Harness};
 use crate::project::FolderFingerprint;
 use crate::store::{QueuedFolder, ThreadMeta};
 use crate::wayland::AllowanceCheck;
 use crowbar_protocol::lever::ErrorCode;
-use crowbar_protocol::lever::{AccessMode, HarnessInstanceConfig, HarnessKind, InstanceState, Review, WriteScope};
+use crowbar_protocol::lever::{AccessMode, HarnessInstanceConfig, HarnessKind, InstanceState, WriteScope, same_access};
 use std::task::Poll;
 use std::time::{Duration, Instant};
 
@@ -127,16 +127,11 @@ pub(super) fn writable_turn(service: &Service, thread: &str, turn: u64) -> Optio
 }
 
 pub(super) fn acts_freely(mode: &str) -> bool {
-    matches!(mode, "full-access" | "unrestricted")
+    same_access(mode, FULL_ACCESS)
 }
 
 pub(super) fn has_full_access(kind: HarnessKind, mode: &str) -> bool {
-    if kind.configured_access() {
-        AccessMode::parse(mode)
-            .is_some_and(|mode| mode.writes == WriteScope::Unrestricted && mode.review == Review::Never)
-    } else {
-        mode == "full-access"
-    }
+    acts_freely(mode) && kind.configured_access() == AccessMode::parse(mode).is_some()
 }
 
 pub(super) fn within(mode: &str, current: &str) -> bool {
@@ -177,28 +172,18 @@ pub(super) struct ThreadPermit {
 }
 
 impl ThreadPermit {
-    pub(super) fn idle_launch_access(&self, service: &Service) -> Option<String> {
+    pub(super) fn to_idle_launch(&self, service: &Service) -> bool {
         let record = service.recorded();
-        let meta = record.meta(&self.target).ok()??;
-        if meta.latest_turn.is_some()
-            || meta.harness_session_id.is_some()
-            || meta.harness_instance.as_deref() != Some(&self.instance.id)
-            || !within(&self.target_mode, &meta.mode)
-        {
-            return None;
-        }
-        let folder = record
-            .pending_launch_folder(&self.target, &meta.cwd, &self.instance.id, &meta.mode)
-            .ok()??;
-        folder.access_matches.then(|| {
-            if let Some(baseline) = folder.project_baseline {
-                format!("{baseline}/{}", self.target_mode)
-            } else if folder.configured_access {
-                format!("{}/{}", meta.mode, self.target_mode)
-            } else {
-                format!("choose:{}", self.target_mode)
-            }
-        })
+        let Ok(Some(meta)) = record.meta(&self.target) else {
+            return false;
+        };
+        meta.latest_turn.is_none()
+            && meta.harness_session_id.is_none()
+            && meta.harness_instance.as_deref() == Some(&self.instance.id)
+            && within(&self.target_mode, &meta.mode)
+            && record
+                .pending_launch_folder(&self.target, &meta.cwd, &self.instance.id, &meta.mode)
+                .is_ok_and(|folder| folder.is_some_and(|folder| folder.access_matches))
     }
 
     pub(super) fn expected_model(&self) -> Option<&str> {

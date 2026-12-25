@@ -91,7 +91,7 @@ pub(super) fn rejected(thread: &str, turn: u64, cause: Option<FailureCause>) -> 
     }
 }
 
-fn failed_for(thread: &str, turn: u64, reason: &str) -> HarnessEvent {
+fn failed_for(thread: &str, turn: u64, reason: &'static str) -> HarnessEvent {
     HarnessEvent::SessionFailed {
         thread_id: thread.to_owned(),
         turn,

@@ -296,7 +296,7 @@ pub(crate) fn start_display_bridge(compositor: CompositorClient, launcher: Launc
 mod tests {
     use super::*;
     use crate::compositor::Compositor;
-    use crate::compositor::test_support::{exchange_versions, framed, read_frame, scripted};
+    use crate::compositor::test_support::{exchange_versions, framed, patient, read_frame, scripted};
     use std::thread::JoinHandle;
 
     #[test]
@@ -646,7 +646,7 @@ mod tests {
                 })
                 .collect()
         });
-        (Compositor::new(ours, None).unwrap(), peer)
+        (patient(ours, None), peer)
     }
 
     #[test]

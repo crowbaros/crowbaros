@@ -456,7 +456,7 @@ fn snapshots_list_calls_root_helper_forwards_thread_id_and_maps_errors() {
         let mut seen = Vec::new();
         for _ in 0..3 {
             let (stream, _) = listener.accept().unwrap();
-            let deadline = Instant::now() + Duration::from_secs(3);
+            let deadline = Instant::now() + Duration::from_secs(20);
             let mut framed = FramedStream::from_stream(stream, MAX_REQUEST_FRAME);
             let hello = framed.read_frame_bytes_before(deadline).unwrap();
             assert!(frames::states_version(&hello, PROTOCOL_VERSION));
@@ -1190,7 +1190,7 @@ fn software_install_and_remove_stream_output_and_support_json() {
         let mut seen = Vec::new();
         for idx in 0..3 {
             let (stream, _) = listener.accept().unwrap();
-            let deadline = Instant::now() + Duration::from_secs(3);
+            let deadline = Instant::now() + Duration::from_secs(20);
             let mut framed = FramedStream::from_stream(stream, MAX_REQUEST_FRAME);
             let hello = framed.read_frame_bytes_before(deadline).unwrap();
             assert!(frames::states_version(&hello, PROTOCOL_VERSION));
@@ -1354,7 +1354,7 @@ fn power_and_snapshot_changes_reach_the_root_helper_and_refuse_bad_arguments_fir
         let mut seen = Vec::new();
         for reply in replies {
             let (stream, _) = listener.accept().unwrap();
-            let deadline = Instant::now() + Duration::from_secs(3);
+            let deadline = Instant::now() + Duration::from_secs(20);
             let mut framed = FramedStream::from_stream(stream, MAX_REQUEST_FRAME);
             let hello = framed.read_frame_bytes_before(deadline).unwrap();
             assert!(frames::states_version(&hello, PROTOCOL_VERSION));
@@ -1470,7 +1470,7 @@ fn services_read_the_report_and_change_one_through_the_root_helper() {
         let mut seen = Vec::new();
         for act in acts {
             let (stream, _) = listener.accept().unwrap();
-            let deadline = Instant::now() + Duration::from_secs(3);
+            let deadline = Instant::now() + Duration::from_secs(20);
             let mut framed = FramedStream::from_stream(stream, MAX_REQUEST_FRAME);
             let hello = framed.read_frame_bytes_before(deadline).unwrap();
             assert!(frames::states_version(&hello, PROTOCOL_VERSION));

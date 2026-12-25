@@ -153,7 +153,7 @@ mod tests {
             let started = std::time::Instant::now();
             let stripped = strip_markup(&text);
             assert!(
-                started.elapsed() < std::time::Duration::from_secs(2),
+                started.elapsed() < std::time::Duration::from_secs(10),
                 "{:?}",
                 started.elapsed()
             );

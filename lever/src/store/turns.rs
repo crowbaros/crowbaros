@@ -64,6 +64,7 @@ pub struct TurnAttachments<'a> {
         &'a crowbar_protocol::lever::ThreadLaunch,
         crate::project::FolderFingerprint,
     )>,
+    pub(crate) access: Option<&'a super::SavedAccess>,
 }
 
 pub(crate) struct NewSteer<'a> {
@@ -133,6 +134,17 @@ impl Store {
         Ok(())
     }
 
+    pub(in crate::store) fn save_access(&self, thread: &str, access: &SavedAccess) -> Result<(), String> {
+        self.conn
+            .execute(
+                "UPDATE threads SET mode_named = ?1, baseline = ?2, \
+                 baseline_instance = CASE WHEN ?2 IS NOT NULL THEN harness_instance END WHERE id = ?3",
+                params![access.named, access.baseline, thread],
+            )
+            .map(|_| ())
+            .map_err(|e| format!("could not save what a thread's access follows: {e}"))
+    }
+
     pub(crate) fn draft_settled(&self, key: &str) -> Result<bool, String> {
         self.conn
             .query_row("SELECT EXISTS (SELECT 1 FROM draft_sends WHERE key=?1)", [key], |r| {
@@ -152,7 +164,7 @@ impl Store {
             .map_err(|e| format!("could not settle the draft send: {e}"))
     }
 
-    fn choose_turn_mode(&self, thread: &str, mode: &str) -> Result<(), String> {
+    fn choose_turn_mode(&self, thread: &str, mode: &str, from_person: bool) -> Result<(), String> {
         self.conn
             .execute(
                 "UPDATE threads SET mode=?1, pending_mode_tightened=0,
@@ -160,7 +172,11 @@ impl Store {
                 params![mode, thread],
             )
             .map_err(|e| format!("could not set thread mode: {e}"))?;
-        self.forget_side_choice(thread)
+        if from_person {
+            self.mode_named(thread)
+        } else {
+            self.forget_side_choice(thread)
+        }
     }
 
     /// Begins a turn with the person's message, in a new thread when
@@ -185,7 +201,7 @@ impl Store {
             self.create_thread(thread_id, &thread, now)?;
         }
         if let Some(mode) = mode {
-            self.choose_turn_mode(thread_id, mode)?;
+            self.choose_turn_mode(thread_id, mode, true)?;
         }
         let turn = self.create_turn(thread_id, message, context, None, now)?;
         self.person_wrote(thread_id, turn, None)?;
@@ -216,12 +232,15 @@ impl Store {
         if let Some(thread) = new_thread {
             self.create_thread(thread_id, &thread, now)?;
         }
+        if let Some(access) = attachments.access {
+            self.save_access(thread_id, access)?;
+        }
         if let Some((receipt, folder)) = attachments.copy {
             self.claim_copy(receipt, folder)
                 .map_err(|error| error.message().to_owned())?;
         }
         if let Some(mode) = mode {
-            self.choose_turn_mode(thread_id, mode)?;
+            self.choose_turn_mode(thread_id, mode, attachments.from_person)?;
         }
         let turn = self.create_turn(thread_id, message, None, attachments.origin.cloned(), now)?;
         if attachments.from_person {
@@ -447,6 +466,16 @@ impl Store {
             )
             .map_err(|e| format!("could not save the turn's failure: {e}"))?;
         Ok(())
+    }
+
+    pub(crate) fn mark_error_ours(&self, thread: &str, turn: u64) -> Result<(), String> {
+        self.conn
+            .execute(
+                "UPDATE turns SET error_is_ours=1 WHERE thread_id=?1 AND turn_number=?2",
+                params![thread, turn as i64],
+            )
+            .map(|_| ())
+            .map_err(|e| format!("could not save who worded the turn's error: {e}"))
     }
 
     pub(crate) fn mark_turn_incomplete(&self, thread_id: &str, turn_number: u64) -> Result<(), String> {

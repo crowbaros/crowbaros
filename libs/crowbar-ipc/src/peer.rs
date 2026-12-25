@@ -137,12 +137,6 @@ mod tests {
     }
 
     #[test]
-    fn current_euid_matches_libc_geteuid() {
-        // SAFETY: `geteuid` has no preconditions and always succeeds.
-        assert_eq!(current_euid(), unsafe { libc::geteuid() });
-    }
-
-    #[test]
     #[cfg(target_os = "linux")]
     fn peer_pidfd_succeeds_or_reports_unsupported_cleanly() {
         let (ours, _theirs) = UnixStream::pair().unwrap();

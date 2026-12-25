@@ -37,6 +37,7 @@ pub(super) fn summary(
                 RecoveryState::Uncertain
             }
         }
+        ("held", _) if row.get("resumed")? => RecoveryState::Resumed,
         ("held", _) if matches!(arrival, Arrival::Next | Arrival::Later) => RecoveryState::Returning,
         ("held", _) => RecoveryState::Held,
         ("collecting", _) if arrival == Arrival::OnHold => RecoveryState::Held,

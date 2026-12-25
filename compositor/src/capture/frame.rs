@@ -253,7 +253,8 @@ impl State {
                     }
                 }
                 if plan.arm_park {
-                    let timer = self.set_timer(now + STREAM_PARK_GRACE, TimerKey::CaptureStreamPromote(session_id));
+                    let grace = self.captures.park_grace().unwrap_or(STREAM_PARK_GRACE);
+                    let timer = self.set_timer(now + grace, TimerKey::CaptureStreamPromote(session_id));
                     if !self.captures.set_stream_park_timer(session_id, timer) {
                         self.cancel_timer(timer);
                     }
@@ -530,6 +531,14 @@ impl State {
         }
         out.push(']');
         out
+    }
+
+    /// Sets how long a parked frame waits before it makes a stream, or puts
+    /// back what ships, for tests.
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn set_stream_park_grace_for_tests(&mut self, grace: Option<Duration>) {
+        self.captures.set_park_grace(grace);
     }
 
     #[cfg(any(test, feature = "test-support"))]

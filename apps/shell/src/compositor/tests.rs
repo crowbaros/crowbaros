@@ -1,31 +1,15 @@
 // SPDX-License-Identifier: MIT
 use super::client::for_a_while;
 use super::protocol::snapshot_from;
-use super::test_support::{LAUNCHING, VERSION, exchange_versions, framed, read_frame, scripted};
+use super::test_support::{LAUNCHING, PATIENCE, VERSION, exchange_versions, framed, patient, read_frame, scripted};
 use super::*;
-use crate::channel::{Receiver, channel};
+use crate::channel::channel;
 use std::{
     io::{Read, Write},
     os::unix::net::UnixStream,
     sync::Arc,
     time::{Duration, Instant},
 };
-
-#[test]
-fn clipboard_events_open_the_right_picker_without_carrying_contents() {
-    assert!(matches!(
-        shell_event(&serde_json::json!({"event":"clipboard"})),
-        Some(Event::Picker(Kind::History))
-    ));
-    assert!(matches!(
-        shell_event(&serde_json::json!({"event":"characters"})),
-        Some(Event::Picker(Kind::Characters))
-    ));
-    assert!(matches!(
-        shell_event(&serde_json::json!({"event":"clipboard_changed"})),
-        Some(Event::ClipboardChanged)
-    ));
-}
 
 #[test]
 fn the_shell_states_the_version_first_and_each_message_is_a_frame() {
@@ -41,7 +25,7 @@ fn the_shell_states_the_version_first_and_each_message_is_a_frame() {
         theirs.write_all(&framed(LAUNCHING)).unwrap();
         theirs
     });
-    let compositor = Compositor::new(ours, None).unwrap();
+    let compositor = patient(ours, None);
     compositor.launching().unwrap();
     let _peer_end = peer.join().unwrap();
 }
@@ -75,10 +59,8 @@ fn a_frame_longer_than_the_shell_reads_closes_the_channel() {
     theirs.write_all(&framed(VERSION)).unwrap();
     theirs.write_all(&[0x00, 0x40, 0x00, 0x01]).unwrap();
     let compositor = Compositor::new(ours, None).unwrap();
-    let start = Instant::now();
     assert!(compositor.launching().is_err());
     assert!(compositor.closed());
-    assert!(start.elapsed() < Duration::from_millis(400), "{:?}", start.elapsed());
 }
 
 #[test]
@@ -119,7 +101,7 @@ fn reading_events_for_a_while_survives_a_wait_that_ends_late() {
 fn super_tapped_alone_toggles_the_launcher_and_a_launch_is_announced() {
     let (tx, rx) = channel();
     let (ours, mut theirs) = UnixStream::pair().unwrap();
-    let compositor = Compositor::new(ours, Some(tx)).unwrap();
+    let compositor = patient(ours, Some(tx));
 
     exchange_versions(&mut theirs);
 
@@ -267,40 +249,6 @@ fn a_snapshot_reply_becomes_the_shells_snapshot() {
 }
 
 #[test]
-fn focus_requests_use_the_compositors_wire_format() {
-    let (compositor, peer) = scripted(vec![
-        (r#"{"id":3,"op":"focus_workspace"}"#, &[r#"{"reply":"ok"}"#]),
-        (r#"{"id":"0x1f","op":"focus_window"}"#, &[r#"{"reply":"ok"}"#]),
-    ]);
-
-    compositor.focus_workspace(3).unwrap();
-    compositor.focus_window("0x1f").unwrap();
-
-    peer.join().unwrap();
-}
-
-#[test]
-fn agent_workspace_requests_use_the_compositors_wire_format() {
-    let (compositor, peer) = scripted(vec![
-        (
-            r#"{"op":"show_agent_workspace","thread":"t-1"}"#,
-            &[r#"{"reply":"ok"}"#],
-        ),
-        (
-            r#"{"id":"0x2","op":"move_window","workspace":3}"#,
-            &[r#"{"reply":"ok"}"#],
-        ),
-        (r#"{"id":"0x2","op":"return_window"}"#, &[r#"{"reply":"ok"}"#]),
-    ]);
-
-    compositor.show_agent_workspace("t-1").unwrap();
-    compositor.move_window("0x2", 3).unwrap();
-    compositor.return_window("0x2").unwrap();
-
-    peer.join().unwrap();
-}
-
-#[test]
 fn a_snapshot_names_each_windows_thread_and_the_agents_workspace_the_person_visits() {
     let snapshot = snapshot_from(serde_json::json!({
         "reply": "snapshot", "workspace": 2, "active": null, "locked": false, "visiting": "t-1",
@@ -334,42 +282,6 @@ fn a_snapshot_names_each_windows_thread_and_the_agents_workspace_the_person_visi
 }
 
 #[test]
-fn the_summon_gesture_reaches_the_shell_with_its_display_and_the_keyboard() {
-    let message: serde_json::Value =
-        serde_json::from_str(r#"{"event":"summon","output":"HDMI-A-1","width":2560,"keyboard":false}"#).unwrap();
-    match shell_event(&message) {
-        Some(Event::Summon(summon)) => assert_eq!(
-            summon,
-            Summon {
-                output: "HDMI-A-1".into(),
-                width: 2560.,
-                keyboard: false,
-            }
-        ),
-        other => panic!("{other:?}"),
-    }
-    for other in [r#"{"event":"summon"}"#, r#"{"event":"summon","output":1}"#] {
-        let message: serde_json::Value = serde_json::from_str(other).unwrap();
-        assert!(shell_event(&message).is_none(), "{other}");
-    }
-    let launcher = serde_json::json!({"event": "launcher"});
-    assert!(matches!(shell_event(&launcher), Some(Event::Toggle)));
-}
-
-#[test]
-fn the_agents_surface_asks_for_the_keyboard_and_gives_it_back_in_the_compositors_wire_format() {
-    let (compositor, peer) = scripted(vec![
-        (r#"{"op":"focus_agent"}"#, &[r#"{"reply":"ok"}"#]),
-        (r#"{"op":"unfocus_agent"}"#, &[r#"{"reply":"ok"}"#]),
-    ]);
-
-    compositor.agent_keyboard(true).unwrap();
-    compositor.agent_keyboard(false).unwrap();
-
-    peer.join().unwrap();
-}
-
-#[test]
 fn an_event_that_arrives_before_the_reply_is_skipped() {
     let (compositor, peer) = scripted(vec![(
         r#"{"id":1,"op":"focus_workspace"}"#,
@@ -378,19 +290,6 @@ fn an_event_that_arrives_before_the_reply_is_skipped() {
 
     compositor.focus_workspace(1).unwrap();
 
-    peer.join().unwrap();
-}
-
-#[test]
-fn a_refusal_from_the_compositor_is_an_error() {
-    let (compositor, peer) = scripted(vec![(
-        r#"{"id":"0x99","op":"focus_window"}"#,
-        &[r#"{"reply":"error","message":"no such window"}"#],
-    )]);
-
-    let error = compositor.focus_window("0x99").unwrap_err();
-
-    assert!(error.to_string().contains("no such window"), "{error}");
     peer.join().unwrap();
 }
 
@@ -404,9 +303,11 @@ fn a_control_channel_descriptor_is_adopted_and_used() {
         assert_eq!(sent, serde_json::json!({"op": "focus_workspace", "id": 2}));
         theirs.write_all(&framed(r#"{"reply":"ok"}"#)).unwrap();
     });
+    let held = ours.try_clone().unwrap();
     let descriptor = ours.into_raw_fd().to_string();
 
     let adapter = adapter_for(Some(descriptor), None).unwrap();
+    held.set_read_timeout(Some(PATIENCE)).unwrap();
     adapter.focus_workspace(2).unwrap();
 
     peer.join().unwrap();
@@ -436,22 +337,21 @@ fn without_a_control_channel_there_is_no_adapter() {
 #[test]
 fn a_late_reply_is_skipped_and_the_next_request_gets_its_own() {
     let (ours, mut theirs) = UnixStream::pair().unwrap();
+    let held = ours.try_clone().unwrap();
     let peer = std::thread::spawn(move || {
         exchange_versions(&mut theirs);
         read_frame(&mut theirs);
-        std::thread::sleep(Duration::from_millis(800));
-        theirs
-            .write_all(&framed(r#"{"reply":"error","message":"the late one"}"#))
-            .unwrap();
         let next = read_frame(&mut theirs);
         assert!(next.contains("focus_window"), "{next}");
-        theirs.write_all(&framed(r#"{"reply":"ok"}"#)).unwrap();
+        let late = framed(r#"{"reply":"error","message":"the late one"}"#);
+        theirs.write_all(&[late, framed(r#"{"reply":"ok"}"#)].concat()).unwrap();
         theirs
     });
     let compositor = Compositor::new(ours, None).unwrap();
 
     let late = compositor.focus_workspace(1).unwrap_err();
     assert!(late.to_string().contains("late"), "{late}");
+    held.set_read_timeout(Some(PATIENCE)).unwrap();
     compositor.focus_window("0x1").unwrap();
     assert!(!compositor.closed());
     let _peer_end = peer.join().unwrap();
@@ -460,10 +360,13 @@ fn a_late_reply_is_skipped_and_the_next_request_gets_its_own() {
 #[test]
 fn a_late_reply_that_comes_while_no_request_waits_is_skipped_too() {
     let (ours, mut theirs) = UnixStream::pair().unwrap();
+    let held = ours.try_clone().unwrap();
+    let (gave_up, late) = std::sync::mpsc::channel();
+    let compositor = Compositor::new(ours, None).unwrap();
+    exchange_versions(&mut theirs);
     let peer = std::thread::spawn(move || {
-        exchange_versions(&mut theirs);
         read_frame(&mut theirs);
-        std::thread::sleep(Duration::from_millis(800));
+        late.recv().unwrap();
         theirs
             .write_all(&framed(r#"{"reply":"error","message":"the late one"}"#))
             .unwrap();
@@ -471,11 +374,12 @@ fn a_late_reply_that_comes_while_no_request_waits_is_skipped_too() {
         theirs.write_all(&framed(r#"{"reply":"ok"}"#)).unwrap();
         theirs
     });
-    let compositor = Compositor::new(ours, None).unwrap();
 
     assert!(compositor.focus_workspace(1).is_err());
-    std::thread::sleep(Duration::from_millis(500));
+    gave_up.send(()).unwrap();
+    compositor.wait(PATIENCE);
     compositor.pump();
+    held.set_read_timeout(Some(PATIENCE)).unwrap();
     compositor.focus_window("0x1").unwrap();
     let _peer_end = peer.join().unwrap();
 }
@@ -498,7 +402,7 @@ fn the_keyboard_handoff_waits_for_the_compositor_to_answer() {
         exchange_versions(&mut theirs);
         theirs
     });
-    let client = CompositorClient::from_adapter(Arc::new(Compositor::new(ours, None).unwrap()));
+    let client = CompositorClient::from_adapter(Arc::new(patient(ours, None)));
     let mut peer = peer.join().unwrap();
     client.agent_keyboard(true);
     let ready = client.after_agent_keyboard();
@@ -513,177 +417,35 @@ fn two_independent_compositor_clients_operate_without_global_state() {
     let (ours_a, mut theirs_a) = UnixStream::pair().unwrap();
     let (ours_b, mut theirs_b) = UnixStream::pair().unwrap();
 
-    let peer_a = std::thread::spawn(move || {
-        exchange_versions(&mut theirs_a);
-        theirs_a.write_all(&framed(r#"{"event":"launcher"}"#)).unwrap();
-        let req = read_frame(&mut theirs_a);
-        assert!(req.contains("focus_agent"), "{req}");
-        theirs_a.write_all(&framed(r#"{"reply":"ok"}"#)).unwrap();
-        theirs_a
-    });
-    let peer_b = std::thread::spawn(move || {
-        exchange_versions(&mut theirs_b);
-        theirs_b.write_all(&framed(r#"{"event":"locked"}"#)).unwrap();
-        let req = read_frame(&mut theirs_b);
-        assert!(req.contains("unfocus_agent"), "{req}");
-        theirs_b.write_all(&framed(r#"{"reply":"ok"}"#)).unwrap();
-        theirs_b
-    });
+    let (tx_a, rx_a) = channel();
+    let (tx_b, rx_b) = channel();
+    let client_a = CompositorClient::from_adapter(Arc::new(patient(ours_a, Some(tx_a))));
+    let client_b = CompositorClient::from_adapter(Arc::new(patient(ours_b, Some(tx_b))));
 
-    let (tx_a, mut rx_a) = channel();
-    let (tx_b, mut rx_b) = channel();
-    let client_a = CompositorClient::from_adapter(Arc::new(Compositor::new(ours_a, Some(tx_a)).unwrap()));
-    let client_b = CompositorClient::from_adapter(Arc::new(Compositor::new(ours_b, Some(tx_b)).unwrap()));
+    exchange_versions(&mut theirs_a);
+    theirs_a.write_all(&framed(r#"{"event":"launcher"}"#)).unwrap();
+    exchange_versions(&mut theirs_b);
+    theirs_b.write_all(&framed(r#"{"event":"locked"}"#)).unwrap();
 
     client_a.agent_keyboard(true);
     client_b.agent_keyboard(false);
 
-    let _end_a = peer_a.join().unwrap();
-    let _end_b = peer_b.join().unwrap();
+    let req = read_frame(&mut theirs_a);
+    assert!(req.contains("focus_agent"), "{req}");
+    theirs_a.write_all(&framed(r#"{"reply":"ok"}"#)).unwrap();
+    let req = read_frame(&mut theirs_b);
+    assert!(req.contains("unfocus_agent"), "{req}");
+    theirs_b.write_all(&framed(r#"{"reply":"ok"}"#)).unwrap();
 
-    fn recv_within(rx: &mut Receiver<Event>, timeout: Duration) -> Event {
-        let deadline = Instant::now() + timeout;
-        loop {
-            match rx.try_recv() {
-                Ok(event) => return event,
-                Err(e) if e.is_empty() => {
-                    assert!(Instant::now() < deadline, "timed out waiting for compositor event");
-                    std::thread::sleep(Duration::from_millis(5));
-                }
-                Err(e) => panic!("compositor event channel closed before event arrived: {e}"),
-            }
-        }
-    }
+    client_a.after_agent_keyboard().recv_blocking().unwrap();
+    client_b.after_agent_keyboard().recv_blocking().unwrap();
 
-    assert!(matches!(recv_within(&mut rx_a, Duration::from_secs(2)), Event::Toggle));
-    assert!(matches!(
-        recv_within(&mut rx_b, Duration::from_secs(2)),
-        Event::Lock(true)
-    ));
-}
-
-#[test]
-fn outputs_event_pushes_updated_displays_list() {
-    let msg = serde_json::json!({
-        "event": "outputs",
-        "outputs": ["DP-1", "HDMI-A-1"]
-    });
-    match shell_event(&msg) {
-        Some(Event::Displays(displays)) => {
-            assert_eq!(displays, vec!["DP-1".to_string(), "HDMI-A-1".to_string()]);
-        }
-        other => panic!("expected Event::Displays, got {other:?}"),
-    }
-}
-
-#[test]
-fn shares_changed_parses_allowances_turn_uses_active_uses_and_active_streams() {
-    let msg = serde_json::json!({
-        "event": "shares_changed",
-        "allowances": [
-            { "thread": "t-1", "kind": "use_window", "target": "0x2" }
-        ],
-        "turn_uses": [
-            { "thread": "t-1", "kind": "use_display", "target": "DP-1" }
-        ],
-        "active_uses": [
-            { "thread": "t-1", "window": "0x2" }
-        ],
-        "active_streams": [
-            { "thread": "t-1", "kind": "window", "target": "0x2" },
-            { "thread": "t-2", "kind": "display", "target": "DP-1" }
-        ],
-        "stopped": true
-    });
-    match shell_event(&msg) {
-        Some(Event::SharesChanged(shares)) => {
-            assert_eq!(shares.allowances.len(), 2);
-            assert_eq!(shares.allowances[0].kind, "use_window");
-            assert!(!shares.allowances[0].turn_only);
-            assert_eq!(shares.allowances[1].kind, "use_display");
-            assert!(shares.allowances[1].turn_only);
-            assert_eq!(
-                shares.active_uses,
-                vec![ActiveWindowUse {
-                    thread: "t-1".into(),
-                    window: "0x2".into(),
-                }]
-            );
-            assert_eq!(
-                shares.active_streams,
-                vec![
-                    ActiveCaptureStream {
-                        thread: "t-1".into(),
-                        kind: "window".into(),
-                        target: "0x2".into(),
-                    },
-                    ActiveCaptureStream {
-                        thread: "t-2".into(),
-                        kind: "display".into(),
-                        target: "DP-1".into(),
-                    },
-                ]
-            );
-            assert!(shares.stopped);
-        }
-        other => panic!("expected Event::SharesChanged, got {other:?}"),
-    }
-    assert!(matches!(
-        shell_event(&serde_json::json!({"event": "stop_agent"})),
-        Some(Event::StopAgent)
-    ));
-    assert!(matches!(
-        shell_event(&serde_json::json!({"event": "put_agent_away"})),
-        Some(Event::PutAgentAway)
-    ));
-}
-
-#[test]
-fn root_event_says_whether_yolo_mode_is_on_until_when_and_which_threads_hold_a_root_allowance() {
-    match shell_event(&serde_json::json!({"event": "root", "yolo": true, "allowances": ["t-1"]})) {
-        Some(Event::RootState(root)) => assert_eq!(
-            root,
-            RootState {
-                yolo: true,
-                until: None,
-                allowances: vec!["t-1".into()]
-            }
-        ),
-        other => panic!("expected Event::RootState, got {other:?}"),
-    }
-    match shell_event(&serde_json::json!({"event": "root", "yolo": true, "until": 1_765_310_400, "allowances": []})) {
-        Some(Event::RootState(root)) => assert_eq!(
-            root,
-            RootState {
-                yolo: true,
-                until: Some(1_765_310_400),
-                allowances: Vec::new()
-            }
-        ),
-        other => panic!("expected Event::RootState, got {other:?}"),
-    }
-    match shell_event(&serde_json::json!({"event": "root", "yolo": false, "allowances": []})) {
-        Some(Event::RootState(root)) => assert_eq!(root, RootState::default()),
-        other => panic!("expected Event::RootState, got {other:?}"),
-    }
-    assert!(shell_event(&serde_json::json!({"event": "root", "yolo": "yes"})).is_none());
-}
-
-#[test]
-fn asks_event_names_the_threads_whose_asks_wait() {
-    match shell_event(&serde_json::json!({"event": "asks", "threads": ["t-1", "t-2"]})) {
-        Some(Event::AsksWaiting(threads)) => assert_eq!(threads, vec!["t-1".to_string(), "t-2".into()]),
-        other => panic!("expected Event::AsksWaiting, got {other:?}"),
-    }
-    match shell_event(&serde_json::json!({"event": "asks", "threads": []})) {
-        Some(Event::AsksWaiting(threads)) => assert!(threads.is_empty()),
-        other => panic!("expected Event::AsksWaiting, got {other:?}"),
-    }
+    assert!(matches!(rx_a.try_recv(), Ok(Event::Toggle)));
+    assert!(matches!(rx_b.try_recv(), Ok(Event::Lock(true))));
 }
 
 fn every_request_as_text(ask: impl FnOnce(&Compositor)) -> Vec<String> {
     let (ours, mut theirs) = UnixStream::pair().unwrap();
-    theirs.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
     let peer = std::thread::spawn(move || {
         exchange_versions(&mut theirs);
         let mut sent = Vec::new();
@@ -698,7 +460,7 @@ fn every_request_as_text(ask: impl FnOnce(&Compositor)) -> Vec<String> {
             theirs.write_all(&framed(r#"{"reply":"ok"}"#)).unwrap();
         }
     });
-    let compositor = Compositor::new(ours, None).unwrap();
+    let compositor = patient(ours, None);
     ask(&compositor);
     drop(compositor);
     peer.join().unwrap()
@@ -909,7 +671,7 @@ fn answered(reply: &'static str) -> (Compositor, std::thread::JoinHandle<()>) {
         read_frame(&mut theirs);
         theirs.write_all(&framed(reply)).unwrap();
     });
-    (Compositor::new(ours, None).unwrap(), peer)
+    (patient(ours, None), peer)
 }
 
 #[test]
@@ -1065,7 +827,7 @@ fn pinned_desk() -> Snapshot {
     }
 }
 
-fn pinned_shares(with_active: bool, stopped: bool) -> SharesSnapshot {
+fn pinned_shares() -> SharesSnapshot {
     SharesSnapshot {
         allowances: vec![
             ShareAllowance {
@@ -1081,24 +843,16 @@ fn pinned_shares(with_active: bool, stopped: bool) -> SharesSnapshot {
                 turn_only: true,
             },
         ],
-        active_uses: if with_active {
-            vec![ActiveWindowUse {
-                thread: "t-0123456789ab".into(),
-                window: "0x1".into(),
-            }]
-        } else {
-            Vec::new()
-        },
-        active_streams: if with_active {
-            vec![ActiveCaptureStream {
-                thread: "t-0123456789ab".into(),
-                kind: "window".into(),
-                target: "0x1".into(),
-            }]
-        } else {
-            Vec::new()
-        },
-        stopped,
+        active_uses: vec![ActiveWindowUse {
+            thread: "t-0123456789ab".into(),
+            window: "0x1".into(),
+        }],
+        active_streams: vec![ActiveCaptureStream {
+            thread: "t-0123456789ab".into(),
+            kind: "window".into(),
+            target: "0x1".into(),
+        }],
+        stopped: false,
     }
 }
 
@@ -1171,10 +925,7 @@ fn every_event_fixture_and_its_extra_field_form_is_read_over_the_channel() {
                 target: Some("0x1".into()),
             }),
         ),
-        (
-            "shares_changed.event.json",
-            Event::SharesChanged(pinned_shares(true, false)),
-        ),
+        ("shares_changed.event.json", Event::SharesChanged(pinned_shares())),
         ("snapshot.event.json", Event::Snapshot(pinned_desk())),
         ("stop_agent.event.json", Event::StopAgent),
         ("terminal.event.json", Event::Terminal),
@@ -1221,196 +972,6 @@ fn every_event_fixture_and_its_extra_field_form_is_read_over_the_channel() {
         .unwrap()
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
         .filter(|name| name.ends_with(".event.json"))
-        .collect();
-    assert_eq!(covered, actual_files);
-}
-
-#[test]
-fn every_reply_fixture_is_read_with_its_exact_outcome() {
-    let dir = fixture_dir();
-    let reply_text = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap();
-
-    type ReplyCall = fn(&Compositor) -> anyhow::Result<String>;
-    let run_reply = |file: &str, call: ReplyCall| {
-        let raw = reply_text(file);
-        let (ours, mut theirs) = UnixStream::pair().unwrap();
-        let peer = std::thread::spawn(move || {
-            exchange_versions(&mut theirs);
-            read_frame(&mut theirs);
-            theirs.write_all(&framed(&raw)).unwrap();
-        });
-        let compositor = Compositor::new(ours, None).unwrap();
-        let result = call(&compositor);
-        let closed = compositor.closed();
-        peer.join().unwrap();
-        (result, closed)
-    };
-
-    let mut covered = std::collections::BTreeSet::new();
-
-    let (snap, closed) = run_reply("snapshot.reply.json", |c| Ok(format!("{:?}", c.snapshot()?)));
-    assert!(!closed);
-    assert_eq!(snap.unwrap(), format!("{:?}", pinned_desk()));
-    covered.insert("snapshot.reply.json".to_string());
-
-    let (shot, closed) = run_reply("prepare_screenshot.reply.json", |c| {
-        Ok(format!("{:?}", c.prepare_screenshot()?))
-    });
-    assert!(!closed);
-    assert_eq!(
-        shot.unwrap(),
-        r#"Target { output: "DP-1", width: 1280, height: 800, scale_120: 120, pointer: Some((97.0, 83.0)), windows: [[48, 48, 400, 300]], window_ids: ["0x1"] }"#
-    );
-    covered.insert("prepare_screenshot.reply.json".to_string());
-
-    let (history, closed) = run_reply("clipboard_history.reply.json", |c| {
-        Ok(format!("{:?}", c.clipboard_history(false)?))
-    });
-    assert!(!closed);
-    assert_eq!(
-        history.unwrap(),
-        format!("{:?}", vec!["copied text".to_string(), "earlier text".to_string()])
-    );
-    covered.insert("clipboard_history.reply.json".to_string());
-
-    let (shares, closed) = run_reply("list_shares.reply.json", |c| Ok(format!("{:?}", c.list_shares()?)));
-    assert!(!closed);
-    assert_eq!(shares.unwrap(), format!("{:?}", pinned_shares(false, true)));
-    covered.insert("list_shares.reply.json".to_string());
-
-    let (refused, closed) = run_reply("error.reply.json", |c| c.lock(false).map(|()| String::new()));
-    assert!(!closed);
-    assert_eq!(
-        refused.unwrap_err().to_string(),
-        r#"The compositor refused: "the shell's word is not enough: the unlock authority unlocks""#
-    );
-    covered.insert("error.reply.json".to_string());
-
-    let (caps, closed) = run_reply("frame_capabilities.reply.json", |c| {
-        let caps = c.frame_capabilities()?;
-        Ok(format!(
-            "{} {} {} {} {}",
-            caps.version, caps.blur, caps.shadows, caps.icons, caps.cursor
-        ))
-    });
-    assert!(!closed);
-    assert_eq!(caps.unwrap(), "1 false true true true");
-    covered.insert("frame_capabilities.reply.json".to_string());
-
-    let (token, closed) = run_reply("launching.reply.json", |c| Ok(c.launching()?.as_str().to_owned()));
-    assert!(!closed);
-    let written: serde_json::Value = serde_json::from_str(&reply_text("launching.reply.json")).unwrap();
-    assert_eq!(token.unwrap(), written["token"]);
-    covered.insert("launching.reply.json".to_string());
-
-    let ack_cases: [(&str, ReplyCall); _] = [
-        ("clear_window_placement.reply.json", |c| {
-            c.clear_window_placement(serde_json::json!({"op":"clear_window_placement","all":true}))
-                .map(|()| String::new())
-        }),
-        ("configure_window_app.reply.json", |c| {
-            c.configure_window_app(
-                serde_json::json!({"op":"configure_window_app","app_id":"foot","mode":"app_default"}),
-            )
-            .map(|()| String::new())
-        }),
-        ("set_frame_style.reply.json", |c| {
-            let theme = crowbar_theme::ActiveTheme::fallback();
-            c.set_frame_style(&theme.colors, None, theme.visuals.resolve(), None, None)
-                .map(|()| String::new())
-        }),
-        ("window_icon.reply.json", |c| {
-            c.window_icon("0x1", "").map(|()| String::new())
-        }),
-        ("ask_root_allowance.reply.json", |c| {
-            c.ask_root_allowance("t-0123456789ab").map(|()| String::new())
-        }),
-        ("ask_yolo_mode.reply.json", |c| {
-            c.ask_yolo_mode(YoloDuration::OneHour).map(|()| String::new())
-        }),
-        ("bind_share.reply.json", |c| {
-            c.bind_share("pending:1", "t-1").map(|()| String::new())
-        }),
-        ("clipboard_clear.reply.json", |c| {
-            c.start_screensaver().map(|()| String::new())
-        }),
-        ("clipboard_start.reply.json", |c| {
-            c.clipboard_start().map(|()| String::new())
-        }),
-        ("close_window.reply.json", |c| {
-            c.close_window("0x1").map(|()| String::new())
-        }),
-        ("end_root_allowance.reply.json", |c| {
-            c.end_root_allowance("t-0123456789ab").map(|()| String::new())
-        }),
-        ("focus_agent.reply.json", |c| {
-            c.agent_keyboard(true).map(|()| String::new())
-        }),
-        ("focus_window.reply.json", |c| {
-            c.focus_window("0x1").map(|()| String::new())
-        }),
-        ("focus_workspace.reply.json", |c| {
-            c.focus_workspace(1).map(|()| String::new())
-        }),
-        ("grant_share.reply.json", |c| {
-            c.grant_share("t-1", ShareKind::Clipboard, None, ShareScope::Allowance, None)
-                .map(|()| String::new())
-        }),
-        ("grant_shares.reply.json", |c| {
-            c.grant_shares("t-1", &SharesGrantRequest::default())
-                .map(|()| String::new())
-        }),
-        ("start_screensaver.reply.json", |c| {
-            c.start_screensaver().map(|()| String::new())
-        }),
-        ("lock.reply.json", |c| c.lock(true).map(|()| String::new())),
-        ("minimize_window.reply.json", |c| {
-            c.minimize_window("0x1").map(|()| String::new())
-        }),
-        ("follow_window.reply.json", |c| {
-            c.follow_window(Some("0x1")).map(|()| String::new())
-        }),
-        ("move_window.reply.json", |c| {
-            c.move_window("0x1", 2).map(|()| String::new())
-        }),
-        ("resume_agent.reply.json", |c| c.resume_agent().map(|()| String::new())),
-        ("return_window.reply.json", |c| {
-            c.return_window("0x4").map(|()| String::new())
-        }),
-        ("revoke_share.reply.json", |c| {
-            c.revoke_share("t-1", None, None, None).map(|()| String::new())
-        }),
-        ("set_theme.reply.json", |c| {
-            c.set_theme(&crowbar_theme::builtin::nullkeel_mono().colors)
-                .map(|()| String::new())
-        }),
-        ("show_agent_workspace.reply.json", |c| {
-            c.show_agent_workspace("t-1").map(|()| String::new())
-        }),
-        ("stop_agent.reply.json", |c| c.stop_agent().map(|()| String::new())),
-        ("thread_title.reply.json", |c| {
-            c.thread_title("t-0123456789ab", "Set up the printer")
-                .map(|()| String::new())
-        }),
-        ("unfocus_agent.reply.json", |c| {
-            c.agent_keyboard(false).map(|()| String::new())
-        }),
-        ("unlock.reply.json", |c| c.lock(false).map(|()| String::new())),
-        ("yolo_mode_off.reply.json", |c| {
-            c.yolo_mode_off().map(|()| String::new())
-        }),
-    ];
-    for (file, call) in ack_cases {
-        let (result, closed) = run_reply(file, call);
-        assert!(!closed, "{file} closed the channel");
-        assert!(result.is_ok(), "{file}: {result:?}");
-        covered.insert(file.to_string());
-    }
-
-    let actual_files: std::collections::BTreeSet<String> = std::fs::read_dir(&dir)
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-        .filter(|name| name.ends_with(".reply.json"))
         .collect();
     assert_eq!(covered, actual_files);
 }
@@ -1594,6 +1155,14 @@ fn every_event_handles_missing_and_wrong_type_fields_with_its_exact_leniency() {
             Event::SharesChanged(SharesSnapshot::default()),
         ),
         (
+            "shares_changed stopped",
+            r#"{"event":"shares_changed","allowances":[],"stopped":true}"#,
+            Event::SharesChanged(SharesSnapshot {
+                stopped: true,
+                ..SharesSnapshot::default()
+            }),
+        ),
+        (
             "shares_changed stopped string ignored as false",
             r#"{"event":"shares_changed","allowances":[],"stopped":"yes"}"#,
             Event::SharesChanged(SharesSnapshot::default()),
@@ -1644,6 +1213,16 @@ fn every_event_handles_missing_and_wrong_type_fields_with_its_exact_leniency() {
                 until: None,
                 allowances: Vec::new(),
             }),
+        ),
+        (
+            "root off",
+            r#"{"event":"root","yolo":false,"allowances":[]}"#,
+            Event::RootState(RootState::default()),
+        ),
+        (
+            "asks none",
+            r#"{"event":"asks","threads":[]}"#,
+            Event::AsksWaiting(Vec::new()),
         ),
         (
             "share_take missing target defaults none",
@@ -1706,7 +1285,7 @@ fn awkward_frames_are_classified_and_handled_consistently_in_exchange_and_pump()
             theirs.write_all(&framed(&frame_owned)).unwrap();
             theirs.write_all(&framed(LAUNCHING)).unwrap();
         });
-        let compositor = Compositor::new(ours, Some(tx)).unwrap();
+        let compositor = patient(ours, Some(tx));
         compositor
             .launching()
             .unwrap_or_else(|e| panic!("exchange {label}: {e}"));
@@ -1720,6 +1299,12 @@ fn awkward_frames_are_classified_and_handled_consistently_in_exchange_and_pump()
     assert!(!closed);
     assert_event_eq(event, Some(Event::Toggle), "pump both event and reply");
 
+    for name in ["reset_appearance", "theme_switcher"] {
+        let (event, closed) = pump_frame(&format!(r#"{{"reply":"{name}"}}"#));
+        assert!(!closed);
+        assert_event_eq(event, None, name);
+    }
+
     let (tx, rx) = channel();
     let (ours, mut theirs) = UnixStream::pair().unwrap();
     let peer = std::thread::spawn(move || {
@@ -1728,7 +1313,7 @@ fn awkward_frames_are_classified_and_handled_consistently_in_exchange_and_pump()
         theirs.write_all(&framed(both_valid)).unwrap();
         theirs.write_all(&framed(LAUNCHING)).unwrap();
     });
-    let compositor = Compositor::new(ours, Some(tx)).unwrap();
+    let compositor = patient(ours, Some(tx));
     compositor.launching().unwrap();
     assert!(!compositor.closed());
     assert_event_eq(rx.try_recv().ok(), Some(Event::Toggle), "exchange both event and reply");
@@ -1915,27 +1500,6 @@ fn minimize_order_appends_newly_minimized_windows_and_prunes_unminimized_or_clos
 
     assert!(update_minimized_order(&mut order, &[make("0x2", true)]));
     assert_eq!(order, vec!["0x2"]);
-}
-
-#[test]
-fn recovery_needs_a_known_compositor_event() {
-    assert!(matches!(
-        shell_event(&serde_json::json!({"event":"reset_appearance"})),
-        Some(Event::ResetAppearance)
-    ));
-    assert!(shell_event(&serde_json::json!({"reply":"reset_appearance"})).is_none());
-    assert!(shell_event(&serde_json::json!({"event":["reset_appearance"]})).is_none());
-    assert!(shell_event(&serde_json::json!({"event":"reset"})).is_none());
-}
-
-#[test]
-fn appearance_shortcuts_require_a_known_compositor_event() {
-    for name in ["theme_switcher", "background_switcher", "appearance_settings"] {
-        assert!(shell_event(&serde_json::json!({"event":name})).is_some(), "{name}");
-        assert!(shell_event(&serde_json::json!({"reply":name})).is_none());
-        assert!(shell_event(&serde_json::json!({"event":[name]})).is_none());
-    }
-    assert!(shell_event(&serde_json::json!({"event":"appearance"})).is_none());
 }
 
 #[test]

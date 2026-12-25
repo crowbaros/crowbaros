@@ -36,6 +36,8 @@ fn setup_caller(dir: &TempDir, kind: HarnessKind, child: bool) -> Caller {
     assert_eq!(sent["reply"], "sent", "{sent}");
     let thread = sent["thread"].as_str().unwrap().to_string();
     drive_init_and_session(&mut svc, &handle, &mut log, &thread, "main", "full-access");
+    wait_for_project_prompt(&mut svc, &handle, &mut log, &thread, 1);
+    svc.on_wake(&mut log);
     let (auth, token) = mcp_credentials(&handle, &thread);
     (
         svc,
@@ -128,7 +130,8 @@ fn task_result_reads_only_the_assigned_answer_without_starting_or_resuming_work(
     }
     assert_eq!(assembled, answer);
     assert_eq!(handle.spawns(), 1);
-    assert!(handle.take_calls().is_empty());
+    let made = handle.take_calls();
+    assert!(made.is_empty(), "{made:?}");
     assert_eq!(task_delivery(&db), "manual");
     let stopped = |thread: &str| {
         db.query_row("SELECT waits_stopped FROM threads WHERE id=?1", [thread], |row| {
@@ -190,8 +193,17 @@ fn task_result_reports_the_assigned_failure_without_forwarding_private_details()
             [error],
         )
         .unwrap();
-        assert_eq!(read(), "The cause is unknown. Open the child thread to check its work.");
+        let general = "The cause is unknown. Ask the person to open the child thread to check its work.";
+        assert_eq!(read(), general);
     }
+    let own = "Codex access has changed. Choose access before continuing this thread.";
+    db.execute(
+        "UPDATE turns SET error=?1,error_is_ours=1 WHERE thread_id='child' AND turn_number=1",
+        [own],
+    )
+    .unwrap();
+    assert_eq!(read(), own);
+    db.execute("UPDATE turns SET error_is_ours=0", []).unwrap();
     db.execute(
         "UPDATE turns SET failure='{\"cause\":\"usage-limit\",\"harness\":\"Codex\"}' WHERE thread_id='child' AND turn_number=1",
         [],
@@ -313,10 +325,12 @@ fn targets_keep_empty_discovery_private_before_and_after_the_folder_check() {
         let reply = outcome.reply.unwrap_or_else(|| project_reply(&mut svc, &mut log, 2));
         assert_eq!(reply["ok"], true);
         let choices: Value = serde_json::from_str(reply["text"].as_str().unwrap()).unwrap();
-        assert_eq!(
-            choices,
-            json!({"targets":[],"message":"No harness can take this task right now. Check Lever Settings, choose another harness or try again later."})
-        );
+        let message = if restricted {
+            "No harness can take this task right now. Check Lever Settings, choose another harness or try again later."
+        } else {
+            "Lever hasn’t read the Models for this folder. Call list_harnesses with the instance you want, then ask again."
+        };
+        assert_eq!(choices, json!({"targets":[],"message":message}));
     }
     assert_eq!(handle.spawns(), spawns);
     svc.shutdown(&mut log).unwrap();
@@ -853,6 +867,7 @@ fn check_launch_card(workspace: &str, title: &str) {
         afresh: false,
         catalog: Some(ModelCatalog {
             modes: vec!["ask-first".into()],
+            forbidden: Vec::new(),
             ..one_model_catalog("example")
         }),
         current_model: Some("example".into()),
@@ -1063,6 +1078,7 @@ fn a_verified_parent_gets_only_the_assigned_answer_and_history_cannot_replay_tas
         }
     }
     assert_eq!(handle.spawns(), 1);
-    assert!(handle.take_calls().is_empty());
+    let made = handle.take_calls();
+    assert!(made.is_empty(), "{made:?}");
     svc.shutdown(&mut log).unwrap();
 }

@@ -1,5 +1,5 @@
 use super::{discovery, required};
-use crate::harness::NativeFork;
+use crate::harness::{Failure, NativeFork};
 use serde_json::{Value, json};
 
 pub(super) fn verified_boundary<'a>(fork: &NativeFork, turns: &'a [Value]) -> Option<&'a str> {
@@ -119,7 +119,7 @@ pub(super) fn discard_id<'a>(fork: &NativeFork, result: &'a Value) -> Option<&'a
     }
 }
 
-pub(super) fn verify<'a>(fork: &NativeFork, cwd: &str, result: &'a Value) -> Result<&'a str, String> {
+pub(super) fn verify<'a>(fork: &NativeFork, cwd: &str, result: &'a Value) -> Result<&'a str, Failure> {
     let thread = &result["thread"];
     let sid = required(thread, "id")?;
     if sid.trim().is_empty()

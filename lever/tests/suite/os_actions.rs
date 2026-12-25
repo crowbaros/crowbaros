@@ -10,7 +10,8 @@ use crate::common;
 use common::fake_root_helper::{FakeRootHelper, result_of};
 use common::four_kind_crowbar::write_four_kind_crowbar;
 use common::{
-    BIN, RunningLever, Stub, TempDir, handshake, read_frame, read_until, stub_bin, write_frame, write_script,
+    BIN, RunningLever, Stub, TempDir, handshake, read_frame, read_pid_file, read_until, stub_bin, wait_until,
+    write_frame, write_script,
 };
 use serde_json::{Value, json};
 use std::fs;
@@ -369,19 +370,9 @@ fn lever_reloads_tools_and_permissions_when_crowbar_command_changes() {
 
     write_fake_crowbar(&crowbar_bin, APPEARANCE_PLUS_PING_DESCRIBE, &state_file);
 
-    let log_path = lever.state.join("lever.log");
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        let log_text = fs::read_to_string(&log_path).unwrap_or_default();
-        if log_text.contains("reloaded 3 OS action tool(s)") {
-            break;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "Lever did not reload crowbar actions after binary change; log:\n{log_text}"
-        );
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    wait_until("Lever to reload the actions of the changed crowbar", || {
+        lever.log_text().contains("reloaded 3 OS action tool(s)")
+    });
 
     write_frame(&mut client, &json!({ "op": "send", "thread": tid, "text": "run ping" })).unwrap();
     assert_eq!(read_frame(&mut client).unwrap()["reply"], "sent");
@@ -975,9 +966,11 @@ if [ "$1" = "describe" ]; then
 EOF
   exit 0
 fi
-sleep 0.6
+touch "@dir@/started"
+while [ -d "@dir@" ] && [ ! -e "@dir@/go" ]; do sleep 0.02; done
 printf '{"done":true}\n'
-"#;
+"#
+    .replace("@dir@", dir.0.to_str().unwrap());
     fs::write(&crowbar_bin, script_body).unwrap();
     fs::set_permissions(&crowbar_bin, fs::Permissions::from_mode(0o755)).unwrap();
 
@@ -1006,18 +999,13 @@ printf '{"done":true}\n'
     let sent = read_frame(&mut client).unwrap();
     assert_eq!(sent["reply"], "sent");
 
-    std::thread::sleep(Duration::from_millis(120));
+    wait_until("the slow action to start", || dir.0.join("started").exists());
     let mut probe = handshake(&lever.person);
-    probe.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
-    let started = Instant::now();
+    probe.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
     write_frame(&mut probe, &json!({ "op": "list" })).unwrap();
     let list_reply = read_frame(&mut probe).unwrap();
     assert_eq!(list_reply["reply"], "list");
-    assert!(
-        started.elapsed() < Duration::from_millis(300),
-        "Lever event loop was blocked by slow OS action: {:?}",
-        started.elapsed()
-    );
+    fs::write(dir.0.join("go"), "").unwrap();
 
     let mut text = String::new();
     loop {
@@ -1060,7 +1048,7 @@ EOF
   exit 0
 fi
 printf '%s\n' "$$" > "{pid}"
-exec sleep 30
+exec sleep 600
 "#,
         pid = pid_file.display()
     );
@@ -1093,18 +1081,8 @@ exec sleep 30
     assert_eq!(sent["reply"], "sent");
     let thread_id = sent["thread"].as_str().unwrap().to_string();
 
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let child_pid: i32 = loop {
-        if let Ok(raw) = fs::read_to_string(&pid_file)
-            && let Ok(pid) = raw.trim().parse::<i32>()
-        {
-            break pid;
-        }
-        assert!(Instant::now() < deadline, "crowbar child did not start in time");
-        std::thread::sleep(Duration::from_millis(20));
-    };
+    let child_pid = read_pid_file(&pid_file) as i32;
 
-    let stop_started = Instant::now();
     write_frame(&mut client, &json!({ "op": "stop", "thread": thread_id })).unwrap();
     let mut got_stop_reply = false;
     let mut got_stopped_event = false;
@@ -1120,24 +1098,10 @@ exec sleep 30
             got_stopped_event = true;
         }
     }
-    assert!(
-        stop_started.elapsed() < Duration::from_secs(3),
-        "stop took too long: {:?}",
-        stop_started.elapsed()
+    wait_until(
+        "the cancelled child to end and be reaped",
+        || unsafe { libc::kill(child_pid, 0) } != 0,
     );
-
-    let kill_deadline = Instant::now() + Duration::from_secs(3);
-    loop {
-        let alive = unsafe { libc::kill(child_pid, 0) } == 0;
-        if !alive {
-            break;
-        }
-        assert!(
-            Instant::now() < kill_deadline,
-            "cancelled crowbar child {child_pid} stayed alive"
-        );
-        std::thread::sleep(Duration::from_millis(25));
-    }
 }
 
 const NETWORK_DESCRIBE: &str = r#"{

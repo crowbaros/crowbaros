@@ -57,7 +57,7 @@ impl Rig {
         if let Some(reply) = outcome.reply {
             return reply;
         }
-        let deadline = Instant::now() + Duration::from_secs(4);
+        let deadline = Instant::now() + LIMIT;
         let mut broadcasts = outcome.broadcasts;
         loop {
             if let Some(card) = broadcasts.into_iter().find(|b| b.message["event"] == "request") {
@@ -310,6 +310,7 @@ fn the_ephemeral_harness_rechecks_the_project_and_verified_model_before_sending_
                     switches: Default::default(),
                     default_model: Some("gemini-4-neon".into()),
                     modes: Vec::new(),
+                    forbidden: Vec::new(),
                 }),
             });
             rig.read_replies();
@@ -322,7 +323,7 @@ fn the_ephemeral_harness_rechecks_the_project_and_verified_model_before_sending_
                 assert_eq!(reply["reply"], "ok", "{reply}");
                 stopped = Some(rig.wait_for_peer_reply(72));
             }
-            let deadline = Instant::now() + Duration::from_secs(4);
+            let deadline = Instant::now() + LIMIT;
             loop {
                 let calls = rig.harness.calls();
                 assert!(

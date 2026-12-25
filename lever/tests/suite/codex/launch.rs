@@ -1999,14 +1999,27 @@ fn queued_work_rechecks_the_live_claude_folder_for_sessions_opened_before_regist
 
 #[test]
 fn a_live_main_session_can_send_wait_and_stop_after_an_independent_idle_launch() {
+    acts_without_a_card("unrestricted", &[]);
+}
+
+#[test]
+fn full_access_with_automatic_review_acts_as_freely_as_full_access() {
+    acts_without_a_card("unrestricted+automatic", &["full", "reviews-itself"]);
+}
+
+fn acts_without_a_card(mode: &str, flags: &[&str]) {
     let dir = TempDir::new();
+    for flag in flags {
+        fs::write(dir.0.join(flag), "").unwrap();
+    }
     let fulcrum = manager_with_allowances(&dir.0);
     let book = dir.0.join("Book");
     fs::create_dir(&book).unwrap();
     let lever = start_with_manager(&dir.0, &fulcrum.socket, Vec::new());
     let mut peer = handshake(&lever.person);
     let project = open(&mut peer, &book);
-    let parent = send_in_mode(&mut peer, &book, "unrestricted", "Index");
+    call(&mut peer, json!({"op":"models","instance":"fixture","cwd":book}));
+    let parent = send_in_mode(&mut peer, &book, mode, "Index");
     wait_for_project(&mut peer, &parent, &project);
     let args = json!({"project":project,"title":"Chapter","effort":"high","request_id":"chapter"});
     let n = send_calls(&dir.0, &mut peer, &parent, json!([launch(args.clone())]));
@@ -2041,12 +2054,17 @@ fn a_live_main_session_can_send_wait_and_stop_after_an_independent_idle_launch()
     );
     let receipt = tool_results(&mut peer, &parent, n)["replies"][0].clone();
     let second = receipt["thread_id"].as_str().unwrap();
-    assert_eq!(receipt["mode"], "unrestricted");
+    assert_eq!(receipt["mode"], mode);
     let send = json!({"name":"send_thread","arguments":{"thread_id":second,"mode":"read-only","message":"Read this chapter."}});
     let n = send_calls(&dir.0, &mut peer, &parent, json!([send]));
     let reply = tool_results(&mut peer, &parent, n)["replies"][0].clone();
     assert_eq!(reply["delivered"], "started", "{reply}");
     assert_eq!(finished(&mut peer, second)["mode"], "read-only");
+    let mut reads = bridge_assignment("reads", "Private review");
+    reads["arguments"]["assignments"][0]["access"] = json!("commands");
+    let n = send_calls(&dir.0, &mut peer, &parent, json!([reads]));
+    let given = tool_results(&mut peer, &parent, n)["replies"][0].clone();
+    assert_eq!(given["tasks"][0]["access"], "commands", "{given}");
 }
 
 #[test]

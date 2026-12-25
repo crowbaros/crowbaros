@@ -292,6 +292,10 @@ and removals, **Phases 2, 3, 4, 5, and 7** can proceed in parallel.
 - **Outcome**: The shell's bottom-edge Quick Theme Switcher reflects the same
   Dark/Light filtering, removed switches, cross-theme wallpaper state, and
   **Customize → Theme Studio** handoff without regressions.
+- **As delivered**: the tone sits beside search and combines with **Favorites**
+  and **Recent** from the menu. On a small desktop it joins them there. A
+  preview, its wallpaper and **Keep** are one change to the desktop and one
+  **Undo**.
 
 ## Verification
 

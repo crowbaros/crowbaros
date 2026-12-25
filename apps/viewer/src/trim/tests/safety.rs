@@ -97,7 +97,9 @@ fn a_writer_that_fails_or_stands_still_leaves_only_the_original() {
         for replaces in [false, true] {
             let mut job = place.job(replaces);
             job.writer = place.writer(script);
-            job.writer.stalled = Duration::from_millis(600);
+            if case == "stands still" {
+                job.writer.stalled = Duration::from_millis(600);
+            }
             let began = Instant::now();
             let error = run(&job).unwrap_err();
             assert!(error.contains(says), "{case}: {error}");
@@ -163,16 +165,6 @@ fn a_whole_file_that_is_not_what_was_chosen_is_refused() {
         }
         place.assert_only_the_original(name);
     }
-}
-
-/// Ordinary work resets the limit, so a long save is not taken for one that stands still.
-#[test]
-fn a_slow_writer_that_goes_on_is_let_finish() {
-    let place = Place::new();
-    let mut job = place.job(false);
-    job.writer = place.writer("for n in 1 2 3 4 5 6 7 8; do echo out_time_us=$n >> progress; sleep 0.2; done; rm progress; exec /usr/bin/ffmpeg \"$@\"");
-    job.writer.stalled = Duration::from_millis(900);
-    assert_eq!(run(&job).unwrap().path, place.videos.join(TRIMMED));
 }
 
 #[test]

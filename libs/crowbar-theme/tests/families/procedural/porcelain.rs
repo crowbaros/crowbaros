@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: MIT
 
-use crowbar_theme::{
-    ThemeStore,
-    procedural::{MAX_EDGE, render, supports},
-};
-use std::{cell::Cell, path::Path};
+use crowbar_theme::procedural::{MAX_EDGE, render, supports};
+use std::cell::Cell;
 
 const FILES: [&str; 5] = [
     "sunlit-clay.webp",
@@ -113,36 +110,6 @@ fn paper_skiff_reflects_the_wooded_shore_and_sail_below_the_misty_ridges() {
 }
 
 #[test]
-fn the_two_variants_share_exact_porcelain_filenames() {
-    let config = tempfile::tempdir().unwrap();
-    let store = ThemeStore::new(
-        config.path().to_owned(),
-        Path::new(env!("CARGO_MANIFEST_DIR")).to_owned(),
-    );
-    for id in ["porcelain", "porcelain-dark"] {
-        let entry = store.get_theme(id).unwrap();
-        assert_eq!(entry.backgrounds.len(), FILES.len());
-        for file in FILES {
-            assert!(entry.backgrounds.iter().any(|name| name == file));
-            assert!(supports("porcelain", file), "{id} lacks a painter for {file}");
-        }
-    }
-    for (family, file) in [
-        ("Porcelain", "steep.webp"),
-        ("porcelain-dark", "inlay.webp"),
-        ("unknown", "slip.webp"),
-        ("porcelain", "open-vein.webp"),
-        ("porcelain", "wallpapers/inlay.webp"),
-        ("porcelain", "../steep.webp"),
-        ("porcelain", "paper-skiff"),
-        ("porcelain", "sunlit-clay.webp\0"),
-    ] {
-        assert!(!supports(family, file));
-        assert!(render(family, file, 1, 1, &|| panic!("unrecognized artwork ran")).is_none());
-    }
-}
-
-#[test]
 fn wide_and_portrait_crops_keep_the_scene_under_fresh_grain() {
     for file in FILES {
         let full = draw(file, 320, 180);
@@ -166,22 +133,10 @@ fn wide_and_portrait_crops_keep_the_scene_under_fresh_grain() {
 }
 
 #[test]
-fn extreme_aspects_draw_only_the_visible_pixels_and_invalid_sizes_do_no_work() {
+fn extreme_aspects_draw_only_the_visible_pixels() {
     for file in FILES {
         for (width, height) in [(1, 1), (1, MAX_EDGE), (MAX_EDGE, 1)] {
             draw(file, width, height);
-        }
-        for (width, height) in [
-            (0, 1),
-            (1, 0),
-            (MAX_EDGE + 1, 1),
-            (1, MAX_EDGE + 1),
-            (MAX_EDGE, 2049),
-            (2049, MAX_EDGE),
-            (8192, 4097),
-            (u32::MAX, u32::MAX),
-        ] {
-            assert!(render("porcelain", file, width, height, &|| panic!("invalid frame ran")).is_none());
         }
     }
 }

@@ -1,6 +1,7 @@
 use super::Service;
 use super::wire::{Effects, store_failed};
 use crate::harness::PromptAttachments;
+use crate::harness::task_failure::for_the_parent;
 use crate::log::Log;
 use crate::store::{NewNotice, UntoldTask};
 use crowbar_protocol::lever::{TaskState, TaskSummary};
@@ -167,7 +168,7 @@ impl Service {
                     "group": task.group,
                     "purpose": task.purpose,
                     "outcome": outcome(&task.state),
-                    "reason": task.error,
+                    "reason": task.error.as_deref().map(for_the_parent),
                 })
             })
             .collect();

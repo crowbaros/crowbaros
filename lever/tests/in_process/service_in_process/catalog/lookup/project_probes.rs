@@ -33,6 +33,7 @@ fn project_result_event(book: &TempDir, efforts: bool, value: &str) -> HarnessEv
             cwd: cwd.into(),
             result: Ok(ModelCatalog {
                 modes: vec!["ask-first".into(), "plan".into()],
+                forbidden: Vec::new(),
                 ..one_model_catalog(value)
             }),
         }
@@ -306,7 +307,7 @@ fn stopped_between_setup_commands() -> bool {
     let start = json!({"op":"launch-thread","project":project,"instance":"fake","mode":"ask-first",
         "message":"Begin","request_id":"once","workspace":{"type":"existing_copy","id":copy["id"]}});
     assert!(svc.handle_request(3, true, false, &start, &mut log).reply.is_none());
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + LIMIT;
     loop {
         let effects = svc.on_wake(&mut log);
         if let Some(reply) = effects.replies.first() {

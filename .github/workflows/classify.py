@@ -14,6 +14,7 @@ Environment inputs:
   GITHUB_OUTPUT  Optional path to append outputs to
 """
 from collections import deque
+import json
 import os
 from pathlib import Path
 import re
@@ -304,6 +305,50 @@ def transitive_dependents(seeds, rev_deps):
     return affected
 
 
+LEVER_SHARES = 3
+DEPOT = "depot-ubuntu-24.04-8"
+GITHUB = "ubuntu-24.04"
+
+
+def on_depot(env):
+    """Whether Depot is switched on and may run this event: a pull request from this
+    repository. A fork's may not, and main runs on GitHub for free."""
+    return (env.get("CI_DEPOT") == "on" and env.get("EVENT") == "pull_request"
+            and bool(env.get("REPO")) and env.get("PR_REPO") == env.get("REPO"))
+
+
+def with_runners(legs, env):
+    """Each leg with its runner. Depot costs money, so it takes only the two that would finish last."""
+    depot = on_depot(env)
+    return [{"suite": leg, "runner": DEPOT if depot and leg in ("Shell", "Viewer") else GITHUB} for leg in legs]
+
+
+def rust_legs(outputs):
+    """The runners Rust needs."""
+    packages = outputs["rust_packages"].split()
+    if not packages:
+        return []
+    lever = [f"Lever {share} of {LEVER_SHARES}" for share in range(1, LEVER_SHARES + 1)]
+    return ["Lint", "Crates", *([*lever, "Codex oldest", "Codex newest"] if "crowbar-lever" in packages else [])]
+
+
+def interface_legs(outputs, event):
+    """The runners Interface needs. Outside a pull request it tests every app."""
+    packages = set(outputs["interface_packages"].split())
+    desktop = "true" in (outputs["saved_appearance"], outputs["spelling_desktop"])
+    if not packages and not desktop:
+        return []
+    whole = event != "pull_request"
+    legs = {
+        "Lint": whole or packages,
+        "Apps": whole or packages - {"crowbaros-shell", "crowbaros-viewer"},
+        "Shell": whole or "crowbaros-shell" in packages,
+        "Viewer": whole or "crowbaros-viewer" in packages,
+        "Desktop": desktop,
+    }
+    return [leg for leg, needed in legs.items() if needed]
+
+
 def changed_files(repo_root, env):
     event = env.get("EVENT", "")
     pr_base = env.get("PR_BASE", "")
@@ -514,6 +559,9 @@ def classify(repo_root, env):
 def main():
     repo_root = Path(os.environ.get("CLASSIFY_REPO", str(Path.cwd()))).resolve()
     outputs, logs = classify(repo_root, os.environ)
+    outputs["rust_legs"] = json.dumps(rust_legs(outputs))
+    interface = interface_legs(outputs, os.environ.get("EVENT"))
+    outputs["interface_legs"] = json.dumps(with_runners(interface, os.environ))
     for line in logs:
         print(line)
     lines = [f"{k}={v}" for k, v in outputs.items()]

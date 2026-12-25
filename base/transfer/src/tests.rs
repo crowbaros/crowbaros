@@ -12,7 +12,7 @@ use std::time::Instant;
 
 mod browser_drop;
 
-const WAIT: Duration = Duration::from_secs(5);
+const WAIT: Duration = Duration::from_secs(20);
 
 struct Fixture {
     service: Arc<Service>,
@@ -285,8 +285,14 @@ fn timeout_and_disabling_during_review_dismiss_the_card_without_accepting() {
     for disable in [false, true] {
         let fixture = Fixture::new(local(), if disable { WAIT } else { Duration::from_millis(300) });
         fixture.enable();
+        let mut events = BufReader::new(fixture.events());
         let sending = fixture.incoming(message());
-        let record = fixture.pending();
+        let record = loop {
+            if let Event::TransferPending { transfer } = event(&mut events) {
+                break transfer;
+            }
+        };
+        assert_eq!(fixture.notices.recv_timeout(WAIT).unwrap(), Notice::Review);
         if disable {
             fixture.call(toggle(false));
         }

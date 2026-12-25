@@ -9,13 +9,16 @@ mod review;
 mod setup;
 
 use crate::harness::{
-    Departing, EffortOption, EffortSelector, EffortTarget, Failure, GivenInstructions, Harness, HarnessCapabilities,
-    HarnessConfig, HarnessEvent as Event, HarnessLaunchOptions, HarnessSpawnError, LaunchSession, MAX_IMAGES_IN_ACT,
-    ModelCatalog, ModelOption, PromptAttachments, PromptCheck, SessionHistory, Switches, TurnOutcome, ViewedImage,
+    Departing, EffortOption, EffortSelector, EffortTarget, Failure, GIVEN, GivenInstructions, Harness,
+    HarnessCapabilities, HarnessConfig, HarnessEvent as Event, HarnessLaunchOptions, HarnessSpawnError, LaunchSession,
+    MAX_IMAGES_IN_ACT, ModelCatalog, ModelOption, PromptAttachments, PromptCheck, SessionHistory, Switches,
+    TurnOutcome, ViewedImage,
 };
 use crate::harness_process::HarnessProcess;
 use crate::mcp::{self, McpServerSpec};
 use access::Access;
+#[cfg(test)]
+pub(crate) use access::opened_mode;
 use crowbar_protocol::lever::{CODEX_HOME_ENV, StartFailure};
 pub(crate) use discovery::discoverer;
 use extras::{Ability, Control, Extras, SettingsChange};
@@ -211,7 +214,7 @@ enum DiscardPhase {
 
 struct ForkDiscard {
     phase: DiscardPhase,
-    message: String,
+    message: Failure,
     after: AfterDiscard,
     deadline: Instant,
 }
@@ -373,6 +376,7 @@ impl Protocol {
                 .collect(),
             default_model: self.models.iter().find(|m| m.is_default).map(|m| m.id.clone()),
             modes: self.access.as_ref().map_or_else(Vec::new, Access::modes),
+            forbidden: self.access.as_ref().map_or_else(Vec::new, Access::forbidden),
         }
     }
 
@@ -512,9 +516,9 @@ impl Protocol {
         let _ = self.take_discard();
     }
 
-    fn fail(&mut self, message: &str) {
+    fn fail(&mut self, failure: impl Into<Failure>) {
         let thread_id = self.thread.clone();
-        let message = message.to_string();
+        let failure = failure.into();
         self.loading = None;
         self.fork = None;
         self.fork_candidate = None;
@@ -523,24 +527,27 @@ impl Protocol {
         let event = match self.work.take() {
             Some(Work::Probe(cwd)) => Event::ModelsProbed {
                 cwd,
-                result: Err(message),
+                result: Err(failure.message),
             },
             Some(Work::Effort(target)) => Event::EffortsProbed {
                 target,
-                result: Err(message),
+                result: Err(failure.message),
             },
             Some(Work::Open { turn, .. } | Work::CheckPrompt(PromptCheck { turn, .. })) => {
                 self.launch = None;
                 Event::SessionFailed {
                     thread_id,
                     turn,
-                    failure: message.into(),
+                    failure,
                     no_models: false,
                 }
             }
-            Some(Work::History) => Event::HistoryLoadFailed { thread_id, message },
+            Some(Work::History) => Event::HistoryLoadFailed {
+                thread_id,
+                message: failure.message,
+            },
             Some(Work::Send { .. }) | None => {
-                self.finish(TurnOutcome::Failed(message.into()));
+                self.finish(TurnOutcome::Failed(failure));
                 return;
             }
         };
@@ -609,11 +616,11 @@ impl Protocol {
     }
 }
 
-fn required<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> {
+fn required<'a>(value: &'a Value, key: &str) -> Result<&'a str, Failure> {
     value[key]
         .as_str()
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| format!("Codex omitted {key}."))
+        .ok_or_else(|| format!("Codex omitted {key}.").into())
 }
 
 fn input(context: Option<&str>, attachments: PromptAttachments<'_>, message: &str) -> Value {
@@ -985,9 +992,9 @@ impl Harness for Codex {
                 self.protocol.fork = None;
                 if discard.after == AfterDiscard::StopForAccess {
                     self.protocol.deferred_archive = Some(session_id.to_string());
-                    self.stop_for_access(&discard.message);
+                    self.stop_for_access(discard.message);
                 } else {
-                    self.protocol.fail(&discard.message);
+                    self.protocol.fail(discard.message);
                     if self.can_start_background_archive() {
                         let request_id = self.queue_fork_archive(session_id, Some(Pending::BackgroundDiscard));
                         self.protocol
@@ -1187,7 +1194,7 @@ impl Harness for Codex {
             p.fail("The checked session changed before sending.");
         } else if p.limited.is_some() || matches {
             if let Err(message) = self.submit() {
-                self.protocol.fail(&message);
+                self.protocol.fail(message);
             }
         } else {
             self.config();
@@ -1272,25 +1279,31 @@ impl Harness for Codex {
     }
     fn set_session_mode(&mut self, tid: &str, turn: Option<u64>, _: &str, mode: &str) {
         let p = &mut self.protocol;
+        let given = format!("{GIVEN}{mode}");
+        let requested = if turn.is_some() && p.requested == given {
+            given
+        } else {
+            format!("choose:{mode}")
+        };
         let selected = p
             .access
             .as_ref()
-            .ok_or_else(|| "Codex access is unknown.".to_string())
-            .and_then(|a| a.select(&format!("choose:{mode}"), &p.cwd));
+            .ok_or_else(|| "Codex access is unknown.".into())
+            .and_then(|a| a.select(&requested, &p.cwd));
         match selected {
             Ok(a) => {
                 p.mode = a.id();
-                p.requested = format!("choose:{mode}");
+                p.requested = requested;
                 p.access = Some(a);
                 p.events.push(Event::ModeSet {
                     thread_id: tid.into(),
                     turn,
                 });
             }
-            Err(message) => p.events.push(Event::ModeSetFailed {
+            Err(failure) => p.events.push(Event::ModeSetFailed {
                 thread_id: tid.into(),
                 turn,
-                message,
+                message: failure.message,
             }),
         }
     }

@@ -84,6 +84,7 @@ fn access_requirements_refuse_only_the_incompatible_members() {
     let history = resume(&mut peer, &parent);
     let saved = &history["turns"][n as usize - 1]["tasks"];
     assert_eq!(saved[0]["state"], "refused");
+    assert_eq!(saved[0].get("mode"), None, "{history}");
     assert_eq!(saved[1]["state"], "done");
     assert_eq!(saved[1]["access"], "commands");
 }
@@ -127,6 +128,65 @@ fn unavailable_delegation_keeps_harness_and_parent_details_out_of_tool_results()
 fn capacity_with(active: usize) -> Value {
     json!({"limit":3,"active":active,"available":3-active,
            "branch":{"limit":8,"active":active},"level":0,"levels":3})
+}
+
+#[test]
+fn a_harness_whose_models_are_unread_takes_work_after_the_agent_does_what_it_is_told() {
+    let dir = TempDir::new();
+    let [home, folder] = ["other", "work"].map(|name| dir.0.join(name));
+    std::fs::create_dir(&home).unwrap();
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(home.join("workspace"), "example").unwrap();
+    let (_lever, mut peer, parent) = delegate_parent_in(&dir.0, vec![codex_instance("other", "Other", &home)], &folder);
+    let only = json!({"name":"delegate_targets","arguments":{"instance":"other"}});
+    let every = json!({"name":"delegate_targets","arguments":{}});
+    let work = |key: &str, instances: &[&str]| {
+        let mut request = give(key, &vec!["Look"; instances.len()]);
+        for (at, instance) in instances.iter().enumerate() {
+            request["arguments"]["assignments"][at]["instance"] = json!(instance);
+        }
+        request
+    };
+    let read = json!({"name":"list_harnesses","arguments":{"instance":"other"}});
+    let n = send_calls(
+        &dir.0,
+        &mut peer,
+        &parent,
+        json!([
+            only,
+            every,
+            work("alone", &["other"]),
+            work("both", &["fixture", "other"]),
+            read,
+            only,
+            work("again", &["other"])
+        ]),
+    );
+    let result = tool_results(&mut peer, &parent, n);
+    let replies = result["replies"].as_array().unwrap();
+    let advice =
+        "Lever hasn’t read the Models for this folder. Call list_harnesses with the instance you want, then ask again.";
+    assert_eq!(replies[0], json!({"targets":[],"message":advice}));
+    let other = |targets: &Value| {
+        let targets = targets["targets"].as_array().unwrap();
+        targets
+            .iter()
+            .find(|target| target["instance"] == "other")
+            .unwrap()
+            .clone()
+    };
+    let unread = other(&replies[1]);
+    assert_eq!(
+        (&unread["status"], &unread["detail"]),
+        (&json!("catalog-unknown"), &json!(advice))
+    );
+    assert_eq!(replies[2], json!({"error":advice}));
+    assert!(replies[3]["tasks"][0]["child"].is_string(), "{result}");
+    assert_eq!(replies[3]["tasks"][1]["refusal"], advice, "{result}");
+    let ready = other(&replies[5]);
+    assert_eq!(ready["status"], "available", "{result}");
+    assert!(ready.get("detail").is_none(), "{result}");
+    assert!(replies[6]["tasks"][0]["child"].is_string(), "{result}");
 }
 
 #[test]

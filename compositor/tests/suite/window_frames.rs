@@ -12,7 +12,7 @@ use super::{
     agent_workspaces::{id_of, open_threads_window_and_toplevel, reply, snapshot},
     xdg_foreign,
 };
-use crate::common::{Compositor, agent_ops::LeverOpsHarness, control::Control, own_uid, windows::WindowsClient};
+use crate::common::{Compositor, WAIT, agent_ops::LeverOpsHarness, control::Control, own_uid, windows::WindowsClient};
 use crowbar_compositor::{
     FRAME_AGENT, State,
     backend::{Backend, Drawn, headless::Headless},
@@ -95,7 +95,7 @@ impl Screens {
     /// Waits until every display shows what it would if drawn afresh.
     #[track_caller]
     pub(super) fn settled(&self, compositor: &Compositor, after: &str) {
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let deadline = Instant::now() + WAIT;
         while let Some(number) = self.stale(compositor) {
             assert!(
                 Instant::now() < deadline,

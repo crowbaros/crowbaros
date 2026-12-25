@@ -5,7 +5,7 @@ use super::super::wire::RequestOutcome;
 use super::super::{sides, thread_access};
 use super::{Service, ThreadMeta, refused, storage};
 use crate::store::TaskEvidence;
-use crowbar_protocol::lever::{AccessMode, DelegateAccess, HarnessInstanceConfig};
+use crowbar_protocol::lever::{DelegateAccess, HarnessInstanceConfig};
 
 pub(super) const CHANGED: &str =
     "The parent, its access or the folder changed before the work could start. Nothing was sent.";
@@ -64,33 +64,6 @@ impl Service {
     pub(super) fn own_limit(&self, thread: &str, instance: &str) -> Result<Option<DelegateAccess>, RequestOutcome> {
         let session = self.recorded().limited_session(thread, instance).map_err(storage)?;
         Ok(session.map(|session| session.access.unwrap_or(DelegateAccess::FilesOnly)))
-    }
-
-    /// The access a child's harness is asked for: the parent's own choice when
-    /// both use one harness instance, otherwise the mode by name.
-    pub(in crate::service) fn access_for_delegate(
-        &self,
-        parent: &str,
-        instance: &str,
-        mode: &str,
-    ) -> Result<Option<String>, RequestOutcome> {
-        if AccessMode::parse(mode).is_none() {
-            return Ok(None);
-        }
-        let record = self.recorded();
-        let shared = record
-            .meta(parent)
-            .map_err(storage)?
-            .is_some_and(|meta| self.resolve_session_instance(&meta).as_deref() == Some(instance));
-        let baseline = if shared {
-            record.access_config(parent).map_err(storage)?
-        } else {
-            None
-        };
-        Ok(Some(match baseline {
-            Some((baseline, _)) => format!("{baseline}/{mode}"),
-            None => format!("choose:{mode}"),
-        }))
     }
 
     /// Checks an ordinary delegate's live session against its parent right

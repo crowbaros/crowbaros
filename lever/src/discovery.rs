@@ -44,6 +44,9 @@ pub trait SessionDiscoverer: Send + Sync {
     /// [`Self::classify_sessions`].
     fn list_sessions(&self) -> Result<Listing, String>;
 
+    /// Takes the waits this start of Lever uses in place of its own.
+    fn set_waits(&mut self, _waits: DiscoveryWaits) {}
+
     /// Whether raw ACP `session/list` results need harness-specific
     /// classification (e.g. distinguishing subagent or empty sessions).
     fn needs_classification(&self) -> bool {
@@ -426,6 +429,44 @@ impl DiscoveryRunner {
     }
 }
 
+/// How long discovery waits before it does each thing.
+#[derive(Debug, Clone, Copy)]
+pub struct DiscoveryWaits {
+    /// How long a harness's store goes unwritten before Lever lists its
+    /// sessions.
+    pub debounce: Duration,
+    /// How long after a full run of unchanged follow-ups the one later pass
+    /// looks again.
+    pub recheck: Duration,
+    /// How long the first export of a pass holds the pass before it goes on
+    /// in the background.
+    pub export_foreground: Duration,
+    /// How long one export may run before it is ended.
+    pub export_timeout: Duration,
+    /// How long a session whose export failed or proved nothing waits before
+    /// it is first tried again.
+    pub export_retry: Duration,
+}
+
+impl DiscoveryWaits {
+    pub const DEFAULT: Self = Self {
+        debounce: Duration::from_millis(400),
+        recheck: RECONCILE_AFTER,
+        export_foreground: Duration::from_millis(500),
+        export_timeout: Duration::from_secs(15),
+        export_retry: Duration::from_secs(5),
+    };
+}
+
+impl From<Duration> for DiscoveryWaits {
+    fn from(debounce: Duration) -> Self {
+        Self {
+            debounce,
+            ..Self::DEFAULT
+        }
+    }
+}
+
 /// The longest a store that keeps changing holds back a discovery pass.
 pub const DISCOVERY_MAX_WAIT: Duration = Duration::from_secs(2);
 
@@ -458,6 +499,7 @@ pub struct DiscoverySchedule {
     /// Follow-ups in a row that listed the same and saw a change after.
     unchanged_followups: u32,
     reconciliation: Reconciliation,
+    pub(crate) recheck_after: Duration,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -511,6 +553,7 @@ impl DiscoverySchedule {
             last_listing: None,
             unchanged_followups: 0,
             reconciliation: Reconciliation::Available,
+            recheck_after: RECONCILE_AFTER,
         }
     }
 
@@ -666,7 +709,7 @@ impl DiscoverySchedule {
         match &mut self.reconciliation {
             Reconciliation::Available => {
                 self.reconciliation = Reconciliation::Scheduled {
-                    due: now + RECONCILE_AFTER,
+                    due: now + self.recheck_after,
                     write,
                 }
             }

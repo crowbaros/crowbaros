@@ -145,6 +145,9 @@ fn a_file_no_harness_accounts_for_shows_on_the_task_once_the_folder_is_compared(
         assert!(Instant::now() < deadline, "no task named the file");
         std::thread::sleep(Duration::from_millis(1));
     }
+    let compared = "SELECT (c.compared_at BETWEEN t.ended_at-1 AND unixepoch())||'' FROM turn_changes c
+                    JOIN turns t ON t.id=c.turn_id WHERE t.thread_id=?1";
+    assert_eq!(working.text(compared, &child), "1");
 }
 
 #[test]
@@ -242,7 +245,7 @@ fn a_result_read_after_the_comparison_is_not_reported_again() {
     let mut working = Working::new("full-access");
     let (parent, child) = (working.parent.clone(), working.child.clone());
     working.end(&child, 1);
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + LIMIT;
     loop {
         let result = working.result();
         if result["files"]["comparison"] == "complete" {

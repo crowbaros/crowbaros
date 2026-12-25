@@ -1,4 +1,5 @@
 use super::super::*;
+use crate::test_clock::wait_for_a_later_time;
 use rustix::io::Errno;
 use std::collections::BTreeMap;
 use std::fs::{self, Permissions};
@@ -34,6 +35,9 @@ pub(super) fn put(root: &Path, path: &str, text: impl AsRef<[u8]>) {
     let path = root.join(path);
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     let is_new = !path.exists();
+    if !is_new {
+        wait_for_a_later_time(&path);
+    }
     fs::write(&path, text).unwrap();
     if is_new {
         set_mode(path, 0o644);

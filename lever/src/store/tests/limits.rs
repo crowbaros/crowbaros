@@ -27,6 +27,7 @@ fn folder() -> CheckedFolder {
 
 pub(super) fn limited(child: &str, access: DelegateAccess) -> DelegatePlan {
     DelegatePlan::Limited {
+        why: None,
         access,
         child: child.into(),
         name: "Example".into(),
@@ -37,6 +38,7 @@ pub(super) fn limited(child: &str, access: DelegateAccess) -> DelegatePlan {
 
 pub(super) fn ordinary(child: &str, mode: &str) -> DelegatePlan {
     DelegatePlan::Parent {
+        why: None,
         child: child.into(),
         name: "Example".into(),
         mode: mode.into(),

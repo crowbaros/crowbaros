@@ -176,17 +176,11 @@ mod tests {
     }
 
     #[test]
-    fn an_app_learns_it_is_on_crowbaros_desktop() {
-        let env = environment(&person(Path::new("/home/alex")));
-        assert_eq!(env["XDG_CURRENT_DESKTOP"].split(':').next(), Some("CrowbarOS"));
-        assert_eq!(env["CROWBAR_SESSION"], "crowbaros");
-    }
-
-    #[test]
     fn apps_are_told_a_desktop_electron_knows_after_crowbaros() {
         let env = environment(&person(Path::new("/home/alex")));
         let names: Vec<&str> = env["XDG_CURRENT_DESKTOP"].split(':').collect();
         assert_eq!(names, ["CrowbarOS", "GNOME"]);
+        assert_eq!(env["CROWBAR_SESSION"], "crowbaros");
     }
 
     #[test]

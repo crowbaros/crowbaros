@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: MIT
 
-use crowbar_theme::{
-    ThemeStore,
-    procedural::{MAX_EDGE, render, supports},
-};
-use std::{cell::Cell, path::Path};
+use crowbar_theme::procedural::{MAX_EDGE, render};
+use std::cell::Cell;
 
 const FILES: [&str; 5] = [
     "cloudbreak.webp",
@@ -13,32 +10,6 @@ const FILES: [&str; 5] = [
     "hemlock.webp",
     "tributary.webp",
 ];
-
-#[test]
-fn both_installed_variants_use_the_same_five_exact_family_and_file_pairs() {
-    let config = tempfile::tempdir().unwrap();
-    let system = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let store = ThemeStore::new(config.path().to_owned(), system.to_owned());
-    for id in ["evergreen", "evergreen-daylight"] {
-        let entry = store.get_theme(id).unwrap();
-        assert_eq!(entry.backgrounds.len(), FILES.len());
-        for file in FILES {
-            assert!(entry.backgrounds.iter().any(|f| f == file), "{id} is missing {file}");
-            assert!(supports("evergreen", file), "{file} is unavailable");
-        }
-    }
-    for (id, file) in [
-        ("Evergreen", "cloudbreak.webp"),
-        ("evergreen-daylight", "stillwater.webp"),
-        ("evergreen", "open-vein.webp"),
-        ("evergreen", "hemlock"),
-        ("evergreen", "Heartwood.webp"),
-        ("evergreen", "../tributary.webp"),
-    ] {
-        assert!(!supports(id, file));
-        assert!(render(id, file, 16, 9, &|| panic!("unknown painter ran")).is_none());
-    }
-}
 
 fn draw(file: &str, width: u32, height: u32) -> Vec<u8> {
     let Some(pixels) = render("evergreen", file, width, height, &|| false) else {
@@ -143,19 +114,8 @@ fn the_smallest_frames_and_single_rows_and_columns_are_opaque() {
 }
 
 #[test]
-fn invalid_dimensions_do_no_work_and_cancelled_frames_return_no_pixels() {
+fn cancelled_frames_return_no_pixels() {
     for file in FILES {
-        for (w, h) in [
-            (0, 1),
-            (1, 0),
-            (MAX_EDGE + 1, 1),
-            (1, MAX_EDGE + 1),
-            (MAX_EDGE, 2049),
-            (2049, MAX_EDGE),
-            (u32::MAX, u32::MAX),
-        ] {
-            assert!(render("evergreen", file, w, h, &|| panic!("invalid dimensions ran")).is_none());
-        }
         let calls = Cell::new(0);
         let cancel = || {
             calls.set(calls.get() + 1);

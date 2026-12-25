@@ -13,7 +13,7 @@ use std::{
 pub(crate) use fulcrum_wire::client::Global;
 use fulcrum_wire::{
     ArgReader, ConnectionError, Encode, Incoming, NewId, ObjectId,
-    client::{self, Connect, DISPLAY_ID, Received, SendError, Session},
+    client::{self, Connect, DISPLAY_ID, ProtocolError, Received, SendError, Session},
     protocol::{
         crowbar_agent_v1::{
             crowbar_agent_context_v1, crowbar_agent_manager_v1, crowbar_agent_tree_bridge_v1,
@@ -36,7 +36,7 @@ use rustix::{
     io::pread,
 };
 
-const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5);
+const DEFAULT_TIMEOUT: Duration = super::WAIT;
 const FLUSH_SLICE: Duration = Duration::from_millis(50);
 const READ_SLICE: Duration = Duration::from_millis(25);
 
@@ -58,6 +58,14 @@ fn unsent(error: SendError) -> WireFailure {
     match error {
         SendError::TooLong(error) => panic!("encode wayland message: {error:?}"),
         SendError::Connection(error) => WireFailure::Connection(error),
+    }
+}
+
+fn protocol_error(error: ProtocolError) -> WireFailure {
+    WireFailure::ProtocolError {
+        object_id: error.object,
+        code: error.code,
+        message: error.message,
     }
 }
 
@@ -91,14 +99,22 @@ impl RawWayland {
     }
 
     pub(crate) fn flush_blocking(&mut self) -> Result<(), WireFailure> {
-        if self
-            .session
-            .flush_before(Instant::now() + DEFAULT_TIMEOUT, FLUSH_SLICE)?
-        {
-            Ok(())
-        } else {
-            Err(WireFailure::Timeout("flush"))
+        match self.session.flush_before(Instant::now() + DEFAULT_TIMEOUT, FLUSH_SLICE) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(WireFailure::Timeout("flush")),
+            Err(error) => Err(self.why_closed(error)),
         }
+    }
+
+    /// The protocol error that came before the connection closed, or the
+    /// error of the closed connection itself.
+    fn why_closed(&mut self, closed: ConnectionError) -> WireFailure {
+        while let Ok(Some(msg)) = self.session.next_ready() {
+            if let Received::Error(error) = self.session.sort(msg) {
+                return protocol_error(error);
+            }
+        }
+        WireFailure::Connection(closed)
     }
 
     pub(crate) fn next_event(&mut self, timeout: Duration) -> Result<Option<Incoming>, WireFailure> {
@@ -109,11 +125,7 @@ impl RawWayland {
             };
             match self.session.sort(msg) {
                 Received::Error(error) => {
-                    return Err(WireFailure::ProtocolError {
-                        object_id: error.object,
-                        code: error.code,
-                        message: error.message,
-                    });
+                    return Err(protocol_error(error));
                 }
                 Received::Handled => {}
                 Received::Unreadable(msg, _) | Received::Event(msg) => return Ok(Some(msg)),

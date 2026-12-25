@@ -16,7 +16,9 @@ Use the members the person chose for this review or named in their
 standing instructions. A personal council skill takes precedence.
 
 Call the Crowbar tool `delegate_targets` in the parent thread.
-If `targets` is empty, give the person the returned `message` and stop.
+If a reviewer's target has the status `catalog-unknown`, or the returned
+`message` says that Models haven't been read, call `list_harnesses` with that
+instance and ask again. If `targets` is still empty, give the person the returned `message` and stop.
 Keep paths, internal IDs and capacity counts out of failure reports.
 If fewer than three places are free, tell the person the council cannot
 start yet. Lever does not queue the group. Check again when a task

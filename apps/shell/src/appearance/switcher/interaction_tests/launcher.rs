@@ -359,11 +359,7 @@ fn launcher_dismissal_cancels_both_the_debounce_and_an_unanswered_trial(cx: &mut
             .unwrap()
     });
     let worker = std::thread::spawn(start);
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
-    while ui.owners.lock().unwrap().is_empty() {
-        assert!(std::time::Instant::now() < until);
-        std::thread::yield_now();
-    }
+    ui.wait_for_owners(1);
     ui.keys("escape");
     assert!(worker.join().unwrap().is_err());
     assert_reverted(&ui, cx);

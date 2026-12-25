@@ -250,6 +250,7 @@ fn a_read_only_side_stays_read_only_until_the_person_changes_its_mode() {
     assert!(!store.release_side("aside", "full-access", true, 21).unwrap());
     let meta = store.thread_meta("aside").unwrap().unwrap();
     assert_eq!(meta.mode, "ask-first");
+    assert!(store.saved_access("aside").unwrap().named);
     assert!(meta.harness_session_id.is_none());
     assert_eq!(meta.effective_handoff_kind(), Some(HandoffKind::Side));
     assert!(store.limited_session("aside", "claude-code").unwrap().is_none());
@@ -259,6 +260,33 @@ fn a_read_only_side_stays_read_only_until_the_person_changes_its_mode() {
         store.retired_sessions_for_thread("aside").unwrap(),
         [("claude-code".to_owned(), "restricted".to_owned())]
     );
+}
+
+#[test]
+fn a_mode_counts_as_named_from_the_persons_choice_until_the_harness_says_otherwise() {
+    let store = store_in_temp("named-mode");
+    begin_thread(&store, "thread", "Check");
+    let named = || store.saved_access("thread").unwrap().named;
+    let message = |mode: &str, from_person: bool| {
+        let attachments = TurnAttachments {
+            from_person,
+            ..TurnAttachments::default()
+        };
+        store
+            .begin_turn_with_attachments("thread", None, "Go on", Some(mode), attachments, 20)
+            .unwrap();
+    };
+    message("read-only", false);
+    assert!(!named(), "another thread named it");
+    for pick in [&(|| message("workspace-write", true)) as &dyn Fn(), &|| {
+        store.choose_thread_mode("thread", "workspace-write", 20).unwrap();
+    }] {
+        pick();
+        store.set_thread_mode("thread", "workspace-write", 21).unwrap();
+        assert!(named(), "the session took it and Codex has not confirmed it");
+        store.set_thread_mode("thread", "read-only", 21).unwrap();
+        assert!(!named(), "the harness reported another");
+    }
 }
 
 #[test]

@@ -320,6 +320,7 @@ CREATE TABLE threads (
     pre_move_model TEXT,
     pre_move_mode TEXT,
     pre_move_effort TEXT,
+    pre_move_named INTEGER NOT NULL DEFAULT 0,
     pending_mode_tightened INTEGER NOT NULL DEFAULT 0,
     title_by TEXT,
     unread INTEGER NOT NULL DEFAULT 0,
@@ -338,6 +339,9 @@ CREATE TABLE threads (
     moved_from_cwd TEXT,
     moved_from_folder BLOB,
     planning_session TEXT,
+    mode_named INTEGER NOT NULL DEFAULT 0,
+    baseline TEXT,
+    baseline_instance TEXT,
     project_id TEXT REFERENCES projects(id),
     project_choices TEXT,
     project_state TEXT NOT NULL DEFAULT 'pending' CHECK(project_state IN ('pending','opening','matched','chosen','unavailable'))
@@ -412,6 +416,7 @@ CREATE TABLE turns (
     done_when TEXT,
     stop_when TEXT,
     failure TEXT,
+    error_is_ours INTEGER NOT NULL DEFAULT 0,
     incomplete INTEGER NOT NULL DEFAULT 0,
     from_person INTEGER NOT NULL DEFAULT 0,
     sent_by INTEGER,
@@ -661,6 +666,7 @@ CREATE TABLE tasks (
     seq INTEGER,
     stop_queue_through INTEGER,
     chosen TEXT,
+    why TEXT,
     files TEXT,
     progress_turn INTEGER,
     starts INTEGER NOT NULL DEFAULT 1,
@@ -767,7 +773,8 @@ CREATE TABLE turn_changes (
     file_count INTEGER NOT NULL DEFAULT 0,
     incomplete INTEGER NOT NULL DEFAULT 1,
     files TEXT,
-    base TEXT
+    base TEXT,
+    compared_at INTEGER
 );
 CREATE TABLE turn_diffs (
     turn_id INTEGER NOT NULL REFERENCES turn_changes(turn_id) ON DELETE CASCADE,
@@ -778,9 +785,10 @@ CREATE TABLE turn_diffs (
 CREATE TABLE turn_edits (
     turn_id INTEGER NOT NULL REFERENCES turns(id) ON DELETE CASCADE,
     path TEXT NOT NULL,
-    edited_at INTEGER NOT NULL,
     newest_turn INTEGER NOT NULL,
-    PRIMARY KEY(turn_id,path)
+    first_edited_at INTEGER NOT NULL,
+    edited_at INTEGER NOT NULL,
+    PRIMARY KEY(turn_id,path,newest_turn)
 ) WITHOUT ROWID;
 CREATE TABLE work_overlaps (
     task TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
@@ -797,8 +805,7 @@ CREATE TABLE thread_launches (
     folder_identity TEXT NOT NULL,
     folder_fingerprint BLOB NOT NULL,
     configured_access INTEGER NOT NULL,
-    receipt TEXT NOT NULL,
-    project_baseline TEXT
+    receipt TEXT NOT NULL
 );
 CREATE TABLE launch_requests (
     caller TEXT NOT NULL,

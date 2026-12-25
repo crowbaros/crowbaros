@@ -1,16 +1,16 @@
-use super::super::delegate_access::{continued, continued_mode, give, opened, same_harness};
+use super::super::delegate_access::{FORBIDS_CHILD, continued, continued_mode, give, opened, same_harness};
 use super::super::instances::{AssignmentCheck, ProjectResult};
 use super::super::proposed::{Given, Proposed};
 use super::super::wire::{ReplyFrame, RequestOutcome};
 use super::ordinary::{CHANGED, Giving};
 use super::{
-    CatalogDirectory, CheckedFolder, DelegatePlan, DelegateRequester, DelegateStatus, FolderFingerprint,
-    NO_ELIGIBLE_HARNESS, Service, ThreadMeta, factory, refused, storage,
+    CatalogDirectory, CheckedFolder, DelegatePlan, DelegateRequester, DelegateStatus, FolderFingerprint, Service,
+    ThreadMeta, factory, refused, storage, told_to_agent,
 };
 use crate::store::DelegateGroup;
 use crowbar_protocol::lever::{
     Assignment, DelegateAccess, DelegateModel, ErrorCode, HarnessInstanceConfig, ProjectDelegation, TurnDelegate,
-    mode_can_write,
+    mode_can_write, same_access,
 };
 
 const BUSY: &str = "This child is busy. Wait for it to finish or start fresh.";
@@ -21,6 +21,8 @@ const CANNOT_WRITE: &str = "This assignment names files to change, and a delegat
 const CANNOT_EXCHANGE: &str =
     "This harness can’t exchange messages with read-only access. Give it the parent’s access or leave messages off.";
 const CALLER_UNPROVEN: &str = "This harness can’t prove which session is calling, so it can’t exchange messages.";
+const HAS_LESS: &str = "This child has less access than this thread.";
+const ASKED_FOR_LESS: &str = "The Agent asked for less access than was chosen for this target.";
 const KEEPS_ITS_MESSAGES: &str = "This child can’t change how it exchanges messages. Start a fresh one.";
 
 pub(in crate::service) enum DelegatePlans {
@@ -138,9 +140,10 @@ fn starting(
     if denials.is_empty() {
         return Err(requester.unavailable(&unavailable.join("\n")));
     }
+    let unavailable = unavailable.join("\n");
     let unavailable = match requester {
-        DelegateRequester::Person => unavailable.join("\n"),
-        DelegateRequester::Agent => NO_ELIGIBLE_HARNESS.to_owned(),
+        DelegateRequester::Person => unavailable.as_str(),
+        DelegateRequester::Agent => told_to_agent(&unavailable),
     };
     Err(refused(&format!("{denials}\n{unavailable}")))
 }
@@ -217,12 +220,14 @@ impl Service {
             None => choice.access.or(chosen),
         };
         let offer = self.read_only_offer(inst, &parent.cwd);
+        let forbidden = self.forbidden_modes(&inst.id, &parent.cwd);
         let given = give(
             Some(&giving.giver()),
             same_harness(giving.instance, inst),
             inst.kind,
             asked,
             offer,
+            if earlier.is_some() { &[] } else { forbidden },
         )
         .map_err(|reason| {
             if offer.is_err() && asked != Some(DelegateAccess::Parent) {
@@ -253,7 +258,11 @@ impl Service {
                     Some((child, _)) => {
                         let link = self.child_link(child)?;
                         let needed = (choice.access == Some(DelegateAccess::Parent)).then_some(mode.as_str());
-                        continued_mode(&link.own_mode, self.held_mode(&link)?, needed).map_err(denied)?
+                        let mode = continued_mode(&link.own_mode, self.held_mode(&link)?, needed).map_err(denied)?;
+                        if forbidden.contains(&mode) {
+                            return Err(denied(FORBIDS_CHILD));
+                        }
+                        mode
                     }
                     None => mode,
                 };
@@ -265,9 +274,15 @@ impl Service {
             Given::Parent(_) => DelegateAccess::Parent,
             Given::Limited(access, _) => *access,
         };
+        let less = match &given {
+            _ if chosen.is_some_and(|chosen| chosen.exceeds(gets)) => Some(ASKED_FOR_LESS),
+            Given::Parent(mode) if !same_access(&giving.mode, mode) => Some(HAS_LESS),
+            _ => None,
+        };
         Ok(Proposed::Start {
             given,
             chosen: chosen.filter(|chosen| asked != Some(*chosen) && gets.exceeds(*chosen)),
+            less,
         })
     }
 
@@ -300,9 +315,11 @@ impl Service {
         let mut plans = Vec::new();
         let mut targets = std::collections::BTreeSet::new();
         for (choice, member) in request.assignments.iter().zip(&mut proposed) {
+            let why = member.why();
             if let Proposed::Start { given, .. } = member {
                 match self.plan_delegate(&planning, choice, given) {
-                    Ok(plan) => {
+                    Ok(mut plan) => {
+                        plan.explain(why);
                         let verification = self.limited_verification(&choice.instance);
                         if plan.access().limited()
                             && (verification == Some(factory::LimitedVerification::Store)
@@ -378,6 +395,7 @@ impl Service {
                             .filter(|key| factory::private_limited_store(key))
                     },
                     session_id: None,
+                    why: None,
                 })
             }
             Given::Parent(mode) => {
@@ -392,6 +410,7 @@ impl Service {
                     own_mode: mode.clone(),
                     mode: mode.clone(),
                     session_id: None,
+                    why: None,
                 })
             }
         }
@@ -483,6 +502,7 @@ impl Service {
             access,
             continuation_key: Some(continuation_key),
             session_id: Some(session_id),
+            why: None,
         })
     }
 
@@ -506,6 +526,7 @@ impl Service {
             mode: mode.to_owned(),
             own_mode: self.child_link(child)?.own_mode,
             session_id: Some(session_id),
+            why: None,
         })
     }
 

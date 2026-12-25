@@ -90,7 +90,7 @@ impl MainCaller {
                 Some(mode)
             }
             _ if AccessMode::parse(&mode).is_some_and(|m| m.writes != WriteScope::ReadOnly)
-                && harness.bridge_requires_confirmation() == Some(mode != "unrestricted") =>
+                && harness.bridge_requires_confirmation() == Some(!acts_freely(&mode)) =>
             {
                 Some(mode)
             }
@@ -280,7 +280,7 @@ impl Source {
         match self.mode.as_str() {
             "ask-first" | "accept-edits" | "auto" => Ok(true),
             "full-access" => Ok(harness.bridge_requires_confirmation() == Some(true)),
-            "unrestricted" if harness.bridge_requires_confirmation() == Some(false) => Ok(false),
+            mode if acts_freely(mode) && harness.bridge_requires_confirmation() == Some(false) => Ok(false),
             _ if access.is_some() => Ok(true),
             _ => Err(stale()),
         }

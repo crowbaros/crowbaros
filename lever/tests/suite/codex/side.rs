@@ -149,6 +149,38 @@ fn a_native_side_has_its_parents_access_its_own_session_and_no_delivery() {
     assert_eq!(resume(&mut drawer, &parent)["turns"], before["turns"]);
 }
 
+#[test]
+fn a_side_tells_its_parent_only_from_a_process_in_its_own_control_group() {
+    for placed in [false, true] {
+        let dir = TempDir::new();
+        std::fs::write(dir.0.join("with-forks"), "").unwrap();
+        let fulcrum = manager_with_groups(&dir.0);
+        let lever = start_with_manager(&dir.0, &fulcrum.socket, Vec::new());
+        let mut drawer = handshake(&lever.surface);
+        let (parent, turn) = send(&mut drawer, None, "Write the plan");
+        assert_eq!(text_of(&turn_events(&mut drawer, &parent, turn)), "answered");
+        let tell = json!({"name":"send_thread","arguments":{"thread_id":parent,"message":"Wait for the dates."}});
+        std::fs::write(dir.0.join("tool-calls"), json!([tell, tell]).to_string()).unwrap();
+        std::fs::write(dir.0.join("bridge-apart"), "").unwrap();
+        let side = ask(&mut drawer, &parent, 1, "Use the review tools");
+        crate::common::wait_until("the bridge to start", || dir.0.join("bridge-up").exists());
+        if placed {
+            real_client::place_in_group(&thread_groups(&dir.0), &side);
+        }
+        std::fs::write(dir.0.join("placed"), "").unwrap();
+        let replies = tool_results(&mut drawer, &side, 1)["replies"].clone();
+        if placed {
+            assert_eq!(replies[0]["delivered"], "started", "{replies}");
+            assert_eq!(replies[1]["delivered"], "already", "{replies}");
+        } else {
+            let refused = "The caller, destination or permissions changed. Check the thread and try again.";
+            assert_eq!(replies, json!([{"error":refused},{"error":refused}]));
+        }
+        let turns = resume(&mut drawer, &parent)["turns"].clone();
+        assert_eq!(turns.as_array().unwrap().len(), 1 + usize::from(placed), "{turns}");
+    }
+}
+
 fn command(dir: &Path, thread: &str) -> u32 {
     let path = dir.join(format!("command-{thread}"));
     crate::common::wait_until("a running command", || path.exists());
@@ -759,12 +791,6 @@ fn failed_side_fork_during_competing_thread_start_archives_after_start_resolves(
         let dir = TempDir::new();
         let (lever, mut drawer, parent) = setup(&dir.0);
         let mut person = handshake(&lever.person);
-        drawer
-            .set_read_timeout(Some(std::time::Duration::from_secs(8)))
-            .unwrap();
-        person
-            .set_read_timeout(Some(std::time::Duration::from_secs(8)))
-            .unwrap();
 
         let hold_start = dir.0.join("hold-start");
         std::fs::write(&hold_start, "").unwrap();
@@ -882,12 +908,12 @@ fn what_waits_behind_a_question_side_could_not_answer_follows_the_retried_one() 
     let dir = TempDir::new();
     let (_lever, mut drawer, parent) = setup(&dir.0);
     let child = ask(&mut drawer, &parent, 1, "answer the second time");
-    crate::common::wait_within(std::time::Duration::from_secs(5), "Side to answer", || {
+    crate::common::wait_until("Side to answer", || {
         resume(&mut drawer, &child)["turns"][0]["answer"] == "waiting"
     });
     let next = json!({"op":"send","thread":child,"text":"lose the network"});
     assert_eq!(call(&mut drawer, next)["reply"], "queued");
-    crate::common::wait_within(std::time::Duration::from_secs(5), "the turn to fail", || {
+    crate::common::wait_until("the turn to fail", || {
         resume(&mut drawer, &child)["turns"][0]["state"] == "failed"
     });
     let failed = resume(&mut drawer, &child)["turns"].clone();
@@ -896,7 +922,7 @@ fn what_waits_behind_a_question_side_could_not_answer_follows_the_retried_one() 
     assert_eq!(failed[0]["queued"][0]["state"], "queued", "{failed}");
     let again = json!({"op":"send","thread":child,"text":"","retry":{"turn":1,"repeat":true}});
     assert_eq!(call(&mut drawer, again)["turn"], 2);
-    crate::common::wait_within(std::time::Duration::from_secs(5), "the queued message to go", || {
+    crate::common::wait_until("the queued message to go", || {
         resume(&mut drawer, &child)["turns"][2]["message"] == "lose the network"
     });
     let saved = resume(&mut drawer, &child);

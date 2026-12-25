@@ -5,6 +5,7 @@ use rusqlite::{OptionalExtension, params};
 const MESSAGE_LIMIT: i64 = 12;
 const REPLY_LIMIT: i64 = 4;
 const HISTORY_BYTES: usize = 16 * 1024;
+const OPEN: &str = "g.delivery IN ('collecting','held') AND NOT g.stopped";
 const VISIBLE: &str = "(?2=?3 OR m.sender=?3 OR m.recipient IS NULL OR m.recipient=?3)";
 
 fn failed(e: rusqlite::Error) -> String {
@@ -37,7 +38,7 @@ impl Store {
             .prepare_cached(&format!(
                 "SELECT EXISTS (
                SELECT 1 FROM task_discussions d JOIN task_groups g ON g.id=d.group_id
-               WHERE g.id=?1 AND g.parent_thread=?2 AND g.delivery='collecting' AND NOT g.stopped AND NOT d.limited
+               WHERE g.id=?1 AND g.parent_thread=?2 AND {OPEN} AND NOT d.limited
                AND EXISTS (SELECT 1 FROM tasks t WHERE t.group_id=g.id AND t.ended_at IS NULL AND t.stop_scope IS NULL
                  AND (?2=?3 OR t.child_thread=?3) AND t.child_thread NOT IN (SELECT child_thread FROM promotions))
                AND NOT EXISTS (SELECT 1 FROM task_messages m WHERE m.group_id=g.id AND m.number>?4 AND {VISIBLE}))"
@@ -59,12 +60,14 @@ impl Store {
         let Some((open, limited)) = self
             .conn
             .query_row(
-                "SELECT g.delivery='collecting' AND NOT g.stopped AND NOT p.waits_stopped,d.limited
+                &format!(
+                    "SELECT {OPEN} AND NOT p.waits_stopped,d.limited
              FROM task_groups g JOIN task_discussions d ON d.group_id=g.id
              JOIN threads p ON p.id=g.parent_thread
              WHERE g.id=?1 AND g.parent_thread=?2 AND same_folder(g.folder_id,?3)
                AND NOT p.archived AND p.cwd=?4 AND NOT EXISTS(
-                 SELECT 1 FROM tasks t WHERE t.group_id=g.id AND t.cwd<>p.cwd)",
+                 SELECT 1 FROM tasks t WHERE t.group_id=g.id AND t.cwd<>p.cwd)"
+                ),
                 params![scope.group, scope.parent, folder.identity, folder.cwd],
                 |r| Ok((r.get::<_, bool>(0)?, r.get::<_, bool>(1)?)),
             )

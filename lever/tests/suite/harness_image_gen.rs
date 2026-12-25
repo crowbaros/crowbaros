@@ -1,4 +1,4 @@
-use crate::common::{RunningLever, TempDir, handshake, my_uid, read_frame, write_frame};
+use crate::common::{RunningLever, TempDir, handshake, my_uid, read_frame, wait_until, write_frame};
 use crowbar_lever::settings::{LeverSettings, write_settings_file};
 use crowbar_protocol::lever::{CapabilitySettings, CapabilityTarget, HarnessInstanceConfig, HarnessKind};
 use serde_json::{Value, json};
@@ -23,7 +23,7 @@ fn scripted_agy(dir: &Path, name: &str) -> (PathBuf, UnixDatagram) {
     fs::copy(crate::common::built_example("crowbar-stub-image"), &program).unwrap();
     fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
     let report = UnixDatagram::bind(program.with_extension("report")).unwrap();
-    report.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    report.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
     (program, report)
 }
 
@@ -165,15 +165,7 @@ fn scripted_antigravity_acp_ephemeral_run_enforces_isolation_publishes_and_clean
     assert!(!agent_md.contains("write_file"));
     assert!(!agent_md.contains("invoke_subagent"));
 
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while staging_dir.exists() && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    assert!(
-        !staging_dir.exists(),
-        "staging directory {} must be deleted after completion",
-        staging_dir.display()
-    );
+    wait_until("the staging folder to be deleted", || !staging_dir.exists());
 
     write_frame(&mut person, &json!({ "op": "list" })).unwrap();
     let listed = read_frame(&mut person).unwrap();
@@ -216,11 +208,7 @@ fn scripted_antigravity_acp_denies_shell_permission_and_cleans_staging() {
     let report = read_report(&report);
     assert_eq!(report["permission_outcome"]["outcome"], "cancelled");
     let staging_dir = PathBuf::from(report["cwd"].as_str().unwrap());
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while staging_dir.exists() && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    assert!(!staging_dir.exists());
+    wait_until("the staging folder to be deleted", || !staging_dir.exists());
 
     lever.kill_and_wait();
 }

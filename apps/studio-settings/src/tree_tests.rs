@@ -1905,7 +1905,7 @@ pub(crate) mod tests {
         cx.simulate_resize(size(px(800.), px(640.)));
         cx.run_until_parked();
         let observe = |cx: &mut VisualTestContext| {
-            rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+            rx.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
             notify(cx, &view);
         };
         cx.simulate_keystrokes("right ctrl-f");

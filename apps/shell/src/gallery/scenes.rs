@@ -217,6 +217,7 @@ pub(super) fn scene(name: &str) -> Scene {
             wait_child.working = true;
             wait_child.parent = Some(Box::new(crowbar_protocol::lever::TaskParent {
                 access: crowbar_protocol::lever::DelegateAccess::Parent,
+                mode: String::new(),
                 thread: "t-timeline".into(),
                 turn: 1,
                 group: "retry-council".into(),
@@ -2325,6 +2326,7 @@ fn delegates(name: &str) -> Scene {
         };
         let parent = TaskParent {
             access,
+            mode: String::new(),
             independent: false,
             thread: "parent".into(),
             task: id.into(),
@@ -2342,6 +2344,8 @@ fn delegates(name: &str) -> Scene {
         row.mode = Some(
             if access.limited() {
                 "read-only+never"
+            } else if name == "delegates-editing" && id == "restart" {
+                "ask-first"
             } else {
                 "full-access"
             }
@@ -2376,6 +2380,8 @@ fn delegates(name: &str) -> Scene {
         ask.tasks.push(TaskSummary {
             access,
             mode: row.mode.clone().unwrap_or_default(),
+            why: (name == "delegates-editing" && id == "restart")
+                .then(|| "This child has less access than this thread.".into()),
             changes: work
                 .then(|| match id {
                     "restart" => TaskChanges {

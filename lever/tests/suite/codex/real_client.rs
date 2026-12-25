@@ -12,7 +12,7 @@ use std::time::Duration;
 
 /// A cold start of the real client on a small machine.
 pub(super) const PATIENCE: Duration = Duration::from_secs(30);
-const PLAIN_CALLS: &str = "gpt-5.5";
+pub(super) const PLAIN_CALLS: &str = "gpt-5.5";
 const CODE_MODE: &str = "gpt-6.2-astra";
 
 pub(super) struct Model(Child);
@@ -50,7 +50,7 @@ pub(super) fn start_script(name: &str, args: &[&str]) -> (Model, String) {
 /// An instance named `real` whose Model makes `calls`. It has a home of
 /// its own and no account. Its proxy points at a closed port, which keeps
 /// what Codex fetches over HTTP on this machine.
-fn real_codex(dir: &Path, model: &str, calls: &Value) -> (Model, Value) {
+pub(super) fn real_codex(dir: &Path, model: &str, calls: &Value) -> (Model, Value) {
     let program = std::env::var("CROWBAR_CODEX").expect("set CROWBAR_CODEX to the program");
     let style = if model == CODE_MODE { "code-mode" } else { "plain" };
     let (server, port) = start_model(&[style, &calls.to_string()]);
@@ -275,7 +275,7 @@ fn real_codex_shares_a_message_with_the_parent_whatever_its_access() {
     }
 }
 
-fn place_in_group(groups: &Path, thread: &str) {
+pub(super) fn place_in_group(groups: &Path, thread: &str) {
     let mut group = Vec::new();
     let mut found: Vec<u32> = fs::read_dir("/proc")
         .unwrap()
@@ -314,16 +314,7 @@ fn a_side_does_what_the_person_asks(model: &str, mode: &str) {
         {"name":"send_thread","side":true,"arguments":{"message":"Wait for the dates."}}
     ]);
     let (_model, instance) = real_codex(&dir.0, model, &calls);
-    let fulcrum = crate::common::fake_fulcrum::FakeFulcrum::start(&dir.0, vec![]);
-    let groups = dir.0.join("no-cgroups");
-    fs::create_dir(&groups).unwrap();
-    fs::write(groups.join("cgroup.procs"), "").unwrap();
-    {
-        let mut state = fulcrum.state.lock().unwrap();
-        state.manager_version = 3;
-        state.thread_allowances = Some(true);
-        state.simulated_cgroups = Some(groups.clone());
-    }
+    let fulcrum = manager_with_groups(&dir.0);
     let lever = start_with_manager(&dir.0, &fulcrum.socket, vec![instance]);
     let mut person = handshake(&lever.person);
     ready(&mut person, &dir.0);
@@ -348,7 +339,7 @@ fn a_side_does_what_the_person_asks(model: &str, mode: &str) {
     assert_eq!(side["reply"], "sent", "{side}");
     let side = side["thread"].as_str().unwrap();
     wait_within(PATIENCE, "the command to run", || dir.0.join("made-in-side").exists());
-    place_in_group(&groups, side);
+    place_in_group(&thread_groups(&dir.0), side);
     fs::write(dir.0.join("placed"), "").unwrap();
     let mut answered = Vec::new();
     wait_within(PATIENCE, "the Side turn to end", || {

@@ -359,7 +359,7 @@ impl Action {
             || instance.kind.configured_access()
                 && (id != current
                     || !service.recorded().source_access(thread, &prior.cwd).unwrap_or(false)
-                        && self.permit.idle_launch_access(service).is_none())
+                        && !self.permit.to_idle_launch(service))
         {
             return Err(error_outcome(
                 ErrorCode::InvalidMode,

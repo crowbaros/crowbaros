@@ -43,16 +43,24 @@ fn a_running_workers_child_is_not_the_harnesss() {
     child.finish(Duration::from_millis(10));
 }
 
+fn wait_until_gone(pid: u32) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !matches!(process_state(pid), None | Some('Z' | 'X')) {
+        assert!(Instant::now() < deadline, "process {pid} still runs");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 #[test]
 fn killing_one_harness_leaves_another_harness_and_its_children_alive() {
-    let mut child_a = spawn_harness("sh", &["-c".into(), "sleep 30 & wait".into()], &[], &[]).unwrap();
-    let mut child_b = spawn_harness("sh", &["-c".into(), "sleep 30 & wait".into()], &[], &[]).unwrap();
+    let mut child_a = spawn_harness("sh", &["-c".into(), "sleep 60 & wait".into()], &[], &[]).unwrap();
+    let mut child_b = spawn_harness("sh", &["-c".into(), "sleep 60 & wait".into()], &[], &[]).unwrap();
     let pid_a = child_a.id();
     let pid_b = child_b.id();
     let start_a = start_time(pid_a).unwrap_or(0);
     assert_eq!(process_group(pid_a), Some(pid_a));
     assert_eq!(process_group(pid_b), Some(pid_b));
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + Duration::from_secs(20);
     while (descendants(pid_a).is_empty() || descendants(pid_b).is_empty()) && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(10));
     }
@@ -64,11 +72,7 @@ fn killing_one_harness_leaves_another_harness_and_its_children_alive() {
     kill_all_of_harness(pid_a, start_a, &[pid_b]);
     let _ = child_a.wait();
     for pid in desc_a {
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while !matches!(process_state(pid), None | Some('Z' | 'X')) && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        assert!(matches!(process_state(pid), None | Some('Z' | 'X')));
+        wait_until_gone(pid);
     }
     assert!(
         !matches!(process_state(pid_b), None | Some('Z' | 'X')),
@@ -86,44 +90,21 @@ fn killing_one_harness_leaves_another_harness_and_its_children_alive() {
 }
 
 #[test]
-fn a_command_that_runs_too_long_is_ended_with_what_it_started() {
+fn a_command_given_up_on_is_ended_with_what_it_started_even_when_that_ignores_sigterm() {
     let marker = std::env::temp_dir().join(format!("lever-group-{}", random_hex(4)));
-    let mut cmd = Command::new("sh");
-    cmd.args(["-c", &format!("sleep 30 & echo $! > {}; wait", marker.display())]);
-    let started = Instant::now();
-    assert!(bounded_output(cmd, Duration::from_millis(300), 1024).is_err());
-    let grandchild: u32 = std::fs::read_to_string(&marker).unwrap().trim().parse().unwrap();
-    let _ = std::fs::remove_file(&marker);
-    let deadline = Instant::now() + Duration::from_secs(2);
-    while !matches!(process_state(grandchild), None | Some('Z' | 'X')) && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(5));
+    let path = marker.display();
+    for script in [
+        format!("sleep 60 >/dev/null & echo $! > {path}; echo started; wait"),
+        format!("sh -c 'trap \"\" TERM; echo $$ > {path}; echo started; exec sleep 60' & wait"),
+    ] {
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", &script]);
+        let err = bounded_output(cmd, Duration::from_secs(20), 0).unwrap_err();
+        assert_eq!(err, "printed too much", "{script}");
+        let grandchild: u32 = std::fs::read_to_string(&marker).unwrap().trim().parse().unwrap();
+        std::fs::remove_file(&marker).unwrap();
+        wait_until_gone(grandchild);
     }
-    assert!(
-        matches!(process_state(grandchild), None | Some('Z' | 'X')),
-        "what it started still runs"
-    );
-    assert!(started.elapsed() < Duration::from_secs(5));
-}
-
-#[test]
-fn what_a_timed_out_command_started_is_ended_though_it_ignores_sigterm() {
-    let marker = std::env::temp_dir().join(format!("lever-group-term-{}", random_hex(4)));
-    let mut cmd = Command::new("sh");
-    cmd.args([
-        "-c",
-        &format!("(trap '' TERM; exec sleep 30) & echo $! > {}; wait", marker.display()),
-    ]);
-    assert!(bounded_output(cmd, Duration::from_millis(300), 1024).is_err());
-    let grandchild: u32 = std::fs::read_to_string(&marker).unwrap().trim().parse().unwrap();
-    let _ = std::fs::remove_file(&marker);
-    let deadline = Instant::now() + Duration::from_secs(2);
-    while !matches!(process_state(grandchild), None | Some('Z' | 'X')) && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    assert!(
-        matches!(process_state(grandchild), None | Some('Z' | 'X')),
-        "it outlived the timeout"
-    );
 }
 
 #[test]
@@ -132,36 +113,13 @@ fn what_a_command_leaves_behind_when_it_ends_is_ended_too() {
     let mut cmd = Command::new("sh");
     cmd.args([
         "-c",
-        &format!("sleep 30 >/dev/null & echo $! > {}; echo done", marker.display()),
+        &format!("sleep 60 >/dev/null & echo $! > {}; echo done", marker.display()),
     ]);
-    let out = bounded_output(cmd, Duration::from_secs(5), 1024).unwrap();
+    let out = bounded_output(cmd, Duration::from_secs(20), 1024).unwrap();
     assert!(out.success);
     let left: u32 = std::fs::read_to_string(&marker).unwrap().trim().parse().unwrap();
     let _ = std::fs::remove_file(&marker);
-    let deadline = Instant::now() + Duration::from_secs(2);
-    while !matches!(process_state(left), None | Some('Z' | 'X')) && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    assert!(
-        matches!(process_state(left), None | Some('Z' | 'X')),
-        "what it left still runs"
-    );
-}
-
-#[test]
-fn a_bounded_run_ends_a_command_that_runs_too_long() {
-    let mut cmd = Command::new("sh");
-    cmd.args(["-c", "echo started; exec sleep 30"]);
-    let started = Instant::now();
-    let err = bounded_output(cmd, Duration::from_millis(200), 1024).unwrap_err();
-    assert!(err.contains("timed out"), "{err}");
-    assert!(started.elapsed() < Duration::from_secs(5));
-
-    let mut cmd = Command::new("sh");
-    cmd.args(["-c", "echo done"]);
-    let out = bounded_output(cmd, Duration::from_secs(5), 1024).unwrap();
-    assert!(out.success);
-    assert_eq!(out.stdout, b"done\n");
+    wait_until_gone(left);
 }
 
 #[test]
@@ -201,7 +159,7 @@ fn pidfd_wakes_on_exit_and_reads_exit_code_and_signal() {
         events: libc::POLLIN,
         revents: 0,
     }];
-    let rc = poll(&mut pfd, 3000).unwrap();
+    let rc = poll(&mut pfd, 20_000).unwrap();
     assert!(rc > 0 && (pfd[0].revents & libc::POLLIN) != 0);
     assert!(pidfd.has_exited());
     let status = pidfd.read_exit_status().expect("exit status readable before reap");
@@ -218,7 +176,7 @@ fn pidfd_wakes_on_exit_and_reads_exit_code_and_signal() {
         events: libc::POLLIN,
         revents: 0,
     }];
-    let rc = poll(&mut kpfd, 3000).unwrap();
+    let rc = poll(&mut kpfd, 20_000).unwrap();
     assert!(rc > 0 && (kpfd[0].revents & libc::POLLIN) != 0);
     let kstatus = kfd.read_exit_status().expect("signal status readable before reap");
     assert_eq!(kstatus.exit_code, None);

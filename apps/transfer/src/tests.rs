@@ -411,7 +411,7 @@ fn review_buttons_send_one_decision_for_the_current_offer(cx: &mut TestAppContex
         };
         for expected in [decision, Request::Status, Request::Devices] {
             assert_eq!(
-                received.recv_timeout(std::time::Duration::from_secs(2)).unwrap(),
+                received.recv_timeout(std::time::Duration::from_secs(30)).unwrap(),
                 expected
             );
         }

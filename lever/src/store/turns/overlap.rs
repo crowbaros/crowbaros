@@ -147,6 +147,7 @@ struct Compared {
     writer: Writer,
     project: String,
     incomplete: bool,
+    at: i64,
     files: BTreeSet<String>,
 }
 
@@ -201,7 +202,7 @@ impl Store {
         Ok(common_base(&folders).map_or_default(Path::to_owned))
     }
 
-    /// Saves the files a harness said it changed. Each keeps the newest turn
+    /// Saves the files a harness said it changed, each with the newest turn
     /// that had begun by then, which orders edits and turns within a second.
     pub(crate) fn files_edited(
         &self,
@@ -216,7 +217,7 @@ impl Store {
             let newest = || {
                 self.conn
                     .prepare_cached(
-                        "SELECT (SELECT newest_turn FROM turn_edits WHERE turn_id=t.id AND path=?3) FROM turns t
+                        "SELECT (SELECT max(newest_turn) FROM turn_edits WHERE turn_id=t.id AND path=?3) FROM turns t
                          WHERE t.thread_id=?1 AND t.turn_number=?2",
                     )
                     .and_then(|mut q| {
@@ -228,11 +229,11 @@ impl Store {
             let before = newest()?;
             self.conn
                 .prepare_cached(
-                    "INSERT INTO turn_edits(turn_id,path,edited_at,newest_turn)
-                     SELECT id,?3,?4,(SELECT max(id) FROM turns) FROM turns WHERE thread_id=?1 AND turn_number=?2
-                       AND ((SELECT count(*) FROM turn_edits WHERE turn_id=turns.id)<?5
+                    "INSERT INTO turn_edits(turn_id,path,newest_turn,first_edited_at,edited_at)
+                     SELECT id,?3,(SELECT max(id) FROM turns),?4,?4 FROM turns WHERE thread_id=?1 AND turn_number=?2
+                       AND ((SELECT count(DISTINCT path) FROM turn_edits WHERE turn_id=turns.id)<?5
                             OR EXISTS (SELECT 1 FROM turn_edits WHERE turn_id=turns.id AND path=?3))
-                     ON CONFLICT DO UPDATE SET edited_at=excluded.edited_at,newest_turn=excluded.newest_turn",
+                     ON CONFLICT DO UPDATE SET edited_at=excluded.edited_at",
                 )
                 .and_then(|mut q| q.execute(params![thread, turn as i64, path, now, MAX_EDITS]))
                 .map_err(failed)?;
@@ -280,11 +281,19 @@ impl Store {
         )
     }
 
-    fn explained(&self, turns: &[Writer]) -> Result<BTreeSet<String>, String> {
+    fn task_comparisons(&self, child: &str, turn: u64) -> Result<Vec<Compared>, String> {
+        self.compared(ASSIGNMENT, params![child, turn as i64]).map_err(failed)
+    }
+
+    fn unattributed(&self, turns: &[Writer], compared: &[Compared]) -> Result<BTreeSet<String>, String> {
         let Some(first) = turns.first() else {
             return Ok(BTreeSet::new());
         };
-        let mut explained = self.edits_since(&turns.iter().map(|turn| turn.id).collect::<Vec<_>>(), 0)?;
+        let ids = |turns: &[Writer]| turns.iter().map(|turn| turn.id).collect::<Vec<_>>();
+        let explained = self.edits_since(&ids(turns), 0)?;
+        if compared.iter().all(|compared| compared.files.is_subset(&explained)) {
+            return Ok(BTreeSet::new());
+        }
         let mut others = self.writers_at_once(&first.thread, turns)?;
         others.retain(|other| turns.iter().any(|turn| other.explains(turn)));
         let tasks: HashSet<_> = others.iter().filter_map(Writer::assignment).collect();
@@ -294,16 +303,22 @@ impl Store {
             [serde_json::json!(threads).to_string()],
         )?;
         later.retain(|turn| turn.assignment().is_some_and(|task| tasks.contains(&task)));
-        let others: Vec<_> = others.iter().chain(&later).map(|turn| turn.id).collect();
-        explained.extend(self.edits_since(&others, first.first_turn())?);
-        Ok(explained)
+        others.append(&mut later);
+        let others = ids(&others);
+        let mut unattributed = BTreeSet::new();
+        for compared in compared {
+            let theirs = self.edits_between(&others, compared.writer.id, Some(compared.at))?;
+            let files = compared.files.difference(&explained);
+            unattributed.extend(files.filter(|file| !theirs.contains(*file)).cloned());
+        }
+        Ok(unattributed)
     }
 
     fn touched_files(&self, child: &str, turn: u64) -> Result<TouchedFiles, String> {
         let turns = self.task_turns(child, turn)?;
         let first = turns.first().ok_or("The child's turn is gone.")?;
         let reported = self.edits_since(&turns.iter().map(|turn| turn.id).collect::<Vec<_>>(), 0)?;
-        let compared = self.compared(ASSIGNMENT, params![child, turn as i64]).map_err(failed)?;
+        let compared = self.task_comparisons(child, turn)?;
         let comparison = if compared.is_empty() {
             "unavailable"
         } else if compared.len() < turns.len() || compared.iter().any(|compared| compared.incomplete) {
@@ -311,19 +326,10 @@ impl Store {
         } else {
             "complete"
         };
-        let mut unattributed: BTreeSet<_> = compared
-            .into_iter()
-            .flat_map(|compared| compared.files)
-            .filter(|file| !reported.contains(file))
-            .collect();
-        if !unattributed.is_empty() {
-            let explained = self.explained(&turns)?;
-            unattributed.retain(|file| !explained.contains(file));
-        }
         Ok(TouchedFiles {
             expected: first.expected.clone(),
             reported,
-            unattributed,
+            unattributed: self.unattributed(&turns, &compared)?,
             comparison,
         })
     }
@@ -522,8 +528,9 @@ impl Store {
             .values()
             .any(|evidence| *evidence == OverlapEvidence::Unattributed)
         {
-            let explained = self.explained(&turns)?;
-            common.retain(|file, evidence| *evidence != OverlapEvidence::Unattributed || !explained.contains(file));
+            let compared = self.task_comparisons(&writer.thread, assigned.turn)?;
+            let unattributed = self.unattributed(&turns, &compared)?;
+            common.retain(|file, evidence| *evidence != OverlapEvidence::Unattributed || unattributed.contains(file));
         }
         Ok(common)
     }
@@ -541,12 +548,12 @@ impl Store {
         if !doubted {
             return Ok(false);
         }
-        let explained = serde_json::json!(self.explained(&turns)?).to_string();
+        let unattributed = self.unattributed(&turns, &self.task_comparisons(child, turn)?)?;
         self.conn
             .execute(
                 "DELETE FROM work_overlaps WHERE task=?1 AND evidence='unattributed'
-                   AND path IN (SELECT value FROM json_each(?2))",
-                params![task, explained],
+                   AND path NOT IN (SELECT value FROM json_each(?2))",
+                params![task, serde_json::json!(unattributed).to_string()],
             )
             .map(|forgotten| forgotten > 0)
             .map_err(failed)
@@ -564,15 +571,19 @@ impl Store {
     }
 
     fn edits_since(&self, turns: &[i64], newest_turn: i64) -> Result<BTreeSet<String>, String> {
+        self.edits_between(turns, newest_turn, None)
+    }
+
+    fn edits_between(&self, turns: &[i64], newest_turn: i64, until: Option<i64>) -> Result<BTreeSet<String>, String> {
+        let turns = serde_json::json!(turns).to_string();
         self.conn
             .prepare_cached(
-                "SELECT path FROM turn_edits WHERE turn_id IN (SELECT value FROM json_each(?1)) AND newest_turn>=?2",
+                "SELECT path FROM turn_edits WHERE turn_id IN (SELECT value FROM json_each(?1)) AND newest_turn>=?2
+                   AND (?3 IS NULL OR first_edited_at<=?3)",
             )
             .and_then(|mut q| {
-                q.query_map(params![serde_json::json!(turns).to_string(), newest_turn], |row| {
-                    row.get(0)
-                })?
-                .collect()
+                q.query_map(params![turns, newest_turn, until], |row| row.get(0))?
+                    .collect()
             })
             .map_err(failed)
     }
@@ -625,7 +636,7 @@ impl Store {
 
     fn compared(&self, which: &str, params: impl rusqlite::Params) -> rusqlite::Result<Vec<Compared>> {
         let mut query = self.conn.prepare_cached(&format!(
-            "SELECT {},c.project,c.incomplete,c.files,c.base FROM {} JOIN turn_changes c ON c.turn_id=w.id
+            "SELECT {},c.project,c.incomplete,c.files,c.base,c.compared_at FROM {} JOIN turn_changes c ON c.turn_id=w.id
              WHERE c.files IS NOT NULL AND w.ended_at IS NOT NULL AND {which}",
             Writer::COLUMNS,
             Writer::FROM
@@ -642,6 +653,7 @@ impl Store {
             compared.push(Compared {
                 writer: Writer::read(row)?,
                 incomplete: row.get(14)?,
+                at: row.get(17)?,
                 files: files
                     .iter()
                     .filter_map(|file| full_path(&base, Path::new(&file.path)))

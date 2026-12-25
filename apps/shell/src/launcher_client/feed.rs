@@ -12,7 +12,9 @@ use serde_json::Value;
 use std::{io::BufReader, os::unix::net::UnixStream, time::Duration};
 
 pub(super) const RETRY: Duration = Duration::from_millis(200);
-pub(super) const TIMEOUT: Duration = Duration::from_secs(2);
+const TIMEOUT: Duration = Duration::from_secs(2);
+#[cfg(test)]
+pub(super) const PATIENCE: Duration = Duration::from_secs(20);
 
 pub(super) struct Feed {
     pub(super) name: &'static str,
@@ -95,7 +97,7 @@ mod tests {
         let (_stop, worker) = UnixStream::pair().unwrap();
         let serve = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
-            stream.set_read_timeout(Some(TIMEOUT)).unwrap();
+            stream.set_read_timeout(Some(PATIENCE)).unwrap();
             read_buffered_bounded_bytes(&mut BufReader::new(&stream), MAX_SHELL_REQUEST_BYTES, false).unwrap();
             write_json_line(&mut stream, &Reply::<SpellingSnapshot>::refused("Busy")).unwrap();
         });
@@ -137,8 +139,8 @@ mod tests {
             let _stop = subscribe(LauncherClient::with_socket(path), feed, publish).unwrap();
             let (mut silent, _) = listener.accept().unwrap();
             write_json_line(&mut silent, &line).unwrap();
-            assert_eq!(updates.recv_timeout(TIMEOUT).unwrap(), None, "{line}");
-            let wait = Timespec::try_from(RETRY * 4).unwrap();
+            assert_eq!(updates.recv_timeout(PATIENCE).unwrap(), None, "{line}");
+            let wait = Timespec::try_from(if reconnects { PATIENCE } else { RETRY * 4 }).unwrap();
             let again = poll(&mut [PollFd::new(&listener, PollFlags::IN)], Some(&wait)).unwrap();
             assert_eq!(again == 1, reconnects, "{line}");
         }

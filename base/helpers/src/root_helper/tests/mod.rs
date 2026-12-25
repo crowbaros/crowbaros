@@ -29,6 +29,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 pub(super) const SHELL_UID: u32 = 1001;
@@ -51,6 +52,7 @@ pub(super) struct FakeBackend {
     pub(super) fail_on_act: Option<usize>,
     /// How long each act takes to run.
     pub(super) act_takes: Duration,
+    pub(super) holds: Option<Mutex<Receiver<()>>>,
     /// Who each ask to Fulcrum was marked as, in order.
     pub(super) asked_as: Mutex<Vec<CallerIdentity>>,
     /// Each act's exact text as Fulcrum was asked it.
@@ -93,6 +95,7 @@ impl FakeBackend {
             executed: Mutex::new(Vec::new()),
             fail_on_act: None,
             act_takes: Duration::ZERO,
+            holds: None,
             asked_as: Mutex::new(Vec::new()),
             asked_acts: Mutex::new(Vec::new()),
             thread_acts: AtomicUsize::new(0),
@@ -207,6 +210,9 @@ impl Backend for FakeBackend {
         };
         on_output(OutputStream::Stdout, &format!("running {}\n", act.audit_label()));
         std::thread::sleep(self.act_takes);
+        if let Some(gate) = &self.holds {
+            let _ = gate.lock().unwrap().recv_timeout(Duration::from_secs(20));
+        }
         if self.fail_on_act == Some(idx) {
             on_output(OutputStream::Stderr, "ERROR: simulated failure\n");
             return Err((RootErrorCode::IoError, "simulated failure".into()));
@@ -224,6 +230,19 @@ impl Backend for FakeBackend {
 
     fn thread_acts(&self) -> &AtomicUsize {
         &self.thread_acts
+    }
+}
+
+pub(super) fn patience() -> Instant {
+    Instant::now() + Duration::from_secs(30)
+}
+
+#[track_caller]
+pub(super) fn wait_until(ready: impl Fn() -> bool) {
+    let until = Instant::now() + Duration::from_secs(20);
+    while !ready() {
+        assert!(Instant::now() < until, "timed out waiting for the condition");
+        std::thread::sleep(Duration::from_millis(5));
     }
 }
 
@@ -253,7 +272,7 @@ pub(super) fn exchange_pair(
 ) -> Result<RootReply, FrameError> {
     let (client_stream, server_stream) = UnixStream::pair().unwrap();
     let client_handle = std::thread::spawn(move || {
-        let deadline = Instant::now() + Duration::from_secs(3);
+        let deadline = patience();
         let mut client = FramedStream::from_stream(client_stream, MAX_REPLY_FRAME);
         client.handshake_before(PROTOCOL_VERSION, deadline)?;
         client.write_frame_before(&req, deadline)?;
@@ -271,7 +290,7 @@ pub(super) fn exchange_stream(
 ) -> Result<(Vec<(OutputStream, String)>, RootReply), FrameError> {
     let (client_stream, server_stream) = UnixStream::pair().unwrap();
     let client_handle = std::thread::spawn(move || {
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = patience();
         let mut client = FramedStream::from_stream(client_stream, MAX_REPLY_FRAME);
         client.handshake_before(PROTOCOL_VERSION, deadline)?;
         client.write_frame_before(&req, deadline)?;
@@ -296,7 +315,7 @@ where
     let listener = UnixListener::bind(&sock.0).unwrap();
     let handle = std::thread::spawn(move || {
         let (stream, _) = listener.accept().unwrap();
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = patience();
         let mut framed = FramedStream::from_stream(stream, MAX_REQUEST_FRAME);
         let hello = framed.read_frame_bytes_before(deadline).unwrap();
         assert!(frames::states_version(&hello, FULCRUM_ASK_VERSION));
@@ -351,7 +370,7 @@ pub(super) fn service_request(act: &str, args: Value) -> RootRequest {
 /// as `thread`'s; returns the act it was shown.
 pub(super) fn answer_yes_as_fulcrum(listener: &UnixListener, thread: &str) -> AskAct {
     let (stream, _) = listener.accept().unwrap();
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = patience();
     let mut framed = FramedStream::from_stream(stream, MAX_REQUEST_FRAME);
     let hello = framed.read_frame_bytes_before(deadline).unwrap();
     assert!(frames::states_version(&hello, FULCRUM_ASK_VERSION));

@@ -1,5 +1,5 @@
 use super::{Model, Value, json};
-use crate::harness::{LimitedSession, task_failure};
+use crate::harness::{Failure, LimitedSession, task_failure};
 use crate::mcp::{self, McpServerSpec};
 use serde::Deserialize;
 use std::collections::BTreeSet;
@@ -122,7 +122,7 @@ struct Feature {
 }
 
 impl Feature {
-    fn list(result: &Value) -> Result<Vec<Self>, String> {
+    fn list(result: &Value) -> Result<Vec<Self>, Failure> {
         if !result.get("nextCursor").is_some_and(Value::is_null) {
             return Err(task_failure::VERSION.into());
         }
@@ -167,7 +167,7 @@ impl BridgeStart {
     /// Holds an opened session until its bridge settles. When it already
     /// has, gives the session back to ask about its tools again, three
     /// times at most.
-    pub(super) fn hold(&mut self, opened: Box<Value>, failure: &str) -> Result<Option<Box<Value>>, String> {
+    pub(super) fn hold(&mut self, opened: Box<Value>, failure: &'static str) -> Result<Option<Box<Value>>, Failure> {
         if !opened["thread"]["id"]
             .as_str()
             .is_some_and(|id| self.settled.contains(id))
@@ -232,7 +232,7 @@ impl Limited {
         })
     }
 
-    fn verify_servers(&self, servers: &[McpServerSpec]) -> Result<(), String> {
+    fn verify_servers(&self, servers: &[McpServerSpec]) -> Result<(), Failure> {
         if self.session.accepts_servers(servers) {
             Ok(())
         } else {
@@ -240,7 +240,7 @@ impl Limited {
         }
     }
 
-    pub(super) fn check_models(&self, models: &[Model]) -> Result<(), String> {
+    pub(super) fn check_models(&self, models: &[Model]) -> Result<(), Failure> {
         if !models.iter().any(|m| {
             !m.hidden
                 && m.id == self.session.model
@@ -253,15 +253,13 @@ impl Limited {
         Ok(())
     }
 
-    pub(super) fn configure(&mut self, config: &Value) -> Result<(), String> {
+    pub(super) fn configure(&mut self, config: &Value) -> Result<(), Failure> {
         if config["agents"]["enabled"] != false || config["web_search"] != "disabled" {
             return Err(task_failure::TOOLS.into());
         }
         for setting in ["notify", "hooks", "profile"] {
             if !config[setting].is_null() {
-                return Err(format!(
-                    "Use a Codex instance without {setting} for a read-only session."
-                ));
+                return Err(format!("Use a Codex instance without {setting} for a read-only session.").into());
             }
         }
         if !config["plugins"]
@@ -280,7 +278,7 @@ impl Limited {
         Ok(())
     }
 
-    pub(super) fn turn_off(&mut self, features: &Value) -> Result<(), String> {
+    pub(super) fn turn_off(&mut self, features: &Value) -> Result<(), Failure> {
         let features = Feature::list(features)?;
         self.features.extend(
             features
@@ -291,22 +289,22 @@ impl Limited {
         Ok(())
     }
 
-    pub(super) fn check_features(&self, session: &Value) -> Result<(), String> {
+    pub(super) fn check_features(&self, session: &Value) -> Result<(), Failure> {
         let features = Feature::list(session)?;
         for name in OFF {
             match features.iter().find(|feature| feature.name == *name) {
-                None => return Err(named(task_failure::VERSION, name)),
-                Some(feature) if feature.enabled => return Err(named(task_failure::FEATURES, name)),
+                None => return Err(named(task_failure::VERSION, name).into()),
+                Some(feature) if feature.enabled => return Err(named(task_failure::FEATURES, name).into()),
                 Some(_) => {}
             }
         }
         match features.iter().find(|feature| feature.enabled && feature.unwanted()) {
-            Some(feature) => Err(named(task_failure::FEATURES, &feature.name)),
+            Some(feature) => Err(named(task_failure::FEATURES, &feature.name).into()),
             None => Ok(()),
         }
     }
 
-    pub(super) fn apply(&self, params: &mut Value, fresh: bool, servers: &[McpServerSpec]) -> Result<(), String> {
+    pub(super) fn apply(&self, params: &mut Value, fresh: bool, servers: &[McpServerSpec]) -> Result<(), Failure> {
         self.verify_servers(servers)?;
         let mut config = json!({"agents.enabled":false,"web_search":"disabled","mcp_servers":{},
             "model_reasoning_effort":self.session.effort});
@@ -332,7 +330,7 @@ impl Limited {
         Ok(())
     }
 
-    pub(super) fn verify(&self, result: &Value) -> Result<(), String> {
+    pub(super) fn verify(&self, result: &Value) -> Result<(), Failure> {
         if result["model"] != self.session.model
             || result["reasoningEffort"] != self.session.effort
             || result["cwd"] != self.session.cwd
@@ -354,7 +352,7 @@ impl Limited {
         }
     }
 
-    pub(super) fn check_tools(&self, result: &Value) -> Result<Tools, String> {
+    pub(super) fn check_tools(&self, result: &Value) -> Result<Tools, Failure> {
         let error = self.tools_failure();
         let rows = result["data"].as_array().ok_or(error)?;
         let mut expected = self.servers.clone();
@@ -539,7 +537,13 @@ mod tests {
             if required {
                 on[index].1 = "removed";
                 assert!(limited.check_features(&listed(&on)).is_err(), "{name} {stage} for good");
-                assert!(limited.check_features(&listed(&gone)).unwrap_err().contains(name));
+                assert!(
+                    limited
+                        .check_features(&listed(&gone))
+                        .unwrap_err()
+                        .message
+                        .contains(name)
+                );
             }
         }
         let mut paged = listed(&after);
@@ -578,7 +582,7 @@ mod tests {
             let mut taken = config.clone();
             taken["mcp_servers"][mcp::MCP_SERVER_NAME] = json!({"enabled":true});
             let expected = if collaborate {
-                Err(task_failure::DISCUSSION.to_owned())
+                Err(task_failure::DISCUSSION.into())
             } else {
                 Ok(())
             };

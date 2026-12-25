@@ -2491,10 +2491,11 @@ from what [Lever supports today](../lever/README.md#delegate).
   function](../lever/src/service/delegate_access.rs) of the parent's confirmed
   mode, the two harnesses and the access asked for, and the target list, the
   person's card and the launch all use it. A delegate on the parent's own
-  harness gets the parent's exact mode. On another harness it gets Full access
-  from a parent with Full access. Lever can't compare any other pair of modes,
-  so that delegate gets a restricted session that can only read, or a refusal
-  where the harness has none. Two generic ACP programs don't share modes, so
+  harness gets the parent's exact mode, whether or not that instance lists it.
+  On another harness it gets Full access from a parent with Full access. Lever
+  can't compare any other pair of modes, and never gives a mode that the
+  harness's policy forbids. Such a delegate gets a restricted session that can
+  only read, or a refusal where the harness has none. Two generic ACP programs don't share modes, so
   there only the same instance counts as the same harness. For now a delegate
   of a parent in a managed project copy can only read too. An assignment that
   says it needs the parent's access is refused instead of getting less. A
@@ -3720,10 +3721,29 @@ the code still gives.
 CI is [`.github/workflows/ci.yml`](../.github/workflows/ci.yml). Its jobs are
 `Workflow`, `Lab scripts`, `Guardrails`, `Rust`, `Interface`, `Compositor`, `Verify`, and,
 on `main` alone, `Base boots`. `CI passed` passes when the jobs a change needs
-do. `Rust` shares Lever's tests between runners of their own, and `Interface` tests
-Viewer on one. The other leg of each job lints every crate and saves the build cache.
-[`prune_builds.py`](../.github/workflows/prune_builds.py) first removes the builds
-that CI's own commands no longer use.
+do. In `Rust`, `Lint` lints every crate and saves the build cache, `Crates` tests
+every crate but Lever, and Lever's tests are shared between runners of their own.
+`Interface` starts only the legs a change needs:
+
+| Leg | What it runs |
+| --- | --- |
+| `Lint` | Clippy on every app, the apps that build without GPUI, and on `main` the build cache |
+| `Apps` | The tests of every app but the shell and Viewer |
+| `Shell`, `Viewer` | The tests of that one app |
+| `Desktop` | The saved appearance and spelling checks |
+
+`Shell` and `Viewer` run on [Depot](https://depot.dev), without a cache, for a
+pull request from this repository while the repository variable `CI_DEPOT` is
+`on`. Every other run and every other job uses GitHub's runners, which are free.
+Some tests of `Apps` and `Rust` could not move: they need a newer kernel than
+Depot's Linux 6.12. Nor could `Base boots`, since Depot has no KVM.
+
+If Depot stops taking jobs, its legs wait in the queue and `CI passed` waits with
+them. Set `CI_DEPOT` to `off`, cancel the run and choose *Re-run all jobs*.
+Rerunning only the failed jobs keeps the old runners.
+
+[`prune_builds.py`](../.github/workflows/prune_builds.py) removes the builds that CI's
+own commands no longer use before `main` saves a cache.
 
 [`Harness releases`](../.github/workflows/harnesses.yml) runs every day, apart
 from CI. It tests Lever on the latest release of each harness and reports what

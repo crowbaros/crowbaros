@@ -1,11 +1,13 @@
 use super::super::decode::MainCaller;
-use super::super::delegation::{DelegateRequester, NO_ELIGIBLE_HARNESS, Proposal, TargetsQuery, takes_work};
+use super::super::delegation::{
+    DelegateRequester, MODELS_UNREAD, NO_ELIGIBLE_HARNESS, Proposal, TargetsQuery, takes_work,
+};
 use super::super::instances::ProjectCheck;
 use super::super::wire::ReplyFrame;
 use super::{Approval, McpCall, RequestOutcome, Service, WireReply, error_outcome, mcp, mcp_result};
 use crate::log::Log;
 use crate::store::{CheckedFolder, DelegateGroup, GroupStop, TaskEvidence, TaskResult, TaskResultPage, TaskStop};
-use crowbar_protocol::lever::{DelegateStatus, ErrorCode, TaskState};
+use crowbar_protocol::lever::{DelegateOutcome, DelegateReceipt, DelegateStatus, ErrorCode, TaskState};
 use serde::Serialize;
 
 #[derive(serde::Deserialize)]
@@ -61,6 +63,7 @@ pub(in super::super) fn task_reply(mut outcome: RequestOutcome) -> RequestOutcom
             return mcp_result(false, message.into(), None);
         }
         match reply.as_reply() {
+            Some(WireReply::Delegated(receipt)) => tool_json(&WireReply::Delegated(receipt_for_agent(receipt))),
             Some(value) => tool_json(value),
             None => mcp_result(false, "Could not read the reply.".into(), None),
         }
@@ -69,24 +72,52 @@ pub(in super::super) fn task_reply(mut outcome: RequestOutcome) -> RequestOutcom
     outcome
 }
 
+fn receipt_for_agent(receipt: &DelegateReceipt) -> DelegateReceipt {
+    let mut receipt = receipt.clone();
+    for member in &mut receipt.tasks {
+        if let DelegateOutcome::Refused { refusal } = &mut member.outcome
+            && refusal == DelegateStatus::CatalogUnknown.label()
+        {
+            MODELS_UNREAD.clone_into(refusal);
+        }
+    }
+    receipt
+}
+
 impl Service {
     pub(in super::super) fn targets_reply(mut outcome: RequestOutcome) -> RequestOutcome {
-        let Some(choices @ WireReply::DelegateTargets { capacity, targets, .. }) =
-            outcome.reply.as_ref().and_then(ReplyFrame::as_reply)
+        let Some(mut choices @ WireReply::DelegateTargets { .. }) =
+            outcome.reply.as_ref().and_then(ReplyFrame::as_reply).cloned()
         else {
             return task_reply(outcome);
         };
+        let WireReply::DelegateTargets { capacity, targets, .. } = &mut choices else {
+            return task_reply(outcome);
+        };
+        let unread = DelegateStatus::CatalogUnknown;
+        for target in &mut *targets {
+            let limited = target.read_only.as_mut();
+            for (_, detail) in std::iter::once((target.status, &mut target.detail))
+                .chain(limited.map(|limited| (limited.status, &mut limited.detail)))
+                .filter(|(status, _)| *status == unread)
+            {
+                *detail = Some(MODELS_UNREAD.to_owned());
+            }
+        }
         outcome.subscribe = None;
         outcome.reply = Some(if !targets.iter().any(takes_work) {
             let message = targets
                 .iter()
                 .find(|target| target.status == DelegateStatus::IncompatibleAccess)
-                .map_or(NO_ELIGIBLE_HARNESS, |target| {
-                    target.detail.as_deref().unwrap_or(ACCESS_UNCONFIRMED)
+                .map(|target| target.detail.as_deref().unwrap_or(ACCESS_UNCONFIRMED))
+                .unwrap_or(if targets.iter().any(|target| target.status == unread) {
+                    MODELS_UNREAD
+                } else {
+                    NO_ELIGIBLE_HARNESS
                 });
             tool_json(&serde_json::json!({"targets": [], "message": message}))
         } else if capacity.is_some() {
-            tool_json(choices)
+            tool_json(&choices)
         } else {
             mcp_result(false, "Could not check this thread’s task capacity.".into(), None)
         });

@@ -330,9 +330,9 @@ impl Service {
         }) && !self.session_change_pending(thread_id)
     }
 
-    fn keep_named_mode(&mut self, thread_id: &str, wanted: &Wanted<'_>, log: &mut Log) {
+    pub(super) fn keep_named_mode(&mut self, thread_id: &str, wanted: &Wanted<'_>, log: &mut Log) {
         if wanted.mode.is_some()
-            && let Err(err) = self.record().forget_side_choice(thread_id)
+            && let Err(err) = self.record().mode_named(thread_id)
         {
             store_failed(log, &err);
         }

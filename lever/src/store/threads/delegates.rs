@@ -4,7 +4,7 @@ use super::{
     TASK_COLUMNS, TaskConditions, TaskEvidence, TaskProgress, TaskResult, TaskResultPage, TaskReturn, TurnOrigin,
     first_line_preview, limited_to, task_summary,
 };
-use crate::harness::{LIMITED_ACCESS, LimitedSession};
+use crate::harness::{LIMITED_ACCESS, LimitedSession, task_failure};
 use crate::observation::Observation;
 use crate::sys;
 use crowbar_protocol::lever::{
@@ -65,7 +65,7 @@ fn receipt(request: &DelegateGroup, group: String, tasks: &[TaskSummary]) -> Del
                     child: child.thread.clone(),
                     access: task.access,
                     mode: task.mode.clone(),
-                    why: None,
+                    why: task.why.clone(),
                     overlaps: task.overlaps.clone(),
                 },
                 None => DelegateOutcome::Refused {
@@ -112,6 +112,8 @@ fn read_result(row: &rusqlite::Row<'_>, offset: u32) -> rusqlite::Result<TaskRes
             task: task.id.clone(),
             offset: offset + text.len() as u32,
         });
+    task.why = None;
+    task.error = task.error.take().map(|error| task_failure::for_the_parent(&error));
     task.activity = None;
     task.recovery = None;
     task.report = TaskReport::Group;
@@ -725,7 +727,8 @@ impl Store {
                 let id = format!("task-{}", sys::random_hex(12));
                 let mode = match plan {
                     DelegatePlan::Parent { mode, .. } => mode.clone(),
-                    _ => LIMITED_ACCESS.id(),
+                    DelegatePlan::Limited { .. } => LIMITED_ACCESS.id(),
+                    DelegatePlan::Refused { .. } => String::new(),
                 };
                 let taken = "This child can no longer take the assignment.";
                 let (child, name) = match plan {
@@ -735,6 +738,7 @@ impl Store {
                         access,
                         continuation_key,
                         session_id,
+                        ..
                     } => {
                         if session_id.is_some() {
                             let key = continuation_key.as_deref().ok_or(taken)?;
@@ -809,6 +813,9 @@ impl Store {
                     DelegatePlan::Refused { reason, .. } => ("refused", Some(now), Some(reason)),
                     _ => ("working", None, None),
                 };
+                if let (Some(child), DelegatePlan::Parent { .. }) = (child, plan) {
+                    self.inherit_access(child, &request.thread)?;
+                }
                 if let (Some(child), Some(turn)) = (child, turn) {
                     self.record_assignment(
                         child,
@@ -824,8 +831,8 @@ impl Store {
                     .execute(
                         "INSERT INTO tasks (id,group_id,position,instance,model,effort,cwd,access,state,created_at,
                                         child_thread,child_turn,ended_at,error,purpose,at,seq,person_chose,limited_to,
-                                        can_delegate)
-                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,COALESCE((
+                                        why,can_delegate)
+                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,COALESCE((
                          SELECT can_delegate FROM tasks WHERE child_thread=?11 ORDER BY child_turn DESC LIMIT 1),0))",
                         params![
                             id,
@@ -847,6 +854,7 @@ impl Store {
                             task_seq,
                             person_chose,
                             plan.access().id(),
+                            plan.why(),
                         ],
                     )
                     .map_err(|e| format!("could not save the task: {e}"))?;

@@ -5,7 +5,7 @@ use std::{
         fd::AsFd,
         unix::net::{UnixListener, UnixStream},
     },
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use crate::{
@@ -222,6 +222,9 @@ pub(crate) struct Asks {
     /// True while no display shows the ask though the desktop is unlocked:
     /// another virtual terminal is showing. The wait stops and starts afresh.
     covered: bool,
+    /// The wait before a real yes counts, where a test sets another than
+    /// `ASK_DWELL`.
+    dwell: Option<Duration>,
     /// Lazily loaded root-owned system fonts (`TrustedFonts`).
     fonts: Option<TrustedFonts>,
     /// The threads that hold a root allowance, in Fulcrum's memory alone.
@@ -239,6 +242,16 @@ impl Asks {
     /// loaded, to lay the one out and draw it with the other.
     pub(crate) fn active_and_font_store(&mut self) -> (Option<&mut ActiveAsk>, &mut Option<TrustedFonts>) {
         (self.active.as_mut(), &mut self.fonts)
+    }
+
+    /// The wait before a real yes counts, where a test set another.
+    pub(crate) fn dwell(&self) -> Option<Duration> {
+        self.dwell
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn set_dwell(&mut self, dwell: Duration) {
+        self.dwell = Some(dwell);
     }
 
     /// Drops every font, as on a machine with no root-owned system font.
@@ -587,22 +600,3 @@ impl Asks {
 /// The room around the card its shadow takes, in logical pixels: the card's
 /// image is this much larger on every side.
 pub(crate) const CARD_SHADOW: i32 = 24;
-
-pub(crate) fn rect_contains(rect: Rect, x: i32, y: i32) -> bool {
-    x >= rect.x && y >= rect.y && x < rect.x.saturating_add(rect.width) && y < rect.y.saturating_add(rect.height)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn rect_contains_checks_half_open_bounds() {
-        let r = Rect::new(10, 20, 100, 40);
-        assert!(rect_contains(r, 10, 20));
-        assert!(rect_contains(r, 109, 59));
-        assert!(!rect_contains(r, 110, 59));
-        assert!(!rect_contains(r, 109, 60));
-        assert!(!rect_contains(r, 9, 20));
-    }
-}

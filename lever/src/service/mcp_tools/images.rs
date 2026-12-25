@@ -72,7 +72,7 @@ fn refused(message: &str) -> RequestOutcome {
 fn needs_approval(mode: &str) -> Option<bool> {
     match mode {
         "ask-first" | "accept-edits" | "auto" => Some(true),
-        "full-access" | "unrestricted" => Some(false),
+        _ if thread_access::acts_freely(mode) => Some(false),
         _ => (AccessMode::parse(mode)?.writes != WriteScope::ReadOnly).then_some(true),
     }
 }
@@ -219,7 +219,7 @@ impl Service {
         let mode = thread_access::writable_turn(self, thread, turn)?;
         if !needs_approval(&mode)? {
             let confirmation = self.thread_harness(thread)?.bridge_requires_confirmation();
-            if confirmation == Some(true) || (mode == "unrestricted" && confirmation != Some(false)) {
+            if confirmation == Some(true) || AccessMode::parse(&mode).is_some() && confirmation != Some(false) {
                 return None;
             }
         }
@@ -551,7 +551,7 @@ mod tests {
         ] {
             assert_eq!(needs_approval(mode), Some(true));
         }
-        for mode in ["full-access", "unrestricted"] {
+        for mode in ["full-access", "unrestricted", "unrestricted+automatic"] {
             assert_eq!(needs_approval(mode), Some(false));
         }
     }

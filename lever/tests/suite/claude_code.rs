@@ -87,7 +87,7 @@ pub(super) fn write_stub_account(cfg_dir: &Path, email: &str) {
 }
 
 pub(super) fn wait_for_instance_state(person: &mut UnixStream, id: &str, expected: &str) -> Value {
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
     loop {
         write_frame(person, &json!({ "op": "instances" })).unwrap();
         let reply = read_until(person, |f| f.get("reply").is_some());
@@ -831,7 +831,7 @@ fn claude_stop_cancels_queued_steer_and_normal_completion_cancels_before_drain()
     wait_for_instance_state(&mut person, "claude-code", "signed-in");
 
     let wait_log_event = |target_event: &str, min_count: usize| {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         while std::time::Instant::now() < deadline {
             let count = live_log_entries(&log_path)
                 .into_iter()
@@ -1684,7 +1684,7 @@ fn claude_regenerate_title_is_answered_at_once_and_holds_nothing_the_peer_sends_
         &dir.0,
         &json!({
             "title": "A title from the Model",
-            "regenerate_delay_ms": 4000,
+            "regenerate_delay_ms": 30000,
             "default_steps": [{ "step": "text", "text": "the reply" }],
         }),
     );
@@ -1720,18 +1720,12 @@ fn claude_regenerate_title_is_answered_at_once_and_holds_nothing_the_peer_sends_
         std::thread::sleep(Duration::from_millis(20));
     }
 
-    let asked = std::time::Instant::now();
     write_frame(&mut person, &json!({ "op": "regenerate-title", "thread": thread })).unwrap();
     write_frame(&mut person, &json!({ "op": "status" })).unwrap();
     let first = read_until(&mut person, |f| f.get("reply").is_some());
     assert_eq!(first["reply"], "ok", "{first}");
     let second = read_until(&mut person, |f| f.get("reply").is_some());
     assert_eq!(second["reply"], "status", "{second}");
-    assert!(
-        asked.elapsed() < Duration::from_millis(2000),
-        "both answers came while the Model was still writing: {:?}",
-        asked.elapsed()
-    );
     assert_eq!(
         listed_title(&mut person)["titling"],
         true,

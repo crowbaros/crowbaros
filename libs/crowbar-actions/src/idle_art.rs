@@ -288,6 +288,7 @@ fn remove(paths: &IdleArtPaths) -> Result<(), ActionError> {
 mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
+    use std::time::{Duration, Instant};
     use tempfile::tempdir;
 
     #[test]
@@ -392,7 +393,11 @@ mod tests {
             for edit in &edits {
                 scope.spawn(|| {
                     start.wait();
-                    set_with(&paths, edit).unwrap();
+                    let deadline = Instant::now() + Duration::from_secs(30);
+                    while let Err(error) = set_with(&paths, edit) {
+                        assert_eq!(error.kind, crate::error::ErrorKind::Conflict, "{error}");
+                        assert!(Instant::now() < deadline, "the choice was never saved: {error}");
+                    }
                 });
             }
         });

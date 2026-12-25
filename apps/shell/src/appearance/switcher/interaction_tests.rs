@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 mod compact;
+mod filters;
 mod launcher;
 
 use super::{LauncherClient, ThemeSwitcher, ThemeView, toggle};
@@ -82,7 +83,7 @@ impl Switcher {
             };
             for stream in service.incoming() {
                 let mut stream = stream.unwrap();
-                stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+                stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
                 let Ok(bytes) = read_request_line(&mut stream, MAX_SHELL_REQUEST_BYTES) else {
                     continue;
                 };
@@ -189,13 +190,17 @@ impl Switcher {
     }
 
     fn click_button(&mut self, title: &str) {
+        self.click(gpui::Role::Button, title);
+    }
+
+    fn click_radio(&mut self, title: &str) {
+        self.click(gpui::Role::RadioButton, title);
+    }
+
+    fn click(&mut self, role: gpui::Role, title: &str) {
         let report = crowbar_ui::assert_window_tree(&mut self.window);
         let scale = self.window.update(|w, _| w.scale_factor());
-        let at = report
-            .find(gpui::Role::Button, title)
-            .unwrap()
-            .center_logical(scale)
-            .unwrap();
+        let at = report.find(role, title).unwrap().center_logical(scale).unwrap();
         self.window.simulate_click(at, gpui::Modifiers::none());
         self.window.run_until_parked();
     }
@@ -262,6 +267,14 @@ impl Switcher {
         self.window.run_until_parked();
     }
 
+    fn wait_for_owners(&self, count: usize) {
+        let until = std::time::Instant::now() + Duration::from_secs(20);
+        while self.owners.lock().unwrap().len() < count {
+            assert!(std::time::Instant::now() < until, "fewer than {count} connections");
+            std::thread::yield_now();
+        }
+    }
+
     fn assert_disconnected(&self) {
         let mut owners = self.owners.lock().unwrap();
         assert!(!owners.is_empty());
@@ -269,6 +282,16 @@ impl Switcher {
             assert_eq!(owner.read(&mut [0]).unwrap(), 0);
         }
     }
+}
+
+fn cards(report: &crowbar_ui::TreeReport) -> Vec<&crowbar_ui::TreeControl> {
+    let named = |c: &&crowbar_ui::TreeControl| c.name.starts_with("Theme: ") || c.name.starts_with("Wallpaper: ");
+    report
+        .controls
+        .iter()
+        .filter(|c| c.role == gpui::Role::RadioButton)
+        .filter(named)
+        .collect()
 }
 
 impl Drop for Switcher {
@@ -520,7 +543,7 @@ fn typing_finds_a_theme_and_enter_previews_the_result_before_saving(cx: &mut Tes
 }
 
 #[gpui::test]
-fn returning_to_the_saved_theme_cancels_without_an_apply_or_history_write(cx: &mut TestAppContext) {
+fn returning_to_the_saved_theme_cancels_without_saving(cx: &mut TestAppContext) {
     let mut ui = Switcher::open(false, cx);
     ui.keys("right");
     ui.observe(1);
@@ -552,7 +575,7 @@ fn the_bottom_gallery_names_each_strip_and_an_outside_click_relinquishes_the_key
         assert!(report.find(Role::RadioGroup, "Themes").is_some());
         assert!(report.find(Role::Tab, "Wallpapers").is_some());
         let mut count = 0;
-        for item in report.controls.iter().filter(|c| c.role == Role::RadioButton) {
+        for item in cards(&report) {
             let bounds = item.bounds.unwrap();
             assert!(bounds.x0 >= panel.x0 && bounds.x1 <= panel.x1, "{item:?} in {panel:?}");
             assert!(bounds.y0 >= panel.y0 && bounds.y1 <= panel.y1, "{item:?} in {panel:?}");
@@ -566,11 +589,7 @@ fn the_bottom_gallery_names_each_strip_and_an_outside_click_relinquishes_the_key
         ui.keys("down");
         let wallpapers = crowbar_ui::assert_window_tree(&mut ui.window);
         assert!(wallpapers.find(Role::RadioGroup, "Wallpapers").is_some());
-        let pictures = wallpapers
-            .controls
-            .iter()
-            .filter(|c| c.role == Role::RadioButton)
-            .collect::<Vec<_>>();
+        let pictures = cards(&wallpapers);
         assert_eq!(pictures.len(), visible);
         for item in pictures {
             let bounds = item.bounds.unwrap();
@@ -636,7 +655,7 @@ fn previews_and_keeps_an_edited_theme(edited_since: fn(&mut crowbar_theme::Activ
         .find(Role::RadioButton, "Theme: Nullkeel Dark · nullkeel-dark · Edited")
         .unwrap();
     assert_eq!(card.toggled, Some(gpui::Toggled::True));
-    let hint = "This theme was edited. Press Enter to preview the changes.";
+    let hint = "Edited. Press Enter to preview the changes.";
     assert!(report.find(Role::Status, hint).is_some());
     ui.keys("enter");
     let trials = ui.trials();
@@ -1000,8 +1019,8 @@ fn an_empty_theme_search_offers_recovery_in_place_of_cursor_directions(cx: &mut 
     ui.window.simulate_input("zzzz");
     ui.window.run_until_parked();
     let tree = crowbar_ui::assert_window_tree(&mut ui.window);
-    assert!(tree.find(gpui::Role::Status, "No matching themes").is_some());
-    assert!(tree.find(gpui::Role::Status, "Ctrl+L  Show all themes").is_some());
+    assert!(tree.find(gpui::Role::Status, "No themes match “zzzz”").is_some());
+    assert!(tree.find(gpui::Role::Status, "Enter Show all themes").is_some());
     assert!(tree.find(gpui::Role::Tab, "Wallpapers").unwrap().disabled);
     let clear = tree.find(gpui::Role::Button, "Clear search").unwrap().bounds.unwrap();
     assert!(clear.y0 < position.y1 && clear.x1 <= position.x1);
@@ -1018,7 +1037,7 @@ fn an_empty_theme_search_offers_recovery_in_place_of_cursor_directions(cx: &mut 
         !crowbar_ui::assert_window_tree(&mut ui.window)
             .controls
             .iter()
-            .any(|c| c.name == "No matching themes")
+            .any(|c| c.name.starts_with("No themes match"))
     );
     assert!(ui.trials().is_empty());
 }
@@ -1864,11 +1883,7 @@ fn an_arrow_burst_publication_before_the_worker_reply_cannot_paint_after_escape(
     ui.window.run_until_parked();
     let start = ui.prepare_preview();
     let worker = std::thread::spawn(start);
-    let until = std::time::Instant::now() + Duration::from_secs(3);
-    while ui.owners.lock().unwrap().is_empty() {
-        assert!(std::time::Instant::now() < until);
-        std::thread::yield_now();
-    }
+    ui.wait_for_owners(1);
     let first = first_arrow_picture(&ui, cx);
     assert_saved_after_queued_picture(&ui, first.clone(), cx);
     ui.keys("escape");
@@ -1888,11 +1903,7 @@ fn an_arrow_burst_reversal_while_the_next_reply_is_withheld_requests_a_new_recei
     ui.window.run_until_parked();
     let start = ui.prepare_preview();
     let worker = std::thread::spawn(start);
-    let until = std::time::Instant::now() + Duration::from_secs(3);
-    while ui.owners.lock().unwrap().len() < 2 {
-        assert!(std::time::Instant::now() < until);
-        std::thread::yield_now();
-    }
+    ui.wait_for_owners(2);
     ui.keys("left");
     assert!(worker.join().unwrap().is_err());
     let commands = ui.trials();
@@ -2243,13 +2254,7 @@ fn scrolling_the_artwork_tries_the_visible_strip_without_saving(cx: &mut TestApp
         let report = crowbar_ui::assert_window_tree(&mut ui.window);
         let scale = ui.window.update(|w, _| w.scale_factor());
         assert!(report.find(Role::RadioGroup, group).is_some());
-        let position = report
-            .controls
-            .iter()
-            .find(|c| c.role == Role::RadioButton)
-            .unwrap()
-            .center_logical(scale)
-            .unwrap();
+        let position = cards(&report)[0].center_logical(scale).unwrap();
         ui.window.simulate_event(ScrollEvent {
             position,
             delta: ScrollDelta::Lines(point(0., delta)),
@@ -2295,8 +2300,8 @@ fn the_switcher_leaves_the_desktop_visible_and_only_offers_relevant_actions(cx: 
     let scale = f64::from(ui.window.update(|w, _| w.scale_factor()));
     assert!(panel.y0 > 540. * scale, "{panel:?}");
     assert!(panel.y1 <= 888. * scale, "{panel:?}");
-    let strip = report.find(Role::RadioGroup, "Themes").unwrap().bounds.unwrap();
-    assert!((strip.x0 - panel.x0) < 24. * scale, "{strip:?} {panel:?}");
+    let first = cards(&report)[0].bounds.unwrap();
+    assert!((first.x0 - panel.x0) < 60. * scale, "{first:?} {panel:?}");
     for hidden in ["Keep", "Create theme…", "Favorite", "Next theme", "Next wallpaper"] {
         assert!(report.find(Role::Button, hidden).is_none(), "{hidden}");
     }

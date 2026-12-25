@@ -34,7 +34,8 @@ fn offer_models(pair: &mut Pair, instance: &str) {
     pair.wait_for(|c| matches!(c, RecordedCall::Spawn { .. }));
     pair.selected(HarnessEvent::Initialized);
     pair.wait_for(|c| matches!(c, RecordedCall::ProbeModels { .. }));
-    pair.catalog(MODEL, &["ask-first", "full-access", "plan"]);
+    let offered = pair.catalog_for(3, MODEL, &["ask-first", "full-access", "plan"]);
+    assert_eq!(offered["reply"], "models", "{offered}");
 }
 
 fn parent(mode: &str) -> Pair {
@@ -133,7 +134,7 @@ impl Working {
     }
 
     fn prompt_in(&mut self, thread: &str, turn: u64) -> Option<String> {
-        let deadline = Instant::now() + Duration::from_secs(3);
+        let deadline = Instant::now() + LIMIT;
         let mut answered = 0;
         loop {
             let calls = self.pair.harness.calls();
@@ -218,7 +219,7 @@ impl Working {
     }
 
     fn settle(&mut self, thread: &str) {
-        let deadline = Instant::now() + Duration::from_secs(3);
+        let deadline = Instant::now() + LIMIT;
         while self.state(thread) == "working" || thread == self.child && self.task() == "working" {
             assert!(Instant::now() < deadline, "{thread} did not end");
             self.pair.service.on_wake(&mut self.pair.log);
@@ -296,7 +297,7 @@ impl Working {
             .service
             .handle_request(PERSON, false, false, &request, &mut self.pair.log)
             .reply;
-        let deadline = Instant::now() + Duration::from_secs(3);
+        let deadline = Instant::now() + LIMIT;
         let mut answered = false;
         while reply.is_none() {
             assert!(Instant::now() < deadline, "no reply to {request}");

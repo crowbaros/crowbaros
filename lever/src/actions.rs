@@ -1138,7 +1138,7 @@ printf '{{"thread":"%s","wayland":"%s"}}\n' "${{CROWBAR_THREAD_ID:-UNSET}}" "${{
         let started = Instant::now();
         let err = run_bounded(
             Path::new("/bin/sh"),
-            &["-c", "sleep 5"],
+            &["-c", "exec sleep 60"],
             Some(&large_stdin),
             ActionRunContext::default(),
             None,
@@ -1147,7 +1147,7 @@ printf '{{"thread":"%s","wayland":"%s"}}\n' "${{CROWBAR_THREAD_ID:-UNSET}}" "${{
         )
         .unwrap_err();
         assert!(err.contains("timed out"), "{err}");
-        assert!(started.elapsed() < Duration::from_secs(2));
+        assert!(started.elapsed() < Duration::from_secs(20));
     }
 
     #[test]

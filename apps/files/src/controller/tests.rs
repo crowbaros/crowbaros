@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 use super::*;
+use crate::fs_model::test_support::wait_for_a_later_time;
 use std::{fs, sync::Mutex};
 
 const AT: MenuAnchor = MenuAnchor::Pointer(gpui::Point {
@@ -428,6 +429,7 @@ fn miller_columns_and_image_probing_populate_caches_with_zero_render_io() {
     assert!(ctrl.plan_image_release().is_empty());
     assert!(ctrl.grid_thumbnails[0].contains(&pic));
 
+    wait_for_a_later_time(&pic);
     image::RgbaImage::new(32, 24).save(&pic).unwrap();
     let reload = ctrl.reload_all(None);
     drain_reload(&mut ctrl, reload);
@@ -715,6 +717,7 @@ fn returning_to_grid_does_not_decode_replaced_animated_webp_before_reprobe() {
     let released = ctrl.plan_image_release();
     assert!(released.contains(&pic));
 
+    wait_for_a_later_time(&pic);
     fs::write(&pic, make_vp8x(true, 64, 64)).unwrap();
 
     ctrl.set_view_mode(ViewMode::Grid);
@@ -903,6 +906,7 @@ fn over_budget_grid_image_replaced_with_animated_webp_revalidates_before_quick_p
     assert!(ctrl.grid_thumbnails[0].contains(&first));
     assert!(!ctrl.grid_thumbnails[0].contains(&second));
 
+    wait_for_a_later_time(&second);
     fs::write(&second, make_vp8x(true, 64, 64)).unwrap();
 
     let second_idx = ctrl.pane().entries.iter().position(|e| e.path == second).unwrap();
@@ -1086,6 +1090,7 @@ fn inspector_revalidates_over_budget_grid_image_on_context_menu_and_pane_switch(
     assert!(ctrl.grid_thumbnails[0].contains(&first));
     assert!(!ctrl.grid_thumbnails[0].contains(&second));
 
+    wait_for_a_later_time(&second);
     fs::write(&second, make_vp8x(true, 64, 64)).unwrap();
     let second_idx = ctrl.pane().entries.iter().position(|e| e.path == second).unwrap();
     let second_entry = ctrl.pane().entries[second_idx].clone();
@@ -1099,6 +1104,7 @@ fn inspector_revalidates_over_budget_grid_image_on_context_menu_and_pane_switch(
     let _ = ctrl.plan_image_release();
     assert!(!ctrl.can_preview_image(&ctrl.pane().entries[second_idx]));
 
+    wait_for_a_later_time(&second);
     fs::write(&second, make_vp8x(false, 6000, 6000)).unwrap();
     let reload = ctrl.reload_all(None);
     drain_reload(&mut ctrl, reload);
@@ -1112,6 +1118,7 @@ fn inspector_revalidates_over_budget_grid_image_on_context_menu_and_pane_switch(
     let _ = ctrl.plan_image_release();
     assert!(!ctrl.grid_thumbnails[1].contains(&second));
 
+    wait_for_a_later_time(&second);
     fs::write(&second, make_vp8x(true, 64, 64)).unwrap();
     ctrl.activate_pane(1);
     let reprobe2 = ctrl
@@ -1162,6 +1169,7 @@ fn split_pane_search_revalidates_over_budget_grid_image_before_decoding_thumbnai
     assert!(ctrl.grid_thumbnails[0].contains(&first));
     assert!(!ctrl.grid_thumbnails[0].contains(&second));
 
+    wait_for_a_later_time(&second);
     fs::write(&second, make_vp8x(true, 64, 64)).unwrap();
     let split_job = ctrl.toggle_split().unwrap();
     ctrl.apply_pane_load(split_job.run());
@@ -1296,6 +1304,7 @@ fn wallpaper_cannot_pin_different_pixels_after_an_in_place_edit_or_replacement()
             .wallpaper_job(Some(before.wallpaper_status()), false, false)
             .unwrap();
         let path = ctrl.pane().selected_entry().unwrap().path.clone();
+        wait_for_a_later_time(&path);
         if replace {
             fs::rename(&path, dir.path().join("old.png")).unwrap();
         }
@@ -1398,6 +1407,7 @@ fn creating_a_theme_rechecks_the_picture_from_the_menu_before_launch() {
         let original = ctrl.pane().selected_entry().unwrap().clone();
         ctrl.show_context_menu(original.clone(), AT);
         let menu = ctrl.theme_picture(false).unwrap();
+        wait_for_a_later_time(&original.path);
         if replace {
             fs::rename(&original.path, dir.path().join("old.png")).unwrap();
         }

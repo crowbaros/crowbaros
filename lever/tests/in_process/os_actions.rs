@@ -3,9 +3,9 @@
 
 use crate::common;
 
-use common::TempDir;
 use common::fake_root_helper::{FakeRootHelper, result_of};
 use common::four_kind_crowbar::write_four_kind_crowbar;
+use common::{LIMIT, TempDir};
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 
@@ -120,7 +120,7 @@ fn subagent_os_action_mcp_call_passes_owning_threads_id() {
     });
     let sub_call = svc.handle_request(99, false, true, &request, &mut log);
     assert!(sub_call.reply.is_none(), "an act as root waits for the person");
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + LIMIT;
     let reply = loop {
         let woke = svc.on_wake(&mut log);
         if let Some(reply) = woke.replies.into_iter().find(|r| r.peer_id == 99) {

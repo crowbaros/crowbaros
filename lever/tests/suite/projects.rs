@@ -9,7 +9,7 @@ use crate::common;
 use common::*;
 use serde_json::json;
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 #[test]
 fn a_live_retitled_history_call_stays_in_the_persons_view_across_a_project_move() {
@@ -80,7 +80,6 @@ fn making_a_project_uses_an_existing_folder_as_is_and_refuses_an_uncreatable_pla
     let uid = unsafe { libc::geteuid() };
     let mut lever = RunningLever::start_with_stub(&dir.0, uid, &script, None, None);
     let mut client = handshake(&lever.person);
-    client.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
 
     write_frame(&mut client, &json!({ "op": "send", "text": "start" })).unwrap();
     let tid = read_frame(&mut client).unwrap()["thread"].as_str().unwrap().to_string();
@@ -395,10 +394,11 @@ fn late_session_reply_after_stop_and_make_project_does_not_rebind_old_folder() {
     let dir = TempDir::new();
     let home = dir.0.join("lever-home");
     std::fs::create_dir_all(&home).unwrap();
+    let go = dir.0.join("go");
     let script = write_script(
         &dir.0,
         &json!({
-            "new_session_delay_ms": 350,
+            "new_session_waits_for": go,
             "turns": [
                 { "steps": [{ "kind": "text", "text": "CWD={cwd}" }] }
             ]
@@ -428,8 +428,7 @@ fn late_session_reply_after_stop_and_make_project_does_not_rebind_old_folder() {
     assert_eq!(made["reply"], "project-made");
     assert_eq!(made["cwd"], target.to_str().unwrap());
 
-    std::thread::sleep(Duration::from_millis(500));
-
+    std::fs::write(&go, "").unwrap();
     write_frame(&mut client, &json!({ "op": "send", "thread": tid, "text": "second" })).unwrap();
     assert_eq!(read_until(&mut client, |f| f.get("reply").is_some())["reply"], "sent");
     let mut answer = String::new();
@@ -1140,18 +1139,9 @@ fn stopping_first_project_turn_before_output_preserves_handoff() {
     )
     .unwrap();
     assert_eq!(read_until(&mut client, |f| f.get("reply").is_some())["reply"], "sent");
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        let prompt_count = live_log_entries(&rpc_log_path)
-            .into_iter()
-            .filter(|v| v["method"] == "session/prompt")
-            .count();
-        if prompt_count >= 2 {
-            break;
-        }
-        assert!(Instant::now() < deadline, "timed out waiting for Turn 2 session/prompt");
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    wait_until("the second turn's session/prompt", || {
+        stub_prompts(&rpc_log_path).len() >= 2
+    });
     write_frame(&mut client, &json!({ "op": "stop", "thread": tid })).unwrap();
     let _ = read_until(&mut client, |f| f["event"] == "stopped" && f["turn"] == 2);
 
@@ -1544,6 +1534,7 @@ fn mcp_make_project_rejected_after_stop_leaves_folder_and_thread_unchanged() {
     let dir = TempDir::new();
     let home = dir.0.join("lever-home");
     std::fs::create_dir_all(&home).unwrap();
+    let go = dir.0.join("go");
     let script = write_script(
         &dir.0,
         &json!({
@@ -1552,7 +1543,7 @@ fn mcp_make_project_rejected_after_stop_leaves_folder_and_thread_unchanged() {
                     "match": "stop-before-mcp",
                     "ignore_cancel": true,
                     "steps": [
-                        { "kind": "pause_ms", "ms": 300 },
+                        { "kind": "await_file", "path": go },
                         {
                             "kind": "mcp_call",
                             "id": "call_after_stop",
@@ -1575,19 +1566,13 @@ fn mcp_make_project_rejected_after_stop_leaves_folder_and_thread_unchanged() {
     write_frame(&mut client, &json!({ "op": "send", "text": "stop-before-mcp" })).unwrap();
     let tid = read_frame(&mut client).unwrap()["thread"].as_str().unwrap().to_string();
 
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        let prompt_sent = live_log_entries(&rpc_log_path)
-            .into_iter()
-            .any(|v| v["method"] == "session/prompt");
-        if prompt_sent {
-            break;
-        }
-        assert!(Instant::now() < deadline, "timed out waiting for session/prompt");
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    wait_until("the turn's session/prompt", || !stub_prompts(&rpc_log_path).is_empty());
 
-    write_frame(&mut client, &json!({ "op": "stop", "thread": tid })).unwrap();
+    assert_eq!(
+        ask_lever(&mut client, json!({ "op": "stop", "thread": tid }))["reply"],
+        "ok"
+    );
+    std::fs::write(&go, "").unwrap();
     let _ = read_until(&mut client, |f| {
         (f["event"] == "done" || f["event"] == "stopped") && f["turn"] == 1
     });

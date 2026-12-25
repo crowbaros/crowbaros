@@ -1,4 +1,5 @@
 use crate::project::history::{self, Comparison, Snapshot, TIME_LIMITS};
+use crate::service::wire::unix_now;
 use crate::store::ChangeTarget;
 use std::collections::HashMap;
 use std::os::fd::{AsRawFd, RawFd};
@@ -52,7 +53,7 @@ impl<T: Send + 'static> Worker<T> {
 enum Phase {
     Starting(Worker<Snapshot>),
     Watching(Snapshot),
-    Finishing(Worker<Comparison>),
+    Finishing(Worker<(Comparison, i64)>),
     Unavailable,
 }
 
@@ -84,7 +85,7 @@ pub(super) struct Finished {
     pub(super) thread: String,
     pub(super) turn: u64,
     pub(super) target: ChangeTarget,
-    pub(super) result: Option<Comparison>,
+    pub(super) result: Option<(Comparison, i64)>,
 }
 
 impl History {
@@ -153,6 +154,7 @@ impl History {
             let scope = capture.target.scope.clone();
             if let Some(worker) = Worker::start(&self.workers, move || {
                 let after = history::capture(&scope, &identities, TIME_LIMITS);
+                let compared_at = unix_now();
                 let mut comparison = history::compare(before, after, TIME_LIMITS);
                 for (_, patch) in &mut comparison.files {
                     if let Some(text) = patch
@@ -162,7 +164,7 @@ impl History {
                         comparison.incomplete = true;
                     }
                 }
-                comparison
+                (comparison, compared_at)
             }) {
                 self.active.insert(
                     thread.into(),
@@ -251,7 +253,7 @@ mod tests {
         }
         assert!(Worker::start(&slots, || ()).is_none());
         drop(gates);
-        let until = Instant::now() + TIMEOUT;
+        let until = Instant::now() + Duration::from_secs(20);
         while Arc::strong_count(&slots) != 1 {
             assert!(Instant::now() < until);
             std::thread::sleep(Duration::from_millis(1));

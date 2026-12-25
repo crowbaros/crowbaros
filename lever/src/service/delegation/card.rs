@@ -92,14 +92,14 @@ impl Service {
                     let _ = write!(text, "Won’t start: {reason}");
                     continue;
                 }
-                Proposed::Start { given, chosen } => (given, chosen),
+                Proposed::Start { given, chosen, .. } => (given, chosen),
             };
-            let (access, allows, why) = match given {
-                Given::Parent(mode) => (full_mode_name(mode), mode_description(mode), None),
-                Given::Limited(access, why) => (access.label().to_owned(), access.description().to_owned(), *why),
+            let (access, allows) = match given {
+                Given::Parent(mode) => (full_mode_name(mode), mode_description(mode)),
+                Given::Limited(access, _) => (access.label().to_owned(), access.description().to_owned()),
             };
             let _ = write!(text, "{}\nAccess: {access}\n{allows}", parent.cwd);
-            if let Some(why) = why {
+            if let Some(why) = member.why() {
                 let _ = write!(text, "\n{why}");
             }
             if let Some(chosen) = chosen {

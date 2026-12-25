@@ -449,10 +449,19 @@ impl State {
     /// Schedules debounced persistence of `number`'s current display placement.
     pub(crate) fn schedule_output_layout_persist(&mut self, number: u64) {
         self.layout.mark_pending(number);
-        let timer = self.set_timer(Instant::now() + LAYOUT_SAVE_DEBOUNCE, TimerKey::LayoutSave);
+        let debounce = self.layout.save_debounce().unwrap_or(LAYOUT_SAVE_DEBOUNCE);
+        let timer = self.set_timer(Instant::now() + debounce, TimerKey::LayoutSave);
         if let Some(previous) = self.layout.replace_timer(timer) {
             self.cancel_timer(previous);
         }
+    }
+
+    /// Sets how long a change of scale waits before it is written to the file
+    /// the layout is kept in now, for tests.
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn set_layout_save_debounce_for_tests(&mut self, debounce: Option<Duration>) {
+        self.layout.set_save_debounce(debounce);
     }
 
     /// Handles expiry of the debounced display layout save timer, ignoring a

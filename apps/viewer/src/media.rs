@@ -102,14 +102,8 @@ pub(crate) struct Update {
 }
 
 impl Update {
-    fn reached(&self, before: u64, target: u64) -> bool {
-        self.state.paused
-            && self.state.restarts != before
-            && self
-                .state
-                .position
-                .and_then(crate::media_worker::milliseconds)
-                .is_some_and(|at| at.abs_diff(target) <= self.source.info.seek_tolerance_ms())
+    fn reached(&self) -> bool {
+        self.state.paused && self.state.seeking.landed()
     }
 
     fn new(
@@ -331,7 +325,8 @@ fn play(
                 pending_jump = None;
             }
             if matches!(cmd, Control::FrameStep(_))
-                && seek.is_some_and(|(before, until)| before == state.restarts && Instant::now() < until)
+                && !state.seeking.landed()
+                && seek.is_some_and(|until| Instant::now() < until)
             {
                 deferred = Some(cmd);
                 break;
@@ -340,13 +335,13 @@ fn play(
                 cmd,
                 Control::Seek(_) | Control::Relative(_) | Control::Jump { .. } | Control::Show(..)
             ) {
-                seek = Some((state.restarts, Instant::now() + Duration::from_secs(2)));
+                seek = Some(Instant::now() + Duration::from_secs(2));
             }
             match cmd {
                 Control::Pause(paused) => player.pause(paused)?,
-                Control::Seek(ms) => player.seek(ms)?,
-                Control::Relative(ms) => player.seek_relative(ms)?,
-                Control::Show(frame) => player.show(frame, source.info.is_entered_late())?,
+                Control::Seek(ms) => player.seek(ms, &mut state.seeking)?,
+                Control::Relative(ms) => player.seek_relative(ms, &mut state.seeking)?,
+                Control::Show(frame) => player.show(frame, source.info.is_entered_late(), &mut state.seeking)?,
                 Control::EndWith(last) => {
                     player.end_with(last)?;
                     end = last.map(|last| last.end);
@@ -364,8 +359,8 @@ fn play(
                 Control::AddSubtitle(subtitle) => player.add_subtitle(subtitle.file, subtitle.demuxer)?,
                 Control::Jump { ms, serial } => {
                     player.pause(true)?;
-                    player.seek(ms)?;
-                    pending_jump = Some((serial, state.restarts, ms));
+                    player.seek(ms, &mut state.seeking)?;
+                    pending_jump = Some(serial);
                 }
             }
         }
@@ -380,8 +375,8 @@ fn play(
             deadline = None;
             if changed {
                 let mut update = Update::new(source.clone(), state, image.clone(), completed_jump, end);
-                if let Some((serial, before, target)) = pending_jump
-                    && update.reached(before, target)
+                if let Some(serial) = pending_jump
+                    && update.reached()
                 {
                     pending_jump = None;
                     completed_jump = serial;
@@ -391,10 +386,10 @@ fn play(
                     break;
                 }
             }
-            if let Some((before, until)) = seek
+            if let Some(until) = seek
                 && deferred.is_some()
             {
-                if before == state.restarts {
+                if !state.seeking.landed() {
                     thread::park_timeout(until.saturating_duration_since(Instant::now()));
                 }
             } else {

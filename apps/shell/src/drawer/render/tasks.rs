@@ -2,7 +2,7 @@
 use super::*;
 use crowbar_protocol::lever::{
     DelegateAccess, OverlapEvidence, REPEAT_WARNING, RecoveryAction, RecoveryState, RetryState, TaskDiscussion,
-    TaskState, TaskSummary, ThreadState, ThreadSummary, full_mode_name, mode_can_write,
+    TaskState, TaskSummary, ThreadState, ThreadSummary, full_mode_name, mode_can_write, same_access,
 };
 use std::fmt::Write as _;
 
@@ -258,15 +258,18 @@ pub(super) fn task_title(task: &TaskSummary) -> String {
         .unwrap_or_else(|| format!("Task {}", task.position + 1))
 }
 
-pub(super) fn access_note(access: DelegateAccess, mode: &str, independent: bool) -> String {
+pub(super) fn access_note(access: DelegateAccess, mode: &str, independent: bool, parent: Option<&str>) -> String {
     if access.limited() {
         return access.description().to_owned();
     }
     if !independent {
+        let name = full_mode_name(mode);
         return if mode.is_empty() {
-            "Has its parent’s access.".to_owned()
+            "Its access isn’t known yet.".to_owned()
+        } else if parent.is_some_and(|parent| same_access(parent, mode)) {
+            format!("Has its parent’s access: {name}.")
         } else {
-            format!("Has its parent’s access: {}.", full_mode_name(mode))
+            format!("Access: {name}.")
         };
     }
     let can = if mode_can_write(mode) {
@@ -389,7 +392,10 @@ impl AgentSurface {
         };
         let description = state.task_parent().map_or_else(
             || "Access to this folder".to_owned(),
-            |task| access_note(task.access, mode.as_deref().unwrap_or_default(), task.independent),
+            |task| {
+                let mode = mode.as_deref().unwrap_or_default();
+                access_note(task.access, mode, task.independent, state.mode_of(&task.thread))
+            },
         );
         let metadata = div()
             .min_w_0()
@@ -1191,11 +1197,15 @@ impl AgentSurface {
         if let Some(status) = &retried {
             let _ = write!(details, "\n{status}");
         }
-        let access = (task.state != TaskState::Refused).then(|| access_note(task.access, &task.mode, task.independent));
+        let access = (task.state != TaskState::Refused).then(|| {
+            let parent = state.thread().and_then(|thread| state.mode_of(thread));
+            access_note(task.access, &task.mode, task.independent, parent)
+        });
         if let Some(access) = &access {
             let _ = write!(details, "\n{access}");
         }
         let edits = !task.access.limited() && mode_can_write(&task.mode);
+        let why = task.why.clone();
         let files = FileNote::all(task);
         let aria_status = match activity {
             Activity::Waiting => "Waiting for you",
@@ -1229,6 +1239,9 @@ impl AgentSurface {
         }
         if let Some(access) = &access {
             let _ = write!(label, " · {access}");
+        }
+        if let Some(why) = &why {
+            let _ = write!(label, " · {why}");
         }
         if has_draft {
             label.push_str(" · Draft");
@@ -1378,26 +1391,30 @@ impl AgentSurface {
                         .when(is_active, |right| right.child(style::state_dot(activity.colour(p)))),
                 )
             });
-        let body =
-            if warning.is_some() || reason.is_some() || retry.is_some() || progress.is_some() || !files.is_empty() {
-                div().w_full().min_w_0().flex().flex_col().child(body).child(
-                    div()
-                        .pl(px(26.))
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .text_size(p.interface.px(style::SMALL))
-                        .line_height(p.interface.line(18.))
-                        .text_color(rgb(p.muted))
-                        .children(warning.map(|text| div().text_color(rgb(p.warning())).child(text)))
-                        .children(FileNote::rows(&files, &task.id, p))
-                        .children(reason)
-                        .children(retry)
-                        .children(progress),
-                )
-            } else {
-                body
-            };
+        let body = if [&warning, &why, &reason, &retry, &progress]
+            .iter()
+            .any(|line| line.is_some())
+            || !files.is_empty()
+        {
+            div().w_full().min_w_0().flex().flex_col().child(body).child(
+                div()
+                    .pl(px(26.))
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .text_size(p.interface.px(style::SMALL))
+                    .line_height(p.interface.line(18.))
+                    .text_color(rgb(p.muted))
+                    .children(warning.map(|text| div().text_color(rgb(p.warning())).child(text)))
+                    .children(why)
+                    .children(FileNote::rows(&files, &task.id, p))
+                    .children(reason)
+                    .children(retry)
+                    .children(progress),
+            )
+        } else {
+            body
+        };
         if let Some(link) = &task.child {
             self.task_link(TaskLink::Task(task), &link.thread, state, body, p, cx)
                 .aria_label(label)

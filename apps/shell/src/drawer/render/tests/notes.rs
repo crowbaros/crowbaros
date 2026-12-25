@@ -428,15 +428,8 @@ fn notes_that_cannot_be_read_and_a_file_that_cannot_be_opened_say_so(cx: &mut Te
     assert!(drawer.sees(Role::Status, "The notes could not be read."));
     drawer.put_away();
     drawer.notes();
-    drawer.win.executor().allow_parking();
     drawer.click("note-source:n-3");
-    for _ in 0..200 {
-        drawer.frame();
-        if drawer.label("Could not open").is_some() {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
+    drawer.frame();
     let unopened = "Could not open plans/missing.md. Check that it is still in the project folder.";
     assert!(drawer.sees(Role::Alert, unopened));
     assert_eq!(drawer.rows().len(), 3);

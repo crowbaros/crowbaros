@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::{Control, Filter, Layout, SMALL_ACTION, SMALL_HEADING, ThemeSwitcher, label, row};
+use super::{Control, Layout, SMALL_ACTION, SMALL_HEADING, ThemeSwitcher, label, row};
 use crate::ui::hint;
 use crowbar_theme::accessibility::ContrastMode;
 use crowbar_ui::compact::search_field;
@@ -55,15 +55,10 @@ impl ThemeSwitcher {
                 )
                 .child(title)
         } else {
-            let clear = (!self.browser.query.is_empty() || self.browser.filter != Filter::All).then(|| {
-                self.small_action(
-                    Control::Clear,
-                    ButtonLabel::icon(Icon::Close, "Clear search"),
-                    true,
-                    w,
-                    cx,
-                )
-            });
+            let clear = self
+                .clear_label(false)
+                .map(|title| self.small_action(Control::Clear, ButtonLabel::icon(Icon::Close, title), true, w, cx));
+            self.focus_visible |= self.input.focus_handle(cx).is_focused(w);
             let search = search_field(&self.input, clear, p.ui, w, cx)
                 .flex_1()
                 .h(p.grow(SMALL_HEADING))
@@ -106,6 +101,10 @@ impl ThemeSwitcher {
         )
     }
 
+    fn pin_note(&self) -> Option<&'static str> {
+        self.browser.pin.as_ref().map(|_| "Picture pinned")
+    }
+
     fn small_status(&self, layout: &Layout, ready: bool, contrast: ContrastMode, cx: &App) -> String {
         if let Some((_, warning)) = &self.browser.warning {
             return warning.clone();
@@ -113,8 +112,11 @@ impl ThemeSwitcher {
         if let Some(message) = &self.browser.message {
             return message.clone();
         }
+        if self.browser.saving {
+            return "Saving…".into();
+        }
         if layout.results == 0 {
-            return self.empty_message().into();
+            return self.empty_message(true);
         }
         if self.browser.pending.is_some() || self.browser.live.is_some() && self.displayed(cx).is_none() {
             return "Loading preview…".into();
@@ -128,30 +130,25 @@ impl ThemeSwitcher {
             return format!("Preview · {}", self.browser.themes[live.choice.index].name);
         }
         let narrow = ready && !layout.holds(235.);
-        if narrow && contrast == ContrastMode::Adjusted {
+        if narrow && contrast == ContrastMode::Adjusted && self.browser.scope_label().is_none() {
             return "Safer colors".into();
         }
-        if let Some(note) = contrast.notice() {
+        let scope = self.browser.scope_label().filter(|_| !layout.wallpapers);
+        if scope.is_none()
+            && let Some(note) = contrast.notice().or(self.pin_note())
+        {
             return note.into();
         }
-        if self.browser.pin.is_some() {
-            return "Picture pinned".into();
-        }
         let count = format!("{}/{}", layout.position + 1, layout.results);
-        let label = match self.browser.filter {
-            Filter::Favorites if !layout.wallpapers => "Favorites",
-            Filter::Recent if !layout.wallpapers => "Recent",
-            _ if ready => "Preview",
+        let label = match scope {
+            Some(scope) => scope,
+            _ if ready => "Preview".into(),
             _ if self.browser.active.is_some() && self.browser.active == self.browser.index() => {
-                self.browser.saved_mark()
+                self.browser.saved_mark().into()
             }
             _ => return count,
         };
-        if narrow {
-            label.to_owned()
-        } else {
-            format!("{label} · {count}")
-        }
+        if narrow { label } else { format!("{label} · {count}") }
     }
 
     pub(super) fn compact_panel(
@@ -164,7 +161,7 @@ impl ThemeSwitcher {
         let p = self.browser.model.read(cx).palette();
         let ready = self.keep_target(w, cx).is_some();
         let message = self.small_status(layout, ready, p.contrast, cx);
-        let detail = p.contrast.notice().filter(|&note| note != message);
+        let detail = p.contrast.notice().or(self.pin_note()).filter(|&note| note != message);
         let status = label(message.clone())
             .id("theme-status")
             .role(Role::Status)

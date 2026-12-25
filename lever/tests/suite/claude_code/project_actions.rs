@@ -178,7 +178,7 @@ fn launch_with_actions(
     (lever, peer, thread.to_owned(), request)
 }
 
-fn simulated_action_group(groups: &Path, thread: &str) {
+pub(crate) fn simulated_action_group(groups: &Path, thread: &str) {
     let owner = groups.join("threads").join(thread);
     let action = owner.join("project-action");
     fs::create_dir_all(&action).unwrap();
