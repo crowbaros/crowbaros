@@ -55,6 +55,7 @@ fn new_copy(project: &str, folder: &str, options: &LaunchCopy) -> Result<Workspa
         start: copies::launch_start(options).map_err(|error| project_refusal(&error))?,
         branch: options.branch.clone(),
         exclude: options.exclude.clone(),
+        compare_with: options.compare_with.clone(),
     };
     copies::validate(&request).map_err(|error| project_refusal(&error))?;
     if request
@@ -92,8 +93,7 @@ impl Service {
                     .recorded()
                     .managed_copy(project, id)
                     .map_err(|error| project_refusal(&error))?;
-                if path.as_ref().is_some_and(|path| *path != copy.working.path)
-                    || self.pending_copy_key(project) == Some(copy.key.as_str())
+                if path.as_ref().is_some_and(|path| *path != copy.working.path) || self.copy_pending(project, &copy.key)
                 {
                     return Err(error_outcome(ErrorCode::Refused, UNAVAILABLE));
                 }

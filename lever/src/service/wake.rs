@@ -5,7 +5,7 @@
 
 use super::delegation::DelegateRequester;
 use super::{HarnessKey, Service, wire};
-use crate::log::Log;
+use crate::log::{Event, Log};
 
 impl Service {
     pub(super) fn probe_ready(&mut self, log: &mut Log) -> wire::Effects {
@@ -237,6 +237,10 @@ impl Service {
                 CopyCompletion::RetryLaunch(peer) => {
                     let outcome = self.retry_launch_after_copy(peer);
                     effects.push_outcome(Some(peer), outcome);
+                }
+                CopyCompletion::Task(_, Ok(copy)) => self.remove_unstarted_copy(&copy, log),
+                CopyCompletion::Task(key, Err(_)) => {
+                    let _ = log.write(Event::Error, &format!("copy {key} for a delegate was not made"));
                 }
             }
         }

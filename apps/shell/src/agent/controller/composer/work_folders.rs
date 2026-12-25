@@ -571,6 +571,7 @@ impl Composer {
             start,
             branch: None,
             exclude: Vec::new(),
+            compare_with: None,
         };
         if let Some(mut picker) = picker.filter(|picker| !picker.for_draft()) {
             picker.error = None;

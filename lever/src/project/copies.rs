@@ -1,5 +1,8 @@
 mod files;
 mod git;
+mod rules;
+mod seen;
+mod settings;
 mod stage;
 #[cfg(test)]
 mod tests;
@@ -9,28 +12,76 @@ use super::entries::{Ignores, excluded_name};
 use crowbar_fs::open_dir_beneath_nofollow;
 use crowbar_protocol::lever::{
     CopyExclusion, CopyExclusions, CopyFolder, CopyStart, CopyUser, CreateProjectCopy, DirectoryIdentity, LaunchCopy,
-    ProjectCopy, ProjectCopyStatus, same_folder,
+    ProjectCopy, ProjectCopyStatus, UpdateProject, same_folder,
 };
 pub(super) use git::{info_exclude, starts};
+use git2::Oid;
+use rustix::fs::FileType;
+use seen::Seen;
+pub use settings::{SettingsAbove, SettingsFiles};
+pub(crate) use stage::{Leftover, SetAside, leftovers, set_aside};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::File;
+use std::fs::{File, Metadata};
 use std::io;
+use std::ops::Bound::{Excluded, Unbounded};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 pub(crate) const TIME_LIMIT: Duration = Duration::from_secs(120);
 pub(crate) const TIMEOUT: &str = "The copy took more than two minutes. Try again or choose another place to work.";
+pub(crate) const BRANCH_TAKEN: &str = "Another copy already uses this branch. Choose a different name.";
 const NO_SPACE: &str =
     "There is not enough free space for this copy. Free some space and try again, or choose another place to work.";
+const TRIES: usize = 3;
+const EXAMPLES: usize = 3;
+const NAMED_EXAMPLES: usize = 16;
 const MAX_ENTRIES: usize = 150_000;
 const MAX_DEPTH: usize = 64;
 const MAX_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 const MAX_FILE: u64 = 1024 * 1024 * 1024;
 const MAX_PATH: usize = 4096;
+const MAX_BLOB: usize = 64 * 1024 * 1024;
 const MAX_PATH_BYTES: usize = 32 * 1024 * 1024;
 
 type Result<T> = std::result::Result<T, ProjectError>;
+
+pub(crate) struct CopySource {
+    pub(crate) project: CopyFolder,
+    pub(crate) managed: Option<CopyFolder>,
+    pub(crate) task: Option<CopyTask>,
+}
+
+pub(crate) struct CopyTask {
+    pub(crate) parent: String,
+    pub(crate) from: Option<CopyFolder>,
+    pub(crate) harness: String,
+    pub(crate) settings: SettingsFiles,
+}
+
+impl From<CopyFolder> for CopySource {
+    fn from(project: CopyFolder) -> Self {
+        Self {
+            project,
+            managed: None,
+            task: None,
+        }
+    }
+}
+
+impl CopySource {
+    fn read(&self) -> &CopyFolder {
+        self.managed.as_ref().unwrap_or(&self.project)
+    }
+
+    fn verify(&self) -> Result<File> {
+        let folder = verify(&self.project)?;
+        if let Some(from) = self.task.as_ref().and_then(|task| task.from.as_ref()) {
+            verify(from)?;
+        }
+        self.managed.as_ref().map_or(Ok(folder), verify)
+    }
+}
 
 pub(crate) enum CopyPlan {
     New { source: CopyFolder, state: PathBuf },
@@ -102,6 +153,11 @@ fn text(value: &str, limit: usize) -> bool {
     !value.trim().is_empty() && value.len() <= limit && !value.contains(char::is_control)
 }
 
+fn shown(path: &Path) -> Option<&str> {
+    path.to_str()
+        .filter(|name| text(name, 512) && !name.contains(UpdateProject::unsafe_character))
+}
+
 fn relative(path: &str) -> bool {
     text(path, MAX_PATH) && path.split('/').all(|part| !matches!(part, "" | "." | ".."))
 }
@@ -145,6 +201,15 @@ pub(crate) fn validate(request: &CreateProjectCopy) -> Result<()> {
         || matches!(&request.start, CopyStart::Branch(b) | CopyStart::Revision(b) if !text(b,200))
     {
         return Err(invalid("Use a branch or revision name of up to 200 bytes."));
+    }
+    if request
+        .compare_with
+        .as_deref()
+        .is_some_and(|id| id.len() != 40 || !id.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        return Err(invalid(
+            "Give compare_with as a full commit ID, such as the one git merge-base main HEAD prints.",
+        ));
     }
     if request.exclude.len() > 32
         || request.exclude.iter().any(|p| !relative(p))
@@ -239,20 +304,9 @@ pub(crate) fn verify_destination(source: &CopyFolder, working: &CopyFolder, bran
     Ok(())
 }
 
-pub(crate) fn create(
-    request: &CreateProjectCopy,
-    source: CopyFolder,
-    state: &Path,
-    cancel: &AtomicBool,
-    deadline: Instant,
-    save: impl FnOnce(Box<ProjectCopy>) -> Result<()>,
-) -> Result<()> {
-    let mut progress = Progress::new(request, cancel, deadline);
-    progress.check()?;
-    let root = verify(&source)?;
-    let path = Path::new(&source.path);
-    let state = std::path::absolute(state)?;
-    if path.starts_with(&state)
+fn check_places(source: &CopySource, state: &Path, progress: &Progress<'_>) -> Result<()> {
+    let path = Path::new(&source.project.path);
+    if path.starts_with(state)
         || state.starts_with(path)
         || std::env::home_dir().as_deref() == Some(path)
         || path.ancestors().any(|part| {
@@ -266,19 +320,98 @@ pub(crate) fn create(
             "Choose a folder separate from home, Git metadata, sensitive files and Lever's state.",
         ));
     }
-    let id = format!("c-{}", crate::sys::random_hex(12));
-    let mut stage = stage::Stage::new(&state, &id)?;
-    let git = git::prepare(&root, path, &stage.directory, &id, &mut progress)?;
-    if git.is_none() {
-        files::copy_current(&root, &stage.directory, &mut progress)?;
+    let published = |managed: &CopyFolder| {
+        let path = Path::new(&managed.path);
+        path.parent() == Some(&state.join("copies"))
+            && path
+                .file_name()
+                .is_some_and(|name| !name.as_encoded_bytes().starts_with(b"."))
+    };
+    let inside = |from: &CopyFolder| Path::new(&from.path).starts_with(&source.read().path);
+    let from = source.task.as_ref().and_then(|task| task.from.as_ref());
+    if !source.managed.as_ref().is_none_or(published) || !from.is_none_or(inside) {
+        return Err(invalid(
+            "Choose a published copy of this project, or a folder inside it.",
+        ));
     }
+    Ok(())
+}
+
+pub(crate) fn create(
+    request: &CreateProjectCopy,
+    source: impl Into<CopySource>,
+    state: &Path,
+    cancel: &AtomicBool,
+    deadline: Instant,
+    save: impl FnOnce(Box<ProjectCopy>) -> Result<()>,
+) -> Result<()> {
+    let source = source.into();
+    let state = std::path::absolute(state)?;
+    let mut tries = 0;
+    let (mut stage, copy) = loop {
+        let mut progress = Progress::new(request, source.task.as_ref(), cancel, deadline);
+        tries += 1;
+        match prepare(&source, &state, &mut progress) {
+            Err(ProjectError::SourceChanged(_)) if tries < TRIES => {}
+            Err(ProjectError::SourceChanged(_)) => return Err(kept_changing(source.read(), &request.start)),
+            prepared => break prepared?,
+        }
+    };
+    save(Box::new(copy))?;
+    stage.recorded();
+    check(cancel, deadline)?;
+    source.verify()?;
+    stage.publish()
+}
+
+fn check(cancel: &AtomicBool, deadline: Instant) -> Result<()> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err(ProjectError::Cancelled);
+    }
+    if Instant::now() >= deadline {
+        return Err(failure(TIMEOUT));
+    }
+    Ok(())
+}
+
+fn kept_changing(folder: &CopyFolder, start: &CopyStart) -> ProjectError {
+    let commit = if *start == CopyStart::Current && Path::new(&folder.path).join(".git").exists() {
+        ", or start the copy from a commit"
+    } else {
+        ""
+    };
+    ProjectError::SourceChanged(format!(
+        "Files in {} kept changing while Lever copied them. Try again when that work ends{commit}.",
+        shown(Path::new(&folder.path)).unwrap_or("this folder")
+    ))
+}
+
+fn prepare(source: &CopySource, state: &Path, progress: &mut Progress<'_>) -> Result<(stage::Stage, ProjectCopy)> {
     progress.check()?;
-    verify(&source)?;
+    let root = source.verify()?;
+    check_places(source, state, progress)?;
+    let request = progress.request;
+    let copies = state.join("copies");
+    let settings = settings::found(&root, source, &copies, request)?;
+    let id = format!("c-{}", crate::sys::random_hex(12));
+    let mut stage = stage::Stage::new(state, &id)?;
+    let git = git::prepare(&root, source, &settings, &stage.directory, &id, progress)?;
+    if git.is_none() {
+        files::copy_current(&root, &stage.directory, None, &settings, progress)?;
+        seen::confirm(&root, progress)?;
+    }
+    settings::confirm(&settings, &root, source, &copies, &stage.directory, request)?;
+    progress.check()?;
+    rustix::fs::syncfs(&stage.directory)?;
+    progress.check()?;
+    source.verify()?;
+    stage.prepared()?;
     let copy = ProjectCopy {
         id,
         project: request.project.clone(),
         key: request.key.clone(),
-        source: source.clone(),
+        source: source.project.clone(),
+        from: source.task.as_ref().and_then(|task| task.from.clone()),
         working: stage.working.clone(),
         start: request.start.clone(),
         git,
@@ -291,14 +424,34 @@ pub(crate) fn create(
         requested_exclusions: request.exclude.clone(),
         exclusions: progress.exclusions(),
     };
-    save(Box::new(copy))?;
-    progress.check()?;
-    verify(&source)?;
-    stage.publish()
+    Ok((stage, copy))
+}
+
+fn below<V>(paths: &BTreeMap<PathBuf, V>, path: &Path, kind: FileType) -> bool {
+    if kind != FileType::Directory {
+        return paths.contains_key(path);
+    }
+    paths
+        .range::<Path, _>((Excluded(path), Unbounded))
+        .next()
+        .is_some_and(|(p, _)| p.starts_with(path))
+}
+
+struct Committed {
+    id: Oid,
+    executable: bool,
+}
+
+struct Written {
+    path: PathBuf,
+    executable: bool,
+    bytes: u64,
+    known: Option<Oid>,
 }
 
 struct Progress<'a> {
     request: &'a CreateProjectCopy,
+    task: Option<&'a CopyTask>,
     cancel: &'a AtomicBool,
     deadline: Instant,
     entries: usize,
@@ -307,16 +460,27 @@ struct Progress<'a> {
     bytes: u64,
     remaining: u64,
     excluded: BTreeMap<CopyExclusion, BTreeSet<PathBuf>>,
-    tracked: BTreeSet<PathBuf>,
+    tracked: BTreeMap<PathBuf, Option<git::Indexed>>,
+    committed: BTreeMap<PathBuf, Committed>,
     submodules: BTreeSet<PathBuf>,
+    seen: BTreeMap<PathBuf, Seen>,
+    written: Vec<Written>,
+    info_exclude: Option<String>,
     ignores: Ignores,
     has_own_git: bool,
+    ignores_modes: bool,
 }
 
 impl<'a> Progress<'a> {
-    fn new(request: &'a CreateProjectCopy, cancel: &'a AtomicBool, deadline: Instant) -> Self {
+    fn new(
+        request: &'a CreateProjectCopy,
+        task: Option<&'a CopyTask>,
+        cancel: &'a AtomicBool,
+        deadline: Instant,
+    ) -> Self {
         Self {
             request,
+            task,
             cancel,
             deadline,
             entries: 0,
@@ -325,21 +489,40 @@ impl<'a> Progress<'a> {
             bytes: 0,
             remaining: MAX_BYTES,
             excluded: BTreeMap::new(),
-            tracked: BTreeSet::new(),
+            tracked: BTreeMap::new(),
+            committed: BTreeMap::new(),
             submodules: BTreeSet::new(),
+            seen: BTreeMap::new(),
+            written: Vec::new(),
+            info_exclude: None,
             ignores: Ignores::default(),
             has_own_git: false,
+            ignores_modes: false,
         }
     }
 
     fn check(&self) -> Result<()> {
-        if self.cancel.load(Ordering::Relaxed) {
-            return Err(ProjectError::Cancelled);
-        }
-        if Instant::now() >= self.deadline {
-            return Err(failure(TIMEOUT));
-        }
-        Ok(())
+        check(self.cancel, self.deadline)
+    }
+
+    fn unedited(&self, path: &Path, meta: &Metadata) -> Option<Oid> {
+        self.tracked.get(path)?.as_ref()?.unedited(meta)
+    }
+
+    fn is_setting(&self, path: &Path) -> bool {
+        self.task
+            .is_some_and(|task| task.settings.names.iter().any(|name| path == Path::new(name)))
+    }
+
+    fn wrote(&mut self, path: &Path, executable: bool, bytes: u64, known: Option<Oid>) {
+        self.files += 1;
+        self.bytes += bytes;
+        self.written.push(Written {
+            path: path.to_owned(),
+            executable,
+            bytes,
+            known,
+        });
     }
 
     fn visit(&mut self, path: &Path) -> Result<()> {
@@ -375,12 +558,9 @@ impl<'a> Progress<'a> {
         self.excluded.entry(why).or_default().insert(path.to_owned());
     }
 
-    fn excluded(&mut self, path: &Path) -> bool {
-        if let Some(reason) = self.reason(path) {
-            self.skip(path, reason);
-            return true;
-        }
-        false
+    fn left_out(&self, path: &Path) -> Option<CopyExclusion> {
+        self.reason(path)
+            .filter(|reason| !matches!(reason, CopyExclusion::Sensitive | CopyExclusion::Generated))
     }
 
     fn reason(&self, path: &Path) -> Option<CopyExclusion> {
@@ -389,8 +569,10 @@ impl<'a> Progress<'a> {
             exclusion
         } else if self.request.exclude.iter().any(|p| path == Path::new(p)) {
             Some(CopyExclusion::Requested)
+        } else if self.submodules.contains(path) {
+            Some(CopyExclusion::Submodule)
         } else {
-            exclusion.or_else(|| self.submodules.contains(path).then_some(CopyExclusion::Submodule))
+            exclusion
         }
     }
 
@@ -402,8 +584,11 @@ impl<'a> Progress<'a> {
                 count: paths.len() as u64,
                 examples: paths
                     .iter()
-                    .filter_map(|p| p.to_str().filter(|s| text(s, 512)))
-                    .take(3)
+                    .filter_map(|path| shown(path))
+                    .take(match reason {
+                        CopyExclusion::SensitiveEdit | CopyExclusion::Uncompared => NAMED_EXAMPLES,
+                        _ => EXAMPLES,
+                    })
                     .map(str::to_owned)
                     .collect(),
             })

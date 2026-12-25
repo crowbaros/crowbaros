@@ -1333,6 +1333,7 @@ fn a_branch_is_reserved_once_while_its_source_folder_takes_its_current_identity(
             start: copy.start.clone(),
             branch: Some("edition".into()),
             exclude: Vec::new(),
+            compare_with: None,
         };
         store.save_copy(&request, &copy)
     };

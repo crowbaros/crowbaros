@@ -336,9 +336,18 @@ impl<'a> Recorded<'a> {
     pub(super) fn project_copies(
         &self,
         query: &ProjectCopies,
-        pending: Option<&str>,
+        pending: &[&str],
+        with_held_for_tasks: bool,
     ) -> Result<CopyPage, ProjectError> {
-        self.store.project_copies(query, pending)
+        self.store.project_copies(query, pending, with_held_for_tasks)
+    }
+
+    pub(super) fn unstarted_copies(&self) -> Result<Vec<ProjectCopy>, ProjectError> {
+        self.store.unstarted_copies()
+    }
+
+    pub(super) fn copy_unstarted(&self, copy: &ProjectCopy) -> Result<bool, ProjectError> {
+        self.store.copy_unstarted(copy)
     }
 
     pub(super) fn copy_uses(&self, page: &CopyPage) -> Result<Vec<CopyUse>, ProjectError> {
@@ -367,12 +376,7 @@ impl<'a> Recorded<'a> {
         self.store.action_project(id)
     }
 
-    pub(super) fn action_copy(
-        &self,
-        project: &str,
-        path: &str,
-        pending: Option<&str>,
-    ) -> Result<ProjectCopy, ProjectError> {
+    pub(super) fn action_copy(&self, project: &str, path: &str, pending: &[&str]) -> Result<ProjectCopy, ProjectError> {
         self.store.action_copy(project, path, pending)
     }
 
@@ -1841,15 +1845,21 @@ impl<'a> Recorder<'a> {
         request: &CreateProjectCopy,
         copy: &ProjectCopy,
         launch: Option<&CopyLaunch>,
+        parent: Option<&str>,
     ) -> Result<(), ProjectError> {
-        match launch {
-            Some(launch) => self.store.save_launch_copy(request, copy, launch),
-            None => self.store.save_copy(request, copy),
+        match (launch, parent) {
+            (Some(launch), _) => self.store.save_launch_copy(request, copy, launch),
+            (None, Some(parent)) => self.store.save_task_copy(request, copy, parent),
+            (None, None) => self.store.save_copy(request, copy),
         }
     }
 
-    pub(super) fn forget_unpublished_copy(&self, id: &str) -> Result<(), ProjectError> {
-        self.store.forget_unpublished_copy(id)
+    pub(super) fn keep_unstarted_copy(&self, id: &str) -> Result<(), ProjectError> {
+        self.store.keep_unstarted_copy(id)
+    }
+
+    pub(super) fn forget_unpublished_copy(&self, id: &str, folder: &str) -> Result<(), ProjectError> {
+        self.store.forget_unpublished_copy(id, folder)
     }
 
     pub(super) fn begin_launch(&self, launch: crate::store::LaunchRecord<'_>) -> Result<(), String> {

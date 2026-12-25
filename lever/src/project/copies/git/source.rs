@@ -1,20 +1,27 @@
+#[cfg(test)]
+mod tests;
+
 use super::super::stage::{DIRECTORY, pinned};
 use super::super::{CopyStart, File, Path, PathBuf, Progress, Result, failure, invalid, open_folder, text};
-use crate::project::entries::IGNORE_BYTES;
+use crate::project::entries::{IGNORE_BYTES, changed, vanished};
 use crowbar_fs::{ReadError, open_regular_beneath_nofollow};
 use crowbar_protocol::lever::GitStarts;
-use git2::{Branch, Index, Oid, Reference};
+use git2::{Branch, Config, Index, IndexEntry, Oid, Reference};
 use rustix::fs::{AtFlags, FileType, Mode, openat, statat};
 use rustix::io::Errno;
 use std::collections::BTreeSet;
 use std::fs::Metadata;
 use std::io::{self, Read};
 use std::os::unix::fs::MetadataExt;
+use std::time::{Duration, Instant};
 
 const MAX_BRANCHES: usize = 4096;
 const SHOWN_BRANCHES: usize = 256;
 const MAX_REFS: u64 = 8 * 1024 * 1024;
 const MAX_INDEX: u64 = 32 * 1024 * 1024;
+const LOCK_WAIT: Duration = Duration::from_secs(2);
+const LOCK_PAUSE: Duration = Duration::from_millis(20);
+pub(super) const OWN_RULES: (&str, &str) = ("# Too large to compare: start\n", "# Too large to compare: end\n");
 
 pub(super) struct GitSource {
     admin: PathBuf,
@@ -40,10 +47,12 @@ pub(super) fn object_at(path: &Path, limit: u64) -> Result<Option<File>> {
 
 fn file_at(path: &Path, limit: u64) -> Result<Option<File>> {
     let file = object_at(path, limit)?;
-    if let Some(file) = &file
-        && file.metadata()?.nlink() != 1
-    {
-        return Err(bad_git());
+    if let Some(file) = &file {
+        match file.metadata()?.nlink() {
+            1 => {}
+            0 => return Err(changed()),
+            _ => return Err(bad_git()),
+        }
     }
     Ok(file)
 }
@@ -128,7 +137,7 @@ pub(in super::super) fn verify_branch(root: &Path, branch: &str) -> Result<()> {
     Ok(())
 }
 
-fn oid(value: &str) -> Result<Oid> {
+pub(super) fn oid(value: &str) -> Result<Oid> {
     if value.len() != 40 || !value.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(invalid("Choose HEAD or the full SHA-1 of a local commit."));
     }
@@ -145,9 +154,11 @@ fn loose_reference(common: &Path, name: &str) -> Result<Option<Oid>> {
             Err(_) => return Err(bad_git()),
         };
         match (FileType::from_raw_mode(stat.st_mode), parts.peek().is_none()) {
-            (FileType::Directory, false) => dir = openat(&dir, part, DIRECTORY, Mode::empty())?.into(),
+            (FileType::Directory, false) => {
+                dir = openat(&dir, part, DIRECTORY, Mode::empty()).map_err(vanished)?.into();
+            }
             (FileType::RegularFile, true) => {
-                let raw = read(&common.join(name), 128)?.ok_or_else(bad_git)?;
+                let raw = read(&common.join(name), 128)?.ok_or_else(changed)?;
                 return oid(raw.trim_end()).map(Some);
             }
             (FileType::RegularFile, false) | (FileType::Directory, true) => return Ok(None),
@@ -273,8 +284,58 @@ pub(in crate::project) fn starts(root: &Path) -> Result<Option<GitStarts>> {
     }))
 }
 
+fn wait_for_lock(admin: &Path, progress: &Progress<'_>) -> Result<()> {
+    let until = Instant::now() + LOCK_WAIT;
+    loop {
+        progress.check()?;
+        match admin.join("index.lock").symlink_metadata() {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error.into()),
+            Ok(_) if Instant::now() < until => std::thread::sleep(LOCK_PAUSE),
+            Ok(_) => {
+                return Err(failure(
+                    "Git is updating the index. Wait for it to finish or choose a clean revision.",
+                ));
+            }
+        }
+    }
+}
+
+fn without_own_rules(rules: &str) -> String {
+    let (start, end) = OWN_RULES;
+    match rules.split_once(start) {
+        Some((before, rest)) => format!("{before}{}", rest.split_once(end).map_or("", |(_, after)| after)),
+        None => rules.to_owned(),
+    }
+}
+
+fn core_setting(config: &str, name: &str) -> Option<String> {
+    let mut core = false;
+    let mut found = None;
+    for line in config.lines() {
+        let mut line = line.trim();
+        if let Some((section, rest)) = line.strip_prefix('[').and_then(|line| line.split_once(']')) {
+            core = section.trim().eq_ignore_ascii_case("core");
+            line = rest.trim();
+        }
+        let line = line.split(['#', ';']).next().unwrap_or_default();
+        let (key, value) = line.split_once('=').unwrap_or((line, "true"));
+        if core && key.trim().eq_ignore_ascii_case(name) {
+            found = Some(value.trim().trim_matches('"').to_ascii_lowercase());
+        }
+    }
+    found
+}
+
+type SameEntry = (Vec<u8>, Oid, u32, u16, u16);
+
+fn entries(index: Option<&Index>) -> Vec<SameEntry> {
+    let same = |item: IndexEntry| (item.path, item.id, item.mode, item.flags, item.flags_extended);
+    index.into_iter().flat_map(|index| index.iter().map(same)).collect()
+}
+
 impl GitSource {
-    pub(super) fn open(root: &Path, start: &CopyStart, branch: &str) -> Result<Option<Self>> {
+    pub(super) fn open(root: &Path, start: &CopyStart, branch: &str, progress: &Progress<'_>) -> Result<Option<Self>> {
         let Some((admin, common)) = directories(root)? else {
             return Ok(None);
         };
@@ -292,11 +353,7 @@ impl GitSource {
             ));
         }
         let index = if *start == CopyStart::Current {
-            if file_at(&admin.join("index.lock"), MAX_INDEX)?.is_some() {
-                return Err(failure(
-                    "Git is updating the index. Wait for it to finish or choose a clean revision.",
-                ));
-            }
+            wait_for_lock(&admin, progress)?;
             file_at(&admin.join("index"), MAX_INDEX)?
                 .map(|file| file.metadata())
                 .transpose()?
@@ -313,10 +370,50 @@ impl GitSource {
         }))
     }
 
+    pub(super) fn exclude(&self) -> Result<Option<String>> {
+        let rules = read(&self.common.join("info/exclude"), IGNORE_BYTES)?;
+        Ok(rules.as_deref().map(without_own_rules))
+    }
+
+    pub(super) fn attributes(&self) -> Option<String> {
+        read(&self.common.join("info/attributes"), IGNORE_BYTES).ok().flatten()
+    }
+
+    fn config(&self) -> String {
+        let config = read(&self.common.join("config"), IGNORE_BYTES);
+        config.ok().flatten().unwrap_or_default()
+    }
+
+    pub(super) fn ignores_modes(&self) -> bool {
+        core_setting(&self.config(), "filemode").is_some_and(|value| Config::parse_bool(value).is_ok_and(|kept| !kept))
+    }
+
+    pub(super) fn line_endings(&self) -> Vec<(&'static str, String)> {
+        let config = self.config();
+        let known = |name: &str, value: String| match (name, value.as_str()) {
+            ("autocrlf", "input") | ("eol", "lf" | "crlf" | "native") => Some(value),
+            ("autocrlf", _) => Some(Config::parse_bool(value).ok()?.to_string()),
+            _ => None,
+        };
+        [("autocrlf", "core.autocrlf"), ("eol", "core.eol")]
+            .into_iter()
+            .filter_map(|(name, full)| Some((full, known(name, core_setting(&config, name)?)?)))
+            .collect()
+    }
+
+    pub(super) fn written(&self) -> Option<(i64, i64)> {
+        self.index.as_ref().map(|meta| (meta.mtime(), meta.mtime_nsec()))
+    }
+
     pub(super) fn index(&self, progress: &mut Progress<'_>) -> Result<Option<Index>> {
-        if let Some(exclude) = read(&self.common.join("info/exclude"), IGNORE_BYTES)? {
-            progress.ignores.add(Path::new(""), &exclude)?;
+        progress.info_exclude = self.exclude()?;
+        if let Some(rules) = &progress.info_exclude {
+            progress.ignores.add(Path::new(""), rules)?;
         }
+        self.read_index()
+    }
+
+    fn read_index(&self) -> Result<Option<Index>> {
         let Some(file) = file_at(&self.admin.join("index"), MAX_INDEX)? else {
             if self.revision.is_some() || self.index.is_some() {
                 return Err(failure(
@@ -326,7 +423,7 @@ impl GitSource {
             return Ok(None);
         };
         if self.index.as_ref().map(index_stamp) != Some(index_stamp(&file.metadata()?)) {
-            return Err(bad_git());
+            return Err(changed());
         }
         let index = Index::open(&pinned(&file))?;
         if index.has_conflicts() {
@@ -335,18 +432,28 @@ impl GitSource {
         Ok(Some(index))
     }
 
-    pub(super) fn recheck(&self, root: &Path, start: &CopyStart, branch: &str) -> Result<()> {
-        let current = Self::open(root, start, branch)?.ok_or_else(bad_git)?;
+    pub(super) fn recheck(
+        &self,
+        root: &Path,
+        branch: &str,
+        index: Option<&Index>,
+        progress: &Progress<'_>,
+    ) -> Result<()> {
+        let current = Self::open(root, &progress.request.start, branch, progress)?.ok_or_else(bad_git)?;
         if self.admin != current.admin
             || self.common != current.common
             || self.branch != current.branch
             || self.revision != current.revision
-            || self.index.as_ref().map(index_stamp) != current.index.as_ref().map(index_stamp)
             || super::super::identity(&self.objects)? != super::super::identity(&current.objects)?
         {
-            return Err(failure(
-                "The Git source changed during the copy. Check the revision and try again.",
-            ));
+            return Err(changed());
+        }
+        if self.index.as_ref().map(index_stamp) != current.index.as_ref().map(index_stamp)
+            && !current
+                .read_index()
+                .is_ok_and(|now| entries(now.as_ref()) == entries(index))
+        {
+            return Err(changed());
         }
         Ok(())
     }

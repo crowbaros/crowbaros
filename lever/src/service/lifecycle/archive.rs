@@ -41,7 +41,7 @@ impl Service {
     fn archive_review(&self, project: &str) -> Result<Review, ProjectError> {
         let record = self.recorded();
         let scope = record.archive_scope(project)?;
-        if self.pending_copy_key(project).is_some()
+        if !self.pending_copy_keys(project).is_empty()
             || self.launching_in_project(project)
             || self.checking_project_action(project)
             || self.changing_project(&scope)

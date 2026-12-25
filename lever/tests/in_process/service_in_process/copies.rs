@@ -82,9 +82,15 @@ fn cancellation_and_disconnect_before_recording_release_workers_and_preserve_the
     assert!(request(&mut svc, &mut log, 1, &start(&one)).is_none());
     assert_eq!(request(&mut svc, &mut log, 2, &start(&one)).unwrap()["code"], "working");
     assert!(request(&mut svc, &mut log, 2, &start(&two)).is_none());
+    let again = json!({"op":"create-project-copy","project":one,"key":"again"});
+    assert!(request(&mut svc, &mut log, 4, &again).is_none());
+    assert!(request(&mut svc, &mut log, 5, &start(&three)).is_none());
+    let more = json!({"op":"create-project-copy","project":two,"key":"more"});
+    let refused = request(&mut svc, &mut log, 3, &more).unwrap();
+    assert_eq!(refused["code"], "working");
     assert_eq!(
-        request(&mut svc, &mut log, 3, &start(&three)).unwrap()["code"],
-        "working"
+        refused["message"],
+        "Four project copies are in progress. Try again shortly."
     );
     assert_eq!(
         request(&mut svc, &mut log, 3, &json!({"op":"projects"})).unwrap()["projects"]
@@ -99,7 +105,9 @@ fn cancellation_and_disconnect_before_recording_release_workers_and_preserve_the
     let denied = svc.handle_request_from(3, true, false, None, &cancel, &mut log);
     assert_eq!(denied.reply.unwrap()["code"], "unauthorized");
     assert_eq!(request(&mut svc, &mut log, 3, &cancel).unwrap()["reply"], "ok");
-    svc.on_peer_gone(2);
+    for peer in [2, 4, 5] {
+        svc.on_peer_gone(peer);
+    }
     let deadline = Instant::now() + LIMIT;
     let mut cancelled = 0;
     while svc.wait_poll_fds().len() > idle {
@@ -216,6 +224,14 @@ fn wait_for_copy_step(svc: &Service) {
     assert_ne!(worker[0].revents & (libc::POLLIN | libc::POLLHUP), 0);
 }
 
+fn wait_for_folders(copies: &std::path::Path, count: usize) {
+    let end = Instant::now() + LIMIT;
+    while fs::read_dir(copies).unwrap().count() != count {
+        assert!(Instant::now() < end, "a removed copy is still there");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
 #[test]
 fn an_accepted_cancellation_wins_over_a_preparation_error_waiting_for_the_loop() {
     let state = TempDir::new();
@@ -260,7 +276,7 @@ fn failed_publication_releases_the_saved_key_and_preserves_the_occupied_destinat
     assert_eq!(request(&mut svc, &mut log, 2, &cancel).unwrap()["code"], "refused");
     assert_eq!(project_reply(&mut svc, &mut log, 1)["code"], "project-error");
     assert_eq!(recorded(), 0);
-    assert_eq!(fs::read_dir(&copies).unwrap().count(), 1);
+    wait_for_folders(&copies, 1);
     assert_eq!(fs::read(&occupied).unwrap(), b"other");
     assert!(request(&mut svc, &mut log, 1, &start).is_none());
     let reply = project_reply(&mut svc, &mut log, 1);
@@ -346,10 +362,7 @@ fn stop_cancel_and_disconnect_before_publication_leave_no_copy_launch_or_prompt(
         assert_eq!(rows(), (0, 0, 0));
         assert_eq!(handle.spawns(), 0);
         assert_eq!(fs::read(root.0.join("text")).unwrap(), b"original");
-        assert_eq!(
-            fs::read_dir(&folder).unwrap().count(),
-            usize::from(action == "occupied")
-        );
+        wait_for_folders(&folder, usize::from(action == "occupied"));
         if action == "occupied" {
             assert_eq!(fs::read(folder.join(id)).unwrap(), b"other");
         }

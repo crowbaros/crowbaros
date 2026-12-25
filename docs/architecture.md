@@ -2120,9 +2120,24 @@ today from the deliveries that establish these guarantees.
   files use copy-on-write where available. Git copies have independent
   worktrees, indexes and filtered object stores. Preparation leaves
   source refs and worktree registrations alone and runs no project code.
+  A copy has what is committed, whatever its name, and never an edit to a
+  file with a sensitive name. It holds one moment of the source: a file
+  that changed while others were read starts the copy over.
   The service records the project, request key, starting choices and
   both folder identities before the worker publishes by a rename that
-  cannot replace another entry. A copy ID grants no authority.
+  cannot replace another entry. Until it is complete, a copy's folder has a
+  name that no record knows, so a start removes a half-made copy by that
+  name alone and never decides from a missing record. A complete copy stays,
+  published or not, with two exceptions. If publication fails, Lever removes
+  the copy and its record. A copy made for a delegate is
+  recorded as held for its task, and no launch, direct start, fork or project
+  action can use it until the task takes it. If none does, Lever removes it
+  at once or at its next start, after checking that no thread or launch uses
+  it and that the folder is the one it made. If a check fails, the copy stays
+  and the hold ends. Before Lever deletes anything in a copy's folder, it
+  gives the folder a name that no one takes for a complete copy, and then
+  forgets the record. If it can't rename the folder, it deletes nothing and
+  keeps the record, so the copy can still be found. A copy ID grants no authority.
   An independent launch can prepare a copy or claim an available one
   from the selected project. When approval is required, ask before
   preparation and again with the actual folder and harness choices.

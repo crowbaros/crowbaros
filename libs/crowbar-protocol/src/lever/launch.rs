@@ -39,6 +39,9 @@ pub struct LaunchCopy {
     pub branch: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub exclude: Vec<String>,
+    /// The full ID of a commit to compare the copy with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compare_with: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -142,6 +145,7 @@ mod tests {
             r#"{"type":"copy","folder":"/work","start":{"branch":"main"},"branch":"draft","exclude":["notes"]}"#,
             r#"{"type":"copy","base_ref":"HEAD"}"#,
             r#"{"type":"copy","start_from_origin":true}"#,
+            r#"{"type":"copy","compare_with":"0123456789012345678901234567890123456789"}"#,
             r#"{"type":"existing_copy","path":"/state/copies/c-work"}"#,
             r#"{"type":"existing_copy","id":"c-work"}"#,
         ] {

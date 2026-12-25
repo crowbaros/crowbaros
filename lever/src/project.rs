@@ -37,6 +37,7 @@ pub(crate) enum ProjectError {
     MissingFolder(String),
     Filesystem(String),
     Storage(String),
+    SourceChanged(String),
     Changed(&'static str),
 }
 
@@ -51,7 +52,7 @@ impl ProjectError {
             Self::Storage(_) => ErrorCode::StorageError,
             Self::Ambiguous | Self::Invalid(_) => ErrorCode::InvalidRequest,
             Self::Changed(_) => ErrorCode::ProjectChanged,
-            Self::MissingFolder(_) | Self::Filesystem(_) => ErrorCode::ProjectError,
+            Self::MissingFolder(_) | Self::Filesystem(_) | Self::SourceChanged(_) => ErrorCode::ProjectError,
         }
     }
 
@@ -60,7 +61,11 @@ impl ProjectError {
             Self::Cancelled => "The copy was cancelled. The original is unchanged.",
             Self::Ambiguous => "Several projects match. Choose one by its project ID.",
             Self::Changed(msg) => msg,
-            Self::Invalid(msg) | Self::MissingFolder(msg) | Self::Filesystem(msg) | Self::Storage(msg) => msg,
+            Self::Invalid(msg)
+            | Self::MissingFolder(msg)
+            | Self::Filesystem(msg)
+            | Self::SourceChanged(msg)
+            | Self::Storage(msg) => msg,
         }
     }
 }

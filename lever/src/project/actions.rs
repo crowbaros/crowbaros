@@ -18,6 +18,7 @@ pub(crate) enum CopySetup {
         action: String,
         result: Option<String>,
     },
+    Task(String),
     Used,
 }
 
