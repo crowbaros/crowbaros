@@ -26,26 +26,16 @@ impl Controls {
         }
     }
 
-    pub(super) fn open(
-        &mut self,
-        focus_cursor: bool,
-        bridge: Arc<dyn FulcrumBridge>,
-        window: &mut Window,
-        cx: &mut Context<Settings>,
-    ) {
+    pub(super) fn check_cursor(&mut self, bridge: Arc<dyn FulcrumBridge>, cx: &mut Context<Settings>) {
         self.cursors.check_support(bridge, cx);
+    }
+
+    pub(super) fn open(&mut self, focus_cursor: bool, window: &mut Window, cx: &mut Context<Settings>) {
         if focus_cursor {
             self.cursors.focus(window, cx);
         } else {
             self.treatment.focus(window, cx);
         }
-    }
-
-    pub(super) fn focused(&self, window: &Window) -> bool {
-        self.treatment.is_focused(window)
-            || self.folder.is_focused(window)
-            || self.sample.is_focused(window)
-            || self.cursors.focused(window)
     }
 
     pub(super) fn render(&self, editor: &Editor<'_, '_>) -> Div {

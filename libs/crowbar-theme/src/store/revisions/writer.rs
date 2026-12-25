@@ -164,13 +164,11 @@ impl AppearanceLock {
 
     /// Return to the desktop before the last change. A second Undo returns to this one.
     pub fn undo(&mut self) -> io::Result<()> {
-        let desktop = self
+        let SavedAppearance { desktop, previous, .. } = self
             .current
-            .previous
-            .clone()
+            .undone()
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "There is no change to undo."))?;
         desktop.wallpaper.verify(&self.store.appearance_directory())?;
-        let previous = Some(self.current.desktop.clone());
         self.save(desktop, previous, None, false)
     }
 

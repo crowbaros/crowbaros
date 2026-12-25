@@ -1,9 +1,8 @@
 # Studio Settings
 
 Studio Settings is a native Rust and GPUI app. The
-[Appearance page](#appearance) previews every theme in your library.
-Preview, Undo and Save are separate steps. The window warns before closing
-with unsaved changes.
+[Appearance page](#appearance) shows every theme in your library and applies
+the one you choose at once. **Undo** takes the last change back.
 
 ## Build and run on Void
 
@@ -21,8 +20,8 @@ cargo test --release --locked
 
 To check Appearance from the repository root, run
 `lab/void/desktop_check.py --only appearance`. Compare the
-[six captures](../../lab/void/README.md#review-an-appearance-change)
-for preview, Save, Undo and relaunch.
+[five captures](../../lab/void/README.md#review-an-appearance-change)
+for choosing, Undo and relaunch.
 
 On Base, the person opens Settings from the shell's launcher, and Base's
 launcher service starts it as the person's account. The
@@ -34,9 +33,7 @@ development Wayland session. It has also rendered on
 Use `--page displays` or `crowbar-studio-settings://displays` to open
 Displays directly. A second invocation focuses the person's existing
 window. With no page it leaves the current page in view. A page request
-leaves unsaved work and unconfirmed display changes in place. When an
-unsaved Appearance change blocks a request, the footer explains how to continue
-and focus moves to **Save changes** when available.
+leaves an unconfirmed display change in place.
 
 ## Fjord idle art
 
@@ -78,122 +75,99 @@ then press Enter. **Back** or Escape returns to the current page.
 
 ![The page list with Appearance selected in One Dark](docs/assets/compact-pages.webp)
 
-In Appearance, the page scrolls between the page name and the actions.
-**Desktop preview** means you’re trying your changes on the desktop.
-**Settings preview** means only Settings shows them.
-When space is tight, look for **Live** or **Local** by the page name.
+On a short screen the tabs of Appearance scroll with the page, and each
+theme takes one row with a small sample beside its name.
 
-**Error details** opens the full message. Go back to keep editing or choose
-**Reload saved** to drop your changes. If you close Settings with unsaved
-changes, Escape keeps the window open. **Discard** closes it without saving.
+**Error details** opens the full message. **Back** returns to the page.
 
-![Nullkeel Light selected in a local Settings preview at 300%](docs/assets/compact-preview.webp)
+![The Themes tab in a window 360 pixels wide](docs/assets/themes-compact.webp)
 
 ## Appearance
 
-The desktop preview shows your wallpaper behind two sample windows, the
-bar and the dock, in the colors and style you are trying. The heading names
-the theme. **Active** marks the saved desktop. After an edit, the scope of
-the preview and the name of the saved theme appear together, and **Undo**
-and **Save changes** appear at the foot of the window. An outer ring marks
-keyboard focus. The check mark stays with the selected card as you Tab.
+**Super+Shift+A** opens Appearance. **Themes** picks the look of the desktop.
+[**Style & Text**](#style--text) holds the choices that stay whichever theme
+you use. There is no Save: a choice is on the desktop, and kept across a
+reboot, as soon as you make it.
 
-**Super+Shift+A** opens Appearance. Try a theme, change the font or adjust
-the bar. **Desktop preview** means the shell and participating apps show
-your changes as you work. Files for other programs stay untouched until
-Save. If the desktop is unavailable or the preview ends, **Settings
-preview** means the changes are visible only here. They stay available for
-editing.
+![Every theme in a gallery that fills the window, below the active theme and its wallpapers](docs/assets/themes.webp)
 
-Only one app can preview the desktop at a time. A preview lasts up to
-two minutes from the last edit. Undo, closing the window or locking
-the screen releases it. Leaving Appearance keeps your changes in Settings
-and releases the desktop for other apps. When you return, the next edit
-starts a new preview. If another app saves a change, the new desktop
-stays visible until you make another edit.
+### Themes
 
-The [Nullkeel themes](../../docs/appearance/nullkeel.md), Warm Paper and the
-two High Contrast themes come first. The gallery also shows the rest of the
+The top of the page shows the theme on your desktop: a sample with your
+wallpaper, two windows, the bar and the dock, then its name, its tone and its
+wallpapers. Click a wallpaper to use it. Settings remembers it for that theme.
+**Show all** opens the ones that did not fit. The arrow keys move among them,
+also by row, and Down from the last row goes to the gallery.
+
+**Customize** opens the theme in [Theme Studio](../theme-studio/README.md) in a
+separate window. If you save changes to the theme there, the line under its
+name says so and **Apply edits** puts them on the desktop.
+
+Below is every theme: the [Nullkeel themes](../../docs/appearance/nullkeel.md),
+Warm Paper and the two High Contrast themes, the rest of the
 [offline collection](../../docs/appearance/collection.md#offline-installation)
-and the themes you make in Theme Studio. A star marks favorites. Search by
-name, theme ID, variant, tone or source. For example, try `personal dark` or
-`mocha`. Enter tries the first match. With an empty search, Enter returns to
-the current choice. **Clear search** reveals your choice again, even after
-a search with no results. Filtering leaves your choice alone.
+and the themes you make. A star marks favorites and a check mark the theme in
+use. Click a theme to apply it with the wallpaper last used for it, or its
+first one. The gallery fills the window and scrolls with the page.
 
-Scroll by row, drag the theme scrollbar, or click above or below its
-thumb. The gallery fits one to three rows to the window. In a narrow
-window, use the arrows beside search to browse themes. A small sample
-sits beside each name. Use the arrows beside the wallpapers to see more
-pictures. Page Up and Page Down work on both sets of tiles. In a short
-window the wheel scrolls the page first. These gestures choose nothing.
+**All**, **Dark** and **Light** narrow the gallery. Search by name, theme ID,
+variant, tone or source. For example, try `personal dark` or `mocha`. Enter
+applies the first match, and with an empty search returns to the theme in use.
+If the filter hides every match, **Look in all themes** widens it. Escape or
+**Clear search** starts over.
 
-Choose a theme to try its colors and wallpaper together. You see the
-picture last saved for that theme, or its first picture. Choose a
-wallpaper to remember it for that theme when you save. If a theme was
-edited after you applied it, the line under its name says so. Choose the
-theme again and save to put the new colors on the desktop.
+**Choose image…** uses a picture of your own. It stays when you change the
+theme and appears first among the wallpapers. Settings keeps a private copy,
+so you can move the original. The button says **Opening…** until the picture is
+read. Click any of the theme's wallpapers to go back, or to give up a picture
+that is still being opened.
 
-**Choose image…** previews a personal picture across themes.
-**Replace…** tries another picture. **Unpin** reveals the theme wallpaper.
-While a picture is pinned, choosing a theme wallpaper asks you to unpin
-first. **Save changes** keeps a private copy of the chosen pixels together
-with your other changes. You can move the original file after choosing it.
-**Undo** restores the saved picture and pin. An unreadable file leaves your
-changes intact.
+If you deleted the theme that is on your desktop, it stays there until you
+choose another. **Customize** waits until you do.
 
-**Customize** shows the theme's variant, source and ID, the wallpaper choice
-and links to [Style](#desktop-style-and-density), [Typography](#typography)
-and [Icons & cursors](#icons). These choices hold for every theme. Press
-**Ctrl+I** to open the details and focus **Customize**. While focus is
-in the panel, **Shift+Page Down** and **Shift+Page Up** scroll the text.
-When a page moves, the focus ring surrounds the panel.
+### Undo
 
-**Theme Studio** opens the [editor](../theme-studio/README.md) in a
-separate window with the theme you are looking at. Your changes stay in
-Settings, even if the launch fails. When the editor opens, Settings releases
-the desktop for its previews. The gallery picks up themes you save there.
-
-### Save and Undo
-
-**Save changes** applies everything you changed in one step and keeps it
-across a reboot. Settings you left alone keep their latest saved value,
-including changes made in another app since you started.
-
-With changes waiting, **Undo** or **Ctrl+Z** drops them and returns to the
-saved desktop. With nothing waiting, it reverses the last saved change to
-the theme, wallpaper or any setting on this page, whichever app made it.
-A second Undo brings that change back. If the desktop changed a moment
-before, Undo stops and shows the newer one.
+**Undo** beside the tabs, or **Ctrl+Z**, reverses the last change to the theme,
+the wallpaper or a setting in **Style & Text**, whichever app made it. A second
+Undo brings the change back. It appears once there is something to undo. If the
+desktop changed a moment before, Undo stops and shows the newer one.
 [`crowbar appearance undo`](../../libs/crowbar-actions/README.md#undo) does
 the same.
 
-If a save fails, the message says why and your changes stay. If a theme or
-wallpaper you chose disappears before you save, Settings drops that choice,
-says so and keeps the others. **Reload saved** reads the saved appearance and
-the themes again and drops your changes.
+If a choice cannot be applied, the window returns to what the desktop shows
+and the message says why. If you have moved to another page and close the
+window, Settings returns to Appearance once so you can read it.
 
-### Contrast and reduced motion
+Some open programs keep the old look until you reopen them. The line beside
+**Undo** names them and goes when you return to the look they started with.
+
+### If the saved appearance cannot be read
+
+A damaged file, or one from a newer version, leaves the desktop on a readable
+theme. Appearance then offers **Reset appearance**, which starts again from
+Nullkeel Dark and keeps the unreadable file. **Try again** reads it once more.
+
+### Contrast
 
 **High Contrast Dark** and **High Contrast Light** are themes. Choose one
 for strong labels, bold frame borders and a distinct keyboard focus.
 
 A theme's palette can make its own labels disappear. **Contrast adjusted**
-means the desktop repaired the colors or chose readable ones for the same
-tone. In a compact preview look for **Safer colors** beside Undo and Save.
-**Local** means a Settings preview. **Live** means a desktop preview.
-Theme Studio still shows the original colors.
+under the name means the desktop repaired the colors or chose readable ones for
+the same tone. Theme Studio still shows the original colors.
 
-**Reduced motion** starts on and skips the
-[wallpaper fade](../shell/README.md#wallpaper-transitions). Turn it off
-and save to allow the fade. [Desktop recovery](../../libs/crowbar-actions/README.md#recover-a-readable-desktop)
+### Style & Text
+
+These choices hold for every theme. Each one is applied as you make it.
+
+**Reduced motion** starts on. It skips the
+[wallpaper fade](../shell/README.md#wallpaper-transitions) and lets pictures in
+the gallery appear without one. [Desktop recovery](../../libs/crowbar-actions/README.md#recover-a-readable-desktop)
 keeps this choice.
-
-[Safer colors with large bold text](docs/assets/safer-colors.webp)
 
 ### Desktop style and density
 
-Choose **Customize → Style…** or press **Ctrl+Shift+I**. Try Crowbar,
+Open **Style & Text** or press **Ctrl+Shift+I**. Try Crowbar,
 Sharp, Soft or Minimal. Choose Compact, Comfortable or Spacious density to
 set the spacing and sizes.
 
@@ -214,7 +188,7 @@ maximized windows have square corners and no shadow. If you choose
 Tab to a row and press Enter or Space. Browse with the arrows, Home or
 End. Press Enter or Space to choose, or Escape to leave the row alone.
 In a narrow window, press Shift+Tab twice from the closed **Style** row
-to see the sample. **Theme details** takes you back. The
+to see the sample. The
 [command line](../../libs/crowbar-actions/README.md#desktop-style-and-density)
 offers the same choices.
 
@@ -222,7 +196,7 @@ offers the same choices.
 
 ### Typography
 
-Choose **Customize → Typography…** or press **Ctrl+Shift+T** on
+Open **Style & Text** or press **Ctrl+Shift+T** on
 Appearance. **Text size** sets the size of body text in pixels. Headings,
 captions and technical text keep their proportion to it. The buttons,
 rows and fields that hold text grow with it. Spacing, icons and borders
@@ -263,7 +237,7 @@ for installed fonts when it starts.
 Choose **Regular**, **Semibold** or **Bold** for each font. Tab to a
 row, press Enter or Space and use the arrows to browse. Press Enter to
 choose or Escape to cancel. In a narrow window, Tab also visits each
-sample. Escape from a closed row returns to theme details. **Use default**
+sample. **Use default**
 returns one font to its bundled family at Regular weight.
 
 The [command line](../../libs/crowbar-actions/README.md#typography)
@@ -272,7 +246,7 @@ returns to the bundled fonts at 13 px.
 
 ### Icons
 
-Open **Customize → Icons & cursors…** or press **Ctrl+Shift+O** on Appearance.
+Open **Style & Text** or press **Ctrl+Shift+O** on Appearance.
 Choose **Outline** for rounded strokes, **Solid** for filled shapes or
 **Duotone** for two intensities of the same ink. For folders, choose
 **Accent** to follow the theme's accent, a color such as **Gold** to keep
@@ -294,8 +268,7 @@ offers the same choices.
 
 ### Cursors
 
-Open **Customize → Icons & cursors…** or press **Ctrl+Shift+P** to
-focus **Cursor family**. Choose Outline, Solid or Duotone independently
+Press **Ctrl+Shift+P** on Appearance to focus **Cursor family**. Choose Outline, Solid or Duotone independently
 of the icons. **Cursor size** offers 20, 24, 32, 40 and 48 logical
 pixels before display scaling. The default is Outline at 24 px.
 
@@ -308,7 +281,7 @@ The desktop and apps that ask for a standard pointer shape show your
 cursor. An app can hide the cursor or supply its own. Apps that read the
 session’s XCursor settings can still show Vanilla-DMZ at 24 px.
 Settings says when the desktop keeps its own cursor or when it cannot check
-support. You can still preview and save in either case.
+support. Your choice is saved in either case.
 The lock screen and protected prompts keep their own pointer.
 
 The [command line](../../libs/crowbar-actions/README.md#cursors) offers
@@ -322,8 +295,7 @@ Pressing F5 from a control inside the page moves focus to **Refresh**,
 except on [Windows](#windows) or when a [Bluetooth](#bluetooth) device or its action has focus.
 If no Bluetooth or Wi-Fi adapter remains available, focus moves from
 its controls to **Refresh**. The same applies to a Restore button when
-the snapshot list changes. If the window is asking whether to discard
-changes, focus moves to **Keep editing**. In a small window, choose
+the snapshot list changes. In a small window, choose
 **Error details** to read a message and **Back** to return to the page.
 Retrying from **Error details** returns focus to the page selector.
 
@@ -512,8 +484,7 @@ the [sound actions](../../libs/crowbar-actions/README.md#sound) the Agent
 and `crowbar` use. Try `crowbar sound get` to see the same devices. In a
 short window, the footer can show the start of a long device name
 while you use its controls. If the device disappears, focus returns to
-**Refresh** or, during a close confirmation, **Keep editing**. Press F5
-to read the device list again.
+**Refresh**. Press F5 to read the device list again.
 
 ![Two outputs and two microphones with their volume bars, levels and mute switches aligned in One Light](docs/assets/sound-devices.webp)
 
@@ -553,8 +524,7 @@ An update, **Refresh** and F5 keep focus on the device or action when the
 list changes order or a device at the same address reports a new name.
 A device moves only when its pairing or connection changes, or on a refresh.
 If the pairing or connection changes, focus returns to the device.
-If it disappears, focus moves to **Refresh** or, during a close
-confirmation, **Keep editing**.
+If it disappears, focus moves to **Refresh**.
 
 ![One Light showing the Bluetooth switch, Scan and four example devices with their connection and battery details](docs/assets/bluetooth-devices.webp)
 
@@ -738,31 +708,26 @@ you requested the restore. Older images that share a subvolume with
 | Tab / Shift+Tab | Move visible focus without choosing a card |
 | Ctrl+L | Focus the sidebar or open and close the compact page list |
 | F11 | Enter or leave full screen |
-| F5 | Refresh a [system page](#system-pages) |
+| F5 | Refresh a [system page](#system-pages), or read the saved appearance again |
 | Ctrl+F | Search the theme gallery |
-| Ctrl+I | Open or close Customize |
 | Ctrl+Shift+I | Edit [desktop style and density](#desktop-style-and-density) |
 | Ctrl+Shift+T | Edit [typography](#typography) |
 | Ctrl+Shift+O | Edit [icons](#icons) |
 | Ctrl+Shift+P | Edit the [cursor](#cursors) |
-| Shift+Page Down / Shift+Page Up in theme details | Scroll without choosing anything |
-| Ctrl+Shift+E | Open the theme in Theme Studio and keep your changes |
-| Ctrl+Shift+W | Choose a personal picture to pin across themes |
-| Ctrl+Alt+W | Follow the theme wallpaper again |
+| Ctrl+Shift+E | Customize the theme in Theme Studio |
+| Ctrl+Shift+W | Choose a picture of your own as the wallpaper |
 | Enter / Space | Activate the focused control |
 | Arrow keys on [Text size](#typography) | Make text one stop smaller or larger |
 | Home / End on Text size | Set 11 px or 20 px |
 | Arrow keys on a [volume bar](#sound) | Change the level by five percentage points |
 | Home / End on a volume bar | Set the level to 0% or 100% |
 | Up / Down in a [Style](#desktop-style-and-density), [Typography](#typography), [Icons](#icons), [Input or Power](#input-and-power) list | Browse choices without applying them |
-| Left / Right | Try the previous or next design or wallpaper, wrapping at either end |
-| Home / End | Try the first or last choice in the focused group |
-| Down / Up | Move from a theme to its wallpapers or back to the theme |
-| Page Down / Page Up | Browse more themes or wallpapers without changing the selection |
-| Ctrl+S | Save changes on Appearance |
-| Ctrl+Z | [Undo](#save-and-undo) on Appearance |
-| Ctrl+Q | Close with unsaved-change protection |
-| Escape | Clear a focused search, dismiss details, close a choice list or cancel a prompt |
+| Left / Right on the tabs, **All**, **Dark** or **Light** | Open the previous or next one |
+| Arrow keys, Home, End, Page Up and Page Down in the gallery | Move the focus. Enter or Space applies the theme |
+| Up from the first row of themes, Down from the last row of wallpapers | Move between the wallpapers and the gallery |
+| Ctrl+Z | [Undo](#undo) on Appearance |
+| Ctrl+Q | Close, once a change on its way is saved |
+| Escape | Clear the theme search, close a choice list or cancel a prompt |
 | Drag title bar | Move the window |
 | Double-click title bar | Maximize or restore the window |
 
@@ -792,7 +757,7 @@ host, OS, kernel, CPU, memory, GPU, and root disk summaries for the About page,
 `SettingsPage` (using `crowbar_ui::TextInput` for masked Wi-Fi passphrases), and
 `src/main.rs` handles window close requests, page routing and live theme
 updates. `src/layout.rs` selects the layout. `src/frame.rs` draws compact
-navigation, preview status, error details and the close prompt.
+navigation and error details.
 
 At desktop startup, the launcher reads the person's private Input and Power
 files for the shell, which validates and restores them through the bounded
@@ -802,20 +767,44 @@ compositor's defaults in place and are reported in the shell log.
 
 Appearance uses the person's [saved revision](../../libs/crowbar-theme/README.md#saved-revisions).
 Before the first save, the desktop shows Nullkeel Dark and Signal Feather.
-Opening Settings, previewing a choice and dropping it leave the saved desktop
-untouched. A saved appearance that cannot be read blocks a save until
-[recovery](../../libs/crowbar-actions/README.md#recover-a-readable-desktop).
+Opening Settings leaves the saved desktop untouched.
 
-`src/pages/appearance.rs` hosts the page: it loads, saves and undoes, and
-places the parts beside it. `themes/` holds the header, details and gallery,
-`style/` the desktop-wide choices, and `wallpaper.rs` the pinned picture.
-`state/` holds the saved desktop and the changes waiting
-over it. Save sends only those changes, so
-[changes made elsewhere](../../libs/crowbar-actions/README.md#concurrent-edits)
-merge. Every notification makes Settings read the store again in the
-background, after a save in progress has finished. That way a delayed
-notification or a store whose revisions start over cannot show an older
-desktop. A single worker decodes the thumbnails, at up to 384 × 216 pixels each.
+`src/pages/appearance.rs` hosts the page: it loads, applies and undoes.
+`tabs.rs` draws the two tabs and Undo, `themes/` the active theme, its
+wallpapers and the gallery, `style/` the desktop-wide choices, `wallpaper.rs`
+the picture chooser and `recovery.rs` the reset. `state/` holds the saved
+desktop and the choices on their way to it.
+
+The window shows a choice before it is written. `state/queue.rs` holds what is
+on its way, in this order: the one write in progress, at most one Undo of it
+and the newest choice. Ten quick clicks save the first and the last. A write
+sends only what changed, so [changes made
+elsewhere](../../libs/crowbar-actions/README.md#concurrent-edits) merge.
+`state/choice.rs` takes each act and each result. `state/look.rs` works out
+the desktop that this leads to, and that is what the window shows. The
+[property tests](src/pages/appearance/state/tests/promises.rs) hold it to
+these rules:
+
+- What the window shows after the last act is what the desktop becomes. Undo
+  shows the desktop it returns to before it is written.
+- A wallpaper is applied to the theme it was chosen under or not at all. If
+  another program changed the desktop first, the window says so.
+- One Undo takes back one change. If it is refused, a second one behind it is
+  dropped too.
+- A refused choice goes back and later choices still count. The reason stays
+  until the next choice.
+- Closing the window waits for every choice, and for a picture that is still
+  being opened. A refusal keeps it open, and a reason that was never on show
+  brings Appearance forward first.
+
+Every notification makes Settings read the store again in the background, after
+a write in progress has finished. That way a delayed notification or a store
+whose revisions start over cannot show an older desktop.
+
+The gallery draws the rows in view and one more on each side.
+[Small pictures](../../libs/crowbar-actions/README.md#small-pictures) come from
+the shared cache, the rows in view first. Until one arrives, its card shows the
+sample windows on the theme's own colors.
 
 Fulcrum has no window animations.
 `--print-settings` prints the saved appearance as `crowbar appearance get --json`

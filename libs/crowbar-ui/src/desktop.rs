@@ -2,7 +2,7 @@
 
 use crate::UiPalette as Palette;
 use crowbar_theme::style::SurfaceStyle;
-use gpui::{BoxShadow, Div, ObjectFit, RenderImage, div, img, prelude::*, px, rgb, rgba};
+use gpui::{BoxShadow, Div, Img, ObjectFit, RenderImage, div, img, prelude::*, px, rgb, rgba};
 use std::sync::Arc;
 
 fn line(width: f32, height: f32, color: u32) -> Div {
@@ -98,6 +98,7 @@ fn chrome(p: Palette, scale: f32, style: SurfaceStyle) -> Div {
                 .justify_between()
                 .h(s(f32::from(style.bar_height) * 0.375))
                 .px(s(6.))
+                .rounded_t(px(7.))
                 .bg(rgb(p.canvas))
                 .child(
                     div()
@@ -132,6 +133,11 @@ pub fn desktop_scene(image: Option<Arc<RenderImage>>, p: Palette, width: f32) ->
 
 /// A sample desktop with resolved frame, bar and dock settings.
 pub fn styled_desktop_scene(image: Option<Arc<RenderImage>>, p: Palette, width: f32, style: SurfaceStyle) -> Div {
+    desktop_scene_over(image.map(img), p, width, style)
+}
+
+/// A sample desktop over a picture the caller prepared, such as one that is still fading in.
+pub fn desktop_scene_over(picture: Option<Img>, p: Palette, width: f32, style: SurfaceStyle) -> Div {
     let scale = width / 196.;
     div()
         .relative()
@@ -143,9 +149,9 @@ pub fn styled_desktop_scene(image: Option<Arc<RenderImage>>, p: Palette, width: 
         .rounded(px(8.))
         .border_1()
         .border_color(rgb(p.line))
-        .when_some(image, |d, picture| {
+        .when_some(picture, |d, picture| {
             d.child(
-                img(picture)
+                picture
                     .absolute()
                     .inset_0()
                     .size_full()

@@ -9,10 +9,9 @@ mod review;
 mod setup;
 
 use crate::harness::{
-    Departing, EffortOption, EffortSelector, EffortTarget, Failure, GIVEN, GivenInstructions, Harness,
-    HarnessCapabilities, HarnessConfig, HarnessEvent as Event, HarnessLaunchOptions, HarnessSpawnError, LaunchSession,
-    MAX_IMAGES_IN_ACT, ModelCatalog, ModelOption, PromptAttachments, PromptCheck, SessionHistory, Switches,
-    TurnOutcome, ViewedImage,
+    Departing, EffortOption, EffortSelector, EffortTarget, Failure, GivenInstructions, Harness, HarnessCapabilities,
+    HarnessConfig, HarnessEvent as Event, HarnessLaunchOptions, HarnessSpawnError, LaunchSession, MAX_IMAGES_IN_ACT,
+    ModelCatalog, ModelOption, PromptAttachments, PromptCheck, SessionHistory, Switches, TurnOutcome, ViewedImage,
 };
 use crate::harness_process::HarnessProcess;
 use crate::mcp::{self, McpServerSpec};
@@ -832,6 +831,7 @@ impl Harness for Codex {
             mode.into()
         };
         self.protocol.launch = launch;
+        self.protocol.checked_prompt = None;
     }
     fn prepare_prompt_access(&mut self, check: PromptCheck) -> std::task::Poll<()> {
         self.protocol.checked_prompt = None;
@@ -1279,12 +1279,15 @@ impl Harness for Codex {
     }
     fn set_session_mode(&mut self, tid: &str, turn: Option<u64>, _: &str, mode: &str) {
         let p = &mut self.protocol;
-        let given = format!("{GIVEN}{mode}");
-        let requested = if turn.is_some() && p.requested == given {
-            given
-        } else {
-            format!("choose:{mode}")
-        };
+        if turn.is_some() {
+            mode.clone_into(&mut p.mode);
+            p.events.push(Event::ModeSet {
+                thread_id: tid.into(),
+                turn,
+            });
+            return;
+        }
+        let requested = format!("choose:{mode}");
         let selected = p
             .access
             .as_ref()

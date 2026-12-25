@@ -94,7 +94,7 @@ impl LiveEdit {
         self
     }
 
-    /// A theme open in Theme Studio, with its first picture or the study being tried. A pinned picture stays.
+    /// A theme open in Theme Studio, with its selected picture or the study being tried. A pinned picture stays.
     pub fn design(theme: &WorkingTheme, study: Option<&WallpaperStudy>) -> Self {
         let picture = match (study, theme.selected()) {
             (Some(study), _) => PictureSource::Study(study.recipe()),
@@ -102,7 +102,7 @@ impl LiveEdit {
             _ => PictureSource::Builtin,
         };
         Self {
-            palette: Palette::Design(theme.appearance, Box::new(theme.colors())),
+            palette: Palette::Design(theme.appearance(), Box::new(theme.colors())),
             picture,
         }
     }
@@ -360,6 +360,18 @@ impl LivePreview {
 
     pub fn showing(&self) -> bool {
         self.worker.lock().shown.is_some()
+    }
+
+    /// Whether a preview is asked for. Without a launcher there is nobody to ask.
+    pub fn asked(&self) -> bool {
+        self.requested.is_some()
+    }
+
+    /// Whether the desktop shows what was asked for last, or none while nothing is asked for or the
+    /// answer is still on its way.
+    pub fn answer(&self) -> Option<bool> {
+        let state = self.worker.lock();
+        (self.asked() && !state.running).then(|| state.shown.is_some())
     }
 
     pub fn update(&mut self, paths: &AppearancePaths, next: Option<LiveEdit>) {

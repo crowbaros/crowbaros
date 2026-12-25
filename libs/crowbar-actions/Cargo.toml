@@ -22,7 +22,7 @@ crowbar-protocol = { path = "../crowbar-protocol" }
 crowbar-spelling = { path = "../crowbar-spelling" }
 crowbar-theme = { path = "../crowbar-theme", features = ["procedural", "validation"] }
 fulcrum-wire = { path = "../../compositor/wire" }
-image = { workspace = true }
+image = { workspace = true, features = ["png"] }
 jiff = { workspace = true }
 libc = { workspace = true }
 resvg = { workspace = true, optional = true }

@@ -12,7 +12,7 @@ use std::fs::OpenOptions;
 use std::io::{self, Read};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -27,6 +27,11 @@ pub(super) const CORE_COPY_DEADLINE: Duration = Duration::from_secs(120);
 const CORE_PART_CLEAR_DEADLINE: Duration = Duration::from_secs(5);
 /// The `PATH` an explicit root command runs with.
 const ROOT_COMMAND_ENV_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+/// How `xbps-install` exits when no repository it can read has a package it was
+/// given by name, or when a repository's archive is missing.
+const XBPS_FOUND_NO_PACKAGE: i32 = 2;
+/// What follows XBPS's own refusal to update anything before a held `xbps`.
+const XBPS_ON_HOLD: &str = "\nXBPS has an update and was on hold when this update was asked for, so nothing was updated. If it still is, release it with `sudo xbps-pkgdb -m unhold xbps`, then update again.";
 
 /// Held for the whole of one confirmed act or batch, so two callers' package
 /// transactions never meet on XBPS's package database lock, the machine never
@@ -145,26 +150,48 @@ pub(super) fn run_root_act(
     caller_gone: &dyn Fn() -> bool,
     on_output: &mut dyn FnMut(OutputStream, &str),
 ) -> Result<Value, (RootErrorCode, String)> {
-    run_root_act_within(act, caller_gone, on_output, act.deadline())
+    run_root_act_within(act, &act.commands(), caller_gone, on_output, act.deadline())
 }
 
-/// [`run_root_act`], ending the act's process group once it has run for
-/// `deadline`.
+/// [`run_root_act`] with the act's `commands` run in order until one exits
+/// with a failure, ending a command's process group once it has run for
+/// `deadline`. An error XBPS printed while exiting with success, such as an
+/// unreachable repository, lets the rest run and then fails the act. An
+/// update goes on when no repository has XBPS itself, as XBPS's own does.
 pub(super) fn run_root_act_within(
     act: &ResolvedAct,
+    commands: &[(String, Vec<String>)],
     caller_gone: &dyn Fn() -> bool,
     on_output: &mut dyn FnMut(OutputStream, &str),
     deadline: Option<Duration>,
 ) -> Result<Value, (RootErrorCode, String)> {
+    if commands.is_empty() {
+        return Err((RootErrorCode::Internal, "This act runs no command.".into()));
+    }
+    let mut said = Ok(());
+    for (program, args) in commands {
+        let printed = run_command(act, program, args, caller_gone, on_output, deadline)?;
+        said = printed.and(said);
+    }
+    said.and_then(|()| ran_result(act))
+}
+
+type Failure = (RootErrorCode, String);
+
+fn run_command(
+    act: &ResolvedAct,
+    program: &str,
+    args: &[String],
+    caller_gone: &dyn Fn() -> bool,
+    on_output: &mut dyn FnMut(OutputStream, &str),
+    deadline: Option<Duration>,
+) -> Result<Result<(), Failure>, Failure> {
     let explicit = matches!(act, ResolvedAct::Command { .. });
     // sv and explicit commands may report failure reasons on stdout alone, which JSON callers otherwise miss.
     let says_why_on_stdout = matches!(act, ResolvedAct::Command { .. } | ResolvedAct::Service { .. });
-    let Some((program, args)) = act.command_spec() else {
-        return Err((RootErrorCode::Internal, "This act runs no command.".into()));
-    };
-    let mut command = Command::new(&program);
+    let mut command = Command::new(program);
     command
-        .args(&args)
+        .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -328,18 +355,40 @@ pub(super) fn run_root_act_within(
     let detail = failure_detail(act, detail, &last_stdout_line);
     // Only treat XBPS stderr markers as failures; explicit commands and sv report status via exit code.
     let stderr_failed = stderr_failed && !matches!(act, ResolvedAct::Command { .. } | ResolvedAct::Service { .. });
-    if !status.success() || stderr_failed {
-        let message = if detail.is_empty() {
-            format!("{program} exited with {status}")
-        } else {
-            format!("{program} ({status}): {detail}")
-        };
+    let mut message = if detail.is_empty() {
+        format!("{program} exited with {status}")
+    } else {
+        format!("{program} ({status}): {detail}")
+    };
+    if xbps_waits_for_its_release(act, detail) {
+        message.push_str(XBPS_ON_HOLD);
+    }
+    if no_repository_has_xbps(act, args, status, detail) {
+        return Ok(Ok(()));
+    }
+    if !status.success() {
         return Err((RootErrorCode::IoError, message));
     }
-    ran_result(act)
+    Ok(if stderr_failed {
+        Err((RootErrorCode::IoError, message))
+    } else {
+        Ok(())
+    })
 }
 
-/// What the root helper answers for an act whose command ran and exited
+fn no_repository_has_xbps(act: &ResolvedAct, args: &[String], status: ExitStatus, detail: &str) -> bool {
+    matches!(act, ResolvedAct::Software(SoftwareAct::Update { .. }))
+        && args.last().is_some_and(|package| package == "xbps")
+        && status.code() == Some(XBPS_FOUND_NO_PACKAGE)
+        && detail.contains("not found in repository pool")
+}
+
+fn xbps_waits_for_its_release(act: &ResolvedAct, detail: &str) -> bool {
+    matches!(act, ResolvedAct::Software(SoftwareAct::Update { xbps_on_hold: true }))
+        && detail.contains("The 'xbps' package must be updated")
+}
+
+/// What the root helper answers for an act whose commands ran and exited
 /// with success.
 pub(super) fn ran_result(act: &ResolvedAct) -> Result<Value, (RootErrorCode, String)> {
     match act {
@@ -353,7 +402,7 @@ pub(super) fn ran_result(act: &ResolvedAct) -> Result<Value, (RootErrorCode, Str
             packages: packages.clone(),
             exit_code: 0,
         }),
-        ResolvedAct::Software(SoftwareAct::Update) => result_value(&SoftwareUpdateResult {
+        ResolvedAct::Software(SoftwareAct::Update { .. }) => result_value(&SoftwareUpdateResult {
             action: RootAction::SoftwareUpdate.act().into(),
             exit_code: 0,
         }),

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use crate::{
-    color::{Rgb, linear_rgb},
+    color::{Rgb, oklch},
     from_rgb, hex, hsl_to_rgb, parse_hex, rgb_components, rgb_to_hsl,
 };
 
@@ -136,21 +136,15 @@ pub(super) fn srgb(linear: [f64; 3]) -> u32 {
     from_rgb(r, g, b)
 }
 
-/// OKLCH lightness, chroma and hue in degrees. Gray has no hue and returns zero.
-pub fn oklch(rgb: u32) -> [f64; 3] {
-    let [r, g, b] = linear_rgb(rgb);
-    let l = (0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b).cbrt();
-    let m = (0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b).cbrt();
-    let s = (0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b).cbrt();
-    let lightness = 0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s;
-    let a = 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s;
-    let b = 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s;
-    let chroma = a.hypot(b);
-    if chroma < 1e-7 {
-        [lightness, 0., 0.]
-    } else {
-        [lightness, chroma, b.atan2(a).to_degrees().rem_euclid(360.)]
-    }
+/// Whether a person would take two swatches for the same color.
+pub fn look_alike(a: u32, b: u32) -> bool {
+    let place = |rgb| {
+        let [lightness, chroma, hue] = oklch(rgb);
+        let (sin, cos) = hue.to_radians().sin_cos();
+        [lightness, chroma * cos, chroma * sin]
+    };
+    let ([l, x, y], [m, z, w]) = (place(a), place(b));
+    (l - m).hypot(x - z).hypot(y - w) < 0.03
 }
 
 /// The horizontal extent of the OKLCH editor.
@@ -261,9 +255,9 @@ impl SrgbGamut {
         self.0.iter().any(|&(lo, hi)| (lo..=hi).contains(&chroma))
     }
 
-    pub(super) fn second_interval_center(&self, width: usize) -> Option<usize> {
+    pub(super) fn second_interval_center(&self, width: usize, reach: f64) -> Option<usize> {
         let &(lo, hi) = self.0.get(1)?;
-        let scale = width.checked_sub(1)? as f64 / MAX_CHROMA;
+        let scale = width.checked_sub(1)? as f64 / reach;
         Some((f64::midpoint(lo, hi) * scale).round() as usize)
     }
 
@@ -298,6 +292,20 @@ impl SrgbGamut {
 /// Use `SrgbGamut` to include disconnected colors near blue.
 pub fn max_srgb_chroma(lightness: f64, hue: f64) -> f64 {
     SrgbGamut::new(lightness, hue).0.first().map_or(0., |&(_, end)| end)
+}
+
+/// The chroma that a plane of this hue has to span to hold its every sRGB color. It is never more
+/// than [`MAX_CHROMA`].
+pub fn chroma_reach(hue: f64) -> f64 {
+    const ROWS: u32 = 128;
+    let hue = Hue::new(hue);
+    let edge = |row| {
+        hue.gamut(f64::from(row) / f64::from(ROWS))
+            .0
+            .last()
+            .map_or(0., |&(_, end)| end)
+    };
+    ((1..ROWS).map(edge).fold(0., f64::max) * 1.02).min(MAX_CHROMA)
 }
 
 /// Convert OKLCH to sRGB, allowing for rounding of the editor's decimal channels.

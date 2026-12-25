@@ -75,12 +75,12 @@ impl WorkingTheme {
 
     /// Contrast constraints for the role being edited.
     pub fn contrast_targets(&self, role: Role, vision: Vision) -> ContrastTargets {
-        self.choices().contrast_targets(&self.base(), role, vision)
+        self.plan.contrast_targets(&self.base(), role, vision)
     }
 
     /// The plan that repairs every pair it can, or none if nothing would improve.
     pub fn correction(&self) -> Option<ColorPlan> {
-        self.choices().correction(self.appearance, &self.base())
+        self.plan.correction(self.appearance, &self.base())
     }
 
     pub fn change_color(&mut self, change: ColorChange) -> Result<(), ActionError> {

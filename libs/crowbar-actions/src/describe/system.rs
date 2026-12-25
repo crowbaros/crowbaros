@@ -400,7 +400,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
             summary: "Apply available Void system updates.".to_string(),
-            description: "Synchronize repositories and apply available Void Linux updates (xbps-install -Su) via Base's root helper behind Fulcrum's ask.".to_string(),
+            description: "Synchronize repositories and apply available Void Linux updates, XBPS itself first (xbps-install -Su xbps, then xbps-install -Su), via Base's root helper behind Fulcrum's ask.".to_string(),
             mutates: true,
             needs_root: true,
             input_schema: json!({

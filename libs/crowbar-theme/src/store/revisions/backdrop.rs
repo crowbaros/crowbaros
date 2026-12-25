@@ -176,7 +176,7 @@ impl Picture {
         format!("{PREFIX}{}{SUFFIX}", self.id)
     }
 
-    fn path(&self, dir: &Path) -> PathBuf {
+    pub(super) fn path(&self, dir: &Path) -> PathBuf {
         dir.join(self.filename())
     }
 

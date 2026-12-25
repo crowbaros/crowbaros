@@ -5,7 +5,10 @@ use super::{
     AppearanceLock, DesktopChange, LibraryTheme, ThemeOrigin, ThemeStore, WallpaperEdit,
     backgrounds::is_background_name, library::read_theme, read_bundle_file, revisions::files,
 };
-use crate::{SCHEMA_VERSION, Theme, artwork, builtin, validate_filename, validate_label, validate_name, validate_slug};
+use crate::{
+    Appearance, SCHEMA_VERSION, Theme, artwork, builtin, validate_filename, validate_label, validate_name,
+    validate_slug,
+};
 use rustix::fs::{CWD, RenameFlags, renameat_with};
 use std::{
     collections::BTreeSet,
@@ -34,6 +37,22 @@ pub struct DeletedTheme {
     pub hidden: bool,
     /// The theme the desktop moved to, if it showed the deleted one.
     pub desktop_theme: Option<String>,
+}
+
+/// The theme a desktop in this tone moves to when the one it shows is deleted: embedded Nullkeel, or
+/// another embedded theme if the person hid it, so that the library lists what the desktop shows.
+pub fn theme_after(library: &[LibraryTheme], deleted: &str, tone: Appearance) -> Theme {
+    let listed =
+        |theme: &Theme| theme.id != deleted && library.iter().any(|entry| !entry.hidden && entry.theme.id == theme.id);
+    let usual = [builtin::nullkeel(tone)].into_iter();
+    let same = builtin::builtin_themes()
+        .into_iter()
+        .filter(|theme| theme.appearance == tone);
+    usual
+        .chain(same)
+        .chain(builtin::builtin_themes())
+        .find(listed)
+        .unwrap_or_else(|| builtin::nullkeel(tone))
 }
 
 fn refused(message: impl Into<String>) -> io::Error {
@@ -242,7 +261,7 @@ impl AppearanceLock {
     }
 
     /// Remove a personal theme, or the edits of another theme and then hide it. If the desktop
-    /// shows it, the desktop then moves to embedded Nullkeel in the same tone.
+    /// shows it, the desktop then moves to [`theme_after`].
     pub fn delete_theme(&mut self, id: &str, expected: &str) -> io::Result<DeletedTheme> {
         let entry = expected_entry(&self.store, id, expected)?;
         if entry.hidden {
@@ -269,7 +288,7 @@ impl AppearanceLock {
         }
         let mut desktop_theme = None;
         if self.current().is_theme(&entry.theme) {
-            let theme = builtin::nullkeel(self.current().appearance());
+            let theme = theme_after(&self.store.library(), id, self.current().appearance());
             let wallpaper = if self.current().wallpaper_pinned() {
                 WallpaperEdit::Keep
             } else {

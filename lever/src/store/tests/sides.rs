@@ -136,7 +136,7 @@ fn a_side_in_a_project_stays_out_of_automatic_discovery_and_outlives_its_parent(
     assert_eq!(count, 1);
     assert_eq!(page[0].id, "parent");
     assert!(store.agent_history_page("parent", &[], 1, 1).unwrap().0.is_empty());
-    assert!(store.promote_side("aside", "parent", "ask-first").unwrap());
+    assert!(store.promote_side("aside", "parent", "ask-first", &[]).unwrap());
     assert!(store.attached_children("parent", None).unwrap().is_empty());
     assert!(store.agent_history_access("parent", "aside").unwrap().is_some());
     assert_eq!(store.agent_history_page("parent", &[], 0, 1).unwrap().1, 2);
@@ -335,6 +335,7 @@ fn a_message_counts_as_sent_until_the_side_turn_that_sent_it_is_done() {
                 images: None,
                 documents: None,
                 delegate: None,
+                mode: None,
                 state: QueuedState::Queued,
                 now: 20,
             })

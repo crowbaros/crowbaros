@@ -184,13 +184,6 @@ impl Store {
         })
     }
 
-    pub(crate) fn mode_named(&self, thread: &str) -> Result<(), String> {
-        self.conn
-            .execute("UPDATE threads SET mode_named=1 WHERE id=?1", [thread])
-            .map_err(failed)?;
-        self.forget_side_choice(thread)
-    }
-
     /// Forgets the wider mode a thread would return to, since the person chose
     /// the one it has.
     pub(crate) fn forget_side_choice(&self, child: &str) -> Result<(), String> {
@@ -584,13 +577,19 @@ impl Store {
         })
     }
 
-    pub(crate) fn promote_side(&self, child: &str, parent: &str, mode: &str) -> Result<bool, String> {
-        self.conn.execute(
-            "UPDATE thread_sides AS s SET independent=1,chosen=(SELECT nullif(?4,mode) FROM threads WHERE id=s.child)
-             WHERE child=?1 AND parent=?2 AND NOT independent
-             AND EXISTS(SELECT 1 FROM threads c WHERE c.id=s.child AND c.archived=0 AND c.cwd=s.cwd AND (NOT s.read_only
-                 OR s.access=?3 AND c.mode=s.access AND c.model=s.model AND c.effort=s.effort AND c.harness_instance=s.instance))",
-            params![child,parent,LIMITED_ACCESS.id(),mode],
-        ).map(|n| n==1).map_err(failed)
+    pub(crate) fn promote_side(&self, child: &str, parent: &str, mode: &str, over: &[String]) -> Result<bool, String> {
+        self.all_or_none("make Side independent", || {
+            let promoted = self.conn.execute(
+                "UPDATE thread_sides AS s SET independent=1,chosen=(SELECT nullif(?4,mode) FROM threads WHERE id=s.child)
+                 WHERE child=?1 AND parent=?2 AND NOT independent
+                 AND EXISTS(SELECT 1 FROM threads c WHERE c.id=s.child AND c.archived=0 AND c.cwd=s.cwd AND (NOT s.read_only
+                     OR s.access=?3 AND c.mode=s.access AND c.model=s.model AND c.effort=s.effort AND c.harness_instance=s.instance))",
+                params![child,parent,LIMITED_ACCESS.id(),mode],
+            ).map_err(failed)? == 1;
+            if promoted {
+                self.forget_these_waiting_modes(child, over)?;
+            }
+            Ok(promoted)
+        })
     }
 }

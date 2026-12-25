@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::{ColorPlan, Group, Role, Vision};
+use super::{ColorPlan, Group, Role, Vision, oklch_to_rgb, rgb_to_oklch};
 use crate::{
     Appearance, ThemeColors, accessibility,
     color::Rgb,
@@ -87,55 +87,44 @@ pub fn measurements(colors: &ThemeColors) -> Vec<Measurement> {
     pairs
 }
 
-fn failing(colors: &ThemeColors) -> std::collections::BTreeSet<(Role, Role, bool)> {
-    measurements(colors)
-        .into_iter()
-        .filter(|m| !m.contrast.passes())
-        .map(|m| (m.ink, m.ground, m.selected))
-        .collect()
+/// The readable palette nearest to this one. Surfaces keep their hue and move toward the tone's end
+/// only as far as it takes for one ink to read on all three.
+fn nearest_readable(tone: Appearance, colors: &ThemeColors) -> Option<ThemeColors> {
+    const STEPS: u32 = 50;
+    (0..=STEPS).find_map(|step| {
+        let moved = f64::from(step) / f64::from(STEPS);
+        let mut next = colors.clone();
+        for ground in [&mut next.canvas, &mut next.surface, &mut next.surface_elevated] {
+            let [lightness, chroma, hue] = rgb_to_oklch(*ground);
+            let (limit, beyond) = match tone {
+                Appearance::Dark => (1. - moved, lightness > 1. - moved),
+                Appearance::Light => (moved, lightness < moved),
+            };
+            if step > 0 && beyond {
+                *ground = oklch_to_rgb(limit, chroma, hue).rgb;
+            }
+        }
+        accessibility::repair(next)
+    })
 }
 
 impl ColorPlan {
-    /// Propose one edit that keeps every passing pair intact and leaves nothing it could still improve.
+    /// Propose one edit after which every pair passes, or none if they all do already. It sets only
+    /// the colors that have to change.
     pub fn correction(&self, tone: Appearance, base: &ThemeColors) -> Option<Self> {
-        std::iter::successors(self.improvement(tone, base), |plan| plan.improvement(tone, base)).last()
-    }
-
-    fn improvement(&self, tone: Appearance, base: &ThemeColors) -> Option<Self> {
         let colors = self.resolve(base);
-        let before = failing(&colors);
-        if before.is_empty() {
+        if measurements(&colors).iter().all(|pair| pair.contrast.passes()) {
             return None;
         }
-        let safe = accessibility::display_colors(tone, &colors).colors;
-        let choices = || {
-            Role::ALL
-                .iter()
-                .map(|&role| (role, role.rgb(&safe)))
-                .filter(|&(role, value)| value != role.rgb(&colors))
-                .map(|(role, value)| (role, Rgb::from_color(value)))
+        let safe = nearest_readable(tone, &colors)?;
+        let mut plan = self.clone();
+        let unsettled = |plan: &Self| {
+            let now = plan.resolve(base);
+            Role::ALL.iter().copied().find(|role| role.rgb(&now) != role.rgb(&safe))
         };
-        let mut all = self.clone();
-        for (role, value) in choices() {
-            if role.rgb(&all.resolve(base)) != value.rgb() {
-                all.set(role, value);
-            }
+        while let Some(role) = unsettled(&plan) {
+            plan.set(role, Rgb::from_color(role.rgb(&safe)));
         }
-        let after = failing(&all.resolve(base));
-        if after.is_subset(&before) {
-            return (after.len() < before.len()).then_some(all);
-        }
-        let mut partial = self.clone();
-        let mut remaining = before.clone();
-        for (role, value) in choices() {
-            let mut trial = partial.clone();
-            trial.set(role, value);
-            let failed = failing(&trial.resolve(base));
-            if failed.len() < remaining.len() && failed.is_subset(&remaining) {
-                partial = trial;
-                remaining = failed;
-            }
-        }
-        (remaining.len() < before.len()).then_some(partial)
+        Some(plan)
     }
 }

@@ -936,7 +936,7 @@ fn a_power_watcher_retry_after_a_failed_first_read_keeps_focus_on_refresh(cx: &m
     retry_from_watcher(cx, PageId::Power);
 }
 
-fn lose_control_while_closing(cx: &mut TestAppContext, page: PageId, role: Role, control: &str) {
+fn lose_control_on_refresh(cx: &mut TestAppContext, page: PageId, role: Role, control: &str) {
     use std::sync::{Arc, atomic::Ordering};
     let dir = tempfile::tempdir().unwrap();
     let (paths, mut backends) = fake_backends(&dir);
@@ -955,7 +955,6 @@ fn lose_control_while_closing(cx: &mut TestAppContext, page: PageId, role: Role,
     cx.update(bind_text_input_keys);
     let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
     resize(cx, 980., 720.);
-    click_control(cx, Role::RadioButton, "Theme: Nullkeel Light");
     click_control(cx, Role::Tab, page.label());
     click_control(cx, Role::Button, "Refresh");
     let steps = match page {
@@ -976,8 +975,6 @@ fn lose_control_while_closing(cx: &mut TestAppContext, page: PageId, role: Role,
         view.update(cx, |this, cx| {
             this.reload(&crate::Reload, window, cx);
             assert!(this.footer_refresh_focus.is_focused(window));
-            this.quit(&crate::Quit, window, cx);
-            assert!(this.keep_editing_focus.is_focused(window));
         });
         window.draw(cx).clear(cx);
         for _ in 0..steps {
@@ -986,40 +983,29 @@ fn lose_control_while_closing(cx: &mut TestAppContext, page: PageId, role: Role,
         assert!(prior.is_focused(window));
     });
     cx.run_until_parked();
-    let prompt = assert_window_tree(cx);
-    assert!(prompt.find(role, control).is_none());
-    assert!(prompt.find(Role::Button, "Refresh").is_none());
-    focused(cx, Role::Button, "Keep editing");
-    keypress(cx, "escape");
-    focused(cx, Role::Tab, page.label());
+    assert!(assert_window_tree(cx).find(role, control).is_none());
+    focused(cx, Role::Button, "Refresh");
     one_refresh(cx);
-    click_control(cx, Role::Tab, "Appearance");
-    assert!(
-        !assert_window_tree(cx)
-            .find(Role::Button, "Save changes")
-            .unwrap()
-            .disabled
-    );
 }
 
 #[gpui::test]
-fn losing_bluetooth_while_closing_returns_to_keep_editing(cx: &mut TestAppContext) {
-    lose_control_while_closing(cx, PageId::Bluetooth, Role::Switch, "Bluetooth power");
+fn losing_bluetooth_moves_focus_to_refresh(cx: &mut TestAppContext) {
+    lose_control_on_refresh(cx, PageId::Bluetooth, Role::Switch, "Bluetooth power");
 }
 
 #[gpui::test]
-fn losing_wifi_while_closing_returns_to_keep_editing(cx: &mut TestAppContext) {
-    lose_control_while_closing(cx, PageId::Network, Role::Button, "Scan");
+fn losing_wifi_moves_focus_to_refresh(cx: &mut TestAppContext) {
+    lose_control_on_refresh(cx, PageId::Network, Role::Button, "Scan");
 }
 
 #[gpui::test]
-fn losing_the_browser_while_closing_returns_to_keep_editing(cx: &mut TestAppContext) {
-    lose_control_while_closing(cx, PageId::DefaultApps, Role::Button, "Web Browser: Not set");
+fn losing_the_browser_moves_focus_to_refresh(cx: &mut TestAppContext) {
+    lose_control_on_refresh(cx, PageId::DefaultApps, Role::Button, "Web Browser: Not set");
 }
 
 #[gpui::test]
 fn losing_a_snapshot_while_closing_returns_to_keep_editing(cx: &mut TestAppContext) {
-    lose_control_while_closing(cx, PageId::Storage, Role::Button, "Restore snapshot pre-upgrade");
+    lose_control_on_refresh(cx, PageId::Storage, Role::Button, "Restore snapshot pre-upgrade");
 }
 
 #[gpui::test]

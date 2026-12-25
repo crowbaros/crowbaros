@@ -227,7 +227,7 @@ pub(super) fn delete(id: ActionId) -> ActionDescriptor {
     action(
         id,
         "Delete a theme from the library.",
-        "Remove a personal theme and its wallpapers for good, or hide a shipped or installed theme until theme restore. Edits of a hidden theme are discarded. Undo brings back the look and not the theme, so ask first. If the desktop shows the theme, it moves to Nullkeel in the same tone, named in desktop_theme.",
+        "Remove a personal theme and its wallpapers for good, or hide a shipped or installed theme until theme restore. Edits of a hidden theme are discarded. Undo brings back the look and not the theme, so ask first. If the desktop shows the theme, it moves to Nullkeel or another theme in the same tone, named in desktop_theme.",
         by_version(),
         json!({"type":"object","additionalProperties":false,"required":["id","hidden","desktop_theme"],
             "properties":{"id":theme_id_schema(),

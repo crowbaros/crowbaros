@@ -18,7 +18,12 @@ use files::invalid;
 pub use receipts::Application;
 pub(super) use receipts::Receipt;
 use serde::{Deserialize, Deserializer, Serialize};
-use std::{cmp::Ordering, collections::BTreeMap, fs, io, path::Path};
+use std::{
+    cmp::Ordering,
+    collections::BTreeMap,
+    fs, io,
+    path::{Path, PathBuf},
+};
 pub use writer::{AppearanceLock, DesktopChange, WallpaperEdit};
 
 const VERSION: u32 = 3;
@@ -92,6 +97,18 @@ impl SavedAppearance {
         self.previous.is_some()
     }
 
+    /// What an Undo of the last change saves, for a view that shows it before it is written.
+    pub fn undone(&self) -> Option<Self> {
+        let mut next = Self {
+            revision: self.revision + 1,
+            desktop: self.previous.clone()?,
+            previous: Some(self.desktop.clone()),
+            ..self.clone()
+        };
+        next.note_choice();
+        Some(next)
+    }
+
     pub fn preferences(&self) -> &AppearancePreferences {
         &self.desktop.preferences
     }
@@ -127,7 +144,8 @@ impl SavedAppearance {
         self.theme_id() == theme.id
     }
 
-    /// Whether the desktop shows this theme as it is now, so applying it would change nothing.
+    /// Whether the desktop shows this theme as it is now, with a pinned picture or any wallpaper the
+    /// theme lists.
     pub fn shows_edition(&self, theme: &Theme) -> bool {
         let shows_its_picture = self.wallpaper_pinned()
             || self.background().map_or(theme.backgrounds.is_empty(), |name| {
@@ -148,6 +166,18 @@ impl SavedAppearance {
             .background
             .as_ref()
             .map(|chosen| chosen.filename.as_str())
+    }
+
+    /// Every background this theme has on the desktop, had before the last change or was last shown with.
+    pub fn shown_backgrounds(&self, id: &str) -> Vec<String> {
+        [Some(&self.desktop), self.previous.as_ref()]
+            .into_iter()
+            .flatten()
+            .filter(|desktop| desktop.theme.id == id)
+            .filter_map(|desktop| Some(&desktop.wallpaper.background.as_ref()?.filename))
+            .chain(self.backgrounds.get(id))
+            .cloned()
+            .collect()
     }
 
     /// The last background chosen for this theme, if it still lists that file.
@@ -194,6 +224,12 @@ impl SavedAppearance {
             .as_ref()
             .map(|picture| picture.bytes(&store.appearance_directory()))
             .transpose()
+    }
+
+    /// The file of the pixels this revision references, without reading it.
+    pub fn wallpaper_file(&self, store: &ThemeStore) -> Option<PathBuf> {
+        let picture = self.desktop.wallpaper.picture.as_ref()?;
+        Some(picture.path(&store.appearance_directory()))
     }
 
     pub fn active(&self, store: &ThemeStore) -> ActiveTheme {

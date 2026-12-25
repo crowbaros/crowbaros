@@ -580,7 +580,8 @@ CREATE TABLE queued (
     images TEXT,
     documents TEXT,
     delegate TEXT,
-    sent_by INTEGER
+    sent_by INTEGER,
+    mode TEXT
 );
 CREATE INDEX queued_by_turn ON queued(thread_id, turn_number);
 CREATE INDEX waiting_messages ON queued(thread_id, turn_number) WHERE state = 'queued';

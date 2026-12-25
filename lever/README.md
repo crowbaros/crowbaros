@@ -413,8 +413,13 @@ Harness instances are never passed on Lever's command line.
   stricter access or, where the two can't be compared, asks the person to
   choose. A mode the person picks in a thread holds for its next message
   whatever the default is. Once Codex has confirmed it, the thread follows the
-  same rule as any other. Moving to another instance or harness starts afresh.
-  An access that Codex's requirements rule out is never used.
+  same rule as any other. A mode named with a message is for that message. It
+  waits with the message and leaves nothing on the thread if Codex takes the
+  message into the running turn or it never begins a turn. Picking a mode in
+  the thread or moving it replaces the modes of the messages that wait. Making
+  it independent replaces those that allow more than the thread keeps. Moving
+  to another instance or harness starts afresh. An access that Codex's
+  requirements rule out is never used.
 - **Terminal sessions.** Enabled instances list top-level Codex CLI sessions
   for the current account. Opening one reads its history without loading it
   for work. Close a competing writer and choose access before continuing.
@@ -3576,10 +3581,11 @@ commands and leaves the parent and siblings alone. After confirmation,
 `promote-side` takes the Side’s `thread` and expected `parent` IDs. It
 keeps the origin and running session, removes the Stop link and restores
 [ordinary visibility](#who-can-read-a-thread). The thread keeps the access
-the parent allows at that moment and is no longer limited by it. If the two
-modes [differ in when they ask the person](#set-mode) so that none keeps to
-both, it only reads and still asks until the person picks another mode. A Side
-made independent while its parent plans stays limited until the person picks
+the parent allows at that moment and is no longer limited by it. A waiting
+message that named more goes in that access. If the two modes
+[differ in when they ask the person](#set-mode) so that none keeps to both,
+it only reads and still asks until the person picks another mode. A Side made
+independent while its parent plans stays limited until the person picks
 another mode.
 The parent receives neither the history nor an automatic answer.
 
@@ -3617,6 +3623,8 @@ harness, Model and effort. A child with its parent's access keeps the access it
 has, unless Lever [can't compare its mode with its parent's or keep to
 both](#access-of-a-delegate). In that case it asks first, and a Codex child
 only reads, until the person picks another mode.
+A waiting message that named more than the child keeps goes in the access the
+child keeps.
 A read-only child keeps its [read-only session](#read-only-sessions). Text
 follow-ups to a read-only child still require the person and the same session
 and project checks. They stay in the independent thread.

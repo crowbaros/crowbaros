@@ -1,136 +1,97 @@
 // SPDX-License-Identifier: MIT
 
 use super::{
-    AppearancePage, AppearanceState,
-    tools::{Hint, Tools},
+    AppearancePage,
+    state::{AppearanceState, PictureFile},
+    tools::Tools,
 };
 use crate::{Settings, pages::common::tab_focus};
 use crowbar_actions::{
-    ActionError,
+    ActionError, ErrorKind,
     appearance::{self, AppearancePaths, PersonalPicture},
 };
 use crowbar_theme::wallpaper::Status;
-use gpui::{Context, Div, FocusHandle, Role, Window, div, prelude::*, px};
-use std::path::Path;
+use gpui::{Context, Div, FocusHandle, Stateful, prelude::*};
+use std::path::PathBuf;
 
 pub(super) struct Controls {
-    pin: FocusHandle,
-    follow: FocusHandle,
+    focus: FocusHandle,
+    choosing: bool,
 }
 
-fn read(paths: &AppearancePaths, shown: Status, path: &Path) -> Result<PersonalPicture, ActionError> {
-    let picture = PersonalPicture::read(path)?;
-    appearance::load_wallpaper_for_edit(paths, shown)?;
-    Ok(picture)
+pub(super) fn moved(paths: &AppearancePaths, shown: Status) -> Option<ActionError> {
+    let error = appearance::load_wallpaper_for_edit(paths, shown).err()?;
+    (error.kind == ErrorKind::Conflict)
+        .then(|| ActionError::conflict("The desktop changed a moment ago, so choose it again."))
 }
 
 impl Controls {
     pub(super) fn new(cx: &mut Context<Settings>) -> Self {
         Self {
-            pin: tab_focus(cx),
-            follow: tab_focus(cx),
+            focus: tab_focus(cx),
+            choosing: false,
         }
     }
 
-    pub(super) fn render(
-        &self,
-        state: &AppearanceState,
-        (available, paged): (f32, bool),
-        tools: &Tools<'_, '_>,
-    ) -> Div {
-        let p = tools.palette;
-        let source = crowbar_ui::wallpaper_label(state.latest().map(|_| state.wallpaper_status()));
-        let enabled = state.editable();
-        let pinned = state.pinned();
-        let compact = paged || available < 368.;
-        let hint = "Preview a private picture across themes. Save changes to keep it. Ctrl+Shift+W";
-        let (label, name, width) = match (pinned, available < 248.) {
-            (true, true) => ("Replace…", "Replace pinned picture…", 68.),
-            (true, false) => ("Replace…", "Replace pinned picture…", 94.),
-            (false, true) => ("Choose image…", "Choose image…", 96.),
-            (false, false) => ("Choose image…", "Choose image…", 108.),
-        };
-        div()
-            .flex()
-            .items_center()
-            .gap(px(if compact { 8. } else { 12. }))
-            .child(
-                div()
-                    .id("saved-picture-source")
-                    .role(Role::Status)
-                    .aria_label(source)
-                    .flex_shrink_0()
-                    .text_size(p.interface.px(13.))
-                    .font_weight(p.interface.emphasis())
-                    .child(if pinned { "Pinned" } else { "Wallpapers" }),
+    pub(super) fn choose(&self, state: &AppearanceState, tools: &Tools<'_, '_>) -> Stateful<Div> {
+        let opening = state.opening_picture();
+        tools
+            .link(
+                "choose-picture",
+                &self.focus,
+                if opening { "Opening…" } else { "Choose image…" },
+                state.editable() && !self.choosing && !opening,
+                |this, _, cx| this.pages.appearance.pick_wallpaper(cx),
             )
-            .child(
-                tools
-                    .link("pin-wallpaper", &self.pin, label, enabled, |this, window, cx| {
-                        this.pages.appearance.pin_wallpaper(window, cx);
-                    })
-                    .w(p.grow(width))
-                    .px_0()
-                    .aria_label(name)
-                    .aria_description(hint)
-                    .tooltip(move |_, cx| cx.new(|_| Hint(hint.into(), p)).into()),
-            )
-            .when(pinned, |d| {
-                d.child(
-                    tools
-                        .link(
-                            "follow-wallpaper",
-                            &self.follow,
-                            "Unpin",
-                            enabled,
-                            |this, window, cx| this.pages.appearance.unpin_wallpaper(window, cx),
-                        )
-                        .aria_label("Unpin and follow theme wallpaper")
-                        .aria_description("Preview the theme wallpaper. Save changes to release the pin. Ctrl Alt W"),
-                )
+            .aria_label(if opening {
+                "Opening your picture"
+            } else {
+                "Choose image…"
             })
+            .aria_description("Use a picture of your own across themes. Ctrl Shift W")
+            .aria_keyshortcuts("Control+Shift+W")
     }
 }
 
 impl AppearancePage {
-    pub(crate) fn pin_wallpaper(&mut self, window: &mut Window, cx: &mut Context<Settings>) {
-        if !self.state.editable() {
+    pub(crate) fn pick_wallpaper(&mut self, cx: &mut Context<Settings>) {
+        if !self.state.editable() || self.wallpaper.choosing || self.state.opening_picture() {
             return;
         }
-        self.state.begin("Choose a picture to use across themes.");
-        window.focus(&self.wallpaper.pin, cx);
-        self.scroll.scroll_to_item(0);
+        self.wallpaper.choosing = true;
+        self.state.clear_error();
         cx.notify();
-        let paths = self.paths.clone();
-        let shown = self.state.saved().wallpaper_status();
         let picker = crowbar_ui::choose_file("Use across themes", cx);
         cx.spawn(async move |this, cx| {
-            let result = match picker.await {
-                Ok(Some(path)) => Some(
-                    cx.background_executor()
-                        .spawn(async move { read(&paths, shown, &path) })
-                        .await,
-                ),
-                Ok(None) => None,
-                Err(_) => Some(Err(ActionError::unavailable(
-                    "Could not choose a picture. Try Files or Viewer.",
-                ))),
-            };
+            let picked = picker.await;
             let _ = this.update(cx, |this, cx| {
                 let page = &mut this.pages.appearance;
-                page.state.picked(result);
-                page.catch_up(cx);
+                page.wallpaper.choosing = false;
+                match picked {
+                    Ok(Some(path)) => page.use_picture(path, cx),
+                    Ok(None) => {}
+                    Err(_) => page.state.refuse("Could not choose a picture. Try Files or Viewer."),
+                }
                 cx.notify();
             });
         })
         .detach();
     }
 
-    pub(crate) fn unpin_wallpaper(&mut self, window: &mut Window, cx: &mut Context<Settings>) {
-        if self.state.editable() && self.state.pinned() {
-            self.state.unpin();
-            window.focus(&self.wallpaper.pin, cx);
-            cx.notify();
-        }
+    pub(crate) fn use_picture(&mut self, path: PathBuf, cx: &mut Context<Settings>) {
+        let opening = self.state.open_picture();
+        cx.notify();
+        let reading = cx
+            .background_executor()
+            .spawn(async move { Ok((PersonalPicture::read(&path)?, PictureFile::read(path))) });
+        cx.spawn(async move |this, cx| {
+            let picture = reading.await;
+            let _ = this.update(cx, |this, cx| {
+                let page = &mut this.pages.appearance;
+                page.state.picture_opened(opening, picture);
+                page.go_on(cx);
+            });
+        })
+        .detach();
     }
 }

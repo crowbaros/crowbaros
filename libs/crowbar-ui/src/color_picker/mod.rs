@@ -19,6 +19,8 @@ use std::{
     rc::Rc,
 };
 
+const RING: f32 = 7.;
+
 /// Previews are local. Only a release or keyboard step commits a color.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ColorPick {
@@ -85,7 +87,7 @@ impl ColorPicker {
         self.controls(
             color,
             targets,
-            Some(("Passes contrast", "Below target")),
+            Some(("Meets target", "Below target")),
             p,
             window,
             Rc::new(on_pick),
@@ -169,8 +171,15 @@ impl ColorPicker {
             .flex()
             .flex_col()
             .gap(px(4.))
-            .child(self.slider(Part::Plane, targets, p, window, listener.clone()))
-            .child(self.slider(Part::Hue, ContrastTargets::default(), p, window, listener))
+            .child(
+                div()
+                    .mx(px(-RING))
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(self.slider(Part::Plane, targets, p, window, listener.clone()))
+                    .child(self.slider(Part::Hue, ContrastTargets::default(), p, window, listener)),
+            )
             .child(readout)
     }
 
@@ -243,7 +252,7 @@ impl ColorPicker {
             .w_full()
             .h(px(height))
             .flex_none()
-            .p(px(5.))
+            .p(px(RING - 2.))
             .rounded(px(8.))
             .border_2()
             .border_color(transparent_black())

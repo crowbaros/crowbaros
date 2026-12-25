@@ -16,7 +16,7 @@ struct Pair {
     parent: String,
 }
 
-fn both_ready(dir: &Path, instances: Vec<Value>) -> (RunningLever, UnixStream) {
+pub(super) fn both_ready(dir: &Path, instances: Vec<Value>) -> (RunningLever, UnixStream) {
     let lever = start_with_instances(dir, instances);
     let mut peer = handshake(&lever.person);
     peer.set_read_timeout(Some(real_client::PATIENCE)).unwrap();
@@ -123,6 +123,57 @@ impl Pair {
         (self.lever, self.peer) = both_ready(dir, instances.into());
     }
 
+    fn holds(&mut self, thread: &str, home: &Path) {
+        let sent = self.sends(thread, None, "until released");
+        assert_eq!(sent["reply"], "sent", "{sent}");
+        self.reaches(thread, home);
+    }
+
+    fn reaches(&mut self, thread: &str, home: &Path) {
+        wait_within(real_client::PATIENCE, "the held turn to reach Codex", || {
+            let prompts = std::fs::read_to_string(home.join("prompts")).unwrap_or_default();
+            let last = prompts.lines().rfind(|line| line.contains(thread));
+            last.is_some_and(|line| line.contains("until released"))
+        });
+    }
+
+    fn sends(&mut self, thread: &str, mode: Option<&str>, text: &str) -> Value {
+        let mut request = json!({"op":"send","thread":thread,"text":text});
+        if let Some(mode) = mode {
+            request["mode"] = json!(mode);
+        }
+        call(&mut self.peer, request)
+    }
+
+    fn adds(&mut self, thread: &str, mode: Option<&str>, text: &str) -> Value {
+        let added = self.sends(thread, mode, text);
+        assert_eq!(added["reply"], "queued", "{added}");
+        added["queued"].clone()
+    }
+
+    fn waiting(&mut self, thread: &str) -> usize {
+        let mut waiting = 0;
+        wait_within(real_client::PATIENCE, "the messages to be settled", || {
+            let record = resume(&mut self.peer, thread);
+            let turns = record["turns"].as_array().unwrap().iter();
+            let messages = turns.filter_map(|turn| turn["queued"].as_array()).flatten();
+            let states: Vec<_> = messages.map(|message| message["state"].as_str().unwrap()).collect();
+            waiting = states.iter().filter(|state| **state == "queued").count();
+            !states.contains(&"confirming") && !states.contains(&"steering")
+        });
+        waiting
+    }
+
+    fn continues(&mut self, child: &str, key: &str) -> Value {
+        self.give(key, &json!({"instance":"giver","continue_child":child}))
+    }
+
+    fn moves_to(&mut self, thread: &str, instance: &str) {
+        let moved = json!({"op":"set-model","thread":thread,"model":"fixture","instance":instance});
+        let moved = call(&mut self.peer, moved);
+        assert_eq!(moved["reply"], "model-set", "{moved}");
+    }
+
     fn target(&mut self) -> Value {
         let query = json!({"op":"delegate-targets","thread":self.parent,"instance":"taker"});
         call(&mut self.peer, query)["targets"][0].clone()
@@ -176,10 +227,10 @@ fn a_delegate_keeps_the_mode_of_a_parent_on_another_instance(
     }
 }
 
-fn stub(dir: &Path, id: &str, flags: &[(&str, Value)]) -> Value {
+pub(super) fn stub(dir: &Path, id: &str, flags: &[(&str, Value)]) -> Value {
     let home = dir.join(id);
     std::fs::create_dir(&home).unwrap();
-    for flag in ["workspace", "with-forks"] {
+    for flag in ["workspace", "with-forks", "record-prompts"] {
         std::fs::write(home.join(flag), "").unwrap();
     }
     for (flag, value) in flags {
@@ -188,13 +239,13 @@ fn stub(dir: &Path, id: &str, flags: &[(&str, Value)]) -> Value {
     codex_instance(id, id, &home)
 }
 
-fn replace(home: &Path, file: &str, value: &Value) {
+pub(super) fn replace(home: &Path, file: &str, value: &Value) {
     let next = home.join(format!("{file}.next"));
     std::fs::write(&next, value.to_string()).unwrap();
     std::fs::rename(next, home.join(file)).unwrap();
 }
 
-fn sessions_open(home: &Path, open: bool) {
+pub(super) fn sessions_open(home: &Path, open: bool) {
     let broken = if open { "" } else { "thread/start\nthread/fork" };
     std::fs::write(home.join("broken"), broken).unwrap();
 }
@@ -536,6 +587,260 @@ fn a_picked_mode_holds_until_codex_confirmed_it_and_then_follows_the_default() {
             assert_eq!(ended["state"], "failed", "{record}");
             assert!(ended["error"].as_str().unwrap().contains("policy"), "{record}");
         }
+    }
+}
+
+fn release(dir: &Path, thread: &str) {
+    std::fs::write(dir.join("giver").join(format!("release-{thread}")), "").unwrap();
+}
+
+#[test]
+fn a_waiting_message_starts_on_a_live_session_with_the_access_its_thread_goes_on_with() {
+    let full = "danger-full-access";
+    let cases = [
+        (full, "unrestricted", "read-only", LOWERED),
+        (
+            "workspace-write",
+            "workspace-write+never",
+            full,
+            "workspace-write+never",
+        ),
+    ];
+    for (first, mode, then, kept) in cases {
+        let dir = TempDir::new();
+        let mut pair = pair_that_starts(&dir.0, first, mode);
+        let parent = pair.parent.clone();
+        let receipt = pair.give("one", &json!({"instance":"giver","access":"parent"}));
+        let child = receipt["tasks"][0]["child"].as_str().unwrap().to_owned();
+        pair.ends_well(&child, 1, mode);
+        pair.takes_result(2, mode);
+        codex_starts(&dir.0, "read-only");
+        pair.goes_on(&parent, LOWERED);
+        codex_starts(&dir.0, first);
+        pair.holds(&child, &dir.0.join("giver"));
+        pair.adds(&child, None, "Go on");
+        assert_eq!(pair.waiting(&child), 1);
+        codex_starts(&dir.0, then);
+        pair.picks(&parent, "unrestricted");
+        release(&dir.0, &child);
+        wait_within(real_client::PATIENCE, "the waiting message to begin", || {
+            resume(&mut pair.peer, &child)["turns"].as_array().unwrap().len() == 3
+        });
+        pair.ends_well(&child, 3, kept);
+    }
+}
+
+#[test]
+fn a_mode_a_message_names_goes_with_the_message_and_stays_with_no_thread_it_did_not_go_to() {
+    let starts = [
+        ("danger-full-access", "unrestricted"),
+        ("workspace-write", "workspace-write+never"),
+    ];
+    let ends = ["steered", "taken back", "stopped", "goes"];
+    for (end, (sandbox, full)) in ends.iter().flat_map(|end| starts.iter().map(|start| (*end, *start))) {
+        let dir = TempDir::new();
+        let mut pair = pair_that_starts(&dir.0, sandbox, full);
+        let thread = pair.parent.clone();
+        pair.holds(&thread, &dir.0.join("giver"));
+        let other = pair.sends(&thread, Some("read-only"), "Go on");
+        assert_eq!(other["code"], "working", "{other}");
+        if end == "steered" {
+            pair.adds(&thread, Some(full), "steered");
+            assert_eq!(pair.waiting(&thread), 0);
+        } else {
+            let message = pair.adds(&thread, Some(full), "Go on");
+            assert_eq!(pair.waiting(&thread), 1);
+            if end == "taken back" {
+                let back = json!({"op":"unqueue","thread":thread,"queued":message});
+                assert_eq!(call(&mut pair.peer, back)["reply"], "ok");
+            }
+        }
+        codex_starts(&dir.0, "read-only");
+        if end == "stopped" {
+            let stopped = call(&mut pair.peer, json!({"op":"stop","thread":thread}));
+            assert_ne!(stopped["reply"], "error", "{stopped}");
+        } else {
+            release(&dir.0, &thread);
+        }
+        pair.ends(&thread, 2);
+        if end == "goes" {
+            wait_within(real_client::PATIENCE, "the waiting message to begin", || {
+                resume(&mut pair.peer, &thread)["turns"].as_array().unwrap().len() == 3
+            });
+            pair.ends_well(&thread, 3, full);
+        } else {
+            pair.goes_on(&thread, LOWERED);
+        }
+    }
+}
+
+#[test]
+fn a_waiting_message_goes_in_the_mode_its_thread_keeps_once_the_thread_is_independent() {
+    for side in [false, true] {
+        let dir = TempDir::new();
+        let (full, stricter) = ("unrestricted", "read-only");
+        let mut pair = pair_that_starts(&dir.0, "danger-full-access", full);
+        let parent = pair.parent.clone();
+        let (thread, promote) = if side {
+            let side = pair.side("0");
+            let promote = json!({"op":"promote-side","thread":side,"parent":parent});
+            (side, promote)
+        } else {
+            let receipt = pair.give("one", &json!({"instance":"giver","access":"parent"}));
+            let task = &receipt["tasks"][0];
+            let child = task["child"].as_str().unwrap().to_owned();
+            pair.takes_result(2, full);
+            let promote = json!({"op":"promote","thread":child,"task":task["task"]});
+            (child, promote)
+        };
+        pair.ends_well(&thread, 1, full);
+        pair.holds(&thread, &dir.0.join("giver"));
+        pair.adds(&thread, Some(full), "Go on");
+        assert_eq!(pair.waiting(&thread), 1);
+        pair.restarts(&dir.0, |_| ());
+        assert_eq!(pair.waiting(&thread), 1);
+        pair.picks(&parent, stricter);
+        assert_eq!(resume(&mut pair.peer, &thread)["mode"], stricter);
+        assert_eq!(call(&mut pair.peer, promote)["reply"], "ok");
+        let sent = pair.sends(&thread, None, "Then this");
+        assert_ne!(sent["reply"], "error", "{sent}");
+        wait_within(real_client::PATIENCE, "both messages to begin", || {
+            resume(&mut pair.peer, &thread)["turns"].as_array().unwrap().len() == 4
+        });
+        for (turn, text) in [(3, "Go on"), (4, "Then this")] {
+            pair.ends_well(&thread, turn, stricter);
+            let record = resume(&mut pair.peer, &thread);
+            assert_eq!(record["turns"][turn as usize - 1]["message"], text, "{record}");
+        }
+        let prompts = std::fs::read_to_string(dir.0.join("giver/prompts")).unwrap();
+        let prompts = prompts.lines().map(|line| serde_json::from_str::<Value>(line).unwrap());
+        let last = prompts.filter(|prompt| prompt[0] == *thread).skip(2);
+        let reached: Vec<_> = last.map(|prompt| json!([prompt[1], prompt[2], prompt[3]])).collect();
+        let expected = ["Go on", "Then this"].map(|text| json!([text, "readOnly", "on-request"]));
+        assert_eq!(reached, expected, "Side {side}");
+    }
+}
+
+#[test]
+fn a_mode_named_by_a_message_codex_never_opened_is_only_the_threads_own() {
+    let dir = TempDir::new();
+    let full = "unrestricted";
+    let mut pair = pair_that_starts(&dir.0, "danger-full-access", full);
+    let home = dir.0.join("giver");
+    let thread = pair.fork("one");
+    pair.goes_on(&thread, full);
+    pair.restarts(&dir.0, remove_sessions);
+    sessions_open(&home, false);
+    let sent = pair.sends(&thread, Some(full), "Go on");
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    let record = pair.ends(&thread, 3);
+    assert_eq!(record["turns"][2]["state"], "failed", "{record}");
+    sessions_open(&home, true);
+    codex_starts(&dir.0, "read-only");
+    pair.goes_on(&thread, LOWERED);
+}
+
+#[test]
+fn a_fork_keeps_a_picked_mode_that_codex_has_not_confirmed_where_nothing_else_is_known() {
+    let dir = TempDir::new();
+    let mode = "workspace-write";
+    let mut pair = pair_that_starts(&dir.0, "danger-full-access", "unrestricted");
+    let home = dir.0.join("giver");
+    sessions_open(&home, false);
+    let sent = call(
+        &mut pair.peer,
+        json!({"op":"send","instance":"giver","model":"fixture","cwd":pair.folder,"mode":mode,"text":"Look"}),
+    );
+    let unopened = sent["thread"].as_str().unwrap().to_owned();
+    pair.ends(&unopened, 1);
+    let sent = pair.sends(&unopened, None, "Look again");
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    pair.ends(&unopened, 2);
+    let moved = pair.parent.clone();
+    pair.moves_to(&moved, "taker");
+    pair.picks(&moved, mode);
+    let forks = [
+        (&unopened, json!({"turn":2,"message":"message"}), true),
+        (&unopened, json!({"turn":1,"message":"message"}), false),
+        (&moved, json!({"turn":1,"message":"reply"}), false),
+    ];
+    let forks = forks.map(|(source, point, before)| {
+        let key = format!("{point}{before}");
+        let fork = json!({"op":"fork-thread","thread":source,"key":key,"point":point,"before":before});
+        let fork = call(&mut pair.peer, fork);
+        assert_eq!(fork["reply"], "forked", "{fork}");
+        fork["thread"].as_str().unwrap().to_owned()
+    });
+    sessions_open(&home, true);
+    for thread in forks.iter().chain([&unopened, &moved]) {
+        pair.goes_on(thread, mode);
+    }
+}
+
+#[test]
+fn a_child_its_parent_continues_is_lowered_as_a_message_to_it_would_be() {
+    for continued in [true, false] {
+        for independent in [true, false] {
+            let dir = TempDir::new();
+            let (full, stricter) = ("unrestricted", "read-only");
+            let mut pair = pair_that_starts(&dir.0, "danger-full-access", full);
+            let parent = pair.parent.clone();
+            let receipt = pair.give("one", &json!({"instance":"giver","access":"parent"}));
+            let mut task = receipt["tasks"][0]["task"].clone();
+            let child = receipt["tasks"][0]["child"].as_str().unwrap().to_owned();
+            pair.ends_well(&child, 1, full);
+            pair.takes_result(2, full);
+            pair.picks(&parent, stricter);
+            replace(&dir.0.join("giver"), "configured", &json!({"sandbox_mode":stricter}));
+            pair.goes_on(&parent, stricter);
+            if continued {
+                let receipt = pair.continues(&child, "two");
+                assert_eq!(receipt["reply"], "delegated", "{receipt}");
+                task = receipt["tasks"][0]["task"].clone();
+                pair.ends_well(&child, 2, stricter);
+                pair.takes_result(4, stricter);
+            } else {
+                pair.goes_on(&child, stricter);
+            }
+            pair.picks(&parent, full);
+            pair.goes_on(&parent, full);
+            if independent {
+                let promoted = json!({"op":"promote","thread":child,"task":task});
+                assert_eq!(call(&mut pair.peer, promoted)["reply"], "ok");
+            }
+            pair.goes_on(&child, stricter);
+        }
+    }
+}
+
+#[test]
+fn a_delegate_codex_now_gives_less_than_its_assignment_says_gets_no_brief() {
+    for continued in [false, true] {
+        let dir = TempDir::new();
+        let full = "unrestricted";
+        let mut pair = pair_that_starts(&dir.0, "danger-full-access", full);
+        let mut fields = json!({"instance":"giver","access":"parent"});
+        if continued {
+            let receipt = pair.give("one", &fields);
+            let earlier = receipt["tasks"][0]["child"].as_str().unwrap().to_owned();
+            pair.ends_well(&earlier, 1, full);
+            pair.takes_result(2, full);
+            fields["continue_child"] = json!(earlier);
+        }
+        let sent = || std::fs::read_to_string(dir.0.join("giver/briefs")).unwrap_or_default();
+        let earlier = sent();
+        codex_starts(&dir.0, "read-only");
+        let receipt = pair.give("two", &fields);
+        let task = &receipt["tasks"][0];
+        assert_eq!(task["mode"], full, "{receipt}");
+        let (child, turn) = (task["child"].as_str().unwrap(), 1 + u64::from(continued));
+        let record = pair.ends(child, turn);
+        let ended = &record["turns"][turn as usize - 1];
+        assert_eq!(ended["state"], "failed", "{record}");
+        assert!(ended["error"].as_str().unwrap().contains("allows less"), "{record}");
+        pair.takes_result(turn + 1, LOWERED);
+        assert_eq!(sent(), earlier);
+        pair.goes_on(child, LOWERED);
     }
 }
 

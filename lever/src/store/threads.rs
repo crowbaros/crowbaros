@@ -508,7 +508,7 @@ impl Store {
 
     #[cfg(test)]
     pub(crate) fn promote(&self, thread: &str, task: &str) -> Result<Vec<(String, TaskSummary)>, String> {
-        self.promote_in(thread, task, None)
+        self.promote_in(thread, task, None, &[])
     }
 
     /// Makes a child independent, in `mode` when it cannot keep its own.
@@ -517,6 +517,7 @@ impl Store {
         thread: &str,
         task: &str,
         mode: Option<&str>,
+        over: &[String],
     ) -> Result<Vec<(String, TaskSummary)>, String> {
         self.all_or_none("make the thread independent", || {
             let changed = self.conn.execute(
@@ -547,6 +548,7 @@ impl Store {
                     })
                     .map_err(|e| format!("could not lower the thread's access: {e}"))?;
             }
+            self.forget_these_waiting_modes(thread, over)?;
             self.assignments_for_child(thread)
         })
     }
@@ -1267,7 +1269,7 @@ impl Store {
                     )
                     .map_err(|e| format!("could not enter pending move: {e}"))?;
             }
-            Ok(())
+            self.forget_waiting_modes(thread_id)
         })
     }
 
@@ -1332,6 +1334,7 @@ impl Store {
                     ],
                 )
                 .map_err(|e| format!("could not cancel pending move: {e}"))?;
+            self.forget_waiting_modes(thread_id)?;
             Ok(restored_mode)
         })
     }
@@ -1371,7 +1374,7 @@ impl Store {
                 ],
             )
             .map_err(|e| format!("could not update thread target: {e}"))?;
-        Ok(())
+        self.forget_waiting_modes(thread_id)
     }
 
     /// Clears `pending_mode_tightened` while preserving `pre_move_mode` when
@@ -2580,6 +2583,17 @@ impl Store {
             .map_err(|e| format!("could not read what a thread's access follows: {e}"))
     }
 
+    pub(crate) fn assigned_mode(&self, child: &str, turn: u64) -> Result<Option<String>, String> {
+        self.conn
+            .query_row(
+                "SELECT access FROM tasks WHERE child_thread = ?1 AND child_turn = ?2",
+                params![child, turn as i64],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| format!("could not read the access an assignment gives: {e}"))
+    }
+
     pub(super) fn inherit_access(&self, child: &str, parent: &str) -> Result<(), String> {
         let baseline: Option<String> = self
             .conn
@@ -2653,8 +2667,41 @@ impl Store {
     pub(crate) fn choose_thread_mode(&self, thread_id: &str, mode: &str, now: i64) -> Result<(), String> {
         self.all_or_none("save the chosen mode", || {
             self.set_thread_mode(thread_id, mode, now)?;
-            self.mode_named(thread_id)
+            self.conn
+                .execute("UPDATE threads SET mode_named=1 WHERE id=?1", [thread_id])
+                .map_err(|e| format!("could not keep the chosen mode: {e}"))?;
+            self.forget_side_choice(thread_id)?;
+            self.forget_waiting_modes(thread_id)
         })
+    }
+
+    fn forget_waiting_modes(&self, thread_id: &str) -> Result<(), String> {
+        self.conn
+            .execute(
+                "UPDATE queued SET mode = NULL WHERE thread_id = ?1 AND mode IS NOT NULL",
+                [thread_id],
+            )
+            .map(|_| ())
+            .map_err(|e| format!("could not update the waiting messages: {e}"))
+    }
+
+    pub(crate) fn waiting_modes(&self, thread_id: &str) -> Result<Vec<String>, String> {
+        self.conn
+            .prepare_cached("SELECT DISTINCT mode FROM queued WHERE thread_id = ?1 AND mode IS NOT NULL")
+            .and_then(|mut query| query.query_map([thread_id], |row| row.get(0))?.collect())
+            .map_err(|e| format!("could not read the modes of waiting messages: {e}"))
+    }
+
+    fn forget_these_waiting_modes(&self, thread_id: &str, modes: &[String]) -> Result<(), String> {
+        for mode in modes {
+            self.conn
+                .execute(
+                    "UPDATE queued SET mode = NULL WHERE thread_id = ?1 AND mode = ?2",
+                    [thread_id, mode],
+                )
+                .map_err(|e| format!("could not update the waiting messages: {e}"))?;
+        }
+        Ok(())
     }
 
     pub(crate) fn set_mode_before_move(&self, thread_id: &str, mode: &str, now: i64) -> Result<(), String> {

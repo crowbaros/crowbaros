@@ -2,6 +2,8 @@
 use super::*;
 use crate::error::ErrorKind;
 use crowbar_ipc::root_helper::is_valid_xbps_package_name;
+use proptest::prelude::*;
+use std::collections::BTreeMap;
 
 fn split_id(id: &str) -> Result<(&str, &str), String> {
     split_preview_package_identifier(id).map_err(|error| error.message)
@@ -186,5 +188,130 @@ fn a_dry_runs_rows_are_summed_and_each_unreadable_row_is_refused_in_its_own_word
         let refused = summarize_dry_run(row, &sizes).unwrap_err();
         assert_eq!(refused.kind, ErrorKind::CorruptState, "{row:?}");
         assert_eq!(refused.message, message, "{row:?}");
+    }
+}
+
+#[test]
+fn only_an_update_of_xbps_itself_holds_the_others_back() {
+    for (rows, held_back) in [
+        ("", false),
+        (
+            "libxbps-2_1 update noarch repo 1 1\nxbps-triggers-2_1 update noarch repo 1 1",
+            false,
+        ),
+        (
+            "libxbps-2_1 update noarch repo 1 1\nxbps-2_1 update noarch repo 1 1",
+            true,
+        ),
+        (
+            "[*] Updating repository `https://example.org/x86_64-repodata' ...\nxbps-2_1 update noarch repo 1 1",
+            true,
+        ),
+    ] {
+        assert_eq!(holds_updates_back(rows).unwrap(), held_back, "{rows:?}");
+    }
+}
+
+#[test]
+fn an_update_of_xbps_on_hold_is_refused_with_how_to_release_it() {
+    let refused = holds_updates_back("base-2_1 update noarch repo 1 1\nxbps-2_1 hold noarch repo 1 1").unwrap_err();
+    assert_eq!(refused.kind, ErrorKind::Unavailable);
+    assert!(
+        refused.message.contains("`sudo xbps-pkgdb -m unhold xbps`"),
+        "{}",
+        refused.message
+    );
+}
+
+#[test]
+fn a_shown_packages_lists_are_read_and_its_other_lines_passed_over() {
+    let shown = "architecture: noarch\nconf_files:\n\t/etc/tool.conf\nprovides:\n\tcmd:tool-2_1\npkgver: tool-2_1\n\tstray\nrun_depends:\n\tlib>=1_1\n\tother<3_1\nshort_desc: run_depends:\n";
+    assert_eq!(
+        parse_package_lists(shown),
+        BTreeMap::from([
+            ("provides", vec!["cmd:tool-2_1"]),
+            ("run_depends", vec!["lib>=1_1", "other<3_1"]),
+        ])
+    );
+}
+
+#[test]
+fn the_packages_a_dry_run_changes_leave_out_what_it_holds_or_only_configures() {
+    let rows = "[*] Updating repository `https://example.org/x86_64-repodata' ...\na-2_1 update noarch repo 1 1\nb-1_1 install noarch repo 1 1\nc-1_1 remove noarch repo 1 1\nd-2_1 hold noarch repo 1 1\ne-1_1 configure noarch repo 1 1\n";
+    assert_eq!(
+        changed_packages(rows),
+        BTreeMap::from([("a", Some("a-2_1")), ("b", Some("b-1_1")), ("c", None)])
+    );
+}
+
+#[test]
+fn a_package_updated_and_then_removed_is_shown_as_it_is_installed_now() {
+    let installed = InstalledSizes::from([("tool".to_owned(), ("tool-1_1".to_owned(), 10))]);
+    let joined = join_update_dry_runs("tool-2_1 update noarch repo 12 5", "tool-2_1 remove noarch repo 10 5");
+    let plan = summarize_dry_run(&joined, &installed).unwrap();
+    assert_eq!(plan.rows, ["remove   tool-1_1"]);
+    assert_eq!((plan.download, plan.disk_change), (0, -10));
+}
+
+#[test]
+fn a_package_removed_and_then_installed_again_is_shown_as_an_update() {
+    let installed = InstalledSizes::from([("old".to_owned(), ("old-1_1".to_owned(), 10))]);
+    let joined = join_update_dry_runs(
+        "old-1_1 remove noarch repo 10 5",
+        "old-2_1 install noarch https://example.org 12 5",
+    );
+    let plan = summarize_dry_run(&joined, &installed).unwrap();
+    assert_eq!(plan.rows, ["update   old-1_1 → old-2_1"]);
+    assert_eq!((plan.download, plan.disk_change), (5, 2));
+}
+
+#[test]
+fn an_unreadable_row_of_either_dry_run_is_still_refused() {
+    let row = "tool-2_1 install noarch repo 1 1";
+    for (first, rest) in [("malformed", row), (row, "malformed")] {
+        let refused = summarize_dry_run(&join_update_dry_runs(first, rest), &InstalledSizes::new()).unwrap_err();
+        assert_eq!(refused.message, "Unexpected XBPS transaction row: malformed");
+    }
+}
+
+fn dry_run_rows() -> impl Strategy<Value = BTreeMap<String, &'static str>> {
+    prop::collection::btree_map(
+        "[a-e]",
+        prop::sample::select(vec!["install", "update", "remove", "hold"]),
+        0..5,
+    )
+}
+
+fn written(rows: &BTreeMap<String, &str>, size: u32) -> String {
+    rows.iter()
+        .map(|(name, action)| format!("{name}-1_1 {action} noarch repo {size} 1\n"))
+        .collect()
+}
+
+proptest! {
+    #[test]
+    fn a_joined_update_has_each_package_of_either_dry_run_once(first in dry_run_rows(), rest in dry_run_rows()) {
+        let joined = join_update_dry_runs(&written(&first, 1), &written(&rest, 2));
+        let mut seen = BTreeMap::new();
+        for row in joined.lines() {
+            let (name, action) = row_package_and_action(row).unwrap();
+            prop_assert_eq!(seen.insert(name.to_owned(), action), None, "{} twice", name);
+        }
+        let mut expected = rest.clone();
+        for (name, action) in &first {
+            match (*action, rest.get(name)) {
+                ("install", Some(&"remove")) => {
+                    expected.remove(name);
+                }
+                (_, Some(&"remove")) => (),
+                ("remove", Some(&"install")) => {
+                    expected.insert(name.clone(), "update");
+                }
+                _ => {
+                    expected.insert(name.clone(), action);
+                }
+            }
+        }
+        prop_assert_eq!(seen, expected);
     }
 }

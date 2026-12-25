@@ -187,7 +187,9 @@ proptest! {
             prop_assert_eq!(lock.current().revision(), revision + u64::from(changed));
             if before != after {
                 let recent = lock.current().recent().to_vec();
+                let foretold = lock.current().undone();
                 lock.undo().unwrap();
+                prop_assert_eq!(foretold.as_ref(), Some(lock.current()));
                 prop_assert_eq!(desktop(lock.current(), &store), before);
                 lock.undo().unwrap();
                 prop_assert_eq!(desktop(lock.current(), &store), after);

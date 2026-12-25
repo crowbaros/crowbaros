@@ -2003,6 +2003,7 @@ dependencies = [
  "gpui-pre-platform",
  "image",
  "log",
+ "proptest",
  "serde",
  "serde_json",
  "tempfile",

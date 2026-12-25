@@ -12,6 +12,7 @@ use super::catalog::CatalogDirectory;
 use super::decode::MainCaller;
 use super::instances::{AssignmentCheck, FolderRules, ProjectCheck, ProjectResult};
 use super::proposed::Proposed;
+use super::thread_access::within;
 use super::wire::{RequestOutcome, ThreadChange, default_cwd, error_outcome, thread_updated};
 use crate::factory;
 use crate::harness::{LIMITED_ACCESS, LimitedSession};
@@ -305,11 +306,18 @@ impl Service {
             Ok(Some(link)) => (link.mode.clone(), self.mode_alone(&link)),
             _ => Default::default(),
         };
+        let over = match self.recorded().waiting_modes(child) {
+            Ok(mut named) => {
+                named.retain(|named| *named != mode && !within(named, &mode));
+                named
+            }
+            Err(err) => return storage(err),
+        };
         let promoted = match task {
             Some(expected) => self
                 .record()
-                .promote(child, expected, (mode != before).then_some(&mode)),
-            None => self.record().promote_side(child, &source, &mode).map(|changed| {
+                .promote(child, expected, (mode != before).then_some(&mode), &over),
+            None => self.record().promote_side(child, &source, &mode, &over).map(|changed| {
                 if changed {
                     vec![thread_updated(child, ThreadChange::default())]
                 } else {

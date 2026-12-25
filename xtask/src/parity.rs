@@ -1085,10 +1085,6 @@ const COVERED_SURFACES: &[ParityRule] = &[
                 &["crowbar_actions::appearance::export::export"],
             ),
             (
-                "apps/theme-studio/src/ui/wallpapers/render.rs",
-                &["crowbar_actions::appearance::library::WallpaperStudy::render"],
-            ),
-            (
                 "apps/theme-studio/src/ui/work.rs",
                 &[
                     "crowbar_actions::appearance::library::open_theme",

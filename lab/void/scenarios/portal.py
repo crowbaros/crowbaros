@@ -242,24 +242,13 @@ def _open_settings(session):
     time.sleep(1)
 
 
-def _choose(session, theme, keys):
-    """Tries each key sequence in `keys` until Studio Settings previews
-    `theme`, then saves it."""
+def _choose(session, theme):
+    """Finds `theme` in Studio Settings by name. Enter applies it."""
     theme_id = 'nullkeel-' + theme.lower()
-    for sequence in keys:
-        log = len(session.app_log())
-        for key in sequence:
-            session.key(*key)
-        try:
-            session.wait(f'{theme} preview', lambda: f'event=preview theme={theme_id} ' in session.app_log()[log:],
-                         timeout=5)
-            break
-        except TimeoutError:
-            continue
-    else:
-        raise TimeoutError(f'Studio Settings never previewed {theme}')
-    session.key('ctrl', 's')
-    session.wait(f'Settings saves {theme}', lambda: (session.preferences() or {}).get('theme_id') == theme_id)
+    session.key('ctrl', 'f')
+    session.type(f'nullkeel {theme.lower()}')
+    session.key('ret')
+    session.wait(f'Settings applies {theme}', lambda: (session.preferences() or {}).get('theme_id') == theme_id)
 
 
 def _close_settings(session):
@@ -270,7 +259,7 @@ def _close_settings(session):
 def appearance(session):
     """Before: the app with the portal shut off, as Base was without one,
     draws light on the dark desktop. After: through the portal it draws
-    dark, and follows Light and then Dark saved in Studio Settings, with no
+    dark, and follows Light and then Dark chosen in Studio Settings, with no
     restart. Each reading is inside the app's window, found by what its
     opening changed on the dark desktop, with Settings closed."""
     _save_dark(session)
@@ -296,21 +285,20 @@ def appearance(session):
     pid = _app_pid(session)
 
     _open_settings(session)
-    _choose(session, 'Light', [[('tab',), ('spc',)]])
+    _choose(session, 'Light')
     session.wait('the portal reports light', lambda: scheme(session) == '2')
     session.capture('portal-03-settings-saved-light-live')
     _close_settings(session)
     light = _window_luminance(session, app['class'], area, 'portal-04-light-live')
-    session.check('the running app turns light when Light is saved in Studio Settings', light > LIGHT,
+    session.check('the running app turns light when Light is chosen in Studio Settings', light > LIGHT,
                   f'mean luminance {light:.2f} inside its window, against {dark:.2f} dark')
     _open_settings(session)
-    # Reopening Settings may focus Dark or Light, so try all three navigation paths.
-    _choose(session, 'Dark', [[('spc',)], [('shift', 'tab'), ('spc',)], [('tab',), ('spc',)]])
+    _choose(session, 'Dark')
     session.wait('the portal reports dark again', lambda: scheme(session) == '1')
     session.capture('portal-05-settings-saved-dark-live')
     _close_settings(session)
     again = _window_luminance(session, app['class'], area, 'portal-06-dark-live')
-    session.check('and dark again when Dark is saved, with no restart', again < DARK,
+    session.check('and dark again when Dark is chosen, with no restart', again < DARK,
                   f'mean luminance {again:.2f} inside its window, against {light:.2f} light')
     after = _app_pid(session)
     session.check('the app ran as one process throughout', bool(pid) and after == pid,

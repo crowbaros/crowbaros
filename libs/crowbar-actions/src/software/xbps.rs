@@ -402,8 +402,9 @@ pub fn remove_at(
         .map_err(|e| ActionError::corrupt_state(format!("Unreadable software remove result from root helper: {e}")))
 }
 
-/// Applies available Void system updates (`xbps-install -Suy`) through Base's
-/// root helper behind Fulcrum's ask, streaming output directly to `on_output`.
+/// Applies available Void system updates, XBPS's own first
+/// (`xbps-install -Suy xbps`, then `xbps-install -Suy`), through Base's root
+/// helper behind Fulcrum's ask, streaming output directly to `on_output`.
 pub fn update(on_output: impl FnMut(OutputStream, &str)) -> Result<SoftwareResult, ActionError> {
     update_at(&root_helper::default_socket_path(), on_output)
 }
