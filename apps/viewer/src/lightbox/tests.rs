@@ -745,7 +745,7 @@ fn release_works_while_listening_to_audio(cx: &mut TestAppContext) {
         v.held = Some(held);
         v
     });
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    let until = std::time::Instant::now() + media_view::tests::SOON;
     loop {
         win.run_until_parked();
         if viewer.read_with(win, |s, _| !s.busy && matches!(s.document, Some(Document::Media(_)))) {
