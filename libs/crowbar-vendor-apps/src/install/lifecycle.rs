@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use super::apply::{
     Checked, Fetched, Preflight, classify_install_error, fetch_checked, preflight_install, put_in_place,
 };
-use super::keeps::{self, for_the_trash, own_folders};
+use super::keeps::{self, for_the_trash, own_folders, removal_of};
 use super::side_by_side::side_by_side;
 use super::{
     AsRoot, Context, check_home, check_root_acts, label, packages, refuse_systems_root, removal_now, reported_version,
@@ -16,8 +16,9 @@ use crate::store::Record;
 use crate::{checksum, journal, launcher, leftovers, origin, trash, version};
 use crowbar_actions::error::ActionError;
 use crowbar_actions::job::StepName;
+use crowbar_actions::software::installed_versions;
 use crowbar_actions::text::size;
-use crowbar_actions::vendor_apps::recipe::{Format, Found, Recipe, Removal, check_keeps, check_work};
+use crowbar_actions::vendor_apps::recipe::{Format, Found, check_keeps, check_work};
 use crowbar_actions::vendor_apps::{
     VendorAppCheckItem, VendorAppCheckResult, VendorAppCheckStatus, VendorAppKept, VendorAppProcess,
     VendorAppRemoveResult, VendorAppUpdateItem, VendorAppUpdateResult, VendorAppsRemoveArgs,
@@ -428,16 +429,6 @@ fn recorded(cx: &Context, name: &str) -> Result<Record, ActionError> {
         .ok_or_else(|| ActionError::invalid_input(format!("{name} is not installed")))
 }
 
-fn removal_of(cx: &Context, name: &str, record: &Record) -> Removal {
-    let found = cx.places.find(name).ok().flatten();
-    let recipe: Option<&Recipe> = found.as_ref().map(|found| found.entry.download());
-    removal_now(record.removal.as_ref(), recipe).unwrap_or_default()
-}
-
-fn trash_folder() -> Result<PathBuf, ActionError> {
-    crowbar_fs::trash::trash_root().map_err(ActionError::io)
-}
-
 fn refuse_while_used(cx: &Context, name: &str, folders: &[PathBuf], out: &Output<'_>) -> Result<(), ActionError> {
     let using = leftovers::using(folders);
     if using.is_empty() {
@@ -476,21 +467,19 @@ pub(crate) fn remove_app(
         recorded(cx, name)?
     };
     if args.trash {
-        let removal = removal_of(cx, name, &expected);
-        let (folders, paths) = for_the_trash(cx, name, &removal)?;
-        trash::check(&cx.home, &paths, &trash_folder()?).map_err(ActionError::io)?;
-        if removal.before.is_empty() {
-            refuse_while_used(cx, name, &folders, out)?;
+        let to_trash = for_the_trash(cx, name, &expected)?;
+        if to_trash.removal.before.is_empty() {
+            refuse_while_used(cx, name, &to_trash.folders, out)?;
         }
     }
-    let going = match packages::going_with(cx, name) {
+    let (going, _taken) = match packages::take(cx, name) {
         Ok(going) => going,
         Err(e) => {
             out.err_line(&format!(
                 "crowbar vendor-apps: the Void packages installed for {name} stay: {}",
                 e.message
             ));
-            BTreeSet::new()
+            (BTreeSet::new(), None)
         }
     };
     let packages: Vec<String> = going.iter().cloned().collect();
@@ -506,7 +495,8 @@ pub(crate) fn remove_app(
     }
     let ran = run_root_acts(root_helper_socket, "root removal", &acts, StepName::Remove, || {}, out);
     if !going.is_empty()
-        && let Err(e) = packages::settle(cx, &[name])
+        && let Err(e) =
+            installed_versions().and_then(|there| packages::settle(cx, &[name], &there).map_err(ActionError::io))
     {
         out.err_line(&format!("crowbar vendor-apps: {e}"));
     }
@@ -519,16 +509,19 @@ pub(crate) fn remove_app(
             "{name} was reinstalled while waiting to remove it, so the newer install is left in place"
         )));
     }
-    let removal = removal_of(cx, name, &record);
-    record.removal = Some(removal.clone());
+    let kept_error = match removal_of(cx, name, &record) {
+        Ok(removal) => {
+            record.removal = Some(removal);
+            None
+        }
+        Err(e) => Some(e),
+    };
     run_before_removal(cx, name, &record, out);
     let to_trash = if args.trash {
         let ready = || {
-            let (folders, paths) = for_the_trash(cx, name, &removal)?;
-            refuse_while_used(cx, name, &folders, out)?;
-            let trash = trash_folder()?;
-            trash::check(&cx.home, &paths, &trash).map_err(ActionError::io)?;
-            Ok((paths, trash))
+            let to_trash = for_the_trash(cx, name, &record)?;
+            refuse_while_used(cx, name, &to_trash.folders, out)?;
+            Ok(to_trash)
         };
         Some(ready().map_err(|e: ActionError| match root_acts_ran {
             0 => e,
@@ -575,8 +568,7 @@ pub(crate) fn remove_app(
         Ok(lacking) => {
             for (other, packages) in lacking {
                 out.err_line(&format!(
-                    "crowbar vendor-apps: {0} was installed meanwhile and needs {1}, which went with {name}. Install \
-                     {0} again to have it back.",
+                    "crowbar vendor-apps: {0} needs {1}, which went with {name}. Install {0} again to have it back.",
                     label(cx, &other),
                     packages.join(", ")
                 ));
@@ -585,7 +577,7 @@ pub(crate) fn remove_app(
         Err(e) => out.err_line(&format!("crowbar vendor-apps: {e}")),
     }
     let trashed = match &to_trash {
-        Some((paths, trash)) => trash::move_all(&cx.home, paths, trash).map_err(|e| {
+        Some(to_trash) => trash::move_all(&cx.home, &to_trash.paths, &to_trash.trash).map_err(|e| {
             ActionError::io(format!(
                 "{} is removed. Its settings and data are where they were: {e}",
                 label(cx, name)
@@ -596,7 +588,7 @@ pub(crate) fn remove_app(
     for path in &trashed {
         out.out_line(&format!("Moved {} to the Trash.", cx.home.show(path)));
     }
-    let left = say_what_is_left(cx, name, &record, [folder.clone(), real_folder], out);
+    let left = say_what_is_left(cx, name, &record, kept_error, [folder.clone(), real_folder], out);
     Ok(VendorAppRemoveResult {
         name: name.to_string(),
         removed_path: folder.display().to_string(),
@@ -606,6 +598,7 @@ pub(crate) fn remove_app(
         root_acts_ran,
         still_running: left.still_running,
         kept: left.kept,
+        kept_error: left.kept_error,
         holds: left.holds,
         work: left.work,
         removed_packages: packages,
@@ -617,6 +610,7 @@ pub(crate) fn remove_app(
 struct Left {
     still_running: Vec<VendorAppProcess>,
     kept: Vec<VendorAppKept>,
+    kept_error: Option<String>,
     holds: Option<String>,
     work: Vec<String>,
 }
@@ -625,15 +619,22 @@ struct Left {
 /// from what it keeps, and what it keeps, with each one's size, what they can
 /// hold, and how to stop or delete them. What another app uses too is said to
 /// stay for it. Where the person's own work can be is named apart, with
-/// no such command. Nothing is stopped or deleted.
-fn say_what_is_left(cx: &Context, name: &str, record: &Record, app_folders: [PathBuf; 2], out: &Output<'_>) -> Left {
+/// no such command, and nothing is given one while a recipe or a record that
+/// could say otherwise cannot be read. Nothing is stopped or deleted.
+fn say_what_is_left(
+    cx: &Context,
+    name: &str,
+    record: &Record,
+    kept_error: Option<String>,
+    app_folders: [PathBuf; 2],
+    out: &Output<'_>,
+) -> Left {
     let keeps: &[String] = record.removal.as_ref().map_or(&[], |removal| &removal.keeps);
     let others = keeps::of_others(cx, name);
-    if let Err(e) = &others {
-        out.err_line(&format!(
-            "crowbar vendor-apps: whether another app uses what {name} keeps is not known: {e}"
-        ));
-    }
+    let app = label(cx, name);
+    let kept_error = kept_error
+        .or_else(|| others.as_ref().err().cloned())
+        .map(|e| format!("{}: {e}", keeps::whose_is_unknown(&app)));
     let used_by = |path: &str| others.as_ref().map_or_default(|others| others.using(path));
     let own = keeps.iter().filter(|path| used_by(path).is_empty());
     let (folders, _) = own_folders(cx, app_folders.clone(), own);
@@ -685,8 +686,10 @@ fn say_what_is_left(cx: &Context, name: &str, record: &Record, app_folders: [Pat
             let users: Vec<String> = k.used_by.iter().map(|other| label(cx, other)).collect();
             out.out_line(&format!("~/{} stays: {} uses it too.", k.path, users.join(" and ")));
         }
-        if others.is_ok() && !delete.is_empty() {
-            out.out_line(&format!("To delete them: rm -r{delete}"));
+        match &kept_error {
+            Some(e) => out.err_line(&format!("crowbar vendor-apps: {e}")),
+            None if !delete.is_empty() => out.out_line(&format!("To delete them: rm -r{delete}")),
+            None => {}
         }
     }
     let work: Vec<String> = record.removal.as_ref().map_or_default(|removal| {
@@ -703,6 +706,7 @@ fn say_what_is_left(cx: &Context, name: &str, record: &Record, app_folders: [Pat
     }
     Left {
         still_running,
+        kept_error: kept_error.filter(|_| !kept.is_empty()),
         kept,
         holds,
         work,

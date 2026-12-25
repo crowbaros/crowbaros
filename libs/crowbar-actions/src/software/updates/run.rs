@@ -683,8 +683,14 @@ impl Update<'_> {
                     }
                 };
             }
-            if matches!(reply, RootReply::Running)
-                && let Err(e) = apps.planned.note_packages()
+            if let RootReply::Step {
+                step: UpdateStep::App,
+                state: UpdateStepState::Begins,
+                app: Some(name),
+                ..
+            } = &reply
+                && let Some(index) = apps.planned.apps().iter().position(|app| app.name == *name)
+                && let Err(e) = apps.planned.note_packages(index)
             {
                 self.tell.say(OutputStream::Stderr, &format!("{e}\n"));
             }
@@ -970,7 +976,7 @@ impl PlannedUpdates for NoApps {
         &[]
     }
 
-    fn note_packages(&self) -> Result<(), ActionError> {
+    fn note_packages(&self, _: usize) -> Result<(), ActionError> {
         Ok(())
     }
 

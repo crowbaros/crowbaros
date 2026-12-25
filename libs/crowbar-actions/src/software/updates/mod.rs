@@ -406,7 +406,7 @@ pub fn update_everything(
     let jobs = Jobs::for_user()?;
     let tether = Tether::of_this_process();
     if tether.is_none() {
-        if root_helper::thread_id_from_env().is_some() {
+        if root_helper::own_thread().is_some() {
             let tie = Tie::UntilYes(ANSWER_WITHIN);
             return start(&jobs, root_helper_socket, args.without_snapshot, tie);
         }

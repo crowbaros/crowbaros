@@ -19,10 +19,16 @@ const CREATE_FILE: OFlags = OFlags::WRONLY
     .union(OFlags::EXCL)
     .union(OFlags::NOFOLLOW)
     .union(OFlags::CLOEXEC);
+const OPEN_TO_READ: OFlags = OFlags::RDONLY
+    .union(OFlags::NONBLOCK)
+    .union(OFlags::NOFOLLOW)
+    .union(OFlags::CLOEXEC);
 const OPEN_OR_CREATE_FILE: OFlags = OFlags::RDWR
     .union(OFlags::CREATE)
     .union(OFlags::NOFOLLOW)
     .union(OFlags::CLOEXEC);
+
+const MAX_JSON_BYTES: u64 = 1 << 20;
 
 /// A folder beneath the home, open, reached with no link followed.
 pub(crate) struct Dir {
@@ -306,13 +312,27 @@ impl Dir {
         })
     }
 
-    /// Opens the regular file `name` here for reading and writing, made if
-    /// missing, never through a link, and never emptied.
     pub(crate) fn hold(&self) -> Result<(), String> {
         rustix::fs::flock(&self.fd, FlockOperation::LockExclusive)
             .map_err(|e| format!("cannot hold {}: {}", self.path.display(), io::Error::from(e)))
     }
 
+    pub(crate) fn open_to_read(&self, name: &OsStr) -> Result<Option<std::fs::File>, String> {
+        let c = c_name(name)?;
+        let file = match rustix::fs::openat(&self.fd, c.as_c_str(), OPEN_TO_READ, Mode::empty()) {
+            Ok(fd) => std::fs::File::from(fd),
+            Err(rustix::io::Errno::NOENT) => return Ok(None),
+            Err(rustix::io::Errno::LOOP) => return Err("it is a symbolic link".into()),
+            Err(e) => return Err(io::Error::from(e).to_string()),
+        };
+        match file.metadata() {
+            Ok(metadata) if metadata.is_file() => Ok(Some(file)),
+            _ => Err("it is not a regular file".into()),
+        }
+    }
+
+    /// Opens the regular file `name` here for reading and writing, made if
+    /// missing, never through a link, and never emptied.
     pub(crate) fn open_file(&self, name: &OsStr) -> Result<std::fs::File, String> {
         let shown = self.path.join(name);
         let c = c_name(name)?;
@@ -334,6 +354,18 @@ impl Dir {
         let name = CString::new(name.as_bytes()).map_err(io::Error::other)?;
         Ok(rustix::fs::renameat(&self.fd, temporary, &self.fd, name.as_c_str())?)
     }
+}
+
+pub(crate) fn read_json<T: serde::de::DeserializeOwned>(file: std::fs::File) -> Result<T, String> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    file.take(MAX_JSON_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > MAX_JSON_BYTES {
+        return Err("it is too large".into());
+    }
+    serde_json::from_slice(&bytes).map_err(|e| e.to_string())
 }
 
 fn temporary_name(name: &OsStr) -> std::ffi::OsString {
@@ -360,6 +392,10 @@ mod tests {
         assert_eq!(
             CREATE_FILE,
             bits(libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        );
+        assert_eq!(
+            OPEN_TO_READ,
+            bits(libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_CLOEXEC)
         );
         assert_eq!(
             OPEN_OR_CREATE_FILE,

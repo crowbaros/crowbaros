@@ -153,7 +153,8 @@ pub struct Job<R> {
     /// restart.
     pub boot: String,
     pub started_at: u64,
-    /// The thread that began it.
+    /// The thread that began it, by the control group of its process. `None`
+    /// for the person, or when that is not known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread: Option<String>,
     pub request: JobRequest,

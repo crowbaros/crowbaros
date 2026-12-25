@@ -224,7 +224,11 @@ impl Machine<'_> {
             }
             JobRequest::InstallPackages { packages } => self.install_packages(packages, tell)?,
             JobRequest::RemovePackages { packages } => {
-                self.as_root(&RootAct::software_remove(packages), StepName::Remove, tell, |_| {})?;
+                let went = self.as_root(&RootAct::software_remove(packages), StepName::Remove, tell, |_| {});
+                if let Err(e) = vendor_apps.settle_packages() {
+                    tell.writer.log(&format!("{e}\n"));
+                }
+                went?;
             }
             JobRequest::UpdateEverything { .. } | JobRequest::AddWebsite { .. } => return Err(not_for_one_app()),
         }

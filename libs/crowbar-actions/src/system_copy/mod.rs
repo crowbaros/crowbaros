@@ -187,7 +187,7 @@ impl SystemCopies {
     pub fn for_caller() -> Result<Self, ActionError> {
         let state =
             crowbar_fs::config::crowbar_state_dir().map_err(|error| ActionError::unavailable(error.to_string()))?;
-        let cgroup = std::fs::read("/proc/self/cgroup").map_err(|error| failed("tell who asks", error))?;
+        let cgroup = crate::root_helper::own_cgroup().map_err(|error| failed("tell who asks", error))?;
         Ok(Self {
             system: "/".into(),
             store: state.join("system-copies"),

@@ -88,7 +88,7 @@ impl Held {
             id: format!("{started_at}-{}", std::process::id()),
             boot: this_boot().unwrap_or_default(),
             started_at,
-            thread: root_helper::thread_id_from_env(),
+            thread: root_helper::own_thread(),
             request: new.request,
             title: new.title,
             steps: steps.collect(),

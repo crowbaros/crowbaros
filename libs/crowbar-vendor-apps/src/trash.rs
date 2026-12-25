@@ -1,19 +1,36 @@
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use crate::beneath;
+use crate::leftovers::{resolved, resolved_above};
 use crate::store::Home;
 
-pub(crate) fn check(home: &Home, paths: &[&String], trash: &Path) -> Result<(), String> {
+pub(crate) fn check(home: &Home, paths: &[String], trash: &Path) -> Result<(), String> {
     for path in paths {
         folder_of(home, path)?;
     }
     let (Some(data), Some(name)) = (trash.parent(), trash.file_name()) else {
         return Err(format!("{} is not a place for the Trash.", trash.display()));
     };
-    let real = crate::leftovers::resolved(data).join(name);
-    for folder in ["files", "info"] {
-        crowbar_fs::refuse_symlink_ancestors(&real.join(folder))
-            .map_err(|e| format!("The Trash cannot be used: {e}"))?;
+    let data = resolved(data);
+    let real = data.join(name);
+    let cannot = |why: String| format!("The Trash cannot be used: {why}");
+    for folder in [&data, &real, &real.join("files"), &real.join("info")] {
+        crowbar_fs::refuse_symlink_ancestors(folder).map_err(|e| cannot(e.to_string()))?;
+        match std::fs::symlink_metadata(folder) {
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Ok(there) if there.is_dir() => {}
+            _ => return Err(cannot(format!("{} is not a folder.", folder.display()))),
+        }
+    }
+    for path in paths {
+        let kept = resolved_above(&home.root().join(path));
+        if real.starts_with(&kept) {
+            return Err(cannot(format!("~/{path} holds the Trash.")));
+        }
+        if kept.starts_with(&real) {
+            return Err(cannot(format!("~/{path} is in the Trash.")));
+        }
     }
     Ok(())
 }
@@ -24,7 +41,7 @@ fn folder_of<'p>(home: &Home, path: &'p str) -> Result<Option<(beneath::Dir, &'p
     Ok(there.filter(|dir| dir.kind(name).is_some()).map(|dir| (dir, name)))
 }
 
-pub(crate) fn move_all(home: &Home, paths: &[&String], trash: &Path) -> Result<Vec<PathBuf>, String> {
+pub(crate) fn move_all(home: &Home, paths: &[String], trash: &Path) -> Result<Vec<PathBuf>, String> {
     let mut moved: Vec<PathBuf> = Vec::new();
     let mut from = Vec::new();
     for path in paths {
@@ -181,8 +198,7 @@ mod tests {
             }
             let trash = at.join(".local/share/Trash");
             let (before, before_outside) = (all_beneath(&at, &trash), all_beneath(&outside, &trash));
-            let names: Vec<String> = named.iter().map(ToString::to_string).collect();
-            let named: Vec<&String> = names.iter().collect();
+            let named: Vec<String> = named.iter().map(ToString::to_string).collect();
 
             let moved = move_all(&Home::at(&at), &named, &trash);
 

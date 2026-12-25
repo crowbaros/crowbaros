@@ -171,9 +171,15 @@ pub struct VendorAppDetails {
     /// The Void packages that go with an installed app when it is removed:
     /// those installed for it that nothing else needs.
     pub removes_packages: Vec<String>,
+    /// Why it is not known which packages go, so that none does.
+    pub removes_packages_error: Option<String>,
     /// What the app keeps of its own in the home, which removing it leaves
     /// there unless the person has it moved to the Trash.
     pub keeps: Vec<VendorAppKeeps>,
+    /// Why removing the app with what it keeps moved to the Trash is refused,
+    /// whatever runs: it is not known what the app keeps or whether another
+    /// app uses it too, or the Trash cannot be used.
+    pub trash_error: Option<String>,
     /// Where the person's own work can be, which is not the app's to delete.
     pub work: Vec<String>,
     /// What is in those paths.
@@ -193,7 +199,8 @@ pub struct VendorAppKeeps {
     /// when nothing is there.
     pub bytes: Option<u64>,
     /// The other installed apps that use it too, so that removing this one
-    /// leaves it.
+    /// leaves it. That none is named says nothing while
+    /// [`trash_error`](VendorAppDetails::trash_error) says it is not known.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub used_by: Vec<String>,
 }
@@ -270,6 +277,9 @@ pub struct VendorAppRemoveResult {
     pub still_running: Vec<VendorAppProcess>,
     /// What the app keeps of its own in the home, and left there.
     pub kept: Vec<VendorAppKept>,
+    /// Why it is not known whether what is in `kept` is this app's alone, so
+    /// that none of it is to be deleted.
+    pub kept_error: Option<String>,
     /// What the paths in `kept` can hold, as the app's recipe says it, such
     /// as text the person never saved to a file.
     pub holds: Option<String>,
@@ -429,8 +439,14 @@ pub trait VendorAppsPort {
     fn is_installed(&self, name: &str) -> bool;
 
     /// The Void packages noted as installed for the app, which a removal of it
-    /// considers.
+    /// considers. None where the note cannot be read, since a removal then
+    /// takes none.
     fn packages_added(&self, name: &str) -> Vec<String>;
+
+    /// Drops each package that is no longer installed from what is noted for
+    /// every app, once packages were removed by name. One the person installs
+    /// again later is then theirs, and stays when the app goes.
+    fn settle_packages(&self) -> Result<(), ActionError>;
 
     /// Validates and saves a person's recipe in `~/.config/crowbaros/recipes/<name>.toml`.
     fn save(&self, args: &VendorAppSaveArgs) -> Result<VendorAppSaveResult, ActionError>;
@@ -509,10 +525,10 @@ pub trait PlannedUpdates: Sync {
     /// be put in place by an update of everything.
     fn missed(&self) -> &[VendorAppCheckItem];
 
-    /// Notes each app's [`packages`](PlannedApp::packages), once the person
-    /// has said yes to the act that installs them. An act that is refused or
-    /// called off leaves no note.
-    fn note_packages(&self) -> Result<(), ActionError>;
+    /// Notes the [`packages`](PlannedApp::packages) of the app at `app` in
+    /// [`Self::apps`], as the root helper begins to install them. An act that
+    /// ends before that leaves no note.
+    fn note_packages(&self, app: usize) -> Result<(), ActionError>;
 
     /// Keeps which of the packages noted are installed, once that act is
     /// over, however it ended. Removing an app takes those kept for it.

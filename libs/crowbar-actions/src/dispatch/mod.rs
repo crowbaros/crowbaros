@@ -1055,7 +1055,11 @@ pub fn run_json_streaming_in(
         ActionId::SoftwareRemove => {
             let parsed: SoftwareRemoveArgs = serde_json::from_value(args)
                 .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for software remove: {e}")))?;
-            let result = software::remove_at(ctx.root_helper_socket, &parsed.packages, on_output)?;
+            let result = software::remove_at(ctx.root_helper_socket, &parsed.packages, &mut on_output);
+            if let Err(e) = ctx.vendor_apps.settle_packages() {
+                on_output(OutputStream::Stderr, &format!("crowbar: {e}\n"));
+            }
+            let result = result?;
             serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
         }
         ActionId::SoftwareUpdate => {

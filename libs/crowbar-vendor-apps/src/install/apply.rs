@@ -1,7 +1,9 @@
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
+use super::claims::{self, Held};
 use super::{
-    AsRoot, Context, START_FILE, check_home, check_root_acts, kept_appimage, kept_program, refuse_systems_root,
+    AsRoot, Context, START_FILE, check_home, check_root_acts, kept_appimage, kept_program, label, refuse_systems_root,
     reported_version, run_unmet_root_acts, write_start,
 };
 use crate::format::appimage::{self, AppImage};
@@ -13,6 +15,7 @@ use crate::store::{AppImageRecord, AppImageVersion, Lock, Record, STAGED};
 use crate::{RecipeRevision, checksum, desktop_entry, digest, fetch, format, launcher, step, version};
 use crowbar_actions::error::ActionError;
 use crowbar_actions::job::StepName;
+use crowbar_actions::software::installed_versions;
 use crowbar_actions::vendor_apps::recipe::{Format, Found, with_version};
 use crowbar_actions::vendor_apps::{VendorAppInstallResult, VendorAppsInstallArgs};
 
@@ -59,6 +62,7 @@ pub(crate) fn install_app(
 pub(super) struct Checked {
     asset: String,
     expected: digest::Expected,
+    _needs: Option<Arc<Held>>,
 }
 
 pub(super) struct Fetched {
@@ -121,7 +125,9 @@ pub(super) enum Preflight {
 
 /// Validates release asset, checksum metadata, kept journals, link freedom,
 /// install-step path freedom, and (for updates) that the installed record has
-/// not changed, before raising any Fulcrum root ask.
+/// not changed, before raising any Fulcrum root ask. The Void packages the
+/// recipe names are then claimed for as long as the answer lives, so that no
+/// removal takes one, and an install that needs one a removal takes is refused.
 pub(super) fn preflight_install(
     cx: &Context,
     found: &Found,
@@ -162,9 +168,11 @@ pub(super) fn preflight_install(
     for link in recipe.links_for(cx.arch).keys() {
         cx.home.link_is_free(link, name).map_err(classify_install_error)?;
     }
+    let needs = recipe.root.as_ref().map_or(&[][..], |root| &root.packages);
     Ok(Preflight::Proceed(Checked {
         asset: asset_name,
         expected,
+        _needs: claims::for_an_install(cx, name, needs)?.map(Arc::new),
     }))
 }
 
@@ -479,6 +487,7 @@ pub(super) fn put_in_place(
             cx.home.show(&cx.home.bin())
         ));
     }
+    say_what_it_lacks(cx, found, out);
     let reported = reported_version(cx, name, &record).ok();
     let desktop_entries = desktop_paths
         .iter()
@@ -498,6 +507,36 @@ pub(super) fn put_in_place(
         desktop_entries,
         root_acts_ran: as_root.acts,
     })
+}
+
+fn say_what_it_lacks(cx: &Context, found: &Found, out: &Output<'_>) {
+    let Some(root) = found
+        .entry
+        .download()
+        .root
+        .as_ref()
+        .filter(|root| !root.packages.is_empty())
+    else {
+        return;
+    };
+    let Ok(there) = installed_versions() else {
+        return;
+    };
+    let lacking: Vec<&str> = root
+        .packages
+        .iter()
+        .filter(|name| !there.contains_key(*name))
+        .map(String::as_str)
+        .collect();
+    if !lacking.is_empty() {
+        out.err_line(&format!(
+            "crowbar vendor-apps: {0} needs {1}, which {2} not installed. Install {0} again to have {3}.",
+            label(cx, &found.name),
+            lacking.join(", "),
+            if lacking.len() == 1 { "is" } else { "are" },
+            if lacking.len() == 1 { "it" } else { "them" },
+        ));
+    }
 }
 
 /// A file the recipe links must be in the app's folder and runnable.

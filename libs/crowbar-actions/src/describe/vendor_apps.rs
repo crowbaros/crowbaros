@@ -165,7 +165,9 @@ fn vendor_app_details_schema() -> Value {
             "root_remove": { "type": "array", "items": root_command_schema() },
             "missing_packages": { "type": "array", "items": { "type": "string" }, "description": "The root_packages that are not installed, which an install adds." },
             "removes_packages": { "type": "array", "items": { "type": "string" }, "description": "The Void packages removing the app takes too: installed for it, and needed by nothing else." },
+            "removes_packages_error": { "type": ["string", "null"], "description": "Why it is not known which packages go, so none does." },
             "keeps": { "type": "array", "items": keeps_schema() },
+            "trash_error": { "type": ["string", "null"], "description": "Why remove with trash is refused, such as a recipe that cannot be read. Do not offer it, and do not delete the paths another way." },
             "work": { "type": "array", "items": { "type": "string" }, "description": "Folders where the person's own work can be, such as git worktrees. Never offer to delete them with the app." },
             "holds": { "type": ["string", "null"] },
             "latest": latest_schema(),
@@ -201,7 +203,9 @@ fn vendor_app_details_schema() -> Value {
             "root_remove",
             "missing_packages",
             "removes_packages",
+            "removes_packages_error",
             "keeps",
+            "trash_error",
             "work",
             "holds",
             "latest",
@@ -599,6 +603,10 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
                             "additionalProperties": false
                         }
                     },
+                    "kept_error": {
+                        "type": ["string", "null"],
+                        "description": "Why it is not known whether the kept paths are this app's alone. Delete none of them then."
+                    },
                     "holds": {
                         "type": ["string", "null"],
                         "description": "What the kept paths can hold, such as text never saved to a file."
@@ -628,6 +636,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
                     "root_acts_ran",
                     "still_running",
                     "kept",
+                    "kept_error",
                     "holds",
                     "work",
                     "removed_packages",

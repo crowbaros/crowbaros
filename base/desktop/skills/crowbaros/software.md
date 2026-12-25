@@ -30,12 +30,14 @@ and its size.
 `crowbar vendor-apps remove <name>` keeps the app's settings and data. Add
 `--trash` to move them to the Trash only when the person chose that, after
 telling them the paths and sizes in `keeps` and what `holds` says. A path
-with `used_by` stays, since those apps use it too. The move is refused
+with `used_by` stays, since those apps use it too. With a `trash_error` it is
+not known what may go: do not offer the move or delete the paths another way.
+The move is refused
 while the app runs, so ask them to close it. `crowbar vendor-apps discard <name>`
 removes a recipe you or the person saved, once the app is not installed.
 Personal recipes belong under
-`~/.config/crowbaros/recipes/`. Use `crowbar describe vendor-apps` for
-recipe actions and `crowbar describe vendor-apps save` for every recipe key.
+`~/.config/crowbaros/recipes/`. Use `crowbar describe vendor-apps <act>` for
+one action, such as `save` for every recipe key.
 When `source` is `refused`, the app's recipe file is there and has a fault:
 `recipe_error` from `show` says which. Correct that file at `recipe_path`.
 

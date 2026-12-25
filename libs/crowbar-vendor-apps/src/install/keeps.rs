@@ -1,10 +1,12 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use super::{Context, Other, label, other_apps};
-use crate::leftovers;
+use super::{Context, Other, label, other_apps, removal_now};
+use crate::store::Record;
+use crate::{leftovers, trash};
 use crowbar_actions::error::ActionError;
-use crowbar_actions::vendor_apps::recipe::{Removal, check_keeps};
+use crowbar_actions::vendor_apps::catalog::INSTALL_RECORD;
+use crowbar_actions::vendor_apps::recipe::{Removal, check_creates, check_keeps, check_work};
 
 #[derive(Default)]
 pub(super) struct OthersPaths(BTreeMap<String, Vec<String>>);
@@ -23,12 +25,32 @@ fn meets_any(path: &str, others: &[String]) -> bool {
 
 pub(super) fn of_others(cx: &Context, app: &str) -> Result<OthersPaths, String> {
     let used_by = |Other { name, record, recipe }| {
+        check_record(cx, &name, record.removal.as_ref(), &record.creates)?;
         let removals = [record.removal, recipe.and_then(|recipe| recipe.remove)];
         let of_removal = |removal: Removal| removal.keeps.into_iter().chain(removal.work);
         let paths = removals.into_iter().flatten().flat_map(of_removal);
-        (name, paths.chain(record.creates).collect())
+        Ok((name, paths.chain(record.creates).collect()))
     };
-    Ok(OthersPaths(other_apps(cx, app)?.into_iter().map(used_by).collect()))
+    let others: Result<_, String> = other_apps(cx, app)?.into_iter().map(used_by).collect();
+    others.map(OthersPaths)
+}
+
+fn check_record(cx: &Context, name: &str, removal: Option<&Removal>, creates: &[String]) -> Result<(), String> {
+    let (keeps, work) = removal.map_or((&[][..], &[][..]), |removal| (&removal.keeps, &removal.work));
+    let checks = (keeps.iter().map(|path| check_keeps(path)))
+        .chain(work.iter().map(|path| check_work(path)))
+        .chain(creates.iter().map(|path| check_creates(path)));
+    checks.collect::<Result<(), String>>().map_err(|e| {
+        let record = cx.home.show(&cx.home.app(name).join(INSTALL_RECORD));
+        format!("the record {record} is not followed: {e}")
+    })
+}
+
+pub(super) fn removal_of(cx: &Context, name: &str, record: &Record) -> Result<Removal, String> {
+    let found = cx.places.find(name)?;
+    let recipe = found.as_ref().map(|found| found.entry.download());
+    let removal = removal_now(record.removal.as_ref(), recipe).unwrap_or_default();
+    check_record(cx, name, Some(&removal), &[]).map(|()| removal)
 }
 
 /// Where the app's own programs may run from: its folders, and each path it
@@ -53,18 +75,42 @@ pub(super) fn own_folders<'k>(
     (folders, named)
 }
 
-pub(super) fn for_the_trash<'r>(
-    cx: &Context,
-    name: &str,
-    removal: &'r Removal,
-) -> Result<(Vec<PathBuf>, Vec<&'r String>), ActionError> {
-    let others = of_others(cx, name).map_err(|e| {
+pub(super) struct ForTheTrash {
+    pub(super) removal: Removal,
+    pub(super) folders: Vec<PathBuf>,
+    pub(super) paths: Vec<String>,
+    pub(super) trash: PathBuf,
+}
+
+pub(super) fn for_the_trash(cx: &Context, name: &str, record: &Record) -> Result<ForTheTrash, ActionError> {
+    let unknown = |e: String| {
         ActionError::corrupt_state(format!(
-            "Whether another app uses what {} keeps is not known, so nothing goes to the Trash: {e}",
-            label(cx, name)
+            "{}, so nothing goes to the Trash: {e}",
+            whose_is_unknown(&label(cx, name))
         ))
-    })?;
-    Ok(offered(cx, name, removal, &others))
+    };
+    let removal = removal_of(cx, name, record).map_err(unknown)?;
+    let others = if removal.keeps.is_empty() {
+        OthersPaths::default()
+    } else {
+        of_others(cx, name).map_err(unknown)?
+    };
+    let (folders, paths) = offered(cx, name, &removal, &others);
+    let paths: Vec<String> = paths.into_iter().cloned().collect();
+    let trash = crowbar_fs::trash::trash_root().map_err(ActionError::io)?;
+    if !paths.is_empty() {
+        trash::check(&cx.home, &paths, &trash).map_err(ActionError::io)?;
+    }
+    Ok(ForTheTrash {
+        removal,
+        folders,
+        paths,
+        trash,
+    })
+}
+
+pub(super) fn whose_is_unknown(app: &str) -> String {
+    format!("Whether what {app} keeps is its alone is not known")
 }
 
 fn offered<'r>(

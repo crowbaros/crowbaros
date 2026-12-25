@@ -13,6 +13,7 @@ use crate::store::{AppImageVersion, Record};
 use crate::{journal, version};
 use crowbar_actions::error::ActionError;
 use crowbar_actions::job::OnProgress;
+use crowbar_actions::software::installed_versions;
 use crowbar_actions::vendor_apps::{
     PlannedApp, PlannedUpdates, PutInPlace, VendorAppCheckItem, VendorAppCheckStatus, VendorAppProcess,
 };
@@ -27,7 +28,6 @@ pub(crate) struct Planned {
     ready: Vec<Ready>,
     missed: Vec<VendorAppCheckItem>,
     reached_a_vendor: bool,
-    adding: packages::Adding,
     fetched: Mutex<BTreeMap<usize, Fetched>>,
 }
 
@@ -50,7 +50,6 @@ pub(crate) fn plan_updates(cx: Context, on: OnProgress<'_>) -> Result<Planned, A
         ready: Vec::new(),
         missed: Vec::new(),
         reached_a_vendor: false,
-        adding: packages::Adding::default(),
         fetched: Mutex::default(),
     };
     let looked_up = side_by_side(installed.into_iter().collect(), |(name, record)| {
@@ -85,8 +84,6 @@ pub(crate) fn plan_updates(cx: Context, on: OnProgress<'_>) -> Result<Planned, A
             }
         }
     }
-    let missing = planned.apps.iter().map(|app| (app.name.as_str(), &app.packages[..]));
-    planned.adding = packages::Adding::of(missing, &out);
     Ok(planned)
 }
 
@@ -154,13 +151,14 @@ impl PlannedUpdates for Planned {
         &self.missed
     }
 
-    fn note_packages(&self) -> Result<(), ActionError> {
-        self.adding.note(&self.cx).map_err(ActionError::io)
+    fn note_packages(&self, app: usize) -> Result<(), ActionError> {
+        let app = &self.apps[app];
+        packages::note(&self.cx, &app.name, &app.packages)
     }
 
     fn settle_packages(&self) -> Result<(), ActionError> {
         let apps: Vec<&str> = self.apps.iter().map(|app| app.name.as_str()).collect();
-        packages::settle(&self.cx, &apps).map(|_| ())
+        packages::settle(&self.cx, &apps, &installed_versions()?).map_err(ActionError::io)
     }
 
     fn fetch(&self, app: usize, on: OnProgress<'_>, given_up: &(dyn Fn() -> bool + Sync)) -> Result<(), ActionError> {

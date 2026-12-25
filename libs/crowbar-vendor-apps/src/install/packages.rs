@@ -1,75 +1,55 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeSet, HashMap};
 
+use super::claims::{self, Claim, For, Held};
 use super::{Context, Other, other_apps};
-use crate::output::Output;
+use crate::beneath::Dir;
+use crate::store::AddedPackages;
 use crowbar_actions::error::ActionError;
 use crowbar_actions::software::{self, installed_versions};
 
-#[derive(Default)]
-pub(super) struct Adding {
-    there: BTreeSet<String>,
-    apps: BTreeMap<String, BTreeSet<String>>,
-}
-
-impl Adding {
-    pub(super) fn of<'a>(missing: impl IntoIterator<Item = (&'a str, &'a [String])>, out: &Output<'_>) -> Self {
-        let mut missing = missing
-            .into_iter()
-            .filter(|(_, packages)| !packages.is_empty())
-            .peekable();
-        if missing.peek().is_none() {
-            return Self::default();
-        }
-        let there: BTreeSet<String> = match installed_versions() {
-            Ok(there) => there.into_keys().collect(),
-            Err(e) => {
-                out.err_line(&format!(
-                    "crowbar vendor-apps: which Void packages are installed is not known, so those installed now \
-                     stay when the app is removed: {e}"
-                ));
-                return Self::default();
-            }
-        };
-        let is_new = |name: &&String| !there.contains(*name);
-        let apps = missing
-            .map(|(app, packages)| (app.to_string(), packages.iter().filter(is_new).cloned().collect()))
-            .collect();
-        Self { there, apps }
-    }
-
-    pub(super) fn note(&self, cx: &Context) -> Result<(), String> {
-        if self.apps.is_empty() {
-            return Ok(());
-        }
-        cx.home.change_added_packages(|added| {
-            for (app, packages) in &self.apps {
-                let line = added.entry(app.clone()).or_default();
-                line.retain(|name| self.there.contains(name));
-                line.extend(packages.iter().cloned());
-            }
-        })
-    }
-}
-
-pub(super) fn settle(cx: &Context, apps: &[&str]) -> Result<BTreeSet<String>, ActionError> {
+pub(super) fn note(cx: &Context, app: &str, packages: &[String]) -> Result<(), ActionError> {
     let there = installed_versions()?;
-    let kept = cx.home.change_added_packages(|added| {
-        let mut kept = BTreeSet::new();
-        for app in apps {
-            if let Some(line) = added.get_mut(*app) {
-                line.retain(|name| there.contains_key(name));
-                kept.extend(line.iter().cloned());
-            }
-        }
-        kept
+    let noted = cx.home.change_added_packages(|_, added| {
+        let line = added.entry(app.to_string()).or_default();
+        line.retain(|name| there.contains_key(name));
+        line.extend(packages.iter().filter(|name| !there.contains_key(*name)).cloned());
+        Ok(())
     });
-    kept.map_err(ActionError::io)
+    noted.map_err(ActionError::io)
 }
 
-fn others(cx: &Context, app: &str) -> Result<Vec<(String, BTreeSet<String>)>, String> {
-    let mut added = cx.home.added_packages();
+pub(super) fn settle(cx: &Context, own: &[&str], there: &HashMap<String, String>) -> Result<(), String> {
+    cx.home.change_added_packages(|alone, added| {
+        let under_way = claims::live(alone)?;
+        let is_anothers = |app: &String| {
+            !own.contains(&app.as_str())
+                && under_way
+                    .iter()
+                    .any(|claim| claim.of == For::Install && claim.app == *app)
+        };
+        for (_, line) in added.iter_mut().filter(|(app, _)| !is_anothers(app)) {
+            line.retain(|name| there.contains_key(name));
+        }
+        Ok(())
+    })
+}
+
+pub(crate) fn settle_all(cx: &Context) -> Result<(), ActionError> {
+    if cx.home.added_packages().map_err(ActionError::io)?.is_empty() {
+        return Ok(());
+    }
+    settle(cx, &[], &installed_versions()?).map_err(ActionError::io)
+}
+
+fn others(
+    cx: &Context,
+    app: &str,
+    alone: &Dir,
+    added: &AddedPackages,
+) -> Result<Vec<(String, BTreeSet<String>)>, String> {
+    let under_way = claims::live(alone)?;
     let named_by = |Other { name, record, recipe }| {
-        let mut named: BTreeSet<String> = added.remove(&name).unwrap_or_default();
+        let mut named: BTreeSet<String> = added.get(&name).cloned().unwrap_or_default();
         named.extend(record.packages);
         named.extend(
             recipe
@@ -78,18 +58,42 @@ fn others(cx: &Context, app: &str) -> Result<Vec<(String, BTreeSet<String>)>, St
         );
         (name, named)
     };
-    Ok(other_apps(cx, app)?.into_iter().map(named_by).collect())
+    let mut others: Vec<_> = other_apps(cx, app)?.into_iter().map(named_by).collect();
+    let installs = under_way.into_iter().filter(|claim| claim.of == For::Install);
+    others.extend(installs.map(|claim| (claim.app, claim.packages)));
+    Ok(others)
 }
 
 pub(super) fn going_with(cx: &Context, app: &str) -> Result<BTreeSet<String>, ActionError> {
-    let added = cx.home.added_packages().remove(app).unwrap_or_default();
-    if added.is_empty() {
-        return Ok(added);
+    set_of(cx, app, &cx.home.apps_alone().map_err(ActionError::io)?)
+}
+
+pub(super) fn take(cx: &Context, app: &str) -> Result<(BTreeSet<String>, Option<Held>), ActionError> {
+    let alone = cx.home.apps_alone().map_err(ActionError::io)?;
+    let packages = set_of(cx, app, &alone)?;
+    if packages.is_empty() {
+        return Ok((packages, None));
     }
+    let claim = Claim {
+        app: app.to_string(),
+        of: For::Removal,
+        packages,
+    };
+    let held = claims::hold(cx, &alone, &claim).map_err(ActionError::io)?;
+    Ok((claim.packages, Some(held)))
+}
+
+fn set_of(cx: &Context, app: &str, alone: &Dir) -> Result<BTreeSet<String>, ActionError> {
+    let mut added = cx.home.added_packages().map_err(ActionError::io)?;
+    let own = added.remove(app).unwrap_or_default();
+    if own.is_empty() {
+        return Ok(own);
+    }
+    cx.places.find(app).map_err(ActionError::corrupt_state)?;
+    let others = others(cx, app, alone, &added).map_err(ActionError::corrupt_state)?;
     let there: BTreeSet<String> = installed_versions()?.into_keys().collect();
     let base = software::base_packages()?;
-    let others = others(cx, app).map_err(ActionError::corrupt_state)?;
-    going(added, &there, &base, &others, software::needed_by)
+    going(own, &there, &base, &others, software::needed_by)
 }
 
 fn going(
@@ -106,14 +110,21 @@ fn going(
 }
 
 pub(super) fn forget(cx: &Context, app: &str, gone: &BTreeSet<String>) -> Result<Vec<(String, Vec<String>)>, String> {
-    let others = others(cx, app);
-    cx.home.change_added_packages(|added| {
+    let others = cx.home.change_added_packages(|alone, added| {
         let line = added.remove(app).unwrap_or_default();
+        if line.is_empty() && gone.is_empty() {
+            return Ok(Ok(Vec::new()));
+        }
+        let others = others(cx, app, alone, added);
         for (other, named) in others.iter().flatten() {
             let shared = line.intersection(named).filter(|name| !gone.contains(*name)).cloned();
             added.entry(other.clone()).or_default().extend(shared);
         }
+        Ok(others)
     })?;
+    if gone.is_empty() {
+        return Ok(Vec::new());
+    }
     let lacks = |(other, named): (String, BTreeSet<String>)| {
         let lacking: Vec<String> = named.intersection(gone).cloned().collect();
         (!lacking.is_empty()).then_some((other, lacking))
@@ -125,6 +136,7 @@ pub(super) fn forget(cx: &Context, app: &str, gone: &BTreeSet<String>) -> Result
 mod tests {
     use super::*;
     use proptest::prelude::*;
+    use std::collections::BTreeMap;
 
     fn some(most: usize) -> impl Strategy<Value = BTreeSet<String>> {
         prop::collection::btree_set("p[0-9]", 0..most)

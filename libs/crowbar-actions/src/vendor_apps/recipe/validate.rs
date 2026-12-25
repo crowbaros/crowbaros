@@ -557,7 +557,8 @@ fn check_own_path(key: &str, path: &str) -> Result<(), String> {
         ));
     }
     let under = |folder: &str| path == folder || path.starts_with(&format!("{folder}/"));
-    if SHARED.contains(&path) || under(".local/share/crowbaros") || under(crowbar_fs::PERSON_CONFIG_DIR) {
+    let is_shared = SHARED.contains(&path) || under(".local/share/Trash") || under(".local/share/crowbaros");
+    if is_shared || under(crowbar_fs::PERSON_CONFIG_DIR) {
         return Err(format!("`{key}` names {path}, which holds more than this app's files"));
     }
     Ok(())

@@ -111,6 +111,9 @@ impl VendorAppsPort for Vendors {
     fn packages_added(&self, _: &str) -> Vec<String> {
         Vec::new()
     }
+    fn settle_packages(&self) -> Result<(), ActionError> {
+        Ok(())
+    }
     fn discard(&self, _: &str) -> Result<VendorAppDiscardResult, ActionError> {
         Self::none()
     }
@@ -177,7 +180,7 @@ impl PlannedUpdates for Plan {
     fn missed(&self) -> &[VendorAppCheckItem] {
         &self.vendors.missed
     }
-    fn note_packages(&self) -> Result<(), ActionError> {
+    fn note_packages(&self, _: usize) -> Result<(), ActionError> {
         Ok(())
     }
     fn settle_packages(&self) -> Result<(), ActionError> {

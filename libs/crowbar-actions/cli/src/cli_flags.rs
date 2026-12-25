@@ -276,7 +276,9 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
                 [app, flag] | [flag, app] if name(app) && id == ActionId::VendorAppsRemove && flag == "--trash" => {
                     Ok(json!({ "name": app, "trash": true }))
                 }
-                [app, flag, revision] if name(app) && id == ActionId::VendorAppsInstall && flag == "--revision" => {
+                [app, flag, revision] | [flag, revision, app]
+                    if name(app) && id == ActionId::VendorAppsInstall && flag == "--revision" =>
+                {
                     Ok(json!({ "name": app, "revision": revision }))
                 }
                 _ => Err(ActionError::invalid_input(super::action_help(id).trim_end())),

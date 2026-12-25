@@ -2,6 +2,7 @@
 //! remove.
 
 mod apply;
+mod claims;
 mod keeps;
 mod lifecycle;
 mod packages;
@@ -28,6 +29,7 @@ use crowbar_actions::vendor_apps::recipe::{App, Format, Found, Places, Recipe, R
 
 pub(crate) use apply::install_app;
 pub(crate) use lifecycle::{check_apps, remove_app, update_apps};
+pub(crate) use packages::settle_all as settle_packages;
 pub(crate) use planned::plan_updates;
 pub(crate) use query::{discard_recipe, is_installed, list_apps, save_recipe, show_app};
 
@@ -70,17 +72,15 @@ pub(super) struct Other {
 
 pub(super) fn other_apps(cx: &Context, app: &str) -> Result<Vec<Other>, String> {
     let installed = cx.home.installed()?.into_iter().filter(|(name, _)| name != app);
-    let with_recipe = |(name, record): (String, Record)| Other {
-        recipe: cx
-            .places
-            .find(&name)
-            .ok()
-            .flatten()
-            .map(|found| found.entry.download().clone()),
-        name,
-        record,
+    let with_recipe = |(name, record): (String, Record)| {
+        let found = cx.places.find(&name)?;
+        Ok(Other {
+            recipe: found.map(|found| found.entry.download().clone()),
+            name,
+            record,
+        })
     };
-    Ok(installed.map(with_recipe).collect())
+    installed.map(with_recipe).collect()
 }
 
 fn carried_by_void(name: &str) -> String {
@@ -162,7 +162,7 @@ fn installed_program(cx: &Context, name: &str, record: &Record, program: &str) -
 /// it, to match what is installed, and what the app keeps as the recipe says
 /// today, which may know better where the person's own work can be. A recipe
 /// that says nothing of it names nothing the app keeps. The record speaks for
-/// it only where there is no recipe that can be read.
+/// it only where there is no recipe.
 pub(super) fn removal_now(recorded: Option<&Removal>, recipe: Option<&Recipe>) -> Option<Removal> {
     let Some(recipe) = recipe else {
         return recorded.cloned();
@@ -320,29 +320,43 @@ pub(super) fn run_unmet_root_acts(
     let acts = recipe
         .install_root_acts(tag, |name| !missing.iter().any(|package| package == name))
         .map_err(ActionError::invalid_input)?;
-    let adding = packages::Adding::of([(found.name.as_str(), &missing[..])], out);
-    let note = || {
-        if let Err(e) = adding.note(cx) {
-            out.err_line(&format!("crowbar vendor-apps: {e}"));
-        }
-    };
-    if !missing.is_empty() {
-        let noted = cx.home.added_packages().remove(&found.name).unwrap_or_default();
-        let noted: Vec<String> = missing.iter().filter(|name| noted.contains(*name)).cloned().collect();
-        out.packages(&missing, &noted);
-    }
-    let ran = run_root_acts(root_helper_socket, "root", &acts, StepName::Install, note, out);
+    let ask =
+        |on_the_yes: &dyn Fn()| run_root_acts(root_helper_socket, "root", &acts, StepName::Install, on_the_yes, out);
     if missing.is_empty() {
-        return ran.map(|acts| AsRoot {
+        return ask(&|| {}).map(|acts| AsRoot {
             acts,
             packages: Vec::new(),
         });
     }
-    let kept = packages::settle(cx, &[&found.name]).unwrap_or_else(|e| {
-        out.err_line(&format!("crowbar vendor-apps: {e}"));
-        Default::default()
+    let name = &found.name;
+    let stay = |why: &dyn std::fmt::Display| {
+        out.err_line(&format!(
+            "crowbar vendor-apps: The Void packages installed now stay when {} is removed: {why}",
+            label(cx, name)
+        ));
+    };
+    let noted = cx.home.added_packages().inspect_err(|e| stay(e));
+    let can_note = noted.is_ok();
+    let noted = noted.unwrap_or_default().remove(name).unwrap_or_default();
+    let noted: Vec<String> = missing.iter().filter(|name| noted.contains(*name)).cloned().collect();
+    out.packages(&missing, &noted);
+    let ran = ask(&|| {
+        if can_note && let Err(e) = packages::note(cx, name, &missing) {
+            stay(&e);
+        }
     });
-    let packages = missing.into_iter().filter(|name| kept.contains(name)).collect();
+    let packages = match installed_versions() {
+        Ok(there) => {
+            if can_note && let Err(e) = packages::settle(cx, &[name], &there) {
+                stay(&e);
+            }
+            missing.into_iter().filter(|name| there.contains_key(name)).collect()
+        }
+        Err(e) => {
+            out.err_line(&format!("crowbar vendor-apps: {e}"));
+            Vec::new()
+        }
+    };
     match ran {
         Ok(acts) => Ok(AsRoot { acts, packages }),
         Err(e) => Err(AsRoot { acts: 0, packages }.naming_what_stays(e)),

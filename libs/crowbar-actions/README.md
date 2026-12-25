@@ -222,7 +222,8 @@ conventions:
        installed version, any `[root]` acts, and what its recipe says removing
        it leaves in the home, with sizes for an installed app, and which Void
        packages an install adds or a removal takes (`crowbar vendor-apps show
-       <name> [--release]`). With `release` it also looks up the latest release
+       <name> [--release]`). `trash_error` and `removes_packages_error` say why
+       it is not known what may go. With `release` it also looks up the latest release
        and its size, which reads the network. An installed
        app whose recipe is refused is shown from its install record, with
        `source` `refused` and the reason in `recipe_error`.
@@ -1430,8 +1431,8 @@ then takes no package. `app.noted` has those of them that were
 app's packages are noted before its job says that it has begun, so one that is newly
 noted tells of a yes that the job had no time to write. Nothing tells of such a yes
 where no package is newly noted, as with packages installed or removed by name, an
-app's removal, and an install that adds none or whose packages an earlier one had
-noted. The job then reads `cancelled`, though the first step is still finished.
+app's removal, and an install that adds none, whose packages an earlier one had
+noted or whose note cannot be read. The job then reads `cancelled`, though the first step is still finished.
 
 A step with nothing to do is `skipped`. `AppResult` says whether it is `done`,
 was `refused` at the ask or `failed`, with the error. When it ends, the list of
@@ -1833,7 +1834,7 @@ and no archive reader. Base installs the recipes and their icons in
 format/origin/checksum rules, `[root]` schema, and crash-recovery guarantees.
 
 - **Dispatch reaches the engine through a port.** `DispatchContext` carries
-  `vendor_apps: &dyn VendorAppsPort` for the seven `vendor-apps` arms.
+  `vendor_apps: &dyn VendorAppsPort` for the eight `vendor-apps` arms.
   The command supplies `crowbar_vendor_apps::Engine` here and in the
   separate `theme_packages` port for reading theme archives and downloads.
 - **`crowbar vendor-apps` is the one command at a terminal.** The person
@@ -1855,12 +1856,13 @@ format/origin/checksum rules, `[root]` schema, and crash-recovery guarantees.
   XBPS prerequisites and, in a shipped recipe alone, `[[root.install]]` /
   `[[root.remove]]` explicit `argv` + `cwd` commands, never shell strings).
   `Found::allowed` refuses a root command in a recipe of the person's own.
-  Before downloading or changing anything in home, `vendor-apps install` and `vendor-apps update` leave out
+  Once the release is downloaded and checked, and before changing anything in home,
+  `vendor-apps install` and `vendor-apps update` leave out
   the Void packages XBPS has installed, and send the rest of the ordered list of
   root acts to Base's root helper behind one Fulcrum ask
   (`RootRequest::Act` for one act, `RootRequest::Batch` for several). With
   nothing left to send there is no ask. On a `no`
-  nothing downloads and nothing runs. Expanded `root.remove` commands are
+  nothing runs, nothing is put in place and the download is deleted. Expanded `root.remove` commands are
   recorded in `.crowbar-install.json` and run behind one ask before removal.
 - **Software parity.** Packages (`apps/software`) lists, inspects, installs,
   checks, updates, and removes vendor apps in its own process through

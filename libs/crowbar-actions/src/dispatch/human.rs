@@ -1093,6 +1093,14 @@ fn format_vendor_app_show(details: &VendorAppDetails) -> String {
             lines.push(format!("{key}: {}", packages.join(", ")));
         }
     }
+    for (key, error) in [
+        ("removes-packages-error", &details.removes_packages_error),
+        ("trash-error", &details.trash_error),
+    ] {
+        if let Some(error) = error {
+            lines.push(format!("{key}: {}", printable(error)));
+        }
+    }
     for kept in &details.keeps {
         let size = kept.bytes.map_or_default(|bytes| format!("  {}", size_of(bytes)));
         let used_by = match &kept.used_by[..] {

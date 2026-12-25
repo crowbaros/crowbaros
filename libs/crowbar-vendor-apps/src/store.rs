@@ -28,11 +28,23 @@ fn recipes_folder() -> PathBuf {
 pub(crate) const DOWNLOAD: &str = ".download-";
 
 const ADDED_PACKAGES: &str = ".packages.json";
-const MAX_ADDED_PACKAGES_BYTES: u64 = 1 << 20;
+
+pub(crate) type AddedPackages = BTreeMap<String, BTreeSet<String>>;
 
 /// The app's folder, as it is made in a staging folder before it is put in
 /// place.
 pub(crate) const STAGED: &str = "app";
+
+fn added_packages_in(apps: &beneath::Dir) -> Result<AddedPackages, String> {
+    let Some(file) = apps.open_to_read(ADDED_PACKAGES.as_ref())? else {
+        return Ok(AddedPackages::new());
+    };
+    let added: AddedPackages = beneath::read_json(file)?;
+    match added.values().flatten().find(|name| !is_valid_xbps_package_name(name)) {
+        Some(name) => Err(format!("{name:?} is not a Void package's name")),
+        None => Ok(added),
+    }
+}
 
 pub(crate) struct Home {
     home: PathBuf,
@@ -196,39 +208,38 @@ impl Home {
         self.apps().join(format!("{DOWNLOAD}{name}-{}", std::process::id()))
     }
 
-    pub(crate) fn added_packages(&self) -> BTreeMap<String, BTreeSet<String>> {
-        let read = crowbar_fs::read_regular_bounded(&self.apps().join(ADDED_PACKAGES), MAX_ADDED_PACKAGES_BYTES);
-        let mut added: BTreeMap<String, BTreeSet<String>> = read
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default();
-        for packages in added.values_mut() {
-            packages.retain(|name| is_valid_xbps_package_name(name));
-        }
-        added
+    pub(crate) fn added_packages(&self) -> Result<AddedPackages, String> {
+        let Some(apps) = beneath::dir(&self.home, Path::new(APPS_FOLDER), false)? else {
+            return Ok(AddedPackages::new());
+        };
+        let file = self.show(&self.apps().join(ADDED_PACKAGES));
+        added_packages_in(&apps).map_err(|e| format!("cannot read {file}: {e}"))
+    }
+
+    pub(crate) fn apps_alone(&self) -> Result<beneath::Dir, String> {
+        let apps = self.apps_dir()?;
+        apps.hold()?;
+        Ok(apps)
     }
 
     pub(crate) fn change_added_packages<T>(
         &self,
-        change: impl FnOnce(&mut BTreeMap<String, BTreeSet<String>>) -> T,
+        change: impl FnOnce(&beneath::Dir, &mut AddedPackages) -> Result<T, String>,
     ) -> Result<T, String> {
-        let cannot = |e: &dyn std::fmt::Display| format!("cannot note the Void packages installed for an app: {e}");
-        let apps = self.apps_dir()?;
-        apps.hold()?;
-        let before = self.added_packages();
+        let alone = self.apps_alone()?;
+        let before = self.added_packages()?;
         let mut added = before.clone();
-        let answer = change(&mut added);
+        let answer = change(&alone, &mut added)?;
         added.retain(|_, packages| !packages.is_empty());
         if added == before {
             return Ok(answer);
         }
         if added.is_empty() {
-            apps.remove_file(ADDED_PACKAGES.as_ref())?;
+            alone.remove_file(ADDED_PACKAGES.as_ref())?;
             return Ok(answer);
         }
-        let text = serde_json::to_string_pretty(&added).map_err(|e| cannot(&e))? + "\n";
-        apps.write(ADDED_PACKAGES.as_ref(), text.as_bytes(), 0o644)
-            .map_err(|e| cannot(&e))?;
+        let text = serde_json::to_string_pretty(&added).map_err(|e| e.to_string())? + "\n";
+        alone.write(ADDED_PACKAGES.as_ref(), text.as_bytes(), 0o644)?;
         Ok(answer)
     }
 

@@ -38,7 +38,7 @@ publication. Theme packages supply no vendor recipe or program to run.
 | `trash.rs` | Moves what a removed app keeps to the person's Trash, all of it or none |
 | `beneath.rs` | File operations that never follow a link out of the folder they are given |
 | `version.rs`, `machine.rs`, `void.rs` | What version an app reports, which libc the machine has, and whether Void carries a name |
-| `install/` | Install, list, show, save, discard, update, check, and remove, built from the rest, `packages.rs`, the Void packages installed for each app and which of them go with it, `keeps.rs`, which of an app's own paths another app uses too, and `planned.rs`, the updates of an update of everything |
+| `install/` | Install, list, show, save, discard, update, check, and remove, built from the rest, `packages.rs`, the Void packages installed for each app and which of them go with it, `claims.rs`, the packages that an install or a removal under way needs or takes, `keeps.rs`, which of an app's own paths another app uses too, and `planned.rs`, the updates of an update of everything |
 
 ## Who calls it
 
@@ -65,7 +65,7 @@ which asks once for all apps. It looks up every installed app, four at a time as
 `check` does, and checks that
 its newer release can go in place, and gives each one's missing Void packages
 to the caller instead of sending an ask of its own. The caller has those
-installed, has them noted at the yes and settled once that act is over, then has
+installed, has each app's noted as its step begins and all settled once that act is over, then has
 each release fetched, checked against its published checksum, and put in place, where it is checked again. A
 download the caller gives up ends at once, even while the vendor says nothing.
 An app whose recipe has a `[[root.install]]` command is not planned: its

@@ -98,7 +98,9 @@ crowbar vendor-apps discard localsend        # remove a custom recipe of an app 
   folder or in a path `remove.keeps` lists, with `kill` and the process ids
   to stop them, and each of those paths with its size, what they can hold,
   from `remove.holds`, and one `rm -r` that deletes them, but for those another
-  installed app uses too, which it says. Where such a path is itself a link, what it points at is not the app's, and nothing that runs from
+  installed app uses too, which it says. When this app's recipe or another
+  installed app's cannot be read, or a record names a path that no recipe may,
+  there is no such command, and `kept_error` in `--json` gives the reason. Where such a path is itself a link, what it points at is not the app's, and nothing that runs from
   there is named. It stops and deletes none of them itself, and `--json` gives
   them as `still_running`, `kept` and `holds`. A folder `remove.work` lists
   stays too. Where it holds anything, the command says that the person's own
@@ -352,7 +354,11 @@ While the app has a recipe that can be read, that recipe says what `keeps`,
 `work` and `holds` are, also for an app installed before it changed. A recipe
 that names nothing says that the app keeps nothing, so nothing of it is offered
 for deletion, while the step before removal that the install's record has still
-runs. The record says what the app keeps only where no recipe can be read.
+runs. The record says what the app keeps only where there is no recipe. A recipe
+that is there and cannot be read may say otherwise than the record, so then
+nothing of the app goes to the Trash, no command to delete it is given and
+no Void package goes. Removing the app without `--trash` still works, from the
+record.
 
 | Recipe | `remove.work` | What is there |
 | --- | --- | --- |
@@ -389,10 +395,15 @@ It goes by these rules:
 - Another app uses what its recipe or its install record names in
   `remove.keeps` or `remove.work`, and what its install step made. A path both
   use stays, and the command names the other app. `show` lists such apps for each
-  path, as `used_by`. When another app's record cannot be read, the removal is
-  refused.
+  path, as `used_by`.
+- What cannot be read is not taken to be empty. The removal is refused, before
+  any ask, when the app's own recipe or another installed app's recipe or record
+  cannot be read, or when a record names a path that no recipe may. The message
+  names the file. `show` gives the same reason as `trash_error`.
 - A folder on the way to a path that is a symbolic link refuses the whole
-  removal before it begins, and so does a Trash that is one. A path that is a link itself goes as a link, and
+  removal before it begins. So does a Trash that is a link, that is no folder,
+  or that is, holds or is in one of the paths, wherever `XDG_DATA_HOME` puts it.
+  No recipe may name the Trash. A path that is a link itself goes as a link, and
   what it points at stays.
 - The paths go last, all or none. Where one cannot be moved, those moved before
   it come back, the app is gone, and the command says that its settings and data
@@ -914,25 +925,45 @@ cwd = "/"
 {"spotify": ["libayatana-appindicator", "libayatana-indicator"]}
 ```
 
-The packages an app needs and XBPS does not have are written there at the yes,
-as the root act that installs them begins and before the job says that it has
-begun, so a run that is cut short after it forgets none. A no or a cancel leaves
-nothing there, so a package the person installs later is theirs. Once the act is
-over, however it ended, only those that are installed stay in it. An update of
-everything keeps it in the same way.
+The packages an app needs and XBPS does not have at the yes are written there
+then, as the root act that installs them begins and before the job says that it
+has begun, so a run that is cut short after it forgets none. An update of
+everything writes each app's as the step for its packages begins. A no, a cancel
+or an update cut short before that step leaves nothing there, so a package the
+person installs later is theirs, and so is one they install while the ask waits.
+Once the act is over, however it ended, only those that are installed stay in it.
+After `software remove`, those that went leave every app's line, so one that the
+person installs again is theirs. A package removed with XBPS itself leaves the
+lines at the next of these acts, and one installed again before that still counts
+as the app's.
 
 Removing the app removes the packages in its line, in the same ask as its
 `[[root.remove]]` commands, but for each one that
 
 - `/usr/share/crowbaros/base-packages` lists, which the image build writes from
   `base/config.json`,
-- another installed app names, in its recipe, its record or its own line, which
-  then has that package in its line, or
+- another installed app names, in its recipe, its record or its own line, or an
+  install under way needs, which then has that package in its line, or
 - an installed package that stays needs, by `xbps-query -X`.
 
-Where any of that cannot be read, no package goes. A package that was there
-before the app is in no line, so it stays. `show` gives `missing_packages`, what an
-install adds, and `removes_packages`, what a removal takes.
+Where any of that cannot be read, or the app's own recipe cannot, no package goes.
+A package that was there before the app is in no line, so it stays. `show` gives
+`missing_packages`, what an install adds, `removes_packages`, what a removal takes,
+and `removes_packages_error`, why that is not known.
+
+When `.packages.json` is broken or a link, it is left as it is. An install that adds
+packages still goes on. It says before the ask that they stay when the app is
+removed, and why.
+
+An ask can wait for minutes, so an install, an update and a removal each claim
+the packages they need or take, in `apps/.claim-<name>-<process id>`, which they
+hold locked until they are over. An install or update that needs a package which
+a removal takes is refused before it changes anything, and names the app being
+removed. A removal leaves what an install under way needs. The kernel lets go
+of the lock with the process, so a claim whose process has ended counts for
+nothing. The root helper may still be removing packages for a removal that was
+cut short. An app installed in that moment is told, once it is in place, which of
+its packages are not installed.
 
 ## Creating recipes with `vendor-apps save`
 

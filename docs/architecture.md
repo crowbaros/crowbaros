@@ -866,7 +866,8 @@ that takes no other program's word for who is asking.
   packages alone, and what XBPS says is still needed stays. Removing a vendor app
   takes only the packages that were installed for it, and none that Base lists
   in `/usr/share/crowbaros/base-packages`, that another installed app names or that
-  a package which stays needs
+  a package which stays needs. What cannot be read is unknown, never empty, and
+  unknown takes nothing: no package goes, and nothing of the app goes to the Trash
   ([how it is told](../libs/crowbar-actions/recipes/README.md#packages-installed-for-an-app)).
 - **Changes from a copy of the system reach the real one as one act.**
   `system-copy apply` and `system-copy undo` are the root helper's own typed
@@ -1315,11 +1316,12 @@ from the person's. What it does is a small file in the person's state folder,
 written whole each time, that the app, the command and the Agent read alike. The job
 holds a file lock for as long as it lives. The kernel lets go of that with the
 process, so a job that was cut short is told from one that runs without a
-service to ask. For a thread the job ends with its call until the person says
-yes, so a Stop still takes the ask back. `software update-everything` runs as
-one, and so does one app or package that a program has installed, updated or
-removed for the person: `crowbar_actions::software::app_job` starts `crowbar
-software job` with what to do as the first line of its input
+service to ask. `software update-everything` runs as one. When a thread calls it,
+the job ends with that call until the person says yes, so a Stop still takes the
+ask back. One app or package that a program has installed, updated or removed for
+the person runs as one too: `crowbar_actions::software::app_job` starts `crowbar
+software job` with what to do as the first line of its input. No thread's call
+starts it, so its ask stays when the program that started it goes
 ([their files](../libs/crowbar-actions/README.md#jobs)).
 
 An action that needs root sends a named act to the root helper, and the trust

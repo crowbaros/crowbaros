@@ -57,6 +57,10 @@ impl VendorAppsPort for NoVendorApps {
         Vec::new()
     }
 
+    fn settle_packages(&self) -> Result<(), ActionError> {
+        Ok(())
+    }
+
     fn discard(&self, _: &str) -> Result<VendorAppDiscardResult, ActionError> {
         Self::none()
     }
@@ -423,6 +427,10 @@ impl VendorAppsPort for FakeVendorApps {
         Vec::new()
     }
 
+    fn settle_packages(&self) -> Result<(), ActionError> {
+        Ok(())
+    }
+
     fn discard(&self, name: &str) -> Result<VendorAppDiscardResult, ActionError> {
         self.called(format!("discard {name}"));
         Ok(VendorAppDiscardResult {
@@ -480,6 +488,7 @@ impl VendorAppsPort for FakeVendorApps {
             root_acts_ran: 0,
             still_running: Vec::new(),
             kept: Vec::new(),
+            kept_error: None,
             holds: None,
             work: Vec::new(),
             removed_packages: Vec::new(),

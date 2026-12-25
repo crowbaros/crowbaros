@@ -8,6 +8,9 @@
 //! told the act needs a terminal, and nothing runs.
 
 use crate::error::{ActionError, ErrorKind};
+use crowbar_ipc::cgroup::{
+    CgroupCaller, DEFAULT_LEVER_CGROUP_PATH, caller_from_proc_cgroup_bytes_under, is_valid_thread_cgroup_name,
+};
 use crowbar_ipc::frames::{FrameError, FramedStream};
 use crowbar_ipc::root_helper::{
     BeginError, Exchange, MAX_REPLY_FRAME, OutputStream, RootAct, RootErrorCode, RootReply, RootRequest, UpdateAnswer,
@@ -112,6 +115,49 @@ pub fn default_socket_path() -> PathBuf {
 /// Reads `CROWBAR_THREAD_ID` from the process environment, treating empty as unset.
 pub fn thread_id_from_env() -> Option<String> {
     std::env::var(ENV_THREAD_ID).ok().filter(|s| !s.is_empty())
+}
+
+/// Why nobody can say which thread a process belongs to, or whether it is the
+/// person's own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum UnknownCaller {
+    StartedByBus,
+    Unreadable,
+}
+
+/// The thread a process belongs to, or `None` for the person's own. Its
+/// control group says, which it cannot leave, and `named` in its environment
+/// only where that group is no thread's.
+pub(crate) fn thread_of(named: Option<String>, cgroup: &[u8]) -> Result<Option<String>, UnknownCaller> {
+    let named = named.filter(|thread| !thread.is_empty());
+    if named
+        .as_deref()
+        .is_some_and(|thread| !is_valid_thread_cgroup_name(thread))
+    {
+        return Err(UnknownCaller::Unreadable);
+    }
+    match caller_from_proc_cgroup_bytes_under(cgroup, DEFAULT_LEVER_CGROUP_PATH) {
+        CgroupCaller::Thread(thread) => Ok(Some(thread)),
+        CgroupCaller::Other => Ok(named),
+        CgroupCaller::Lever if named.is_some() => Ok(named),
+        CgroupCaller::Lever | CgroupCaller::UnderLever => Err(UnknownCaller::Unreadable),
+        CgroupCaller::StartedByBus => Err(UnknownCaller::StartedByBus),
+    }
+}
+
+pub(crate) fn own_cgroup() -> io::Result<Vec<u8>> {
+    #[cfg(feature = "test-support")]
+    if let Some(stand_in) = std::env::var_os("CROWBAR_TEST_CGROUP") {
+        return std::fs::read(stand_in);
+    }
+    std::fs::read("/proc/self/cgroup")
+}
+
+/// The thread this process belongs to, by [`thread_of`], or what its
+/// environment names where its control group says nothing.
+pub(crate) fn own_thread() -> Option<String> {
+    let named = thread_id_from_env();
+    thread_of(named.clone(), &own_cgroup().unwrap_or_default()).unwrap_or(named)
 }
 
 fn map_error_code(code: RootErrorCode) -> ErrorKind {
