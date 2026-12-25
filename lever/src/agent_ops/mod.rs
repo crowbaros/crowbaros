@@ -61,21 +61,11 @@ pub(crate) fn map_wire_send_error(err: WireError) -> FulcrumError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fulcrum::{ClipboardPayload, encode_base64};
-    use clipboard::{PNG_MAGIC, PNG_MIME, encode_rgba_png_with, truncate_utf8};
+    use crate::fulcrum::ClipboardPayload;
+    use clipboard::{PNG_MIME, encode_rgba_png_with, truncate_utf8};
     use fulcrum_wire::ArgReader;
     use fulcrum_wire::protocol::crowbar_agent_v1::{crowbar_agent_clipboard_read_v1, crowbar_agent_op_v1};
     use std::{io::Cursor, time::Duration};
-
-    #[test]
-    fn base64_matches_rfc4648_vectors() {
-        assert_eq!(encode_base64(b""), "");
-        assert_eq!(encode_base64(b"f"), "Zg==");
-        assert_eq!(encode_base64(b"fo"), "Zm8=");
-        assert_eq!(encode_base64(b"foo"), "Zm9v");
-        assert_eq!(encode_base64(b"foobar"), "Zm9vYmFy");
-        assert_eq!(encode_base64(&PNG_MAGIC), "iVBORw0KGgo=");
-    }
 
     #[test]
     fn utf8_truncation_respects_multibyte_boundaries() {

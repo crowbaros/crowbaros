@@ -64,55 +64,67 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_ordinary_1080p_monitor_starts_at_1() {
-        assert_eq!(default_scale_120((1920, 1080), (531, 299)), 120);
-        assert_eq!(default_scale_120((1920, 1080), (598, 336)), 120);
-    }
-
-    #[test]
-    fn a_4k_27_inch_monitor_starts_at_one_and_a_half() {
-        assert_eq!(default_scale_120((3840, 2160), (597, 336)), 180);
-    }
-
-    #[test]
-    fn a_dense_laptop_panel_starts_above_1() {
-        assert_eq!(default_scale_120((2256, 1504), (285, 190)), 180);
-        assert_eq!(default_scale_120((2560, 1600), (286, 179)), 210);
-        assert_eq!(default_scale_120((3840, 2160), (344, 194)), 240);
-    }
-
-    #[test]
-    fn an_ordinary_laptop_panel_starts_at_1() {
-        assert_eq!(default_scale_120((1920, 1080), (344, 194)), 120);
-    }
-
-    #[test]
-    fn a_display_that_reports_no_size_starts_at_1() {
-        assert_eq!(default_scale_120((3840, 2160), (0, 0)), 120);
-        assert_eq!(default_scale_120((3840, 2160), (597, 0)), 120);
-    }
-
-    #[test]
-    fn a_size_that_cannot_be_the_displays_own_starts_at_1() {
-        assert_eq!(default_scale_120((3840, 2160), (16, 9)), 120);
-        assert_eq!(default_scale_120((3840, 2160), (300, 300)), 120);
-    }
-
-    #[test]
-    fn a_display_on_its_side_starts_as_it_would_upright() {
-        assert_eq!(default_scale_120((2160, 3840), (597, 336)), 180);
-        assert_eq!(default_scale_120((2160, 3840), (336, 597)), 180);
-    }
-
-    #[test]
-    fn the_scale_is_never_above_3() {
-        assert_eq!(default_scale_120((7680, 4320), (288, 162)), 360);
-    }
-
-    #[test]
-    fn a_large_monitor_of_middling_density_is_in_quarter_steps() {
-        assert_eq!(default_scale_120((5120, 2160), (925, 390)), 150);
-        assert_eq!(default_scale_120((5120, 2880), (597, 336)), 240);
+    fn each_display_starts_at_the_scale_its_density_suits() {
+        for (what, pixels, mm, scale) in [
+            ("an ordinary 1080p monitor starts at 1", (1920, 1080), (531, 299), 120),
+            ("an ordinary 1080p monitor starts at 1", (1920, 1080), (598, 336), 120),
+            (
+                "a 4K 27-inch monitor starts at one and a half",
+                (3840, 2160),
+                (597, 336),
+                180,
+            ),
+            ("a dense laptop panel starts above 1", (2256, 1504), (285, 190), 180),
+            ("a dense laptop panel starts above 1", (2560, 1600), (286, 179), 210),
+            ("a dense laptop panel starts above 1", (3840, 2160), (344, 194), 240),
+            ("an ordinary laptop panel starts at 1", (1920, 1080), (344, 194), 120),
+            ("a display that reports no size starts at 1", (3840, 2160), (0, 0), 120),
+            (
+                "a display that reports no size starts at 1",
+                (3840, 2160),
+                (597, 0),
+                120,
+            ),
+            (
+                "a size that cannot be the display's own starts at 1",
+                (3840, 2160),
+                (16, 9),
+                120,
+            ),
+            (
+                "a size that cannot be the display's own starts at 1",
+                (3840, 2160),
+                (300, 300),
+                120,
+            ),
+            (
+                "a display on its side starts as it would upright",
+                (2160, 3840),
+                (597, 336),
+                180,
+            ),
+            (
+                "a display on its side starts as it would upright",
+                (2160, 3840),
+                (336, 597),
+                180,
+            ),
+            ("the scale is never above 3", (7680, 4320), (288, 162), 360),
+            (
+                "a large monitor of middling density is in quarter steps",
+                (5120, 2160),
+                (925, 390),
+                150,
+            ),
+            (
+                "a large monitor of middling density is in quarter steps",
+                (5120, 2880),
+                (597, 336),
+                240,
+            ),
+        ] {
+            assert_eq!(default_scale_120(pixels, mm), scale, "{what}: {pixels:?} {mm:?}");
+        }
     }
 
     #[test]

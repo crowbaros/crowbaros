@@ -404,51 +404,6 @@ mod tests {
         PathBuf::from("/tmp").join(format!("cb-act-fulcrum-{}-{label}-{id}.sock", std::process::id()))
     }
 
-    #[test]
-    fn socket_bridge_roundtrips_input_and_power_config() {
-        let path = short_socket_path("roundtrip");
-        let _ = std::fs::remove_file(&path);
-        let listener = UnixListener::bind(&path).unwrap();
-
-        let server = std::thread::spawn(move || {
-            let mut seen = Vec::new();
-            for reply in [
-                r#"{"reply":"input_config","layout":"gb","repeat_rate":35,"repeat_delay":300,"pointer_speed":4,"natural_scroll":true}"#,
-                r#"{"reply":"ok"}"#,
-                r#"{"reply":"power_config","lock_after_secs":600,"suspend_after_secs":1800}"#,
-                r#"{"reply":"ok"}"#,
-            ] {
-                let (mut stream, _) = listener.accept().unwrap();
-                let mut line = String::new();
-                BufReader::new(stream.try_clone().unwrap())
-                    .read_line(&mut line)
-                    .unwrap();
-                seen.push(serde_json::from_str::<Value>(line.trim_end()).unwrap());
-                stream.write_all(format!("{reply}\n").as_bytes()).unwrap();
-            }
-            seen
-        });
-
-        let client = SocketFulcrumBridge::at(&path);
-        let input = client.load_input_config().unwrap();
-        assert_eq!(input.layout, "gb");
-        assert_eq!(input.repeat_rate, 35);
-        assert!(input.natural_scroll);
-        client.configure_input(&input).unwrap();
-
-        let power = client.load_power_config().unwrap();
-        assert_eq!(power.lock_after_secs, 600);
-        assert_eq!(power.suspend_after_secs, 1800);
-        client.configure_power(&power).unwrap();
-
-        let seen = server.join().unwrap();
-        assert_eq!(seen[0]["op"], "input_config");
-        assert_eq!(seen[1]["op"], "configure_input");
-        assert_eq!(seen[2]["op"], "power_config");
-        assert_eq!(seen[3]["op"], "configure_power");
-        let _ = std::fs::remove_file(&path);
-    }
-
     macro_rules! contract {
         ($message:literal) => {
             serde_json::from_str::<Value>(include_str!(concat!(

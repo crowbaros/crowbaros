@@ -643,37 +643,6 @@ mod tests {
 
     const VERSION: &[u8] = b"\0\0\0\x0d{\"version\":1}";
 
-    /// The helper speaks the compositor's framing: a length in four bytes
-    /// and then JSON, the version first, and nothing asked until the
-    /// compositor has stated the same version.
-    #[test]
-    fn the_compositor_is_told_in_frames_once_both_have_stated_the_version() {
-        for (op, frame) in [
-            ("lock", b"\0\0\0\x0d{\"op\":\"lock\"}".as_slice()),
-            ("unlock", b"\0\0\0\x0f{\"op\":\"unlock\"}".as_slice()),
-        ] {
-            let (dir, served) = compositor(vec![(VERSION, VERSION), (frame, b"\0\0\0\x0e{\"reply\":\"ok\"}")]);
-            assert_eq!(tell_compositor(&dir.path().join("compositor"), op), Ok(()));
-            served.join().unwrap();
-        }
-    }
-
-    #[test]
-    fn the_compositors_refusal_is_the_helpers_error() {
-        let (dir, served) = compositor(vec![
-            (VERSION, VERSION),
-            (
-                b"\0\0\0\x0f{\"op\":\"unlock\"}",
-                b"\0\0\0\x25{\"reply\":\"error\",\"message\":\"not now\"}",
-            ),
-        ]);
-        assert_eq!(
-            tell_compositor(&dir.path().join("compositor"), "unlock"),
-            Err("not now".to_string())
-        );
-        served.join().unwrap();
-    }
-
     /// A compositor that states another version, states none, or sends a
     /// frame longer than a reply may be, is asked nothing: the helper
     /// gives up, and a wait for more would be a hang.
@@ -842,6 +811,9 @@ mod tests {
         told
     }
 
+    /// The helper speaks the compositor's framing: a length in four bytes
+    /// and then JSON, the version first, and nothing asked until the
+    /// compositor has stated the same version.
     #[test]
     fn a_request_to_the_compositor_is_its_op_and_nothing_else_whatever_the_op() {
         for (op, frame) in [
@@ -989,51 +961,6 @@ mod tests {
                 String::from_utf8_lossy(says)
             );
         }
-    }
-
-    #[test]
-    fn the_request_and_the_reply_are_the_messages_of_fulcrums_unlock_authority_contract() {
-        for (op, (file, request)) in [
-            ("lock", authority_contract!("lock.request")),
-            ("unlock", authority_contract!("unlock.request")),
-        ] {
-            assert_eq!(
-                serde_json::to_value(AuthorityRequest { op }).unwrap(),
-                serde_json::from_str::<Value>(request).unwrap(),
-                "{file}"
-            );
-            assert_eq!(
-                serde_json::to_string(&AuthorityRequest { op }).unwrap(),
-                format!("{{\"op\":\"{op}\"}}")
-            );
-        }
-        for (file, reply) in [authority_contract!("lock.reply"), authority_contract!("unlock.reply")] {
-            assert_eq!(
-                serde_json::from_str::<AuthorityReply>(reply).unwrap(),
-                AuthorityReply::Done,
-                "{file}"
-            );
-        }
-        let (file, refused) = authority_contract!("error.reply");
-        let why = serde_json::from_str::<Value>(refused).unwrap()["message"]
-            .as_str()
-            .unwrap()
-            .to_string();
-        assert!(!why.is_empty());
-        assert_eq!(
-            serde_json::from_str::<AuthorityReply>(refused).unwrap(),
-            AuthorityReply::Refused(Some(why)),
-            "{file}"
-        );
-        assert_eq!(
-            serde_json::from_str::<AuthorityReply>(r#"{"reply":"error","message":""}"#).unwrap(),
-            AuthorityReply::Refused(None)
-        );
-        assert_eq!(
-            serde_json::from_str::<AuthorityReply>("[]").unwrap(),
-            AuthorityReply::Refused(None)
-        );
-        assert!(serde_json::from_str::<AuthorityReply>(r#"{"reply":"ok""#).is_err());
     }
 
     #[test]

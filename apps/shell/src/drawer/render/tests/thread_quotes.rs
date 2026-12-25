@@ -601,6 +601,7 @@ fn a_thread_quote_header_needs_its_words_on_the_next_line() {
     assert_eq!(kinds(&format!("{HEADER}\n```sh\nls\n```")), ["thread", "code"]);
     assert_eq!(kinds(HEADER), ["text"]);
     assert_eq!(kinds(&format!("{HEADER}\n\nLater\n\n> unrelated")), ["text", "quote"]);
+    assert!(!kinds(&format!("{HEADER}\n```a`b\nnot code")).contains(&"thread"));
 }
 
 #[test]
@@ -816,17 +817,6 @@ fn a_message_carrying_two_quotes_adds_no_join_for_their_added_text(cx: &mut Test
     assert_eq!(quote.extracted.plain, "second");
     assert_eq!(place.before, "first\n\nNote 1\n\n");
     assert_eq!(place.after, "\n\nNote 2");
-}
-
-#[test]
-fn a_thread_quote_header_and_a_fence_follow_one_rule() {
-    use crate::drawer::render::{BubbleBlock, parse_bubble_blocks};
-
-    let blocks = parse_bubble_blocks(&format!("{HEADER}\n```a`b\nnot code"));
-    assert!(
-        blocks.iter().all(|block| !matches!(block, BubbleBlock::Thread(_))),
-        "{blocks:?}"
-    );
 }
 
 #[gpui::test]

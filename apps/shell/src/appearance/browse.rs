@@ -6,7 +6,7 @@ use self::preview::{Live, Pending};
 use crate::{launcher_client::switcher::PictureKey, model::Model};
 use crowbar_actions::appearance::catalog_fingerprint;
 use crowbar_protocol::launcher::{ThemeGuide, ThemeHint};
-use crowbar_theme::{ActiveTheme, Theme, wallpaper::Info};
+use crowbar_theme::{ActiveTheme, Appearance, Theme, wallpaper::Info};
 use gpui::{App, Entity, Task};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -15,6 +15,8 @@ pub(crate) enum Filter {
     Favorites,
     Recent,
 }
+
+pub(crate) const TONES: [Option<Appearance>; 3] = [None, Some(Appearance::Dark), Some(Appearance::Light)];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Choice {
@@ -38,6 +40,7 @@ pub(crate) struct Browser {
     last_move: Option<std::time::Instant>,
     pub loading: Option<Task<()>>,
     pub busy: bool,
+    pub saving: bool,
     session: std::rc::Rc<()>,
     pub message: Option<String>,
     pub warning: Option<(u64, String)>,
@@ -50,6 +53,7 @@ pub(crate) struct Browser {
     pub saved_picture: Option<String>,
     pub pin: Option<Info>,
     pub filter: Filter,
+    pub tone: Option<Appearance>,
     pub query: String,
     pub cursor: Option<Choice>,
     pub wallpapers: bool,
@@ -116,6 +120,7 @@ impl Browser {
             last_move: None,
             loading: None,
             busy: false,
+            saving: false,
             session: std::rc::Rc::default(),
             message: None,
             warning: None,
@@ -128,6 +133,7 @@ impl Browser {
             pin,
             themes,
             filter: Filter::All,
+            tone: None,
             query: String::new(),
             cursor,
             wallpapers,
@@ -139,11 +145,16 @@ impl Browser {
         if self.revision != guide.revision {
             return false;
         }
+        self.adopt(&guide.choices);
+        self.hints.iter().all(Option::is_some)
+    }
+
+    fn adopt(&mut self, choices: &[ThemeHint]) {
         self.hints = self
             .themes
             .iter()
             .map(|theme| {
-                let hint = guide.choices.iter().find(|entry| entry.id == theme.id)?;
+                let hint = choices.iter().find(|entry| entry.id == theme.id)?;
                 if catalog_fingerprint(theme).ok()? != hint.design
                     || hint
                         .background
@@ -155,11 +166,16 @@ impl Browser {
                 Some(hint.clone())
             })
             .collect();
-        self.hints.iter().all(Option::is_some)
     }
 
     pub(crate) fn hint(&self, index: usize) -> Option<&ThemeHint> {
         self.hints.get(index)?.as_ref()
+    }
+
+    pub(crate) fn favorite(&self, index: usize) -> Option<bool> {
+        self.hint(index)
+            .filter(|_| self.loading.is_none())
+            .and_then(|hint| hint.favorite)
     }
 
     pub(crate) fn mark(&mut self, id: &str, favorite: bool) {
@@ -168,8 +184,12 @@ impl Browser {
         }
     }
 
-    pub(crate) fn results(&self) -> Vec<usize> {
+    fn found(&self, theme: &Theme) -> bool {
         let search = self.query.trim().to_lowercase();
+        search.is_empty() || theme.name.to_lowercase().contains(&search) || theme.id.contains(&search)
+    }
+
+    pub(crate) fn results(&self) -> Vec<usize> {
         let mut results = self
             .themes
             .iter()
@@ -181,9 +201,7 @@ impl Browser {
                     Filter::Favorites => hint.is_some_and(|h| h.favorite == Some(true)),
                     Filter::Recent => hint.is_some_and(|h| h.recent_rank.is_some()),
                 };
-                (include
-                    && (search.is_empty() || theme.name.to_lowercase().contains(&search) || theme.id.contains(&search)))
-                .then_some(i)
+                (include && self.tone.is_none_or(|tone| tone == theme.appearance) && self.found(theme)).then_some(i)
             })
             .collect::<Vec<_>>();
         if self.filter == Filter::Recent {
@@ -192,20 +210,55 @@ impl Browser {
         results
     }
 
-    pub(crate) fn filter(&mut self, filter: Filter, query: String) {
-        self.filter = filter;
-        self.query = query;
+    pub(crate) fn hides_matches(&self) -> bool {
+        !self.query.trim().is_empty() && self.results().is_empty() && self.themes.iter().any(|theme| self.found(theme))
+    }
+
+    pub(crate) fn scope(&self) -> String {
+        let tone = match self.tone {
+            None => "",
+            Some(Appearance::Dark) => "dark ",
+            Some(Appearance::Light) => "light ",
+        };
+        match self.filter {
+            Filter::All => format!("{tone}themes"),
+            Filter::Favorites => format!("{tone}favorites"),
+            Filter::Recent => format!("recent {tone}themes"),
+        }
+    }
+
+    pub(crate) fn scope_label(&self) -> Option<String> {
+        Some(match (self.filter, self.tone) {
+            (Filter::All, None) => return None,
+            (Filter::All, Some(tone)) => tone.label().into(),
+            (Filter::Favorites, None) => "Favorites".into(),
+            (Filter::Favorites, Some(tone)) => format!("{} favorites", tone.label()),
+            (Filter::Recent, None) => "Recent".into(),
+            (Filter::Recent, Some(tone)) => format!("Recent {}", tone.as_str()),
+        })
+    }
+
+    pub(crate) fn loading_marks(&self) -> bool {
+        let known = !self.hints.is_empty() && self.hints.iter().all(Option::is_some);
+        self.filter != Filter::All && self.loading.is_some() && !known
+    }
+
+    pub(crate) fn cursor_listed(&self) -> bool {
+        self.index().is_some_and(|index| self.results().contains(&index))
+    }
+
+    pub(crate) fn narrow(&mut self) {
         self.wallpapers = false;
         self.reselect();
     }
 
     pub(crate) fn reselect(&mut self) {
         let results = self.results();
-        self.cursor = self
-            .live
-            .as_ref()
-            .map(|live| live.choice.clone())
-            .filter(|c| results.contains(&c.index))
+        let loading = self.pending.as_ref().map(|pending| &pending.choice);
+        self.cursor = loading
+            .or(self.live.as_ref().map(|live| &live.choice))
+            .filter(|choice| results.contains(&choice.index))
+            .cloned()
             .or_else(|| self.active.filter(|i| results.contains(i)).map(Choice::theme))
             .or_else(|| results.first().copied().map(Choice::theme));
     }
