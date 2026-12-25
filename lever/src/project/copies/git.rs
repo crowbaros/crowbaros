@@ -1,30 +1,41 @@
 mod objects;
 mod source;
+mod start;
 
 use super::{
-    CopyExclusion, CopyStart, File, Path, Progress, ProjectError, Result, failure, files, invalid, stage::pinned,
+    Committed, CopyExclusion, CopySource, CopyStart, File, Path, PathBuf, Progress, ProjectError, Result,
+    excluded_name, failure, files, invalid, seen, settings, stage::pinned,
 };
-use crowbar_protocol::lever::CopyGit;
+use crowbar_protocol::lever::{ComparedCommit, CopyGit};
 use git2::{
-    Index, IndexEntry, IndexEntryExtendedFlag, IndexTime, ObjectType, Odb, Oid, Repository, RepositoryInitOptions,
-    Signature,
+    ErrorClass, ErrorCode, Index, IndexEntry, IndexEntryExtendedFlag, IndexTime, ObjectType, Odb, Oid, Repository,
+    RepositoryInitOptions, Signature,
 };
 use objects::Objects;
 use source::GitSource;
 pub(super) use source::verify_branch;
 pub(in crate::project) use source::{info_exclude, starts};
+use std::collections::BTreeSet;
 use std::ffi::OsStr;
-use std::io::Write;
+use std::fs::Metadata;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
 
 const NO_SPACE_LEFT: &str = "No space left on device";
-const MAX_BLOB: usize = 64 * 1024 * 1024;
+pub(super) const MAX_BLOB: usize = 64 * 1024 * 1024;
 const MAX_METADATA: usize = 8 * 1024 * 1024;
+const MAX_TREES: u64 = 32 * 1024 * 1024;
+const EMPTY_BLOB: &str = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391";
 
 impl From<git2::Error> for ProjectError {
     fn from(error: git2::Error) -> Self {
         if error.message().ends_with(NO_SPACE_LEFT) {
             return std::io::Error::from(std::io::ErrorKind::StorageFull).into();
+        }
+        if (error.code(), error.class()) == (ErrorCode::NotFound, ErrorClass::Odb) {
+            return failure(
+                "This repository does not have every file of that Git revision. Fetch them or choose another one.",
+            );
         }
         failure("Could not prepare that Git revision. Check the local commit, index and available space.")
     }
@@ -44,6 +55,34 @@ fn entry(path: &Path, id: Oid, mode: u32) -> IndexEntry {
         flags: 0,
         flags_extended: 0,
         path: path.as_os_str().as_bytes().to_vec(),
+    }
+}
+
+pub(super) struct Indexed {
+    id: Oid,
+    stamp: Option<(IndexTime, IndexTime, u32, u32)>,
+}
+
+impl Indexed {
+    fn new(item: &IndexEntry, written: Option<(i64, i64)>) -> Self {
+        let time = (i64::from(item.mtime.seconds()), i64::from(item.mtime.nanoseconds()));
+        let sized = item.file_size != 0 || item.id.to_string() == EMPTY_BLOB;
+        let settled = sized && written.is_some_and(|written| time < written);
+        Self {
+            id: item.id,
+            stamp: settled.then_some((item.mtime, item.ctime, item.file_size, item.ino)),
+        }
+    }
+
+    pub(super) fn unedited(&self, meta: &Metadata) -> Option<Oid> {
+        let time = |seconds: i64, nanoseconds: i64| IndexTime::new(seconds as i32, nanoseconds as u32);
+        let now = (
+            time(meta.mtime(), meta.mtime_nsec()),
+            time(meta.ctime(), meta.ctime_nsec()),
+            meta.len() as u32,
+            meta.ino() as u32,
+        );
+        (self.stamp == Some(now)).then_some(self.id)
     }
 }
 
@@ -68,9 +107,28 @@ struct Snapshot<'a> {
     to: Odb<'a>,
     index: Index,
     remaining_metadata: u64,
+    is_start: bool,
+    crlf: BTreeSet<Oid>,
 }
 
-impl Snapshot<'_> {
+struct Based {
+    id: Oid,
+    shallow: bool,
+}
+
+impl<'a> Snapshot<'a> {
+    fn new(source: &'a Objects, dest: &'a Repository, index: Index, is_start: bool) -> Result<Self> {
+        Ok(Self {
+            source,
+            from: source.repository.odb()?,
+            to: dest.odb()?,
+            index,
+            remaining_metadata: MAX_TREES,
+            is_start,
+            crlf: BTreeSet::new(),
+        })
+    }
+
     fn metadata(&mut self, id: Oid, kind: ObjectType) -> Result<()> {
         let bytes = check_object(&self.from, id, kind)?;
         self.remaining_metadata = self
@@ -87,17 +145,17 @@ impl Snapshot<'_> {
         id: Oid,
         mode: u32,
         output: Option<&File>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         match mode {
             0o100644 | 0o100755 => {}
             0o120000 => {
                 progress.skip(path, CopyExclusion::Link);
-                return Ok(());
+                return Ok(false);
             }
             0o160000 => {
                 progress.submodules.insert(path.to_owned());
                 progress.skip(path, CopyExclusion::Submodule);
-                return Ok(());
+                return Ok(false);
             }
             _ => return Err(failure("Unsupported Git file type. Check the source before copying.")),
         }
@@ -109,21 +167,25 @@ impl Snapshot<'_> {
             if object.len() as u64 != size || self.to.write(ObjectType::Blob, object.data())? != id {
                 return Err(failure("A Git file changed during the copy."));
             }
+            if progress.task.is_some() && start::has_crlf(object.data()) {
+                self.crlf.insert(id);
+            }
             if let Some(dir) = output {
-                progress.charge(size)?;
-                let name = path.file_name().ok_or_else(bad_name)?;
-                let mut dest = files::new_file(dir, name, mode == 0o100755)?;
-                dest.write_all(object.data())?;
-                dest.sync_data()?;
-                progress.bytes += size;
-                progress.files += 1;
+                files::write_file(progress, path, dir, mode == 0o100755, (id, object.data()))?;
             }
         }
         self.index.add(&entry(path, id, mode))?;
-        Ok(())
+        Ok(true)
     }
 
-    fn tree(&mut self, progress: &mut Progress<'_>, id: Oid, relative: &Path, output: Option<&File>) -> Result<()> {
+    fn tree(
+        &mut self,
+        progress: &mut Progress<'_>,
+        id: Oid,
+        relative: &Path,
+        output: Option<&File>,
+        sensitive: bool,
+    ) -> Result<()> {
         let _file = self.source.pin(id)?;
         self.metadata(id, ObjectType::Tree)?;
         let tree = self.source.repository.find_tree(id)?;
@@ -135,49 +197,62 @@ impl Snapshot<'_> {
             let name = OsStr::from_bytes(name);
             let path = relative.join(name);
             progress.visit(&path)?;
-            if progress.excluded(&path) {
+            if let Some(why) = progress.left_out(&path) {
+                progress.skip(&path, why);
                 continue;
             }
-            if item.filemode_raw() == 0o040000 {
+            let sensitive = sensitive || excluded_name(&path) == Some(CopyExclusion::Sensitive);
+            if item.kind() == Some(ObjectType::Tree) {
                 let dir = output.map(|dir| files::new_folder(dir, name)).transpose()?;
-                self.tree(progress, item.id(), &path, dir.as_ref())?;
-                if let Some(dir) = dir {
-                    dir.sync_all()?;
-                }
+                self.tree(progress, item.id(), &path, dir.as_ref(), sensitive)?;
             } else {
-                self.file(progress, &path, item.id(), item.filemode_raw() as u32, output)?;
+                let mode = item.filemode_raw() as u32;
+                let output = output.filter(|_| !progress.is_setting(&path));
+                if self.file(progress, &path, item.id(), mode, output)? && self.is_start && sensitive {
+                    let executable = mode == 0o100755;
+                    let id = item.id();
+                    progress.committed.insert(path, Committed { id, executable });
+                }
             }
         }
         Ok(())
     }
 
-    fn base(&mut self, progress: &mut Progress<'_>, dest: &Repository, id: Oid, output: Option<&File>) -> Result<Oid> {
+    fn base(
+        &mut self,
+        progress: &mut Progress<'_>,
+        dest: &Repository,
+        id: Oid,
+        output: Option<&File>,
+    ) -> Result<Based> {
         let _file = self.source.pin(id)?;
         self.metadata(id, ObjectType::Commit)?;
         let commit = self.source.repository.find_commit(id)?;
-        self.tree(progress, commit.tree_id(), Path::new(""), output)?;
+        self.tree(progress, commit.tree_id(), Path::new(""), output, false)?;
         let tree = self.index.write_tree_to(dest)?;
         if tree == commit.tree_id() {
             let object = self.from.read(id)?;
             if self.to.write(ObjectType::Commit, object.data())? != id {
                 return Err(failure("The Git commit did not match the selected revision."));
             }
-            if commit.parent_count() > 0 {
-                let mut shallow = std::fs::File::create_new(dest.path().join("shallow"))?;
-                writeln!(shallow, "{id}")?;
-                shallow.sync_data()?;
-            }
-            Ok(id)
+            Ok(Based {
+                id,
+                shallow: commit.parent_count() > 0,
+            })
         } else {
             let author = Signature::new("Lever", "lever@example.org", &commit.time())?;
             let message = format!("Project copy of {id} with exclusions");
-            Ok(dest.commit(None, &author, &author, &message, &dest.find_tree(tree)?, &[])?)
+            Ok(Based {
+                id: dest.commit(None, &author, &author, &message, &dest.find_tree(tree)?, &[])?,
+                shallow: false,
+            })
         }
     }
 
-    fn staged(&mut self, progress: &mut Progress<'_>, index: &Index) -> Result<()> {
+    fn staged(&mut self, progress: &mut Progress<'_>, index: &Index, written: Option<(i64, i64)>) -> Result<()> {
         self.index.clear()?;
         progress.submodules.clear();
+        let committed = std::mem::take(&mut progress.committed);
         for item in index.iter() {
             let flags = IndexEntryExtendedFlag::from_bits_retain(item.flags_extended);
             if flags.is_skip_worktree() || flags.is_intent_to_add() {
@@ -194,17 +269,106 @@ impl Snapshot<'_> {
             }
             let path = Path::new(OsStr::from_bytes(&item.path));
             progress.visit(path)?;
-            let mut prefix = std::path::PathBuf::new();
-            if !path.components().any(|part| {
+            let mut prefix = PathBuf::new();
+            let mut sensitive = None;
+            if path.components().any(|part| {
                 prefix.push(part);
-                progress.excluded(&prefix)
+                if sensitive.is_none() && excluded_name(&prefix) == Some(CopyExclusion::Sensitive) {
+                    sensitive = Some(prefix.clone());
+                }
+                let why = progress.left_out(&prefix);
+                why.inspect(|why| progress.skip(&prefix, *why)).is_some()
             }) {
-                self.file(progress, path, item.id, item.mode, None)?;
-                progress.tracked.insert(path.to_owned());
+                continue;
             }
+            match (sensitive, committed.get(path)) {
+                (Some(_), Some(saved)) => {
+                    if saved.id != item.id {
+                        progress.skip(path, CopyExclusion::SensitiveEdit);
+                    }
+                    let (id, executable) = (saved.id, saved.executable);
+                    let mode = if executable { 0o100755 } else { 0o100644 };
+                    self.index.add(&entry(path, id, mode))?;
+                    progress.committed.insert(path.to_owned(), Committed { id, executable });
+                }
+                (Some(top), None) if matches!(item.mode, 0o100644 | 0o100755) => {
+                    let partly = files::below(&committed, &top, rustix::fs::FileType::Directory);
+                    progress.skip(if partly { path } else { &top }, CopyExclusion::Sensitive);
+                    continue;
+                }
+                _ => {
+                    self.file(progress, path, item.id, item.mode, None)?;
+                }
+            }
+            progress
+                .tracked
+                .insert(path.to_owned(), Some(Indexed::new(&item, written)));
         }
         Ok(())
     }
+}
+
+fn compared(
+    source: &CopySource,
+    objects: &Objects,
+    dest: (&File, &Repository),
+    id: &str,
+    progress: &mut Progress<'_>,
+) -> Result<Option<(ComparedCommit, Based)>> {
+    let Some(wanted) = &progress.request.compare_with else {
+        return Ok(None);
+    };
+    let (dest, repository) = dest;
+    let commit = source::oid(wanted)?;
+    let mut project = None;
+    if !objects.has_commit(commit)? && source.managed.is_some() {
+        let start = CopyStart::Revision(wanted.clone());
+        let path = Path::new(&source.project.path);
+        if let Ok(Some(git)) = GitSource::open(path, &start, &format!("lever/{id}"), progress) {
+            project = Some(Objects::open(&git, dest, "lever-project", progress)?);
+        }
+    }
+    let from = project.as_ref().unwrap_or(objects);
+    if !from.has_commit(commit)? {
+        let project = if source.managed.is_some() {
+            " or its project"
+        } else {
+            ""
+        };
+        return Err(invalid(&format!(
+            "Commit {} is not in {}{project}. Fetch it or leave out compare_with.",
+            &wanted[..12],
+            source.read().path
+        )));
+    }
+    let left_out = std::mem::take(&mut progress.excluded);
+    let submodules = std::mem::take(&mut progress.submodules);
+    let visited = (
+        std::mem::take(&mut progress.entries),
+        std::mem::take(&mut progress.path_bytes),
+    );
+    let based = Snapshot::new(from, repository, Index::new()?, false)?.base(progress, repository, commit, None)?;
+    progress.excluded = left_out;
+    progress.submodules = submodules;
+    (progress.entries, progress.path_bytes) = visited;
+    repository.reference("refs/lever-base", based.id, false, "commit to compare with")?;
+    if let Some(project) = project {
+        project.close()?;
+    }
+    let compared = ComparedCommit {
+        source_revision: commit.to_string(),
+        revision: based.id.to_string(),
+    };
+    Ok(Some((compared, based)))
+}
+
+fn write_shallow(repository: &Repository, commits: &[Option<&Based>]) -> Result<()> {
+    let ids: BTreeSet<_> = commits.iter().flatten().filter(|c| c.shallow).map(|c| c.id).collect();
+    if !ids.is_empty() {
+        let lines: String = ids.iter().map(|id| format!("{id}\n")).collect();
+        std::fs::write(repository.path().join("shallow"), lines)?;
+    }
+    Ok(())
 }
 
 fn bad_name() -> ProjectError {
@@ -213,15 +377,17 @@ fn bad_name() -> ProjectError {
 
 pub(super) fn prepare(
     root: &File,
-    path: &Path,
+    source: &CopySource,
+    settings: &[&'static Path],
     dest: &File,
     id: &str,
     progress: &mut Progress<'_>,
 ) -> Result<Option<CopyGit>> {
     let request = progress.request;
+    let path = Path::new(&source.read().path);
     let branch = request.branch.clone().unwrap_or_else(|| format!("lever/{id}"));
-    let Some(source) = GitSource::open(path, &request.start, &branch)? else {
-        if request.branch.is_some() || request.start != CopyStart::Current {
+    let Some(git) = GitSource::open(path, &request.start, &branch, progress)? else {
+        if request.branch.is_some() || request.compare_with.is_some() || request.start != CopyStart::Current {
             return Err(invalid(
                 "Git choices require a repository root. Choose current work for an ordinary folder.",
             ));
@@ -238,36 +404,45 @@ pub(super) fn prepare(
         .mkdir(false)
         .mkpath(false);
     let repository = Repository::init_opts(pinned(dest), &options)?;
-    let objects = Objects::open(&source, dest, progress)?;
-    let mut snapshot = Snapshot {
-        source: &objects,
-        from: objects.repository.odb()?,
-        to: repository.odb()?,
-        index: repository.index()?,
-        remaining_metadata: 32 * 1024 * 1024,
-    };
+    if progress.task.is_some() {
+        start::keep_rules(&repository, &git)?;
+    }
+    let objects = Objects::open(&git, dest, "lever-source", progress)?;
+    let mut snapshot = Snapshot::new(&objects, &repository, repository.index()?, true)?;
     let current = request.start == CopyStart::Current;
-    let base = if let Some(revision) = source.revision {
+    let base = if let Some(revision) = git.revision {
         let base = snapshot.base(progress, &repository, revision, (!current).then_some(dest))?;
-        repository.reference(&reference, base, false, "project copy")?;
-        Some(base.to_string())
+        repository.reference(&reference, base.id, false, "project copy")?;
+        Some(base)
     } else {
         None
     };
+    let mut index = None;
     if current {
-        if let Some(index) = source.index(progress)? {
-            snapshot.staged(progress, &index)?;
+        index = git.index(progress)?;
+        if let Some(index) = &index {
+            snapshot.staged(progress, index, git.written())?;
         }
-        files::copy_current(root, dest, progress)?;
+        files::copy_current(root, dest, Some(&snapshot.to), settings, progress)?;
+    } else {
+        settings::copy(settings, root, dest, progress)?;
     }
     snapshot.index.write()?;
+    let compared = compared(source, &objects, (dest, &repository), id, progress)?;
+    if progress.task.is_some() {
+        let tip = base.as_ref().map(|base| base.id);
+        start::save(&repository, &snapshot.index, &snapshot.crlf, tip, progress)?;
+    }
+    write_shallow(&repository, &[base.as_ref(), compared.as_ref().map(|(_, based)| based)])?;
     drop(snapshot);
     objects.close()?;
-    source.recheck(path, &request.start, &branch)?;
+    git.recheck(path, &branch, index.as_ref(), progress)?;
+    seen::confirm(root, progress)?;
     Ok(Some(CopyGit {
         branch,
-        source_branch: source.branch,
-        source_revision: source.revision.map(|oid| oid.to_string()),
-        base_revision: base,
+        source_branch: git.branch,
+        source_revision: git.revision.map(|oid| oid.to_string()),
+        base_revision: base.map(|base| base.id.to_string()),
+        compared: compared.map(|(commit, _)| commit),
     }))
 }

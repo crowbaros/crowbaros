@@ -108,6 +108,8 @@ pub(super) fn copy_detail(copy: &ProjectCopy) -> String {
             CopyExclusion::Link => "links",
             CopyExclusion::Special => "special files",
             CopyExclusion::Submodule => "submodules",
+            CopyExclusion::SensitiveEdit => "edits to committed files with sensitive names",
+            CopyExclusion::Uncompared => "files too large to compare",
         };
         lines.push(format!("Excluded    {} ({reason})", excluded.count));
     }

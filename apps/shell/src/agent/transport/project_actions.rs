@@ -447,6 +447,7 @@ pub(crate) mod tests {
             start: CopyStart::Current,
             branch: None,
             exclude: Vec::new(),
+            compare_with: None,
         };
         let making = std::thread::spawn({
             let (projects, control) = (projects.clone(), control.clone());

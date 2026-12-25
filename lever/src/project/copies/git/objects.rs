@@ -1,7 +1,7 @@
 use super::super::{MAX_BYTES, open_folder};
 use super::source::{GitSource, object_at};
 use super::{File, MAX_BLOB, Progress, Result, failure, pinned};
-use git2::{Odb, Oid, Repository};
+use git2::{ObjectType, Odb, Oid, Repository};
 use std::fs;
 use std::io;
 use std::os::unix::fs::symlink;
@@ -55,9 +55,9 @@ fn packs(source: &Path, view: &Path, progress: &Progress<'_>) -> Result<Vec<File
 }
 
 impl Objects {
-    pub(super) fn open(git: &GitSource, dest: &File, progress: &Progress<'_>) -> Result<Self> {
+    pub(super) fn open(git: &GitSource, dest: &File, name: &str, progress: &Progress<'_>) -> Result<Self> {
         let source = git.common.join("objects");
-        let view = pinned(dest).join(".git/lever-source");
+        let view = pinned(dest).join(".git").join(name);
         fs::create_dir(&view)?;
         let packs = packs(&source.join("pack"), &view.join("pack"), progress)?;
         let db = Odb::new()?;
@@ -85,6 +85,12 @@ impl Objects {
         let link = dir.join(leaf);
         symlink(pinned(&file), &link)?;
         Ok(Some(LooseObject { link, _file: file }))
+    }
+
+    pub(super) fn has_commit(&self, id: Oid) -> Result<bool> {
+        let _file = self.pin(id)?;
+        let found = self.repository.odb()?.read_header(id);
+        Ok(found.is_ok_and(|(_, kind)| kind == ObjectType::Commit))
     }
 
     pub(super) fn close(self) -> Result<()> {

@@ -2306,6 +2306,7 @@ mod tests {
                 start: crowbar_protocol::lever::CopyStart::Branch("main".into()),
                 branch: some("draft"),
                 exclude: vec!["notes".into()],
+                compare_with: None,
             }),
             ClientRequest::CheckWorkFolder(crowbar_protocol::lever::CheckWorkFolder {
                 project: "p-book".into(),

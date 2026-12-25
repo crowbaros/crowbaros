@@ -514,8 +514,8 @@ fn linked_git_worktrees_keep_unique_changes_and_excluded_objects_out_of_the_copy
     );
     git(&source, &["commit", "-m", "tracked exclusions"]);
     let revision = git(&source, &["rev-parse", "HEAD"]);
-    let objects = [".env", "target/cache", "private/.env", "private/draft", "link"]
-        .map(|name| git(&source, &["rev-parse", &format!("HEAD:{name}")]));
+    let objects =
+        ["private/.env", "private/draft", "link"].map(|name| git(&source, &["rev-parse", &format!("HEAD:{name}")]));
     fs::create_dir_all(source.join("vendor")).unwrap();
     fs::write(source.join("vendor/extra"), "from submodule").unwrap();
     fs::write(source.join("keep"), "manual edit").unwrap();
@@ -545,11 +545,14 @@ fn linked_git_worktrees_keep_unique_changes_and_excluded_objects_out_of_the_copy
             git(path, &["worktree", "list", "--porcelain"]).lines().next(),
             Some(format!("worktree {}", path.display()).as_str())
         );
-        for reason in ["sensitive", "generated", "requested", "link", "submodule"] {
+        for reason in ["requested", "link", "submodule"] {
             assert_eq!(excluded(&copy, reason), 1);
         }
         assert!(!copy["exclusions"].to_string().contains("private/"));
-        for name in [".env", "target", "private", "link", "vendor", "local", "note.bak"] {
+        for name in [".env", "target/cache"] {
+            assert_eq!(fs::read_to_string(path.join(name)).unwrap(), name);
+        }
+        for name in ["private", "link", "vendor", "local", "note.bak"] {
             assert!(path.join(name).symlink_metadata().is_err(), "{name}");
         }
         for object in objects.iter().chain([&staged, &revision, &original]) {
@@ -559,6 +562,7 @@ fn linked_git_worktrees_keep_unique_changes_and_excluded_objects_out_of_the_copy
         git(path, &["fsck", "--no-dangling"]);
         if start == "current" {
             assert_eq!(excluded(&copy, "ignored"), 2);
+            assert_eq!(excluded(&copy, "sensitive-edit"), 1);
             assert_eq!(fs::read(path.join("keep")).unwrap(), b"manual edit");
             assert_eq!(git(path, &["status", "--porcelain"]), "D  extra\n M keep");
         } else {
@@ -569,6 +573,59 @@ fn linked_git_worktrees_keep_unique_changes_and_excluded_objects_out_of_the_copy
     assert_eq!(git(&main, &["worktree", "list", "--porcelain"]), before);
     assert_eq!(git(&source, &["ls-files", "--stage"]), index);
     assert_eq!(fs::read(source.join(".env")).unwrap(), b"edited");
+}
+
+#[test]
+fn a_copy_takes_a_commit_to_compare_with_and_keeps_committed_files_whatever_their_names() {
+    let dir = TempDir::new();
+    let source = dir.0.join("Book");
+    let first = repo(&source);
+    for name in ["secrets/tests.rs", "build/run.sh", ".env"] {
+        fs::create_dir_all(source.join(name).parent().unwrap()).unwrap();
+        fs::write(source.join(name), "committed").unwrap();
+    }
+    git(&source, &["add", "-f", "."]);
+    git(&source, &["commit", "-m", "second"]);
+    let second = git(&source, &["rev-parse", "HEAD"]);
+    fs::write(source.join(".env"), "private").unwrap();
+    fs::write(source.join("secrets/mine"), "private").unwrap();
+    let lever = RunningLever::start(&dir.0, my_uid(), my_uid());
+    let mut peer = handshake(&lever.surface);
+    let project = open(&mut peer, &source);
+    let request = json!({"op":"create-project-copy","project":project,"key":"compare","compare_with":first});
+    let copy = create(&mut peer, &request);
+    let path = working(&copy);
+    assert_eq!(
+        copy["git"]["compared"],
+        json!({"source_revision":first,"revision":first})
+    );
+    assert_eq!(copy["git"]["base_revision"], second);
+    assert_eq!(git(path, &["rev-parse", "lever-base"]), first);
+    assert_eq!(
+        git(path, &["diff", "--name-only", "lever-base", "HEAD"]),
+        ".env\nbuild/run.sh\nsecrets/tests.rs"
+    );
+    assert_eq!(git(path, &["status", "--porcelain"]), "");
+    for name in ["secrets/tests.rs", "build/run.sh", ".env"] {
+        assert_eq!(fs::read(path.join(name)).unwrap(), b"committed", "{name}");
+    }
+    assert!(!path.join("secrets/mine").exists());
+    for (reason, name) in [("sensitive", "secrets/mine"), ("sensitive-edit", ".env")] {
+        let row = json!({"reason":reason,"count":1,"examples":[name]});
+        assert!(copy["exclusions"].as_array().unwrap().contains(&row), "{copy}");
+    }
+    assert_eq!(create(&mut peer, &request), copy);
+    for (key, id) in [
+        ("compare", second.as_str()),
+        ("short", &first[..10]),
+        ("missing", "0123456789012345678901234567890123456789"),
+    ] {
+        let mut other = request.clone();
+        other["key"] = json!(key);
+        other["compare_with"] = json!(id);
+        assert_eq!(ask_lever(&mut peer, other)["code"], "invalid-request", "{key}");
+    }
+    assert_eq!(listed(&mut peer, &project).len(), 1);
 }
 
 #[test]

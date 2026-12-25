@@ -193,6 +193,12 @@ pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
         names: &[&["AGENTS.md", "CLAUDE.md"]],
         within_repository: true,
     },
+    settings_files: &[
+        "opencode.json",
+        "opencode.jsonc",
+        ".opencode/opencode.json",
+        ".opencode/opencode.jsonc",
+    ],
     continuation_key: opencode_continuation_key,
     known_modes: OPENCODE_KNOWN_MODES,
     models_follow_cwd: true,

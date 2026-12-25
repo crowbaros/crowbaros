@@ -3,6 +3,7 @@ use crate::sys;
 use crowbar_protocol::lever::{DirectoryIdentity, same_folder};
 use rustix::fs::{Mode, OFlags, RenameFlags, mkdirat, openat, renameat_with};
 use rustix::io::Errno;
+use std::ffi::OsStr;
 use std::fs;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::MetadataExt;
@@ -26,8 +27,14 @@ fn private(directory: &File) -> Result<()> {
     Ok(())
 }
 
+const STAGING: &str = ".preparing-";
+
 fn staging_name(id: &str) -> String {
-    format!(".preparing-{id}")
+    format!("{STAGING}{id}")
+}
+
+pub(super) fn is_staging_name(name: &OsStr) -> bool {
+    name.as_encoded_bytes().starts_with(STAGING.as_bytes())
 }
 
 pub(super) struct Stage {

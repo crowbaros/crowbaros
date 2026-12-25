@@ -971,6 +971,7 @@ mod tests {
                 start: CopyStart::Current,
                 branch: None,
                 exclude: Vec::new(),
+                compare_with: None,
             }
         }
 

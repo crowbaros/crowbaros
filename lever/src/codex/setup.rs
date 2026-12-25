@@ -75,6 +75,7 @@ pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
         names: &[&["AGENTS.override.md", "AGENTS.md"]],
         within_repository: true,
     },
+    settings_files: &[".codex/config.toml"],
     skills_dir: |instance, home, _| Some(instance.codex_home(home).join("skills")),
     continuation_key: |instance, home| store_key(&instance.id, &instance.codex_home(home)),
     known_modes: &["read-only", "workspace-write", "unrestricted"],

@@ -10373,6 +10373,7 @@ fn a_long_copy_leaves_other_requests_free_and_can_be_cancelled() {
         start: CopyStart::Current,
         branch: None,
         exclude: Vec::new(),
+        compare_with: None,
     }));
     let look = CheckWorkFolder {
         project: "one".into(),
@@ -10425,6 +10426,7 @@ fn a_cancel_is_repeated_until_lever_takes_it_and_stops_once_the_copy_has_ended()
             start: CopyStart::Current,
             branch: None,
             exclude: Vec::new(),
+            compare_with: None,
         }));
     };
     let cancel = || {

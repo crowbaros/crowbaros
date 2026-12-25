@@ -15,6 +15,9 @@ pub struct CreateProjectCopy {
     pub branch: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub exclude: Vec<String>,
+    /// The full ID of a commit to compare the copy with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compare_with: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -60,6 +63,9 @@ pub struct ProjectCopy {
     pub project: String,
     pub key: String,
     pub source: CopyFolder,
+    /// The folder the work was given from, when that is not `source`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<CopyFolder>,
     pub working: CopyFolder,
     pub start: CopyStart,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -96,6 +102,17 @@ pub struct CopyGit {
     pub source_branch: Option<String>,
     pub source_revision: Option<String>,
     pub base_revision: Option<String>,
+    /// The commit to compare with, which `refs/lever-base` names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compared: Option<ComparedCommit>,
+}
+
+/// A commit the copy holds beside its own, to compare with.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ComparedCommit {
+    pub source_revision: String,
+    /// Its ID in the copy. It differs when the copy leaves some of its files out.
+    pub revision: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -116,6 +133,11 @@ pub enum CopyExclusion {
     Link,
     Special,
     Submodule,
+    /// An edit to a committed file with a sensitive name. The copy has the
+    /// file as it was committed.
+    SensitiveEdit,
+    /// A file the copy has and its `refs/lever-start` does not.
+    Uncompared,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -318,6 +340,10 @@ impl CopyExclusion {
             (Self::Special, _) => "special files",
             (Self::Submodule, 1) => "submodule",
             (Self::Submodule, _) => "submodules",
+            (Self::SensitiveEdit, 1) => "edit to a committed file with a sensitive name",
+            (Self::SensitiveEdit, _) => "edits to committed files with sensitive names",
+            (Self::Uncompared, 1) => "file too large to compare",
+            (Self::Uncompared, _) => "files too large to compare",
         }
     }
 }
@@ -469,6 +495,7 @@ mod tests {
             project: "p-book".into(),
             key: "draft".into(),
             source: folder("/work/book"),
+            from: None,
             working: folder("/copies/c-one"),
             start: CopyStart::Current,
             git: Some(CopyGit {
@@ -476,6 +503,7 @@ mod tests {
                 source_branch: None,
                 source_revision: None,
                 base_revision: None,
+                compared: None,
             }),
             created_at: 1,
             files: 1,

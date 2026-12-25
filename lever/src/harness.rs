@@ -1658,6 +1658,9 @@ pub struct HarnessKindSpec {
     pub also_reads_skills: &'static [&'static str],
     pub instructions: InstructionChannel,
     pub guidance_files: GuidanceFiles,
+    /// Files of a project, from the working folder, whose settings can limit
+    /// what this kind does there. It reads them by itself.
+    pub settings_files: &'static [&'static str],
     /// Resolves the continuation key identifying this instance's backing session store.
     pub continuation_key: ContinuationKeyResolver,
     /// Canonical Lever modes this harness kind is known to offer before live probing.
