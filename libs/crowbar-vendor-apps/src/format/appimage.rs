@@ -8,10 +8,12 @@
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufReader, Read};
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 
 use backhand::{FilesystemReader, InnerNode, Node, SquashfsFileReader};
 use crowbar_actions::apps::HICOLOR_PNG_SIZES;
+use crowbar_ipc::package_use::UseSearch;
 
 /// The largest icon taken from an AppImage.
 pub(crate) const MAX_ICON_BYTES: usize = 1 << 20;
@@ -125,6 +127,18 @@ impl AppImage {
             }
         }
         None
+    }
+
+    pub(crate) fn search(&self, search: &mut UseSearch<'_>) -> Result<(), String> {
+        for node in self.fs.files() {
+            match &node.inner {
+                InnerNode::File(file) => search.read("", self.fs.file(file).reader()),
+                InnerNode::Symlink(link) => search.read("", link.link.as_os_str().as_bytes()),
+                _ => Ok(()),
+            }
+            .map_err(|e| format!("{} in the AppImage: {e}", node.fullpath.display()))?;
+        }
+        Ok(())
     }
 
     /// The launcher entry at the image's top: its file name and its text.
@@ -314,14 +328,14 @@ pub(crate) fn recipe_icon(recipe: &Path, name: &str) -> Result<Icon, String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use backhand::compression::Compressor;
     use backhand::{FilesystemCompressor, FilesystemWriter, NodeHeader};
     use tempfile::TempDir;
 
     /// What goes in a test's AppImage: a file with its bytes, or a link.
-    enum Part<'a> {
+    pub(crate) enum Part<'a> {
         File(&'a str, &'a [u8]),
         Link(&'a str, &'a str),
     }
@@ -329,7 +343,7 @@ mod tests {
     /// A small AppImage built for a test: a stand-in for the runtime, 64
     /// bytes of ELF header that say where the squashfs starts, and a
     /// squashfs holding `parts`. Nothing in it runs.
-    fn appimage(parts: &[Part]) -> Vec<u8> {
+    pub(crate) fn appimage(parts: &[Part]) -> Vec<u8> {
         let mut writer = FilesystemWriter::default();
         writer.set_compressor(FilesystemCompressor::new(Compressor::Gzip, None).unwrap());
         let header = NodeHeader::new(0o755, 0, 0, 0);

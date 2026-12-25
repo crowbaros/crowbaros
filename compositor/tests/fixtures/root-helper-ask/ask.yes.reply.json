@@ -14,6 +14,11 @@
         "label": "Command",
         "value": "/usr/bin/xbps-install -y -- tree",
         "machine": true
+      },
+      {
+        "label": "Then",
+        "value": "/usr/bin/xbps-pkgdb -m manual -- tree",
+        "machine": true
       }
     ]
   }

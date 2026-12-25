@@ -905,6 +905,22 @@ that takes no other program's word for who is asking.
   refuses a request that carries one. It alone picks the snapshots that go, by
   a label no other act gives, and shows them in the ask. No act deletes a
   snapshot a caller names.
+
+  The same yes covers a clean-up of old kernels, unused packages and
+  downloads. The root helper alone decides what may go, from files root owns,
+  and shows it in the ask. XBPS knows nothing of CrowbarOS's own programs, so
+  the root helper looks for each package's programs and libraries by name in
+  `/usr/local`, `/etc` and `/opt`, and keeps a package it finds there. That keeps
+  too much on purpose: a name can be in a file by chance. A package that holds
+  anything found by its place and not by a name, such as firmware, a font, a
+  driver or a plugin, always stays, and so does every package of a kernel that
+  stays. What someone installs by name is marked as chosen, so it is never
+  unused. The apps in the person's
+  home are the caller's to read, so the caller names the packages they use. It
+  can only add to what stays. Because an app's new release may use other
+  packages, the clean-up waits for the caller to put the apps in place and say
+  so. Then the root helper looks again and removes no more than the ask showed.
+  Both sides tell a use the same way, by `crowbar_ipc::package_use`.
 - **Acting as root in a copy of the system is no act as root.** It needs no
   ask because it has no more authority than the person's account. The copy is
   a tree of files that account owns, and a command in it is user 0 only of a
@@ -3545,12 +3561,12 @@ the programs a crate starts is
   CrowbarOS drives from outside, keeping who may spell it (`spelled_by`)
   apart from who starts it (`started_by`). Entries with `spelled_by` are held
   wherever a string spells them as a whole word: `xbps-query`,
-  `xbps-install`, `xbps-remove`, and `/var/db/xbps` (`crowbar-actions` and
-  `base/helpers`); `curl`, `wpctl`, `pw-mon`, `fjord`, `mimetype`, `net.connman.iwd`, and `org.bluez`
+  `xbps-install`, `xbps-remove`, `xbps-pkgdb`, and `/var/db/xbps`
+  (`crowbar-actions` and `base/helpers`); `curl`, `wpctl`, `pw-mon`, `fjord`, `mimetype`, `net.connman.iwd`, and `org.bluez`
   (`crowbar-actions`); `fc-list` and `fc-scan` (`crowbar-theme`); `ffprobe` (`crowbar-actions`) and `ffmpeg`
   (`crowbar-actions` to read and trim, `base/recorder` to record); `/usr/bin/reboot`, `/usr/bin/poweroff`, and
   `/usr/bin/zzz` (`crowbar-ipc`, through `PowerAct::program`); `/usr/bin/sv`,
-  `visudo`, and `/usr/bin/gnome-keyring-daemon` (`base/helpers`); and `org.a11y.Bus`
+  `visudo`, `vkpurge`, and `/usr/bin/gnome-keyring-daemon` (`base/helpers`); and `org.a11y.Bus`
   (`crowbar-protocol`, in `crowbar_protocol::buses`).
 - **Every program a crate starts has an owner.** Every program a crate starts
   by a string or constant is listed with its starters in `started_by`:

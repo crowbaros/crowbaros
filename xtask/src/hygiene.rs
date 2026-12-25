@@ -215,6 +215,16 @@ const OUTSIDE_INTERFACE_OWNERS: &[OutsideInterface] = &[
     OutsideInterface {
         name: "xbps-remove",
         spelled_by: &["libs/crowbar-actions", "base/helpers"],
+        started_by: &["base/helpers"],
+    },
+    OutsideInterface {
+        name: "xbps-pkgdb",
+        spelled_by: &["libs/crowbar-actions", "base/helpers"],
+        started_by: &[],
+    },
+    OutsideInterface {
+        name: "vkpurge",
+        spelled_by: &["base/helpers"],
         started_by: &[],
     },
     OutsideInterface {

@@ -6,7 +6,7 @@ mod words;
 
 use crate::{diagnostic, text};
 use crowbar_actions::error::ActionError;
-use crowbar_actions::job::{JobKind, JobState, JobWatcher, Jobs, Step, StepName, StepState};
+use crowbar_actions::job::{Job, JobKind, JobState, JobWatcher, Jobs, Step, StepName, StepState};
 use crowbar_actions::power::{self, PowerAct};
 use crowbar_actions::root_helper;
 use crowbar_actions::snapshots::{self, SnapshotInventory};
@@ -23,8 +23,8 @@ use gpui::{
 };
 use std::time::Duration;
 use words::{
-    APPS_ALONE, SNAPSHOT_FIRST, capitalized, day_and_time, from_to, how_far, no_snapshot_words, not_looked_up,
-    not_updated_words, restart_words, result_words, shown_log, snapshot_words, step_words,
+    APPS_ALONE, SNAPSHOT_FIRST, capitalized, cleaned_up_words, day_and_time, from_to, how_far, no_snapshot_words,
+    not_looked_up, not_updated_words, restart_words, result_words, shown_log, snapshot_words, step_words,
 };
 
 const LOG_EVERY: Duration = Duration::from_millis(500);
@@ -849,6 +849,9 @@ impl Updates {
                 None,
             ));
         }
+        if let Some((title, what)) = result.cleaned.as_ref().and_then(cleaned_up_words) {
+            rows = rows.child(self.row("cleaned-up".into(), title, what, None));
+        }
         if let Some(row) = self.way_back("Something not right?", w, cx) {
             rows = rows.child(row);
         }
@@ -1008,6 +1011,7 @@ impl Updates {
     }
 
     fn interrupted(&mut self, w: &Window, cx: &mut Context<Self>) -> Div {
+        let was_cleaning_up = self.report.job.as_ref().is_some_and(Job::ended_cleaning_up);
         let again = self.update_button(w, cx);
         let restart = self.restart_card(ButtonVariant::Secondary, w, cx);
         let back = self.way_back("Something not right?", w, cx);
@@ -1018,7 +1022,11 @@ impl Updates {
             .child(text(
                 "update-interrupted",
                 Role::Alert,
-                "Some of it may be done. Update everything again to finish it.",
+                if was_cleaning_up {
+                    "What could be updated is updated. It stopped while it cleaned up, and the next update of the system cleans up the rest."
+                } else {
+                    "Some of it may be done. Update everything again to finish it."
+                },
             ))
             .child(self.actions().children(again))
             .children(restart)

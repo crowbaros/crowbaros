@@ -2,6 +2,7 @@ use super::super::acts::{PowerAct, ResolvedAct, SoftwareAct};
 use super::super::fulcrum::{AskOutcome, ask_fulcrum_on_socket};
 use super::super::plan::ResolvedPlan;
 use super::super::update::UpdatePlan;
+use super::clean_up::StandIn;
 use super::yolo::{Linked, Rig, UNTIL, UNTIL_OFF_RULE, UNTIL_RULE, accept_link, next_request};
 use super::{FakeBackend, TempSocket, wait_until};
 use crowbar_ipc::frames::FramedStream;
@@ -38,10 +39,7 @@ fn act_of(message: &Value) -> AskAct {
 }
 
 fn install_tree() -> ResolvedAct {
-    ResolvedAct::Software(SoftwareAct::Install {
-        packages: vec!["tree".into()],
-        sync: false,
-    })
+    ResolvedAct::Software(SoftwareAct::install(vec!["tree".into()], false))
 }
 
 fn with_id(mut message: Value, id: &Value) -> Value {
@@ -149,7 +147,16 @@ fn the_root_helper_words_each_act_as_fulcrums_ask_contract_writes_it() {
     ]
     .map(String::from)
     .to_vec());
-    let request = json!({"snapshot": true, "system": true, "apps": [{"name": "spotify", "packages": ["nss"]}]});
+    let system = StandIn::new();
+    for version in ["6.18.60_1", "6.18.69_1"] {
+        system.kernel(version);
+    }
+    system.unneeded("libmid", &["/usr/lib/libmid.so.1"]);
+    backend.system = Some(system);
+    let request = json!({
+        "snapshot": true, "system": true, "clean_up": {"keep": []},
+        "apps": [{"name": "spotify", "packages": ["nss"]}],
+    });
     assert_eq!(
         ResolvedPlan::Update(UpdatePlan::resolve(&request, &backend).unwrap()).ask_act(),
         act_of(&ask_contract!("ask.update.request"))

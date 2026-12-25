@@ -1,5 +1,6 @@
-use super::acts::{CoreAct, ResolvedAct, SoftwareAct};
+use super::acts::{CoreAct, ResolvedAct, SoftwareAct, XBPS_PKGDB};
 use super::plan::ResolvedPlan;
+use super::update::TakeTurn;
 use super::{Backend, Failure, result_value};
 use crate::sys;
 use crowbar_ipc::root_helper::{
@@ -13,7 +14,7 @@ use std::io::{self, Read};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::process::{Command, ExitStatus, Stdio};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 const MAX_STDERR_TAIL_BYTES: usize = 4096;
@@ -38,6 +39,10 @@ const XBPS_ON_HOLD: &str = "\nXBPS has an update and was on hold when this updat
 /// restarts, powers off, or sleeps partway through one, and no other act runs
 /// between two acts of a batch the person said yes to as one.
 static ACT_LOCK: Mutex<()> = Mutex::new(());
+
+pub(super) fn hold_acts() -> MutexGuard<'static, ()> {
+    ACT_LOCK.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// Incrementally decodes UTF-8 byte chunks without splitting multi-byte
 /// characters across arbitrary pipe read boundaries.
@@ -99,7 +104,8 @@ pub(super) struct StderrScanner {
 
 impl StderrScanner {
     fn is_error_line(line: &str) -> bool {
-        line.starts_with("ERROR:") || line.contains("failed to fetch")
+        let is_there = line.starts_with("ERROR: Package ") && line.ends_with(" already installed.");
+        !is_there && line.starts_with("ERROR:") || line.contains("failed to fetch")
     }
 
     pub(super) fn push(&mut self, text: &str) {
@@ -351,7 +357,7 @@ fn run_command(
     if xbps_waits_for_its_release(act, detail) {
         message.push_str(XBPS_ON_HOLD);
     }
-    if no_repository_has_xbps(act, args, status, detail) {
+    if no_repository_has_xbps(act, args, status, detail) || marks_what_is_installed(act, program) {
         return Ok(Ok(()));
     }
     if !status.success() {
@@ -369,6 +375,11 @@ fn no_repository_has_xbps(act: &ResolvedAct, args: &[String], status: ExitStatus
         && args.last().is_some_and(|package| package == "xbps")
         && status.code() == Some(XBPS_FOUND_NO_PACKAGE)
         && detail.contains("not found in repository pool")
+}
+
+fn marks_what_is_installed(act: &ResolvedAct, program: &str) -> bool {
+    matches!(act, ResolvedAct::Software(SoftwareAct::Install { .. }))
+        && Path::new(program).file_name() == Path::new(XBPS_PKGDB).file_name()
 }
 
 fn xbps_waits_for_its_release(act: &ResolvedAct, detail: &str) -> bool {
@@ -629,8 +640,9 @@ pub(super) fn run_approved_plan(
     caller_closed: &dyn Fn() -> bool,
     backend: &dyn Backend,
     emit: &mut dyn FnMut(RootReply),
+    take_turn: TakeTurn<'_>,
 ) -> (RootReply, String, String) {
-    let _running = ACT_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut running = Some(hold_acts());
     // Emit Running once ACT_LOCK is held so Lever retires the pending ask before execution.
     emit(RootReply::Running);
     // Re-check caller_closed after acquiring ACT_LOCK so an act stopped while waiting never runs.
@@ -653,7 +665,13 @@ pub(super) fn run_approved_plan(
     let emit_output: &mut dyn FnMut(OutputStream, &str) = &mut emit_output;
     match plan {
         ResolvedPlan::Update(plan) => {
-            let (reply, outcome) = plan.run(caller_closed, backend, emit);
+            let mut take_turn = |restart, packages| {
+                running = None;
+                let keep = take_turn(restart, packages)?;
+                running = Some(hold_acts());
+                Ok(keep)
+            };
+            let (reply, outcome) = plan.run(caller_closed, backend, emit, &mut take_turn);
             (reply, op, outcome)
         }
         ResolvedPlan::Files(act) => match backend.files().run(&act).and_then(|changed| result_value(&changed)) {

@@ -63,10 +63,7 @@ fn a_power_act_answers_with_its_word_and_its_commands_exit_code() {
 fn a_package_transaction_answers_with_its_word_its_packages_and_xbps_exit_code() {
     for (act, text) in [
         (
-            SoftwareAct::Install {
-                packages: vec!["ripgrep".into()],
-                sync: true,
-            },
+            SoftwareAct::install(vec!["ripgrep".into()], true),
             r#"{"action":"install","packages":["ripgrep"],"exit_code":0}"#,
         ),
         (

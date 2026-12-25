@@ -1,4 +1,5 @@
 mod auth;
+mod clean_up;
 mod commands;
 mod cores;
 mod files;
@@ -13,19 +14,22 @@ mod words;
 mod yolo;
 
 use super::acts::ResolvedAct;
+use super::clean_up::Leftovers;
 use super::files::Files;
 use super::fulcrum::{AskOutcome, ask_fulcrum_on_socket};
+use super::installed::Installed;
 use super::{AuditEvent, Backend};
 use crate::snapshots::Pruned;
 use crowbar_ipc::cgroup::{CgroupCaller, DEFAULT_LEVER_CGROUP_PATH, caller_from_proc_cgroup_under};
 use crowbar_ipc::frames::{self, FrameError, FramedStream};
 use crowbar_ipc::peer::PeerCred;
 use crowbar_ipc::root_helper::{
-    AskAct, CallerIdentity, FULCRUM_ASK_VERSION, FulcrumAskDecision, FulcrumAskReply, FulcrumAskRequest,
+    AskAct, CallerIdentity, CleanedUp, FULCRUM_ASK_VERSION, FulcrumAskDecision, FulcrumAskReply, FulcrumAskRequest,
     MAX_REPLY_FRAME, MAX_REQUEST_FRAME, OutputStream, PROTOCOL_VERSION, RestartReason, RootAct, RootErrorCode,
     RootReply, RootRequest, Snapshot, SnapshotInventory,
 };
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 use std::io;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
@@ -55,6 +59,8 @@ pub(super) struct FakeBackend {
     pub(super) answers_once_gone: bool,
     pub(super) needs_index: bool,
     pub(super) xbps_on_hold: bool,
+    pub(super) installed: Installed,
+    pub(super) installed_reads: AtomicUsize,
     pub(super) executed: Mutex<Vec<ResolvedAct>>,
     pub(super) fail_on_act: Option<usize>,
     /// How long each act takes to run.
@@ -81,6 +87,7 @@ pub(super) struct FakeBackend {
     pub(super) snapshot_fails: Option<(RootErrorCode, String)>,
     pub(super) made_for_updates: Mutex<Vec<(String, Vec<String>)>>,
     pub(super) restart: Vec<RestartReason>,
+    pub(super) system: Option<clean_up::StandIn>,
     /// A stand-in for `/etc` and the records of what was changed there.
     pub(super) files: Files,
 }
@@ -105,6 +112,8 @@ impl FakeBackend {
             answers_once_gone: false,
             needs_index: false,
             xbps_on_hold: false,
+            installed: Installed::default(),
+            installed_reads: AtomicUsize::new(0),
             executed: Mutex::new(Vec::new()),
             fail_on_act: None,
             act_takes: Duration::ZERO,
@@ -126,6 +135,7 @@ impl FakeBackend {
             snapshot_fails: None,
             made_for_updates: Mutex::new(Vec::new()),
             restart: Vec::new(),
+            system: None,
             files: Files::under("/nonexistent".as_ref()),
         }
     }
@@ -187,6 +197,11 @@ impl Backend for FakeBackend {
 
     fn xbps_on_hold(&self) -> bool {
         self.xbps_on_hold
+    }
+
+    fn installed(&self) -> Installed {
+        self.installed_reads.fetch_add(1, Ordering::Relaxed);
+        self.installed.clone()
     }
 
     fn service_exists(&self, name: &str) -> bool {
@@ -273,6 +288,18 @@ impl Backend for FakeBackend {
             removed: then_removes.to_vec(),
             problems: Vec::new(),
         })
+    }
+
+    fn leftovers(&self, keep: &BTreeSet<String>, asked: Option<&Leftovers>) -> Leftovers {
+        self.system
+            .as_ref()
+            .map_or_default(|system| system.clean_up().leftovers(keep, asked))
+    }
+
+    fn clear_leftovers(&self, goes: &Leftovers, on_output: &mut dyn FnMut(OutputStream, &str)) -> CleanedUp {
+        self.system
+            .as_ref()
+            .map_or_default(|system| system.clean_up().clear(goes, on_output))
     }
 
     fn restart_reasons(&self) -> Vec<RestartReason> {

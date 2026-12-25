@@ -15,6 +15,9 @@ use std::collections::BTreeSet;
 /// the acts Fulcrum draws in one.
 pub const MAX_UPDATE_APPS: usize = 28;
 
+/// Most packages a caller asks an update's clean-up to keep.
+pub const MAX_KEPT_PACKAGES: usize = 512;
+
 /// How many of an update's snapshots are kept, the newest.
 pub const UPDATE_SNAPSHOTS_KEPT: usize = 3;
 
@@ -73,6 +76,45 @@ pub struct UpdateRequest {
     pub system: bool,
     /// The apps that need Void packages, in the order they are installed.
     pub apps: Vec<AppPackages>,
+    /// Whether what the update leaves behind goes: old kernels, packages
+    /// nothing uses, and downloads. It runs only once every Void package was
+    /// updated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clean_up: Option<CleanUpRequest>,
+}
+
+/// What an update's clean-up may not remove. The root helper decides alone
+/// what is safe to remove, and a caller can only take away from that.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CleanUpRequest {
+    /// Packages that stay, such as those a vendor app uses.
+    pub keep: Vec<String>,
+}
+
+impl CleanUpRequest {
+    /// Refuses too many names, and one that is no package's.
+    pub fn check(&self) -> Result<(), String> {
+        if self.keep.len() > MAX_KEPT_PACKAGES {
+            return Err(format!(
+                "A clean-up keeps at most {MAX_KEPT_PACKAGES} packages by name."
+            ));
+        }
+        match self.keep.iter().find(|name| !is_valid_xbps_package_name(name)) {
+            Some(bad) => Err(format!("Invalid XBPS package name '{}'.", bad.escape_default())),
+            None => Ok(()),
+        }
+    }
+}
+
+/// What a caller answers [`super::RootReply::YourTurn`] with, once it has put
+/// the apps' own files in place.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum UpdateTurn {
+    /// The clean-up begins. It removes no more than the ask showed, less what
+    /// this keeps.
+    GoOn { keep: Vec<String> },
 }
 
 impl UpdateRequest {
@@ -103,7 +145,11 @@ impl UpdateRequest {
                 return Err(format!("Invalid XBPS package name '{}'.", bad.escape_default()));
             }
         }
-        Ok(())
+        match &self.clean_up {
+            Some(_) if !self.system => Err("An update cleans up only after it updated the system.".into()),
+            Some(clean_up) => clean_up.check(),
+            None => Ok(()),
+        }
     }
 }
 
@@ -115,6 +161,7 @@ pub enum UpdateStep {
     System,
     /// The Void packages of one app.
     App,
+    CleanUp,
 }
 
 /// Where a part of an update is.
@@ -145,6 +192,33 @@ pub struct AppPackagesPart {
     pub message: Option<String>,
 }
 
+/// What an update's clean-up removed.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CleanedUp {
+    /// The versions of the kernels that went.
+    pub kernels: Vec<String>,
+    /// The packages that went, which nothing used.
+    pub packages: Vec<String>,
+    /// How many downloaded package files went.
+    pub downloads: usize,
+    /// How much all of it held. What a snapshot still holds is free once that
+    /// snapshot goes.
+    pub bytes: u64,
+    /// What could not be removed or looked at, and why.
+    pub problems: Vec<String>,
+}
+
+impl CleanedUp {
+    /// A clean-up that removed nothing, and why.
+    pub fn none(why: String) -> Self {
+        Self {
+            problems: vec![why],
+            ..Self::default()
+        }
+    }
+}
+
 /// Why the machine has to restart before all of an update is in use.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -171,6 +245,9 @@ pub struct UpdateAnswer {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub system: Option<UpdatePart>,
     pub apps: Vec<AppPackagesPart>,
+    /// What the clean-up removed, when it ran.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clean_up: Option<CleanedUp>,
     pub restart: Vec<RestartReason>,
 }
 
@@ -192,12 +269,22 @@ mod tests {
             snapshot: true,
             system: false,
             apps,
+            clean_up: None,
+        }
+    }
+
+    fn cleaning(system: bool, keep: &[String]) -> UpdateRequest {
+        UpdateRequest {
+            system,
+            clean_up: Some(CleanUpRequest { keep: keep.to_vec() }),
+            ..of_apps(vec![app("spotify", &["nss"])])
         }
     }
 
     #[test]
     fn a_request_is_checked_before_any_ask() {
         let many: Vec<String> = (0..=MAX_PACKAGES_PER_ACT).map(|n| format!("p{n}")).collect();
+        let kept: Vec<String> = (0..=MAX_KEPT_PACKAGES).map(|n| format!("p{n}")).collect();
         let every_app = |count: usize| (0..count).map(|n| app(&format!("app{n}"), &["nss"])).collect();
         for good in [
             UpdateRequest {
@@ -206,6 +293,8 @@ mod tests {
             },
             of_apps(vec![app("spotify", &["nss", "libcurl-gnutls"]), app("7zip", &["bash"])]),
             of_apps(every_app(MAX_UPDATE_APPS)),
+            cleaning(true, &kept[1..]),
+            cleaning(true, &[]),
         ] {
             good.check().unwrap();
         }
@@ -227,6 +316,9 @@ mod tests {
                 of_apps(vec![app("spotify", &["nss"]), app("spotify", &["bash"])]),
                 "named twice",
             ),
+            (cleaning(true, &kept), "at most 512 packages"),
+            (cleaning(true, &["-R".into()]), "Invalid XBPS package name"),
+            (cleaning(false, &[]), "only after it updated the system"),
         ] {
             let refused = bad.check().unwrap_err();
             assert!(refused.contains(why), "{refused}");

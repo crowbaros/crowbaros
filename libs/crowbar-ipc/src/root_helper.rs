@@ -53,9 +53,9 @@ pub use system_copy::{
 };
 pub use unseen::{misleads, unseen};
 pub use update::{
-    AppPackages, AppPackagesPart, MAX_UPDATE_APPS, RestartReason, UPDATE_LABEL_REFUSED, UPDATE_SNAPSHOTS_KEPT,
-    UpdateAnswer, UpdatePart, UpdateRequest, UpdateStep, UpdateStepState, is_update_snapshot_label, is_valid_app_name,
-    update_snapshot_label, update_snapshot_time,
+    AppPackages, AppPackagesPart, CleanUpRequest, CleanedUp, MAX_KEPT_PACKAGES, MAX_UPDATE_APPS, RestartReason,
+    UPDATE_LABEL_REFUSED, UPDATE_SNAPSHOTS_KEPT, UpdateAnswer, UpdatePart, UpdateRequest, UpdateStep, UpdateStepState,
+    UpdateTurn, is_update_snapshot_label, is_valid_app_name, update_snapshot_label, update_snapshot_time,
 };
 
 use crate::frames;
@@ -396,6 +396,17 @@ pub enum RootReply {
         /// Why the part failed.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         message: Option<String>,
+    },
+    /// The caller puts the apps' own files in place now, and answers with one
+    /// [`UpdateTurn`] so that the clean-up begins: sent once, for an update
+    /// that asked for a clean-up and whose system part went well.
+    YourTurn {
+        /// Why the machine has to restart as things are now, for a caller that
+        /// never hears how the update ended.
+        restart: Vec<RestartReason>,
+        /// The unused packages the ask showed. The caller answers which of
+        /// them an app uses.
+        packages: Vec<String>,
     },
     Ok {
         result: Value,
@@ -742,6 +753,10 @@ mod tests {
                 label: None,
                 message: Some("No such package.".into()),
             },
+            RootReply::YourTurn {
+                restart: vec![RestartReason::Kernel],
+                packages: vec!["libmid".into()],
+            },
             RootReply::Ok {
                 result: json!({"snapshots": [], "pending": null}),
             },
@@ -1076,6 +1091,7 @@ mod tests {
             rows: vec![
                 ActRow::machine("Packages", package),
                 ActRow::machine("Command", format!("/usr/bin/xbps-install -y -- {package}")),
+                ActRow::machine("Then", format!("/usr/bin/xbps-pkgdb -m manual -- {package}")),
             ],
         };
         let restart = ActWords {
@@ -1115,6 +1131,16 @@ mod tests {
                         ActRow::machine("For", "spotify"),
                         ActRow::machine("Packages", "nss"),
                         ActRow::machine("Command", "/usr/bin/xbps-install -y -- nss"),
+                        ActRow::machine("Then", "/usr/bin/xbps-pkgdb -m manual -- nss"),
+                    ],
+                },
+                ActWords {
+                    title: "Clean up".into(),
+                    sentence: Some("Runs only when the software above was updated.".into()),
+                    rows: vec![
+                        ActRow::machine("Old kernels", "6.18.60_1"),
+                        ActRow::machine("Unused packages", "libmid"),
+                        ActRow::words("Downloads", "Every package file in /var/cache/xbps"),
                     ],
                 },
             ],

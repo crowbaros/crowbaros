@@ -234,7 +234,7 @@ pub(super) fn label(cx: &Context, name: &str) -> String {
 }
 
 pub(super) fn unmet_packages(recipe: &Recipe, out: &mut Output<'_>) -> Vec<String> {
-    let named = recipe.root.as_ref().map_or(&[][..], |root| &root.packages[..]);
+    let named = recipe.void_packages();
     let mut installed = Vec::new();
     if !named.is_empty() {
         match installed_versions() {

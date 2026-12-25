@@ -3,23 +3,25 @@
 use super::super::PendingPackage;
 use super::super::output::UpdateOutput;
 use super::{
-    FailedKind, NoSnapshot, NoSnapshotReason, NotUpdated, ReadyUpdates, UpdateOutcome, UpdateProblem, UpdateReport,
-    UpdateResult, UpdateSource, Updated, UpdatedKind, UpdatesFound, past_updates, side_by_side, snapshots_there,
+    FailedKind, HELD_BY_A_SNAPSHOT, NoSnapshot, NoSnapshotReason, NotUpdated, ReadyUpdates, UpdateOutcome,
+    UpdateProblem, UpdateReport, UpdateResult, UpdateSource, Updated, UpdatedKind, UpdatesFound, past_updates,
+    side_by_side, snapshots_there,
 };
 use crate::error::{ActionError, ErrorKind};
 use crate::job::{
-    Held, JobKind, JobRequest, JobState, Jobs, NewJob, OnProgress, Progress, StepName, StepState, Tether, UpdateNotes,
-    Writer, now,
+    Held, Job, JobKind, JobRequest, JobState, Jobs, NewJob, OnProgress, Progress, StepName, StepState, Tether,
+    UpdateNotes, Writer, now,
 };
 use crate::root_helper;
 use crate::vendor_apps::{
     PlannedApp, PlannedUpdates, PutInPlace, VendorAppCheckItem, VendorAppCheckStatus, VendorAppsPort,
 };
+use crowbar_ipc::package_use::PackageFiles;
 use crowbar_ipc::root_helper::{
-    AppPackages, MAX_SNAPSHOTS, MAX_UPDATE_APPS, OutputStream, RestartReason, RootReply, UpdateAnswer, UpdateRequest,
-    UpdateStep, UpdateStepState,
+    AppPackages, CleanUpRequest, CleanedUp, MAX_KEPT_PACKAGES, MAX_SNAPSHOTS, MAX_UPDATE_APPS, OutputStream,
+    RestartReason, RootReply, UpdateAnswer, UpdatePart, UpdateRequest, UpdateStep, UpdateStepState, UpdateTurn,
 };
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -29,6 +31,7 @@ const VENDOR_APPS: &str = "Vendor apps";
 const ROOM_TO_SPARE: u64 = 512 * 1024 * 1024;
 const PACKAGES_BEYOND_ONE_ASK: &str = "One ask does not hold this many apps that need Void packages. Update it again.";
 const NOT_KNOWN: &str = "The root helper went away. What it changed is not known.";
+const TOO_MANY_TO_KEEP: &str = "More packages would have to stay than one request can name, so nothing was cleaned up.";
 
 type Fetched = (usize, Result<(), ActionError>);
 type Look<'a, T> = &'a (dyn Fn() -> Result<T, ActionError> + Sync);
@@ -39,6 +42,7 @@ pub(super) struct Machine<'a> {
     pub(super) vendor_apps: &'a dyn VendorAppsPort,
     pub(super) pending: Look<'a, Vec<PendingPackage>>,
     pub(super) installed: Look<'a, HashMap<String, String>>,
+    pub(super) unneeded: Look<'a, BTreeMap<String, PackageFiles>>,
     pub(super) free: &'a dyn Fn() -> Option<u64>,
 }
 
@@ -50,6 +54,7 @@ struct Ended {
     failed: Vec<NotUpdated>,
     reopen: Vec<String>,
     restart: Vec<RestartReason>,
+    cleaned: Option<CleanedUp>,
 }
 
 impl Ended {
@@ -62,6 +67,7 @@ impl Ended {
             failed: Vec::new(),
             reopen: Vec::new(),
             restart: Vec::new(),
+            cleaned: None,
         }
     }
 
@@ -94,6 +100,7 @@ impl Machine<'_> {
         if let Some(tether) = tether {
             tether.begun(&writer);
         }
+        let unanswered = writer.job().update.unwrap_or_default().restart;
         let (said, heard) = channel();
         let ended = Update {
             machine: self,
@@ -102,11 +109,14 @@ impl Machine<'_> {
             heard: &heard,
         }
         .run(without_snapshot, on_output);
-        writer.keep(|job| {
+        let went = ended
+            .cleaned
+            .as_ref()
+            .map_or_default(|cleaned| what_went(cleaned, &writer.job()));
+        let log_is_whole = writer.keep(|job| {
             job.can_stop = false;
-            let mut restart = job.update.as_ref().map_or_default(|notes| notes.restart.clone());
-            restart.retain(|reason| !ended.restart.contains(reason));
-            restart.extend(ended.restart);
+            job.update.get_or_insert_default().restart.clone_from(&unanswered);
+            let restart = with_reasons(unanswered, &ended.restart);
             for step in &mut job.steps {
                 step.state = match step.state {
                     StepState::Waiting => StepState::Skipped,
@@ -123,8 +133,14 @@ impl Machine<'_> {
                 failed: ended.failed,
                 reopen: ended.reopen,
                 restart,
+                cleaned: ended.cleaned,
             });
         });
+        if !log_is_whole {
+            for (_, text) in &went {
+                writer.log(text);
+            }
+        }
         Ok(UpdateReport {
             state: JobState::Finished,
             job: Some(writer.job()),
@@ -149,6 +165,7 @@ impl Machine<'_> {
                     StepName::Download,
                     StepName::System,
                     StepName::Apps,
+                    StepName::CleanUp,
                 ],
                 update: Some(UpdateNotes {
                     snapshot: None,
@@ -457,6 +474,7 @@ impl Update<'_> {
             snapshot: !without_snapshot,
             system: !pending.is_empty(),
             apps: Vec::new(),
+            clean_up: None,
         };
         let mut turned_away: HashMap<usize, String> = HashMap::new();
         for (index, app) in planned.apps().iter().enumerate() {
@@ -481,6 +499,19 @@ impl Update<'_> {
             && let Some(why) = self.machine.no_snapshot(pending, planned)
         {
             return Ended::without_snapshot(why);
+        }
+        let mut left = Vec::new();
+        if request.system {
+            match self.used_by_apps(planned, None) {
+                Ok((keep, why)) => {
+                    request.clean_up = Some(CleanUpRequest { keep });
+                    left.extend(why);
+                }
+                Err(why) => left.push(why),
+            }
+        }
+        if request.clean_up.is_none() {
+            self.tell.writer.end_step(StepName::CleanUp, StepState::Skipped);
         }
         let before = (self.machine.installed)().ok();
         let downloads = Mutex::new(Downloads {
@@ -520,8 +551,17 @@ impl Update<'_> {
                     }
                 }
             });
+            let mut apps = Apps {
+                planned,
+                turned_away,
+                fetches,
+                left,
+                declined: None,
+                restart: Vec::new(),
+                ended: None,
+            };
             let answer = if needs_root {
-                self.as_root(&request, downloads, &go, on_output)
+                self.as_root(&request, downloads, &go, &mut apps, on_output)
             } else {
                 for step in [StepName::Ask, StepName::Snapshot, StepName::System] {
                     self.tell.writer.end_step(step, StepState::Skipped);
@@ -533,6 +573,18 @@ impl Update<'_> {
             };
             let answer = match answer {
                 Ok(answer) => answer,
+                Err(lost) if apps.ended.is_some() => UpdateAnswer {
+                    system: Some(UpdatePart {
+                        ok: true,
+                        message: None,
+                    }),
+                    clean_up: Some(CleanedUp {
+                        problems: apps.declined.take().or(lost.message).into_iter().collect(),
+                        ..CleanedUp::default()
+                    }),
+                    restart: std::mem::take(&mut apps.restart),
+                    ..UpdateAnswer::default()
+                },
                 Err(ended) => {
                     lock(downloads).apps.clear();
                     drop(go);
@@ -541,13 +593,25 @@ impl Update<'_> {
             };
             self.begin_downloads(&go);
             for app in answer.apps.iter().filter(|app| !app.ok) {
-                if let Some(index) = planned.apps().iter().position(|planned| planned.name == app.name) {
-                    lock(downloads).give_up(&app.name);
-                    let why = app.message.clone().unwrap_or_default();
-                    turned_away.insert(index, format!("The Void packages it needs were not installed. {why}"));
-                }
+                lock(downloads).give_up(&app.name);
+                apps.turn_away(&app.name, app.message.as_deref());
             }
-            let (mut ended, put) = self.put_apps(planned, &turned_away, &fetches, on_output);
+            let (mut ended, put) = match apps.ended.take() {
+                Some(ended) => ended,
+                None => self.put_apps(&apps, on_output),
+            };
+            ended.cleaned = answer.clean_up;
+            if !apps.left.is_empty() {
+                let cleaned = ended.cleaned.get_or_insert_default();
+                cleaned.problems.append(&mut apps.left);
+            }
+            for (stream, text) in ended
+                .cleaned
+                .as_ref()
+                .map_or_default(|cleaned| what_went(cleaned, &self.tell.writer.job()))
+            {
+                self.tell.say(stream, &text);
+            }
             if let Some(system) = answer.system.filter(|system| !system.ok) {
                 let why = system.message.unwrap_or_default();
                 ended
@@ -584,6 +648,7 @@ impl Update<'_> {
         request: &UpdateRequest,
         downloads: &Mutex<Downloads>,
         go: &Sender<()>,
+        apps: &mut Apps<'_>,
         on_output: &mut dyn FnMut(OutputStream, &str),
     ) -> Result<UpdateAnswer, Box<Ended>> {
         self.tell.writer.begin_step(StepName::Ask);
@@ -595,8 +660,29 @@ impl Update<'_> {
         }
         let mut told = Told::default();
         let answered = root_helper::run_update(self.machine.root_helper_socket, request, |reply| {
-            self.root_says(reply, &mut told, downloads, go);
+            if let RootReply::YourTurn { restart, packages } = reply {
+                self.tell.writer.keep(|job| {
+                    let notes = job.update.get_or_insert_default();
+                    notes.restart = with_reasons(std::mem::take(&mut notes.restart), &restart);
+                });
+                apps.restart = restart;
+                self.begin_downloads(go);
+                apps.ended = Some(self.put_apps(apps, on_output));
+                self.tell.writer.begin_step(StepName::CleanUp);
+                return match self.used_by_apps(apps.planned, Some(&packages)) {
+                    Ok((keep, why)) => {
+                        apps.left.extend(why);
+                        Some(UpdateTurn::GoOn { keep })
+                    }
+                    Err(why) => {
+                        apps.declined = Some(why);
+                        None
+                    }
+                };
+            }
+            self.root_says(reply, &mut told, downloads, go, apps);
             self.hand_on(on_output);
+            None
         });
         answered.map_err(|error| {
             Box::new(if told.is_a_no(&error) {
@@ -616,7 +702,52 @@ impl Update<'_> {
         })
     }
 
-    fn root_says(&self, reply: RootReply, told: &mut Told, downloads: &Mutex<Downloads>, go: &Sender<()>) {
+    fn used_by_apps(
+        &self,
+        planned: &dyn PlannedUpdates,
+        asked: Option<&[String]>,
+    ) -> Result<(Vec<String>, Option<String>), String> {
+        if asked.is_some_and(<[String]>::is_empty) {
+            return Ok((Vec::new(), None));
+        }
+        let (keep, why) = match ((self.machine.unneeded)(), asked) {
+            (Ok(mut unneeded), _) => {
+                unneeded.retain(|name, _| asked.is_none_or(|asked| asked.contains(name)));
+                if unneeded.is_empty() {
+                    return Ok((Vec::new(), None));
+                }
+                match planned.uses(&unneeded) {
+                    Ok(used) => (used.into_iter().collect(), None),
+                    Err(e) => {
+                        let why = format!("What an app uses could not be told, so no package was removed: {e}");
+                        (unneeded.into_keys().collect(), Some(why))
+                    }
+                }
+            }
+            (Err(e), Some(asked)) => {
+                let why = format!("What no package needs could not be told, so no package was removed: {e}");
+                (asked.to_vec(), Some(why))
+            }
+            (Err(e), None) => {
+                return Err(format!(
+                    "What no package needs could not be told, so nothing was cleaned up: {e}"
+                ));
+            }
+        };
+        if keep.len() > MAX_KEPT_PACKAGES {
+            return Err(TOO_MANY_TO_KEEP.into());
+        }
+        Ok((keep, why))
+    }
+
+    fn root_says(
+        &self,
+        reply: RootReply,
+        told: &mut Told,
+        downloads: &Mutex<Downloads>,
+        go: &Sender<()>,
+        apps: &mut Apps<'_>,
+    ) {
         match reply {
             RootReply::Running => {
                 told.running = true;
@@ -625,9 +756,11 @@ impl Update<'_> {
             RootReply::Password { .. } => told.password = true,
             RootReply::Output { stream, text } => {
                 self.tell.say(stream, &text);
-                let mut downloads = lock(downloads);
-                downloads.void.push(&text);
-                self.follow_system(&downloads);
+                if apps.ended.is_none() {
+                    let mut downloads = lock(downloads);
+                    downloads.void.push(&text);
+                    self.follow_system(&downloads);
+                }
             }
             RootReply::Step {
                 step,
@@ -636,7 +769,7 @@ impl Update<'_> {
                 label,
                 message,
             } => {
-                if let Some(message) = message {
+                if let Some(message) = &message {
                     self.tell.writer.log(&format!("{message}\n"));
                 }
                 match (step, state) {
@@ -666,9 +799,17 @@ impl Update<'_> {
                         self.tell.writer.end_step(StepName::System, ended);
                     }
                     (UpdateStep::App, UpdateStepState::Failed) => {
+                        let app = app.as_deref().unwrap_or_default();
+                        apps.turn_away(app, message.as_deref());
                         let mut downloads = lock(downloads);
-                        downloads.give_up(app.as_deref().unwrap_or_default());
+                        downloads.give_up(app);
                         self.tell.show_downloads(&downloads);
+                    }
+                    (UpdateStep::CleanUp, UpdateStepState::Done) => {
+                        self.tell.writer.end_step(StepName::CleanUp, StepState::Done);
+                    }
+                    (UpdateStep::CleanUp, UpdateStepState::Failed) => {
+                        self.tell.writer.end_step(StepName::CleanUp, StepState::Failed);
                     }
                     _ => {}
                 }
@@ -707,13 +848,13 @@ impl Update<'_> {
             .progress(StepName::System, ready.done, ready.total, downloads.void.now());
     }
 
-    fn put_apps(
-        &self,
-        planned: &dyn PlannedUpdates,
-        turned_away: &HashMap<usize, String>,
-        fetches: &Receiver<Fetched>,
-        on_output: &mut dyn FnMut(OutputStream, &str),
-    ) -> (Ended, Vec<String>) {
+    fn put_apps(&self, apps: &Apps<'_>, on_output: &mut dyn FnMut(OutputStream, &str)) -> (Ended, Vec<String>) {
+        let Apps {
+            planned,
+            turned_away,
+            fetches,
+            ..
+        } = apps;
         let mut ended = Ended::with(UpdateOutcome::Updated, None);
         let mut no_longer_ready = Vec::new();
         let mut got: HashMap<usize, Result<(), ActionError>> = HashMap::new();
@@ -786,6 +927,26 @@ impl Update<'_> {
     }
 }
 
+struct Apps<'a> {
+    planned: &'a dyn PlannedUpdates,
+    turned_away: HashMap<usize, String>,
+    fetches: Receiver<Fetched>,
+    left: Vec<String>,
+    declined: Option<String>,
+    restart: Vec<RestartReason>,
+    ended: Option<(Ended, Vec<String>)>,
+}
+
+impl Apps<'_> {
+    fn turn_away(&mut self, name: &str, why: Option<&str>) {
+        if let Some(index) = self.planned.apps().iter().position(|app| app.name == name) {
+            let why = why.unwrap_or_default();
+            self.turned_away
+                .insert(index, format!("The Void packages it needs were not installed. {why}"));
+        }
+    }
+}
+
 struct NoApps;
 
 impl PlannedUpdates for NoApps {
@@ -808,6 +969,33 @@ impl PlannedUpdates for NoApps {
     fn put(&self, _: usize, _: OnProgress<'_>) -> Result<PutInPlace, ActionError> {
         Err(ActionError::internal("There is no app to update."))
     }
+
+    fn uses(&self, _: &BTreeMap<String, PackageFiles>) -> Result<BTreeSet<String>, ActionError> {
+        Err(ActionError::unavailable("The vendor apps could not be read."))
+    }
+}
+
+fn with_reasons(mut before: Vec<RestartReason>, now: &[RestartReason]) -> Vec<RestartReason> {
+    before.retain(|reason| !now.contains(reason));
+    before.extend(now);
+    before
+}
+
+fn what_went(cleaned: &CleanedUp, job: &Job<UpdateResult>) -> Vec<(OutputStream, String)> {
+    let has_snapshot = job.update.as_ref().is_some_and(|notes| notes.snapshot.is_some());
+    let named = [
+        ("Removed old kernels", &cleaned.kernels),
+        ("Removed packages nothing used", &cleaned.packages),
+    ];
+    let named = named.into_iter().filter(|(_, names)| !names.is_empty());
+    let held = (has_snapshot && cleaned.bytes > 0).then(|| format!("{HELD_BY_A_SNAPSHOT}\n"));
+    let went = named
+        .map(|(what, names)| format!("{what}: {}\n", names.join(" ")))
+        .chain(held)
+        .map(|text| (OutputStream::Stdout, text));
+    let problems = cleaned.problems.iter();
+    went.chain(problems.map(|problem| (OutputStream::Stderr, format!("{problem}\n"))))
+        .collect()
 }
 
 fn not_updated(kind: FailedKind, name: &str, message: &str) -> NotUpdated {

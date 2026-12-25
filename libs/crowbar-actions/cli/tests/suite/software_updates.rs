@@ -7,8 +7,8 @@ use crowbar_actions::job::{JobState, Jobs};
 use crowbar_actions::software::updates::{self, ReadyUpdates, UpdateReport};
 use crowbar_ipc::frames::FramedStream;
 use crowbar_ipc::root_helper::{
-    MAX_REQUEST_FRAME, OutputStream, PROTOCOL_VERSION, RootAct, RootErrorCode, RootReply, RootRequest, UpdateStep,
-    UpdateStepState, update_snapshot_label,
+    MAX_REQUEST_FRAME, OutputStream, PROTOCOL_VERSION, RestartReason, RootAct, RootErrorCode, RootReply, RootRequest,
+    UpdateStep, UpdateStepState, update_snapshot_label,
 };
 use serde_json::{Value, json};
 use std::collections::VecDeque;
@@ -47,8 +47,10 @@ impl Machine {
         };
         machine.program(
             "xbps-query",
-            "case \"$1\" in\n  -l) cat \"$(dirname \"$0\")/installed\" ;;\n  *) exit 2 ;;\nesac",
+            "at=$(dirname \"$0\")\ncase \"$1\" in\n  -l) cat \"$at/installed\" ;;\n  -O) cat \"$at/unneeded\" ;;\n  \
+             -f) [ $2 = metapackage ] && exit 2; echo \"/usr/lib/$2.so.2\" ;;\n  -p) ;;\n  *) exit 2 ;;\nesac",
         );
+        fs::write(machine.dir.0.join("bin/unneeded"), "").unwrap();
         machine.program(
             "xbps-install",
             "[ \"$*\" = \"-M -u -n\" ] || exit 9\ngrep -q mesa-1_1 \"$(dirname \"$0\")/installed\" && echo 'mesa-2_1 update x86_64 https://repo.example.org 4000 1000'\ntrue",
@@ -88,7 +90,11 @@ impl Machine {
     }
 
     fn publish(&self, name: &str, version: &str) {
-        let script = format!("#!/bin/sh\necho '{name} {version}'\n");
+        self.publish_using(name, version, "");
+    }
+
+    fn publish_using(&self, name: &str, version: &str, uses: &str) {
+        let script = format!("#!/bin/sh\n: {uses}\necho '{name} {version}'\n");
         self.vendor.publish_github(
             &format!("example/{name}"),
             &format!("v{version}"),
@@ -302,7 +308,10 @@ fn a_whole_update_names_the_apps_that_fail_and_brings_the_rest_up_to_date() {
     };
     assert_eq!(
         *args,
-        json!({"snapshot": true, "system": true, "apps": [{"name": "needy", "packages": ["nss"]}]})
+        json!({
+            "snapshot": true, "system": true, "clean_up": {"keep": []},
+            "apps": [{"name": "needy", "packages": ["nss"]}]
+        })
     );
     let result = &report["job"]["result"];
     let names = |list: &Value| -> Vec<String> {
@@ -408,6 +417,77 @@ fn vendors_that_are_slow_to_answer_are_waited_for_side_by_side() {
     assert_eq!(report["job"]["result"]["updated"][0]["name"], "good");
     assert_eq!(report["job"]["result"]["failed"].as_array().unwrap().len(), 2);
     assert!(began.elapsed() < Duration::from_secs(30), "{:?}", began.elapsed());
+}
+
+#[test]
+fn an_update_cleans_up_all_but_what_the_apps_use_before_and_after_it() {
+    let machine = Machine::new();
+    machine.recipe("good", "");
+    machine.publish_using("good", "1.0", "libold.so.2");
+    assert!(machine.run(&["vendor-apps", "install", "good"]).status.success());
+    machine.publish_using("good", "2.0", "libnew.so.2");
+    fs::write(
+        machine.dir.0.join("bin/unneeded"),
+        "libold-1_1\nlibnew-1_1\nlibgone-1_1\nmetapackage-1_1\n",
+    )
+    .unwrap();
+    let (tell, turns) = channel();
+    let tell = std::sync::Mutex::new(tell);
+    let asked = machine.root_helper(move |framed| {
+        says(framed, &made_a_snapshot());
+        says(
+            framed,
+            &[
+                step(UpdateStep::System, UpdateStepState::Done, None),
+                RootReply::YourTurn {
+                    restart: Vec::new(),
+                    packages: vec!["libgone".into(), "libnew".into()],
+                },
+            ],
+        );
+        let turn: Value = framed
+            .read_frame_before(Instant::now() + Duration::from_secs(20))
+            .unwrap();
+        tell.lock().unwrap().send(turn).unwrap();
+        let clean_up = json!({
+            "kernels": ["6.18.60_1"], "packages": ["libgone"], "downloads": 2, "bytes": 430_000_000,
+            "problems": ["Kernel 6.18.61_1 was not removed."]
+        });
+        let result = json!({
+            "snapshot": LABEL, "removed_snapshots": [], "system": {"ok": true}, "apps": [],
+            "clean_up": clean_up, "restart": []
+        });
+        says(
+            framed,
+            &[
+                step(UpdateStep::CleanUp, UpdateStepState::Begins, None),
+                step(UpdateStep::CleanUp, UpdateStepState::Done, None),
+                RootReply::Ok { result },
+            ],
+        );
+    });
+    let report = machine.json(&["software", "update-everything", "--json"]);
+    let asked: Vec<RootRequest> = asked.try_iter().collect();
+    let Some(RootRequest::Act {
+        act: RootAct::Action { args, .. },
+        ..
+    }) = asked.last()
+    else {
+        panic!("the update is one act: {asked:?}");
+    };
+    assert_eq!(args["clean_up"], json!({ "keep": ["libold"] }));
+    assert_eq!(turns.recv().unwrap(), json!({ "op": "go_on", "keep": ["libnew"] }));
+    assert_eq!(machine.version("good"), "good 2.0");
+    assert_eq!(report["job"]["result"]["cleaned"]["packages"], json!(["libgone"]));
+    let told = String::from_utf8(machine.run(&["software", "progress"]).stdout).unwrap();
+    assert!(
+        told.contains("Cleaned up 430 MB: an old kernel, a package nothing used and old downloads."),
+        "{told}"
+    );
+    assert!(
+        told.contains("Not cleaned up: Kernel 6.18.61_1 was not removed."),
+        "{told}"
+    );
 }
 
 struct JobOf {
@@ -527,6 +607,51 @@ fn an_update_killed_after_its_snapshot_reads_as_interrupted_with_the_way_back() 
     assert!(
         told.ends_with("\nRestart to use the new kernel: crowbar power restart\n"),
         "{told}"
+    );
+}
+
+#[test]
+fn an_update_killed_in_its_clean_up_says_what_was_done_and_offers_its_restart() {
+    let machine = Machine::new();
+    let asked = machine.root_helper(|framed| {
+        let soon = Instant::now() + Duration::from_secs(20);
+        says(framed, &made_a_snapshot());
+        let restart = vec![RestartReason::Kernel];
+        let turn = [
+            step(UpdateStep::System, UpdateStepState::Done, None),
+            RootReply::YourTurn {
+                restart,
+                packages: Vec::new(),
+            },
+        ];
+        says(framed, &turn);
+        let _: Value = framed.read_frame_before(soon).unwrap();
+        says(framed, &[step(UpdateStep::CleanUp, UpdateStepState::Begins, None)]);
+        let _ = framed.read_frame_bytes_before(soon);
+    });
+    let mut job = JobOf::start(&machine);
+    job.says();
+    wait_for_the_ask(&asked);
+    let clean_up = |report: &Value| {
+        let steps = report["job"]["steps"].as_array().unwrap();
+        steps.iter().find(|step| step["step"] == "clean_up").unwrap()["state"].clone()
+    };
+    let until = Instant::now() + Duration::from_secs(20);
+    while clean_up(&machine.json(&["software", "progress", "--json"])) != "running" {
+        assert!(Instant::now() < until, "the clean-up never began");
+    }
+    job.child.kill().unwrap();
+    job.child.wait().unwrap();
+    assert_eq!(
+        machine.json(&["software", "progress", "--json"])["state"],
+        "interrupted"
+    );
+    let told = String::from_utf8(machine.run(&["software", "progress"]).stdout).unwrap();
+    assert_eq!(
+        told,
+        format!(
+            "The last update stopped while it cleaned up. What could be updated is updated. The next update of Void packages cleans up the rest. Go back to before it with: crowbar snapshots restore {LABEL}\nRestart to use the new kernel: crowbar power restart\n"
+        )
     );
 }
 

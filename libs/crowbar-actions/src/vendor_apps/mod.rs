@@ -12,10 +12,11 @@ pub mod recipe;
 
 use crate::error::ActionError;
 use crate::job::OnProgress;
+use crowbar_ipc::package_use::PackageFiles;
 use crowbar_ipc::root_helper::OutputStream;
 use recipe::{EntryInput, Group, RootCommand};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 /// The link that opens Packages on Vendor apps, which Packages' launcher entry
@@ -432,4 +433,8 @@ pub trait PlannedUpdates: Sync {
 
     /// Puts the release [`Self::fetch`] downloaded in place.
     fn put(&self, app: usize, on: OnProgress<'_>) -> Result<PutInPlace, ActionError>;
+
+    /// Those of `packages` that an installed app uses, as its files are now.
+    /// An app that cannot be read may use any of them, so it is an error.
+    fn uses(&self, packages: &BTreeMap<String, PackageFiles>) -> Result<BTreeSet<String>, ActionError>;
 }

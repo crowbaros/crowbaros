@@ -1164,6 +1164,11 @@ def ensure_service_groups():
             print(f"{group}: made the group", flush=True)
 
 
+def install_packages(packages):
+    subprocess.run(["xbps-install", "-Sy", *packages], check=True)
+    subprocess.run(["xbps-pkgdb", "-m", "manual", *packages], check=True)
+
+
 def run_apply_root(plan_path):
     """Execute the privileged half of an apply or revert plan."""
     plan = json.loads(Path(plan_path).read_text(encoding="utf-8"))
@@ -1206,7 +1211,7 @@ def run_apply_root(plan_path):
     if "packages" in layers:
         packages = plan.get("packages") or list(CFG["packages"])
         print(f"Syncing {len(packages)} Void packages from base/config.json...", flush=True)
-        subprocess.run(["xbps-install", "-Sy", *packages], check=True)
+        install_packages(packages)
         if Path("/usr/local/bin/crowbar-boot-kernel").is_file():
             subprocess.run(["/usr/local/bin/crowbar-boot-kernel"], check=True)
         append_log(store, f"apply packages ({len(packages)}) {stamp}")
@@ -1352,7 +1357,7 @@ def run_setup_root(plan_path):
     install_vm = bool(plan.get("install_vm", True))
 
     print(f"Installing {len(packages)} Void development packages...", flush=True)
-    subprocess.run(["xbps-install", "-Sy", *packages], check=True)
+    install_packages(packages)
     if Path("/usr/local/bin/crowbar-boot-kernel").is_file():
         subprocess.run(["/usr/local/bin/crowbar-boot-kernel"], check=True)
 

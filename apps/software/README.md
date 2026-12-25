@@ -79,11 +79,14 @@ The result puts first what needs the person:
   checked, with **Try again**. An app tried again leaves the list once it is
   updated, and the rest of the result stays.
 - Each app that still runs its old version.
+- What was cleaned up, and how much space it held. What could not be removed is
+  under **Details**, with the names of what went.
 - **Go back…**, which has the system return to the snapshot at the next restart.
 
 When no snapshot can be made, nothing is updated. The page says why and offers
 **Update without a snapshot** and **Try again**. An update that was cut short
-says so, with the way back when its snapshot was made. While the system waits
+says so, with the way back when its snapshot was made. One cut short while it
+cleaned up says that the updating was done. While the system waits
 to go back to a snapshot, the page offers that restart in place of an update. The snapshots of the last
 3 updates are listed below the updates. The link `crowbar-packages://updates` opens this page. The
 [updates icon in the bar](../shell/README.md#how-it-behaves-on-the-desktop) and the Command Launcher's **Updates** open it.

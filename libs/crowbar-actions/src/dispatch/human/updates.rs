@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MIT
 
 use crate::describe::ActionId;
-use crate::job::{JobState, StepName, StepState};
+use crate::job::{JobState, Step, StepName, StepState};
 use crate::software::updates::{
-    FailedKind, UpdateOutcome, UpdateReport, UpdateResult, Updated, UpdatedKind, UpdatesFound, listed,
+    CleanedUp, FailedKind, HELD_BY_A_SNAPSHOT, UpdateOutcome, UpdateReport, UpdateResult, Updated, UpdatedKind,
+    UpdatesFound, cleaned_words, listed,
 };
+use crate::text::size;
 use crate::vendor_apps::VendorAppCheckStatus;
 use crowbar_ipc::root_helper::RestartReason;
 use serde_json::Value;
@@ -106,37 +108,33 @@ fn report(report: &UpdateReport) -> String {
         .as_ref()
         .and_then(|notes| notes.snapshot.as_ref())
         .map_or_default(|label| format!(" Go back to before it with: crowbar snapshots restore {label}"));
-    match report.state {
-        JobState::Cancelled => ["The last update was cancelled. Nothing was updated.".to_string()]
-            .into_iter()
-            .chain(restart(job.restart_on_offer()))
-            .collect::<Vec<_>>()
-            .join("\n"),
-        JobState::Interrupted => [format!(
-            "The last update stopped partway. Run it again to finish it.{back}"
-        )]
-        .into_iter()
-        .chain(restart(job.restart_on_offer()))
-        .collect::<Vec<_>>()
-        .join("\n"),
-        _ => {
-            let running: Vec<_> = job
-                .steps
-                .iter()
-                .filter(|step| step.state == StepState::Running)
-                .map(|step| match step.done.zip(step.total).filter(|(_, total)| *total > 0) {
-                    Some((done, total)) => format!("{}, {} %", step_words(step.step), done.saturating_mul(100) / total),
-                    None => step_words(step.step).to_string(),
-                })
-                .collect();
-            let now = match report.state {
-                JobState::Looking => step_words(StepName::Look).to_string(),
-                _ if running.is_empty() => "Updating".to_string(),
-                _ => running.join(". "),
-            };
-            format!("{now}.\nFollow it with: crowbar software progress")
-        }
-    }
+    let over = match report.state {
+        JobState::Cancelled => "The last update was cancelled. Nothing was updated.".to_string(),
+        JobState::Interrupted if job.ended_cleaning_up() => format!(
+            "The last update stopped while it cleaned up. What could be updated is updated. The next update of Void packages cleans up the rest.{back}"
+        ),
+        JobState::Interrupted => format!("The last update stopped partway. Run it again to finish it.{back}"),
+        _ => return under_way(report.state, &job.steps),
+    };
+    let restart = restart(job.restart_on_offer()).map_or_default(|words| format!("\n{words}"));
+    over + &restart
+}
+
+fn under_way(state: JobState, steps: &[Step]) -> String {
+    let running: Vec<_> = steps
+        .iter()
+        .filter(|step| step.state == StepState::Running)
+        .map(|step| match step.done.zip(step.total).filter(|(_, total)| *total > 0) {
+            Some((done, total)) => format!("{}, {} %", step_words(step.step), done.saturating_mul(100) / total),
+            None => step_words(step.step).to_string(),
+        })
+        .collect();
+    let now = match state {
+        JobState::Looking => step_words(StepName::Look).to_string(),
+        _ if running.is_empty() => "Updating".to_string(),
+        _ => running.join(". "),
+    };
+    format!("{now}.\nFollow it with: crowbar software progress")
 }
 
 fn counted(updated: &[Updated], kind: UpdatedKind, one: &str, more: &str) -> Option<String> {
@@ -157,6 +155,23 @@ fn restart(reasons: &[RestartReason]) -> Option<String> {
         })
         .collect();
     (!what.is_empty()).then(|| format!("Restart to use {}: crowbar power restart", listed(&what)))
+}
+
+fn cleaned_up(cleaned: &CleanedUp, has_snapshot: bool) -> impl Iterator<Item = String> {
+    let went = cleaned_words(cleaned).map(|what| {
+        let went = format!("Cleaned up {}: {what}.", size(cleaned.bytes));
+        if has_snapshot {
+            format!("{went} {HELD_BY_A_SNAPSHOT}")
+        } else {
+            went
+        }
+    });
+    went.into_iter().chain(
+        cleaned
+            .problems
+            .iter()
+            .map(|problem| format!("Not cleaned up: {problem}")),
+    )
 }
 
 fn finished(result: &UpdateResult, snapshot: Option<&str>) -> String {
@@ -204,6 +219,12 @@ fn finished(result: &UpdateResult, snapshot: Option<&str>) -> String {
             .reopen
             .iter()
             .map(|app| format!("Close and open {app} again to use its new version.")),
+    );
+    lines.extend(
+        result
+            .cleaned
+            .iter()
+            .flat_map(|cleaned| cleaned_up(cleaned, snapshot.is_some())),
     );
     lines.extend(restart(&result.restart));
     if let Some(label) = snapshot {

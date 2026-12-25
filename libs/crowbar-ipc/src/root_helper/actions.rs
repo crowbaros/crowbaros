@@ -380,7 +380,7 @@ pub struct SoftwareUpdateResult {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::root_helper::{AppPackages, RootRequest, SystemCopyFile};
+    use crate::root_helper::{AppPackages, CleanUpRequest, RootRequest, SystemCopyFile};
 
     fn request(act: RootAct) -> String {
         serde_json::to_string(&RootRequest::Act { act, thread_id: None }).unwrap()
@@ -472,12 +472,18 @@ mod tests {
                 name: "spotify".into(),
                 packages: vec!["nss".into()],
             }],
+            clean_up: Some(CleanUpRequest {
+                keep: vec!["gtk+3".into()],
+            }),
         });
         assert_eq!(
             serde_json::to_value(act).unwrap(),
             serde_json::json!({
                 "kind": "action", "thing": "software", "act": "update-everything",
-                "args": {"snapshot": true, "system": true, "apps": [{"name": "spotify", "packages": ["nss"]}]}
+                "args": {
+                    "snapshot": true, "system": true, "apps": [{"name": "spotify", "packages": ["nss"]}],
+                    "clean_up": {"keep": ["gtk+3"]}
+                }
             })
         );
     }
