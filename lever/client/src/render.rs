@@ -175,6 +175,7 @@ pub(crate) fn switched_on(switches: &Switches) -> Option<String> {
 
 pub(crate) fn task_line(task: &TaskSummary, group_status: Option<RecoveryState>) -> String {
     let warning = task.dispatch_warning();
+    let unstarted = !task.after.is_empty() && !task.waits_to_start();
     let target = match &task.effort {
         Some(e) => format!("{} · {}", plain(&task.model), plain(e)),
         None => plain(&task.model).into_owned(),
@@ -182,6 +183,7 @@ pub(crate) fn task_line(task: &TaskSummary, group_status: Option<RecoveryState>)
     let result = match &task.child {
         Some(child) => format!(" · {} turn {}", plain(&child.thread), child.turn),
         None if matches!(task.state, TaskState::Refused | TaskState::Starting)
+            || unstarted
             || (task.group_stopped && task.state == TaskState::Stopped && warning.is_none()) =>
         {
             String::new()
@@ -192,17 +194,27 @@ pub(crate) fn task_line(task: &TaskSummary, group_status: Option<RecoveryState>)
         .purpose
         .as_deref()
         .map_or_else(String::new, |label| format!("{} · ", plain(label)));
+    let state = if task.waits_to_start() {
+        "waiting to start".into()
+    } else if task.never_started() {
+        "not started".into()
+    } else {
+        plain(task.state.as_str())
+    };
     let mut line = format!(
-        "{purpose}{}  {} · {} · {}{result}",
+        "{purpose}{}  {} · {} · {state}{result}",
         plain(&task.id),
         plain(&task.instance),
         target,
-        plain(task.state.as_str())
     );
+    if let Some(waits) = task.wait_status() {
+        line.push_str(" · ");
+        line.push_str(&plain(&waits));
+    }
     if task.independent {
         line.push_str(" · independent");
     }
-    if task.state != TaskState::Refused {
+    if task.state != TaskState::Refused && !unstarted {
         line.push_str(" · ");
         line.push_str(&access_name(task.access, &task.mode));
     }
@@ -237,6 +249,7 @@ pub(crate) fn task_line(task: &TaskSummary, group_status: Option<RecoveryState>)
     for file in task
         .why
         .iter()
+        .filter(|_| !unstarted)
         .cloned()
         .chain(changes)
         .chain(task.overlaps.iter().map(TaskOverlap::warning))
@@ -1465,6 +1478,63 @@ mod tests {
         let mut later = ended.clone();
         later.changes.as_mut().unwrap().reported_count = 3;
         assert!(activity.should_print_task(&later));
+    }
+
+    #[test]
+    fn a_task_says_what_it_waits_for_or_why_it_never_started() {
+        use super::{Answer, RecoveryState, TaskSummary, ThreadActivity, task_line};
+        use serde_json::{Value, json};
+        let task = |fields: Value| -> TaskSummary {
+            let mut task = json!({
+                "id":"write","group":"group","turn":1,"position":2,"state":"starting","access":"parent",
+                "mode":"ask-first","instance":"work","model":"example","started":1,"after":[
+                    {"task":"api","position":0,"purpose":"Check\u{1b}[2J the API","state":"done"},
+                    {"task":"tests","position":1,"state":"working"}]
+            });
+            task.as_object_mut()
+                .unwrap()
+                .extend(fields.as_object().unwrap().clone());
+            serde_json::from_value(task).unwrap()
+        };
+        let before = |api: &str, tests: &str| {
+            json!([{"task":"api","position":0,"purpose":"Check\u{1b}[2J the API","state":api},
+                {"task":"tests","position":1,"state":tests}])
+        };
+        let head = "write  work · example ·";
+        let waiting = task(json!({}));
+        assert_eq!(
+            task_line(&waiting, None),
+            format!("{head} waiting to start · Waits for task 2 · Ask first")
+        );
+        let both = task_line(&task(json!({"after":before("working", "interrupted")})), None);
+        assert!(both.contains("the API” and task 2, which was interrupted"), "{both}");
+        assert!(!both.contains('\u{1b}'), "{both:?}");
+        let ready = task(json!({"after":before("done", "done"),"recovery":{"state":"held","revision":1}}));
+        for status in [None, Some(RecoveryState::Held)] {
+            assert_eq!(
+                task_line(&ready, status),
+                format!("{head} waiting to start · Ready to start · Ask first")
+            );
+        }
+        let reason = "This task waited for task 2, which failed.";
+        let failed =
+            task(json!({"state":"failed","ended":5,"error":reason,"why":"Less.","after":before("done", "failed")}));
+        assert_eq!(task_line(&failed, None), format!("{head} not started\n    {reason}"));
+        let stopped = task(json!({"state":"stopped","ended":5}));
+        assert_eq!(task_line(&stopped, None), format!("{head} stopped"));
+        let started = task(json!({"state":"working","after":[],"child":{"thread":"child","turn":1}}));
+        assert_eq!(
+            task_line(&started, None),
+            format!("{head} working · child turn 1 · Ask first")
+        );
+
+        for after in [&ready, &failed, &stopped, &started] {
+            let mut activity = ThreadActivity::default();
+            let mut answer = Answer::new();
+            activity.show_task(&mut answer, "parent", &waiting).unwrap();
+            assert!(!activity.should_print_task(&waiting));
+            assert!(activity.should_print_task(after));
+        }
     }
 
     #[test]
