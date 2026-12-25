@@ -364,7 +364,13 @@ jobs:
           if (( ${#args[@]} )); then
             set -o pipefail
             cargo nextest run --profile ci --locked --all-features "${args[@]}" --test-threads 8
-            cargo test --locked --all-features "${args[@]}" --doc 2>&1 | python3 -u .github/workflows/suite_times.py "Documentation"
+            documented=$(cargo metadata --locked --no-deps --format-version 1 | jq -r --arg tested "${args[*]}" '
+              ($tested | split(" ")) as $tested
+              | .packages[] | select(IN(.name; $tested[]) and any(.targets[]; .doctest)) | "-p", .name')
+            if [ -n "$documented" ]; then
+              mapfile -t args <<< "$documented"
+              cargo test --locked --all-features "${args[@]}" --doc 2>&1 | python3 -u .github/workflows/suite_times.py "Documentation"
+            fi
           fi
 
       - name: Test Lever
