@@ -4,6 +4,7 @@ use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use super::apply::{Checked, Fetched, Preflight, fetch_checked, preflight_install};
+use super::claims::For;
 use super::lifecycle::{Lookup, Missed, Newer, look_up, put_if_unchanged, running_now};
 use super::side_by_side::side_by_side;
 use super::{AsRoot, Context, label, packages, refuse_systems_root, unmet_packages};
@@ -153,7 +154,7 @@ impl PlannedUpdates for Planned {
 
     fn note_packages(&self, app: usize) -> Result<(), ActionError> {
         let app = &self.apps[app];
-        packages::note(&self.cx, &app.name, &app.packages)
+        packages::note(&self.cx, &app.name, For::Update, &app.packages)
     }
 
     fn settle_packages(&self) -> Result<(), ActionError> {

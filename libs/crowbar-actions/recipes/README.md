@@ -947,7 +947,7 @@ Removing the app removes the packages in its line, in the same ask as its
 - `/usr/share/crowbaros/base-packages` lists, which the image build writes from
   `base/config.json`,
 - another installed app names, in its recipe, its record or its own line, or an
-  install under way needs, which then has that package in its line, or
+  install or update under way needs, which then has that package in its line, or
 - an installed package that stays needs, by `xbps-query -X`.
 
 Where any of that cannot be read, or the app's own recipe cannot, no package goes.
@@ -963,11 +963,14 @@ An ask can wait for minutes, so an install, an update and a removal each claim
 the packages they need or take, in `apps/.claim-<name>-<process id>`, which they
 hold locked until they are over. An install or update that needs a package which
 a removal takes is refused before it changes anything, and names the app being
-removed. A removal leaves what an install under way needs. The kernel lets go
-of the lock with the process, so a claim whose process has ended counts for
-nothing. The root helper may still be removing packages for a removal that was
-cut short. An app installed in that moment is told, once it is in place, which of
-its packages are not installed.
+removed. A removal leaves what an install under way needs. When that install is of
+the app being removed, the removal names the packages that stay for it, and if it
+then fails, they leave the app's line. An update under way needs nothing for an app
+that is being removed or is gone, because that app is then skipped, and it writes
+no line for one. The kernel lets go of the lock with the process, so a claim whose
+process has ended counts for nothing. The root helper may still be removing
+packages for a removal that was cut short. An app installed in that moment is
+told, once it is in place, which of its packages are not installed.
 
 ## Creating recipes with `vendor-apps save`
 

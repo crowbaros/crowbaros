@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
+use claims::For;
 use crowbar_ipc::root_helper::{RootAct, RootReply};
 
 use crate::format::appimage;
@@ -308,10 +309,11 @@ pub(super) fn check_root_acts(recipe: &Recipe, tag: &str) -> Result<(), ActionEr
         .map_err(ActionError::invalid_input)
 }
 
-pub(super) fn run_unmet_root_acts(
+fn run_unmet_root_acts(
     cx: &Context,
     root_helper_socket: &Path,
     found: &Found,
+    of: For,
     tag: &str,
     out: &Output<'_>,
 ) -> Result<AsRoot, ActionError> {
@@ -341,22 +343,22 @@ pub(super) fn run_unmet_root_acts(
     let noted: Vec<String> = missing.iter().filter(|name| noted.contains(*name)).cloned().collect();
     out.packages(&missing, &noted);
     let ran = ask(&|| {
-        if can_note && let Err(e) = packages::note(cx, name, &missing) {
+        if can_note && let Err(e) = packages::note(cx, name, of, &missing) {
             stay(&e);
         }
     });
-    let packages = match installed_versions() {
-        Ok(there) => {
-            if can_note && let Err(e) = packages::settle(cx, &[name], &there) {
-                stay(&e);
+    let mut packages = Vec::new();
+    if can_note {
+        match installed_versions() {
+            Ok(there) => {
+                let settled = packages::settle(cx, &[name], &there).and_then(|()| cx.home.added_packages());
+                let noted = settled.inspect_err(|e| stay(e)).unwrap_or_default().remove(name);
+                let noted = noted.unwrap_or_default();
+                packages.extend(missing.iter().filter(|name| noted.contains(*name)).cloned());
             }
-            missing.into_iter().filter(|name| there.contains_key(name)).collect()
+            Err(e) => out.err_line(&format!("crowbar vendor-apps: {e}")),
         }
-        Err(e) => {
-            out.err_line(&format!("crowbar vendor-apps: {e}"));
-            Vec::new()
-        }
-    };
+    }
     match ran {
         Ok(acts) => Ok(AsRoot { acts, packages }),
         Err(e) => Err(AsRoot { acts: 0, packages }.naming_what_stays(e)),

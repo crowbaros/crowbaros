@@ -35,7 +35,7 @@ pub(crate) type AddedPackages = BTreeMap<String, BTreeSet<String>>;
 /// place.
 pub(crate) const STAGED: &str = "app";
 
-fn added_packages_in(apps: &beneath::Dir) -> Result<AddedPackages, String> {
+fn read_added_packages(apps: &beneath::Dir) -> Result<AddedPackages, String> {
     let Some(file) = apps.open_to_read(ADDED_PACKAGES.as_ref())? else {
         return Ok(AddedPackages::new());
     };
@@ -212,8 +212,12 @@ impl Home {
         let Some(apps) = beneath::dir(&self.home, Path::new(APPS_FOLDER), false)? else {
             return Ok(AddedPackages::new());
         };
+        self.added_packages_in(&apps)
+    }
+
+    pub(crate) fn added_packages_in(&self, apps: &beneath::Dir) -> Result<AddedPackages, String> {
         let file = self.show(&self.apps().join(ADDED_PACKAGES));
-        added_packages_in(&apps).map_err(|e| format!("cannot read {file}: {e}"))
+        read_added_packages(apps).map_err(|e| format!("cannot read {file}: {e}"))
     }
 
     pub(crate) fn apps_alone(&self) -> Result<beneath::Dir, String> {
@@ -227,7 +231,7 @@ impl Home {
         change: impl FnOnce(&beneath::Dir, &mut AddedPackages) -> Result<T, String>,
     ) -> Result<T, String> {
         let alone = self.apps_alone()?;
-        let before = self.added_packages()?;
+        let before = self.added_packages_in(&alone)?;
         let mut added = before.clone();
         let answer = change(&alone, &mut added)?;
         added.retain(|_, packages| !packages.is_empty());
@@ -371,6 +375,11 @@ impl Home {
             Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
             Err(e) => Err(format!("cannot read {}: {e}", path.display())),
         }
+    }
+
+    pub(crate) fn is_gone(&self, name: &str) -> bool {
+        let is_absent = |path: PathBuf| matches!(fs::symlink_metadata(path), Err(e) if e.kind() == ErrorKind::NotFound);
+        is_absent(self.app(name)) && is_absent(self.backup(name))
     }
 
     /// Removes the app's folder, with no link followed on the way to it.

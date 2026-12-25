@@ -11,10 +11,11 @@ use crowbar_actions::error::ActionError;
 
 const CLAIM: &str = ".claim-";
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum For {
     Install,
+    Update,
     Removal,
 }
 
@@ -74,14 +75,19 @@ pub(super) fn hold(cx: &Context, alone: &Dir, claim: &Claim) -> Result<Held, Str
     Ok(held)
 }
 
-pub(super) fn for_an_install(cx: &Context, app: &str, packages: &[String]) -> Result<Option<Held>, ActionError> {
+pub(super) fn for_what_it_needs(
+    cx: &Context,
+    app: &str,
+    of: For,
+    packages: &[String],
+) -> Result<Option<Held>, ActionError> {
     if packages.is_empty() {
         return Ok(None);
     }
     let alone = cx.home.apps_alone().map_err(ActionError::io)?;
     let claim = Claim {
         app: app.to_string(),
-        of: For::Install,
+        of,
         packages: packages.iter().cloned().collect(),
     };
     for removal in live(&alone).map_err(ActionError::io)? {

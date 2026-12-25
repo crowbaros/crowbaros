@@ -7,9 +7,12 @@ use crate::store::AddedPackages;
 use crowbar_actions::error::ActionError;
 use crowbar_actions::software::{self, installed_versions};
 
-pub(super) fn note(cx: &Context, app: &str, packages: &[String]) -> Result<(), ActionError> {
+pub(super) fn note(cx: &Context, app: &str, of: For, packages: &[String]) -> Result<(), ActionError> {
     let there = installed_versions()?;
     let noted = cx.home.change_added_packages(|_, added| {
+        if of == For::Update && cx.home.is_gone(app) {
+            return Ok(());
+        }
         let line = added.entry(app.to_string()).or_default();
         line.retain(|name| there.contains_key(name));
         line.extend(packages.iter().filter(|name| !there.contains_key(*name)).cloned());
@@ -25,7 +28,7 @@ pub(super) fn settle(cx: &Context, own: &[&str], there: &HashMap<String, String>
             !own.contains(&app.as_str())
                 && under_way
                     .iter()
-                    .any(|claim| claim.of == For::Install && claim.app == *app)
+                    .any(|claim| claim.of != For::Removal && claim.app == *app)
         };
         for (_, line) in added.iter_mut().filter(|(app, _)| !is_anothers(app)) {
             line.retain(|name| there.contains_key(name));
@@ -59,41 +62,68 @@ fn others(
         (name, named)
     };
     let mut others: Vec<_> = other_apps(cx, app)?.into_iter().map(named_by).collect();
-    let installs = under_way.into_iter().filter(|claim| claim.of == For::Install);
-    others.extend(installs.map(|claim| (claim.app, claim.packages)));
+    let still_needs = |claim: &Claim| match claim.of {
+        For::Install => true,
+        For::Update => claim.app != app && !cx.home.is_gone(&claim.app),
+        For::Removal => false,
+    };
+    others.extend(
+        under_way
+            .into_iter()
+            .filter(still_needs)
+            .map(|claim| (claim.app, claim.packages)),
+    );
     Ok(others)
 }
 
-pub(super) fn going_with(cx: &Context, app: &str) -> Result<BTreeSet<String>, ActionError> {
-    set_of(cx, app, &cx.home.apps_alone().map_err(ActionError::io)?)
+#[derive(Default)]
+pub(super) struct Taken {
+    pub(super) going: BTreeSet<String>,
+    pub(super) kept_for_an_install: Vec<String>,
+    _claim: Option<Held>,
 }
 
-pub(super) fn take(cx: &Context, app: &str) -> Result<(BTreeSet<String>, Option<Held>), ActionError> {
+pub(super) fn going_with(cx: &Context, app: &str) -> Result<BTreeSet<String>, ActionError> {
     let alone = cx.home.apps_alone().map_err(ActionError::io)?;
-    let packages = set_of(cx, app, &alone)?;
-    if packages.is_empty() {
-        return Ok((packages, None));
+    set_of(cx, app, &alone).map(|taken| taken.going)
+}
+
+pub(super) fn take(cx: &Context, app: &str) -> Result<Taken, ActionError> {
+    let alone = cx.home.apps_alone().map_err(ActionError::io)?;
+    let taken = set_of(cx, app, &alone)?;
+    if taken.going.is_empty() {
+        return Ok(taken);
     }
     let claim = Claim {
         app: app.to_string(),
         of: For::Removal,
-        packages,
+        packages: taken.going.clone(),
     };
     let held = claims::hold(cx, &alone, &claim).map_err(ActionError::io)?;
-    Ok((claim.packages, Some(held)))
+    Ok(Taken {
+        _claim: Some(held),
+        ..taken
+    })
 }
 
-fn set_of(cx: &Context, app: &str, alone: &Dir) -> Result<BTreeSet<String>, ActionError> {
-    let mut added = cx.home.added_packages().map_err(ActionError::io)?;
+fn set_of(cx: &Context, app: &str, alone: &Dir) -> Result<Taken, ActionError> {
+    let mut added = cx.home.added_packages_in(alone).map_err(ActionError::io)?;
     let own = added.remove(app).unwrap_or_default();
     if own.is_empty() {
-        return Ok(own);
+        return Ok(Taken::default());
     }
     cx.places.find(app).map_err(ActionError::corrupt_state)?;
     let others = others(cx, app, alone, &added).map_err(ActionError::corrupt_state)?;
     let there: BTreeSet<String> = installed_versions()?.into_keys().collect();
     let base = software::base_packages()?;
-    going(own, &there, &base, &others, software::needed_by)
+    let its_installs = others.iter().filter(|(name, _)| name == app);
+    let needed: BTreeSet<&String> = its_installs.flat_map(|(_, needed)| needed).collect();
+    let is_kept = |name: &&String| needed.contains(name) && there.contains(*name);
+    Ok(Taken {
+        kept_for_an_install: own.iter().filter(is_kept).cloned().collect(),
+        going: going(own, &there, &base, &others, software::needed_by)?,
+        _claim: None,
+    })
 }
 
 fn going(
@@ -130,6 +160,16 @@ pub(super) fn forget(cx: &Context, app: &str, gone: &BTreeSet<String>) -> Result
         (!lacking.is_empty()).then_some((other, lacking))
     };
     Ok(others?.into_iter().filter_map(lacks).collect())
+}
+
+pub(super) fn forget_if_removed(cx: &Context, app: &str) -> Result<(), String> {
+    cx.home.change_added_packages(|alone, added| {
+        let awaits = |claim: &Claim| claim.of == For::Install && claim.app == app;
+        if cx.home.is_gone(app) && !claims::live(alone)?.iter().any(awaits) {
+            added.remove(app);
+        }
+        Ok(())
+    })
 }
 
 #[cfg(test)]

@@ -1,10 +1,10 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use super::claims::{self, Held};
+use super::claims::{self, For, Held};
 use super::{
-    AsRoot, Context, START_FILE, check_home, check_root_acts, kept_appimage, kept_program, label, refuse_systems_root,
-    reported_version, run_unmet_root_acts, write_start,
+    AsRoot, Context, START_FILE, check_home, check_root_acts, kept_appimage, kept_program, label, packages,
+    refuse_systems_root, reported_version, run_unmet_root_acts, write_start,
 };
 use crate::format::appimage::{self, AppImage};
 use crate::format::unpacked;
@@ -51,17 +51,29 @@ pub(crate) fn install_app(
     let Preflight::Proceed(checked) = preflight_install(cx, &found, &release, &machine, None, out)? else {
         unreachable!("install preflight has no expected record to skip on");
     };
-    let fetched = fetch_checked(cx, &found, &release, checked, &|| false, out)?;
-    let as_root = run_unmet_root_acts(cx, root_helper_socket, &found, &release.tag, out)?;
-    journal::lock(&cx.home, out)
-        .and_then(|lock| put_in_place(cx, &found, &release, &lock, &as_root, &fetched, out))
-        .map_err(|e| as_root.naming_what_stays(classify_install_error(e)))
+    let was_installed = checked.was_installed;
+    let carry_out = || {
+        let fetched = fetch_checked(cx, &found, &release, checked, &|| false, out)?;
+        let as_root = run_unmet_root_acts(cx, root_helper_socket, &found, For::Install, &release.tag, out)?;
+        journal::lock(&cx.home, out)
+            .and_then(|lock| put_in_place(cx, &found, &release, &lock, &as_root, &fetched, out))
+            .map_err(|e| as_root.naming_what_stays(classify_install_error(e)))
+    };
+    carry_out().inspect_err(|_| {
+        if was_installed
+            && cx.home.is_gone(name)
+            && let Err(e) = packages::forget_if_removed(cx, name)
+        {
+            out.err_line(&format!("crowbar vendor-apps: {e}"));
+        }
+    })
 }
 
 #[derive(Clone)]
 pub(super) struct Checked {
     asset: String,
     expected: digest::Expected,
+    was_installed: bool,
     _needs: Option<Arc<Held>>,
 }
 
@@ -169,10 +181,16 @@ pub(super) fn preflight_install(
         cx.home.link_is_free(link, name).map_err(classify_install_error)?;
     }
     let needs = recipe.root.as_ref().map_or(&[][..], |root| &root.packages);
+    let of = if expected_record.is_some() {
+        For::Update
+    } else {
+        For::Install
+    };
     Ok(Preflight::Proceed(Checked {
         asset: asset_name,
         expected,
-        _needs: claims::for_an_install(cx, name, needs)?.map(Arc::new),
+        was_installed: replacing.is_some(),
+        _needs: claims::for_what_it_needs(cx, name, of, needs)?.map(Arc::new),
     }))
 }
 

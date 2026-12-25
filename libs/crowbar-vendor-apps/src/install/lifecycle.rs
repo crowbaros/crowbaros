@@ -1,9 +1,10 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use super::apply::{
     Checked, Fetched, Preflight, classify_install_error, fetch_checked, preflight_install, put_in_place,
 };
+use super::claims::For;
 use super::keeps::{self, for_the_trash, own_folders, removal_of};
 use super::side_by_side::side_by_side;
 use super::{
@@ -362,7 +363,7 @@ fn update_one(
         }
     };
     let fetched = fetch_checked(cx, &found, &release, checked, &|| false, out)?;
-    let as_root = run_unmet_root_acts(cx, root_helper_socket, &found, &release.tag, out)?;
+    let as_root = run_unmet_root_acts(cx, root_helper_socket, &found, For::Update, &release.tag, out)?;
     put_if_unchanged(cx, &found, &release, record, &as_root, &fetched, out).map_err(|e| as_root.naming_what_stays(e))
 }
 
@@ -472,16 +473,17 @@ pub(crate) fn remove_app(
             refuse_while_used(cx, name, &to_trash.folders, out)?;
         }
     }
-    let (going, _taken) = match packages::take(cx, name) {
-        Ok(going) => going,
+    let taken = match packages::take(cx, name) {
+        Ok(taken) => taken,
         Err(e) => {
             out.err_line(&format!(
                 "crowbar vendor-apps: the Void packages installed for {name} stay: {}",
                 e.message
             ));
-            (BTreeSet::new(), None)
+            packages::Taken::default()
         }
     };
+    let going = &taken.going;
     let packages: Vec<String> = going.iter().cloned().collect();
     let mut acts = Vec::with_capacity(expected.root_remove.len() + 1);
     for command in &expected.root_remove {
@@ -564,7 +566,14 @@ pub(crate) fn remove_app(
     let real_folder = leftovers::resolved(&folder);
     cx.home.remove_app(name).map_err(ActionError::io)?;
     out.out_line(&format!("Removed {}.", cx.home.show(&folder)));
-    match packages::forget(cx, name, &going) {
+    if !taken.kept_for_an_install.is_empty() {
+        out.out_line(&format!(
+            "These Void packages stay, because {} is being installed: {}.",
+            label(cx, name),
+            taken.kept_for_an_install.join(", ")
+        ));
+    }
+    match packages::forget(cx, name, going) {
         Ok(lacking) => {
             for (other, packages) in lacking {
                 out.err_line(&format!(
