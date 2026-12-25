@@ -44,7 +44,7 @@ fn a_launch_opens_what_it_names_or_says_why_it_cannot(cx: &mut TestAppContext) {
     read(&studio, cx, |s| {
         let theme = s.theme().unwrap();
         assert!(theme.id().is_none() && s.dirty());
-        assert_eq!(theme.accent.rgb(), 0x2998d1);
+        assert_eq!(theme.accent_sample().rgb(), 0x2998d1);
         assert_eq!(theme.pictures().len(), 1);
     });
     let (studio, cx) = desk.launch(cx, Some(crate::Open::Theme("missing".into())));
@@ -400,7 +400,7 @@ fn a_copy_and_a_counterpart_start_new_themes_and_leave_the_first_alone(cx: &mut 
     read(&studio, cx, |s| {
         let theme = s.theme().unwrap();
         assert_eq!(
-            (theme.name.as_str(), theme.appearance),
+            (theme.name.as_str(), theme.appearance()),
             ("Nord Light", Appearance::Light)
         );
         assert!(theme.id().is_none());
@@ -469,6 +469,123 @@ fn renamed(desk: &Desk, id: &str, name: &str) {
     save_theme(&desk.paths, &theme).unwrap();
 }
 
+fn deleted(desk: &Desk, id: &str) {
+    let version = open_theme(&desk.paths, id).unwrap().version().unwrap();
+    delete_theme(&desk.paths, id, &version).unwrap();
+}
+
+#[gpui::test]
+fn undone_edits_of_a_theme_changed_elsewhere_wait_until_they_are_given_up_or_copied(cx: &mut TestAppContext) {
+    let desk = Desk::new();
+    for name in ["Bay", "Cove"] {
+        desk.save(name, &[]);
+    }
+    let (studio, cx) = desk.open(cx);
+    choose(&studio, cx, "bay");
+    keys(cx, "ctrl-4");
+    let edited = read(&studio, cx, |s| s.theme().unwrap().colors());
+    renamed(&desk, "bay", "Dune");
+    keys(cx, "ctrl-r");
+    cx.update(|w, cx| studio.update(cx, |s, cx| s.focus_on(Key::EditCopy, w, cx)));
+    keys(cx, "ctrl-z");
+    says(cx, "changed somewhere else");
+    keys(cx, "ctrl-shift-z");
+    read(&studio, cx, |s| assert_eq!(s.theme().unwrap().colors(), edited));
+    keys(cx, "ctrl-z");
+    choose(&studio, cx, "cove");
+    choose(&studio, cx, "bay");
+    click(cx, Role::Button, "Edit a copy");
+    keys(cx, "tab ctrl-shift-z");
+    read(&studio, cx, |s| {
+        assert_eq!(s.theme().unwrap().colors(), edited);
+        assert_eq!(s.theme().unwrap().id(), None);
+    });
+    choose(&studio, cx, "bay");
+    read(&studio, cx, |s| assert_eq!(s.theme().unwrap().name, "Dune"));
+}
+
+#[gpui::test]
+fn a_restored_theme_opens_with_the_edits_that_waited_for_it(cx: &mut TestAppContext) {
+    let desk = Desk::new();
+    let (studio, cx) = desk.open(cx);
+    choose(&studio, cx, "nord");
+    keys(cx, "ctrl-4");
+    let edited = read(&studio, cx, |s| s.theme().unwrap().colors());
+    deleted(&desk, "nord");
+    keys(cx, "ctrl-r");
+    says(cx, "was deleted somewhere else");
+    click(cx, Role::Button, "Hidden themes (1)");
+    click(cx, Role::ListBoxOption, "Restore Nord");
+    read(&studio, cx, |s| {
+        assert!(s.kept.is_empty() && s.dirty() && !s.superseded());
+        assert_eq!(s.theme().unwrap().colors(), edited);
+    });
+    keys(cx, "ctrl-q");
+    says(cx, "“Nord” has unsaved changes.");
+}
+
+#[gpui::test]
+fn a_new_theme_takes_the_name_of_a_deleted_one_whose_edits_become_a_copy(cx: &mut TestAppContext) {
+    let desk = Desk::new();
+    desk.save("Bay", &[]);
+    let (studio, cx) = desk.open(cx);
+    choose(&studio, cx, "bay");
+    keys(cx, "ctrl-4");
+    let edited = read(&studio, cx, |s| s.theme().unwrap().colors());
+    deleted(&desk, "bay");
+    keys(cx, "ctrl-n ctrl-r");
+    typed(cx, "Bay");
+    keys(cx, "ctrl-s");
+    says(cx, "Saved.");
+    keys(cx, "ctrl-3 ctrl-q");
+    says(cx, "“Bay” and “Bay copy” have unsaved changes.");
+    keys(cx, "escape");
+    click(cx, Role::ListBoxOption, "Bay copy");
+    read(&studio, cx, |s| assert_eq!(s.theme().unwrap().colors(), edited));
+    keys(cx, "ctrl-s");
+    assert_eq!(desk.store.get_theme("bay-copy").unwrap().colors, edited);
+}
+
+#[gpui::test]
+fn the_keyboard_keeps_working_when_the_focused_control_disappears(cx: &mut TestAppContext) {
+    let desk = Desk::new();
+    for name in ["Bay", "Cove"] {
+        desk.save(name, &[]);
+    }
+    let (studio, cx) = desk.open(cx);
+    choose(&studio, cx, "bay");
+    let held = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|w, cx| {
+            let s = studio.read(cx);
+            assert!(s.focus.contains_focused(w, cx));
+        });
+        let before = read(&studio, cx, |s| s.wants_sidebar);
+        keys(cx, "ctrl-b");
+        assert_ne!(read(&studio, cx, |s| s.wants_sidebar), before);
+        keys(cx, "ctrl-b");
+    };
+    let focus = |cx: &mut gpui::VisualTestContext, key: Key| {
+        cx.update(|w, cx| studio.update(cx, |s, cx| s.focus_on(key, w, cx)));
+        cx.run_until_parked();
+    };
+    let reload = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|_, cx| studio.update(cx, crate::ui::Studio::reload));
+    };
+    focus(cx, Key::Row(RowId::Theme("cove".into())));
+    deleted(&desk, "cove");
+    reload(cx);
+    held(cx);
+    keys(cx, "ctrl-4");
+    focus(cx, Key::More);
+    renamed(&desk, "bay", "Dune");
+    reload(cx);
+    held(cx);
+    focus(cx, Key::Latest);
+    keys(cx, "enter tab enter");
+    held(cx);
+}
+
 #[gpui::test]
 fn opening_a_theme_that_changed_since_the_list_was_read_settles_on_the_latest(cx: &mut TestAppContext) {
     let desk = Desk::new();
@@ -502,10 +619,6 @@ fn edits_of_a_theme_changed_or_deleted_elsewhere_can_be_given_up(cx: &mut TestAp
     let desk = Desk::new();
     desk.save("Bay", &[]);
     let (studio, cx) = desk.open(cx);
-    let delete = |id: &str| {
-        let version = open_theme(&desk.paths, id).unwrap().version().unwrap();
-        delete_theme(&desk.paths, id, &version).unwrap();
-    };
     choose(&studio, cx, "bay");
     keys(cx, "ctrl-4");
     renamed(&desk, "bay", "Dune");
@@ -520,7 +633,7 @@ fn edits_of_a_theme_changed_or_deleted_elsewhere_can_be_given_up(cx: &mut TestAp
         assert!(!s.dirty() && s.kept.is_empty());
     });
     keys(cx, "ctrl-4");
-    delete("bay");
+    deleted(&desk, "bay");
     keys(cx, "ctrl-r");
     says(cx, "was deleted somewhere else");
     choose(&studio, cx, "nord");
@@ -530,7 +643,7 @@ fn edits_of_a_theme_changed_or_deleted_elsewhere_can_be_given_up(cx: &mut TestAp
     assert!(desk.store.get_theme("dune-copy").is_some());
     assert!(tree(cx).find(Role::ListBoxOption, "Dune").is_none());
     keys(cx, "ctrl-3");
-    delete("dune-copy");
+    deleted(&desk, "dune-copy");
     keys(cx, "ctrl-r");
     click(cx, Role::Button, "Discard edits");
     click(cx, Role::Button, "Discard");

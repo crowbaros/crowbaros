@@ -15,6 +15,7 @@ pub(super) struct Item {
     pub(super) action: Action,
     pub(super) enabled: bool,
     pub(super) apart: bool,
+    pub(super) chosen: Option<bool>,
 }
 
 impl Item {
@@ -26,6 +27,7 @@ impl Item {
             action,
             enabled: true,
             apart: false,
+            chosen: None,
         }
     }
 
@@ -36,6 +38,14 @@ impl Item {
     pub(super) fn apart(self) -> Self {
         Self { apart: true, ..self }
     }
+
+    pub(super) fn chosen(self, chosen: bool) -> Self {
+        Self {
+            icon: if chosen { Icon::Check } else { self.icon },
+            chosen: Some(chosen),
+            ..self
+        }
+    }
 }
 
 pub(super) struct Menu {
@@ -44,6 +54,8 @@ pub(super) struct Menu {
     items: Vec<Item>,
     at: usize,
     focus: FocusHandle,
+    scroll: ScrollHandle,
+    drawn: bool,
 }
 
 impl Menu {
@@ -61,6 +73,8 @@ impl Menu {
             at: items.iter().position(|item| item.enabled).unwrap_or(0),
             items,
             focus,
+            scroll: ScrollHandle::new(),
+            drawn: false,
         });
         cx.notify();
     }
@@ -72,6 +86,11 @@ impl Menu {
         }
     }
 
+    pub(super) fn settle(s: &mut Studio, cx: &mut Context<Studio>) -> Option<Deferred> {
+        s.menu.take_if(|menu| !std::mem::take(&mut menu.drawn));
+        s.menu.is_some().then(|| backdrop(cx))
+    }
+
     fn step(&mut self, back: bool) {
         let count = self.items.len();
         let mut next = self.at;
@@ -79,6 +98,8 @@ impl Menu {
             next = (next + if back { count - 1 } else { 1 }) % count;
             if self.items[next].enabled {
                 self.at = next;
+                let lines = self.items[..=next].iter().filter(|item| item.apart).count();
+                self.scroll.scroll_to_item(next + lines);
                 return;
             }
         }
@@ -130,6 +151,7 @@ impl Menu {
             .w(width)
             .max_h(height)
             .overflow_y_scroll()
+            .track_scroll(&self.scroll)
             .p(px(4.))
             .rounded(px(RADIUS + 2.))
             .bg(rgb(p.surface_elevated))
@@ -157,6 +179,9 @@ impl Menu {
                         .aria_label(item.label.clone())
                         .aria_disabled(!item.enabled)
                         .aria_selected(at)
+                        .when_some(item.chosen, |d, chosen| {
+                            d.aria_toggled(if chosen { Toggled::True } else { Toggled::False })
+                        })
                         .when(!item.shortcut.is_empty(), |d| {
                             d.aria_keyshortcuts(item.shortcut.replace("Ctrl", "Control"))
                         })
@@ -203,13 +228,14 @@ fn menu_at(s: &Studio) -> usize {
 }
 
 pub(super) fn anchored(
-    s: &Studio,
+    s: &mut Studio,
     opener: &Key,
     right: bool,
     w: &Window,
     cx: &mut Context<Studio>,
 ) -> Option<Deferred> {
-    let menu = s.menu.as_ref().filter(|menu| menu.opener == *opener)?;
+    let menu = s.menu.as_mut().filter(|menu| menu.opener == *opener)?;
+    menu.drawn = true;
     let panel = menu.draw(s.palette, w, cx);
     let corner = if right { Anchor::TopRight } else { Anchor::TopLeft };
     Some(
@@ -223,7 +249,7 @@ pub(super) fn anchored(
     )
 }
 
-pub(super) fn backdrop(cx: &mut Context<Studio>) -> Deferred {
+fn backdrop(cx: &mut Context<Studio>) -> Deferred {
     deferred(
         div()
             .id("menu-backdrop")

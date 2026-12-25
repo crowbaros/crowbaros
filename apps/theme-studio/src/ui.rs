@@ -21,14 +21,14 @@ mod work;
 use crate::Open;
 use crowbar_actions::appearance::{
     AppearancePaths, LiveEdit, LivePreview,
-    library::{ColorChange, PICTURE_LIMIT, WorkingTheme},
+    library::{ColorChange, OnDesktop, PICTURE_LIMIT, WorkingTheme},
 };
 use crowbar_theme::{
     Appearance,
     color::Rgb,
     editing::{ColorFormat, Role as Ink, Vision},
     extract::Study,
-    store::theme_after,
+    store::{SavedAppearance, theme_after},
     style::StyleSettings,
     typography::TextSize,
 };
@@ -180,6 +180,7 @@ enum Key {
     Pane(bool),
     Scene(Scene),
     Vision,
+    Options,
     Desktop,
     Repair,
     Back,
@@ -206,7 +207,8 @@ struct Studio {
     style: StyleSettings,
     active: Option<String>,
     tone: Appearance,
-    applied: Option<String>,
+    applied: Option<OnDesktop>,
+    pinned: bool,
     library: Library,
     session: Option<Session>,
     kept: Vec<Session>,
@@ -241,7 +243,7 @@ struct Studio {
     library_focus: FocusHandle,
     window_controls: WindowControlFocus,
     controls: FocusPool<Key>,
-    _watches: [Subscription; 3],
+    _watches: [Subscription; 4],
 }
 
 impl Studio {
@@ -300,6 +302,10 @@ impl Studio {
                     s.reload(cx);
                 }
             }),
+            cx.on_focus_lost(w, |s, w, cx| {
+                s.focus.focus(w, cx);
+                cx.notify();
+            }),
         ];
         let (tx, rx) = async_channel::bounded(1);
         let desktop = LivePreview::new(move || {
@@ -307,13 +313,7 @@ impl Studio {
         });
         cx.spawn(async move |this, cx| {
             while rx.recv().await.is_ok() {
-                let settled = this.update(cx, |s, cx| {
-                    if let Some(message) = s.preview.settle(s.desktop.showing()) {
-                        s.say(message);
-                    }
-                    cx.notify();
-                });
-                if settled.is_err() {
+                if this.update(cx, |_, cx| cx.notify()).is_err() {
                     break;
                 }
             }
@@ -326,6 +326,7 @@ impl Studio {
         let size = w.viewport_size();
         let mut s = Self {
             applied: None,
+            pinned: false,
             library: Library::default(),
             session: None,
             kept: Vec::new(),
@@ -395,7 +396,20 @@ impl Studio {
     }
 
     fn is_applied(&self) -> bool {
-        !self.dirty() && self.applied.is_some() && self.theme().and_then(WorkingTheme::id) == self.applied.as_deref()
+        let shown = self.applied.as_ref().zip(self.session.as_ref());
+        shown.is_some_and(|(desktop, session)| session.is_applied(desktop))
+    }
+
+    fn desktop_waits(&self, id: &str) -> bool {
+        let held = self.session.iter().chain(&self.kept);
+        let mut held =
+            held.filter(|session| session.theme.id() == Some(id) && !self.library.superseded(&session.theme));
+        let applied = match (&self.applied, held.next(), self.library.entry(id)) {
+            (Some(desktop), Some(session), _) => session.is_applied(desktop),
+            (Some(desktop), None, Some(entry)) => desktop.has(&entry.theme.version()),
+            _ => false,
+        };
+        self.active.as_deref() == Some(id) && !applied
     }
 
     fn ready(&self) -> bool {
@@ -434,15 +448,6 @@ impl Studio {
         } else {
             self.controls.handle(key, cx).focus(w, cx);
         }
-        Self::hold_focus(w, cx);
-    }
-
-    fn hold_focus(w: &mut Window, cx: &mut Context<Self>) {
-        cx.on_next_frame(w, |s, w, cx| {
-            if !s.focus.contains_focused(w, cx) {
-                s.focus.focus(w, cx);
-            }
-        });
     }
 
     fn clear_search(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -504,6 +509,15 @@ impl Studio {
     fn list(&mut self, listing: Listing, cx: &mut Context<Self>) {
         self.library.refresh(listing.themes);
         self.applied = listing.applied;
+        self.pinned = listing.saved.as_ref().is_some_and(SavedAppearance::wallpaper_pinned);
+        if let Some(desktop) = &listing.saved {
+            let held = self.session.iter_mut().chain(&mut self.kept);
+            held.filter(|session| !session.loading)
+                .for_each(|session| session.theme.follow_wallpaper(desktop));
+        }
+        if let Some(session) = &self.session {
+            self.picker.follow_picture(&session.theme);
+        }
         self.active = listing.desktop;
         self.tone = listing.tone;
         let gone = |id: &String| self.library.entry(id).is_none();
@@ -525,7 +539,7 @@ impl Studio {
             self.followed = None;
             return;
         }
-        if self.opening() || self.busy || self.dirty() {
+        if self.opening() || self.busy || self.session.as_ref().is_some_and(Session::holds_steps) {
             return;
         }
         let Some((id, name)) = self
@@ -577,7 +591,7 @@ impl Studio {
         self.editor_scroll.set_offset(Point::default());
         self.strip_scroll.set_offset(Point::default());
         if let Some(session) = self.session.take() {
-            if session.holds_work() {
+            if session.holds_steps() || session.theme.chose_wallpaper() {
                 self.kept.push(session);
             } else {
                 session.release(w);
@@ -587,27 +601,63 @@ impl Studio {
             .retain(|key| !matches!(key, Key::Picture(_) | Key::Accent(_)));
     }
 
+    fn number(&mut self) -> u32 {
+        self.made += 1;
+        self.made
+    }
+
+    fn yield_id(&mut self, id: Option<&str>, w: &mut Window) {
+        let Some(at) = id.and_then(|id| self.kept.iter().position(|session| session.theme.id() == Some(id))) else {
+            return;
+        };
+        let mut session = self.kept.remove(at);
+        if session.holds_steps() {
+            session.become_copy(self.number());
+            self.kept.push(session);
+        } else {
+            session.release(w);
+        }
+    }
+
     fn enter(&mut self, mut session: Session, w: &mut Window, cx: &mut Context<Self>) {
         self.leave_session(w);
+        self.yield_id(session.theme.id(), w);
         if session.is_new() && session.number == 0 {
-            self.made += 1;
-            session.number = self.made;
+            session.number = self.number();
         }
         self.library.cursor = Some(RowId::of(&session));
         self.library.reveal = true;
         self.shows_report = false;
+        if let Some(index) = session.theme.selected() {
+            self.strip_scroll.scroll_to_item(index);
+        }
         self.session = Some(session);
         self.follow_edit(w, cx);
     }
 
     fn enter_new(&mut self, session: Session, w: &mut Window, cx: &mut Context<Self>) {
+        self.show_library(w, cx);
+        self.enter(session, w, cx);
+        self.select_name(w, cx);
+    }
+
+    fn show_library(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.turn += 1;
         self.page = None;
         self.drawer = false;
         self.library.shows_hidden = false;
         self.library.tone = None;
+        self.library.reveal = true;
         self.clear_search(w, cx);
-        self.enter(session, w, cx);
+    }
+
+    fn edit_a_copy(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let number = self.number();
+        let Some(session) = &mut self.session else { return };
+        session.become_copy(number);
+        self.library.cursor = Some(RowId::of(session));
+        self.show_library(w, cx);
+        self.follow_edit(w, cx);
         self.select_name(w, cx);
     }
 
@@ -615,6 +665,15 @@ impl Studio {
         self.turn += 1;
         self.quiet();
         let id = id.or_else(|| self.active.clone());
+        if let Some(session) = &self.session
+            && session.theme.id().is_some()
+            && session.theme.id() == id.as_deref()
+            && session.holds_steps()
+        {
+            self.library.cursor = Some(RowId::of(session));
+            self.library.reveal = true;
+            return;
+        }
         let kept = id
             .as_ref()
             .and_then(|id| self.kept.iter().position(|session| session.theme.id() == Some(id)));
@@ -661,10 +720,9 @@ impl Studio {
                     return;
                 }
                 s.opening = None;
-                let focus = w.focused(cx);
                 let plain = std::mem::take(&mut s.plain_start);
                 match opened {
-                    _ if s.dirty() => (),
+                    _ if s.busy || s.session.as_ref().is_some_and(Session::holds_steps) => s.followed = None,
                     Ok(session) => {
                         let offset = s.editor_scroll.offset();
                         let target = s.picker.open;
@@ -690,7 +748,6 @@ impl Studio {
                         s.fail(error.message);
                     }
                 }
-                s.keep_focus(focus.as_ref(), w, cx);
                 cx.notify();
             });
         })
@@ -742,7 +799,6 @@ impl Studio {
                 s.busy = false;
                 s.locked = false;
                 s.message.clear();
-                let focus = w.focused(cx);
                 let result = match result {
                     Ok(outcome) => s.finish(outcome, listing, w, cx),
                     Err(error) => {
@@ -766,19 +822,10 @@ impl Studio {
                         s.select_name(w, cx);
                     }
                 }
-                s.keep_focus(focus.as_ref(), w, cx);
                 cx.notify();
             });
         })
         .detach();
-    }
-
-    fn keep_focus(&mut self, before: Option<&FocusHandle>, w: &mut Window, cx: &mut Context<Self>) {
-        if self.superseded() && (self.focused(&Key::Save, w) || self.focused(&Key::Apply, w)) {
-            self.focus_on(Key::EditCopy, w, cx);
-        } else if w.focused(cx).as_ref() == before && !self.focus.contains_focused(w, cx) {
-            self.focus.focus(w, cx);
-        }
     }
 
     fn finish(
@@ -789,9 +836,7 @@ impl Studio {
         cx: &mut Context<Self>,
     ) -> Result<(), crowbar_actions::ActionError> {
         if let Outcome::Saved(saved) = outcome {
-            self.saved(*saved, w, cx)?;
-            self.list(listing, cx);
-            return Ok(());
+            return self.saved(*saved, listing, w, cx);
         }
         if let Outcome::Reset(id, _) | Outcome::Deleted(Deleted { id, .. }) = &outcome {
             self.kept.retain(|session| session.theme.id() != Some(id));
@@ -858,6 +903,7 @@ impl Studio {
     fn saved(
         &mut self,
         saved: Saved,
+        listing: Listing,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), crowbar_actions::ActionError> {
@@ -866,18 +912,28 @@ impl Studio {
             revision,
             applied,
         } = saved;
+        self.yield_id(theme.id(), w);
         let Some(session) = &mut self.session else {
+            self.list(listing, cx);
             return Ok(());
         };
         session.finish_save(theme, revision)?;
         self.library.cursor = Some(RowId::of(session));
         self.library.reveal = true;
         let name = session.title();
-        let on_desktop = session.theme.id() == self.active.as_deref();
-        self.strip_scroll.scroll_to_item(session.theme.selected().unwrap_or(0));
+        let id = session.theme.id().map(str::to_owned);
+        let selected = session.theme.selected();
+        self.strip_scroll.scroll_to_item(selected.unwrap_or(0));
+        let strip = (0..PICTURE_LIMIT).any(|index| self.focused(&Key::Picture(index), w));
+        if let Some(index) = selected.filter(|_| strip) {
+            self.focus_on(Key::Picture(index), w, cx);
+        }
+        self.list(listing, cx);
         self.follow_edit(w, cx);
         match applied {
-            None if on_desktop => self.say("Saved. Apply to update the desktop."),
+            None if id.is_some_and(|id| self.desktop_waits(&id)) => {
+                self.say("Saved. Apply to update the desktop.");
+            }
             None => self.say("Saved."),
             Some(Ok(desktop)) => {
                 self.preview.on_desktop = false;
@@ -1078,7 +1134,25 @@ impl Studio {
 
     fn live_edit(&self) -> Option<LiveEdit> {
         let session = self.session.as_ref().filter(|session| !session.loading)?;
-        (self.preview.on_desktop && !self.superseded()).then(|| LiveEdit::design(&session.theme, None))
+        self.preview.on_desktop.then(|| LiveEdit::design(&session.theme, None))
+    }
+
+    fn follow_desktop(&mut self) {
+        let edit = self.live_edit();
+        if !self.picker.wheel.dragging() {
+            self.desktop.update(&self.paths, edit);
+        }
+        let waits = self.opening() || self.session.as_ref().is_some_and(|session| session.loading);
+        let answer = if self.desktop.asked() || waits {
+            self.desktop.answer()
+        } else {
+            Some(false)
+        };
+        if let Some(message) = answer.and_then(|shown| self.preview.settle(shown))
+            && !self.error
+        {
+            self.say(message);
+        }
     }
 
     fn drop_files(&mut self, files: &ExternalPaths, w: &mut Window, cx: &mut Context<Self>) {
@@ -1119,17 +1193,14 @@ fn menu_items(s: &Studio, opener: &Key) -> Vec<Item> {
             )
             .enabled(room),
         ],
-        Key::Vision => Vision::ALL
-            .into_iter()
-            .map(|vision| {
-                let icon = if vision == s.preview.vision {
-                    Icon::Check
-                } else {
-                    Icon::Highlight
-                };
-                Item::new(icon, preview::vision_name(vision), "", Action::Vision(vision))
-            })
-            .collect(),
+        Key::Vision => preview::visions(s).collect(),
+        Key::Options => {
+            let desktop = Item::new(Icon::Display, "Preview on desktop", "", Action::Desktop);
+            let mut items = vec![desktop.chosen(s.preview.on_desktop)];
+            items.extend(preview::visions(s));
+            items[1].apart = true;
+            items
+        }
         _ => {
             let Some(session) = &s.session else {
                 let Some(entry) = s.broken.as_ref().and_then(|id| s.library.entry(id)) else {
@@ -1140,7 +1211,7 @@ fn menu_items(s: &Studio, opener: &Key) -> Vec<Item> {
                 return entry.modified.then_some(reset).into_iter().chain([delete]).collect();
             };
             let entry = session.theme.id().and_then(|id| s.library.entry(id));
-            let counterpart = match session.theme.appearance {
+            let counterpart = match session.theme.appearance() {
                 Appearance::Dark => "Create light counterpart",
                 Appearance::Light => "Create dark counterpart",
             };
@@ -1302,6 +1373,7 @@ impl Studio {
                     Key::New => "New theme",
                     Key::Add => "Add a wallpaper",
                     Key::Vision => "Color vision",
+                    Key::Options => "Preview options",
                     _ => "Theme actions",
                 };
                 Menu::open(self, key.clone(), name, w, cx);
@@ -1369,7 +1441,7 @@ impl Studio {
                 self.run(Job::PictureColors, w, cx);
             }
             Action::RemovePicture => self.remove_picture(w, cx),
-            Action::Tone(tone) => self.edit(None, |theme| theme.appearance = tone, w, cx),
+            Action::Tone(tone) => self.edit(None, |theme| theme.set_tone(tone), w, cx),
             Action::Mood(study) => self.edit(None, |theme| theme.restudy(study), w, cx),
             Action::Accent(accent) => self.edit(None, |theme| theme.choose_accent(accent), w, cx),
             Action::Report => self.shows_report = !self.shows_report,
@@ -1382,12 +1454,9 @@ impl Studio {
             Action::Revert => self.revert(w, cx),
             Action::Save if self.dirty() => self.save(false, w, cx),
             Action::Apply if !self.is_applied() => self.save(true, w, cx),
+            Action::Duplicate if self.superseded() => self.edit_a_copy(w, cx),
             Action::Duplicate => {
-                let settles = self.superseded();
                 if let Some(copy) = self.copied(WorkingTheme::duplicate) {
-                    if settles {
-                        self.drop_session(w);
-                    }
                     self.enter_new(copy, w, cx);
                 }
             }
@@ -1762,28 +1831,20 @@ impl Render for Studio {
             self.chosen
         };
         let p = self.palette;
-        let before = self.layout;
         self.layout = Layout::new(size.width.into(), size.height.into(), p.text_size(), self.wants_sidebar);
-        if self.layout != before {
-            if !self.layout.docked && !self.drawer && self.library_focus.contains_focused(w, cx) {
-                self.focus.focus(w, cx);
-            }
-            Self::hold_focus(w, cx);
-        }
         if self.layout.docked {
             self.drawer = false;
         }
         self.follow_library(w, cx);
-        if !self.picker.wheel.dragging() {
-            let edit = self.live_edit();
-            self.desktop.update(&self.paths, edit);
+        self.follow_desktop();
+        if self.superseded() && (self.focused(&Key::Save, w) || self.focused(&Key::Apply, w)) {
+            self.focus_on(Key::EditCopy, w, cx);
         }
         let one_row = self.layout.one_row();
         if one_row {
             self.cancel_drag(w, cx);
         }
         let page = if one_row { None } else { self.page_body(w, cx) };
-        let paged = page.is_some();
         let context = if self.picker.open.is_some() {
             "ThemeStudio ThemeStudioPicker"
         } else {
@@ -1820,7 +1881,7 @@ impl Render for Studio {
                             .into_any_element(),
                     })
             })
-            .when(!paged && self.menu.is_some(), |d| d.child(menu::backdrop(cx)))
+            .children(Menu::settle(self, cx))
             .children(self.question_card(w, cx).filter(|_| !one_row))
     }
 }
@@ -1860,7 +1921,7 @@ fn bind(root: Div, cx: &mut Context<Studio>) -> Div {
         .on_action(cx.listener(|s, _: &Fourth, w, cx| s.number_key(3, w, cx)))
         .on_action(cx.listener(|s, _: &Reload, _, cx| s.reload(cx)))
         .on_action(cx.listener(|s, _: &ToggleTone, w, cx| {
-            if let Some(tone) = s.theme().map(|theme| theme.appearance.opposite()) {
+            if let Some(tone) = s.theme().map(|theme| theme.appearance().opposite()) {
                 s.execute(Action::Tone(tone), w, cx);
             }
         }))

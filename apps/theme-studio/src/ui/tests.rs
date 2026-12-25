@@ -5,6 +5,8 @@ mod generation;
 mod install;
 mod layout;
 mod library;
+mod sessions;
+mod wallpapers;
 
 use super::{Key, Root, Studio, init, library::RowId};
 use crowbar_actions::appearance::{AppearancePaths, library::WorkingTheme};

@@ -86,11 +86,16 @@ fn item(s: &mut Studio, row: &Row, stop: bool, w: &Window, cx: &mut Context<Stud
     };
     let open = !hidden && shown.as_ref() == Some(&row.id);
     let active = !hidden && matches!(&row.id, RowId::Theme(id) if s.active.as_ref() == Some(id));
+    let waits = matches!(&row.id, RowId::Theme(id) if s.desktop_waits(id));
     let focus = s.controls.handle(Key::Row(row.id.clone()), cx).tab_stop(stop);
     let focused = ringed(&focus, w);
     let mut facts = vec![row.tone.label()];
     if active {
-        facts.push("On the desktop");
+        facts.push(if waits {
+            "On the desktop, not yet as it is here"
+        } else {
+            "On the desktop"
+        });
     }
     if row.edited && !hidden {
         facts.push("Edited");

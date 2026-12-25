@@ -136,7 +136,7 @@ fn accents(s: &mut Studio, w: &Window, cx: &mut Context<Studio>) -> Stateful<Div
 pub(super) fn view(s: &mut Studio, width: f32, w: &Window, cx: &mut Context<Studio>) -> Div {
     let p = s.palette;
     let Some(theme) = s.theme() else { return div() };
-    let (tone, mood) = (theme.appearance, theme.mood());
+    let (tone, mood) = (theme.appearance(), theme.mood());
     let tones = Appearance::ALL
         .into_iter()
         .map(|choice| Choice {

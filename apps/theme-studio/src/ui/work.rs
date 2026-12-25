@@ -221,7 +221,8 @@ pub(super) struct Listing {
     pub(super) themes: Vec<LibraryTheme>,
     pub(super) desktop: Option<String>,
     pub(super) tone: Appearance,
-    pub(super) applied: Option<String>,
+    pub(super) applied: Option<library::OnDesktop>,
+    pub(super) saved: Option<SavedAppearance>,
 }
 
 impl Listing {
@@ -229,15 +230,13 @@ impl Listing {
         let store = paths.theme_store();
         let themes = store.library();
         let saved = store.display_appearance().ok();
-        let shown = saved.as_ref().and_then(|desktop| {
-            themes
-                .iter()
-                .find(|entry| !entry.hidden && library::is_applied(paths, desktop, &entry.theme))
-        });
         Self {
-            applied: shown.map(|entry| entry.theme.id.clone()),
+            applied: saved
+                .as_ref()
+                .and_then(|desktop| library::OnDesktop::read(paths, desktop, &themes)),
             tone: saved.as_ref().map_or(Appearance::Dark, SavedAppearance::appearance),
-            desktop: saved.map(|desktop| desktop.theme_id().to_owned()),
+            desktop: saved.as_ref().map(|desktop| desktop.theme_id().to_owned()),
+            saved,
             themes,
         }
     }
@@ -279,6 +278,17 @@ fn unsaved(paths: &AppearancePaths, theme: &WorkingTheme, error: ActionError) ->
     }
 }
 
+fn quoted(path: &Path) -> String {
+    let name = path.file_name().unwrap_or(path.as_os_str());
+    format!("“{}”", name.to_string_lossy())
+}
+
+fn refused(path: &Path, count: usize, error: ActionError) -> ActionError {
+    let others = if count > 1 { ", so none of these were" } else { "" };
+    let message = format!("{} was not added{others}. {}", quoted(path), error.message);
+    ActionError::new(error.kind, message)
+}
+
 impl Job {
     pub(super) fn status(&self) -> &'static str {
         match self {
@@ -309,15 +319,16 @@ impl Job {
             Self::FromPicture(path) => {
                 let mut made = WorkingTheme::blank();
                 made.picture(paths, &path, PictureUse::Study).map_err(|error| {
-                    let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
-                    ActionError::new(error.kind, format!("“{name}” did not open. {}", error.message))
+                    ActionError::new(error.kind, format!("{} did not open. {}", quoted(&path), error.message))
                 })?;
                 Outcome::Made(Box::new(Session::prepare(made)?))
             }
             Self::AddPictures(files) => {
                 let mut theme = theme()?;
                 for path in &files {
-                    theme.picture(paths, path, PictureUse::Add)?;
+                    theme
+                        .picture(paths, path, PictureUse::Add)
+                        .map_err(|error| refused(path, files.len(), error))?;
                 }
                 let message = match files.len() {
                     1 => "Wallpaper added.".to_owned(),

@@ -107,7 +107,7 @@ async fn the_destination_is_named_before_anything_is_sent_and_the_picture_starts
         read(&studio, cx, |s| {
             let theme = s.theme().unwrap();
             assert!(theme.id().is_none() && s.dirty());
-            assert_eq!((theme.accent.rgb(), theme.pictures().len()), (0x1992b8, 1));
+            assert_eq!((theme.accent_sample().rgb(), theme.pictures().len()), (0x1992b8, 1));
         });
         lever.untouched();
     }

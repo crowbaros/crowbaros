@@ -19,6 +19,7 @@ pub(in crate::ui) struct Sampler {
     height: u32,
     x: u32,
     y: u32,
+    source: Option<[u8; 32]>,
 }
 
 impl Sampler {
@@ -30,6 +31,13 @@ impl Sampler {
             height,
             x: width / 2,
             y: height / 2,
+            source: picture(theme).map(|shown| shown.digest),
+        }
+    }
+
+    pub(super) fn follow(&mut self, theme: &WorkingTheme) {
+        if self.source != picture(theme).map(|shown| shown.digest) {
+            *self = Self::new(theme);
         }
     }
 

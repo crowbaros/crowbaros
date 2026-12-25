@@ -130,6 +130,11 @@ fn leading(s: &mut Studio, w: &Window, cx: &mut Context<Studio>) -> Div {
 
 fn applied_mark(s: &mut Studio, brief: bool, w: &Window, cx: &mut Context<Studio>) -> Stateful<Div> {
     let p = s.palette;
+    let tip = if s.pinned {
+        "The desktop shows this theme with your pinned picture"
+    } else {
+        "The desktop shows this theme"
+    };
     let focus = s.controls.handle(Key::Apply, cx);
     div()
         .id("applied")
@@ -150,7 +155,7 @@ fn applied_mark(s: &mut Studio, brief: bool, w: &Window, cx: &mut Context<Studio
         .text_color(rgb(p.muted))
         .child(p.icon(Icon::Check, p.muted, 16.).flex_none())
         .when(!brief, |d| d.child("Applied"))
-        .tooltip(|w, cx| Tooltip::new("The desktop shows this theme").build(w, cx))
+        .tooltip(move |w, cx| Tooltip::new(tip).build(w, cx))
 }
 
 fn trailing(s: &mut Studio, w: &Window, cx: &mut Context<Studio>) -> Div {
@@ -170,6 +175,7 @@ fn trailing(s: &mut Studio, w: &Window, cx: &mut Context<Studio>) -> Div {
     let tight = s.layout.narrower_than(640.);
     let tiny = s.layout.narrower_than(400.);
     let (dirty, new, stale) = (session.dirty(), session.is_new(), s.superseded());
+    let steps = session.holds_steps();
     if stale {
         let copy = Control::text(
             Key::EditCopy,
@@ -184,7 +190,7 @@ fn trailing(s: &mut Studio, w: &Window, cx: &mut Context<Studio>) -> Div {
             Control::text(Key::Latest, "Discard edits", Action::Latest).help("Give up your edits of this theme")
         };
         return row
-            .when(dirty, |d| d.child(discard.draw(&mut s.controls, p, w, cx)))
+            .when(steps, |d| d.child(discard.draw(&mut s.controls, p, w, cx)))
             .child(copy.draw(&mut s.controls, p, w, cx));
     }
     let applied = s.is_applied();
@@ -338,7 +344,8 @@ pub(super) fn notice(s: &mut Studio, w: &Window, cx: &mut Context<Studio>) -> Op
     } else {
         "This theme was deleted somewhere else. Edit a copy to keep your edits, or discard them."
     };
-    (s.page.is_none() && s.dirty() && s.superseded()).then(|| {
+    let waits = s.session.as_ref().is_some_and(super::session::Session::holds_steps);
+    (s.page.is_none() && waits && s.superseded()).then(|| {
         div()
             .id("notice-strip")
             .flex_none()

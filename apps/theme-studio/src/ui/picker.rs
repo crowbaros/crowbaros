@@ -72,7 +72,14 @@ impl Picker {
         self.sampler = None;
     }
 
+    pub(super) fn follow_picture(&mut self, theme: &WorkingTheme) {
+        if let Some(sampler) = &mut self.sampler {
+            sampler.follow(theme);
+        }
+    }
+
     pub(super) fn follow(&mut self, theme: &WorkingTheme, w: &mut Window, cx: &mut Context<Studio>) {
+        self.follow_picture(theme);
         let Some(target) = self.open.filter(|_| !self.typing) else {
             return;
         };

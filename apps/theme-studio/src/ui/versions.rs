@@ -74,12 +74,18 @@ pub(super) fn show(
 ) {
     if report.accepted {
         s.leave_page(w, cx);
-        s.say(match report.operation {
+        let done = match report.operation {
             Operation::Pin => "This version stays until you unpin it.",
             Operation::Unpin => "Unpinned. You can update again.",
-            Operation::Rollback => "Rolled back. Apply to update the desktop.",
-            _ => "Updated. Apply to update the desktop.",
-        });
+            Operation::Rollback => "Rolled back.",
+            _ => "Updated.",
+        };
+        let changed = !matches!(report.operation, Operation::Pin | Operation::Unpin);
+        if changed && s.desktop_waits(&args.id) {
+            s.say(format!("{done} Apply to update the desktop."));
+        } else {
+            s.say(done);
+        }
     } else {
         s.enter_page(Page::Versions(Box::new(Workspace { args, report })));
         s.focus_on(Key::Back, w, cx);

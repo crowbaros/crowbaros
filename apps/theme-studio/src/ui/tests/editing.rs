@@ -155,10 +155,7 @@ fn a_color_set_by_hand_can_follow_its_source_again(cx: &mut TestAppContext) {
     read(&studio, cx, |s| {
         assert_eq!(s.theme().unwrap().link(Ink::Hover), Link::Custom);
     });
-    keys(cx, "ctrl-3");
-    keys(cx, "escape ctrl-3");
     assert_eq!(colors(&studio, cx).inks().hover, 0xaa3366);
-    click(cx, Role::Button, "Hover");
     click(cx, Role::Button, "Follow Accent");
     read(&studio, cx, |s| {
         assert_eq!(s.theme().unwrap().link(Ink::Hover), Link::Linked);
@@ -191,22 +188,78 @@ fn moods_and_accents_shape_the_palette_and_a_finished_theme_starts_without_one(c
     );
     keys(cx, "ctrl-z");
     assert_eq!(colors(&studio, cx), nord);
+    let offered = read(&studio, cx, |s| s.theme().unwrap().accents());
     press(&studio, cx, Key::Accent(3));
+    let (sample, given) = offered[3];
     let accented = colors(&studio, cx);
-    assert_eq!(accented.canvas, nord.canvas);
-    assert_ne!(accented.accent, nord.accent);
+    assert_eq!(accented, Study::Natural.palette(sample.rgb(), Appearance::Dark));
+    assert_eq!(accented.accent, given.rgb());
     click(cx, Role::RadioButton, "Light");
-    read(&studio, cx, |s| {
-        assert_eq!(s.theme().unwrap().appearance, Appearance::Light);
-    });
+    assert_eq!(
+        colors(&studio, cx),
+        Study::Natural.palette(sample.rgb(), Appearance::Light)
+    );
     keys(cx, "ctrl-l");
     assert_eq!(colors(&studio, cx), accented);
+    keys(cx, "ctrl-z ctrl-z ctrl-z");
+    assert_eq!(colors(&studio, cx), nord);
     click(cx, Role::Button, "Custom accent");
     tree(cx).assert_visible(Role::Group, "Edit Starting accent");
     keys(cx, "ctrl-a");
     typed(cx, "cc5500");
+    assert_eq!(colors(&studio, cx), Study::Natural.palette(0xcc5500, Appearance::Dark));
+    keys(cx, "ctrl-z");
+    press(&studio, cx, Key::Color(Ink::Accent));
+    keys(cx, "ctrl-a");
+    typed(cx, "cc5500");
     assert_eq!(colors(&studio, cx).accent, 0xcc5500);
     assert_eq!(colors(&studio, cx).canvas, nord.canvas);
+}
+
+#[gpui::test]
+fn a_new_palette_drops_hand_edits_and_repairs_reads_well_and_undo_brings_them_back(cx: &mut TestAppContext) {
+    let desk = Desk::new();
+    let sea = desk.picture("sea.png", [20, 176, 200]);
+    let dark = builtin::nullkeel_dark();
+    desk.store
+        .save_custom_theme("Bay", dark.colors, Appearance::Dark, &[sea])
+        .unwrap();
+    let (studio, cx) = desk.open(cx);
+    choose(&studio, cx, "bay");
+    for (canvas, repairs) in [("111820", false), ("ff00aa", false), ("7fb0d0", true)] {
+        for saves in [false, true] {
+            click(cx, Role::Button, "Canvas");
+            keys(cx, "ctrl-a");
+            typed(cx, canvas);
+            keys(cx, "escape");
+            if repairs {
+                click(cx, Role::Button, "Repair");
+            }
+            if saves {
+                keys(cx, "ctrl-s");
+            }
+            let edited = colors(&studio, cx);
+            let acts = ["ctrl-l", "ctrl-1", "ctrl-2", "ctrl-3", "ctrl-4"]
+                .map(|chord| (Some(chord), chord))
+                .into_iter()
+                .chain([(None, "Use its colors")]);
+            for (chord, name) in acts {
+                match chord {
+                    Some(chord) => keys(cx, chord),
+                    None => press(&studio, cx, Key::PictureColors),
+                }
+                let fresh = colors(&studio, cx);
+                assert!(
+                    measurements(&fresh).iter().all(|pair| pair.contrast.passes()),
+                    "{canvas} {name}"
+                );
+                assert_ne!(fresh.canvas, edited.canvas, "{canvas} {name}");
+                assert!(tree(cx).find(Role::Button, "Repair").is_none());
+                keys(cx, "ctrl-z");
+                assert_eq!(colors(&studio, cx), edited, "{canvas} {name}");
+            }
+        }
+    }
 }
 
 #[gpui::test]
@@ -241,7 +294,7 @@ fn wallpapers_are_added_chosen_sampled_and_removed_with_undo(cx: &mut TestAppCon
     read(&studio, cx, |s| assert_eq!(s.theme().unwrap().selected(), Some(0)));
     click(cx, Role::Button, "Use its colors");
     read(&studio, cx, |s| {
-        assert_eq!(s.theme().unwrap().accent.rgb(), 0x14b0c8);
+        assert_eq!(s.theme().unwrap().accent_sample().rgb(), 0x14b0c8);
         assert_eq!(s.theme().unwrap().pictures().len(), 2);
     });
     press(&studio, cx, Key::Picture(0));
@@ -283,8 +336,11 @@ fn dropped_pictures_join_the_open_theme_and_a_refused_one_changes_nothing(cx: &m
         cx.run_until_parked();
         read(&studio, cx, |s| (s.theme().unwrap().pictures().len(), s.error))
     };
-    assert_eq!(drop(files.to_vec()), (2, false));
+    let [one, two] = files;
+    assert_eq!(drop(vec![one.clone(), bad.clone(), two.clone()]), (0, true));
+    assert_eq!(drop(vec![one, two]), (2, false));
     assert_eq!(drop(vec![bad]), (2, true));
+    says(cx, "“bad.png” was not added.");
     desk.untouched();
 }
 
@@ -398,6 +454,39 @@ fn the_eyedropper_takes_a_color_from_the_wallpaper_by_pointer_and_keyboard(cx: &
     assert_eq!(colors(&studio, cx).accent, 0x1e3cc8);
     keys(cx, "ctrl-z ctrl-z");
     assert_eq!(colors(&studio, cx), before);
+}
+
+#[gpui::test]
+fn the_eyedropper_follows_the_picture_that_undo_redo_and_revert_bring_back(cx: &mut TestAppContext) {
+    let desk = Desk::new();
+    let sea = desk.picture("sea.png", [20, 176, 200]);
+    let wide = desk.dir.path().join("wide.png");
+    image::RgbImage::from_pixel(64, 8, image::Rgb([200, 30, 40]))
+        .save(&wide)
+        .unwrap();
+    let (studio, cx) = desk.open(cx);
+    keys(cx, "ctrl-n");
+    for file in [&sea, &wide] {
+        keys(cx, "ctrl-shift-o");
+        pick(cx, Some(file));
+    }
+    press(&studio, cx, Key::Color(Ink::Text));
+    press(&studio, cx, Key::Sample);
+    let sampled = |cx: &mut VisualTestContext| {
+        keys(cx, "end");
+        let shown = tree(cx);
+        let of = |name| shown.find(Role::Button, name).and_then(|item| item.value.clone());
+        of("Sample the wallpaper").or_else(|| of("Sample the palette")).unwrap()
+    };
+    assert_eq!(sampled(cx), "#c81e28 · 64, 8");
+    keys(cx, "ctrl-z");
+    assert_eq!(sampled(cx), "#14b0c8 · 32, 18");
+    keys(cx, "ctrl-z");
+    assert!(sampled(cx).contains("Bright white"));
+    keys(cx, "ctrl-shift-z ctrl-shift-z");
+    assert_eq!(sampled(cx), "#c81e28 · 64, 8");
+    keys(cx, "enter");
+    assert_eq!(colors(&studio, cx).text, 0xc81e28);
 }
 
 #[gpui::test]
@@ -524,23 +613,80 @@ fn color_vision_changes_the_preview_alone(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn the_desktop_shows_nothing_until_asked_and_the_switch_turns_off_when_it_cannot(cx: &mut TestAppContext) {
+fn the_switch_goes_off_at_once_when_no_launcher_can_show_a_preview(cx: &mut TestAppContext) {
     let desk = Desk::new();
     let (studio, cx) = desk.open(cx);
     keys(cx, "ctrl-3");
     read(&studio, cx, |s| assert!(s.live_edit().is_none()));
-    assert_eq!(
-        tree(cx).assert_visible(Role::Switch, "Preview on desktop").toggled,
-        Some(Toggled::False)
-    );
     click(cx, Role::Switch, "Preview on desktop");
-    read(&studio, cx, |s| assert!(s.live_edit().is_some()));
-    keys(cx, "ctrl-n");
-    read(&studio, cx, |s| {
-        assert!(s.preview.on_desktop && s.live_edit().is_some());
-    });
-    click(cx, Role::Switch, "Preview on desktop");
+    says(cx, "The desktop cannot show a preview now.");
+    assert_eq!(switch(cx), Some(Toggled::False));
     read(&studio, cx, |s| assert!(s.live_edit().is_none()));
+}
+
+fn switch(cx: &mut VisualTestContext) -> Option<Toggled> {
+    tree(cx).assert_visible(Role::Switch, "Preview on desktop").toggled
+}
+
+fn launcher(desk: &mut Desk) -> std::os::unix::net::UnixListener {
+    let socket = desk.dir.path().join("launcher");
+    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    desk.paths = desk.paths.clone().with_launcher_socket(socket);
+    listener
+}
+
+#[gpui::test]
+async fn a_theme_changed_elsewhere_stays_on_the_desktop_while_the_switch_is_on(cx: &mut TestAppContext) {
+    use crowbar_actions::appearance::{library::save_theme, preview_fixture};
+    cx.executor().allow_parking();
+    let mut desk = Desk::new();
+    let listener = launcher(&mut desk);
+    desk.save("Bay", &[]);
+    let (studio, cx) = desk.open(cx);
+    choose(&studio, cx, "bay");
+    keys(cx, "ctrl-3");
+    let first = preview_fixture::receive(&listener);
+    click(cx, Role::Switch, "Preview on desktop");
+    cx.condition(&studio, |s, _| s.desktop.showing()).await;
+    let shown = first.join().unwrap();
+    let mut other = open_theme(&desk.paths, "bay").unwrap();
+    other.name = "Cove".into();
+    save_theme(&desk.paths, &other).unwrap();
+    keys(cx, "ctrl-r");
+    read(&studio, cx, |s| {
+        assert!(s.superseded() && s.desktop.showing());
+    });
+    assert_eq!(switch(cx), Some(Toggled::True));
+    click(cx, Role::Switch, "Preview on desktop");
+    shown.assert_released();
+}
+
+#[gpui::test]
+async fn an_answer_that_arrives_while_another_theme_opens_leaves_the_switch_on(cx: &mut TestAppContext) {
+    use crate::ui::library::RowId;
+    use crowbar_actions::appearance::preview_fixture;
+    cx.executor().allow_parking();
+    let mut desk = Desk::new();
+    let listener = launcher(&mut desk);
+    desk.save("Bay", &[]);
+    let (studio, cx) = desk.open(cx);
+    let first = preview_fixture::receive(&listener);
+    click(cx, Role::Switch, "Preview on desktop");
+    let shown = first.join().unwrap();
+    while !read(&studio, cx, |s| s.desktop.showing()) {
+        std::thread::yield_now();
+    }
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    let second = preview_fixture::receive(&listener);
+    cx.update(|w, cx| {
+        studio.update(cx, |s, cx| {
+            s.execute(Action::Choose(RowId::Theme("bay".into())), w, cx);
+        });
+    });
+    cx.run_until_parked();
+    assert_eq!(switch(cx), Some(Toggled::True));
+    second.join().unwrap();
+    drop(shown);
 }
 
 #[gpui::test]
@@ -593,9 +739,7 @@ async fn the_desktop_follows_each_edit_and_is_released_when_the_switch_goes_off(
     use crowbar_actions::appearance::preview_fixture;
     cx.executor().allow_parking();
     let mut desk = Desk::new();
-    let socket = desk.dir.path().join("launcher");
-    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
-    desk.paths = desk.paths.clone().with_launcher_socket(socket);
+    let listener = launcher(&mut desk);
     let (studio, cx) = desk.open(cx);
     click(cx, Role::Button, "Accent");
     let first = preview_fixture::receive(&listener);
@@ -622,9 +766,7 @@ async fn a_preview_the_desktop_ends_turns_the_switch_off_and_says_so(cx: &mut Te
     use crowbar_actions::appearance::preview_fixture;
     cx.executor().allow_parking();
     let mut desk = Desk::new();
-    let socket = desk.dir.path().join("launcher");
-    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
-    desk.paths = desk.paths.clone().with_launcher_socket(socket);
+    let listener = launcher(&mut desk);
     let (studio, cx) = desk.open(cx);
     let first = preview_fixture::receive(&listener);
     click(cx, Role::Switch, "Preview on desktop");

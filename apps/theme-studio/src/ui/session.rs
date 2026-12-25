@@ -2,7 +2,7 @@
 
 use crowbar_actions::{
     ActionError,
-    appearance::library::{ImportReport, Imported, Picture, WorkingTheme},
+    appearance::library::{ImportReport, Imported, OnDesktop, Picture, WorkingTheme},
 };
 use crowbar_theme::{
     accessibility::readable,
@@ -70,22 +70,6 @@ fn tiles(theme: &WorkingTheme, known: Option<&Step>) -> Result<Tiles, ActionErro
         .ok_or_else(|| ActionError::internal("Could not show this picture."))
 }
 
-fn same(a: &WorkingTheme, b: &WorkingTheme) -> bool {
-    let names = |theme: &WorkingTheme| {
-        theme
-            .pictures()
-            .iter()
-            .map(|picture| picture.preview().digest)
-            .collect::<Vec<_>>()
-    };
-    a.name == b.name
-        && a.appearance == b.appearance
-        && (a.study, a.accent, a.mood()) == (b.study, b.accent, b.mood())
-        && a.plan == b.plan
-        && a.selected() == b.selected()
-        && names(a) == names(b)
-}
-
 impl Session {
     pub(super) fn prepare(theme: WorkingTheme) -> Result<Self, ActionError> {
         let tiles = tiles(&theme, None)?;
@@ -147,6 +131,18 @@ impl Session {
         self.dirty() && !self.untouched
     }
 
+    pub(super) fn holds_steps(&self) -> bool {
+        self.holds_work() || self.can_step(false)
+    }
+
+    pub(super) fn is_applied(&self, desktop: &OnDesktop) -> bool {
+        if self.loading {
+            self.theme.version().is_some_and(|version| desktop.has(&version))
+        } else {
+            desktop.shows(&self.theme)
+        }
+    }
+
     pub(super) fn is_new(&self) -> bool {
         self.theme.id().is_none()
     }
@@ -199,7 +195,7 @@ impl Session {
     }
 
     fn record(&mut self, before: Step, burst: Option<Burst>) -> bool {
-        if same(&before.theme, &self.theme) {
+        if before.theme.same_as(&self.theme) {
             return false;
         }
         if burst.is_none() || self.burst != burst {
@@ -240,6 +236,11 @@ impl Session {
         !if back { &self.undo } else { &self.redo }.is_empty()
     }
 
+    #[cfg(test)]
+    pub(super) fn steps(&self) -> (usize, usize) {
+        (self.undo.len(), self.redo.len())
+    }
+
     pub(super) fn step_back(&mut self, back: bool) -> bool {
         let now = self.step();
         let (from, to) = if back {
@@ -265,6 +266,14 @@ impl Session {
         self.put(self.saved.clone());
         self.record(before, None);
         self.burst = None;
+    }
+
+    pub(super) fn become_copy(&mut self, number: u32) {
+        self.theme = self.theme.duplicate();
+        self.number = number;
+        self.saved = self.step();
+        self.burst = None;
+        self.settle();
     }
 
     pub(super) fn finish_save(&mut self, theme: WorkingTheme, revision: u64) -> Result<(), ActionError> {

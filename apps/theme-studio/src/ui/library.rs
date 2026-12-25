@@ -83,7 +83,7 @@ impl Library {
             .map(|session| Row {
                 id: RowId::of(session),
                 name: session.title(),
-                tone: session.theme.appearance,
+                tone: session.theme.appearance(),
                 colors: session.theme.colors(),
                 edited: false,
                 unsaved: session.holds_work(),
@@ -95,7 +95,7 @@ impl Library {
             Row {
                 id: RowId::Theme(entry.theme.id.clone()),
                 name: session.map_or_else(|| entry.theme.name.clone(), Session::title),
-                tone: session.map_or(entry.theme.appearance, |session| session.theme.appearance),
+                tone: session.map_or(entry.theme.appearance, |session| session.theme.appearance()),
                 colors: session.map_or_else(|| entry.theme.colors.clone(), |session| session.theme.colors()),
                 edited: entry.modified,
                 unsaved: session.is_some(),
@@ -116,7 +116,7 @@ impl Library {
     }
 
     fn lost(&self, session: &Session) -> bool {
-        self.read && session.holds_work() && session.theme.id().is_some_and(|id| self.entry(id).is_none())
+        self.read && session.holds_steps() && session.theme.id().is_some_and(|id| self.entry(id).is_none())
     }
 
     pub(super) fn superseded(&self, theme: &WorkingTheme) -> bool {

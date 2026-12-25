@@ -24,7 +24,9 @@ fn tile(
     let stop = session.theme.selected().unwrap_or(0) == index;
     let focus = s.controls.handle(Key::Picture(index), cx).tab_stop(stop);
     let focused = ringed(&focus, w);
-    let tip = if selected {
+    let tip = if selected && s.pinned {
+        format!("{name} · your pinned picture stays when you apply")
+    } else if selected {
         format!("{name} · shown when you apply")
     } else {
         name.clone()

@@ -165,3 +165,71 @@ fn leaving_a_page_in_a_narrow_window_keeps_the_keyboard(cx: &mut TestAppContext)
     keys(cx, "ctrl-n");
     read(&studio, cx, |s| assert!(s.theme().unwrap().id().is_none()));
 }
+
+#[gpui::test]
+async fn a_short_window_keeps_the_desktop_switch_and_color_vision_in_reach(cx: &mut TestAppContext) {
+    use super::{press, read};
+    use crate::ui::Key;
+    use crowbar_actions::appearance::preview_fixture;
+    use crowbar_theme::editing::Vision;
+    cx.executor().allow_parking();
+    let mut desk = Desk::new();
+    let socket = desk.dir.path().join("launcher");
+    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    desk.paths = desk.paths.clone().with_launcher_socket(socket);
+    let (studio, cx) = desk.open(cx);
+    let first = preview_fixture::receive(&listener);
+    click(cx, Role::Switch, "Preview on desktop");
+    cx.condition(&studio, |s, _| s.desktop.showing()).await;
+    let shown = first.join().unwrap();
+    for (width, height) in [(1180., 299.), (640., 240.), (213., 133.)] {
+        resize(cx, width, height);
+        click(cx, Role::Tab, "Preview");
+        for vision in Vision::ALL.into_iter().rev() {
+            press(&studio, cx, Key::Options);
+            assert_eq!(
+                tree(cx).find(Role::MenuItem, "Preview on desktop").unwrap().toggled,
+                Some(gpui::Toggled::True)
+            );
+            keys(cx, if vision == Vision::Standard { "home down" } else { "end" });
+            let name = crate::ui::preview::vision_name(vision);
+            while !tree(cx).find(Role::MenuItem, name).unwrap().selected.unwrap() {
+                keys(cx, "up");
+            }
+            tree(cx).assert_visible(Role::MenuItem, name);
+            keys(cx, "enter");
+            read(&studio, cx, |s| assert_eq!(s.preview.vision, vision));
+        }
+    }
+    click(cx, Role::Button, "Preview options");
+    keys(cx, "home enter");
+    read(&studio, cx, |s| {
+        assert!(!s.preview.on_desktop && !s.desktop.showing());
+    });
+    shown.assert_released();
+}
+
+#[gpui::test]
+fn a_menu_whose_button_is_gone_closes_and_leaves_the_window_usable(cx: &mut TestAppContext) {
+    use super::read;
+    let desk = Desk::new();
+    let (studio, cx) = desk.open(cx);
+    for (wide, button, small) in [
+        ((1180., 780.), "Color vision", (1180., 280.)),
+        ((1180., 780.), "Color vision", (600., 780.)),
+        ((1180., 780.), "Theme actions", (600., 110.)),
+    ] {
+        resize(cx, wide.0, wide.1);
+        click(cx, Role::Button, button);
+        read(&studio, cx, |s| assert!(s.menu.is_some()));
+        resize(cx, small.0, small.1);
+        read(&studio, cx, |s| assert!(s.menu.is_none(), "{button}"));
+        resize(cx, 1180., 780.);
+        let before = read(&studio, cx, |s| s.wants_sidebar);
+        keys(cx, "ctrl-b");
+        assert_ne!(read(&studio, cx, |s| s.wants_sidebar), before);
+        keys(cx, "ctrl-b");
+        click(cx, Role::Button, "New theme");
+        keys(cx, "escape");
+    }
+}

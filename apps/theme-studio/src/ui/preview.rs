@@ -7,8 +7,9 @@ mod desktop;
 use super::{
     Action, Key, Studio,
     controls::{Choice, Control, Look, RADIUS, quiet, ringed, status, tabs},
-    menu,
+    menu::{self, Item},
     session::Session,
+    topbar,
 };
 use crowbar_theme::{
     Appearance,
@@ -114,6 +115,14 @@ pub(super) const fn vision_name(vision: Vision) -> &'static str {
     }
 }
 
+pub(super) fn visions(s: &Studio) -> impl Iterator<Item = Item> + use<> {
+    let present = s.preview.vision;
+    Vision::ALL.into_iter().map(move |vision| {
+        let item = Item::new(Icon::Highlight, vision_name(vision), "", Action::Vision(vision));
+        item.chosen(vision == present)
+    })
+}
+
 fn picture(s: &mut Studio, w: &mut Window, cx: &mut Context<Studio>) -> Option<Arc<RenderImage>> {
     let session = s.session.as_ref()?;
     let index = session.theme.selected()?;
@@ -167,8 +176,8 @@ impl Stage {
         let theme = &session.theme;
         let colors = theme.colors();
         let mut shown = DisplayColors {
-            is_dark: theme.appearance.is_dark(),
-            contrast: display_colors(theme.appearance, &colors).contrast,
+            is_dark: theme.appearance().is_dark(),
+            contrast: display_colors(theme.appearance(), &colors).contrast,
             colors,
         };
         let vision = s.preview.vision;
@@ -351,7 +360,7 @@ fn contrast(s: &mut Studio, w: &Window, cx: &mut Context<Studio>) -> Option<Div>
     }
     let mut tip = format!("{text}\n{detail}\nThe desktop shifts such colors until they can be read.");
     if failing.unreadable {
-        let usual = nullkeel(session.theme.appearance).name;
+        let usual = nullkeel(session.theme.appearance()).name;
         tip = format!("{text}\n{detail}");
         detail = match failing.count {
             1 => text,
@@ -454,6 +463,10 @@ pub(super) fn view(s: &mut Studio, w: &mut Window, cx: &mut Context<Studio>) -> 
     }
     let Some(session) = &s.session else { return pane };
     let stage = Stage::new(s, session);
+    let tone = match session.theme.appearance() {
+        Appearance::Dark => "dark",
+        Appearance::Light => "light",
+    };
     let short = width < p.text_size().grow(400.);
     let scene = s.preview.scene;
     let choices = Scene::ALL
@@ -466,15 +479,23 @@ pub(super) fn view(s: &mut Studio, w: &mut Window, cx: &mut Context<Studio>) -> 
             action: Action::Scene(choice),
         })
         .into();
+    let low = s.layout.low();
     let tabs = tabs("Preview", choices, &mut s.controls, p, w, cx).flex_none();
+    let options = low.then(|| {
+        let options = Control::icon(Key::Options, Icon::More, "Preview options", Action::Menu(Key::Options));
+        topbar::with_menu(s, Key::Options, options, w, cx)
+    });
+    let head = div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_between()
+        .child(tabs)
+        .children(options);
     let body = match scene {
         Scene::Desktop => desktop::view(&stage, image, width, w).into_any_element(),
         Scene::Code => code::view(&stage, width).into_any_element(),
         Scene::Controls => controls::view(&stage, image, width, w).into_any_element(),
-    };
-    let tone = match session.theme.appearance {
-        Appearance::Dark => "dark",
-        Appearance::Light => "light",
     };
     let notice = contrast(s, w, cx);
     let frame = div()
@@ -502,7 +523,7 @@ pub(super) fn view(s: &mut Studio, w: &mut Window, cx: &mut Context<Studio>) -> 
     )
     .help("See the colors as people with a color vision deficiency do");
     let simulated = s.preview.vision != Vision::Standard;
-    let vision = {
+    let vision = (!low).then(|| {
         let open = s.menu.as_ref().is_some_and(|menu| menu.opener == Key::Vision);
         let menu = menu::anchored(s, &Key::Vision, true, w, cx);
         div()
@@ -519,19 +540,18 @@ pub(super) fn view(s: &mut Studio, w: &mut Window, cx: &mut Context<Studio>) -> 
                     .text_color(rgb(if simulated { compact::signal(p) } else { p.muted })),
             )
             .child(div().absolute().bottom_0().right_0().children(menu))
-    };
-    pane.child(tabs).child(frame).when(!s.layout.low(), |d| {
-        d.child(
-            div()
-                .flex()
-                .flex_none()
-                .flex_wrap()
-                .items_center()
-                .justify_between()
-                .child(desktop_switch(s, w, cx))
-                .child(vision),
-        )
-    })
+    });
+    let foot = vision.map(|vision| {
+        div()
+            .flex()
+            .flex_none()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .child(desktop_switch(s, w, cx))
+            .child(vision)
+    });
+    pane.child(head).child(frame).children(foot)
 }
 
 #[cfg(test)]
