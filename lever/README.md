@@ -3732,8 +3732,11 @@ either the child with the `access` and `mode` it got, or the `refusal`:
 ```
 
 One that [waits for others](#starting-after-other-tasks) has no child yet and
-names those tasks, as in
-`{"task":"task-c","after":["task-a"],"access":"parent","mode":"ask-first"}`.
+names those tasks:
+
+```json
+{"task":"task-c","after":["task-a","task-b"],"access":"parent","mode":"ask-first"}
+```
 
 `why` appears when a delegate has less access than its parent and nobody asked
 for that, when a continued child kept its own access and that was less, and when
