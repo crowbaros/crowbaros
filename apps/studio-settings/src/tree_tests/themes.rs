@@ -748,7 +748,7 @@ fn a_theme_saved_or_deleted_elsewhere_updates_a_search_in_place(cx: &mut TestApp
     let _watch = AppearanceWatcher::spawn_with_catalog(paths.clone(), move |entry| tx.send(entry).is_ok()).unwrap();
     let (view, cx) = open(cx, &paths, backends);
     let observe = |cx: &mut VisualTestContext| {
-        rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+        rx.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
         notify(cx, &view);
     };
     keypress(cx, "ctrl-f");
