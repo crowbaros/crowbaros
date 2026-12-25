@@ -36,10 +36,6 @@ fn offer(tag: &[u8], count: usize) -> (UnixStream, UnixStream, UnixStream) {
     (host, permission, screen)
 }
 
-fn withdraw(host: UnixStream) {
-    host.shutdown(Shutdown::Both).unwrap();
-}
-
 #[test]
 fn only_the_compositor_may_give_exactly_one_display_on_a_live_invitation() {
     for count in 0..=4 {
@@ -48,7 +44,7 @@ fn only_the_compositor_may_give_exactly_one_display_on_a_live_invitation() {
                 for cancelled in [false, true] {
                     let (host, permission, _screen) = offer(tag, count);
                     if cancelled {
-                        withdraw(host);
+                        drop(host);
                     }
                     let uid = if trusted {
                         sys::uid()
@@ -401,7 +397,7 @@ fn a_bad_or_late_greeting_or_withdrawn_invitation_never_gets_a_start() {
         screen.read_exact(&mut marker).unwrap();
         assert_eq!(marker, *b"?");
         if cancel {
-            withdraw(host);
+            drop(host);
         }
         let mut seen = Vec::new();
         screen.read_to_end(&mut seen).unwrap();
@@ -420,7 +416,7 @@ fn a_stalled_or_crashed_player_leaves_no_child_or_display_behind() {
         let mut marker = [0];
         screen.read_exact(&mut marker).unwrap();
         assert_eq!(marker, *b"!");
-        withdraw(host);
+        drop(host);
         assert_eq!(screen.read(&mut marker).unwrap(), 0);
         worker.join().unwrap();
     }
@@ -430,7 +426,7 @@ fn a_stalled_or_crashed_player_leaves_no_child_or_display_behind() {
 fn cancelled_before_launch_never_spawns() {
     let (host, permission, _screen) = offer(INVITE, 1);
     let display = invitation(&permission, sys::uid()).unwrap().display;
-    withdraw(host);
+    drop(host);
     visit(
         &permission,
         display,
