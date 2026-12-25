@@ -9,12 +9,13 @@ use crate::observation::Observation;
 use crate::sys;
 use crowbar_protocol::lever::{
     Assignment, DelegateAccess, DelegateEvidence, DelegateMember, DelegateOutcome, DelegateReceipt, EvidenceTurn,
-    MAX_ACTIVE_DELEGATES, RESULT_EXCERPT_BYTES, Switches, TaskChild, TaskReport, TaskState, TaskSummary, ThreadLaunch,
-    ThreadState, TurnDelegate, thread_link,
+    MAX_ACTIVE_DELEGATES, ProjectCopy, RESULT_EXCERPT_BYTES, Switches, TaskChild, TaskReport, TaskState, TaskSummary,
+    ThreadLaunch, ThreadState, TurnDelegate, thread_link,
 };
 use rusqlite::{OptionalExtension, params};
-use sha2::{Digest, Sha256};
 use std::collections::HashSet;
+
+const LEFT_OUT_BYTES: usize = 480;
 
 const HAS_WORKING_ASSIGNMENT: &str = "EXISTS (
     SELECT 1 FROM tasks live WHERE live.group_id=g.id AND live.ended_at IS NULL
@@ -52,11 +53,6 @@ fn standing_choices_of(columns: &str) -> String {
     )
 }
 
-fn request_hash(request: &DelegateGroup) -> Result<String, String> {
-    let options = serde_json::to_vec(request).map_err(|e| format!("could not read the request: {e}"))?;
-    Ok(format!("{:x}", Sha256::digest(options)))
-}
-
 fn receipt(request: &DelegateGroup, group: String, tasks: &[TaskSummary]) -> DelegateReceipt {
     let tasks = tasks
         .iter()
@@ -69,6 +65,7 @@ fn receipt(request: &DelegateGroup, group: String, tasks: &[TaskSummary]) -> Del
                     mode: task.mode.clone(),
                     why: task.why.clone(),
                     overlaps: task.overlaps.clone(),
+                    copy: task.copy.clone(),
                 },
                 None if task.waits_to_start() => DelegateOutcome::Waits {
                     after: task.after.iter().map(|before| before.task.clone()).collect(),
@@ -95,6 +92,17 @@ fn receipt(request: &DelegateGroup, group: String, tasks: &[TaskSummary]) -> Del
         group,
         tasks,
     }
+}
+
+fn left_out(copy: &ProjectCopy) -> Vec<String> {
+    let short = |mut line: String| {
+        if line.len() > LEFT_OUT_BYTES {
+            line.truncate(line.floor_char_boundary(LEFT_OUT_BYTES));
+            line.push('…');
+        }
+        line
+    };
+    copy.left_out().map(short).collect()
 }
 
 fn read_result(row: &rusqlite::Row<'_>, offset: u32) -> rusqlite::Result<TaskResult> {
@@ -204,6 +212,24 @@ impl Store {
         }))
     }
 
+    fn receipt(
+        &self,
+        request: &DelegateGroup,
+        group: String,
+        tasks: &[TaskSummary],
+    ) -> Result<DelegateReceipt, String> {
+        let mut receipt = receipt(request, group, tasks);
+        for member in &mut receipt.tasks {
+            if let DelegateOutcome::Started { copy: Some(copy), .. } = &mut member.outcome
+                && let Some(made) = &copy.made
+                && let Some(saved) = self.saved_copy(&made.copy_id).map_err(|e| e.message().to_owned())?
+            {
+                copy.left_out = left_out(&saved);
+            }
+        }
+        Ok(receipt)
+    }
+
     pub(super) fn attached_tasks(&self, group: &str) -> Result<Vec<String>, String> {
         self.conn
             .prepare_cached(
@@ -283,7 +309,7 @@ impl Store {
             return Ok(None);
         };
         let tasks = self.group_tasks(&request.thread, &group)?;
-        Ok(Some((receipt(request, group, &tasks), hash == request_hash(request)?)))
+        Ok(Some((self.receipt(request, group, &tasks)?, hash == request.digest()?)))
     }
 
     pub(crate) fn turn_has_other_group(&self, thread: &str, turn: u64, key: &str) -> Result<bool, String> {
@@ -726,7 +752,7 @@ impl Store {
                         request.thread,
                         request.turn as i64,
                         request.key,
-                        request_hash(request)?,
+                        request.digest()?,
                         now,
                         request.purpose,
                         folder.identity,
@@ -802,7 +828,7 @@ impl Store {
             if tasks.len() != plans.len() {
                 return Err("The group is incomplete.".into());
             }
-            Ok((receipt(request, group, &tasks), tasks))
+            Ok((self.receipt(request, group, &tasks)?, tasks))
         })
     }
 

@@ -77,7 +77,7 @@ impl Fixture {
         {
             folder.remove().unwrap();
         }
-        result
+        result.map(|_| ())
     }
 
     fn empty(&self) {

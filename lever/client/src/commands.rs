@@ -1173,6 +1173,7 @@ pub(crate) fn delegate(lever: &mut Connection, mut request: DelegateRequest) -> 
             mode,
             why,
             overlaps,
+            ..
         } => {
             println!("{place} · {}", access_name(*access, mode));
             for line in why.iter().cloned().chain(overlaps.iter().map(TaskOverlap::warning)) {

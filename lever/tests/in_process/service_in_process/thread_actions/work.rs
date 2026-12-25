@@ -7,6 +7,7 @@ mod after_start;
 mod asking;
 mod authors;
 mod branches;
+mod copies;
 mod groups;
 mod held;
 mod messages;

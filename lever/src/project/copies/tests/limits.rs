@@ -754,3 +754,74 @@ fn a_try_that_ended_because_files_changed_is_named_when_the_time_ends_in_a_later
     }
     assert_eq!(fs::read_dir(fixture.state.join("copies")).unwrap().count(), 0);
 }
+
+#[test]
+fn a_copy_tells_how_the_givers_folder_was_right_before_the_try_that_worked_began_to_read() {
+    let fixture = Fixture::repository();
+    let source = &fixture.source;
+    for n in 0..200 {
+        put(source, format!("part/{n}"), "page");
+    }
+    fixture.commit("first");
+    let now = || {
+        let observation = Observation::take(source, None, 0);
+        assert!(!format!("{observation:?}").contains("folder: None"), "{observation:?}");
+        observation
+    };
+    let made = |changed: &OnceLock<ProjectError>, save: &mut dyn FnMut()| {
+        let read = create(
+            &request(),
+            delegate(source),
+            &fixture.state,
+            &fixture.cancel,
+            Instant::now() + TIME_LIMIT,
+            changed,
+            |_| {
+                save();
+                Ok(())
+            },
+        );
+        let mut read = read.unwrap().unwrap();
+        read.at = 0;
+        read
+    };
+    let before = now();
+    let read = made(&OnceLock::new(), &mut || put(source, "late", "after the first read"));
+    assert_eq!(read, before);
+    assert_ne!(read, now());
+
+    let tried_again = (0..200).any(|round| {
+        let changed = OnceLock::new();
+        let copies = fixture.state.join("copies");
+        let begun = names(&copies);
+        let read = std::thread::scope(|scope| {
+            let making = scope.spawn(|| made(&changed, &mut || {}));
+            let copied = || {
+                let mut names = names(&copies).into_iter().filter(|name| !begun.contains(name));
+                names.any(|name| copies.join(name).join("page").exists())
+            };
+            while !copied() && !making.is_finished() {}
+            put(source, "page", format!("round {round}"));
+            making.join().unwrap()
+        });
+        let again = changed.get().is_some();
+        assert!(!again || read == now(), "round {round}");
+        again
+    });
+    assert!(tried_again);
+    let plain = create(
+        &request(),
+        folder(source),
+        &fixture.state,
+        &fixture.cancel,
+        Instant::now() + TIME_LIMIT,
+        &OnceLock::new(),
+        |_| Ok(()),
+    );
+    assert_eq!(plain, Ok(None));
+}
+
+fn names(folder: &Path) -> Vec<std::ffi::OsString> {
+    let entries = fs::read_dir(folder).unwrap();
+    entries.map(|entry| entry.unwrap().file_name()).collect()
+}

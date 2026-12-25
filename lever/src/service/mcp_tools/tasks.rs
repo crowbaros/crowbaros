@@ -140,9 +140,12 @@ impl Service {
         approval: Option<Approval>,
     ) -> Result<(Box<MainCaller>, TaskTool), RequestOutcome> {
         let confirmed = approval.as_ref().map(|approval| approval.turn);
-        let Some(caller) = self.claim_main_call(thread, call, confirmed) else {
+        let Some(mut caller) = self.claim_main_call(thread, call, confirmed) else {
             return Err(self.not_main(thread, STALE_CALLER));
         };
+        if let Some(approval) = &approval {
+            caller.arrived = approval.arrived;
+        }
         let turn = caller.turn;
         let args = call.arguments.clone();
         let tool = match call.tool {
@@ -171,12 +174,13 @@ impl Service {
                 let (allowed, replaces) = approval.map_or_default(|approval| (approval.work, approval.replaces));
                 request.replaces = replaces;
                 super::super::decode::validate_group(&request)?;
-                let parent = self.admit_group(&request)?;
+                let parent = self.admit_group(&request, false)?;
                 if !super::super::requests::task_scope(self.secret_files(), thread, call.arguments) {
                     return Err(bad_request("Keep private input and shares out of assignments."));
                 }
                 self.add_earlier_turns(&mut request)?;
-                let mut proposal = self.proposal(parent, request)?;
+                let shown = allowed.as_ref().map(|allowed| allowed.members.as_slice());
+                let mut proposal = self.proposal(parent, request, shown)?;
                 if let Some(allowed) = allowed {
                     if allowed.text != proposal.work || allowed.members != proposal.members {
                         return Err(error_outcome(ErrorCode::Refused, CHANGED_SINCE));

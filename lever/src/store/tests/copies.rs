@@ -40,7 +40,7 @@ fn taken(copy: &ProjectCopy, why: &str, at: i64) -> TakenCopy {
     TakenCopy {
         copy: copy.clone(),
         folder: FolderFingerprint::checked(&folders(copy)),
-        read: Observation::take(std::path::Path::new("/"), None, at),
+        read: Some(Observation::take(std::path::Path::new("/"), None, at)),
         why: Some(why.into()),
     }
 }

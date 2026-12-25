@@ -1,0 +1,272 @@
+use super::{AssignmentCheck, PendingProject, ProjectCheck, Service};
+use crate::log::{Event, Log};
+use crate::observation::Observation;
+use crate::project::ProjectError;
+use crate::service::decode::MainCaller;
+use crate::service::journal::UNSAVED_RETRY;
+use crate::service::wire::{PeerReply, error_reply, mcp_result};
+use crate::store::DelegateGroup;
+use crowbar_protocol::lever::{ErrorCode, ProjectCopy};
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+const STOPPED: &str = "The work was stopped before it began. No task was given and the project was left as it is.";
+
+#[derive(Clone, PartialEq, Eq)]
+pub(in crate::service) struct RequestKey {
+    thread: String,
+    turn: u64,
+    key: String,
+}
+
+impl RequestKey {
+    pub(in crate::service) fn of(group: &DelegateGroup) -> Self {
+        Self {
+            thread: group.thread.clone(),
+            turn: group.turn,
+            key: group.key.clone(),
+        }
+    }
+
+    fn is(&self, group: &DelegateGroup) -> bool {
+        self.thread == group.thread && self.turn == group.turn && self.key == group.key
+    }
+}
+
+#[derive(Clone)]
+pub(in crate::service) enum Slot {
+    Ordered(String),
+    Made(Box<ProjectCopy>, Option<Observation>),
+    Failed(ProjectError),
+}
+
+pub(in crate::service) struct Preparing {
+    request: RequestKey,
+    digest: String,
+    peer: u64,
+    peer_gone: bool,
+    caller: Option<Box<MainCaller>>,
+    places: usize,
+    slots: BTreeMap<usize, Slot>,
+    check: Option<Box<AssignmentCheck>>,
+}
+
+impl Preparing {
+    pub(in crate::service) fn new(
+        peer: u64,
+        check: AssignmentCheck,
+        digest: String,
+        places: usize,
+        slots: BTreeMap<usize, Slot>,
+    ) -> Self {
+        Self {
+            request: RequestKey::of(&check.request),
+            digest,
+            peer,
+            peer_gone: false,
+            caller: check.caller.clone(),
+            places,
+            slots,
+            check: Some(Box::new(check)),
+        }
+    }
+
+    fn settled(&self) -> bool {
+        !self.slots.values().any(|slot| matches!(slot, Slot::Ordered(_)))
+    }
+
+    fn made(&self) -> impl Iterator<Item = &ProjectCopy> {
+        self.slots.values().filter_map(|slot| match slot {
+            Slot::Made(copy, _) => Some(&**copy),
+            _ => None,
+        })
+    }
+
+    pub(in crate::service::instances) fn forget(&mut self, peer: u64) {
+        self.peer_gone |= self.peer == peer;
+    }
+
+    fn answer(&self, refusal: &str) -> Option<PeerReply> {
+        let message = if self.caller.is_some() {
+            mcp_result(false, refusal.into(), None)
+        } else {
+            error_reply(ErrorCode::Refused, refusal)
+        };
+        (!self.peer_gone).then_some(PeerReply {
+            peer_id: self.peer,
+            message,
+            subscribe: None,
+        })
+    }
+}
+
+impl Service {
+    pub(in crate::service) fn prepare(&mut self, entry: Preparing) {
+        self.instances.preparing.push(entry);
+    }
+
+    fn listened_to(&self) -> impl Iterator<Item = &Preparing> {
+        self.instances.preparing.iter().filter(|entry| !entry.peer_gone)
+    }
+
+    fn preparing(&self, group: &DelegateGroup) -> Option<&Preparing> {
+        self.listened_to().find(|entry| entry.request.is(group))
+    }
+
+    pub(in crate::service) fn is_preparing(&self, group: &DelegateGroup) -> bool {
+        self.preparing(group).is_some()
+    }
+
+    pub(in crate::service) fn prepares_the_same(&self, group: &DelegateGroup) -> Result<Option<bool>, String> {
+        self.preparing(group)
+            .map(|entry| Ok(entry.digest == group.digest()?))
+            .transpose()
+    }
+
+    pub(in crate::service) fn slot(&self, group: &DelegateGroup, member: usize) -> Option<&Slot> {
+        self.preparing(group)?.slots.get(&member)
+    }
+
+    pub(in crate::service) fn places_held(&self, except: Option<&DelegateGroup>) -> Vec<(&str, usize)> {
+        self.listened_to()
+            .filter(|entry| !except.is_some_and(|group| entry.request.is(group)))
+            .map(|entry| (entry.request.thread.as_str(), entry.places))
+            .collect()
+    }
+
+    pub(in crate::service) fn prepares_another(&self, thread: &str, turn: u64, key: &str) -> bool {
+        self.instances
+            .preparing
+            .iter()
+            .any(|Preparing { request, .. }| request.thread == thread && request.turn == turn && request.key != key)
+    }
+
+    pub(super) fn made_for_tasks(&self) -> impl Iterator<Item = &ProjectCopy> {
+        self.instances
+            .preparing
+            .iter()
+            .flat_map(Preparing::made)
+            .chain(&self.instances.unused_copies)
+    }
+
+    pub(in crate::service) fn task_copy_ended(
+        &mut self,
+        key: &str,
+        result: Result<(Box<ProjectCopy>, Option<Observation>), ProjectError>,
+        log: &mut Log,
+    ) {
+        let mut slots = self
+            .instances
+            .preparing
+            .iter_mut()
+            .flat_map(|entry| entry.slots.values_mut());
+        let slot = slots.find(|slot| matches!(slot, Slot::Ordered(ordered) if ordered == key));
+        match (slot, result) {
+            (Some(slot), Ok((copy, read))) => *slot = Slot::Made(copy, read),
+            (Some(slot), Err(error)) => {
+                *slot = Slot::Failed(error);
+                let _ = log.write(Event::Error, &format!("copy {key} for a delegate was not made"));
+            }
+            (None, Ok((copy, _))) => self.remove_unstarted_copy(&copy, log),
+            (None, Err(_)) => {}
+        }
+    }
+
+    pub(in crate::service) fn end_prepared(&mut self, request: &RequestKey) {
+        let ended = self
+            .instances
+            .preparing
+            .extract_if(.., |entry| !entry.peer_gone && entry.request == *request);
+        let ended: Vec<_> = ended.collect();
+        for entry in ended {
+            self.drop_copies(entry);
+        }
+    }
+
+    fn drop_copies(&mut self, entry: Preparing) {
+        for slot in entry.slots.into_values() {
+            match slot {
+                Slot::Ordered(key) => self.cancel_task_copy(&key),
+                Slot::Made(copy, _) => self.instances.unused_copies.push(*copy),
+                Slot::Failed(_) => {}
+            }
+        }
+    }
+
+    fn end_preparing(&mut self, over: impl Fn(&Self, &Preparing) -> bool) {
+        let (over, kept) = std::mem::take(&mut self.instances.preparing)
+            .into_iter()
+            .partition::<Vec<_>, _>(|entry| over(self, entry));
+        self.instances.preparing = kept;
+        for entry in over {
+            for pending in &mut self.instances.projects {
+                pending.request.take_if(|(peer, check)| {
+                    *peer == Some(entry.peer)
+                        && matches!(check, ProjectCheck::Assign(check) if check.prepared && entry.request.is(&check.request))
+                });
+            }
+            self.reply_later_all(entry.answer(STOPPED));
+            self.drop_copies(entry);
+        }
+    }
+
+    pub(super) fn cancel_preparing(&mut self, thread: Option<&str>, turn: Option<u64>) {
+        self.end_preparing(|_, Preparing { request, .. }| {
+            thread.is_none_or(|id| id == request.thread) && turn.is_none_or(|n| n == request.turn)
+        });
+    }
+
+    fn preparing_is_over(&self, entry: &Preparing) -> bool {
+        let thread = entry.request.thread.as_str();
+        entry.peer_gone
+            || match &entry.caller {
+                Some(caller) => !caller.valid(self, thread),
+                None => {
+                    let record = self.recorded();
+                    record.being_deleted(thread)
+                        || record.stop_pending(Some(thread))
+                        || !matches!(record.archived(thread), Ok(false))
+                }
+            }
+    }
+
+    pub(in crate::service) fn next_preparing(&self) -> Option<Duration> {
+        let entries = &self.instances.preparing;
+        if !self.instances.unused_copies.is_empty() || entries.iter().any(|entry| entry.peer_gone) {
+            return Some(Duration::ZERO);
+        }
+        let waits = |entry: &Preparing| entry.check.is_some() && entry.settled();
+        entries.iter().any(waits).then_some(UNSAVED_RETRY)
+    }
+
+    pub(in crate::service) fn advance_preparing(&mut self, log: &mut Log) {
+        self.end_preparing(Self::preparing_is_over);
+        let mut unchecked = Vec::new();
+        for at in 0..self.instances.preparing.len() {
+            let entry = &self.instances.preparing[at];
+            let peer = entry.peer;
+            if !entry.settled() || !PendingProject::has_room(&self.instances.projects, Some(peer), false) {
+                continue;
+            }
+            let entry = &mut self.instances.preparing[at];
+            let Some(mut check) = entry.check.take() else {
+                continue;
+            };
+            check.prepared = true;
+            check.copies.extend(entry.made().cloned());
+            check.folders = self.folder_rules(check.folders.cwd);
+            let outcome = self.check_project_folders(peer, ProjectCheck::Assign(*check));
+            if let Some(refusal) = outcome.reply {
+                unchecked.push((at, refusal));
+            }
+        }
+        for (at, refusal) in unchecked.into_iter().rev() {
+            let entry = self.instances.preparing.remove(at);
+            self.reply_later_all(entry.answer(refusal.refusal_message().unwrap_or(STOPPED)));
+            self.drop_copies(entry);
+        }
+        for copy in std::mem::take(&mut self.instances.unused_copies) {
+            self.remove_unstarted_copy(&copy, log);
+        }
+    }
+}

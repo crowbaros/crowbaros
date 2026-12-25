@@ -3411,6 +3411,29 @@ fn a_waiting_task_names_only_what_has_yet_to_succeed() {
 }
 
 #[test]
+fn a_place_is_in_the_request_and_the_receipt_only_when_there_is_one() {
+    let mut assignment = json!({"instance":"work","model":"example","effort":"high","brief":"Write it.",
+        "workspace":{"type":"copy","compare_with":"0123456789012345678901234567890123456789"}});
+    let typed: Assignment = serde_json::from_value(assignment.clone()).unwrap();
+    assert!(matches!(&typed.workspace, Some(LaunchWorkspace::Copy(copy)) if copy.compare_with.is_some()));
+    assert_eq!(serde_json::to_value(&typed).unwrap(), assignment);
+    assignment["workspace"] = Value::Null;
+    assert!(serde_json::from_value::<Assignment>(assignment.clone()).is_err());
+    assignment.as_object_mut().unwrap().remove("workspace");
+    let plain: Assignment = serde_json::from_value(assignment.clone()).unwrap();
+    assert_eq!(serde_json::to_value(plain).unwrap(), assignment);
+
+    let mut member = json!({"task":"a","child":"t","access":"parent","mode":"full-access","overlaps":[],
+        "copy":{"copy_id":"c-one","copy_path":"/copies/c-one","copy_source":"/work/Book","left_out":["2 links (a, b)"]}});
+    let typed: DelegateMember = serde_json::from_value(member.clone()).unwrap();
+    assert_eq!(serde_json::to_value(typed).unwrap(), member);
+    member.as_object_mut().unwrap().remove("copy");
+    let typed: DelegateMember = serde_json::from_value(member.clone()).unwrap();
+    assert!(matches!(&typed.outcome, DelegateOutcome::Started { copy: None, .. }));
+    assert_eq!(serde_json::to_value(typed).unwrap(), member);
+}
+
+#[test]
 fn an_order_is_in_the_request_the_receipt_and_the_task_and_only_when_there_is_one() {
     let mut assignment =
         json!({"instance":"work","model":"example","effort":"high","brief":"Write it.","after":[1, 2]});

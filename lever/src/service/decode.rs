@@ -58,6 +58,7 @@ pub(super) struct MainCaller {
     pub(super) auth: String,
     pub(super) token: String,
     pub(super) session: String,
+    pub(super) arrived: std::time::Instant,
 }
 
 pub(super) struct DiscussionCall {
@@ -515,7 +516,7 @@ const MAX_EXPECTED_FILES: usize = 32;
 const MAX_EXPECTED_FILE_BYTES: usize = 1024;
 
 const DELEGATE_FIELDS: &str = "Give a key and one to three assignments, each with an instance, Model, effort and brief. \
-     Access, after, continue_child, context, files, done_when and stop_when belong to one assignment. \
+     Access, after, continue_child, context, files, workspace, done_when and stop_when belong to one assignment. \
      Messages, earlier_turns and report belong to the whole request.";
 
 pub(super) fn delegate_request(value: Value) -> Result<DelegateRequest, RequestOutcome> {
@@ -574,6 +575,32 @@ fn check_order(group: &crate::store::DelegateGroup) -> Result<(), String> {
     Ok(())
 }
 
+fn check_workspace(choice: &crowbar_protocol::lever::Assignment) -> Result<(), RequestOutcome> {
+    let invalid = |message: &str| Err(error_outcome(ErrorCode::InvalidRequest, message));
+    let Some(workspace) = &choice.workspace else {
+        return Ok(());
+    };
+    if choice.continue_child.is_some() {
+        return invalid(
+            "A child stays in the folder it works in. Leave out workspace to continue it, or start a fresh one.",
+        );
+    }
+    match workspace {
+        LaunchWorkspace::Root { folder: None } => return Ok(()),
+        LaunchWorkspace::Copy(options) if options.folder.is_none() => {}
+        _ => {
+            return invalid("Give workspace as root for this thread’s folder or copy for a new copy of it.");
+        }
+    }
+    if choice.access.is_some_and(DelegateAccess::limited) {
+        return invalid("This assignment asks for its own copy and for read-only access. Leave out one of them.");
+    }
+    if !choice.after.is_empty() {
+        return invalid("A task that waits for others can’t have its own copy. Leave out workspace or the order.");
+    }
+    Ok(())
+}
+
 pub(super) fn validate_group(group: &crate::store::DelegateGroup) -> Result<(), RequestOutcome> {
     let valid = |s: &str, max: usize| !s.trim().is_empty() && s.len() <= max && !s.contains(char::is_control);
     let text = |s: &str, max: usize| !s.trim().is_empty() && s.len() <= max && !s.contains('\0');
@@ -591,6 +618,9 @@ pub(super) fn validate_group(group: &crate::store::DelegateGroup) -> Result<(), 
     }
     if let Err(reason) = check_order(group) {
         return invalid(&reason);
+    }
+    for choice in &group.assignments {
+        check_workspace(choice)?;
     }
     let mut continued = std::collections::HashSet::new();
     for choice in &group.assignments {
@@ -2423,6 +2453,7 @@ mod tests {
                     done_when: some("Name a line."),
                     stop_when: some("Stop before pushing."),
                     after: Vec::new(),
+                    workspace: None,
                 }],
             }),
             ClientRequest::DelegateTargets {

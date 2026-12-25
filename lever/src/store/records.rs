@@ -10,6 +10,7 @@ use crowbar_protocol::lever::{
     RequestState, ShareAudit, ShareRequestWire, SubagentState, Switches, TaskChild, TaskCopy, TaskOverlap, TaskParent,
     TaskReport, TaskSummary, ThreadMoveWire, ThreadState, TurnDelegate, TurnOrigin, TurnState,
 };
+use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 
 #[derive(serde::Serialize, PartialEq, Eq)]
@@ -187,6 +188,11 @@ impl DelegateGroup {
     pub(crate) fn prompt<'a>(&self, choice: &'a Assignment) -> Cow<'a, str> {
         assignment_prompt(choice, self.history.as_deref())
     }
+
+    pub(crate) fn digest(&self) -> Result<String, String> {
+        let options = serde_json::to_vec(self).map_err(|e| format!("could not read the request: {e}"))?;
+        Ok(format!("{:x}", Sha256::digest(options)))
+    }
 }
 
 pub(super) fn assignment_prompt<'a>(choice: &'a Assignment, history: Option<&str>) -> Cow<'a, str> {
@@ -220,7 +226,7 @@ pub(super) fn assignment_prompt<'a>(choice: &'a Assignment, history: Option<&str
 pub(crate) struct TakenCopy {
     pub copy: ProjectCopy,
     pub folder: FolderFingerprint,
-    pub read: Observation,
+    pub read: Option<Observation>,
     pub why: Option<String>,
 }
 
@@ -228,7 +234,7 @@ pub(crate) struct TakenCopy {
 struct SavedTaskCopy<'a> {
     #[serde(flatten)]
     task: TaskCopy,
-    read: &'a Observation,
+    read: Option<&'a Observation>,
 }
 
 impl TakenCopy {
@@ -237,8 +243,9 @@ impl TakenCopy {
             task: TaskCopy {
                 made: Some((&self.copy).into()),
                 why: self.why.clone(),
+                left_out: Vec::new(),
             },
-            read: &self.read,
+            read: self.read.as_ref(),
         })
     }
 }
@@ -302,6 +309,13 @@ impl DelegatePlan {
         match self {
             Self::Limited { why, .. } | Self::Parent { why, .. } | Self::Waits { why, .. } => *why,
             Self::Refused { .. } => None,
+        }
+    }
+
+    pub(crate) fn copy(&self) -> Option<&TakenCopy> {
+        match self {
+            Self::Parent { copy, .. } => copy.as_deref(),
+            _ => None,
         }
     }
 

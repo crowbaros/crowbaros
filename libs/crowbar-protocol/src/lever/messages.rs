@@ -109,6 +109,9 @@ pub struct Assignment {
     /// the order given. Each is listed before this one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub after: Vec<u32>,
+    /// Where the delegate works, or none for the thread's folder.
+    #[serde(default, deserialize_with = "condition", skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<super::LaunchWorkspace>,
 }
 
 /// What became of a [`DelegateRequest`], with one entry for each assignment in
@@ -143,6 +146,9 @@ pub enum DelegateOutcome {
         /// Files this child may share with another thread that works now.
         #[serde(default)]
         overlaps: Vec<super::TaskOverlap>,
+        /// The child's own copy, or none when it works in the thread's folder.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        copy: Option<Box<super::TaskCopy>>,
     },
     /// Starts once the tasks named here have succeeded.
     Waits {

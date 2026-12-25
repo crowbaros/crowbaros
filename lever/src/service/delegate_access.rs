@@ -199,7 +199,7 @@ mod tests {
         FORBIDDEN, Giver, MORE_THAN_READS, NEEDS_PARENT, NO_LIMITED_SESSION, NOW_FORBIDDEN, continued, continued_mode,
         fits, give, opened, same_harness, still_given,
     };
-    use crate::service::proposed::{Given, Proposed};
+    use crate::service::proposed::{Given, Place, Proposed};
     use crate::service::sides::limited;
     use crate::service::thread_access::{acts_freely, has_full_access, within};
     use crowbar_protocol::lever::{
@@ -724,6 +724,7 @@ mod tests {
                     given: approved.clone(),
                     chosen: None,
                     less: None,
+                    place: Place::Folder,
                 }
                 .needs_the_person(acts_freely(&case.mode));
                 for allowed in [false, true] {

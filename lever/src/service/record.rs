@@ -32,8 +32,9 @@ use crate::store::{
 };
 use crowbar_protocol::lever::{ActState, Assignment, ErrorCode, RECORDING_ACT, StartNeed, TOOL_GENERATE_IMAGE};
 use crowbar_protocol::lever::{
-    ChooseForkCopy, CreateProjectCopy, DelegateOutcome, DelegateReceipt, EarlierLaunch, ForkOrigin, ForkThread,
-    LaunchThread, LaunchWorkspace, ProjectCopies, ProjectCopy, ProjectStart, ProjectSummary, SetProjectStart,
+    ChooseForkCopy, CopyFolder, CreateProjectCopy, DelegateOutcome, DelegateReceipt, EarlierLaunch, ForkOrigin,
+    ForkThread, LaunchThread, LaunchWorkspace, ProjectCopies, ProjectCopy, ProjectStart, ProjectSummary,
+    SetProjectStart,
 };
 use crowbar_protocol::lever::{
     CompactionState, Event as WireEvent, HistoryLink, HistoryPage, HistoryPassage, ParentActivity, PendingRequest,
@@ -283,6 +284,14 @@ impl<'a> Recorded<'a> {
 
     pub(super) fn thread_copy(&self, thread: &str) -> Result<Option<Box<ProjectCopy>>, ProjectError> {
         self.store.thread_copy(thread)
+    }
+
+    pub(super) fn project_folder_around(
+        &self,
+        thread: &str,
+        cwd: &str,
+    ) -> Result<Option<(String, CopyFolder)>, ProjectError> {
+        self.store.project_folder_around(thread, cwd)
     }
 
     pub(super) fn copy_for_thread(&self, thread: &str) -> Result<Option<(Box<ProjectCopy>, bool)>, ProjectError> {
@@ -1190,6 +1199,10 @@ impl<'a> Recorded<'a> {
 
     pub(super) fn level(&self, thread: &str) -> Result<u8, String> {
         Ok(self.store.lineage(thread)?.level)
+    }
+
+    pub(super) fn origin(&self, thread: &str) -> Result<String, String> {
+        Ok(self.store.lineage(thread)?.origin)
     }
 
     pub(super) fn has_given_work(&self, thread: &str) -> Result<bool, String> {

@@ -365,6 +365,9 @@ pub struct TaskCopy {
     /// Why Lever chose a copy, when nobody asked for one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
+    /// What the copy does not have or can't compare. Only a receipt says it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left_out: Vec<String>,
 }
 
 /// A task that must succeed before another one starts.

@@ -127,6 +127,8 @@ enum Step {
     },
     #[serde(rename = "sleep_ms")]
     SleepMs { ms: u64 },
+    #[serde(rename = "shell")]
+    Shell { run: String },
     #[serde(rename = "commands")]
     Commands { run: Vec<LongCommand> },
     /// Leaves a background command running that reports back `after_ms` after
@@ -1166,6 +1168,10 @@ fn execute_steps(ctx: &StubCtx<'_>, steps: &[Step], parent_tool_use_id: Option<&
                     );
                     stream_text(&format!("{reply_prefix}{}", steer.text));
                 }
+            }
+            Step::Shell { run } => {
+                let output = Command::new("sh").args(["-c", run]).output().unwrap();
+                stream_text(&String::from_utf8_lossy(&output.stdout));
             }
             Step::SleepMs { ms } => {
                 let deadline = Instant::now() + Duration::from_millis(*ms);

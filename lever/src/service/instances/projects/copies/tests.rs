@@ -1,9 +1,11 @@
+use super::super::{AssignmentCheck, FolderRules, PendingProject, Preparing, ProjectCheck, ProjectResult, Slot};
 use super::*;
 use crate::factory::ProductionHarnessFactory;
 use crate::harness::HarnessConfig;
 use crate::project::copies::{CopyPlan, CopyTask, PersonSettings, SettingsFiles};
+use crate::service::decode::{MainCaller, MainProof};
 use crate::service::wire;
-use crate::store::Store;
+use crate::store::{CheckedFolder, DelegateGroup, Store};
 use crowbar_protocol::lever::{CopyStart, HarnessKind};
 use proptest::prelude::*;
 use serde_json::{Value, json};
@@ -147,6 +149,7 @@ impl Desk {
                 files: Vec::new(),
             },
             acts_freely: true,
+            lever_settings: None,
         };
         CopySource {
             task: Some(task),
@@ -282,7 +285,7 @@ impl Desk {
     fn advance(&mut self, ended: &mut Ended) {
         for done in self.service.advance_copies(&mut self.log) {
             let (name, result) = match done {
-                CopyCompletion::Task(key, result) => (key, result),
+                CopyCompletion::Task(key, result) => (key, result.map(|(copy, _)| copy)),
                 CopyCompletion::Project(reply) => {
                     let message = serde_json::to_value(&reply.message).unwrap();
                     let copy = serde_json::from_value(message["copy"].clone());
@@ -1058,4 +1061,226 @@ fn listed_projects_show_a_whole_page_of_copies_whatever_delegates_are_given() {
         .map(|row| row["copy"]["id"].clone())
         .collect();
     assert_eq!(rest, own[16..]);
+}
+
+fn group(key: &str) -> DelegateGroup {
+    DelegateGroup {
+        thread: PARENT.into(),
+        turn: 1,
+        key: key.into(),
+        purpose: None,
+        messages: false,
+        earlier_turns: false,
+        history: None,
+        report: crowbar_protocol::lever::TaskReport::Each,
+        assignments: Vec::new(),
+        replaces: Vec::new(),
+    }
+}
+
+fn checking(key: &str) -> AssignmentCheck {
+    AssignmentCheck {
+        caller: None,
+        request: Box::new(group(key)),
+        proposed: Vec::new(),
+        allowed: true,
+        folders: FolderRules {
+            cwd: "/work/Notes".into(),
+            revision: 0,
+            rules: Vec::new(),
+        },
+        targets: None,
+        copies: Vec::new(),
+        prepared: false,
+    }
+}
+
+impl Desk {
+    fn prepares(&mut self, peer: u64, key: &str, places: usize, slots: Vec<Slot>) {
+        let digest = group(key).digest().unwrap();
+        let slots = slots.into_iter().enumerate().collect();
+        self.service
+            .prepare(Preparing::new(peer, checking(key), digest, places, slots));
+    }
+
+    fn ends(&mut self, key: &str, result: Result<ProjectCopy, ProjectError>) {
+        let result = result.map(|copy| (Box::new(copy), None));
+        self.service.task_copy_ended(key, result, &mut self.log);
+    }
+
+    fn told(&mut self) -> Vec<(u64, String)> {
+        let replies = self.service.drain_peer_replies().into_iter();
+        replies
+            .map(|reply| (reply.peer_id, reply.message.refusal_message().unwrap().to_owned()))
+            .collect()
+    }
+}
+
+fn ordered(key: &str) -> Slot {
+    Slot::Ordered(key.into())
+}
+
+const STOPPED: &str = "The work was stopped before it began. No task was given and the project was left as it is.";
+
+#[test]
+fn a_late_copy_of_an_ended_request_never_goes_to_the_next_one_with_the_same_key() {
+    let mut desk = Desk::new();
+    let (late, next) = (desk.made("late"), desk.made("next"));
+    desk.prepares(1, "work", 1, vec![ordered("first try")]);
+    desk.service.instances.on_peer_gone(1);
+    assert_eq!(desk.service.next_preparing(), Some(Duration::ZERO));
+    assert!(!desk.service.is_preparing(&group("work")));
+    desk.prepares(2, "work", 1, vec![ordered("second try")]);
+    desk.service.advance_preparing(&mut desk.log);
+    desk.ends("first try", Ok(late));
+    desk.ends("second try", Ok(next.clone()));
+    let slot = desk.service.slot(&group("work"), 0);
+    assert!(matches!(slot, Some(Slot::Made(copy, _)) if copy.id == next.id));
+    desk.holds_only(&[&next]);
+    assert_eq!(desk.told(), []);
+    desk.service.cancel_checks(Some(PARENT), Some(1));
+    assert_eq!(desk.told(), [(2, STOPPED.into())]);
+    assert_eq!(desk.service.next_preparing(), Some(Duration::ZERO));
+    desk.service.advance_preparing(&mut desk.log);
+    assert_eq!(desk.service.next_preparing(), None);
+    desk.holds_only(&[]);
+}
+
+#[test]
+fn work_the_person_gave_ends_when_its_parent_is_archived_deleted_or_stopping() {
+    for (how, sql) in [
+        ("archived", "UPDATE threads SET archived=1"),
+        ("gone", "DELETE FROM threads"),
+        ("stopping", ""),
+    ] {
+        let mut desk = Desk::new();
+        let copy = desk.made("one");
+        desk.prepares(
+            1,
+            "work",
+            2,
+            vec![Slot::Made(Box::new(copy.clone()), None), ordered("two")],
+        );
+        desk.service.advance_preparing(&mut desk.log);
+        desk.holds_only(&[&copy]);
+        assert_eq!(desk.told(), [], "{how}");
+        if sql.is_empty() {
+            desk.service.cancel_checks(None, None);
+        } else {
+            desk.sql(sql);
+        }
+        desk.service.advance_preparing(&mut desk.log);
+        assert_eq!(desk.told(), [(1, STOPPED.into())], "{how}");
+        desk.holds_only(&[]);
+    }
+}
+
+#[test]
+fn a_settled_request_waits_for_a_free_folder_check_without_waiting_for_an_event() {
+    let mut desk = Desk::new();
+    let copy = desk.made("one");
+    desk.prepares(1, "work", 1, vec![ordered("one")]);
+    assert_eq!(desk.service.next_preparing(), None);
+    let mut results = Vec::new();
+    for peer in 10..18 {
+        let (tx, result) = mpsc::channel::<ProjectResult>();
+        results.push(tx);
+        desk.service.instances.projects.push(PendingProject {
+            moving: None,
+            evidence: false,
+            request: Some((
+                Some(peer),
+                ProjectCheck::Save {
+                    revision: 0,
+                    expected: Vec::new(),
+                    projects: Vec::new(),
+                },
+            )),
+            deadline: Instant::now() + LIMIT,
+            wake: UnixStream::pair().unwrap().0,
+            result,
+        });
+    }
+    desk.ends("one", Ok(copy));
+    desk.service.advance_preparing(&mut desk.log);
+    assert_eq!(desk.service.instances.projects.len(), 8);
+    assert_eq!(
+        desk.service.next_preparing(),
+        Some(crate::service::journal::UNSAVED_RETRY)
+    );
+    results.clear();
+    assert_eq!(desk.service.checked_projects().len(), 8);
+    desk.service.advance_preparing(&mut desk.log);
+    assert_eq!(desk.service.next_preparing(), None);
+    let [
+        PendingProject {
+            request: Some((Some(1), ProjectCheck::Assign(check))),
+            ..
+        },
+    ] = desk.service.instances.projects.as_slice()
+    else {
+        panic!("one check of the copies");
+    };
+    assert!(check.prepared && check.copies.len() == 1);
+}
+
+#[test]
+fn places_held_for_copies_count_against_the_parent_and_the_branch_but_not_against_themselves() {
+    let mut desk = Desk::new();
+    let taken = |desk: &Desk, thread: &str, except: Option<&DelegateGroup>| {
+        let taken = desk.service.places_taken(thread, None, except).unwrap().unwrap();
+        (taken.parent, taken.branch)
+    };
+    desk.sql(
+        "INSERT INTO threads(id,title,cwd,created_at,updated_at) VALUES ('t-child','Child','/work/Notes',1,1),
+         ('t-other','Other','/work/Notes',1,1);
+         INSERT INTO turns(thread_id,turn_number,message,state,created_at)
+         VALUES ('t-parent',1,'Go.','working',1),('t-child',1,'Go.','working',1);
+         INSERT INTO task_groups(id,parent_thread,parent_turn,caller_key,request_hash,delivery,created_at,report)
+         VALUES ('g-1','t-parent',1,'given','','collecting',1,'each');
+         INSERT INTO tasks(id,group_id,position,instance,model,cwd,access,state,created_at,child_thread,child_turn,limited_to)
+         VALUES ('task-1','g-1',0,'fake','m','/work/Notes','full-access','working',1,'t-child',1,'parent')",
+    );
+    assert_eq!(taken(&desk, PARENT, None), (1, 1));
+    desk.prepares(1, "work", 2, vec![ordered("one"), ordered("two")]);
+    assert_eq!(taken(&desk, PARENT, None), (3, 3));
+    assert_eq!(taken(&desk, "t-child", None), (0, 3));
+    assert_eq!(taken(&desk, "t-other", None), (0, 0));
+    assert_eq!(taken(&desk, PARENT, Some(&group("work"))), (1, 1));
+    assert_eq!(taken(&desk, PARENT, Some(&group("another"))), (3, 3));
+    desk.ends("one", Err(ProjectError::Cancelled));
+    assert_eq!(taken(&desk, PARENT, None), (3, 3));
+    desk.service.cancel_checks(Some(PARENT), None);
+    assert_eq!(taken(&desk, PARENT, None), (1, 1));
+}
+
+#[test]
+fn an_agents_copies_leave_time_for_the_check_after_them_and_each_account_it_verifies() {
+    let mut desk = Desk::new();
+    let account =
+        json!({"op":"add-instance","instance":{"id":"codex","name":"Codex","kind":"codex","program":"/bin/true"}});
+    assert_eq!(desk.ask(&account)["reply"], "instance");
+    let mut check = checking("work");
+    assert_eq!(desk.service.time_for_copies(&check), None);
+    let arrived = Instant::now();
+    check.caller = Some(Box::new(MainCaller {
+        proof: MainProof::Queued(desk.person),
+        turn: 1,
+        auth: String::new(),
+        token: String::new(),
+        session: String::new(),
+        arrived,
+    }));
+    let folder = CheckedFolder {
+        cwd: "/work/Notes".into(),
+        identity: String::new(),
+    };
+    for (instances, seconds) in [(vec![], 200), (vec!["fake"], 200), (vec!["fake", "codex"], 190)] {
+        let instances: BTreeSet<_> = instances.into_iter().map(str::to_owned).collect();
+        check.targets = Some((folder.clone(), instances));
+        assert_eq!(
+            desk.service.time_for_copies(&check),
+            Some(arrived + Duration::from_secs(seconds))
+        );
+    }
 }

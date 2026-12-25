@@ -10,7 +10,7 @@ use super::{HistoryAccess, LaunchProject, Store, ThreadPlace, ThreadSummary, rea
 use crate::project::{Folder, PreparedProject, ProjectError, ProjectMaker, ProjectPaths};
 use crate::sys;
 use crowbar_protocol::lever::{
-    DirectoryIdentity, LaunchWorkspace, ProjectIcon, ProjectStart, ProjectSummary, SetProjectStart,
+    CopyFolder, DirectoryIdentity, LaunchWorkspace, ProjectIcon, ProjectStart, ProjectSummary, SetProjectStart,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::{BTreeMap, BTreeSet};
@@ -389,6 +389,40 @@ impl Store {
         Err(ProjectError::Filesystem(
             "The selected project no longer matches this folder. Choose the destination again.".into(),
         ))
+    }
+
+    pub(crate) fn project_folder_around(
+        &self,
+        thread: &str,
+        cwd: &str,
+    ) -> Result<Option<(String, CopyFolder)>, ProjectError> {
+        let member = Membership::read(&self.conn, thread)?;
+        if member.choices.is_some() || matches!(member.state.as_str(), "unavailable" | "opening") {
+            return Err(ProjectError::needs_choice());
+        }
+        let Some(project) = member.owner else {
+            return Ok(None);
+        };
+        let (removed, available) = self.conn.query_row(
+            "SELECT visibility='removed',visibility='visible' AND archive_id IS NULL FROM projects WHERE id=?1",
+            [&project],
+            |row| Ok((row.get::<_, bool>(0)?, row.get::<_, bool>(1)?)),
+        )?;
+        if removed {
+            return Ok(None);
+        }
+        let mut folders = self.conn.prepare_cached(
+            "SELECT path,identity FROM project_folders WHERE project=?1 AND NOT missing ORDER BY length(path) DESC",
+        )?;
+        let mut rows = folders.query([&project])?;
+        while let Some(row) = rows.next()?.filter(|_| available) {
+            let path: String = row.get(0)?;
+            if Path::new(cwd).starts_with(&path) {
+                let identity = row.get(1)?;
+                return Ok(Some((project, CopyFolder { path, identity })));
+            }
+        }
+        Err(ProjectError::Invalid("The project’s folder is unavailable.".into()))
     }
 
     pub(crate) fn catalog_folder_matches(&self, thread: &str, folders: &[Folder]) -> Result<bool, ProjectError> {

@@ -1,16 +1,19 @@
-use super::super::delegate_access::{FORBIDS_CHILD, continued, continued_mode, give, opened, same_harness};
-use super::super::instances::{AssignmentCheck, ProjectResult};
-use super::super::proposed::{Given, Proposed};
-use super::super::wire::{ReplyFrame, RequestOutcome};
+use super::super::delegate_access::{FORBIDS_CHILD, MUST_ASK, continued, continued_mode, give, opened, same_harness};
+use super::super::instances::{AssignmentCheck, CopyOrders, ProjectResult};
+use super::super::proposed::{Given, Place, Proposed};
+use super::super::wire::RequestOutcome;
+use super::copies::Taken;
 use super::ordinary::{CHANGED, Giving};
+use super::place::{ONLY_READS, chosen_place, still_possible};
+use super::refusal::{Refusal, UNVERIFIED, denied};
 use super::{
-    CatalogDirectory, CheckedFolder, DelegatePlan, DelegateRequester, DelegateStatus, FolderFingerprint, Service,
-    ThreadMeta, factory, refused, storage, told_to_agent,
+    CatalogDirectory, CheckedFolder, DelegatePlan, DelegateRequester, DelegateStatus, FolderFingerprint, ProjectError,
+    Service, ThreadMeta, factory, refused, storage, told_to_agent,
 };
 use crate::store::DelegateGroup;
 use crowbar_protocol::lever::{
-    Assignment, DelegateAccess, DelegateModel, ErrorCode, HarnessInstanceConfig, ProjectDelegation, TurnDelegate,
-    mode_can_write, same_access,
+    Assignment, DelegateAccess, DelegateModel, HarnessInstanceConfig, ProjectDelegation, TurnDelegate, mode_can_write,
+    same_access,
 };
 
 const BUSY: &str = "This child is busy. Wait for it to finish or start fresh.";
@@ -21,54 +24,14 @@ const CANNOT_WRITE: &str = "This assignment names files to change, and a delegat
 const CANNOT_EXCHANGE: &str =
     "This harness can’t exchange messages with read-only access. Give it the parent’s access or leave messages off.";
 const CALLER_UNPROVEN: &str = "This harness can’t prove which session is calling, so it can’t exchange messages.";
-pub(super) const UNVERIFIED: &str = "The folder or sign-in could not be verified. Check the assignment again.";
 const HAS_LESS: &str = "This child has less access than this thread.";
 const ASKED_FOR_LESS: &str = "The Agent asked for less access than was chosen for this target.";
 const KEEPS_ITS_MESSAGES: &str = "This child can’t change how it exchanges messages. Start a fresh one.";
 
 pub(in crate::service) enum DelegatePlans {
     CheckBindings,
+    Copies(CopyOrders, usize),
     Ready(Vec<DelegatePlan>, Option<FolderFingerprint>),
-}
-
-pub(super) enum Refusal {
-    Access(String),
-    Unavailable(String),
-    Status(DelegateStatus),
-    Request(RequestOutcome),
-}
-
-impl From<RequestOutcome> for Refusal {
-    fn from(outcome: RequestOutcome) -> Self {
-        let reply = outcome.reply.as_ref();
-        match reply
-            .and_then(ReplyFrame::refusal_code)
-            .zip(reply.and_then(ReplyFrame::refusal_message))
-        {
-            Some((ErrorCode::Refused, reason)) => Self::Access(reason.to_owned()),
-            _ => Self::Request(outcome),
-        }
-    }
-}
-
-impl Refusal {
-    fn recorded(self, asked: Option<DelegateAccess>) -> Result<Proposed, RequestOutcome> {
-        let (reason, unavailable) = match self {
-            Self::Access(reason) => (reason, false),
-            Self::Unavailable(reason) => (reason, true),
-            Self::Status(status) => (status.label().to_owned(), true),
-            Self::Request(outcome) => return Err(outcome),
-        };
-        Ok(Proposed::Refused {
-            access: asked.unwrap_or(DelegateAccess::Parent),
-            reason,
-            unavailable,
-        })
-    }
-}
-
-fn denied(reason: impl Into<String>) -> Refusal {
-    Refusal::Access(reason.into())
 }
 
 fn takes_files(choice: &Assignment, can_write: bool) -> Result<(), Refusal> {
@@ -160,6 +123,7 @@ impl Service {
         requester: &DelegateRequester,
         parent: &ThreadMeta,
         request: &DelegateGroup,
+        shown: Option<&[Proposed]>,
     ) -> Result<Vec<Proposed>, RequestOutcome> {
         let giving = self.giving(&request.thread, parent)?;
         let chosen = match requester {
@@ -169,12 +133,14 @@ impl Service {
         let mut proposed = request
             .assignments
             .iter()
-            .map(|choice| {
+            .enumerate()
+            .map(|(index, choice)| {
+                let place = shown.and_then(|shown| shown.get(index)?.place());
                 let chosen = chosen
                     .iter()
                     .find(|target| target.matches_assignment(&choice.instance, &choice.model, &choice.effort))
                     .map(|target| target.access);
-                match self.propose_one(&giving, parent, request, choice, chosen) {
+                match self.propose_one(&giving, parent, request, (choice, place), chosen) {
                     Ok(Proposed::Start {
                         given: Given::Limited(access, Some(why)),
                         ..
@@ -210,7 +176,7 @@ impl Service {
         giving: &Giving<'_>,
         parent: &ThreadMeta,
         request: &DelegateGroup,
-        choice: &Assignment,
+        (choice, shown): (&Assignment, Option<&Place>),
         chosen: Option<DelegateAccess>,
     ) -> Result<Proposed, Refusal> {
         self.delegate_permission(&choice.instance, Some(&[]))
@@ -285,6 +251,16 @@ impl Service {
                 Given::Parent(mode)
             }
         };
+        let writes = matches!(&given, Given::Parent(mode) if mode_can_write(mode));
+        let copied = || {
+            let copied = self.copied_folder(&request.thread, parent, &giving.mode)?;
+            Ok(copied.root().to_owned())
+        };
+        let place = match (earlier, shown) {
+            (Some((child, _)), _) => self.own_place(child)?,
+            (None, Some(shown)) => still_possible(shown, writes, copied)?,
+            (None, None) => chosen_place(choice.workspace.as_ref(), writes, copied)?,
+        };
         let gets = given.access();
         let less = match &given {
             _ if chosen.is_some_and(|chosen| chosen.exceeds(gets)) => Some(ASKED_FOR_LESS),
@@ -295,7 +271,16 @@ impl Service {
             given,
             chosen: chosen.filter(|chosen| asked != Some(*chosen) && gets.exceeds(*chosen)),
             less,
+            place,
         })
+    }
+
+    fn own_place(&self, child: &str) -> Result<Place, Refusal> {
+        match self.recorded().thread_copy(child) {
+            Ok(copy) => Ok(copy.map_or(Place::Folder, Place::Own)),
+            Err(ProjectError::Storage(error)) => Err(Refusal::Request(storage(error))),
+            Err(error) => Err(denied(error.message())),
+        }
     }
 
     pub(in crate::service) fn plan_delegates(
@@ -307,7 +292,7 @@ impl Service {
         folder: &CheckedFolder,
     ) -> Result<DelegatePlans, RequestOutcome> {
         let request = &*check.request;
-        let mut proposed = self.propose(requester, parent, request)?;
+        let mut proposed = self.propose(requester, parent, request, Some(&check.proposed))?;
         let changed = |(now, shown): (&Proposed, &Proposed)| matches!(now, Proposed::Start { .. }) && now != shown;
         if proposed.len() != check.proposed.len() || proposed.iter().zip(&check.proposed).any(changed) {
             return Err(refused(CHANGED));
@@ -315,6 +300,13 @@ impl Service {
         let freely = self.parent_acts_freely(&request.thread, parent);
         if !check.allowed && proposed.iter().any(|member| member.needs_the_person(freely)) {
             return Err(refused(CHANGED));
+        }
+        if check.prepared
+            && !check.allowed
+            && matches!(requester, DelegateRequester::Agent { .. })
+            && self.asks_before_delegating()
+        {
+            return Err(refused(MUST_ASK));
         }
         let planning = Planning {
             request: Some(request),
@@ -324,6 +316,8 @@ impl Service {
             result,
             bindings_checked: check.targets.is_some(),
         };
+        let until = self.time_for_copies(check);
+        let mut orders = Vec::new();
         let mut plans = Vec::new();
         let mut targets = std::collections::BTreeSet::new();
         for (index, choice) in request.assignments.iter().enumerate() {
@@ -331,8 +325,22 @@ impl Service {
             let member = &mut rest[0];
             member.refuse_after(&choice.after, earlier);
             let why = member.why();
-            if let Proposed::Start { given, .. } = member {
-                match self.plan_delegate(&planning, choice, given) {
+            if let Proposed::Start { given, place, .. } = member {
+                let planned = self.plan_delegate(&planning, choice, given).and_then(|mut plan| {
+                    match (self.taken(check, index, place, result)?, &mut plan) {
+                        (Taken::Folder, _) => {}
+                        (Taken::Copy(taken), DelegatePlan::Parent { copy, .. }) => *copy = Some(taken),
+                        (Taken::ToMake, DelegatePlan::Parent { .. }) => {
+                            if let Place::Copy { options, .. } = &*place {
+                                let order = self.copy_order(request, parent, folder, (choice, options), until);
+                                orders.push((index, order));
+                            }
+                        }
+                        _ => return Err(denied(ONLY_READS)),
+                    }
+                    Ok(plan)
+                });
+                match planned {
                     Ok(plan) if !choice.after.is_empty() => {
                         plans.push(DelegatePlan::Waits {
                             access: plan.access(),
@@ -364,7 +372,7 @@ impl Service {
             }
         }
         let count = starting(requester, request, &proposed)?;
-        self.require_places(&request.thread, count)?;
+        self.require_room(&request.thread, Some(request), count)?;
         let catalog = planning.directory.folders.map(FolderFingerprint::checked);
         if let Some((original, expected)) = &check.targets {
             if original != folder || !targets.is_subset(expected) || !result.bindings_current(self, &targets) {
@@ -373,6 +381,9 @@ impl Service {
         } else if !targets.is_empty() {
             check.targets = Some((folder.clone(), targets));
             return Ok(DelegatePlans::CheckBindings);
+        }
+        if !orders.is_empty() {
+            return Ok(DelegatePlans::Copies(orders, count));
         }
         Ok(DelegatePlans::Ready(plans, catalog))
     }

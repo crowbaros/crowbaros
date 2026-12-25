@@ -1,0 +1,853 @@
+use super::asking::{FULL, UNMATCHED, ask_before, assign, by_person, fleet, receipt, request, with};
+use super::*;
+use std::collections::BTreeSet;
+use std::fs;
+
+const COPY: &str = r#"{"type":"copy"}"#;
+const STOPPED: &str = "The work was stopped before it began. No task was given and the project was left as it is.";
+
+fn own() -> Value {
+    json!({"workspace":serde_json::from_str::<Value>(COPY).unwrap()})
+}
+
+fn copying(fields: &Value) -> Value {
+    let mut workspace = own();
+    for (field, value) in fields.as_object().unwrap() {
+        workspace["workspace"][field] = value.clone();
+    }
+    with("fake", &workspace)
+}
+
+fn project(mode: &str) -> Pair {
+    let pair = parent(mode);
+    fs::write(pair.project.join("text"), "original").unwrap();
+    pair
+}
+
+fn working(pair: Pair) -> Working {
+    Working {
+        parent: pair.caller.clone(),
+        child: String::new(),
+        pair,
+    }
+}
+
+impl Pair {
+    fn copies(&self) -> BTreeSet<String> {
+        let Ok(found) = fs::read_dir(self._dir.0.join("state/copies")) else {
+            return BTreeSet::new();
+        };
+        found
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect()
+    }
+
+    fn count(&self, table: &str) -> i64 {
+        let count = format!("SELECT count(*) FROM {table}");
+        self.db.query_row(&count, [], |row| row.get(0)).unwrap()
+    }
+
+    fn begins(&mut self, arguments: Value) {
+        let call = tool(self, "main", "delegate", arguments);
+        let immediate = self.begin(&call);
+        assert!(immediate.is_none(), "{immediate:?}");
+    }
+
+    fn until(&mut self, what: &str, mut done: impl FnMut(&Self) -> bool) -> Vec<Value> {
+        let deadline = Instant::now() + LIMIT;
+        let mut told = Vec::new();
+        while !done(self) {
+            assert!(Instant::now() < deadline, "{what}");
+            told.extend(self.wakes(1));
+        }
+        told
+    }
+
+    fn wakes(&mut self, times: usize) -> Vec<Value> {
+        let mut told = Vec::new();
+        for _ in 0..times {
+            let woken = self.service.on_wake(&mut self.log).replies;
+            told.extend(woken.into_iter().filter(|r| r.peer_id == TOOL).map(|r| r.message));
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        told
+    }
+
+    fn nothing_left(&mut self) -> Vec<Value> {
+        self.until("the copies go", |pair| {
+            pair.count("project_copies") == 0 && pair.copies().is_empty()
+        })
+    }
+}
+
+#[test]
+fn a_delegate_works_in_its_own_copy_and_the_receipt_and_the_row_name_it() {
+    let mut pair = project(FULL);
+    fs::write(pair.project.join(".env"), "secret").unwrap();
+    let reply = pair.response(&tool(&pair, "main", "delegate", request("one", &[copying(&json!({}))])));
+    let given = receipt(&reply);
+    let child = given["tasks"][0]["child"].as_str().unwrap().to_owned();
+    let copy = given["tasks"][0]["copy"].clone();
+    let path = copy["copy_path"].as_str().unwrap().to_owned();
+    assert_eq!(copy["copy_source"], json!(pair.project), "{given}");
+    assert_eq!(
+        copy["left_out"],
+        json!(["1 item with a sensitive name (.env)"]),
+        "{given}"
+    );
+    assert_eq!(fs::read_to_string(format!("{path}/text")).unwrap(), "original");
+    assert_eq!(
+        pair.copies(),
+        BTreeSet::from([copy["copy_id"].as_str().unwrap().to_owned()])
+    );
+
+    let mut working = working(pair);
+    working.child.clone_from(&child);
+    let parent = working.parent.clone();
+    let prompt = working.open(1, FULL).expect("the brief");
+    assert!(prompt.starts_with("Check with fake."), "{prompt}");
+    let calls = working.pair.harness.calls();
+    let opened = calls.iter().any(
+        |call| matches!(call, RecordedCall::EnsureSession { thread_id, cwd, .. } if *thread_id == child && *cwd == path),
+    );
+    assert!(opened, "{calls:?}");
+    assert_eq!(working.text("SELECT cwd FROM threads WHERE id=?1", &child), path);
+    assert_eq!(
+        working.text("SELECT cwd FROM tasks WHERE child_thread=?1", &child),
+        working.pair.project.to_str().unwrap()
+    );
+    let read = "SELECT json_type(copy,'$.read.at') FROM tasks WHERE child_thread=?1";
+    assert_eq!(working.text(read, &child), "integer");
+
+    let row = person(&mut working.pair, &json!({"op":"tasks","thread":parent}))["tasks"][0]["copy"].clone();
+    assert_eq!((&row["copy_path"], row.get("left_out")), (&copy["copy_path"], None));
+    let project = working.text("SELECT project_id FROM threads WHERE id=?1", &parent);
+    let mut listed = |id: Option<&Value>| {
+        let mut list = json!({"op":"project-copies","project":project});
+        if let Some(id) = id {
+            list["id"] = id.clone();
+        }
+        by_person(&mut working.pair, &list)["copies"].as_array().unwrap().len()
+    };
+    assert_eq!((listed(None), listed(Some(&copy["copy_id"]))), (0, 1));
+    working.end(&child, 1);
+    assert_eq!(working.promote()["reply"], "ok");
+    let list = json!({"op":"project-copies","project":project});
+    assert_eq!(
+        by_person(&mut working.pair, &list)["copies"][0]["copy"]["id"],
+        copy["copy_id"]
+    );
+}
+
+fn repository(root: &std::path::Path) -> String {
+    let repo = git2::Repository::init(root).unwrap();
+    repo.set_head("refs/heads/main").unwrap();
+    let mut index = repo.index().unwrap();
+    index.add_path(std::path::Path::new("text")).unwrap();
+    index.write().unwrap();
+    let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
+    let author = git2::Signature::now("Test", "test@example.org").unwrap();
+    repo.commit(Some("HEAD"), &author, &author, "first", &tree, &[])
+        .unwrap()
+        .to_string()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Step {
+    Asked,
+    Copying,
+    BetweenTwo,
+    Copied,
+    CheckingAgain,
+    Recorded,
+}
+
+impl Step {
+    fn reach(self) -> (Pair, Vec<Value>) {
+        let mut pair = project(FULL);
+        repository(&pair.project);
+        if self == Self::BetweenTwo {
+            for page in 0..1000 {
+                fs::write(pair.project.join(format!("page-{page}")), "new").unwrap();
+            }
+        }
+        let idle = pair.service.wait_poll_fds().len();
+        let quick = copying(&json!({"start":{"revision":"HEAD"}}));
+        pair.begins(request("work", &[quick, copying(&json!({}))]));
+        let published = |pair: &Pair| pair.copies().iter().filter(|name| !name.starts_with('.')).count();
+        let told = match self {
+            Self::Asked => Vec::new(),
+            Self::Copying => pair.until("a copy begins", |pair| !pair.copies().is_empty()),
+            Self::BetweenTwo => pair.until("one copy is made", |pair| published(pair) == 1),
+            Self::Copied => pair.until("both copies are made", |pair| published(pair) == 2),
+            Self::CheckingAgain => pair.until("the second check", |pair| {
+                published(pair) == 2 && pair.service.wait_poll_fds().len() <= idle + 1
+            }),
+            Self::Recorded => vec![pair.next()],
+        };
+        (pair, told)
+    }
+}
+
+const ENDS: [&str; 5] = ["stop", "stop everything", "archive", "the turn ends", "the caller goes"];
+
+fn end(pair: &mut Pair, how: &str) {
+    let thread = pair.caller.clone();
+    match how {
+        "stop" => assert_eq!(by_person(pair, &json!({"op":"stop","thread":thread}))["reply"], "ok"),
+        "stop everything" => assert_eq!(by_person(pair, &json!({"op":"stop-all"}))["reply"], "ok"),
+        "archive" => {
+            let archive = json!({"op":"archive","thread":thread,"archived":true});
+            assert_eq!(by_person(pair, &archive)["reply"], "archived");
+        }
+        "the turn ends" => finish_turn(&mut pair.service, &pair.harness, &mut pair.log, &thread, 1),
+        _ => pair.service.on_peer_gone(TOOL),
+    }
+}
+
+#[test]
+fn work_that_ends_before_it_is_recorded_leaves_no_task_and_no_copy_and_gets_one_answer() {
+    for step in [
+        Step::Asked,
+        Step::Copying,
+        Step::BetweenTwo,
+        Step::Copied,
+        Step::CheckingAgain,
+    ] {
+        for how in ENDS {
+            let (mut pair, mut told) = step.reach();
+            assert!(told.is_empty(), "{step:?} {how}: {told:?}");
+            end(&mut pair, how);
+            told.extend(pair.nothing_left());
+            told.extend(pair.wakes(5));
+            assert_eq!(pair.count("task_groups"), 0, "{step:?} {how}");
+            assert_eq!(pair.count("threads"), 2, "{step:?} {how}");
+            assert_eq!(fs::read_to_string(pair.project.join("text")).unwrap(), "original");
+            if how == "the caller goes" {
+                assert!(told.is_empty(), "{step:?} {how}: {told:?}");
+                let again = tool(&pair, "main", "delegate", request("work", &[copying(&json!({}))]));
+                receipt(&pair.response(&again));
+            } else {
+                assert_eq!(told.len(), 1, "{step:?} {how}: {told:?}");
+                if step == Step::Asked {
+                    assert!(!told[0]["ok"].as_bool().unwrap_or(false), "{how}: {told:?}");
+                } else {
+                    refused(&told[0], STOPPED);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn work_that_ends_after_it_is_recorded_keeps_every_copy_a_task_was_given() {
+    for how in ENDS {
+        let (mut pair, told) = Step::Recorded.reach();
+        let given = receipt(&told[0]);
+        end(&mut pair, how);
+        pair.wakes(20);
+        let copies = given["tasks"].as_array().unwrap().iter();
+        let copies: BTreeSet<_> = copies
+            .map(|task| task["copy"]["copy_id"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(pair.copies(), copies, "{how}");
+        assert_eq!(pair.count("tasks"), 2, "{how}");
+    }
+}
+
+#[test]
+fn a_restart_removes_the_copies_no_task_was_given_and_keeps_the_others() {
+    for step in [
+        Step::Copying,
+        Step::BetweenTwo,
+        Step::Copied,
+        Step::CheckingAgain,
+        Step::Recorded,
+    ] {
+        let (pair, _) = step.reach();
+        let mut working = working(pair).restart();
+        let pair = &mut working.pair;
+        pair.service.clear_unfinished_copies(&mut pair.log);
+        if step == Step::Recorded {
+            assert_eq!((pair.count("tasks"), pair.copies().len()), (2, 2));
+            assert_eq!(pair.count("project_copies"), 2);
+        } else {
+            pair.nothing_left();
+            assert_eq!((pair.count("tasks"), pair.count("threads")), (0, 2), "{step:?}");
+        }
+        assert!(
+            !pair
+                .harness
+                .calls()
+                .iter()
+                .any(|call| matches!(call, RecordedCall::SendPrompt { .. })),
+            "{step:?}"
+        );
+    }
+}
+
+const PREPARING: &str = "This work is already being prepared.";
+const OTHER: u64 = 45;
+
+impl Pair {
+    fn asks_as(&mut self, peer: u64, call: &Value) -> Value {
+        let outcome = self
+            .service
+            .handle_request_from(peer, false, true, Some(self.peer), call, &mut self.log);
+        outcome
+            .reply
+            .unwrap_or_else(|| project_reply(&mut self.service, &mut self.log, peer))
+    }
+
+    fn capacity(&mut self) -> (u64, u64) {
+        let query = json!({"op":"delegate-targets","thread":self.caller});
+        let asked = self.service.handle_request(PERSON, true, false, &query, &mut self.log);
+        assert!(asked.reply.is_none(), "{:?}", asked.reply);
+        let deadline = Instant::now() + LIMIT;
+        loop {
+            let woken = self.service.on_wake(&mut self.log).replies;
+            if let Some(reply) = woken.into_iter().find(|reply| reply.peer_id == PERSON) {
+                let capacity = &reply.message["capacity"];
+                let number = |field: &str| capacity[field].as_u64().unwrap_or_else(|| panic!("{capacity}"));
+                return (number("active"), number("available"));
+            }
+            assert!(Instant::now() < deadline);
+        }
+    }
+}
+
+fn held_open(pair: &mut Pair, key: &str, members: usize) {
+    let slow = copying(&json!({}));
+    pair.begins(request(key, &vec![slow; members]));
+    let told = pair.until("a copy begins", |pair| !pair.copies().is_empty());
+    assert!(told.is_empty(), "{told:?}");
+}
+
+fn many_pages(pair: &Pair) {
+    for page in 0..4000 {
+        fs::write(pair.project.join(format!("page-{page}")), "new").unwrap();
+    }
+}
+
+#[test]
+fn a_copy_that_fails_refuses_its_assignment_and_what_comes_after_it_and_the_others_start() {
+    let mut pair = project(FULL);
+    repository(&pair.project);
+    let unknown = "0".repeat(40);
+    let mut after = with("fake", &json!({"after":[1]}));
+    after["brief"] = json!("Go on from it.");
+    let members = [
+        copying(&json!({"compare_with":unknown})),
+        with("fake", &json!({})),
+        after,
+    ];
+    let given = receipt(&pair.response(&tool(&pair, "main", "delegate", request("three", &members))));
+    let refusal = given["tasks"][0]["refusal"].as_str().unwrap();
+    assert!(
+        refusal.starts_with("A copy could not be made. Commit 0000000") && refusal.ends_with(" Nothing was sent."),
+        "{given}"
+    );
+    assert!(given["tasks"][1]["child"].is_string(), "{given}");
+    assert!(given["tasks"][1].get("copy").is_none(), "{given}");
+    assert_eq!(
+        given["tasks"][2]["refusal"],
+        "It waits for assignment 1, which can’t start."
+    );
+    pair.nothing_left();
+
+    let alone = pair.response(&tool(&pair, "main", "delegate", request("alone", &members[..1])));
+    refused(&alone, "A copy could not be made. Commit 0000000");
+    assert_eq!((pair.count("task_groups"), pair.count("tasks")), (1, 3));
+}
+
+#[test]
+fn what_changes_while_copies_are_made_refuses_the_work_and_removes_them() {
+    type Change = fn(&mut Pair);
+    let changes: [(&str, Change); 3] = [
+        ("The parent has to ask before work like this starts now.", ask_before),
+        ("No harness can take this task right now.", |pair| {
+            let rules = json!([{"folder":pair.project,"allowed":[]}]);
+            let set = json!({"op":"set-project-delegation","expected":[],"projects":rules});
+            assert_eq!(by_person(pair, &set)["reply"], "ok");
+        }),
+        (
+            "A copy could not be made. The copy, its Git branch or its original folder",
+            |pair| {
+                let copy = pair.copies().pop_first().unwrap();
+                let copies = pair._dir.0.join("state/copies");
+                fs::rename(copies.join(&copy), pair._dir.0.join("aside")).unwrap();
+                fs::create_dir(copies.join(&copy)).unwrap();
+            },
+        ),
+    ];
+    for (at, (says, change)) in changes.into_iter().enumerate() {
+        let mut pair = project(FULL);
+        many_pages(&pair);
+        pair.begins(request("work", &[copying(&json!({}))]));
+        let made = |pair: &Pair| pair.copies().iter().any(|name| at < 2 || !name.starts_with('.'));
+        assert!(pair.until("the copy", made).is_empty());
+        change(&mut pair);
+        refused(&pair.next(), says);
+        assert_eq!((pair.count("tasks"), pair.count("threads")), (0, 2), "{at}");
+        if at < 2 {
+            pair.nothing_left();
+        } else {
+            pair.until("the copy is free", |pair| {
+                pair.count("project_copies WHERE setup IS NULL") == 1
+            });
+            assert_eq!(pair.copies().len(), 1);
+        }
+    }
+}
+
+#[test]
+fn copies_being_made_hold_the_places_of_their_delegates_until_the_work_starts_or_ends() {
+    let mut pair = project(FULL);
+    many_pages(&pair);
+    let first = receipt(&pair.response(&tool(
+        &pair,
+        "main",
+        "delegate",
+        request("before", &[with("fake", &json!({}))]),
+    )));
+    let child = first["tasks"][0]["child"].as_str().unwrap().to_owned();
+    let mut working = working(pair);
+    working.child.clone_from(&child);
+    working.open(1, FULL).unwrap();
+    working.end(&child, 1);
+    let pair = &mut working.pair;
+    assert_eq!(pair.capacity(), (0, 3));
+
+    held_open(pair, "work", 3);
+    assert_eq!(pair.capacity(), (3, 0));
+    let same = tool(pair, "main", "delegate", request("work", &vec![copying(&json!({})); 3]));
+    refused(&pair.asks_as(OTHER, &same), PREPARING);
+    let changed = tool(pair, "main", "delegate", request("work", &[copying(&json!({}))]));
+    refused(
+        &pair.asks_as(OTHER, &changed),
+        "That key already identifies a different task",
+    );
+    let another = tool(pair, "main", "delegate", request("another", &[copying(&json!({}))]));
+    refused(&pair.asks_as(OTHER, &another), "This parent has 0 of 3 places free.");
+    assert_eq!(
+        pair.count("project_copies") + pair.copies().len() as i64,
+        3 + pair.count("project_copies")
+    );
+    let follow_up = json!({"op":"send","thread":child,"text":"Go on."});
+    let held = by_person(pair, &follow_up);
+    assert!(
+        held["message"].as_str().unwrap().contains("three other delegates"),
+        "{held}"
+    );
+
+    assert_eq!(pair.count("project_copies"), 0, "the copies were made too soon");
+    pair.service.on_peer_gone(TOOL);
+    assert_eq!(pair.capacity(), (0, 3));
+    let work = tool(pair, "main", "delegate", request("work", &vec![copying(&json!({})); 3]));
+    let given = receipt(&pair.response(&work));
+    assert_eq!(pair.capacity(), (3, 0));
+    assert_eq!(receipt(&pair.response(&work)), given, "a retry gives the same receipt");
+    pair.until("the first copies go", |pair| pair.copies().len() == 3);
+    assert_eq!(pair.count("project_copies"), 3);
+}
+
+#[test]
+fn places_held_for_copies_count_for_the_whole_branch() {
+    let mut top = working(project(FULL));
+    many_pages(&top.pair);
+    top.limits(3, 4);
+    let parent = top.parent.clone();
+    let (child, _) = top.child_of(&parent, "first", &with("fake", &json!({})));
+    top.turn_to(&parent);
+    held_open(&mut top.pair, "work", 2);
+    top.turn_to(&child);
+    let two = request("two", &vec![with("fake", &json!({})); 2]);
+    let call = tool(&top.pair, &child, "delegate", two);
+    refused(
+        &top.pair.asks_as(OTHER, &call),
+        "Lever Settings allow 4 delegates at once under one thread, and 3 are working or waiting to start.",
+    );
+    let one = tool(
+        &top.pair,
+        &child,
+        "delegate",
+        request("one", &[with("fake", &json!({}))]),
+    );
+    receipt(&top.pair.asks_as(OTHER, &one));
+}
+
+impl Working {
+    fn copy_of(&self, child: &str) -> (String, String) {
+        let saved = self.text(
+            "SELECT copy FROM tasks WHERE child_thread=?1 ORDER BY child_turn DESC LIMIT 1",
+            child,
+        );
+        let saved: Value = serde_json::from_str(&saved).unwrap_or_else(|_| panic!("{child} has no copy: {saved}"));
+        let field = |name: &str| saved[name].as_str().unwrap().to_owned();
+        (field("copy_id"), field("copy_path"))
+    }
+
+    fn done(&mut self, child: &str, turn: u64) {
+        self.finishes(child, turn);
+        self.rows_until(|working| working.task_of(child) == "done");
+    }
+
+    fn opened_in(&self, child: &str, turn: u64) -> Vec<String> {
+        let calls = self.pair.harness.calls();
+        let opened = calls.iter().filter_map(|call| match call {
+            RecordedCall::EnsureSession {
+                thread_id,
+                turn: at,
+                cwd,
+                ..
+            } if thread_id == child && *at == turn => Some(cwd.clone()),
+            _ => None,
+        });
+        opened.collect()
+    }
+}
+
+#[test]
+fn a_child_goes_on_in_its_own_copy_each_time_and_takes_nothing_once_the_copy_is_gone() {
+    let mut working = working(project(FULL));
+    let parent = working.parent.clone();
+    let (child, _) = working.child_of(&parent, "first", &copying(&json!({})));
+    let (id, path) = working.copy_of(&child);
+    working.done(&child, 1);
+    let again = |key: &str| request(key, &[with("fake", &json!({"continue_child":child}))]);
+    for turn in [2, 3] {
+        working.pair.harness.mark_exited(&child);
+        working.pair.service.on_harness_readable(&mut working.pair.log);
+        working.pair.wakes(3);
+        working.pair.harness.take_calls();
+        let reply = working.calls_tool(&parent, "delegate", again(&format!("turn {turn}")));
+        let given = receipt(&reply);
+        assert_eq!(given["tasks"][0]["child"], json!(child), "{given}");
+        assert_eq!(given["tasks"][0]["copy"]["copy_id"], json!(id), "{given}");
+        working.opens(&child, turn, MODEL);
+        assert_eq!(working.opened_in(&child, turn), [path.as_str()]);
+        assert_eq!(working.copy_of(&child), (id.clone(), path.clone()));
+        working.done(&child, turn);
+    }
+    let before = working.pair.count("task_groups");
+    fs::rename(&path, format!("{path}-moved")).unwrap();
+    let reply = working.calls_tool(&parent, "delegate", again("gone"));
+    refused(
+        &reply,
+        "The copy, its Git branch or its original folder is unavailable or changed.",
+    );
+    assert_eq!(working.pair.count("task_groups"), before);
+    fs::rename(format!("{path}-moved"), &path).unwrap();
+    receipt(&working.calls_tool(&parent, "delegate", again("back")));
+}
+
+#[test]
+fn a_delegate_in_its_own_copy_gives_work_there_or_in_a_copy_of_it() {
+    let mut top = working(project(FULL));
+    let parent = top.parent.clone();
+    let project = top.pair.project.clone();
+    let (first, _) = top.child_of(&parent, "first", &copying(&json!({})));
+    let (first_id, first_path) = top.copy_of(&first);
+    fs::write(format!("{first_path}/text"), "changed in the copy").unwrap();
+
+    let (shares, _) = top.child_of(&first, "shares", &with("fake", &json!({})));
+    assert_eq!(top.text("SELECT cwd FROM threads WHERE id=?1", &shares), first_path);
+    assert_eq!(top.text("SELECT copy FROM tasks WHERE child_thread=?1", &shares), "");
+
+    let (second, _) = top.child_of(&first, "copy", &copying(&json!({})));
+    let (second_id, second_path) = top.copy_of(&second);
+    assert_ne!(first_id, second_id);
+    assert_eq!(top.opened_in(&second, 1), [second_path.as_str()]);
+    let read = |folder: &str| fs::read_to_string(format!("{folder}/text")).unwrap();
+    assert_eq!(read(&second_path), "changed in the copy");
+    assert_eq!(read(project.to_str().unwrap()), "original");
+    assert_eq!(
+        top.text("SELECT cwd FROM tasks WHERE child_thread=?1", &second),
+        first_path
+    );
+    let of = top.text("SELECT details FROM project_copies WHERE id=?1", &second_id);
+    let of: Value = serde_json::from_str(&of).unwrap();
+    assert_eq!(of["source"]["path"], json!(project));
+    let from: Vec<_> = of["from"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|folder| &folder["path"])
+        .collect();
+    assert_eq!(from, [&json!(project), &json!(first_path)]);
+
+    let rules = json!([{"folder":project,"allowed":[]}]);
+    let set = json!({"op":"set-project-delegation","expected":[],"projects":rules});
+    assert_eq!(by_person(&mut top.pair, &set)["reply"], "ok");
+    let reply = top.calls_tool(&second, "delegate", request("not here", &[copying(&json!({}))]));
+    refused(&reply, "No harness can take this task right now.");
+}
+
+#[test]
+fn the_card_says_where_each_delegate_works_and_an_answer_covers_only_that() {
+    let mut pair = project("ask-first");
+    let project = pair.project.to_str().unwrap().to_owned();
+    repository(&pair.project);
+    let alone = tool(&pair, "main", "delegate", request("alone", &[with("fake", &json!({}))]));
+    let card = asked(&mut pair, &alone);
+    let detail = card["detail"].as_str().unwrap();
+    assert!(detail.contains(&format!("\n{project}\nAccess: ")), "{detail}");
+    assert_eq!(pair.answer(&card, "no")["reply"], "ok");
+    pair.next();
+
+    let clean = copying(&json!({"start":{"revision":"HEAD"}}));
+    let members = [with("fake", &json!({})), copying(&json!({})), clean];
+    let call = tool(&pair, "main", "delegate", request("three", &members));
+    let card = asked(&mut pair, &call);
+    let detail = card["detail"].as_str().unwrap();
+    for line in [
+        format!("\nWorks in {project}, shared with this thread\nAccess: "),
+        format!(
+            "\nWorks in its own copy of {project}, made from its current files, with uncommitted and untracked work\nAccess: "
+        ),
+        format!("\nWorks in its own copy of {project}, made from its last commit\nAccess: "),
+    ] {
+        assert!(detail.contains(&line), "{line}: {detail}");
+    }
+    assert!(pair.copies().is_empty());
+    assert_eq!(pair.answer(&card, "once")["reply"], "ok");
+    let given = receipt(&pair.next());
+    let copies: Vec<_> = given["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|task| task["copy"]["copy_path"].as_str())
+        .collect();
+    assert!(
+        copies[0].is_none() && copies[1].is_some() && copies[2].is_some(),
+        "{given}"
+    );
+    let child = given["tasks"][1]["child"].as_str().unwrap().to_owned();
+    let path = copies[1].unwrap().to_owned();
+    let mut working = working(pair);
+    working.opens(&child, 1, MODEL);
+    working.done(&child, 1);
+    let again = request("again", &[with("fake", &json!({"continue_child":child}))]);
+    let call = tool(&working.pair, "main", "delegate", again);
+    let card = asked(&mut working.pair, &call);
+    let detail = card["detail"].as_str().unwrap();
+    assert!(
+        detail.contains(&format!("\nContinues in its own copy {path}\nAccess: ")),
+        "{detail}"
+    );
+}
+
+fn nothing_begun(pair: &Pair) {
+    assert_eq!((pair.count("task_groups"), pair.count("project_copies")), (0, 0));
+    assert!(pair.copies().is_empty(), "{:?}", pair.copies());
+}
+
+#[test]
+fn a_request_for_a_copy_that_cannot_be_meant_is_refused_whole() {
+    let mut pair = project(FULL);
+    let workspace = |workspace: Value, more: Value| {
+        let mut fields = more;
+        fields["workspace"] = workspace;
+        with("fake", &fields)
+    };
+    let place = "Give workspace as root for this thread’s folder or copy for a new copy of it.";
+    let stays = "A child stays in the folder it works in. Leave out workspace to continue it, or start a fresh one.";
+    let full_id = "Give compare_with as a full commit ID, such as the one git merge-base main HEAD prints.";
+    for (assignment, says) in [
+        (
+            workspace(json!({"type":"existing_copy","id":"c-one"}), json!({})),
+            place,
+        ),
+        (workspace(json!({"type":"root","folder":"/work"}), json!({})), place),
+        (workspace(json!({"type":"copy","folder":"/work"}), json!({})), place),
+        (
+            workspace(json!({"type":"root"}), json!({"continue_child":"t-one"})),
+            stays,
+        ),
+        (
+            workspace(json!({"type":"copy"}), json!({"continue_child":"t-one"})),
+            stays,
+        ),
+        (
+            workspace(json!({"type":"copy"}), json!({"access":"commands"})),
+            "This assignment asks for its own copy and for read-only access. Leave out one of them.",
+        ),
+        (
+            workspace(json!({"type":"copy","compare_with":"40dade2"}), json!({})),
+            full_id,
+        ),
+        (
+            workspace(json!({"type":"copy","compare_with":"HEAD"}), json!({})),
+            full_id,
+        ),
+        (
+            workspace(json!({"type":"copy","exclude":["../other"]}), json!({})),
+            "Exclude up to 32 relative paths",
+        ),
+        (
+            workspace(
+                json!({"type":"copy","base_ref":"HEAD","start_from_origin":true}),
+                json!({}),
+            ),
+            "Choose one starting point",
+        ),
+        (
+            workspace(json!({"type":"copy","branch":"draft\u{202e}"}), json!({})),
+            "Choose readable, single-line copy options.",
+        ),
+        (
+            workspace(Value::Null, json!({})),
+            "Give a key and one to three assignments",
+        ),
+        (
+            workspace(json!({"type":"copy","path":"/work"}), json!({})),
+            "Give a key and one to three assignments",
+        ),
+    ] {
+        let good = with("fake", &json!({}));
+        let call = tool(&pair, "main", "delegate", request("bad", &[good, assignment.clone()]));
+        let reply = pair.response(&call);
+        assert_eq!(reply["ok"], false, "{assignment}");
+        refused(&reply, says);
+    }
+    let waits = workspace(json!({"type":"copy"}), json!({"after":[1]}));
+    let call = tool(
+        &pair,
+        "main",
+        "delegate",
+        request("bad", &[with("fake", &json!({})), waits]),
+    );
+    refused(
+        &pair.response(&call),
+        "A task that waits for others can’t have its own copy.",
+    );
+    nothing_begun(&pair);
+}
+
+#[test]
+fn a_delegate_that_could_only_read_gets_no_copy() {
+    let mut pair = fleet(HarnessKind::OpenCode, "ask-first");
+    let mut reader = assign("codex");
+    reader["workspace"] = json!({"type":"copy"});
+    let call = tool(&pair, "main", "delegate", request("reads", &[reader]));
+    refused(
+        &pair.response(&call),
+        "This assignment asks for its own copy, and a delegate here could only read.",
+    );
+    let shares =
+        json!({"instance":"codex","model":"gpt","effort":"high","brief":"Read it.","workspace":{"type":"root"}});
+    let call = tool(&pair, "main", "delegate", request("shares", &[shares]));
+    let card = asked(&mut pair, &call);
+    assert!(card["detail"].as_str().unwrap().contains(UNMATCHED), "{card}");
+    nothing_begun(&pair);
+}
+
+fn reads_models(pair: &mut Pair, folder: &std::path::Path) {
+    pair.harness.take_calls();
+    let read = json!({"op":"models","instance":"fake","cwd":folder});
+    pair.service.handle_request(3, true, false, &read, &mut pair.log);
+    let mut catalog = one_model_catalog(MODEL);
+    catalog.modes = ["ask-first", FULL].map(str::to_owned).into();
+    let high = EffortOption {
+        id: "high".into(),
+        name: "High".into(),
+    };
+    catalog.efforts.insert(MODEL.into(), vec![high]);
+    let deadline = Instant::now() + LIMIT;
+    loop {
+        for call in pair.harness.take_calls() {
+            match call {
+                RecordedCall::Spawn { .. } => pair.harness.push_event(HarnessEvent::Initialized),
+                RecordedCall::ProbeModels { cwd } => pair.harness.push_event(HarnessEvent::ModelsProbed {
+                    cwd,
+                    result: Ok(catalog.clone()),
+                }),
+                _ => {}
+            }
+        }
+        let read = pair.service.on_harness_readable(&mut pair.log).replies;
+        let woken = pair.service.on_wake(&mut pair.log).replies;
+        if let Some(reply) = read.into_iter().chain(woken).find(|reply| reply.peer_id == 3) {
+            assert_eq!(reply.message["reply"], "models", "{}", reply.message);
+            return;
+        }
+        assert!(Instant::now() < deadline, "no Models for {folder:?}");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+fn thread_in(pair: &mut Pair, folder: &std::path::Path, mode: &str) -> String {
+    fs::create_dir_all(folder).unwrap();
+    let session = format!("{mode} in {}", folder.display());
+    let sent = by_person(
+        pair,
+        &json!({"op":"send","text":"Go","cwd":folder,"mode":mode,"instance":"fake"}),
+    );
+    let thread = sent["thread"].as_str().unwrap_or_else(|| panic!("{sent}")).to_owned();
+    drive_init_and_session(&mut pair.service, &pair.harness, &mut pair.log, &thread, &session, mode);
+    wait_for_project_prompt(&mut pair.service, &pair.harness, &mut pair.log, &thread, 1);
+    let settled = "SELECT count(*) FROM threads WHERE project_state='pending'";
+    let deadline = Instant::now() + LIMIT;
+    while pair.db.query_row(settled, [], |row| row.get::<_, i64>(0)).unwrap() > 0 {
+        assert!(Instant::now() < deadline);
+        pair.wakes(1);
+    }
+    reads_models(pair, folder);
+    thread
+}
+
+#[test]
+fn a_copy_needs_a_project_and_a_parent_that_may_see_all_of_it() {
+    let mut pair = project(FULL);
+    let part = pair.project.join("part");
+    let elsewhere = pair._dir.0.join("Elsewhere");
+    let limited = thread_in(&mut pair, &part, "ask-first");
+    let free = thread_in(&mut pair, &part, FULL);
+    let outside = thread_in(&mut pair, &elsewhere, FULL);
+    let gives = |pair: &mut Pair, thread: &str, workspace: &str| {
+        let work = with("fake", &json!({"workspace":{"type":workspace}}));
+        by_person(
+            pair,
+            &json!({"op":"delegate","thread":thread,"turn":1,"key":workspace,"assignments":[work]}),
+        )
+    };
+    let root = pair.project.to_str().unwrap().to_owned();
+    for (thread, says) in [
+        (
+            &limited,
+            format!(
+                "This thread works in {root}/part, and a copy would hold all of {root}. Work in the folder, or give the work from a thread there."
+            ),
+        ),
+        (
+            &outside,
+            "This folder is in no project, so Lever can’t keep a copy of it. Work in the folder, or ask the person to add it as a project.".into(),
+        ),
+    ] {
+        let reply = gives(&mut pair, thread, "copy");
+        assert_eq!((&reply["code"], &reply["message"]), (&json!("refused"), &json!(says)), "{reply}");
+    }
+    nothing_begun(&pair);
+
+    let given = gives(&mut pair, &free, "copy");
+    assert_eq!(given["reply"], "delegated", "{given}");
+    let copy = &given["tasks"][0]["copy"];
+    let child = given["tasks"][0]["child"].as_str().unwrap();
+    let path = copy["copy_path"].as_str().unwrap();
+    assert_eq!(copy["copy_source"], json!(root), "{given}");
+    assert_eq!(fs::read_to_string(format!("{path}/text")).unwrap(), "original");
+    let place: String = pair
+        .db
+        .query_row("SELECT cwd FROM threads WHERE id=?1", [child], |row| row.get(0))
+        .unwrap();
+    assert_eq!(place, path, "the child starts at the root of its copy");
+
+    pair.db.execute("UPDATE project_folders SET missing=1", []).unwrap();
+    let caller = pair.caller.clone();
+    let reply = gives(&mut pair, &caller, "copy");
+    assert_eq!(
+        reply["message"], "check the project folders in Lever Settings",
+        "{reply}"
+    );
+    assert_eq!(gives(&mut pair, &caller, "root")["reply"], "delegated");
+}

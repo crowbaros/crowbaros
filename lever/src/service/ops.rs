@@ -3928,7 +3928,7 @@ impl Service {
             .collect();
         let mut events = Vec::new();
         for (child, turn, cwd, context, launch) in ready {
-            let project = if launch {
+            let project = if launch && context != Some(TaskContext::Delegate) {
                 let Some(session) = self.thread_harness(&child).and_then(|h| h.session_for_thread(&child)) else {
                     events.extend(self.fail_turn(
                         &child,
@@ -4301,7 +4301,7 @@ impl Service {
         result: &ProjectResult,
         log: &mut Log,
     ) -> RequestOutcome {
-        let parent = match self.admit_group(&check.request) {
+        let parent = match self.admit_group(&check.request, check.prepared) {
             Ok(parent) => parent,
             Err(outcome) => return outcome,
         };
@@ -4314,17 +4314,19 @@ impl Service {
         let by_person = matches!(requester, DelegateRequester::Person);
         let (plans, catalog_folder) = match self.plan_delegates(&mut check, &requester, &parent, result, folder) {
             Ok(DelegatePlans::CheckBindings) => return self.check_project_folders(peer, ProjectCheck::Assign(check)),
+            Ok(DelegatePlans::Copies(orders, places)) => return self.order_copies(peer, check, orders, places),
             Ok(DelegatePlans::Ready(plans, catalog)) => (plans, catalog),
             Err(outcome) => return outcome,
         };
         let request = &check.request;
         let mut launches = Vec::new();
         for (choice, plan) in request.assignments.iter().zip(&plans) {
+            let copy = plan.copy();
             let work = Work {
-                cwd: &parent.cwd,
+                cwd: copy.map_or(&parent.cwd, |taken| &taken.copy.working.path),
                 choice,
                 prompt: &request.prompt(choice),
-                catalog_folder,
+                catalog_folder: copy.map_or(catalog_folder, |taken| Some(taken.folder)),
             };
             match self.assignment_launch(&work, plan) {
                 Ok(launch) => launches.extend(launch),

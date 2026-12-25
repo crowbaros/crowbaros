@@ -11,6 +11,7 @@ mod tests;
 
 use super::ProjectError;
 use super::entries::{Ignores, excluded_name};
+use crate::observation::Observation;
 use crowbar_fs::open_dir_beneath_nofollow;
 use crowbar_protocol::lever::{
     CopyExclusion, CopyExclusions, CopyFolder, CopyStart, CopyUser, CreateProjectCopy, DirectoryIdentity, LaunchCopy,
@@ -63,6 +64,20 @@ pub(crate) struct CopyTask {
     pub(crate) settings: SettingsFiles,
     pub(crate) person: PersonSettings,
     pub(crate) acts_freely: bool,
+    pub(crate) lever_settings: Option<PathBuf>,
+}
+
+impl CopyTask {
+    fn observe(&self) -> Observation {
+        let now = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap_or_default();
+        Observation::take(
+            Path::new(&self.from.path),
+            self.lever_settings.as_deref(),
+            now.as_secs() as i64,
+        )
+    }
 }
 
 impl From<CopyFolder> for CopySource {
@@ -360,7 +375,7 @@ pub(crate) fn create(
     deadline: Instant,
     changed: &OnceLock<ProjectError>,
     save: impl FnOnce(Box<ProjectCopy>) -> Result<()>,
-) -> Result<()> {
+) -> Result<Option<Observation>> {
     let source = source.into();
     let made = make(request, &source, state, (cancel, deadline), changed, save);
     made.map_err(|error| match changed.get() {
@@ -376,10 +391,10 @@ fn make(
     (cancel, deadline): (&AtomicBool, Instant),
     changed: &OnceLock<ProjectError>,
     save: impl FnOnce(Box<ProjectCopy>) -> Result<()>,
-) -> Result<()> {
+) -> Result<Option<Observation>> {
     let state = std::path::absolute(state)?;
     let mut tries = 0;
-    let (mut stage, copy) = loop {
+    let (mut stage, copy, read) = loop {
         let mut progress = Progress::new(request, source.task.as_ref(), cancel, deadline);
         tries += 1;
         match prepare(source, &state, &mut progress) {
@@ -396,7 +411,8 @@ fn make(
     stage.recorded();
     check(cancel, deadline)?;
     source.verify()?;
-    stage.publish()
+    stage.publish()?;
+    Ok(read)
 }
 
 fn check(cancel: &AtomicBool, deadline: Instant) -> Result<()> {
@@ -421,10 +437,15 @@ fn kept_changing(folder: &CopyFolder, start: &CopyStart) -> ProjectError {
     ))
 }
 
-fn prepare(source: &CopySource, state: &Path, progress: &mut Progress<'_>) -> Result<(stage::Stage, ProjectCopy)> {
+fn prepare(
+    source: &CopySource,
+    state: &Path,
+    progress: &mut Progress<'_>,
+) -> Result<(stage::Stage, ProjectCopy, Option<Observation>)> {
     progress.check()?;
     let root = source.verify()?;
     check_places(source, state, progress)?;
+    let read = source.task.as_ref().map(CopyTask::observe);
     let request = progress.request;
     let copies = state.join("copies");
     let settings = settings::found(&root, source, &copies, progress)?;
@@ -459,7 +480,7 @@ fn prepare(source: &CopySource, state: &Path, progress: &mut Progress<'_>) -> Re
         requested_exclusions: request.exclude.clone(),
         exclusions: progress.exclusions(),
     };
-    Ok((stage, copy))
+    Ok((stage, copy, read))
 }
 
 fn below<V>(paths: &BTreeMap<PathBuf, V>, path: &Path, kind: FileType) -> bool {

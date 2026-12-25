@@ -397,6 +397,32 @@ pub(crate) fn launch_request_detail(input: &Value) -> String {
     detail
 }
 
+fn copy_start_schema() -> Value {
+    let choice = json!({"type":"string","minLength":1});
+    json!({"anyOf":[
+        {"type":"string","enum":["current","remote-default"]},
+        {"type":"object","additionalProperties":false,"properties":{"revision":choice},"required":["revision"]},
+        {"type":"object","additionalProperties":false,"properties":{"branch":choice},"required":["branch"]}
+    ]})
+}
+
+fn delegate_workspace_schema() -> Value {
+    let choice = json!({"type":"string","minLength":1});
+    json!({
+        "type":"object","additionalProperties":false,"required":["type"],
+        "description":"Where this delegate works. Omit it or pass root to share this folder. copy gives it a copy of the project as it is now, with uncommitted and untracked work, so its edits and builds reach nobody else. Use copy for reviewers that build or test, for competing versions and for edits that may meet. Its changes stay in the copy until you bring them over. A copy starts with no build output, so the first build takes longer. For a clean Git start choose start, base_ref (HEAD, full commit ID or local branch) or start_from_origin (last fetched default). Leave out after with copy.",
+        "properties":{
+            "type":{"type":"string","enum":["root","copy"]},
+            "start":copy_start_schema(),
+            "base_ref":choice,
+            "start_from_origin":{"type":"boolean"},
+            "branch":{"type":"string","minLength":1,"description":"Name for the new branch in the copy."},
+            "exclude":{"type":"array","maxItems":32,"items":choice,"description":"Additional relative paths to omit."},
+            "compare_with":{"type":"string","minLength":40,"maxLength":40,"description":"Full ID of the commit the delegate should diff against, for a branch the one git merge-base prints."}
+        }
+    })
+}
+
 pub(crate) fn launch_tool_definition() -> Value {
     let choice = json!({"type":"string","minLength":1});
     let workspace = json!({
@@ -405,11 +431,7 @@ pub(crate) fn launch_tool_definition() -> Value {
         "properties":{
             "type":{"type":"string","enum":["root","copy","existing_copy"]},
             "folder":{"type":"string","description":"Registered source folder if project names a project with several folders."},
-            "start":{"anyOf":[
-                {"type":"string","enum":["current","remote-default"]},
-                {"type":"object","additionalProperties":false,"properties":{"revision":choice},"required":["revision"]},
-                {"type":"object","additionalProperties":false,"properties":{"branch":choice},"required":["branch"]}
-            ]},
+            "start":copy_start_schema(),
             "base_ref":choice,
             "start_from_origin":{"type":"boolean"},
             "branch":choice,
@@ -687,7 +709,7 @@ fn task_tools(unread_target: &str) -> Vec<Value> {
         }),
         json!({
             "name": TOOL_DELEGATE,
-            "description":"Give work to one to three other threads in this folder. The brief says what the work is: a review, a question, a change or a check. Each delegate gets this thread’s access where Lever can match it and can only read where it can’t. For work that fits a native helper, prefer that. The person may be asked before anything starts. The receipt lists each task in order with the access it has, or why it was refused. An assignment can wait for others. Lever starts it once they have succeeded and gives it their results, so you can finish your turn. Reuse a key only for an identical retry in this turn. Keep working or finish your turn to wait. Lever tells you as each task ends and returns what you haven’t read, so do not poll. A delegate can give part of its work to others within the limits in Lever Settings. Check what a delegate changed yourself.",
+            "description":"Give work to one to three other threads in this folder or a copy of it. The brief says what the work is: a review, a question, a change or a check. Each delegate gets this thread’s access where Lever can match it and can only read where it can’t. For work that fits a native helper, prefer that. The person may be asked before anything starts. The receipt lists each task in order with the access it has, or why it was refused. The call takes as long as the copies do. An assignment can wait for others. Lever starts it once they have succeeded and gives it their results, so you can finish your turn. Reuse a key only for an identical retry in this turn. Keep working or finish your turn to wait. Lever tells you as each task ends and returns what you haven’t read, so do not poll. A delegate can give part of its work to others within the limits in Lever Settings. Check what a delegate changed yourself.",
             "inputSchema":{"type":"object","properties":{
                 "key":{"type":"string","minLength":1,"maxLength":128},
                 "purpose":purpose,
@@ -700,12 +722,13 @@ fn task_tools(unread_target: &str) -> Vec<Value> {
                     "items":{
                         "type":"object","properties":{
                             "instance":name,"model":name,"effort":name,"purpose":purpose,
-                            "brief":{"type":"string","minLength":1,"description":"What this delegate should do, with the revision and context it needs. If it should leave the project alone, say so. Delegates share this folder, so say which files each one may change. The whole message, with conditions and context, must fit in 64 KiB."},
+                            "brief":{"type":"string","minLength":1,"description":"What this delegate should do, with the revision and context it needs. If it should leave the project alone, say so. Delegates in this folder share it, so say which files each one may change. The whole message, with conditions and context, must fit in 64 KiB."},
                             "access":{"type":"string","enum":["parent","files-only","commands","commands-with-scratch"],
                                 "description":"Omit it for this thread’s access. Pass a limit from read_only.access when the work must not be able to change anything: files-only can only read files, commands runs read-only commands offline, and commands-with-scratch also has a private temporary folder. Pass parent when nothing less will do. The assignment is then refused instead of getting less."},
                             "after":{"type":"array","maxItems":crowbar_protocol::lever::MAX_ACTIVE_DELEGATES - 1,"items":{"type":"integer","minimum":1,"maximum":crowbar_protocol::lever::MAX_ACTIVE_DELEGATES},
                                 "description":"Positions in this request, counted from 1, that must succeed before this starts. List them before this one. It starts in a new thread with the access you give now, and gets up to 16 KiB of each answer."},
                             "continue_child":{"type":"string","minLength":1,"maxLength":128,"description":"Send a correction or the next step to an idle child of this thread by its thread ID. It keeps its conversation and its access. Match its instance, Model and effort. Start fresh for an independent opinion."},
+                            "workspace":delegate_workspace_schema(),
                             "context":{"type":"string","minLength":1,"description":"Text you choose to go with the brief. The delegate sees nothing else of this thread."},
                             "files":{"type":"array","maxItems":32,"items":{"type":"string","minLength":1,"maxLength":1024},"description":"Files or folders you expect this delegate to change, relative to this folder. Lever warns when another thread may change them too. They restrict nothing."},
                             "done_when":{"type":"string","minLength":1,"maxLength":crowbar_protocol::lever::MAX_CONDITION_BYTES,

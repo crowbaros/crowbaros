@@ -824,6 +824,13 @@ for line in sys.stdin:
         elif delegate and (home / "finding").exists():
             if answer := (home / "finding").read_text():
                 done(answer)
+        elif text.startswith("Run here: "):
+            command = text.removeprefix("Run here: ")
+            emit("item/started", turnId=str(turn), item={"type": "commandExecution", "id": "act", "command": command})
+            output = subprocess.run(["sh", "-c", command], cwd=cwd, stdout=subprocess.PIPE, text=True).stdout
+            emit("item/completed", turnId=str(turn), item={"type": "commandExecution", "id": "act", "command": command,
+                                                           "status": "completed"})
+            done(output)
         elif delegate and text in ("part 1", "part 2", "part 3"):
             index = text[-1]
             (home / f"ready-{index}").touch()

@@ -933,6 +933,7 @@ mod tests {
                     session: "main".into(),
                     auth: "auth".into(),
                     token: "tok".into(),
+                    arrived: std::time::Instant::now(),
                 }),
                 identity: None,
                 cwd: self.root.to_string_lossy().into_owned(),

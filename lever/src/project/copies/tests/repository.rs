@@ -114,6 +114,7 @@ pub(super) fn delegate(source: &Path) -> CopySource {
                 files: Vec::new(),
             },
             acts_freely: true,
+            lever_settings: None,
         }),
     }
 }

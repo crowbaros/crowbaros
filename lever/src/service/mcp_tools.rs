@@ -67,6 +67,7 @@ struct AllowedWork {
 
 struct Approval {
     turn: u64,
+    arrived: Instant,
     work: Option<AllowedWork>,
     replaces: Vec<String>,
 }
@@ -670,6 +671,7 @@ impl Service {
                 if !super::requests::public_scope(self.secret_files(), &thread_id, arguments) {
                     return mcp_error("The action cannot be shown for confirmation.");
                 }
+                let arrived = task.as_ref().map_or_else(Instant::now, |(caller, _)| caller.arrived);
                 let work = proposal.map(|proposal| AllowedWork {
                     text: proposal.work.clone(),
                     members: proposal.members.clone(),
@@ -720,7 +722,12 @@ impl Service {
                 self.mcp.confirmations.insert(
                     peer_id,
                     Confirmation::Action(ConfirmedAction {
-                        approval: Approval { turn, work, replaces },
+                        approval: Approval {
+                            turn,
+                            arrived,
+                            work,
+                            replaces,
+                        },
                         auth: auth.into(),
                         session: session.into(),
                         meta: meta_session.map(str::to_string),

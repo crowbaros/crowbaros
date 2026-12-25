@@ -410,6 +410,14 @@ impl Store {
         Ok(())
     }
 
+    pub(in crate::store::threads) fn saved_copy(&self, id: &str) -> Result<Option<ProjectCopy>, ProjectError> {
+        let details: Option<String> = self
+            .conn
+            .query_row("SELECT details FROM project_copies WHERE id=?1", [id], |row| row.get(0))
+            .optional()?;
+        details.as_deref().map(read_copy).transpose()
+    }
+
     pub(crate) fn managed_copy(&self, project: &str, id: &str) -> Result<Box<ProjectCopy>, ProjectError> {
         let unavailable = || invalid("Choose a managed copy listed for this project.");
         let details = self
@@ -818,6 +826,8 @@ impl Store {
             "SELECT details FROM project_copies WHERE project=?1 AND sequence BETWEEN ?2 AND ?3
              AND request_key NOT IN (SELECT value FROM json_each(?5))
              AND (?6 OR json_extract(setup,'$.task') IS NULL)
+             AND (?7 OR NOT EXISTS(SELECT 1 FROM threads c JOIN tasks t ON t.child_thread=c.id
+                 WHERE c.copy_id=project_copies.id AND NOT EXISTS(SELECT 1 FROM promotions WHERE child_thread=c.id)))
              ORDER BY sequence DESC LIMIT ?4",
         )?;
         let mut rows = statement.query(params![
@@ -826,7 +836,8 @@ impl Store {
             upper,
             PAGE_SIZE as i64 + 1,
             pending,
-            with_held_for_tasks
+            with_held_for_tasks,
+            query.id.is_some()
         ])?;
         let mut copies = Vec::new();
         while let Some(row) = rows.next()? {

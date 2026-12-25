@@ -656,6 +656,7 @@ fn parse_delegate(args: &[String]) -> Result<Command, String> {
             done_when: values.remove("--done-when"),
             stop_when: values.remove("--stop-when"),
             after: Vec::new(),
+            workspace: None,
         }],
     }))
 }
@@ -1594,6 +1595,7 @@ mod tests {
                 done_when: None,
                 stop_when: None,
                 after: Vec::new(),
+                workspace: None,
             }],
         };
         assert_eq!(delegate(&[]).as_ref(), Ok(&expected));
