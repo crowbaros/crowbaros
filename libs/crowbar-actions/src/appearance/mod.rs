@@ -17,6 +17,7 @@ mod store;
 #[cfg(test)]
 mod tests;
 mod themes;
+pub mod thumbnails;
 mod trials;
 mod types;
 

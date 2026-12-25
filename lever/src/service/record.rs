@@ -565,6 +565,10 @@ impl<'a> Recorded<'a> {
         self.store.access_config(thread_id)
     }
 
+    pub(super) fn assigned_mode(&self, child: &str, turn: u64) -> Result<Option<String>, String> {
+        self.store.assigned_mode(child, turn)
+    }
+
     pub(super) fn saved_access(&self, thread: &str) -> Result<SavedAccess, String> {
         self.store.saved_access(thread)
     }
@@ -2118,10 +2122,6 @@ impl<'a> Recorder<'a> {
         if let Err(err) = self.store.prompt_sent(thread, turn) {
             store_failed(log, &err);
         }
-    }
-
-    pub(super) fn mode_named(&mut self, thread: &str) -> Result<(), String> {
-        self.store.mode_named(thread)
     }
 
     pub(super) fn set_planning(&mut self, thread: &str, session: Option<&str>) -> Result<(), String> {

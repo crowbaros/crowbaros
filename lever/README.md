@@ -413,8 +413,12 @@ Harness instances are never passed on Lever's command line.
   stricter access or, where the two can't be compared, asks the person to
   choose. A mode the person picks in a thread holds for its next message
   whatever the default is. Once Codex has confirmed it, the thread follows the
-  same rule as any other. Moving to another instance or harness starts afresh.
-  An access that Codex's requirements rule out is never used.
+  same rule as any other. A mode named with a message is for that message. It
+  waits with the message and leaves nothing on the thread if Codex takes the
+  message into the running turn or it never begins a turn. Picking a mode in
+  the thread or moving it replaces the modes of the messages that wait. Moving
+  to another instance or harness starts afresh. An access that Codex's
+  requirements rule out is never used.
 - **Terminal sessions.** Enabled instances list top-level Codex CLI sessions
   for the current account. Opening one reads its history without loading it
   for work. Close a competing writer and choose access before continuing.

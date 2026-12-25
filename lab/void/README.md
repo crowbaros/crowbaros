@@ -15,7 +15,7 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 
 | Changed behavior | Run | Inspect in the printed run directory |
 | --- | --- | --- |
-| [Studio Settings appearance](#review-an-appearance-change) | `lab/void/desktop_check.py --only appearance` | Eight `appearance-*.png` frames and the saved state checks |
+| [Studio Settings appearance](#review-an-appearance-change) | `lab/void/desktop_check.py --only appearance` | Five `appearance-*.png` frames and the saved state checks |
 | Launcher handoff to the Agent | `lab/void/desktop_check.py --only launcher-agent` | `launcher-agent-*.png`, local scripted replies, the unsent draft, completed threads and a saved project action |
 | [Agent drawer](#review-a-drawer-change) | `lab/void/desktop_check.py --only drawer` | 60 `drawer-*.png` frames, projects, cloning, keyboard focus, drafts, first turns, terminal starts, waiting requests and private input |
 | [Delegates](#review-delegated-work) | `lab/void/project_gallery.py --delegates` | Failures, evidence, the access each delegate has and keyboard selection in both themes |
@@ -153,7 +153,7 @@ report both revisions, the spread and any regressions.
 lab/void/desktop_check.py --only appearance
 ```
 
-Open the eight PNGs in order under the printed `.lab/void-desktop-checks/<run>/`.
+Open the five PNGs in order under the printed `.lab/void-desktop-checks/<run>/`.
 The [check](desktop_check.py) compares guest programs with the build.
 The [scenario](scenarios/apps.py) waits for fresh app events and two
 settled frames with the expected gallery and bar colors, checks
@@ -163,12 +163,10 @@ appearance through `crowbar`. Inspect the words and layout yourself.
 | Input after unlock | Frames | What to look for |
 | --- | --- | --- |
 | Super+Shift+A | 01 | Nullkeel Dark is active. The gallery and thumbnails have loaded. |
-| Ctrl+F, Enter, Right | 02 | Light has the focus ring and check mark. The bar turns light and Hoarfrost appears. The saved name, Undo and Save changes are readable. |
-| Ctrl+S | 03 | Light is active across the window and bar. The unsaved actions disappear. |
-| Right, then Ctrl+Z | 04 → 05 | The window, bar and wallpaper preview Nullkeel Black. Undo restores Light and clears the edit without moving focus out of Settings. |
-| Ctrl+Q, Super+Shift+A | 06 | The reopened window agrees with the saved choice in 03. |
-| Ctrl+F, Enter, Right, Ctrl+S | 07 | Black is saved across the window and bar. |
-| Ctrl+Z | 08 | One Undo returns the desktop, theme and wallpaper to Light. |
+| Ctrl+F, Enter, Right, Enter | 02 | Right moves the focus and changes nothing. Enter applies Light: the whole window, the bar and the wallpaper change, the card has the check mark and **Undo** appears beside the tabs. |
+| Right, Enter | 03 | Nullkeel Black fills the window and bar. |
+| Ctrl+Z | 04 | One Undo returns the desktop, theme and wallpaper to Light. The focus stays on the Black card. |
+| Ctrl+Q, Super+Shift+A | 05 | The window closes without a question. The reopened one shows Light. |
 
 For a defect, compare the same numbered frames before and after. Give the
 input, expected and observed result, revision and base on main, and relevant
@@ -1308,9 +1306,9 @@ wrong password, then the right one, with nothing typed first), launch, focus,
 workspaces, the bar's lock button, Ctrl+Alt+Enter neither
 locking nor unlocking, the suspend hook's lock, a restart of the compositor's
 service mid-session that comes back locked behind the lock screen, with an
-app's window behind it hearing none of the keys typed, Settings
-preview/Save/Undo, and relaunch. It visits all ten system pages by keyboard
-in Dark before saving Light, then in Light after reboot. Each capture waits
+app's window behind it hearing none of the keys typed, a theme
+chosen and undone in Settings, and relaunch. It visits all ten system pages by keyboard
+in Dark before choosing Light, then in Light after reboot. Each capture waits
 for that page to load. The Light pass also checks volume and mute in Sound.
 The check verifies that the saved appearance and a file in the person’s home
 survive a clean reboot. It also checks service identities, linked libraries,

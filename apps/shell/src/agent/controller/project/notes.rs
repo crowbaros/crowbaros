@@ -226,9 +226,11 @@ impl NotesPanel {
             self.error = None;
             self.answered(&request, reply, drafts, effects);
         }
+        let listed = notes.len();
+        let notes: Vec<_> = notes.into_iter().filter(|note| !drafts.forgets(&note.id)).collect();
         self.found = Some(FoundList {
+            total: total.saturating_sub(listed - notes.len()),
             notes: notes.into(),
-            total,
         });
     }
 

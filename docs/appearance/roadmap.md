@@ -33,7 +33,7 @@ controls to prove the behavior before expanding them.
    interrupt the first save and confirm the desktop sees either the defaults
    or one complete saved choice.
 
-Also exercise a stale Settings edit, failed write, interrupted integration,
+Also exercise a refused Settings choice, failed write, interrupted integration,
 missing theme and recovery without a working GUI. One Undo takes back the
 last change.
 

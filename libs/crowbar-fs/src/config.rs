@@ -91,6 +91,21 @@ pub fn crowbar_state_dir() -> io::Result<PathBuf> {
         })
 }
 
+/// Resolve `$XDG_CACHE_HOME/crowbaros`, or `$HOME/.cache/crowbaros` when
+/// `$XDG_CACHE_HOME` is unset or relative.
+pub fn crowbar_cache_dir() -> io::Result<PathBuf> {
+    let absolute = |name| env::var_os(name).map(PathBuf::from).filter(|p| p.is_absolute());
+    absolute("XDG_CACHE_HOME")
+        .or_else(|| absolute("HOME").map(|home| home.join(".cache")))
+        .map(|cache| cache.join("crowbaros"))
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                "Cannot determine cache directory (HOME/XDG_CACHE_HOME unset).",
+            )
+        })
+}
+
 /// Resolve `<xdg_config_dir>/crowbaros`.
 pub fn crowbar_config_dir() -> io::Result<PathBuf> {
     Ok(xdg_config_dir()?.join("crowbaros"))

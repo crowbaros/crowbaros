@@ -2,10 +2,7 @@
 
 use super::{AppearanceState, Settings, Tools, edit, toggled};
 use crate::pages::appearance::tools::{Hint, short_window};
-use crowbar_ui::{
-    compact::{focus_ring, signal},
-    toggle_pill,
-};
+use crowbar_ui::{compact::focus_ring, toggle_pill};
 use gpui::{Context, Div, FocusHandle, Role, Stateful, Window, div, prelude::*, px, rgb};
 
 const DESCRIPTION: &str = "Skip the fade between wallpapers.";
@@ -19,12 +16,6 @@ pub(super) fn switch(focus: &FocusHandle, state: &AppearanceState, tools: &Tools
     let Tools { palette: p, window, cx } = *tools;
     let on = state.preferences().reduced_motion;
     let value = if on { "On" } else { "Off" };
-    let changed = state.motion_changed();
-    let scope = if changed {
-        "Unsaved global setting"
-    } else {
-        "Global setting"
-    };
     let described = !short_window(window);
     div()
         .id("toggle-reduced-motion")
@@ -81,9 +72,9 @@ pub(super) fn switch(focus: &FocusHandle, state: &AppearanceState, tools: &Tools
             div()
                 .id("reduced-motion-value")
                 .role(Role::Status)
-                .aria_label(format!("Reduced motion: {value} · {scope}"))
+                .aria_label(format!("Reduced motion: {value}"))
                 .text_size(p.interface.px(12.))
-                .text_color(rgb(if changed { signal(p) } else { p.muted }))
+                .text_color(rgb(p.muted))
                 .child(value),
         )
         .child(toggle_pill(on, p))

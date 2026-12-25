@@ -47,8 +47,7 @@ pub struct DisplayColors {
 /// Repair what cannot be read. A palette with no readable repair gives way to
 /// Nullkeel in the same tone.
 pub fn display_colors(appearance: Appearance, colors: &ThemeColors) -> DisplayColors {
-    let repaired = has_visible_ink(colors).then(|| repair(colors.clone())).flatten();
-    let shown = repaired.unwrap_or_else(|| builtin::nullkeel(appearance).colors);
+    let shown = readable(colors).unwrap_or_else(|| builtin::nullkeel(appearance).colors);
     let contrast = if is_high_contrast(&shown) {
         ContrastMode::High
     } else if shown == *colors {
@@ -61,6 +60,11 @@ pub fn display_colors(appearance: Appearance, colors: &ThemeColors) -> DisplayCo
         colors: shown,
         contrast,
     }
+}
+
+/// The palette with every ink moved as far as reading it takes, or none if its surfaces leave no such ink.
+pub fn readable(colors: &ThemeColors) -> Option<ThemeColors> {
+    has_visible_ink(colors).then(|| repair(colors.clone())).flatten()
 }
 
 fn is_high_contrast(c: &ThemeColors) -> bool {
@@ -105,7 +109,7 @@ pub(crate) fn focus_ink(initial: u32, surfaces: &[u32], tint: Option<Rgb>) -> Op
         .find(|&candidate| readable(candidate))
 }
 
-fn repair(mut colors: ThemeColors) -> Option<ThemeColors> {
+pub(crate) fn repair(mut colors: ThemeColors) -> Option<ThemeColors> {
     let surfaces = [colors.canvas, colors.surface, colors.surface_elevated];
     colors.line = ink(colors.line, &surfaces, 3.)?;
     colors.accent = ink(colors.accent, &surfaces, 4.5)?;

@@ -79,12 +79,16 @@ impl AppReport {
         (!messages.is_empty()).then(|| format!("{}. Run crowbar appearance sync to retry.", messages.join(". ")))
     }
 
-    pub fn restart_notice(self) -> Option<String> {
-        let apps = self
-            .apps()
+    /// The apps that show this desktop only once they are opened again.
+    pub fn apps_to_reopen(self) -> Vec<&'static str> {
+        self.apps()
             .into_iter()
             .filter_map(|(name, status)| (status == AppStatus::RestartRequired).then_some(name))
-            .collect::<Vec<_>>();
+            .collect()
+    }
+
+    pub fn restart_notice(self) -> Option<String> {
+        let apps = self.apps_to_reopen();
         (!apps.is_empty()).then(|| format!("Reopen running apps for the new colors ({})", apps.join(", ")))
     }
 

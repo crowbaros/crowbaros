@@ -335,6 +335,7 @@ fn a_message_counts_as_sent_until_the_side_turn_that_sent_it_is_done() {
                 images: None,
                 documents: None,
                 delegate: None,
+                mode: None,
                 state: QueuedState::Queued,
                 now: 20,
             })

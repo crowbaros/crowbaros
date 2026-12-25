@@ -593,13 +593,14 @@ fn has_unresolved_session_open_tracks_session_creating_opens() {
 }
 
 #[test]
-fn a_live_session_takes_a_mode_lever_gives_the_turn_and_only_a_listed_one_from_the_person() {
+fn a_live_session_keeps_the_request_lever_made_for_a_turn_and_takes_only_a_listed_mode_from_the_person() {
     let mode = "workspace-write+never";
     for (requested, turn, taken) in [
         ("given:workspace-write+never", Some(1), true),
+        ("choose:workspace-write+never", Some(1), true),
+        ("workspace-write/workspace-write+never", Some(1), true),
+        ("unrestricted/workspace-write+never", Some(1), true),
         ("given:workspace-write+never", None, false),
-        ("choose:workspace-write+never", Some(1), false),
-        ("given:unrestricted", Some(1), false),
     ] {
         let mut codex = test_codex("exec sleep 30", None);
         let access = Access::read(&json!({"config":{}})).unwrap().for_cwd("/tmp");

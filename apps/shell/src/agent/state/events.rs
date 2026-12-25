@@ -1883,6 +1883,9 @@ impl AgentState {
                     ErrorCode::NoRequest => {
                         self.error = Some("That request no longer waits for an answer.".into());
                     }
+                    ErrorCode::InvalidMode if was_sending && self.thread().is_some() => {
+                        self.error = Some("Choose access from the available modes before sending.".into());
+                    }
                     ErrorCode::InvalidMode => self.error = Some("The Agent does not offer that mode.".into()),
                     ErrorCode::InvalidModel => self.error = Some("The Agent does not offer that Model.".into()),
                     ErrorCode::InvalidEffort => {

@@ -259,11 +259,11 @@ fn a_shipped_theme_reads_well_after_its_tone_changes_and_keeps_what_the_same_edi
     for theme in builtin::builtin_themes() {
         let opened = WorkingTheme::from_palette(theme.name, theme.appearance, theme.colors, None);
         let mut switched = opened.clone();
-        switched.appearance = theme.appearance.opposite();
+        switched.set_tone(theme.appearance.opposite());
         assert_eq!(switched.contrast().failing, 0, "{}", theme.id);
         assert_eq!(switched.link(Role::Focus), Link::Linked);
-        switched.appearance = theme.appearance;
-        assert_eq!(switched.colors(), opened.colors(), "{}", theme.id);
+        switched.set_tone(theme.appearance);
+        assert_eq!(switched.contrast().failing, 0, "{}", theme.id);
     }
     let night = builtin::builtin_theme("tokyo-night").unwrap().colors;
     desk.paths

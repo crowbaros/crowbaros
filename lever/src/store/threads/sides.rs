@@ -199,13 +199,6 @@ impl Store {
         })
     }
 
-    pub(crate) fn mode_named(&self, thread: &str) -> Result<(), String> {
-        self.conn
-            .execute("UPDATE threads SET mode_named=1 WHERE id=?1", [thread])
-            .map_err(failed)?;
-        self.forget_side_choice(thread)
-    }
-
     /// Forgets the wider mode a thread would return to, since the person chose
     /// the one it has.
     pub(crate) fn forget_side_choice(&self, child: &str) -> Result<(), String> {

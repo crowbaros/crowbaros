@@ -1,6 +1,7 @@
 import json
 import os
 import subprocess
+import threading
 import time
 import sys
 from contextlib import contextmanager
@@ -260,6 +261,18 @@ def done(text, status="completed"):
         for _ in range(2):
             emit("item/completed", turnId=str(turn), item={"type": "agentMessage", "id": "a", "text": text})
     emit("turn/completed", turn={"id": str(turn), "status": status})
+
+
+held = None
+
+
+def end_when_released(mine):
+    release = home / f"release-{owner}"
+    while held == mine and not release.exists():
+        time.sleep(.01)
+    if held == mine:
+        release.unlink()
+        done("released")
 
 
 planning = home / f"planning-{owner}"
@@ -721,6 +734,9 @@ for line in sys.stdin:
         turn += 1
         prompt = params["input"]
         text = next(block["text"] for block in reversed(params["input"]) if block["type"] == "text")
+        if owner and (home / "record-prompts").exists():
+            with (home / "prompts").open("a") as output:
+                print(json.dumps([owner, text, policy, params["approvalPolicy"]]), file=output)
         briefed = any(block.get("text", "").startswith("<delegated-task>") for block in params["input"])
         delegate = is_limited or briefed
         if briefed:
@@ -752,7 +768,10 @@ for line in sys.stdin:
                 "serviceTier": params["serviceTier"] or "default"})
         emit("turn/started", turn={"id": str(turn)})
         emit("unknown/future", secret="never-persist")
-        if windows and text == "Open the sample app.":
+        held = turn if text.startswith("until released") else None
+        if held:
+            threading.Thread(target=end_when_released, args=(held,), daemon=True).start()
+        elif windows and text == "Open the sample app.":
             done(json.dumps(call_tools(bridge, json.loads((home / "window-calls").read_text()))))
         elif text == "Discuss the draft":
             discuss_draft()
@@ -995,6 +1014,7 @@ for line in sys.stdin:
             emit("turn/completed", threadId="worker", turn={"id": params["turnId"], "status": "interrupted"})
         else:
             assert params["turnId"] == str(turn)
+            held = None
             if command:
                 command.kill()
                 command.wait()
@@ -1013,6 +1033,10 @@ for line in sys.stdin:
             continue
         if steer == "disconnect":
             sys.exit()
+        if held:
+            taken = steer.startswith("steered")
+            send(id=i, **({"result": {"turnId": str(turn)}} if taken else {"error": {"code": -32600, "message": "turn ended"}}))
+            continue
         if steer == "hold":
             emit("item/agentMessage/delta", turnId=str(turn), itemId="a", delta="received")
             continue

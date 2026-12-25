@@ -45,6 +45,7 @@ use crowbar_protocol::lever::{
 };
 use std::collections::HashSet;
 
+const ALLOWS_LESS: &str = "The harness now allows less than the access this work was given. Nothing was sent.";
 const CHOOSE_FIRST: &str = "Choose access in the drawer or pass --mode before continuing this thread.";
 pub(super) struct CheckedStart {
     pub(super) start: AutomaticStart,
@@ -1123,6 +1124,11 @@ impl Service {
                 request.queued_id = Some(queued.id.clone());
                 request.catalog_folder = folder;
                 request.resolved_delegate = resolved_delegate;
+                request.mode = queued
+                    .mode
+                    .clone()
+                    .filter(|_| queued.from_person)
+                    .filter(|mode| self.check_side_choice(thread_id, None, Some(mode)).is_ok());
                 self.send_message(origin, &request, effective_share, None, log)
             }
             Err(outcome) => outcome,
@@ -2893,7 +2899,8 @@ impl Service {
                 ));
             }
         }
-        if let Some(m) = parsed.requested_mode {
+        let waited = matches!(origin, SendOrigin::Queued { .. });
+        if let Some(m) = parsed.requested_mode.filter(|_| !waited) {
             self.check_mode(Some(&instance_id), Some(&meta.cwd), m)?;
         }
 
@@ -3133,7 +3140,6 @@ impl Service {
                     }
                     None => (meta, None),
                 };
-                self.keep_named_mode(tid, &wanted, log);
                 let mut outcome = self.queue_message(
                     client,
                     PendingTurnInput {
@@ -3145,7 +3151,7 @@ impl Service {
                         shares: &parsed.shares,
                         pre_attached: pre_attached_for_queue,
                         wanted: Wanted {
-                            mode: None,
+                            mode: parsed.requested_mode,
                             model: None,
                             effort: None,
                             switches: None,
@@ -3513,7 +3519,7 @@ impl Service {
         let parsed = ParsedSend::of(request);
         if parsed.requested_mode.is_some()
             && !origin.can_choose_access()
-            && !matches!(origin, SendOrigin::Action { .. })
+            && !matches!(origin, SendOrigin::Action { .. } | SendOrigin::Queued { .. })
         {
             return Err(error_outcome(
                 ErrorCode::InvalidMode,
@@ -3718,8 +3724,10 @@ impl Service {
                 return Err(asks());
             }
         }
-        let saved = self.recorded().saved_access(thread).map_err(storage)?;
-        saved.next_request(mode, chose_mode).ok_or_else(asks)
+        let mut saved = self.recorded().saved_access(thread).map_err(storage)?;
+        saved.named |= chose_mode;
+        let waited = matches!(origin, SendOrigin::Queued { .. });
+        saved.next_request(mode, chose_mode && !waited).ok_or_else(asks)
     }
 
     fn access_begun(&self, target: &SendTarget) -> Option<String> {
@@ -4193,6 +4201,13 @@ impl Service {
                 return self.fail_turn(child, turn, why, log);
             }
         };
+        match self.recorded().assigned_mode(child, turn) {
+            Ok(Some(given)) if !super::thread_access::within(&given, &active.mode) => {
+                return self.fail_turn(child, turn, ALLOWS_LESS, log);
+            }
+            Ok(_) => {}
+            Err(err) => return self.fail_turn(child, turn, &err, log),
+        }
         let Some(source) = result.observation.as_ref() else {
             return self.fail_turn(child, turn, "Could not check the folder for this work.", log);
         };

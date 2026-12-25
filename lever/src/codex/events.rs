@@ -1162,10 +1162,7 @@ impl Codex {
                         .session
                         .clone()
                         .ok_or("The session ended before its access was checked.")?;
-                    if selected.id() != p.mode {
-                        self.stop_for_access("The session's access changed before the message could be sent.");
-                        return Ok(());
-                    }
+                    p.mode = selected.id();
                     p.events.push(Event::AccessChanged {
                         thread_id: p.thread.clone(),
                         session_id: Some(session_id.clone()),

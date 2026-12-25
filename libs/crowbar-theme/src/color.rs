@@ -202,6 +202,23 @@ pub(crate) fn luminance_ratio(la: f64, lb: f64) -> f64 {
     (lighter + 0.05) / (darker + 0.05)
 }
 
+/// OKLCH lightness, chroma and hue in degrees. Gray has no hue and returns zero.
+pub fn oklch(rgb: u32) -> [f64; 3] {
+    let [r, g, b] = linear_rgb(rgb);
+    let l = (0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b).cbrt();
+    let m = (0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b).cbrt();
+    let s = (0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b).cbrt();
+    let lightness = 0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s;
+    let a = 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s;
+    let b = 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s;
+    let chroma = a.hypot(b);
+    if chroma < 1e-7 {
+        [lightness, 0., 0.]
+    } else {
+        [lightness, chroma, b.atan2(a).to_degrees().rem_euclid(360.)]
+    }
+}
+
 /// Adjust `fg` (preserving hue as much as possible) until `contrast_ratio(result, bg) >= min_ratio`.
 ///
 /// If `fg` already satisfies `min_ratio`, returns `fg` unchanged (masked to 24-bit RGB).

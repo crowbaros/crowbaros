@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use crate::theme::Palette;
-pub(crate) use crowbar_ui::scroll::{follow, page, read, target};
+pub(crate) use crowbar_ui::scroll::{follow, read, target};
 use gpui::{
     App, Bounds, DispatchPhase, HitboxBehavior, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
     ScrollHandle, Window, canvas, fill, point, prelude::*, px, rgba, size,
@@ -19,21 +19,6 @@ pub(crate) fn bar_named(id: &'static str, handle: &ScrollHandle, p: Palette) -> 
         p,
         move || (read.bounds().size.height, read.max_offset().y, -read.offset().y),
         move |offset, _, _| write.set_offset(point(write.offset().x, -offset)),
-    )
-}
-
-pub(crate) fn rows(
-    p: Palette,
-    visible: usize,
-    hidden: usize,
-    first: usize,
-    scroll_to: impl Fn(usize, &mut Window, &mut App) + Clone + 'static,
-) -> impl IntoElement {
-    track(
-        "gallery-scroll",
-        p,
-        move || (px(visible as f32), px(hidden as f32), px(first as f32)),
-        move |offset, window, cx| scroll_to(f32::from(offset).round() as usize, window, cx),
     )
 }
 

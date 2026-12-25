@@ -923,6 +923,7 @@ pub struct QueuedRecord {
     pub documents: Vec<DocumentAttachmentWire>,
     /// Persisted delegate target queued with this message.
     pub delegate: Option<TurnDelegate>,
+    pub(crate) mode: Option<String>,
 }
 
 /// A message the harness took into a turn under way.

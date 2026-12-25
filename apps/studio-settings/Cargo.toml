@@ -29,6 +29,7 @@ crowbar-theme = { path = "../../libs/crowbar-theme", features = ["test-support"]
 image = { workspace = true, features = ["png"] }
 gpui = { workspace = true, features = ["test-support"] }
 crowbar-ui = { path = "../../libs/crowbar-ui", features = ["test-support"] }
+proptest = { workspace = true }
 tempfile = { workspace = true }
 
 [lints]
