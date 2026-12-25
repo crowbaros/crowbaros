@@ -2134,7 +2134,16 @@ fn claude_reassignment_keeps_the_childs_conversation() {
     for ((text, guide), brief) in guides.iter().zip(["Review fixture", "Check the count"]) {
         assert_eq!(*text, brief);
         assert!(guide.contains("You can’t run commands or change anything."), "{guide}");
+        assert!(
+            guide.contains("You can’t give work to other threads from this read-only session."),
+            "{guide}"
+        );
     }
+    let targets = call(
+        &mut peer,
+        json!({"op":"delegate-targets","thread":first["tasks"][0]["child"]}),
+    );
+    assert_eq!(targets["code"], "refused", "{targets}");
 }
 
 #[test]

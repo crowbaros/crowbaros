@@ -275,6 +275,27 @@ def end_when_released(mine):
         done("released")
 
 
+def follow(plan):
+    global held
+    if plan.get("helper"):
+        emit("thread/started", thread={"id": "worker", "parentThreadId": sid, "agentNickname": "Helper"})
+        emit("turn/started", threadId="worker", turn={"id": "work"})
+    while "after" in plan and not (home / plan["after"]).exists():
+        time.sleep(.01)
+    said = json.dumps(call_tools(bridge, plan["calls"]))
+    if plan.get("then") == "leave":
+        sys.exit()
+    if plan.get("then") == "hold":
+        (home / f"said-{owner}").write_text(said)
+        held = turn
+        threading.Thread(target=end_when_released, args=(held,), daemon=True).start()
+        return
+    if plan.get("helper"):
+        send(id="child-confirm", method="item/commandExecution/requestApproval",
+             params={"threadId": "worker", "turnId": "work", "itemId": "cmd", "command": "pwd", "cwd": "/tmp"})
+    done(said)
+
+
 planning = home / f"planning-{owner}"
 
 for line in sys.stdin:
@@ -781,6 +802,8 @@ for line in sys.stdin:
             ask_parent()
         elif delegate and bridge and "Count the examples." in text:
             count_examples()
+        elif text.startswith("Follow plan "):
+            follow(json.loads((home / f"plan-{text.removeprefix('Follow plan ')}").read_text()))
         elif text == "Use the review tools":
             done(json.dumps(call_tools(bridge, json.loads((home / "tool-calls").read_text()))))
         elif forks and not is_limited and Path(__file__).with_name("visual_turn.py").is_file():
@@ -790,7 +813,7 @@ for line in sys.stdin:
             done(answer)
         elif text == "Run the council":
             done(run_council(bridge))
-        elif text.startswith("Results for turn ") and (home / "council").exists():
+        elif text.startswith("Results for turn ") and ((home / "council").exists() or (home / "sums-up").exists()):
             done(council_summary(text))
         elif forks and (home / "side-answer").exists():
             done((home / "side-answer").read_text())

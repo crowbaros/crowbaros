@@ -28,6 +28,27 @@ fn restart(dir: &Path, mut lever: RunningLever) -> (RunningLever, UnixStream) {
     (lever, peer)
 }
 
+pub(super) fn terminal<'a>(dir: &'a Path, lever: &RunningLever) -> impl Fn(&[&str], &str) -> (bool, String) + 'a {
+    let socket_dir = dir.join("crowbar-lever");
+    std::fs::create_dir(&socket_dir).unwrap();
+    std::os::unix::fs::symlink(&lever.person, socket_dir.join("person")).unwrap();
+    move |args, input| {
+        let (reader, mut writer) = std::io::pipe().unwrap();
+        std::io::Write::write_all(&mut writer, input.as_bytes()).unwrap();
+        drop(writer);
+        let output = std::process::Command::new(crate::common::built_example("terminal-client"))
+            .env("XDG_RUNTIME_DIR", dir)
+            .current_dir(dir)
+            .args(args)
+            .stdin(reader)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        (output.status.success(), format!("{stdout}\n{stderr}"))
+    }
+}
+
 #[test]
 fn a_working_child_keeps_its_assignment_but_leaves_the_parents_stop_across_restart() {
     let dir = TempDir::new();
@@ -273,9 +294,6 @@ fn archiving_then_deleting_the_source_cannot_stop_or_relax_a_promoted_delegate()
 
 #[test]
 fn the_terminal_explains_control_and_requires_yes_before_making_a_working_child_independent() {
-    use std::io::Write;
-    use std::process::Command;
-
     let dir = TempDir::new();
     let (lever, mut peer, parent) = delegate_parent(&dir.0);
     let mut watcher = handshake(&lever.surface);
@@ -283,24 +301,7 @@ fn the_terminal_explains_control_and_requires_yes_before_making_a_working_child_
     let receipt = call(&mut peer, limited_task(&parent, "confirm", "part 1"));
     let child = receipt["tasks"][0]["child"].as_str().unwrap();
     wait_for_part(&dir.0, 1);
-    let socket_dir = dir.0.join("crowbar-lever");
-    std::fs::create_dir(&socket_dir).unwrap();
-    std::os::unix::fs::symlink(&lever.person, socket_dir.join("person")).unwrap();
-    let terminal = |args: &[&str], input: &str| {
-        let (reader, mut writer) = std::io::pipe().unwrap();
-        writer.write_all(input.as_bytes()).unwrap();
-        drop(writer);
-        let output = Command::new(crate::common::built_example("terminal-client"))
-            .env("XDG_RUNTIME_DIR", &dir.0)
-            .current_dir(&dir.0)
-            .args(args)
-            .stdin(reader)
-            .output()
-            .unwrap();
-        let stdout = String::from_utf8(output.stdout).unwrap();
-        let stderr = String::from_utf8(output.stderr).unwrap();
-        (output.status.success(), format!("{stdout}\n{stderr}"))
-    };
+    let terminal = terminal(&dir.0, &lever);
     for input in ["", "no\n", "y\n", "yes please\n"] {
         let (ok, prompt) = terminal(&["promote", child], input);
         assert!(!ok, "{prompt}");

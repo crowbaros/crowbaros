@@ -111,3 +111,429 @@ fn a_reader_at_the_last_level_opens_with_only_the_tools_its_messages_need() {
         assert_eq!(task_ended(&mut watcher, &receipt)["state"], "done", "{messages}");
     }
 }
+
+fn plan(dir: &Path, name: &str, plan: Value) {
+    std::fs::write(dir.join(format!("plan-{name}")), plan.to_string()).unwrap();
+}
+
+fn give(key: &str, briefs: &[&str]) -> Value {
+    let assignments: Vec<_> = briefs
+        .iter()
+        .map(|brief| json!({"instance":"fixture","model":"fixture","effort":"high","brief":brief,"access":"parent"}))
+        .collect();
+    json!({"name":"delegate","arguments":{"key":key,"assignments":assignments}})
+}
+
+fn limits(peer: &mut UnixStream, levels: u8, active: u8) {
+    let set = json!({"op":"set-delegation","expected":{},"delegation":{"levels":levels,"active":active}});
+    assert_eq!(call(peer, set)["reply"], "ok");
+}
+
+fn starts(peer: &mut UnixStream, parent: &str, key: &str, briefs: &[&str]) -> Vec<String> {
+    let mut request = give(key, briefs)["arguments"].clone();
+    request["op"] = json!("delegate");
+    request["thread"] = json!(parent);
+    request["turn"] = json!(1);
+    let receipt = call(peer, request);
+    assert_eq!(receipt["reply"], "delegated", "{receipt}");
+    let tasks = receipt["tasks"].as_array().unwrap();
+    tasks
+        .iter()
+        .map(|task| task["child"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+fn rows(peer: &mut UnixStream, parent: &str) -> Vec<Value> {
+    let tasks = call(peer, json!({"op":"tasks","thread":parent}))["tasks"].clone();
+    tasks.as_array().unwrap().clone()
+}
+
+fn row(peer: &mut UnixStream, parent: &str, child: &str) -> Value {
+    let rows = rows(peer, parent);
+    let found = rows.iter().find(|row| row["child"]["thread"] == child);
+    found.unwrap_or_else(|| panic!("{rows:?}")).clone()
+}
+
+fn child_of(peer: &mut UnixStream, parent: &str) -> String {
+    wait_until("a delegate of the delegate", || !rows(peer, parent).is_empty());
+    let given = rows(peer, parent);
+    assert_eq!(given.len(), 1, "{given:?}");
+    given[0]["child"]["thread"].as_str().unwrap().to_owned()
+}
+
+fn branch(dir: &Path, peer: &mut UnixStream, parent: &str, last: &str) -> [String; 3] {
+    plan(dir, "first", json!({"calls":[give("on", &["Follow plan second"])]}));
+    plan(dir, "second", json!({"calls":[give("on", &[last])]}));
+    let first = starts(peer, parent, "branch", &["Follow plan first"]).remove(0);
+    let second = child_of(peer, &first);
+    let third = child_of(peer, &second);
+    wait_until("both levels to wait for the last", || {
+        row(peer, parent, &first)["delegates"] == json!({"working":2,"awaited":true})
+            && row(peer, &first, &second)["delegates"] == json!({"working":1,"awaited":true})
+    });
+    [first, second, third]
+}
+
+fn turns(peer: &mut UnixStream, thread: &str) -> Vec<Value> {
+    resume(peer, thread)["turns"].as_array().unwrap().clone()
+}
+
+fn answered(peer: &mut UnixStream, thread: &str, turn: usize) -> String {
+    wait_until("the answer of a turn", || {
+        turns(peer, thread)
+            .get(turn - 1)
+            .is_some_and(|turn| turn["ended"].is_number())
+    });
+    let turn = turns(peer, thread)[turn - 1].clone();
+    assert_eq!(turn["state"], "done", "{turn}");
+    turn["answer"].as_str().unwrap().to_owned()
+}
+
+fn ended(peer: &mut UnixStream, parent: &str, child: &str, state: &str) {
+    wait_until("the task to end", || row(peer, parent, child)["ended"].is_number());
+    assert_eq!(row(peer, parent, child)["state"], state);
+}
+
+fn command_of(dir: &Path, thread: &str) -> u32 {
+    crate::common::read_pid_file(&dir.join(format!("command-{thread}")))
+}
+
+fn gone(pid: u32) {
+    wait_until("the command of a stopped delegate to end", || {
+        std::fs::read_to_string(format!("/proc/{pid}/stat")).map_or(true, |stat| stat.contains(") Z "))
+    });
+}
+
+#[test]
+fn work_goes_down_three_levels_with_the_access_above_it_and_each_result_goes_to_who_asked() {
+    let dir = TempDir::new();
+    std::fs::write(dir.0.join("sums-up"), "").unwrap();
+    std::fs::write(dir.0.join("record-prompts"), "").unwrap();
+    let (_lever, mut peer, parent) = delegate_parent(&dir.0);
+    plan(&dir.0, "third", json!({"calls":[give("on", &["Private review"])]}));
+    let targets = json!({"name":"delegate_targets","arguments":{}});
+    plan(
+        &dir.0,
+        "second",
+        json!({"calls":[targets, give("on", &["Follow plan third"])]}),
+    );
+    plan(&dir.0, "first", json!({"calls":[give("on", &["Follow plan second"])]}));
+    let first = starts(&mut peer, &parent, "top", &["Follow plan first"]).remove(0);
+    let report = answered(&mut peer, &parent, 2);
+    let second = child_of(&mut peer, &first);
+    let third = child_of(&mut peer, &second);
+    let from = format!("({third} turn 1) ({second} turn 2) ({first} turn 2)");
+    assert!(report.ends_with(&from), "{report}");
+    let refused = "Lever Settings allow 3 levels of delegates and this thread is at the last one.";
+    assert!(report.contains(refused), "{report}");
+    let depth: Value = serde_json::from_str(turns(&mut peer, &second)[0]["answer"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        depth["replies"][0]["capacity"],
+        json!({"limit":3,"active":0,"available":3,"branch":{"limit":8,"active":2},"level":2,"levels":3})
+    );
+    let last: Value = serde_json::from_str(turns(&mut peer, &third)[0]["answer"].as_str().unwrap()).unwrap();
+    for tool in ["delegate", "delegate_targets", "launch_thread"] {
+        assert!(!last["tools"].as_array().unwrap().contains(&json!(tool)), "{last}");
+    }
+    let prompts = std::fs::read_to_string(dir.0.join("prompts")).unwrap();
+    for (thread, count) in [(&first, 2), (&second, 2), (&third, 1)] {
+        assert_eq!(turns(&mut peer, thread).len(), count);
+        assert_eq!(resume(&mut peer, thread)["mode"], "unrestricted");
+        let given: Vec<Value> = prompts
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .filter(|prompt: &Value| prompt[0] == thread.as_str())
+            .collect();
+        assert_eq!(given.len(), count, "{prompts}");
+        for prompt in given {
+            assert_eq!(
+                (&prompt[2], &prompt[3]),
+                (&json!("dangerFullAccess"), &json!("never")),
+                "{prompt}"
+            );
+        }
+    }
+    for (above, below) in [(&parent, &first), (&first, &second), (&second, &third)] {
+        ended(&mut peer, above, below, "done");
+    }
+    assert_eq!(turns(&mut peer, &parent).len(), 2);
+}
+
+#[test]
+fn below_a_delegate_with_less_access_no_level_gets_more_than_it_has() {
+    let dir = TempDir::new();
+    std::fs::write(dir.0.join("sums-up"), "").unwrap();
+    let (_lever, mut peer, parent) = delegate_parent(&dir.0);
+    limits(&mut peer, 4, 8);
+    let mut more = give("more", &["Private review"]);
+    let mut less = give("on", &["Private review"]);
+    less["arguments"]["assignments"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("access");
+    plan(&dir.0, "reader", json!({"calls":[more, less]}));
+    more = give("on", &["Follow plan reader"]);
+    more["arguments"]["assignments"][0]["access"] = json!("commands");
+    plan(&dir.0, "first", json!({"calls":[more]}));
+    let first = starts(&mut peer, &parent, "top", &["Follow plan first"]).remove(0);
+    let report = answered(&mut peer, &parent, 2);
+    let second = child_of(&mut peer, &first);
+    let third = child_of(&mut peer, &second);
+    let from = format!("Independent answer ({third} turn 1) ({second} turn 2) ({first} turn 2)");
+    assert_eq!(report, from);
+    let said: Value = serde_json::from_str(turns(&mut peer, &second)[0]["answer"].as_str().unwrap()).unwrap();
+    assert!(said["replies"][0]["error"].is_string(), "{said}");
+    for (thread, mode) in [
+        (&first, "unrestricted"),
+        (&second, "read-only+never"),
+        (&third, "read-only+never"),
+    ] {
+        assert_eq!(resume(&mut peer, thread)["mode"], mode);
+    }
+    assert_eq!(row(&mut peer, &second, &third)["access"], "commands");
+}
+
+#[test]
+fn stopping_a_delegate_ends_every_level_below_it_and_leaves_its_sibling_working() {
+    for stop in ["now", "in a later turn"] {
+        let dir = TempDir::new();
+        let (_lever, mut peer, parent) = delegate_parent(&dir.0);
+        let [first, second, third] = branch(&dir.0, &mut peer, &parent, "work");
+        let command = command_of(&dir.0, &third);
+        let sibling = starts(&mut peer, &parent, "beside", &["part 2"]).remove(0);
+        wait_until("the sibling to work", || dir.0.join("ready-2").exists());
+        let mut request = json!({"op":"stop","thread":first});
+        if stop != "now" {
+            let sent = call(&mut peer, json!({"op":"send","thread":first,"text":"wait"}));
+            assert_eq!(sent["turn"], 2, "{sent}");
+            request["turn"] = json!(2);
+        }
+        let given = turns(&mut peer, &first).len();
+        assert_eq!(call(&mut peer, request)["reply"], "ok");
+        for (above, below) in [(&parent, &first), (&first, &second), (&second, &third)] {
+            ended(&mut peer, above, below, "stopped");
+        }
+        gone(command);
+        assert_eq!(row(&mut peer, &parent, &sibling)["state"], "working");
+        std::fs::write(dir.0.join("release-2"), "").unwrap();
+        ended(&mut peer, &parent, &sibling, "done");
+        wait_until("the parent to hear of both", || {
+            let told: Vec<_> = turns(&mut peer, &parent)
+                .iter()
+                .filter(|turn| turn["ended"].is_number())
+                .map(|turn| turn["message"].as_str().unwrap().to_owned())
+                .collect();
+            told.iter().any(|text| text.contains("Finding 2")) && told.iter().any(|text| text.contains("\"stopped\""))
+        });
+        assert_eq!(turns(&mut peer, &first).len(), given, "no result starts it again");
+        assert_eq!(turns(&mut peer, &second).len(), 1);
+    }
+}
+
+#[test]
+fn a_cancelled_task_ends_every_level_and_keeps_what_the_person_wrote_and_what_a_thread_waits_for() {
+    let dir = TempDir::new();
+    let (lever, mut peer, parent) = delegate_parent(&dir.0);
+    let wait = json!({"name":"set_wait","arguments":{"on":"time","in_minutes":20}});
+    plan(&dir.0, "third", json!({"calls":[wait],"then":"hold"}));
+    let [first, second, third] = branch(&dir.0, &mut peer, &parent, "Follow plan third");
+    wait_until("the wait to be set", || dir.0.join(format!("said-{third}")).exists());
+    let said = std::fs::read_to_string(dir.0.join(format!("said-{third}"))).unwrap();
+    let mut person = handshake(&lever.person);
+    let kept = call(
+        &mut person,
+        json!({"op":"send","thread":third,"text":"Keep this question"}),
+    );
+    assert_eq!(kept["reply"], "queued", "{kept}");
+    let task = row(&mut peer, &parent, &first)["id"].clone();
+    let cancel = json!({"name":"cancel_task","arguments":{"task":task}});
+    let turn = send_calls(&dir.0, &mut peer, &parent, json!([cancel]));
+    let reply = tool_results(&mut peer, &parent, turn);
+    assert_eq!(reply["replies"][0]["reply"], "ok", "{reply}");
+    for (above, below) in [(&parent, &first), (&first, &second), (&second, &third)] {
+        ended(&mut peer, above, below, "stopped");
+    }
+    let db = rusqlite::Connection::open(lever.database()).unwrap();
+    let kept = |query: &str| db.query_row(query, [&third], |row| row.get::<_, i64>(0)).unwrap();
+    assert_eq!(
+        kept("SELECT count(*) FROM waits WHERE thread_id=?1 AND held IS NULL"),
+        1,
+        "{said}"
+    );
+    assert_eq!(
+        kept("SELECT count(*) FROM queued WHERE thread_id=?1 AND state='queued'"),
+        1
+    );
+    for thread in [&first, &second, &third] {
+        assert_eq!(turns(&mut peer, thread).len(), 1);
+    }
+}
+
+#[test]
+fn an_independent_delegate_takes_its_own_along_and_still_answers_once() {
+    let dir = TempDir::new();
+    std::fs::write(dir.0.join("sums-up"), "").unwrap();
+    let (_lever, mut peer, parent) = delegate_parent(&dir.0);
+    let [first, second, third] = branch(&dir.0, &mut peer, &parent, "part 1");
+    let task = row(&mut peer, &first, &second)["id"].clone();
+    let reply = call(&mut peer, json!({"op":"promote","thread":second,"task":task}));
+    assert_eq!(reply["reply"], "ok", "{reply}");
+    let capacity = |peer: &mut UnixStream, thread: &str| {
+        let query = json!({"op":"delegate-targets","thread":thread});
+        call(peer, query)["capacity"].clone()
+    };
+    assert_eq!(
+        capacity(&mut peer, &parent),
+        json!({"limit":3,"active":1,"available":2,"branch":{"limit":8,"active":1},"level":0,"levels":3})
+    );
+    assert_eq!(
+        capacity(&mut peer, &second),
+        json!({"limit":3,"active":1,"available":2,"branch":{"limit":8,"active":1},"level":0,"levels":3})
+    );
+    std::fs::write(dir.0.join("release-1"), "").unwrap();
+    let report = answered(&mut peer, &parent, 2);
+    assert_eq!(
+        report,
+        format!("Finding 1 ({third} turn 1) ({second} turn 2) ({first} turn 2)")
+    );
+    plan(&dir.0, "later", json!({"calls":[give("later", &["part 2"])]}));
+    let sent = call(
+        &mut peer,
+        json!({"op":"send","thread":second,"text":"Follow plan later"}),
+    );
+    assert_eq!(sent["turn"], 3, "{sent}");
+    wait_until("the later work", || dir.0.join("ready-2").exists());
+    assert_eq!(call(&mut peer, json!({"op":"stop","thread":parent}))["reply"], "ok");
+    std::fs::write(dir.0.join("release-2"), "").unwrap();
+    let answer = answered(&mut peer, &second, 4);
+    assert!(answer.starts_with("Finding 2 ("), "{answer}");
+    assert_eq!(turns(&mut peer, &first).len(), 2);
+    assert_eq!(turns(&mut peer, &parent).len(), 2);
+}
+
+#[test]
+fn stopping_everything_ends_every_level_and_reports_nowhere() {
+    let dir = TempDir::new();
+    let (_lever, mut peer, parent) = delegate_parent(&dir.0);
+    let [first, second, third] = branch(&dir.0, &mut peer, &parent, "work");
+    let command = command_of(&dir.0, &third);
+    let reply = call(&mut peer, json!({"op":"stop-all"}));
+    assert_ne!(reply["reply"], "error", "{reply}");
+    for (above, below) in [(&parent, &first), (&first, &second), (&second, &third)] {
+        ended(&mut peer, above, below, "stopped");
+    }
+    gone(command);
+    let next = call(&mut peer, json!({"op":"send","thread":parent,"text":"Go on"}));
+    assert_eq!(next["turn"], 2, "{next}");
+    assert_eq!(answered(&mut peer, &parent, 2), "answered");
+    for thread in [&first, &second, &third] {
+        assert_eq!(turns(&mut peer, thread).len(), 1);
+    }
+}
+
+#[test]
+fn of_two_delegates_that_ask_at_once_for_the_last_place_one_gets_it() {
+    let dir = TempDir::new();
+    let (_lever, mut peer, parent) = delegate_parent(&dir.0);
+    limits(&mut peer, 3, 3);
+    plan(
+        &dir.0,
+        "race",
+        json!({"after":"go","calls":[give("on", &["Private review"])]}),
+    );
+    let both = starts(&mut peer, &parent, "both", &["Follow plan race", "Follow plan race"]);
+    for child in &both {
+        wait_until("both delegates to work", || {
+            std::fs::read_to_string(dir.0.join("briefs")).is_ok_and(|briefs| briefs.lines().count() == 2)
+                && turns(&mut peer, child)[0]["state"] == "working"
+        });
+    }
+    std::fs::write(dir.0.join("go"), "").unwrap();
+    let said: Vec<_> = both.iter().map(|child| answered(&mut peer, child, 1)).collect();
+    let full = "Lever Settings allow 3 delegates at once under one thread, and 3 are working.";
+    let refused = said.iter().filter(|text| text.contains(full)).count();
+    let given: usize = both.iter().map(|child| rows(&mut peer, child).len()).sum();
+    assert_eq!((given, refused), (1, 1), "{said:?}");
+}
+
+#[test]
+fn a_native_helper_gives_no_work_and_its_own_keeps_the_task_of_its_thread_open() {
+    let dir = TempDir::new();
+    let (_lever, mut peer, parent) = delegate_parent(&dir.0);
+    let mut by_helper = give("helper", &["Private review"]);
+    by_helper["caller"] = json!("worker");
+    plan(&dir.0, "helped", json!({"helper":true,"calls":[by_helper]}));
+    let child = starts(&mut peer, &parent, "helped", &["Follow plan helped"]).remove(0);
+    let said: Value = serde_json::from_str(&answered(&mut peer, &child, 1)).unwrap();
+    assert!(said["replies"][0]["error"].is_string(), "{said}");
+    assert!(rows(&mut peer, &child).is_empty());
+    let held = row(&mut peer, &parent, &child);
+    assert_eq!(held["state"], "working", "{held}");
+    assert!(held["delegates"].is_null(), "{held}");
+    let turn = turns(&mut peer, &child)[0].clone();
+    let request = turn["requests"][0]["request"].clone();
+    let answer = json!({"op":"answer","thread":child,"request":request,"answer":"once"});
+    assert_eq!(call(&mut peer, answer)["reply"], "ok", "{turn}");
+    ended(&mut peer, &parent, &child, "done");
+}
+
+#[test]
+fn a_delegate_that_crashed_takes_the_results_it_asked_for_only_when_the_person_says_so() {
+    for report in ["each", "group"] {
+        let dir = TempDir::new();
+        std::fs::write(dir.0.join("sums-up"), "").unwrap();
+        let (_lever, mut peer, parent) = delegate_parent(&dir.0);
+        let mut two = give("two", &["part 1", "part 2"]);
+        two["arguments"]["report"] = json!(report);
+        plan(&dir.0, "crash", json!({"calls":[two],"then":"leave"}));
+        let child = starts(&mut peer, &parent, "crash", &["Follow plan crash"]).remove(0);
+        ended(&mut peer, &parent, &child, "interrupted");
+        for index in ["1", "2"] {
+            wait_until("the delegates to work", || {
+                dir.0.join(format!("ready-{index}")).exists()
+            });
+            std::fs::write(dir.0.join(format!("release-{index}")), "").unwrap();
+        }
+        wait_until("both delegates to end", || {
+            rows(&mut peer, &child).iter().all(|row| row["state"] == "done")
+        });
+        assert_eq!(turns(&mut peer, &child).len(), 1, "{report}");
+        let held = rows(&mut peer, &child)[0].clone();
+        let bring = json!({"op":"recover-tasks","thread":child,"group":held["group"],
+            "revision":held["recovery"]["revision"],"action":{"kind":"return-results"}});
+        let reply = call(&mut peer, bring);
+        assert_eq!(reply["reply"], "ok", "{reply} {held}");
+        let answer = answered(&mut peer, &child, 2);
+        assert!(answer.contains("Finding 1") && answer.contains("Finding 2"), "{answer}");
+        assert_eq!(row(&mut peer, &parent, &child)["state"], "interrupted");
+        assert_eq!(turns(&mut peer, &parent).len(), 1, "its task had ended");
+    }
+}
+
+#[test]
+fn the_terminal_shows_each_level_and_says_what_goes_along_with_a_delegate() {
+    let dir = TempDir::new();
+    let (lever, mut peer, parent) = delegate_parent(&dir.0);
+    let [first, second, _] = branch(&dir.0, &mut peer, &parent, "part 1");
+    let terminal = promotion::terminal(&dir.0, &lever);
+    for (thread, delegates, child) in [
+        (&parent, "Waiting for 2 delegates", &first),
+        (&first, "Waiting for 1 delegate", &second),
+    ] {
+        let (ok, tasks) = terminal(&["tasks", thread], "");
+        assert!(
+            ok && tasks.contains(delegates) && tasks.contains(&format!("crowbar-agent tasks {child}")),
+            "{tasks}"
+        );
+    }
+    let (ok, targets) = terminal(&["targets", &second], "");
+    let taken = format!("3 of 8 delegates at work under {parent} · level 2 of 3");
+    assert!(ok && targets.contains(&taken), "{targets}");
+    let (ok, asked) = terminal(&["promote", &second], "no\n");
+    assert!(
+        !ok && asked.contains("The threads it gave work to go with it."),
+        "{asked}"
+    );
+    std::fs::write(dir.0.join("release-1"), "").unwrap();
+    ended(&mut peer, &parent, &first, "done");
+}
