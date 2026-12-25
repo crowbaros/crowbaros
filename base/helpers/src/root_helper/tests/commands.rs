@@ -461,6 +461,23 @@ fn an_install_marks_what_it_was_asked_for_as_chosen_and_a_mark_that_fails_does_n
 }
 
 #[test]
+fn an_install_of_a_package_that_is_there_already_succeeds_and_one_that_printed_another_error_does_not() {
+    let act = ResolvedAct::Software(SoftwareAct::Install {
+        packages: vec!["tree".into()],
+        sync: false,
+    });
+    let says = |words: &str, status: u8| {
+        let script = format!("echo \"{words}\" >&2; exit {status}");
+        let install = ("/bin/sh".to_string(), vec!["-c".to_string(), script]);
+        run_root_act_within(&act, &[install], &|| false, &mut |_, _| {}, None)
+    };
+    let already = "ERROR: Package 'tree' already installed.";
+    assert!(says(already, 0).is_ok());
+    assert!(says(already, 1).is_err());
+    assert!(says(&format!("{already}\nERROR: [reposync] failed to fetch the index"), 0).is_err());
+}
+
+#[test]
 fn an_update_installs_everything_whether_or_not_xbps_itself_has_an_update() {
     for (version, xbps_said) in [
         ("1.0_1", "xbps-2.0_1: updated successfully."),

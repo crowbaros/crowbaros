@@ -104,7 +104,8 @@ pub(super) struct StderrScanner {
 
 impl StderrScanner {
     fn is_error_line(line: &str) -> bool {
-        line.starts_with("ERROR:") || line.contains("failed to fetch")
+        let is_there = line.starts_with("ERROR: Package ") && line.ends_with(" already installed.");
+        !is_there && line.starts_with("ERROR:") || line.contains("failed to fetch")
     }
 
     pub(super) fn push(&mut self, text: &str) {

@@ -495,7 +495,8 @@ others, and XBPS refuses the list when it would break an installed package.
 
 A package someone asked for by name is no dependency: after a `software
 install` the helper marks each package it was given as chosen (`xbps-pkgdb -m
-manual`), which `xbps-install` leaves undone for one that is already there. The
+manual`), which `xbps-install` leaves undone for one that is already there. XBPS
+calls that an error and exits with success, and so the act succeeds. The
 ask shows that command too. If the mark fails, the install still counts as done
 and XBPS's words are in the output.
 
