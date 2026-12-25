@@ -134,6 +134,17 @@ impl Store {
         Ok(())
     }
 
+    pub(in crate::store) fn save_access(&self, thread: &str, access: &SavedAccess) -> Result<(), String> {
+        self.conn
+            .execute(
+                "UPDATE threads SET mode_named = ?1, baseline = ?2, \
+                 baseline_instance = CASE WHEN ?2 IS NOT NULL THEN harness_instance END WHERE id = ?3",
+                params![access.named, access.baseline, thread],
+            )
+            .map(|_| ())
+            .map_err(|e| format!("could not save what a thread's access follows: {e}"))
+    }
+
     pub(crate) fn draft_settled(&self, key: &str) -> Result<bool, String> {
         self.conn
             .query_row("SELECT EXISTS (SELECT 1 FROM draft_sends WHERE key=?1)", [key], |r| {

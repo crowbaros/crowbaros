@@ -2576,17 +2576,6 @@ impl Store {
             .map_err(|e| format!("could not read what a thread's access follows: {e}"))
     }
 
-    pub(super) fn save_access(&self, thread: &str, access: &SavedAccess) -> Result<(), String> {
-        self.conn
-            .execute(
-                "UPDATE threads SET mode_named = ?1, baseline = ?2, \
-                 baseline_instance = CASE WHEN ?2 IS NOT NULL THEN harness_instance END WHERE id = ?3",
-                params![access.named, access.baseline, thread],
-            )
-            .map(|_| ())
-            .map_err(|e| format!("could not save what a thread's access follows: {e}"))
-    }
-
     pub(super) fn inherit_access(&self, child: &str, parent: &str) -> Result<(), String> {
         let baseline: Option<String> = self
             .conn
