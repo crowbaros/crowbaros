@@ -211,10 +211,14 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   is sent and Lever tries again, the line says `Trying again, attempt 2 of 3`
   with the reason below. It then says `Attempt 2 of 3` while that attempt
   runs and `Finished on attempt 2` if it succeeds. After the last attempt,
-  the failure is followed by `Tried 3 times. No prompt was sent.` Use `--resume ID` on the
+  the failure is followed by `Tried 3 times. No prompt was sent.` A child that
+  gave work to others adds `2 delegates working`, or `Waiting for 2 delegates`
+  once its turn has ended and it waits for their results. The command that lists
+  them is below its line. Use `--resume ID` on the
   child to see the parent link and read the child's answer. Use
-  `--stop CHILD` to stop just that thread or `--stop PARENT` to stop the
-  parent and all its attached work, even if the parent is idle.
+  `--stop CHILD` to stop that thread and the work it gave out, or
+  `--stop PARENT` to stop the parent and all its attached work, even if the
+  parent is idle.
 - **[Make a thread independent](../README.md#promote).** Run
   `crowbar-agent promote CHILD` with the child ID from `tasks`. Check the
   source and type `yes` to confirm. Any other answer or Ctrl-D cancels.
@@ -222,6 +226,7 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   [can't compare its mode with the parent's or keep to both](../README.md#access-of-a-delegate).
   In that case it asks first, and a Codex child only reads, until you pick
   another mode. A read-only child stays read-only. The question says which applies.
+  The threads it gave work to go with it.
   Use `--stop CHILD` to stop the branch. `--stop PARENT` can still
   prevent a pending return to that parent. It leaves the branch running.
   The original task keeps its answer. `tasks` shows the source and marks
@@ -233,14 +238,16 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   If its Models have not been read in the thread's folder yet, the line names
   the `crowbar-agent models` command that reads them.
   The Models and efforts follow, and what to pass to `--access` for less. Add
-  `--harness ID` to check one instance.
+  `--harness ID` to check one instance. In a child, or while delegates work, a
+  line says how many work under the originating thread and which level this is.
   This [query](../README.md#delegate-targets) starts no work.
 
   ```
   $ crowbar-agent targets t-example
   t-example · Ask first
   Delegation · Whenever useful
-  3 of 3 places free
+  2 of 3 places free
+  1 of 8 delegates at work under t-example · level 0 of 3
   claude-code  Claude Code · Ask first · the parent’s access
     Can change files and run commands with network access. The harness can contact its provider.
     opus  low, medium, high
@@ -265,7 +272,9 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
 
   The child works in the parent's folder with [the parent's access](../README.md#access-of-a-delegate)
   and no more. A plain folder works. It must be a real path without symbolic
-  links. The child gets the brief, with no parent messages, desktop shares or
+  links. A child can give part of the work to others, within the [limits in
+  Lever Settings](../README.md#delegate), and so can you with the child's ID and
+  one of its turns. The child gets the brief, with no parent messages, desktop shares or
   desktop context. See the [verified harnesses](../../docs/development/lever-plan.md#what-works-today).
 
   Your own request shows no card. If a child there could only read and you

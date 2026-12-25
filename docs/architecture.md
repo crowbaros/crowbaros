@@ -2436,7 +2436,8 @@ from what [Lever supports today](../lever/README.md#delegate).
   verified. Reject a missing requirement before sending text, including after
   a restart or change of settings. Give exactly the limit that was asked for
   or refuse it. Add nothing to these restricted sessions that a delegate with
-  its parent's access already has.
+  its parent's access already has. The one addition is Lever's task tools,
+  where Lever can verify the session's exact tool list.
 - **Bind the access to the child.** Record with each task whether its
   delegate has the parent's access or which limit it has, in the assignment
   transaction. That record alone decides which session opens. A value Lever
@@ -2472,13 +2473,13 @@ from what [Lever supports today](../lever/README.md#delegate).
   servers its harness has in any thread. It opens and uses windows in its own
   workspace. It shares one rule with Side, held in [one
   module](../lever/src/service/sides.rs): nothing it runs may exceed the
-  parent's access now, planning included. Lever compares the live sessions
-  after every request and harness event and stops work that exceeds it. Check
+  access of any thread above it now, planning included. Lever compares the live
+  sessions after every request and harness event and stops work that exceeds it. Check
   the parent, folder, project limits, access and Model again right before
-  sending the brief. Refuse the child's calls that would delegate, launch,
-  read or send to another thread, change the project's settings or run its
-  actions. Only [messages in its own group](../lever/README.md#task-messages)
-  are left open. It can look up the project's notes and suggest one. Leave out
+  sending the brief. Refuse the child's calls that would launch an independent
+  thread, read or send to another thread, change the project's settings or run
+  its actions. Its own delegates and [messages in its
+  group](../lever/README.md#task-messages) are left open. It can look up the project's notes and suggest one. Leave out
   the parent's shares and root allowances. The child asks for its own. The
   answer returns even if the parent has less access by then, since the work
   used the parent's own.
@@ -2487,6 +2488,17 @@ from what [Lever supports today](../lever/README.md#delegate).
   differ in when they ask the person, so that no mode keeps to both. Keep that
   child idle and refuse its next message with the reason. Made independent, it
   only reads and still asks.
+- **A branch is bounded.** A delegate is an ordinary parent to the threads it
+  gives work to, through the same tools, checks, results and Stop. The
+  originating thread is the first one upward that nobody holds as a child. Its
+  delegates are the first level. Lever allows new work while the giver is above
+  the last level and has a place, and the branch has one. Both counts and the
+  level are read in the transaction that saves the work, with the limits in
+  force then. Lowering a limit stops nothing. [One
+  module](../lever/src/store/threads/branches.rs) walks the tree, so that no
+  other code decides who is above or below. A thread made independent takes its
+  branch along and starts its own counts. A child's parent never changes, so no
+  request can make a loop.
 - **One rule decides a delegate's access.** It is [a pure
   function](../lever/src/service/delegate_access.rs) of the parent's confirmed
   mode, the two harnesses and the access asked for, and the target list, the
@@ -2514,7 +2526,9 @@ from what [Lever supports today](../lever/README.md#delegate).
   share a folder with no lock. [One
   module](../lever/src/store/turns/overlap.rs) finds the files that a delegate
   with its parent's access and a related thread both touched while both
-  worked. Keep its three sources apart: what the parent expected, what a
+  worked. Related threads are the whole branch, up to the originating thread and
+  down again. A result covers the work given below it, so none of that overlaps
+  with the thread that got the result. Keep its three sources apart: what the parent expected, what a
   harness reported, and what differs with nobody to account for it. A harness
   names each file it finished changing in one event, whatever its own protocol
   calls that. Never guess an author from the comparison alone, and never hold
@@ -2560,7 +2574,11 @@ from what [Lever supports today](../lever/README.md#delegate).
   The `task_arrivals` view in the [schema](../lever/src/store/schema.rs) alone
   decides whether a result has arrived, goes in the next report, comes later,
   waits on hold or never comes. Reports, notices, handoffs and what the clients
-  show all read it. A target the person chose
+  show all read it. A task stays open while results of work given under it can
+  still come back. The turn that brings one becomes the assigned turn, and the
+  answer of the last such turn goes to the parent. Only the assigned turn takes a
+  result for the assignment, since the answer of any other turn stays in the
+  child. A target the person chose
   [stands until the outcome was reported or read](../lever/README.md#delegate)
   and the person wrote since. Each turn records whether the person wrote its
   message, set where the message arrives. Never infer that from a missing origin

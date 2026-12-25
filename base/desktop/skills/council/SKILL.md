@@ -49,7 +49,8 @@ For uncommitted work, name the files and flag that the shared folder can
 change. Give everyone the same scope, evidence and checks. Each brief
 should ask for an independent review, the revision examined, actionable
 findings with file and line references, and what the reviewer could not
-check. It should also say to leave the project as it is. Builds and tests
+check. It should also say to leave the project as it is, and “Do this review
+yourself. Don’t give it to other threads.” Builds and tests
 may write only ignored output or temporary files. Ask for a score only when
 the person or applicable instructions request one.
 Keep secrets, unrelated context and other reviewers' answers out.

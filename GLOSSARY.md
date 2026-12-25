@@ -152,7 +152,10 @@ One thread handing part of its work to another through Lever. The thread giving 
 One assignment from a parent to a child. It names the turn that gave the work and the work the child did for it. A later assignment to the same child is another task.
 
 **Delegate**:
-A child thread at work on a task from its parent. The brief says what the work is. It has the parent's access and never more. When the parent asks for less, or Lever can't match the two harnesses, it can only read.
+A child thread at work on a task from its parent. The brief says what the work is. It has the parent's access and never more. When the parent asks for less, or Lever can't match the two harnesses, it can only read. It can give part of its work to others.
+
+**Originating thread**:
+The thread at the top of a branch of delegates. The limits on levels and on delegates at once count from it. A child made independent becomes one.
 
 **Overlap**:
 A file that a child and another thread changed, or may change, while both worked. A warning names the file, the other thread and how Lever knows. It stops nothing.

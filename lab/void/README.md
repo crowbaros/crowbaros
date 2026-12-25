@@ -446,7 +446,7 @@ and `desktop.log` for the checks on saved selection and each destination.
 
 Run `lab/void/project_gallery.py --delegates` with the
 [project gallery prerequisites](#review-the-project-list-in-both-themes).
-Inspect the 128 numbered captures in order. Each set of sixteen uses fixed
+Inspect the 144 numbered captures in order. Each set of eighteen uses fixed
 records. In Dark and then Light, check the 360 px drawer at default and
 large text, then the 760 px split view and 1024 px window at large text.
 
@@ -475,8 +475,12 @@ large text, then the 760 px split view and 1024 px window at large text.
    the line below gives the attempt and the reason and says no prompt was
    sent. In the frame after it, the failed task shows its reason, the
    next step and how many times Lever tried.
-7. In the last frame, the child is in front while Lever waits. Its status
+7. In the sixteenth frame, the child is in front while Lever waits. Its status
    should say **Trying again, attempt 2 of 3**.
+8. In the next frame, one task waits for two delegates, one works beside a
+   delegate and one waits for you. The strip above names the asking thread and
+   the task it belongs to. In the last frame a delegate of a delegate is in
+   front. Beside it in the split view is the thread that gave it the work.
 
 The gallery uses no provider and does not switch between real threads.
 

@@ -91,7 +91,9 @@ Do the same when a refusal says so. It is no reason to leave a harness out.
 If `targets` is still empty, give the person the returned `message` and stop.
 Keep folder paths, internal IDs and capacity counts out of the explanation.
 If all places are taken, explain that a task or follow-up needs to finish
-first.
+first. This thread has three places, and Lever Settings limit how many can work
+at once under the thread you all started from. At the last level the tools to
+give work are absent: do it here or report what remains.
 
 Write a brief that stands on its own. Say what the work is, which files or
 revision it covers, how to check it and what to report. Give work only for
@@ -124,8 +126,11 @@ A delegate starts fresh unless you continue a child. Start fresh for an
 independent opinion. With this thread's access it can open and use windows
 in its own workspace. If the work needs a window the person shared with you,
 keep it in this thread. Clipboard, desktop shares and root allowances stay
-with the source, and a delegate asks the person for its own. It can't pass
-work on.
+with the source, and a delegate asks the person for its own.
+
+It can give part of its work to others within the limits in Lever Settings.
+Say in the brief if it shouldn't. Its task stays open until their results are
+back, and its last answer covers them.
 
 Lever may show the person the work before it starts. Wait for their decision
 and keep the briefs short enough to read there. Keep private details out of
@@ -196,7 +201,8 @@ a follow-up. If a finding needs evidence beyond the excerpt, follow
 `next_task_result` to read more of that answer. To stop one assignment,
 give `cancel_task` its `task` ID. To stop a whole group, give it only the
 `group` ID from the receipt. This also cancels the group's automatic
-return. Keep completed answers and let other groups continue.
+return. Both also stop the work given under those assignments. Keep
+completed answers and let other groups continue.
 Both tools require the original parent and folder. If the person makes
 the child independent, the parent can still read its assigned result but
 cannot stop or continue it.

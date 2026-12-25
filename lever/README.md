@@ -3938,8 +3938,8 @@ smaller room decides:
 can still read and cancel work it gave before. With 1, no delegate gives work to
 others. A child counts once however many tasks and turns it has. It counts while
 it works, has a queued message or waits for its delegates, and not once its task
-has ended and it is idle. A child made independent counts in its own branch from
-then on. Lever counts when it saves the work, so of two requests for the last
+has ended and it is idle. A child made independent no longer counts, and its own
+delegates count under it. Lever counts when it saves the work, so of two requests for the last
 place only the first gets it, and the other is refused with the numbers. Lowering
 a limit stops nothing. New work waits for the count to fall below it. Follow-ups
 and recovery need a place too, whatever the level.
@@ -4287,6 +4287,12 @@ the same session. Deleting the child removes its private home.
 If Codex cannot verify the requested access or needs more
 than one page to list its tool servers, Lever withholds the message.
 
+A read-only Codex or OpenCode child with the task or message tools opens
+Lever's `crowbar` tool server and nothing else. Lever checks the exact list of
+tools before the brief goes out. The list stays with the session, so a changed
+limit applies to new children. Codex can't open such a child when the
+instance's own configuration has a server named `crowbar`.
+
 Lever gives every child with a task a title without a Model call and leaves the
 person's last pick alone.
 
@@ -4423,8 +4429,8 @@ and [checks with reused and independent children](../docs/development/lever-hand
 A main OpenCode, Codex, Claude Code or Antigravity session can give work to
 other threads while it works.
 Lever offers four task tools and two [message tools](#task-messages)
-on eligible parent threads, delegates [below the last level](#passing-work-on)
-included. Native subagents cannot use the four. At the last level a thread keeps
+on eligible parent threads, and on delegates that have [a level
+left](#passing-work-on). Native subagents cannot use the four. At the last level a thread keeps
 `task_result` and `cancel_task` for work it has given. The authenticated
 harness, session and active turn must agree with the thread record.
 Lever checks them again after a confirmation or folder check. The
