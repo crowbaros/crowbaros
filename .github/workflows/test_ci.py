@@ -128,7 +128,10 @@ class Changes(unittest.TestCase):
             with patch.dict(os.environ, env, clear=True), redirect_stdout(io.StringIO()) as log:
                 classify.main()
             self.log = log.getvalue()
-        return dict(line.split('=', 1) for line in self.output.read_text().splitlines())
+        outputs = dict(line.split('=', 1) for line in self.output.read_text().splitlines())
+        self.interface_legs = [leg['suite'] for leg in json.loads(outputs.pop('interface_legs'))]
+        self.rust_legs = json.loads(outputs.pop('rust_legs'))
+        return outputs
 
     def test_docs_alone_need_no_job(self):
         head = self.commit({
@@ -164,8 +167,8 @@ class Changes(unittest.TestCase):
                 self.assertEqual(self.needs(base=before, head=head)['saved_appearance'], 'false')
                 before = head
         workflow = WORKFLOW.read_text()
-        self.assertIn("if: needs.changes.outputs.interface_packages != '' || needs.changes.outputs.saved_appearance == 'true'", workflow)
-        self.assertIn("if: matrix.suite == 'Apps' && needs.changes.outputs.saved_appearance == 'true'", workflow)
+        self.assertIn("if: needs.changes.outputs.interface_legs != '[]'", workflow)
+        self.assertIn("if: matrix.suite == 'Desktop' && needs.changes.outputs.saved_appearance == 'true'", workflow)
         self.assertIn(f'python3 {driver} --interface-packages', step_script('Check saved appearance'))
 
     def test_desktop_spelling_runs_for_its_participants_and_inputs(self):
@@ -186,8 +189,7 @@ class Changes(unittest.TestCase):
                 before = head
         workflow = WORKFLOW.read_text()
         self.assertIn("spelling_desktop: ${{ steps.classify.outputs.spelling_desktop }}", workflow)
-        self.assertIn("|| needs.changes.outputs.spelling_desktop == 'true'", workflow)
-        self.assertIn("if: matrix.suite == 'Apps' && needs.changes.outputs.spelling_desktop == 'true'", workflow)
+        self.assertIn("if: matrix.suite == 'Desktop' && needs.changes.outputs.spelling_desktop == 'true'", workflow)
         self.assertIn(f'python3 {driver} --interface-packages', step_script('Check desktop spelling'))
 
     def test_the_root_license_runs_the_theme_notice_checks_and_their_dependents(self):
@@ -710,14 +712,13 @@ class Changes(unittest.TestCase):
 
     def test_the_rust_legs_together_test_every_package_but_xtask(self):
         job = WORKFLOW.read_text().split('  rust:\n', 1)[1].split('  shell:\n', 1)[0]
-        self.assertIn("contains(format(' {0} ', needs.changes.outputs.rust_packages), ' crowbar-lever ') "
-                      """&& '["Crates", "Lever 1 of 3", "Lever 2 of 3", "Lever 3 of 3", "Codex"]' || '["Crates"]'""", job)
+        self.assertIn('suite: ${{ fromJSON(needs.changes.outputs.rust_legs) }}', job)
         self.assertIn('fail-fast: false', job)
-        for step, leg in [('Lint', 'Crates'), ('Test', 'Crates'),
-                          ('Test Lever on real Codex', 'Codex')]:
+        for step, leg in [('Lint', 'Crates'), ('Test', 'Crates')]:
             self.assertIn(f"- name: {step}\n        if: matrix.suite == '{leg}'\n", job)
-        self.assertIn("- name: Test Lever\n        if: startsWith(matrix.suite, 'Lever')\n"
-                      "        env:\n          SUITE: ${{ matrix.suite }}\n", job)
+        for step, legs in (('Test Lever', 'Lever'), ('Test Lever on real Codex', 'Codex')):
+            self.assertIn(f"- name: {step}\n        if: startsWith(matrix.suite, '{legs}')\n"
+                          "        env:\n          SUITE: ${{ matrix.suite }}\n", job)
         self.assertIn('RUST_TEST_THREADS: "8"', job)
         cargo = 'cargo() { printf "%s\\n" "$*"; }\n'
 
@@ -738,16 +739,16 @@ class Changes(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, RUNNER_TEMP=temp, OLDEST_CODEX='1.0.0 old'):
             cargo += 'sudo() { :; }\ncurl() { printf "%s\\n" "$4"; }\nsha256sum() { cat; }\n'
             cargo += 'tar() { echo unpacked; }\nsync() { echo flushed; }\n'
-            versions = [('1.0.0', 'old'), newest]
-            command = ('test --locked --all-features -p crowbar-lever --test suite -- '
-                       '--ignored --test-threads=1 real_codex')
-            self.assertEqual(ran('Test Lever on real Codex', ''), [
-                *(line for version, sha in versions for line in (
-                    f'https://github.com/openai/codex/releases/download/rust-v{version}/{asset}',
-                    f'{sha}  {temp}/codex-{version}.tar.gz',
-                    'unpacked')),
-                'flushed',
-                *(line for version, _ in versions for line in (f'Codex {version}', command))])
+            for suite, (version, sha) in {'Codex oldest': ('1.0.0', 'old'), 'Codex newest': newest}.items():
+                with self.subTest(suite=suite), patch.dict(os.environ, SUITE=suite):
+                    self.assertEqual(ran('Test Lever on real Codex', ''), [
+                        f'https://github.com/openai/codex/releases/download/rust-v{version}/{asset}',
+                        f'{sha}  {temp}/codex-{version}.tar.gz',
+                        'unpacked', 'flushed',
+                        'test --locked --all-features -p crowbar-lever --test suite -- '
+                        '--ignored --test-threads=1 real_codex'])
+            with patch.dict(os.environ, SUITE='Codex'), self.assertRaises(subprocess.CalledProcessError):
+                ran('Test Lever on real Codex', '')
         real = (REPO_ROOT / 'lever/tests/suite/codex/real_client.rs').read_text()
         names = re.findall(r'#\[test\]\n#\[ignore[^\n]*\]\nfn (\w+)', real)
         self.assertEqual(len(names), real.count('#[test]'))
@@ -766,27 +767,10 @@ class Changes(unittest.TestCase):
                 args = ''.join(f' -p {package}' for package in tested)
                 self.assertEqual(ran('Test', affected), [f'test --locked --all-features{args}'] if tested else [])
 
-    def test_a_codex_release_that_fails_fails_the_job_and_shows_both_logs(self):
-        newest = json.loads((REPO_ROOT / '.github/workflows/harness_releases.json').read_text())['codex']['version']
-        for broken in ([], ['1.0.0'], [newest], ['1.0.0', newest]):
-            with self.subTest(broken=broken), tempfile.TemporaryDirectory() as temp:
-                stubs = ('sudo() { :; }\ncurl() { :; }\nsha256sum() { cat > /dev/null; }\ntar() { :; }\nsync() { :; }\n'
-                         'cargo() { echo "ran $CROWBAR_CODEX"; case " $BROKEN " in *" $CROWBAR_CODEX "*) return 101 ;; esac; }\n')
-                programs = {version: f'{temp}/codex-{version}/bin/codex' for version in ('1.0.0', newest)}
-                env = dict(os.environ, RUNNER_TEMP=temp, OLDEST_CODEX='1.0.0 old',
-                           BROKEN=' '.join(programs[version] for version in broken))
-                result = subprocess.run(['bash', '-e', '-c', stubs + step_script('Test Lever on real Codex')],
-                                        cwd=REPO_ROOT, env=env, text=True, capture_output=True)
-                self.assertEqual(result.returncode, 1 if broken else 0, result.stdout + result.stderr)
-                for program in programs.values():
-                    self.assertIn(f'ran {program}\n', result.stdout)
-                self.assertEqual(f"Failed on Codex {' '.join(broken)}\n" in result.stdout, bool(broken))
-
     def test_the_interface_legs_together_test_every_target_of_what_changed(self):
         job = WORKFLOW.read_text().split('  shell:\n', 1)[1].split('  compositor:\n', 1)[0]
-        self.assertIn("(github.event_name != 'pull_request' || contains(format(' {0} ', "
-                      "needs.changes.outputs.interface_packages), ' crowbaros-viewer ')) "
-                      """&& '["Apps", "Viewer"]' || '["Apps"]'""", job)
+        self.assertIn('include: ${{ fromJSON(needs.changes.outputs.interface_legs) }}', job)
+        self.assertIn("- name: Test Interface\n        if: matrix.suite == 'Apps' || matrix.suite == 'Shell'\n", job)
         self.assertIn('fail-fast: false', job)
         self.assertIn("- name: Test Viewer\n        if: matrix.suite == 'Viewer'\n", job)
         packages = ['crowbar-ui', 'crowbaros-shell', 'crowbaros-viewer']
@@ -806,30 +790,86 @@ class Changes(unittest.TestCase):
         }
         """
 
-        def ran(step, affected, event='pull_request'):
+        def ran(step, affected, event='pull_request', suite=''):
             env = dict(os.environ, EVENT=event, AFFECTED=affected, INTERFACE_PACKAGES_ALL=' '.join(packages),
-                       METADATA=json.dumps({'packages': targets}))
+                       SUITE=suite, METADATA=json.dumps({'packages': targets}))
             return subprocess.run(['bash', '-eo', 'pipefail', '-c', cargo + step_script(step)], cwd=REPO_ROOT,
                                   env=env, text=True, check=True, capture_output=True).stdout.splitlines()
 
-        def selected(affected, event='pull_request'):
-            argv = ran('Test Interface', affected, event)
+        def selected(suite, affected, event='pull_request'):
+            argv = ran('Test Interface', affected, event, suite)
             prefix = ['test', '--locked', '--all-features', *all_packages]
             self.assertEqual(argv[:len(prefix)], prefix)
             return argv[len(prefix):]
 
-        only_shell = ['--bin', shell, '--lib', '--test', 'masks']
-        every = ['--bin', shell, '--example', 'drawn', '--lib', '--test', 'masks']
-        self.assertEqual(selected(shell), only_shell)
-        self.assertEqual(selected(f'{shell} {viewer}'), only_shell)
-        self.assertEqual(selected(' '.join(packages)), every)
+        shells = ['--bin', shell, '--lib', '--test', 'masks']
+        apps = ['--example', 'drawn', '--lib', '--test', 'masks']
+        for affected in (shell, f'{shell} {viewer}', ' '.join(packages)):
+            self.assertEqual(selected('Shell', affected), shells)
+        self.assertEqual(selected('Apps', ' '.join(packages)), apps)
         for event in ('push', 'schedule'):
-            self.assertEqual(selected(shell, event), every)
-            self.assertEqual(selected('', event), every)
-        self.assertEqual(ran('Test Interface', viewer), ['Only Viewer changed, and its suite runs apart.'])
+            for affected in (shell, ''):
+                self.assertEqual(selected('Shell', affected, event), shells)
+                self.assertEqual(selected('Apps', affected, event), apps)
+        with self.assertRaises(subprocess.CalledProcessError):
+            ran('Test Interface', viewer, suite='Apps')
         argv = ran('Test Viewer', viewer)
         self.assertEqual(argv[:4 + len(all_packages)], ['nextest', 'run', '--locked', '--all-features', *all_packages])
         self.assertEqual(argv[4 + len(all_packages):][:3], ['--bin', viewer, '--no-fail-fast'])
+
+    def test_the_classifier_starts_only_the_interface_legs_with_something_to_do(self):
+        gpui = classify.load_workspace_graph(REPO_ROOT)[2]
+        apart = {'Shell': {'crowbaros-shell'}, 'Viewer': {'crowbaros-viewer'}}
+        apart['Apps'] = gpui - apart['Shell'] - apart['Viewer']
+        pick = random.Random(20261224)
+        for _ in range(300):
+            packages = set(pick.sample(sorted(gpui), pick.randrange(len(gpui) + 1)))
+            appearance, spelling = pick.random() < 0.5, pick.random() < 0.5
+            outputs = {'interface_packages': ' '.join(sorted(packages)),
+                       'saved_appearance': str(appearance).lower(), 'spelling_desktop': str(spelling).lower()}
+            legs = classify.interface_legs(outputs, 'pull_request')
+            self.assertEqual({leg for leg in legs if leg in apart}, {leg for leg, tests in apart.items() if tests & packages})
+            self.assertEqual('Lint' in legs, bool(packages))
+            self.assertEqual('Desktop' in legs, appearance or spelling)
+            for event in ('push', 'schedule'):
+                whole = ['Lint', 'Apps', 'Shell', 'Viewer', *(['Desktop'] if appearance or spelling else [])]
+                self.assertEqual(classify.interface_legs(outputs, event),
+                                 whole if packages or appearance or spelling else [])
+        self.needs(base=self.first, head=self.commit({'README.md': 'x'}))
+        self.assertEqual(self.interface_legs, [])
+        self.needs(base=self.first, head=self.commit({'apps/files/src/main.rs': 'a change'}))
+        self.assertEqual(self.interface_legs, ['Lint', 'Apps'])
+
+    def test_main_caches_every_interface_build_the_legs_restore(self):
+        job = WORKFLOW.read_text().split('  shell:\n', 1)[1].split('  compositor:\n', 1)[0]
+        guard = ("if: matrix.suite == 'Lint' && github.event_name != 'pull_request' "
+                 "&& steps.cache.outputs.cache-hit != 'true'\n")
+        for name in ('Prepare the Interface cache', 'Save Cargo cache'):
+            self.assertIn(f'- name: {name}\n        {guard}', job)
+        self.assertLess(job.index('Prepare the Interface cache'), job.index('Save Cargo cache'))
+
+    def test_depot_runs_only_our_own_pull_requests_and_only_while_it_is_on(self):
+        legs = ['Lint', 'Apps', 'Shell', 'Viewer', 'Desktop']
+        for switch in ('on', 'off', '', 'true', None):
+            for event in ('pull_request', 'push', 'schedule', None):
+                for repo in ('crowbaros/crowbaros', '', None):
+                    for source in ('crowbaros/crowbaros', 'example/crowbaros', '', None):
+                        env = {'EVENT': event, 'CI_DEPOT': switch, 'REPO': repo, 'PR_REPO': source}
+                        env = {name: value for name, value in env.items() if value is not None}
+                        ours = (switch, event, repo, source) == ('on', 'pull_request', *['crowbaros/crowbaros'] * 2)
+                        with self.subTest(**env):
+                            self.assertEqual(classify.with_runners(legs, env), [
+                                {'suite': leg, 'runner': classify.DEPOT if ours and leg in ('Shell', 'Viewer') else classify.GITHUB}
+                                for leg in legs])
+
+    def test_only_interface_can_run_on_depot(self):
+        workflow = WORKFLOW.read_text()
+        interface = workflow.split('  shell:\n', 1)[1].split('  compositor:\n', 1)[0]
+        self.assertIn('    runs-on: ${{ matrix.runner }}\n', interface)
+        self.assertEqual(workflow.count('runs-on: ${{ matrix.runner }}'), 1)
+        self.assertEqual(set(re.findall(r'runs-on: (.*)', workflow + COMPOSITOR_WORKFLOW.read_text())),
+                         {'ubuntu-24.04', '${{ matrix.runner }}'})
+        self.assertIn('PR_REPO: ${{ github.event.pull_request.head.repo.full_name }}\n', workflow)
 
     def test_transfer_engine_changes_run_the_service_without_the_desktop_apps(self):
         head = self.commit({'libs/crowbar-transfer/src/writer.rs': 'pub fn ok() {}\n'})
@@ -1036,7 +1076,7 @@ class Changes(unittest.TestCase):
 
     def test_only_main_clears_incompatible_workspace_builds_before_rebuilding_interface(self):
         job = WORKFLOW.read_text().split('  shell:\n', 1)[1].split('  compositor:\n', 1)[0]
-        guard = ("if: matrix.suite == 'Apps' && github.event_name != 'pull_request' "
+        guard = ("if: matrix.suite == 'Lint' && github.event_name != 'pull_request' "
                  "&& steps.cache.outputs.cache-hit != 'true' "
                  "&& steps.cache.outputs.cache-matched-key != '' && steps.align.outputs.reuse != 'true'")
         clean = 'run: cargo clean --workspace --locked'
@@ -1199,6 +1239,44 @@ class Changes(unittest.TestCase):
         ]
         self.assertEqual(calls.read_text().splitlines(), commands * 2)
         self.assertEqual(stamp.read_text().strip(), self.git('rev-parse', 'HEAD'))
+
+    def test_a_slow_package_mirror_gives_way_to_the_next_and_the_last_is_waited_for(self):
+        script = WORKFLOW_DIR / 'apt_install.sh'
+        with tempfile.TemporaryDirectory() as temp:
+            temp = Path(temp)
+            sources, asked = temp / 'sources', temp / 'asked'
+            for name, body in {
+                'sudo': 'case "$1" in rm) ;; *) exec "$@" ;; esac',
+                'apt-get': f'at=$(sed -n "s/^URIs: //p" {sources})\necho "$at $*" >> {asked}\n'
+                           'case " $* " in *" --download-only "*) case " $SLOW " in *" $at "*) exec sleep 9 ;; esac ;; esac',
+            }.items():
+                (temp / name).write_text(f'#!/bin/sh\n{body}\n')
+                (temp / name).chmod(0o755)
+
+            def install(*slow, **changes):
+                sources.write_text('URIs: first\n')
+                asked.write_text('')
+                env = {**self.env, 'PATH': f"{temp}:{self.env['PATH']}", 'SOURCES': str(sources), 'LIMIT': '0.3',
+                       'SLOW': ' '.join(slow), 'CI': 'true', **changes}
+                result = subprocess.run([script, 'one', 'two'], env=env, text=True, capture_output=True)
+                return result, [line.split() for line in asked.read_text().splitlines()]
+
+            mirrors = ['first', 'http://archive.ubuntu.com/ubuntu', 'https://mirrors.edge.kernel.org/ubuntu']
+            for slow in range(len(mirrors) + 1):
+                with self.subTest(slow=slow):
+                    result, calls = install(*mirrors[:slow])
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    used = mirrors[:slow + 1]
+                    self.assertEqual([call[0] for call in calls if call[1] == 'update'], used)
+                    self.assertEqual(calls[-1], [used[-1], *'install -y -q --no-install-recommends one two'.split()])
+                    self.assertEqual(result.stdout.count('::warning'), slow)
+            result, calls = install(CI='')
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(calls, [])
+
+    def test_every_job_installs_packages_through_the_mirrors(self):
+        for path in WORKFLOW_DIR.glob('*.yml'):
+            self.assertNotIn('apt-get', path.read_text(), path.name)
 
     def test_pruning_keeps_every_build_the_commands_use_and_no_other(self):
         pick = random.Random(20261224)
@@ -1700,9 +1778,13 @@ class SuiteTimes(unittest.TestCase):
             self.assertEqual(total, len(tests))
             self.assertLessEqual(max(sizes) - min(sizes), 1)
 
-    def test_the_lever_legs_name_every_share_once(self):
-        named = re.findall(r'"Lever (\d+) of (\d+)"', WORKFLOW.read_text())
-        self.assertEqual(named, [(str(n), str(len(named))) for n in range(1, len(named) + 1)])
+    def test_the_rust_legs_name_every_lever_share_once(self):
+        self.assertEqual(classify.rust_legs({'rust_packages': ''}), [])
+        self.assertEqual(classify.rust_legs({'rust_packages': 'crowbar-fs xtask'}), ['Crates'])
+        first, *lever, oldest, newest = classify.rust_legs({'rust_packages': 'crowbar-fs crowbar-lever'})
+        self.assertEqual((first, oldest, newest), ('Crates', 'Codex oldest', 'Codex newest'))
+        shares = [tuple(map(int, lever_tests.SHARE.fullmatch(leg).groups())) for leg in lever]
+        self.assertEqual(shares, [(n, len(lever)) for n in range(1, len(lever) + 1)])
 
     def test_a_lever_test_that_failed_runs_again_on_its_own(self):
         lib, process, suite, rest = self.LEVER_PROGRAMS
