@@ -214,11 +214,11 @@ fn in_use(cx: &Context, unneeded: &BTreeMap<String, PackageFiles>) -> Result<BTr
     let mut used = packages::noted_or_claimed(cx).map_err(ActionError::io)?;
     for (name, record) in cx.home.installed().map_err(ActionError::io)? {
         let unread = |e: String| ActionError::io(format!("{name}: {e}"));
-        let found = cx
-            .places
-            .find(&name)
-            .map_err(unread)?
-            .ok_or_else(|| unread("it has no recipe to say which packages it needs".into()))?;
+        let found = cx.places.find(&name).map_err(unread)?;
+        if found.is_none() && record.web.is_some() {
+            continue;
+        }
+        let found = found.ok_or_else(|| unread("it has no recipe to say which packages it needs".into()))?;
         if let Some(recipe) = found.entry.download() {
             used.extend(recipe.void_packages().iter().cloned());
         }
@@ -393,7 +393,7 @@ mod tests {
     }
 
     #[test]
-    fn a_web_app_uses_no_package_and_one_whose_recipe_is_refused_leaves_that_unknown() {
+    fn a_web_app_uses_no_package_with_or_without_its_recipe_and_one_that_is_refused_leaves_that_unknown() {
         let apps = Apps::new();
         let recipe = apps.cx.places.shipped.join("site.toml");
         fs::write(
@@ -410,6 +410,8 @@ mod tests {
         assert_eq!(apps.in_use().unwrap(), [""; 0]);
         fs::write(&recipe, "web = [").unwrap();
         assert!(apps.in_use().unwrap_err().starts_with("site: "));
+        fs::remove_file(&recipe).unwrap();
+        assert_eq!(apps.in_use().unwrap(), [""; 0]);
     }
 
     #[test]
