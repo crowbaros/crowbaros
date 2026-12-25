@@ -88,6 +88,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
          WHEN OLD.state='starting' AND NEW.state<>'starting'
          BEGIN
              INSERT INTO changed_waits VALUES (NEW.id) ON CONFLICT(id) DO NOTHING;
+             DELETE FROM start_needs WHERE task=NEW.id;
          END;
          CREATE TEMP TRIGGER prerequisite_changed AFTER UPDATE OF state ON main.tasks
          WHEN NEW.state<>OLD.state

@@ -2,8 +2,8 @@ use super::limits::{limited, ordinary, task};
 use super::*;
 use crate::store::{CheckedFolder, DelegateGroup, DelegatePlan, FinishedTask, SavedAccess, TaskResultPage, TaskReturn};
 use crowbar_protocol::lever::{
-    DelegateAccess, DelegateOutcome, DelegateReceipt, RecoverTasks, RecoveryAction, RecoveryState, TaskReport,
-    TaskState, TaskSummary,
+    DelegateAccess, DelegateOutcome, DelegateReceipt, RecoverTasks, RecoveryAction, RecoveryState, StartNeed,
+    TaskReport, TaskState, TaskSummary,
 };
 use rusqlite::{params_from_iter, types::Value};
 use std::collections::{BTreeSet, HashSet};
@@ -1026,6 +1026,30 @@ fn a_waiting_task_keeps_its_place_and_its_group_while_other_children_are_indepen
     assert!(shown[1].result.task.waits_to_start());
     assert!(give(&store, &request_for("more", &[&[], &[], &[]]), LIMITED).is_err());
     assert!(give(&store, &request_for("less", &[&[], &[]]), LIMITED).is_ok());
+    discard(store);
+}
+
+#[test]
+fn a_task_that_no_longer_waits_is_not_announced_again_with_what_its_start_needed() {
+    let store = store_for("start-needs");
+    begin_thread(&store, "parent", "Check");
+    let request = request("parent", "group", &TaskReport::Each, &[&[], &[1], &[1]]);
+    let (_, tasks) = give(&store, &request, LIMITED).unwrap();
+    let [_, ended, waits] = tasks.as_slice() else {
+        unreachable!()
+    };
+    let needs = |tasks: &[&TaskSummary]| {
+        let needs = tasks.iter().map(|task| (task.id.clone(), StartNeed::Message)).collect();
+        store.set_start_needs(&needs).unwrap();
+        let changed = store.take_changed_waits().unwrap();
+        changed.into_iter().map(|(_, task)| task.id).collect::<BTreeSet<_>>()
+    };
+    assert_eq!(needs(&[ended, waits]), [ended.id.clone(), waits.id.clone()].into());
+    store.cancel_waiting(&ended.id, 20).unwrap();
+    let over = store.take_changed_waits().unwrap();
+    assert_eq!(over.iter().map(|(_, task)| &task.id).collect::<Vec<_>>(), [&ended.id]);
+    assert!(needs(&[waits]).is_empty());
+    assert_eq!(needs(&[]), [waits.id.clone()].into());
     discard(store);
 }
 

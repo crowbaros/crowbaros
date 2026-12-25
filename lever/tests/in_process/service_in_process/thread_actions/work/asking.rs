@@ -1,5 +1,6 @@
 use super::groups::open_on;
 use super::*;
+use crowbar_lever::service::Effects;
 use crowbar_lever::settings::{LeverSettings, SettingsManager};
 
 pub(super) const FULL: &str = "full-access";
@@ -73,14 +74,22 @@ pub(super) fn serve_fleet(
 pub(super) fn offer_model(pair: &mut Pair, instance: &str, model: &str) {
     let read = json!({"op":"models","instance":instance,"cwd":pair.project});
     pair.service.handle_request(3, true, false, &read, &mut pair.log);
-    answer_models(pair, model);
+    let answered = models_answered(pair, model, &[]).replies;
+    if answered.iter().all(|reply| reply.peer_id != 3) {
+        let offered = project_reply(&mut pair.service, &mut pair.log, 3);
+        assert_eq!(offered["reply"], "models", "{offered}");
+    }
 }
 
 pub(super) fn answer_models(pair: &mut Pair, model: &str) {
-    answer_models_without(pair, model, &[]);
+    models_answered(pair, model, &[]);
 }
 
 pub(super) fn answer_models_without(pair: &mut Pair, model: &str, forbidden: &[&str]) {
+    models_answered(pair, model, forbidden);
+}
+
+fn models_answered(pair: &mut Pair, model: &str, forbidden: &[&str]) -> Effects {
     pair.wait_for(|c| matches!(c, RecordedCall::Spawn { .. }));
     pair.selected(HarnessEvent::Initialized);
     let RecordedCall::ProbeModels { cwd, .. } = pair.wait_for(|c| matches!(c, RecordedCall::ProbeModels { .. })) else {
@@ -96,10 +105,11 @@ pub(super) fn answer_models_without(pair: &mut Pair, model: &str, forbidden: &[&
         name: "High".into(),
     };
     catalog.efforts.insert(model.into(), vec![high]);
-    pair.selected(HarnessEvent::ModelsProbed {
+    pair.harness.push_event(HarnessEvent::ModelsProbed {
         cwd,
         result: Ok(catalog),
     });
+    pair.service.on_harness_readable(&mut pair.log)
 }
 
 pub(super) fn assign(instance: &str) -> Value {
