@@ -150,6 +150,11 @@ fn a_job_that_failed_says_why_without_an_address() {
     assert!(running.is_alert);
     let away = failed("cannot fetch https://example.org/a: timed out");
     assert_eq!(away.words, "The download could not be reached. Try again in a while.");
+    let of_the_engine = ActionError::io("cannot fetch https://example.org/a: timed out");
+    let away = result(&ended("failed", Some(of_the_engine), "")).unwrap();
+    assert_eq!(away.words, "The download could not be reached. Try again in a while.");
+    let refused = failed("https://example.org/a leaves the pinned origin https://example.org/b, so it is refused");
+    assert_eq!(refused.words, "It couldn't be done. What went wrong is under Details.");
     let its_data = "First is removed. Its settings and data are where they were: the disk is full.";
     let mut shelf = super::SMALL.1.clone();
     shelf.take(Reading::Job {
@@ -163,8 +168,124 @@ fn a_job_that_failed_says_why_without_an_address() {
         "Its settings and data are where they were: the disk is full."
     );
     for raw in ["", "\n"] {
-        assert_eq!(failed(raw).words, "It could not be done.");
+        assert_eq!(failed(raw).words, "It couldn't be done.");
     }
+}
+
+const HELPER: &str = "/usr/bin/xbps-install (exit status: 1): ";
+
+#[test]
+fn what_xbps_printed_is_told_in_plain_words_and_kept_for_details() {
+    let full = "The disk is full. Free some space, then try again.";
+    let not_downloaded = "A download from Void failed. Check the network, then try again.";
+    let breaks = "It would break another package, so it was stopped. Which one is under Details. Try again later.";
+    let unreadable = "Void's list of packages can't be read. Try again in a while.";
+    let in_use = "Another program is changing the system's packages. Try again when it is done.";
+    let update_first = "The system has to be updated first. Open Updates to do that, then try again.";
+    let else_ = "What the system said is under Details. Try again in a while.";
+    for (printed, words) in [
+        (
+            "ERROR: Transaction aborted due to insufficient disk space (need 29MB, got 8792KB free).",
+            full,
+        ),
+        (
+            "ERROR: krita-6.0.5.1_1: [unpack] failed to extract file `/usr/bin/krita': No space left on device\nERROR: Transaction failed! see above for errors.",
+            full,
+        ),
+        (
+            "ERROR: [trans] failed to download `krita-6.0.5.1_1' package from `https://repo.example.org/current': No space left on device",
+            full,
+        ),
+        (
+            "ERROR: [reposync] failed to fetch file `https://repo.example.org/current/x86_64-repodata': Transient resolver failure\nERROR: Package 'krita' not found in repository pool.",
+            not_downloaded,
+        ),
+        (
+            "ERROR: [trans] failed to download `krita-6.0.5.1_1' signature from `https://repo.example.org/current': Not Found\nERROR: Transaction failed! see above for errors.",
+            not_downloaded,
+        ),
+        (
+            "ERROR: krita-6.0.5.1_1: SHA256 hash is not valid: Result not representable\nERROR: Transaction failed! see above for errors.",
+            not_downloaded,
+        ),
+        (
+            "dep-1.0_1 in transaction breaks installed pkg `app-1.0_1'\nERROR: Transaction aborted due to unresolved dependencies.",
+            breaks,
+        ),
+        (
+            "shl-1.0_1: broken, unresolvable shlib `libno.so.1'\nERROR: Transaction aborted due to unresolved shlibs.",
+            breaks,
+        ),
+        (
+            "CONFLICT: foe-1.0_1 with installed pkg dep-1.0_1 (matched by dep>=0)\nERROR: Transaction aborted due to conflicting packages.",
+            breaks,
+        ),
+        (
+            "ERROR: failed to open repodata: /var/db/xbps/x86_64-repodata: Illegal byte sequence\nERROR: Package 'krita' not found in repository pool.",
+            unreadable,
+        ),
+        (
+            "ERROR: failed to lock file: /var/db/xbps/lock: Interrupted system call",
+            in_use,
+        ),
+        (
+            "ERROR: The 'xbps' package must be updated, please run `xbps-install -u xbps`",
+            update_first,
+        ),
+        (
+            "ERROR: The 'xbps' package must be updated, please run `xbps-install -u xbps`\nXBPS has an update and was on hold when this update was asked for, so nothing was updated.",
+            else_,
+        ),
+        ("ERROR: Package 'krita' not found in repository pool.", else_),
+        (
+            "WARNING: package database locked, waiting...\nERROR: Unexpected error: Invalid argument",
+            else_,
+        ),
+    ] {
+        let message = format!("{HELPER}{printed}");
+        let log = format!("[*] Verifying package integrity\n{printed}\n");
+        for (log, kept) in [
+            (log.as_str(), log.trim().to_owned()),
+            ("", message.clone()),
+            ("[*] Asked", format!("[*] Asked\n{message}")),
+        ] {
+            let told = result(&ended("failed", Some(ActionError::io(message.clone())), log)).unwrap();
+            assert_eq!(told.words, words, "{printed}");
+            assert_eq!(told.printed, Some(kept));
+        }
+        let stays = format!("{message} The Void packages installed for it stay: nss.");
+        let told = result(&ended("failed", Some(ActionError::io(stays)), "")).unwrap();
+        assert_eq!(told.words, words, "{printed}");
+    }
+    for ended_early in [
+        "/usr/bin/xbps-install exited with exit status: 1",
+        "/usr/bin/xbps-install was ended: its caller went (a Stop) before it finished.",
+        "xbps-query (exit status: 1): ERROR: no",
+    ] {
+        let told = result(&ended("failed", Some(ActionError::io(ended_early)), "")).unwrap();
+        assert_eq!(
+            (told.words.as_str(), told.printed.as_deref()),
+            (else_, Some(ended_early))
+        );
+    }
+}
+
+#[test]
+fn details_are_there_only_where_something_failed_and_never_hold_more_than_the_end() {
+    let long = format!("{}é the end", "é".repeat(20_000));
+    let shown = ended("failed", Some(ActionError::io("It failed.")), &long);
+    let printed = result(&shown).unwrap().printed.unwrap();
+    assert!(
+        printed.len() <= 16_384 && printed.ends_with("the end\nIt failed."),
+        "{}",
+        printed.len()
+    );
+    let line = "crowbar vendor-apps: Second needs shared, which went with first. Install Second again to have it back.";
+    assert_eq!(result(&ended("done", None, line)).unwrap().printed, None);
+    let no = ActionError::permission_denied("Refused at Fulcrum's ask.");
+    assert_eq!(result(&ended("refused", Some(no), "Asked")).unwrap().printed, None);
+    let cut_short = view(&job(&json!({})), JobState::Interrupted, "Downloading\u{1b}\n").unwrap();
+    assert_eq!(result(&cut_short).unwrap().printed.as_deref(), Some("Downloading"));
 }
 
 #[test]
@@ -182,7 +303,14 @@ fn a_no_is_acknowledged_a_cancel_is_not_and_a_job_cut_short_is_a_failure() {
     );
     let called_off = view(&job(&json!({})), JobState::Cancelled, "").unwrap();
     assert_eq!(result(&called_off), None);
-    let cut_short = result(&view(&job(&json!({})), JobState::Interrupted, "").unwrap()).unwrap();
-    assert!(cut_short.is_alert);
+    let cut_short = view(&job(&json!({})), JobState::Interrupted, "").unwrap();
+    let told = result(&cut_short).unwrap();
+    assert_eq!(
+        (told.words.as_str(), told.is_alert),
+        ("It was cut short before it was done. Try it again.", true)
+    );
+    let without_room = result(&cut_short.for_want_of_room()).unwrap();
+    assert_eq!(without_room.title, "First wasn't removed");
+    assert_eq!(without_room.words, "The disk is full. Free some space, then try again.");
     assert_eq!(view(&job(&json!({"seen": true})), JobState::Interrupted, ""), None);
 }

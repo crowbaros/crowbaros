@@ -535,7 +535,9 @@ Draw an app's own icon at 36px in a list and 28px in the result of an update. Se
 
 Mark a web app with **Web app**, small and muted, beside its name in a list. Where a line would name a version and a maker, **Web app** stands in their place. Show no version, size or offer of the Trash for one, since the browser holds all of it.
 
-Show progress where the button was: the step in words, the percentage, a 6px bar and **Cancel**. Repeat it in the sidebar, where it leads back to the app, and in short in a narrow window's bar. An update of everything stands there too on every page but Updates. Leave the bar out while nobody can say how far a step is. Keep the focus in that place from **Install** to **Open**.
+Show progress where the button was: the step in words, the percentage, a 6px bar and **Cancel**. Repeat it in the sidebar, where it leads back to the app, and in short in a narrow window's bar. An update of everything stands there too on every page but Updates. Leave the bar out while nobody can say how far a step is. Keep the focus in that place from **Install** to **Open**. When a control goes and nothing takes its place, move the focus to the page's name.
+
+Say a failure on the app's page in a panel under the head: what happened and what to do, with what the programs printed folded under **Details**. On every other page one strip says it, with **Details** and **Dismiss** at its end.
 
 Ask before a removal in a bordered panel on the app's page, never in a dialog. **Cancel** has the focus. Say what goes, what stays and how much room each folder takes, and leave the offer to move them to the Trash unticked. For a web app, say that the browser keeps the site's data and sign-in.
 

@@ -14,7 +14,11 @@ pub(super) fn body(view: &View<'_>, only: Option<Group>, w: &mut Window, cx: &mu
         (label.to_owned(), group == only, Act::Go(Route::Discover(group)))
     });
     let tabs = super::tabs::tabs(view, "Groups", choices.collect(), w, cx);
-    let mut body = page().child(stack(12.).children(pen.page_title(view.layout, "Discover")).child(tabs));
+    let mut body = page().child(
+        stack(12.)
+            .children(pen.page_title(view.layout, "Discover", w, cx))
+            .child(tabs),
+    );
     let groups = groups(view.shelf, only);
     if groups.is_empty() {
         return body.child(muted("no-apps", Role::Label, EMPTY, pen.p));

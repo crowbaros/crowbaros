@@ -47,6 +47,7 @@ fn is_over(job: JobView, how: How) -> JobView {
         how,
         why: (how == How::Failed).then(|| "No.".into()),
         notes: Vec::new(),
+        printed: None,
     };
     JobView {
         ended: Some(ended),

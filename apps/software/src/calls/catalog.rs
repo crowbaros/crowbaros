@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 
 use super::{Said, in_words};
+use crate::model::failure::said;
 use crate::model::item::{AppItem, From, IconRef, ItemId, Mine, Picture, State, Symbol};
-use crate::model::job::said;
 use crate::model::shelf::{InstalledApp, Reading};
 use crowbar_actions::apps::personal_application_dir;
 use crowbar_actions::vendor_apps::catalog::CatalogApp;

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::{app, details, package, shelf};
+use super::{app, details, package, shelf, told};
 use crate::model::act::{Act, Route};
 use crate::model::item::ItemId;
 use crate::model::job::Underway;
@@ -9,6 +9,7 @@ use crate::model::remove::question;
 use crate::model::shelf::{Loaded, Reading, Shelf};
 use crate::model::system::Why;
 use crate::sample;
+use crowbar_actions::vendor_apps::VendorAppDetails;
 use proptest::prelude::*;
 
 fn offers_removal(shelf: &Shelf, id: &ItemId) -> bool {
@@ -90,7 +91,14 @@ fn several_folders_have_a_size_each_and_none_is_known_until_it_is_measured() {
     assert_eq!(blocked(false), None);
     let still = "What would go to the Trash is still being measured.";
     assert_eq!(blocked(true).as_deref(), Some(still));
-    assert_eq!(question(&item, &details(&id), true, &shelf).blocked, None);
+    let blocked = |details: &Loaded<Details>, trash| question(&item, details, trash, &shelf).blocked;
+    assert_eq!(blocked(&details(&id), false), None);
+    let runs = blocked(&details(&id), true);
+    assert_eq!(runs.as_deref(), Some("Close Google Chrome first."));
+    let closed = |app: &mut VendorAppDetails| app.trash_waits_for.clear();
+    assert_eq!(blocked(&told(&id, closed), true), None);
+    let kept = |app: &mut VendorAppDetails| app.trash_error = Some("The Trash cannot be used.".into());
+    assert_eq!(blocked(&told(&id, kept), true), None);
     let measuring = question(&item, &Loaded::Loading, false, &shelf).offer.unwrap();
     assert_eq!((measuring.words.as_str(), measuring.folders), ("Measuring…", vec![]));
     let Loaded::Ready(Details::App(mut two)) = details(&id) else {

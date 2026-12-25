@@ -260,7 +260,7 @@ fn a_link_never_leaves_the_keyboard_on_the_action_of_another_app(cx: &mut TestAp
     });
     page.win.run_until_parked();
     page.tree().assert_visible(Role::Button, "Install Spotify");
-    assert_eq!(page.focused(), "");
+    assert_eq!(page.focused(), "Spotify");
 }
 
 #[gpui::test]

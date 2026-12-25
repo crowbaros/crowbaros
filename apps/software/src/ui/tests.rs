@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 
+mod focus;
 mod keyboard;
 mod navigation;
 mod pages;
@@ -139,6 +140,27 @@ fn a_launcher_entry_opens_the_question_of_what_owns_it(cx: &mut TestAppContext) 
     });
     page.win.run_until_parked();
     assert_window_tree(page.win).assert_visible(Role::Heading, "Remove Signal?");
+}
+
+#[gpui::test]
+fn a_launcher_entry_whose_owner_cannot_be_looked_up_can_be_asked_about_again(cx: &mut TestAppContext) {
+    use crowbaros_software::model::links::OWNER_IS_UNKNOWN;
+    let mut page = shown(Opening::At(Route::Discover(None)), cx);
+    let entry = "signal-desktop.desktop";
+    page.machine.cannot_look_up(entry, OWNER_IS_UNKNOWN);
+    page.app.update_in(page.win, |app, w, cx| {
+        app.open(Opening::RemoveOwnerOf(entry.into()), w, cx);
+    });
+    page.win.run_until_parked();
+    let tree = page.tree();
+    tree.assert_visible(Role::Heading, "Installed");
+    tree.assert_visible(Role::Alert, OWNER_IS_UNKNOWN);
+    assert!(tree.find(Role::Alert, LEADS_NOWHERE).is_none());
+    page.click(Role::Button, "Try again");
+    page.tree().assert_visible(Role::Alert, OWNER_IS_UNKNOWN);
+    page.machine.owns(entry, ItemId::App("signal".into()));
+    page.click(Role::Button, "Try again");
+    page.tree().assert_visible(Role::Heading, "Remove Signal?");
 }
 
 #[gpui::test]

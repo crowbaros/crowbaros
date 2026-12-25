@@ -11,14 +11,18 @@ use crowbar_actions::vendor_apps::recipe::Group;
 use crowbar_ui::crowbar_theme::{builtin_themes, typography::TextSize};
 use crowbar_ui::{UiPalette, sync_component_theme};
 use crowbaros_software::model::act::{Listed, Route};
+use crowbaros_software::model::failure;
 use crowbaros_software::model::item::{ItemId, Mine, State};
 use crowbaros_software::model::job::{Doing, Ended, How, JobView, Underway};
 use crowbaros_software::model::links::Opening;
+use crowbaros_software::model::page::Details;
 use crowbaros_software::model::shelf::{Loaded, Part, Reading};
 use crowbaros_software::sample::{self, scripted::Scripted, updates};
 use gpui::{AppContext, Context, Window};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+
+const DISK_IS_FULL: &str = "ERROR: Transaction aborted due to insufficient disk space (need 214KB, got 96KB free).";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Picture {
@@ -28,7 +32,7 @@ pub(crate) struct Picture {
     pub(crate) icons: PathBuf,
 }
 
-pub(crate) const SCENES: [&str; 28] = [
+pub(crate) const SCENES: [&str; 29] = [
     "discover",
     "search",
     "no-match",
@@ -45,6 +49,7 @@ pub(crate) const SCENES: [&str; 28] = [
     "system-packages",
     "offline",
     "install-failed",
+    "failure-details",
     "removing",
     "nothing-installed",
     "void-away",
@@ -157,7 +162,7 @@ fn machine(scene: &str, icons: &Path) -> Scripted {
             let warnings = Vec::new();
             machine.set(Part::Catalog, Reading::Catalog { apps, warnings });
         }
-        "install-failed" | "removing" => machine.set(
+        "install-failed" | "failure-details" | "removing" => machine.set(
             Part::Job,
             Reading::Job {
                 app: Some(job(scene)),
@@ -181,6 +186,20 @@ fn machine(scene: &str, icons: &Path) -> Scripted {
             Part::Void,
             Reading::Void(Loaded::Failed("Void's packages can't be searched right now.".into())),
         ),
+        "package" => {
+            let id = ItemId::Package("mesa".into());
+            let before = "26.2.8_1";
+            let mut there = sample::packages();
+            for row in there.rows.iter_mut().filter(|row| row.name == id.name()) {
+                row.version = before.into();
+            }
+            machine.set(Part::Packages, Reading::Packages(Loaded::Ready(there)));
+            if let Some(Details::Package(mut mesa)) = sample::details(&id) {
+                mesa.package.version = before.into();
+                mesa.package.installed_version = Some(before.into());
+                machine.say(id, Ok(Details::Package(mesa)));
+            }
+        }
         "offline" => machine.set(Part::Network, Reading::Network { online: false }),
         "packages-away" => machine.set(
             Part::Packages,
@@ -216,8 +235,9 @@ fn job(scene: &str) -> JobView {
     JobView {
         ended: Some(Ended {
             how: How::Failed,
-            why: Some("The download did not match the checksum Spotify publishes, so it was not installed.".into()),
+            why: Some(failure::why(DISK_IS_FULL, "")),
             notes: Vec::new(),
+            printed: Some(format!("Running 1 root act behind one Fulcrum ask...\n{DISK_IS_FULL}")),
         }),
         ..sample::installing()
     }
@@ -226,7 +246,7 @@ fn job(scene: &str) -> JobView {
 fn route(scene: &str) -> Route {
     let app = |name| ItemId::App(String::from(name));
     match scene {
-        "app-page" | "installing" | "install-failed" => Route::Item(app("spotify")),
+        "app-page" | "installing" | "install-failed" | "failure-details" => Route::Item(app("spotify")),
         "own-recipe" => Route::Item(app("localsend")),
         "discover-chat" => Route::Discover(Some(Group::Chat)),
         "web-app" => Route::Item(app("discord")),
@@ -254,6 +274,7 @@ pub(crate) fn window(picture: &Picture, w: &mut Window, cx: &mut Context<Softwar
         w,
         cx,
     );
+    software.opened.are_details_open = scene == "failure-details";
     let palette = picture.palette();
     sync_component_theme(palette, cx);
     software.pen.p = palette;

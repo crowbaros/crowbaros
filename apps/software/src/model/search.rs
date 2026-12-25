@@ -18,7 +18,7 @@ const PARTS_OF_OTHERS: [&str; 4] = ["-devel", "-dbg", "-32bit", "-doc"];
 pub struct Results<'a> {
     /// The catalog's apps, the person's own and the installed ones.
     pub apps: Vec<&'a AppItem>,
-    /// The other packages of Void's, as many as are shown.
+    /// The other packages, Void's and the installed ones, as many as are shown.
     pub packages: Vec<PackageHit<'a>>,
     /// How many more packages there are.
     pub more: usize,
@@ -50,7 +50,7 @@ pub fn search<'a>(shelf: &'a Shelf, query: &str, shown: usize) -> Results<'a> {
     }
     let mut by_package: HashMap<&ItemId, Rank> = HashMap::new();
     let mut packages: Vec<Placed<'_>> = Vec::new();
-    for row in shelf.void.ready().into_iter().flatten() {
+    for row in shelf.all_packages() {
         let Some(rank) = query.rank(row.lowered(), &[]) else {
             continue;
         };

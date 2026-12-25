@@ -2,7 +2,9 @@
 
 use super::layout::Layout;
 use super::logo::logo;
-use super::parts::{beside_a_line, heading, held, link, marked, muted, numbers, progress, small, small_button, stack};
+use super::parts::{
+    beside_a_line, heading, held, is_marked, link, marked, muted, numbers, progress, small, small_button, stack,
+};
 use crowbar_ui::{ButtonVariant, FocusPool, UiPalette, action_button, bind_activate};
 use crowbaros_software::model::act::{Act, Route};
 use crowbaros_software::model::item::{AppItem, IconRef, ItemId};
@@ -20,6 +22,7 @@ use std::rc::Rc;
 pub(super) type Tell = Rc<dyn Fn(Act, &mut Window, &mut App)>;
 
 pub(super) const MAIN: &str = "main-action";
+pub(super) const TITLE: &str = "page-title";
 const BEFORE_THE_NAME: f32 = 1000.;
 
 #[derive(Clone)]
@@ -46,6 +49,7 @@ pub(super) struct Opened {
     pub(super) shown: usize,
     pub(super) is_trash_ticked: bool,
     pub(super) is_recipe_open: bool,
+    pub(super) are_details_open: bool,
     pub(super) are_pages_open: bool,
 }
 
@@ -167,8 +171,32 @@ impl Pen {
         bind_activate(link, true, self.does(act))
     }
 
-    pub(super) fn page_title(&self, layout: Layout, words: impl Into<SharedString>) -> Option<Stateful<Div>> {
-        (layout == Layout::Sidebar).then(|| heading("page-title", words, self.p))
+    pub(super) fn ask(&self, id: &str, button: Button, w: &Window, cx: &mut App) -> Stateful<Div> {
+        let enabled = button.blocked.is_none();
+        let id = SharedString::from(id.to_owned());
+        let focus = self.focus(&id, cx).tab_stop(enabled);
+        let ask = link(id, &focus, button.label, button.name, self.p, w)
+            .aria_disabled(!enabled)
+            .when_some(button.blocked, |ask, why| ask.aria_description(why).opacity(0.5));
+        bind_activate(ask, enabled, self.does(button.act))
+    }
+
+    pub(super) fn title(&self, words: impl Into<SharedString>, w: &Window, cx: &mut App) -> Stateful<Div> {
+        let focus = self.focus(TITLE, cx).tab_stop(false);
+        let title = heading(TITLE, words, self.p).track_focus(&focus);
+        marked(title, &focus, self.p, w).when(is_marked(&focus, w), |title| {
+            title.self_start().max_w_full().rounded(px(4.))
+        })
+    }
+
+    pub(super) fn page_title(
+        &self,
+        layout: Layout,
+        words: impl Into<SharedString>,
+        w: &Window,
+        cx: &mut App,
+    ) -> Option<Stateful<Div>> {
+        (layout == Layout::Sidebar).then(|| self.title(words, w, cx))
     }
 
     pub(super) fn named(&self, row: Named, layout: Layout, w: &Window, cx: &mut App) -> Stateful<Div> {

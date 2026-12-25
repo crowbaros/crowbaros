@@ -30,6 +30,7 @@ fn failed(why: &str) -> JobView {
             how: How::Failed,
             why: Some(why.into()),
             notes: Vec::new(),
+            printed: None,
         }),
         ..sample::installing()
     }
@@ -78,6 +79,56 @@ fn nothing_is_offered_for_install_until_it_is_known_what_is_there(cx: &mut TestA
     no_install(&mut page, "git");
     go(&mut page, Route::Item(ItemId::Package("notion".into())));
     page.tree().assert_visible(Role::Button, "Install notion");
+}
+
+#[gpui::test]
+fn what_an_install_brings_is_looked_up_once_it_is_known_that_it_is_not_there(cx: &mut TestAppContext) {
+    let mut page = shown(Opening::At(Route::Discover(None)), cx);
+    let id = ItemId::Package("notion".into());
+    page.reads(Part::Void, Reading::Void(Loaded::Loading));
+    page.machine.say(id.clone(), Err("There is no such package.".into()));
+    go(&mut page, Route::Item(id.clone()));
+    page.machine.asked();
+    page.machine
+        .say(id.clone(), sample::details(&id).ok_or_else(String::new));
+    page.reads(Part::Void, Reading::Void(Loaded::Ready(sample::void())));
+    let show = |release| Asked::Show {
+        id: id.clone(),
+        release,
+    };
+    assert_eq!(page.machine.asked(), [show(false), show(true)]);
+    let tree = page.tree();
+    tree.assert_visible(Role::Group, "Download: 4.0 MB");
+    assert!(tree.find(Role::Alert, "There is no such package.").is_none());
+}
+
+#[gpui::test]
+fn an_app_whose_recipe_comes_later_no_longer_says_that_there_is_none(cx: &mut TestAppContext) {
+    let mut page = shown(Opening::At(Route::Discover(None)), cx);
+    let id = own_recipe().id;
+    let why = "There is no such app.";
+    page.machine.say(id.clone(), Err(why.into()));
+    go(&mut page, Route::Item(id.clone()));
+    page.machine
+        .say(id.clone(), sample::details(&id).ok_or_else(String::new));
+    page.reads(Part::Catalog, catalog_and(Some(own_recipe())));
+    let tree = page.tree();
+    tree.assert_visible(Role::Heading, "LocalSend");
+    assert!(tree.find(Role::Alert, why).is_none());
+}
+
+#[gpui::test]
+fn the_question_names_an_own_recipe_apart_from_a_shipped_one(cx: &mut TestAppContext) {
+    let mut page = shown(Opening::At(Route::Discover(None)), cx);
+    let there = crowbaros_software::model::item::AppItem {
+        state: State::Installed,
+        ..own_recipe()
+    };
+    page.reads(Part::Catalog, catalog_and(Some(there)));
+    go(&mut page, Route::Remove(app("localsend")));
+    let tree = page.tree();
+    tree.assert_visible(Role::Heading, "Remove LocalSend (localsend)?");
+    tree.assert_visible(Role::Button, "Remove LocalSend (localsend)");
 }
 
 #[gpui::test]
@@ -134,6 +185,7 @@ fn what_is_gone_leads_back_and_the_result_of_its_removal_is_still_said(cx: &mut 
             how: How::Done,
             why: None,
             notes: vec![note.into()],
+            printed: None,
         }),
         ..sample::installing()
     }));

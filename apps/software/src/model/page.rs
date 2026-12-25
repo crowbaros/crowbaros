@@ -61,6 +61,8 @@ pub struct Panel {
     /// Whether something failed, or another app needs the person's attention.
     pub is_alert: bool,
     pub button: Option<Button>,
+    /// What **Details** holds: what the job printed.
+    pub printed: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -331,6 +333,7 @@ pub fn result(job: &JobView, shelf: &Shelf) -> Option<Panel> {
         words: words.join(" "),
         is_alert: ended.how != How::CalledOff,
         button: None,
+        printed: ended.printed.clone(),
     })
 }
 
@@ -355,6 +358,7 @@ fn no_recipe(item: &AppItem, details: Option<&Details>) -> Option<Panel> {
         words: refused.map_or_else(|| still.into(), |why| format!("{why} {still}")),
         is_alert: false,
         button: None,
+        printed: None,
     })
 }
 
@@ -380,6 +384,7 @@ fn own_recipe(item: &AppItem) -> Option<Panel> {
         ),
         is_alert: false,
         button: None,
+        printed: None,
     })
 }
 
@@ -393,6 +398,7 @@ fn waiting_update(item: &AppItem) -> Option<Panel> {
             name: "See updates".into(),
             ..button("See updates", "", Act::Go(Route::Updates), Look::Plain, None)
         }),
+        printed: None,
     })
 }
 

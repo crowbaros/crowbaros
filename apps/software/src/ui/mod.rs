@@ -30,7 +30,7 @@ use crowbaros_software::model::installed::apps as installed_apps;
 use crowbaros_software::model::item::{ItemId, State};
 use crowbaros_software::model::job::How;
 use crowbaros_software::model::links::{LEADS_NOWHERE, Opening, opening};
-use crowbaros_software::model::page::{busy, in_the_trash};
+use crowbaros_software::model::page::{Details, busy, in_the_trash};
 use crowbaros_software::model::request;
 use crowbaros_software::model::search::PACKAGES_AT_ONCE;
 use crowbaros_software::model::shelf::{Loaded, Part, Reading, Shelf};
@@ -44,8 +44,9 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 use updates::{Updates, UpdatesEvent};
-use view::{MAIN, Opened, Pen, View};
+use view::{MAIN, Opened, Pen, TITLE, View};
 
 actions!(
     software,
@@ -64,6 +65,7 @@ actions!(
 );
 
 const KEYS: &str = "Software";
+const LOOK_EVERY: Duration = Duration::from_secs(2);
 
 pub(crate) struct Software {
     machine: Arc<dyn Machine>,
@@ -86,14 +88,16 @@ pub(crate) struct Software {
     hands_over: Option<HandOver>,
     held: RefCell<Option<(usize, String)>>,
     are_strips_in_the_page: bool,
+    layout: Layout,
     root: FocusHandle,
     window_controls: WindowControlFocus,
     _watching: Watching,
-    _subscriptions: [Subscription; 4],
+    _subscriptions: [Subscription; 5],
 }
 
 pub(super) enum Notice {
     Problem(String),
+    CanTryAgain(String, Act),
     Done(String),
 }
 
@@ -110,8 +114,9 @@ struct HandOver {
 }
 
 enum After {
-    Leaving(String),
+    Removal(ItemId),
     Install(ItemId),
+    Discard,
 }
 
 struct Left {
@@ -176,12 +181,16 @@ impl Software {
             }),
             cx.observe(&updates, |_, _, cx| cx.notify()),
             cx.on_focus_lost(w, |this, w, cx| {
-                let next = this.hand_over().map(|id| this.pen.focus(&id, cx));
-                let next = match next {
-                    None if this.route == Route::Updates => this.updates.update(cx, Updates::resting_place),
-                    next => next.unwrap_or_else(|| this.root.clone()),
+                let next = match this.hand_over() {
+                    Some(id) => this.pen.focus(&id, cx),
+                    None => this.resting_place(cx),
                 };
                 w.defer(cx, move |w, cx| w.focus(&next, cx));
+            }),
+            cx.observe_window_activation(w, |this, w, cx| {
+                if w.is_window_active() && this.waits_for_it_to_close() {
+                    this.read_details(cx);
+                }
             }),
         ];
         cx.on_release(|this, cx| {
@@ -200,6 +209,7 @@ impl Software {
                 shown: PACKAGES_AT_ONCE,
                 is_trash_ticked: false,
                 is_recipe_open: false,
+                are_details_open: false,
                 are_pages_open: false,
             },
             notice: None,
@@ -222,6 +232,7 @@ impl Software {
             hands_over: None,
             held: RefCell::default(),
             are_strips_in_the_page: false,
+            layout: Layout::Sidebar,
             root: cx.focus_handle(),
             window_controls: WindowControlFocus::new(cx),
             _watching: Self::watch(&machine, w, cx),
@@ -284,7 +295,10 @@ impl Software {
         }
         let (was_shown, was_online) = (self.item_shown(), self.shelf.online);
         let mut again = self.shelf.take(reading);
-        let has_changed = was_shown.is_some() && was_shown != self.item_shown();
+        let has_changed = was_shown != self.item_shown();
+        if was_shown.is_none() && has_changed && matches!(self.route, Route::Remove(_)) && self.is_at_rest(w, cx) {
+            w.focus(&self.pen.focus(remove::CANCEL, cx), cx);
+        }
         let is_back_online = self.shelf.online && !was_online;
         if is_back_online && matches!(self.shelf.void, Loaded::Failed(_)) {
             again.push(Part::Void);
@@ -363,8 +377,21 @@ impl Software {
                     return;
                 }
             }
+            cx.background_executor().timer(LOOK_EVERY).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.visit == visit && this.waits_for_it_to_close() {
+                    this.read_details(cx);
+                }
+            });
         })
         .detach();
+    }
+
+    fn waits_for_it_to_close(&self) -> bool {
+        let details = self.opened.details.ready().and_then(Details::of_an_app);
+        matches!(self.route, Route::Remove(_))
+            && self.opened.is_trash_ticked
+            && details.is_some_and(|app| !app.trash_waits_for.is_empty())
     }
 
     pub(crate) fn navigate(&mut self, request: ControlRequest, w: &mut Window, cx: &mut Context<Self>) -> ControlReply {
@@ -398,19 +425,25 @@ impl Software {
                 self.say(Notice::Problem(LEADS_NOWHERE.into()), cx);
             }
             Opening::RemoveOwnerOf(entry) => {
-                let machine = self.machine.clone();
+                let (machine, asked) = (self.machine.clone(), entry.clone());
                 cx.spawn_in(w, async move |this, cx| {
                     let owner = cx
                         .background_executor()
-                        .spawn(async move { machine.owner_of(&entry) })
+                        .spawn(async move { machine.owner_of(&asked) })
                         .await;
                     let _ = this.update_in(cx, |this, w, cx| {
                         let is_new = this.back.is_empty() && this.route == Route::Discover(None);
-                        if let Ok(Some(id)) = owner {
-                            this.go(Route::Remove(id), w, cx);
-                        } else {
+                        let problem = match owner {
+                            Ok(Some(id)) => {
+                                this.go(Route::Remove(id), w, cx);
+                                None
+                            }
+                            Ok(None) => Some(Notice::Problem(LEADS_NOWHERE.into())),
+                            Err(why) => Some(Notice::CanTryAgain(why, Act::RemoveOwnerOf(entry))),
+                        };
+                        if let Some(problem) = problem {
                             this.go(Route::Installed, w, cx);
-                            this.say(Notice::Problem(LEADS_NOWHERE.into()), cx);
+                            this.say(problem, cx);
                         }
                         if is_new {
                             this.back.clear();
@@ -437,6 +470,7 @@ impl Software {
         if turns_a_tab {
             self.route = route;
             self.notice = None;
+            self.held.take();
             self.scroll.set_offset(Point::default());
             cx.notify();
             return;
@@ -446,7 +480,7 @@ impl Software {
             route: self.route.clone(),
             query: searched.unwrap_or_default(),
             offset: self.scroll.offset(),
-            focus: w.focused(cx),
+            focus: w.focused(cx).filter(|focus| *focus != self.root),
         };
         let query = if route == Route::Search {
             self.opened.query.clone()
@@ -457,11 +491,12 @@ impl Software {
         if !matches!(left.route, Route::Remove(_)) {
             self.back.push(left);
         }
-        if matches!(self.route, Route::Item(_)) || (!w.last_input_was_keyboard() && self.route != Route::Search) {
-            w.focus(&self.root, cx);
-        }
-        if matches!(self.route, Route::Remove(_)) {
+        if matches!(self.route, Route::Remove(_)) && self.item_shown().is_some() {
             w.focus(&self.pen.focus(remove::CANCEL, cx), cx);
+        } else if !w.last_input_was_keyboard() && self.route != Route::Search {
+            w.focus(&self.root, cx);
+        } else if matches!(self.route, Route::Item(_) | Route::Remove(_)) {
+            w.focus(&self.resting_place(cx), cx);
         }
     }
 
@@ -474,11 +509,13 @@ impl Software {
         self.route = route;
         self.notice = None;
         self.hands_over = None;
+        self.held.take();
         self.opened.query.clone_from(&query);
         self.opened.shown = PACKAGES_AT_ONCE;
         self.opened.details = Loaded::Loading;
         self.opened.is_trash_ticked = false;
         self.opened.is_recipe_open = false;
+        self.opened.are_details_open = false;
         self.scroll.set_offset(Point::default());
         self.tabs.set_offset(Point::default());
         if self.search.read(cx).value().as_str() != query {
@@ -556,7 +593,12 @@ impl Software {
         let query = left.as_ref().map_or_default(|left| left.query.clone());
         self.show(to, query, w, cx);
         self.scroll.set_offset(left.as_ref().map_or_default(|left| left.offset));
-        let focus = left.and_then(|left| left.focus).unwrap_or_else(|| self.root.clone());
+        let focus = left.and_then(|left| left.focus);
+        let focus = match focus {
+            Some(focus) => focus,
+            None if w.last_input_was_keyboard() => self.resting_place(cx),
+            None => self.root.clone(),
+        };
         w.focus(&focus, cx);
     }
 
@@ -603,6 +645,17 @@ impl Software {
         cx.notify();
     }
 
+    fn toggle_details(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let of_it = self.shelf.job.as_ref().map(|job| Route::Item(job.item.clone()));
+        let Some(page) = of_it.filter(|page| *page != self.route) else {
+            self.opened.are_details_open = !self.opened.are_details_open;
+            return;
+        };
+        self.go(page, w, cx);
+        self.opened.are_details_open = true;
+        w.focus(&self.pen.focus(item_page::DETAILS, cx), cx);
+    }
+
     fn close_pages(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.opened.are_pages_open {
             self.opened.are_pages_open = false;
@@ -614,9 +667,15 @@ impl Software {
     fn hand_over(&mut self) -> Option<String> {
         let seen = &self.seen;
         let id = match self.hands_over.take_if(|hand_over| hand_over.from == *seen)?.to {
-            After::Leaving(stop) => return Some(stop),
+            After::Discard => return Some(item_page::BACK.into()),
+            After::Removal(next) => {
+                return self.rows().contains(&next).then(|| format!("page-{}", next.key()));
+            }
             After::Install(id) => id,
         };
+        if self.shelf.is_gone(&id) {
+            return None;
+        }
         let opens = self.shelf.apps().any(|app| app.id == id && app.opens.is_some());
         let stop = if opens && !matches!(self.route, Route::System(_)) {
             "act"
@@ -626,21 +685,43 @@ impl Software {
         Some(format!("{stop}-{}", id.key()))
     }
 
-    fn after_a_removal(&self, id: &ItemId) -> Option<String> {
-        let rows: Vec<ItemId> = match &self.route {
+    fn resting_place(&self, cx: &mut Context<Self>) -> FocusHandle {
+        let id = match &self.route {
+            _ if self.opened.are_pages_open => frame::BAR,
+            Route::Updates => return self.updates.update(cx, Updates::resting_place),
+            Route::Item(id) | Route::Remove(id) if self.shelf.item(id).is_none() && !self.shelf.is_gone(id) => {
+                item_page::BACK
+            }
+            Route::Installed if installed::is_empty(&self.shelf) => installed::BROWSE,
+            Route::Discover(_) | Route::Installed | Route::System(_) if self.layout == Layout::Compact => frame::BAR,
+            _ => TITLE,
+        };
+        self.pen.focus(id, cx)
+    }
+
+    fn is_at_rest(&self, w: &Window, cx: &mut Context<Self>) -> bool {
+        let places = [TITLE, item_page::BACK].map(|id| self.pen.focus(id, cx).is_focused(w));
+        self.root.is_focused(w) || w.focused(cx).is_none() || places.contains(&true)
+    }
+
+    fn rows(&self) -> Vec<ItemId> {
+        match &self.route {
             Route::Installed => {
                 let apps = installed_apps(&self.shelf);
                 apps.into_iter().map(|app| app.id.clone()).collect()
             }
             Route::System(Listed::Installed) => {
-                let packages = self.shelf.packages.ready()?;
-                packages.iter().map(|row| ItemId::Package(row.name.clone())).collect()
+                let packages = self.shelf.packages.ready().into_iter().flatten();
+                packages.map(|row| ItemId::Package(row.name.clone())).collect()
             }
-            _ => return None,
-        };
+            _ => Vec::new(),
+        }
+    }
+
+    fn after_a_removal(&self, id: &ItemId) -> Option<ItemId> {
+        let rows = self.rows();
         let at = rows.iter().position(|row| row == id)?;
-        let next = rows.get(at + 1).or_else(|| rows.get(at.checked_sub(1)?))?;
-        Some(format!("page-{}", next.key()))
+        rows.get(at + 1).or_else(|| rows.get(at.checked_sub(1)?)).cloned()
     }
 
     fn act(&mut self, act: Act, w: &mut Window, cx: &mut Context<Self>) {
@@ -660,7 +741,7 @@ impl Software {
             let mut hands_over = None;
             if let Act::Remove { id, .. } = &act {
                 self.go_back(w, cx);
-                hands_over = self.after_a_removal(id).map(After::Leaving);
+                hands_over = self.after_a_removal(id).map(After::Removal);
                 match &self.route {
                     Route::Installed => w.focus(&self.pen.focus(&format!("act-{}", id.key()), cx), cx),
                     Route::Item(shown) if shown == id => w.focus(&self.pen.focus(MAIN, cx), cx),
@@ -700,7 +781,7 @@ impl Software {
             Act::Discard(app) => {
                 self.hands_over = Some(HandOver {
                     from: w.focused(cx),
-                    to: After::Leaving(item_page::BACK.into()),
+                    to: After::Discard,
                     job: None,
                 });
                 let done = Notice::Done(in_the_trash(&app));
@@ -723,9 +804,22 @@ impl Software {
                 }
             }
             Act::Fold(Fold::Pages) => self.toggle_pages(w, cx),
-            Act::TickTrash(tick) => self.opened.is_trash_ticked = tick,
+            Act::TickTrash(tick) => {
+                self.opened.is_trash_ticked = tick;
+                if tick {
+                    self.read_details(cx);
+                }
+            }
             Act::Fold(Fold::Recipe) => self.opened.is_recipe_open = !self.opened.is_recipe_open,
-            Act::Retry(part) => self.read(part, w, cx),
+            Act::Fold(Fold::Details) => self.toggle_details(w, cx),
+            Act::Retry(part) => {
+                self.shelf.try_again(part);
+                self.read(part, w, cx);
+            }
+            Act::RemoveOwnerOf(entry) => {
+                self.notice = None;
+                self.open(Opening::RemoveOwnerOf(entry), w, cx);
+            }
             Act::ShowMore => self.opened.shown += PACKAGES_AT_ONCE,
             Act::Install(_) | Act::Update(_) | Act::Remove { .. } => self.begins = None,
         }
@@ -757,8 +851,9 @@ impl Software {
         .detach();
     }
 
-    fn say(&mut self, notice: Notice, cx: &App) {
+    fn say(&mut self, notice: Notice, cx: &mut Context<Self>) {
         self.notice = Some(notice);
+        cx.notify();
         if self.are_strips_in_the_page {
             self.scroll_shown(cx).set_offset(Point::default());
         }
@@ -824,7 +919,8 @@ impl Software {
 
     fn scroll_with(&self, event: &KeyDownEvent, w: &mut Window, cx: &mut App) {
         let scroll = self.scroll_shown(cx);
-        let has_moved = if self.root.is_focused(w) {
+        let is_reading = self.root.is_focused(w) || self.pen.focus(TITLE, cx).is_focused(w);
+        let has_moved = if is_reading {
             crowbar_ui::scroll::read(&scroll, event)
         } else {
             crowbar_ui::scroll::page(&scroll, event)
@@ -840,6 +936,7 @@ impl Render for Software {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p: UiPalette = self.pen.p;
         let layout = Layout::fit(p, w);
+        self.layout = layout;
         if layout == Layout::Sidebar {
             self.opened.are_pages_open = false;
         }

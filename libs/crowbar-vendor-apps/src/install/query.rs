@@ -213,14 +213,21 @@ pub(crate) fn show_app(
         .transpose();
     let removes_packages_error = going.as_ref().err().map(|e| e.message.clone());
     let removes_packages: Vec<String> = going.ok().flatten().unwrap_or_default().into_iter().collect();
-    let trash_error = record
+    let for_the_trash = record
         .as_ref()
-        .and_then(|record| keeps::for_the_trash(cx, name, record, &others_known).err())
-        .map(|e| e.message);
+        .map(|record| keeps::for_the_trash(cx, name, record, &others_known));
+    let (trash_waits_for, trash_error) = match for_the_trash {
+        Some(Ok(ready)) if ready.removal.before.is_empty() => (leftovers::using(&ready.folders), None),
+        Some(Err(e)) => (Vec::new(), Some(e.message)),
+        Some(Ok(_)) | None => (Vec::new(), None),
+    };
     let others = match &record {
         Some(_) => keeps::of_others(cx, name).unwrap_or_default(),
         None => keeps::OthersPaths::default(),
     };
+    let running = record
+        .as_ref()
+        .map_or_default(|record| running_now(cx, name, found.as_ref().and_then(|f| f.entry.download()), record));
     match (found, record) {
         (Some(f), record) => {
             let Entry { description, app, .. } = f.entry.clone();
@@ -245,7 +252,6 @@ pub(crate) fn show_app(
                 None => (None, None),
             };
             let missing_packages = recipe.map_or_default(|r| unmet_packages(r, out));
-            let running = record.as_ref().map_or_default(|record| running_now(cx, &f, record));
             Ok(VendorAppDetails {
                 name: name.to_string(),
                 title: app.name,
@@ -270,6 +276,7 @@ pub(crate) fn show_app(
                 removes_packages_error,
                 keeps: kept_by(cx, removal.as_ref(), record.is_some(), &others),
                 trash_error,
+                trash_waits_for,
                 work: removal.as_ref().map_or_default(|r| r.work.clone()),
                 holds: removal.and_then(|r| r.holds),
                 latest,
@@ -318,6 +325,7 @@ pub(crate) fn show_app(
                 removes_packages_error,
                 keeps: kept_by(cx, rec.removal.as_ref(), true, &others),
                 trash_error,
+                trash_waits_for,
                 work: rec.removal.as_ref().map_or_default(|r| r.work.clone()),
                 holds: rec.removal.as_ref().and_then(|r| r.holds.clone()),
                 latest: None,
@@ -325,7 +333,7 @@ pub(crate) fn show_app(
                 installed: true,
                 version,
                 version_error,
-                running: Vec::new(),
+                running,
                 installed_path,
                 links: rec.links,
                 creates: rec.creates,

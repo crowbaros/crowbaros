@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use super::layout::Layout;
-use super::parts::{group_title, heading, lines, muted, page, prose, stack};
+use super::parts::{group_title, lines, muted, page, prose, stack};
 use super::view::{Pen, View};
 use crowbaros_software::model::act::Act;
 use crowbaros_software::model::item::ItemId;
@@ -16,11 +16,11 @@ pub(super) fn body(view: &View<'_>, w: &mut Window, cx: &mut App) -> Div {
     let query = view.opened.query.trim();
     let found = search(view.shelf, query, view.opened.shown);
     if found.is_empty() && matches!(found.void, Loaded::Ready(())) {
-        let title = heading("page-title", format!("Nothing called “{query}”"), p);
+        let title = pen.title(format!("Nothing called “{query}”"), w, cx);
         let why = muted("page-line", Role::Status, NOT_FOUND, p);
         return page().child(stack(12.).pt(px(24.)).child(title).child(prose(p).child(why)));
     }
-    let mut body = page().child(heading("page-title", format!("“{query}”"), p));
+    let mut body = page().child(pen.title(format!("“{query}”"), w, cx));
     if !found.apps.is_empty() {
         let rows: Vec<_> = found
             .apps
@@ -33,26 +33,27 @@ pub(super) fn body(view: &View<'_>, w: &mut Window, cx: &mut App) -> Div {
                 .child(lines(p).children(rows)),
         );
     }
-    let packages = match pen.unread(&found.void, Part::Void, w, cx) {
-        Some(unread) => unread,
-        None if found.packages.is_empty() => return body,
-        None => {
-            let rows: Vec<_> = found.packages.iter().map(|hit| package(hit, view, w, cx)).collect();
-            let more = (found.more > 0).then(|| {
-                pen.button("more", &Pen::plain("Show more", Act::ShowMore), w, cx)
-                    .self_start()
-            });
-            stack(8.)
-                .child(pen.quiet("not-tested", Role::Label, NOT_TESTED))
-                .children(pen.unread(&view.shelf.packages, Part::Packages, w, cx))
-                .child(lines(p).children(rows))
-                .children(more)
-        }
-    };
+    let unread = pen.unread(&found.void, Part::Void, w, cx);
+    if found.packages.is_empty() && unread.is_none() {
+        return body;
+    }
+    let rows: Vec<_> = found.packages.iter().map(|hit| package(hit, view, w, cx)).collect();
+    let more = (found.more > 0).then(|| {
+        pen.button("more", &Pen::plain("Show more", Act::ShowMore), w, cx)
+            .self_start()
+    });
+    let packages = (!rows.is_empty()).then(|| {
+        stack(8.)
+            .child(pen.quiet("not-tested", Role::Label, NOT_TESTED))
+            .children(pen.unread(&view.shelf.packages, Part::Packages, w, cx))
+            .child(lines(p).children(rows))
+            .children(more)
+    });
     body.child(
         stack(8.)
             .child(group_title("packages", "Other Void packages", p))
-            .child(packages),
+            .children(unread)
+            .children(packages),
     )
 }
 

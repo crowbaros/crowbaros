@@ -5,6 +5,7 @@
 pub mod act;
 pub mod discover;
 mod facts;
+pub mod failure;
 pub mod installed;
 pub mod item;
 pub mod job;

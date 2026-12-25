@@ -13,6 +13,7 @@ use super::shelf::{Loaded, Part, Reading, Shelf, VoidRow};
 use super::{discover, installed};
 use crate::calls::Machine;
 use crate::sample::{self, app, scripted::Scripted};
+use crowbar_actions::vendor_apps::VendorAppDetails;
 use proptest::prelude::*;
 use std::path::Path;
 use std::sync::LazyLock;
@@ -31,6 +32,14 @@ fn shelf_of(machine: &Scripted) -> Shelf {
 
 fn details(id: &ItemId) -> Loaded<Details> {
     sample::details(id).ok_or_else(String::new).into()
+}
+
+fn told(id: &ItemId, change: impl FnOnce(&mut VendorAppDetails)) -> Loaded<Details> {
+    let Loaded::Ready(Details::App(mut told)) = details(id) else {
+        panic!("{id:?} is an app");
+    };
+    change(&mut told);
+    Loaded::Ready(Details::App(told))
 }
 
 fn labels(head: &Head) -> Vec<&str> {

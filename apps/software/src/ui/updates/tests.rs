@@ -512,7 +512,7 @@ fn a_result_puts_the_restart_first_then_what_failed_and_the_way_back(cx: &mut Te
     tree.assert_visible(Role::Button, "Try Ghostty (ghostty) again");
     tree.assert_visible(
         Role::Group,
-        "Not every system package was updated · Some are still at their old version. What XBPS said is under Details.",
+        "Not every system package was updated · Some are still at their old version. What the system said is under Details. Try again in a while.",
     );
     tree.assert_visible(
         Role::Group,
@@ -760,7 +760,7 @@ fn what_could_not_be_looked_up_is_no_app_and_is_tried_with_everything(cx: &mut T
         (
             FailedKind::UncheckedVoid,
             "/usr/bin/xbps-install (exit status: 2): ERROR: private-command-output",
-            "The system's packages were not checked · XBPS could not look for updates, so none was installed. What it said is under Details.",
+            "The system's packages were not checked · None was updated. What the system said is under Details. Try again in a while.",
             "Try the system again",
         ),
     ] {

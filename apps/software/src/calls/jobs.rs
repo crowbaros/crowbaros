@@ -4,7 +4,7 @@ use super::{Said, Tell, in_words};
 use crate::model::job::{self, Underway};
 use crate::model::shelf::{Part, Reading};
 use crowbar_actions::error::ActionError;
-use crowbar_actions::job::{AppResult, JobKind, JobRequest, JobWatcher, Jobs};
+use crowbar_actions::job::{AppResult, JobKind, JobRequest, JobState, JobWatcher, Jobs};
 use crowbar_actions::software::app_job;
 use crowbar_actions::software::updates::{ReadyUpdates, UpdateReport, UpdateResult};
 use crowbar_actions::watch::{FileWatcher, WatchHandle};
@@ -36,7 +36,9 @@ pub(super) fn read() -> Reading {
         } else {
             jobs.log(JobKind::App)
         };
-        job::view(&job, state, &log)
+        let shown = job::view(&job, state, &log)?;
+        let has_no_room = state == JobState::Interrupted && jobs.have_no_room();
+        Some(if has_no_room { shown.for_want_of_room() } else { shown })
     });
     let update = UpdateReport::read(&jobs)
         .ok()

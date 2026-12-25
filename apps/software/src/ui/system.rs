@@ -23,6 +23,7 @@ const BEYOND_THE_EDGE: usize = 24;
 const LEAST_SEEN: f32 = 1000.;
 const WHAT_IT_IS: f32 = 170.;
 const BETWEEN: f32 = 12.;
+const WRONG: &str = "what is wrong";
 
 pub(super) fn body(view: &View<'_>, listed: Listed, w: &mut Window, cx: &mut App) -> Div {
     let pen = view.pen;
@@ -45,7 +46,7 @@ pub(super) fn body(view: &View<'_>, listed: Listed, w: &mut Window, cx: &mut App
         ),
     ];
     let top = stack(12.)
-        .children(pen.page_title(view.layout, "System packages"))
+        .children(pen.page_title(view.layout, "System packages", w, cx))
         .child(muted("page-line", Role::Label, WHAT_THEY_ARE, p))
         .child(super::tabs::tabs(view, "Which packages", choices, w, cx));
     let list = match listed {
@@ -55,7 +56,7 @@ pub(super) fn body(view: &View<'_>, listed: Listed, w: &mut Window, cx: &mut App
                 count: rows.len(),
                 height: p.grow(35.),
                 name: &|at| &rows[at].name,
-                draw: &|at, w, cx| installed(&rows[at], view, w, cx),
+                draw: &|at, columns, w, cx| installed(&rows[at], columns, view, w, cx),
             };
             table(view, &rows, w, cx)
         }),
@@ -65,7 +66,7 @@ pub(super) fn body(view: &View<'_>, listed: Listed, w: &mut Window, cx: &mut App
                 count: rows.len(),
                 height: p.grow(47.),
                 name: &|at| &rows[at].name,
-                draw: &|at, w, cx| offered(&rows[at], view, w, cx),
+                draw: &|at, _, w, cx| offered(&rows[at], view, w, cx),
             };
             table(view, &rows, w, cx)
         }),
@@ -111,7 +112,7 @@ struct Rows<'a> {
     count: usize,
     height: Pixels,
     name: &'a dyn Fn(usize) -> &'a str,
-    draw: &'a dyn Fn(usize, &mut Window, &mut App) -> Cells,
+    draw: &'a dyn Fn(usize, Columns, &mut Window, &mut App) -> Cells,
 }
 
 fn beside(row: usize, count: usize) -> Range<usize> {
@@ -165,7 +166,7 @@ fn table(view: &View<'_>, rows: &Rows<'_>, w: &mut Window, cx: &mut App) -> Div 
     let mut children = Vec::new();
     let mut next = 0;
     for at in drawn {
-        let cells = (rows.draw)(at, w, cx);
+        let cells = (rows.draw)(at, columns, w, cx);
         let key = ItemId::Package(cells.name.clone()).key();
         names.push(view.pen.focus(&format!("page-{key}"), cx));
         if view.pen.is_in_row(&key, w, cx) {
@@ -247,6 +248,7 @@ fn row(cells: Cells, view: &View<'_>, height: Pixels, columns: Columns, w: &Wind
     let link = bind_activate(marked(link, &focus, p, w), true, pen.does(open));
     let what = div()
         .text_color(rgb(if cells.is_wrong { p.warning } else { p.muted }))
+        .when(cells.is_wrong, |what| what.debug_selector(|| WRONG.into()))
         .child(cells.line);
     let version = div().font(p.mono.font()).text_size(p.mono.px(11.)).child(cells.version);
     let drawn = div().h(height).border_b_1().border_color(rgb(rule(p)));
@@ -257,12 +259,12 @@ fn row(cells: Cells, view: &View<'_>, height: Pixels, columns: Columns, w: &Wind
         .aria_label(cells.spoken)
 }
 
-fn installed(row: &SystemRow, view: &View<'_>, w: &Window, cx: &mut App) -> Cells {
+fn installed(row: &SystemRow, columns: Columns, view: &View<'_>, w: &Window, cx: &mut App) -> Cells {
     let pen = view.pen;
     let why = row.why.words();
     let remove = remove_package_button(row, view.shelf).map(|ask| {
         let id = format!("remove-package-{}", row.name);
-        pen.link(&id, &ask.label, ask.name, ask.act, w, cx)
+        pen.ask(&id, ask, w, cx)
     });
     let state = row.unfinished.unwrap_or(why);
     Cells {
@@ -277,7 +279,13 @@ fn installed(row: &SystemRow, view: &View<'_>, w: &Window, cx: &mut App) -> Cell
             .flex()
             .items_center()
             .gap(px(6.))
-            .child(if view.layout == Layout::Sidebar { why } else { state })
+            .child(if columns == Columns::NameAndReason {
+                div()
+                    .when(row.unfinished.is_some(), |state| state.debug_selector(|| WRONG.into()))
+                    .child(state)
+            } else {
+                div().child(why)
+            })
             .children(remove)
             .into_any_element(),
     }

@@ -220,6 +220,12 @@ pub struct VendorAppDetails {
     /// whatever runs: it is not known what the app keeps or whether another
     /// app uses it too, or the Trash cannot be used.
     pub trash_error: Option<String>,
+    /// The processes that run from an installed app's folders or have a file
+    /// open there. Until they end, removing the app with what it keeps moved to
+    /// the Trash is refused. None is named for an app with a step of its own
+    /// before its removal, since that step may end them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub trash_waits_for: Vec<VendorAppProcess>,
     /// Where the person's own work can be, which is not the app's to delete.
     pub work: Vec<String>,
     /// What is in those paths.

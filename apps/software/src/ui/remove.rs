@@ -20,7 +20,7 @@ pub(super) fn body(view: &View<'_>, item: &AppItem, w: &mut Window, cx: &mut App
     let blocked = asked.blocked.clone();
     let remove = Button {
         label: "Remove".into(),
-        name: format!("Remove {}", item.name),
+        name: format!("Remove {}", item.label()),
         act: asked.act,
         look: Look::Primary,
         blocked: asked.blocked,

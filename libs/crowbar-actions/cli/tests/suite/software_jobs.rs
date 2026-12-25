@@ -1835,9 +1835,13 @@ fn the_trash_is_refused_with_nothing_removed_while_a_program_uses_the_app_s_fold
         .stdin(fs::File::open(home(&machine, ".config/tool/file")).unwrap())
         .spawn()
         .unwrap();
+    let show = || machine.json(&["vendor-apps", "show", "tool", "--json"]);
+    let waits_for = json!([{"pid": reader.id(), "command": "/usr/bin/tail -f /dev/null"}]);
+    assert_eq!(show()["trash_waits_for"], waits_for);
     let out = machine.run(&["vendor-apps", "remove", "tool", "--trash"]);
     reader.kill().unwrap();
     reader.wait().unwrap();
+    assert_eq!(show().get("trash_waits_for"), None);
     assert_eq!(out.status.code(), Some(3));
     let said = String::from_utf8_lossy(&out.stderr).into_owned();
     assert!(

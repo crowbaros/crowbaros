@@ -6,6 +6,8 @@ use crowbar_actions::software::links::SoftwareLink;
 
 pub const LEADS_NOWHERE: &str = "That link doesn't lead anywhere in Software.";
 
+pub const OWNER_IS_UNKNOWN: &str = "The app of that launcher entry can't be looked up right now.";
+
 /// Where a link opens the window.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Opening {

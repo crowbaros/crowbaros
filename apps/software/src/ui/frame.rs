@@ -2,7 +2,7 @@
 
 use super::Notice;
 use super::layout::Layout;
-use super::parts::{across, link, numbers, strip};
+use super::parts::{across, numbers, strip};
 use super::view::View;
 use crowbar_ui::compact::{PageTab, disclosure, page_after, page_tab};
 use crowbar_ui::{Icon, RADIUS_CONTROL, UiPalette, bind_activate};
@@ -243,10 +243,15 @@ pub(super) fn strips(
     }
     if let Some(notice) = notice {
         let (role, sign, words) = match notice {
-            Notice::Problem(words) => (Role::Alert, (Icon::Info, p.danger), words),
+            Notice::Problem(words) | Notice::CanTryAgain(words, _) => (Role::Alert, (Icon::Info, p.danger), words),
             Notice::Done(words) => (Role::Status, (Icon::Check, p.success), words),
         };
-        let strip = strip("notice", role, sign, words.to_owned(), None, view.layout, p);
+        let again = match notice {
+            Notice::CanTryAgain(_, act) => Some(("notice-again", "Try again", "Try again".to_owned(), act.clone())),
+            Notice::Problem(_) | Notice::Done(_) => None,
+        };
+        let again = again.map(|(id, words, name, act)| view.pen.link(id, words, name, act, w, cx));
+        let strip = strip("notice", role, sign, words.to_owned(), again, view.layout, p);
         strips.push(strip);
     }
     strips.extend(ended(view, route, w, cx));
@@ -261,23 +266,20 @@ fn ended(view: &View<'_>, route: &Route, w: &Window, cx: &mut App) -> Option<Any
         return None;
     }
     let panel = result(job, view.shelf).filter(|panel| panel.is_alert)?;
-    let focus = pen.focus("ended-dismiss", cx);
-    let dismiss = link(
-        "ended-dismiss",
-        &focus,
-        "Dismiss",
-        format!("Dismiss {}", panel.title),
-        p,
-        w,
-    );
+    let has_a_page = view.shelf.item(&job.item).is_some();
+    let details = panel.printed.filter(|_| has_a_page).map(|_| {
+        let name = format!("Details: {}", panel.title);
+        pen.link("ended-details", "Details", name, Act::Fold(Fold::Details), w, cx)
+    });
+    let name = format!("Dismiss {}", panel.title);
+    let dismiss = pen.link("ended-dismiss", "Dismiss", name, Act::Seen, w, cx);
     let words = format!("{}. {}", panel.title, panel.words);
-    let dismiss = bind_activate(dismiss, true, pen.does(Act::Seen));
     Some(strip(
         "ended",
         Role::Alert,
         (Icon::Info, p.danger),
         words,
-        Some(dismiss),
+        details.into_iter().chain([dismiss]),
         view.layout,
         p,
     ))

@@ -8,8 +8,8 @@ pub mod icons;
 mod jobs;
 mod packages;
 
+use crate::model::failure::said;
 use crate::model::item::ItemId;
-use crate::model::job::said;
 use crate::model::page::{Details, WebDetails};
 use crate::model::shelf::{Part, Reading};
 use crowbar_actions::apps::{self, AppsStartArgs};
@@ -20,6 +20,7 @@ use crowbar_actions::vendor_apps::recipe::{AppKind, check_name};
 use crowbar_actions::vendor_apps::{VendorAppDetails, VendorAppsPort, VendorAppsShowArgs};
 use crowbar_actions::watch::WatchHandle;
 use crowbar_vendor_apps::Engine;
+use std::path::Path;
 use std::sync::Arc;
 
 /// An answer, or why there is none in words for the person.
@@ -93,6 +94,12 @@ fn without_addresses(mut app: VendorAppDetails) -> VendorAppDetails {
     app
 }
 
+fn app_of_entry(entry: &str, folder: Option<&Path>, is_installed: &dyn Fn(&str) -> bool) -> Option<ItemId> {
+    let app = entry.strip_suffix(".desktop")?;
+    let is_its_own = check_name(app).is_ok() && folder?.join(entry).is_file() && is_installed(app);
+    is_its_own.then(|| ItemId::App(app.into()))
+}
+
 fn watch_all(tell: &Tell) -> Vec<Result<WatchHandle, ActionError>> {
     let (of_apps, of_packages, of_network) = (tell.clone(), tell.clone(), tell.clone());
     let mut watches = vec![
@@ -155,11 +162,11 @@ impl Machine for ThisMachine {
     }
 
     fn owner_of(&self, entry: &str) -> Said<Option<ItemId>> {
-        let app = entry.strip_suffix(".desktop").unwrap_or(entry);
-        if check_name(app).is_ok() && Engine.is_installed(app) {
-            return Ok(Some(ItemId::App(app.into())));
+        let folder = apps::personal_application_dir();
+        match app_of_entry(entry, folder.as_deref(), &|app| Engine.is_installed(app)) {
+            Some(app) => Ok(Some(app)),
+            None => packages::owner_of_entry(entry),
         }
-        packages::owner_of_entry(entry)
     }
 
     fn start(&self, request: &JobRequest) -> Said<String> {
@@ -188,5 +195,23 @@ impl Machine for ThisMachine {
     fn discard(&self, app: &str) -> Said<()> {
         let discarded = Engine.discard(app).map(drop);
         discarded.map_err(|error| in_words(&error, "Its recipe couldn't be discarded."))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_launcher_entry_is_an_app_s_only_where_the_person_has_one_of_that_name() {
+        let folder = tempfile::tempdir().unwrap();
+        let entry = "signal-desktop.desktop";
+        let owner = |entry: &str, installed: bool| app_of_entry(entry, Some(folder.path()), &|_| installed);
+        assert_eq!(owner(entry, true), None, "the system's entry is a package's");
+        std::fs::write(folder.path().join(entry), "[Desktop Entry]\n").unwrap();
+        assert_eq!(owner(entry, true), Some(ItemId::App("signal-desktop".into())));
+        assert_eq!(owner(entry, false), None);
+        assert_eq!(owner("another.desktop", true), None);
+        assert_eq!(app_of_entry(entry, None, &|_| true), None);
     }
 }

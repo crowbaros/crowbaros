@@ -130,7 +130,7 @@ pub(crate) fn check_apps(
                 message,
             }) => item(VendorAppCheckStatus::UpToDate, Some(release), version, Some(message)),
             Ok(Lookup::Newer(newer)) => VendorAppCheckItem {
-                running: running_now(cx, &newer.found, record),
+                running: running_now(cx, &newer.found.name, newer.found.entry.download(), record),
                 download: newer.asset_size(),
                 ..item(
                     VendorAppCheckStatus::Available,
@@ -413,7 +413,7 @@ pub(super) fn put(
     fetched: &Fetched,
     out: &Output<'_>,
 ) -> Result<PutInPlace, ActionError> {
-    let ran: Vec<(VendorAppProcess, Option<u64>)> = running_now(cx, found, record)
+    let ran: Vec<(VendorAppProcess, Option<u64>)> = running_now(cx, &found.name, found.entry.download(), record)
         .into_iter()
         .map(|process| {
             let began = start_time(process.pid);

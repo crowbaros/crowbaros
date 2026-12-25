@@ -26,29 +26,39 @@ says of it. One with no icon that can be drawn has the symbol of a website. An
 installed app is a web app or not by how it was installed. When its recipe is now
 for the other, the page says so, and the app is removed as what it is.
 
-The search field looks through the catalog, the installed apps and every Void
-package. Apps come first. Void's packages follow under their own heading, since
-nobody at CrowbarOS tested them. An app is found by what Void says of its package
-too. Until the installed packages are read, no package is offered for install.
+The search field looks through the catalog, the installed apps, every Void package
+and every installed one, so that a package Void no longer has, or whose list
+cannot be read, is found too. Apps come first. The packages follow under their own
+heading, since nobody at CrowbarOS tested them. An app is found by what Void says
+of its package too. Until the installed packages are read, no package is offered
+for install.
 
 An install, an update or a removal is a [job](../../GLOSSARY.md) that goes on when
 the window is closed. Its progress takes the place of the button on the app's page
 and in its row, and stands in the sidebar, or in the bar of a narrow window. An
-update of everything stands there too. **Cancel** is there while the job can
-still be called off. One runs at a time: until it ends, the other buttons that
-would start one are disabled. A failure is said on the app's page, or above any
-other page until it is dismissed. So is what another app lacks once a removal took
-a package with it, and an app that still runs once it was updated or removed. The
+update of everything stands there too. **Cancel** is there while the job can still
+be called off. One runs at a time: until it ends, the other buttons that would
+start one are disabled. A failure is said on the app's page, or above any other
+page until it is dismissed. So is what another app lacks once a removal took a
+package with it, and an app that still runs once it was updated or removed. The
 page of an app with an update says when it is running now.
 
+A failure says in plain words what happened and what to do: that the disk is full,
+a download failed, another package would break, Void's list cannot be read,
+another program is changing the packages, or the system has to be updated first.
+**Details** on the app's page holds what the job printed, and the line on the
+other pages leads there.
+
 **Remove…** asks first. The question names the folders the app keeps, with their
-sizes, and offers to move them to the Trash. The offer is not ticked. It says which
-folders stay because another app uses them, where the person's own work is, and
-which packages go too. For a web app there is no offer: its window and launcher
-entry go, with the person's own recipe if it has one, and the browser keeps the
-site's data and sign-in. When it is not known whether another app uses the folders,
-or the Trash cannot be used, there is no offer and the question says why. When it
-is not known what else needs the app's packages, it says that they stay. A package
+sizes, and offers to move them to the Trash. The offer is not ticked. It says
+which folders stay because another app uses them, where the person's own work is,
+and which packages go too. For a web app there is no offer: its window and
+launcher entry go, with the person's own recipe if it has one, and the browser
+keeps the site's data and sign-in. When it is not known whether another app uses
+the folders, or the Trash cannot be used, there is no offer and the question says
+why. While the offer is ticked and a program uses the app's folders, the question
+says to close the app first, and **Remove** waits until it is closed. When it is
+not known what else needs the app's packages, it says that they stay. A package
 that CrowbarOS or another package needs has no **Remove…**, and says why. Removing
 a package takes that one alone. What only it needed stays until an update of
 everything cleans it up.
@@ -60,9 +70,11 @@ everything** and **Check again** wait.
 
 `crowbar-packages://` and a page's name open that page: `discover`, `installed`,
 `updates` or `system`. The others are `app/<name>`, `app/<name>/remove`,
-`package/<name>` and `entry/<launcher entry ID>/remove`.
-`crowbar_actions::software::links` writes and reads them. A link only shows a page.
-None installs or removes anything.
+`package/<name>` and `entry/<launcher entry ID>/remove`. The last opens the
+question about the app or package that brought the entry. When that cannot be
+looked up, Software says so and offers **Try again**.
+`crowbar_actions::software::links` writes and reads them. A link only shows a
+page. None installs or removes anything.
 
 There is one window. A second start hands its link to the window that is open,
 over a [private socket](../../libs/crowbar-ui/README.md#settings-navigation), and
@@ -86,6 +98,11 @@ After **Install**, the focus stays in the same place: on **Cancel**, then on
 **Open**. An app that has nothing to open leaves it on its name. **Update
 everything** hands it to **Cancel** in the same way. After a removal it goes to the
 next row of the list, or stays beside the app's name on its page.
+
+When a control goes and nothing takes its place, the focus moves to the name of the
+page, to the bar of a narrow window, or to **Browse apps** once nothing is
+installed. A page opened with a key begins on its name. From there Tab goes on to
+the page's first control, and the arrows scroll.
 
 The later clicks of a double click count only where the first changed nothing, so
 they never press a button that came up under the pointer.

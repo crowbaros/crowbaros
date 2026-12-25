@@ -94,6 +94,7 @@ fn recipe_details(recipe: &str) -> VendorAppDetails {
         removes_packages_error: None,
         keeps: vec![],
         trash_error: None,
+        trash_waits_for: Vec::new(),
         work: vec![],
         holds: None,
         latest: None,

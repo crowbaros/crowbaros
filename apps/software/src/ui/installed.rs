@@ -8,13 +8,15 @@ use crowbaros_software::model::act::{Act, Route};
 use crowbaros_software::model::installed::{NOTHING_YET, PART_OF_THE_SYSTEM, WHAT_COMES_HERE, apps, count_words, line};
 use crowbaros_software::model::item::AppItem;
 use crowbaros_software::model::page::{Button, Look, RowEnd, remove_button, row_end};
-use crowbaros_software::model::shelf::Part;
+use crowbaros_software::model::shelf::{Part, Shelf};
 use gpui::{App, Div, Role, Stateful, Window, prelude::*};
+
+pub(super) const BROWSE: &str = "browse";
 
 pub(super) fn body(view: &View<'_>, w: &mut Window, cx: &mut App) -> Div {
     let pen = view.pen;
     let apps = apps(view.shelf);
-    let title = pen.page_title(view.layout, "Installed");
+    let title = pen.page_title(view.layout, "Installed", w, cx);
     let problems = view
         .shelf
         .warnings
@@ -39,7 +41,7 @@ pub(super) fn body(view: &View<'_>, w: &mut Window, cx: &mut App) -> Div {
                         .items_start()
                         .child(text("page-line", Role::Status, NOTHING_YET).font_weight(pen.p.interface.emphasis()))
                         .child(muted("what-comes-here", Role::Label, WHAT_COMES_HERE, pen.p))
-                        .child(pen.button("browse", &browse, w, cx)),
+                        .child(pen.button(BROWSE, &browse, w, cx)),
                 ),
             )
             .child(end);
@@ -51,6 +53,10 @@ pub(super) fn body(view: &View<'_>, w: &mut Window, cx: &mut App) -> Div {
         .child(lines(pen.p).children(rows))
         .children(pen.unread(&view.shelf.packages, Part::Packages, w, cx))
         .child(end)
+}
+
+pub(super) fn is_empty(shelf: &Shelf) -> bool {
+    shelf.packages.ready().is_some() && apps(shelf).is_empty()
 }
 
 fn row(app: &AppItem, view: &View<'_>, w: &mut Window, cx: &mut App) -> Stateful<Div> {

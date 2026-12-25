@@ -11,12 +11,12 @@ use crowbar_actions::text::size as file_size;
 use crowbar_actions::time_format::clock;
 use crowbar_actions::vendor_apps::{VendorAppCheckItem, VendorAppCheckStatus};
 use crowbar_ui::Icon;
-use crowbaros_software::model::job::{said as diagnostic, stage};
+use crowbaros_software::model::failure::{of_the_system, why as diagnostic};
+use crowbaros_software::model::job::stage;
 use crowbaros_software::model::version::version_in;
 use std::time::{Duration, UNIX_EPOCH};
 
 const NAMED_ALONE: usize = 3;
-const LOG_SHOWN: usize = 16_384;
 pub(super) const SNAPSHOT_FIRST: &str =
     "A snapshot of your system is taken first, so you can go back if something breaks. The last 3 are kept.";
 pub(super) const APPS_ALONE: &str = "These apps are in your home folder, which no snapshot holds. One is taken first only when an app needs a system package.";
@@ -264,7 +264,7 @@ fn sentence(words: &str) -> String {
 
 pub(super) fn not_updated_words(failed: &NotUpdated) -> (String, String, String) {
     let name = failed.shown();
-    let raw = failed.message.starts_with('/');
+    let of_the_system = of_the_system(&failed.message);
     let said = |fallback| diagnostic(&failed.message, fallback);
     let out_of_reach = "It could not be reached. The version you have still works.";
     let (title, again, why) = match failed.kind {
@@ -276,20 +276,18 @@ pub(super) fn not_updated_words(failed: &NotUpdated) -> (String, String, String)
         FailedKind::System => (
             "Not every system package was updated".into(),
             "Try the system again".into(),
-            if raw {
-                "Some are still at their old version. What XBPS said is under Details.".into()
-            } else {
-                said(out_of_reach)
-            },
+            of_the_system.map_or_else(
+                || said(out_of_reach),
+                |why| format!("Some are still at their old version. {why}"),
+            ),
         ),
         FailedKind::UncheckedVoid => (
             "The system's packages were not checked".into(),
             "Try the system again".into(),
-            if raw {
-                "XBPS could not look for updates, so none was installed. What it said is under Details.".into()
-            } else {
-                said("Void could not be reached, so none was updated.")
-            },
+            of_the_system.map_or_else(
+                || said("Void could not be reached, so none was updated."),
+                |why| format!("None was updated. {why}"),
+            ),
         ),
         FailedKind::UncheckedVendors => (
             "Vendor apps were not checked".into(),
@@ -340,16 +338,4 @@ pub(super) fn not_looked_up(found: &UpdatesFound) -> Vec<String> {
         })
         .map(|app| app.label.clone());
     sides.chain(apps).collect()
-}
-
-pub(super) fn shown_log(log: &str) -> String {
-    let plain: String = log
-        .chars()
-        .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
-        .collect();
-    let mut from = plain.len().saturating_sub(LOG_SHOWN);
-    while !plain.is_char_boundary(from) {
-        from += 1;
-    }
-    plain[from..].to_string()
 }

@@ -27,8 +27,9 @@ use crowbar_actions::text::size as file_size;
 use crowbar_actions::vendor_apps::VendorAppCheckItem;
 use crowbar_actions::watch::WatchHandle;
 use crowbar_ui::{ButtonVariant, FocusPool, Icon, UiPalette, action_button, bind_activate, watch_component_theme};
+use crowbaros_software::model::failure::{printed as printed_log, said as in_words, why as diagnostic};
 use crowbaros_software::model::item::{AppItem, ItemId};
-use crowbaros_software::model::job::{OPEN_IT_AGAIN, said as diagnostic};
+use crowbaros_software::model::job::OPEN_IT_AGAIN;
 use gpui::{
     AnyElement, App, Context, Div, EventEmitter, FocusHandle, Role, ScrollHandle, Stateful, Task, Window, div, point,
     prelude::*, px, rgb,
@@ -36,8 +37,8 @@ use gpui::{
 use std::time::Duration;
 use words::{
     APPS_ALONE, SNAPSHOT_FIRST, SystemPart, app_words, capitalized, cleaned_up_words, day_and_time, from_to, how_far,
-    no_snapshot_words, not_looked_up, not_updated_words, restart_words, result_words, shown_log, snapshot_words,
-    step_words, system_parts, up_to_date_words,
+    no_snapshot_words, not_looked_up, not_updated_words, restart_words, result_words, snapshot_words, step_words,
+    system_parts, up_to_date_words,
 };
 
 const LOG_EVERY: Duration = Duration::from_millis(500);
@@ -409,7 +410,7 @@ impl Updates {
                 let jobs = jobs.clone();
                 let log = cx
                     .background_executor()
-                    .spawn(async move { shown_log(&jobs.log(JobKind::Update)) })
+                    .spawn(async move { printed_log(&jobs.log(JobKind::Update)) })
                     .await;
                 let goes_on = this.update(cx, |page, cx| {
                     if page.log != log {
@@ -758,13 +759,8 @@ impl Updates {
                 .child(who.flex_1())
                 .children(shown.action)
         };
-        let said = self.said.clone().map(|said| {
-            div()
-                .id("update-error")
-                .role(Role::Alert)
-                .aria_label(diagnostic(&said, "It could not be done."))
-                .text_color(rgb(p.danger))
-                .child(said)
+        let said = self.said.as_deref().map(|said| {
+            text("update-error", Role::Alert, in_words(said, "It couldn't be done.")).text_color(rgb(p.danger))
         });
         let goes_back = self
             .goes_back_to

@@ -42,8 +42,9 @@ impl Query {
         }
     }
 
-    /// Every word typed has to match, and the worst of them counts. Nothing
-    /// typed matches nothing.
+    /// Every word typed has to match, and the worst of them counts, below a
+    /// name that begins with all of them in order. Nothing typed matches
+    /// nothing.
     pub(super) fn rank(&self, there: &Lowered, words: &[String]) -> Option<Rank> {
         if self.parts.is_empty() {
             return None;
@@ -55,7 +56,8 @@ impl Query {
             return Some(Rank::NameStart);
         }
         let ranks = self.parts.iter().map(|part| part_rank(part, there, words));
-        ranks.collect::<Option<Vec<_>>>()?.into_iter().max()
+        let worst = ranks.collect::<Option<Vec<_>>>()?.into_iter().max()?;
+        Some(worst.max(Rank::WordStart))
     }
 }
 

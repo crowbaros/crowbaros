@@ -159,6 +159,7 @@ fn vendor_app_details_schema() -> Value {
             "removes_packages_error": { "type": ["string", "null"], "description": "Why it is not known which packages go, so none does." },
             "keeps": { "type": "array", "items": keeps_schema() },
             "trash_error": { "type": ["string", "null"], "description": "Why remove with trash is refused, such as a recipe that cannot be read. Do not offer it, and do not delete the paths another way." },
+            "trash_waits_for": processes_schema("What must be closed before remove with trash, which is refused until then."),
             "work": { "type": "array", "items": { "type": "string" }, "description": "Folders where the person's own work can be, such as git worktrees. Never offer to delete them with the app." },
             "holds": { "type": ["string", "null"] },
             "latest": latest_schema(),

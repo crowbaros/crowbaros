@@ -18,7 +18,7 @@ pub struct Scripted(Mutex<Script>);
 struct Script {
     readings: HashMap<Part, Reading>,
     details: HashMap<ItemId, Said<Details>>,
-    owners: HashMap<String, ItemId>,
+    owners: HashMap<String, Said<ItemId>>,
     refusal: Option<String>,
     asked: Vec<Asked>,
     tell: Option<Tell>,
@@ -87,7 +87,12 @@ impl Scripted {
     }
 
     pub fn owns(&self, entry: &str, id: ItemId) {
-        self.script().owners.insert(entry.into(), id);
+        self.script().owners.insert(entry.into(), Ok(id));
+    }
+
+    /// Fails to look up what brought `entry`, for this reason.
+    pub fn cannot_look_up(&self, entry: &str, why: &str) {
+        self.script().owners.insert(entry.into(), Err(why.into()));
     }
 
     /// Refuses every act from now on, for this reason.
@@ -128,7 +133,7 @@ impl Machine for Scripted {
     }
 
     fn owner_of(&self, entry: &str) -> Said<Option<ItemId>> {
-        Ok(self.script().owners.get(entry).cloned())
+        self.script().owners.get(entry).cloned().transpose()
     }
 
     fn start(&self, request: &JobRequest) -> Said<String> {

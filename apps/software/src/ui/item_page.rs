@@ -2,17 +2,18 @@
 
 use super::layout::Layout;
 use super::logo::logo;
-use super::parts::{actions, fold, heading, message, muted, numbers, page, panel, printed, prose, rule, stack, text};
+use super::parts::{actions, fold, message, muted, numbers, page, panel, printed, prose, rule, stack, text};
 use super::view::{MAIN, View};
 use crowbar_ui::{Icon, bind_activate};
 use crowbaros_software::model::act::{Act, Fold};
 use crowbaros_software::model::item::{AppItem, IconRef, State};
 use crowbaros_software::model::job::JobView;
-use crowbaros_software::model::page::{Button, Fact, Head, Missing, Panel, page as page_of};
+use crowbaros_software::model::page::{Button, Fact, Head, Look, Missing, Panel, page as page_of};
 use crowbaros_software::model::shelf::Part;
 use gpui::{AnyElement, App, Div, FontWeight, Role, SharedString, Stateful, Window, div, prelude::*, px, rgb};
 
 pub(super) const BACK: &str = "back";
+pub(super) const DETAILS: &str = "details";
 const FACT_NAMES: f32 = 132.;
 const READING: &str = "Reading…";
 
@@ -110,7 +111,7 @@ fn back(view: &View<'_>, w: &Window, cx: &mut App) -> Stateful<Div> {
 }
 
 pub(super) fn absent(view: &View<'_>, name: &str, w: &Window, cx: &mut App) -> Div {
-    let title = heading("page-title", format!("{name} isn't here"), view.pen.p);
+    let title = view.pen.title(format!("{name} isn't here"), w, cx);
     page().child(back(view, w, cx)).child(title)
 }
 
@@ -124,9 +125,12 @@ pub(super) fn unread(view: &View<'_>, w: &Window, cx: &mut App) -> Div {
 pub(super) fn top(view: &View<'_>, title: &Title<'_>, end: Option<AnyElement>, w: &mut Window, cx: &mut App) -> Div {
     let p = view.pen.p;
     let is_compact = view.layout == Layout::Compact;
-    let name = heading("page-title", title.name.to_owned(), p).when(title.is_technical, |name| {
-        name.font(p.mono.font()).font_weight(FontWeight::BOLD)
-    });
+    let name = view
+        .pen
+        .title(title.name.to_owned(), w, cx)
+        .when(title.is_technical, |name| {
+            name.font(p.mono.font()).font_weight(FontWeight::BOLD)
+        });
     let who = div()
         .flex()
         .flex_1()
@@ -153,7 +157,7 @@ fn choices(view: &View<'_>, buttons: &[Button], w: &Window, cx: &mut App) -> Div
         .iter()
         .enumerate()
         .map(|(at, button)| {
-            let id = if at == 0 {
+            let id = if button.look == Look::Primary {
                 MAIN.to_owned()
             } else {
                 format!("action-{at}")
@@ -229,6 +233,7 @@ fn said(view: &View<'_>, at: usize, shown: Panel, w: &Window, cx: &mut App) -> D
             .justify_end()
             .child(pen.button(&format!("panel-action-{at}"), &button, w, cx))
     });
+    let printed = shown.printed.map(|all| details(view, all, w, cx));
     panel(p)
         .child(message(
             (icon, ink, 24.),
@@ -236,7 +241,26 @@ fn said(view: &View<'_>, at: usize, shown: Panel, w: &Window, cx: &mut App) -> D
             text(("panel-words", at), role, shown.words),
             p,
         ))
+        .children(printed)
         .children(button)
+}
+
+fn details(view: &View<'_>, all: String, w: &Window, cx: &mut App) -> Div {
+    let pen = view.pen;
+    let p = pen.p;
+    let is_open = view.opened.are_details_open;
+    let focus = pen.focus(DETAILS, cx);
+    let toggle = fold(DETAILS, &focus, "Details", is_open, p, w);
+    let toggle = bind_activate(toggle, true, pen.does(Act::Fold(Fold::Details)));
+    stack(10.).child(toggle).when(is_open, |column| {
+        column.child(
+            printed("job-printed", p)
+                .bg(rgb(p.canvas))
+                .role(Role::Label)
+                .aria_label(all.clone())
+                .child(all),
+        )
+    })
 }
 
 fn facts(view: &View<'_>, facts: Vec<Fact>) -> Div {

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::{SMALL, app, details, labels, package, shelf};
+use super::{SMALL, app, details, labels, package, shelf, told};
 use crate::model::act::{Act, Route};
 use crate::model::item::{AppItem, From, ItemId, Mine, State};
 use crate::model::job::{Ended, How, JobView};
@@ -18,14 +18,6 @@ fn facts(page: &AppPage) -> Vec<(&str, &str, &str)> {
             (fact.label, fact.value.as_str(), small.unwrap_or_default())
         })
         .collect()
-}
-
-fn told(id: &ItemId, change: impl FnOnce(&mut VendorAppDetails)) -> Loaded<Details> {
-    let Loaded::Ready(Details::App(mut told)) = details(id) else {
-        panic!("{id:?} is an app");
-    };
-    change(&mut told);
-    Loaded::Ready(Details::App(told))
 }
 
 fn page_of(shelf: &Shelf, id: &ItemId) -> AppPage {
@@ -110,6 +102,7 @@ fn the_page_of_an_own_recipe_says_where_it_comes_from_and_shows_its_text() {
                     how,
                     why: Some("Why.".into()),
                     notes: Vec::new(),
+                    printed: None,
                 }),
                 ..sample::installing()
             }),
@@ -219,6 +212,28 @@ fn an_update_that_is_ready_is_the_primary_act_of_an_app_and_waits_for_the_rest_o
     let panel = &krita.panels[0];
     assert_eq!(panel.title, "An update is ready");
     assert_eq!(panel.button.as_ref().unwrap().act, Act::Go(Route::Updates));
+}
+
+#[test]
+fn a_package_names_the_version_that_the_look_for_updates_found() {
+    let shelf = shelf();
+    let id = package("mesa");
+    let Loaded::Ready(Details::Package(mut mesa)) = details(&id) else {
+        panic!("mesa is a package");
+    };
+    mesa.package.version = "26.2.8_1".into();
+    mesa.package.installed_version = Some("26.2.8_1".into());
+    let version = |shelf: &Shelf| {
+        let item = shelf.item(&id).unwrap();
+        let page = page(&item, &Loaded::Ready(Details::Package(mesa.clone())), shelf);
+        let version = page.facts.into_iter().find(|fact| fact.label == "Version").unwrap();
+        (version.value, version.small)
+    };
+    let newer = Some("26.2.8_2 is ready.".to_owned());
+    assert_eq!(version(&shelf), ("26.2.8_1".into(), newer));
+    let mut up_to_date = shelf.clone();
+    up_to_date.take(Reading::Updates(Default::default()));
+    assert_eq!(version(&up_to_date), ("26.2.8_1".into(), None));
 }
 
 #[test]

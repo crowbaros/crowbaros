@@ -82,7 +82,7 @@ pub(super) fn facts(item: &AppItem, details: &Details, shelf: &Shelf) -> Vec<Fac
     let of_it = match details {
         Details::App(app) => of_an_app(item, app, shelf),
         Details::Web(web) => of_a_website(item, web),
-        Details::Package(package) => of_a_package(item, package),
+        Details::Package(package) => of_a_package(item, package, shelf),
     };
     of_it.into_iter().flatten().collect()
 }
@@ -224,14 +224,20 @@ fn void() -> Fact {
     }
 }
 
-fn of_a_package(item: &AppItem, details: &PackageDetails) -> Vec<Option<Fact>> {
+fn of_a_package(item: &AppItem, details: &PackageDetails, shelf: &Shelf) -> Vec<Option<Fact>> {
     let package = &details.package;
     let installed = package.installed_version.as_ref();
     let is_new = installed.is_none();
+    let newer = shelf
+        .updates
+        .packages
+        .iter()
+        .find(|ready| item.state == State::UpdateReady && ready.name == package.name)
+        .and_then(|ready| ready.to.as_ref());
     vec![
         Some(void()),
         Some(Fact {
-            small: (item.state == State::UpdateReady).then(|| format!("{} is ready.", package.version)),
+            small: newer.map(|newer| format!("{newer} is ready.")),
             ..fact("Version", installed.unwrap_or(&package.version))
         }),
         details

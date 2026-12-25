@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 
+use super::failure::{DISK_IS_FULL, of_the_system, printed, said};
 use super::item::ItemId;
-use crowbar_actions::error::{ActionError, ErrorKind};
+use crowbar_actions::error::ActionError;
 use crowbar_actions::job::{AppOutcome, AppResult, Job, JobRequest, JobState, Step, StepName, StepState};
 use crowbar_actions::vendor_apps::{
     LOST_A_PACKAGE, OWN_STILL_RUN, ROOT_PART_IS_DONE, RUNS_ITS_OLD_VERSION, WHOSE_IS_UNKNOWN,
@@ -28,6 +29,15 @@ impl JobView {
     /// What it does, as a screen reader names it: `Installing Spotify`.
     pub fn title(&self) -> String {
         format!("{} {}", self.doing.words(), self.name)
+    }
+
+    /// The same job where it was cut short on a disk that is full, which keeps
+    /// it from writing how it ended.
+    pub fn for_want_of_room(mut self) -> Self {
+        if let Some(ended) = &mut self.ended {
+            ended.why = Some(DISK_IS_FULL.into());
+        }
+        self
     }
 }
 
@@ -70,7 +80,9 @@ impl Doing {
     }
 }
 
-const NOT_DONE: &str = "It could not be done.";
+const NOT_DONE: &str = "It couldn't be done.";
+const SEE_DETAILS: &str = "It couldn't be done. What went wrong is under Details.";
+const NEVER_ARRIVED: [&str; 4] = ["cannot fetch ", "cannot read ", " broke off: ", " answered with "];
 const OUT_OF_REACH: &str = "The download could not be reached. Try again in a while.";
 const NOT_TO_THE_TRASH: &str = "Its settings and data can't go to the Trash. It isn't known whether another app uses them too. Remove it without moving them.";
 const PARTLY_GONE: &str = "Some of what it needs is gone already.";
@@ -86,6 +98,8 @@ pub struct Ended {
     /// What the person should know besides, such as another app that lacks a
     /// package now.
     pub notes: Vec<String>,
+    /// What the job printed and the error it ended with, for a job that failed.
+    pub printed: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -128,6 +142,7 @@ pub fn view(job: &Job<AppResult>, state: JobState, log: &str) -> Option<JobView>
             how,
             why: why(how, job.result.as_ref()),
             notes,
+            printed: printed_by(how, job.result.as_ref(), log),
         }),
     })
 }
@@ -147,17 +162,37 @@ fn what_failed(error: &ActionError) -> String {
         Some(message) => (message, true),
         None => (error.message.as_str(), false),
     };
-    let is_out_of_reach = error.kind == ErrorKind::Unavailable && message.contains("://");
     let why = if message.contains(WHOSE_IS_UNKNOWN) {
         NOT_TO_THE_TRASH.into()
+    } else if let Some(why) = of_the_system(message) {
+        why.into()
+    } else if message.trim().is_empty() {
+        NOT_DONE.into()
+    } else if message.contains("://") && NEVER_ARRIVED.iter().any(|sign| message.contains(sign)) {
+        OUT_OF_REACH.into()
     } else {
-        said(message, if is_out_of_reach { OUT_OF_REACH } else { NOT_DONE })
+        said(message, SEE_DETAILS)
     };
     if is_partly_gone {
         format!("{PARTLY_GONE} {why}")
     } else {
         why
     }
+}
+
+fn printed_by(how: How, result: Option<&AppResult>, log: &str) -> Option<String> {
+    if matches!(how, How::Done | How::CalledOff) {
+        return None;
+    }
+    let error = result.and_then(|result| result.error.as_ref());
+    let error = error.map_or("", |error| error.message.trim());
+    let without_its_program = error.split_once("): ").map_or(error, |(_, said)| said);
+    let is_there = log.contains(without_its_program);
+    let all: Vec<&str> = [log.trim(), if is_there { "" } else { error }]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect();
+    Some(printed(&all.join("\n"))).filter(|all| !all.is_empty())
 }
 
 fn subject(request: &JobRequest) -> Option<(ItemId, Doing)> {
@@ -214,16 +249,4 @@ pub(super) fn why_it_stays(error: &str) -> &'static str {
     } else {
         "Its settings and data stay in your home folder. They can't be moved to the Trash right now."
     }
-}
-
-/// The first line of a program's words, or `fallback` for none and for one
-/// that holds an address.
-pub fn said(words: &str, fallback: &str) -> String {
-    words
-        .lines()
-        .next()
-        .map(str::trim)
-        .filter(|line| !line.is_empty() && !line.contains("://"))
-        .unwrap_or(fallback)
-        .to_owned()
 }

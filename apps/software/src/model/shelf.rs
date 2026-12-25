@@ -7,7 +7,7 @@ use super::system::{SystemRow, Why};
 use super::version::version_in;
 use super::{item, item::Mine};
 use crowbar_actions::software::updates::ReadyUpdates;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// What needs a package that is part of the system, in [`AppItem::needed_by`].
 pub const CROWBAR: &str = "CrowbarOS";
@@ -34,6 +34,7 @@ pub struct Shelf {
     pub online: bool,
     measured: Vec<InstalledApp>,
     rows: HashMap<String, usize>,
+    not_in_void: Vec<VoidRow>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -166,6 +167,7 @@ impl Default for Shelf {
             online: true,
             measured: Vec::new(),
             rows: HashMap::new(),
+            not_in_void: Vec::new(),
         }
     }
 }
@@ -175,6 +177,7 @@ impl Shelf {
     /// because of it.
     pub fn take(&mut self, reading: Reading) -> Vec<Part> {
         let mut again = Vec::new();
+        let changes_the_packages = matches!(reading, Reading::Packages(_) | Reading::Void(_));
         match reading {
             Reading::Catalog { apps, warnings } => {
                 self.catalog = apps;
@@ -205,8 +208,37 @@ impl Shelf {
             }
             Reading::Network { online } => self.online = online,
         }
+        if changes_the_packages {
+            self.tell_apart();
+        }
         self.settle();
         again
+    }
+
+    /// Notes that `part` is about to be read again, so that a failure to read
+    /// it gives way to its being read.
+    pub fn try_again(&mut self, part: Part) {
+        match part {
+            Part::Packages if matches!(self.packages, Loaded::Failed(_)) => self.packages = Loaded::Loading,
+            Part::Void if matches!(self.void, Loaded::Failed(_)) => self.void = Loaded::Loading,
+            _ => {}
+        }
+    }
+
+    fn tell_apart(&mut self) {
+        let of_void = self.void.ready().into_iter().flatten();
+        let of_void: HashSet<&str> = of_void.map(|row| row.name.as_str()).collect();
+        let installed = self.packages.ready().into_iter().flatten();
+        self.not_in_void = installed
+            .filter(|row| !of_void.contains(row.name.as_str()))
+            .map(|row| VoidRow::new(row.name.clone(), row.version.clone(), row.line.clone()))
+            .collect();
+    }
+
+    /// Every package there is a row for, each once: Void's, and the installed
+    /// ones that Void's index does not name or that it could not be read for.
+    pub fn all_packages(&self) -> impl Iterator<Item = &VoidRow> {
+        self.void.ready().into_iter().flatten().chain(&self.not_in_void)
     }
 
     fn settle(&mut self) {

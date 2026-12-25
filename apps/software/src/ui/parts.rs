@@ -277,7 +277,7 @@ pub(super) fn strip(
     role: Role,
     (icon, ink): (Icon, u32),
     words: impl Into<SharedString>,
-    end: Option<Stateful<Div>>,
+    end: impl IntoIterator<Item = Stateful<Div>>,
     layout: Layout,
     p: UiPalette,
 ) -> AnyElement {

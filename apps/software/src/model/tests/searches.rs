@@ -5,6 +5,7 @@ use crate::model::item::{AppItem, ItemId, Mine};
 use crate::model::page::{RowEnd, package_end};
 use crate::model::search::search;
 use crate::model::shelf::{InstalledPackages, Loaded, Reading, Shelf, VoidRow};
+use crate::model::system::{SystemRow, Why};
 use crate::sample;
 use proptest::prelude::*;
 use std::collections::BTreeSet;
@@ -71,7 +72,9 @@ fn any_shelf() -> impl Strategy<Value = Shelf> {
     let ends = prop::sample::select(vec!["", "-devel", "-dbg", "-32bit", "-doc"]);
     let void = prop::collection::btree_map((LETTERS, ends), "[a-c ]{0,6}", 0..20);
     let added = prop::collection::btree_set(LETTERS, 0..3);
-    (catalog, void, added).prop_map(|(mut catalog, void, added)| {
+    let installed = prop::collection::btree_map(LETTERS, "[a-c ]{0,6}", 0..6);
+    let is_read = any::<bool>();
+    (catalog, void, added, installed, is_read).prop_map(|(mut catalog, void, added, installed, is_read)| {
         let mut seen = BTreeSet::new();
         catalog.retain(|app| seen.insert(app.id.clone()));
         let mut shelf = Shelf::default();
@@ -80,14 +83,27 @@ fn any_shelf() -> impl Strategy<Value = Shelf> {
             warnings: Vec::new(),
         });
         let row = |((name, end), line): ((String, &str), String)| VoidRow::new(name + end, "1_1".into(), line);
-        shelf.take(Reading::Void(Loaded::Ready(void.into_iter().map(row).collect())));
+        shelf.take(Reading::Void(if is_read {
+            Loaded::Ready(void.into_iter().map(row).collect())
+        } else {
+            Loaded::Failed("Void's packages can't be searched right now.".into())
+        }));
+        let there = installed.into_iter().map(|(name, line)| SystemRow {
+            name,
+            version: "1_1".into(),
+            line,
+            why: Why::Added,
+            needed_by: Vec::new(),
+            unfinished: None,
+            bytes: None,
+        });
         let added = added.into_iter().map(|name| AppItem {
             id: package(&name),
             name,
             ..sample::own_recipe()
         });
         shelf.take(Reading::Packages(Loaded::Ready(InstalledPackages {
-            rows: Vec::new(),
+            rows: there.collect(),
             apps: added.collect(),
         })));
         shelf
@@ -141,15 +157,18 @@ proptest! {
                 prop_assert!(!rows.contains(&package(of_it)), "{} is {}", of_it, app.name);
             }
         }
-        for row in shelf.void.ready().unwrap() {
-            let its_apps: Vec<_> = shelf.apps().filter(|app| app.stands_for().any(|package| package == row.name)).collect();
+        let of_void = shelf.void.ready().into_iter().flatten().map(|row| (&row.name, &row.line));
+        let installed = shelf.packages.ready().unwrap().iter().map(|row| (&row.name, &row.line));
+        let is_of_void = |name: &String| shelf.void.ready().into_iter().flatten().any(|row| row.name == *name);
+        for (name, line) in of_void.chain(installed.filter(|(name, _)| !is_of_void(name))) {
+            let its_apps: Vec<_> = shelf.apps().filter(|app| app.stands_for().any(|package| package == name)).collect();
             let is_found = if its_apps.is_empty() {
-                whole.packages.iter().any(|hit| hit.row == row)
+                whole.packages.iter().any(|hit| hit.row.name == *name)
             } else {
                 its_apps.iter().all(|app| whole.apps.contains(app))
             };
-            let matches = is_in_the_name(&query, &row.name) || row.line.contains(&query);
-            prop_assert!(!matches || is_found, "{:?} is not found by {:?}", row, query);
+            let matches = is_in_the_name(&query, name) || line.contains(&query);
+            prop_assert!(!matches || is_found, "{:?} is not found by {:?}", name, query);
         }
         for app in shelf.apps() {
             prop_assert!(!is_in_the_name(&query, &app.name) || whole.apps.contains(&app), "{:?}", app);

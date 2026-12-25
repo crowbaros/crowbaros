@@ -114,6 +114,13 @@ pub fn question(item: &AppItem, details: &Loaded<Details>, trash: bool, shelf: &
         says = None;
         notes.clear();
     }
+    let ticked = offer.as_ref().is_some_and(|offer| offer.is_ticked);
+    let still_runs = match details {
+        Loaded::Ready(Details::App(app)) if ticked && !app.trash_waits_for.is_empty() => {
+            Some(format!("Close {} first.", item.label()))
+        }
+        _ => None,
+    };
     let is_measuring = offer
         .as_ref()
         .filter(|offer| offer.is_ticked && offer.folders.is_empty())
@@ -127,7 +134,7 @@ pub fn question(item: &AppItem, details: &Loaded<Details>, trash: bool, shelf: &
         says,
         offer,
         notes,
-        blocked: blocked.or_else(|| busy(shelf)).or(is_measuring),
+        blocked: blocked.or_else(|| busy(shelf)).or(still_runs).or(is_measuring),
     }
 }
 

@@ -3,11 +3,13 @@
 use super::{MB, catalog, own_recipe, own_website};
 use crate::model::item::{AppItem, From, ItemId, Mine};
 use crate::model::page::{Details, PackageDetails, WebDetails};
+use crate::model::shelf::VoidRow;
 use crowbar_actions::software::SoftwarePackage;
 use crowbar_actions::vendor_apps::recipe::AppKind;
 use crowbar_actions::vendor_apps::{VendorAppDetails, VendorAppKeeps, VendorAppProcess, VendorAppRelease};
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::LazyLock;
 
 const LATEST: [(&str, &str, u64); 9] = [
     ("firefox", "162.0.2", 99),
@@ -51,7 +53,8 @@ pub fn details(id: &ItemId) -> Option<Details> {
 }
 
 fn package(name: &str) -> Option<PackageDetails> {
-    let row = super::void().into_iter().find(|row| row.name == name)?;
+    static VOID: LazyLock<Vec<VoidRow>> = LazyLock::new(super::void);
+    let row = VOID.iter().find(|row| row.name == name)?.clone();
     let is_there = super::packages().rows.iter().any(|there| there.name == name);
     Some(PackageDetails {
         package: SoftwarePackage {
@@ -136,6 +139,7 @@ fn app(item: &AppItem) -> VendorAppDetails {
         removes_packages_error: None,
         keeps: Vec::new(),
         trash_error: None,
+        trash_waits_for: Vec::new(),
         work: Vec::new(),
         holds: None,
         latest: latest.map(|(_, release, megabytes)| VendorAppRelease {
@@ -164,6 +168,7 @@ fn app(item: &AppItem) -> VendorAppDetails {
                 pid: 7,
                 command: "google-chrome".into(),
             }];
+            app.trash_waits_for.clone_from(&app.running);
             app.holds = Some("bookmarks, history and saved passwords on this machine".into());
             app.keeps = vec![VendorAppKeeps {
                 path: ".config/google-chrome".into(),

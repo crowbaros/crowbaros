@@ -49,6 +49,8 @@ pub enum Act {
     TickTrash(bool),
     Fold(Fold),
     Retry(Part),
+    /// Asks again what brought the launcher entry of this ID, to remove it.
+    RemoveOwnerOf(String),
     ShowMore,
 }
 
@@ -69,4 +71,7 @@ pub enum Fold {
     /// The pages, in a window too narrow for the sidebar.
     Pages,
     Recipe,
+    /// What the job that failed printed. Asked for on another page, it opens
+    /// the page of what the job was for.
+    Details,
 }

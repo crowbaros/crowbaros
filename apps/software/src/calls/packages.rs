@@ -4,6 +4,7 @@
 use super::database::{self, Kept};
 use super::{Said, in_words};
 use crate::model::item::{AppItem, From, IconRef, ItemId, Mine, Picture, State, Symbol};
+use crate::model::links::OWNER_IS_UNKNOWN;
 use crate::model::page::PackageDetails;
 use crate::model::shelf::{InstalledPackages, VoidRow};
 use crate::model::system::{self, InstalledPackage, SystemRow, Why};
@@ -171,7 +172,7 @@ pub(super) fn owner_of_entry(id: &str) -> Said<Option<ItemId>> {
     let Some(file) = files.into_iter().find(|file| is_the_systems(file)) else {
         return Ok(None);
     };
-    let owner = software::owner_of(&file).map_err(|error| log(CANNOT_LIST, &error))?;
+    let owner = software::owner_of(&file).map_err(|error| log(OWNER_IS_UNKNOWN, &error))?;
     Ok(owner.map(ItemId::Package))
 }
 

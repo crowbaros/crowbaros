@@ -408,6 +408,7 @@ const ONLY_IN_VOID: [(&str, &str); 6] = [
     ("todoist-0.25.0_1", "Todoist CLI Client"),
 ];
 
+const HOW_MANY_DRAWN: usize = PACKAGES.len() + ONLY_IN_VOID.len();
 const HOW_MANY_INSTALLED: usize = 605;
 const HOW_MANY_IN_VOID: usize = 14_917;
 
@@ -439,7 +440,7 @@ pub fn packages() -> InstalledPackages {
         let (name, version) = split(package);
         row(name, version, line, *why)
     });
-    let rest = filler(PACKAGES.len(), HOW_MANY_INSTALLED)
+    let rest = filler(HOW_MANY_DRAWN, HOW_MANY_INSTALLED + ONLY_IN_VOID.len())
         .map(|name| row(name, "1.0_1", "Shared library", Why::NeededByOthers));
     InstalledPackages {
         rows: drawn.chain(rest).collect(),
@@ -459,7 +460,7 @@ pub fn void() -> Vec<VoidRow> {
         })
         .collect();
     drawn.sort_by_key(|row| row.name.to_lowercase());
-    let made_up = filler(drawn.len(), HOW_MANY_IN_VOID).map(|name| row(name, "1.0_1", "Shared library"));
+    let made_up = filler(HOW_MANY_DRAWN, HOW_MANY_IN_VOID).map(|name| row(name, "1.0_1", "Shared library"));
     drawn.extend(made_up);
     drawn
 }
