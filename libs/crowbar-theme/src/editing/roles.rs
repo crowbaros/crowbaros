@@ -8,29 +8,26 @@ pub enum Group {
     Surfaces,
     Text,
     Interaction,
-    Structure,
     Status,
-    Syntax,
     Terminal,
+    Syntax,
 }
 
 impl Group {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 6] = [
         Self::Surfaces,
         Self::Text,
         Self::Interaction,
-        Self::Structure,
         Self::Status,
-        Self::Syntax,
         Self::Terminal,
+        Self::Syntax,
     ];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Surfaces => "Surfaces",
             Self::Text => "Text",
-            Self::Interaction => "Interaction",
-            Self::Structure => "Structure",
+            Self::Interaction => "Accent and focus",
             Self::Status => "Status",
             Self::Syntax => "Syntax",
             Self::Terminal => "Terminal",
@@ -143,7 +140,7 @@ roles! {
         Accent accent Interaction "Accent" "Primary buttons, switches and progress";
         OnAccent on_accent Interaction "On accent" "Labels and icons on filled controls";
         Focus focus Interaction "Focus" "Keyboard outlines, caret and active line number";
-        Line line Structure "Line" "Control edges, tracks and terminal selection";
+        Line line Surfaces "Line" "Control edges, tracks and terminal selection";
         Danger danger Status "Danger" "Errors and destructive actions";
         Warning warning Status "Warning" "Warnings and caution messages";
         Success success Status "Success" "Completions and positive status";

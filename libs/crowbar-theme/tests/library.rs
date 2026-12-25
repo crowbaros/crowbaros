@@ -476,11 +476,35 @@ fn a_staged_theme_holds_only_safe_files_it_lists() {
 }
 
 #[test]
+fn the_desktop_moves_to_a_listed_theme_as_long_as_one_the_system_carries_is_listed() {
+    use crowbar_theme::{Appearance, store::theme_after};
+    let home = Home::new();
+    let shipped = builtin::builtin_themes();
+    for tone in Appearance::ALL {
+        let mut library = home.store.library();
+        for left in (0..shipped.len()).rev() {
+            let next = theme_after(&library, "", tone);
+            let entry = library.iter_mut().find(|entry| entry.theme.id == next.id).unwrap();
+            assert!(!entry.hidden, "{}", next.id);
+            entry.hidden = true;
+            let same = |theme: &Theme| theme.appearance == tone;
+            let had = library
+                .iter()
+                .any(|entry| (!entry.hidden || entry.theme.id == next.id) && same(&entry.theme));
+            assert_eq!(same(&next), had, "{left} {}", next.id);
+            assert_ne!(theme_after(&home.store.library(), &next.id, tone).id, next.id);
+        }
+        assert_eq!(theme_after(&library, "", tone).id, builtin::nullkeel(tone).id);
+    }
+}
+
+#[test]
 fn deleting_the_theme_on_screen_moves_the_desktop_and_undo_restores_its_look() {
     for (id, tone) in [
         ("warm-paper", "nullkeel-light"),
         ("nord", "nullkeel-dark"),
-        ("nullkeel-dark", "nullkeel-dark"),
+        ("nullkeel-dark", "nullkeel-black"),
+        ("nullkeel-light", "nullkeel-paper"),
     ] {
         let home = Home::new();
         home.edit(id, |theme| theme.colors.accent = 0x0a5a6a);

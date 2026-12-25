@@ -3,7 +3,7 @@
 use super::state::{Part, Selection};
 use crate::render_image_from_rgba;
 use crowbar_theme::{
-    editing::{ColorPlane, ContrastTargets, oklch_to_rgb},
+    editing::{ColorPlane, ContrastTargets, chroma_reach, oklch_to_rgb},
     from_rgb, mix, relative_luminance, rgb_components,
 };
 use gpui::{Bounds, Pixels, RenderImage, Window, fill, point, px, rgb, size};
@@ -12,6 +12,7 @@ use std::sync::Arc;
 #[derive(PartialEq)]
 struct PlaneKey {
     hue: u64,
+    reach: f64,
     width: u16,
     height: u16,
     canvas: u32,
@@ -20,7 +21,13 @@ struct PlaneKey {
 
 impl PlaneKey {
     fn render(&self) -> Option<Arc<RenderImage>> {
-        let mut plane = ColorPlane::for_display(self.width, self.height, f64::from_bits(self.hue), &self.targets);
+        let mut plane = ColorPlane::for_display(
+            self.width,
+            self.height,
+            f64::from_bits(self.hue),
+            &self.targets,
+            self.reach,
+        );
         for (i, pixel) in plane.rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let [r, g, b, _] = *pixel;
             let color = from_rgb(r, g, b);
@@ -96,6 +103,7 @@ impl super::ColorPicker {
                 images.plane(
                     PlaneKey {
                         hue: selection.hue.to_bits(),
+                        reach: chroma_reach(selection.hue),
                         width: pixels(bounds.size.width, limit.width),
                         height: pixels(bounds.size.height, limit.height),
                         canvas,
@@ -134,14 +142,15 @@ impl super::ColorPicker {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crowbar_theme::editing::Vision;
+    use crowbar_theme::editing::{MAX_CHROMA, Vision};
 
     #[test]
     fn a_blue_interval_thinner_than_one_pixel_is_visible_between_muted_neighbors() {
-        use crowbar_theme::editing::{MAX_CHROMA, rgb_to_oklch};
+        use crowbar_theme::editing::rgb_to_oklch;
         let [l, c, h] = rgb_to_oklch(0x0000ff);
         let key = PlaneKey {
             hue: h.to_bits(),
+            reach: MAX_CHROMA,
             width: 401,
             height: 101,
             canvas: 0,
@@ -169,6 +178,7 @@ mod tests {
         let hue = rgb_to_oklch(0x0000ff)[2];
         let key = PlaneKey {
             hue: hue.to_bits(),
+            reach: MAX_CHROMA,
             width: 401,
             height: 101,
             canvas: 0,
@@ -202,6 +212,7 @@ mod tests {
             let mut images = Images::default();
             let plane = |hue: f64, width, canvas, vision| PlaneKey {
                 hue: hue.to_bits(),
+                reach: MAX_CHROMA,
                 width,
                 height: 64,
                 canvas,

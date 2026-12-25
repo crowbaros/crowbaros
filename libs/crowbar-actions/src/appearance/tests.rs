@@ -496,7 +496,7 @@ fn an_edited_theme_shows_its_changes_only_when_it_is_applied_again() {
     fx.save_own_themes();
     let before = apply(&fx.paths, &themed("fixture", "second.png")).unwrap();
     let mut working = open_theme(&fx.paths, "fixture").unwrap();
-    working.accent = "#ff8c42".parse().unwrap();
+    working.choose_accent("#ff8c42".parse().unwrap());
     save_theme(&fx.paths, &working).unwrap();
     let edited = get(&fx.paths).unwrap();
     assert!(edited.theme_changed);
@@ -580,7 +580,7 @@ fn a_reset_returns_to_the_embedded_look_and_keeps_themes_undo_and_reduced_motion
     let fx = Fixture::new();
     fx.save_own_themes();
     let mut edited = open_theme(&fx.paths, "nullkeel-dark").unwrap();
-    edited.accent = "#ff8c42".parse().unwrap();
+    edited.choose_accent("#ff8c42".parse().unwrap());
     save_theme(&fx.paths, &edited).unwrap();
     fx.run(
         "appearance",

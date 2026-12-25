@@ -144,7 +144,8 @@ impl SavedAppearance {
         self.theme_id() == theme.id
     }
 
-    /// Whether the desktop shows this theme as it is now, so applying it would change nothing.
+    /// Whether the desktop shows this theme as it is now, with a pinned picture or any wallpaper the
+    /// theme lists.
     pub fn shows_edition(&self, theme: &Theme) -> bool {
         let shows_its_picture = self.wallpaper_pinned()
             || self.background().map_or(theme.backgrounds.is_empty(), |name| {
@@ -165,6 +166,18 @@ impl SavedAppearance {
             .background
             .as_ref()
             .map(|chosen| chosen.filename.as_str())
+    }
+
+    /// Every background this theme has on the desktop, had before the last change or was last shown with.
+    pub fn shown_backgrounds(&self, id: &str) -> Vec<String> {
+        [Some(&self.desktop), self.previous.as_ref()]
+            .into_iter()
+            .flatten()
+            .filter(|desktop| desktop.theme.id == id)
+            .filter_map(|desktop| Some(&desktop.wallpaper.background.as_ref()?.filename))
+            .chain(self.backgrounds.get(id))
+            .cloned()
+            .collect()
     }
 
     /// The last background chosen for this theme, if it still lists that file.

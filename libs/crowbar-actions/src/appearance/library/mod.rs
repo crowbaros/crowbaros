@@ -2,6 +2,7 @@
 //! Opens, edits and saves the themes of the library, whoever made them.
 
 mod actions;
+mod applied;
 mod artwork;
 #[cfg(any(test, feature = "test-support"))]
 pub mod artwork_fixture;
@@ -16,6 +17,7 @@ pub use actions::{
     GenerateArgs, ThemeCreateArgs, ThemeDetails, ThemeEditArgs, ThemeIdArgs, ThemeReceipt, ThemeVersionArgs, create,
     delete, edit, reset, restore, show,
 };
+pub use applied::OnDesktop;
 pub use artwork::{ArtworkGeneration, ArtworkOffer, ArtworkResult, ThemeArtworkArgs, artwork_offer, generate_picture};
 pub use colors::{ColorChange, ContrastReport, FailingPair, RoleColor, RoleColors};
 pub use crowbar_theme::store::{LibraryTheme, ThemeOrigin};
@@ -31,7 +33,7 @@ use crowbar_theme::{
     extract::Study,
     slugify, validate_slug,
 };
-use std::borrow::Cow;
+use std::collections::BTreeSet;
 
 const SAMPLES: usize = 8;
 
@@ -39,18 +41,17 @@ const SAMPLES: usize = 8;
 #[derive(Clone, Debug)]
 pub struct WorkingTheme {
     pub name: String,
-    pub appearance: Appearance,
-    /// How the palette is derived from the accent, unless the theme still has the one it started from.
-    pub study: Study,
-    pub accent: Rgb,
-    pub plan: ColorPlan,
-    opened_in: Appearance,
-    start: Option<ThemeColors>,
+    appearance: Appearance,
+    study: Study,
+    accent: Rgb,
+    plan: ColorPlan,
+    own: Option<ThemeColors>,
     credits: Option<String>,
     samples: Vec<Rgb>,
     pictures: Vec<Picture>,
     selected: usize,
-    chosen: bool,
+    kept: Option<String>,
+    names: BTreeSet<String>,
     saved: Option<Theme>,
 }
 
@@ -73,13 +74,13 @@ impl WorkingTheme {
             study: Study::Natural,
             accent: samples[0],
             plan: ColorPlan::default(),
-            opened_in: Appearance::Dark,
-            start: None,
+            own: None,
             credits: None,
             samples: samples.into(),
             pictures: Vec::new(),
             selected: 0,
-            chosen: false,
+            kept: None,
+            names: BTreeSet::new(),
             saved: None,
         }
     }
@@ -107,11 +108,18 @@ impl WorkingTheme {
             appearance,
             accent: Rgb::from_color(colors.accent),
             plan,
-            opened_in: appearance,
-            start: Some(colors),
+            own: Some(colors),
             credits,
             samples,
             ..Self::blank()
+        }
+    }
+
+    /// The colors of a theme without its pictures, to show while [`open_theme`] reads them.
+    pub fn colors_of(theme: &Theme) -> Self {
+        Self {
+            saved: Some(theme.clone()),
+            ..Self::from_palette(theme.name.clone(), theme.appearance, theme.colors.clone(), None)
         }
     }
 
@@ -120,6 +128,7 @@ impl WorkingTheme {
         Self {
             name: renamed(&self.name, "copy"),
             credits: self.credits(),
+            kept: None,
             saved: None,
             ..self.clone()
         }
@@ -146,54 +155,168 @@ impl WorkingTheme {
         self.saved.as_ref().map(Theme::version)
     }
 
+    /// The filename of the selected picture.
+    pub fn wallpaper(&self) -> Option<&str> {
+        self.pictures.get(self.selected).map(Picture::name)
+    }
+
+    /// Whether the selected picture is another one than the desktop has with this theme.
+    pub fn chose_wallpaper(&self) -> bool {
+        self.wallpaper() != self.kept.as_deref()
+    }
+
+    /// Whether a save puts the selected picture first. One the desktop merely has stays in its place.
+    pub(super) fn puts_first(&self) -> bool {
+        let first = self.saved.as_ref().and_then(|theme| theme.backgrounds.first());
+        self.chose_wallpaper() || self.wallpaper() == first.map(String::as_str)
+    }
+
+    /// The pictures in the order a save gives them.
+    pub(super) fn arranged(&self) -> Vec<&Picture> {
+        let mut pictures: Vec<_> = self.pictures.iter().collect();
+        if !pictures.is_empty() && self.puts_first() {
+            pictures[..=self.selected].rotate_right(1);
+        }
+        pictures
+    }
+
     /// Whether this still matches the version it was opened or last saved as.
     pub fn unchanged(&self) -> bool {
         self.saved.as_ref().is_some_and(|saved| {
             self.name.trim() == saved.name
                 && self.appearance == saved.appearance
-                && self.selected == 0
-                && self.pictures.iter().map(Picture::name).eq(&saved.backgrounds)
+                && self
+                    .arranged()
+                    .iter()
+                    .map(|picture| picture.name())
+                    .eq(&saved.backgrounds)
                 && self.colors() == saved.colors
         })
+    }
+
+    /// Whether both have the same name, colors and wallpapers, chosen in the same way.
+    pub fn same_as(&self, other: &Self) -> bool {
+        let pictures = |theme: &Self| theme.pictures.iter().map(Picture::digest).collect::<Vec<_>>();
+        self.name == other.name
+            && self.appearance == other.appearance
+            && (self.study, self.accent) == (other.study, other.accent)
+            && self.own == other.own
+            && self.plan == other.plan
+            && self.selected == other.selected
+            && pictures(self) == pictures(other)
+    }
+
+    /// Go to another state of this theme, such as an earlier one. What is saved now stays saved, so
+    /// the next save still expects the latest version, and a picture keeps the name it was saved under.
+    pub fn returned_to(&self, other: &Self) -> Self {
+        let known = |picture: &Picture| {
+            let same = self.pictures.iter().find(|saved| saved.digest() == picture.digest());
+            same.unwrap_or(picture).clone()
+        };
+        Self {
+            pictures: other.pictures.iter().map(known).collect(),
+            names: self.names.union(&other.names).cloned().collect(),
+            credits: self.credits.clone(),
+            kept: self.kept.clone(),
+            saved: self.saved.clone(),
+            ..other.clone()
+        }
+    }
+
+    pub fn appearance(&self) -> Appearance {
+        self.appearance
+    }
+
+    /// The study the palette is derived with, or none while the theme has the palette it came with.
+    pub fn mood(&self) -> Option<Study> {
+        self.own.is_none().then_some(self.study)
+    }
+
+    /// Replace the whole palette, colors set by hand included, with this study of the present accent.
+    pub fn restudy(&mut self, study: Study) {
+        self.choose_accent(self.accent_sample());
+        self.study = study;
+    }
+
+    /// Replace the whole palette, colors set by hand included, with one in the other tone. The tone
+    /// the theme already has changes nothing.
+    pub fn set_tone(&mut self, tone: Appearance) {
+        if tone != self.appearance {
+            self.choose_accent(self.accent_sample());
+            self.appearance = tone;
+        }
+    }
+
+    /// Replace the whole palette, colors set by hand included, with one grown from this accent. To
+    /// change the accent alone, set its role.
+    pub fn choose_accent(&mut self, accent: Rgb) {
+        self.own = None;
+        self.plan = ColorPlan::default();
+        self.accent = accent;
+    }
+
+    /// The accent the palette grew from, or the one it has if that was chosen by hand or came with it.
+    pub fn accent_sample(&self) -> Rgb {
+        if self.has_own_accent() {
+            Rgb::from_color(self.colors().accent)
+        } else {
+            self.accent
+        }
+    }
+
+    fn has_own_accent(&self) -> bool {
+        self.own.is_some() || self.plan.link(Role::Accent) == Link::Custom
     }
 
     pub fn samples(&self) -> &[Rgb] {
         &self.samples
     }
 
-    pub fn colors(&self) -> ThemeColors {
-        self.choices().resolve(&self.base())
+    /// The samples worth offering, each with the accent it gives in the present tone and study, or
+    /// has if it is the present one. Of those that would look alike only one is kept, the present
+    /// one if it is among them.
+    pub fn accents(&self) -> Vec<(Rgb, Rgb)> {
+        let present = self.accent_sample();
+        let given = |sample: Rgb| {
+            if self.has_own_accent() && sample == present {
+                sample
+            } else {
+                Rgb::from_color(self.study.palette(sample.rgb(), self.appearance).accent)
+            }
+        };
+        let offered: Vec<_> = self.samples.iter().map(|&sample| (sample, given(sample))).collect();
+        let first = offered.iter().position(|(sample, _)| *sample == present);
+        let mut kept: Vec<usize> = Vec::new();
+        for index in first.into_iter().chain(0..offered.len()) {
+            if !kept
+                .iter()
+                .any(|&other| editing::look_alike(offered[other].1.rgb(), offered[index].1.rgb()))
+            {
+                kept.push(index);
+            }
+        }
+        kept.sort_unstable();
+        kept.into_iter().map(|index| offered[index]).collect()
     }
 
-    /// Whether this color was chosen by hand. A new tone drops the choices the theme was opened with.
+    pub fn colors(&self) -> ThemeColors {
+        self.plan.resolve(&self.base())
+    }
+
+    /// Whether this color was chosen by hand or follows its source.
     pub fn link(&self, role: Role) -> Link {
-        self.choices().link(role)
+        self.plan.link(role)
     }
 
     /// The role that a linked color follows, if it follows one.
     pub fn follows(&self, role: Role) -> Option<Role> {
-        self.choices().follows(role)
-    }
-
-    fn choices(&self) -> Cow<'_, ColorPlan> {
-        if self.appearance == self.opened_in {
-            Cow::Borrowed(&self.plan)
-        } else {
-            Cow::Owned(self.plan.since_opened())
-        }
+        self.plan.follows(role)
     }
 
     fn base(&self) -> ThemeColors {
-        match &self.start {
-            Some(colors)
-                if self.study == Study::Natural
-                    && self.appearance == self.opened_in
-                    && self.accent.rgb() == colors.accent =>
-            {
-                colors.clone()
-            }
-            _ => self.study.palette(self.accent.rgb(), self.appearance),
-        }
+        self.own
+            .clone()
+            .unwrap_or_else(|| self.study.palette(self.accent.rgb(), self.appearance))
     }
 
     fn credits(&self) -> Option<String> {

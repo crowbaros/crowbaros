@@ -48,11 +48,11 @@ cancel. The original colors stay available in Theme Studio.
 ### Install a theme
 
 In [Theme Studio](../../apps/theme-studio/README.md#install-a-theme),
-choose **Install theme…** and pick the folder's `theme.json` in Files.
+choose **Import** and pick the folder's `theme.json` in Files.
 Check the name, version, variant IDs and any readability warnings. If an ID
 is taken, Studio offers a separate copy. Escape cancels. **Install** adds
-the themes to your library. Open one and choose **Apply** when you want it
-on the desktop.
+the themes to your library and opens the first. Choose **Apply** when you
+want it on the desktop.
 
 For an archive or a [pinned GitHub release](../../libs/crowbar-actions/README.md#download-a-theme),
 use the command. Downloading saves a private copy. You can review
@@ -111,45 +111,42 @@ Appearance, Files or the launcher. Every theme is in one library: shipped,
 installed and personal. Opening a theme edits it in place. A shipped or
 installed theme can always be reset to its original.
 
-Start blank, duplicate a theme, or choose an image with the picker, by
-dropping one from Files or with **Create theme…** in Files. An image yields
-four local studies. **Natural** follows its colors, **Muted** reduces
-saturation, **Vivid** emphasizes accents and **Monochrome** explores tone.
-Pick a study, change the accent, choose Dark or Light and name the result.
-**Save** keeps the theme in the library and leaves the desktop alone.
-**Apply** puts it on the desktop.
+Theme Studio is one window with the library, the editor and a live preview.
+Opening another theme keeps unsaved work in the one before it, so looking
+around never asks a question. **New theme** starts from an image, a picture
+the Agent makes, an import or a blank palette. **Create theme…** in Files
+sends an image there too. Images dropped on the window join the open theme
+as wallpapers and leave its colors alone.
 
-Choose **Import colors…** to start from
+Pick a [mood](../../apps/theme-studio/README.md#palette) and an accent, or open
+[any color](../../apps/theme-studio/README.md#edit-colors) right where it
+stands. Type a value, drag, take a shade or sample the wallpaper. The preview
+follows at once. A color set by hand stays while other colors are edited, and
+can be told to follow its source again. A new mood, tone or accent builds the
+whole palette anew. Undo covers every step. To have the theme in the
+other tone, create its counterpart, which is a new theme.
+
+**Save** keeps the theme in the library and leaves the desktop alone.
+**Apply** puts it on the desktop with the wallpaper selected in the editor,
+and rests as **Applied** while that would change nothing. **Preview on desktop** shows it there while
+a person works, unless a personal picture is pinned, and nothing else does.
+
+[Contrast](design.md#color-and-accessibility) is mentioned only when a pair of
+colors is hard to read. One click repairs it and Undo takes that back.
+
+Choose **Import** to start from
 [Base16 YAML](../../apps/theme-studio/README.md#import-a-base16-scheme),
 [Base24 YAML](../../apps/theme-studio/README.md#import-a-base24-scheme),
 a [Ghostty theme](../../apps/theme-studio/README.md#import-a-ghostty-theme)
-or an [Omarchy theme](../../apps/theme-studio/README.md#import-an-omarchy-theme).
-Choose a local file or paste the public GitHub URL for an Omarchy
-theme. A download opens in the editor without changing the desktop.
-Inspect the preview, credits, inferred roles, skipped fields and sharing
-limits. Importing and saving leave the live terminal configuration alone.
-Edit the colors or choose a wallpaper before saving. A palette works
-without any pictures.
+or an [Omarchy theme](../../apps/theme-studio/README.md#import-an-omarchy-theme),
+from a local file or a public GitHub address. The theme opens unsaved with
+its credits, the roles that were inferred and the fields that were skipped.
+Importing and saving leave the live terminal configuration alone.
 
-Choose [**Generate**](../../apps/theme-studio/README.md#generate-a-wallpaper)
-to draw a wallpaper from the theme's colors. For an original picture,
-[**Agent artwork…**](../../apps/theme-studio/README.md#agent-artwork)
-checks availability. Enter a prompt and optionally choose a reference
-image. Check the destination before choosing **Generate**. Cancel or
-press Escape to stop generation. If Lever needs a default, choose it in
-Lever Settings or use the local generator, which works offline.
-
-Open [**Edit colors**](../../apps/theme-studio/README.md#edit-colors)
-to choose a role and see its uses. Inspect the linked value, type a
-color, pick a tone or sample the picture. A color set by hand stays when
-the accent changes. Relink it to follow the palette again. To have the theme
-in the other tone, create its counterpart, which is a new theme.
-
-[Contrast](design.md#color-and-accessibility) shows the measured ratios
-for the selected color and any failing pairs. Cycle through the vision
-simulations or preview a correction. The shell and participating apps follow
-valid edits in Theme Studio, including the selected wallpaper unless a
-personal picture is pinned.
+For an original picture, [**Generate with Agent…**](../../apps/theme-studio/README.md#agent-artwork)
+names the destination before anything is sent. Enter a prompt and optionally
+choose a reference image. Cancel or Escape stops generation. If no Model can
+make pictures, the page says what to change in Lever Settings.
 
 To share a theme, choose [**Export…**](../../apps/theme-studio/README.md#export-a-theme).
 Check the name and the palette. Supply a public credit and choose
@@ -160,7 +157,7 @@ were.
 
 A shipped or installed theme that a person deletes is hidden and can be
 restored. If a deleted theme was on the desktop, Nullkeel in the same tone
-takes its place.
+takes its place, or another theme of that tone if Nullkeel is the one deleted.
 
 ## Work with the Agent
 
@@ -170,7 +167,7 @@ takes its place.
 | “Make my text bigger.” | Change that one setting and leave the rest alone |
 | “Make this theme warmer.” | Edit a copy of the theme, show what changed and apply it only when asked |
 | “Design a theme from this picture.” | Save a new theme from the supplied image without applying it |
-| “Draw a sunset over a bay for my desktop.” | Check Lever's image generation, return one picture as a new theme or offer local generation |
+| “Draw a sunset over a bay for my desktop.” | Check Lever's image generation, return one picture as a new theme or say why it cannot |
 | “Compare this update with my theme.” | Show the releases, sources, changes, missing assets and conflicts. Wait for approval and keep Apply separate |
 | “Undo that.” | Reverse the last change to the desktop |
 
@@ -192,7 +189,7 @@ alone.
 To take back edits to a shipped or installed theme, reset it to its original
 in Theme Studio. For an installed theme, [review its
 versions](../../apps/theme-studio/README.md#review-theme-updates) there.
-**Pin version** keeps a release in the library. **Roll back** returns to the
+**Pin this version…** keeps a release in the library. **Roll back** returns to the
 previous one. Neither changes the desktop until you choose **Apply**.
 
 If the desktop becomes unreadable, press **Super+Ctrl+Shift+R** while
