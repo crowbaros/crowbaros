@@ -122,6 +122,7 @@ pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
         folders: Vec::new(),
         files: Vec::new(),
     },
+    person_settings_variables: &[],
     continuation_key: acp_continuation_key,
     known_modes: &[],
     models_follow_cwd: true,

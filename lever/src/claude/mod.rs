@@ -119,7 +119,7 @@ fn configured_dir(config: &HarnessConfig) -> PathBuf {
 }
 
 pub(crate) fn account_variable(name: &str) -> bool {
-    matches!(name, "HOME" | CLAUDE_CONFIG_DIR_ENV)
+    settings::VARIABLES.contains(&name)
 }
 
 pub(crate) fn private_account(sensitive_env: &[String]) -> bool {
@@ -206,6 +206,7 @@ pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
     },
     settings_files: settings::FILES,
     person_settings: settings::of_person,
+    person_settings_variables: &settings::VARIABLES,
     continuation_key: claude_continuation_key,
     known_modes: &format::CLAUDE_MODES,
     models_follow_cwd: false,

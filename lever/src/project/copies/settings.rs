@@ -95,14 +95,14 @@ impl Settings {
     }
 }
 
-enum Found {
+pub(super) enum Found {
     Missing,
     File(File, Metadata),
     Folder(File),
     Other,
 }
 
-fn look(root: &File, path: &Path) -> Result<Found> {
+pub(super) fn look(root: &File, path: &Path) -> Result<Found> {
     let device = root.metadata()?.dev();
     let mut dir = root.try_clone()?;
     let mut parts = path.iter().peekable();
@@ -140,7 +140,7 @@ fn refused(file: &Path, task: &CopyTask) -> ProjectError {
     ))
 }
 
-fn between<'a>(root: &'a CopyFolder, from: &'a CopyFolder) -> impl Iterator<Item = &'a Path> {
+pub(super) fn between<'a>(root: &'a CopyFolder, from: &'a CopyFolder) -> impl Iterator<Item = &'a Path> {
     Path::new(&from.path)
         .strip_prefix(&root.path)
         .into_iter()
@@ -164,7 +164,7 @@ fn is_missing(path: &Path) -> bool {
         || path.read_dir().is_ok_and(|mut names| names.next().is_none())
 }
 
-fn has_git(folder: &Path) -> bool {
+pub(super) fn has_git(folder: &Path) -> bool {
     folder.join(".git").symlink_metadata().is_ok()
 }
 

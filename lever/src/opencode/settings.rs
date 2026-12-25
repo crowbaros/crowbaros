@@ -1,10 +1,12 @@
 use super::jsonc::parse_jsonc;
 use super::permissions::{ALLOW, config_folder, settings_paths};
 use crate::harness::{HarnessConfig, PersonSettings, SettingsAbove, SettingsFiles, texts_in};
+use crowbar_protocol::lever::OPENCODE_CONFIG_DIR_ENV;
 use serde_json::Value;
 use std::ffi::OsStr;
 use std::path::Path;
 
+pub(super) const VARIABLES: [&str; 4] = ["HOME", "XDG_CONFIG_HOME", OPENCODE_CONFIG_DIR_ENV, "OPENCODE_CONFIG"];
 const MANAGED: &str = "/etc/opencode";
 const SETTINGS: [&str; 2] = ["opencode.json", "opencode.jsonc"];
 const AGENTS: [&str; 4] = ["agent", "agents", "mode", "modes"];
@@ -128,7 +130,6 @@ fn only_allows(line: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crowbar_protocol::lever::OPENCODE_CONFIG_DIR_ENV;
     use std::path::PathBuf;
 
     #[test]

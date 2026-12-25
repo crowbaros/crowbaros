@@ -1,5 +1,8 @@
 use super::after_start::recheck;
-use super::asking::{FULL, UNMATCHED, ask_before, asks, assign, by_person, fleet, parent_on, receipt, request, with};
+use super::asking::{
+    CHILDREN, FULL, UNMATCHED, ask_before, asks, assign, by_person, fleet, offer_model, parent_on, receipt, request,
+    serve_fleet, with,
+};
 use super::*;
 use std::collections::BTreeSet;
 use std::fs;
@@ -989,4 +992,122 @@ fn a_harness_that_the_rules_leave_out_where_copies_lie_is_given_none() {
     );
     assert!(given["tasks"][1]["child"].is_string(), "{given}");
     pair.nothing_left();
+}
+
+#[test]
+fn a_thread_whose_folder_a_copy_leaves_out_gives_no_work_in_one() {
+    let mut pair = project(FULL);
+    let root = pair.project.clone();
+    repository(&root);
+    fs::write(root.join(".gitignore"), "/.worktrees/\n/notes/\n").unwrap();
+    let inside = |folder: &str| {
+        let folder = root.join(folder);
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("text"), "the work under review").unwrap();
+        folder
+    };
+    let feature = root.join(".worktrees/feature");
+    fs::create_dir(root.join(".worktrees")).unwrap();
+    let project = git2::Repository::open(&root).unwrap();
+    project.worktree("feature", &feature, None).unwrap();
+    inside(".worktrees/feature");
+    let nested = inside("nested");
+    repository(&nested);
+    let (notes, part) = (inside("notes"), inside("part"));
+    let clean = json!({"type":"copy","base_ref":"HEAD"});
+    let without = json!({"type":"copy","exclude":["part"]});
+    let copy = json!({"type":"copy"});
+    let own = "leaves out the Git repository in";
+    let folder = "would leave out";
+    let gives = |pair: &mut Pair, thread: &str, workspace: &Value| {
+        let work = with("fake", &json!({"workspace":workspace}));
+        let key = workspace.to_string();
+        by_person(
+            pair,
+            &json!({"op":"delegate","thread":thread,"turn":1,"key":key,"assignments":[work]}),
+        )
+    };
+    for (from, asked) in [
+        (&feature, vec![(&copy, own), (&clean, own)]),
+        (&nested, vec![(&copy, own), (&clean, own)]),
+        (&notes, vec![(&copy, folder)]),
+        (&part, vec![(&clean, folder), (&without, folder)]),
+    ] {
+        let thread = thread_in(&mut pair, from, FULL);
+        pair.harness.take_calls();
+        for (workspace, says) in asked {
+            let reply = gives(&mut pair, &thread, workspace);
+            let said = reply["message"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{workspace}: {reply}"));
+            let begins = format!("A copy could not be made. This thread works in {}", from.display());
+            assert!(
+                said.starts_with(&begins) && said.contains(says) && said.ends_with(" Nothing was sent."),
+                "{workspace}: {said}"
+            );
+            pair.nothing_left();
+            nothing_begun(&pair);
+        }
+        let calls = pair.harness.calls();
+        let briefed = calls.iter().any(|call| {
+            matches!(
+                call,
+                RecordedCall::EnsureSession { .. } | RecordedCall::SendPrompt { .. }
+            )
+        });
+        assert!(!briefed, "{calls:?}");
+        if *from == part {
+            let given = gives(&mut pair, &thread, &copy);
+            let path = given["tasks"][0]["copy"]["copy_path"].as_str();
+            let path = path.unwrap_or_else(|| panic!("{given}"));
+            assert_eq!(
+                fs::read_to_string(format!("{path}/part/text")).unwrap(),
+                "the work under review"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_harness_whose_settings_lie_where_lever_cannot_see_gets_no_copy() {
+    for (instance, variable, hidden) in [
+        ("claude", "HOME", true),
+        ("claude", "CLAUDE_CONFIG_DIR", true),
+        ("claude", "API_KEY", false),
+        ("codex", "HOME", true),
+        ("codex", "CODEX_HOME", true),
+        ("opencode", "HOME", true),
+        ("opencode", "XDG_CONFIG_HOME", true),
+        ("opencode", "OPENCODE_CONFIG_DIR", true),
+        ("opencode", "OPENCODE_CONFIG", true),
+        ("opencode", "API_KEY", false),
+    ] {
+        let mut pair = Pair::build(FULL, None, |store, harness, fulcrum, dir, log| {
+            let mut service = serve_fleet(HarnessKind::OpenCode, store, harness, fulcrum.sock.clone(), &dir.0, log);
+            let place = dir.0.join("settings");
+            let set = json!({"op":"set-instance-secret","instance":instance,"name":variable,"value":place});
+            let set = service.handle_request(PERSON, true, false, &set, log).reply.unwrap();
+            assert_eq!(set["reply"], "instance", "{set}");
+            catalog::settle_instances(&mut service, log);
+            service
+        });
+        pair.harness.send_models_to_the_asker();
+        let (.., model) = CHILDREN.iter().find(|(id, ..)| *id == instance).unwrap();
+        offer_model(&mut pair, instance, model);
+        pair.harness.take_calls();
+        let work = request("one", &[with(instance, &own())]);
+        let reply = pair.response(&tool(&pair, "main", "delegate", work));
+        if !hidden {
+            let given = receipt(&reply);
+            assert!(given["tasks"][0]["copy"]["copy_path"].is_string(), "{given}");
+            continue;
+        }
+        refused(
+            &reply,
+            &format!(
+                "A copy could not be made. Lever can’t tell where {instance} keeps its settings, because {variable} is a sensitive variable,"
+            ),
+        );
+        nothing_begun(&pair);
+    }
 }

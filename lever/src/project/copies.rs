@@ -1,5 +1,6 @@
 mod files;
 mod git;
+mod giver;
 mod guards;
 mod limits;
 mod rules;
@@ -445,6 +446,7 @@ fn prepare(
     progress.check()?;
     let root = source.verify()?;
     check_places(source, state, progress)?;
+    giver::check_repository(source)?;
     let read = source.task.as_ref().map(CopyTask::observe);
     let request = progress.request;
     let copies = state.join("copies");
@@ -457,6 +459,8 @@ fn prepare(
         seen::confirm(&root, progress)?;
     }
     settings::confirm(&settings, &root, source, &copies, &stage.directory, progress)?;
+    giver::check_repository(source)?;
+    giver::check_folder(&root, source, &stage.directory, progress)?;
     progress.check()?;
     rustix::fs::syncfs(&stage.directory)?;
     progress.check()?;

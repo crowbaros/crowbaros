@@ -1676,6 +1676,8 @@ pub struct HarnessKindSpec {
     /// Names the places where a configured harness of this kind keeps settings
     /// of the person's own that hold in every folder.
     pub person_settings: fn(&HarnessConfig) -> PersonSettings,
+    /// Environment variables that decide which places `person_settings` names.
+    pub person_settings_variables: &'static [&'static str],
     /// Resolves the continuation key identifying this instance's backing session store.
     pub continuation_key: ContinuationKeyResolver,
     /// Canonical Lever modes this harness kind is known to offer before live probing.

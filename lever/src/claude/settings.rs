@@ -1,8 +1,10 @@
 use super::configured_dir;
 use crate::harness::{HarnessConfig, PersonSettings, SettingsAbove, SettingsFiles, texts_in};
+use crowbar_protocol::lever::CLAUDE_CONFIG_DIR_ENV;
 use serde_json::Value;
 use std::path::Path;
 
+pub(super) const VARIABLES: [&str; 2] = ["HOME", CLAUDE_CONFIG_DIR_ENV];
 const MANAGED: &str = "/etc/claude-code";
 const LIMITS: [&str; 4] = [
     "/permissions/deny",
@@ -59,7 +61,6 @@ fn limits(path: &Path, text: &str) -> Option<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crowbar_protocol::lever::CLAUDE_CONFIG_DIR_ENV;
 
     #[test]
     fn the_persons_settings_are_where_this_instance_reads_them() {

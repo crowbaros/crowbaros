@@ -92,6 +92,13 @@ impl Service {
             .map_err(|_| changed())?;
         let instance = self.instance_config(&choice.instance).ok_or_else(changed)?;
         let kind = factory::describe(instance.kind);
+        let decides = |name: &&String| kind.person_settings_variables.contains(&name.as_str());
+        if let Some(hidden) = instance.sensitive_env.iter().find(decides) {
+            return Err(ProjectError::Invalid(format!(
+                "Lever can’t tell where {} keeps its settings, because {hidden} is a sensitive variable, so it can’t check that the rules in them would hold in a copy. Work in the folder, or ask the person.",
+                instance.name
+            )));
+        }
         let mut order = copy_request(&copied.project, &copied.source.path, options).map_err(|outcome| {
             let reason = outcome.reply.as_ref().and_then(ReplyFrame::refusal_message);
             ProjectError::Invalid(reason.unwrap_or_default().into())

@@ -448,6 +448,29 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     #[test]
+    fn a_variable_said_to_decide_where_the_persons_settings_are_does() {
+        for kind in HarnessKind::ALL {
+            let spec = describe(kind);
+            let Some(instance) = spec.builtin_instance.map(|builtin| builtin()) else {
+                continue;
+            };
+            for name in spec.person_settings_variables {
+                let mut config = crate::settings::to_harness_config(&instance);
+                config
+                    .env
+                    .retain(|(set, _)| !spec.person_settings_variables.contains(&set.as_str()));
+                let place = |value: &str| {
+                    let mut config = config.clone();
+                    config.env.push(((*name).into(), value.into()));
+                    let person = spec.person_settings(&config);
+                    (person.home, person.folders, person.files)
+                };
+                assert_ne!(place("/one"), place("/two"), "{kind:?} {name}");
+            }
+        }
+    }
+
+    #[test]
     fn a_read_only_delegate_that_may_save_its_session_under_the_folder_says_so() {
         let says_so = |instance: &HarnessInstanceConfig, folder: &str| {
             let access = best_limit(instance, None, folder);

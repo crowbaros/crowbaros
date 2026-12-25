@@ -196,6 +196,7 @@ pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
     },
     settings_files: settings::FILES,
     person_settings: settings::of_person,
+    person_settings_variables: &settings::VARIABLES,
     continuation_key: opencode_continuation_key,
     known_modes: OPENCODE_KNOWN_MODES,
     models_follow_cwd: true,
