@@ -579,6 +579,17 @@ exercise the choices and verify which prompts reach the harness.
   terminal stays across themes. The shell fetches bounded, already-decoded
   pixels through the launcher when the picture header changes. It keeps
   the pin visible even if the pixels fail to arrive.
+- [Fit, Dim and Tint](../studio-settings/README.md#fit-dim-tint-and-keep)
+  hold for every wallpaper on every display. The layer lays the picture out
+  and draws the tint and the dimming as one translucent quad over it, so the
+  shell decodes nothing again when they change. A solid color or gradient is
+  drawn at the display's own size, with dither. The theme's canvas lies
+  behind every picture, so it shows where a picture is transparent or ends
+  before the edge. **Center** uses the size of the picture itself, also when
+  the shell received a smaller copy.
+- The cards of the theme switcher show the wallpaper with its tint, dimming
+  and **Fit**. They draw **Center** as **Fill**, since a card is too small to
+  show a picture at its own size. A pinned wallpaper is on every card.
 - The theme switcher marks bundled artwork when the displayed pixels match
   the revision saved for that background. For a built-in wallpaper it checks
   which entries the launcher identified as the shell's own artwork. Personal
@@ -2676,11 +2687,13 @@ schedules no more frames. Run `cargo test --locked --all-features
 
 Choose an original in the theme switcher. The launcher supplies the ordinary bounded picture and, for a verified
 system original, its theme ID, family and filename. The shell waits for
-the same family, theme, filename and revision in the active selection. A
+the same revision in the active selection, and for the same theme and
+filename where the picture belongs to the applied theme. A
 [built-in painter](../../libs/crowbar-theme/README.md#procedural-wallpaper)
 then draws the centered crop at the display's physical dimensions.
-Personal pictures, local overrides, unmarked pixels and artwork with no
-painter keep their ordinary rendering.
+Personal pictures, local overrides, unmarked pixels, artwork with no
+painter and any picture shown with **Fit** or **Center** keep their ordinary
+rendering.
 
 - The [worker](src/wallpaper/native.rs) runs one job at a time, including
   cache I/O and conversion for GPUI. It keeps at most four distinct
@@ -2826,11 +2839,11 @@ waits until you preview another one.
 a design that needs more legible ink. On a narrow desktop, look for
 **Safer colors** beside **Keep**. If a search hides the preview, the
 footer names the design still on the desktop. On **Follow theme
-wallpaper**, it warns that the action unpins your picture.
+wallpaper**, it warns that the action unpins the wallpaper.
 Cancel returns to the latest saved desktop, including preferences
 changed during the trial.
 
-| Trying a private theme at 300% | Releasing a pinned picture in high contrast |
+| Trying a private theme at 300% | Releasing a pinned wallpaper in high contrast |
 | --- | --- |
 | ![The Haze preview shows Safer colors beside Keep and Cancel at 300% scale.](docs/assets/quick-themes-safer.webp) | ![Follow theme wallpaper has keyboard focus in high contrast. The footer warns that it unpins your picture.](docs/assets/quick-themes-unpin.webp) |
 
@@ -2851,7 +2864,7 @@ hides the focused tile, focus returns to the selection.
 
 A warning about an app that needs attention stays visible when the save
 arrives. When the saved design matches the catalog, choosing a wallpaper
-changes only the picture. A pinned picture stays visible across themes.
+changes only the picture. A pinned wallpaper stays visible across themes.
 On a small desktop, open **Wallpapers** to see which saved theme will
 supply the picture. While a different theme is hidden behind this choice,
 return to **Themes** to change its favorite status. **Follow theme wallpaper**

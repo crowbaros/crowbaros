@@ -18,7 +18,7 @@ fn ember(file: &str) -> OriginalArtwork {
 #[test]
 fn only_a_matching_bundled_revision_can_select_a_painter() {
     use crate::wallpaper::CustomWallpaper;
-    use crowbar_theme::wallpaper::Info;
+    use crowbar_theme::wallpaper::{Info, Origin};
     let art = OriginalArtwork {
         theme_id: "ember-daylight".into(),
         ..ember("ash-isle.webp")
@@ -41,6 +41,7 @@ fn only_a_matching_bundled_revision_can_select_a_painter() {
             width: 1,
             height: 1,
             origin: Origin::Bundled,
+            reduced_from: None,
         },
         original: Some(art.clone()),
         rgba: vec![0, 0, 0, 255],

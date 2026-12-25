@@ -4,7 +4,7 @@ use crate::{
     ActiveTheme, Theme, ThemeStore, builtin,
     preferences::{AppearanceIdentity, AppearancePreferences, Wallpaper, WallpaperSource},
     store::{DesktopChange, WallpaperEdit},
-    wallpaper::{self, Info, Origin},
+    wallpaper::{self, Info, Origin, Source},
 };
 use std::{fs, io, path::Path};
 
@@ -42,12 +42,14 @@ impl Case {
     ) -> Self {
         let mut active = ActiveTheme::from_theme(&theme, Some(background));
         active.background_revision = header.is_some().then(|| "ab".repeat(16));
+        active.wallpaper.keep = header.is_some_and(|(_, origin)| origin != Origin::Bundled);
         let wallpaper = match header {
             Some((_, origin)) => WallpaperSource::Pixels(Info {
                 revision: "ab".repeat(16),
                 width: 1,
                 height: 1,
                 origin,
+                reduced_from: None,
             }),
             None => WallpaperSource::BuiltIn {
                 choice: active.builtin_wallpaper,
@@ -80,6 +82,10 @@ impl Case {
     fn after(mut self, from: Theme) -> Self {
         self.active.background_revision = None;
         self.expected.background_revision = None;
+        self.active.wallpaper.source = Some(Source::Theme {
+            id: from.id.clone(),
+            file: self.background.into(),
+        });
         self.from = Some(from);
         self
     }
@@ -98,6 +104,7 @@ impl Case {
                 theme: Some(theme),
                 wallpaper,
                 preferences: Some(self.preferences),
+                ..DesktopChange::default()
             })
         };
         let bundled = pixels(b"CBWPBG02");
@@ -247,7 +254,7 @@ pub fn expect_selection(store: &ThemeStore, id: &str, background: Option<&str>) 
     lock.publish(DesktopChange {
         theme: Some(&theme),
         wallpaper,
-        preferences: None,
+        ..DesktopChange::default()
     })
     .map_err(|e| e.to_string())?;
     lock.project_app_files().check_writes()?;

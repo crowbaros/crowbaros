@@ -6,7 +6,12 @@ use super::{
     desktop::Desktop,
     files, invalid, load, parse,
 };
-use crate::{Theme, preferences::AppearancePreferences, store::ThemeStore};
+use crate::{
+    Theme,
+    preferences::AppearancePreferences,
+    store::ThemeStore,
+    wallpaper::{Plain, SetupEdits, Source},
+};
 use rustix::{
     fs::{CWD, RenameFlags, renameat_with},
     io::Errno,
@@ -45,6 +50,8 @@ fn opened(record: Option<Record>) -> (SavedAppearance, Found) {
 pub struct DesktopChange<'a> {
     pub theme: Option<&'a Theme>,
     pub wallpaper: WallpaperEdit<'a>,
+    /// How the wallpaper is shown, after `wallpaper` and with the last word on whether it stays.
+    pub setup: SetupEdits,
     pub preferences: Option<AppearancePreferences>,
 }
 
@@ -54,10 +61,15 @@ pub enum WallpaperEdit<'a> {
     /// Leave the picture on screen.
     #[default]
     Keep,
-    /// Show one of the theme's own backgrounds, encoded with [`Origin::Bundled`](crate::wallpaper::Origin::Bundled).
+    /// Show one of the theme's own backgrounds, encoded with [`Origin::Bundled`](crate::wallpaper::Origin::Bundled),
+    /// and follow the theme again.
     Background { name: &'a str, pixels: &'a [u8] },
     /// Show the person's own picture, which stays when the theme changes.
     Personal(&'a [u8]),
+    /// Show a picture of any theme or of the person's. Whether it stays is left as it is.
+    Picture { source: &'a Source, pixels: &'a [u8] },
+    /// Show the theme's colors without a picture. Whether they stay is left as it is.
+    Plain(Plain),
     /// Show the picture the shell ships for this theme, without saved pixels.
     Builtin,
 }
@@ -119,18 +131,39 @@ impl AppearanceLock {
     /// is saved even if it is the default.
     pub fn publish(&mut self, change: DesktopChange<'_>) -> io::Result<bool> {
         let current = &self.current;
-        let chosen =
-            change.theme.is_some() || change.preferences.is_some() || !matches!(change.wallpaper, WallpaperEdit::Keep);
+        let chosen = change.theme.is_some()
+            || change.preferences.is_some()
+            || !change.setup.is_empty()
+            || !matches!(change.wallpaper, WallpaperEdit::Keep);
         let mut desktop = current.desktop.clone();
+        let keep = desktop.wallpaper.setup.keep || change.setup.keep == Some(true);
         if let Some(preferences) = change.preferences {
             desktop.preferences = preferences;
         }
         if let Some(theme) = change.theme {
+            let shown = desktop.wallpaper.builtin;
+            if keep {
+                let colors = desktop.display_colors();
+                desktop.wallpaper.setup.keep = true;
+                desktop.wallpaper.settle(&colors);
+            }
+            if !current.is_theme(theme) {
+                let left = current.identity(&self.store);
+                desktop
+                    .wallpaper
+                    .leave_theme(current.theme_id(), left.selected_background());
+            }
             desktop.theme = theme.into();
             if !current.is_theme(theme) || current.background_for(theme).is_none() {
                 let name = current.background_for(theme);
                 let first = theme.backgrounds.first().map(String::as_str);
                 desktop.wallpaper.choose(name.or(first));
+                if keep {
+                    desktop.wallpaper.builtin = shown;
+                }
+            }
+            if matches!(change.wallpaper, WallpaperEdit::Keep) {
+                desktop.wallpaper.join_theme(theme);
             }
         }
         let listed = change.theme.map_or_else(
@@ -146,13 +179,31 @@ impl AppearanceLock {
             WallpaperEdit::Keep => None,
             WallpaperEdit::Builtin => {
                 desktop.wallpaper.show_builtin(&listed);
+                desktop.wallpaper.setup.keep = false;
                 None
             }
             WallpaperEdit::Background { name, pixels } => {
+                desktop.wallpaper.setup.keep = false;
                 desktop.wallpaper.show_background(&dir, &listed, name, pixels)?
             }
-            WallpaperEdit::Personal(pixels) => desktop.wallpaper.show_personal(&dir, pixels)?,
+            WallpaperEdit::Personal(pixels) => {
+                desktop.wallpaper.setup.keep = true;
+                desktop.wallpaper.show_picture(&dir, None, pixels)?
+            }
+            WallpaperEdit::Picture { source, pixels } => match source {
+                Source::Theme { id, file } if *id == desktop.theme.id && listed.contains(file) => {
+                    desktop.wallpaper.show_background(&dir, &listed, file, pixels)?
+                }
+                _ => desktop.wallpaper.show_picture(&dir, Some(source), pixels)?,
+            },
+            WallpaperEdit::Plain(kind) => {
+                desktop.wallpaper.show_plain(kind);
+                None
+            }
         };
+        change.setup.apply(&mut desktop.wallpaper.setup);
+        let shown = desktop.display_colors();
+        desktop.wallpaper.settle(&shown);
         let changed = pixels.is_some() || desktop != current.desktop;
         if !changed && (self.is_saved() || !chosen) {
             return Ok(false);

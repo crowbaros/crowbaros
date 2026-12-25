@@ -251,10 +251,11 @@ fn picture<T>(
     let original = if info.origin == wallpaper::Origin::Bundled {
         let (_, rgba) = wallpaper::decode(bytes)?;
         store.original_family(&active, info, rgba).and_then(|family| {
+            let (theme_id, file) = active.artwork(info)?;
             Some(OriginalArtwork {
                 family,
-                file: active.background?,
-                theme_id: active.theme_id,
+                file: file.to_owned(),
+                theme_id: theme_id.to_owned(),
             })
         })
     } else {
@@ -321,9 +322,13 @@ fn snapshot_in(store: &ThemeStore, uid: u32, trial: Option<Overlay>) -> Result<S
     } else {
         saved.shipped_backgrounds(store)
     };
-    let original_family = selected
-        .and_then(|theme| store.collection_family(theme, active.background.as_deref()?))
-        .map(str::to_owned);
+    let original_family = wallpaper
+        .as_ref()
+        .and_then(|info| active.artwork(info))
+        .and_then(|(id, file)| {
+            let theme = catalog.iter().find(|theme| theme.id == id)?;
+            store.collection_family(theme, file).map(str::to_owned)
+        });
     let mut snapshot = AppearanceSnapshot {
         trial_sequence: trial.as_ref().map(|shown| shown.sequence),
         requires_receipt: trial.as_ref().is_some_and(|shown| shown.requires_receipt),
@@ -397,7 +402,7 @@ pub(super) fn set_background(person: &Account, id: &str, background: &str) -> Re
     let paths = appearance_paths(person);
     let choice = ThemeTrial::stage_background(&paths, id, background).map_err(theme_error)?;
     if choice.replaces_pin() {
-        return Err("Your picture is pinned. Follow the theme wallpaper before choosing another.".into());
+        return Err("The wallpaper is pinned. Follow the theme wallpaper before choosing another.".into());
     }
     theme_applied(choice.apply(&paths, false, || true))
 }
@@ -406,22 +411,20 @@ pub(super) fn follow_theme_wallpaper(
     person: &Account,
     id: &str,
     appearance_revision: u64,
-    wallpaper_revision: &str,
+    wallpaper_revision: Option<&str>,
 ) -> Result<Value, String> {
     crowbar_theme::validate_slug(id).map_err(|_| "Invalid theme ID.")?;
-    if !crowbar_theme::wallpaper::valid_revision(wallpaper_revision) {
+    if !wallpaper_revision.is_none_or(crowbar_theme::wallpaper::valid_revision) {
         return Err("Invalid wallpaper revision.".into());
     }
     let paths = appearance_paths(person);
     let (shown, _) = appearance::load_for_edit(&paths).map_err(theme_error)?;
     if shown.choice().revision() != appearance_revision
         || shown.choice().theme_id() != id
-        || shown
-            .choice()
-            .wallpaper_info()
-            .is_none_or(|info| info.revision != wallpaper_revision || !info.origin.pinned())
+        || !shown.choice().wallpaper_pinned()
+        || shown.choice().wallpaper_info().map(|info| info.revision.as_str()) != wallpaper_revision
     {
-        return Err("The picture or theme changed. Check the current pin and try again.".into());
+        return Err("The wallpaper or theme changed. Check the desktop and try again.".into());
     }
     theme_applied(appearance::follow_theme_wallpaper(&paths, &shown))
 }
@@ -1006,7 +1009,7 @@ mod tests {
             let change = DesktopChange {
                 theme: Some(&theme),
                 wallpaper: WallpaperEdit::Builtin,
-                preferences: None,
+                ..DesktopChange::default()
             };
             assert!(store.lock_appearance().unwrap().publish(change).unwrap());
             let saved = store.display_appearance().unwrap();

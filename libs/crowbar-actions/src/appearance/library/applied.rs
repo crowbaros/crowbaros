@@ -5,10 +5,10 @@ use crate::{
     ActionError,
     appearance::{
         AppearancePaths, pictures,
-        selection::{draws_its_picture, usual_background},
+        selection::{draws_its_picture, own_background, stays, usual_background},
     },
 };
-use crowbar_theme::{Theme, store::SavedAppearance, wallpaper};
+use crowbar_theme::{Theme, images, store::SavedAppearance, wallpaper};
 use std::{
     fs, io,
     os::unix::fs::MetadataExt,
@@ -33,19 +33,23 @@ impl OnDesktop {
     /// may decode a picture, so call it on a worker.
     pub fn read(paths: &AppearancePaths, saved: &SavedAppearance, library: &[LibraryTheme]) -> Option<Self> {
         let shown = |entry: &&LibraryTheme| !entry.hidden && is_current(paths, saved, &entry.theme);
+        let theme = &library.iter().find(shown)?.theme;
         Some(Self {
-            version: library.iter().find(shown)?.theme.version(),
-            wallpaper: saved.background().map(str::to_owned),
+            version: theme.version(),
+            wallpaper: own_background(saved, theme).map(str::to_owned),
             pinned: saved.wallpaper_pinned(),
         })
     }
 
     /// Whether applying this theme would change nothing: it is saved, the desktop has this version of
-    /// it, and shows the selected picture or a pinned one that stays.
+    /// it, and shows the selected picture or a wallpaper that stays.
     pub fn shows(&self, theme: &WorkingTheme) -> bool {
         theme.version().is_some_and(|version| self.has(&version))
             && theme.unchanged()
-            && (self.pinned || self.wallpaper.as_deref() == theme.wallpaper())
+            && (self.pinned
+                || theme
+                    .wallpaper()
+                    .is_none_or(|name| self.wallpaper.as_deref() == Some(name)))
     }
 
     /// Whether the desktop has this version of a theme, with any of its wallpapers.
@@ -59,7 +63,7 @@ fn is_current(paths: &AppearancePaths, saved: &SavedAppearance, theme: &Theme) -
     if !saved.is_theme(theme) || !saved.shows_edition(theme) {
         return false;
     }
-    if saved.wallpaper_pinned() {
+    if stays(saved, Some(&theme.id)) {
         return usual_background(saved, theme) == saved.background();
     }
     let (Some(name), Some(info)) = (saved.background(), saved.wallpaper_info()) else {
@@ -97,8 +101,8 @@ fn stamp(file: &Path) -> io::Result<[i64; 6]> {
 }
 
 fn draws_the_same(file: &Path, kept: &[u8]) -> Result<bool, ActionError> {
-    let bytes = pictures::read_background(file).map_err(ActionError::io)?;
-    let (_, fresh) = pictures::catalog_pixels(file, bytes)?;
+    let bytes = images::read(file).map_err(ActionError::io)?;
+    let (_, fresh) = pictures::catalog_pixels(bytes)?;
     let decode = |bytes| wallpaper::decode(bytes).map_err(ActionError::corrupt_state);
     let ((new, fresh), (old, kept)) = (decode(&fresh)?, decode(kept)?);
     Ok((new.width, new.height) == (old.width, old.height) && fresh == kept)

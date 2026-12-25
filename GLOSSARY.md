@@ -107,6 +107,16 @@ Nullkeel Dark. Each is a theme of its own in the library.
 A shipped or installed theme as its author made it. The person's edits of
 it are kept apart, so resetting the theme brings the original back.
 
+**Own wallpaper**:
+A picture in the person's `Pictures/Wallpapers` folder. An added one is a
+copy of a file they chose. A generated one was made by a Model and lies in
+`Generated` inside that folder.
+
+**Kept wallpaper**:
+A wallpaper that stays when the theme changes, because the person turned
+**Keep across theme changes** on or another program pinned a picture. The
+actions and other apps call it pinned.
+
 **Hidden theme**:
 A shipped or installed theme the person deleted. It is no longer offered,
 and restoring it lists it again.
@@ -122,7 +132,7 @@ style instead.
 
 **Personalization**:
 The person's own choices that hold for every theme: style, density, fonts,
-text size, icons, cursor, reduced motion and a pinned picture.
+text size, icons, cursor, reduced motion and a kept wallpaper.
 
 **Display scale**:
 How large one display draws everything on it, as a percentage. Each

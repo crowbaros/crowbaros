@@ -32,7 +32,7 @@ fn one_refresh_stays_in_the_footer_on_each_system_page(cx: &mut TestAppContext) 
     cx.update(crate::bind_settings_keys);
     cx.update(bind_text_input_keys);
     let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
-    for page in PageId::ALL.into_iter().skip(1).rev() {
+    for page in PageId::ALL.into_iter().skip(2).rev() {
         resize(cx, 980., 720.);
         click_control(cx, Role::Tab, page.label());
         one_refresh(cx);

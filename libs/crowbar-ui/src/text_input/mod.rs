@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT AND Apache-2.0
-//! Shared single-line GPUI text input backed by [`TextBuffer`], with clipboard,
+//! Shared GPUI text input for one line of text, which can wrap to several rows, backed by [`TextBuffer`], with clipboard,
 //! IME composition, grapheme-cluster navigation, optional masking, best-effort secret
 //! zeroization, and configurable [`TextInputStyle`] (bordered form field or bare inline input).
 //!
@@ -7,6 +7,7 @@
 
 mod element;
 pub mod ime;
+mod rows;
 #[cfg(test)]
 mod tests;
 
@@ -15,8 +16,10 @@ use std::ops::Range;
 use crowbar_spelling::{IgnoredWords, prose::Prose};
 use gpui::{
     App, Bounds, ClipboardItem, Context, Deferred, Entity, FocusHandle, Focusable, KeyBinding, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, Point, ShapedLine, SharedString, Window, actions, point, px,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString, Window, actions, point,
 };
+
+use rows::Rows;
 
 use crate::{
     TextBuffer, UiPalette,
@@ -32,6 +35,10 @@ actions!(
         Right,
         SelectLeft,
         SelectRight,
+        Up,
+        Down,
+        SelectUp,
+        SelectDown,
         SelectAll,
         Home,
         End,
@@ -73,10 +80,11 @@ pub struct TextInput {
     pub(super) focus_handle: FocusHandle,
     pub(super) state: TextBuffer,
     writing: Option<Box<Writing>>,
-    pub(super) last_layout: Option<ShapedLine>,
+    rows: Option<usize>,
+    last_layout: Option<Rows>,
     pub(super) last_bounds: Option<Bounds<Pixels>>,
     pub(super) is_selecting: bool,
-    pub(super) scroll_x: Pixels,
+    pub(super) scroll: Point<Pixels>,
     pub(super) disabled: bool,
     pub(super) monospace: bool,
     pub(super) style: TextInputStyle,
@@ -97,10 +105,11 @@ impl TextInput {
             focus_handle: cx.focus_handle().tab_stop(true),
             state: TextBuffer::new(placeholder, max_len),
             writing: None,
+            rows: None,
             last_layout: None,
             last_bounds: None,
             is_selecting: false,
-            scroll_x: px(0.),
+            scroll: Point::default(),
             disabled: false,
             monospace: false,
             style: TextInputStyle::Field,
@@ -119,10 +128,11 @@ impl TextInput {
             focus_handle: cx.focus_handle().tab_stop(true),
             state: TextBuffer::new_masked(placeholder, max_len),
             writing: None,
+            rows: None,
             last_layout: None,
             last_bounds: None,
             is_selecting: false,
-            scroll_x: px(0.),
+            scroll: Point::default(),
             disabled: false,
             monospace: true,
             style: TextInputStyle::Field,
@@ -147,6 +157,13 @@ impl TextInput {
 
     pub fn with_line_height(mut self, height_px: f32) -> Self {
         self.line_height_px = Some(height_px);
+        self
+    }
+
+    /// Wrap the text instead of scrolling it sideways. The field grows up to this many rows and then
+    /// scrolls. Line breaks still become spaces.
+    pub fn with_wrapping(mut self, rows: usize) -> Self {
+        self.rows = Some(rows.max(1));
         self
     }
 
@@ -232,7 +249,7 @@ impl TextInput {
             self.writing = None;
         }
         self.drop_cached_layout();
-        self.scroll_x = px(0.);
+        self.scroll = Point::default();
         cx.notify();
     }
 
@@ -242,7 +259,7 @@ impl TextInput {
         self.recheck(Input::Finished, cx);
         self.is_selecting = false;
         self.drop_cached_layout();
-        self.scroll_x = px(0.);
+        self.scroll = Point::default();
         if !was_empty {
             cx.emit(TextInputEvent::Changed);
         }
@@ -252,7 +269,7 @@ impl TextInput {
     pub fn take_text(&mut self, cx: &mut Context<Self>) -> String {
         let taken = self.state.take_text();
         self.drop_cached_layout();
-        self.scroll_x = px(0.);
+        self.scroll = Point::default();
         self.edited(Input::Finished, cx);
         taken
     }
@@ -260,14 +277,14 @@ impl TextInput {
     pub fn set_text(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
         self.state.set_text(text);
         self.drop_cached_layout();
-        self.scroll_x = px(0.);
+        self.scroll = Point::default();
         self.edited(Input::Finished, cx);
     }
 
     pub fn set_text_selected(&mut self, text: impl Into<String>, select_range: Range<usize>, cx: &mut Context<Self>) {
         self.state.set_text_selected(text, select_range);
         self.drop_cached_layout();
-        self.scroll_x = px(0.);
+        self.scroll = Point::default();
         self.edited(Input::Finished, cx);
     }
 
@@ -289,6 +306,23 @@ impl TextInput {
     pub(super) fn select_right(&mut self, _: &SelectRight, _: &mut Window, cx: &mut Context<Self>) {
         self.state.select_right();
         self.moved(cx);
+    }
+
+    fn beside(&self, down: bool) -> Option<usize> {
+        let caret = self.state.cursor_display_offset();
+        let next = self.last_layout.as_ref()?.beside(caret, down);
+        Some(self.state.display_to_content_offset(next))
+    }
+
+    pub(super) fn step(&mut self, down: bool, select: bool, cx: &mut Context<Self>) {
+        if let Some(next) = self.beside(down) {
+            if select {
+                self.state.select_to(next);
+            } else {
+                self.state.move_to(next);
+            }
+            self.moved(cx);
+        }
     }
 
     pub(super) fn select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
@@ -414,7 +448,7 @@ impl TextInput {
         if position.y > bounds.bottom() {
             return self.state.text().len();
         }
-        let display_idx = line.closest_index_for_x(position.x - bounds.left() + self.scroll_x);
+        let display_idx = line.closest(position - bounds.origin + self.scroll);
         self.state.display_to_content_offset(display_idx)
     }
 
@@ -482,7 +516,7 @@ impl TextInput {
         let offset = self
             .last_bounds
             .and_then(|bounds| bounds.localize(&event.position))
-            .and_then(|local| self.last_layout.as_ref()?.index_for_x(local.x + self.scroll_x));
+            .and_then(|local| self.last_layout.as_ref()?.under(local + self.scroll));
         self.open_at(offset.map(WordAt::Character), event.position, cx);
     }
 
@@ -491,8 +525,13 @@ impl TextInput {
             return;
         };
         let caret = self.state.cursor_offset();
-        let x = bounds.left() + line.x_for_index(caret) - self.scroll_x;
-        self.open_at(Some(WordAt::Caret(caret)), point(x, bounds.bottom()), cx);
+        let at = bounds.origin + line.shown(caret, self.scroll);
+        let below = if self.rows.is_some() {
+            at.y + line.height()
+        } else {
+            bounds.bottom()
+        };
+        self.open_at(Some(WordAt::Caret(caret)), point(at.x, below), cx);
     }
 
     fn open_at(&mut self, at: Option<WordAt>, position: Point<Pixels>, cx: &mut Context<Self>) {
@@ -557,6 +596,10 @@ pub fn bind_text_input_keys(cx: &mut App) {
         KeyBinding::new("right", Right, Some("CrowbarTextInput")),
         KeyBinding::new("shift-left", SelectLeft, Some("CrowbarTextInput")),
         KeyBinding::new("shift-right", SelectRight, Some("CrowbarTextInput")),
+        KeyBinding::new("up", Up, Some("CrowbarTextRows")),
+        KeyBinding::new("down", Down, Some("CrowbarTextRows")),
+        KeyBinding::new("shift-up", SelectUp, Some("CrowbarTextRows")),
+        KeyBinding::new("shift-down", SelectDown, Some("CrowbarTextRows")),
         KeyBinding::new("ctrl-a", SelectAll, Some("CrowbarTextInput")),
         KeyBinding::new("home", Home, Some("CrowbarTextInput")),
         KeyBinding::new("end", End, Some("CrowbarTextInput")),

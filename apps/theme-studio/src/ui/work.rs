@@ -342,14 +342,10 @@ impl Job {
                 Outcome::Changed(Box::new(theme), "The palette now comes from this wallpaper.".into())
             }
             Self::CheckArtwork { joins } => {
-                use library::ArtworkResult::{Ambiguous, Off, Offered};
                 let offer = match library::artwork_offer(paths) {
-                    Offered(offer) => Ok(offer),
-                    Off => Err("Image generation is off. Turn it on in Lever Settings."),
-                    Ambiguous => Err("Several Models can make pictures. Choose a default in Lever Settings."),
-                    _ => Err("No Model is set up to make pictures. Add one in Lever Settings."),
-                }
-                .map_err(str::to_owned);
+                    library::ArtworkResult::Offered(offer) => Ok(offer),
+                    reason => Err(reason.message()),
+                };
                 Outcome::Artwork(offer, joins)
             }
             Self::Save { revision, apply } => {

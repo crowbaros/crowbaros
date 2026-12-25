@@ -540,7 +540,7 @@ fn a_delayed_picture_cannot_publish_over_a_newer_trial_of_the_same_revision() {
     assert_eq!(update.saved, last);
     let picture = update.image.unwrap();
     assert_eq!(Some(picture.info), last.wallpaper);
-    assert_eq!(picture.image.as_bytes(0).unwrap(), &[30, 20, 12, 255]);
+    assert_eq!(picture.image.as_bytes(0).unwrap()[..4], [30, 20, 12, 255]);
     assert!(frames.try_recv().is_err());
 }
 

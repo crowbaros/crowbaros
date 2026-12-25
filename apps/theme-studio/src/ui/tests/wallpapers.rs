@@ -3,10 +3,14 @@
 use super::{Desk, Key, choose, click, keys, pick, press, read, says, tree, typed};
 use crate::ui::{Action, session::Session, work::Listing};
 use crowbar_actions::appearance::{
-    self, AppearanceChange, WallpaperChange,
+    self, AppearanceChange, WallpaperAddArgs, WallpaperChange,
     library::{delete_theme, open_theme, save_theme},
 };
-use gpui::{Entity, Role, TestAppContext, VisualTestContext};
+use crowbar_theme::{
+    store::SavedAppearance,
+    wallpaper::{Dim, Fit, Plain, SetupEdits},
+};
+use gpui::{Entity, Role, TestAppContext, VisualTestContext, px};
 
 fn two(desk: &Desk) {
     let files = [("sea.png", [20, 176, 200]), ("dune.png", [192, 120, 60])];
@@ -144,7 +148,7 @@ fn an_added_wallpaper_is_applied_unless_a_picture_is_pinned(cx: &mut TestAppCont
     click(cx, Role::Button, "Apply");
     assert_eq!(shown(&desk).as_deref(), Some("fern.png"));
     let (revision, _) = appearance::load_for_edit(&desk.paths).unwrap();
-    appearance::set_personal_wallpaper(&desk.paths, &revision, 1, 1, &[7; 4]).unwrap();
+    appearance::set_personal_wallpaper(&desk.paths, &revision, (1, 1), 1, 1, &[7; 4]).unwrap();
     keys(cx, "ctrl-r");
     press(&studio, cx, Key::Picture(1));
     keys(cx, "ctrl-s");
@@ -311,4 +315,384 @@ fn removing_a_wallpaper_goes_back_to_the_one_on_the_desktop(cx: &mut TestAppCont
     assert_eq!(listed(&desk), ["a.png", "b.png"]);
     keys(cx, "ctrl-shift-a");
     assert_eq!(shown(&desk).as_deref(), Some("a.png"));
+}
+
+fn put(desk: &Desk, wallpaper: WallpaperChange) -> SavedAppearance {
+    let change = AppearanceChange {
+        wallpaper: Some(wallpaper),
+        ..Default::default()
+    };
+    appearance::apply(&desk.paths, &change).unwrap();
+    desk.store.display_appearance().unwrap()
+}
+
+fn set_up(desk: &Desk, setup: SetupEdits) {
+    let change = AppearanceChange {
+        setup,
+        ..Default::default()
+    };
+    appearance::apply(&desk.paths, &change).unwrap();
+}
+
+fn own(desk: &Desk) -> WallpaperChange {
+    let path = desk.picture("misty-coast.png", [90, 60, 140]);
+    let added = WallpaperAddArgs { path, generated: false };
+    WallpaperChange::Picture(appearance::add_wallpaper(&desk.paths, &added).unwrap())
+}
+
+fn chosen(cx: &mut VisualTestContext) -> Vec<String> {
+    let chosen = |item: &&crowbar_ui::TreeControl| item.role == Role::RadioButton && item.selected == Some(true);
+    let tree = tree(cx);
+    let names = ["Dune", "Sea"];
+    let tiles = tree
+        .controls
+        .iter()
+        .filter(chosen)
+        .filter(|item| names.contains(&item.name.as_str()));
+    tiles.map(|item| item.name.clone()).collect()
+}
+
+#[gpui::test]
+fn a_wallpaper_from_elsewhere_stays_until_one_of_the_theme_is_chosen(cx: &mut TestAppContext) {
+    let gradient = WallpaperChange::Plain(Plain::Gradient);
+    for (picture, note) in [
+        (None, "The desktop keeps its gradient."),
+        (Some(()), "The desktop keeps “Misty coast”."),
+    ] {
+        let desk = Desk::new();
+        two(&desk);
+        change(&desk, Some("bay"), None);
+        let before = put(&desk, picture.map_or(gradient.clone(), |()| own(&desk)));
+        let (studio, cx) = desk.open(cx);
+        assert!(chosen(cx).is_empty());
+        tree(cx).assert_visible(Role::Button, "Applied");
+        assert!(reads(cx, note));
+        for name in ["Use its colors", "Remove"] {
+            assert!(tree(cx).assert_visible(Role::Button, name).disabled, "{name}");
+        }
+        keys(cx, "ctrl-4 ctrl-shift-a");
+        let after = desk.store.display_appearance().unwrap();
+        assert_eq!(
+            (after.wallpaper(), after.wallpaper_info()),
+            (before.wallpaper(), before.wallpaper_info())
+        );
+        assert_eq!(listed(&desk), ["dune.png", "sea.png"]);
+        press(&studio, cx, Key::Picture(0));
+        assert_eq!(chosen(cx), ["Dune"]);
+        assert!(!reads(cx, note));
+        tree(cx).assert_visible(Role::Button, "Apply");
+        keys(cx, "ctrl-z");
+        assert!(chosen(cx).is_empty());
+        tree(cx).assert_visible(Role::Button, "Applied");
+        keys(cx, "ctrl-shift-z ctrl-shift-a");
+        let after = desk.store.display_appearance().unwrap();
+        assert_eq!(after.background(), Some("dune.png"));
+        assert_eq!((after.wallpaper().plain, &after.wallpaper().source), (None, &None));
+        tree(cx).assert_visible(Role::Button, "Applied");
+        keys(cx, "ctrl-z");
+        assert_eq!(chosen(cx), ["Dune"], "the desktop has it now");
+    }
+}
+
+fn reads(cx: &mut VisualTestContext, words: &str) -> bool {
+    tree(cx).controls.iter().any(|item| item.name.contains(words))
+}
+
+#[gpui::test]
+fn a_copy_and_a_new_theme_say_which_wallpaper_applying_them_shows(cx: &mut TestAppContext) {
+    let desk = Desk::new();
+    two(&desk);
+    change(&desk, Some("bay"), None);
+    put(&desk, own(&desk));
+    let (studio, cx) = desk.open(cx);
+    assert!(chosen(cx).is_empty());
+    keys(cx, "ctrl-d");
+    assert_eq!(
+        chosen(cx),
+        ["Dune"],
+        "only the applied theme keeps a picture from elsewhere"
+    );
+    let solid = put(&desk, WallpaperChange::Plain(Plain::Solid));
+    keys(cx, "escape ctrl-r");
+    choose(&studio, cx, "bay");
+    keys(cx, "ctrl-d");
+    assert!(chosen(cx).is_empty(), "a solid color stays with every theme");
+    keys(cx, "ctrl-shift-a");
+    let after = desk.store.display_appearance().unwrap();
+    assert_eq!((after.theme_id(), after.wallpaper()), ("bay-copy", solid.wallpaper()));
+}
+
+fn keep(desk: &Desk, on: bool) {
+    let keep = Some(on);
+    set_up(
+        desk,
+        SetupEdits {
+            keep,
+            ..Default::default()
+        },
+    );
+}
+
+#[gpui::test]
+fn a_wallpaper_kept_on_a_trip_to_another_theme_is_the_selected_one_again(cx: &mut TestAppContext) {
+    let desk = Desk::new();
+    two(&desk);
+    change(&desk, Some("bay"), Some("sea.png"));
+    keep(&desk, true);
+    change(&desk, Some("nord"), None);
+    change(&desk, Some("bay"), None);
+    keep(&desk, false);
+    let (_studio, cx) = desk.open(cx);
+    assert_eq!(chosen(cx), ["Sea"]);
+    assert!(!reads(cx, "The desktop keeps"));
+    tree(cx).assert_visible(Role::Button, "Applied");
+    click(cx, Role::Button, "Remove");
+    assert_eq!(chosen(cx), ["Dune"]);
+    keys(cx, "ctrl-shift-a");
+    assert_eq!(shown(&desk).as_deref(), Some("dune.png"));
+    assert_eq!(listed(&desk), ["dune.png"]);
+}
+
+#[gpui::test]
+fn a_new_theme_leaves_a_plain_wallpaper_unless_a_picture_was_chosen_in_it(cx: &mut TestAppContext) {
+    let note = "The desktop keeps its gradient.";
+    for chooses in [false, true] {
+        let desk = Desk::new();
+        two(&desk);
+        change(&desk, Some("bay"), None);
+        let (studio, cx) = desk.open(cx);
+        keys(cx, "ctrl-d");
+        assert_eq!(chosen(cx), ["Dune"]);
+        if chooses {
+            press(&studio, cx, Key::Picture(1));
+        }
+        let gradient = put(&desk, WallpaperChange::Plain(Plain::Gradient));
+        keys(cx, "escape ctrl-r");
+        let selected: &[&str] = if chooses { &["Sea"] } else { &[] };
+        assert_eq!(chosen(cx), selected);
+        assert_eq!(reads(cx, note), !chooses);
+        press(&studio, cx, Key::Picture(0));
+        click(cx, Role::Button, "Remove");
+        assert!(chosen(cx).is_empty(), "nobody chose the one that is left");
+        keys(cx, "ctrl-z");
+        assert_eq!(chosen(cx), ["Dune"]);
+        keys(cx, "ctrl-z");
+        assert_eq!(chosen(cx), selected);
+        keys(cx, "ctrl-shift-a");
+        let after = desk.store.display_appearance().unwrap();
+        assert_eq!(after.theme_id(), "bay-copy");
+        if chooses {
+            assert_eq!((after.background(), after.wallpaper().plain), (Some("sea.png"), None));
+        } else {
+            assert_eq!(after.wallpaper(), gradient.wallpaper());
+        }
+        tree(cx).assert_visible(Role::Button, "Applied");
+    }
+}
+
+#[gpui::test]
+fn undoing_a_removal_in_a_new_theme_chooses_no_wallpaper(cx: &mut TestAppContext) {
+    let desk = Desk::new();
+    two(&desk);
+    change(&desk, Some("bay"), None);
+    let (_studio, cx) = desk.open(cx);
+    keys(cx, "ctrl-d");
+    click(cx, Role::Button, "Remove");
+    assert_eq!(chosen(cx), ["Sea"]);
+    keys(cx, "escape ctrl-z");
+    assert_eq!(chosen(cx), ["Dune"]);
+    put(&desk, WallpaperChange::Plain(Plain::Gradient));
+    keys(cx, "ctrl-r");
+    assert!(chosen(cx).is_empty());
+}
+
+#[gpui::test]
+fn a_new_theme_saved_before_it_sees_a_plain_wallpaper_leaves_it_alone(cx: &mut TestAppContext) {
+    let desk = Desk::new();
+    two(&desk);
+    change(&desk, Some("bay"), None);
+    let (_studio, cx) = desk.open(cx);
+    keys(cx, "ctrl-d");
+    let gradient = put(&desk, WallpaperChange::Plain(Plain::Gradient));
+    keys(cx, "escape ctrl-s ctrl-r");
+    assert!(chosen(cx).is_empty());
+    keys(cx, "ctrl-shift-a");
+    let after = desk.store.display_appearance().unwrap();
+    assert_eq!(
+        (after.theme_id(), after.wallpaper()),
+        ("bay-copy", gradient.wallpaper())
+    );
+}
+
+#[gpui::test]
+fn a_picture_of_the_persons_stays_theirs_when_the_theme_has_it_too(cx: &mut TestAppContext) {
+    let desk = Desk::new();
+    desk.save(
+        "Bay",
+        &[
+            desk.picture("sea.png", [90, 60, 140]),
+            desk.picture("dune.png", [192, 120, 60]),
+        ],
+    );
+    change(&desk, Some("bay"), None);
+    put(&desk, own(&desk));
+    let before = desk.store.display_appearance().unwrap();
+    let (studio, cx) = desk.open(cx);
+    assert!(chosen(cx).is_empty() && reads(cx, "The desktop keeps “Misty coast”."));
+    tree(cx).assert_visible(Role::Button, "Applied");
+    press(&studio, cx, Key::Picture(1));
+    click(cx, Role::Button, "Remove");
+    keys(cx, "ctrl-shift-a");
+    assert_eq!(listed(&desk), ["dune.png"]);
+    let after = desk.store.display_appearance().unwrap();
+    assert_eq!(after.wallpaper(), before.wallpaper());
+    assert_eq!(after.wallpaper_info(), before.wallpaper_info());
+}
+
+#[gpui::test]
+fn the_preview_places_dims_and_fills_as_the_desktop_does(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let desk = Desk::new();
+    two(&desk);
+    change(&desk, Some("bay"), None);
+    let (_, cx) = desk.open(cx);
+    assert!(cx.debug_bounds("Sample picture").is_some());
+    set_up(
+        &desk,
+        SetupEdits {
+            fit: Some(Fit::Fit),
+            dim: Dim::new(40),
+            ..Default::default()
+        },
+    );
+    keys(cx, "ctrl-r");
+    let shown = cx.debug_bounds("Placed picture").unwrap().size;
+    assert!(shown.width > px(100.) && (shown.width / shown.height - 32. / 18.).abs() < 0.02);
+    let dimmed = |cx: &mut VisualTestContext| {
+        cx.update(|w, _| {
+            w.painted_quads().iter().any(|quad| {
+                let fill = quad.background.as_solid();
+                fill.is_some_and(|fill| (fill.a - 0.4).abs() < 0.01 && fill.l < 0.01)
+            })
+        })
+    };
+    assert!(dimmed(cx));
+    set_up(
+        &desk,
+        SetupEdits {
+            fit: Some(Fit::Center),
+            dim: Dim::new(0),
+            ..Default::default()
+        },
+    );
+    keys(cx, "ctrl-r");
+    let small = cx.debug_bounds("Placed picture").unwrap().size;
+    assert!(small.width < px(32.), "{small:?} is its own size on a display of 1920");
+    assert!(!dimmed(cx));
+    put(&desk, WallpaperChange::Plain(Plain::Gradient));
+    keys(cx, "ctrl-r");
+    assert!(cx.debug_bounds("Placed picture").is_none());
+    let colors = desk.store.get_theme("bay").unwrap().colors;
+    let fill = crowbar_ui::ground_fill(Plain::Gradient.ground(&colors));
+    cx.update(|w, _| assert!(w.painted_quads().iter().any(|quad| quad.background == fill)));
+}
+
+#[gpui::test]
+fn your_wallpapers_lists_every_picture_once_by_its_name(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let desk = Desk::new();
+    two(&desk);
+    let shared = desk.picture("sea.png", [20, 176, 200]);
+    let fjord = desk.picture("fjord.png", [20, 60, 90]);
+    desk.save("Reef", std::slice::from_ref(&fjord));
+    desk.save("Coast", &[fjord, shared]);
+    own(&desk);
+    let (studio, cx) = desk.launch(cx, Some(crate::Open::Theme("bay".into())));
+    keys(cx, "ctrl-shift-w");
+    let shown = |cx: &mut VisualTestContext| {
+        let tree = tree(cx);
+        let tiles = tree.controls.iter().filter(|item| item.name.starts_with("Add "));
+        let mut tiles: Vec<_> = tiles
+            .map(|item| (item.name.clone(), item.value.clone().unwrap_or_default()))
+            .collect();
+        tiles.sort();
+        tiles
+    };
+    let pair = |name: &str, value: &str| (name.to_owned(), value.to_owned());
+    let every = shown(cx);
+    let mut names: Vec<_> = every.iter().map(|(name, _)| name).collect();
+    names.dedup();
+    assert_eq!(names.len(), every.len());
+    for tile in [
+        pair("Add Fjord", "Coast and Reef"),
+        pair("Add Misty coast", "Your image"),
+    ] {
+        assert!(every.contains(&tile), "{every:?}");
+    }
+    assert!(!every.iter().any(|(name, _)| name == "Add Sea" || name == "Add Dune"));
+    typed(cx, "reef fjord");
+    assert_eq!(shown(cx), [pair("Add Fjord", "Coast and Reef")]);
+    keys(cx, "ctrl-a");
+    typed(cx, "misty");
+    keys(cx, "down enter");
+    keys(cx, "escape");
+    read(&studio, cx, |s| {
+        let names: Vec<_> = s
+            .theme()
+            .unwrap()
+            .pictures()
+            .iter()
+            .map(|item| item.name().to_owned())
+            .collect();
+        assert_eq!(names, ["dune.png", "sea.png", "misty-coast.png"]);
+    });
+    assert_eq!(selected(&studio, cx), "misty-coast.png");
+}
+
+#[gpui::test]
+fn a_picture_of_any_shape_stays_in_its_tile(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let desk = Desk::new();
+    two(&desk);
+    let path = desk.dir.path().join("tall.png");
+    image::RgbImage::from_pixel(20, 90, image::Rgb([90, 60, 140]))
+        .save(&path)
+        .unwrap();
+    appearance::add_wallpaper(&desk.paths, &WallpaperAddArgs { path, generated: false }).unwrap();
+    let (_, cx) = desk.launch(cx, Some(crate::Open::Theme("bay".into())));
+    keys(cx, "ctrl-shift-w");
+    typed(cx, "tall");
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while cx.debug_bounds("Wallpaper picture").is_none() && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        cx.run_until_parked();
+    }
+    let wide = |cx: &mut VisualTestContext, what| {
+        let shown = cx.debug_bounds(what).unwrap().size;
+        assert!((shown.width / shown.height - 16. / 9.).abs() < 0.02, "{what} {shown:?}");
+    };
+    wide(cx, "Wallpaper picture");
+    keys(cx, "down enter");
+    keys(cx, "escape");
+    wide(cx, "Tile picture");
+}
+
+#[gpui::test]
+fn undoing_in_a_copy_of_a_deleted_theme_keeps_a_wallpaper_selected(cx: &mut TestAppContext) {
+    let desk = Desk::new();
+    two(&desk);
+    change(&desk, Some("bay"), None);
+    put(&desk, own(&desk));
+    let (studio, cx) = desk.open(cx);
+    keys(cx, "ctrl-4 ctrl-3");
+    let version = desk.store.get_theme("bay").unwrap().version();
+    delete_theme(&desk.paths, "bay", &version).unwrap();
+    appearance::undo(&desk.paths, None).unwrap();
+    keys(cx, "ctrl-r");
+    click(cx, Role::Button, "Edit a copy");
+    keys(cx, "escape");
+    for _ in 0..3 {
+        assert_eq!(chosen(cx), ["Dune"]);
+        cx.update(|w, cx| studio.update(cx, |s, cx| s.execute(Action::Undo, w, cx)));
+    }
 }

@@ -261,7 +261,11 @@ fn run(raw_args: &[String]) -> Result<(String, bool), (ActionError, bool)> {
         | ActionId::WallpaperSet
         | ActionId::WallpaperNext
         | ActionId::WallpaperPin
-        | ActionId::WallpaperFollow => Some(AppearancePaths::for_user().map_err(refused)?),
+        | ActionId::WallpaperFollow
+        | ActionId::WallpaperList
+        | ActionId::WallpaperAdd
+        | ActionId::WallpaperRemove
+        | ActionId::WallpaperAdjust => Some(AppearancePaths::for_user().map_err(refused)?),
         _ => None,
     };
     let packs = match id {

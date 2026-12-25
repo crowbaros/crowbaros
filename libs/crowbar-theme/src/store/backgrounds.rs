@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use super::{SYSTEM_THEMES_DIR, ThemeStore, collection, contained, installed_root};
-use crate::{Theme, artwork, is_builtin_id, preferences::Wallpaper, slugify, validate_filename, validate_slug};
+use crate::{Theme, is_builtin_id, preferences::Wallpaper, slugify, validate_filename, validate_slug};
 use std::path::{Path, PathBuf};
 
 const SUPPORTED_IMAGE_EXTS: [&str; 8] = ["png", "jpg", "jpeg", "webp", "bmp", "gif", "tif", "tiff"];
@@ -248,22 +248,10 @@ impl BuiltinFolders {
     }
 }
 
-/// Read a bounded wallpaper recipe without following links for parsing or a digest comparison.
-pub fn read_recipe(path: &Path) -> Result<Vec<u8>, String> {
-    let invalid = || "Choose a local wallpaper recipe of at most 1 KiB without links.".to_owned();
-    let root = path
-        .parent()
-        .filter(|dir| !dir.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let name = path.file_name().ok_or_else(invalid)?;
-    crowbar_fs::refuse_symlink_ancestors(root).map_err(|_| invalid())?;
-    super::read_bundle_file(root, Path::new(name), artwork::MAX_RECIPE_BYTES).map_err(|_| invalid())
-}
-
-pub(super) fn is_background_name(name: &str) -> bool {
+/// Whether a theme or a folder of wallpapers may hold a picture of this name.
+pub fn is_background_name(name: &str) -> bool {
     let extension = Path::new(name).extension().and_then(|ext| ext.to_str());
-    validate_filename(name).is_ok()
-        && extension.is_some_and(|ext| SUPPORTED_IMAGE_EXTS.contains(&ext) || ext == artwork::EXTENSION)
+    validate_filename(name).is_ok() && extension.is_some_and(|ext| SUPPORTED_IMAGE_EXTS.contains(&ext))
 }
 
 #[cfg(test)]

@@ -154,51 +154,10 @@ its attribution.
 Reject nulls, duplicate keys, unknown fields, missing required roles and
 cycles. Count the child toward the limit of eight releases. Across the
 chain allow up to 96 variant and asset declarations combined and 128 MiB
-of encoded artwork, including recipes and previews. Report a missing
+of encoded artwork, including previews. Report a missing
 parent with its exact identity. Resolution never fetches or installs
 anything. Keep the dependency versions used at install so preview and
 Apply agree.
-
-## Wallpaper recipes
-
-A wallpaper may refer to a local `.cbart` file in `backgrounds/` for
-v1 or `wallpapers/` for v2. For example, a v2 wallpaper declaration can
-use `{"file":"headland.cbart"}` with the usual attribution and license.
-Previews require image files. The [recipe](../../libs/crowbar-theme/src/artwork.rs)
-is a UTF-8 JSON object of at most 1,024 bytes. Every field below is
-required. Reject duplicate or unknown keys and unsupported versions.
-
-```json
-{
-  "version": 1,
-  "settings": {
-    "generator": "waves",
-    "seed": 104729,
-    "composition": "left",
-    "contrast": "low",
-    "complexity": "high"
-  },
-  "colors": {
-    "canvas": "#090d0e",
-    "text": "#ffffff",
-    "accent": "#8ee6f1",
-    "blue": "#96b4e9",
-    "magenta": "#d99ce3",
-    "gold": "#eac894"
-  }
-}
-```
-
-- Choose `gradient`, `geometry`, `contours`, `landscape`, `grain`, `waves`
-  or `patterns`. The seed is an integer from 0 through 4294967295.
-- Composition is `left`, `center` or `right`. Contrast and complexity
-  each take `low`, `medium` or `high`.
-- All six colors are sRGB `#rrggbb` values. Theme Studio captures Canvas,
-  Text, Accent, ANSI 4, ANSI 5 and Warning in that order. The recipe
-  supplies its own colors even when the theme changes.
-- The version specifies the drawing rules as well as the fields.
-  At a given size identical recipes reproduce the same static picture.
-  Keep attribution and redistribution checks when copying these files.
 
 ## Assets and interchange
 
@@ -208,8 +167,7 @@ required. Reject duplicate or unknown keys and unsupported versions.
   packs and application color roles are planned separately.
   CrowbarOS renders the app's own format. Packages cannot supply raw config,
   shell commands, hooks, executable code, shader programs or network loads.
-- [Wallpaper recipes](#wallpaper-recipes) select only built-in generators.
-  Look up fonts by family with a fallback. Fetching optional
+- Look up fonts by family with a fallback. Fetching optional
   assets is a separate explicit action. Missing optional art or an unavailable
   effect must leave a readable desktop.
 - Validate before extraction or activation. Reject traversal, absolute paths,
@@ -498,7 +456,7 @@ art, repository metadata, links, programs and installation steps.
 | Root | One UTF-8 `theme.json`, up to 256 KiB. V1 includes its own `backgrounds/` files. V2 can reference `variants/`, `wallpapers/` and `previews/`. |
 | Files | Up to 64 regular files totaling at most 134 MiB, including notices. Use plain UTF-8 filenames of 1–255 bytes. No leading dot, `..`, slash, backslash, colon, control characters or nested directories inside those folders. Each data file needs a declaration. |
 | Variants | Up to 16 variants. Each file in `variants/` ends in `.json` and fits 256 KiB. A catalog ID must fit 64 ASCII characters and its display name must fit 128 UTF-8 bytes. |
-| Art | At most 16 declarations per artwork group. Use [built-in recipes](#wallpaper-recipes) of at most 1 KiB for wallpapers, or PNG, JPEG, WebP, GIF, BMP or TIFF with matching file type. Previews require raster images. Each image fits 64 MiB, 16,384 pixels on either edge, 40 million pixels and 192 MiB of decoded data. |
+| Art | At most 16 declarations per artwork group. Use PNG, JPEG, WebP, GIF, BMP or TIFF with matching file type. Each image fits 64 MiB, 16,384 pixels on either edge, 40 million pixels and 192 MiB of decoded data. |
 | Inheritance | At most eight releases including this one, 96 variant and asset declarations, and 128 MiB of encoded art across the chain. Install each exact parent under its original ID first. An alias never stands in for another author's parent. |
 | Notices | Plain UTF-8 text up to 64 KiB each. Root names are `LICENSE`, `LICENSE.txt`, `LICENSE-*.txt`, `LICENSES.txt`, `MIT.txt`, `NOTICES`, `NOTICES.txt` and `README.md`. Additional `.txt` files go in `notices/`. |
 | Archive | One plain tar or one gzip member, at most 136 MiB each on disk and expanded. Use USTAR or GNU headers for regular files and directories, zero padding, two end blocks and at most 1 MiB of zero blocks after the first end block. |
@@ -537,7 +495,7 @@ Keep any `wallpapers/` directory and license files beside the manifest.
 | Source | Palettes and identity | Artwork |
 | --- | --- | --- |
 | Local v2 family | All resolved variants and the original default, ID and release. Supply up to seven exact local parents, nearest first. | Choose up to 16 distinct wallpaper IDs. Only selected, referenced works with public attribution and supported terms can travel. |
-| Theme from the library | One variant named for its tone, with its colors, name and ID. Version `1.0.0`. Preserve the existing author and palette credits. | The format has no per-picture terms. Omit all backgrounds, including generated recipes. |
+| Theme from the library | One variant named for its tone, with its colors, name and ID. Version `1.0.0`. Preserve the existing author and palette credits. | The format has no per-picture terms. Omit all backgrounds. |
 
 For a theme from the library, supply a public author and either `CC-BY-4.0` or
 `CC0-1.0` for work you can license. In v2, each design and each included
@@ -560,8 +518,7 @@ required notices before distributing a copy.
 Keep the order of eligible pictures in each variant. Preserve its
 selected default when possible, otherwise use its first remaining
 picture. With none, use the canvas color. Rebuild raster images as
-oriented PNGs without source metadata and encode recipes from their
-validated settings and colors. Use the wallpaper ID for each filename.
+oriented PNGs without source metadata. Use the wallpaper ID for each filename.
 The [file limits](../../libs/crowbar-theme/README.md#theme-bundles)
 and 128 MiB combined artwork budget also apply to the new copy.
 

@@ -815,6 +815,7 @@ fn changing_generated_files_cannot_replace_the_saved_design_or_pixels() {
             theme: Some(&builtin::nord()),
             wallpaper: WallpaperEdit::Personal(&original),
             preferences: None,
+            ..DesktopChange::default()
         })
         .unwrap();
     let active = store.apply_theme("nord", None).unwrap();

@@ -567,12 +567,12 @@ fn a_favorite_cannot_be_changed_while_an_older_answer_may_still_replace_it(cx: &
 fn a_small_desktop_names_the_filter_before_a_pinned_picture(cx: &mut TestAppContext) {
     let mut ui = Switcher::open(true, cx);
     resize(&mut ui, 320., 200.);
-    assert!(says(&mut ui, "Picture pinned"));
+    assert!(says(&mut ui, "Wallpaper pinned"));
     ui.keys("ctrl-t n");
     assert!(says(&mut ui, "Dark · 1/2"));
     let tree = capture_window_tree(&mut ui.window).unwrap();
     let status = tree.nodes.iter().find(|(_, node)| node.label() == Some("Dark · 1/2"));
-    assert_eq!(status.unwrap().1.description(), Some("Picture pinned"));
+    assert_eq!(status.unwrap().1.description(), Some("Wallpaper pinned"));
 }
 
 fn real_fonts() -> TestAppContext {

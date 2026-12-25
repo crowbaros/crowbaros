@@ -11,18 +11,21 @@ use super::{
     session::Session,
     topbar,
 };
+use crowbar_actions::appearance::{AppearancePaths, BackgroundPreview, library::Picture, wallpaper_pixels};
 use crowbar_theme::{
     Appearance,
     accessibility::{DisplayColors, display_colors},
     builtin::nullkeel,
     color::Rgb,
     editing::{Group, Measurement, Role as Ink, Vision},
+    store::SavedAppearance,
     style::SurfaceStyle,
+    wallpaper::{Fit, Setup},
 };
-use crowbar_ui::{Icon, UiPalette, bind_activate, compact, toggle_pill};
+use crowbar_ui::{Icon, SampleWallpaper, UiPalette, bind_activate, compact, toggle_pill};
 use gpui::{prelude::*, *};
 use gpui_component::tooltip::Tooltip;
-use std::sync::Arc;
+use std::{path::PathBuf, sync::Arc};
 
 const SHARP: (u32, u32) = (1600, 900);
 const TITLEBAR: f32 = 28.;
@@ -64,9 +67,31 @@ impl Scene {
     }
 }
 
+#[derive(Clone, PartialEq)]
+enum Subject {
+    Own([u8; 32]),
+    Desktop(PathBuf),
+}
+
+enum Source {
+    Own(Box<Picture>),
+    Desktop(PathBuf),
+}
+
+impl Source {
+    fn read(&self) -> Option<(BackgroundPreview, (u32, u32))> {
+        match self {
+            Self::Own(picture) => picture.sharp(SHARP.0, SHARP.1).ok(),
+            Self::Desktop(file) => wallpaper_pixels(file, SHARP.0, SHARP.1).ok(),
+        }
+    }
+}
+
+type Drawn = (Arc<RenderImage>, (u32, u32));
+
 struct Sharp {
-    digest: [u8; 32],
-    image: Option<Arc<RenderImage>>,
+    subject: Subject,
+    drawn: Option<Drawn>,
 }
 
 #[derive(Default)]
@@ -101,7 +126,7 @@ impl Preview {
     }
 
     pub(super) fn forget(&mut self, w: &mut Window) {
-        if let Some(image) = self.sharp.take().and_then(|sharp| sharp.image) {
+        if let Some((image, _)) = self.sharp.take().and_then(|sharp| sharp.drawn) {
             let _ = w.drop_image(image);
         }
     }
@@ -124,33 +149,59 @@ pub(super) fn visions(s: &Studio) -> impl Iterator<Item = Item> + use<> {
     })
 }
 
-fn picture(s: &mut Studio, w: &mut Window, cx: &mut Context<Studio>) -> Option<Arc<RenderImage>> {
-    let session = s.session.as_ref()?;
-    let index = session.theme.selected()?;
-    let small = session.tiles.get(index)?.clone();
-    let picture = session.theme.pictures().get(index)?.clone();
-    let digest = picture.preview().digest;
-    if let Some(sharp) = &s.preview.sharp
-        && sharp.digest == digest
-    {
-        return Some(sharp.image.clone().unwrap_or(small));
+fn setup(s: &Studio) -> Setup {
+    let desktop = s.saved.as_ref().map(SavedAppearance::wallpaper);
+    let stays = s.left_alone().is_some();
+    Setup {
+        adjustments: desktop.map_or_default(|setup| setup.adjustments),
+        plain: desktop.filter(|_| stays).and_then(|setup| setup.plain),
+        ..Setup::default()
     }
-    if s.layout.preview * w.scale_factor() <= picture.preview().width as f32 {
-        return Some(small);
+}
+
+fn shown_file(paths: &AppearancePaths, desktop: &SavedAppearance) -> PathBuf {
+    let store = paths.theme_store();
+    let saved = desktop.wallpaper_file(&store);
+    saved.unwrap_or_else(|| store.wallpaper_path(desktop.builtin_wallpaper()))
+}
+
+fn picture(s: &mut Studio, fit: Fit, w: &mut Window, cx: &mut Context<Studio>) -> Option<Drawn> {
+    let theme = &s.session.as_ref()?.theme;
+    let (subject, source, small) = if let Some(index) = theme.selected() {
+        let picture = theme.pictures().get(index)?.clone();
+        let (shown, tile) = (picture.preview(), s.session.as_ref()?.tiles.get(index)?.clone());
+        let small = (tile, (shown.width, shown.height));
+        (Subject::Own(shown.digest), Source::Own(Box::new(picture)), Some(small))
+    } else {
+        let desktop = s.left_alone().filter(|desktop| desktop.wallpaper().plain.is_none())?;
+        let file = shown_file(&s.paths, desktop);
+        (Subject::Desktop(file.clone()), Source::Desktop(file), None)
+    };
+    let wide = small.as_ref().map_or(0, |(_, (width, _))| *width);
+    let small = small.filter(|_| fit != Fit::Center);
+    if let Some(sharp) = s.preview.sharp.as_ref().filter(|sharp| sharp.subject == subject) {
+        return sharp.drawn.clone().or(small);
+    }
+    if small.is_some() && s.layout.preview * w.scale_factor() <= wide as f32 {
+        return small;
     }
     s.preview.forget(w);
-    s.preview.sharp = Some(Sharp { digest, image: None });
+    s.preview.sharp = Some(Sharp {
+        subject: subject.clone(),
+        drawn: None,
+    });
     let task = cx.background_executor().spawn(async move {
-        let shown = picture.sharp(SHARP.0, SHARP.1).ok()?;
-        crowbar_ui::render_image_from_rgba(shown.width, shown.height, shown.rgba)
+        let (shown, own) = source.read()?;
+        let image = crowbar_ui::render_wallpaper(shown.width, shown.height, shown.rgba)?;
+        Some((image, own))
     });
     cx.spawn_in(w, async move |this, cx| {
-        let image = task.await;
+        let drawn = task.await;
         let _ = this.update_in(cx, |s, w, cx| {
             match &mut s.preview.sharp {
-                Some(sharp) if sharp.digest == digest => sharp.image = image,
+                Some(sharp) if sharp.subject == subject => sharp.drawn = drawn,
                 _ => {
-                    if let Some(image) = image {
+                    if let Some((image, _)) = drawn {
                         let _ = w.drop_image(image);
                     }
                 }
@@ -159,7 +210,7 @@ fn picture(s: &mut Studio, w: &mut Window, cx: &mut Context<Studio>) -> Option<A
         });
     })
     .detach();
-    Some(small)
+    small
 }
 
 #[derive(Clone)]
@@ -170,10 +221,11 @@ struct Stage {
     agent: u32,
     style: SurfaceStyle,
     name: String,
+    wallpaper: SampleWallpaper,
 }
 
 impl Stage {
-    fn new(s: &Studio, session: &Session) -> Self {
+    fn new(s: &Studio, session: &Session, setup: &Setup, picture: Option<Drawn>, display: Option<f32>) -> Self {
         let theme = &session.theme;
         let colors = theme.colors();
         let mut shown = DisplayColors {
@@ -232,6 +284,14 @@ impl Stage {
             selected_text: shown.colors.terminal_selection_text(),
             agent: shown.colors.agent(),
             name: session.title(),
+            wallpaper: SampleWallpaper {
+                image: picture,
+                ground: setup.plain.map(|plain| plain.ground(&shown.colors)),
+                fit: setup.adjustments.fit,
+                veil: setup.veil(&shown.colors),
+                display,
+                arriving: None,
+            },
             p,
         }
     }
@@ -293,8 +353,19 @@ impl Stage {
     }
 }
 
-fn ground(stage: &Stage, image: Option<Arc<RenderImage>>) -> Div {
+fn ground(stage: &Stage) -> Div {
     let p = stage.p;
+    let wallpaper = stage.wallpaper.clone();
+    let layer = canvas(
+        move |area, w, cx| {
+            let (width, height) = (area.size.width, area.size.height);
+            let layer = wallpaper.layer((width.into(), height.into()), 9.);
+            let mut layer = div().relative().w(width).h(height).child(layer).into_any_element();
+            layer.prepaint_as_root(area.origin, area.size.map(AvailableSpace::Definite), w, cx);
+            layer
+        },
+        |_, mut layer, w, cx| layer.paint(w, cx),
+    );
     div()
         .relative()
         .size_full()
@@ -302,14 +373,7 @@ fn ground(stage: &Stage, image: Option<Arc<RenderImage>>) -> Div {
         .rounded(px(9.))
         .bg(rgb(p.canvas))
         .text_color(rgb(p.text))
-        .children(image.map(|image| {
-            img(image)
-                .absolute()
-                .inset_0()
-                .size_full()
-                .rounded(px(9.))
-                .object_fit(ObjectFit::Cover)
-        }))
+        .child(layer.absolute().inset_0().size_full())
 }
 
 fn complaint(pair: &Measurement) -> String {
@@ -457,13 +521,18 @@ pub(super) fn view(s: &mut Studio, w: &mut Window, cx: &mut Context<Studio>) -> 
         .when(s.layout.beside, |d| {
             d.border_l_1().border_color(rgb(p.surface_elevated))
         });
-    let image = picture(s, w, cx);
+    let setup = setup(s);
+    let picture = picture(s, setup.adjustments.fit, w, cx);
     if let Some(sampler) = s.picker.sampler {
+        let own = s.session.as_ref().and_then(Session::selected_tile);
+        let image = own.map(|tile| picture.map_or(tile, |(image, _)| image));
         let room = size(px(width), px((s.layout.height - 110.).max(40.)));
         return pane.child(sampler.view(s, image, room, w, cx));
     }
     let Some(session) = &s.session else { return pane };
-    let stage = Stage::new(s, session);
+    let display = w.display(cx).and_then(|display| display.physical_size());
+    let display = display.map(|size| size.width.0 as f32);
+    let stage = Stage::new(s, session, &setup, picture, display);
     let tone = match session.theme.appearance() {
         Appearance::Dark => "dark",
         Appearance::Light => "light",
@@ -494,9 +563,9 @@ pub(super) fn view(s: &mut Studio, w: &mut Window, cx: &mut Context<Studio>) -> 
         .child(tabs)
         .children(options);
     let body = match scene {
-        Scene::Desktop => desktop::view(&stage, image, width, w).into_any_element(),
+        Scene::Desktop => desktop::view(&stage, width, w).into_any_element(),
         Scene::Code => code::view(&stage, width).into_any_element(),
-        Scene::Controls => controls::view(&stage, image, width, w).into_any_element(),
+        Scene::Controls => controls::view(&stage, width, w).into_any_element(),
     };
     let notice = contrast(s, w, cx);
     let frame = div()

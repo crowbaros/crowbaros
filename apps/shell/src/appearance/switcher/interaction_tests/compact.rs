@@ -308,7 +308,7 @@ fn a_pinned_picture_requires_a_separate_choice_to_release_it(cx: &mut TestAppCon
     visible(&mut ui, Role::Button, "Follow theme wallpaper", 122., 24.);
     for mode in [ContrastMode::Standard, ContrastMode::High, ContrastMode::Adjusted] {
         contrast(&mut ui, mode);
-        visible(&mut ui, Role::Status, "Unpins your picture", 92., 12.);
+        visible(&mut ui, Role::Status, "Unpins the wallpaper", 92., 12.);
     }
     resize(&mut ui, 320., 200.);
     ui.keys("up");

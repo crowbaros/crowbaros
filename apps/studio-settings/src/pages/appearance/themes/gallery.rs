@@ -2,7 +2,7 @@
 
 use super::{
     AppearancePage, Entry, Hint, Tools,
-    grid::{FRAME, GAP, Grid},
+    grid::{self, FRAME, GAP, Grid},
     tab_focus, toggled,
 };
 use crate::{
@@ -12,16 +12,13 @@ use crate::{
         state::{PictureFile, origin},
         tools::content_width,
     },
-    theme::Palette,
 };
-use crowbar_actions::appearance::thumbnails::ThumbnailSize;
 use crowbar_ui::{
     Icon, TextInput, TextInputEvent,
-    compact::{choice_frame, favorite_star, focus_ring, search_field, signal},
-    desktop_scene_over,
+    compact::{choice_frame, favorite_star, search_field, signal},
 };
 use gpui::{
-    ClickEvent, Context, Div, Entity, FocusHandle, Focusable, KeyDownEvent, Role, Stateful, Window, canvas, div,
+    App, ClickEvent, Context, Div, Entity, FocusHandle, Focusable, KeyDownEvent, Role, Stateful, Window, canvas, div,
     prelude::*, px, rgb,
 };
 use std::{cell::Cell, collections::HashMap, ops::Range, rc::Rc};
@@ -96,7 +93,7 @@ impl Gallery {
                 .with_aria_label("Search themes")
         });
         let subscription = cx.subscribe_in(&search, window, |this: &mut Settings, _, event, window, cx| {
-            let page = &mut this.pages.appearance;
+            let page = &mut this.pages.wallpapers.appearance;
             match event {
                 TextInputEvent::Changed => {
                     page.find_themes(cx);
@@ -117,7 +114,7 @@ impl Gallery {
             tone: Tone::All,
             tones: std::array::from_fn(|_| tab_focus(cx)),
             results: Vec::new(),
-            grid: Grid::fit(1., None, crowbar_theme::typography::TextSize::default(), 0),
+            grid: Grid::fit(1., None, grid::LABEL, crowbar_theme::typography::TextSize::default(), 0),
             drawn: 0..0,
             cards: HashMap::new(),
             cursor: String::new(),
@@ -226,7 +223,7 @@ impl AppearancePage {
         let active = self.active_card();
         let gallery = &mut self.themes.gallery;
         let count = gallery.results.len();
-        gallery.grid = Grid::fit(width + beyond, inline, text, count);
+        gallery.grid = Grid::fit(width + beyond, inline, grid::LABEL, text, count);
         for found in &gallery.results {
             if !gallery.cards.contains_key(&found.theme) {
                 gallery.cards.insert(found.theme.clone(), tab_focus(cx));
@@ -265,6 +262,10 @@ impl AppearancePage {
             .and(gallery.cards.get(&gallery.cursor));
         window.focus(card.unwrap_or(&gallery.search.focus_handle(cx)), cx);
         cx.notify();
+    }
+
+    pub(in super::super) fn searching(&self, window: &Window, cx: &App) -> bool {
+        self.themes.gallery.search.focus_handle(cx).is_focused(window)
     }
 
     pub(crate) fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Settings>) {
@@ -344,7 +345,7 @@ impl AppearancePage {
     }
 
     fn tones(&self, tools: &Tools<'_, '_>) -> Stateful<Div> {
-        let Tools { palette: p, window, cx } = *tools;
+        let cx = tools.cx;
         let gallery = &self.themes.gallery;
         div()
             .id("theme-tones")
@@ -355,7 +356,7 @@ impl AppearancePage {
             .items_center()
             .gap(px(2.))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                let page = &mut this.pages.appearance;
+                let page = &mut this.pages.wallpapers.appearance;
                 let current = page.themes.gallery.tone as usize;
                 let next = match event.keystroke.key.as_str() {
                     _ if event.keystroke.modifiers.modified() => return,
@@ -367,36 +368,19 @@ impl AppearancePage {
                 page.filter(Tone::ALL[next], window, cx);
             }))
             .children(Tone::ALL.map(|tone| {
-                let chosen = gallery.tone == tone;
-                let focus = gallery.tones[tone as usize].clone().tab_stop(chosen);
-                let focused = focus.is_focused(window);
-                div()
-                    .id(tone.id())
-                    .role(Role::RadioButton)
-                    .aria_label(match tone {
-                        Tone::All => "All themes",
-                        Tone::Dark => "Dark themes",
-                        Tone::Light => "Light themes",
-                    })
-                    .aria_toggled(toggled(chosen))
-                    .track_focus(&focus)
-                    .map(|d| crate::scroll::target(d, focused))
-                    .h(p.grow(28.))
-                    .px(px(10.))
-                    .flex()
-                    .items_center()
-                    .rounded(px(7.))
-                    .cursor_pointer()
-                    .text_size(p.interface.px(13.))
-                    .font_weight(p.interface.emphasis())
-                    .text_color(rgb(if chosen { p.text } else { p.muted }))
-                    .when(chosen, |d| d.bg(gpui::rgba((p.text << 8) | 0x1c)))
-                    .when(!chosen, |d| {
-                        d.hover(move |s| s.text_color(rgb(p.text)).bg(rgb(p.surface)))
-                    })
-                    .when(focused && window.last_input_was_keyboard(), |d| focus_ring(d, p))
-                    .on_click(cx.listener(move |this, _, window, cx| this.pages.appearance.filter(tone, window, cx)))
-                    .child(tone.label())
+                let name = match tone {
+                    Tone::All => "All themes",
+                    Tone::Dark => "Dark themes",
+                    Tone::Light => "Light themes",
+                };
+                let focus = &gallery.tones[tone as usize];
+                tools.chip(
+                    tone.id(),
+                    focus,
+                    (tone.label(), name),
+                    gallery.tone == tone,
+                    move |this, window, cx| this.pages.wallpapers.appearance.filter(tone, window, cx),
+                )
             }))
     }
 
@@ -410,7 +394,7 @@ impl AppearancePage {
                 crowbar_ui::ButtonLabel::icon(Icon::Close, "Clear search"),
                 true,
                 |this, window, cx| {
-                    this.pages.appearance.dismiss_search(window, cx);
+                    this.pages.wallpapers.appearance.dismiss_search(window, cx);
                 },
             )
         });
@@ -425,7 +409,7 @@ impl AppearancePage {
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if !event.keystroke.modifiers.modified() && event.keystroke.key == "down" {
                     cx.stop_propagation();
-                    this.pages.appearance.focus_card(window, cx);
+                    this.pages.wallpapers.appearance.focus_card(window, cx);
                 }
             }))
     }
@@ -496,7 +480,7 @@ impl AppearancePage {
                     &gallery.widen,
                     "Look in all themes",
                     true,
-                    |this, window, cx| this.pages.appearance.filter(Tone::All, window, cx),
+                    |this, window, cx| this.pages.wallpapers.appearance.filter(Tone::All, window, cx),
                 ))
             })
     }
@@ -512,11 +496,6 @@ impl AppearancePage {
         let favorite = self.state.favorite(theme);
         let id = theme.id.clone();
         let name = self.state.name_of(theme);
-        let colors = Palette::from_theme(theme);
-        let size = ThumbnailSize::for_width((grid.scene * window.scale_factor()) as u32);
-        let picture = self.state.card_file(entry);
-        let image = picture.and_then(|file| self.themes.pictures.image(file, size));
-        let style = colors.surface_style(self.state.preferences().visuals);
         let focus = gallery.cards[&found.theme].clone().tab_stop(place == gallery.place);
         let focused = focus.is_focused(window);
         let (x, y) = grid.origin(place);
@@ -591,10 +570,10 @@ impl AppearancePage {
         .hover(move |s| s.bg(rgb(p.surface_elevated)))
         .on_click(cx.listener(move |this, click: &ClickEvent, window, cx| {
             if click.click_count() < 2 {
-                this.pages.appearance.choose_card(&id, window, cx);
+                this.pages.wallpapers.appearance.choose_card(&id, window, cx);
             }
         }))
-        .child(desktop_scene_over(image, colors, grid.scene, style))
+        .child(self.theme_sample(entry, grid.scene, tools))
         .child(label)
     }
 
@@ -615,7 +594,11 @@ impl AppearancePage {
             .h(px(grid.total_height()))
             .on_key_down(tools.cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if !event.keystroke.modifiers.modified()
-                    && this.pages.appearance.move_in_grid(&event.keystroke.key, window, cx)
+                    && this
+                        .pages
+                        .wallpapers
+                        .appearance
+                        .move_in_grid(&event.keystroke.key, window, cx)
                 {
                     cx.stop_propagation();
                 }

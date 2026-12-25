@@ -211,7 +211,7 @@ fn a_page_list_keeps_keyboard_navigation_when_full_screen_disappears(cx: &mut Te
     resize(cx, 636., 324.);
     focused(cx, Role::Tab, "Appearance");
     keypress(cx, "down");
-    focused(cx, Role::Tab, "Displays");
+    focused(cx, Role::Tab, "Wallpapers");
     keypress(cx, "escape");
     focused(cx, Role::Button, "Settings pages: Appearance");
 }

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 
-use crate::UiPalette as Palette;
-use crowbar_theme::style::SurfaceStyle;
-use gpui::{BoxShadow, Div, Img, ObjectFit, RenderImage, div, img, prelude::*, px, rgb, rgba};
+use crate::{SampleWallpaper, UiPalette as Palette};
+use crowbar_theme::{style::SurfaceStyle, wallpaper::Source};
+use gpui::{BoxShadow, Div, RenderImage, div, prelude::*, px, rgb, rgba};
 use std::sync::Arc;
 
 fn line(width: f32, height: f32, color: u32) -> Div {
@@ -133,11 +133,15 @@ pub fn desktop_scene(image: Option<Arc<RenderImage>>, p: Palette, width: f32) ->
 
 /// A sample desktop with resolved frame, bar and dock settings.
 pub fn styled_desktop_scene(image: Option<Arc<RenderImage>>, p: Palette, width: f32, style: SurfaceStyle) -> Div {
-    desktop_scene_over(image.map(img), p, width, style)
+    let wallpaper = SampleWallpaper {
+        image: image.map(|image| (image, (16, 9))),
+        ..SampleWallpaper::default()
+    };
+    wallpaper_desktop_scene(wallpaper, p, width, style)
 }
 
-/// A sample desktop over a picture the caller prepared, such as one that is still fading in.
-pub fn desktop_scene_over(picture: Option<Img>, p: Palette, width: f32, style: SurfaceStyle) -> Div {
+/// A sample desktop over its wallpaper as the display shows it, tinted, dimmed and placed.
+pub fn wallpaper_desktop_scene(wallpaper: SampleWallpaper, p: Palette, width: f32, style: SurfaceStyle) -> Div {
     let scale = width / 196.;
     div()
         .relative()
@@ -149,16 +153,7 @@ pub fn desktop_scene_over(picture: Option<Img>, p: Palette, width: f32, style: S
         .rounded(px(8.))
         .border_1()
         .border_color(rgb(p.line))
-        .when_some(picture, |d, picture| {
-            d.child(
-                picture
-                    .absolute()
-                    .inset_0()
-                    .size_full()
-                    .rounded(px(7.))
-                    .object_fit(ObjectFit::Cover),
-            )
-        })
+        .child(wallpaper.layer((width - 2., width * 9. / 16. - 2.), 7.))
         .child(windows(p, scale, style))
         .child(chrome(p, scale, style))
 }
@@ -186,6 +181,29 @@ pub fn artwork_title(name: &str) -> String {
         }
     }
     title
+}
+
+/// The name of a wallpaper wherever it is shown: the title of a theme's artwork, or the filename as
+/// words. A camera's filename stays as it is.
+pub fn wallpaper_title(source: &Source) -> String {
+    let file = source.file();
+    let shown = artwork_title(file);
+    if shown != file && !source.is_own() {
+        return shown;
+    }
+    let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
+    let slug = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-';
+    let words = stem.bytes().all(slug) && stem.bytes().any(|byte| byte.is_ascii_lowercase());
+    if !words {
+        return stem.to_owned();
+    }
+    let spaced = stem
+        .split('-')
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let first = spaced.chars().next().map(|first| first.to_ascii_uppercase());
+    first.into_iter().chain(spaced.chars().skip(1)).collect()
 }
 
 #[cfg(test)]
@@ -320,6 +338,21 @@ mod tests {
             "My picture",
         ] {
             assert_eq!(artwork_title(name), name);
+        }
+    }
+
+    #[test]
+    fn titles_read_as_words_and_leave_other_names_alone() {
+        for (source, expected) in [
+            ("dusk/rain-delay.webp", "Rain Delay"),
+            ("@generated/misty-coast-at-sunrise.png", "Misty coast at sunrise"),
+            ("@added/IMG_2031.jpg", "IMG_2031"),
+            ("@added/An Island.png", "An Island"),
+            ("@generated/pines-2.png", "Pines 2"),
+            ("@added/20240101.jpg", "20240101"),
+            ("custom/sunrise-2.webp", "Sunrise 2"),
+        ] {
+            assert_eq!(wallpaper_title(&source.parse().unwrap()), expected);
         }
     }
 }

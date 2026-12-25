@@ -152,6 +152,7 @@ fn embedded_mocha_uses_the_reviewed_palette_with_both_shell_backgrounds() {
                 pixels: &pixels,
             },
             preferences: None,
+            ..DesktopChange::default()
         })
         .unwrap();
         lock.save_preferences(|choices| choices.reduced_motion = false).unwrap();

@@ -95,7 +95,7 @@ fn artwork_discloses_the_resolved_target_or_explains_why_generation_is_unavailab
     for (status, expected, message) in [
         (inactive("off"), "off", "off"),
         (inactive("unavailable"), "unavailable", "unavailable"),
-        (inactive("ambiguous"), "ambiguous", "Automatic"),
+        (inactive("ambiguous"), "ambiguous", "Several Models"),
         (
             provider(),
             "offered",
@@ -141,7 +141,7 @@ fn artwork_discloses_the_resolved_target_or_explains_why_generation_is_unavailab
             assert!(text.contains(result["offer"].as_str().unwrap()));
         } else {
             assert_eq!(result, json!({"status":expected}));
-            assert!(text.contains("Lever Settings") && text.contains("Generate"));
+            assert!(text.contains("Lever Settings") && !text.contains("Generate"));
         }
     }
     let out = home.run_with_env(&["theme", "artwork"], None, &[(LEVER_SOCKET_ENV, "")]);
@@ -498,7 +498,7 @@ fn an_offer_withdrawn_while_another_save_holds_the_writer_never_saves_a_theme() 
     assert!(
         String::from_utf8(out.stderr)
             .unwrap()
-            .contains("could not be confirmed")
+            .contains("not the one you were shown")
     );
     assert_eq!(own_themes(&home), 0);
     assert!(image.exists());

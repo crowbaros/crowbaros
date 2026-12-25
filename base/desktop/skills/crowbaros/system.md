@@ -188,11 +188,20 @@ refuses or the person declines, stop. Never switch Providers to get around it.
 
 ## Wallpaper requests
 
-For an existing picture, use the local theme tools. When the person asks
-for original artwork, check `crowbar theme artwork --json` in the asking
-thread. An `offered` result names the destination and supplies `offer`.
-Otherwise explain the limit and offer Lever Settings or local **Generate**
-in Theme Studio.
+`wallpaper_list` gives every wallpaper with its ID, the person's own
+pictures included, and `wallpaper_set` shows one by its ID without changing
+the theme. `@solid` and `@gradient` draw the theme's colors. For a picture
+file the person names, `wallpaper_add` copies it to their wallpapers and
+returns its ID. Set `generated` for one a Model made. `wallpaper_adjust`
+changes `fit`, `dim`, `tint` and `keep`, which leaves the wallpaper in place
+when the theme changes. These change the desktop, so do it when the person
+asked for it. `appearance_undo` takes the last change back. Ask before
+`wallpaper_remove`.
+
+When the person asks for original artwork, check
+`crowbar theme artwork --json` in the asking thread. An `offered` result
+names the destination and supplies `offer`. Otherwise explain the limit and
+offer Lever Settings, or `@gradient` for a wallpaper that needs no Model.
 
 Use Lever's `generate_image` tool for a 16:9 wallpaper with the offered
 target. State the purpose, Provider or Harness, Model and destination.
@@ -252,17 +261,13 @@ Send fixes as one `colors` list to `theme_edit` until `failing` is 0. If
 `remaining` is lower than `failing`, `"color":{"action":"correct"}` fixes
 the difference. `theme_show` gives every role and what `correct` would change.
 
-To draw a wallpaper from the palette, settle the colors first, then use
-`theme_edit`:
-
 ```json
-{"id":"foggy-harbor","expected_version":"0123456789abcdef","generate":{"generator":"landscape","seed":7}}
+{"id":"foggy-harbor","expected_version":"0123456789abcdef","colors":[{"role":"warning","value":"#e8b45c"}]}
 ```
 
-It keeps its colors if you edit the palette later. To update it, add its
-index as `replace` and `"recolor":true` in `generate`.
-
-For generated artwork, follow **Wallpaper requests**. That picture arrives
+`@gradient` in `wallpaper_set` draws a calm wallpaper from the colors of the
+applied theme. To give the theme a picture of its own, `add` one with
+`theme_edit`. For generated artwork, follow **Wallpaper requests**. That picture arrives
 as a theme of its own. To use it in this one, `add` the picture file here
 and delete the other theme.
 

@@ -2,15 +2,13 @@
 //! The Themes tab: the theme on the desktop, its wallpapers, and the gallery of every theme.
 
 mod gallery;
-mod grid;
 mod header;
-mod pictures;
 mod strip;
 mod studio;
 
 use super::{
-    AppearancePage, AppearanceState,
-    state::{Entry, Picture, PictureFile},
+    AppearancePage, AppearanceState, grid,
+    state::{Entry, PictureFile},
     tools::{Hint, Tools},
 };
 use crate::{
@@ -20,70 +18,46 @@ use crate::{
         common::{tab_focus, toggled},
     },
 };
-use crowbar_actions::appearance::{AppearancePaths, thumbnails::ThumbnailSize};
-use crowbar_theme::store::ThemeOrigin;
-use gpui::{Context, Div, FocusHandle, RenderImage, Window, div, prelude::*, px};
+use crowbar_actions::appearance::thumbnails::ThumbnailSize;
+use gpui::{Context, Div, FocusHandle, Window, div, prelude::*, px};
 use header::Header;
-use std::sync::Arc;
 
 pub(super) struct Themes {
     gallery: gallery::Gallery,
     strip: strip::Strip,
-    pictures: pictures::Pictures,
     studio: studio::Studio,
     links: [FocusHandle; 2],
     apply_edits: FocusHandle,
 }
 
 impl Themes {
-    pub(super) fn new(
-        start_app: AppStarter,
-        pictures: Option<&AppearancePaths>,
-        window: &mut Window,
-        cx: &mut Context<Settings>,
-    ) -> Self {
+    pub(super) fn new(start_app: AppStarter, window: &mut Window, cx: &mut Context<Settings>) -> Self {
         Self {
             gallery: gallery::Gallery::new(window, cx),
             strip: strip::Strip::new(cx),
-            pictures: pictures::Pictures::new(pictures, cx),
             studio: studio::Studio::new(start_app, cx),
             links: std::array::from_fn(|_| tab_focus(cx)),
             apply_edits: tab_focus(cx),
         }
     }
-
-    pub(super) fn keep_picture(&mut self, picked: &PictureFile, saved: &PictureFile) {
-        self.pictures.keep(picked, saved);
-    }
-}
-
-fn artwork_label(entry: Option<&Entry>, name: &str) -> String {
-    if entry.is_some_and(|entry| entry.listed.origin != ThemeOrigin::Personal) {
-        crowbar_ui::artwork_title(name)
-    } else {
-        name.to_owned()
-    }
-}
-
-fn picture_name(state: &AppearanceState) -> String {
-    if state.unidentified() {
-        return "Unverified picture".into();
-    }
-    if state.pinned() {
-        return "Your picture".into();
-    }
-    match state.selected_background() {
-        Some(name) => artwork_label(state.entry_on_show(), name),
-        None if state.picture() == Picture::Saved && state.record().wallpaper_info().is_some() => {
-            "Saved wallpaper".into()
-        }
-        None => state.builtin().into(),
-    }
 }
 
 impl AppearancePage {
-    pub(crate) fn desktop_picture(&self) -> Option<Arc<RenderImage>> {
-        self.themes.pictures.render_image(self.state.picture_file()?)
+    pub(in crate::pages) fn show_pictures(
+        &mut self,
+        preview: f32,
+        others: Vec<(PictureFile, ThumbnailSize)>,
+        window: &mut Window,
+        cx: &mut Context<Settings>,
+    ) {
+        let preview = ThumbnailSize::for_width((preview * window.scale_factor()) as u32);
+        let mut sampled: Vec<_> = self.sample_files().cloned().collect();
+        sampled.dedup();
+        let mut wanted: Vec<_> = sampled.iter().map(|file| (file.clone(), preview)).collect();
+        wanted.extend(others);
+        let motion = !self.state.preferences().reduced_motion;
+        self.pictures.measure(sampled, cx);
+        self.pictures.show(wanted, motion, window);
     }
 
     pub(super) fn prepare_themes(&mut self, tab_shown: bool, window: &mut Window, cx: &mut Context<Settings>) {
@@ -93,23 +67,19 @@ impl AppearancePage {
         self.themes.strip.prepare(&self.state, header.room, window, cx);
         let scale = window.scale_factor();
         let sized = |width: f32| ThumbnailSize::for_width((width * scale) as u32);
-        let shown = self.state.picture_file().into_iter();
-        let across = if tab_shown {
-            sized(header.preview)
-        } else {
-            ThumbnailSize::Dense
-        };
-        let mut wanted: Vec<_> = shown.map(|file| (file.clone(), across)).collect();
+        let mut wanted = Vec::new();
         if tab_shown {
             let strip = self.strip_files().map(|file| (file.clone(), sized(header.tile)));
             wanted.extend(strip);
             let card = sized(self.themes.gallery.grid().scene);
             wanted.extend(self.card_files().map(|file| (file.clone(), card)));
         }
-        let before = self.state.picture_before();
-        wanted.extend(before.map(|file| (file.clone(), across)));
-        let motion = !self.state.preferences().reduced_motion;
-        self.themes.pictures.show(wanted, motion, window);
+        let preview = if tab_shown {
+            header.preview
+        } else {
+            super::style::PICTURE_WIDTH
+        };
+        self.show_pictures(preview, wanted, window, cx);
     }
 
     pub(super) fn themes(&self, tools: &Tools<'_, '_>) -> Div {

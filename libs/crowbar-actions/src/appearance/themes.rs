@@ -152,6 +152,11 @@ pub fn preview_wallpaper(
     {
         return BackgroundPreview::stored(&bytes);
     }
+    if builtin.is_none()
+        && let Some(ground) = revision.choice().active_without_path().ground()
+    {
+        return Ok(BackgroundPreview::plain(ground));
+    }
     let wallpaper = builtin.unwrap_or(revision.choice().builtin_wallpaper());
     BackgroundPreview::file(&store.wallpaper_path(wallpaper))
 }

@@ -231,14 +231,14 @@ impl ThemeSwitcher {
                 }
             }
             Control::Follow => {
-                if let Some(info) = &self.browser.pin
+                if let Some(pin) = &self.browser.pin
                     && self.can_follow()
                 {
                     self.browser.operate(
                         Operation::Follow {
                             id: self.browser.saved_id.clone(),
                             revision: self.browser.revision,
-                            picture: info.revision.clone(),
+                            picture: pin.info.as_ref().map(|info| info.revision.clone()),
                         },
                         w,
                         cx,

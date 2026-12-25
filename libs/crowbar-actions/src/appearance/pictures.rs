@@ -2,16 +2,12 @@
 
 use super::{PersonalPicture, WallpaperOrigin};
 use crate::ActionError;
-use crowbar_theme::{
-    artwork::{self, Recipe},
-    images,
-    store::read_recipe,
-};
+use crowbar_theme::{images, wallpaper::Ground};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
     io::Read,
-    os::unix::fs::{FileExt, MetadataExt},
+    os::unix::fs::FileExt,
     path::Path,
     sync::{Arc, LazyLock},
 };
@@ -24,18 +20,8 @@ pub(super) struct PictureFile {
 
 impl PictureFile {
     pub(super) fn open(root: &Path, name: &Path) -> Result<Self, crowbar_fs::ReadError> {
-        let recipe = artwork::is_recipe(name);
-        let limit = if recipe {
-            crowbar_fs::refuse_symlink_ancestors(root)?;
-            artwork::MAX_RECIPE_BYTES
-        } else {
-            images::MAX_FILE
-        };
-        let (file, meta) = crowbar_fs::open_regular_beneath_nofollow(root, name, Some(limit))?;
-        if recipe && meta.nlink() != 1 {
-            return Err(crowbar_fs::ReadError::NotRegularFile);
-        }
-        Ok(Self::new(file, limit))
+        let (file, _) = crowbar_fs::open_regular_beneath_nofollow(root, name, Some(images::MAX_FILE))?;
+        Ok(Self::new(file, images::MAX_FILE))
     }
 
     pub(super) fn new(file: fs::File, limit: u64) -> Self {
@@ -56,24 +42,15 @@ impl PictureFile {
     }
 }
 
-pub(super) fn read_background(path: &Path) -> Result<Vec<u8>, String> {
-    if artwork::is_recipe(path) {
-        read_recipe(path)
-    } else {
-        images::read(path)
-    }
-}
-
 static CATALOG: LazyLock<images::CatalogImages> = LazyLock::new(Default::default);
 
-pub(super) fn catalog_pixels(path: &Path, bytes: Vec<u8>) -> Result<([u8; 32], Vec<u8>), ActionError> {
-    if artwork::is_recipe(path) {
-        return Ok((Sha256::digest(&bytes).into(), bundled_pixels(path, bytes)?));
-    }
+pub(super) fn catalog_pixels(bytes: Vec<u8>) -> Result<([u8; 32], Vec<u8>), ActionError> {
+    let own = images::size(&bytes).map_err(ActionError::invalid_input)?;
     CATALOG
         .with_pixels(bytes, |digest, image| {
             encode(
                 WallpaperOrigin::Bundled,
+                own,
                 image.width(),
                 image.height(),
                 image.as_bytes(),
@@ -83,18 +60,16 @@ pub(super) fn catalog_pixels(path: &Path, bytes: Vec<u8>) -> Result<([u8; 32], V
         .map_err(ActionError::invalid_input)?
 }
 
-pub(super) fn bundled_pixels(path: &Path, bytes: Vec<u8>) -> Result<Vec<u8>, ActionError> {
-    if artwork::is_recipe(path) {
-        let recipe = Recipe::decode(&bytes).map_err(ActionError::invalid_input)?;
-        let rgba = recipe.render(2560, 1440, &|| false).ok_or_else(render_error)?;
-        return encode(WallpaperOrigin::Bundled, 2560, 1440, &rgba);
-    }
+pub(super) fn bundled_pixels(bytes: Vec<u8>) -> Result<Vec<u8>, ActionError> {
+    let own = images::size(&bytes).map_err(ActionError::invalid_input)?;
     let image = images::wallpaper_pixels(bytes).map_err(ActionError::invalid_input)?;
-    encode(WallpaperOrigin::Bundled, image.width(), image.height(), image.as_raw())
-}
-
-fn render_error() -> ActionError {
-    ActionError::unavailable("Could not draw this wallpaper. Try again.")
+    encode(
+        WallpaperOrigin::Bundled,
+        own,
+        image.width(),
+        image.height(),
+        image.as_raw(),
+    )
 }
 
 /// A bounded local preview and the fingerprint of its source file.
@@ -117,9 +92,6 @@ impl std::fmt::Debug for BackgroundPreview {
 
 impl BackgroundPreview {
     pub(super) fn catalog(source: &Path) -> Result<Self, ActionError> {
-        if artwork::is_recipe(source) {
-            return Self::file(source);
-        }
         let bytes = images::read(source).map_err(ActionError::io)?;
         CATALOG
             .with_pixels(bytes, |digest, image| {
@@ -135,41 +107,41 @@ impl BackgroundPreview {
     }
 
     pub(super) fn file(source: &Path) -> Result<Self, ActionError> {
-        Self::background(source, read_background(source).map_err(ActionError::io)?).map(|(preview, _)| preview)
+        Self::background(images::read(source).map_err(ActionError::io)?)
     }
 
-    pub(super) fn generated(
-        recipe: Recipe,
-        digest: [u8; 32],
-        cancelled: &dyn Fn() -> bool,
-    ) -> Result<Self, ActionError> {
-        let width = 384;
-        let height = 216;
-        let rgba = recipe.render(width, height, cancelled).ok_or_else(render_error)?;
-        Ok(Self {
+    pub(super) fn plain(ground: Ground) -> Self {
+        let (width, height) = (384, 216);
+        let rgba = ground.pixels(width, height);
+        Self {
             width,
             height,
+            digest: Sha256::digest(&rgba).into(),
             rgba,
+        }
+    }
+
+    pub(super) fn background(bytes: Vec<u8>) -> Result<Self, ActionError> {
+        let digest = Sha256::digest(&bytes).into();
+        let picture = images::thumbnail(bytes).map_err(ActionError::invalid_input)?;
+        Ok(Self {
+            width: picture.width(),
+            height: picture.height(),
+            rgba: picture.into_raw(),
             digest,
         })
     }
 
-    pub(super) fn background(source: &Path, bytes: Vec<u8>) -> Result<(Self, Option<Recipe>), ActionError> {
-        let digest = Sha256::digest(&bytes).into();
-        if artwork::is_recipe(source) {
-            let recipe = Recipe::decode(&bytes).map_err(ActionError::invalid_input)?;
-            return Ok((Self::generated(recipe, digest, &|| false)?, Some(recipe)));
-        }
-        let picture = images::thumbnail(bytes).map_err(ActionError::invalid_input)?;
-        Ok((
-            Self {
-                width: picture.width(),
-                height: picture.height(),
-                rgba: picture.into_raw(),
-                digest,
-            },
-            None,
-        ))
+    pub(super) fn covering(bytes: &[u8], width: u32, height: u32) -> Result<(Self, (u32, u32)), ActionError> {
+        let own = images::size(bytes).map_err(ActionError::invalid_input)?;
+        let pixels = images::cover(bytes, width, height, |_| ()).map_err(ActionError::invalid_input)?;
+        let shown = Self {
+            width: pixels.width(),
+            height: pixels.height(),
+            rgba: pixels.into_raw(),
+            digest: Sha256::digest(bytes).into(),
+        };
+        Ok((shown, own))
     }
 
     pub(super) fn stored(bytes: &[u8]) -> Result<Self, ActionError> {
@@ -183,13 +155,19 @@ impl BackgroundPreview {
     }
 }
 
-pub(super) fn encode(origin: WallpaperOrigin, width: u32, height: u32, pixels: &[u8]) -> Result<Vec<u8>, ActionError> {
+pub(super) fn encode(
+    origin: WallpaperOrigin,
+    own: (u32, u32),
+    width: u32,
+    height: u32,
+    pixels: &[u8],
+) -> Result<Vec<u8>, ActionError> {
     let mut revision = [0; 16];
     fs::File::open("/dev/urandom")
         .and_then(|mut f| f.read_exact(&mut revision))
         .map_err(|e| ActionError::io(format!("Could not create a wallpaper revision: {e}")))?;
     origin
-        .encode(width, height, revision, pixels)
+        .encode_of(own, width, height, revision, pixels)
         .map_err(ActionError::invalid_input)
 }
 
@@ -204,9 +182,16 @@ impl PersonalPicture {
         }
         let source = images::read(path)
             .map_err(|_| ActionError::invalid_input("Choose a readable image file of at most 64 MiB."))?;
-        let image = images::wallpaper_pixels(source)
-            .map_err(|_| ActionError::invalid_input("This image is damaged, too large or unsupported."))?;
-        let bytes = encode(WallpaperOrigin::Personal, image.width(), image.height(), image.as_raw())?;
+        let unusable = |_| ActionError::invalid_input("This image is damaged, too large or unsupported.");
+        let own = images::size(&source).map_err(unusable)?;
+        let image = images::wallpaper_pixels(source).map_err(unusable)?;
+        let bytes = encode(
+            WallpaperOrigin::Personal,
+            own,
+            image.width(),
+            image.height(),
+            image.as_raw(),
+        )?;
         Ok(Self(Arc::new(bytes)))
     }
 }

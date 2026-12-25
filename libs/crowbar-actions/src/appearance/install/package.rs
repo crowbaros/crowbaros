@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use crate::ActionError;
-use crowbar_theme::{artwork, images, validate_filename};
+use crowbar_theme::{images, validate_filename};
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
@@ -57,7 +57,6 @@ fn limits(path: &str) -> Result<(u64, bool), ActionError> {
     match dir {
         "" if name == "theme.json" => Ok((JSON_LIMIT, false)),
         "variants" if name.ends_with(".json") => Ok((JSON_LIMIT, false)),
-        "wallpapers" | "backgrounds" if artwork::is_recipe(Path::new(name)) => Ok((artwork::MAX_RECIPE_BYTES, true)),
         "previews" | "wallpapers" | "backgrounds" => Ok((images::MAX_FILE, true)),
         "" | "notices" if notice(path) => Ok((NOTICE_LIMIT, false)),
         _ => Err(invalid()),

@@ -3,9 +3,10 @@
 use super::{AppearancePaths, PersonalPicture, SaveResult, pictures, revision, store::finish};
 use crate::ActionError;
 use crowbar_theme::{
-    Theme, ThemeStore,
+    Theme, ThemeStore, images,
     preferences::PreferenceEdits,
     store::{AppearanceLock, DesktopChange, SavedAppearance, WallpaperEdit, releases::ReleaseRef},
+    wallpaper::{self, Plain, SetupEdits, Source},
 };
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
@@ -14,12 +15,27 @@ use std::path::PathBuf;
 pub enum WallpaperChange {
     /// One of the theme's own backgrounds, by filename.
     Background(String),
-    /// The background after this one in the theme's list. Refused while a picture is pinned.
+    /// The background after this one in the theme's list. Refused while a wallpaper is pinned.
     Next,
-    /// Release the pinned picture and return to the theme's own background.
+    /// Return to the theme's own background and follow the theme again. Refused while it is on show.
     Follow,
     /// The person's own picture, which stays when the theme changes.
     Personal(PersonalPicture),
+    /// Any wallpaper of [`wallpapers`](super::wallpapers()). The theme stays as it is, and so does whether
+    /// the wallpaper stays when the theme changes.
+    Picture(Source),
+    /// The theme's colors, drawn without a picture.
+    Plain(Plain),
+}
+
+impl From<String> for WallpaperChange {
+    fn from(name: String) -> Self {
+        match name.as_str() {
+            "@solid" => Self::Plain(Plain::Solid),
+            "@gradient" => Self::Plain(Plain::Gradient),
+            _ => name.parse().map_or(Self::Background(name), Self::Picture),
+        }
+    }
 }
 
 /// One of a theme's backgrounds, read and encoded for the desktop.
@@ -40,8 +56,8 @@ impl Background {
         let source = store
             .resolve_background_path(theme, Some(name))
             .ok_or_else(|| ActionError::invalid_input("Theme background is missing."))?;
-        let bytes = pictures::read_background(&source).map_err(ActionError::io)?;
-        let (digest, pixels) = pictures::catalog_pixels(&source, bytes)?;
+        let bytes = images::read(&source).map_err(ActionError::io)?;
+        let (digest, pixels) = pictures::catalog_pixels(bytes)?;
         if source.starts_with(store.releases_dir()) {
             let accepted = |installed: crowbar_theme::store::releases::Installation| {
                 source.starts_with(&installed.root)
@@ -67,8 +83,7 @@ impl Background {
 
     fn is_unchanged(&self, store: &ThemeStore, theme: &Theme) -> bool {
         store.resolve_background_path(theme, Some(&self.name)).as_ref() == Some(&self.source)
-            && pictures::read_background(&self.source)
-                .is_ok_and(|bytes| <[u8; 32]>::from(Sha256::digest(bytes)) == self.digest)
+            && images::read(&self.source).is_ok_and(|bytes| <[u8; 32]>::from(Sha256::digest(bytes)) == self.digest)
     }
 }
 
@@ -77,10 +92,14 @@ pub(super) enum Picture {
     Builtin,
     Background(Background),
     Personal(PersonalPicture),
+    Listed(Box<Theme>, Source, Background),
+    Own(Source, PersonalPicture),
+    Plain(Plain),
 }
 
 pub(super) fn draws_its_picture(store: &ThemeStore, saved: &SavedAppearance, theme: &Theme) -> bool {
     saved.wallpaper_info().is_none()
+        && saved.wallpaper().plain.is_none()
         && saved.shows_edition(theme)
         && saved
             .background()
@@ -92,6 +111,13 @@ pub(super) fn draws_its_picture(store: &ThemeStore, saved: &SavedAppearance, the
 pub(super) fn usual_background<'a>(saved: &SavedAppearance, theme: &'a Theme) -> Option<&'a str> {
     let first = || theme.backgrounds.first().map(String::as_str);
     saved.background_for(theme).or_else(first)
+}
+
+/// The background an open theme starts from: its usual one, or none while the desktop has another
+/// wallpaper that applying the theme leaves alone. Under a pinned wallpaper it is the usual one.
+pub(super) fn own_background<'a>(saved: &SavedAppearance, theme: &'a Theme) -> Option<&'a str> {
+    let left_alone = !saved.wallpaper_pinned() && stays(saved, Some(&theme.id));
+    usual_background(saved, theme).filter(|_| !left_alone)
 }
 
 /// What a change will show, prepared from the saved desktop before the writer is taken.
@@ -107,22 +133,27 @@ impl Selection {
         paths: &AppearancePaths,
         theme: Option<&str>,
         wallpaper: Option<&WallpaperChange>,
+        keep: bool,
     ) -> Result<Self, ActionError> {
         let store = paths.theme_store();
         let saved = store.display_appearance().map_err(revision::store_error)?;
         let theme = theme.map(|id| listed(&store, id)).transpose()?;
         let picture = match (wallpaper, &theme) {
             (Some(WallpaperChange::Personal(picture)), _) => Picture::Personal(picture.clone()),
+            (Some(WallpaperChange::Plain(kind)), _) => Picture::Plain(*kind),
+            (Some(WallpaperChange::Picture(source)), _) => chosen(paths, &store, source)?,
             (None, None) => Picture::Keep,
-            (None, Some(_)) if saved.wallpaper_pinned() => Picture::Keep,
+            (None, Some(theme)) if keep || stays(&saved, Some(&theme.id)) => Picture::Keep,
             (None, Some(theme)) if draws_its_picture(&store, &saved, theme) => Picture::Keep,
             (wallpaper, Some(theme)) => own_picture(&store, &saved, theme, wallpaper)?,
             (wallpaper, None) => {
                 let applied = store.get_theme(saved.theme_id()).ok_or_else(|| {
                     ActionError::conflict("The applied theme is no longer in the library. Choose a theme first.")
                 })?;
-                if matches!(wallpaper, Some(WallpaperChange::Follow)) && !saved.wallpaper_pinned() {
-                    return Err(ActionError::invalid_input("No personal picture is pinned."));
+                if matches!(wallpaper, Some(WallpaperChange::Follow)) && !stays(&saved, Some(&applied.id)) {
+                    return Err(ActionError::invalid_input(
+                        "The desktop shows the theme's own wallpaper already.",
+                    ));
                 }
                 own_picture(&store, &saved, &applied, wallpaper)?
             }
@@ -132,7 +163,12 @@ impl Selection {
 
     /// Whether the saved desktop and the theme's files are still those this was prepared from.
     pub(super) fn is_current(&self, store: &ThemeStore, lock: &AppearanceLock) -> bool {
-        if self.theme.is_none() && matches!(self.picture, Picture::Keep | Picture::Personal(_)) {
+        if let Picture::Listed(theme, _, background) = &self.picture
+            && (store.get_theme(&theme.id).as_ref() != Some(theme.as_ref()) || !background.is_unchanged(store, theme))
+        {
+            return false;
+        }
+        if self.theme.is_none() && !matches!(self.picture, Picture::Builtin | Picture::Background(_)) {
             return true;
         }
         let id = self.theme.as_ref().map_or(self.saved.theme_id(), |theme| &theme.id);
@@ -156,6 +192,7 @@ impl Selection {
         paths: &AppearancePaths,
         mut lock: AppearanceLock,
         edits: &PreferenceEdits,
+        setup: SetupEdits,
     ) -> Result<SaveResult, ActionError> {
         let preferences = (!edits.is_empty()).then(|| {
             let mut preferences = *lock.current().preferences();
@@ -170,16 +207,45 @@ impl Selection {
                 pixels: &background.pixels,
             },
             Picture::Personal(picture) => WallpaperEdit::Personal(&picture.0),
+            Picture::Listed(_, source, background) => WallpaperEdit::Picture {
+                source,
+                pixels: &background.pixels,
+            },
+            Picture::Own(source, picture) => WallpaperEdit::Picture {
+                source,
+                pixels: &picture.0,
+            },
+            Picture::Plain(kind) => WallpaperEdit::Plain(*kind),
         };
         let changed = lock
             .publish(DesktopChange {
                 theme: self.theme.as_ref(),
                 wallpaper,
+                setup,
                 preferences,
             })
             .map_err(revision::store_error)?;
         Ok(finish(paths, lock, changed, false))
     }
+}
+
+pub(super) fn stays(saved: &SavedAppearance, theme: Option<&str>) -> bool {
+    let shown = saved.wallpaper();
+    let bundled = |info: &wallpaper::Info| info.origin == wallpaper::Origin::Bundled;
+    let is_own = shown.source.is_none() && saved.wallpaper_info().is_none_or(bundled);
+    shown.keep || shown.plain.is_some() || (theme == Some(saved.theme_id()) && !is_own)
+}
+
+fn chosen(paths: &AppearancePaths, store: &ThemeStore, source: &Source) -> Result<Picture, ActionError> {
+    let Source::Theme { id, file } = source else {
+        return Ok(Picture::Own(
+            source.clone(),
+            PersonalPicture::read(&paths.own_wallpaper(source)?)?,
+        ));
+    };
+    let theme = listed(store, id)?;
+    let background = Background::stage(store, &theme, file)?;
+    Ok(Picture::Listed(Box::new(theme), source.clone(), background))
 }
 
 fn listed(store: &ThemeStore, id: &str) -> Result<Theme, ActionError> {
@@ -207,7 +273,7 @@ fn own_picture(
         Some(WallpaperChange::Next) => {
             if saved.wallpaper_pinned() {
                 return Err(ActionError::conflict(
-                    "Your picture is pinned. Follow the theme wallpaper before choosing the next one.",
+                    "The wallpaper is pinned. Follow the theme wallpaper before choosing the next one.",
                 ));
             }
             let after = shown.and_then(|name| theme.backgrounds.iter().position(|listed| listed == name));

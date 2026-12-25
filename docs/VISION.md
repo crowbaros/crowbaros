@@ -59,7 +59,8 @@ turn without opening the details.
 The person can try a theme on the desktop, keep it or go back. They can
 create, edit and share a theme in Theme Studio, and every theme, including
 the ones CrowbarOS ships, is edited the same way. Fonts, style, icons and
-cursors hold across themes, and so does a picture of their own. One text size,
+cursors hold across themes, and so does a wallpaper the person keeps. Any
+wallpaper goes with any theme, and the Agent can make a new one. One text size,
 separate from display scale and from the theme, sets how large type is on
 every surface, and Quick Settings changes it in a step. Studio Settings
 and the shell offer the same choices where the person uses them.

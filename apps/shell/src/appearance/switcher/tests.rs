@@ -17,7 +17,11 @@ fn open_switcher(
         revision: 3,
         preferences: Default::default(),
         catalog: ThemeCatalog {
-            active: crowbar_theme::ActiveTheme::fallback(),
+            active: {
+                let mut active = crowbar_theme::ActiveTheme::fallback();
+                active.wallpaper.keep = pin.is_some();
+                active
+            },
             active_in_catalog: true,
             themes: vec![design],
             shipped_backgrounds: vec![],
@@ -28,6 +32,7 @@ fn open_switcher(
             width: 3,
             height: 1,
             origin,
+            reduced_from: None,
         }),
     };
     cx.update(|cx| {
@@ -78,11 +83,13 @@ fn background_shortcut_focuses_the_saved_picture_or_the_pinned_choice(cx: &mut T
         current.saved.catalog.active.background = Some("nightwatch.png".into());
         current.saved.catalog.active.builtin_wallpaper = crate::theme::Wallpaper::Nightwatch;
         current.saved.catalog.shipped_backgrounds = vec!["nightwatch.png".into()];
+        current.saved.catalog.active.wallpaper.keep = pin.is_some();
         current.saved.wallpaper = pin.map(|origin| crowbar_theme::wallpaper::Info {
             revision: "ab".repeat(16),
             width: 3,
             height: 1,
             origin,
+            reduced_from: None,
         });
         cx.update(|cx| {
             crate::apply_appearance(&model, current, cx);
@@ -99,6 +106,50 @@ fn background_shortcut_focuses_the_saved_picture_or_the_pinned_choice(cx: &mut T
             crate::handle_events(&model, vec![crate::Event::ThemeSwitcher], cx);
             assert!(model.read(cx).popover::<ThemeSwitcher>().is_none());
         });
+    }
+}
+
+#[gpui::test]
+fn a_kept_wallpaper_is_on_every_card_whether_it_has_saved_pixels_or_not(cx: &mut TestAppContext) {
+    use crate::{theme::Wallpaper, ui::asset};
+    use crowbar_theme::wallpaper::{Plain, PlainWallpaper};
+    for (plain, builtin) in [
+        (None, Wallpaper::Nightwatch),
+        (None, Wallpaper::SignalFeather),
+        (Some(Plain::Solid), Wallpaper::Nightwatch),
+    ] {
+        let model = test_model(LauncherClient::default(), cx);
+        let mut current = theme_catalog::fallback(false, None);
+        current.saved.revision = 3;
+        current.saved.catalog.active_in_catalog = true;
+        current.saved.catalog.themes = vec![
+            crowbar_theme::builtin::nullkeel_dark(),
+            crowbar_theme::builtin::nullkeel_light(),
+            crowbar_theme::builtin::nord(),
+        ];
+        let active = &mut current.saved.catalog.active;
+        active.builtin_wallpaper = builtin;
+        active.wallpaper.keep = true;
+        active.wallpaper.plain = plain.map(|kind| PlainWallpaper { kind, kept: None });
+        cx.update(|cx| {
+            crate::apply_appearance(&model, current, cx);
+            toggle(model.clone(), cx);
+        });
+        cx.run_until_parked();
+        let handle = model.read_with(cx, |m, _| m.popover::<ThemeSwitcher>().unwrap());
+        let source = asset(builtin.asset_name()).into();
+        let art = cx.update(|cx| cx.fetch_asset::<gpui::ImgResourceLoader>(&source));
+        let shown = handle.read_with(cx, |view, _| view.pictures.saved.clone()).unwrap();
+        if plain.is_none() {
+            assert_eq!(shown.unwrap().id, art.unwrap().unwrap().id, "{builtin:?}");
+        } else {
+            assert!(shown.is_none());
+        }
+        let mut window = gpui::VisualTestContext::from_window(*handle, cx);
+        window.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(800.)));
+        window.run_until_parked();
+        assert_eq!(window.debug_bounds("Sample picture").is_some(), plain.is_none());
+        window.update(|w, _| w.remove_window());
     }
 }
 
@@ -178,6 +229,7 @@ fn neither_focus_nor_a_matching_filename_marks_an_unverified_selection(cx: &mut 
                 width: 1,
                 height: 1,
                 origin: crowbar_theme::wallpaper::Origin::Bundled,
+                reduced_from: None,
             });
         }
         cx.update(|cx| {
@@ -213,6 +265,7 @@ fn a_palette_only_switch_shows_kept_pixels_on_the_saved_card_without_selecting_c
             width: 1,
             height: 1,
             origin: Origin::Bundled,
+            reduced_from: None,
         },
         original: None,
         rgba: vec![200, 100, 10, 255],

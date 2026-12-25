@@ -30,6 +30,7 @@ mod typography;
 mod updates;
 mod vendor_apps;
 mod viewer;
+mod wallpaper;
 mod zone_suggestions;
 
 pub use crowbar_protocol::describe::{ActionDescriptor, CatalogDescription, DESCRIPTION_SCHEMA_VERSION};
@@ -113,6 +114,10 @@ pub enum ActionId {
     AppearanceReset,
     WallpaperPin,
     WallpaperFollow,
+    WallpaperList,
+    WallpaperAdd,
+    WallpaperRemove,
+    WallpaperAdjust,
     ThemeFavorite,
     SpellingGet,
     SpellingSet,
@@ -202,7 +207,7 @@ pub enum ActionId {
 
 impl ActionId {
     /// Number of actions in [`ActionId`]; kept equal to the highest [`Self::index`] + 1.
-    pub const COUNT: usize = 140;
+    pub const COUNT: usize = 144;
 
     /// Every action offered by this crate, in canonical display order.
     pub const ALL: &'static [Self] = &[
@@ -346,6 +351,10 @@ impl ActionId {
         Self::SoftwareCheck,
         Self::SoftwareUpdateEverything,
         Self::SoftwareProgress,
+        Self::WallpaperList,
+        Self::WallpaperAdd,
+        Self::WallpaperRemove,
+        Self::WallpaperAdjust,
     ];
 
     /// Exhaustive 0-based index for compile-time coverage checks against [`Self::ALL`].
@@ -491,6 +500,10 @@ impl ActionId {
             Self::SoftwareCheck => 137,
             Self::SoftwareUpdateEverything => 138,
             Self::SoftwareProgress => 139,
+            Self::WallpaperList => 140,
+            Self::WallpaperAdd => 141,
+            Self::WallpaperRemove => 142,
+            Self::WallpaperAdjust => 143,
         }
     }
 
@@ -618,7 +631,14 @@ impl ActionId {
             | Self::ThemeDownload
             | Self::ThemeUpdate
             | Self::ThemeCancel => "theme",
-            Self::WallpaperSet | Self::WallpaperNext | Self::WallpaperPin | Self::WallpaperFollow => "wallpaper",
+            Self::WallpaperSet
+            | Self::WallpaperNext
+            | Self::WallpaperPin
+            | Self::WallpaperFollow
+            | Self::WallpaperList
+            | Self::WallpaperAdd
+            | Self::WallpaperRemove
+            | Self::WallpaperAdjust => "wallpaper",
             Self::TransferStatus | Self::TransferSet | Self::TransferDevices | Self::TransferSend => "transfer",
             Self::IdleArtGet | Self::IdleArtSet | Self::IdleArtDisable => "idle-art",
         }
@@ -637,7 +657,8 @@ impl ActionId {
             | Self::ThemeList
             | Self::FontsList
             | Self::IconPacksList
-            | Self::SystemCopyList => "list",
+            | Self::SystemCopyList
+            | Self::WallpaperList => "list",
             Self::AppsStart | Self::ServicesStart | Self::RecordStart => "start",
             Self::AppsOpenFolder => "open-folder",
             Self::ServicesStop | Self::RecordStop => "stop",
@@ -659,7 +680,7 @@ impl ActionId {
             }
             Self::VendorAppsSave => "save",
             Self::SoftwareInstall | Self::VendorAppsInstall => "install",
-            Self::SpellingAdd | Self::FontsAdd => "add",
+            Self::SpellingAdd | Self::FontsAdd | Self::WallpaperAdd => "add",
             Self::FontsRemove | Self::IconPacksRemove => "remove",
             Self::ViewerInfo => "info",
             Self::ViewerFrame => "frame",
@@ -669,7 +690,11 @@ impl ActionId {
             Self::ViewerCompare => "compare",
             Self::ViewerJump => "jump",
             Self::GitClone => "clone",
-            Self::SpellingRemove | Self::SoftwareRemove | Self::VendorAppsRemove | Self::BluetoothRemove => "remove",
+            Self::SpellingRemove
+            | Self::SoftwareRemove
+            | Self::VendorAppsRemove
+            | Self::BluetoothRemove
+            | Self::WallpaperRemove => "remove",
             Self::SoftwareUpdate | Self::VendorAppsUpdate => "update",
             Self::SoftwareCheck | Self::VendorAppsCheck => "check",
             Self::SoftwareUpdateEverything => "update-everything",
@@ -687,6 +712,7 @@ impl ActionId {
             Self::WallpaperNext => "next",
             Self::WallpaperPin => "pin",
             Self::WallpaperFollow => "follow",
+            Self::WallpaperAdjust => "adjust",
             Self::ThemeFavorite => "favorite",
             Self::AppearanceUndo | Self::SystemCopyUndo => "undo",
             Self::ThemePreview => "preview",
@@ -919,6 +945,10 @@ pub fn descriptor_for(id: ActionId) -> ActionDescriptor {
         ActionId::WallpaperNext => theme::wallpaper_next(id),
         ActionId::WallpaperPin => theme::wallpaper_pin(id),
         ActionId::WallpaperFollow => theme::wallpaper_follow(id),
+        ActionId::WallpaperList => wallpaper::list(id),
+        ActionId::WallpaperAdd => wallpaper::add(id),
+        ActionId::WallpaperRemove => wallpaper::remove(id),
+        ActionId::WallpaperAdjust => theme::wallpaper_adjust(id),
         ActionId::ThemePreview => theme::preview(id),
         ActionId::ThemeCancel => theme::cancel(id),
     }

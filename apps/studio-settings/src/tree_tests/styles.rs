@@ -195,7 +195,7 @@ fn every_choice_is_reached_by_tab_and_stays_in_view_clear_of_the_sample() {
                 break;
             }
             focused(cx, role, &name);
-            let viewport = cx.read(|cx| view.read(cx).pages.appearance.scroll.bounds());
+            let viewport = cx.read(|cx| view.read(cx).pages.wallpapers.appearance.scroll.bounds());
             let sample = cx.debug_bounds("Desktop sample").unwrap();
             let tree = capture_window_tree(cx).unwrap();
             let report = audit_tree(Some(&tree)).unwrap();
@@ -269,7 +269,7 @@ fn each_shortcut_lands_on_the_choice_in_force_with_its_section_at_the_top(cx: &m
         resize(cx, width, height);
         keypress(cx, "ctrl-shift-p");
         keypress(cx, "ctrl-shift-i");
-        let offset = cx.read(|cx| view.read(cx).pages.appearance.scroll.offset().y);
+        let offset = cx.read(|cx| view.read(cx).pages.wallpapers.appearance.scroll.offset().y);
         assert_eq!(offset, px(0.), "the sample is in view at {width}");
         if width < 600. {
             break;
@@ -282,7 +282,7 @@ fn each_shortcut_lands_on_the_choice_in_force_with_its_section_at_the_top(cx: &m
         ] {
             keypress(cx, keys);
             assert_eq!(focus(cx).1, chosen);
-            let scroll = cx.read(|cx| view.read(cx).pages.appearance.scroll.clone());
+            let scroll = cx.read(|cx| view.read(cx).pages.wallpapers.appearance.scroll.clone());
             let sample = cx.debug_bounds("Desktop sample").unwrap();
             let edge = if width < 800. {
                 sample.bottom()
@@ -315,7 +315,7 @@ fn a_focused_choice_shows_its_whole_row_with_room_below(cx: &mut TestAppContext)
         ("Install Tela", "Offer Tela"),
     ] {
         reach(cx, pack);
-        let bottom = cx.read(|cx| view.read(cx).pages.appearance.scroll.bounds().bottom());
+        let bottom = cx.read(|cx| view.read(cx).pages.wallpapers.appearance.scroll.bounds().bottom());
         let row = cx.debug_bounds(offer).unwrap();
         assert!(row.bottom() + px(8.) <= bottom, "{pack}: {row:?} above {bottom:?}");
     }
@@ -359,7 +359,7 @@ fn the_sample_stays_whole_once_the_tabs_of_a_short_window_have_scrolled_away(cx:
     let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
     resize(cx, 900., 280.);
     keypress(cx, "ctrl-shift-i");
-    let scroll = cx.read(|cx| view.read(cx).pages.appearance.scroll.clone());
+    let scroll = cx.read(|cx| view.read(cx).pages.wallpapers.appearance.scroll.clone());
     let mut scrolled = |lines| {
         wheel(cx, lines);
         assert_window_tree(cx);
@@ -391,7 +391,7 @@ fn an_open_list_of_fonts_leaves_the_sample_in_view_in_a_small_window(cx: &mut Te
     keypress(cx, "enter");
     focused(cx, Role::TextInput, "Search monospace fonts");
     let sample = cx.debug_bounds("Desktop sample").unwrap();
-    let view = cx.read(|cx| view.read(cx).pages.appearance.scroll.bounds());
+    let view = cx.read(|cx| view.read(cx).pages.wallpapers.appearance.scroll.bounds());
     assert!(
         sample.top() >= view.top() && sample.bottom() <= view.bottom(),
         "{sample:?} in {view:?}"

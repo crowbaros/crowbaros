@@ -307,7 +307,7 @@ fn dispatch(
         } => {
             let _guard = WriteLocks::lock(&writes.theme);
             writes.trials.shell_edit(person, || {
-                person_state::follow_theme_wallpaper(person, &id, appearance_revision, &wallpaper_revision)
+                person_state::follow_theme_wallpaper(person, &id, appearance_revision, wallpaper_revision.as_deref())
             })
         }
         Request::CycleBackground {} => {
@@ -1331,7 +1331,7 @@ mod tests {
             let change = DesktopChange {
                 theme: Some(&theme),
                 wallpaper: WallpaperEdit::Builtin,
-                preferences: None,
+                ..DesktopChange::default()
             };
             self.store().lock_appearance().unwrap().publish(change).unwrap();
             theme.id
@@ -1855,6 +1855,7 @@ mod tests {
                     );
                     Value::Null
                 }
+                WallpaperSource::Plain(_) => Value::Null,
                 WallpaperSource::Pixels(info) => json!(info),
             };
             assert_eq!(reply.get("wallpaper"), Some(&expected), "{}", case.name);

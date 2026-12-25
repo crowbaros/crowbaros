@@ -406,11 +406,13 @@ pub enum Request {
         id: String,
         background: String,
     },
-    /// Release only the picture shown for the current design. Replies with [`ThemeApplied`].
+    /// Release only the pinned wallpaper shown for the current design. Its picture revision is
+    /// left out if it has no pixels of its own. Replies with [`ThemeApplied`].
     FollowThemeWallpaper {
         id: String,
         appearance_revision: u64,
-        wallpaper_revision: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        wallpaper_revision: Option<String>,
     },
     /// Use the next background of the theme in use. Replies with [`ThemeApplied`].
     CycleBackground {},
@@ -1504,7 +1506,7 @@ mod tests {
                 Request::FollowThemeWallpaper {
                     id: "nord".into(),
                     appearance_revision: 7,
-                    wallpaper_revision: REVISION.into(),
+                    wallpaper_revision: Some(REVISION.into()),
                 },
                 json!({"op":"follow_theme_wallpaper","id":"nord","appearance_revision":7,"wallpaper_revision":REVISION}),
             ),

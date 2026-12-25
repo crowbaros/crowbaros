@@ -14,15 +14,15 @@ mod save;
 mod tests;
 
 pub use actions::{
-    GenerateArgs, ThemeCreateArgs, ThemeDetails, ThemeEditArgs, ThemeIdArgs, ThemeReceipt, ThemeVersionArgs, create,
-    delete, edit, reset, restore, show,
+    ThemeCreateArgs, ThemeDetails, ThemeEditArgs, ThemeIdArgs, ThemeReceipt, ThemeVersionArgs, create, delete, edit,
+    reset, restore, show,
 };
 pub use applied::OnDesktop;
 pub use artwork::{ArtworkGeneration, ArtworkOffer, ArtworkResult, ThemeArtworkArgs, artwork_offer, generate_picture};
 pub use colors::{ColorChange, ContrastReport, FailingPair, RoleColor, RoleColors};
 pub use crowbar_theme::store::{LibraryTheme, ThemeOrigin};
 pub use imports::{ImportFormat, ImportReport, ImportSource, Imported, import_omarchy, import_palette};
-pub use pictures::{PICTURE_LIMIT, Picture, PictureUse, WallpaperStudy};
+pub use pictures::{PICTURE_LIMIT, Picture, PictureUse};
 pub use save::{ThemeDeletion, delete_theme, open_theme, reset_theme, restore_theme, save_and_apply, save_theme};
 
 use crate::ActionError;
@@ -49,7 +49,7 @@ pub struct WorkingTheme {
     credits: Option<String>,
     samples: Vec<Rgb>,
     pictures: Vec<Picture>,
-    selected: usize,
+    selected: Option<usize>,
     kept: Option<String>,
     names: BTreeSet<String>,
     saved: Option<Theme>,
@@ -78,7 +78,7 @@ impl WorkingTheme {
             credits: None,
             samples: samples.into(),
             pictures: Vec::new(),
-            selected: 0,
+            selected: None,
             kept: None,
             names: BTreeSet::new(),
             saved: None,
@@ -128,7 +128,6 @@ impl WorkingTheme {
         Self {
             name: renamed(&self.name, "copy"),
             credits: self.credits(),
-            kept: None,
             saved: None,
             ..self.clone()
         }
@@ -141,6 +140,7 @@ impl WorkingTheme {
         Self {
             pictures: self.pictures.clone(),
             selected: self.selected,
+            kept: self.kept.clone(),
             ..Self::from_palette(renamed(&self.name, tone.label()), tone, colors, self.credits())
         }
     }
@@ -157,25 +157,26 @@ impl WorkingTheme {
 
     /// The filename of the selected picture.
     pub fn wallpaper(&self) -> Option<&str> {
-        self.pictures.get(self.selected).map(Picture::name)
+        self.pictures.get(self.selected?).map(Picture::name)
     }
 
-    /// Whether the selected picture is another one than the desktop has with this theme.
+    /// Whether another picture is selected than the one the desktop has with this theme, or than the
+    /// one a new theme has by itself.
     pub fn chose_wallpaper(&self) -> bool {
-        self.wallpaper() != self.kept.as_deref()
+        self.selected.is_some() && self.wallpaper() != self.kept.as_deref()
     }
 
     /// Whether a save puts the selected picture first. One the desktop merely has stays in its place.
     pub(super) fn puts_first(&self) -> bool {
         let first = self.saved.as_ref().and_then(|theme| theme.backgrounds.first());
-        self.chose_wallpaper() || self.wallpaper() == first.map(String::as_str)
+        self.saved.is_none() || self.chose_wallpaper() || self.wallpaper() == first.map(String::as_str)
     }
 
     /// The pictures in the order a save gives them.
     pub(super) fn arranged(&self) -> Vec<&Picture> {
         let mut pictures: Vec<_> = self.pictures.iter().collect();
-        if !pictures.is_empty() && self.puts_first() {
-            pictures[..=self.selected].rotate_right(1);
+        if let Some(selected) = self.selected.filter(|_| self.puts_first()) {
+            pictures[..=selected].rotate_right(1);
         }
         pictures
     }
@@ -217,7 +218,7 @@ impl WorkingTheme {
             pictures: other.pictures.iter().map(known).collect(),
             names: self.names.union(&other.names).cloned().collect(),
             credits: self.credits.clone(),
-            kept: self.kept.clone(),
+            kept: if self.saved.is_some() { &self.kept } else { &other.kept }.clone(),
             saved: self.saved.clone(),
             ..other.clone()
         }

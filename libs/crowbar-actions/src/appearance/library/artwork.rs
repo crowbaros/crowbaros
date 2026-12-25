@@ -78,7 +78,9 @@ fn created(
 }
 
 fn changed() -> ActionError {
-    ActionError::conflict("This artwork offer could not be confirmed. Check image generation again.")
+    ActionError::conflict(
+        "The image generator is not the one you were shown. Check who receives the prompt, then try again.",
+    )
 }
 
 fn stopped() -> ActionError {
@@ -169,9 +171,9 @@ pub enum ArtworkResult {
 impl ArtworkResult {
     pub fn message(&self) -> String {
         let reason = match self {
-            Self::Unavailable => "Image generation is unavailable. Check Lever Settings",
-            Self::Ambiguous => "Automatic found several choices. Choose a default in Lever Settings",
-            Self::Off => "Image generation is off. Turn it on in Lever Settings",
+            Self::Unavailable => "Image generation is unavailable. Set it up in Lever Settings.",
+            Self::Ambiguous => "Several Models can make pictures. Choose one in Lever Settings.",
+            Self::Off => "Image generation is off. Turn it on in Lever Settings.",
             Self::Offered(offer) => {
                 return format!(
                     "{} will receive your prompt and any reference image.\nOffer {}",
@@ -190,7 +192,7 @@ impl ArtworkResult {
                 );
             }
         };
-        format!("{reason} or use Generate for local wallpapers.")
+        reason.into()
     }
 
     fn confirm(self, expected: &str) -> Result<ArtworkOffer, ActionError> {

@@ -20,6 +20,7 @@ mod themes;
 pub mod thumbnails;
 mod trials;
 mod types;
+mod wallpapers;
 
 fn hex(value: &str, length: usize) -> bool {
     value.len() == length && value.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
@@ -46,7 +47,12 @@ pub use trials::{
 };
 pub use types::{
     Appearance, AppearanceGetArgs, AppearancePaths, AppearancePreferences, AppearanceResetArgs, AppearanceSetArgs,
-    AppearanceUndoArgs, PersonalPicture, PreferenceEdits, TextSize, ThemeApplyArgs, ThemeCancelArgs, ThemeEntry,
-    ThemeList, ThemeListArgs, ThemePreviewArgs, Wallpaper, WallpaperFollowArgs, WallpaperKind, WallpaperNextArgs,
-    WallpaperPinArgs, WallpaperSetArgs,
+    AppearanceUndoArgs, OWN_WALLPAPERS, PersonalPicture, PreferenceEdits, TextSize, ThemeApplyArgs, ThemeCancelArgs,
+    ThemeEntry, ThemeList, ThemeListArgs, ThemePreviewArgs, Wallpaper, WallpaperFollowArgs, WallpaperKind,
+    WallpaperNextArgs, WallpaperPinArgs, WallpaperSetArgs,
+};
+pub use wallpapers::{
+    WallpaperAddArgs, WallpaperEntry, WallpaperFile, WallpaperList, WallpaperListArgs, WallpaperRemoveArgs,
+    WallpaperRemoved, add_wallpaper, keep_generated, list_wallpapers, remove_wallpaper, wallpaper_pixels,
+    wallpaper_size, wallpapers,
 };

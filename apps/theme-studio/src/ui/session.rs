@@ -65,7 +65,7 @@ fn tiles(theme: &WorkingTheme, known: Option<&Step>) -> Result<Tiles, ActionErro
         .map(|item| {
             let picture = item.preview();
             drawn(picture.digest)
-                .or_else(|| crowbar_ui::render_image_from_rgba(picture.width, picture.height, picture.rgba.clone()))
+                .or_else(|| crowbar_ui::render_wallpaper(picture.width, picture.height, picture.rgba.clone()))
         })
         .collect::<Option<_>>()
         .ok_or_else(|| ActionError::internal("Could not show this picture."))
@@ -157,6 +157,10 @@ impl Session {
         if name.is_empty() { "Untitled" } else { name }.to_owned()
     }
 
+    pub(super) fn selected_tile(&self) -> Option<Arc<RenderImage>> {
+        self.tiles.get(self.theme.selected()?).cloned()
+    }
+
     fn settle(&mut self) {
         self.guard.changed();
         if self.theme.unchanged() {
@@ -171,7 +175,7 @@ impl Session {
     }
 
     pub(super) fn follow_wallpaper(&mut self, desktop: &SavedAppearance) {
-        if self.loading || self.is_new() {
+        if self.loading {
             return;
         }
         self.steps_mut().for_each(|step| step.theme.follow_wallpaper(desktop));
@@ -218,10 +222,13 @@ impl Session {
         Ok(self.record(before, None))
     }
 
-    pub(super) fn remove_picture(&mut self, index: usize) -> bool {
+    pub(super) fn remove_picture(&mut self, index: usize, desktop: Option<&SavedAppearance>) -> bool {
         let before = self.step();
         if self.theme.remove(index).is_err() {
             return false;
+        }
+        if let Some(desktop) = desktop.filter(|_| self.is_new()) {
+            self.theme.follow_wallpaper(desktop);
         }
         self.tiles.remove(index);
         self.record(before, None)
@@ -310,8 +317,7 @@ impl Session {
         self.theme = self.theme.duplicate();
         self.number = number;
         self.saved = self.step();
-        self.burst = None;
-        self.settle();
+        self.rebase();
     }
 
     pub(super) fn finish_save(&mut self, theme: WorkingTheme, revision: u64) -> Result<(), ActionError> {
@@ -326,11 +332,16 @@ impl Session {
         } else {
             self.theme = theme.returned_to(&self.theme);
         }
+        self.rebase();
+        Ok(())
+    }
+
+    fn rebase(&mut self) {
+        let base = self.saved.theme.clone();
         self.steps_mut()
-            .for_each(|step| step.theme = theme.returned_to(&step.theme));
+            .for_each(|step| step.theme = base.returned_to(&step.theme));
         self.burst = None;
         self.settle();
-        Ok(())
     }
 
     pub(super) fn failing(&self) -> Option<&Failing> {

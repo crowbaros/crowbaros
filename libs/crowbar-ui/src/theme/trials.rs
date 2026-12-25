@@ -62,6 +62,7 @@ impl Palette {
         if self.trial.as_ref().is_some_and(|trial| trial.edit.is_none()) {
             next.follow_saved(&self.saved);
         }
+        next.wallpaper.clone_from(&self.displayed.wallpaper);
         if next == self.displayed {
             return !self.tx.is_closed();
         }
