@@ -1,0 +1,77 @@
+name: Void apps
+
+on:
+  schedule:
+    - cron: "41 4 * * 2"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: void-apps
+
+jobs:
+  build:
+    name: Build
+    if: github.repository == 'crowbaros/crowbaros'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/workflows
+            base
+
+      - name: Install what reads packages and draws icons
+        run: .github/workflows/apt_install.sh imagemagick librsvg2-bin xz-utils zstd
+
+      - name: Test with the real tools
+        run: python3 .github/workflows/test_void_apps.py
+
+      - name: Fetch the last archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/workflows/void_apps.py last "$RUNNER_TEMP/last.tar.xz"
+
+      - name: Build the archive
+        run: |
+          python3 .github/workflows/void_apps.py build "$RUNNER_TEMP/void-apps" \
+            --last "$RUNNER_TEMP/last.tar.xz" --summary "$RUNNER_TEMP/void-apps/summary.md"
+          cat "$RUNNER_TEMP/void-apps/summary.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep the archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: void-apps
+          path: ${{ runner.temp }}/void-apps
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Fetch the archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: void-apps
+          path: ${{ runner.temp }}/void-apps
+
+      - name: Make the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd "$RUNNER_TEMP/void-apps"
+          sha256sum -c void-apps.tar.xz.sha256
+          tag="void-apps-$(date -u +%F)-$GITHUB_RUN_NUMBER"
+          gh release create "$tag" void-apps.tar.xz void-apps.tar.xz.sha256 --repo "$GITHUB_REPOSITORY" \
+            --title "$tag" --notes-file summary.md --prerelease --latest=false
