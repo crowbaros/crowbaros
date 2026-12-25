@@ -44,7 +44,7 @@ impl Drop for Running {
 
 enum Made {
     Theme(Box<Session>),
-    Wallpaper(Box<WorkingTheme>),
+    Wallpaper(Box<library::Picture>),
 }
 
 pub(super) struct Workspace {
@@ -112,7 +112,6 @@ pub(super) fn show(
 }
 
 pub(super) fn command(s: &mut Studio, command: Command, w: &mut Window, cx: &mut Context<Studio>) {
-    let theme = s.theme().cloned();
     let Some(Page::Generation(page)) = &mut s.page else {
         return;
     };
@@ -161,19 +160,17 @@ pub(super) fn command(s: &mut Studio, command: Command, w: &mut Window, cx: &mut
             let request = ArtworkGeneration::new(offer, prompt, page.reference.clone());
             let worker = request.clone();
             let paths = s.paths.clone();
-            let base = theme.filter(|_| page.joins);
+            let joins = page.joins;
             let (tx, rx) = async_channel::bounded(1);
             let started = std::thread::Builder::new()
                 .name("wallpaper-generation".into())
                 .spawn(move || {
-                    let result = library::generate_picture(&paths, &worker, &|| false).and_then(|picture| match base {
-                        Some(mut theme) => {
-                            theme.add_picture(&paths, picture, None)?;
-                            Ok(Made::Wallpaper(Box::new(theme)))
+                    let result = library::generate_picture(&paths, &worker, &|| false).and_then(|picture| {
+                        if joins {
+                            return Ok(Made::Wallpaper(Box::new(picture)));
                         }
-                        None => Ok(Made::Theme(Box::new(Session::prepare(WorkingTheme::from_picture(
-                            picture,
-                        )?)?))),
+                        let theme = WorkingTheme::from_picture(picture)?;
+                        Ok(Made::Theme(Box::new(Session::prepare(theme)?)))
                     });
                     let _ = tx.try_send((result, Listing::read(&paths)));
                 });
@@ -226,11 +223,21 @@ fn finish(
         }
         None => (),
     }
-    let outcome = match result {
-        Ok(Made::Theme(session)) => Outcome::Made(session),
-        Ok(Made::Wallpaper(theme)) => {
-            s.leave_page(w, cx);
-            Outcome::Changed(theme, "Wallpaper added.".into())
+    let open = s.session.as_ref().map(|session| session.theme.clone());
+    let joined = result.and_then(|made| match (made, open) {
+        (Made::Theme(session), _) => Ok(Outcome::Made(session)),
+        (Made::Wallpaper(picture), Some(mut theme)) => {
+            theme.add_picture(&s.paths, *picture, None)?;
+            Ok(Outcome::Changed(Box::new(theme), "Wallpaper added.".into()))
+        }
+        (Made::Wallpaper(_), None) => Err(ActionError::internal("The theme is no longer open.")),
+    });
+    let outcome = match joined {
+        Ok(outcome) => {
+            if matches!(outcome, Outcome::Changed(..)) {
+                s.leave_page(w, cx);
+            }
+            outcome
         }
         Err(error) => {
             if error.kind == ErrorKind::Conflict {

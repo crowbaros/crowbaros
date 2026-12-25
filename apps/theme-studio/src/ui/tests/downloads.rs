@@ -3,7 +3,7 @@
 use super::{
     Desk, Key, Studio, click, keys,
     market::{Shop, heavy, theme},
-    press, read, says, tree,
+    press, read, says, tree, typed,
     wallpapers::{put, reads},
 };
 use crate::ui::{
@@ -15,7 +15,7 @@ use crate::ui::{
 use crowbar_actions::appearance::{
     WallpaperChange,
     library::{
-        Imported, Watch, WorkingTheme, delete_theme, import_omarchy,
+        Imported, Watch, WorkingTheme, artwork_fixture, delete_theme, import_omarchy,
         marketplace::fixture::{Published, Site},
         open_theme, save_imported, save_theme,
     },
@@ -36,7 +36,7 @@ use std::{
     panic::AssertUnwindSafe,
     path::PathBuf,
     rc::Rc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -733,4 +733,59 @@ async fn a_theme_from_the_marketplace_opens_without_a_choice_while_the_desktop_h
     wait(&studio, cx, |s| !s.busy);
     let after = shop.desk.store.display_appearance().unwrap();
     assert_eq!((after.theme_id(), after.wallpaper()), ("bay", gradient.wallpaper()));
+}
+
+#[gpui::test]
+async fn wallpapers_that_arrive_while_the_agent_makes_one_stay_beside_it(cx: &mut TestAppContext) {
+    const WAIT: Duration = Duration::from_secs(30);
+    cx.executor().allow_parking();
+    let (bay, mut shop) = heavy();
+    let socket = shop.desk.dir.path().join("lever");
+    let listener = artwork_fixture::bind(&mut shop.desk.paths, socket).unwrap();
+    let made = fs::read(shop.desk.picture("Sea foam.png", [25, 146, 184])).unwrap();
+    let (studio, cx) = shop.desk.open(cx);
+    import(&studio, cx).await;
+    let night = Site::raw_url(&bay, "backgrounds/night.png");
+    shop.site.hold(&night).unwrap();
+    click(cx, Role::Button, "Download");
+    shop.until_asked(&night, 1, cx);
+    let status = artwork_fixture::provider();
+    std::thread::scope(|scope| {
+        scope.spawn(|| drop(artwork_fixture::status(&listener, &status).unwrap()));
+        click(cx, Role::Button, "Add a wallpaper");
+        click(cx, Role::MenuItem, "Generate with Agent…");
+    });
+    typed(cx, "Sea foam");
+    std::thread::scope(|scope| {
+        let (asked, was_asked) = std::sync::mpsc::channel();
+        let (go, may_answer) = std::sync::mpsc::channel();
+        let (listener, status, made) = (&listener, &status, &made);
+        scope.spawn(move || {
+            let mut peer = artwork_fixture::status(listener, status).unwrap();
+            let until = Instant::now() + WAIT;
+            let request = peer.read_frame_before::<serde_json::Value>(until).unwrap();
+            asked.send(()).unwrap();
+            may_answer.recv_timeout(WAIT).unwrap();
+            let image = artwork_fixture::generated(&request, made, 32, 18).unwrap();
+            peer.write_frame_before(&image, until).unwrap();
+        });
+        keys(cx, "enter");
+        was_asked.recv_timeout(WAIT).unwrap();
+        shop.site.release(&night).unwrap();
+        wait(&studio, cx, |s| downloads(s) == 0);
+        go.send(()).unwrap();
+        wait(&studio, cx, |s| s.page.is_none() && !s.busy);
+    });
+    says(cx, "Wallpaper added.");
+    let held = |s: &Studio| {
+        let theme = s.theme().unwrap();
+        (
+            theme.pictures().len(),
+            theme.pictures()[0].name().to_owned(),
+            theme.left().is_none(),
+        )
+    };
+    assert_eq!(read(&studio, cx, held), (2, "night.png".to_owned(), true));
+    keys(cx, "ctrl-z");
+    assert_eq!(read(&studio, cx, held), (1, "night.png".to_owned(), true));
 }
