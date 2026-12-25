@@ -77,6 +77,14 @@ Each of these is on the app's page.
   `code`, and a second install showed it in the dock.
 - Zen keeps its profile in `~/.config/zen`, not in `~/.zen` where earlier
   versions had it. The recipe names both.
+- A thread that started Brave got the person's profile. Brave's and Edge's
+  recipes now name a start program. With it, in the guest, each of two threads
+  had a profile of its own in either browser, beside the person's open one, also
+  for a link opened with `xdg-open` while that browser was the default. A thread
+  that named the person's profile was refused. The threads were stood in for by
+  setting `CROWBAR_THREAD_ID`. Edge still writes a thread's crash reports to
+  `~/.config/microsoft-edge`. Zen has no start program, so nothing keeps a
+  thread that starts it from the person's profile. That was not tried.
 
 ## What each app keeps
 

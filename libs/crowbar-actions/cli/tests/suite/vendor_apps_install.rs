@@ -1035,7 +1035,7 @@ fn the_result_of_removing_codex_names_what_still_runs_and_what_it_keeps() {
     );
     assert_eq!(
         result["holds"],
-        "settings, sign-in, past sessions, and the skills and instructions you wrote for it"
+        "settings, sign-in, past sessions, and skills and instructions you wrote. The ChatGPT app uses them too"
     );
     assert_eq!(result["work"], serde_json::json!([]));
 }
