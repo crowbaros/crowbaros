@@ -557,7 +557,10 @@ impl Render for Bar {
         let designed = f32::from(style.bar_height);
         let height = p.grow(designed);
         let half = p.grow((designed / 2.).min(11.));
-        let launcher = m.popover::<launcher::Launcher>().is_some();
+        let applications = m
+            .popover::<launcher::Launcher>()
+            .and_then(|open| open.read(cx).ok())
+            .is_some_and(launcher::Launcher::shows_applications);
         let yolo_open = m.popover::<yolo::YoloPopover>().is_some();
         let shield = yolo::switch(m.agent.state().yolo_mode(), yolo_open, p)
             .on_click(cx.listener(|this, _, _, cx| yolo::press_switch(this.model.clone(), Self::shield_center, cx)));
@@ -661,9 +664,11 @@ impl Render for Bar {
                     .gap(px(fit.space))
                     .when(fit.group != Group::All, |d| {
                         d.child(
-                            button("applications", "Applications", APP, p.surface, Some(launcher), p)
+                            button("applications", "Applications", APP, p.surface, Some(applications), p)
                                 .child(img(mark).size(px(15.)).object_fit(ObjectFit::Contain))
-                                .on_click(cx.listener(|this, _, _, cx| launcher::toggle(this.model.clone(), cx))),
+                                .on_click(
+                                    cx.listener(|this, _, _, cx| launcher::toggle_applications(this.model.clone(), cx)),
+                                ),
                         )
                     })
                     .child(strip)

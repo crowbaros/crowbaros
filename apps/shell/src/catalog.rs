@@ -9,15 +9,17 @@
 //! system entry of the same ID.
 use crowbar_actions::apps as actions_apps;
 use crowbar_ui::Icon;
+use gpui::{App, Global};
 use serde::Serialize;
 use std::{
     collections::HashMap,
+    os::unix::net::UnixStream,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
 
 use crate::channel::Sender;
-use crate::launcher_client::{LauncherClient, PersonEntry};
+use crate::launcher_client::{LauncherClient, PersonEntry, entries};
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub(crate) struct AppEntry {
@@ -234,6 +236,24 @@ pub(crate) fn refresh(client: LauncherClient, tx: Sender<Catalog>) {
             }
         }
     });
+}
+
+struct Watch {
+    _stop: UnixStream,
+}
+
+impl Global for Watch {}
+
+pub(crate) fn follow(client: LauncherClient, tx: Sender<Catalog>, cx: &mut App) {
+    refresh(client.clone(), tx.clone());
+    if !client.is_configured() {
+        return;
+    }
+    let reader = client.clone();
+    match entries::subscribe(client, move || refresh(reader.clone(), tx.clone())) {
+        Ok(stop) => cx.set_global(Watch { _stop: stop }),
+        Err(error) => log::warn!("SHELL entries-watch error={error}"),
+    }
 }
 
 #[cfg(test)]

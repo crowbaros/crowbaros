@@ -1478,3 +1478,51 @@ fn twelve_hour_never_costs_a_bar_more_than_am_and_pm(cx: &mut TestAppContext) {
         }
     }
 }
+
+#[gpui::test]
+fn the_applications_button_opens_the_grid_from_the_bar_and_from_its_menu(cx: &mut TestAppContext) {
+    use crate::launcher::{self, Launcher};
+    let grid_open = |model: &Entity<Model>, cx: &mut TestAppContext| {
+        model
+            .read_with(cx, |m, _| m.popover::<Launcher>())
+            .is_some_and(|open| open.read_with(cx, |view, _| view.shows_applications()).unwrap())
+    };
+    let (model, mut win) = bar(cx);
+    for width in [1280., 213.] {
+        let mut report = resized(&mut win, width);
+        if report.find(Role::Button, "Applications").is_none() {
+            press(&mut win, &report, "Workspaces, ");
+            let menu = model.read_with(cx, |m, _| m.popover::<super::menu::Menu>().unwrap());
+            let mut menu = VisualTestContext::from_window(*menu, cx);
+            menu.simulate_resize(size(px(width), px(400.)));
+            menu.run_until_parked();
+            report = assert_window_tree(&mut menu);
+            press(&mut menu, &report, "Applications");
+        } else {
+            press(&mut win, &report, "Applications");
+        }
+        assert!(grid_open(&model, cx), "{width}");
+        if width > 1000. {
+            let report = resized(&mut win, width);
+            assert_eq!(report.find(Role::Button, "Applications").unwrap().expanded, Some(true));
+        }
+        cx.update(|cx| launcher::toggle(model.clone(), cx));
+        assert!(!grid_open(&model, cx), "{width}");
+        if width > 1000. {
+            let report = resized(&mut win, width);
+            assert_eq!(report.find(Role::Button, "Applications").unwrap().expanded, Some(false));
+        }
+        cx.update(|cx| launcher::toggle(model.clone(), cx));
+    }
+}
+
+fn press(win: &mut VisualTestContext, report: &TreeReport, name: &str) {
+    let scale = win.update(|w, _| w.scale_factor());
+    let control = report
+        .controls
+        .iter()
+        .find(|control| control.name.starts_with(name))
+        .unwrap_or_else(|| panic!("Missing {name}"));
+    win.simulate_click(control.center_logical(scale).unwrap(), Default::default());
+    win.run_until_parked();
+}

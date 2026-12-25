@@ -65,7 +65,7 @@ impl Launcher {
         if !self.can_choose(cx) {
             return;
         }
-        if self.themes.parent.is_none()
+        if !self.listing()
             && let Some(result) = crowbar_calc::launcher_result(&self.query)
         {
             if let Ok(value) = result {
@@ -78,6 +78,7 @@ impl Launcher {
         let choice = || Choice::new(&item.id, Query::parse(&self.query).text);
         let m = self.model.read(cx);
         match &item.kind {
+            ItemKind::Applications => self.enter_applications(window, cx),
             ItemKind::Themes => self.enter_themes(window, cx),
             ItemKind::Theme(_) | ItemKind::Tone(_) => self.apply_theme(window, cx),
             ItemKind::Command(command) => self.run_command(*command, choice(), window, cx),

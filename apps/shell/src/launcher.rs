@@ -24,12 +24,14 @@ use items::{Command, ItemKind, LauncherItem, entries};
 use search::{Hit, Query};
 use themes::{Command as ThemeCommand, Primary as ThemePrimary};
 
+use crowbar_theme::typography::TextSize;
 use crowbar_ui::{TextInput, TextInputStyle};
 use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
 
 use crate::{
     catalog::{self, AppEntry},
     model::{ActivePopover, Model, Popover, clear_active_popover_if, close_active_popover},
+    theme::Palette,
     ui::{LAUNCHER_LAYER, layer},
 };
 
@@ -37,6 +39,28 @@ const PAGE_SIZE: usize = 8;
 const ROW_HEIGHT: f32 = 44.;
 const ROW_GAP: f32 = 2.;
 const CHECKING_DEVICES: &str = "Checking devices. Try again in a moment.";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Mode {
+    Search,
+    Applications,
+}
+
+impl Mode {
+    fn log_name(self) -> &'static str {
+        match self {
+            Self::Search => "launcher",
+            Self::Applications => "applications",
+        }
+    }
+
+    fn field_label(self) -> &'static str {
+        match self {
+            Self::Search => "Search apps, commands and projects",
+            Self::Applications => "Search applications",
+        }
+    }
+}
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum SelectionChange {
@@ -47,6 +71,7 @@ enum SelectionChange {
 pub(crate) struct Launcher {
     model: Entity<Model>,
     input: Entity<TextInput>,
+    mode: Mode,
     themes: themes::Themes,
     items: Vec<LauncherItem>,
     matches: Vec<Hit>,
@@ -108,9 +133,35 @@ impl Launcher {
 
     fn enter_themes(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.themes.parent = Some(std::mem::take(&mut self.query));
+        self.show_list("Filter themes…", w, cx);
+    }
+
+    fn enter_applications(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        log::info!("SHELL applications open=true");
+        self.query.clear();
+        self.set_mode(Mode::Applications, w, cx);
+        self.show_list(self.layout.placeholder(), w, cx);
+    }
+
+    fn set_mode(&mut self, mode: Mode, w: &Window, cx: &mut Context<Self>) {
+        self.mode = mode;
+        self.layout = view::Layout::fit(w.viewport_size(), 0, self.palette(w, cx), mode);
+        self.input
+            .update(cx, |input, _| input.set_aria_label(mode.field_label()));
+    }
+
+    fn palette(&self, w: &Window, cx: &App) -> Palette {
+        let mut p = self.model.read(cx).palette();
+        if self.mode == Mode::Applications && f32::from(w.viewport_size().height) < view::CRAMPED_BELOW {
+            p.ui = p.ui.cramped(TextSize::DEFAULT);
+        }
+        p
+    }
+
+    fn show_list(&mut self, placeholder: &'static str, w: &mut Window, cx: &mut Context<Self>) {
         self.input.update(cx, |input, cx| {
             input.clear(cx);
-            input.set_placeholder("Filter themes…", cx);
+            input.set_placeholder(placeholder, cx);
         });
         self.rank(cx);
         self.selected = 0;
@@ -285,11 +336,20 @@ impl Launcher {
         }));
     }
 
-    fn prepare_open(&mut self, apps: Vec<AppEntry>, window: &mut Window, cx: &mut Context<Self>) {
+    fn listing(&self) -> bool {
+        self.mode == Mode::Applications || self.themes.parent.is_some()
+    }
+
+    pub(crate) fn shows_applications(&self) -> bool {
+        self.mode == Mode::Applications
+    }
+
+    fn prepare_open(&mut self, mode: Mode, apps: Vec<AppEntry>, window: &mut Window, cx: &mut Context<Self>) {
         self.handoff = None;
         self.session += 1;
         self.devices_failed = false;
         self.themes = themes::Themes::new(self.model.clone(), cx);
+        self.set_mode(mode, window, cx);
         self.input
             .update(cx, |input, cx| input.set_placeholder(self.layout.placeholder(), cx));
         self.confirming = None;
@@ -305,7 +365,9 @@ impl Launcher {
         self.input.update(cx, TextInput::clear);
         window.focus(&self.input.focus_handle(cx), cx);
         window.set_layer_mapped(true);
-        self.read_devices(cx);
+        if mode == Mode::Search {
+            self.read_devices(cx);
+        }
         cx.notify();
     }
 
@@ -316,6 +378,8 @@ impl Launcher {
         self.selection_change = None;
         self.matches = if self.themes.parent.is_some() {
             self.themes.ranked(&self.items, &self.query, model)
+        } else if self.mode == Mode::Applications {
+            search::apps(&self.items, self.query.trim(), &history.usage, usage::now())
         } else if crowbar_calc::launcher_expression(&self.query) {
             Vec::new()
         } else if self.query.trim().is_empty() {
@@ -457,7 +521,9 @@ impl Launcher {
     fn follow_thread(&mut self, index: usize) {
         let position = if self.query.trim().is_empty() {
             let waiting = self.matches.partition_point(|hit| self.items[hit.index].kind.waiting());
-            self.matches.truncate(waiting + home::RECENT - 1);
+            if self.matches.len() > waiting + home::RECENT {
+                self.matches.remove(waiting + home::RECENT - 1);
+            }
             waiting
         } else {
             self.selected.min(self.matches.len())
@@ -483,8 +549,10 @@ impl Launcher {
 
     fn reveal(&mut self) {
         self.selected = self.selected.min(self.matches.len().saturating_sub(1));
-        let first = self.selected.saturating_sub(self.layout.rows - 1);
-        let last = self.selected.min(self.matches.len().saturating_sub(self.layout.rows));
+        let (columns, rows) = self.layout.shape();
+        let row = self.selected / columns;
+        let first = row.saturating_sub(rows - 1);
+        let last = row.min(self.matches.len().div_ceil(columns).saturating_sub(rows));
         self.scroll_rows = self.offset().clamp(first, last) as f32;
     }
 
@@ -500,19 +568,21 @@ impl Launcher {
             }
             return;
         }
-        let total = self.matches.len();
-        if !self.can_choose(cx) || event.modifiers.modified() || total <= self.layout.rows {
+        let (columns, rows) = self.layout.shape();
+        let total = self.matches.len().div_ceil(columns);
+        if !self.can_choose(cx) || event.modifiers.modified() || total <= rows {
             self.scroll_rows = self.offset() as f32;
             return;
         }
-        let stride = px(self.layout.stride());
+        let stride = px(self.layout.row_stride());
         let delta = event.delta.pixel_delta(stride).y / stride;
         let previous = self.offset();
-        self.scroll_rows = (self.scroll_rows - delta).clamp(0., (total - self.layout.rows) as f32);
+        self.scroll_rows = (self.scroll_rows - delta).clamp(0., (total - rows) as f32);
         let offset = self.offset();
         if offset != previous {
             self.confirming = None;
-            self.select_result(offset + self.selected.saturating_sub(previous).min(self.layout.rows - 1));
+            let kept = self.selected.saturating_sub(previous * columns).min(rows * columns - 1);
+            self.select_result((offset * columns + kept).min(self.matches.len() - 1));
             cx.notify();
         }
     }
@@ -521,16 +591,13 @@ impl Launcher {
         if !self.can_choose(cx) || self.matches.is_empty() {
             return;
         }
-        let move_by_page = |i: usize| {
-            if forward {
-                i + self.layout.rows
-            } else {
-                i.saturating_sub(self.layout.rows)
-            }
+        let (columns, rows) = self.layout.shape();
+        let move_by = |i: usize, page: usize| {
+            if forward { i + page } else { i.saturating_sub(page) }
         };
         self.confirming = None;
-        self.scroll_rows = move_by_page(self.offset()) as f32;
-        self.select_result(move_by_page(self.selected));
+        self.scroll_rows = move_by(self.offset(), rows) as f32;
+        self.select_result(move_by(self.selected, rows * columns));
         self.reveal();
         cx.notify();
     }
@@ -648,7 +715,7 @@ pub(crate) fn refresh_entries(model: &Entity<Model>, cx: &mut App) {
     }
 }
 
-fn open_kept_window(model: Entity<Model>, mapped: bool, cx: &mut App) -> anyhow::Result<WindowHandle<Launcher>> {
+fn open_kept_window(model: Entity<Model>, shown: Option<Mode>, cx: &mut App) -> anyhow::Result<WindowHandle<Launcher>> {
     let items = entries(model.read(cx).apps.clone(), model.read(cx));
     let model_for_view = model.clone();
     let window = cx.open_window(
@@ -663,10 +730,11 @@ fn open_kept_window(model: Entity<Model>, mapped: bool, cx: &mut App) -> anyhow:
         ),
         move |w, cx| {
             let p = model_for_view.read(cx).palette();
-            let layout = view::Layout::fit(w.viewport_size(), 0, p);
+            let mode = shown.unwrap_or(Mode::Search);
+            let layout = view::Layout::fit(w.viewport_size(), 0, p, mode);
             let input = cx.new(|cx| {
                 TextInput::new(layout.placeholder(), 1024, cx)
-                    .with_aria_label("Search apps, commands and projects")
+                    .with_aria_label(mode.field_label())
                     .with_style(TextInputStyle::Bare)
                     .with_text_size(15.)
                     .with_inner_padding(4.)
@@ -674,7 +742,7 @@ fn open_kept_window(model: Entity<Model>, mapped: bool, cx: &mut App) -> anyhow:
                     .with_submit_cancel_keys(false)
             });
             w.focus(&input.focus_handle(cx), cx);
-            if !mapped {
+            if shown.is_none() {
                 w.set_layer_mapped(false);
             }
             cx.new(|cx| {
@@ -707,6 +775,7 @@ fn open_kept_window(model: Entity<Model>, mapped: bool, cx: &mut App) -> anyhow:
                     }),
                     model: model_for_view,
                     input,
+                    mode,
                     items,
                     query: String::new(),
                     selected: 0,
@@ -724,7 +793,7 @@ fn open_kept_window(model: Entity<Model>, mapped: bool, cx: &mut App) -> anyhow:
                     _subscription: subscription,
                 };
                 launcher.rank(cx);
-                if mapped {
+                if shown == Some(Mode::Search) {
                     launcher.read_devices(cx);
                 }
                 launcher
@@ -743,19 +812,37 @@ pub(crate) fn preload(model: Entity<Model>, cx: &mut App) {
     model.update(cx, |m, _| {
         m.launcher_history = History::start(m.launcher_client.clone(), m.tx.carrying());
     });
-    if let Err(e) = open_kept_window(model, false, cx) {
+    if let Err(e) = open_kept_window(model, None, cx) {
         log::error!("Preloading launcher: {e}");
     }
 }
 
 pub(crate) fn toggle(model: Entity<Model>, cx: &mut App) {
-    if model.read(cx).popover::<Launcher>().is_some() {
-        log::info!("SHELL launcher open=false");
+    toggle_mode(model, Mode::Search, cx);
+}
+
+pub(crate) fn toggle_applications(model: Entity<Model>, cx: &mut App) {
+    toggle_mode(model, Mode::Applications, cx);
+}
+
+fn toggle_mode(model: Entity<Model>, mode: Mode, cx: &mut App) {
+    if let Some(open) = model.read(cx).popover::<Launcher>() {
+        let switched = open.update(cx, |view, _, cx| {
+            let other = view.mode != mode;
+            if other {
+                view.end_session(cx);
+            }
+            other
+        });
+        if !switched.unwrap_or_default() {
+            log::info!("SHELL {} open=false", mode.log_name());
+            close_active_popover(&model, cx);
+            return;
+        }
+    } else {
         close_active_popover(&model, cx);
-        return;
     }
-    close_active_popover(&model, cx);
-    log::info!("SHELL launcher open=true");
+    log::info!("SHELL {} open=true", mode.log_name());
     let (apps, client, tx, kept) = {
         let m = model.read(cx);
         (
@@ -766,20 +853,24 @@ pub(crate) fn toggle(model: Entity<Model>, cx: &mut App) {
         )
     };
     catalog::refresh(client, tx);
-    refresh_scripts(&model, false, cx);
+    if mode == Mode::Search {
+        refresh_scripts(&model, false, cx);
+    }
     if let Some(window) = kept
-        && window.update(cx, |view, w, cx| view.prepare_open(apps, w, cx)).is_ok()
+        && window
+            .update(cx, |view, w, cx| view.prepare_open(mode, apps, w, cx))
+            .is_ok()
     {
         model.update(cx, |m, _| {
             m.active_popover = Some(ActivePopover::new(window));
         });
         return;
     }
-    match open_kept_window(model.clone(), true, cx) {
+    match open_kept_window(model.clone(), Some(mode), cx) {
         Ok(w) => model.update(cx, |m, _| {
             m.active_popover = Some(ActivePopover::new(w));
         }),
-        Err(e) => log::error!("Opening launcher: {e}"),
+        Err(e) => log::error!("Opening {}: {e}", mode.log_name()),
     }
 }
 

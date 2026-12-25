@@ -215,7 +215,7 @@ Page headings use the title role, setting names use section, and explanations an
 
 Use the person's [interface and monospace choices](apps/studio-settings/README.md#typography) for ordinary text. In a list of fonts, set each name in its own face, and in the ordinary face until that font is ready. When a chosen family is missing or cannot be drawn evenly, keep the choice and name the bundled fallback beside it.
 
-Size every role from the person's [text size](GLOSSARY.md#appearance). The sizes above are designed beside 13px body text. At another text size, each role keeps its proportion to the body and rounds to a whole pixel, and a line height given in pixels scales with it. Text size is one choice for every theme and display, from 11px to 20px, and is separate from display scale. It changes type alone. A row, button, field or bar grows only as far as its text needs and never shrinks below its design. Gaps, padding, icons, borders and corners stay with density and display scale. When text still does not fit, truncate it with an ellipsis before it overlaps a control or clips. A surface too small for larger text draws at 13px at most, in rows of its designed height: an Agent drawer under 560px tall, the bar, notification cards, volume and brightness readout and screenshot surfaces of a display under 600px wide, Viewer in a window under 1000px wide, and Theme Studio in a window under 340px wide or 240px tall. Keep the lock screen and Fulcrum's confirmation prompts independent of personal fonts and of text size. Use the supplied outlined logo master for the wordmark.
+Size every role from the person's [text size](GLOSSARY.md#appearance). The sizes above are designed beside 13px body text. At another text size, each role keeps its proportion to the body and rounds to a whole pixel, and a line height given in pixels scales with it. Text size is one choice for every theme and display, from 11px to 20px, and is separate from display scale. It changes type alone. A row, button, field or bar grows only as far as its text needs and never shrinks below its design. Gaps, padding, icons, borders and corners stay with density and display scale. When text still does not fit, truncate it with an ellipsis before it overlaps a control or clips. A surface too small for larger text draws at 13px at most, in rows of its designed height: an Agent drawer under 560px tall, the bar, notification cards, volume and brightness readout and screenshot surfaces of a display under 600px wide, Applications on a display under 200px tall, Viewer in a window under 1000px wide, and Theme Studio in a window under 340px wide or 240px tall. Keep the lock screen and Fulcrum's confirmation prompts independent of personal fonts and of text size. Use the supplied outlined logo master for the wordmark.
 
 ### Times
 
@@ -297,6 +297,32 @@ row into a question with a warning icon. Keep Enter to confirm and Esc
 to cancel in the footer even at the smallest supported scale. A change
 of selection, a query edit or a loss of focus cancels the question.
 Keep a failed action's explanation in the panel with its query.
+
+### Applications
+
+The dock's and the bar's **Applications** buttons open every installed app
+in the launcher's panel, up to 660 logical pixels wide, from A to Z. Keep
+the search field above and the footer below in place, with the number of
+apps at the end of the field.
+
+Give each app one tile: a 44px picture over its name, centered on up to two
+lines, in columns at least 96px wide with 4px between them. Put the shared
+symbol of a CrowbarOS app at 24px in the text color on a 44px square of the
+surface color. Let another app keep the colors of its own icon. Widen the
+columns with the text size, so that fewer fit. Show up to five rows, scroll
+by whole rows and mark the position at the right edge. When fewer than two
+rows of tiles would fit, put the names on one line beside 20px icons.
+
+Frame the selected tile with the signal color over the selection tint. Use
+the accent for nothing else here, including letters that match a search. The
+footer gives the selected app's whole name and its description, then the
+keys. On a narrow display it gives the app's place in the count instead,
+since the field has no room for the number. Type to narrow the apps. The arrows move by tile and by row, with or
+without text in the field. Tab, Shift+F10, Menu and right-click open the
+launcher's actions for an app in the same panel. Escape clears the text,
+then closes. Do not list commands, Settings pages, windows or threads here.
+
+In the launcher, **Applications →** ends **Recent** and opens the grid.
 
 ## Elevation & Depth
 

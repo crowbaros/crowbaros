@@ -15,13 +15,19 @@ fn symbol(app: &catalog::AppEntry, packed: bool) -> Option<Icon> {
     }
 }
 
+/// The image that stands for an app, unless one of the shell's own symbols does.
+pub(crate) fn picture<'a>(
+    app: &catalog::AppEntry,
+    icons: &'a Icons,
+    packed: bool,
+) -> Option<&'a (Arc<Vec<u8>>, Arc<RenderImage>)> {
+    icons.get(&app.icon_name).filter(|_| symbol(app, packed).is_none())
+}
+
 /// An app's icon: the shell's own for one of Base's apps, in `color`; the
 /// one its entry names, in its own colours; or the generic one.
 pub(crate) fn app_icon(app: &catalog::AppEntry, icons: &Icons, p: UiPalette, color: u32, size: f32) -> AnyElement {
-    if let Some(symbol) = symbol(app, p.icons.packed) {
-        return p.icon(symbol, color, size).into_any_element();
-    }
-    match icons.get(&app.icon_name) {
+    match picture(app, icons, p.icons.packed) {
         Some((_, image)) => img(image.clone()).size(px(size)).into_any_element(),
         None => p
             .icon(app.builtin_icon().unwrap_or(Icon::Application), color, size)
@@ -106,10 +112,7 @@ impl WindowIcons {
             .iter()
             .filter_map(|client| {
                 let entry = catalog::icon_entry(apps, &client.class)?;
-                if symbol(entry, packed).is_some() {
-                    return None;
-                }
-                let (pixels, _) = icons.get(&entry.icon_name)?;
+                let (pixels, _) = picture(entry, icons, packed)?;
                 Some((client.address.clone(), (client.class.clone(), pixels.clone())))
             })
             .collect();

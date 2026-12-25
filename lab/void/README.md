@@ -52,7 +52,7 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 | Date & Time | `lab/void/desktop_check.py --only date-time` | `date-time-*.png`, dark and light: the launcher's **Time Zone**, the picker, a search, and the bar before and after a change; that the person's change needs no ask, a thread's waits, that a network in another zone brings one card whose **Switch** changes the zone, and chrony starts again after a resume in `results.json`. A stand-in answers the lookup, so nothing leaves the guest |
 | Text size | `lab/void/desktop_check.py --only text-size` | `text-size-*.png` at 20 and 11 px: the bar, Quick Settings, the launcher's sizes, the Agent drawer and Studio Settings; a running GTK 4 app, Chromium and a GTK 3 window at 13 and 20 px; a new terminal's font, the portal's and GSettings' factor and the display scale in `results.json` |
 | Time format | `lab/void/desktop_check.py --only time-format` | `time-format-*.png`: the bar and the lock screen in 12-hour and 24-hour, on the full display and at 640 × 400 with the timer running |
-| Command Launcher | `lab/void/desktop_check.py --only launcher` | `launcher-entries-*.png`, Home, search, math, Settings, window actions, shell tools, power confirmation, display scale and text size |
+| Command Launcher | `lab/void/desktop_check.py --only launcher` | `launcher-entries-*.png`, Applications with an app installed and removed while it is open, Home, search, math, Settings, window actions, shell tools, power confirmation, display scale and text size |
 | App color scheme and file picker | `lab/void/desktop_check.py --only portal` | `portal-*.png`, app colors after Save and returned path |
 | Packages and playback from Files | `lab/void/desktop_check.py --only default-apps` | `packages-*.png`, `files-audio.png`, `files-video.png`, payload and Viewer positions in `results.json` |
 | [App launch performance](#measure-launch-performance) | `lab/void/launch_timing.py --only editor,viewer` | First frame for each launch, median and range in `launch-timing.json` |
@@ -1485,8 +1485,11 @@ to the request so the person can decline it. The nineteen captures are
 named `launcher-agent-*.png`.
 
 `desktop_check.py --only launcher` checks the shell, Fulcrum and launcher
-service against the build. It installs a sample entry and icon while the
-shell runs, types `smplvndr` in Dark and starts Sample Vendor App with
+service against the build. It opens **Applications** from the dock, then
+installs and removes a sample entry and icon while the grid is open: check
+that the app appears, its actions, and that it goes. The launcher's
+**Applications →** row opens the same grid. The check then installs the
+sample again, types `smplvndr` in Dark and starts Sample Vendor App with
 Enter. Check the matched letters, the app's own icon, the calculator
 answer and the return to the app. After a shell restart in Light the
 chosen app should lead Home and Enter should open it without typing.

@@ -337,9 +337,20 @@ exercise the choices and verify which prompts reach the harness.
   [Calendar at 300%](docs/assets/calendar-compact.webp) ·
   [Paused timer at 300%](docs/assets/quick-timer-compact.webp)
 - A shield just left of the clock is YOLO mode's switch, described below.
+- **Applications** in the dock and the bar opens a grid of every app the
+  launcher can start, once each, from A to Z. Type to narrow it. The arrows
+  move in both directions, Page Up and Page Down move by the visible rows,
+  and Enter opens the app or switches to its window. Tab, Shift+F10, Menu
+  and right-click open the same actions as in the launcher, such as **Keep in Dock**. The footer gives the
+  selected app's whole name and what it is for. Escape clears the text first,
+  then closes the grid. An app installed or removed while the grid is open
+  appears or goes. Commands, Settings pages, windows and threads stay in the
+  launcher. On a short display the names stand beside smaller icons.
 - Tap Super or press Super+Space for the launcher. **Waiting for you**
   opens Agent threads with pending requests or asks. **Recent** shows up
-  to six choices, filling spare places with dock pins and built-in apps.
+  to six choices, filling spare places with dock pins and built-in apps,
+  and ends with **Applications →**, which opens the grid. Typing `apps`
+  finds that row too.
   Clear returns here. Type to search the whole catalog. Letters can be
   skipped (`stset` finds Studio Settings) and words can be in any order.
   Highlighted letters show matches in the name. A keyword such as
@@ -492,12 +503,14 @@ exercise the choices and verify which prompts reach the harness.
   `~/.local/share/applications`).
   A person's entry takes the place of a system entry of the same ID. The
   shell reads both again on a thread of its own each time the launcher
-  opens, and the list it had shows until then, so a new entry appears without
-  a restart. Base's own apps keep the shell's icons. Any other entry is drawn
+  or the grid opens, and each time the launcher service
+  [says that an entry or an icon changed](../../base/launcher/README.md#what-it-serves-the-shell).
+  The list it had shows until then, so a new entry appears without
+  a restart, in an open list as well. Base's own apps keep the shell's icons. Any other entry is drawn
   with the icon its `Icon=` names, which the launcher service looks up and
   draws into 48 by 48 pixels, so the shell decodes no image file; an entry
   with no icon it can draw gets the generic one, as does one whose icon the
-  service has not had time to draw yet, until a later opening. Base's own
+  service has not had time to draw yet, until a later read. Base's own
   apps are known by their exact IDs, so no other app's entry takes their
   icons by its name. While the launcher service does not answer, the list
   stays as it was last read.

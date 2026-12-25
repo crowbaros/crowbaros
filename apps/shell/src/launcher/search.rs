@@ -142,6 +142,19 @@ pub(super) fn ranked(items: &[LauncherItem], query: &Query<'_>, usage: &Launcher
         .collect()
 }
 
+pub(super) fn apps(items: &[LauncherItem], text: &str, usage: &LauncherUsage, now: u64) -> Vec<Hit> {
+    let query = Query {
+        text,
+        domain: Some(Domain::App),
+    };
+    let mut hits = ranked(items, &query, usage, now);
+    hits.retain(|hit| items[hit.index].app().is_some());
+    if text.is_empty() {
+        hits.sort_by_key(|hit| (&items[hit.index].folded, &items[hit.index].id));
+    }
+    hits
+}
+
 fn score(
     item: &LauncherItem,
     text: &str,
@@ -152,7 +165,12 @@ fn score(
     if text.is_empty() {
         return Some(0);
     }
-    if matches!(item.kind, ItemKind::Themes) && matches!(text, "theme" | "themes" | "palette" | "color scheme") {
+    let named = match item.kind {
+        ItemKind::Applications => matches!(text, "apps" | "applications" | "all apps"),
+        ItemKind::Themes => matches!(text, "theme" | "themes" | "palette" | "color scheme"),
+        _ => false,
+    };
+    if named {
         if item.folded.starts_with(text) {
             spans.push(0..text.len());
         }

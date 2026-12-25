@@ -2,7 +2,7 @@
 
 mod execute;
 
-use super::{ItemKind, Launcher, LauncherItem, Model, SearchLaunch, pinnable};
+use super::{ItemKind, Launcher, LauncherItem, Mode, Model, SearchLaunch, pinnable};
 use crate::{
     agent_workspaces, drawer,
     model::{Popover, close_window, pin_app, unpin_app},
@@ -171,6 +171,7 @@ impl Action {
                 Self::CopyUri(page.uri),
                 Self::About(format!("Ask Agent about {}…", item.title)),
             ],
+            ItemKind::Applications => vec![Self::Primary("Browse applications")],
             ItemKind::Themes => vec![Self::Primary("Browse themes")],
             ItemKind::Theme(_) | ItemKind::Tone(_) => {
                 launcher.themes.commands(item).into_iter().map(Self::Theme).collect()
@@ -430,13 +431,28 @@ impl Launcher {
         if self.menu.is_some() {
             return self.step_menu(delta, cx);
         }
+        let (columns, _) = self.layout.shape();
+        self.move_selection(cx, |selected, len| {
+            let rows = len.div_ceil(columns) as i32;
+            let row = ((selected / columns) as i32 + delta).rem_euclid(rows) as usize;
+            (row * columns + selected % columns).min(len - 1)
+        });
+    }
+
+    pub(super) fn step_across(&mut self, delta: i32, cx: &mut Context<Self>) {
+        self.move_selection(cx, |selected, len| {
+            (selected as i32 + delta).rem_euclid(len as i32) as usize
+        });
+    }
+
+    fn move_selection(&mut self, cx: &mut Context<Self>, next: impl FnOnce(usize, usize) -> usize) {
         let len = self.matches.len();
         if self.can_choose(cx) && len > 0 {
             self.confirming = None;
             let index = if self.lost_selection().is_some() {
                 self.selected
             } else {
-                (self.selected as i32 + delta).rem_euclid(len as i32) as usize
+                next(self.selected, len)
             };
             self.select_result(index);
             self.reveal();
@@ -462,7 +478,7 @@ impl Launcher {
         }
         let mods = key.modifiers;
         if key.key == "enter" && mods.control && !mods.alt && !mods.platform && !mods.function {
-            if !event.is_held && !super::Query::parse(&self.query).text.is_empty() {
+            if self.mode == Mode::Search && !event.is_held && !super::Query::parse(&self.query).text.is_empty() {
                 self.close_menu(w, cx);
                 self.ask_agent(!mods.shift, w, cx);
             }
@@ -481,11 +497,9 @@ impl Launcher {
             ("tab", false)
                 if !event.is_held
                     && self.can_choose(cx)
-                    && self
-                        .selected_item()
-                        .is_some_and(|item| matches!(item.kind, ItemKind::Themes)) =>
+                    && self.selected_item().is_some_and(|item| item.kind.opens_list()) =>
             {
-                self.enter_themes(w, cx);
+                self.open(w, cx);
             }
             ("tab" | "menu", false) | ("f10", true) if !event.is_held => self.show_menu(w, cx),
             ("pagedown", false) => self.page(true, cx),

@@ -40,6 +40,7 @@ pub(super) enum ItemKind {
     Command(Command),
     ProjectAction(std::sync::Arc<crate::agent::types::SavedAction>),
     Setting(&'static crowbar_protocol::settings::SettingsPageEntry),
+    Applications,
     Themes,
     Tone(crowbar_theme::Appearance),
     Theme(String),
@@ -71,10 +72,14 @@ impl ItemKind {
         )
     }
 
+    pub(super) fn opens_list(&self) -> bool {
+        matches!(self, Self::Applications | Self::Themes)
+    }
+
     pub(super) fn domain(&self) -> Domain {
         match self {
             Self::Window { .. } | Self::Workspace(_) | Self::AgentWorkspace(_) => Domain::Window,
-            Self::Command(_) | Self::Themes | Self::Tone(_) => Domain::Command,
+            Self::Command(_) | Self::Applications | Self::Themes | Self::Tone(_) => Domain::Command,
             Self::Theme(_) => Domain::Theme,
             Self::App(_) | Self::DesktopAction { .. } => Domain::App,
             Self::Setting(_) => Domain::Setting,
@@ -90,7 +95,7 @@ impl ItemKind {
             Self::DesktopAction { .. } => "Action",
             Self::Command(_) => "Command",
             Self::Setting(_) => "Setting",
-            Self::Themes => "Browse",
+            Self::Applications | Self::Themes => "Browse",
             Self::Theme(_) | Self::Tone(_) => "Theme",
             Self::Project { .. } => "Project",
             Self::ProjectAction(_) => "Action",
@@ -107,6 +112,7 @@ impl ItemKind {
             Self::App(app) => app.builtin_icon().unwrap_or(Icon::Application),
             Self::Command(command) => command.icon(),
             Self::Setting(entry) => super::settings::icon(entry.icon),
+            Self::Applications => Icon::Apps,
             Self::Themes | Self::Theme(_) | Self::Tone(_) => Icon::Palette,
             Self::Project { icon, .. } => *icon,
             Self::Thread { .. } | Self::Ask { .. } | Self::ProjectAction(_) => Icon::PanelRight,
@@ -234,6 +240,17 @@ impl LauncherItem {
 }
 
 type Provider = fn(&Model, &mut Vec<LauncherItem>);
+
+fn applications(_: &Model, items: &mut Vec<LauncherItem>) {
+    items.push(LauncherItem::new(
+        "crowbaros:applications".into(),
+        "Applications →".into(),
+        "Every installed app, from A to Z".into(),
+        "apps programs installed all grid",
+        ItemKind::Applications,
+    ));
+}
+
 fn themes(model: &Model, items: &mut Vec<LauncherItem>) {
     let Some(catalog) = model.themes.as_ref().filter(|c| !c.themes.is_empty()) else {
         return;
@@ -268,6 +285,7 @@ fn themes(model: &Model, items: &mut Vec<LauncherItem>) {
 }
 
 const PROVIDERS: &[Provider] = &[
+    applications,
     projects,
     commands::provide,
     settings,

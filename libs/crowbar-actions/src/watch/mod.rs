@@ -6,6 +6,7 @@
 //! directory may not exist yet on a fresh account, [`DirFileWatcher`] watches
 //! the deepest existing ancestor and promotes the watch as directories appear.
 
+mod entries;
 mod inotify;
 #[cfg(test)]
 mod sequences;
@@ -13,6 +14,7 @@ mod settings;
 #[cfg(test)]
 mod tests;
 
+pub use entries::LauncherEntriesWatcher;
 pub use inotify::DirFileWatcher;
 pub use settings::{
     AppearanceSnapshot, AppearanceWatchHandle, AppearanceWatcher, DefaultAppsWatcher, IdleArtSnapshot, IdleArtWatcher,

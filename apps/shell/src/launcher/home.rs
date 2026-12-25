@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::{Hit, LauncherItem};
+use super::{Hit, ItemKind, LauncherItem};
 use crate::dock::BASE_PINS;
 use crowbar_protocol::launcher::LauncherUsage;
 use std::collections::HashMap;
@@ -42,6 +42,11 @@ pub(super) fn home(usage: &LauncherUsage, items: &[LauncherItem], pins: &[String
             .chain(["crowbaros:screenshot"])
             .filter_map(|id| available.remove(id))
             .take(RECENT)
+            .chain(
+                items
+                    .iter()
+                    .position(|item| matches!(item.kind, ItemKind::Applications)),
+            )
             .map(|index| Hit {
                 index,
                 spans: Vec::new(),
@@ -53,7 +58,6 @@ pub(super) fn home(usage: &LauncherUsage, items: &[LauncherItem], pins: &[String
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::launcher::ItemKind;
     #[test]
     fn home_uses_decayed_totals_skips_missing_items_and_does_not_repeat_pins() {
         let mut history = LauncherUsage::default();

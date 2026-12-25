@@ -13,6 +13,7 @@ use super::types::{AppInfo, AppList, DesktopEntry, personal_home_dir};
 
 const MAX_SCAN_DEPTH: usize = 8;
 const MAX_SCAN_ENTRIES: usize = 10_000;
+const MAX_SCAN_FOLDERS: usize = 256;
 const MAX_PERSONAL_SCANNED: usize = 65_536;
 const MAX_PERSONAL_LISTED: usize = 4096;
 
@@ -74,6 +75,27 @@ fn collect_desktop_files(root: &Path, dir: &Path, depth: usize, out: &mut Vec<(S
             && let Ok(rel) = p.strip_prefix(root)
         {
             out.push((rel.to_string_lossy().replace('/', "-"), p));
+        }
+    }
+}
+
+/// The folders `collect_desktop_files` reads beneath `dir`, `dir` first, whether or not it is there.
+pub(crate) fn entry_folders(dir: PathBuf, out: &mut Vec<PathBuf>) {
+    let mut waiting = vec![(dir, 0)];
+    while let Some((dir, depth)) = waiting.pop() {
+        if depth < MAX_SCAN_DEPTH
+            && let Ok(entries) = fs::read_dir(&dir)
+        {
+            waiting.extend(
+                entries
+                    .flatten()
+                    .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+                    .map(|entry| (entry.path(), depth + 1)),
+            );
+        }
+        out.push(dir);
+        if out.len() >= MAX_SCAN_FOLDERS {
+            return;
         }
     }
 }

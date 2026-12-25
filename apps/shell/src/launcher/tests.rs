@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 mod agent;
+mod applications;
 mod commands;
 mod compact;
 mod windows;
@@ -862,7 +863,8 @@ fn home_puts_each_waiting_thread_before_recent_apps_and_opens_the_chosen_thread(
                 .iter()
                 .map(|hit| view.items[hit.index].id.as_str())
                 .collect::<Vec<_>>();
-            assert_eq!(ids.len(), 8);
+            assert_eq!(ids.len(), 9);
+            assert_eq!(ids[8], "crowbaros:applications");
             assert_eq!(
                 &ids[..4],
                 ["crowbaros:thread/a", "crowbaros:thread/b", "10.desktop", "11.desktop"]
@@ -908,7 +910,7 @@ fn home_remembers_the_command_offline_and_does_not_store_calculations(cx: &mut g
     handle
         .read_with(cx, |v, _| {
             assert_eq!(v.selected_item().unwrap().title, "Screenshot");
-            assert_eq!(v.matches.len(), 6);
+            assert_eq!(v.matches.len(), 7);
         })
         .unwrap();
     win.simulate_input("7+17");

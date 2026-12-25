@@ -356,7 +356,7 @@ impl Render for Dock {
             }))
             .drag_over::<DockDrag>(move |s, _, _, _| s.bg(rgb(p.surface)))
             .on_drop(cx.listener(|this, drag: &DockDrag, _, cx| move_app(&this.model, &drag.id, 0, cx)))
-            .on_click(self.click(cx, |this, _, cx| launcher::toggle(this.model.clone(), cx)));
+            .on_click(self.click(cx, |this, _, cx| launcher::toggle_applications(this.model.clone(), cx)));
 
         let shown = slots.into_iter().enumerate().skip(fit.first).take(fit.visible);
         let app_slots = shown.filter_map(|(index, id)| {
