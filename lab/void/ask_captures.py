@@ -220,7 +220,10 @@ INSTALL = act("Install software", [
 BATCH = {"title": "5 acts as root", "acts": [
     act("Create a snapshot", [("Label", "before-update", True)],
         sentence="A read-only snapshot of the system files. Your home is not in it."),
-    act("Update all software", [("Command", "/usr/bin/xbps-install -Suy", True)]),
+    act("Update all software", [
+        ("Command", "/usr/bin/xbps-install -Suy xbps", True),
+        ("Then", "/usr/bin/xbps-install -Suy", True),
+    ]),
     act("Install software", [
         ("Packages", "ripgrep fd bat", True),
         ("Command", "/usr/bin/xbps-install -y -- ripgrep fd bat", True),

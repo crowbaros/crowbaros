@@ -217,6 +217,8 @@ trait Backend: Send + Sync {
     fn list_snapshots(&self) -> Result<SnapshotInventory, (RootErrorCode, String)>;
     /// Whether XBPS needs a repository index sync before installing.
     fn needs_xbps_index(&self) -> bool;
+    /// Whether the person has put the `xbps` package on hold.
+    fn xbps_on_hold(&self) -> bool;
     /// Whether a service named `name` is enabled in [`SERVICE_DIR`].
     fn service_exists(&self, name: &str) -> bool;
     /// The size of the core named `name` in [`CORES_DIR`], or `None` when
@@ -260,6 +262,18 @@ struct SystemBackend {
     files: Files,
 }
 
+fn xbps_query(args: &[&str]) -> Option<String> {
+    let out = Command::new("/usr/bin/xbps-query")
+        .args(args)
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
 impl Backend for SystemBackend {
     fn peer_cgroup(&self, socket: &UnixStream, pid: u32) -> io::Result<CgroupCaller> {
         caller_for_peer_under(socket, pid, &self.lever_subtree)
@@ -295,20 +309,15 @@ impl Backend for SystemBackend {
     }
 
     fn needs_xbps_index(&self) -> bool {
-        let Ok(out) = Command::new("/usr/bin/xbps-query")
-            .arg("-L")
-            .env("LC_ALL", "C")
-            .stdin(Stdio::null())
-            .output()
-        else {
-            return false;
-        };
-        if !out.status.success() {
-            return false;
-        }
-        String::from_utf8_lossy(&out.stdout)
-            .lines()
-            .any(|line| line.split_whitespace().next() == Some("-1"))
+        xbps_query(&["-L"]).is_some_and(|repositories| {
+            repositories
+                .lines()
+                .any(|line| line.split_whitespace().next() == Some("-1"))
+        })
+    }
+
+    fn xbps_on_hold(&self) -> bool {
+        xbps_query(&["-p", "hold", "xbps"]).is_some_and(|hold| hold.trim() == "yes")
     }
 
     fn service_exists(&self, name: &str) -> bool {
@@ -352,7 +361,7 @@ impl Backend for SystemBackend {
             ResolvedAct::TimeZone(zone) => exec::set_time_zone(zone, Path::new(time_zone::LOCALTIME)),
             ResolvedAct::Software(software) => {
                 let ran = exec::run_root_act(act, caller_gone, on_output);
-                let held_fails = matches!(software, SoftwareAct::Update);
+                let held_fails = matches!(software, SoftwareAct::Update { .. });
                 let boot = boot_kernel::after_packages(Path::new("/"), held_fails, &mut |text| {
                     on_output(OutputStream::Stdout, text);
                 });
