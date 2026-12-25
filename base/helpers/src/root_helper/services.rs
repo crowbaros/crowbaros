@@ -4,17 +4,17 @@ use crowbar_ipc::root_helper::{RootErrorCode, SERVICE_DIR, SERVICE_SOURCE_DIR};
 use serde_json::Value;
 use std::fs;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-const TAKEN_UP_WITHIN: Duration = Duration::from_secs(10);
-const TAKEN_UP_POLL: Duration = Duration::from_millis(50);
+const WITHIN: Duration = Duration::from_secs(10);
+const POLL: Duration = Duration::from_millis(50);
 
 pub(super) struct Services {
     pub(super) on: PathBuf,
     pub(super) source: PathBuf,
     pub(super) owner: u32,
-    pub(super) taken_up_within: Duration,
+    pub(super) within: Duration,
 }
 
 impl Services {
@@ -23,7 +23,7 @@ impl Services {
             on: SERVICE_DIR.into(),
             source: SERVICE_SOURCE_DIR.into(),
             owner: 0,
-            taken_up_within: TAKEN_UP_WITHIN,
+            within: WITHIN,
         }
     }
 
@@ -74,8 +74,19 @@ impl Services {
         fs::OpenOptions::new()
             .write(true)
             .custom_flags(libc::O_NONBLOCK)
-            .open(self.on.join(name).join(Path::new("supervise/ok")))
+            .open(self.source.join(name).join("supervise/ok"))
             .is_ok()
+    }
+
+    fn comes_to(&self, is_so: impl Fn() -> bool) -> bool {
+        let until = Instant::now() + self.within;
+        while !is_so() {
+            if Instant::now() >= until {
+                return false;
+            }
+            std::thread::sleep(POLL);
+        }
+        true
     }
 
     pub(super) fn turn_on(&self, name: &str, start: impl FnOnce() -> Result<Value, Failure>) -> Result<Value, Failure> {
@@ -86,16 +97,9 @@ impl Services {
                 .map_err(|e| (RootErrorCode::IoError, format!("'{name}' was not turned on: {e}")))?;
         }
         let is_on = |why: String| format!("'{name}' starts with the machine, and did not start now: {why}");
-        let until = Instant::now() + self.taken_up_within;
-        while !self.is_taken_up(name) {
-            if Instant::now() >= until {
-                let why = format!(
-                    "runit did not take it up within {} seconds.",
-                    self.taken_up_within.as_secs()
-                );
-                return Err((RootErrorCode::IoError, is_on(why)));
-            }
-            std::thread::sleep(TAKEN_UP_POLL);
+        if !self.comes_to(|| self.is_taken_up(name)) {
+            let why = format!("runit did not take it up within {} seconds.", self.within.as_secs());
+            return Err((RootErrorCode::IoError, is_on(why)));
         }
         start().map_err(|(code, why)| (code, is_on(why)))
     }
@@ -119,6 +123,7 @@ impl Services {
                 format!("'{name}' stopped, and still starts with the machine: {e}"),
             )
         })?;
+        self.comes_to(|| !self.is_taken_up(name));
         Ok(stopped)
     }
 }

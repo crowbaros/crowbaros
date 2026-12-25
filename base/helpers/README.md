@@ -213,7 +213,8 @@ The decisions settled here:
      and runs `sv start`. A link that is there already is left, and anything else
      in its place is refused. If the service does not start, it stays on, and the
      error says so. `disable` runs `sv stop` and then removes the link, so a service
-     that does not stop stays on. One that nothing runs, such as a link its package
+     that does not stop stays on. It then waits up to 10 seconds for runit to let
+     the service go, so that one turned on again at once is not mistaken for it. One that nothing runs, such as a link its package
      left behind, only loses the link. The ask shows the link that is made or
      removed and the command. The answer is that of the other acts.
 

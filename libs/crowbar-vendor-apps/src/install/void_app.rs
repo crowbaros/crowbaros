@@ -299,6 +299,7 @@ pub(super) fn shown(cx: &Context, found: &Found, app: &VoidApp, others_known: &R
 fn stays(cx: &Context, name: &str, needed_by: &[String]) -> ActionError {
     let title = label(cx, name);
     ActionError::conflict(match needed_by {
+        [] => format!("{title} can't be removed: XBPS has it only in part. Install it again first."),
         [only] if only == PART_OF_THE_SYSTEM => format!("{title} can't be removed: it is part of CrowbarOS."),
         [only] => format!("{title} can't be removed: {only} needs it."),
         several => format!("{title} can't be removed: {} need it.", several.join(", ")),

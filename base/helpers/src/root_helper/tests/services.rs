@@ -9,6 +9,7 @@ use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tempfile::TempDir;
 
@@ -24,7 +25,7 @@ impl Machine {
             on: dir.path().join("service"),
             source: dir.path().join("sv"),
             owner: fs::metadata(dir.path()).unwrap().uid(),
-            taken_up_within: Duration::from_millis(200),
+            within: Duration::from_millis(200),
         };
         for folder in [&services.on, &services.source] {
             fs::create_dir(folder).unwrap();
@@ -170,6 +171,34 @@ fn a_service_is_turned_off_once_it_stopped_and_one_that_does_not_stop_stays_on()
     fs::remove_file(source.join("run")).unwrap();
     assert_eq!(machine.services.turn_off("tor", never, || Ok(json!(2))), Ok(json!(2)));
     assert_eq!(machine.target("tor"), None, "nothing ran it, or its package is gone");
+}
+
+#[test]
+fn turning_a_service_off_waits_until_its_supervisor_is_gone_so_that_the_next_is_not_taken_for_it() {
+    let machine = Machine::new();
+    let source = machine.installs("tor");
+    symlink(&source, machine.link("tor")).unwrap();
+    let supervisor = is_supervised(&source);
+    let services = Services {
+        within: Duration::from_secs(20),
+        on: machine.services.on.clone(),
+        source: machine.services.source.clone(),
+        ..machine.services
+    };
+    let link = machine.link("tor");
+    let let_go = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while link.is_symlink() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            std::thread::sleep(Duration::from_millis(100));
+            let_go.store(true, Ordering::SeqCst);
+            drop(supervisor);
+        });
+        services.turn_off("tor", || Ok(json!(1)), never).unwrap();
+        assert!(let_go.load(Ordering::SeqCst));
+    });
 }
 
 #[test]
