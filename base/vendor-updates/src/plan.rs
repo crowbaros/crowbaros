@@ -188,6 +188,8 @@ mod tests {
 
     fn item(name: &str, status: VendorAppCheckStatus, release: Option<&str>) -> VendorAppCheckItem {
         VendorAppCheckItem {
+            download: None,
+            label: name.into(),
             name: name.into(),
             status,
             release: release.map(str::to_string),

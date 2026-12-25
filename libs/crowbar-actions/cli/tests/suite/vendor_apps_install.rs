@@ -564,6 +564,7 @@ fn check_says_a_newer_release_is_available_and_downloads_and_installs_nothing() 
         answer,
         serde_json::json!({"results": [{
             "name": "codex",
+            "label": "Codex (codex)",
             "status": "available",
             "release": "rust-v0.2.0",
             "version": "codex-cli 0.1.0",

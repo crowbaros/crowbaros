@@ -27,6 +27,7 @@ mod time_format;
 mod time_zone;
 mod transfer;
 mod typography;
+mod updates;
 mod vendor_apps;
 mod viewer;
 mod zone_suggestions;
@@ -76,6 +77,9 @@ pub enum ActionId {
     SoftwareInstall,
     SoftwareRemove,
     SoftwareUpdate,
+    SoftwareCheck,
+    SoftwareUpdateEverything,
+    SoftwareProgress,
     WindowsList,
     WorkspacesShow,
     WindowsMove,
@@ -198,7 +202,7 @@ pub enum ActionId {
 
 impl ActionId {
     /// Number of actions in [`ActionId`]; kept equal to the highest [`Self::index`] + 1.
-    pub const COUNT: usize = 137;
+    pub const COUNT: usize = 140;
 
     /// Every action offered by this crate, in canonical display order.
     pub const ALL: &'static [Self] = &[
@@ -339,6 +343,9 @@ impl ActionId {
         Self::IconPacksList,
         Self::IconPacksInstall,
         Self::IconPacksRemove,
+        Self::SoftwareCheck,
+        Self::SoftwareUpdateEverything,
+        Self::SoftwareProgress,
     ];
 
     /// Exhaustive 0-based index for compile-time coverage checks against [`Self::ALL`].
@@ -481,6 +488,9 @@ impl ActionId {
             Self::IconPacksList => 134,
             Self::IconPacksInstall => 135,
             Self::IconPacksRemove => 136,
+            Self::SoftwareCheck => 137,
+            Self::SoftwareUpdateEverything => 138,
+            Self::SoftwareProgress => 139,
         }
     }
 
@@ -563,7 +573,10 @@ impl ActionId {
             | Self::SoftwareShow
             | Self::SoftwareInstall
             | Self::SoftwareRemove
-            | Self::SoftwareUpdate => "software",
+            | Self::SoftwareUpdate
+            | Self::SoftwareCheck
+            | Self::SoftwareUpdateEverything
+            | Self::SoftwareProgress => "software",
             Self::WindowsList
             | Self::WindowsMove
             | Self::WindowsFocus
@@ -658,7 +671,9 @@ impl ActionId {
             Self::GitClone => "clone",
             Self::SpellingRemove | Self::SoftwareRemove | Self::VendorAppsRemove | Self::BluetoothRemove => "remove",
             Self::SoftwareUpdate | Self::VendorAppsUpdate => "update",
-            Self::VendorAppsCheck => "check",
+            Self::SoftwareCheck | Self::VendorAppsCheck => "check",
+            Self::SoftwareUpdateEverything => "update-everything",
+            Self::SoftwareProgress => "progress",
             Self::WindowsMove => "move",
             Self::WindowsFocus => "focus",
             Self::WindowsClose => "close",
@@ -866,6 +881,9 @@ pub fn descriptor_for(id: ActionId) -> ActionDescriptor {
         ActionId::SoftwareInstall => system::describe(id, system::Action::SoftwareInstall),
         ActionId::SoftwareRemove => system::describe(id, system::Action::SoftwareRemove),
         ActionId::SoftwareUpdate => system::describe(id, system::Action::SoftwareUpdate),
+        ActionId::SoftwareCheck => updates::check(id),
+        ActionId::SoftwareUpdateEverything => updates::update_everything(id),
+        ActionId::SoftwareProgress => updates::progress(id),
         ActionId::ServicesList => system::describe(id, system::Action::ServicesList),
         ActionId::ServicesShow => system::describe(id, system::Action::ServicesShow),
         ActionId::ServicesStart => system::describe(id, system::Action::ServicesStart),

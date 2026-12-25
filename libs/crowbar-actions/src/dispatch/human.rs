@@ -3,6 +3,7 @@ mod record;
 mod system_copy;
 mod time_zone;
 mod transfer;
+mod updates;
 
 use crate::appearance::library::{
     ArtworkResult, ContrastReport, ThemeDeletion, ThemeDetails, ThemeOrigin, ThemeReceipt,
@@ -670,6 +671,9 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
             } else {
                 serde_json::to_string_pretty(output).unwrap_or_default()
             }
+        }
+        ActionId::SoftwareCheck | ActionId::SoftwareUpdateEverything | ActionId::SoftwareProgress => {
+            updates::format(id, output).unwrap_or_else(|| serde_json::to_string_pretty(output).unwrap_or_default())
         }
         ActionId::ServicesList => match serde_json::from_value::<ServiceList>(output.clone()) {
             Ok(list) => {

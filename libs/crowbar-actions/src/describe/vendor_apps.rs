@@ -1,3 +1,4 @@
+use super::updates::vendor_check_item_schema;
 use super::{ActionDescriptor, ActionId, empty_input_schema};
 use crate::vendor_apps::recipe::Group;
 use serde_json::{Value, json};
@@ -577,7 +578,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
             summary: "Update vendor apps that do not update themselves. Recipes may require acts as root.".to_string(),
-            description: "Check installed vendor apps (or only the recipes listed in 'names') against their upstream releases and install newer versions for apps that do not update themselves. Apps with updates_itself=true are skipped. If an app's recipe declares [root] acts and needs an update, those still needed run behind one Fulcrum ask first: Void packages already installed are left out, and with nothing left there is no ask.".to_string(),
+            description: "Check installed vendor apps (or only the recipes listed in 'names') against their upstream releases and install newer versions for apps that do not update themselves. Apps with updates_itself=true are skipped. If an app's recipe declares [root] acts and needs an update, those still needed run behind one Fulcrum ask first: Void packages already installed are left out, and with nothing left there is no ask. To bring the whole machine up to date use 'software update-everything'.".to_string(),
             mutates: true,
             needs_root: false,
             input_schema: json!({
@@ -641,34 +642,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
                 "properties": {
                     "results": {
                         "type": "array",
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "name": { "type": "string" },
-                                "status": {
-                                    "type": "string",
-                                    "enum": ["available", "up_to_date", "updates_itself", "unreachable", "failed"]
-                                },
-                                "release": { "type": "string" },
-                                "version": { "type": "string" },
-                                "message": { "type": "string" },
-                                "running": {
-                                    "type": "array",
-                                    "description": "For an app with a release available, its own processes running now.",
-                                    "items": {
-                                        "type": "object",
-                                        "properties": {
-                                            "pid": { "type": "integer", "minimum": 1 },
-                                            "command": { "type": "string" }
-                                        },
-                                        "required": ["pid", "command"],
-                                        "additionalProperties": false
-                                    }
-                                }
-                            },
-                            "required": ["name", "status"],
-                            "additionalProperties": false
-                        }
+                        "items": vendor_check_item_schema()
                     }
                 },
                 "required": ["results"],

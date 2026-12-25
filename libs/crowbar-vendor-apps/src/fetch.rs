@@ -4,10 +4,8 @@
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::path::Path;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{self, RecvTimeoutError, Sender};
-use std::time::Duration;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, sync_channel};
+use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256, Sha512};
 
@@ -18,6 +16,7 @@ const SMALL_LIMIT: u64 = 16 * 1024 * 1024;
 /// The most a download may take: far more than any app's release.
 pub(crate) const DOWNLOAD_LIMIT: u64 = 8 << 30;
 
+#[derive(Clone, Copy)]
 struct Patience {
     stalled: Duration,
     least: u64,
@@ -112,7 +111,7 @@ fn follow(
     accept: &str,
     home: &str,
     hosts: &[String],
-    patience: &Patience,
+    patience: Patience,
 ) -> Result<(ureq::Agent, ureq::http::Response<ureq::Body>), String> {
     let client = agent(url)?;
     let mut current = url.to_string();
@@ -155,45 +154,123 @@ fn follow(
     Err(format!("{url} redirected more than {MAX_REDIRECTS} times"))
 }
 
-struct Paced<R> {
-    body: R,
-    came: Arc<AtomicU64>,
-    too_slow: Arc<AtomicBool>,
-    _reading: Sender<()>,
+type OnBytes<'a> = &'a dyn Fn(u64, Option<u64>);
+type GivenUp<'a> = &'a dyn Fn() -> bool;
+
+const BETWEEN_LOOKS: Duration = Duration::from_millis(100);
+const PIECES_AHEAD: usize = 4;
+
+struct Arriving<'a> {
+    client: ureq::Agent,
+    length: Option<u64>,
+    pieces: Receiver<io::Result<Vec<u8>>>,
+    piece: io::Cursor<Vec<u8>>,
+    came: u64,
+    since: Instant,
+    patience: Patience,
+    given_up: GivenUp<'a>,
 }
 
-fn paced<R: Read>(client: ureq::Agent, body: R, patience: &Patience) -> io::Result<Paced<R>> {
-    let (reading, read) = mpsc::channel();
-    let paced = Paced {
-        body,
-        came: Arc::default(),
-        too_slow: Arc::default(),
-        _reading: reading,
-    };
-    let (came, too_slow) = (paced.came.clone(), paced.too_slow.clone());
-    let (stalled, least) = (patience.stalled, patience.least);
-    std::thread::Builder::new().name("fetch-pace".into()).spawn(move || {
-        while read.recv_timeout(stalled) == Err(RecvTimeoutError::Timeout) {
-            if came.swap(0, Ordering::Relaxed) < least {
-                too_slow.store(true, Ordering::Release);
-                return client.shutdown();
+fn arriving<'a>(
+    url: &str,
+    accept: &'static str,
+    home: &str,
+    hosts: &[String],
+    limit: u64,
+    patience: Patience,
+    given_up: GivenUp<'a>,
+) -> Result<Arriving<'a>, String> {
+    let (answer, answered) = sync_channel(1);
+    let (send, pieces) = sync_channel(PIECES_AHEAD);
+    let (from, home, hosts) = (url.to_string(), home.to_string(), hosts.to_vec());
+    let reading = move || {
+        let (client, response) = match follow(&from, accept, &home, &hosts, patience) {
+            Ok(followed) => followed,
+            Err(error) => {
+                let _ = answer.send(Err(error));
+                return;
+            }
+        };
+        if answer.send(Ok((client, length_of(&response)))).is_err() {
+            return;
+        }
+        let mut body = response.into_body().into_with_config().limit(limit).reader();
+        let mut buffer = vec![0; 256 * 1024];
+        loop {
+            let read = body.read(&mut buffer).map(|n| buffer[..n].to_vec());
+            let is_last = read.as_ref().map_or(true, Vec::is_empty);
+            if send.send(read).is_err() || is_last {
+                return;
             }
         }
-    })?;
-    Ok(paced)
+    };
+    let cannot = |e: io::Error| format!("cannot fetch {url}: {e}");
+    std::thread::Builder::new()
+        .name("fetch".into())
+        .spawn(reading)
+        .map_err(cannot)?;
+    let (client, length) = loop {
+        if let Some(followed) = next_of(&answered, given_up).map_err(cannot)? {
+            break followed?;
+        }
+    };
+    Ok(Arriving {
+        client,
+        length,
+        pieces,
+        piece: io::Cursor::default(),
+        came: 0,
+        since: Instant::now(),
+        patience,
+        given_up,
+    })
 }
 
-impl<R: Read> Read for Paced<R> {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let read = self.body.read(buf);
-        if self.too_slow.load(Ordering::Acquire) {
-            return Err(io::Error::other("it came too slowly"));
+impl Arriving<'_> {
+    fn next_piece(&mut self) -> io::Result<Vec<u8>> {
+        loop {
+            if self.since.elapsed() >= self.patience.stalled {
+                if self.came < self.patience.least {
+                    return Err(io::Error::other("it came too slowly"));
+                }
+                (self.came, self.since) = (0, Instant::now());
+            }
+            if let Some(piece) = next_of(&self.pieces, self.given_up)? {
+                self.came += piece.as_ref().map_or(0, Vec::len) as u64;
+                return piece;
+            }
         }
-        if let Ok(n) = read {
-            self.came.fetch_add(n as u64, Ordering::Relaxed);
-        }
-        read
     }
+}
+
+impl Read for Arriving<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if self.piece.position() == self.piece.get_ref().len() as u64 {
+            self.piece = io::Cursor::new(self.next_piece()?);
+        }
+        self.piece.read(buffer)
+    }
+}
+
+impl Drop for Arriving<'_> {
+    fn drop(&mut self) {
+        self.client.clone().shutdown();
+    }
+}
+
+fn next_of<T>(pieces: &Receiver<T>, given_up: GivenUp<'_>) -> io::Result<Option<T>> {
+    if given_up() {
+        return Err(io::Error::other("it was given up"));
+    }
+    match pieces.recv_timeout(BETWEEN_LOOKS) {
+        Ok(next) => Ok(Some(next)),
+        Err(RecvTimeoutError::Timeout) => Ok(None),
+        Err(RecvTimeoutError::Disconnected) => Err(io::ErrorKind::UnexpectedEof.into()),
+    }
+}
+
+fn length_of(response: &ureq::http::Response<ureq::Body>) -> Option<u64> {
+    response.headers().get("content-length")?.to_str().ok()?.parse().ok()
 }
 
 fn redirected(current: &str, location: &str, home: &str, hosts: &[String]) -> Result<String, String> {
@@ -234,28 +311,32 @@ fn check_destination(url: &str, home: &str, hosts: &[String]) -> Result<(), Stri
 
 /// A small text, such as a release's description or a file of checksums.
 /// Redirects are followed on its own host and to `hosts`.
-pub(crate) fn text(url: &str, accept: &str, hosts: &[String]) -> Result<String, String> {
-    small_text(url, accept, own_host(url)?, hosts, &FOR_TEXT)
+pub(crate) fn text(url: &str, accept: &'static str, hosts: &[String]) -> Result<String, String> {
+    small_text(url, accept, own_host(url)?, hosts, FOR_TEXT)
 }
 
 /// A small text fetched only from under `prefix`: redirects are followed
 /// only when they stay on the same origin and beneath `prefix`'s path, or
 /// lead to `hosts`.
-pub(crate) fn text_under(url: &str, accept: &str, prefix: &str, hosts: &[String]) -> Result<String, String> {
+pub(crate) fn text_under(url: &str, accept: &'static str, prefix: &str, hosts: &[String]) -> Result<String, String> {
     check_url(prefix)?;
     let prefix = prefix.trim_end_matches('/');
     if !is_under_prefix(url, prefix) {
         return Err(format!("{url} leaves the pinned origin {prefix}, so it is refused"));
     }
-    small_text(url, accept, prefix, hosts, &FOR_TEXT)
+    small_text(url, accept, prefix, hosts, FOR_TEXT)
 }
 
-fn small_text(url: &str, accept: &str, home: &str, hosts: &[String], patience: &Patience) -> Result<String, String> {
-    let (client, response) = follow(url, accept, home, hosts, patience)?;
-    let body = response.into_body().into_with_config().limit(SMALL_LIMIT).reader();
+fn small_text(
+    url: &str,
+    accept: &'static str,
+    home: &str,
+    hosts: &[String],
+    patience: Patience,
+) -> Result<String, String> {
     let mut text = String::new();
-    paced(client, body, patience)
-        .and_then(|mut body| body.read_to_string(&mut text))
+    arriving(url, accept, home, hosts, SMALL_LIMIT, patience, &|| false)?
+        .read_to_string(&mut text)
         .map_err(|e| format!("cannot read {url}: {e}"))?;
     Ok(text)
 }
@@ -379,27 +460,75 @@ fn resolve_redirect(current: &str, location: &str) -> Option<String> {
 
 /// Downloads `url` into a new file at `to`, and returns its SHA-256 and
 /// its SHA-512. Redirects are followed on its own host and to `hosts`.
-pub(crate) fn download(url: &str, to: &Path, hosts: &[String]) -> Result<Hashes, String> {
-    download_at_most(url, to, hosts, DOWNLOAD_LIMIT, &FOR_DOWNLOAD)
+pub(crate) fn download(
+    url: &str,
+    to: &Path,
+    hosts: &[String],
+    on_bytes: OnBytes<'_>,
+    given_up: GivenUp<'_>,
+) -> Result<Hashes, String> {
+    download_at_most(url, to, hosts, DOWNLOAD_LIMIT, FOR_DOWNLOAD, on_bytes, given_up)
+}
+
+pub(crate) fn hashes_of(path: &Path) -> Result<Hashes, String> {
+    let cannot = |e| format!("cannot read {}: {e}", path.display());
+    let mut file = File::open(path).map_err(cannot)?;
+    let mut hashing = Hashing::default();
+    let mut buffer = vec![0; 256 * 1024];
+    loop {
+        match file.read(&mut buffer).map_err(cannot)? {
+            0 => return Ok(hashing.finish()),
+            n => hashing.update(&buffer[..n]),
+        }
+    }
+}
+
+#[derive(Default)]
+struct Hashing {
+    sha256: Sha256,
+    sha512: Sha512,
+}
+
+impl Hashing {
+    fn update(&mut self, bytes: &[u8]) {
+        self.sha256.update(bytes);
+        self.sha512.update(bytes);
+    }
+
+    fn finish(self) -> Hashes {
+        Hashes {
+            sha256: hex(&self.sha256.finalize()),
+            sha512: hex(&self.sha512.finalize()),
+        }
+    }
 }
 
 /// As `download`, refusing a file larger than `limit`, of which nothing is
 /// kept.
-fn download_at_most(url: &str, to: &Path, hosts: &[String], limit: u64, patience: &Patience) -> Result<Hashes, String> {
+fn download_at_most(
+    url: &str,
+    to: &Path,
+    hosts: &[String],
+    limit: u64,
+    patience: Patience,
+    on_bytes: OnBytes<'_>,
+    given_up: GivenUp<'_>,
+) -> Result<Hashes, String> {
     let too_large = || format!("{url} is larger than {limit} bytes, so it is refused");
-    let (client, response) = follow(url, "application/octet-stream", own_host(url)?, hosts, patience)?;
-    let said = response
-        .headers()
-        .get("content-length")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.parse::<u64>().ok());
+    let accept = "application/octet-stream";
+    let mut body = arriving(url, accept, own_host(url)?, hosts, u64::MAX, patience, given_up)?;
+    let said = body.length;
     if said.is_some_and(|n| n > limit) {
         return Err(too_large());
     }
-    let mut body = paced(client, response.into_body().into_reader(), patience)
-        .map_err(|e| format!("cannot download {url}: {e}"))?;
     let mut file = File::create_new(to).map_err(|e| format!("cannot make {}: {e}", to.display()))?;
-    let result = read_into(url, &mut body, &mut file, to, limit, too_large);
+    let mut told = Instant::now();
+    let result = read_into(url, &mut body, &mut file, to, limit, too_large, &mut |total| {
+        if told.elapsed() >= BETWEEN_LOOKS {
+            told = Instant::now();
+            on_bytes(total, said);
+        }
+    });
     if result.is_err() {
         drop(file);
         let _ = std::fs::remove_file(to);
@@ -414,10 +543,10 @@ fn read_into(
     to: &Path,
     limit: u64,
     too_large: impl Fn() -> String,
+    here: &mut dyn FnMut(u64),
 ) -> Result<Hashes, String> {
     let mut total: u64 = 0;
-    let mut sha256 = Sha256::new();
-    let mut sha512 = Sha512::new();
+    let mut hashing = Hashing::default();
     let mut buffer = vec![0; 256 * 1024];
     loop {
         let n = body
@@ -430,17 +559,14 @@ fn read_into(
         if total > limit {
             return Err(too_large());
         }
-        sha256.update(&buffer[..n]);
-        sha512.update(&buffer[..n]);
+        hashing.update(&buffer[..n]);
         file.write_all(&buffer[..n])
             .map_err(|e| format!("cannot write {}: {e}", to.display()))?;
+        here(total);
     }
     file.sync_all()
         .map_err(|e| format!("cannot write {}: {e}", to.display()))?;
-    Ok(Hashes {
-        sha256: hex(&sha256.finalize()),
-        sha512: hex(&sha512.finalize()),
-    })
+    Ok(hashing.finish())
 }
 
 pub(crate) fn hex(bytes: &[u8]) -> String {
@@ -552,7 +678,16 @@ mod tests {
     fn a_download_gives_both_its_sha256_and_its_sha512() {
         let dir = tempfile::TempDir::new().unwrap();
         let to = dir.path().join("download");
-        let hashes = download_at_most(&serve_once(b"abc".to_vec(), true), &to, &[], 1000, &FOR_DOWNLOAD).unwrap();
+        let hashes = download_at_most(
+            &serve_once(b"abc".to_vec(), true),
+            &to,
+            &[],
+            1000,
+            FOR_DOWNLOAD,
+            &|_, _| {},
+            &|| false,
+        )
+        .unwrap();
         // FIPS 180-4's own examples for "abc".
         assert_eq!(
             hashes.sha256,
@@ -571,13 +706,30 @@ mod tests {
         let dir = tempfile::TempDir::new().unwrap();
         for say_length in [true, false] {
             let to = dir.path().join(format!("download-{say_length}"));
-            let error =
-                download_at_most(&serve_once(vec![7; 5000], say_length), &to, &[], 1000, &FOR_DOWNLOAD).unwrap_err();
+            let error = download_at_most(
+                &serve_once(vec![7; 5000], say_length),
+                &to,
+                &[],
+                1000,
+                FOR_DOWNLOAD,
+                &|_, _| {},
+                &|| false,
+            )
+            .unwrap_err();
             assert!(error.contains("is larger than 1000 bytes"), "{error}");
             assert!(!to.exists());
         }
         let to = dir.path().join("small");
-        download_at_most(&serve_once(vec![7; 500], true), &to, &[], 1000, &FOR_DOWNLOAD).unwrap();
+        download_at_most(
+            &serve_once(vec![7; 500], true),
+            &to,
+            &[],
+            1000,
+            FOR_DOWNLOAD,
+            &|_, _| {},
+            &|| false,
+        )
+        .unwrap();
         assert_eq!(std::fs::read(&to).unwrap().len(), 500);
     }
 
@@ -593,7 +745,10 @@ mod tests {
                 let _ = stream.read(&mut [0; 4096]);
                 let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {length}\r\n\r\nstart");
             });
-            download(&format!("http://127.0.0.1:{port}/file"), &to, &[]).unwrap_err()
+            download(&format!("http://127.0.0.1:{port}/file"), &to, &[], &|_, _| {}, &|| {
+                false
+            })
+            .unwrap_err()
         };
         let error = said_to_be(8 << 30);
         assert!(error.contains("broke off"), "{error}");
@@ -631,7 +786,9 @@ mod tests {
             least: 1,
             whole: FOR_DOWNLOAD.whole,
         };
-        let get = |url: &str, name: &str| download_at_most(url, &dir.path().join(name), &[], 1000, &patience);
+        let get = |url: &str, name: &str| {
+            download_at_most(url, &dir.path().join(name), &[], 1000, patience, &|_, _| {}, &|| false)
+        };
         let start = std::time::Instant::now();
         get(&serve_slowly(12, Duration::from_millis(250), false), "slow").unwrap();
         assert!(start.elapsed() > patience.stalled, "{:?}", start.elapsed());
@@ -677,16 +834,47 @@ mod tests {
             ("Transfer-Encoding: chunked\r\n\r\n1\r\nx\r\n0\r\n", b"trailer: 1\r\n"),
         ] {
             let begun = std::time::Instant::now();
-            let error = download_at_most(&trickle(start, part), &to, &[], 1 << 20, &patience).unwrap_err();
+            let error = download_at_most(&trickle(start, part), &to, &[], 1 << 20, patience, &|_, _| {}, &|| {
+                false
+            })
+            .unwrap_err();
             assert!(error.contains("broke off: it came too slowly"), "{start}: {error}");
             assert!(!to.exists());
             let url = trickle(start, part);
-            let error = small_text(&url, "text/plain", own_host(&url).unwrap(), &[], &patience).unwrap_err();
+            let error = small_text(&url, "text/plain", own_host(&url).unwrap(), &[], patience).unwrap_err();
             assert!(error.contains("it came too slowly"), "{start}: {error}");
             assert!(begun.elapsed() < Duration::from_secs(15), "{:?}", begun.elapsed());
         }
         for patience in [FOR_TEXT, FOR_DOWNLOAD] {
             assert_eq!((patience.stalled.as_secs(), patience.least), (60, 64 * 1024));
+        }
+    }
+
+    #[test]
+    fn a_download_that_is_given_up_ends_while_the_server_says_nothing_and_keeps_nothing() {
+        for answers in [false, true] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}/file", listener.local_addr().unwrap());
+            let (over, waits) = sync_channel::<()>(1);
+            let server = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                if answers {
+                    let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: 900\r\n\r\nsome");
+                    stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+                    assert!(stream.read_to_end(&mut Vec::new()).is_ok(), "the connection stays open");
+                }
+                let _ = waits.recv();
+            });
+            let dir = tempfile::TempDir::new().unwrap();
+            let to = dir.path().join("download");
+            let began = Instant::now();
+            let given_up = || began.elapsed() > Duration::from_millis(300);
+            let error = download_at_most(&url, &to, &[], 1000, FOR_DOWNLOAD, &|_, _| {}, &given_up).unwrap_err();
+            assert!(began.elapsed() < Duration::from_secs(10));
+            assert!(error.contains("given up"), "{error}");
+            assert!(!to.exists());
+            drop(over);
+            server.join().unwrap();
         }
     }
 
@@ -772,7 +960,7 @@ mod tests {
         assert_eq!(text_under(&index, "text/plain", &prefix, &named).unwrap(), "the index");
         assert_eq!(text(&index, "text/plain", &named).unwrap(), "the index");
         let dir = tempfile::TempDir::new().unwrap();
-        download(&index, &dir.path().join("named"), &named).unwrap();
+        download(&index, &dir.path().join("named"), &named, &|_, _| {}, &|| false).unwrap();
         assert_eq!(std::fs::read(dir.path().join("named")).unwrap(), b"the index");
 
         let refused = "does not name in `origin.redirects`";
@@ -782,7 +970,7 @@ mod tests {
             for error in [
                 text_under(&index, "text/plain", &prefix, hosts).unwrap_err(),
                 text(&index, "text/plain", hosts).unwrap_err(),
-                download(&index, &to, hosts).unwrap_err(),
+                download(&index, &to, hosts, &|_, _| {}, &|| false).unwrap_err(),
             ] {
                 assert!(error.contains(refused), "{hosts:?}: {error}");
             }

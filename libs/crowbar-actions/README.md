@@ -190,6 +190,17 @@ conventions:
        Base's root helper behind Fulcrum's ask. XBPS installs no other update
        while it has one itself. With `xbps` on hold only the second command
        runs, and it changes nothing while XBPS has an update.
+     - `software check` (`mutates: false`, `needs_root: false`) — lists the
+       Void packages and vendor apps an update of everything would change,
+       installing nothing (`crowbar software check`).
+     - `software update-everything` (`mutates: true`, `needs_root: false`) —
+       brings Void packages and vendor apps up to date after a snapshot,
+       behind one ask (`crowbar software update-everything
+       [--without-snapshot] [--background]`). See
+       [Updating everything](#updating-everything).
+     - `software progress` (`mutates: false`, `needs_root: false`) — where the
+       current or last of those is, and how it went (`crowbar software
+       progress [--wait <seconds>]`).
    - Vendor app actions (see [Vendor apps](#vendor-apps) below):
      - `vendor-apps list` (`mutates: false`, `needs_root: false`) — lists
        every known vendor-app recipe (shipped in `/usr/share/crowbaros/recipes`
@@ -307,7 +318,8 @@ conventions:
      `power_off`, `power_sleep`, `snapshots_list`, `snapshots_create`,
      `snapshots_restore`, `software_search`, `software_show`,
      `software_install`, `software_remove`,
-     `software_update`, `windows_list`, `workspaces_show`, `windows_move`,
+     `software_update`, `software_check`, `software_update_everything`,
+     `software_progress`, `windows_list`, `workspaces_show`, `windows_move`,
      `windows_focus`, `windows_close`, `windows_minimize`,
      `windows_unminimize`, `services_list`, `services_show`,
      `services_start`, `services_stop`, `services_restart`, `vendor_apps_list`,
@@ -1237,6 +1249,87 @@ the Agent among them, can read the copy. It answers the core, its program,
 the copy's path, and how many bytes it holds.
 
 ## Software
+
+### Updating everything
+
+`software update-everything` ([`src/software/updates/`](src/software/updates/mod.rs))
+is one act for the person's button and the Agent:
+
+1. **Look.** Void's index, read in memory with `xbps-install -Mun` as the
+   person, and each vendor's latest release, side by side. No ask. While XBPS
+   itself has an update, that command lists little else, so the rest is asked
+   for in a temporary folder under `/var/tmp` whose package database says what
+   the system's own will say once XBPS is updated.
+2. **Check.** Whether a snapshot can be made and there is room for the update.
+   If not, nothing is asked and nothing changes. The room needed is every
+   archive to download, every new installed size, since the snapshot keeps the
+   old files, twice each app's download, and 512 MiB.
+3. **Ask.** One [root act](../../base/helpers/README.md#a-whole-update). The
+   root helper takes the snapshot, updates Void's packages and installs what
+   the apps need. Meanwhile, once the snapshot is made, the apps' files are
+   downloaded and checked. An app whose packages failed is no longer waited for.
+4. **Apps.** Each app's release goes in place, as the person. An app whose
+   download or packages failed is left as it was and named in `failed`. An app
+   whose recipe runs a command as root is left out and named too.
+
+When only vendor apps have updates and none needs a Void package, there is no
+ask and no snapshot: an app is in the home, which no snapshot holds.
+
+| How it ends | `outcome` | Exit |
+| --- | --- | --- |
+| It ran to its end, even if a part failed | `updated` | 0 |
+| Nothing waited | `nothing_to_do` | 0 |
+| The person said no | `refused` | 5 |
+| It was called off, or its starter went, before the yes | none: `state` is `cancelled` | 5 |
+| Nobody answered a thread's ask within 150 s | none: `state` is `cancelled` | 4 |
+| No snapshot could be made | `no_snapshot`, with `reason` and, for a full disk, `free` and `needed` | 4 |
+| Another job runs | its file is not touched | 3 |
+| Void was not reached and no app has an update, or the root helper went away | `failed` | 4 |
+
+A failed app does not make the command fail: an error would drop the rest of
+the answer. A caller that wants all or nothing reads `failed`. Its `kind` says
+what was not updated: an `app`, the `system`'s packages, or, as
+`unchecked_void` and `unchecked_vendors`, a side that could not be looked up. A
+restart that a result offers and nobody answered is in the next result too. `updated` is the
+difference of what is installed before and after, never the plan.
+
+`--background`, on the desktop alone, answers as soon as the update has begun. For a
+thread, the update runs in a process of its own and the call answers at the yes.
+Before that a Stop, or 150 s with no answer, takes the ask back.
+
+`ready.json`, beside the job's files, keeps what waits: the last look, less
+what an update brought up to date. A look that began before an update ended
+says nothing of what the update left, so it is dropped. A time in the file that
+is yet to come, from a clock that was wrong, counts as none.
+
+### Jobs
+
+[`src/job/`](src/job/mod.rs) runs a change in a process that outlives what began
+it. Its folder is `$XDG_STATE_HOME/crowbaros/software/`, for the person alone:
+
+| File | What it holds |
+| --- | --- |
+| `lock` | Held by the running job for its whole life, with the job's ID in it. One job of any kind runs at a time |
+| `update.json`, `update.log` | The current or last update of everything, and up to 1 MiB of its raw output |
+| `app.json`, `app.log` | The same for one app or package, so that installing one does not take the place of the update's result. Nothing writes them yet |
+
+- Only the holder of the lock writes, a whole new file each time, so a reader
+  never finds half of one. A change of state is written at once, and progress at
+  most once a second.
+- A file with no result whose job does not hold the lock was cut short. If
+  `can_stop` is still true it had changed nothing, and its state is
+  `cancelled`. Otherwise it is `interrupted`, and `update.snapshot` names the
+  way back when there is one.
+- `Jobs::cancel` ends a job while `can_stop` is true. It opens the process
+  first and then checks that this very job holds the lock, so it never signals
+  another process.
+- The job and its starter speak over two pipes. The job says
+  `{"begun":"<id>"}` or why not, then `{"running":true}`. The starter writes
+  `go` to let it go on alone. An input that closes before that calls the job
+  off while it can still stop.
+- A job never takes a password at the terminal it was started from.
+
+### Searching and showing packages
 
 `software search` and `software show` ([`src/software/`](src/software/mod.rs))
 spawn `/usr/bin/xbps-query` (`CROWBAR_XBPS_QUERY` for tests) as a child process

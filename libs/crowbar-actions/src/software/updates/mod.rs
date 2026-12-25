@@ -1,0 +1,445 @@
+// SPDX-License-Identifier: MIT
+//! Bringing the whole machine up to date: `software check`, `software
+//! update-everything`, and `software progress`.
+//!
+//! An update looks at Void's packages and the vendors' releases, asks once,
+//! and has the root helper take a snapshot, update Void's packages and install
+//! what the apps need. The apps' own files go in place here, as the person. It
+//! runs as a [`job`](crate::job), so any program can follow it and closing the
+//! one that began it changes nothing.
+
+mod ready;
+mod run;
+#[cfg(test)]
+mod tests;
+
+pub use ready::ReadyUpdates;
+
+use super::PendingPackage;
+use crate::error::ActionError;
+use crate::job::{self, Job, JobKind, JobState, JobWatcher, Jobs, PastUpdate, Started, Tether, Tie, now};
+use crate::root_helper;
+use crate::vendor_apps::{VendorAppCheckItem, VendorAppCheckStatus, VendorAppUpdateItem, VendorAppsPort};
+pub use crowbar_ipc::root_helper::RestartReason;
+use crowbar_ipc::root_helper::{OutputStream, UPDATE_SNAPSHOTS_KEPT};
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+/// The longest `software progress` waits, in seconds: less than Lever gives an
+/// action.
+pub const MAX_PROGRESS_WAIT: u64 = 150;
+const ANSWER_WITHIN: Duration = Duration::from_secs(150);
+
+/// Empty arguments object for `software check`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SoftwareCheckArgs {}
+
+/// Arguments for `software update-everything`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SoftwareUpdateEverythingArgs {
+    #[serde(default)]
+    pub without_snapshot: bool,
+    #[serde(default)]
+    pub background: bool,
+}
+
+/// Arguments for `software progress`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SoftwareProgressArgs {
+    #[serde(default)]
+    pub wait: u64,
+}
+
+/// Where a look at updates did not reach.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateSource {
+    Void,
+    Vendors,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateProblem {
+    pub source: UpdateSource,
+    pub message: String,
+}
+
+/// What `software check` found.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdatesFound {
+    /// When the look began, in Unix seconds.
+    pub checked_at: u64,
+    /// The packages an update changes, or `None` when Void was not reached.
+    pub packages: Option<Vec<PendingPackage>>,
+    /// Every installed vendor app and what its vendor has.
+    pub apps: Vec<VendorAppCheckItem>,
+    pub problems: Vec<UpdateProblem>,
+}
+
+/// Where an update is and how it went, which `software update-everything`
+/// and `software progress` answer.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateReport {
+    pub state: JobState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job: Option<Job<UpdateResult>>,
+}
+
+/// How an update ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateOutcome {
+    /// It ran to its end, though a part of it may have failed.
+    Updated,
+    NothingToDo,
+    /// The person said no.
+    Refused,
+    /// No snapshot could be made, so nothing was changed.
+    NoSnapshot,
+    Failed,
+}
+
+/// Why no snapshot could be made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NoSnapshotReason {
+    /// The system goes back to a snapshot at its next restart.
+    RestorePending,
+    LimitReached,
+    /// This system keeps no snapshots.
+    Unsupported,
+    DiskAlmostFull,
+    Failed,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NoSnapshot {
+    pub reason: NoSnapshotReason,
+    /// The reason as the person reads it.
+    pub message: String,
+    /// The bytes that are free, and those an update needs, when the disk is
+    /// almost full.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub free: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub needed: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdatedKind {
+    App,
+    Package,
+}
+
+/// An app or a package at its new version.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Updated {
+    pub kind: UpdatedKind,
+    pub name: String,
+    /// How an app is named to people.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    pub to: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FailedKind {
+    App,
+    /// Void's packages as a whole.
+    System,
+    /// Void's packages, whose updates could not be looked up.
+    UncheckedVoid,
+    /// The vendor apps, none of which could be looked up.
+    UncheckedVendors,
+}
+
+/// A part of an update that failed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NotUpdated {
+    pub kind: FailedKind,
+    pub name: String,
+    /// How an app is named to people.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    pub message: String,
+}
+
+impl Updated {
+    /// What people read it as.
+    pub fn shown(&self) -> &str {
+        self.label.as_deref().unwrap_or(&self.name)
+    }
+}
+
+impl NotUpdated {
+    /// What people read it as.
+    pub fn shown(&self) -> &str {
+        self.label.as_deref().unwrap_or(&self.name)
+    }
+}
+
+/// What an update did.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateResult {
+    pub finished_at: u64,
+    pub outcome: UpdateOutcome,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub no_snapshot: Option<NoSnapshot>,
+    pub updated: Vec<Updated>,
+    pub failed: Vec<NotUpdated>,
+    /// The apps that still run their old version, as they are named to people.
+    pub reopen: Vec<String>,
+    /// Why the machine should restart, or nothing when it need not.
+    pub restart: Vec<RestartReason>,
+}
+
+impl UpdateReport {
+    /// The current or last update.
+    pub fn read(jobs: &Jobs) -> Result<Self, ActionError> {
+        Ok(Self::of(jobs.read(JobKind::Update)?))
+    }
+
+    /// The report of a job as [`Jobs::read`] gives it.
+    pub fn of(read: Option<(Job<UpdateResult>, JobState)>) -> Self {
+        match read {
+            Some((job, state)) => Self { state, job: Some(job) },
+            None => Self {
+                state: JobState::None,
+                job: None,
+            },
+        }
+    }
+
+    pub fn result(&self) -> Option<&UpdateResult> {
+        self.job.as_ref()?.result.as_ref()
+    }
+
+    fn answer(self) -> Result<Self, ActionError> {
+        let Some(result) = self.result() else {
+            return match self.state {
+                JobState::Cancelled => Err(ActionError::permission_denied("Cancelled. Nothing was updated.")),
+                _ => Ok(self),
+            };
+        };
+        let said = result.message.clone().unwrap_or_default();
+        match result.outcome {
+            UpdateOutcome::Updated | UpdateOutcome::NothingToDo => Ok(self),
+            UpdateOutcome::Refused => Err(ActionError::permission_denied(said)),
+            UpdateOutcome::Failed => Err(ActionError::unavailable(said)),
+            UpdateOutcome::NoSnapshot => Err(ActionError::unavailable(format!(
+                "No snapshot could be made, so nothing was updated. {said} Try again, or go on without one with --without-snapshot."
+            ))),
+        }
+    }
+}
+
+/// Looks up what an update would change, side by side at Void and at the
+/// vendors, and keeps the answer for [`ReadyUpdates`]. Nothing is installed.
+pub fn check(jobs: &Jobs, vendor_apps: &dyn VendorAppsPort) -> Result<UpdatesFound, ActionError> {
+    check_with(jobs, vendor_apps, &super::pending_updates)
+}
+
+fn check_with(
+    jobs: &Jobs,
+    vendor_apps: &dyn VendorAppsPort,
+    pending: &(dyn Fn() -> Result<Vec<PendingPackage>, ActionError> + Sync),
+) -> Result<UpdatesFound, ActionError> {
+    let checked_at = now();
+    let (packages, apps) = side_by_side(pending, || vendor_apps.check(&[]).map(|found| found.results));
+    let mut problems = Vec::new();
+    let mut problem = |source, error: &ActionError| {
+        problems.push(UpdateProblem {
+            source,
+            message: error.message.clone(),
+        });
+    };
+    if let Err(error) = &packages {
+        problem(UpdateSource::Void, error);
+    }
+    if let Err(error) = &apps {
+        problem(UpdateSource::Vendors, error);
+    }
+    let apps = apps.unwrap_or_default();
+    if let Err(error) = &packages
+        && !reached_a_vendor(&apps)
+    {
+        return Err(ActionError::unavailable(error.message.clone()));
+    }
+    let found = UpdatesFound {
+        checked_at,
+        packages: packages.ok(),
+        apps,
+        problems,
+    };
+    ReadyUpdates::found(jobs, &found)?;
+    Ok(found)
+}
+
+fn side_by_side<A: Send, B>(there: &(dyn Fn() -> A + Sync), here: impl FnOnce() -> B) -> (A, B) {
+    std::thread::scope(|scope| {
+        let there = scope.spawn(there);
+        let here = here();
+        let there = there.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+        (there, here)
+    })
+}
+
+fn reached_a_vendor(apps: &[VendorAppCheckItem]) -> bool {
+    apps.iter().any(|app| {
+        matches!(
+            app.status,
+            VendorAppCheckStatus::Available | VendorAppCheckStatus::UpToDate
+        )
+    })
+}
+
+/// Brings the whole machine up to date. For a thread, or in the background,
+/// the update runs in a process of its own and this answers early: at the
+/// person's yes for a thread, whose ask goes when its call ends before that.
+pub fn update_everything(
+    args: SoftwareUpdateEverythingArgs,
+    root_helper_socket: &Path,
+    vendor_apps: &dyn VendorAppsPort,
+    on_output: &mut dyn FnMut(OutputStream, &str),
+) -> Result<UpdateReport, ActionError> {
+    let jobs = Jobs::for_user()?;
+    let tether = Tether::of_this_process();
+    if tether.is_none() {
+        if root_helper::thread_id_from_env().is_some() {
+            return start(&jobs, args.without_snapshot, Tie::UntilYes(ANSWER_WITHIN));
+        }
+        if args.background {
+            return start_in_background(&jobs, args.without_snapshot);
+        }
+    }
+    let machine = run::Machine {
+        jobs: &jobs,
+        root_helper_socket,
+        vendor_apps,
+        pending: &super::pending_updates,
+        installed: &super::installed_versions,
+        free: &free_on_the_system,
+    };
+    machine
+        .update(args.without_snapshot, tether.as_ref(), on_output)?
+        .answer()
+}
+
+/// Starts an update that goes on by itself, its ask too, whatever becomes of
+/// this program.
+pub fn start_in_background(jobs: &Jobs, without_snapshot: bool) -> Result<UpdateReport, ActionError> {
+    if crowbar_ipc::login::own_login_uid().is_some() {
+        return Err(ActionError::invalid_input(
+            "Off the desktop an update takes your password at this terminal. Run it without --background.",
+        ));
+    }
+    start(jobs, without_snapshot, Tie::Free)
+}
+
+fn start(jobs: &Jobs, without_snapshot: bool, tie: Tie) -> Result<UpdateReport, ActionError> {
+    let mut args = vec!["software", "update-everything", "--json"];
+    if without_snapshot {
+        args.push("--without-snapshot");
+    }
+    match job::start(&args, tie)? {
+        Started::Alone(_) | Started::Over => UpdateReport::read(jobs)?.answer(),
+        Started::TakenBack => Err(ActionError::unavailable(
+            "Nobody answered the ask in time, so it was taken back and nothing was updated. Ask the person, then try again.",
+        )),
+    }
+}
+
+fn free_on_the_system() -> Option<u64> {
+    let system = rustix::fs::statvfs("/").ok()?;
+    Some(system.f_bavail.saturating_mul(system.f_frsize))
+}
+
+/// Where the current or last update is. With `wait`, answers once that
+/// changes or so many seconds are over.
+pub fn progress(jobs: &Jobs, args: SoftwareProgressArgs) -> Result<UpdateReport, ActionError> {
+    if args.wait > MAX_PROGRESS_WAIT {
+        return Err(ActionError::invalid_input(format!(
+            "A wait is at most {MAX_PROGRESS_WAIT} seconds."
+        )));
+    }
+    let report = UpdateReport::read(jobs)?;
+    if args.wait == 0 || !report.state.is_under_way() {
+        return Ok(report);
+    }
+    let until = Instant::now() + Duration::from_secs(args.wait);
+    let mut watcher = JobWatcher::<UpdateResult>::new(jobs.clone(), JobKind::Update)?;
+    loop {
+        let current = UpdateReport::of(watcher.current().cloned());
+        let left = until.saturating_duration_since(Instant::now());
+        if current.state != report.state || left.is_zero() {
+            return Ok(current);
+        }
+        watcher.wait(left)?;
+    }
+}
+
+/// Notes that an app the update `id` left at its old version is up to date
+/// since, by an update of its own.
+pub fn updated_since(jobs: &Jobs, id: &str, app: &VendorAppUpdateItem) -> Result<(), ActionError> {
+    if !matches!(app.status.as_str(), "updated" | "up_to_date") {
+        return Ok(());
+    }
+    let from = ReadyUpdates::read(jobs)
+        .apps
+        .into_iter()
+        .find(|ready| ready.name == app.name)
+        .and_then(|ready| ready.version);
+    jobs.amend(JobKind::Update, id, |job: &mut Job<UpdateResult>| {
+        let Some(result) = &mut job.result else {
+            return;
+        };
+        let is_the_app = |failed: &NotUpdated| failed.kind == FailedKind::App && failed.name == app.name;
+        let Some(at) = result.failed.iter().position(is_the_app) else {
+            return;
+        };
+        let label = result.failed.remove(at).label;
+        if app.status == "updated" {
+            result.updated.insert(
+                0,
+                Updated {
+                    kind: UpdatedKind::App,
+                    name: app.name.clone(),
+                    label,
+                    from,
+                    to: app.release.clone().unwrap_or_default(),
+                },
+            );
+        }
+    })?;
+    ReadyUpdates::settle(jobs, None, std::slice::from_ref(&app.name), now())
+}
+
+fn past_updates(jobs: &Jobs) -> Vec<PastUpdate> {
+    let Ok(Some((last, _))) = jobs.read::<UpdateResult>(JobKind::Update) else {
+        return Vec::new();
+    };
+    let changed = last.result.as_ref().map(|result| result.updated.len());
+    let notes = last.update.unwrap_or_default();
+    let mut past: Vec<PastUpdate> = notes
+        .snapshot
+        .map(|snapshot| PastUpdate {
+            snapshot,
+            at: last.started_at,
+            changed,
+        })
+        .into_iter()
+        .chain(notes.before)
+        .collect();
+    past.truncate(UPDATE_SNAPSHOTS_KEPT);
+    past
+}

@@ -1,0 +1,466 @@
+//! `crowbar software check`, `update-everything`, and `progress` as a person
+//! runs them, against a stand-in vendor, a stand-in XBPS, and a stand-in root
+//! helper. Nothing of the machine is read or changed.
+
+use super::vendor_apps_actions::{StandIn, TempDir, tarball};
+use crowbar_ipc::frames::FramedStream;
+use crowbar_ipc::root_helper::{
+    MAX_REQUEST_FRAME, OutputStream, PROTOCOL_VERSION, RootAct, RootReply, RootRequest, UpdateStep, UpdateStepState,
+};
+use serde_json::{Value, json};
+use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::UnixListener;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Output, Stdio};
+use std::sync::mpsc::{Receiver, channel};
+use std::time::{Duration, Instant};
+
+const ARCH: &str = std::env::consts::ARCH;
+const LABEL: &str = "update-20261225-150500";
+
+struct Machine {
+    dir: TempDir,
+    vendor: StandIn,
+    socket: PathBuf,
+}
+
+impl Machine {
+    fn new() -> Self {
+        let dir = TempDir::new("updates");
+        for folder in ["home", "shipped", "bin"] {
+            fs::create_dir_all(dir.0.join(folder)).unwrap();
+        }
+        let machine = Self {
+            vendor: StandIn::new(),
+            socket: dir.0.join("rh"),
+            dir,
+        };
+        machine.program(
+            "xbps-query",
+            "case \"$1\" in\n  -l) cat \"$(dirname \"$0\")/installed\" ;;\n  *) exit 2 ;;\nesac",
+        );
+        machine.program(
+            "xbps-install",
+            "[ \"$*\" = \"-M -u -n\" ] || exit 9\ngrep -q mesa-1_1 \"$(dirname \"$0\")/installed\" && echo 'mesa-2_1 update x86_64 https://repo.example.org 4000 1000'\ntrue",
+        );
+        machine.installed("ii mesa-1_1 Drawing\nii nano-9_1 Editor\n");
+        machine
+    }
+
+    fn program(&self, name: &str, script: &str) {
+        let path = self.dir.0.join("bin").join(name);
+        fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn installed(&self, rows: &str) {
+        fs::write(self.dir.0.join("bin/installed"), rows).unwrap();
+    }
+
+    fn recipe(&self, name: &str, more: &str) {
+        self.recipe_in("shipped", name, more);
+    }
+
+    fn own_recipe(&self, name: &str, more: &str) {
+        let folder = "home/.config/crowbaros/recipes";
+        fs::create_dir_all(self.dir.0.join(folder)).unwrap();
+        self.recipe_in(folder, name, more);
+    }
+
+    fn recipe_in(&self, folder: &str, name: &str, more: &str) {
+        let text = format!(
+            "description = \"{name}\"\nformat = \"tarball\"\nupdates_itself = false\nversion = [\"{name}\", \"--version\"]\n\n\
+             [origin]\ngithub = \"example/{name}\"\napi = \"{}\"\n\n[assets]\n{ARCH} = \"{name}.tar.gz\"\n\n\
+             [checksum]\nsource = \"github-digest\"\n\n[links]\n{name} = \"bin/{name}\"\n{more}",
+            self.vendor.base()
+        );
+        fs::write(self.dir.0.join(format!("{folder}/{name}.toml")), text).unwrap();
+    }
+
+    fn publish(&self, name: &str, version: &str) {
+        let script = format!("#!/bin/sh\necho '{name} {version}'\n");
+        self.vendor.publish_github(
+            &format!("example/{name}"),
+            &format!("v{version}"),
+            &format!("{name}.tar.gz"),
+            tarball(name, script.as_bytes()),
+        );
+    }
+
+    fn install(&self, name: &str) {
+        self.recipe(name, "");
+        self.publish(name, "1.0");
+        let out = self.run(&["vendor-apps", "install", name]);
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_crowbar"));
+        command
+            .args(args)
+            .env_clear()
+            .env("HOME", self.dir.0.join("home"))
+            .env("PATH", format!("{}:/usr/bin:/bin", self.dir.0.join("bin").display()))
+            .env("CROWBAR_INSTALL_SHIPPED_RECIPES", self.dir.0.join("shipped"))
+            .env("CROWBAR_ROOT_HELPER_SOCKET", &self.socket)
+            .env("CROWBAR_TEST_XBPS_INSTALL", self.dir.0.join("bin/xbps-install"))
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        command
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        self.command(args).output().unwrap()
+    }
+
+    fn json(&self, args: &[&str]) -> Value {
+        let out = self.run(args);
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        serde_json::from_slice(&out.stdout).unwrap()
+    }
+
+    fn version(&self, name: &str) -> String {
+        let out = Command::new(self.dir.0.join("home/.local/bin").join(name))
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    }
+
+    fn root_helper(&self, answer: impl Fn(&mut FramedStream) + Send + 'static) -> Receiver<RootRequest> {
+        let _ = fs::remove_file(&self.socket);
+        let listener = UnixListener::bind(&self.socket).unwrap();
+        let (tell, told) = channel();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let soon = Instant::now() + Duration::from_secs(20);
+                let mut framed = FramedStream::from_stream(stream.unwrap(), MAX_REQUEST_FRAME);
+                framed.handshake_before(PROTOCOL_VERSION, soon).unwrap();
+                let request: RootRequest = framed.read_frame_before(soon).unwrap();
+                let asks_for_snapshots = matches!(&request, RootRequest::Act { act: RootAct::Action { thing, .. }, .. } if thing == "snapshots");
+                if tell.send(request).is_err() {
+                    return;
+                }
+                if asks_for_snapshots {
+                    let result = json!({"snapshots": [], "pending": null});
+                    framed.write_frame_before(&RootReply::Ok { result }, soon).unwrap();
+                } else {
+                    answer(&mut framed);
+                }
+            }
+        });
+        told
+    }
+}
+
+fn says(framed: &mut FramedStream, words: &[RootReply]) {
+    for word in words {
+        framed
+            .write_frame_before(word, Instant::now() + Duration::from_secs(20))
+            .unwrap();
+    }
+}
+
+fn step(step: UpdateStep, state: UpdateStepState, label: Option<&str>) -> RootReply {
+    RootReply::Step {
+        step,
+        state,
+        app: None,
+        label: label.map(str::to_string),
+        message: None,
+    }
+}
+
+fn made_a_snapshot() -> [RootReply; 4] {
+    [
+        RootReply::Running,
+        step(UpdateStep::Snapshot, UpdateStepState::Begins, None),
+        step(UpdateStep::Snapshot, UpdateStepState::Done, Some(LABEL)),
+        step(UpdateStep::System, UpdateStepState::Begins, None),
+    ]
+}
+
+#[test]
+fn an_app_that_runs_through_its_update_is_named_to_be_opened_again() {
+    let machine = Machine::new();
+    machine.installed("ii mesa-2_1 Drawing\n");
+    machine.recipe("open", "");
+    let sleeper = fs::read("/usr/bin/sleep").unwrap();
+    machine
+        .vendor
+        .publish_github("example/open", "v1.0", "open.tar.gz", tarball("open", &sleeper));
+    let installed = machine.run(&["vendor-apps", "install", "open"]);
+    assert!(
+        installed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&installed.stderr)
+    );
+    let mut running = Command::new(machine.dir.0.join("home/.local/bin/open"))
+        .arg("60")
+        .spawn()
+        .unwrap();
+    machine.publish("open", "2.0");
+    let report = machine.json(&["software", "update-everything", "--json"]);
+    running.kill().unwrap();
+    running.wait().unwrap();
+    assert_eq!(report["job"]["result"]["updated"][0]["name"], "open");
+    assert_eq!(report["job"]["result"]["reopen"], json!(["Open"]));
+    assert!(report["job"]["update"]["snapshot"].is_null());
+}
+
+#[test]
+fn a_whole_update_names_the_apps_that_fail_and_brings_the_rest_up_to_date() {
+    let machine = Machine::new();
+    for name in ["good", "broken", "needy", "rooted"] {
+        machine.install(name);
+        machine.publish(name, "2.0");
+    }
+    machine.vendor.routes.lock().unwrap().insert(
+        "/download/v2.0/broken.tar.gz".into(),
+        b"not what was published".to_vec(),
+    );
+    machine.recipe("good", "\n[app]\nname = \"Fine Tool\"\n");
+    machine.own_recipe("needy", "\n[root]\npackages = [\"nss\", \"nano\"]\n");
+    machine.recipe(
+        "rooted",
+        "\n[[root.install]]\nargv = [\"/usr/bin/true\"]\ncwd = \"/\"\n",
+    );
+
+    let found = machine.json(&["software", "check", "--json"]);
+    assert_eq!(found["packages"][0]["name"], "mesa");
+    assert_eq!(found["packages"][0]["from"], "1_1");
+    let labels = |list: &Value| -> Vec<String> {
+        let labels = list
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|entry| entry["label"].as_str());
+        labels.map(str::to_string).collect()
+    };
+    assert_eq!(
+        labels(&found["apps"]),
+        ["Broken", "Fine Tool", "Needy (needy)", "Rooted"]
+    );
+
+    let after = machine.dir.0.join("bin/installed");
+    let asked = machine.root_helper(move |framed| {
+        says(framed, &made_a_snapshot());
+        fs::write(&after, "ii mesa-2_1 Drawing\nii nano-9_1 Editor\nii nss-3_1 Keys\n").unwrap();
+        says(
+            framed,
+            &[
+                RootReply::Output {
+                    stream: OutputStream::Stdout,
+                    text: "mesa-2_1: configuring ...\n".into(),
+                },
+                step(UpdateStep::System, UpdateStepState::Done, None),
+                RootReply::Ok {
+                    result: json!({
+                        "snapshot": LABEL, "removed_snapshots": [], "system": {"ok": true},
+                        "apps": [{"name": "needy", "ok": true}], "restart": ["graphics_driver"]
+                    }),
+                },
+            ],
+        );
+    });
+    let report = machine.json(&["software", "update-everything", "--json"]);
+    let asked: Vec<RootRequest> = asked.try_iter().collect();
+    let [
+        _,
+        RootRequest::Act {
+            act: RootAct::Action { args, .. },
+            ..
+        },
+    ] = asked.as_slice()
+    else {
+        panic!("one look and one act: {asked:?}");
+    };
+    assert_eq!(
+        *args,
+        json!({"snapshot": true, "system": true, "apps": [{"name": "needy", "packages": ["nss"]}]})
+    );
+    let result = &report["job"]["result"];
+    let names = |list: &Value| -> Vec<String> {
+        list.as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["name"].as_str().unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(names(&result["updated"]), ["good", "needy", "mesa", "nss"]);
+    assert_eq!(names(&result["failed"]), ["rooted", "broken"]);
+    assert_eq!(labels(&result["updated"]), ["Fine Tool", "Needy (needy)"]);
+    assert_eq!(labels(&result["failed"]), ["Rooted", "Broken"]);
+    assert_eq!(
+        result["failed"][0]["message"],
+        "Its recipe runs a command as root. Update it by itself."
+    );
+    assert!(
+        result["failed"][1]["message"]
+            .as_str()
+            .unwrap()
+            .contains("does not match its SHA-256")
+    );
+    assert_eq!(result["restart"], json!(["graphics_driver"]));
+    assert_eq!(report["job"]["update"]["snapshot"], LABEL);
+    assert_eq!(machine.version("good"), "good 2.0");
+    assert_eq!(machine.version("needy"), "needy 2.0");
+    assert_eq!(machine.version("broken"), "broken 1.0");
+    assert_eq!(machine.version("rooted"), "rooted 1.0");
+
+    assert_eq!(machine.json(&["software", "progress", "--json"]), report);
+    let told = machine.run(&["software", "progress"]);
+    let told = String::from_utf8(told.stdout).unwrap();
+    assert!(told.contains("Updated 2 apps and 2 Void packages."), "{told}");
+    assert!(told.contains("Not updated: Broken:"), "{told}");
+    assert!(told.contains("Needy (needy)  1.0 -> v2.0"), "{told}");
+    assert!(
+        told.contains("crowbar snapshots restore update-20261225-150500"),
+        "{told}"
+    );
+    let left = fs::read_dir(machine.dir.0.join("home/.local/share/crowbaros/apps"))
+        .unwrap()
+        .filter(|entry| {
+            let name = entry.as_ref().unwrap().file_name();
+            name.to_string_lossy().starts_with(".download-")
+        })
+        .count();
+    assert_eq!(left, 0);
+}
+
+struct JobOf {
+    child: Child,
+    lines: std::io::Lines<BufReader<std::process::ChildStdout>>,
+}
+
+impl JobOf {
+    fn start(machine: &Machine) -> Self {
+        let mut child = machine
+            .command(&["software", "update-everything", "--json"])
+            .env("CROWBAR_SOFTWARE_JOB", "1")
+            .stdin(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        Self { child, lines }
+    }
+
+    fn says(&mut self) -> Value {
+        serde_json::from_str(&self.lines.next().unwrap().unwrap()).unwrap()
+    }
+}
+
+fn wait_for_the_ask(asked: &Receiver<RootRequest>) {
+    for _ in 0..2 {
+        asked.recv_timeout(Duration::from_secs(20)).unwrap();
+    }
+}
+
+fn wait_for_the_caller_to_go(framed: &mut FramedStream, gone: &Path) {
+    let _ = framed.read_frame_bytes_before(Instant::now() + Duration::from_secs(20));
+    fs::write(gone, "").unwrap();
+}
+
+#[test]
+fn a_job_whose_starter_goes_before_the_yes_takes_its_ask_back() {
+    let machine = Machine::new();
+    let gone = machine.dir.0.join("gone");
+    let seen = gone.clone();
+    let asked = machine.root_helper(move |framed| wait_for_the_caller_to_go(framed, &seen));
+    let mut job = JobOf::start(&machine);
+    assert!(job.says()["begun"].is_string());
+    wait_for_the_ask(&asked);
+    assert_eq!(machine.json(&["software", "progress", "--json"])["state"], "asking");
+    drop(job.child.stdin.take());
+    assert!(!job.child.wait().unwrap().success());
+    let until = Instant::now() + Duration::from_secs(20);
+    while !gone.exists() {
+        assert!(Instant::now() < until, "the ask still waits");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(machine.json(&["software", "progress", "--json"])["state"], "cancelled");
+}
+
+#[test]
+fn a_job_let_go_keeps_its_ask_and_a_second_update_hears_that_it_runs() {
+    let machine = Machine::new();
+    let (yes, waits) = channel::<()>();
+    let waits = std::sync::Mutex::new(waits);
+    let asked = machine.root_helper(move |framed| {
+        waits.lock().unwrap().recv().unwrap();
+        says(framed, &made_a_snapshot());
+        waits.lock().unwrap().recv().unwrap();
+        let result =
+            json!({"snapshot": LABEL, "removed_snapshots": [], "system": {"ok": true}, "apps": [], "restart": []});
+        says(framed, &[RootReply::Ok { result }]);
+    });
+    let mut job = JobOf::start(&machine);
+    assert!(job.says()["begun"].is_string());
+    let mut input = job.child.stdin.take().unwrap();
+    input.write_all(b"go\n").unwrap();
+    drop(input);
+    wait_for_the_ask(&asked);
+    yes.send(()).unwrap();
+    assert_eq!(job.says(), json!({"running": true}));
+    assert_eq!(machine.json(&["software", "progress", "--json"])["state"], "running");
+
+    let second = machine.run(&["software", "update-everything"]);
+    assert_eq!(second.status.code(), Some(3));
+    assert!(String::from_utf8_lossy(&second.stderr).contains("Follow it with crowbar software progress"));
+
+    yes.send(()).unwrap();
+    assert!(job.child.wait().unwrap().success());
+    assert_eq!(machine.json(&["software", "progress", "--json"])["state"], "finished");
+}
+
+#[test]
+fn an_update_killed_after_its_snapshot_reads_as_interrupted_with_the_way_back() {
+    let machine = Machine::new();
+    let asked = machine.root_helper(|framed| {
+        says(framed, &made_a_snapshot());
+        let _ = framed.read_frame_bytes_before(Instant::now() + Duration::from_secs(20));
+    });
+    let mut job = JobOf::start(&machine);
+    job.says();
+    wait_for_the_ask(&asked);
+    assert_eq!(job.says(), json!({"running": true}));
+    let until = Instant::now() + Duration::from_secs(20);
+    while machine.json(&["software", "progress", "--json"])["job"]["update"]["snapshot"] != LABEL {
+        assert!(Instant::now() < until, "the label was never written");
+    }
+    job.child.kill().unwrap();
+    job.child.wait().unwrap();
+    let report = machine.json(&["software", "progress", "--json"]);
+    assert_eq!(report["state"], "interrupted");
+    let told = String::from_utf8(machine.run(&["software", "progress"]).stdout).unwrap();
+    assert!(told.contains(&format!("crowbar snapshots restore {LABEL}")), "{told}");
+}
+
+#[test]
+fn a_background_update_off_the_desktop_is_refused_with_no_look() {
+    if crowbar_ipc::login::own_login_uid().is_none() {
+        return;
+    }
+    let machine = Machine::new();
+    let out = machine.run(&["software", "update-everything", "--background"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("Run it without --background"));
+    assert_eq!(machine.json(&["software", "progress", "--json"])["state"], "none");
+}
+
+#[test]
+fn the_commands_refuse_words_they_do_not_know() {
+    let machine = Machine::new();
+    for args in [
+        &["software", "check", "mesa"][..],
+        &["software", "update-everything", "mesa"],
+        &["software", "progress", "--wait"],
+        &["software", "progress", "--wait", "soon"],
+        &["software", "progress", "--wait=151"],
+    ] {
+        assert_eq!(machine.run(args).status.code(), Some(2), "{args:?}");
+    }
+}

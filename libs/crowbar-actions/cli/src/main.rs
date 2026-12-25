@@ -20,6 +20,7 @@ use crowbar_actions::error::ActionError;
 use crowbar_actions::fulcrum::SocketFulcrumBridge;
 use crowbar_actions::idle_art::IdleArtPaths;
 use crowbar_actions::input::InputPaths;
+use crowbar_actions::job::JOB_ENV;
 use crowbar_actions::packs::Packs;
 use crowbar_actions::power::PowerPaths;
 use crowbar_actions::root_helper;
@@ -458,13 +459,15 @@ fn main() -> ExitCode {
         };
     }
     // Off the desktop, CLI acts as root prompt for the user's password on the terminal.
-    root_helper::set_password_source(Box::new(terminal::TerminalPasswordSource));
+    if std::env::var_os(JOB_ENV).is_none() {
+        root_helper::set_password_source(Box::new(terminal::TerminalPasswordSource));
+    }
     let result = run(&args);
     // Re-raise any signal caught during the password prompt now that the terminal is restored.
     terminal::reraise_caught_signal();
     match result {
         Ok((output, _)) => {
-            println!("{output}");
+            let _ = writeln!(io::stdout().lock(), "{output}");
             ExitCode::SUCCESS
         }
         Err((err, json_mode)) => {

@@ -33,6 +33,7 @@ use crate::fulcrum::SocketFulcrumBridge;
 use crate::git::{self, GitCloneArgs};
 use crate::idle_art::{self, IdleArtDisableArgs, IdleArtGetArgs, IdleArtPaths, IdleArtSetArgs};
 use crate::input::{self, InputGetArgs, InputPaths, InputSetArgs};
+use crate::job::Jobs;
 use crate::network::{
     self, NetworkConnectArgs, NetworkDisconnectArgs, NetworkForgetArgs, NetworkGetArgs, NetworkScanArgs,
     NetworkSetArgs, PassphrasePort,
@@ -48,6 +49,7 @@ use crate::record::{
 use crate::root_helper;
 use crate::services::{self, ServiceAct, ServiceNameArgs, ServicesListArgs};
 use crate::snapshots::{self, SnapshotLabelArgs, SnapshotsListArgs};
+use crate::software::updates::{self, SoftwareCheckArgs, SoftwareProgressArgs, SoftwareUpdateEverythingArgs};
 use crate::software::{
     self, SoftwareInstallArgs, SoftwareRemoveArgs, SoftwareSearchArgs, SoftwareShowArgs, SoftwareUpdateArgs,
 };
@@ -1015,6 +1017,26 @@ pub fn run_json_streaming_in(
             let _: SoftwareUpdateArgs = serde_json::from_value(args)
                 .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for software update: {e}")))?;
             let result = software::update_at(ctx.root_helper_socket, on_output)?;
+            serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
+        }
+        ActionId::SoftwareCheck => {
+            let _: SoftwareCheckArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for software check: {e}")))?;
+            let result = updates::check(&Jobs::for_user()?, ctx.vendor_apps)?;
+            serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
+        }
+        ActionId::SoftwareUpdateEverything => {
+            let parsed: SoftwareUpdateEverythingArgs = serde_json::from_value(args).map_err(|e| {
+                ActionError::invalid_input(format!("Invalid arguments for software update-everything: {e}"))
+            })?;
+            let mut on_output = on_output;
+            let result = updates::update_everything(parsed, ctx.root_helper_socket, ctx.vendor_apps, &mut on_output)?;
+            serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
+        }
+        ActionId::SoftwareProgress => {
+            let parsed: SoftwareProgressArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for software progress: {e}")))?;
+            let result = updates::progress(&Jobs::for_user()?, parsed)?;
             serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
         }
         ActionId::ServicesList => {

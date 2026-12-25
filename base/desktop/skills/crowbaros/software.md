@@ -5,6 +5,20 @@ Search Void's repositories with `crowbar software search <query>` or
 `crowbar software remove <pkg>` for changes. These actions go through
 the root helper. Fulcrum presents any required ask on the desktop.
 
+To bring the machine up to date, use `crowbar software update-everything`. It
+updates Void packages and vendor apps after a snapshot, behind one ask.
+`crowbar software check` lists what waits and installs nothing. When only
+vendor apps have updates and none needs a Void package, there is no ask and no
+snapshot, and the apps are updated at once. Otherwise the update answers once
+the person says yes. It then goes on by itself, so follow it with
+`crowbar software progress --wait 150` while its state is `looking`, `asking`
+or `running`. On `finished`, tell the person what failed, which apps to open
+again and whether to restart. `interrupted` means that it stopped partway: say
+so, and name the snapshot in `job.update.snapshot`, if there is one, as the
+way back. `cancelled` means that nothing was changed. If no snapshot can be
+made, nothing is updated: say why and let the person decide. Never pass
+`--without-snapshot` unless they chose that.
+
 For software outside Void's repositories, check `crowbar vendor-apps list`.
 Each app has a `title`, the name to use with the person, and a `name`, which
 the commands take.

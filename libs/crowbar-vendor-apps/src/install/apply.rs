@@ -43,17 +43,27 @@ pub(crate) fn install_app(
     let _ = recipe
         .remove_root_commands(&release.tag)
         .map_err(ActionError::invalid_input)?;
-    let (preflighted, root_acts_ran) = if root_acts.is_empty() {
-        (None, 0)
+    let (readied, root_acts_ran) = if root_acts.is_empty() {
+        (Readied::default(), 0)
     } else {
         let Preflight::Proceed(expected) = preflight_install(cx, &found, &release, &machine, None, out)? else {
             unreachable!("install preflight has no expected record to skip on");
         };
         let ran = run_root_acts(root_helper_socket, "root", &root_acts, out)?;
-        (Some(expected), ran)
+        let readied = Readied {
+            expected: Some(expected),
+            fetched: None,
+        };
+        (readied, ran)
     };
     let lock = journal::lock(&cx.home, out).map_err(ActionError::io)?;
-    put_in_place(cx, &found, &release, &lock, root_acts_ran, preflighted, out).map_err(classify_install_error)
+    put_in_place(cx, &found, &release, &lock, root_acts_ran, readied, out).map_err(classify_install_error)
+}
+
+#[derive(Default)]
+pub(super) struct Readied<'a> {
+    pub(super) expected: Option<digest::Expected>,
+    pub(super) fetched: Option<&'a Path>,
 }
 
 pub(super) enum Preflight {
@@ -206,6 +216,18 @@ fn stage_appimage(
     })
 }
 
+pub(super) fn refuse_mismatch(expected: &digest::Expected, got: &digest::Hashes) -> Result<(), String> {
+    if expected.matches(got) {
+        return Ok(());
+    }
+    Err(format!(
+        "the download does not match its {}, so it is refused and deleted.\n  Expected: {}\n  Got:      {}",
+        expected.algorithm.name(),
+        expected.hex,
+        got.of(expected.algorithm)
+    ))
+}
+
 /// Downloads the recipe's file from this release, checks it, and puts the
 /// app in place. Nothing of a file that does not match is kept.
 pub(super) fn put_in_place(
@@ -214,14 +236,14 @@ pub(super) fn put_in_place(
     release: &Release,
     lock: &Lock,
     root_acts_ran: usize,
-    preflighted: Option<digest::Expected>,
+    readied: Readied<'_>,
     out: &mut Output<'_>,
 ) -> Result<VendorAppInstallResult, String> {
     let recipe = found.entry.download();
     let name = &found.name;
     let machine = recipe.machine(cx.arch, cx.musl)?;
     let asset = release.asset(&recipe.asset_of(&machine, &release.tag)?)?;
-    let expected = match preflighted {
+    let expected = match readied.expected {
         Some(expected) => expected,
         None => checksum::expected(&recipe.checksum, release, asset, &machine)?,
     };
@@ -254,16 +276,18 @@ pub(super) fn put_in_place(
     let mut journal = Journal::begin(&cx.home, name, lock, out)?;
     let staging = cx.home.staging(name, lock)?;
     let download = staging.path.join("download");
-    journal.output.out_line(&format!("Downloading {}", asset.url));
-    let got = fetch::download(&asset.url, &download, &release.redirects)?;
+    let got = match readied.fetched {
+        Some(fetched) => {
+            std::fs::rename(fetched, &download).map_err(|e| format!("cannot use the download: {e}"))?;
+            fetch::hashes_of(&download)?
+        }
+        None => {
+            journal.output.out_line(&format!("Downloading {}", asset.url));
+            fetch::download(&asset.url, &download, &release.redirects, &|_, _| {}, &|| false)?
+        }
+    };
     let kind = expected.algorithm.name();
-    if !expected.matches(&got) {
-        return Err(format!(
-            "the download does not match its {kind}, so it is refused and deleted.\n  Expected: {}\n  Got:      {}",
-            expected.hex,
-            got.of(expected.algorithm)
-        ));
-    }
+    refuse_mismatch(&expected, &got)?;
     journal.output.out_line(&format!("The download matches its {kind}."));
     if recipe.signature.is_some() {
         journal

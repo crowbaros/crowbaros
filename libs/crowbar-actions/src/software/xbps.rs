@@ -1,7 +1,7 @@
 use super::{
-    DEFAULT_XBPS_QUERY, ENV_XBPS_QUERY, MAX_QUERY_CHARS, MAX_SEARCH_LIMIT, SoftwarePackage, SoftwareResult,
-    SoftwareSearchHit, SoftwareSearchResult, XBPS_QUERY_NAME, is_valid_xbps_package_selector, split_inventory_row,
-    validate_packages,
+    DEFAULT_XBPS_QUERY, ENV_XBPS_QUERY, InventoryQuery, MAX_QUERY_CHARS, MAX_SEARCH_LIMIT, SoftwarePackage,
+    SoftwareResult, SoftwareSearchHit, SoftwareSearchResult, XBPS_QUERY_NAME, is_valid_xbps_package_selector,
+    split_inventory_row, validate_packages,
 };
 use crate::error::ActionError;
 use crate::root_helper;
@@ -154,6 +154,28 @@ pub fn parse_installed(text: &str) -> Result<HashMap<String, String>, ActionErro
         }
     }
     Ok(installed)
+}
+
+/// The version of each fully installed package, by name, from
+/// `xbps-query -l`.
+pub fn installed_versions() -> Result<HashMap<String, String>, ActionError> {
+    let query = InventoryQuery::Installed;
+    let out = query
+        .command()
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| ActionError::unavailable(format!("Could not run {query}: {e}")))?;
+    let said = String::from_utf8_lossy(&out.stderr);
+    if !out.status.success() || has_xbps_stderr_error(&said) {
+        return Err(ActionError::unavailable(format!(
+            "{query} failed ({}): {}",
+            out.status,
+            said.trim()
+        )));
+    }
+    let list = String::from_utf8(out.stdout)
+        .map_err(|_| ActionError::corrupt_state(format!("{query} returned invalid text.")))?;
+    parse_installed(&list)
 }
 
 /// Parses `xbps-query -Rs` / `-MRs` output, joining each match with the local

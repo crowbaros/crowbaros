@@ -19,6 +19,7 @@ impl Algorithm {
 }
 
 /// The checksum a file must have, in lowercase hex, and where it was read.
+#[derive(Clone)]
 pub(crate) struct Expected {
     pub(crate) algorithm: Algorithm,
     pub(crate) hex: String,

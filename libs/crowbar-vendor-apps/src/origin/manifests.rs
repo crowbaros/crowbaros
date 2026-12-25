@@ -30,6 +30,7 @@ pub(crate) fn release(recipe: &Recipe, folder: &str, machine: &str) -> Result<Re
             key: Some(manifest.to_string()),
             url: named.url,
             digest: Some(named.digest),
+            size: None,
         }],
         redirects: recipe.origin.redirects.clone(),
     })
