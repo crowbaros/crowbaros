@@ -1,3 +1,4 @@
+use super::after_start::{evidence, recheck};
 use super::asking::{FULL, READS, ask_before, asks, assign, by_person, parent_on, receipt, request};
 use super::groups::open_on;
 use super::*;
@@ -1156,4 +1157,72 @@ fn after_a_restart_a_reader_with_an_open_task_still_stops_with_the_threads_above
             assert_eq!(working.task_of(&reader), "stopped");
         }
     }
+}
+
+fn edits(working: &mut Working, thread: &str, file: &str) -> Vec<Value> {
+    working.pair.harness.push_event(HarnessEvent::FilesEdited {
+        thread_id: thread.to_owned(),
+        paths: vec![file.into()],
+    });
+    working.rows_until(|_| true)
+}
+
+#[test]
+fn a_recheck_waits_for_the_whole_task_and_is_refused_once_a_delegate_below_changed_the_folder() {
+    for file in [None, Some("chapter.md"), Some("../elsewhere.md")] {
+        let mut working = parent_on(HarnessKind::OpenCode, FULL);
+        let chain = working.chain(&["fake", "fake", "fake"]);
+        let [middle, below, bottom] = [1, 2, 3].map(|level| chain[level].clone());
+        working.child.clone_from(&middle);
+        working.finishes(&middle, 1);
+        let early = recheck(&mut working);
+        assert_eq!(early["code"], "working", "{early}");
+        if let Some(file) = file {
+            edits(&mut working, &bottom, file);
+        }
+        for (thread, turn) in [(&below, 1), (&bottom, 1), (&below, 2), (&middle, 2)] {
+            if turn == 2 {
+                assert!(working.prompt_in(thread, turn).is_some());
+            }
+            working.finishes(thread, turn);
+        }
+        assert_eq!(working.task_of(&middle), "done");
+        let compares = file != Some("chapter.md");
+        assert_eq!(evidence(&mut working).is_object(), compares, "{file:?}");
+        let sent = recheck(&mut working);
+        if compares {
+            assert_eq!(sent["reply"], "sent", "{sent}");
+        } else {
+            let refused = "This thread, or one it gave work to, changed files";
+            assert!(sent["message"].as_str().unwrap().starts_with(refused), "{sent}");
+        }
+    }
+}
+
+#[test]
+fn a_file_two_branches_changed_is_on_both_rows_and_no_other_row_is_sent() {
+    let mut working = parent_on(HarnessKind::OpenCode, FULL);
+    let chain = working.chain(&["fake", "fake"]);
+    let [top, middle, bottom] = [0, 1, 2].map(|level| chain[level].clone());
+    let (beside, _) = working.child_of(&top, "beside", &assign("fake"));
+    working.rows_until(|_| true);
+    let changed = |rows: &[Value]| {
+        let threads: std::collections::BTreeSet<_> = rows
+            .iter()
+            .map(|row| row["child"]["thread"].as_str().unwrap().to_owned())
+            .collect();
+        threads
+    };
+    assert_eq!(
+        changed(&edits(&mut working, &bottom, "chapter.md")),
+        [bottom.clone()].into()
+    );
+    let rows = edits(&mut working, &beside, "chapter.md");
+    assert_eq!(changed(&rows), [bottom.clone(), beside.clone()].into(), "{rows:?}");
+    for (parent, child, other) in [(&middle, &bottom, &beside), (&top, &beside, &bottom)] {
+        let row = working.row_of(parent, child);
+        assert_eq!(row["overlaps"][0]["thread"], **other, "{row}");
+        assert_eq!(row["overlaps"][0]["evidence"], "reported", "{row}");
+    }
+    assert!(working.row_of(&top, &middle).get("overlaps").is_none());
 }

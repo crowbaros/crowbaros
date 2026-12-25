@@ -14,16 +14,20 @@ use std::path::{Path, PathBuf};
 const MAX_EDITS: i64 = 512;
 const MAX_LISTED: usize = 64;
 
-const RELATED: &str = "WITH parents(id) AS (
-        SELECT ?1 UNION SELECT parent FROM thread_sides WHERE child=?1
-        UNION SELECT g.parent_thread FROM tasks t JOIN task_groups g ON g.id=t.group_id
-              WHERE t.child_thread=?1 AND t.limited_to='parent')
-    SELECT id FROM (
-        SELECT id FROM parents
-        UNION SELECT s.child FROM parents p CROSS JOIN thread_sides s ON s.parent=p.id
-        UNION SELECT t.child_thread FROM parents p CROSS JOIN task_groups g ON g.parent_thread=p.id
-              CROSS JOIN tasks t ON t.group_id=g.id WHERE t.limited_to='parent' AND t.child_thread IS NOT NULL)
-    WHERE id<>?1";
+const FURTHER_UP: &str = "UNION SELECT s.parent FROM above a CROSS JOIN thread_sides s ON s.child=a.id
+    UNION SELECT g.parent_thread FROM above a CROSS JOIN tasks t ON t.child_thread=a.id
+          CROSS JOIN task_groups g ON g.id=t.group_id WHERE t.limited_to='parent'";
+
+fn related() -> String {
+    format!(
+        "WITH RECURSIVE above(id) AS (SELECT ?1 {FURTHER_UP}), branch(id) AS (
+             SELECT id FROM above
+             UNION SELECT s.child FROM branch b CROSS JOIN thread_sides s ON s.parent=b.id
+             UNION SELECT t.child_thread FROM branch b CROSS JOIN task_groups g ON g.parent_thread=b.id
+                   CROSS JOIN tasks t ON t.group_id=g.id WHERE t.limited_to='parent' AND t.child_thread IS NOT NULL)
+         SELECT id FROM branch WHERE id<>?1"
+    )
+}
 
 const ASSIGNMENT: &str = "w.thread_id=?1 AND w.turn_number>=(SELECT coalesce(c.continues,c.turn_number) FROM turns c
         WHERE c.thread_id=?1 AND c.turn_number=?2)
@@ -51,17 +55,25 @@ struct Writer {
     assigned: Option<Assigned>,
     expected: Vec<String>,
     parent: Option<String>,
+    above: Vec<String>,
     /// The parent's turn that got this child's results.
     return_turn: Option<u64>,
     asked: bool,
 }
 
 impl Writer {
-    const COLUMNS: &str = "w.id,w.thread_id,w.turn_number,w.state='working',w.created_at,
-        CASE WHEN w.ended_at IS NOT NULL THEN
-            max(w.ended_at,coalesce((SELECT max(edited_at) FROM turn_edits WHERE turn_id=w.id),0)) END,
-        t.id,t.files,g.parent_thread,COALESCE(t.read_turn,t.return_turn),f.id,t.child_turn,
-        t.read_turn IS NOT NULL";
+    fn columns() -> String {
+        format!(
+            "w.id,w.thread_id,w.turn_number,w.state='working',w.created_at,
+             CASE WHEN w.ended_at IS NOT NULL THEN
+                 max(w.ended_at,coalesce((SELECT max(edited_at) FROM turn_edits WHERE turn_id=w.id),0)) END,
+             t.id,t.files,g.parent_thread,COALESCE(t.read_turn,t.return_turn),f.id,t.child_turn,
+             t.read_turn IS NOT NULL,
+             (WITH RECURSIVE above(id) AS (SELECT w.thread_id {FURTHER_UP})
+              SELECT json_group_array(id) FROM above WHERE id<>w.thread_id)"
+        )
+    }
+
     const FROM: &str = "turns w
         LEFT JOIN turns a ON a.id=(SELECT s.id FROM turns s WHERE s.thread_id=w.thread_id
             AND s.turn_number<=w.turn_number AND s.origin IS NOT 'harness' ORDER BY s.turn_number DESC LIMIT 1)
@@ -94,6 +106,7 @@ impl Writer {
                 _ => None,
             },
             asked: row.get(12)?,
+            above: serde_json::from_str(&row.get::<_, String>(13)?).unwrap_or_default(),
         })
     }
 
@@ -105,12 +118,16 @@ impl Writer {
         Some((self.thread.clone(), self.assigned.as_ref()?.turn))
     }
 
-    fn gave(&self, child: &Self) -> bool {
-        child.parent.as_ref() == Some(&self.thread)
+    fn is_above(&self, other: &Self) -> bool {
+        other.above.contains(&self.thread)
+    }
+
+    fn passed_on(&self, below: &Self, file: &str) -> bool {
+        self.is_above(below) && below.expected.iter().any(|given| Path::new(file).starts_with(given))
     }
 
     fn follows(&self, child: &Self) -> bool {
-        self.gave(child) && child.return_turn.is_some_and(|turn| self.turn >= turn)
+        child.parent.as_ref() == Some(&self.thread) && child.return_turn.is_some_and(|turn| self.turn >= turn)
     }
 
     fn at_once(&self, other: &Self) -> bool {
@@ -168,11 +185,11 @@ fn meeting<'a>(one: &'a str, other: &'a str) -> Option<&'a str> {
 }
 
 impl Store {
-    /// The parent, Side threads and children doing work that work beside a
-    /// thread.
+    /// Every other thread of the work a thread belongs to: the threads above
+    /// it, and all their Side threads and children doing work.
     fn related_threads(&self, thread: &str) -> rusqlite::Result<Vec<String>> {
         self.conn
-            .prepare_cached(RELATED)?
+            .prepare_cached(&related())?
             .query_map([thread], |row| row.get(0))?
             .collect()
     }
@@ -267,7 +284,7 @@ impl Store {
         self.conn
             .prepare_cached(&format!(
                 "SELECT {} FROM {} WHERE {which}",
-                Writer::COLUMNS,
+                Writer::columns(),
                 Writer::FROM
             ))
             .and_then(|mut q| q.query_map(params, Writer::read)?.collect())
@@ -338,9 +355,13 @@ impl Store {
         let folder = self.working_folder(thread)?;
         self.conn
             .prepare_cached(
-                "SELECT e.path FROM turn_edits e JOIN turns w ON w.id=e.turn_id
-                 WHERE w.thread_id=?1 AND w.turn_number>=coalesce(
-                     (SELECT coalesce(c.continues,c.turn_number) FROM turns c WHERE c.thread_id=?1 AND c.turn_number=?2),?2)",
+                "WITH RECURSIVE below(id) AS (
+                     SELECT ?1
+                     UNION SELECT t.child_thread FROM below b CROSS JOIN task_groups g ON g.parent_thread=b.id
+                           CROSS JOIN tasks t ON t.group_id=g.id WHERE t.child_thread IS NOT NULL)
+                 SELECT e.path FROM below b CROSS JOIN turns w ON w.thread_id=b.id CROSS JOIN turn_edits e ON e.turn_id=w.id
+                 WHERE e.newest_turn>=coalesce((SELECT f.id FROM turns c JOIN turns f ON f.thread_id=c.thread_id
+                     AND f.turn_number=coalesce(c.continues,c.turn_number) WHERE c.thread_id=?1 AND c.turn_number=?2),0)",
             )
             .and_then(|mut q| {
                 q.query_map(params![thread, turn as i64], |row| row.get::<_, String>(0))?
@@ -588,10 +609,13 @@ impl Store {
             .map_err(failed)
     }
 
-    /// The files a turn's harness changed, without what a parent changed
-    /// before it gave the other turn its work.
+    /// The files a turn's harness changed, without what a thread above
+    /// changed before the other turn's work began.
     fn edits_beside(&self, writer: &Writer, other: &Writer) -> Result<BTreeSet<String>, String> {
-        self.edits_since(&[writer.id], if writer.gave(other) { other.first_turn() } else { 0 })
+        self.edits_since(
+            &[writer.id],
+            if writer.is_above(other) { other.first_turn() } else { 0 },
+        )
     }
 
     fn files_in_common(&self, own: &Writer, other: &Writer) -> Result<BTreeMap<String, OverlapEvidence>, String> {
@@ -599,15 +623,20 @@ impl Store {
         let theirs = self.edits_beside(other, own)?;
         let mut common = BTreeMap::new();
         if own.working && other.working {
-            let own_or_edited = own.expected.iter().chain(&edited);
-            let expected = own_or_edited.flat_map(|file| other.expected.iter().map(move |theirs| (file, theirs)));
-            let edits = own
+            let passed_on = own.is_above(other) || other.is_above(own);
+            let given = other.expected.iter().filter(|_| !passed_on);
+            let changed = theirs.iter().filter(|file| !own.passed_on(other, file));
+            let against_ours = own
                 .expected
                 .iter()
-                .flat_map(|file| theirs.iter().map(move |theirs| (file, theirs)));
+                .flat_map(|file| given.clone().chain(changed.clone()).map(move |theirs| (file, theirs)));
+            let against_theirs = edited
+                .iter()
+                .filter(|file| !other.passed_on(own, file))
+                .flat_map(|file| other.expected.iter().map(move |theirs| (file, theirs)));
             common.extend(
-                expected
-                    .chain(edits)
+                against_ours
+                    .chain(against_theirs)
                     .filter_map(|(file, theirs)| meeting(file, theirs))
                     .map(|file| (file.to_owned(), OverlapEvidence::Expected)),
             );
@@ -638,22 +667,22 @@ impl Store {
         let mut query = self.conn.prepare_cached(&format!(
             "SELECT {},c.project,c.incomplete,c.files,c.base,c.compared_at FROM {} JOIN turn_changes c ON c.turn_id=w.id
              WHERE c.files IS NOT NULL AND w.ended_at IS NOT NULL AND {which}",
-            Writer::COLUMNS,
+            Writer::columns(),
             Writer::FROM
         ))?;
         let mut rows = query.query(params)?;
         let mut compared = Vec::new();
         while let Some(row) = rows.next()? {
-            let project: String = row.get(13)?;
-            let base = match row.get::<_, Option<String>>(16)? {
+            let project: String = row.get(14)?;
+            let base = match row.get::<_, Option<String>>(17)? {
                 Some(base) => base.into(),
                 None => self.comparison_base(&project)?,
             };
-            let files: Vec<ChangedFile> = serde_json::from_str(&row.get::<_, String>(15)?).unwrap_or_default();
+            let files: Vec<ChangedFile> = serde_json::from_str(&row.get::<_, String>(16)?).unwrap_or_default();
             compared.push(Compared {
                 writer: Writer::read(row)?,
-                incomplete: row.get(14)?,
-                at: row.get(17)?,
+                incomplete: row.get(15)?,
+                at: row.get(18)?,
                 files: files
                     .iter()
                     .filter_map(|file| full_path(&base, Path::new(&file.path)))
@@ -785,7 +814,10 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("crowbar-related-{}", crate::sys::random_hex(6)));
         std::fs::create_dir(&dir).unwrap();
         let store = Store::open(&dir.join("lever.db"), 1).unwrap();
-        let mut plan = store.conn.prepare(&format!("EXPLAIN QUERY PLAN {RELATED}")).unwrap();
+        let mut plan = store
+            .conn
+            .prepare(&format!("EXPLAIN QUERY PLAN {}", related()))
+            .unwrap();
         let steps: Vec<String> = plan
             .query_map(["t"], |row| row.get(3))
             .unwrap()

@@ -2002,15 +2002,18 @@ impl<'a> Recorder<'a> {
     }
 
     fn files_noted(&mut self, thread: &str, turn: u64, changed: bool, log: &mut Log) -> Vec<(String, TaskSummary)> {
-        let tasks = self.store.note_overlaps(thread, turn).and_then(|children| {
-            let mut children: BTreeSet<_> = children.into_iter().collect();
+        let tasks = self.store.note_overlaps(thread, turn).and_then(|shares| {
+            let shares: BTreeSet<_> = shares.into_iter().collect();
+            let mut children = shares.clone();
             if changed {
                 children.extend(self.store.tasks_beside(thread, turn)?);
             }
-            children
-                .into_iter()
-                .filter_map(|(child, turn)| self.store.child_assignment(&child, Some(turn)).transpose())
-                .collect::<Result<Vec<_>, _>>()
+            let mut tasks = Vec::new();
+            for child in children {
+                let task = self.store.child_assignment(&child.0, Some(child.1))?;
+                tasks.extend(task.filter(|(_, task)| shares.contains(&child) || !self.turns.told_files(task)));
+            }
+            Ok(tasks)
         });
         tasks.unwrap_or_else(|err| {
             store_failed(log, &err);

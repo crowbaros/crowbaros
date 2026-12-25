@@ -1,5 +1,5 @@
 use super::TurnTracker;
-use crowbar_protocol::lever::{TaskDelegates, TaskRecovery, TaskSummary};
+use crowbar_protocol::lever::{TaskChanges, TaskDelegates, TaskOverlap, TaskRecovery, TaskSummary};
 use std::collections::{BTreeSet, HashMap};
 
 #[derive(PartialEq, Eq)]
@@ -25,9 +25,12 @@ impl ToldRow {
     }
 }
 
+type ToldFiles = (Option<Box<TaskChanges>>, Vec<TaskOverlap>);
+
 #[derive(Default)]
 pub(super) struct RowsTold {
     open: HashMap<String, ToldRow>,
+    files: HashMap<String, ToldFiles>,
     to_check: BTreeSet<String>,
 }
 
@@ -43,8 +46,11 @@ impl TurnTracker {
     pub(in crate::service) fn row_told(&mut self, parent: &str, task: &TaskSummary) {
         let changed = if task.ended.is_some() {
             self.rows.open.remove(&task.id);
+            self.rows.files.remove(&task.id);
             true
         } else {
+            let files = (task.changes.clone(), task.overlaps.clone());
+            self.rows.files.insert(task.id.clone(), files);
             let row = ToldRow::of(task);
             let same = self.rows.open.get(&task.id) == Some(&row);
             self.rows.open.insert(task.id.clone(), row);
@@ -53,6 +59,11 @@ impl TurnTracker {
         if changed {
             self.check_row_of(parent);
         }
+    }
+
+    pub(in crate::service) fn told_files(&self, task: &TaskSummary) -> bool {
+        let told = self.rows.files.get(&task.id);
+        told.is_some_and(|(changes, overlaps)| *changes == task.changes && *overlaps == task.overlaps)
     }
 
     pub(in crate::service) fn told_row(&self, task: &TaskSummary) -> bool {
