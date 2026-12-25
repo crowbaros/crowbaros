@@ -201,7 +201,7 @@ impl AppearanceState {
                 if let Some(warning) = written.warning {
                     self.tell(&warning);
                 }
-                if nothing_to_undo {
+                if nothing_to_undo && !alone {
                     self.refuse(NOT_UNDONE);
                 }
                 if !alone {

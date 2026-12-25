@@ -255,6 +255,25 @@ fn an_undo_of_a_choice_another_program_made_first_says_nothing_was_undone() {
 }
 
 #[test]
+fn an_undo_of_a_picture_that_was_already_there_says_nothing() {
+    let account = Account::new();
+    let mut state = account.open();
+    let own = account.picture();
+    pick(&mut state, own.clone());
+    account.settle(&mut state);
+    let revision = state.saved().revision();
+    pick(&mut state, own);
+    let sent = state.next().unwrap();
+    assert!(state.undo());
+    account.write(&mut state, sent);
+    assert_eq!(account.settle(&mut state), 0);
+    assert_eq!((state.saved().revision(), state.error.as_deref()), (revision, None));
+    assert!(state.pinned() && state.undo());
+    account.settle(&mut state);
+    assert!(!state.pinned());
+}
+
+#[test]
 fn choosing_the_wallpaper_on_show_gives_up_a_picture_being_opened() {
     let account = Account::new();
     account.apply_theme("nullkeel-light", "hoarfrost.png");
