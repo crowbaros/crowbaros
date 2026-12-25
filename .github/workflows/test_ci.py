@@ -1400,13 +1400,13 @@ class Changes(unittest.TestCase):
             return config[tool + '_sha256'] + '-' + config[tool + '_url'].rsplit('/', 1)[1]
 
         query = f'xbps-static-{config["xbps_static_sha256"]}/usr/bin/xbps-query.static'
-        archives = {download(tool) for tool in ('rust', 'opencode', 'xbps_static')}
+        archives = {download(tool) for tool in ('rust', 'opencode', 'xbps_static', 'void_apps')}
         archives.update({'packages/kernel-1_1.x86_64.xbps', 'packages/kernel-1_1.x86_64.xbps.sig2',
                          'packages/icons-3_1.noarch.xbps'})
         kept = {download('appimage_runtime'), download('opencode_license'), 'pin-en_US.dic', 'unrelated.tar.xz',
                 'packages/kernel-1_2.x86_64.xbps', 'packages/shared-1_1.x86_64.xbps', 'packages/shared-1_1.x86_64.xbps.sig2',
                 'packages/lab-9_1.noarch.xbps', 'packages/gcc-2_1.x86_64.xbps', 'rust-pin-toolchain/bin/rustc',
-                'opencode-pin/opencode', query}
+                'opencode-pin/opencode', 'void-apps-pin/apps.json', query}
         for name in archives | kept:
             (cache / name).parent.mkdir(parents=True, exist_ok=True)
             (cache / name).touch()

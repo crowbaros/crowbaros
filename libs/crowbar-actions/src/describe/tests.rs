@@ -11,6 +11,20 @@ fn what_lever_tells_the_agent_of_a_display_mode_says_it_reverts_and_what_saves_i
 }
 
 #[test]
+fn an_app_s_name_never_stands_for_its_package_with_the_person() {
+    for id in [ActionId::SoftwareSearch, ActionId::SoftwareShow] {
+        let told = descriptor_for(id).description;
+        for part in [
+            "the app's name together with the package's",
+            "what the package is from its description",
+            "remove take the package's name",
+        ] {
+            assert!(told.contains(part), "{part}: {told}");
+        }
+    }
+}
+
+#[test]
 fn a_field_marked_write_only_is_secret_and_no_other_is() {
     let mut with_secret = descriptor_for(ActionId::AppsStart);
     with_secret.input_schema = json!({

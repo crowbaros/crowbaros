@@ -1032,12 +1032,12 @@ pub fn run_json_streaming_in(
         ActionId::SoftwareSearch => {
             let parsed: SoftwareSearchArgs = serde_json::from_value(args)
                 .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for software search: {e}")))?;
-            let limit = parsed
-                .limit
-                .map(software::validate_search_limit)
-                .transpose()?
-                .unwrap_or(software::DEFAULT_SEARCH_LIMIT);
-            let result = software::search(&parsed.query, Some(limit))?;
+            let limit = parsed.limit.map(software::validate_search_limit).transpose()?;
+            let most = limit.unwrap_or(software::DEFAULT_SEARCH_LIMIT);
+            let mut result = software::search(&parsed.query, Some(most))?;
+            if limit.is_none() {
+                result.keep_within(software::DEFAULT_SEARCH_BYTES)?;
+            }
             serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
         }
         ActionId::SoftwareShow => {
