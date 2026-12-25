@@ -106,10 +106,11 @@ impl SnapshotAct {
 }
 
 impl ResolvedAct {
-    /// Exact executable path and argv spawned as root on yes, or `None` for a
+    /// Exact executable path and argv of each command spawned as root on yes,
+    /// in order, each only once the one before it succeeded. None for a
     /// snapshot or time zone change, which the root helper makes itself, or a
     /// core's copy, which the person's account makes.
-    pub(super) fn command_spec(&self) -> Option<(String, Vec<String>)> {
+    pub(super) fn commands(&self) -> Vec<(String, Vec<String>)> {
         let (program, args) = match self {
             Self::Software(SoftwareAct::Install { packages, sync }) => {
                 let mut args = Vec::with_capacity(packages.len() + 2);
@@ -118,7 +119,7 @@ impl ResolvedAct {
                 args.extend(packages.iter().cloned());
                 ("/usr/bin/xbps-install", args)
             }
-            Self::Command { program, args, .. } => return Some((program.clone(), args.clone())),
+            Self::Command { program, args, .. } => return vec![(program.clone(), args.clone())],
             Self::Software(SoftwareAct::Remove { packages }) => {
                 let mut args = Vec::with_capacity(packages.len() + 2);
                 args.push("-Ry".into());
@@ -126,13 +127,19 @@ impl ResolvedAct {
                 args.extend(packages.iter().cloned());
                 ("/usr/bin/xbps-remove", args)
             }
-            Self::Software(SoftwareAct::Update) => ("/usr/bin/xbps-install", vec!["-Suy".into()]),
+            Self::Software(SoftwareAct::Update) => {
+                let install = "/usr/bin/xbps-install".to_string();
+                return vec![
+                    (install.clone(), vec!["-Suy".into(), "xbps".into()]),
+                    (install, vec!["-Suy".into()]),
+                ];
+            }
             Self::Power(act) => (act.program(), Vec::new()),
             // sv waits up to 7s for the service to reach its target state and exits nonzero otherwise.
             Self::Service { verb, name } => ("/usr/bin/sv", vec![verb.name().into(), format!("{SERVICE_DIR}/{name}")]),
-            Self::Snapshots(_) | Self::Core(_) | Self::TimeZone(_) => return None,
+            Self::Snapshots(_) | Self::Core(_) | Self::TimeZone(_) => return Vec::new(),
         };
-        Some((program.to_string(), args))
+        vec![(program.to_string(), args)]
     }
 
     /// How long the act may run before its process group is ended: a
@@ -173,16 +180,16 @@ impl ResolvedAct {
     /// The act as its ask shows it: the title that names it, the sentence
     /// that says what it does, and its rows.
     pub(super) fn words(&self) -> ActWords {
-        let command = || {
-            let (program, args) = self.command_spec().unwrap_or_default();
-            ActRow::machine(
-                "Command",
-                std::iter::once(program)
+        let commands_after = |mut rows: Vec<ActRow>| {
+            let labels = std::iter::once("Command").chain(std::iter::repeat("Then"));
+            rows.extend(labels.zip(self.commands()).map(|(label, (program, args))| {
+                let words: Vec<_> = std::iter::once(program)
                     .chain(args)
                     .map(|word| quote_word(&word))
-                    .collect::<Vec<_>>()
-                    .join(" "),
-            )
+                    .collect();
+                ActRow::machine(label, words.join(" "))
+            }));
+            rows
         };
         let act = |title: &str, sentence: Option<&str>, rows: Vec<ActRow>| ActWords {
             title: title.to_string(),
@@ -190,36 +197,36 @@ impl ResolvedAct {
             rows,
         };
         match self {
-            Self::Command { cwd, .. } => act(
-                "Run a command as root",
-                None,
-                vec![command(), ActRow::machine("In", quote_word(cwd))],
-            ),
+            Self::Command { cwd, .. } => {
+                let mut rows = commands_after(Vec::new());
+                rows.push(ActRow::machine("In", quote_word(cwd)));
+                act("Run a command as root", None, rows)
+            }
             Self::Software(SoftwareAct::Install { packages, .. }) => act(
                 "Install software",
                 None,
-                vec![ActRow::machine("Packages", packages.join(" ")), command()],
+                commands_after(vec![ActRow::machine("Packages", packages.join(" "))]),
             ),
             Self::Software(SoftwareAct::Remove { packages }) => act(
                 "Remove software",
                 None,
-                vec![ActRow::machine("Packages", packages.join(" ")), command()],
+                commands_after(vec![ActRow::machine("Packages", packages.join(" "))]),
             ),
-            Self::Software(SoftwareAct::Update) => act("Update all software", None, vec![command()]),
+            Self::Software(SoftwareAct::Update) => act("Update all software", None, commands_after(Vec::new())),
             Self::Power(PowerAct::Restart) => act(
                 "Restart the machine",
                 Some("The machine restarts now, and apps close without saving."),
-                vec![command()],
+                commands_after(Vec::new()),
             ),
             Self::Power(PowerAct::Off) => act(
                 "Power off the machine",
                 Some("The machine powers off now, and apps close without saving."),
-                vec![command()],
+                commands_after(Vec::new()),
             ),
             Self::Power(PowerAct::Sleep) => act(
                 "Put the machine to sleep",
                 Some("The desktop locks and the machine sleeps."),
-                vec![command()],
+                commands_after(Vec::new()),
             ),
             Self::Snapshots(SnapshotAct::Create { label }) => act(
                 "Create a snapshot",
@@ -242,7 +249,7 @@ impl ResolvedAct {
                     ServiceAct::Stop => "The service stops until it is started again or the machine restarts.",
                     ServiceAct::Restart => "The service stops and starts again.",
                 }),
-                vec![ActRow::machine("Service", name.clone()), command()],
+                commands_after(vec![ActRow::machine("Service", name.clone())]),
             ),
             Self::Core(core) => act(
                 "Copy a core dump",

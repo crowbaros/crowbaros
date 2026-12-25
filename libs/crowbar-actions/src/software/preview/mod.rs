@@ -8,6 +8,12 @@
 //! is installed come from XBPS's package database at [`PACKAGE_DATABASE`],
 //! which is XML: the caller reads it, so that this library links no XML
 //! reader.
+//!
+//! While [`XBPS_PACKAGE`] itself has an update, XBPS lists that update and
+//! what is tied to it, and holds every other one back. What it holds back is
+//! asked for in a second dry run, [`DryRun::UpdatesInRoot`], against a root
+//! whose package database has no `xbps` in it, and
+//! [`join_update_dry_runs`] puts the two together.
 
 #[cfg(test)]
 mod tests;
@@ -27,6 +33,14 @@ pub const XBPS_REMOVE: &str = "/usr/bin/xbps-remove";
 
 /// XBPS's database of the installed packages, a property list in XML.
 pub const PACKAGE_DATABASE: &str = "/var/db/xbps/pkgdb-0.38.plist";
+
+/// The package XBPS comes in. While it has an update, XBPS changes nothing
+/// else ([`holds_updates_back`]).
+pub const XBPS_PACKAGE: &str = "xbps";
+
+/// The folders XBPS reads its settings and repositories from, under the root
+/// it works on.
+pub const XBPS_CONFIG_FOLDERS: [&str; 2] = ["/etc/xbps.d", "/usr/share/xbps.d"];
 
 /// The preview's rule for a package name: it starts with an ASCII letter or
 /// digit and holds only ASCII letters, digits, and `._+-`, so it cannot be
@@ -58,6 +72,11 @@ pub enum DryRun<'a> {
     Remove(&'a str),
     /// Updating every installed package.
     Updates,
+    /// Updating every package in the package database of the root at this
+    /// path. The root needs only [`PACKAGE_DATABASE`] and
+    /// [`XBPS_CONFIG_FOLDERS`]. XBPS refuses an update larger than the space
+    /// left where the root is, so it belongs on the system's own disk.
+    UpdatesInRoot(&'a str),
 }
 
 impl<'a> DryRun<'a> {
@@ -91,8 +110,43 @@ impl<'a> DryRun<'a> {
             Self::Install(name) => (XBPS_INSTALL, vec!["-n", "--", name]),
             Self::Remove(name) => (XBPS_REMOVE, vec!["-R", "-n", "--", name]),
             Self::Updates => (XBPS_INSTALL, vec!["-M", "-u", "-n"]),
+            Self::UpdatesInRoot(root) => (XBPS_INSTALL, vec!["-M", "-u", "-n", "-r", root]),
         })
     }
+}
+
+fn row_package_and_action(row: &str) -> Option<(&str, &str)> {
+    let mut columns = row.split_whitespace();
+    let (name, _) = split_preview_package_identifier(columns.next()?).ok()?;
+    Some((name, columns.next()?))
+}
+
+/// Whether the rows of [`DryRun::Updates`] are only the update of
+/// [`XBPS_PACKAGE`] and what is tied to it, with every other update held
+/// back until that one is made.
+pub fn holds_updates_back(updates: &str) -> bool {
+    updates
+        .lines()
+        .filter_map(row_package_and_action)
+        .any(|(name, action)| name == XBPS_PACKAGE && action != "hold")
+}
+
+/// The rows of a whole update: those of `xbps_first`, the update of
+/// [`XBPS_PACKAGE`], then those of `rest`, the dry run without that package.
+///
+/// A package in both is changed by the first and keeps that row, unless the
+/// rest removes it.
+pub fn join_update_dry_runs(xbps_first: &str, rest: &str) -> String {
+    let actions = |text| -> HashMap<_, _> { str::lines(text).filter_map(row_package_and_action).collect() };
+    let (first_actions, rest_actions) = (actions(xbps_first), actions(rest));
+    let removed_after = |name| rest_actions.get(name) == Some(&"remove") && first_actions[name] != "remove";
+    let kept_first = xbps_first
+        .lines()
+        .filter(|row| row_package_and_action(row).is_none_or(|(name, _)| !removed_after(name)));
+    let kept_rest = rest.lines().filter(|row| {
+        row_package_and_action(row).is_none_or(|(name, _)| !first_actions.contains_key(name) || removed_after(name))
+    });
+    kept_first.chain(kept_rest).collect::<Vec<_>>().join("\n")
 }
 
 /// The installed packages by name: each one's identifier and its installed

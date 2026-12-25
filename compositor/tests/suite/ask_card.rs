@@ -77,7 +77,10 @@ fn five_acts() -> String {
         act_json(
             "Update all software",
             None,
-            &[("Command", "/usr/bin/xbps-install -Suy", true)],
+            &[
+                ("Command", "/usr/bin/xbps-install -Suy xbps", true),
+                ("Then", "/usr/bin/xbps-install -Suy", true),
+            ],
         ),
         install_act("ripgrep fd bat"),
         act_json(

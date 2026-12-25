@@ -171,7 +171,8 @@ fn an_act_past_its_deadline_is_ended_with_its_process_group() {
         Duration::from_secs(3),
         Duration::from_secs(15),
     ] {
-        let (code, message) = run_root_act_within(&hung, &|| false, &mut |_, _| {}, Some(deadline)).unwrap_err();
+        let (code, message) =
+            run_root_act_within(&hung, &hung.commands(), &|| false, &mut |_, _| {}, Some(deadline)).unwrap_err();
         assert_eq!(code, RootErrorCode::IoError);
         assert!(message.contains("did not finish within"), "{message}");
         child = std::fs::read_to_string(&pidfile)
@@ -288,19 +289,19 @@ fn a_stop_ends_an_explicit_command_and_all_it_began() {
 #[test]
 fn power_and_snapshot_acts_show_what_they_do_and_power_runs_voids_own_commands() {
     assert_eq!(
-        ResolvedAct::Power(PowerAct::Restart).command_spec(),
-        Some(("/usr/bin/reboot".to_string(), Vec::new()))
+        ResolvedAct::Power(PowerAct::Restart).commands(),
+        [("/usr/bin/reboot".to_string(), Vec::new())]
     );
     assert_eq!(
-        ResolvedAct::Power(PowerAct::Off).command_spec(),
-        Some(("/usr/bin/poweroff".to_string(), Vec::new()))
+        ResolvedAct::Power(PowerAct::Off).commands(),
+        [("/usr/bin/poweroff".to_string(), Vec::new())]
     );
     assert_eq!(
-        ResolvedAct::Power(PowerAct::Sleep).command_spec(),
-        Some(("/usr/bin/zzz".to_string(), Vec::new()))
+        ResolvedAct::Power(PowerAct::Sleep).commands(),
+        [("/usr/bin/zzz".to_string(), Vec::new())]
     );
     let restore = ResolvedAct::Snapshots(SnapshotAct::Restore { label: "before".into() });
-    assert_eq!(restore.command_spec(), None);
+    assert_eq!(restore.commands(), []);
 }
 
 #[test]
@@ -337,11 +338,102 @@ fn a_service_act_runs_sv_on_the_services_own_directory() {
         name: "sshd".into(),
     };
     assert_eq!(
-        act.command_spec(),
-        Some((
+        act.commands(),
+        [(
             "/usr/bin/sv".to_string(),
             vec!["restart".to_string(), "/var/service/sshd".to_string()]
-        ))
+        )]
     );
     assert_eq!(act.audit_label(), "act:services.restart");
+}
+
+const STAND_IN_XBPS: &str = r#"cd "${0%/*}" || exit 1
+echo "$*" >> asked
+case "$*" in
+  "-Suy xbps")
+    if [ -e mirror-down ]; then echo "ERROR: [reposync] failed to fetch the index" >&2; exit 0; fi
+    if [ -e unwritable ]; then echo "ERROR: xbps-2.0_1: failed to unpack" >&2; exit 1; fi
+    if [ "$(cat xbps)" = 2.0_1 ]; then echo "Package 'xbps' is up to date." >&2; exit 0; fi
+    echo 2.0_1 > xbps
+    echo "xbps-2.0_1: updated successfully." ;;
+  -Suy)
+    if [ "$(cat xbps)" != 2.0_1 ]; then
+      echo "ERROR: The 'xbps' package must be updated, please run \`xbps-install -u xbps\`" >&2
+      exit 16
+    fi
+    echo 2.0_1 > tool
+    echo "tool-2.0_1: updated successfully." ;;
+  *) exit 2 ;;
+esac
+"#;
+
+struct StandInUpdate {
+    dir: tempfile::TempDir,
+}
+
+impl StandInUpdate {
+    fn with_xbps_at(version: &str) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, text) in [("xbps-install", STAND_IN_XBPS), ("xbps", version), ("tool", "1.0_1")] {
+            std::fs::write(dir.path().join(name), text).unwrap();
+        }
+        Self { dir }
+    }
+
+    fn run(&self) -> (Result<serde_json::Value, (RootErrorCode, String)>, String) {
+        let act = ResolvedAct::Software(SoftwareAct::Update);
+        let commands: Vec<_> = act
+            .commands()
+            .into_iter()
+            .map(|(program, args)| {
+                assert_eq!(program, "/usr/bin/xbps-install");
+                let stand_in = self.dir.path().join("xbps-install").to_string_lossy().into_owned();
+                ("/bin/sh".to_string(), std::iter::once(stand_in).chain(args).collect())
+            })
+            .collect();
+        let mut out = String::new();
+        let ran = run_root_act_within(&act, &commands, &|| false, &mut |_, text| out.push_str(text), None);
+        (ran, out)
+    }
+
+    fn read(&self, name: &str) -> String {
+        std::fs::read_to_string(self.dir.path().join(name))
+            .unwrap()
+            .trim()
+            .to_string()
+    }
+}
+
+#[test]
+fn an_update_installs_everything_whether_or_not_xbps_itself_has_an_update() {
+    for (version, xbps_said) in [
+        ("1.0_1", "xbps-2.0_1: updated successfully."),
+        ("2.0_1", "Package 'xbps' is up to date."),
+    ] {
+        let update = StandInUpdate::with_xbps_at(version);
+        let (ran, out) = update.run();
+        assert_eq!(ran.unwrap(), serde_json::json!({ "action": "update", "exit_code": 0 }));
+        assert_eq!(out, format!("{xbps_said}\ntool-2.0_1: updated successfully.\n"));
+        assert_eq!(
+            (update.read("xbps").as_str(), update.read("tool").as_str()),
+            ("2.0_1", "2.0_1")
+        );
+        assert_eq!(update.read("asked"), "-Suy xbps\n-Suy");
+    }
+}
+
+#[test]
+fn an_update_stops_with_xbpss_words_when_its_own_update_fails() {
+    for (fault, words) in [
+        ("mirror-down", "ERROR: [reposync] failed to fetch the index"),
+        ("unwritable", "ERROR: xbps-2.0_1: failed to unpack"),
+    ] {
+        let update = StandInUpdate::with_xbps_at("1.0_1");
+        std::fs::write(update.dir.path().join(fault), "").unwrap();
+        let (code, message) = update.run().0.unwrap_err();
+        assert_eq!(code, RootErrorCode::IoError);
+        assert!(message.ends_with(words), "{message}");
+        assert_eq!(update.read("asked"), "-Suy xbps");
+        assert_eq!(update.read("tool"), "1.0_1");
+    }
 }

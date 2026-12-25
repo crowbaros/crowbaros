@@ -145,26 +145,41 @@ pub(super) fn run_root_act(
     caller_gone: &dyn Fn() -> bool,
     on_output: &mut dyn FnMut(OutputStream, &str),
 ) -> Result<Value, (RootErrorCode, String)> {
-    run_root_act_within(act, caller_gone, on_output, act.deadline())
+    run_root_act_within(act, &act.commands(), caller_gone, on_output, act.deadline())
 }
 
-/// [`run_root_act`], ending the act's process group once it has run for
-/// `deadline`.
+/// [`run_root_act`] with the act's `commands` run in order until one fails,
+/// ending a command's process group once it has run for `deadline`.
 pub(super) fn run_root_act_within(
     act: &ResolvedAct,
+    commands: &[(String, Vec<String>)],
     caller_gone: &dyn Fn() -> bool,
     on_output: &mut dyn FnMut(OutputStream, &str),
     deadline: Option<Duration>,
 ) -> Result<Value, (RootErrorCode, String)> {
+    if commands.is_empty() {
+        return Err((RootErrorCode::Internal, "This act runs no command.".into()));
+    }
+    for (program, args) in commands {
+        run_command(act, program, args, caller_gone, on_output, deadline)?;
+    }
+    ran_result(act)
+}
+
+fn run_command(
+    act: &ResolvedAct,
+    program: &str,
+    args: &[String],
+    caller_gone: &dyn Fn() -> bool,
+    on_output: &mut dyn FnMut(OutputStream, &str),
+    deadline: Option<Duration>,
+) -> Result<(), (RootErrorCode, String)> {
     let explicit = matches!(act, ResolvedAct::Command { .. });
     // sv and explicit commands may report failure reasons on stdout alone, which JSON callers otherwise miss.
     let says_why_on_stdout = matches!(act, ResolvedAct::Command { .. } | ResolvedAct::Service { .. });
-    let Some((program, args)) = act.command_spec() else {
-        return Err((RootErrorCode::Internal, "This act runs no command.".into()));
-    };
-    let mut command = Command::new(&program);
+    let mut command = Command::new(program);
     command
-        .args(&args)
+        .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -336,10 +351,10 @@ pub(super) fn run_root_act_within(
         };
         return Err((RootErrorCode::IoError, message));
     }
-    ran_result(act)
+    Ok(())
 }
 
-/// What the root helper answers for an act whose command ran and exited
+/// What the root helper answers for an act whose commands ran and exited
 /// with success.
 pub(super) fn ran_result(act: &ResolvedAct) -> Result<Value, (RootErrorCode, String)> {
     match act {

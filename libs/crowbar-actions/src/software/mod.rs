@@ -10,8 +10,9 @@ mod xbps;
 
 pub use inventory::{InventoryPackage, InventoryQuery, PackageState, parse_inventory};
 pub use preview::{
-    DryRun, InstalledSizes, PACKAGE_DATABASE, TransactionPreview, XBPS_INSTALL, XBPS_INSTALL_NAME, XBPS_REMOVE,
-    is_valid_preview_package_name, split_preview_package_identifier, summarize_dry_run,
+    DryRun, InstalledSizes, PACKAGE_DATABASE, TransactionPreview, XBPS_CONFIG_FOLDERS, XBPS_INSTALL, XBPS_INSTALL_NAME,
+    XBPS_PACKAGE, XBPS_REMOVE, holds_updates_back, is_valid_preview_package_name, join_update_dry_runs,
+    split_preview_package_identifier, summarize_dry_run,
 };
 pub use xbps::{
     Carried, has_xbps_stderr_error, install, install_at, needs_index, needs_index_with, parse_installed,

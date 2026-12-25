@@ -8,6 +8,7 @@ pub use crowbar_actions::vendor_apps::{
 use crowbar_actions::{ErrorKind, root_helper, software};
 use std::{
     fs,
+    os::unix::fs::symlink,
     path::Path,
     process::{Command, Stdio},
 };
@@ -104,20 +105,40 @@ pub fn format_details(pkg: &SoftwarePackage) -> String {
     )
 }
 
-fn installed_sizes(db: &str) -> Result<InstalledSizes, String> {
-    let xml = roxmltree::Document::parse_with_options(
+fn parse_database(db: &str) -> Result<roxmltree::Document<'_>, String> {
+    roxmltree::Document::parse_with_options(
         db,
         roxmltree::ParsingOptions {
             allow_dtd: true,
             ..Default::default()
         },
     )
-    .map_err(|e| format!("Reading XBPS database: {e}"))?;
-    let dict = xml
-        .root_element()
+    .map_err(|e| format!("Reading XBPS database: {e}"))
+}
+
+fn package_dictionary<'a, 'input>(xml: &'a roxmltree::Document<'input>) -> Result<roxmltree::Node<'a, 'input>, String> {
+    xml.root_element()
         .first_element_child()
         .filter(|n| n.has_tag_name("dict"))
-        .ok_or("Missing XBPS database dictionary")?;
+        .ok_or_else(|| "Missing XBPS database dictionary".into())
+}
+
+fn without_package(db: &str, package: &str) -> Result<String, String> {
+    let xml = parse_database(db)?;
+    let entry = package_dictionary(&xml)?
+        .children()
+        .filter(|n| n.has_tag_name("key") && n.text() == Some(package))
+        .find_map(|key| {
+            let value = key.next_sibling_element()?;
+            Some(key.range().start..value.range().end)
+        })
+        .ok_or_else(|| format!("Missing {package} in the XBPS database"))?;
+    Ok([&db[..entry.start], &db[entry.end..]].concat())
+}
+
+fn installed_sizes(db: &str) -> Result<InstalledSizes, String> {
+    let xml = parse_database(db)?;
+    let dict = package_dictionary(&xml)?;
     let mut sizes = InstalledSizes::new();
     for item in dict.children().filter(|n| n.has_tag_name("dict")) {
         let get = |key: &str| {
@@ -139,13 +160,54 @@ fn installed_sizes(db: &str) -> Result<InstalledSizes, String> {
     Ok(sizes)
 }
 
+const PREVIEW_ROOT_PARENT: &str = "/var/tmp";
+
+fn root_with_database(parent: &Path, db: &str) -> std::io::Result<tempfile::TempDir> {
+    let root = tempfile::Builder::new()
+        .prefix("crowbaros-software-")
+        .tempdir_in(parent)?;
+    let inside = |path: &str| root.path().join(path.trim_start_matches('/'));
+    let make_parent = |path: &Path| path.parent().map_or(Ok(()), fs::create_dir_all);
+    let database = inside(software::PACKAGE_DATABASE);
+    make_parent(&database)?;
+    fs::write(database, db)?;
+    for folder in software::XBPS_CONFIG_FOLDERS {
+        let link = inside(folder);
+        make_parent(&link)?;
+        symlink(folder, link)?;
+    }
+    Ok(root)
+}
+
 pub fn preview(op: &Operation) -> Result<Preview, String> {
+    preview_with(
+        op,
+        Path::new(software::PACKAGE_DATABASE),
+        Path::new(PREVIEW_ROOT_PARENT),
+        |(tool, args)| output(tool, &args),
+    )
+}
+
+fn preview_with(
+    op: &Operation,
+    database: &Path,
+    root_parent: &Path,
+    run: impl Fn((&str, Vec<&str>)) -> Result<String, String>,
+) -> Result<Preview, String> {
     let dry_run = op.dry_run();
     dry_run.validate().map_err(|e| e.message)?;
     let index_missing = dry_run.reads_indexes_from_disk() && software::needs_index().map_err(|e| e.message)?;
-    let (tool, args) = dry_run.command(index_missing).map_err(|e| e.message)?;
-    let text = output(tool, &args)?;
-    let db = fs::read_to_string(software::PACKAGE_DATABASE).map_err(|e| format!("Reading installed sizes: {e}"))?;
+    let mut text = run(dry_run.command(index_missing).map_err(|e| e.message)?)?;
+    let db = fs::read_to_string(database).map_err(|e| format!("Reading installed sizes: {e}"))?;
+    if *op == Operation::Updates && software::holds_updates_back(&text) {
+        let folder = root_with_database(root_parent, &without_package(&db, software::XBPS_PACKAGE)?)
+            .map_err(|e| format!("Preparing the preview in {}: {e}", root_parent.display()))?;
+        let root = folder.path().to_string_lossy();
+        let rest = software::DryRun::UpdatesInRoot(&root)
+            .command(false)
+            .map_err(|e| e.message)?;
+        text = software::join_update_dry_runs(&text, &run(rest)?);
+    }
     software::summarize_dry_run(&text, &installed_sizes(&db)?).map_err(|e| e.message)
 }
 
@@ -419,6 +481,181 @@ esac
         ] {
             assert!(summarize(row, &sizes).is_err());
         }
+    }
+
+    fn database_of(packages: &[(&str, &str)]) -> String {
+        let entries: String = packages
+            .iter()
+            .map(|(name, version)| {
+                format!(
+                    "\t<key>{name}</key>\n\t<dict>\n\t\t<key>pkgver</key>\n\t\t<string>{name}-{version}</string>\n\t\t<key>installed_size</key>\n\t\t<integer>10</integer>\n\t</dict>\n"
+                )
+            })
+            .collect();
+        format!("<plist version=\"1.0\">\n<dict>\n{entries}</dict>\n</plist>\n")
+    }
+
+    struct StandInXbps {
+        repository: &'static str,
+        asked: std::cell::RefCell<Vec<Vec<String>>>,
+    }
+
+    impl StandInXbps {
+        fn new(repository: &'static str) -> Self {
+            Self {
+                repository,
+                asked: std::cell::RefCell::default(),
+            }
+        }
+
+        fn updates(&self, database: &str) -> String {
+            let installed = installed_sizes(database).unwrap();
+            let rows = |wanted: &[&str]| -> String {
+                self.repository
+                    .lines()
+                    .filter_map(|line| line.split_once(" : "))
+                    .filter(|(with, row)| {
+                        let id = row.split_whitespace().next().unwrap();
+                        let (name, _) = software::split_preview_package_identifier(id).unwrap();
+                        let changes = match installed.get(name) {
+                            Some((now, _)) => now != id || row.ends_with(" remove"),
+                            None => row.ends_with(" install"),
+                        };
+                        changes && wanted.contains(with)
+                    })
+                    .map(|(_, row)| format!("{row} noarch https://example.org 12 5\n"))
+                    .collect()
+            };
+            if installed.get("xbps").is_some_and(|(id, _)| id == "xbps-1.0_1") {
+                rows(&["xbps", "xbps and rest"])
+            } else {
+                rows(&["rest", "xbps and rest"])
+            }
+        }
+
+        fn run(&self, system: &Path, tool: &str, args: &[&str]) -> Result<String, String> {
+            assert_eq!(tool, "/usr/bin/xbps-install");
+            self.asked
+                .borrow_mut()
+                .push(args.iter().map(ToString::to_string).collect());
+            match args {
+                ["-M", "-u", "-n"] => Ok(self.updates(&fs::read_to_string(system).unwrap())),
+                ["-M", "-u", "-n", "-r", root] => {
+                    let root = Path::new(root);
+                    for folder in ["etc/xbps.d", "usr/share/xbps.d"] {
+                        assert_eq!(fs::read_link(root.join(folder)).unwrap(), Path::new("/").join(folder));
+                    }
+                    Ok(self.updates(&fs::read_to_string(root.join("var/db/xbps/pkgdb-0.38.plist")).unwrap()))
+                }
+                _ => panic!("unexpected {args:?}"),
+            }
+        }
+    }
+
+    fn changed_packages(text: &str) -> std::collections::BTreeSet<String> {
+        text.lines()
+            .map(|row| row.split_whitespace().next().unwrap().to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn an_update_preview_names_every_package_xbps_holds_back_until_its_own_update() {
+        let dir = tempfile::tempdir().unwrap();
+        let database = dir.path().join("pkgdb.plist");
+        let before = [
+            ("base-thing", "1.0_1"),
+            ("libxbps", "1.0_1"),
+            ("old-name", "1.0_1"),
+            ("renamer", "1.0_1"),
+            ("tool", "1.0_1"),
+            ("xbps", "1.0_1"),
+        ];
+        fs::write(&database, database_of(&before)).unwrap();
+        let xbps = StandInXbps::new(
+            "xbps and rest : libxbps-2.0_1 update\n\
+             xbps and rest : xbps-dep-1.0_1 install\n\
+             xbps : xbps-2.0_1 update\n\
+             rest : xbps-2.0_1 install\n\
+             xbps and rest : base-thing-2.0_1 update\n\
+             rest : old-name-1.0_1 remove\n\
+             rest : renamer-2.0_1 update\n\
+             rest : brand-new-1.0_1 install\n\
+             rest : tool-2.0_1 update\n",
+        );
+        let plan = preview_with(&Operation::Updates, &database, dir.path(), |(tool, args)| {
+            xbps.run(&database, tool, &args)
+        })
+        .unwrap();
+        assert_eq!(
+            plan.rows,
+            [
+                "update   libxbps-1.0_1 → libxbps-2.0_1",
+                "install   xbps-dep-1.0_1",
+                "update   xbps-1.0_1 → xbps-2.0_1",
+                "update   base-thing-1.0_1 → base-thing-2.0_1",
+                "remove   old-name-1.0_1",
+                "update   renamer-1.0_1 → renamer-2.0_1",
+                "install   brand-new-1.0_1",
+                "update   tool-1.0_1 → tool-2.0_1",
+            ]
+        );
+        assert_eq!((plan.download, plan.disk_change), (7 * 5, 5 * 2 + 2 * 12 - 12));
+
+        let first = xbps.updates(&database_of(&before));
+        let after_first = [
+            ("base-thing", "2.0_1"),
+            ("libxbps", "2.0_1"),
+            ("old-name", "1.0_1"),
+            ("renamer", "1.0_1"),
+            ("tool", "1.0_1"),
+            ("xbps", "2.0_1"),
+            ("xbps-dep", "1.0_1"),
+        ];
+        let second = xbps.updates(&database_of(&after_first));
+        let result = &changed_packages(&first) | &changed_packages(&second);
+        let previewed = plan
+            .rows
+            .iter()
+            .map(|row| row.rsplit(' ').next().unwrap().to_owned())
+            .collect();
+        assert_eq!(result, previewed);
+
+        assert_eq!(xbps.asked.borrow().len(), 2);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn an_update_preview_with_xbps_current_or_on_hold_asks_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let database = dir.path().join("pkgdb.plist");
+        fs::write(&database, database_of(&[("tool", "1.0_1"), ("xbps", "2.0_1")])).unwrap();
+        for (repository, rows) in [
+            ("rest : tool-2.0_1 update\n", vec!["update   tool-1.0_1 → tool-2.0_1"]),
+            ("rest : xbps-3.0_1 hold\n", vec!["hold   xbps-3.0_1"]),
+            ("", vec![]),
+        ] {
+            let xbps = StandInXbps::new(repository);
+            let plan = preview_with(&Operation::Updates, &database, dir.path(), |(tool, args)| {
+                xbps.run(&database, tool, &args)
+            })
+            .unwrap();
+            assert_eq!(plan.rows, rows);
+            assert_eq!(*xbps.asked.borrow(), [["-M", "-u", "-n"]]);
+        }
+    }
+
+    #[test]
+    fn a_database_loses_only_the_named_package() {
+        let whole = [("libxbps", "1.0_1"), ("xbps", "1.0_1"), ("xbps-triggers", "1.0_1")];
+        let left = without_package(&database_of(&whole), "xbps").unwrap();
+        assert_eq!(
+            installed_sizes(&left).unwrap(),
+            installed_sizes(&database_of(&[whole[0], whole[2]])).unwrap()
+        );
+        assert_eq!(
+            without_package(&left, "xbps").unwrap_err(),
+            "Missing xbps in the XBPS database"
+        );
     }
 
     #[test]

@@ -2,6 +2,8 @@
 use super::*;
 use crate::error::ErrorKind;
 use crowbar_ipc::root_helper::is_valid_xbps_package_name;
+use proptest::prelude::*;
+use std::collections::BTreeMap;
 
 fn split_id(id: &str) -> Result<(&str, &str), String> {
     split_preview_package_identifier(id).map_err(|error| error.message)
@@ -103,6 +105,10 @@ fn each_operation_builds_its_dry_run_command() {
         ("/usr/bin/xbps-install", vec!["-M", "-u", "-n"])
     );
     assert_eq!(
+        DryRun::UpdatesInRoot("/var/tmp/root").command(false).unwrap(),
+        ("/usr/bin/xbps-install", vec!["-M", "-u", "-n", "-r", "/var/tmp/root"])
+    );
+    assert_eq!(
         DryRun::Remove("test-thing").command(false).unwrap(),
         ("/usr/bin/xbps-remove", vec!["-R", "-n", "--", "test-thing"])
     );
@@ -118,7 +124,11 @@ fn only_an_install_changes_with_a_missing_index_and_then_fetches_it_in_memory() 
         DryRun::Install("libc++").command(true).unwrap(),
         ("/usr/bin/xbps-install", vec!["-M", "-n", "--", "libc++"])
     );
-    for dry_run in [DryRun::Remove("test-thing"), DryRun::Updates] {
+    for dry_run in [
+        DryRun::Remove("test-thing"),
+        DryRun::Updates,
+        DryRun::UpdatesInRoot("/var/tmp/root"),
+    ] {
         assert_eq!(dry_run.command(true), dry_run.command(false));
         assert!(!dry_run.reads_indexes_from_disk());
     }
@@ -186,5 +196,69 @@ fn a_dry_runs_rows_are_summed_and_each_unreadable_row_is_refused_in_its_own_word
         let refused = summarize_dry_run(row, &sizes).unwrap_err();
         assert_eq!(refused.kind, ErrorKind::CorruptState, "{row:?}");
         assert_eq!(refused.message, message, "{row:?}");
+    }
+}
+
+#[test]
+fn only_an_update_of_xbps_itself_holds_the_others_back() {
+    for (rows, held_back) in [
+        ("", false),
+        (
+            "libxbps-2_1 update noarch repo 1 1\nxbps-triggers-2_1 update noarch repo 1 1",
+            false,
+        ),
+        ("xbps-2_1 hold noarch repo 1 1\ntool-2_1 update noarch repo 1 1", false),
+        (
+            "libxbps-2_1 update noarch repo 1 1\nxbps-2_1 update noarch repo 1 1",
+            true,
+        ),
+        (
+            "[*] Updating repository `https://example.org/x86_64-repodata' ...\nxbps-2_1 update noarch repo 1 1",
+            true,
+        ),
+    ] {
+        assert_eq!(holds_updates_back(rows), held_back, "{rows:?}");
+    }
+}
+
+#[test]
+fn an_unreadable_row_of_either_dry_run_is_still_refused() {
+    let row = "tool-2_1 install noarch repo 1 1";
+    for (first, rest) in [("malformed", row), (row, "malformed")] {
+        let refused = summarize_dry_run(&join_update_dry_runs(first, rest), &InstalledSizes::new()).unwrap_err();
+        assert_eq!(refused.message, "Unexpected XBPS transaction row: malformed");
+    }
+}
+
+fn dry_run_rows() -> impl Strategy<Value = BTreeMap<String, &'static str>> {
+    prop::collection::btree_map(
+        "[a-e]",
+        prop::sample::select(vec!["install", "update", "remove", "hold"]),
+        0..5,
+    )
+}
+
+fn written(rows: &BTreeMap<String, &str>, size: u32) -> String {
+    rows.iter()
+        .map(|(name, action)| format!("{name}-1_1 {action} noarch repo {size} 1\n"))
+        .collect()
+}
+
+proptest! {
+    #[test]
+    fn a_joined_update_has_each_package_of_either_dry_run_once(first in dry_run_rows(), rest in dry_run_rows()) {
+        let joined = join_update_dry_runs(&written(&first, 1), &written(&rest, 2));
+        let mut seen = BTreeMap::new();
+        for row in joined.lines() {
+            let (name, action) = row_package_and_action(row).unwrap();
+            prop_assert_eq!(seen.insert(name.to_owned(), action), None, "{} twice", name);
+        }
+        let mut expected = rest.clone();
+        for (name, action) in &first {
+            if rest.get(name) != Some(&"remove") {
+                expected.insert(name.clone(), action);
+            }
+        }
+        prop_assert_eq!(seen, expected);
     }
 }
