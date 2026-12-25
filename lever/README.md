@@ -4121,10 +4121,11 @@ counts like a child at work, in both limits. A child made independent no longer 
 delegates count under it. Lever counts when it saves the work, so of two requests for the last
 place only the first gets it, and the other is refused with the numbers. Lowering
 a limit stops nothing. New work waits for the count to fall below it. Follow-ups
-and recovery need a place too, whatever the level. A result that comes back needs
-none. It wakes the child that waits for it even when other work has taken every place,
-so a count can pass its limit until that turn ends. Until then new work and messages
-to idle children are refused.
+and resumed work need a place too, whatever the level. Returning a held group starts
+nothing, so it needs none and frees the places of its tasks that wait. A result that
+comes back needs none either. It wakes the child that waits for it even when other
+work has taken every place, so a count can pass its limit until that turn ends. Until
+then new work and messages to idle children are refused.
 
 - **Access.** A delegate never has more than any thread above it. If one of them
   gets less, Lever stops the work below that no longer fits and lowers what is

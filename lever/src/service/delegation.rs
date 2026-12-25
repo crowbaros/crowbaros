@@ -112,7 +112,8 @@ fn failure_guidance<'a>(mut tasks: impl Iterator<Item = &'a TaskSummary>) -> &'s
       If you chose it yourself, another available target can take the work within the same access, privacy and cost limits."
 }
 
-const PARENTS_CHANGED: &str = "A thread above this one was archived, stopped or moved to another folder.";
+const PARENTS_CHANGED: &str =
+    "A thread above this one was archived, stopped or moved to another folder, or its mode is one Lever doesn’t know.";
 
 const ANSWERS_THE_ASSIGNMENT: &str =
     " Your answer now goes to the parent that gave you this task, so make it cover the whole task.";
@@ -167,6 +168,9 @@ fn need(count: usize) -> String {
 }
 
 fn no_place(limits: BranchLimits, taken: PlacesTaken, count: usize) -> Option<String> {
+    if count == 0 {
+        return None;
+    }
     let free = MAX_ACTIVE_DELEGATES.saturating_sub(taken.parent);
     match limits.places(taken) {
         Ok(places) if count <= places => None,

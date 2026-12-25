@@ -12,7 +12,7 @@ fn card_in(events: &[crowbar_lever::service::Broadcast]) -> Option<Value> {
 }
 
 impl Working {
-    fn sends(&mut self, thread: &str) -> Value {
+    pub(super) fn sends(&mut self, thread: &str) -> Value {
         person(&mut self.pair, &json!({"op":"send","thread":thread,"text":"Go on"}))
     }
 

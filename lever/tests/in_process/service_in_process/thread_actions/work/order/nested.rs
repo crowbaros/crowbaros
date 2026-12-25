@@ -1,10 +1,14 @@
-use super::super::asking::{FULL, asks, assign, by_person, parent_on, receipt};
+use super::super::asking::{FULL, READS, asks, assign, by_person, parent_on, receipt};
 use super::super::branches::{changes, task_rows};
+use super::super::groups::open_on;
 use super::super::*;
 use super::{request, step};
 
 const FREE: &str = "opencode/sample-free";
 const TO_THE_PARENT: &str = "Your answer now goes to the parent that gave you this task";
+const MODE_UNKNOWN: &str = "or its mode is one Lever doesn’t know.";
+const NOTHING_SENT: &str =
+    "The parent, its access or the folder changed before the work could start. Nothing was sent.";
 const ENDS_WHAT_WAITS: &str = "Once you have read the interrupted work, tasks that wait for it end without starting.";
 
 fn part(assignment: &Value, name: &str, after: &[u32]) -> Value {
@@ -54,12 +58,21 @@ impl Working {
         person(&mut self.pair, &json!({"op":"stop","thread":thread}))
     }
 
-    fn sends_again(&mut self, giver: &str, child: &str) {
+    fn asks_again(&mut self, giver: &str, child: &str) -> Value {
         let row = self.row_of(giver, child);
         let again = json!({"op":"recover-tasks","thread":giver,"group":row["group"],
             "revision":row["recovery"]["revision"],"action":{"kind":"send-again","task":row["id"]}});
-        let reply = person(&mut self.pair, &again);
-        assert_eq!(reply["reply"], "ok", "{row} {reply}");
+        person(&mut self.pair, &again)
+    }
+
+    fn sends_again(&mut self, giver: &str, child: &str) {
+        let reply = self.asks_again(giver, child);
+        assert_eq!(reply["reply"], "ok", "{reply}");
+    }
+
+    fn mode_becomes(&self, thread: &str, mode: &str) {
+        let set = "UPDATE threads SET mode=?2 WHERE id=?1";
+        self.pair.db.execute(set, [thread, mode]).unwrap();
     }
 }
 
@@ -375,4 +388,145 @@ fn an_order_starts_though_its_giver_ended_its_turn_while_a_helper_of_its_own_wor
     working.finishes(&first, 1);
     let (_, brief) = working.opens_child(&given[1], MODEL);
     assert!(brief.contains(&format!("Answer 1 of {first}.")), "{brief}");
+}
+
+#[test]
+fn a_held_order_closes_and_frees_its_places_though_every_place_is_taken() {
+    for full in ["parent", "branch"] {
+        let mut working = parent_on(HarnessKind::OpenCode, FULL);
+        let top = working.parent.clone();
+        let parts = [reads("Find", &[]), reads("Judge", &[1]), reads("Sum up", &[2])];
+        let given = working.gives_in_order(&top, "group", &parts);
+        let (first, _) = working.opens_child(&given[0], FREE);
+        working.breaks_off(&first, 1);
+        let taken = if full == "parent" {
+            working.child_of(&top, "beside", &assign("fake"));
+            3
+        } else {
+            working.limits(3, 2);
+            2
+        };
+        working.finishes(&top, 1);
+        assert_eq!(working.branch(&top), (taken, taken), "{full}");
+        let reply = working.brings_up(&top, &first);
+        assert_eq!(reply["reply"], "ok", "{full} {reply}");
+        assert_eq!(working.branch(&top), (taken - 2, taken - 2), "{full}");
+        let report = working.prompt_in(&top, 2).unwrap();
+        assert!(given.iter().all(|task| report.contains(task)), "{full} {report}");
+        assert!(given[1..].iter().all(|task| working.child_in(task).is_empty()));
+    }
+}
+
+fn reads(name: &str, after: &[u32]) -> Value {
+    part(&asks("opencode", "files-only"), name, after)
+}
+
+fn reader_at(level: usize) -> (Working, String, String) {
+    let mut working = parent_on(HarnessKind::OpenCode, FULL);
+    working.limits(4, 16);
+    let top = working.parent.clone();
+    let mut reader = top.clone();
+    for _ in 0..level {
+        reader = working.child_of(&reader, "read", &reads("Read", &[])).0;
+    }
+    (working, top, reader)
+}
+
+#[test]
+fn a_reader_below_a_mode_lever_does_not_know_is_sent_nothing_until_it_is_known() {
+    for (level, says) in [(1, "Check its mode in the parent thread"), (2, MODE_UNKNOWN)] {
+        let (mut working, top, reader) = reader_at(level);
+        working.finishes(&reader, 1);
+        working.mode_becomes(&top, "mystery");
+        assert_eq!(working.sends(&reader)["reply"], "sent");
+        open_on(&mut working, &reader, &reader, READS, FREE);
+        assert!(working.prompt_in(&reader, 2).is_none(), "{level}");
+        let error = working.text("SELECT error FROM turns WHERE thread_id=?1 AND turn_number=2", &reader);
+        assert!(error.contains(says), "{level} {error}");
+        working.mode_becomes(&top, FULL);
+        assert_eq!(working.sends(&reader)["reply"], "sent");
+        working.opens(&reader, 3, FREE);
+    }
+}
+
+#[test]
+fn a_reader_below_a_mode_lever_does_not_know_gives_no_work_until_it_is_known() {
+    for level in [1, 2] {
+        let (mut working, top, reader) = reader_at(level);
+        working.mode_becomes(&top, "mystery");
+        refused(&working.passes_on(&reader, "late", &reads("Late", &[])), NOTHING_SENT);
+        let listed = working.calls_tool(&reader, "delegate_targets", json!({"instance":"opencode"}));
+        assert!(
+            listed["text"]
+                .as_str()
+                .unwrap()
+                .contains("can’t confirm this thread’s access"),
+            "{level} {listed}"
+        );
+        working.mode_becomes(&top, FULL);
+        working.child_of(&reader, "again", &reads("Late", &[]));
+    }
+}
+
+#[test]
+fn work_due_below_a_mode_lever_does_not_know_ends_unsent_and_can_be_given_again() {
+    let order = [reads("Find", &[]), reads("Judge", &[1])];
+    for level in [1, 2] {
+        let (mut working, top, reader) = reader_at(level);
+        let given = working.gives_in_order(&reader, "each", &order);
+        let (first, _) = working.opens_child(&given[0], FREE);
+        working.mode_becomes(&top, "mystery");
+        working.finishes(&first, 1);
+        let state = "SELECT state||' '||COALESCE(error,'') FROM tasks WHERE id=?1";
+        working.rows_until(|working| !working.text(state, &given[1]).starts_with("starting"));
+        let ended = working.text(state, &given[1]);
+        assert_eq!(ended, format!("failed {NOTHING_SENT}"), "{level}");
+        assert_eq!(working.child_in(&given[1]), "", "{level}");
+        working.mode_becomes(&top, FULL);
+        let mut again = request("each", &order);
+        again["key"] = json!("again");
+        let given = receipt(&working.calls_tool(&reader, "delegate", again));
+        let [first, last] = [0, 1].map(|n| given["tasks"][n]["task"].as_str().unwrap().to_owned());
+        let (first, _) = working.opens_child(&first, FREE);
+        working.finishes(&first, 1);
+        working.opens_child(&last, FREE);
+    }
+}
+
+#[test]
+fn work_that_broke_off_below_a_mode_lever_does_not_know_resumes_once_it_is_known() {
+    for level in [1, 2] {
+        let (mut working, top, reader) = reader_at(level);
+        let (broken, _) = working.child_of(&reader, "broken", &reads("Find", &[]));
+        working.breaks_off(&broken, 1);
+        working.mode_becomes(&top, "mystery");
+        let reply = working.asks_again(&reader, &broken);
+        let refusal = reply["message"].as_str().unwrap_or_default();
+        assert!(refusal.contains(MODE_UNKNOWN), "{level} {reply}");
+        assert_eq!(working.task_of(&broken), "interrupted", "{level}");
+        working.mode_becomes(&top, FULL);
+        working.sends_again(&reader, &broken);
+        working.opens(&broken, 2, FREE);
+    }
+}
+
+#[test]
+fn a_parent_that_waits_to_move_still_has_the_access_of_its_session_for_a_reader_below() {
+    for (session, sent) in [(FULL, true), ("mystery", false)] {
+        let (mut working, top, reader) = reader_at(2);
+        working.finishes(&top, 1);
+        working.finishes(&reader, 1);
+        let choose = json!({"op":"set-model","thread":top,"instance":"codex","model":"gpt"});
+        let reply = person(&mut working.pair, &choose);
+        assert_eq!(reply["reply"], "model-set", "{reply}");
+        assert_eq!(
+            working.text("SELECT mode FROM threads WHERE id=?1", &top),
+            "choose-access"
+        );
+        let before = "UPDATE threads SET pre_move_mode=?2 WHERE id=?1";
+        working.pair.db.execute(before, [top.as_str(), session]).unwrap();
+        assert_eq!(working.sends(&reader)["reply"], "sent");
+        open_on(&mut working, &reader, &reader, READS, FREE);
+        assert_eq!(working.prompt_in(&reader, 2).is_some(), sent, "{session}");
+    }
 }

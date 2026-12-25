@@ -523,13 +523,19 @@ impl Service {
         if above.is_empty() {
             return Ok(true);
         }
-        let folder = |thread: &str| Ok::<_, String>(record.meta(thread)?.map(|meta| meta.cwd));
-        let Some(cwd) = folder(thread)? else { return Ok(false) };
+        let Some(own) = record.meta(thread)? else {
+            return Ok(false);
+        };
         for parent in above {
+            let Some(meta) = record.meta(&parent)? else {
+                return Ok(false);
+            };
+            let source = meta.pending_move.as_ref().and_then(|source| source.mode.as_ref());
             if record.archived(&parent)?
                 || record.being_deleted(&parent)
                 || record.stop_pending(Some(&parent))
-                || folder(&parent)?.as_ref() != Some(&cwd)
+                || meta.cwd != own.cwd
+                || !known(source.unwrap_or(&meta.mode))
             {
                 return Ok(false);
             }

@@ -312,6 +312,12 @@ impl Tree {
             .unwrap()
     }
 
+    fn threads(&self) -> Vec<String> {
+        let children = self.rows().into_values().filter(Row::began).map(|row| row.child);
+        let threads: BTreeSet<_> = std::iter::once("top".to_owned()).chain(children).collect();
+        threads.into_iter().collect()
+    }
+
     fn independent(&self) -> BTreeSet<String> {
         self.names("SELECT child_thread FROM promotions")
     }
@@ -1354,6 +1360,206 @@ fn check_tree(tree: &Tree) {
     }
 }
 
+fn perform(
+    tree: &mut Tree,
+    act: Act,
+    thread: &str,
+    at: prop::sample::Index,
+    next: &mut usize,
+    undecided: &mut BTreeSet<String>,
+) {
+    let tasks: Vec<_> = tree.rows().into_keys().collect();
+    let task = (!tasks.is_empty()).then(|| at.get(&tasks).clone());
+    match act {
+        Act::Start => {
+            let due = tree.store.due_tasks().unwrap().len();
+            assert_eq!(tree.start().len(), due);
+        }
+        Act::Give(orders, limited) => {
+            let mode = tree.store.thread_meta(thread).unwrap().unwrap().mode;
+            tree.limited = limited || mode.starts_with("read-only");
+            check_give(tree, thread, orders, next);
+            tree.keep_sessions();
+        }
+        Act::Recover => {
+            if let Some(group) = check_recovery(tree, at) {
+                undecided.remove(&group);
+            }
+        }
+        Act::End if tree.works(thread) => tree.end_turn(thread, &TurnState::Done),
+        Act::Fail if tree.works(thread) => tree.end_turn(thread, &TurnState::Failed),
+        Act::Crash if tree.works(thread) => tree.end_turn(thread, &TurnState::Interrupted),
+        Act::FollowUp if !tree.works(thread) => {
+            tree.follow_up(thread);
+        }
+        Act::Stop => {
+            let children = tree.store.attached_children(thread, None).unwrap();
+            tree.store.stop_tasks(Some(thread), None, None).unwrap();
+            let rows = tree.rows();
+            for row in rows.values().filter(|row| row.open()) {
+                if row.child == thread || children.contains(&row.child) {
+                    assert!(row.stopped.is_some(), "{row:?}");
+                }
+            }
+        }
+        Act::StopTurn => check_stop_of_turn(tree, thread, at),
+        Act::Cancel => {
+            if let Some(task) = &task {
+                check_stop(tree, task, None);
+            }
+        }
+        Act::StopGroup(by_person) => {
+            if let Some(task) = &task {
+                check_stop(tree, task, Some(by_person));
+            }
+        }
+        Act::Promote => {
+            if let Some(task) = task.as_ref().filter(|task| tree.rows()[*task].began()) {
+                let child = tree.child(task).thread;
+                tree.store.promote(&child, task).unwrap();
+            }
+        }
+        Act::Limit(levels, active) => tree.limits.set(BranchLimits {
+            levels,
+            active: active.into(),
+        }),
+        Act::Restart => {
+            tree.reopen();
+            *undecided = tree.rows().into_values().map(|row| row.group).collect();
+        }
+        Act::Deliver => {
+            tree.deliver(thread);
+        }
+        Act::End | Act::Fail | Act::Crash | Act::FollowUp => {}
+    }
+    tree.settle();
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Step {
+    Act(Act),
+    Read,
+    Close,
+}
+
+fn steps() -> impl Strategy<Value = (Step, prop::sample::Index)> {
+    let act = prop_oneof![
+        6 => (prop::sample::select(ORDERS), any::<bool>()).prop_map(|(orders, limited)| Act::Give(orders, limited)),
+        3 => Just(Act::Start),
+        4 => Just(Act::End),
+        4 => Just(Act::Crash),
+        1 => Just(Act::FollowUp),
+        4 => Just(Act::Deliver),
+        4 => Just(Act::Recover),
+        1 => Just(Act::Restart),
+        1 => Just(Act::Promote),
+        1 => Just(Act::StopGroup(true)),
+    ];
+    let step = prop_oneof![29 => act.prop_map(Step::Act), 8 => Just(Step::Read), 1 => Just(Step::Close)];
+    (step, any::<prop::sample::Index>())
+}
+
+fn read_a_result(tree: &Tree, at: prop::sample::Index) {
+    let rows = tree.rows();
+    let ended = || rows.iter().filter(|(_, row)| !row.open() && tree.works(&row.parent));
+    let mut readable: Vec<_> = ended().filter(|(_, row)| row.state == "interrupted").collect();
+    if readable.is_empty() {
+        readable = ended().collect();
+    }
+    if !readable.is_empty() {
+        let (task, row) = at.get(&readable);
+        let turn = tree.last_turn(&row.parent);
+        tree.store.result_read(&row.parent, task, turn, true, 30).unwrap();
+    }
+}
+
+fn close_group(tree: &Tree, row: &Row) -> bool {
+    let tasks = tree.store.group_tasks(&row.parent, &row.group).unwrap();
+    let request = (RecoveryAction::ReturnResults {}).request(&row.parent, &tasks);
+    let Some(request) = request.filter(|_| !tree.works(&row.parent)) else {
+        return false;
+    };
+    let Some(plan) = tree.store.recovery_plan(&request, &folder()).unwrap() else {
+        return false;
+    };
+    let limits = tree.limits.get();
+    tree.store
+        .recover_assignments(&request, &folder(), &plan, limits, 31)
+        .unwrap();
+    true
+}
+
+fn check_nothing_is_lost(tree: &Tree) {
+    let lost = tree.names(
+        "SELECT m.id FROM tasks t JOIN task_groups g ON g.within_task=t.id JOIN tasks m ON m.group_id=g.id
+         WHERE t.state IN ('done','failed') AND g.delivery IN ('collecting','ready','held') AND m.state<>'refused'
+           AND m.read_turn IS NULL AND m.return_turn IS NULL AND NOT m.decided",
+    );
+    assert!(lost.is_empty(), "an answer left without {lost:?}\n{:#?}", tree.rows());
+}
+
+fn run_until_quiet(tree: &Tree) {
+    for _ in 0..400 {
+        let mut moved = !tree.start().is_empty();
+        for thread in tree.threads() {
+            if tree.works(&thread) {
+                tree.end_turn(&thread, &TurnState::Done);
+                moved = true;
+            }
+        }
+        tree.settle();
+        for thread in tree.threads() {
+            moved |= tree.deliver(&thread).is_some();
+        }
+        if !moved {
+            return;
+        }
+    }
+    panic!("work never comes to rest\n{:#?}", tree.rows());
+}
+
+fn check_every_wait_is_shown(tree: &Tree) {
+    let rows = tree.rows();
+    let independent = tree.independent();
+    let on_hold = tree.store.answers_on_hold().unwrap();
+    let undecided = tree.store.tasks_ready_under_broken_off_work().unwrap();
+    let undecided: BTreeSet<_> = undecided.into_iter().map(|one| one.task.id).collect();
+    for (id, row) in rows.iter().filter(|(_, row)| row.open() && row.began()) {
+        let below = given_under(&rows, &independent, id);
+        let needs_the_person = on_hold.contains(&row.child)
+            || below
+                .iter()
+                .any(|task| on_hold.contains(&rows[task].child) || undecided.contains(task));
+        let on_its_own = rows
+            .values()
+            .any(|given| given.within.as_ref() == Some(id) && given.open() && independent.contains(&given.child));
+        assert!(needs_the_person || on_its_own, "{id} waits in silence\n{rows:#?}");
+        if on_hold.contains(&row.child) || !on_its_own {
+            assert!(tree.summary(id).waiting, "{id} does not say that it waits\n{rows:#?}");
+        }
+    }
+}
+
+fn check_decisions_end_every_wait(tree: &Tree) {
+    let held = |tree: &Tree| {
+        let rows = tree.rows().into_values();
+        rows.filter(|row| row.delivery == "held").collect::<Vec<_>>()
+    };
+    while held(tree).iter().any(|row| close_group(tree, row)) {
+        run_until_quiet(tree);
+    }
+    let rows = tree.rows();
+    for (id, row) in &rows {
+        assert!(!row.open(), "{id} never ends\n{rows:#?}");
+        let silent = row.delivery == "suppressed" || row.state == "refused";
+        let left = row.state == "interrupted" && row.delivery == "held";
+        assert!(
+            silent || left || tree.arrival(id) == "arrived",
+            "{id} never arrives\n{rows:#?}"
+        );
+    }
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(96))]
 
@@ -1365,55 +1571,9 @@ proptest! {
         let mut next = 0;
         let mut undecided = BTreeSet::new();
         for (act, at) in acts {
-            let threads: Vec<String> = std::iter::once("top".to_owned())
-                .chain(tree.rows().into_values().filter(Row::began).map(|row| row.child))
-                .collect::<BTreeSet<_>>().into_iter().collect();
-            let thread = at.get(&threads).clone();
-            let tasks: Vec<_> = tree.rows().into_keys().collect();
-            let task = (!tasks.is_empty()).then(|| at.get(&tasks).clone());
+            let thread = at.get(&tree.threads()).clone();
             let before = tree.rows();
-            match act {
-                Act::Start => {
-                    let due = tree.store.due_tasks().unwrap().len();
-                    prop_assert_eq!(tree.start().len(), due);
-                }
-                Act::Give(orders, limited) => {
-                    let mode = tree.store.thread_meta(&thread).unwrap().unwrap().mode;
-                    tree.limited = limited || mode.starts_with("read-only");
-                    check_give(&tree, &thread, orders, &mut next);
-                    tree.keep_sessions();
-                }
-                Act::Recover => if let Some(group) = check_recovery(&tree, at) { undecided.remove(&group); },
-                Act::End if tree.works(&thread) => tree.end_turn(&thread, &TurnState::Done),
-                Act::Fail if tree.works(&thread) => tree.end_turn(&thread, &TurnState::Failed),
-                Act::Crash if tree.works(&thread) => tree.end_turn(&thread, &TurnState::Interrupted),
-                Act::FollowUp if !tree.works(&thread) => { tree.follow_up(&thread); }
-                Act::Stop => {
-                    let children = tree.store.attached_children(&thread, None).unwrap();
-                    tree.store.stop_tasks(Some(&thread), None, None).unwrap();
-                    let rows = tree.rows();
-                    for row in rows.values().filter(|row| row.open()) {
-                        if row.child == thread || children.contains(&row.child) {
-                            assert!(row.stopped.is_some(), "{row:?}");
-                        }
-                    }
-                }
-                Act::StopTurn => check_stop_of_turn(&tree, &thread, at),
-                Act::Cancel => if let Some(task) = &task { check_stop(&tree, task, None); },
-                Act::StopGroup(by_person) => if let Some(task) = &task { check_stop(&tree, task, Some(by_person)); },
-                Act::Promote => if let Some(task) = task.as_ref().filter(|task| tree.rows()[*task].began()) {
-                    let child = tree.child(task).thread;
-                    tree.store.promote(&child, task).unwrap();
-                },
-                Act::Limit(levels, active) => tree.limits.set(BranchLimits { levels, active: active.into() }),
-                Act::Restart => {
-                    tree.reopen();
-                    undecided = tree.rows().into_values().map(|row| row.group).collect();
-                }
-                Act::Deliver => { tree.deliver(&thread); }
-                Act::End | Act::Fail | Act::Crash | Act::FollowUp => {}
-            }
-            tree.settle();
+            perform(&mut tree, act, &thread, at, &mut next, &mut undecided);
             let after = tree.rows();
             let broke_off = |id: &String| !after[id].open() && before.get(id).is_none_or(Row::open)
                 && matches!(after[id].state.as_str(), "interrupted" | "stopped");
@@ -1421,6 +1581,51 @@ proptest! {
             check_tree(&tree);
             check_waiting(&tree, &undecided);
         }
+        tree.close();
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(24))]
+
+    #[test]
+    fn a_read_of_interrupted_work_loses_no_result_and_leaves_no_wait_the_person_cannot_see_and_end(
+        orders in prop::sample::select(ORDERS),
+        limited in any::<bool>(),
+        together in any::<bool>(),
+        steps in prop::collection::vec(steps(), 1..24),
+    ) {
+        let mut tree = Tree::new("branch-reads");
+        tree.limits.set(BranchLimits { levels: 4, active: 12 });
+        tree.limited = limited;
+        tree.give("top", &["middle"]);
+        tree.limited = true;
+        let report = if together { TaskReport::Group } else { TaskReport::Each };
+        tree.try_give_in_order("middle", &["first", "second", "third"][..orders.len()], orders, &report).unwrap();
+        tree.keep_sessions();
+        tree.end("first", &TurnState::Interrupted);
+        let mut next = 0;
+        let mut undecided = BTreeSet::new();
+        for (step, at) in steps {
+            let threads = tree.threads();
+            let busy: Vec<_> = threads.iter().filter(|thread| *thread != "top" && tree.works(thread)).cloned().collect();
+            match step {
+                Step::Act(act @ (Act::Give(..) | Act::End | Act::Crash)) => if !busy.is_empty() {
+                    perform(&mut tree, act, at.get(&busy), at, &mut next, &mut undecided);
+                },
+                Step::Act(act) => perform(&mut tree, act, at.get(&threads), at, &mut next, &mut undecided),
+                Step::Read => read_a_result(&tree, at),
+                Step::Close => {
+                    let rows: Vec<_> = tree.rows().into_values().collect();
+                    close_group(&tree, at.get(&rows));
+                }
+            }
+            tree.settle();
+            check_nothing_is_lost(&tree);
+        }
+        run_until_quiet(&tree);
+        check_every_wait_is_shown(&tree);
+        check_decisions_end_every_wait(&tree);
         tree.close();
     }
 }
