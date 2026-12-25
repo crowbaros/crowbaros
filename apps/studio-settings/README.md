@@ -176,9 +176,11 @@ straight to a section with **Ctrl+Shift+I** (style), **Ctrl+Shift+T** (text),
 **Ctrl+Shift+O** (icons) or **Ctrl+Shift+P** (cursor).
 
 A piece of the desktop stays in view beside the choices and shows each one
-at its real size: the bar, two windows, the dock and the pointer. In a
-narrow window it is a strip above them. The desktop itself follows each
-choice as you make it, and [Undo](#undo) takes it back.
+at its real size: the bar, two windows, the dock and the pointer. Behind them
+is the middle of your wallpaper, or of its solid color or gradient, with
+[**Fit**, **Dim** and **Tint to theme**](#fit-dim-tint-and-keep) as you set
+them. In a narrow window it is a strip above the choices. The desktop itself
+follows each choice as you make it, and [Undo](#undo) takes it back.
 
 ![The sample of the desktop beside the choices](docs/assets/style-and-text.webp)
 
@@ -822,8 +824,8 @@ through [`crowbar-actions`](../../libs/crowbar-actions/README.md)
 `default-apps get`/`set` + `DefaultAppsWatcher`), so changes made from
 `crowbar` or the Agent appear in an open Studio Settings window without
 polling or restart. `src/pages/wallpapers.rs` holds the Appearance page and changes the desktop
-through its queue in `src/pages/appearance/state/`, so both pages show one
-desktop, one Undo and one set of small pictures. `src/fulcrum.rs`
+through its queue in `src/pages/appearance/state/`, so Themes, Style & Text and
+Wallpapers show one desktop, one Undo and one set of small pictures. `src/fulcrum.rs`
 provides the `FulcrumControl` port for the Displays page, which calls the
 functions the [`displays` actions](../../libs/crowbar-actions/README.md#displays)
 share, `src/displays.rs` holds the page's layout
@@ -877,8 +879,10 @@ these rules:
   theme changes** is given up and the window says so, also when a theme was
   chosen with it. A theme alone, **Fit**, **Dim**, **Tint to theme** and the
   settings in **Style & Text** merge with that change.
-- One Undo takes back one change. If it is refused, a second one behind it is
-  dropped too.
+- One Undo takes back one change, whichever of Themes, Style & Text and
+  Wallpapers made it. If it is refused, a second one behind it is dropped too.
+- A step of **Dim** waits until it settles. The next choice, leaving the page
+  and closing the window save it first, and Undo drops it.
 - A refused choice goes back and later choices still count. The reason stays
   until the next choice.
 - Installing, adding or removing a font or an icon pack is no such choice. It
@@ -887,6 +891,10 @@ these rules:
 - Closing the window waits for every choice, and for images that are still
   copied or moved to the Trash. A refusal keeps it open, and a reason that was
   never on show brings the page forward first.
+
+When the control with the keyboard goes away, `Settings::restore_focus` asks
+the page on show for the nearest one that is left. If that one is not drawn
+either, it asks again after the next frame.
 
 Every notification makes Settings read the store again in the background, after
 a write in progress has finished. That way a delayed notification or a store

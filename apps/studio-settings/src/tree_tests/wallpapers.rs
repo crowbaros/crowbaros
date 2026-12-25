@@ -1367,3 +1367,132 @@ async fn generate_wallpaper_on_appearance_puts_the_keyboard_in_the_prompt(cx: &m
     offered(&view, cx).await;
     focused(cx, Role::TextInput, PROMPT);
 }
+
+#[gpui::test]
+fn undo_takes_back_the_last_change_of_whichever_of_the_three_places_made_it(cx: &mut TestAppContext) {
+    use crowbar_theme::style::Density;
+    let (account, view, cx) = Account::open(cx, |_, paths| {
+        add_harbor(paths);
+    });
+    let dim = |cx: &mut VisualTestContext| {
+        let tree = assert_window_tree(cx);
+        tree.find(Role::Slider, "Dim").unwrap().value.clone().unwrap()
+    };
+    picks(cx, "Harbor East");
+    let harbor = account.shows();
+    click_control(cx, Role::RadioButton, "Fill");
+    keypress(cx, "tab");
+    focused(cx, Role::Slider, "Dim");
+    keypress(cx, "right");
+    assert_eq!(account.shows(), harbor, "the step of Dim still waits");
+
+    go(cx, &view, PageId::Appearance);
+    let dimmed = account.shows();
+    assert_eq!(dimmed.wallpaper_adjustments.dim.percent(), 5, "leaving saves it");
+    keypress(cx, "ctrl-shift-i");
+    click_control(cx, Role::RadioButton, "Density: Compact");
+    let compact = account.shows();
+    assert_eq!(compact.revision, dimmed.revision + 1);
+    assert_eq!(compact.visuals.density, Density::Compact);
+    assert_eq!(compact.wallpaper_adjustments, dimmed.wallpaper_adjustments);
+
+    go(cx, &view, PageId::Wallpapers);
+    click_control(cx, Role::Button, "Undo the last change");
+    let back = account.shows();
+    assert_eq!(back.visuals.density, dimmed.visuals.density);
+    assert_eq!(
+        (back.wallpaper_choice, dim(cx).as_str()),
+        (harbor.wallpaper_choice, "5%")
+    );
+    click_control(cx, Role::Switch, "Tint to theme");
+
+    go(cx, &view, PageId::Appearance);
+    keypress(cx, "ctrl-shift-t");
+    keypress(cx, "ctrl-z");
+    let untinted = account.shows();
+    assert!(!untinted.wallpaper_adjustments.tint);
+    assert_eq!(untinted.wallpaper_adjustments.dim.percent(), 5);
+
+    click_control(cx, Role::Tab, "Themes");
+    super::tests::search_theme(cx, "nord");
+    assert_eq!(account.shows().theme_id, "nord");
+    go(cx, &view, PageId::Wallpapers);
+    keypress(cx, "ctrl-z");
+    assert_eq!(account.shows().theme_id, "nullkeel-dark");
+    assert_eq!(card(cx, "Harbor East"), Some(Toggled::True));
+}
+
+#[gpui::test]
+fn the_sample_beside_style_and_text_shows_the_wallpaper_as_the_desktop_does(cx: &mut TestAppContext) {
+    let (account, view, cx) = Account::open_drawn(cx, true, |_, _| ());
+    let dimmed = |fill: &gpui::Background| fill.as_solid().is_some_and(|fill| (fill.a - 0.4).abs() < 0.01);
+    let style = |cx: &mut VisualTestContext| {
+        go(cx, &view, PageId::Appearance);
+        keypress(cx, "ctrl-shift-i");
+    };
+    let layers = |cx: &mut VisualTestContext| {
+        let sample = cx.debug_bounds("Desktop sample").unwrap();
+        cx.update(|window, _| {
+            let whole = sample.size.scale(window.scale_factor());
+            let quads = window.painted_quads();
+            quads
+                .iter()
+                .filter(|quad| quad.bounds.size == whole)
+                .map(|quad| quad.background)
+                .collect::<Vec<_>>()
+        })
+    };
+    style(cx);
+    assert!(!layers(cx).iter().any(&dimmed), "nothing is dimmed yet");
+    go(cx, &view, PageId::Wallpapers);
+    picks(cx, "Gradient");
+    style(cx);
+    let gradients = |fills: &[gpui::Background]| fills.iter().filter(|fill| fill.as_solid().is_none()).count();
+    assert!(gradients(&layers(cx)) > 0);
+    assert!(cx.debug_bounds("Piece of the wallpaper").is_none());
+
+    go(cx, &view, PageId::Wallpapers);
+    drop_files(cx, vec![account.picture("Sea.png", [9, 80, 120])]);
+    picks(cx, "Sea");
+    click_control(cx, Role::RadioButton, "Center");
+    keypress(cx, "tab");
+    for _ in 0..8 {
+        keypress(cx, "right");
+    }
+    style(cx);
+    let until = Instant::now() + Duration::from_secs(20);
+    while cx.debug_bounds("Piece of the wallpaper").is_none() {
+        assert!(Instant::now() < until, "the picture never came");
+        thread::sleep(Duration::from_millis(5));
+        cx.run_until_parked();
+    }
+    let shown = layers(cx);
+    assert_eq!(gradients(&shown), 0);
+    assert!(shown.iter().any(dimmed));
+}
+
+#[gpui::test]
+fn the_keyboard_goes_to_the_way_back_from_every_place_when_the_record_breaks(cx: &mut TestAppContext) {
+    let (account, view, cx) = Account::open(cx, |_, _| ());
+    let record = account.paths.theme_store().active_path();
+    let places: [(PageId, &str, Role, &str); 3] = [
+        (PageId::Wallpapers, "ctrl-f", Role::TextInput, "Search wallpapers"),
+        (PageId::Appearance, "ctrl-shift-i", Role::RadioButton, "Style: Crowbar"),
+        (PageId::Appearance, "ctrl-f", Role::TextInput, "Search themes"),
+    ];
+    picks(cx, "Solid");
+    let saved = fs::read(&record).unwrap();
+    for (page, key, role, name) in places {
+        go(cx, &view, page);
+        keypress(cx, key);
+        focused(cx, role, name);
+        fs::write(&record, b"broken").unwrap();
+        super::tests::notify(cx, &view);
+        focused(cx, Role::Button, "Reset appearance");
+        fs::write(&record, &saved).unwrap();
+        super::tests::notify(cx, &view);
+        let tree = assert_window_tree(cx);
+        assert!(tree.find(Role::Button, "Reset appearance").is_none());
+        cx.update(|window, cx| assert!(window.focused(cx).is_some()));
+    }
+}
