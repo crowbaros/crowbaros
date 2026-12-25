@@ -20,10 +20,10 @@ use crate::sys::Account;
 use base64::Engine;
 use crowbar_actions::{
     apps::{self as actions_apps, IconFolders, draw_icon},
-    vendor_apps::recipe,
+    vendor_apps::recipe::SHIPPED_RECIPES_DIR,
     watch::LauncherEntriesWatcher,
 };
-use crowbar_fs::{PERSON_CONFIG_DIR, open_regular_nonblock};
+use crowbar_fs::open_regular_nonblock;
 use crowbar_ipc::line::write_json_line;
 use crowbar_protocol::launcher::{
     Done, ICON_EDGE, LauncherEntries, MAX_ENTRIES_REPLY_BYTES, PersonEntry, Reply, WireIcon,
@@ -90,7 +90,7 @@ pub(super) struct Places {
     package_applications: PathBuf,
     /// The folders the icons the entries name are in.
     icons: IconFolders,
-    recipes: recipe::Places,
+    recipes: PathBuf,
     base_apps: PathBuf,
     /// How long one reply waits for icons to be drawn, in all.
     draw_budget: Duration,
@@ -126,7 +126,7 @@ impl Places {
             system_applications: vec!["/usr/local/share/applications".into(), PACKAGE_APPLICATIONS.into()],
             package_applications: PACKAGE_APPLICATIONS.into(),
             icons: IconFolders::for_person(person.dir.clone()),
-            recipes: recipe::Places::new(person.dir.join(PERSON_CONFIG_DIR).join("recipes")),
+            recipes: SHIPPED_RECIPES_DIR.into(),
             base_apps: BASE_APPS.into(),
             draw_budget: DRAW_BUDGET,
             late: &LATE,
@@ -197,6 +197,9 @@ fn entries(places: &Places, path: &str) -> Result<LauncherEntries, serde_json::E
             installed.add_persons(&id, &keys);
         }
         let shown = keys.listed(path, places);
+        if !shown {
+            installed.mask(&id);
+        }
         if shown && listed == MAX_ENTRIES {
             omitted += 1;
             continue;
@@ -208,7 +211,7 @@ fn entries(places: &Places, path: &str) -> Result<LauncherEntries, serde_json::E
         } else {
             PersonEntry::unlisted(id)
         };
-        if !budget.takes(&entry, 1)? {
+        if !budget.takes(length(&entry)?) {
             omitted += 1;
             continue;
         }
@@ -223,13 +226,13 @@ fn entries(places: &Places, path: &str) -> Result<LauncherEntries, serde_json::E
     names.extend(actions);
     let mut offered = Vec::new();
     for (offer, file) in offers(places, &installed) {
-        if budget.takes(&offer, 1)? {
+        if budget.takes(length(&offer)?) {
             offered.push((offer, file));
         }
     }
     let mut can_go = Vec::new();
     for id in removable(places, &installed) {
-        if budget.takes(&id, 1)? {
+        if budget.takes(length(&id)?) {
             can_go.push(id);
         }
     }
@@ -244,17 +247,14 @@ fn entries(places: &Places, path: &str) -> Result<LauncherEntries, serde_json::E
             continue;
         };
         let icon = wire_icon(&rgba);
-        if budget.takes(&icon, name.len() * 6 + 4)? {
+        if budget.takes(icon_length(&name, &icon)) {
             icons.insert(name, icon);
         }
     }
     let mut offers = Vec::new();
-    for (offer, file) in offered {
-        if let Some(rgba) = file.and_then(|file| lookup.file(&file)) {
-            let icon = wire_icon(&rgba);
-            if budget.takes(&icon, offer.icon.len() * 6 + 4)? {
-                icons.insert(offer.icon.clone(), icon);
-            }
+    for (mut offer, file) in offered {
+        if let Some(file) = file {
+            offers::draw(&mut offer, &file, &mut lookup, &mut budget, &mut icons);
         }
         offers.push(offer);
     }
@@ -276,13 +276,22 @@ fn wire_icon(rgba: &[u8]) -> WireIcon {
     }
 }
 
+fn length(value: &impl Serialize) -> Result<usize, serde_json::Error> {
+    Ok(serde_json::to_string(value)?.len() + 1)
+}
+
+fn icon_length(name: &str, icon: &WireIcon) -> usize {
+    const AROUND_THE_PIXELS: usize = r#"{"width":4294967295,"height":4294967295,"rgba":""}"#.len();
+    AROUND_THE_PIXELS + icon.rgba.len() + name.len() * 6 + 4
+}
+
 struct Budget(usize);
 
 impl Budget {
-    fn takes(&mut self, value: &impl Serialize, more: usize) -> Result<bool, serde_json::Error> {
-        let left = self.0.checked_sub(serde_json::to_string(value)?.len() + more);
+    fn takes(&mut self, length: usize) -> bool {
+        let left = self.0.checked_sub(length);
         self.0 = left.unwrap_or(self.0);
-        Ok(left.is_some())
+        left.is_some()
     }
 }
 

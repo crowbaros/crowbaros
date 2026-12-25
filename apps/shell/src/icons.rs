@@ -8,6 +8,7 @@ use crate::{
     catalog::{self, symbol_named},
     launcher_client,
 };
+use crowbar_actions::apps::WEBSITE_ICON;
 use crowbar_protocol::launcher::AppOffer;
 use crowbar_ui::{Icon, UiPalette};
 
@@ -42,7 +43,8 @@ const PLATE: u32 = 0xee_f3f6;
 const ON_A_PLATE: f32 = 0.72;
 
 pub(crate) fn offer_icon(offer: &AppOffer, icons: &Icons, p: UiPalette, color: u32, size: f32) -> AnyElement {
-    let Some((_, image)) = icons.get(&offer.icon) else {
+    let picture = icons.get(&offer.icon).filter(|_| offer.icon != WEBSITE_ICON);
+    let Some((_, image)) = picture else {
         return p.icon(symbol_named(&offer.icon), color, size).into_any_element();
     };
     let on_plate = offer.plate && p.is_dark;

@@ -478,15 +478,15 @@ impl Launcher {
             Some(ItemKind::Project { .. }) => (None, Some("Project unavailable")),
             Some(ItemKind::ProjectAction(_)) => (None, Some("Action unavailable")),
             Some(ItemKind::App(_)) if keeps_app => (None, Some("App removed")),
-            Some(ItemKind::Offer(_)) if self.navigated => (None, Some("App installed")),
+            Some(ItemKind::Offer(_)) => (None, Some("App installed")),
             Some(ItemKind::DesktopAction { .. }) if keeps_app => (None, Some("Action unavailable")),
             _ => (None, self.lost_selection()),
         };
+        let offer = current.and_then(LauncherItem::offered).cloned();
+        let follows = self.navigated || self.menu.is_some() || self.busy || missing.is_some();
         let selected = match &self.selection_change {
             Some(SelectionChange::Lost { id, .. }) => Some(id.clone()),
-            _ => current
-                .filter(|_| self.navigated || self.menu.is_some() || self.busy || missing.is_some())
-                .map(|item| item.id.clone()),
+            _ => current.map(|item| item.id.clone()),
         };
         if let Some(items) = items {
             self.items = items;
@@ -495,9 +495,26 @@ impl Launcher {
             }
         }
         self.rank(cx);
-        let new_index = selected
-            .as_ref()
-            .and_then(|id| self.matches.iter().position(|hit| &self.items[hit.index].id == id));
+        let slips = !follows && self.selected_item().is_some_and(|item| item.offered().is_some());
+        if slips
+            && offered_ask
+            && let Some(index) = self.items.iter().position(|i| matches!(i.kind, ItemKind::Ask { .. }))
+        {
+            let spans = Vec::new();
+            self.matches.insert(0, Hit { index, spans });
+            self.ask_sends = self.ask_fallback() == Some(true);
+        }
+        let selected = selected.filter(|_| follows || slips);
+        let missing = missing.or(slips.then_some("Results changed"));
+        let place_of = |is_it: &dyn Fn(&LauncherItem) -> bool| {
+            let mut items = self.matches.iter().map(|hit| &self.items[hit.index]);
+            items.position(is_it)
+        };
+        let new_index = selected.as_ref().and_then(|id| place_of(&|item| item.id == *id));
+        let new_index = new_index.or_else(|| {
+            let offer = offer.as_ref().filter(|_| !self.navigated)?;
+            place_of(&|item| item.app().is_some_and(|app| app.is_of(offer)))
+        });
         let lost_selection = selected.is_some() && new_index.is_none();
         let hide_ask = (!offered_ask || lost_selection) && self.ask_fallback().is_some();
         if hide_ask {

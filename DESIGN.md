@@ -264,10 +264,27 @@ and begin its second line with **Not installed**. Enter opens the app's page
 in Software and never installs anything. Give the row the app's own icon, on
 a light plate where a dark theme would hide it, and the symbol for a website
 or an app where it has none. Two letters of its name or of its search words
-bring it up, never its description. Leave it out of Home. When a word of its
-name matches, **Ask Agent** does not come before it. If all other matches are
-then weak, such as letters scattered through a long title or a word in a
-description, put the offers above them, so Enter opens the app that was typed.
+bring it up, never its description. Leave it out of Home. When its name has a
+word that starts with what was typed, **Ask Agent** does not come before it.
+
+Enter opens the app that was typed, so put the offers first when nothing there
+is a better match, by what was typed of a name:
+
+- its whole name: first, unless a word of another title starts with what was
+  typed. A search word, a part of a word, letters found in order and earlier
+  choices do not count.
+- one or more whole words of it: before titles that only have the letters in
+  order, however close together. A word, a part of a word, a search word and a
+  result chosen lately for the same text stay above it.
+- the start of a word of it: before weak matches alone, such as letters
+  scattered through a long title or a word in a description.
+
+The results may change before a key is pressed. The selection goes with an
+offer that moves. When its app is installed meanwhile, select the app, or
+nothing and say **App installed** if the person had moved the selection or the
+app is not among the results. An offer that comes never takes the selection
+from the row that was there. If that row is gone, select nothing and say
+**Results changed**.
 
 Use palette swatches for installed themes, a quiet **Theme** label
 and separate **Active** and **Favorite** cues. Enter or Tab on

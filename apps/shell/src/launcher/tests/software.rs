@@ -1,19 +1,24 @@
 // SPDX-License-Identifier: MIT
 
-use super::{app_entry, opened, test_model};
+use super::{app_entry, opened, test_model, windows};
 use crate::{
     catalog::{AppEntry, Catalog},
     events::Event,
     handle_events,
     icons::Icons,
-    launcher::{Launcher, toggle, toggle_applications},
+    launcher::{
+        Launcher,
+        items::{LauncherItem, entries},
+        search::{Query, ranked},
+        toggle, toggle_applications,
+    },
     launcher_client::{ICON_EDGE, LauncherClient, Software},
     model::Model,
 };
-use crowbar_protocol::launcher::{AppOffer, MAX_SHELL_REQUEST_BYTES, SOFTWARE_DESKTOP};
+use crowbar_protocol::launcher::{AppOffer, LauncherUsage, MAX_SHELL_REQUEST_BYTES, SOFTWARE_DESKTOP, usage_token};
 use gpui::{App, Entity, Role, TestAppContext, VisualTestContext, Window, px, size};
 use serde_json::{Value, json};
-use std::{os::unix::net::UnixListener, sync::Arc};
+use std::{cell::RefCell, os::unix::net::UnixListener, sync::Arc};
 
 const DISK_USAGE: &str = "org.gnome.baobab.desktop";
 
@@ -204,6 +209,248 @@ fn an_app_that_is_installed_meanwhile_shows_only_its_own_result(cx: &mut TestApp
     }
 }
 
+fn shipped_offers() -> Vec<AppOffer> {
+    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../libs/crowbar-actions/recipes");
+    let recipes = std::fs::read_dir(folder).unwrap().flatten().map(|file| file.path());
+    let mut offers: Vec<_> = recipes
+        .filter(|file| file.extension().is_some_and(|kind| kind == "toml"))
+        .map(|file| {
+            let text = std::fs::read_to_string(&file).unwrap();
+            let about = text.split_once("\n[app]\n").unwrap().1;
+            let value = |key: &str| {
+                let mut lines = about.lines().take_while(|line| !line.starts_with('['));
+                let found = lines.find_map(|line| line.strip_prefix(key)?.strip_prefix(" = "));
+                found.unwrap_or_default().to_owned()
+            };
+            let words = value("words").replace(['[', ']', '"', ','], " ");
+            offer(value("name").trim_matches('"'), "", &words)
+        })
+        .collect();
+    offers.sort_by(|a, b| a.title.cmp(&b.title));
+    offers
+}
+
+fn shipped_items(cx: &mut TestAppContext) -> Vec<LauncherItem> {
+    let model = test_model(Vec::new(), cx);
+    model.update(cx, |m, _| m.software.offers = shipped_offers());
+    model.read_with(cx, |m, _| entries(apps(), m))
+}
+
+fn first(items: &[LauncherItem], typed: &str, usage: &LauncherUsage) -> String {
+    let hits = ranked(items, &Query::parse(typed), usage, 100);
+    items[hits[0].index].title.clone()
+}
+
+fn begins_a_word(title: &str, text: &str) -> bool {
+    let title = title.to_lowercase();
+    let words: Vec<_> = title.split(|c: char| !c.is_alphanumeric()).collect();
+    text.split(' ')
+        .all(|term| words.iter().any(|word| word.starts_with(term)))
+}
+
+#[gpui::test]
+fn enter_opens_the_page_of_an_app_typed_by_its_whole_name_when_nothing_else_has_that_word(cx: &mut TestAppContext) {
+    use proptest::{collection::vec, prelude::*, test_runner::TestRunner};
+
+    let names: Vec<_> = shipped_offers().into_iter().map(|offer| offer.title).collect();
+    assert!(names.len() >= 26 && names.iter().any(|name| name == "Slack"));
+    let items = RefCell::new(shipped_items(cx));
+    let chosen = "chosen.desktop";
+    let strategy = (
+        proptest::sample::select(names),
+        vec("[a-z ]{0,3}", 40),
+        0..8u32,
+        any::<bool>(),
+    );
+    TestRunner::default()
+        .run(&strategy, |(name, fillers, choices, installs)| {
+            let folded = name.to_lowercase();
+            let letters = folded.chars().zip(&fillers);
+            let title: String = letters.flat_map(|(c, filler)| filler.chars().chain([c])).collect();
+            prop_assume!(!begins_a_word(&title, &folded));
+            let typed = if installs { format!("install {folded}") } else { folded };
+            let mut usage = LauncherUsage::default();
+            for _ in 0..choices {
+                usage.record(chosen, usage_token(&typed).as_deref(), 100).unwrap();
+            }
+            items
+                .borrow_mut()
+                .push(LauncherItem::desktop(app_entry(chosen, &title)));
+            let first = first(&items.borrow(), &typed, &usage);
+            items.borrow_mut().pop();
+            prop_assert_eq!(first, format!("Install {}", name), "with {:?}", title);
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn an_offer_comes_before_scattered_letters_by_a_whole_word_and_after_a_real_match(cx: &mut TestAppContext) {
+    let mut items = shipped_items(cx);
+    let mut first_with = |typed: &str, title: &str, words: &str, choices: usize| {
+        let mut app = app_entry("other.desktop", title);
+        app.name = title.into();
+        let mut item = LauncherItem::desktop(app);
+        item.aliases = words.into();
+        items.push(item);
+        let mut usage = LauncherUsage::default();
+        for _ in 0..choices {
+            usage.record("other.desktop", Some(typed), 100).unwrap();
+        }
+        let first = first(&items, typed, &usage);
+        items.pop();
+        first
+    };
+    for (typed, title, words, app) in [
+        ("slack", "Split lab checks", "", "Slack"),
+        ("figma", "Fix image margins", "", "Figma"),
+        ("codex", "Code review exceptions", "", "Codex"),
+        ("zed", "Organized notes", "", "Zed"),
+        ("zen", "Frozen shell after resume", "", "Zen"),
+        ("zoom", "Fix a zero room error", "", "Zoom"),
+        ("notion", "Note the motion of icons", "", "Notion"),
+        ("linear", "Lint and clean up imports", "", "Linear"),
+        ("cursor", "Current sort order", "", "Cursor"),
+        ("spotify", "Stop notify twice", "", "Spotify"),
+        ("discord", "Fix disk record", "", "Discord"),
+        ("teams", "Test each mask", "", "Microsoft Teams"),
+        ("chrome", "Check your home", "", "Google Chrome"),
+        ("visual studio", "Verify usual styles duo", "", "Visual Studio Code"),
+        ("visual studio", "Set up dio", "visual", "Visual Studio Code"),
+    ] {
+        let first = first_with(typed, title, words, 0);
+        assert_eq!(first, format!("Install {app}"), "{typed}: {title}");
+    }
+    for (typed, title, words) in [
+        ("slack", "Slack bot answers twice", ""),
+        ("zed", "Zed keys in the editor", ""),
+        ("chrome", "Monochrome icons", ""),
+        ("chrome", "Browser", "chrome"),
+        ("chrome", "Browser", "chromebook"),
+        ("goog", "Good log", ""),
+    ] {
+        assert_eq!(first_with(typed, title, words, 0), title, "{typed}: {title}");
+    }
+    for (typed, choices, is_offered) in [("chrome", 0, true), ("chrome", 1, false), ("zoom", 6, true)] {
+        let title = "Check your home, a zero room";
+        let is_first = first_with(typed, title, "", choices).starts_with("Install");
+        assert_eq!(is_first, is_offered, "{typed} after {choices}");
+    }
+}
+
+#[gpui::test]
+fn the_start_of_an_apps_name_leaves_the_order_of_what_is_there(cx: &mut TestAppContext) {
+    let items = shipped_items(cx);
+    let without: Vec<_> = shipped_items(cx)
+        .into_iter()
+        .filter(|item| item.offered().is_none())
+        .collect();
+    let titles = |items: &[LauncherItem], typed: &str| -> Vec<String> {
+        let hits = ranked(items, &Query::parse(typed), &LauncherUsage::default(), 0);
+        hits.iter().map(|hit| items[hit.index].title.clone()).collect()
+    };
+    for typed in ["cla", "cod", "cur", "dis", "lin", "mic", "sla", "vis"] {
+        let (all, there) = (titles(&items, typed), titles(&without, typed));
+        assert!(!there.is_empty() && !there[0].starts_with("Ask"), "{typed}: {there:?}");
+        assert_eq!(all[..there.len()], there, "{typed}");
+        assert!(all.len() > there.len(), "{typed}");
+    }
+}
+
+fn selected(win: &mut VisualTestContext) -> Option<String> {
+    win.update(|w, cx| {
+        let view = w.root::<Launcher>().unwrap().unwrap().read(cx);
+        view.selected_item().map(|item| item.title.clone())
+    })
+}
+
+fn says(win: &mut VisualTestContext, status: &str) -> bool {
+    let tree = crowbar_ui::assert_window_tree(win);
+    tree.find(Role::Status, status).is_some()
+}
+
+#[gpui::test]
+fn an_offer_that_moves_keeps_the_selection_it_had_before_a_key_was_pressed(cx: &mut TestAppContext) {
+    let (model, _, mut win) = opened(cx);
+    let mut known = catalog(vec![app_entry("long.desktop", "Split lab checks")]);
+    known.software.offers.push(offer("Slack", "Team chat", ""));
+    learn(&model, known.clone(), &mut win);
+    assert_eq!(search(&mut win, "slack"), ["Install Slack", "Split lab checks"]);
+    known.apps.push(app_entry("slackware.desktop", "Slackware News"));
+    learn(&model, known, &mut win);
+    assert_eq!(rows(&mut win).last().unwrap(), "Install Slack");
+    assert_eq!(selected(&mut win).unwrap(), "Install Slack");
+}
+
+#[gpui::test]
+fn an_offer_that_goes_gives_enter_to_its_own_app_alone(cx: &mut TestAppContext) {
+    let entry = |id: &str, name: &str| vec![app_entry(id, name)];
+    for (apps, takes_its_place) in [
+        (entry("slack.desktop", "Slack Beta"), true),
+        (entry("com.example.Chat.desktop", "slack"), true),
+        (entry("slackware.desktop", "Slackware News"), false),
+        (entry("long.desktop", "Split lab checks"), false),
+        (Vec::new(), false),
+    ] {
+        let (model, handle, mut win) = opened(cx);
+        let mut known = catalog(Vec::new());
+        known.software.offers.push(offer("Slack", "Team chat", ""));
+        learn(&model, known.clone(), &mut win);
+        assert_eq!(search(&mut win, "slack"), ["Install Slack"]);
+        known.software.offers.pop();
+        known.apps.clone_from(&apps);
+        learn(&model, known, &mut win);
+        let app = apps.first().filter(|_| takes_its_place).map(|app| app.name.clone());
+        assert_eq!(selected(&mut win), app, "{apps:?}");
+        assert_eq!(says(&mut win, "App installed"), !takes_its_place, "{apps:?}");
+        win.simulate_keystrokes("enter");
+        assert_eq!(handle.read_with(&win, |view, _| view.busy).unwrap(), takes_its_place);
+    }
+}
+
+#[gpui::test]
+fn an_offer_that_comes_leaves_enter_to_the_row_that_was_there(cx: &mut TestAppContext) {
+    let (model, _, mut win) = opened(cx);
+    for (typed, there) in [("codex", "Harnesses"), ("spotify", "Ask Agent")] {
+        let mut known = catalog(Vec::new());
+        known.software.offers.push(offer("Codex", "Coding agent", ""));
+        let before = Catalog {
+            software: Software::default(),
+            ..known.clone()
+        };
+        learn(&model, before, &mut win);
+        assert!(search(&mut win, typed)[0].starts_with(there));
+        for _ in 0..2 {
+            learn(&model, known.clone(), &mut win);
+            assert!(rows(&mut win).iter().any(|row| row.starts_with("Install")));
+            let selected = selected(&mut win).unwrap();
+            assert!(selected.starts_with(there), "{typed}: {selected}");
+            known.software.offers[0].line.push('.');
+        }
+        assert!(search(&mut win, typed)[0].starts_with("Install"));
+    }
+}
+
+#[gpui::test]
+fn an_offer_takes_no_enter_from_a_window_that_closed(cx: &mut TestAppContext) {
+    let (model, handle, mut win) = opened(cx);
+    windows::install(&model, &mut win.cx);
+    let mut known = catalog(Vec::new());
+    known.software.offers.push(offer("Work notes", "Notes", ""));
+    learn(&model, known, &mut win);
+    assert_eq!(search(&mut win, "work notes")[0], "Work notes");
+    win.cx
+        .update(|cx| handle_events(&model, vec![Event::Snapshot(Default::default())], cx));
+    win.run_until_parked();
+    assert_eq!(rows(&mut win), ["Install Work notes"]);
+    assert_eq!(selected(&mut win), None);
+    assert!(says(&mut win, "Results changed"));
+    win.simulate_keystrokes("enter");
+    assert!(!handle.read_with(&win, |view, _| view.busy).unwrap());
+    win.simulate_keystrokes("down");
+    assert_eq!(selected(&mut win).unwrap(), "Install Work notes");
+}
+
 fn opens_software(cx: &mut TestAppContext, link: &str, run: impl FnOnce(&mut VisualTestContext)) {
     use crowbar_ipc::line::{read_request_line, write_json_line};
 
@@ -268,6 +515,24 @@ fn remove_asks_software_and_is_offered_for_the_apps_it_can_remove_alone(cx: &mut
     });
 }
 
+#[gpui::test]
+fn an_open_action_list_follows_whether_software_can_remove_the_app(cx: &mut TestAppContext) {
+    let (model, handle, mut win) = opened(cx);
+    let mut known = catalog(apps());
+    learn(&model, known.clone(), &mut win);
+    search(&mut win, "disk usage");
+    win.simulate_keystrokes("tab");
+    for is_removable in [false, true] {
+        known.software.removable = is_removable.then(|| DISK_USAGE.to_owned()).into_iter().collect();
+        learn(&model, known.clone(), &mut win);
+        let tree = crowbar_ui::assert_window_tree(&mut win);
+        assert_eq!(tree.find(Role::MenuItem, "Remove…").unwrap().disabled, !is_removable);
+        win.simulate_input(if is_removable { "" } else { "remove…" });
+        win.simulate_keystrokes("enter");
+        assert_eq!(handle.read_with(&win, |view, _| view.busy).unwrap(), is_removable);
+    }
+}
+
 fn show_grid(win: &mut VisualTestContext) {
     let model = model_of(win);
     win.cx.update(|cx| toggle_applications(model, cx));
@@ -319,6 +584,18 @@ fn get_more_apps_stays_out_of_the_launcher_and_offers_stay_out_of_the_grid(cx: &
     assert!(!search(&mut win, "get more apps").contains(&"Get more apps".to_owned()));
     show_grid(&mut win);
     assert_eq!(search(&mut win, "spotify"), [""; 0]);
+}
+
+#[gpui::test]
+fn an_offered_website_with_no_picture_has_the_browsers_symbol_whatever_an_entry_names(cx: &mut TestAppContext) {
+    let (model, _, mut win) = opened(cx);
+    let mut now = catalog(apps());
+    now.software.offers[0].icon = crowbar_actions::apps::WEBSITE_ICON.into();
+    let pixels = Arc::new(vec![9; ICON_EDGE * ICON_EDGE * 4]);
+    now.icons.insert(crowbar_actions::apps::WEBSITE_ICON.into(), pixels);
+    learn(&model, now, &mut win);
+    assert_eq!(search(&mut win, "spotify"), ["Install Spotify"]);
+    assert!(win.debug_bounds("Picture of Spotify").is_none());
 }
 
 #[gpui::test]

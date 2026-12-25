@@ -15,7 +15,27 @@ const ALIAS: usize = 300;
 const ALIAS_PREFIX: usize = 200;
 const SCATTERED: usize = 150;
 const METADATA: usize = 100;
+const CHOSEN_BEFORE: usize = ALIAS_PREFIX - SCATTERED;
 const OFFERS: usize = 3;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Fit {
+    Weak,
+    Letters,
+    Part,
+    Word,
+}
+
+impl Fit {
+    fn of(term_score: usize) -> Self {
+        match term_score {
+            WORD.. => Self::Word,
+            SUBSTRING | ALIAS | ALIAS_PREFIX => Self::Part,
+            SCATTERED | METADATA => Self::Weak,
+            _ => Self::Letters,
+        }
+    }
+}
 
 #[derive(Debug, PartialEq)]
 pub(super) struct Query<'a> {
@@ -84,6 +104,7 @@ pub(super) fn ranked(items: &[LauncherItem], query: &Query<'_>, usage: &Launcher
     let mut matches = Vec::new();
     let mut offers = Vec::new();
     let offered = Offered::new(phrase, &terms).filter(|_| query.domain.is_none());
+    let mut best = None;
     let mut ask = None;
     let mut spans = Vec::new();
     for (index, item) in items.iter().enumerate() {
@@ -100,8 +121,8 @@ pub(super) fn ranked(items: &[LauncherItem], query: &Query<'_>, usage: &Launcher
             continue;
         }
         if matches!(item.kind, ItemKind::Offer(_)) {
-            if let Some((score, spans)) = offered.as_ref().and_then(|wanted| wanted.matched(item)) {
-                offers.push((score, &item.folded, &item.id, Hit { index, spans }));
+            if let Some((rank, spans)) = offered.as_ref().and_then(|wanted| wanted.matched(item)) {
+                offers.push((rank, &item.folded, &item.id, Hit { index, spans }));
             }
             continue;
         }
@@ -116,13 +137,19 @@ pub(super) fn ranked(items: &[LauncherItem], query: &Query<'_>, usage: &Launcher
             }
         }
         spans.clear();
-        if let Some(score) = score(item, &item.folded, phrase, &terms, agent_search, &mut spans) {
-            let score = match &item.kind {
-                ItemKind::Command(command) if command.matches_intent(phrase) => EXACT,
-                ItemKind::Setting(page) if super::settings::matches_intent(page, phrase) => EXACT,
-                _ => score,
+        if let Some((score, fit)) = score(item, &item.folded, phrase, &terms, agent_search, &mut spans) {
+            let (score, fit) = match &item.kind {
+                ItemKind::Command(command) if command.matches_intent(phrase) => (EXACT, Fit::Word),
+                ItemKind::Setting(page) if super::settings::matches_intent(page, phrase) => (EXACT, Fit::Word),
+                _ => (score, fit),
             };
             let boost = boosts.get(item.id.as_str()).copied().unwrap_or_default();
+            let fit = if boost >= CHOSEN_BEFORE {
+                fit.max(Fit::Part)
+            } else {
+                fit
+            };
+            best = best.max(Some(fit));
             let score = if score == EXACT {
                 EXACT + boost
             } else {
@@ -142,12 +169,12 @@ pub(super) fn ranked(items: &[LauncherItem], query: &Query<'_>, usage: &Launcher
         }
     }
     matches.sort_unstable_by_key(|(score, name, tie, _)| (std::cmp::Reverse(*score), *name, *tie));
-    offers.sort_unstable_by_key(|(score, name, id, _)| (std::cmp::Reverse(*score), *name, *id));
+    offers.sort_unstable_by_key(|(rank, name, id, _)| (std::cmp::Reverse(*rank), *name, *id));
     offers.truncate(OFFERS);
     let is_answered = matches.first().is_some_and(|(score, ..)| *score >= ALIAS_PREFIX);
-    let is_offered = offers.first().is_some_and(|(score, ..)| *score >= WORD);
-    let fallback = ask.filter(|_| !is_answered && !is_offered);
-    let (offers_first, offers_last) = if is_offered && !is_answered {
+    let gives_way_to = offers.first().map_or(Fit::Weak, |(rank, ..)| rank.0);
+    let fallback = ask.filter(|_| !is_answered && gives_way_to == Fit::Weak);
+    let (offers_first, offers_last) = if best < Some(gives_way_to) {
         (offers, Vec::new())
     } else {
         (Vec::new(), offers)
@@ -166,6 +193,8 @@ pub(super) fn ranked(items: &[LauncherItem], query: &Query<'_>, usage: &Launcher
         .collect()
 }
 
+type Rank = (Fit, usize);
+
 struct Offered<'a> {
     phrase: &'a str,
     terms: &'a [&'a str],
@@ -180,15 +209,26 @@ impl<'a> Offered<'a> {
         wanted.phrase.chars().nth(1).map(|_| wanted)
     }
 
-    fn matched(&self, item: &LauncherItem) -> Option<(usize, Vec<Range<usize>>)> {
+    fn matched(&self, item: &LauncherItem) -> Option<(Rank, Vec<Range<usize>>)> {
         let before = item.before_name();
+        let name = &item.folded[before..];
         let mut spans = Vec::new();
-        let score = score(item, &item.folded[before..], self.phrase, self.terms, false, &mut spans)?;
+        let (score, fit) = score(item, name, self.phrase, self.terms, false, &mut spans)?;
         for span in &mut spans {
             *span = span.start + before..span.end + before;
         }
         title_ranges(item, &mut spans);
-        (score >= ALIAS_PREFIX).then_some((score, spans))
+        let is_a_word = |term: &&str| name.split(|c: char| !c.is_alphanumeric()).any(|word| word == *term);
+        let gives_way_to = if name == self.phrase {
+            Fit::Word
+        } else if self.terms.iter().all(is_a_word) {
+            Fit::Part
+        } else if fit == Fit::Word {
+            Fit::Letters
+        } else {
+            Fit::Weak
+        };
+        (score >= ALIAS_PREFIX).then_some(((gives_way_to, score), spans))
     }
 }
 
@@ -227,9 +267,9 @@ fn score(
     terms: &[&str],
     agent_search: bool,
     spans: &mut Vec<Range<usize>>,
-) -> Option<usize> {
+) -> Option<(usize, Fit)> {
     if text.is_empty() {
-        return Some(0);
+        return Some((0, Fit::Weak));
     }
     let named = match item.kind {
         ItemKind::Applications => matches!(text, "apps" | "applications" | "all apps"),
@@ -240,16 +280,16 @@ fn score(
         if name.starts_with(text) {
             spans.push(0..text.len());
         }
-        return Some(EXACT);
+        return Some((EXACT, Fit::Word));
     }
     if name.starts_with(text) {
         spans.push(0..text.len());
-        return Some(if name == text { EXACT } else { PREFIX });
+        return Some((if name == text { EXACT } else { PREFIX }, Fit::Word));
     }
-    let mut weakest = WORD;
+    let mut weakest = (WORD, Fit::Word);
     for &term in terms {
         let value = term_score(item, name, term, agent_search, spans)?;
-        weakest = weakest.min(value);
+        weakest = (weakest.0.min(value), weakest.1.min(Fit::of(value)));
     }
     Some(weakest)
 }

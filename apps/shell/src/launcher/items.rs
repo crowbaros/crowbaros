@@ -257,11 +257,15 @@ impl LauncherItem {
         )
     }
 
-    pub(super) fn before_name(&self) -> usize {
-        match self.kind {
-            ItemKind::Offer(_) => INSTALL.len(),
-            _ => 0,
+    pub(super) fn offered(&self) -> Option<&AppOffer> {
+        match &self.kind {
+            ItemKind::Offer(offer) => Some(offer),
+            _ => None,
         }
+    }
+
+    pub(super) fn before_name(&self) -> usize {
+        self.offered().map_or(0, |_| INSTALL.len())
     }
 }
 

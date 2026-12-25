@@ -1,7 +1,9 @@
 use super::icon_cache::{DRAWN, Known, PROBES};
+use super::offers::MAX_OFFERS;
 use super::*;
 use crate::sys;
 use crowbar_actions::apps::{MAX_ICON_SOURCE_EDGE, MAX_SVG_ICON_BYTES};
+use crowbar_fs::inotify::{Event, Inotify};
 use crowbar_theme::icons::{AppIcons, PackName};
 use serde_json::json;
 use std::os::fd::AsRawFd;
@@ -50,10 +52,7 @@ impl Fixture {
                 vec![self.dir.path().join("system/icons")],
                 self.dir.path().join("pixmaps"),
             ),
-            recipes: recipe::Places {
-                person: self.home().join(".config/crowbaros/recipes"),
-                shipped: self.dir.path().join("recipes"),
-            },
+            recipes: self.dir.path().join("recipes"),
             base_apps: self.dir.path().join("base-apps"),
             // Long enough that no test but the one about time runs out of it.
             draw_budget: Duration::from_secs(60),
@@ -1618,6 +1617,9 @@ source = "github-digest"
 
 [links]
 harbor = "harbor.AppImage"
+
+[desktop]
+entry = "org.example.HarborCode.desktop"
 "#;
 
 const WEB: &str = r#"
@@ -1710,6 +1712,11 @@ fn an_app_is_offered_until_it_is_there_however_it_came() {
         ),
         ("system/applications/other.desktop", entry("Name=Harbor\n"), false),
         (
+            "system/applications/org.example.HarborCode.desktop",
+            entry("Name=Harbor\n"),
+            true,
+        ),
+        (
             "home/.local/share/crowbaros/apps/harbor/harbor.AppImage",
             "half".into(),
             false,
@@ -1729,12 +1736,16 @@ fn every_app_the_image_ships_a_recipe_for_is_offered_and_each_icon_is_drawn() {
     let home = Fixture::new();
     let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../libs/crowbar-actions/recipes");
     let mut places = home.places();
-    places.recipes.shipped.clone_from(&shipped);
+    places.recipes.clone_from(&shipped);
     let reply = reply(&places, PATH);
     let is_recipe = |file: &std::fs::DirEntry| file.path().extension().is_some_and(|kind| kind == "toml");
     let recipes = std::fs::read_dir(&shipped).unwrap().flatten().filter(is_recipe).count();
     let offers = reply["offers"].as_array().unwrap();
     assert_eq!(offers.len(), recipes);
+    assert!(
+        recipes + 10 < MAX_OFFERS,
+        "raise MAX_OFFERS, or the last apps of the alphabet are never offered"
+    );
     for offer in offers {
         let icon = offer["icon"].as_str().unwrap();
         assert_eq!(icon.starts_with("catalog:"), !reply["icons"][icon].is_null(), "{offer}");
@@ -1783,10 +1794,92 @@ fn an_entry_can_be_removed_when_software_installed_it_or_a_package_brought_it_af
     for id in ["built.desktop", "made.desktop"] {
         system("local/applications", id);
     }
+    home.entry("notes.desktop", "NoDisplay=true\n");
+    home.write(&RECORD.replace("harbor", "notes"), "{}");
+    home.write(
+        "system/applications/handler.desktop",
+        "[Desktop Entry]\nType=Application\nName=Handler\nExec=true\nNoDisplay=true\n",
+    );
+    system("system/applications", "put-away.desktop");
+    home.entry("put-away.desktop", "NoDisplay=true\n");
     assert_eq!(home.reply()["removable"], json!(["harbor.desktop"]));
     home.write("base-apps", "chromium.desktop\nfoot.desktop\n");
     assert_eq!(
         home.reply()["removable"],
         json!(["harbor.desktop", "kde4-okular.desktop", "krita.desktop"])
     );
+}
+
+#[test]
+fn the_persons_recipes_are_neither_listed_nor_opened_and_no_link_to_or_in_their_folder_is_followed() {
+    let own = "home/.config/crowbaros/recipes";
+    let home = catalog();
+    let elsewhere = home.write("elsewhere/harbor.toml", DOWNLOAD);
+    std::fs::create_dir_all(home.home().join(".config/crowbaros")).unwrap();
+    let recipes = home.dir.path().join(own);
+    std::os::unix::fs::symlink(elsewhere.parent().unwrap(), &recipes).unwrap();
+    assert_eq!(offered(&home), ["harbor", "lantern"]);
+    std::fs::remove_file(&recipes).unwrap();
+    home.write(&format!("{own}/lantern.toml"), "refused = ");
+    home.write(&format!("{own}/mine.toml"), WEB);
+    let inotify = Inotify::new().unwrap();
+    let looks = || {
+        let events = inotify.read(1 << 20).events.into_iter();
+        let is_a_look = |event: &Event| event.name.is_some() || event.mask & libc::IN_ACCESS != 0;
+        events.filter(is_a_look).count()
+    };
+    inotify.add_watch(&recipes, libc::IN_OPEN | libc::IN_ACCESS).unwrap();
+    assert_eq!(offered(&home), ["harbor"]);
+    std::os::unix::fs::symlink("gone.toml", recipes.join("harbor.toml")).unwrap();
+    assert_eq!(offered(&home), [""; 0]);
+    assert_eq!(looks(), 0);
+    std::fs::read(recipes.join("mine.toml")).unwrap();
+    std::fs::read_dir(&recipes).unwrap().count();
+    assert!(looks() > 1);
+}
+
+#[test]
+fn an_app_whose_own_entry_a_package_brought_under_another_name_is_not_offered() {
+    let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../libs/crowbar-actions/recipes");
+    let mut tried = 0;
+    for file in std::fs::read_dir(&shipped).unwrap().flatten().map(|file| file.path()) {
+        let Some(name) = file.file_name().unwrap().to_str().unwrap().strip_suffix(".toml") else {
+            continue;
+        };
+        let text = std::fs::read_to_string(&file).unwrap();
+        let Some(entry) = text.lines().find_map(|line| line.strip_prefix("entry = ")) else {
+            continue;
+        };
+        let id = entry.trim_matches('"').rsplit('/').next().unwrap();
+        let home = Fixture::new();
+        home.write(&format!("recipes/{name}.toml"), &text);
+        assert_eq!(offered(&home), [name]);
+        home.write(
+            &format!("system/applications/{id}"),
+            "[Desktop Entry]\nType=Application\nName=Another\nExec=true\n",
+        );
+        assert_eq!(offered(&home), [""; 0], "{id}");
+        tried += 1;
+    }
+    assert!(tried > 5);
+}
+
+#[test]
+fn a_website_whose_picture_does_not_come_names_the_browsers_symbol() {
+    let home = catalog();
+    home.write("recipes/lantern.svg", "not a drawing");
+    let reply = home.reply();
+    let icons = reply["offers"].as_array().unwrap().iter().map(|offer| &offer["icon"]);
+    assert_eq!(icons.collect::<Vec<_>>(), ["", "applications-internet"]);
+    assert_eq!(reply["icons"], json!({}));
+}
+
+#[test]
+fn the_length_of_a_picture_is_what_it_takes_in_the_reply() {
+    for bytes in [0, 1, 2, 3, (ICON_EDGE * ICON_EDGE * 4) as usize] {
+        let icon = wire_icon(&vec![255; bytes]);
+        let written = serde_json::to_string(&BTreeMap::from([("mine", &icon)])).unwrap();
+        assert!(icon_length("mine", &icon) >= written.len());
+        assert!(icon_length("mine", &icon) <= written.len() + 64);
+    }
 }

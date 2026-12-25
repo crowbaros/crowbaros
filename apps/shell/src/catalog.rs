@@ -8,6 +8,7 @@
 //! launcher service with the icons entries name, already drawn into pixels, and take the place of a
 //! system entry of the same ID.
 use crowbar_actions::apps as actions_apps;
+use crowbar_protocol::launcher::AppOffer;
 use crowbar_ui::Icon;
 use gpui::{App, Global};
 use serde::Serialize;
@@ -98,6 +99,11 @@ impl AppEntry {
     /// The symbol drawn when no picture stands for the app.
     pub(crate) fn symbol(&self) -> Icon {
         self.builtin_icon().unwrap_or_else(|| symbol_named(&self.icon_name))
+    }
+
+    pub(crate) fn is_of(&self, offer: &AppOffer) -> bool {
+        self.id.strip_suffix(".desktop") == Some(offer.name.as_str())
+            || self.name.to_lowercase() == offer.title.to_lowercase()
     }
 
     pub(crate) fn matches_class(&self, class: &str) -> bool {

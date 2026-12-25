@@ -261,7 +261,11 @@ install_void_apps() {
 }
 
 list_base_apps() {
-  [ -n "$R" ] || { echo "base-apps lists what comes with an image: a running system has the person's apps too" >&2; exit 2; }
+  if [ "$(realpath "$ROOT_ARG")" = / ]; then
+    echo "base-apps lists what comes with an image: a running system has the person's apps too" >&2
+    exit 2
+  fi
+  install -d "$R/usr/share/crowbaros"
   for folder in "$R/usr/local/share/applications" "$R/usr/share/applications"; do
     [ ! -d "$folder" ] || find "$folder" -name '*.desktop' -printf '%P\n'
   done | tr / - | LC_ALL=C sort -u > "$R/usr/share/crowbaros/base-apps"

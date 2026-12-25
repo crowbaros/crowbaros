@@ -126,8 +126,9 @@ result opens the page in its app's window and protects unsaved work.
 A theme result previews the design on the desktop. The person can
 keep it with Enter or leave the preview to restore the saved design.
 An app of the catalog that is not installed comes below every good match, as
-**Install** and its name, and opens its page in Software. The launcher itself
-installs and removes nothing.
+**Install** and its name, and opens its page in Software. Typed by its whole
+name, it comes first unless something there has that name in its title. The
+launcher itself installs and removes nothing.
 The person can type a calculation and copy its answer. The launcher
 learns from choices on this account without calling a Model.
 
