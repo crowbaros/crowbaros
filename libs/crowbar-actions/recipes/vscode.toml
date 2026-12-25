@@ -1,0 +1,40 @@
+description = "Microsoft's code editor"
+format = "deb"
+updates_itself = false
+version = ["code", "--version"]
+
+[app]
+name = "Visual Studio Code"
+group = "develop"
+maker = "Microsoft"
+notes = ["Buttons on websites that open VS Code don't work, such as Install on an extension's page."]
+words = ["ide", "programming", "vscode", "copilot"]
+homepage = "https://code.visualstudio.com/"
+
+[origin]
+apt = "https://packages.microsoft.com/repos/code"
+suite = "stable"
+component = "main"
+package = "code"
+
+[assets]
+x86_64 = "amd64"
+aarch64 = "arm64"
+
+[checksum]
+source = "apt"
+
+[links]
+code = "usr/share/code/bin/code"
+
+[desktop]
+entry = "com.microsoft.VSCode.desktop"
+app_id = "code"
+
+[remove]
+keeps = [".config/Code", ".vscode/argv.json", ".vscode/extensions", ".vscode/cli", ".vscode-shared"]
+work = [".copilot/chats"]
+holds = "settings, extensions, sign-in, past chats, and text you had not saved to a file"
+
+[signature]
+pgp = "dists/stable/InRelease"

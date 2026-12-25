@@ -1,0 +1,75 @@
+description = "Anthropic's assistant"
+format = "deb"
+updates_itself = false
+version = ["claude-desktop", "--version"]
+
+[app]
+name = "Claude Desktop"
+group = "develop"
+maker = "Anthropic"
+notes = [
+    "Cowork, for longer tasks, doesn't work: it needs a virtual machine that CrowbarOS doesn't set up.",
+    "After you close its window, it can take two tries to open it again.",
+]
+words = ["ai", "chat", "programming"]
+homepage = "https://claude.com/download"
+
+[origin]
+apt = "https://downloads.claude.ai/claude-desktop/apt/stable"
+suite = "stable"
+component = "main"
+package = "claude-desktop"
+
+[assets]
+x86_64 = "amd64"
+aarch64 = "arm64"
+
+[checksum]
+source = "apt"
+
+[links]
+claude-desktop = "usr/lib/claude-desktop/claude-desktop"
+
+[desktop]
+entry = "com.anthropic.Claude.desktop"
+
+[remove]
+keeps = [
+    ".config/Claude/claude_desktop_config.json",
+    ".config/Claude/config.json",
+    ".config/Claude/developer_settings.json",
+    ".config/Claude/git-worktrees.json",
+    ".config/Claude/window-state.json",
+    ".config/Claude/Preferences",
+    ".config/Claude/Local State",
+    ".config/Claude/Cookies",
+    ".config/Claude/Local Storage",
+    ".config/Claude/Session Storage",
+    ".config/Claude/IndexedDB",
+    ".config/Claude/WebStorage",
+    ".config/Claude/Partitions",
+    ".config/Claude/Claude Extensions",
+    ".config/Claude/Claude Extensions Settings",
+    ".config/Claude/connectors",
+    ".config/Claude/claude-plugins",
+    ".config/Claude/claude-code",
+    ".config/Claude/claude-code-vm",
+    ".config/Claude/uv-runtime",
+    ".config/Claude/Cache",
+    ".config/Claude/Code Cache",
+    ".config/Claude/Crashpad",
+    ".config/Claude/logs",
+    ".config/Claude/sentry",
+]
+work = [
+    ".config/Claude/scratch-workspaces",
+    ".config/Claude/local-agent-mode-sessions",
+    ".config/Claude/cowork-user-files",
+    ".config/Claude/cowork-managed",
+    ".config/Claude/saved-changes",
+    ".config/Claude/glacier",
+]
+holds = "settings, sign-in, extensions, connectors and plugins"
+
+[signature]
+pgp = "dists/stable/InRelease"

@@ -22,7 +22,7 @@ fn shipped() -> Vec<CatalogApp> {
     };
     let (apps, warnings) = read(&places, &machine);
     assert_eq!(warnings, [""; 0]);
-    assert!(apps.len() >= 11);
+    assert!(apps.len() >= 18);
     apps
 }
 
@@ -69,10 +69,32 @@ fn what_an_app_keeps_never_takes_in_a_folder_where_the_person_s_work_is_known_to
             "antigravity-cli",
             &[".gemini/antigravity-cli/brain", ".gemini/antigravity-cli/scratch"][..],
         ),
+        (
+            "chatgpt",
+            &[
+                ".codex/worktrees",
+                ".codex/generated_images",
+                ".codex/visualizations",
+                ".codex-workspaces",
+                ".config/Codex/artifact-sessions",
+            ],
+        ),
         ("claude-code", &[".claude/worktrees"]),
+        (
+            "claude-desktop",
+            &[
+                ".config/Claude/scratch-workspaces",
+                ".config/Claude/local-agent-mode-sessions",
+                ".config/Claude/cowork-user-files",
+                ".config/Claude/cowork-managed",
+                ".config/Claude/saved-changes",
+                ".config/Claude/glacier",
+            ],
+        ),
         ("codex", &[".codex/worktrees", ".codex/generated_images"]),
         ("cursor", &[".cursor/worktrees", ".cursor/projects"]),
         ("t3-code", &[".t3/worktrees", ".t3/scratch", ".t3/projects"]),
+        ("vscode", &[".copilot/chats"]),
     ]);
     for app in shipped() {
         let removal = app.found.entry.download().remove.clone().unwrap_or_default();

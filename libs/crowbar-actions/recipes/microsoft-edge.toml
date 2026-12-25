@@ -1,0 +1,38 @@
+description = "Microsoft's web browser"
+format = "deb"
+updates_itself = false
+version = ["microsoft-edge", "--version"]
+
+[app]
+name = "Microsoft Edge"
+group = "browsers"
+maker = "Microsoft"
+notes = ["In a call you can share a browser tab. Sharing a window or the whole screen doesn't work on CrowbarOS yet."]
+words = ["web", "internet", "copilot"]
+homepage = "https://www.microsoft.com/edge"
+
+[origin]
+apt = "https://packages.microsoft.com/repos/edge"
+suite = "stable"
+component = "main"
+package = "microsoft-edge-stable"
+
+[assets]
+x86_64 = "amd64"
+
+[checksum]
+source = "apt"
+
+[links]
+microsoft-edge = "opt/microsoft/msedge/microsoft-edge"
+
+[desktop]
+entry = "microsoft-edge.desktop"
+icons = "opt/microsoft/msedge/product_logo_{size}.png"
+
+[remove]
+keeps = [".config/microsoft-edge", ".cache/microsoft-edge", ".cache/Microsoft/Edge"]
+holds = "bookmarks, history and saved passwords on this machine"
+
+[signature]
+pgp = "dists/stable/InRelease"

@@ -56,8 +56,9 @@ When you write a recipe:
 profiles, never the person's. A Google Chrome installed before CrowbarOS did
 this uses the person's until it is next updated or installed again: check
 that `readlink ~/.local/bin/google-chrome` ends in `crowbar-start`. To use
-another profile, pass `--user-data-dir=FOLDER` as one argument. A site that needs a sign-in can be signed in
-to by the person in the thread's window, and it lasts as long as the thread.
+another profile, pass `--user-data-dir=FOLDER` as one argument. Any other
+browser, such as Brave or Microsoft Edge, opens the person's own profile. A
+site that needs a sign-in can be signed in to by the person in the thread's window, and it lasts as long as the thread.
 For sign-ins that threads share, the person chooses Sign in for the Agent on
 Google Chrome in the launcher, then closes every window it opened. A thread
 gets the saved sign-ins when it first opens Google Chrome, and none saved

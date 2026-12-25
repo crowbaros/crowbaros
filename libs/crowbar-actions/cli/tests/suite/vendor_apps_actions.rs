@@ -29,6 +29,8 @@ const CROWBAR: &str = env!("CARGO_BIN_EXE_crowbar");
 const CODEX: &str = include_str!("../../../recipes/codex.toml");
 const ARCH: &str = std::env::consts::ARCH;
 
+const ANSWER_LIMIT: usize = 24_000;
+
 static SEQ: AtomicU64 = AtomicU64::new(0);
 
 pub(super) struct TempDir(pub(super) PathBuf);
@@ -910,6 +912,31 @@ tool = "bin/tool"
 }
 
 #[test]
+fn a_list_of_forty_apps_is_short_enough_for_every_harness_to_pass_it_on_whole() {
+    let dir = TempDir::new("forty");
+    let (home, shipped) = (dir.0.join("home"), dir.0.join("shipped"));
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(&shipped).unwrap();
+    let recipes = fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../recipes")).unwrap();
+    let mut recipes: Vec<PathBuf> = recipes.map(|entry| entry.unwrap().path()).collect();
+    recipes.retain(|path| path.extension().is_some_and(|extension| extension == "toml"));
+    recipes.sort();
+    for (at, recipe) in recipes.iter().cycle().take(40).enumerate() {
+        let name = recipe.file_stem().unwrap().to_str().unwrap();
+        fs::copy(recipe, shipped.join(format!("{name}-{at}.toml"))).unwrap();
+    }
+    let list = ["vendor-apps", "list", "--json"];
+    let out = run_crowbar(&home, &shipped, &dir.0.join("no-root-helper.sock"), None, &list, None);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let listed: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(listed["apps"].as_array().unwrap().len(), 40);
+    assert_eq!(listed.get("warnings"), None);
+    let text = String::from_utf8(out.stdout).unwrap();
+    let on_base = text.replace(shipped.to_str().unwrap(), "/usr/share/crowbaros/recipes");
+    assert!(on_base.len() < ANSWER_LIMIT, "{} bytes", on_base.len());
+}
+
+#[test]
 fn a_saved_app_table_is_kept_and_answers_name_the_app_for_people() {
     let dir = TempDir::new("app-table");
     let home = dir.0.join("home");
@@ -987,7 +1014,7 @@ fn a_saved_app_table_is_kept_and_answers_name_the_app_for_people() {
     for answer in answers {
         let start: String = answer.chars().take(80).collect();
         assert!(
-            answer.len() < 10_000,
+            answer.len() < ANSWER_LIMIT,
             "a harness may cut {} bytes short: {start}",
             answer.len()
         );

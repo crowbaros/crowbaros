@@ -23,10 +23,12 @@ are in [`icons.LICENSE`](icons.LICENSE) and
 | `cursor.svg` | [simple-icons/simple-icons](https://github.com/simple-icons/simple-icons), `icons/cursor.svg` | `8bfa5320cbdd23ae5160ec5bb74e8464d1f48480` | CC0-1.0 |
 | `ghostty.png` | [ghostty-org/ghostty](https://github.com/ghostty-org/ghostty), `images/gnome/256.png` | tag `v1.4.0` | MIT |
 | `google-chrome.svg` | [homarr-labs/dashboard-icons](https://github.com/homarr-labs/dashboard-icons), `svg/google-chrome.svg` | `a3b1928ca23eb004d33577c7473474aeb0d58bef` | Apache-2.0 |
+| `obsidian.svg` | [homarr-labs/dashboard-icons](https://github.com/homarr-labs/dashboard-icons), `svg/obsidian.svg` | `a3b1928ca23eb004d33577c7473474aeb0d58bef` | Apache-2.0 |
 | `ollama.svg` | [homarr-labs/dashboard-icons](https://github.com/homarr-labs/dashboard-icons), `svg/ollama.svg` | `a3b1928ca23eb004d33577c7473474aeb0d58bef` | Apache-2.0 |
 | `slack.svg` | [homarr-labs/dashboard-icons](https://github.com/homarr-labs/dashboard-icons), `svg/slack.svg` | `a3b1928ca23eb004d33577c7473474aeb0d58bef` | Apache-2.0 |
 | `spotify.svg` | [homarr-labs/dashboard-icons](https://github.com/homarr-labs/dashboard-icons), `svg/spotify.svg` | `a3b1928ca23eb004d33577c7473474aeb0d58bef` | Apache-2.0 |
 | `zed.svg` | [simple-icons/simple-icons](https://github.com/simple-icons/simple-icons), `icons/zedindustries.svg` | `8bfa5320cbdd23ae5160ec5bb74e8464d1f48480` | CC0-1.0 |
+| `zen.svg` | [homarr-labs/dashboard-icons](https://github.com/homarr-labs/dashboard-icons), `svg/zen-browser-dark.svg` | `a3b1928ca23eb004d33577c7473474aeb0d58bef` | Apache-2.0 |
 
 The dashboard-icons file `svg/codex.svg` is the logo of another program named
 Codex, so OpenAI's comes from lobe-icons.
@@ -36,6 +38,13 @@ Codex, so OpenAI's comes from lobe-icons.
 
 ## Apps with no icon here
 
+Once installed, each of these brings its own icon.
+
 | App | Why |
 | --- | --- |
-| `t3-code` | [Its policy](https://github.com/pingdotgg/t3code/blob/0f4bd85402e3c7c91b45c5aaa47c8795f889b53c/TRADEMARK.md) keeps its icons out of its MIT licence. Once installed, the app brings its own. |
+| `brave` | [Brave's terms](https://brave.com/terms-of-use/) allow no use of its logos without its written consent. |
+| `chatgpt` | [OpenAI's brand rules](https://openai.com/brand/) allow its logos only on its own terms or with its permission. |
+| `claude-desktop` | [Anthropic's trademark rules](https://www.anthropic.com/legal/trademark-guidelines) allow its logos only in material it approves beforehand. |
+| `microsoft-edge` | [Microsoft's trademark rules](https://www.microsoft.com/en-us/legal/intellectualproperty/trademarks) allow no product icon without a licence. |
+| `t3-code` | [Its policy](https://github.com/pingdotgg/t3code/blob/0f4bd85402e3c7c91b45c5aaa47c8795f889b53c/TRADEMARK.md) keeps its icons out of its MIT licence. |
+| `vscode` | [Microsoft's rules for this icon](https://code.visualstudio.com/brand) do not allow it beside the app's name. |

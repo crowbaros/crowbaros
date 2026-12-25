@@ -10,6 +10,7 @@ const SPOTIFY: &str = include_str!("../../../recipes/spotify.toml");
 const SLACK: &str = include_str!("../../../recipes/slack.toml");
 const ZED: &str = include_str!("../../../recipes/zed.toml");
 const OLLAMA: &str = include_str!("../../../recipes/ollama.toml");
+const VSCODE: &str = include_str!("../../../recipes/vscode.toml");
 const INDICATORS: [&str; 2] = ["libayatana-appindicator", "libayatana-indicator"];
 
 fn ship(person: &Person, name: &str, recipe: &str, changes: &[(&str, &str)]) {
@@ -171,6 +172,52 @@ fn spotify_starts_from_the_entry_beside_its_program_and_an_update_asks_only_for_
     assert_eq!(asked, [RootRequest::Act { act, thread_id: None }]);
 
     person.ok(&["vendor-apps", "remove", "spotify"]);
+    assert!(person.files_in_local().is_empty());
+}
+
+#[test]
+fn vs_code_s_entry_names_the_app_id_its_windows_have_and_not_the_one_in_its_package() {
+    let person = Person::new();
+    let site = format!("http://127.0.0.1:{}/code", person.stand_in.port);
+    let origin = "https://packages.microsoft.com/repos/code";
+    ship(&person, "vscode", VSCODE, &[(origin, &site)]);
+    let entry = b"[Desktop Entry]\nName=Visual Studio Code\nExec=/usr/share/code/code %F\nIcon=vscode\n\
+                  Type=Application\nStartupWMClass=com.microsoft.VSCode\nActions=new-empty-window;\n\n\
+                  [Desktop Action new-empty-window]\nName=New Empty Window\n\
+                  Exec=/usr/share/code/code --new-window %F\n";
+    let hidden = b"[Desktop Entry]\nName=URL Handler\nExec=/usr/share/code/code --open-url %U\n\
+                   Type=Application\nNoDisplay=true\n";
+    let icon = png(1024);
+    let file = format!("pool/main/c/code/code_1.151.1-1797643246_{}.deb", architecture());
+    let (package, index) = package(
+        "code",
+        "1.151.1-1797643246",
+        &file,
+        &[
+            ("./usr/share/code/bin/code", 0o755, b"#!/bin/sh\necho 1.151.1\n"),
+            ("./usr/share/code/code", 0o755, b"\x7fELF"),
+            ("./usr/share/applications/com.microsoft.VSCode.desktop", 0o644, entry),
+            (
+                "./usr/share/applications/com.microsoft.VSCode.UrlHandler.desktop",
+                0o644,
+                hidden,
+            ),
+            ("./usr/share/pixmaps/vscode.png", 0o644, &icon),
+        ],
+    );
+    let index_path = format!("/code/dists/stable/main/binary-{}/Packages", architecture());
+    route(&person, &index_path, index);
+    route(&person, &format!("/code/{file}"), package);
+
+    person.ok(&["vendor-apps", "install", "vscode"]);
+    let program = person.at(".local/share/crowbaros/apps/vscode/usr/share/code/bin/code");
+    let entry = std::fs::read_to_string(person.at(".local/share/applications/vscode.desktop")).unwrap();
+    assert!(entry.contains(&format!("\nExec={} %F\n", program.display())), "{entry}");
+    assert!(entry.contains("\nStartupWMClass=code\n"), "{entry}");
+    assert!(!entry.contains("com.microsoft.VSCode"), "{entry}");
+    let taken = person.at(".local/share/icons/hicolor/1024x1024/apps/vscode.png");
+    assert_eq!(std::fs::read(taken).unwrap(), icon);
+    person.ok(&["vendor-apps", "remove", "vscode"]);
     assert!(person.files_in_local().is_empty());
 }
 

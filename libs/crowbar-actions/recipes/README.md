@@ -243,6 +243,16 @@ then open a project with `cursor .`. The launcher uses the name in
 `cursor.desktop`, which is **Grok Build** in Cursor 3.34.14.
 Removing the editor leaves `~/.config/Cursor` and all of `~/.cursor` in place.
 
+[`recipes/brave.toml`](brave.toml),
+[`recipes/microsoft-edge.toml`](microsoft-edge.toml),
+[`recipes/vscode.toml`](vscode.toml),
+[`recipes/claude-desktop.toml`](claude-desktop.toml) and
+[`recipes/chatgpt.toml`](chatgpt.toml) take a Debian package from their maker's
+apt repository, for x86-64 and ARM64. Edge's repository lists none for ARM64.
+[`recipes/zen.toml`](zen.toml) and [`recipes/obsidian.toml`](obsidian.toml)
+take an AppImage from their maker's release on GitHub, for both. See
+[Browsers, editors and assistants](#browsers-editors-and-assistants).
+
 [`recipes/spotify.toml`](spotify.toml) and [`recipes/slack.toml`](slack.toml)
 take a Debian package for x86-64, the only architecture either vendor's
 index lists; see [Spotify and Slack](#spotify-and-slack).
@@ -273,7 +283,7 @@ Every key:
 | `checksum.field` | for `manifest` | Where the SHA-256 is in the manifest, as keys joined by `.`: one for every machine, or a table with one for each machine `assets` names. |
 | `links.<program>` | without `[install]`, but for an AppImage | A program to link into `~/.local/bin`, and the file in the app's folder it points at. `{arch}` stands for the architecture. An AppImage's recipe links none: it starts from its launcher entry. |
 | `[install]` | no, and never for a `.deb` | The vendor's own install step, run after the download is checked: `run`, the program in the app's folder and its arguments, and `creates`, what the step makes, as paths from the home, so removing the app undoes it. Each path is under `.local` or `.cache`, and none is a folder other apps share, such as `.local/bin` or `.cache` itself. An AppImage's recipe names none. |
-| `[desktop]` | no | For a DwarFS terminal AppImage, `desktop.terminal` gives the display name. For other apps the release supplies the launcher entry. An AppImage recipe can supply a square PNG with `desktop.icon_file`. `desktop.entry`: the launcher entry to take, at an AppImage's top or in a package's `usr/share/applications`, such as `t3code.desktop`, which it needs only when there is more than one. For a `.deb` that keeps its entry elsewhere, and always for a tarball, its path in the app's folder: `usr/share/spotify/spotify.desktop`. `desktop.icons`: for a tarball, or a `.deb` whose icons are not in the hicolor theme, where each size is in the app's folder, with `{size}` for the edge: `opt/google/chrome/product_logo_{size}.png`. `desktop.app_id`: the Wayland application ID of the app's windows, written as the entry's `StartupWMClass`, for an app whose own entry does not name it, at most 255 characters. |
+| `[desktop]` | no | For a DwarFS terminal AppImage, `desktop.terminal` gives the display name. For other apps the release supplies the launcher entry. An AppImage recipe can supply a square PNG with `desktop.icon_file`. `desktop.entry`: the launcher entry to take, at an AppImage's top or in a package's `usr/share/applications`, such as `t3code.desktop`, which it needs only when there is more than one. For a `.deb` that keeps its entry elsewhere, and always for a tarball, its path in the app's folder: `usr/share/spotify/spotify.desktop`. `desktop.icons`: for a tarball, or a `.deb` whose icons are not in the hicolor theme, where each size is in the app's folder, with `{size}` for the edge: `opt/google/chrome/product_logo_{size}.png`. `desktop.app_id`: the Wayland application ID of the app's windows, written as the entry's `StartupWMClass`, for an app whose own entry does not name it or names another, at most 255 characters. |
 | `[start]` | no, and only for a `.deb` with `[desktop]` | A program Base ships in `/usr/local/lib/crowbaros/start` that starts the app. `start.with`: its name there. The app's folder gets a script, `crowbar-start`, which gives that program the path of the one `version` names, then the arguments. On a Base without it, the script starts the app's own program, and refuses the actions below and any start by a thread, whose windows would open in the person's app. The link and the launcher entry both run the script. `[[start.actions]]`: actions to add to the launcher entry, each with an `id`, the `name` the launcher shows and the one `argument` it passes, such as `--sign-in`. |
 | `[remove]` | no | What removing the app does besides deleting what was installed. `remove.before`: a command run as the person before the app's files are removed, and after any `[[root.remove]]` acts, its first word one of the programs in `links` or one `install.creates` makes in `.local/bin`. `remove.keeps`: what the app keeps of its own, as paths from the home, each a dot folder or file of the home or a path under one, written as `install.creates` is, never a folder other apps share, and never one that holds the person's keys or shell settings, such as `.ssh`, `.gnupg`, `.local/share/keyrings`, or `.bashrc`. Removing the app leaves them and says how large each is and how to delete it. `remove.work`: where the person's own work can be, written the same way. See [below](#the-persons-own-work). `remove.holds`: one line of up to 120 characters that says what is in them, such as `settings and sign-in`. Removing the app says it before how to delete them. It is only for a recipe with `keeps`, and a shipped recipe with `keeps` has it. |
 | `[root]` | no | Void packages the app needs and, in a shipped recipe, commands to run as root. See [below](#optional-root-section-behind-one-ask). |
@@ -330,10 +340,13 @@ install's record says so for an app whose recipe is gone.
 | Recipe | `remove.work` | What is there |
 | --- | --- | --- |
 | `antigravity-cli` | `~/.gemini/antigravity-cli/brain`, `~/.gemini/antigravity-cli/scratch` | The plans, notes and pictures made in each conversation, and what older versions made when started outside a folder the person trusts |
+| `chatgpt` | `~/.codex/worktrees`, `~/.codex/generated_images`, `~/.codex/visualizations`, `~/.codex-workspaces`, `~/.config/Codex/artifact-sessions` | Git worktrees, images and charts it made, and the documents its agent has open |
 | `claude-code` | `~/.claude/worktrees` | Git worktrees, when the home is itself a repository |
+| `claude-desktop` | In `~/.config/Claude`: `scratch-workspaces`, `local-agent-mode-sessions`, `cowork-user-files`, `cowork-managed`, `saved-changes`, `glacier` | Folders of sessions with no project, what longer tasks made, and changes to a project it holds back |
 | `codex` | `~/.codex/worktrees`, `~/.codex/generated_images` | Git worktrees from `codex --worktree`, and images Codex drew |
 | `cursor` | `~/.cursor/worktrees`, `~/.cursor/projects` | Git worktrees of its agents, and the canvases they made, in a folder for each workspace beside records of its chats |
 | `t3-code` | `~/.t3/worktrees`, `~/.t3/scratch`, `~/.t3/projects` | Git worktrees, the folders of threads with no project, and projects made in the app |
+| `vscode` | `~/.copilot/chats` | A folder for each agent chat with no project |
 
 An app may have a new folder in its next version, so list what is known to be
 the app's and leave out what is not known. A path left out stays, and nothing
@@ -704,6 +717,25 @@ installed. Removing Spotify leaves them in place.
 request to the host that keeps its files, on `cloudfront.net`. The recipe
 names that host in `origin.redirects`. Should packagecloud.io move its files,
 the install is refused, and names the new host, until the recipe does too.
+
+### Browsers, editors and assistants
+
+- **Brave and Edge** are laid out as Chrome is. Neither has Chrome's `[start]`,
+  so a thread that starts one opens the person's own profile.
+- **Visual Studio Code**'s entry gives its windows' application ID as
+  `com.microsoft.VSCode`, and they have `code`, so the recipe's `app_id` says
+  so. Its second entry, for `vscode:` links, is not taken, since a recipe takes
+  one. The app's note says that such links don't work.
+- **Claude Desktop and ChatGPT** share a folder with a coding agent for the
+  terminal, `~/.claude` and `~/.codex`. So does VS Code, with `~/.copilot`.
+  Their recipes do not name that folder in `keeps`, since deleting it would take
+  the other app's settings and sign-in too.
+- **Zen and Obsidian** give a version in the AppImage's launcher entry. Obsidian
+  also brings its own interface up to date as it runs, in `~/.config/obsidian`.
+  Its entry, as its maker wrote it, starts it with `--no-sandbox`.
+
+What each did on CrowbarOS is in the
+[record of December 25, 2026](../../../docs/development/catalog-vendor-apps-2026-12-25.md).
 
 ## What it keeps
 
