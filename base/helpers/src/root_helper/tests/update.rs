@@ -11,6 +11,7 @@ use crowbar_ipc::root_helper::{
     UpdatePart, UpdateRequest, UpdateStep, UpdateStepState, update_snapshot_label,
 };
 use serde_json::{Value, json};
+use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::sync::Mutex;
 use std::sync::mpsc::Sender;
@@ -68,7 +69,7 @@ fn frames_of(
             frames.push(frame);
             if let (true, Some((goes_at, gate))) = (begins, &let_go) {
                 if begun == *goes_at {
-                    drop(client);
+                    client.into_inner().shutdown(Shutdown::Both).unwrap();
                     gate.send(()).unwrap();
                     return Ok(frames);
                 }
