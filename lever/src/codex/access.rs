@@ -1,3 +1,4 @@
+use super::copies::InCopy;
 use crate::harness::{Failure, GIVEN, kept_access};
 use crowbar_protocol::lever::{AccessMode, CONFIGURED_ACCESS, Review, WriteScope};
 use serde::Deserialize;
@@ -156,6 +157,7 @@ impl EffectiveSandbox {
 #[derive(Clone, Debug)]
 pub(super) struct Access {
     cwd: String,
+    copy: Option<InCopy>,
     configured: AccessMode,
     selected: AccessMode,
     requirements: Requirements,
@@ -197,6 +199,7 @@ impl Access {
         };
         Ok(Self {
             cwd: String::new(),
+            copy: None,
             configured,
             selected: configured,
             requirements: Requirements::default(),
@@ -204,11 +207,16 @@ impl Access {
         })
     }
 
+    pub(super) fn in_copy(self, copy: Option<InCopy>) -> Self {
+        Self { copy, ..self }
+    }
+
     pub(super) fn for_cwd(mut self, cwd: &str) -> Self {
         cwd.clone_into(&mut self.cwd);
+        let listed = self.copy.as_ref().map_or(cwd, |copy| &copy.source);
         let trust = self.config.projects.as_ref().and_then(|projects| {
-            let project = projects.get(cwd).or_else(|| {
-                let root = Path::new(cwd).ancestors().find(|dir| dir.join(".git").exists())?;
+            let project = projects.get(listed).or_else(|| {
+                let root = Path::new(listed).ancestors().find(|dir| dir.join(".git").exists())?;
                 projects.get(root.to_str()?)
             })?;
             project.trust_level.as_deref()
@@ -363,6 +371,12 @@ impl Access {
         }
     }
 
+    pub(super) fn apply_trust(&self, params: &mut Value) {
+        if let Some(copy) = &self.copy {
+            copy.apply(params);
+        }
+    }
+
     pub(super) fn apply_turn(&self, params: &mut Value) {
         self.apply_scope(params);
         params["sandboxPolicy"] = self.policy();
@@ -434,6 +448,49 @@ mod tests {
             .unwrap();
         assert_eq!(here.modes(), ["read-only"]);
         assert!(here.select("choose:unrestricted", "/work").is_err());
+    }
+
+    #[test]
+    fn a_session_in_a_delegates_copy_has_the_access_it_would_have_in_the_project() {
+        const COPY: &str = "/state/copies/c-1";
+        let mut copies = super::super::copies::Copies::default();
+        copies.add(COPY, "/work");
+        let levels = [None, Some("trusted"), Some("untrusted")];
+        let modes = [
+            "read-only",
+            "workspace-write",
+            "workspace-write+untrusted",
+            "unrestricted",
+        ];
+        let mut requests = vec![CONFIGURED_ACCESS.to_owned()];
+        for mode in modes {
+            requests.extend([format!("choose:{mode}"), format!("{GIVEN}{mode}"), mode.to_owned()]);
+            requests.extend(modes.map(|baseline| format!("{baseline}/{mode}")));
+        }
+        for sandbox in [
+            None,
+            Some("read-only"),
+            Some("workspace-write"),
+            Some("danger-full-access"),
+        ] {
+            for approval in [None, Some("never")] {
+                for (source, own) in levels.iter().flat_map(|source| levels.map(|own| (source, own))) {
+                    let read = json!({"layers":[],"config":{"sandbox_mode":sandbox,"approval_policy":approval,
+                        "projects":{"/work":{"trust_level":source},COPY:{"trust_level":own}}}});
+                    let project = Access::read(&read).unwrap();
+                    let copy = copies.holding(COPY).unwrap().follow(&read).unwrap();
+                    let copy = Access::read(&read).unwrap().in_copy(Some(copy));
+                    for request in &requests {
+                        let access = |from: &Access, cwd: &str| {
+                            let selected = from.select(request, cwd).ok()?;
+                            assert_eq!(selected.cwd, cwd);
+                            Some((selected.id(), selected.configured_id(), selected.modes()))
+                        };
+                        assert_eq!(access(&copy, COPY), access(&project, "/work"), "{request} {read}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]

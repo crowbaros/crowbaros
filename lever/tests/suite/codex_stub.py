@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import subprocess
 import threading
 import time
@@ -84,6 +85,33 @@ def features():
 def repository(cwd):
     folders = [Path(cwd), *Path(cwd).parents]
     return next((str(at) for at in folders if (at / ".git" / "HEAD").exists() or (at / ".git").is_file()), None)
+
+
+def main_checkout(root):
+    if root and (Path(root) / ".git").is_file():
+        return str(Path((Path(root) / ".git").read_text().split(":")[1].strip()).parents[2])
+    return root
+
+
+def listed_trust(cwd):
+    root = repository(cwd)
+    for folder in (cwd, root, main_checkout(root)):
+        for level in ("trusted", "untrusted"):
+            if folder in read_lines(home / level):
+                return level
+    return None
+
+
+def run_commands(commands):
+    rules = Path(cwd) / ".codex/rules/default.rules"
+    followed = rules.read_text() if trust == "trusted" and rules.exists() else ""
+    guarded = f"{cwd}/.codex/hooks.json:pre_tool_use:0:0" in reviewed_hooks and trust == "trusted"
+    for command in commands:
+        if guarded and "guarded" in command:
+            continue
+        decision = re.search(rf'\["{command.split()[0]}"\], decision="(\w+)"', followed)
+        if decision[1] == "allow" if decision else ".git/" not in command:
+            subprocess.run(command.split(), cwd=cwd, check=True)
 
 
 def emit(method, **params):
@@ -420,7 +448,15 @@ for line in sys.stdin:
         full = full and not tightened
         result = {"config": {"sandbox_mode": "danger-full-access" if full else "read-only" if tightened else None,
                              "approval_policy": "never" if full else "on-request",
-                             "projects": {folder: {"trust_level": "trusted"} for folder in read_lines(home / "trusted")}}}
+                             "projects": {folder: {"trust_level": level} for level in ("trusted", "untrusted")
+                                          for folder in read_lines(home / level)}}}
+        if (home / "reviewed-hooks").exists():
+            result["config"]["hooks"] = {"state": json.loads((home / "reviewed-hooks").read_text())}
+        if params.get("includeLayers"):
+            result["layers"] = [{"name": {"type": "user"}, "disabledReason": None}]
+            if (Path(params["cwd"]) / ".codex").is_dir():
+                result["layers"].insert(0, {"name": {"type": "project"},
+                                            "disabledReason": None if listed_trust(params["cwd"]) == "trusted" else "Not trusted"})
         if (home / "reviews-itself").exists():
             result["config"]["approvals_reviewer"] = "auto_review"
         if (home / "own-instructions").exists():
@@ -662,7 +698,10 @@ for line in sys.stdin:
                 send(id=i, error={"code": -32600, "message": "thread already has an active writer"})
                 continue
         root = repository(cwd)
-        if method == "thread/start" and root and params["sandbox"] != "read-only" and root not in read_lines(home / "trusted"):
+        reviewed_hooks = configured.get("hooks", {}).get("state", {})
+        trust = configured.get("projects", {}).get(cwd, {}).get("trust_level") or listed_trust(cwd)
+        if method == "thread/start" and root and params["sandbox"] != "read-only" and not trust:
+            trust = "trusted"
             with (home / "trusted").open("a") as output:
                 print(root, file=output)
         result = {"thread": {"id": sid, "cwd": cwd}, "cwd": cwd, "runtimeWorkspaceRoots": [cwd],
@@ -802,6 +841,9 @@ for line in sys.stdin:
             ask_parent()
         elif delegate and bridge and "Count the examples." in text:
             count_examples()
+        elif text.startswith("Run ["):
+            run_commands(json.loads(text.removeprefix("Run ")))
+            done("ran")
         elif text.startswith("Follow plan "):
             follow(json.loads((home / f"plan-{text.removeprefix('Follow plan ')}").read_text()))
         elif text == "Use the review tools":

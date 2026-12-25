@@ -290,7 +290,11 @@ impl Codex {
                     self.scope();
                     return Ok(());
                 }
-                self.call("config/read", json!({"cwd":self.protocol.cwd}), Pending::Config);
+                let params = p
+                    .copies
+                    .holding(&p.cwd)
+                    .map_or_else(|| json!({"cwd":p.cwd}), |copy| copy.query());
+                self.call("config/read", params, Pending::Config);
             }
             Pending::Config => {
                 self.observe("config/read", &result);
@@ -299,7 +303,8 @@ impl Codex {
                     limited.configure(&result["config"])?;
                 }
                 p.configured_instructions = result["config"]["developer_instructions"].as_str().map(str::to_owned);
-                let access = Box::new(Access::read(&result)?.for_cwd(&p.cwd));
+                let copy = p.copies.holding(&p.cwd).map(|copy| copy.follow(&result)).transpose()?;
+                let access = Box::new(Access::read(&result)?.in_copy(copy).for_cwd(&p.cwd));
                 if p.limited.is_some() {
                     self.call(
                         "experimentalFeature/list",
@@ -1249,6 +1254,7 @@ impl Codex {
                 params["config"][format!("mcp_servers.{}", server.name)] = server_config(server);
             }
         }
+        access.apply_trust(&mut params);
         if let Some(text) = &p.instructions.text {
             let configured = p
                 .configured_instructions

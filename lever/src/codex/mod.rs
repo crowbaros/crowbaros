@@ -1,4 +1,5 @@
 mod access;
+mod copies;
 mod discovery;
 mod events;
 mod extras;
@@ -148,6 +149,7 @@ struct Protocol {
     mode: String,
     requested: String,
     access: Option<Access>,
+    copies: copies::Copies,
     work: Option<Work>,
     probes: VecDeque<Work>,
     turn: Option<u64>,
@@ -832,6 +834,9 @@ impl Harness for Codex {
         };
         self.protocol.launch = launch;
         self.protocol.checked_prompt = None;
+    }
+    fn prepare_copy(&mut self, copy: &str, source: &str) {
+        self.protocol.copies.add(copy, source);
     }
     fn prepare_prompt_access(&mut self, check: PromptCheck) -> std::task::Poll<()> {
         self.protocol.checked_prompt = None;

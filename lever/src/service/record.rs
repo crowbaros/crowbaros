@@ -293,6 +293,10 @@ impl<'a> Recorded<'a> {
         self.store.copy_in_path(cwd)
     }
 
+    pub(super) fn delegates_copy(&self, cwd: &str) -> Result<Option<(String, String)>, ProjectError> {
+        self.store.delegates_copy(cwd)
+    }
+
     pub(super) fn checked_copy_folder_matches(
         &self,
         cwd: &str,

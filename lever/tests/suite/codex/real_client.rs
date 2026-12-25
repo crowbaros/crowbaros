@@ -275,7 +275,7 @@ fn real_codex_shares_a_message_with_the_parent_whatever_its_access() {
     }
 }
 
-fn processes_of(thread: &str) -> Vec<u32> {
+pub(super) fn processes_of(thread: &str) -> Vec<u32> {
     let owner = format!("CROWBAR_THREAD_ID={thread}");
     let mut found: Vec<u32> = fs::read_dir("/proc")
         .unwrap()
