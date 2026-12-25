@@ -915,9 +915,7 @@ impl Store {
         self.conn
             .execute(
                 "UPDATE task_groups SET on_hold=0 WHERE id=?1 AND report='each' AND (delivery='collecting'
-                    OR delivery='held' AND EXISTS (SELECT 1 FROM tasks t
-                        JOIN turns c ON c.thread_id=t.child_thread AND c.turn_number=t.child_turn
-                        WHERE t.id=?2 AND c.assignment_start IN ('resume','send-again')))",
+                    OR delivery='held' AND ?2 IN (SELECT task FROM decided_tasks))",
                 [&task.group, &task.id],
             )
             .map_err(|e| format!("could not queue the result: {e}"))?;
@@ -988,7 +986,7 @@ impl Store {
         let failed = |e| format!("could not read current assignments: {e}");
         let mut statement = self
             .conn
-            .prepare(&format!(
+            .prepare_cached(&format!(
                 "SELECT g.parent_thread,{TASK_COLUMNS},{RESULT_COLUMNS},t.cwd AS folder,
                 CASE WHEN t.state IN ('done','interrupted') AND c.state='done' THEN substr(CAST(c.answer AS BLOB),1,?2)
                      WHEN t.ended_at IS NOT NULL THEN substr(CAST({PARTIAL_ANSWER} AS BLOB),1,?2)

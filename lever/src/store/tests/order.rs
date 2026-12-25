@@ -2,7 +2,8 @@ use super::limits::{limited, ordinary, task};
 use super::*;
 use crate::store::{CheckedFolder, DelegateGroup, DelegatePlan, FinishedTask, TaskResultPage};
 use crowbar_protocol::lever::{
-    DelegateAccess, DelegateOutcome, DelegateReceipt, RecoverTasks, RecoveryAction, TaskReport, TaskState, TaskSummary,
+    DelegateAccess, DelegateOutcome, DelegateReceipt, RecoverTasks, RecoveryAction, RecoveryState, TaskReport,
+    TaskState, TaskSummary,
 };
 use rusqlite::{params_from_iter, types::Value};
 use std::collections::{BTreeSet, HashSet};
@@ -238,6 +239,7 @@ impl Life {
         self.past.now += 1;
         let now = self.past.now;
         let last = &before[2];
+        let to_come = self.arriving("later");
         let ended: Vec<FinishedTask> = match step {
             Step::EndsWell(index) => end(&self.store, &before[index], &TurnState::Done, now)
                 .into_iter()
@@ -305,7 +307,28 @@ impl Life {
                 Vec::new()
             }
         };
+        for task in &ended {
+            let id = &task.assignment.1.id;
+            let returns = task.ready.is_some();
+            assert!(!returns || to_come.contains(id), "{step:?} {id}");
+            if before[2].report == TaskReport::Each && matches!(step, Step::EndsWell(_) | Step::Fails(_)) {
+                assert_eq!(returns, to_come.contains(id), "{step:?} {id}");
+            }
+        }
         self.holds(step, last, &ended);
+    }
+
+    fn arriving(&self, arrival: &str) -> BTreeSet<String> {
+        let mut query = self
+            .store
+            .conn
+            .prepare_cached("SELECT task FROM task_arrivals WHERE arrival=?1")
+            .unwrap();
+        query
+            .query_map([arrival], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
     }
 
     fn holds(&self, step: Step, before: &TaskSummary, ended: &[FinishedTask]) {
@@ -326,9 +349,13 @@ impl Life {
             assert!(!last.waits_to_start());
             assert!(ended.iter().all(|task| task.ready.is_none()));
         }
-        let next = count("SELECT count(*) FROM task_arrivals WHERE arrival='next'");
         if self.past.undecided {
-            assert!(ended.iter().all(|task| task.ready.is_none()) && next == 0);
+            assert!(ended.iter().all(|task| task.ready.is_none()));
+            assert!(self.arriving("next").is_empty() && self.arriving("later").is_empty());
+            let returning = |task: &TaskSummary| task.recovery.is_some_and(|r| r.state == RecoveryState::Returning);
+            assert!(!tasks.iter().any(returning), "{tasks:?}");
+            let progress = self.store.task_progress("parent", "/tmp").unwrap();
+            assert!(progress.iter().all(|task| task.report_suppressed));
         }
         let changed = self.store.take_changed_waits().unwrap();
         if step != Step::Restart

@@ -151,6 +151,10 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
            AND NOT EXISTS (SELECT 1 FROM main.promotions p WHERE p.child_thread=t.child_thread)
            AND NOT EXISTS (SELECT 1 FROM main.turns later WHERE later.thread_id=h.id AND later.turn_number>c.turn_number)
            AND NOT EXISTS (SELECT 1 FROM main.steers s WHERE s.thread_id=h.id AND s.turn_number=c.turn_number);
+         CREATE TEMP VIEW decided_tasks AS
+         SELECT t.id AS task FROM main.tasks t
+           JOIN main.turns c ON c.thread_id=t.child_thread AND c.turn_number=t.child_turn
+         WHERE c.assignment_start IN ('resume','send-again');
          CREATE TEMP VIEW task_arrivals AS
          SELECT a.task,a.arrival,a.turn,a.only_read,EXISTS (
              SELECT 1 FROM main.turns r WHERE r.thread_id=a.parent_thread AND r.turn_number=a.turn
@@ -160,6 +164,9 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
              WHEN g.delivery NOT IN ('collecting','ready','held') OR g.report='each' AND t.state='refused' THEN 'never'
              WHEN g.delivery='ready' THEN 'next'
              WHEN t.state='interrupted' OR g.delivery='held' AND g.report<>'each' THEN 'on-hold'
+             WHEN t.ended_at IS NULL AND g.delivery='held' AND g.on_hold AND NOT EXISTS (
+               SELECT 1 FROM main.tasks o JOIN decided_tasks d ON d.task=o.id
+               WHERE o.group_id=g.id AND o.ended_at IS NULL) THEN 'on-hold'
              WHEN t.ended_at IS NULL OR g.report<>'each' THEN 'later'
              WHEN g.on_hold THEN 'on-hold'
              ELSE 'next' END AS arrival,
