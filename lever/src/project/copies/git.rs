@@ -15,7 +15,7 @@ use objects::Objects;
 use source::GitSource;
 pub(super) use source::verify_branch;
 pub(in crate::project) use source::{info_exclude, starts};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fs::Metadata;
 use std::os::unix::ffi::OsStrExt;
@@ -108,7 +108,7 @@ struct Snapshot<'a> {
     index: Index,
     remaining_metadata: u64,
     is_start: bool,
-    crlf: BTreeSet<Oid>,
+    crlf: BTreeMap<Oid, start::LineEnds>,
 }
 
 struct Based {
@@ -125,7 +125,7 @@ impl<'a> Snapshot<'a> {
             index,
             remaining_metadata: MAX_TREES,
             is_start,
-            crlf: BTreeSet::new(),
+            crlf: BTreeMap::new(),
         })
     }
 
@@ -167,8 +167,10 @@ impl<'a> Snapshot<'a> {
             if object.len() as u64 != size || self.to.write(ObjectType::Blob, object.data())? != id {
                 return Err(failure("A Git file changed during the copy."));
             }
-            if progress.task.is_some() && start::has_crlf(object.data()) {
-                self.crlf.insert(id);
+            if progress.task.is_some()
+                && let Some(ends) = start::LineEnds::of(object.data())
+            {
+                self.crlf.insert(id, ends);
             }
             if let Some(dir) = output {
                 files::write_file(progress, path, dir, mode == 0o100755, (id, object.data()))?;

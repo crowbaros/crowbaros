@@ -2,17 +2,41 @@ use super::super::{CopyExclusion, Path, Progress, Result, Written, text};
 use super::source::{GitSource, OWN_RULES};
 use super::{MAX_BLOB, entry};
 use crate::project::entries::IGNORE_BYTES;
-use git2::{Index, Oid, Repository, Signature};
-use std::collections::BTreeSet;
+use git2::{AttrCheckFlags, AttrValue, Index, Oid, Repository, Signature};
+use std::collections::BTreeMap;
 use std::fs;
 
 const MAX_START: u64 = 256 * 1024 * 1024;
 const MAX_RULES: usize = 2000;
 
-pub(super) fn has_crlf(data: &[u8]) -> bool {
-    data.iter()
-        .enumerate()
-        .any(|(i, byte)| *byte == b'\r' && data.get(i + 1) == Some(&b'\n'))
+pub(super) struct LineEnds {
+    has_nul: bool,
+}
+
+impl LineEnds {
+    pub(super) fn of(data: &[u8]) -> Option<Self> {
+        let crlf = data
+            .iter()
+            .enumerate()
+            .any(|(i, byte)| *byte == b'\r' && data.get(i + 1) == Some(&b'\n'));
+        crlf.then(|| Self {
+            has_nul: data.contains(&0),
+        })
+    }
+
+    fn may_change(&self, repository: &Repository, path: &Path) -> Result<bool> {
+        if !self.has_nul {
+            return Ok(true);
+        }
+        for name in ["text", "crlf", "eol"] {
+            let value = repository.get_attr(path, name, AttrCheckFlags::FILE_THEN_INDEX)?;
+            match AttrValue::from_string(value) {
+                AttrValue::Unspecified | AttrValue::False | AttrValue::String("auto") => {}
+                _ => return Ok(true),
+            }
+        }
+        Ok(false)
+    }
 }
 
 pub(super) fn keep_rules(repository: &Repository, source: &GitSource) -> Result<()> {
@@ -65,7 +89,7 @@ fn hide(repository: &Repository, files: &[&Path]) -> Result<()> {
 pub(super) fn save(
     repository: &Repository,
     index: &Index,
-    crlf: &BTreeSet<Oid>,
+    crlf: &BTreeMap<Oid, LineEnds>,
     tip: Option<Oid>,
     progress: &mut Progress<'_>,
 ) -> Result<()> {
@@ -87,8 +111,12 @@ pub(super) fn save(
         if indexed.is_none() && progress.is_setting(&file.path) && repository.is_path_ignored(&file.path)? {
             continue;
         }
+        let converted = match file.known.and_then(|id| crlf.get(&id)) {
+            Some(ends) => ends.may_change(repository, &file.path)?,
+            None => false,
+        };
         let id = match file.known {
-            Some(id) if crlf.contains(&id) => repository.blob_path(&folder.join(&file.path))?,
+            Some(_) if converted => repository.blob_path(&folder.join(&file.path))?,
             Some(id) => id,
             None if file.bytes <= left.min(MAX_BLOB as u64) => {
                 left -= file.bytes;

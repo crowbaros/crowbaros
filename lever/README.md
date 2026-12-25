@@ -6292,10 +6292,10 @@ Use `working.path` for the actual files. The record includes `key`,
 `start`, creation time in Unix seconds, and initial working file and byte
 counts. A Git copy has its own main worktree and private object store.
 Its `git` field records the new `branch`, `source_branch` when known,
-`source_revision` and `base_revision`. It carries only the selected tip.
-If exclusions change its tree, the copy starts at a new filtered commit
-and both revisions are reported. Before the first commit the revisions
-are null. No source hooks, remotes, filters or shared object store are
+`source_revision` and `base_revision`. It carries only the selected tip,
+without its history. A link, a submodule or a committed file in `exclude`
+changes its tree. The copy then starts at a new filtered commit and both
+revisions are reported. Before the first commit the revisions are null. No source hooks, remotes, filters or shared object store are
 installed. A clean start writes the bytes in the commit. Choose current
 work to keep local line endings, working-tree encodings or other
 checkout conversions.
@@ -6314,12 +6314,30 @@ checkout conversions.
 }
 ```
 
+To compare the copy with an earlier commit, give its full ID in
+`compare_with`, such as the one that `git merge-base main HEAD` prints.
+The copy then holds that commit as `refs/lever-base`. `git.compared` has its
+`source_revision` and its `revision` in the copy, which differs when a
+filtered commit was needed. Neither commit has its history in the copy, so
+name both sides of a diff: `git diff lever-base HEAD` shows what was
+committed since. A commit that
+isn't in the folder's repository gives `invalid-request`. Lever doesn't
+fetch it.
+
+```json
+{"op":"create-project-copy","project":"p-book","key":"review-1","compare_with":"40dade2f1c0b7a6e5d4c3b2a19087f6e5d4c3b2a"}
+```
+
 Review `exclusions` before using the copy. Each reason has a count and
 up to three example paths. An omitted directory counts once. Lever
 skips Git metadata, submodules, links, special files, other devices,
 common sensitive names such as `.env`, `.ssh` and `*.pem`, and generated
-paths such as `build`, `target` and `node_modules`. These name checks
-also apply to tracked files. Local `.gitignore` files and Git's
+paths such as `build`, `target` and `node_modules`. What is committed comes
+along whatever its name. A generated name leaves out only files that Git
+doesn't track. A committed file with a sensitive name, or in a folder with
+one, comes as it was committed. An edit to it stays out of the working
+file, the index and every Git object of the copy, staged or not. The reason
+`sensitive-edit` names up to 16 such files. Local `.gitignore` files and Git's
 `info/exclude` filter untracked work. A symbolic link, hard link or separate
 mount at `.gitignore` blocks a current copy. Use a regular local file
 of up to 64 KiB. Lever stops if an ignore pattern has an unclosed
@@ -6379,7 +6397,13 @@ automatically deletes a published copy.
 
 Lever prepares at most two copies at a time and one per project.
 Another creation can return `working`. A retry of a completed request
-still returns its saved copy. The worker checks a two-minute
+still returns its saved copy. A copy never mixes two moments of
+current work. Lever looks at every file and folder it read once more after
+the last one, and at the revision and the index. If any of them changed,
+it starts over, up to three times. After that the request fails and names
+the folder that kept changing. New files that the copy would leave out
+anyway, and `git status` refreshing the index, are no change. While Git
+holds the index lock, Lever waits up to two seconds. The worker checks a two-minute
 deadline, 150,000 entry visits across the tree, index and files, 64
 directory levels, 1 GiB per file and 4 GiB across working files and Git
 blobs. Each Git blob must fit in 64 MiB. If preparation fails, reduce
@@ -6481,7 +6505,7 @@ that choice: a project that starts work in copies copies the folder you named.
 For a project with several roots, a new copy uses one registered folder.
 Choose it with `cwd`, or give `project` and `workspace.folder` together.
 Use the [copy options](#create-project-copy-project-copies-cancel-project-copy)
-`start`, `branch` and `exclude` inside `workspace`. For example,
+`start`, `branch`, `exclude` and `compare_with` inside `workspace`. For example,
 `{"type":"copy","folder":"/work/Notes","start":{"branch":"edition"},"branch":"proof"}`
 starts a clean copy of a local branch on a new branch named `proof`.
 

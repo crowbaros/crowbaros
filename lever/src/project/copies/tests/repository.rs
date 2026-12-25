@@ -246,6 +246,7 @@ proptest! {
             "", "* text=auto\n", "*.txt text\n", "* text=auto eol=crlf\n", "*.txt eol=crlf\n", "* -text\n",
         ]),
         shared_attributes: bool,
+        attributes_later: bool,
         endings in proptest::sample::select(vec![None, Some("true"), Some("input"), Some("false")]),
         refreshed: bool,
         clean: bool,
@@ -259,9 +260,14 @@ proptest! {
         fs::write(source.join(".gitignore"), "*.log\n").unwrap();
         fs::write(source.join(".git/info/exclude"), "*.tmp\n").unwrap();
         let rules = if shared_attributes { ".gitattributes" } else { ".git/info/attributes" };
-        put(source, rules, attributes);
-        if let Some(value) = endings {
-            git(source, &["config", "core.autocrlf", value]);
+        let set_rules = || {
+            put(source, rules, attributes);
+            if let Some(value) = endings {
+                git(source, &["config", "core.autocrlf", value]);
+            }
+        };
+        if !attributes_later {
+            set_rules();
         }
         let paths: Vec<_> = NAMES.iter().map(|name| PathBuf::from(OsString::from_vec(name.to_vec()))).collect();
         for (path, state) in paths.iter().zip(&states) {
@@ -270,6 +276,7 @@ proptest! {
             }
         }
         let head = fixture.commit("first");
+        set_rules();
         let mut indexed = BTreeSet::new();
         for (path, state) in paths.iter().zip(&states) {
             take(source, path, state.staged, "staged private words\n");
@@ -320,7 +327,7 @@ proptest! {
         }
         expected.insert("page".into(), b"original".to_vec());
         expected.insert(".gitignore".into(), b"*.log\n".to_vec());
-        if shared_attributes {
+        if shared_attributes && !(clean && attributes_later) {
             expected.insert(".gitattributes".into(), attributes.into());
         }
         prop_assert_eq!(files(path), expected.clone());

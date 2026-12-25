@@ -2073,6 +2073,9 @@ today from the deliveries that establish these guarantees.
   files use copy-on-write where available. Git copies have independent
   worktrees, indexes and filtered object stores. Preparation leaves
   source refs and worktree registrations alone and runs no project code.
+  A copy has what is committed, whatever its name, and never an edit to a
+  file with a sensitive name. It holds one moment of the source: a file
+  that changed while others were read starts the copy over.
   The service records the project, request key, starting choices and
   both folder identities before the worker publishes by a rename that
   cannot replace another entry. A copy ID grants no authority.
