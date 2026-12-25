@@ -1961,6 +1961,7 @@ pub(super) fn scene(name: &str) -> Scene {
         | "delegate-unknown"
         | "delegates-editing"
         | "delegate-editing" => delegates(name),
+        "delegates-waiting" | "delegates-waiting-held" => waiting_delegates(name == "delegates-waiting-held"),
         "subagents" => Scene {
             events: with(subagents_thread()),
             then: Vec::new(),
@@ -2740,6 +2741,193 @@ fn delegates(name: &str) -> Scene {
         then.push(Then::Intent(AgentIntent::Action(ThreadAction::AskRepeat(request))));
     }
     Scene { events, then }
+}
+
+fn waiting_delegates(held: bool) -> Scene {
+    use crowbar_protocol::lever::{
+        DelegateAccess, RecoveryState, TaskChild, TaskParent, TaskPrerequisite, TaskRecovery, TaskState, TaskSummary,
+    };
+    let cwd = "/home/crowbar/checkouts/tide";
+    let now = unix_now();
+    let mut threads = vec![on(
+        summary("parent", "Fix the retry limit", cwd, "done", 75, 0),
+        "claude-code",
+        "Claude Code",
+        "Claude Opus 5.5",
+    )];
+    let mut task = |id: &str, turn: u64, position: u64, state: TaskState, after: Vec<TaskPrerequisite>| {
+        let (purpose, limited) = match id {
+            "count" => ("Reproduce the lost count", false),
+            "fix" => ("Save the count with the job", false),
+            "settings" => ("List the retry settings", true),
+            "limit" => ("Check the attempt limit", true),
+            "restart" => ("Trace restart recovery", true),
+            _ => ("Write the summary", false),
+        };
+        let access = if limited {
+            DelegateAccess::CommandsWithScratch
+        } else {
+            DelegateAccess::Parent
+        };
+        let started = now - if turn == 1 { 600 } else { 80 };
+        let begun = after.is_empty();
+        let recovery = (held && turn == 2).then_some(TaskRecovery {
+            revision: 1,
+            state: if id == "restart" {
+                RecoveryState::Unsent
+            } else {
+                RecoveryState::Held
+            },
+        });
+        let mut row = on(
+            summary(id, purpose, cwd, state.as_str(), now - started, 0),
+            "claude-code",
+            "Claude Code",
+            "Claude Opus 5.5",
+        );
+        let group = if turn == 1 { "recovery" } else { "retry" };
+        row.parent = Some(Box::new(TaskParent {
+            access,
+            mode: String::new(),
+            independent: false,
+            thread: "parent".into(),
+            task: id.into(),
+            group: group.into(),
+            turn,
+            activity: None,
+        }));
+        row.mode = Some(if limited { "read-only+never" } else { "full-access" }.into());
+        row.effort = Some("high".into());
+        if begun {
+            threads.push(row.clone());
+        }
+        TaskSummary {
+            access,
+            mode: row.mode.unwrap_or_default(),
+            why: None,
+            changes: None,
+            discussion: None,
+            recovery,
+            retry: None,
+            waiting: false,
+            group_stopped: false,
+            return_pending: false,
+            report: crowbar_protocol::lever::TaskReport::Group,
+            independent: false,
+            id: id.into(),
+            group: group.into(),
+            group_purpose: Some(
+                if turn == 1 {
+                    "Restart recovery"
+                } else {
+                    "Retry policy check"
+                }
+                .into(),
+            ),
+            purpose: Some(purpose.into()),
+            turn,
+            position,
+            instance: "claude-code".into(),
+            model: "Claude Opus 5.5".into(),
+            effort: row.effort,
+            child: begun.then(|| TaskChild {
+                thread: id.into(),
+                turn: 1,
+            }),
+            started,
+            ended: (!state.is_active()).then_some(started + 40),
+            error: match (id, &state) {
+                ("count", _) => {
+                    Some("The harness exited unexpectedly. Check the child thread before trying again.".into())
+                }
+                ("fix", _) => Some("This task waited for “Reproduce the lost count”, which failed.".into()),
+                (_, TaskState::Interrupted) => Some(
+                    "The task was interrupted before its prompt was sent. No work had started for this assignment."
+                        .into(),
+                ),
+                _ => None,
+            },
+            activity: (state == TaskState::Working).then(|| "Reading worker/retry.py".into()),
+            progress_turn: None,
+            prompt_may_have_been_sent: (state == TaskState::Interrupted).then_some(false),
+            excerpt: match id {
+                "settings" => Some("Two settings control retries: attempts and backoff.".into()),
+                "limit" => Some("The worker stops after the third attempt.".into()),
+                _ => None,
+            },
+            at: None,
+            seq: None,
+            overlaps: Vec::new(),
+            after,
+            state,
+        }
+    };
+    let before = |id: &str, position: u64, purpose: &str, state: &TaskState| TaskPrerequisite {
+        task: id.into(),
+        position,
+        purpose: Some(purpose.into()),
+        state: state.clone(),
+    };
+    let unfinished = if held {
+        TaskState::Interrupted
+    } else {
+        TaskState::Working
+    };
+    let mut first = turn(
+        1,
+        "Fix the retry count that a restart loses, and list the retry settings.",
+        "I gave out both. The fix starts once the bug is reproduced.",
+        TurnState::Done,
+        (610, 595),
+    );
+    first.tasks = vec![
+        task("count", 1, 0, TaskState::Failed, Vec::new()),
+        task(
+            "fix",
+            1,
+            1,
+            TaskState::Failed,
+            vec![before("count", 0, "Reproduce the lost count", &TaskState::Failed)],
+        ),
+        task("settings", 1, 2, TaskState::Done, Vec::new()),
+    ];
+    let mut second = turn(
+        2,
+        "Check the retry limit and restart recovery, then write a summary for the team.",
+        "Two threads check the code. The summary starts when both have succeeded.",
+        TurnState::Done,
+        (90, 75),
+    );
+    second.tasks = vec![
+        task("limit", 2, 0, TaskState::Done, Vec::new()),
+        task("restart", 2, 1, unfinished.clone(), Vec::new()),
+        task(
+            "summary",
+            2,
+            2,
+            TaskState::Starting,
+            vec![
+                before("limit", 0, "Check the attempt limit", &TaskState::Done),
+                before("restart", 1, "Trace restart recovery", &unfinished),
+            ],
+        ),
+    ];
+    let mut parent = resumed("parent", "Fix the retry limit", cwd, vec![first, second]);
+    parent.mode = Some("full-access".into());
+    Scene {
+        events: vec![
+            connected(Some(parent)),
+            home(),
+            instances(),
+            AgentEvent::Threads {
+                threads,
+                finished: true,
+            },
+            offer(),
+            efforts(),
+        ],
+        then: Vec::new(),
+    }
 }
 
 fn coverage_question() -> Request {

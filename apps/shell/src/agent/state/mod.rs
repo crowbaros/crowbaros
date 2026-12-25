@@ -667,7 +667,7 @@ impl AgentState {
 
     pub(crate) fn elapsed_time_running(&self) -> bool {
         self.working()
-            || self.active_tasks().next().is_some()
+            || self.active_tasks().any(|task| !task.waits_to_start())
             || self.has_active_compaction()
             || self.has_countdown_wait()
     }

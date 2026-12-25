@@ -9,6 +9,7 @@ use std::fmt::Write as _;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Activity {
     Independent,
+    Queued,
     Waiting,
     Retrying,
     Working,
@@ -16,6 +17,7 @@ enum Activity {
     Failed,
     Stopped,
     Refused,
+    NotStarted,
     Interrupted,
     Unavailable,
     Done,
@@ -27,6 +29,9 @@ impl Activity {
         let active = task.state.is_active() || child.is_some_and(|c| c.working || c.waiting);
         if active && !online {
             return Self::Offline;
+        }
+        if task.waits_to_start() {
+            return Self::Queued;
         }
         if active && task.independent {
             return Self::Independent;
@@ -45,7 +50,8 @@ impl Activity {
         }
         match task.state {
             TaskState::Refused => Self::Refused,
-            TaskState::Stopped if task.group_stopped => Self::Stopped,
+            TaskState::Stopped if task.group_stopped || !task.after.is_empty() => Self::Stopped,
+            _ if task.never_started() => Self::NotStarted,
             _ if task.child.is_none() => Self::Unavailable,
             TaskState::Done => Self::Done,
             TaskState::Stopped => Self::Stopped,
@@ -64,7 +70,7 @@ impl Activity {
             .items_center()
             .justify_center();
         match self {
-            Self::Waiting => area.child(icon("clock", color, 13.)),
+            Self::Waiting | Self::Queued => area.child(icon("clock", color, 13.)),
             Self::Working | Self::Retrying | Self::Independent => area.child(style::state_dot(color)),
             Self::Done => area.child(icon("check", color, 14.)),
             Self::Stopped => area.child(div().size(px(7.)).rounded(px(1.5)).bg(rgb(color))),
@@ -77,7 +83,9 @@ impl Activity {
             Self::Waiting => p.warning(),
             Self::Working => style::accent_ink(p),
             Self::Done => p.success(),
-            Self::Retrying | Self::Offline | Self::Stopped | Self::Unavailable | Self::Independent => p.muted,
+            Self::Retrying | Self::Queued | Self::Offline | Self::Stopped | Self::Unavailable | Self::Independent => {
+                p.muted
+            }
             _ => p.danger(),
         }
     }
@@ -164,12 +172,14 @@ fn discussion(parent: &agent::AgentState, tasks: &[TaskSummary], p: Palette) -> 
 pub(super) fn task_status(task: &TaskSummary, waiting: bool, online: bool) -> &'static str {
     match task.state {
         TaskState::Refused => "Refused",
-        TaskState::Stopped if task.group_stopped => "Stopped",
+        TaskState::Stopped if task.group_stopped || !task.after.is_empty() => "Stopped",
+        _ if task.never_started() => "Not started",
         _ if task.child.is_none() && task.state != TaskState::Starting && task.dispatch_warning().is_none() => {
             "Child unavailable"
         }
         TaskState::Starting | TaskState::Working if !online => "Offline",
         TaskState::Starting | TaskState::Working if waiting => "Waiting for you",
+        _ if task.waits_to_start() => "Waiting to start",
         TaskState::Starting => "Starting",
         TaskState::Working => "Working",
         TaskState::Done => "Done",
@@ -234,6 +244,7 @@ pub(super) fn task_preview(task: &TaskSummary, child: Option<&ThreadSummary>, on
             })
             .or_else(|| (!task.state.is_active()).then(|| "Follow-up working".to_string())),
         Activity::Retrying => None,
+        Activity::Queued => task.wait_status(),
         Activity::Waiting => task
             .activity
             .as_deref()
@@ -245,7 +256,7 @@ pub(super) fn task_preview(task: &TaskSummary, child: Option<&ThreadSummary>, on
             .and_then(|s| agent::single_line_excerpt(s, 160))
             .map(|s| format!("Answer saved · {s}")),
         Activity::Interrupted if task.activity.is_some() => last_progress(),
-        Activity::Failed | Activity::Refused | Activity::Interrupted => {
+        Activity::Failed | Activity::Refused | Activity::NotStarted | Activity::Interrupted => {
             error().or_else(|| (task.state == TaskState::Done).then(|| "Follow-up failed".to_string()))
         }
         Activity::Stopped | Activity::Offline | Activity::Unavailable => error(),
@@ -1080,6 +1091,8 @@ impl AgentSurface {
         let count = tasks.iter().filter(|t| remaining.selects(t)).count();
         let report = RecoveryAction::ReturnResults {}.request(thread, tasks);
         let interrupted = tasks.iter().any(|t| t.state == TaskState::Interrupted);
+        let queued = tasks.iter().any(TaskSummary::waits_to_start);
+        let ends_queued = queued && report.is_some();
         let mut actions = div().flex().flex_wrap().items_center().gap(px(12.));
         if count > 1
             && let Some(request) = remaining.request(thread, tasks)
@@ -1093,7 +1106,7 @@ impl AgentSurface {
             ));
         }
         if let Some(request) = report {
-            let label = if interrupted {
+            let label = if interrupted || queued {
                 "Report and close group"
             } else {
                 "Return saved results"
@@ -1108,14 +1121,19 @@ impl AgentSurface {
         }
         let text = if states().any(|r| r.state == RecoveryState::Returning) {
             "The other results still return to the parent."
-        } else if tasks.iter().any(|t| t.state.is_active()) {
+        } else if tasks.iter().any(|t| t.state.is_active() && !t.waits_to_start()) {
             "Report on hold while work continues."
-        } else if interrupted {
+        } else if interrupted || queued {
             "You can return progress to the parent without repeating any work."
         } else {
             "The parent hasn’t received this report."
         };
-        column.child(footer.child(note(text)).child(actions))
+        let text = if ends_queued {
+            format!("{text} Closing the group ends tasks that haven’t started.")
+        } else {
+            text.to_owned()
+        };
+        column.child(footer.child(note(&text)).child(actions))
     }
 
     pub(super) fn inline_task_row(
@@ -1148,11 +1166,16 @@ impl AgentSurface {
         });
         let preview = task_preview(task, child, state.connected());
         let reason = task_error(task).filter(|_| {
-            warning.is_some() || matches!(activity, Activity::Failed | Activity::Refused | Activity::Interrupted)
+            warning.is_some()
+                || matches!(
+                    activity,
+                    Activity::Failed | Activity::Refused | Activity::NotStarted | Activity::Interrupted
+                )
         });
         let retry = retry_line(task, child, state.connected());
         let preview = preview.filter(|text| reason.as_ref() != Some(text));
         let right_text = match activity {
+            Activity::Queued => String::new(),
             Activity::Waiting if task.ended.is_some() => String::new(),
             Activity::Independent => format!("Independent · {elapsed}"),
             Activity::Retrying => "Trying again".into(),
@@ -1173,7 +1196,7 @@ impl AgentSurface {
             _ => status.to_owned(),
         };
         let right_color = match activity {
-            Activity::Failed | Activity::Refused | Activity::Interrupted => p.danger(),
+            Activity::Failed | Activity::Refused | Activity::NotStarted | Activity::Interrupted => p.danger(),
             _ => p.muted,
         };
         let is_active = matches!(
@@ -1196,7 +1219,8 @@ impl AgentSurface {
         if let Some(status) = &retried {
             let _ = write!(details, "\n{status}");
         }
-        let access = (task.state != TaskState::Refused).then(|| {
+        let given = task.state != TaskState::Refused && (task.after.is_empty() || task.waits_to_start());
+        let access = given.then(|| {
             let parent = state.thread().and_then(|thread| state.mode_of(thread));
             access_note(task.access, &task.mode, task.independent, parent)
         });
@@ -1204,7 +1228,7 @@ impl AgentSurface {
             let _ = write!(details, "\n{access}");
         }
         let edits = !task.access.limited() && mode_can_write(&task.mode);
-        let why = task.why.clone();
+        let why = task.why.clone().filter(|_| given);
         let files = FileNote::all(task);
         let aria_status = match activity {
             Activity::Waiting => "Waiting for you",
@@ -1250,6 +1274,7 @@ impl AgentSurface {
         }
 
         let (inline, progress) = if warning.is_some()
+            || activity == Activity::Queued
             || reason.is_some()
             || task.recovery.is_some()
                 && matches!(activity, Activity::Working | Activity::Interrupted | Activity::Waiting)
@@ -1372,6 +1397,9 @@ impl AgentSurface {
                 )
             })
             .when(stale, |row| row.child(evidence::stale_note(p)))
+            .when(activity == Activity::Queued, |row| {
+                row.child(div().debug_selector(|| "task-queued".into()).child(activity.symbol(p)))
+            })
             .when(!right_text.is_empty() || is_active, |row| {
                 row.child(
                     div()
@@ -1409,7 +1437,13 @@ impl AgentSurface {
                     .children(FileNote::rows(&files, &task.id, p))
                     .children(reason)
                     .children(retry)
-                    .children(progress),
+                    .children(progress.map(|text| {
+                        div()
+                            .when(activity == Activity::Queued, |line| {
+                                line.debug_selector(|| "task-waits-for".into())
+                            })
+                            .child(text)
+                    })),
             )
         } else {
             body
@@ -1420,6 +1454,8 @@ impl AgentSurface {
                 .into_any_element()
         } else {
             body.pr(px(6.))
+                .border_1()
+                .border_color(transparent_black())
                 .id(SharedString::from(format!("unavailable-task:{}", task.id)))
                 .role(Role::Label)
                 .aria_label(label)

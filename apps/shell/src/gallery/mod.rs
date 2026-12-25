@@ -79,7 +79,7 @@ pub(crate) use dock::run_dock;
 use dock::{DOCK_SCENES, dock_apps, dock_options, dock_snapshot};
 pub(crate) use record::run_record;
 
-pub(crate) const SCENES: [&str; 154] = [
+pub(crate) const SCENES: [&str; 156] = [
     "thread",
     "thread-more",
     "generated-image",
@@ -178,6 +178,8 @@ pub(crate) const SCENES: [&str; 154] = [
     "delegates-saved",
     "delegates-return-interrupted",
     "delegates-stopped",
+    "delegates-waiting",
+    "delegates-waiting-held",
     "delegate-child",
     "delegate-brief",
     "delegate-brief-whole",
@@ -1014,6 +1016,17 @@ mod tests {
                     let changes = tasks.iter().filter_map(|task| task.changes.as_deref());
                     assert!(changes.clone().any(|changes| !changes.reported.is_empty()));
                     assert!(changes.clone().any(|changes| !changes.unattributed.is_empty()));
+                }
+                "delegates-waiting" | "delegates-waiting-held" => {
+                    use crowbar_protocol::lever::RecoveryAction;
+                    let [first, second] = state.turns() else {
+                        panic!("{name}")
+                    };
+                    assert!(first.tasks[1].never_started() && first.tasks[1].child.is_none());
+                    assert!(second.tasks[2].waits_to_start() && second.tasks[2].child.is_none());
+                    let held = name == "delegates-waiting-held";
+                    let close = RecoveryAction::ReturnResults {}.request("parent", &second.tasks);
+                    assert_eq!(close.is_some(), held, "{name}");
                 }
                 "delegate-editing" => {
                     let parent = state.task_parent().unwrap();

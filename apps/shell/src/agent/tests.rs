@@ -8218,6 +8218,11 @@ fn task_rows_replay_once_on_their_own_turn_and_follow_the_record_on_reconnect() 
         .unwrap()
     };
 
+    let mut waits = task("waits", 9, 0, "starting");
+    waits["child"] = json!(null);
+    waits["after"] = json!([{"task":"late","position":0,"state":"interrupted"}]);
+    state.apply(resume(json!([waits]), json!([])), true);
+    assert!(state.active_tasks().count() == 1 && !state.elapsed_time_running());
     state.apply(resume(json!([]), json!([])), true);
     assert!(!state.elapsed_time_running());
     state.apply(event("parent", &task("late", 5, 0, "working")), true);
