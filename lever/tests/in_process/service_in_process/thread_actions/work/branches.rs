@@ -1235,4 +1235,7 @@ fn a_file_two_branches_changed_is_on_both_rows_and_no_other_row_is_sent() {
         assert_eq!(row["overlaps"][0]["evidence"], "reported", "{row}");
     }
     assert!(working.row_of(&top, &middle).get("overlaps").is_none());
+    working.finishes(&beside, 1);
+    let rows = edits(&mut working, &bottom, "notes.md");
+    assert_eq!(changed(&rows), [bottom].into(), "{rows:?}");
 }

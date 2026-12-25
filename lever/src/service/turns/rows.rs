@@ -44,13 +44,15 @@ impl TurnTracker {
     }
 
     pub(in crate::service) fn row_told(&mut self, parent: &str, task: &TaskSummary) {
+        let files = (task.changes.clone(), task.overlaps.clone());
+        self.rows.files.insert(task.id.clone(), files);
         let changed = if task.ended.is_some() {
             self.rows.open.remove(&task.id);
-            self.rows.files.remove(&task.id);
+            if self.rows.open.is_empty() {
+                self.rows.files.clear();
+            }
             true
         } else {
-            let files = (task.changes.clone(), task.overlaps.clone());
-            self.rows.files.insert(task.id.clone(), files);
             let row = ToldRow::of(task);
             let same = self.rows.open.get(&task.id) == Some(&row);
             self.rows.open.insert(task.id.clone(), row);
