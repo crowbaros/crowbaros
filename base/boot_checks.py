@@ -1993,7 +1993,7 @@ CORE_COPY_CHECK = (
 )
 CORE_ASK_LINES = (
     "Copy a core dump",
-    "Programs running as you can read the copy, the Agent among them. A core holds what its program held: one of the shell, the unlock helper, or the root helper may hold your password, and one of Lever, a harness, or the keyring's daemon values from the keyring.",
+    "Programs running as you can read the copy, the Agent among them. A core holds what its program held: one of the shell, Fulcrum, the unlock helper, or the root helper may hold your password, and one of Lever, a harness, or the keyring's daemon values from the keyring.",
     "Program: sleep",
 )
 

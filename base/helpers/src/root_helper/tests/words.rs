@@ -162,7 +162,7 @@ fn each_kind_of_act_is_asked_with_the_title_sentence_and_rows_of_its_kind() {
             words(
                 "Copy a core dump",
                 Some(
-                    "Programs running as you can read the copy, the Agent among them. A core holds what its program held: one of the shell, the unlock helper, or the root helper may hold your password, and one of Lever, a harness, or the keyring's daemon values from the keyring.",
+                    "Programs running as you can read the copy, the Agent among them. A core holds what its program held: one of the shell, Fulcrum, the unlock helper, or the root helper may hold your password, and one of Lever, a harness, or the keyring's daemon values from the keyring.",
                 ),
                 &[
                     ("Core", "core.crowbar-lever.812.1765300000", true),

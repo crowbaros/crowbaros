@@ -586,7 +586,7 @@ class Checks(unittest.TestCase):
             'said This act as root takes your password:\n'
             'said Copy a core dump\n'
             "said Programs running as you can read the copy, the Agent among them. A core holds what its "
-            "program held: one of the shell, the unlock helper, or the root helper may hold your password, "
+            "program held: one of the shell, Fulcrum, the unlock helper, or the root helper may hold your password, "
             "and one of Lever, a harness, or the keyring's daemon values from the keyring.\n"
             'said Core: core.sleep.812.1765300000\nsaid Program: sleep\n'
             'said Size: 380.0 KiB (389120 bytes)\n'

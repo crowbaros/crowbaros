@@ -446,7 +446,7 @@ impl ResolvedAct {
 }
 
 /// What copying a core dump to the person means, as its ask says it.
-const CORE_SENTENCE: &str = "Programs running as you can read the copy, the Agent among them. A core holds what its program held: one of the shell, the unlock helper, or the root helper may hold your password, and one of Lever, a harness, or the keyring's daemon values from the keyring.";
+const CORE_SENTENCE: &str = "Programs running as you can read the copy, the Agent among them. A core holds what its program held: one of the shell, Fulcrum, the unlock helper, or the root helper may hold your password, and one of Lever, a harness, or the keyring's daemon values from the keyring.";
 
 /// A size as the ask gives it: in the largest of bytes, KiB, MiB, or GiB
 /// that keeps it at 1 or more, with the exact count of bytes beside it.
