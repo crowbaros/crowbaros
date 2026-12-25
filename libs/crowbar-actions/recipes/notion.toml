@@ -1,0 +1,10 @@
+description = "Notes, docs and team projects"
+
+[app]
+name = "Notion"
+group = "work"
+words = ["wiki", "notebook"]
+homepage = "https://www.notion.com/"
+
+[web]
+address = "https://app.notion.com/"

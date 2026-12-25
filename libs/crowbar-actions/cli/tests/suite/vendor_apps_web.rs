@@ -1,0 +1,383 @@
+//! Web apps as the `crowbar` command installs, opens and removes them. No
+//! test reads the internet: each website here has its icon in the catalog or
+//! an address no page is read from, and the browsers are stand-ins.
+
+use super::vendor_apps_actions::TempDir;
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::fs;
+use std::net::TcpListener;
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+const CROWBAR: &str = env!("CARGO_BIN_EXE_crowbar");
+const ENTRIES: &str = ".local/share/applications";
+const RECIPES: &str = ".config/crowbaros/recipes";
+const ICONS: &str = ".local/share/icons/hicolor/256x256/apps";
+
+struct Person {
+    dir: TempDir,
+}
+
+impl Person {
+    fn new(label: &str) -> Self {
+        let dir = TempDir::new(label);
+        fs::create_dir_all(dir.0.join("home/.local/bin")).unwrap();
+        fs::create_dir_all(dir.0.join("home/.config")).unwrap();
+        fs::create_dir_all(dir.0.join("empty")).unwrap();
+        Self { dir }
+    }
+
+    fn home(&self, path: &str) -> PathBuf {
+        self.dir.0.join("home").join(path)
+    }
+
+    fn crowbar(&self, args: &[&str]) -> Output {
+        Command::new(CROWBAR)
+            .args(args)
+            .env_clear()
+            .env("HOME", self.home(""))
+            .env("PATH", self.home(".local/bin"))
+            .env("XDG_DATA_DIRS", self.dir.0.join("empty"))
+            .env(
+                "CROWBAR_INSTALL_SHIPPED_RECIPES",
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("../recipes"),
+            )
+            .output()
+            .unwrap()
+    }
+
+    fn json(&self, args: &[&str]) -> Value {
+        let out = self.crowbar(&[args, &["--json"]].concat());
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice(&out.stdout).unwrap()
+    }
+
+    fn refused(&self, args: &[&str]) -> String {
+        let out = self.crowbar(args);
+        assert!(!out.status.success(), "{args:?}");
+        String::from_utf8(out.stderr).unwrap()
+    }
+
+    fn listed(&self, name: &str) -> Value {
+        let list = self.json(&["vendor-apps", "list"]);
+        let apps = list["apps"].as_array().unwrap();
+        apps.iter().find(|app| app["name"] == name).cloned().unwrap_or_default()
+    }
+
+    fn files(&self) -> BTreeMap<PathBuf, Vec<u8>> {
+        let mut files = BTreeMap::new();
+        let mut folders = vec![self.home("")];
+        while let Some(folder) = folders.pop() {
+            for file in fs::read_dir(folder).unwrap() {
+                let path = file.unwrap().path();
+                match fs::symlink_metadata(&path).unwrap().is_dir() {
+                    true => folders.push(path),
+                    false if path.ends_with(".lock") => {}
+                    false => {
+                        files.insert(path.clone(), fs::read(path).unwrap_or_default());
+                    }
+                }
+            }
+        }
+        files
+    }
+
+    fn browser(&self, program: &str) {
+        let script = format!("#!/bin/sh\nprintf '%s\\n' {program} \"$@\" > \"$HOME/opened\"\n");
+        let at = self.home(".local/bin").join(program);
+        fs::write(&at, script).unwrap();
+        fs::set_permissions(&at, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::create_dir_all(self.home(ENTRIES)).unwrap();
+        let entry = format!(
+            "[Desktop Entry]\nType=Application\nName={program}\nExec={program} %U\nMimeType=x-scheme-handler/https;\n"
+        );
+        fs::write(self.home(ENTRIES).join(format!("{program}.desktop")), entry).unwrap();
+    }
+
+    fn default_browser(&self, program: &str) {
+        let text = format!("[Default Applications]\nx-scheme-handler/https={program}.desktop\n");
+        fs::write(self.home(".config/mimeapps.list"), text).unwrap();
+    }
+
+    fn opened(&self, entry: &str) -> String {
+        let text = fs::read_to_string(self.home(ENTRIES).join(entry)).unwrap();
+        let exec = text.lines().find_map(|line| line.strip_prefix("Exec=")).unwrap();
+        let (command, address) = exec.split_once(" \"").unwrap();
+        assert_eq!(command, "/usr/local/bin/crowbar web-app");
+        let address = address.strip_suffix('"').unwrap().replace("%%", "%");
+        let out = self.crowbar(&["web-app", &address]);
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        fs::read_to_string(self.home("opened")).unwrap()
+    }
+
+    fn picture(&self) -> String {
+        let path = self.dir.0.join("picture.svg");
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><mask id="m"><rect width="8" height="8" fill="white"/></mask><rect width="8" height="8" fill="red" mask="url(#m)"/></svg>"#;
+        fs::write(&path, svg).unwrap();
+        path.to_str().unwrap().to_string()
+    }
+}
+
+#[test]
+fn a_web_app_of_the_catalog_is_installed_opens_in_the_browser_of_that_moment_and_goes_whole() {
+    let person = Person::new("web-catalog");
+    person.browser("chromium");
+    person.browser("google-chrome");
+    person.browser("firefox");
+    let before = person.files();
+    let app = person.listed("figma");
+    assert_eq!(app["kind"], "web");
+    assert_eq!(app["address"], "https://www.figma.com/files");
+    assert_eq!(app["origin"], "www.figma.com");
+    assert_eq!(app["entry"], "figma.desktop");
+    assert_eq!(app["format"], Value::Null);
+    assert_eq!(app["installed"], false);
+
+    let done = person.json(&["vendor-apps", "install", "figma"]);
+    assert_eq!(done["origin"], "https://www.figma.com/files");
+    assert_eq!(done["release"], Value::Null);
+    let entry = person.home(ENTRIES).join("figma.desktop");
+    assert_eq!(done["desktop_entries"], json!([entry]));
+    let text = fs::read_to_string(&entry).unwrap();
+    for line in [
+        "Name=Figma",
+        "Comment=Interface design in the browser",
+        "Icon=figma",
+        "StartupWMClass=chrome-www.figma.com__files-Default",
+    ] {
+        assert!(text.lines().any(|said| said == line), "{line}, in:\n{text}");
+    }
+    assert!(
+        fs::read(person.home(ICONS).join("figma.png"))
+            .unwrap()
+            .starts_with(b"\x89PNG")
+    );
+    let app = person.listed("figma");
+    assert_eq!(
+        [&app["installed"], &app["version"], &app["version_error"]],
+        [&json!(true), &Value::Null, &Value::Null]
+    );
+    let shown = person.json(&["vendor-apps", "show", "figma", "--release"]);
+    assert_eq!(shown["address"], "https://www.figma.com/files");
+    assert_eq!(shown["latest"], Value::Null);
+    assert!(shown["latest_error"].as_str().unwrap().contains("web app"));
+
+    let page = "--app=https://www.figma.com/files\n";
+    assert_eq!(person.opened("figma.desktop"), format!("chromium\n{page}"));
+    for (default, opens_in) in [
+        ("google-chrome", "google-chrome"),
+        ("firefox", "chromium"),
+        ("chromium", "chromium"),
+    ] {
+        person.default_browser(default);
+        assert_eq!(person.opened("figma.desktop"), format!("{opens_in}\n{page}"));
+    }
+    fs::remove_file(person.home("opened")).unwrap();
+    fs::remove_file(person.home(".config/mimeapps.list")).unwrap();
+
+    for act in ["update", "check"] {
+        let looked = person.json(&["vendor-apps", act, "figma"]);
+        assert_eq!(looked["results"][0]["status"], "updates_itself", "{looked}");
+    }
+    person.json(&["vendor-apps", "install", "figma"]);
+
+    let gone = person.json(&["vendor-apps", "remove", "figma"]);
+    assert_eq!(gone["removed_desktop_files"], 2);
+    assert_eq!(gone["removed_recipe"], Value::Null);
+    assert_eq!(gone["kept"], json!([]));
+    assert_eq!(person.files(), before);
+}
+
+#[test]
+fn a_website_is_added_with_its_name_and_icon_and_removing_it_leaves_nothing_of_it() {
+    let person = Person::new("web-added");
+    let before = person.files();
+    let picture = person.picture();
+    let done = person.json(&[
+        "vendor-apps",
+        "add-website",
+        "https://Notes.example.org/my notes/?a=%20b&c='d'#$1",
+        "--name",
+        " My Notes ",
+        "--icon",
+        &picture,
+    ]);
+    assert_eq!(done["name"], "notes.example.org");
+    let address = "https://notes.example.org/my%20notes/?a=%20b&c=%27d%27#%241";
+    assert_eq!(done["origin"], address);
+    let app = person.listed("notes.example.org");
+    assert_eq!(app["title"], "My Notes");
+    assert_eq!(app["description"], "Website at notes.example.org");
+    assert_eq!(app["source"], "person");
+    assert_eq!(app["installed"], true);
+    assert!(person.home(RECIPES).join("notes.example.org.png").is_file());
+    assert!(person.home(ICONS).join("notes.example.org.png").is_file());
+    person.browser("chromium");
+    assert_eq!(
+        person.opened("notes.example.org.desktop"),
+        format!("chromium\n--app={address}\n")
+    );
+    for added in [
+        "opened",
+        ".local/bin/chromium",
+        ".local/share/applications/chromium.desktop",
+    ] {
+        fs::remove_file(person.home(added)).unwrap();
+    }
+
+    let out = person.crowbar(&["vendor-apps", "remove", "notes.example.org"]);
+    let said = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        said.contains("Your browser keeps notes.example.org's data and your sign-in there."),
+        "{said}"
+    );
+    assert_eq!(person.files(), before);
+}
+
+#[test]
+fn an_address_on_a_private_network_is_never_read_and_can_still_be_an_app() {
+    let person = Person::new("web-private");
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let out = person.crowbar(&["vendor-apps", "add-website", &format!("https://127.0.0.1:{port}/")]);
+    let said = String::from_utf8(out.stderr).unwrap();
+    assert!(out.status.success(), "{said}");
+    assert!(said.contains("private network"), "{said}");
+    assert!(listener.accept().is_err());
+    let app = person.listed("127.0.0.1");
+    assert_eq!(app["title"], "127.0.0.1");
+    let entry = fs::read_to_string(person.home(ENTRIES).join("127.0.0.1.desktop")).unwrap();
+    assert!(entry.contains("\nIcon=applications-internet\n"), "{entry}");
+}
+
+#[test]
+fn two_apps_of_one_host_are_told_apart_by_their_pages_and_one_page_is_added_once() {
+    let person = Person::new("web-twice");
+    let picture = person.picture();
+    let add = |address: &str, name: &str| -> Vec<String> {
+        let words = [
+            "vendor-apps",
+            "add-website",
+            address,
+            "--name",
+            name,
+            "--icon",
+            &picture,
+        ];
+        words.map(String::from).to_vec()
+    };
+    let words = |args: &[String]| args.iter().map(String::as_str).collect::<Vec<_>>().join("\n");
+    let run = |args: Vec<String>| {
+        let args = words(&args);
+        person.json(&args.split('\n').collect::<Vec<_>>())
+    };
+    let refused = |args: Vec<String>| {
+        let args = words(&args);
+        person.refused(&args.split('\n').collect::<Vec<_>>())
+    };
+    assert_eq!(
+        run(add("docs.example.org/sheets", "Sheets"))["name"],
+        "docs.example.org"
+    );
+    assert_eq!(
+        run(add("docs.example.org/slides", "Slides"))["name"],
+        "docs.example.org-2"
+    );
+    let before = person.files();
+    let twice = refused(add("https://docs.example.org/sheets?hl=en#top", "Other"));
+    assert!(
+        twice.contains("Sheets (docs.example.org) is this website already"),
+        "{twice}"
+    );
+    let shipped = refused(add("discord.com/app", "Chat"));
+    assert!(
+        shipped.contains("Discord is this website already. Install it with `crowbar vendor-apps install discord`."),
+        "{shipped}"
+    );
+    for (address, name, why) in [
+        ("http://docs.example.org", "Docs", "https://"),
+        ("notes.example.org", "No\u{202e}tes", "`app.name`"),
+        ("notes.example.org", "", "`app.name`"),
+    ] {
+        let error = refused(add(address, name));
+        assert!(error.contains(why), "{error}");
+    }
+    let error = person.refused(&[
+        "vendor-apps",
+        "add-website",
+        "notes.example.org",
+        "--name",
+        "Notes",
+        "--icon",
+        "/dev/null",
+    ]);
+    assert!(error.contains("can't be the icon"), "{error}");
+    assert_eq!(person.files(), before);
+    person.json(&["vendor-apps", "remove", "docs.example.org"]);
+    assert_eq!(person.listed("docs.example.org-2")["installed"], true);
+}
+
+#[test]
+fn a_website_that_could_not_be_put_in_place_leaves_no_recipe_and_nothing_of_another_app_s() {
+    let person = Person::new("web-failed");
+    let picture = person.picture();
+    let add = |address: &str| {
+        let args = [
+            "vendor-apps",
+            "add-website",
+            address,
+            "--name",
+            "Notes",
+            "--icon",
+            &picture,
+        ];
+        person.crowbar(&args)
+    };
+    fs::create_dir_all(person.home(".local/share")).unwrap();
+    fs::create_dir_all(person.dir.0.join("elsewhere")).unwrap();
+    symlink(person.dir.0.join("elsewhere"), person.home(".local/share/icons")).unwrap();
+    let before = person.files();
+    let out = add("notes.example.org");
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("symbolic link"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(person.files(), before);
+    fs::remove_file(person.home(".local/share/icons")).unwrap();
+
+    fs::create_dir_all(person.home(ENTRIES)).unwrap();
+    fs::write(person.home(ENTRIES).join("notes.example.org.desktop"), "mine").unwrap();
+    let out = add("notes.example.org");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(person.listed("notes.example.org-2")["installed"], true);
+    let mine = fs::read_to_string(person.home(ENTRIES).join("notes.example.org.desktop")).unwrap();
+    assert_eq!(mine, "mine");
+}
+
+#[test]
+fn a_web_app_with_no_browser_for_it_or_an_address_that_is_none_says_so_and_starts_nothing() {
+    let person = Person::new("web-no-browser");
+    person.browser("firefox");
+    let error = person.refused(&["web-app", "https://example.org/"]);
+    assert!(error.contains("Install Chromium from Software."), "{error}");
+    person.browser("chromium");
+    for args in [
+        &["web-app", "--user-data-dir=/tmp/x"][..],
+        &["web-app", "example.org"],
+        &["web-app", "file:///etc/passwd"],
+        &["web-app"],
+        &["web-app", "https://example.org/", "--incognito"],
+    ] {
+        person.refused(args);
+    }
+    assert!(!person.home("opened").exists());
+}

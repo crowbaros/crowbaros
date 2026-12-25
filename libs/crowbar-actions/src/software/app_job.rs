@@ -15,7 +15,9 @@ use crate::job::{
     StepName, StepState, Tether, Tie, Writer, now,
 };
 use crate::root_helper;
-use crate::vendor_apps::{VendorAppUpdateItem, VendorAppsInstallArgs, VendorAppsPort, VendorAppsRemoveArgs};
+use crate::vendor_apps::{
+    VendorAppUpdateItem, VendorAppsAddWebsiteArgs, VendorAppsInstallArgs, VendorAppsPort, VendorAppsRemoveArgs,
+};
 use crowbar_ipc::root_helper::{RootAct, RootReply};
 use std::path::Path;
 use std::sync::Arc;
@@ -70,7 +72,10 @@ fn noted_a_package(job: &Job<AppResult>, vendor_apps: &dyn VendorAppsPort) -> bo
 }
 
 fn had_begun(job: &Job<AppResult>) -> ActionError {
-    if job.step(StepName::Ask).map(|ask| ask.state) == Some(StepState::Skipped) {
+    if job
+        .step(StepName::Ask)
+        .is_none_or(|ask| ask.state == StepState::Skipped)
+    {
         return ActionError::conflict("It had already begun, and was cut short.");
     }
     let packages = match &job.request {
@@ -100,8 +105,14 @@ fn steps_of(request: &JobRequest) -> Result<&'static [StepName], ActionError> {
             validate_packages(packages, "software remove").map(|()| &[Ask, Remove][..])
         }
         JobRequest::Remove { .. } => Ok(&[Ask, Remove]),
-        JobRequest::UpdateEverything { .. } | JobRequest::AddWebsite { .. } => Err(not_for_one_app()),
+        JobRequest::AddWebsite { .. } => Ok(&[Look, Install]),
+        JobRequest::UpdateEverything { .. } => Err(not_for_one_app()),
     }
+}
+
+fn last_that_can_stop(steps: &[Step]) -> Option<usize> {
+    let at = |name| steps.iter().position(|step| step.step == name);
+    at(StepName::Ask).or_else(|| at(StepName::Install)?.checked_sub(1))
 }
 
 fn not_for_one_app() -> ActionError {
@@ -144,7 +155,8 @@ impl Machine<'_> {
                 self.vendor_apps.label(name)
             }
             JobRequest::InstallPackages { packages } | JobRequest::RemovePackages { packages } => packages.join(", "),
-            JobRequest::UpdateEverything { .. } | JobRequest::AddWebsite { .. } => String::new(),
+            JobRequest::AddWebsite { address, name, .. } => name.as_ref().unwrap_or(address).clone(),
+            JobRequest::UpdateEverything { .. } => String::new(),
         }
     }
 
@@ -231,7 +243,15 @@ impl Machine<'_> {
                 self.settle_packages(&[], tell);
                 went?;
             }
-            JobRequest::UpdateEverything { .. } | JobRequest::AddWebsite { .. } => return Err(not_for_one_app()),
+            JobRequest::AddWebsite { address, name, icon } => {
+                let args = VendorAppsAddWebsiteArgs {
+                    address: address.clone(),
+                    name: name.clone(),
+                    icon: icon.clone(),
+                };
+                vendor_apps.add_website(&args, &on)?;
+            }
+            JobRequest::UpdateEverything { .. } => return Err(not_for_one_app()),
         }
         Ok(Went::Done)
     }
@@ -320,19 +340,19 @@ impl Teller<'_> {
 
     fn begin(&self, name: StepName) {
         let steps = self.writer.job().steps;
-        let at = |name| steps.iter().position(|step| step.step == name);
-        let Some((reached, ask)) = at(name).zip(at(StepName::Ask)) else {
+        let reached = steps.iter().position(|step| step.step == name);
+        let Some((reached, last)) = reached.zip(last_that_can_stop(&steps)) else {
             return;
         };
         let reach = |job: &mut Job<AppResult>| {
-            job.can_stop &= reached <= ask;
+            job.can_stop &= reached <= last;
             for step in &mut job.steps[..reached] {
                 end(step, StepState::Done);
             }
             job.steps[reached].state = StepState::Running;
             job.steps[reached].at = Some(now());
         };
-        if reached <= ask {
+        if reached <= last {
             self.writer.change(reach);
             return;
         }

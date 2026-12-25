@@ -78,6 +78,14 @@ impl VendorAppsPort for NoVendorApps {
         Self::none()
     }
 
+    fn add_website(
+        &self,
+        _: &VendorAppsAddWebsiteArgs,
+        _: OnProgress<'_>,
+    ) -> Result<crate::vendor_apps::VendorAppInstallResult, ActionError> {
+        Self::none()
+    }
+
     fn remove(
         &self,
         _root_helper_socket: &Path,
@@ -458,13 +466,36 @@ impl VendorAppsPort for FakeVendorApps {
         Ok(crate::vendor_apps::VendorAppInstallResult {
             name: name.into(),
             origin: "github.com/example/tool".into(),
-            release: "v1".into(),
-            asset: "tool.tar.gz".into(),
-            sha256: "00".into(),
-            sha512: "11".into(),
+            release: Some("v1".into()),
+            asset: Some("tool.tar.gz".into()),
+            sha256: Some("00".into()),
+            sha512: Some("11".into()),
             installed_path: "/home/person/.local/share/crowbaros/apps/tool".into(),
             version: Some("1".into()),
             links: vec!["tool".into()],
+            desktop_entries: Vec::new(),
+            root_acts_ran: 0,
+        })
+    }
+
+    fn add_website(
+        &self,
+        args: &VendorAppsAddWebsiteArgs,
+        on: OnProgress<'_>,
+    ) -> Result<crate::vendor_apps::VendorAppInstallResult, ActionError> {
+        let VendorAppsAddWebsiteArgs { address, name, icon } = args;
+        self.called(format!("add-website {address} {name:?} {icon:?}"));
+        on(Progress::Text(OutputStream::Stdout, "Adding...\n"));
+        Ok(crate::vendor_apps::VendorAppInstallResult {
+            name: "example.org".into(),
+            origin: "https://example.org/".into(),
+            release: None,
+            asset: None,
+            sha256: None,
+            sha512: None,
+            installed_path: "/home/person/.local/share/crowbaros/apps/example.org".into(),
+            version: None,
+            links: Vec::new(),
             desktop_entries: Vec::new(),
             root_acts_ran: 0,
         })
@@ -485,6 +516,7 @@ impl VendorAppsPort for FakeVendorApps {
             removed_links: vec!["tool".into()],
             removed_creates: Vec::new(),
             removed_desktop_files: 0,
+            removed_recipe: None,
             root_acts_ran: 0,
             still_running: Vec::new(),
             kept: Vec::new(),
@@ -584,6 +616,11 @@ fn vendor_app_actions_dispatch_through_the_port_with_the_socket_and_the_output_a
     assert_eq!(id, ActionId::VendorAppsDiscard);
     assert_eq!(out, json!({"name": "tool", "path": "/recipes/tool.toml"}));
 
+    let args = json!({"address": "example.org", "name": "Example", "icon": "/a.png"});
+    let (id, out) = run("add-website", args).unwrap();
+    assert_eq!(id, ActionId::VendorAppsAddWebsite);
+    assert_eq!(format_human(id, &out), "Installed example.org.");
+
     let (id, out) = run("remove", json!({"name": "tool"})).unwrap();
     assert_eq!(id, ActionId::VendorAppsRemove);
     assert_eq!(out["removed_links"], json!(["tool"]));
@@ -612,6 +649,7 @@ fn vendor_app_actions_dispatch_through_the_port_with_the_socket_and_the_output_a
         ("update", json!({"names": "tool"})),
         ("check", json!({"names": "tool"})),
         ("check", json!({"extra": true})),
+        ("add-website", json!({"name": "Example"})),
     ] {
         let err = run(act, args.clone()).unwrap_err();
         assert_eq!(err.kind, ErrorKind::InvalidInput, "vendor-apps {act} {args}");
@@ -628,6 +666,7 @@ fn vendor_app_actions_dispatch_through_the_port_with_the_socket_and_the_output_a
             "remove tool true /nonexistent/root-helper",
             "show tool true",
             "discard tool",
+            "add-website example.org Some(\"Example\") Some(\"/a.png\")",
             "remove tool false /nonexistent/root-helper",
             "update [\"tool\", \"other\"] /nonexistent/root-helper",
             "update [] /nonexistent/root-helper",
@@ -642,6 +681,7 @@ fn vendor_app_actions_dispatch_through_the_port_with_the_socket_and_the_output_a
             (OutputStream::Stdout, "Downloading...\n".to_string()),
             (OutputStream::Stderr, "a warning\n".to_string()),
             (OutputStream::Stdout, "Removing...\n".to_string()),
+            (OutputStream::Stdout, "Adding...\n".to_string()),
             (OutputStream::Stdout, "Removing...\n".to_string()),
             (OutputStream::Stdout, "Checking...\n".to_string()),
             (OutputStream::Stdout, "Checking...\n".to_string()),

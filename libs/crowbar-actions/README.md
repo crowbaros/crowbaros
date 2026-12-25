@@ -236,6 +236,11 @@ conventions:
      - `vendor-apps discard` (`mutates: true`, `needs_root: false`) — removes
        a person's own recipe and its icon, for an app that is not installed
        (`crowbar vendor-apps discard <name>`).
+     - `vendor-apps add-website` (`mutates: true`, `needs_root: false`) — installs
+       a website that has no recipe as a [web app](recipes/README.md#a-web-app)
+       (`crowbar vendor-apps add-website <address> [--name <name>] [--icon
+       <path>]`), with the name and icon it gives itself unless told others, and
+       saves its recipe among the person's own.
      - `vendor-apps install` (`mutates: true`, `needs_root: false`) — carries
        out a recipe as the person (`crowbar vendor-apps install <name>
        [--revision <sha256>]`). It downloads and checks the release first. If
@@ -347,7 +352,7 @@ conventions:
      `windows_focus`, `windows_close`, `windows_minimize`,
      `windows_unminimize`, `services_list`, `services_show`,
      `services_start`, `services_stop`, `services_restart`, `vendor_apps_list`,
-     `vendor_apps_show`, `vendor_apps_save`, `vendor_apps_discard`, `vendor_apps_install`,
+     `vendor_apps_show`, `vendor_apps_save`, `vendor_apps_discard`, `vendor_apps_add_website`, `vendor_apps_install`,
      `vendor_apps_remove`, `vendor_apps_update`; OpenCode prefixes
      the server name as `crowbar_appearance_get`, `crowbar_apps_start`,
      `crowbar_software_install`, `crowbar_vendor_apps_install`, and so on).
@@ -1423,6 +1428,7 @@ The steps of each request, in order:
 | --- | --- | --- |
 | `Install`, `Update` of a vendor app | `look`, `download`, `ask`, `install` | the yes, or `install` when nothing needs one |
 | `InstallPackages` | `look`, `ask`, `download`, `install` | the yes |
+| `AddWebsite` | `look`, `install` | `install` |
 | `Remove`, `RemovePackages` | `ask`, `remove` | the yes, or `remove` when nothing needs one |
 
 `app_job::cancel` calls one off. When the person's yes came in the same moment, it
@@ -1821,7 +1827,7 @@ and replays it when the desktop starts.
 
 Vendor app recipes
 are in two crates. This one holds what makes a vendor app an action, in
-`src/vendor_apps/`: the seven actions' arguments and answers, the recipe model
+`src/vendor_apps/`: the nine actions' arguments and answers, the recipe model
 and its checks (`recipe/`), the catalog (`catalog/`), and `VendorAppsPort`, the
 port the actions are carried out through. `catalog::read` gives every app the
 recipes describe and whether it is installed. It reads files alone, runs nothing
@@ -1837,7 +1843,7 @@ and no archive reader. Base installs the recipes and their icons in
 format/origin/checksum rules, `[root]` schema, and crash-recovery guarantees.
 
 - **Dispatch reaches the engine through a port.** `DispatchContext` carries
-  `vendor_apps: &dyn VendorAppsPort` for the eight `vendor-apps` arms.
+  `vendor_apps: &dyn VendorAppsPort` for the nine `vendor-apps` arms.
   The command supplies `crowbar_vendor_apps::Engine` here and in the
   separate `theme_packages` port for reading theme archives and downloads.
 - **`crowbar vendor-apps` is the one command at a terminal.** The person
@@ -1871,6 +1877,16 @@ format/origin/checksum rules, `[root]` schema, and crash-recovery guarantees.
   checks, updates, and removes vendor apps in its own process through
   `crowbar_vendor_apps`, with the answers' types from
   `crowbar_actions::vendor_apps`.
+
+- **Web apps.** `apps::check_address` says which address may be written to a
+  launcher entry, and `apps::site` what a Chromium browser puts of it in the app
+  ID of the window. `apps::matches_app_id` compares two of those by their sites, so
+  a web app's window belongs to its entry in any browser and profile. The entry
+  runs `crowbar web-app <address>`, a plain command like `crowbar quote` and no
+  action, which becomes the browser through `apps::open_web_app`. Five browsers
+  built on Chromium are known by the program and launcher entry they share a name
+  with: Chromium, Google Chrome, Brave, Microsoft Edge and Vivaldi. An unknown one
+  as the default means Chromium.
 
 ## Parity rules (extending for new pages and apps)
 

@@ -22,7 +22,7 @@ const CLAUDE_DESKTOP: &str = include_str!("../../../recipes/claude-desktop.toml"
 const CHATGPT: &str = include_str!("../../../recipes/chatgpt.toml");
 
 fn parse(text: &str) -> Result<Recipe, String> {
-    Entry::parse("app", text).map(|entry| entry.download().clone())
+    Entry::parse("app", text).map(|entry| entry.download().unwrap().clone())
 }
 
 fn assert_survives_rendering(text: &str) {
@@ -1202,7 +1202,7 @@ fn a_release_date_in_a_signature_is_read_from_the_file() {
         &format!("{CODEX}\n[signature]\nsince = 2026-01-02T03:04:05Z\n"),
     )
     .unwrap();
-    let signature = entry.download().signature.as_ref().unwrap();
+    let signature = entry.download().unwrap().signature.as_ref().unwrap();
     assert!(signature["since"].is_datetime());
 }
 
@@ -1236,6 +1236,47 @@ fn a_recipe_of_the_person_s_own_adds_void_packages_and_runs_no_command_as_root()
             }
         }
         std::fs::remove_file(places.person.join("codex.toml")).unwrap();
+    }
+}
+
+const LINEAR: &str = include_str!("../../../recipes/linear.toml");
+
+#[test]
+fn a_web_app_is_a_page_and_what_people_see_of_it_and_nothing_else() {
+    let entry = Entry::parse("linear", LINEAR).unwrap();
+    assert_eq!(entry.source.kind(), AppKind::Web);
+    assert_eq!(entry.web().unwrap().address, "https://linear.app/login");
+    assert_eq!(entry.web().unwrap().host(), "linear.app");
+    assert_eq!(entry.download(), None);
+    for (from, to, why) in [
+        (
+            "[app]",
+            "format = \"deb\"\n\n[app]",
+            "`[web]` is for a web app, which has no `format`",
+        ),
+        (
+            "[web]",
+            "[remove]\nkeeps = [\".config/linear\"]\n\n[web]",
+            "which has no `remove`",
+        ),
+        (
+            "[web]",
+            "[root]\npackages = [\"chromium\"]\n\n[web]",
+            "which has no `root`",
+        ),
+        ("group =", "maker = \"Linear\"\ngroup =", "`app.maker`"),
+        ("https://linear.app/login", "http://linear.app/login", "`web.address`"),
+        ("https://linear.app/login", "https://linear.app/$HOME", "`web.address`"),
+        ("address =", "icon = \"a.png\"\naddress =", "unknown field `icon`"),
+        (
+            "address = \"https://linear.app/login\"\n",
+            "",
+            "missing field `address`",
+        ),
+    ] {
+        assert!(LINEAR.contains(from), "{from}");
+        let error = Entry::parse("linear", &LINEAR.replacen(from, to, 1)).unwrap_err();
+        assert!(error.contains(why), "{to}: {error}");
     }
 }
 
@@ -1293,11 +1334,14 @@ proptest! {
         app in prop::option::of(app()),
         file in "[a-z0-9][a-z0-9._-]{0,63}",
         text in prop::sample::select(vec![
-            ANTIGRAVITY_CLI, CLAUDE_CODE, CODEX, CURSOR, GOOGLE_CHROME, OLLAMA, SLACK, SPOTIFY, T3_CODE, ZED,
+            ANTIGRAVITY_CLI, CLAUDE_CODE, CODEX, CURSOR, GOOGLE_CHROME, OLLAMA, SLACK, SPOTIFY, T3_CODE, ZED, LINEAR,
         ]),
     ) {
         let mut entry = Entry::parse(&file, text).unwrap();
         entry.app = app.unwrap_or_else(|| App::named_for(&file));
+        if entry.web().is_some() {
+            entry.app.maker = None;
+        }
         prop_assert_eq!(Entry::parse("another", &entry.to_toml()).unwrap(), entry);
     }
 

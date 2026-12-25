@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use super::entry::{Entry, MAX_RECIPE_BYTES};
+use super::model::Recipe;
 use super::validate::check_name;
 
 /// Where CrowbarOS's own recipes are, owned by root.
@@ -30,13 +31,21 @@ impl Found {
     /// Refuses what only a recipe CrowbarOS ships may ask for. A recipe of
     /// the person's own may add Void packages, and runs no command as root.
     pub fn allowed(&self) -> Result<(), String> {
-        match &self.entry.download().root {
+        match self.entry.download().and_then(|recipe| recipe.root.as_ref()) {
             Some(root) if self.mine && !(root.install.is_empty() && root.remove.is_empty()) => Err(
                 "a recipe of your own may add Void packages (`root.packages`), and runs no other command as root"
                     .into(),
             ),
             _ => Ok(()),
         }
+    }
+
+    /// The recipe of an app that is downloaded from its maker, or why there is
+    /// none.
+    pub fn download(&self) -> Result<&Recipe, String> {
+        self.entry
+            .download()
+            .ok_or_else(|| format!("{} is a web app, which has no release to download", self.name))
     }
 
     /// What the command says about where the recipe came from.

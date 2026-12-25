@@ -12,6 +12,7 @@ pub(super) enum Action {
     Update,
     Check,
     Discard,
+    AddWebsite,
 }
 
 fn vendor_app_name_schema() -> Value {
@@ -70,6 +71,7 @@ fn vendor_app_summary_schema() -> Value {
             "name": { "type": "string" },
             "title": { "type": "string" },
             "description": { "type": "string" },
+            "kind": { "type": "string", "enum": ["download", "web"] },
             "group": group_or_null_schema(),
             "maker": { "type": ["string", "null"] },
             "format": { "type": ["string", "null"], "enum": ["tarball", "appimage", "binary", "deb", null] },
@@ -79,6 +81,7 @@ fn vendor_app_summary_schema() -> Value {
             "replaces_shipped": { "type": "boolean" },
             "recipe_path": { "type": ["string", "null"] },
             "origin": { "type": ["string", "null"] },
+            "address": { "type": "string", "description": "The page a web app opens at. Only a web app has one." },
             "entry": { "type": ["string", "null"] },
             "installed": { "type": "boolean" },
             "version": { "type": ["string", "null"] },
@@ -88,6 +91,7 @@ fn vendor_app_summary_schema() -> Value {
             "name",
             "title",
             "description",
+            "kind",
             "group",
             "maker",
             "format",
@@ -139,6 +143,7 @@ fn vendor_app_details_schema() -> Value {
             "name": { "type": "string" },
             "title": { "type": "string" },
             "description": { "type": "string" },
+            "kind": { "type": "string", "enum": ["download", "web"] },
             "group": group_or_null_schema(),
             "maker": { "type": ["string", "null"] },
             "about": { "type": ["string", "null"] },
@@ -153,6 +158,7 @@ fn vendor_app_details_schema() -> Value {
             "recipe_error": { "type": ["string", "null"], "description": "Why the recipe at recipe_path is refused. Correct that file; do not write a new one over it." },
             "toml": { "type": ["string", "null"] },
             "origin": { "type": ["string", "null"] },
+            "address": { "type": "string", "description": "The page a web app opens at. Only a web app has one." },
             "entry": { "type": ["string", "null"] },
             "installed": { "type": "boolean" },
             "version": { "type": ["string", "null"] },
@@ -177,6 +183,7 @@ fn vendor_app_details_schema() -> Value {
             "name",
             "title",
             "description",
+            "kind",
             "group",
             "maker",
             "about",
@@ -210,6 +217,39 @@ fn vendor_app_details_schema() -> Value {
             "holds",
             "latest",
             "latest_error"
+        ],
+        "additionalProperties": false
+    })
+}
+
+fn install_result_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "name": { "type": "string" },
+            "origin": { "type": "string" },
+            "release": { "type": ["string", "null"], "description": "Null for a web app, as are the file and its checksums." },
+            "asset": { "type": ["string", "null"] },
+            "sha256": { "type": ["string", "null"] },
+            "sha512": { "type": ["string", "null"] },
+            "installed_path": { "type": "string" },
+            "version": { "type": ["string", "null"] },
+            "links": { "type": "array", "items": { "type": "string" } },
+            "desktop_entries": { "type": "array", "items": { "type": "string" } },
+            "root_acts_ran": { "type": "integer", "minimum": 0 }
+        },
+        "required": [
+            "name",
+            "origin",
+            "release",
+            "asset",
+            "sha256",
+            "sha512",
+            "installed_path",
+            "version",
+            "links",
+            "desktop_entries",
+            "root_acts_ran"
         ],
         "additionalProperties": false
     })
@@ -500,7 +540,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
             summary: "Install a vendor app from its recipe, which may require acts as root.".to_string(),
-            description: "Install a vendor app by its recipe name (for example antigravity-cli, claude-code, codex, google-chrome, t3-code, or a recipe created with vendor-apps save). Downloads the vendor's release, verifies its SHA-256 (or the SHA-512 a release manifest gives), and places the app in ~/.local/share/crowbaros/apps/<name>/ as the person. If the recipe declares [root] acts, those still needed go to Base's root helper behind one Fulcrum ask once the file is downloaded and checked, before anything in home changes. A refusal runs nothing. Void packages already installed are left out. With no root act left, there is no ask.".to_string(),
+            description: "Install a vendor app by its recipe name (for example antigravity-cli, claude-code, codex, google-chrome, t3-code, or a recipe created with vendor-apps save). A web app (kind web) gets a window of its own in the person's browser and downloads at most its icon. Downloads the vendor's release, verifies its SHA-256 (or the SHA-512 a release manifest gives), and places the app in ~/.local/share/crowbaros/apps/<name>/ as the person. If the recipe declares [root] acts, those still needed go to Base's root helper behind one Fulcrum ask once the file is downloaded and checked, before anything in home changes. A refusal runs nothing. Void packages already installed are left out. With no root act left, there is no ask.".to_string(),
             mutates: true,
             needs_root: false,
             input_schema: json!({
@@ -517,42 +557,32 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
                 "required": ["name"],
                 "additionalProperties": false
             }),
-            output_schema: json!({
+            output_schema: install_result_schema(),
+        },
+        Action::AddWebsite => ActionDescriptor {
+            thing: id.thing().to_string(),
+            act: id.act().to_string(),
+            summary: "Install a website as an app with its own window and launcher entry.".to_string(),
+            description: "Install any https website as an app: its own window, icon and launcher entry, opened in the person's default browser when that is built on Chromium and otherwise in Chromium, with their sign-ins. The site's name and icon are read from it unless given. An address on the person's own network is never read, so it takes its name from the address. A website the catalog has (kind web in vendor-apps list) is refused with the name to install instead. The result's name is what vendor-apps remove takes. The browser keeps the site's data after that. Runs as the person with no root and no ask. Only add a website the person asked for.".to_string(),
+            mutates: true,
+            needs_root: false,
+            input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "name": { "type": "string" },
-                    "origin": { "type": "string" },
-                    "release": { "type": "string" },
-                    "asset": { "type": "string" },
-                    "sha256": { "type": "string" },
-                    "sha512": { "type": "string" },
-                    "installed_path": { "type": "string" },
-                    "version": { "type": ["string", "null"] },
-                    "links": { "type": "array", "items": { "type": "string" } },
-                    "desktop_entries": { "type": "array", "items": { "type": "string" } },
-                    "root_acts_ran": { "type": "integer", "minimum": 0 }
+                    "address": { "type": "string", "description": "The page it opens at, such as 'calendar.google.com'." },
+                    "name": { "type": "string", "maxLength": 40, "description": "What to call it. Leave out to use the site's own name." },
+                    "icon": { "type": "string", "description": "Full path of a PNG or SVG file. Leave out to use the site's own icon." }
                 },
-                "required": [
-                    "name",
-                    "origin",
-                    "release",
-                    "asset",
-                    "sha256",
-                    "sha512",
-                    "installed_path",
-                    "version",
-                    "links",
-                    "desktop_entries",
-                    "root_acts_ran"
-                ],
+                "required": ["address"],
                 "additionalProperties": false
             }),
+            output_schema: install_result_schema(),
         },
         Action::Remove => ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
             summary: "Remove a vendor app, keeping its settings unless told otherwise. Removal may require acts as root.".to_string(),
-            description: "Remove an installed vendor app's files, ~/.local/bin links, vendor install-step paths, and launcher entries while keeping the app's own settings and sign-in data in home. Void packages installed for it that nothing else needs go too. They and any root removal commands it recorded run through Base's root helper behind one Fulcrum ask first, and nothing is removed on a refusal. A recipe's remove.before step (such as stopping the app's own background server) then runs as the person. The result names the app's own processes still running (still_running) and what it keeps in home with sizes (kept); nothing stops or deletes those. With trash=true what it keeps goes to the Trash instead, once the rest is gone, except what another app uses too (used_by). That is refused while the app runs. Pass it only when the person chose it, after telling them what holds says. Folders in work can hold the person's own work: never delete them as the app's.".to_string(),
+            description: "Remove an installed app. For a web app its launcher entry and icon go, and a recipe the person had of it, while the browser keeps the site's data and sign-in: tell the person. For any other, remove its files, ~/.local/bin links, vendor install-step paths, and launcher entries while keeping the app's own settings and sign-in data in home. Void packages installed for it that nothing else needs go too. They and any root removal commands it recorded run through Base's root helper behind one Fulcrum ask first, and nothing is removed on a refusal. A recipe's remove.before step (such as stopping the app's own background server) then runs as the person. The result names the app's own processes still running (still_running) and what it keeps in home with sizes (kept); nothing stops or deletes those. With trash=true what it keeps goes to the Trash instead, once the rest is gone, except what another app uses too (used_by). That is refused while the app runs. Pass it only when the person chose it, after telling them what holds says. Folders in work can hold the person's own work: never delete them as the app's.".to_string(),
             mutates: true,
             needs_root: false,
             input_schema: json!({
@@ -575,6 +605,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
                     "removed_links": { "type": "array", "items": { "type": "string" } },
                     "removed_creates": { "type": "array", "items": { "type": "string" } },
                     "removed_desktop_files": { "type": "integer", "minimum": 0 },
+                    "removed_recipe": { "type": ["string", "null"], "description": "The person's own recipe of a web app, which went with it." },
                     "root_acts_ran": { "type": "integer", "minimum": 0 },
                     "still_running": {
                         "type": "array",
@@ -633,6 +664,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
                     "removed_links",
                     "removed_creates",
                     "removed_desktop_files",
+                    "removed_recipe",
                     "root_acts_ran",
                     "still_running",
                     "kept",

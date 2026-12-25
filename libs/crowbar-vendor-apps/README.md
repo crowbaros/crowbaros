@@ -5,7 +5,7 @@ It installs a vendor app, one that Void's repositories do not carry, from its
 vendor's own release, as the person and never as root.
 
 [`crowbar-actions`](../crowbar-actions/README.md) holds what makes a vendor
-app an action: the eight `vendor-apps` actions' arguments and answers, the
+app an action: the nine `vendor-apps` actions' arguments and answers, the
 recipe model, and the port, `VendorAppsPort`, that dispatch calls. This crate
 carries the actions out. It depends on `crowbar-actions`, and
 `crowbar-actions` does not depend on it, so the HTTP client and the archive
@@ -34,11 +34,12 @@ publication. Theme packages supply no vendor recipe or program to run.
 | `sys.rs` | The crate's only `unsafe` code: the hook that ties a step's life to the command's, and the handlers of the signals that stop the command while a step runs |
 | `journal/`, `store.rs` | The record of each install in the person's home, the lock, and putting right an install that was stopped partway |
 | `launcher.rs`, `desktop_entry.rs` | The app's launcher entry and icons |
+| `website/` | Reads a website's page for the name and icon of its app, only from the public internet: `net.rs` makes one request, `page.rs` reads the tags of the page and its manifest, and `icon.rs` draws what it finds into a PNG of our own |
 | `leftovers.rs` | What an app leaves of its own once removed: the processes still running from its folder or from what it keeps, those with a file open there, and the size of what it keeps |
 | `trash.rs` | Moves what a removed app keeps to the person's Trash, all of it or none |
 | `beneath.rs` | File operations that never follow a link out of the folder they are given |
 | `version.rs`, `machine.rs`, `void.rs` | What version an app reports, which libc the machine has, and whether Void carries a name |
-| `install/` | Install, list, show, save, discard, update, check, and remove, built from the rest, `packages.rs`, the Void packages installed for each app and which of them go with it, `claims.rs`, the packages that an install or a removal under way needs or takes, `keeps.rs`, which of an app's own paths another app uses too, and `planned.rs`, the updates of an update of everything |
+| `install/` | Install, list, show, save, discard, update, check, and remove, built from the rest, `web.rs`, a web app put in place and a website added, `packages.rs`, the Void packages installed for each app and which of them go with it, `claims.rs`, the packages that an install or a removal under way needs or takes, `keeps.rs`, which of an app's own paths another app uses too, and `planned.rs`, the updates of an update of everything |
 
 ## Who calls it
 
@@ -51,6 +52,9 @@ publication. Theme packages supply no vendor recipe or program to run.
   install in their own process, through `list`, `show`, `install`,
   `install_at`, `update_at`, and `remove_at`, and Packages checks for
   updates through `check`.
+- `look_up_site` is for a form that shows a website before it is added: its
+  address as the browser will open it, its name and icon, and why it could not be
+  read, or which app has it already. `JobRequest::AddWebsite` then adds it.
 - Base's [update check](../../base/README.md#the-update-check) runs the
   `crowbar` command's `software check`, and does not link this crate.
 

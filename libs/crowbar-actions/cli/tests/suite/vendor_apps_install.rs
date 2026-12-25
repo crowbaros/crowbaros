@@ -237,7 +237,9 @@ impl Person {
 
     fn recipe_at(&self, tag: Option<&str>) -> String {
         let mut entry = Entry::parse("codex", CODEX).unwrap();
-        let Source::Download(recipe) = &mut entry.source;
+        let Source::Download(recipe) = &mut entry.source else {
+            panic!("Codex is a download");
+        };
         assert_eq!(recipe.origin.tag, None);
         recipe.origin.api = Some(self.stand_in.api());
         recipe.origin.tag = tag.map(str::to_owned);

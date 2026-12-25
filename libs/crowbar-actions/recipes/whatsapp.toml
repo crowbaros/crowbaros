@@ -1,0 +1,10 @@
+description = "Messages linked to your phone"
+
+[app]
+name = "WhatsApp"
+group = "chat"
+words = ["messenger", "chat"]
+homepage = "https://www.whatsapp.com/"
+
+[web]
+address = "https://web.whatsapp.com/"

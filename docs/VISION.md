@@ -102,6 +102,12 @@ kernel and the newest one before it that can boot always stay. When a restart
 is needed, the result offers one, once. The Agent runs the same update behind
 the same ask.
 
+**A website can be an app.** The catalog has some, and the person can add any
+other by its address, or ask the Agent to. It gets a window, an icon and a
+launcher entry of its own and opens in the person's browser, with their
+sign-ins. Removing it takes the entry and the icon. What the site keeps stays in
+the browser.
+
 ## Applications and the Command Launcher
 
 **Applications** in the dock and the bar shows every installed app in one

@@ -1801,6 +1801,7 @@ dependencies = [
  "crowbar-fs",
  "crowbar-ipc",
  "flate2",
+ "image",
  "libc",
  "liblzma",
  "proptest",
@@ -1812,6 +1813,7 @@ dependencies = [
  "tar",
  "tempfile",
  "ureq",
+ "url",
 ]
 
 [[package]]

@@ -99,7 +99,7 @@ impl Planned {
         let Lookup::Newer(newer) = found else {
             return Ok(None);
         };
-        let recipe = newer.found.entry.download();
+        let recipe = newer.found.download().map_err(ActionError::invalid_input)?;
         if recipe.root.as_ref().is_some_and(|root| !root.install.is_empty()) {
             return Err(ActionError::unavailable(RUNS_A_COMMAND_AS_ROOT).into());
         }
@@ -219,7 +219,9 @@ fn in_use(cx: &Context, unneeded: &BTreeMap<String, PackageFiles>) -> Result<BTr
             .find(&name)
             .map_err(unread)?
             .ok_or_else(|| unread("it has no recipe to say which packages it needs".into()))?;
-        used.extend(found.entry.download().void_packages().iter().cloned());
+        if let Some(recipe) = found.entry.download() {
+            used.extend(recipe.void_packages().iter().cloned());
+        }
         used.extend(record.packages);
         let made = record.creates.iter().map(|path| cx.home.join(Path::new(path)));
         for path in std::iter::once(cx.home.app(&name)).chain(made) {

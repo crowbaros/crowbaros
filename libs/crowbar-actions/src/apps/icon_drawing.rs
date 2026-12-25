@@ -29,6 +29,39 @@ pub fn draw_icon_at(bytes: &[u8], svg: bool, edge: u32) -> Option<Vec<u8>> {
     }
 }
 
+/// Whether an SVG is made of nothing but shapes, plain and gradient colours,
+/// and one outline to clip them to, few enough that drawing it takes little
+/// time and memory. What reuses other parts of a drawing, as `use`, `mask` and
+/// `pattern` do, can make a small file cost more than a machine has. Ask this
+/// of an SVG from a place nobody vouches for before it is drawn.
+pub fn is_plain_svg(bytes: &[u8]) -> bool {
+    const MOST_ELEMENTS: usize = 1000;
+    let Some(drawing) = std::str::from_utf8(bytes)
+        .ok()
+        .and_then(|text| usvg::roxmltree::Document::parse(text).ok())
+    else {
+        return false;
+    };
+    let (mut elements, mut outlines) = (0, 0);
+    drawing
+        .descendants()
+        .filter(usvg::roxmltree::Node::is_element)
+        .all(|element| {
+            elements += 1;
+            let is_known = match element.tag_name().name() {
+                "svg" => element == drawing.root_element(),
+                "clipPath" => {
+                    outlines += 1;
+                    outlines == 1
+                }
+                "g" | "path" | "rect" | "circle" | "ellipse" | "line" | "polyline" | "polygon" | "defs"
+                | "linearGradient" | "radialGradient" | "stop" | "style" | "title" | "desc" | "metadata" => true,
+                _ => false,
+            };
+            is_known && elements <= MOST_ELEMENTS
+        })
+}
+
 fn draw_png(bytes: &[u8], edge: u32) -> Option<Vec<u8>> {
     if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         return None;
@@ -86,4 +119,53 @@ fn draw_svg(bytes: &[u8], edge: u32) -> Option<Vec<u8>> {
             })
             .collect(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn svg(inside: &str) -> String {
+        format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:x="http://www.w3.org/1999/xlink" width="8" height="8">{inside}</svg>"#
+        )
+    }
+
+    #[test]
+    fn a_plain_svg_reuses_no_part_of_itself_and_is_short() {
+        let shape = r#"<path d="M0 0h8v8H0z" fill="url(#a)"/>"#;
+        let gradient = r##"<defs><linearGradient id="a"><stop stop-color="#f00"/></linearGradient></defs>"##;
+        let outline = r#"<clipPath id="c"><rect width="8" height="8"/></clipPath>"#;
+        for plain in [
+            shape.to_string(),
+            format!("<style>.a{{fill:red}}</style>{gradient}<g clip-path=\"url(#c)\">{shape}</g>{outline}"),
+            shape.repeat(999),
+        ] {
+            assert!(is_plain_svg(svg(&plain).as_bytes()), "{plain:.120}");
+        }
+        let doubled: String = (1..24)
+            .map(|n| {
+                format!(
+                    r##"<g id="g{n}"><use x:href="#g{0}"/><use x:href="#g{0}"/></g>"##,
+                    n - 1
+                )
+            })
+            .collect();
+        for refused in [
+            format!(r#"<g id="g0">{shape}</g>{doubled}"#),
+            format!("<mask>{shape}</mask>"),
+            format!("<pattern>{shape}</pattern>"),
+            format!("<filter/>{shape}"),
+            r#"<x:use/>"#.into(),
+            r#"<image x:href="/etc/passwd"/>"#.into(),
+            svg(shape),
+            outline.repeat(2),
+            shape.repeat(1000),
+        ] {
+            assert!(!is_plain_svg(svg(&refused).as_bytes()), "{refused:.120}");
+        }
+        let entity = format!("<!DOCTYPE svg [<!ENTITY a \"{0}\">]>{0}", svg(shape));
+        assert!(!is_plain_svg(entity.as_bytes()));
+        assert!(!is_plain_svg(b"\x1f\x8b"));
+    }
 }

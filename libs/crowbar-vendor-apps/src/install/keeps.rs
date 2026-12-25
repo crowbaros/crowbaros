@@ -48,7 +48,7 @@ fn check_record(cx: &Context, name: &str, removal: Option<&Removal>, creates: &[
 
 pub(super) fn removal_of(cx: &Context, name: &str, record: &Record) -> Result<Removal, String> {
     let found = cx.places.find(name)?;
-    let recipe = found.as_ref().map(|found| found.entry.download());
+    let recipe = found.as_ref().and_then(|found| found.entry.download());
     let removal = removal_now(record.removal.as_ref(), recipe).unwrap_or_default();
     check_record(cx, name, Some(&removal), &[]).map(|()| removal)
 }

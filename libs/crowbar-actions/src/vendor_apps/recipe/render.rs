@@ -1,5 +1,5 @@
 use super::app::App;
-use super::entry::Entry;
+use super::entry::{Entry, Source};
 use super::model::{Checksum, Field, Recipe};
 use std::fmt::Write as _;
 
@@ -9,10 +9,17 @@ impl Entry {
     pub fn to_toml(&self) -> String {
         let mut out = String::new();
         let _ = writeln!(out, "description = {}", toml_str(&self.description));
-        let recipe = self.download();
-        recipe.write_keys(&mut out);
-        self.app.write_table(&mut out);
-        recipe.write_tables(&mut out);
+        match &self.source {
+            Source::Download(recipe) => {
+                recipe.write_keys(&mut out);
+                self.app.write_table(&mut out);
+                recipe.write_tables(&mut out);
+            }
+            Source::Web(web) => {
+                self.app.write_table(&mut out);
+                let _ = writeln!(out, "\n[web]\naddress = {}", toml_str(&web.address));
+            }
+        }
         out
     }
 }

@@ -852,13 +852,15 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
             Ok(saved) => format_vendor_app_save(&saved),
             Err(_) => serde_json::to_string_pretty(output).unwrap_or_default(),
         },
-        ActionId::VendorAppsInstall => match serde_json::from_value::<VendorAppInstallResult>(output.clone()) {
-            Ok(res) => match &res.version {
-                Some(v) => format!("Installed {} ({}).", printable(&res.name), printable(v)),
-                None => format!("Installed {} ({}).", printable(&res.name), printable(&res.release)),
-            },
-            Err(_) => serde_json::to_string_pretty(output).unwrap_or_default(),
-        },
+        ActionId::VendorAppsInstall | ActionId::VendorAppsAddWebsite => {
+            match serde_json::from_value::<VendorAppInstallResult>(output.clone()) {
+                Ok(res) => match res.version.as_ref().or(res.release.as_ref()) {
+                    Some(which) => format!("Installed {} ({}).", printable(&res.name), printable(which)),
+                    None => format!("Installed {}.", printable(&res.name)),
+                },
+                Err(_) => serde_json::to_string_pretty(output).unwrap_or_default(),
+            }
+        }
         ActionId::VendorAppsRemove => match serde_json::from_value::<VendorAppRemoveResult>(output.clone()) {
             Ok(res) => format!("Removed {}.", printable(&res.name)),
             Err(_) => serde_json::to_string_pretty(output).unwrap_or_default(),
@@ -1033,14 +1035,16 @@ fn format_vendor_app_show(details: &VendorAppDetails) -> String {
     if let Some(format) = &details.format {
         lines.push(format!("format: {}", printable(format)));
     }
-    if let Some(origin) = &details.origin {
+    if let Some(address) = &details.address {
+        lines.push(format!("web-app: {}", printable(address)));
+    } else if let Some(origin) = &details.origin {
         lines.push(format!("origin: {}", printable(origin)));
     }
     let entry = details
         .toml
         .as_deref()
         .and_then(|toml| Entry::parse(&details.name, toml).ok());
-    if let Some(recipe) = entry.as_ref().map(Entry::download) {
+    if let Some(recipe) = entry.as_ref().and_then(Entry::download) {
         if !recipe.origin.redirects.is_empty() {
             lines.push(format!("redirects: {}", printable(&recipe.origin.redirects.join(", "))));
         }

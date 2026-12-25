@@ -42,8 +42,51 @@ pub fn check_address(address: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// What a Chromium browser's app ID says of a web app's address: its host, two
+/// underscores and its path, as in `discord.com__app`. The port, the query and
+/// the fragment are not in it, so two addresses that differ in those alone have
+/// windows that cannot be told apart.
+pub fn site(address: &str) -> String {
+    let rest = address.strip_prefix("https://").unwrap_or(address);
+    let page = rest.split(['?', '#']).next().unwrap_or_default();
+    let (authority, path) = page.split_once('/').unwrap_or((page, ""));
+    let host = match authority.rsplit_once(':') {
+        Some((host, port)) if port.bytes().all(|b| b.is_ascii_digit()) => host,
+        _ => authority,
+    };
+    format!("{host}__{}", path.replace(['/', ':', '*'], "_"))
+}
+
+/// The app ID that Chromium's first profile gives the windows of the web app
+/// at `address`, for its launcher entry's `StartupWMClass`. Another browser or
+/// profile gives another, which [`matches_app_id`](super::matches_app_id)
+/// matches all the same.
+pub fn web_app_id(address: &str) -> String {
+    format!("chrome-{}-Default", site(address))
+}
+
+/// The [`site`] in the app ID of a web app's window, which a Chromium browser
+/// makes of its own name, the site and the profile's folder.
+fn window_site(app_id: &str) -> Option<&str> {
+    let (browser, rest) = app_id.split_once('-')?;
+    let (site, profile) = rest.rsplit_once('-')?;
+    let (host, _) = site.split_once("__")?;
+    let is_web_app = !browser.is_empty()
+        && browser.bytes().all(|b| b.is_ascii_alphabetic())
+        && !profile.is_empty()
+        && host.contains('.');
+    is_web_app.then_some(site)
+}
+
+pub(super) fn is_same_web_app(one: &str, other: &str) -> bool {
+    window_site(one)
+        .zip(window_site(other))
+        .is_some_and(|(one, other)| one.eq_ignore_ascii_case(other))
+}
+
 #[cfg(test)]
 mod tests {
+    use super::super::matches_app_id;
     use super::*;
     use proptest::prelude::*;
 
@@ -87,5 +130,68 @@ mod tests {
                 prop_assert!(!address.contains(['"', '`', '$', '\\', ' ']));
             }
         }
+
+        #[test]
+        fn a_web_app_s_window_matches_its_entry_in_any_browser_and_profile_and_no_other_site_s(
+            address in "https://[a-z]{1,8}(\\.[a-z]{2,5}){1,2}(:[0-9]{1,5})?(/[-a-zA-Z0-9_.:*~@%]{0,8}){0,3}([?#][-a-z/=]{0,8})?",
+            other in "https://[a-z]{1,3}\\.org(/[-a-z:]{0,3}){0,2}",
+            browser in "chrome|brave|msedge|vivaldi",
+            profile in "Default|Profile_[0-9]{1,2}|Guest_Profile",
+        ) {
+            let entry = web_app_id(&address);
+            let its_site = site(&address);
+            let window = format!("{browser}-{its_site}-{profile}");
+            prop_assert_eq!(window_site(&window), Some(its_site.as_str()));
+            prop_assert!(matches_app_id("notes.desktop", &entry, &window));
+            let window = format!("{browser}-{}-{profile}", site(&other));
+            prop_assert_eq!(matches_app_id("notes.desktop", &entry, &window), its_site == site(&other));
+        }
+    }
+
+    #[test]
+    fn a_site_is_what_real_browsers_put_in_the_app_id_of_its_window() {
+        for (address, app_id) in [
+            ("https://discord.com/app", "chrome-discord.com__app-Default"),
+            ("https://discord.com/app", "brave-discord.com__app-Default"),
+            ("https://discord.com/app", "msedge-discord.com__app-Default"),
+            ("https://discord.com/app", "vivaldi-discord.com__app-Default"),
+            (
+                "https://app.zoom.us/wc/home?x=1",
+                "chrome-app.zoom.us__wc_home-Profile_1",
+            ),
+            ("https://linear.app", "chrome-linear.app__-Default"),
+            (
+                "https://example.org:8443/a-b/c.d/?x#y",
+                "chrome-example.org__a-b_c.d_-Default",
+            ),
+            (
+                "https://example.org/A%20B/@me/~z",
+                "chrome-example.org__A%20B_@me_~z-Default",
+            ),
+            ("https://web.whatsapp.com/", "chrome-web.whatsapp.com__-Default"),
+            (
+                "https://en.wikipedia.org/wiki/Special:Search",
+                "chrome-en.wikipedia.org__wiki_Special_Search-Default",
+            ),
+        ] {
+            assert_eq!(window_site(app_id), Some(site(address).as_str()), "{address}");
+        }
+        for app_id in [
+            "google-chrome",
+            "google-chrome-agent",
+            "chromium",
+            "com.crowbaros.Files",
+            "org.kde.kdenlive",
+            "code-url-handler",
+            "chrome-abcdefghijklmnopabcdefghijklmnop-Default",
+            "signal",
+            "t3code-foo__bar-x",
+            "",
+        ] {
+            assert_eq!(window_site(app_id), None, "{app_id}");
+        }
+        let nearby = web_app_id("https://nas/files");
+        assert!(matches_app_id("nas.desktop", &nearby, "chrome-nas__files-Default"));
+        assert!(!matches_app_id("nas.desktop", &nearby, "brave-nas__files-Default"));
     }
 }

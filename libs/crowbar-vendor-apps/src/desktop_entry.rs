@@ -2,8 +2,8 @@
 //! the entry a vendor ships, made to start the app from where the command
 //! keeps it, and named for the icons the command writes beside it.
 
-use crowbar_actions::apps::{MAX_DESKTOP_ENTRY_BYTES, main_group_pairs};
-use crowbar_actions::vendor_apps::recipe::StartAction;
+use crowbar_actions::apps::{MAX_DESKTOP_ENTRY_BYTES, main_group_pairs, web_app_id};
+use crowbar_actions::vendor_apps::recipe::{Entry, StartAction, WebApp};
 use std::fmt::Write as _;
 use std::path::Path;
 
@@ -13,6 +13,10 @@ pub(crate) const MAX_BYTES: usize = MAX_DESKTOP_ENTRY_BYTES as usize;
 
 /// The group every launcher entry starts with.
 const MAIN: &str = "[Desktop Entry]";
+/// The command, where Base keeps it.
+const CROWBAR: &str = "/usr/local/bin/crowbar";
+/// The icon a theme has for a website.
+const NO_ICON: &str = "applications-internet";
 
 /// The path as one argument of an entry's `Exec` line, or why it cannot be
 /// one safely. A path of plain characters is written as it is, and one with
@@ -39,6 +43,22 @@ pub(crate) fn exec_argument(path: &Path) -> Result<String, String> {
     } else {
         Ok(text.to_string())
     }
+}
+
+/// The launcher entry of a web app, which starts it through `crowbar web-app`
+/// so that the browser is chosen each time it opens. A web app's address holds
+/// nothing that an entry reads inside double quotes but `%`, which is doubled.
+pub(crate) fn of_web_app(name: &str, entry: &Entry, web: &WebApp, has_icon: bool) -> String {
+    let icon = if has_icon { name } else { NO_ICON };
+    let line = |text: &str| text.replace('\\', "\\\\");
+    format!(
+        "{MAIN}\nType=Application\nName={}\nComment={}\nExec={CROWBAR} web-app \"{}\"\nIcon={icon}\n\
+         Terminal=false\nCategories=Network;\nStartupWMClass={}\n",
+        line(&entry.app.name),
+        line(&entry.description),
+        web.address.replace('%', "%%"),
+        web_app_id(&web.address),
+    )
 }
 
 /// The value of `key` in the entry's `[Desktop Entry]` group, as written.
@@ -226,6 +246,52 @@ fn arguments_after_program(exec: &str) -> Result<&str, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crowbar_actions::apps::{check_address, matches_app_id, parse_desktop_entry_with, site};
+    use proptest::prelude::*;
+
+    fn exec_words(exec: &str) -> Vec<String> {
+        let (program, quoted) = exec.split_once(" \"").unwrap();
+        let quoted = quoted.strip_suffix('"').unwrap();
+        assert!(!quoted.contains(['"', '`', '$', '\\']), "{quoted}");
+        let mut address = String::new();
+        let mut rest = quoted.chars();
+        while let Some(c) = rest.next() {
+            if c == '%' {
+                assert_eq!(rest.next(), Some('%'), "a field code in {quoted}");
+            }
+            address.push(c);
+        }
+        let mut words: Vec<String> = program.split(' ').map(str::to_string).collect();
+        words.push(address);
+        words
+    }
+
+    proptest! {
+        #[test]
+        fn a_web_app_s_entry_starts_it_at_its_very_address_and_says_what_people_are_told(
+            path in "(/[!-~]{0,12}){0,3}",
+            title in "[!-~é“](.{0,20}[!-~é”])?",
+            description in "[!-~é“](.{0,40}[!-~é”])?",
+        ) {
+            let web = WebApp { address: format!("https://notes.example.org{path}") };
+            prop_assume!(check_address(&web.address).is_ok());
+            let text = format!(
+                "description = {description:?}\n[app]\nname = {title:?}\n[web]\naddress = {:?}\n",
+                web.address,
+            );
+            let Ok(entry) = Entry::parse("notes", &text) else {
+                return Ok(());
+            };
+            let written = of_web_app("notes", &entry, &web, true);
+            let exec = value(&written, "Exec").unwrap();
+            prop_assert_eq!(exec_words(exec), ["/usr/local/bin/crowbar", "web-app", web.address.as_str()]);
+            let read = parse_desktop_entry_with("notes.desktop".into(), "/a".into(), &written, "C", |_| true).unwrap();
+            prop_assert_eq!(&read.name, &entry.app.name);
+            prop_assert_eq!(&read.description, &entry.description);
+            let window = format!("brave-{}-Profile_2", site(&web.address));
+            prop_assert!(matches_app_id(&read.id, &read.wm_class, &window));
+        }
+    }
 
     const APPIMAGE: &str = "/home/alex/.local/share/crowbaros/apps/t3-code/t3-code.AppImage";
 

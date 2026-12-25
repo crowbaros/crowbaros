@@ -40,6 +40,7 @@ mod tests;
 mod types;
 mod uri;
 mod web;
+mod web_app;
 
 pub use crowbar_ipc::line::MAX_LAUNCH_REQUEST_BYTES;
 
@@ -57,7 +58,7 @@ pub use desktop_entry::{
 pub(crate) use folder::Catalog;
 pub use folder::{FolderApp, FolderApps, FolderCommand, OpenFolderArgs, OpenFolderResult, open_folder, open_folder_at};
 #[cfg(feature = "icons")]
-pub use icon_drawing::{DRAWN_EDGES, MAX_ICON_SOURCE_EDGE, draw_icon, draw_icon_at};
+pub use icon_drawing::{DRAWN_EDGES, MAX_ICON_SOURCE_EDGE, draw_icon, draw_icon_at, is_plain_svg};
 pub use icon_theme::{FoundTheme, INDEX_FILE, IconTheme};
 #[cfg(feature = "icons")]
 pub(crate) use icons::draw_icon_file;
@@ -79,4 +80,5 @@ pub use types::{
     StartFor,
 };
 pub use uri::{is_valid_uri, looks_like_cli_link};
-pub use web::check_address;
+pub use web::{check_address, site, web_app_id};
+pub use web_app::open_web_app;

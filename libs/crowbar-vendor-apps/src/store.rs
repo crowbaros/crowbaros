@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use crowbar_actions::apps::{PERSONAL_BIN, PERSONAL_ICONS};
 use crowbar_actions::error::ActionError;
 use crowbar_actions::vendor_apps::catalog::{APPS_FOLDER, INSTALL_RECORD, Machine};
+use crowbar_actions::vendor_apps::recipe::AppKind;
 use crowbar_ipc::root_helper::is_valid_xbps_package_name;
 use serde::{Deserialize, Serialize};
 
@@ -132,6 +133,12 @@ impl Home {
         }
         dir.write(file.as_ref(), toml.as_bytes(), 0o644)?;
         Ok(self.recipes().join(file))
+    }
+
+    pub(crate) fn write_recipe_icon(&self, name: &str, png: &[u8]) -> Result<(), String> {
+        crowbar_actions::vendor_apps::recipe::check_name(name)?;
+        let dir = beneath::ensure_dir(&self.home, &recipes_folder())?;
+        dir.write(format!("{name}.png").as_ref(), png, 0o644)
     }
 
     pub(crate) fn remove_recipe(&self, name: &str) -> Result<(), String> {
@@ -462,21 +469,28 @@ impl Drop for Staging {
 /// What the command keeps of an install: enough to list, update, and remove
 /// the app with no recipe at hand. No version: an app that updates itself
 /// would make it wrong.
-#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) struct Record {
     pub(crate) recipe: PathBuf,
     pub(crate) origin: String,
+    /// For a web app, the page it opens at. It has no file and no program.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) web: Option<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub(crate) asset: String,
     /// The SHA-256 of the file installed.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub(crate) sha256: String,
     /// Its SHA-512. A record written before these were kept has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) sha512: Option<String>,
     /// Each program linked into `~/.local/bin`, and its file in the folder.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) links: BTreeMap<String, String>,
     /// The command that prints the app's version, its first word a link or
     /// a program in `~/.local/bin` the vendor's install step made. An
     /// AppImage names none: its version is read from the AppImage.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) version: Vec<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) version_env: BTreeMap<String, String>,
@@ -509,6 +523,13 @@ pub(crate) struct Record {
 }
 
 impl Record {
+    pub(crate) fn kind(&self) -> AppKind {
+        match self.web {
+            Some(_) => AppKind::Web,
+            None => AppKind::Download,
+        }
+    }
+
     /// Whether the file installed is `asset`, with the checksum expected.
     /// A record from before SHA-512s were kept has none, so a file checked
     /// against one is never taken for it.

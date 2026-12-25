@@ -233,6 +233,30 @@ fn an_app_that_needs_nothing_of_root_installs_with_no_ask() {
 }
 
 #[test]
+fn a_website_is_added_as_a_job_with_no_ask() {
+    let machine = Machine::new();
+    let icon = machine.dir.0.join("icon.svg");
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8"/></svg>"#;
+    fs::write(&icon, svg).unwrap();
+    let request = JobRequest::AddWebsite {
+        address: "notes.example.org".into(),
+        name: Some("Notes".into()),
+        icon: Some(icon),
+    };
+    let result = finish(&machine, start(&machine, &request));
+    assert_eq!((result.outcome, result.error), (AppOutcome::Done, None));
+    let (done, _) = job(&machine);
+    assert_eq!(done.title, "Notes");
+    for step in [StepName::Look, StepName::Install] {
+        assert_eq!(state_of(&done, step), StepState::Done);
+    }
+    assert!(home(&machine, ".local/share/applications/notes.example.org.desktop").is_file());
+    let again = finish(&machine, start(&machine, &request));
+    assert_eq!(again.outcome, AppOutcome::Failed);
+    assert!(again.error.unwrap().message.contains("is this website already"));
+}
+
+#[test]
 fn a_dead_network_a_wrong_file_a_no_and_a_cancel_leave_no_package_and_nothing_of_the_app() {
     for cause in ["dead", "wrong", "no", "cancel"] {
         let machine = Machine::new();

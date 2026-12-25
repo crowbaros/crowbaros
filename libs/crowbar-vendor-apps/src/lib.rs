@@ -3,7 +3,7 @@
 //! recipe's release, downloads and checks it, unpacks it into the person's
 //! home, and keeps the record that lets it update or remove the app.
 //!
-//! `crowbar-actions` holds the eight `vendor-apps` actions' arguments, answers,
+//! `crowbar-actions` holds the nine `vendor-apps` actions' arguments, answers,
 //! and recipe model. This crate carries them out, as [`Engine`] behind
 //! `crowbar-actions`'s `VendorAppsPort` for the `crowbar` command, and through
 //! the functions here for an app that installs in its own process.
@@ -33,6 +33,7 @@ mod theme;
 mod trash;
 mod version;
 mod void;
+mod website;
 
 use crowbar_actions::error::ActionError;
 use crowbar_actions::job::{OnProgress, text_alone};
@@ -40,7 +41,7 @@ use crowbar_actions::root_helper;
 use crowbar_actions::vendor_apps::{
     PlannedUpdates, VendorAppCheckResult, VendorAppDetails, VendorAppDiscardResult, VendorAppInstallResult,
     VendorAppList, VendorAppRemoveResult, VendorAppSaveArgs, VendorAppSaveResult, VendorAppUpdateResult,
-    VendorAppsInstallArgs, VendorAppsPort, VendorAppsRemoveArgs, VendorAppsShowArgs,
+    VendorAppsAddWebsiteArgs, VendorAppsInstallArgs, VendorAppsPort, VendorAppsRemoveArgs, VendorAppsShowArgs,
 };
 use crowbar_ipc::root_helper::OutputStream;
 use install::Context;
@@ -96,6 +97,14 @@ impl VendorAppsPort for Engine {
         install::install_app(&Context::from_env()?, root_helper_socket, args, &Output::Reported(on))
     }
 
+    fn add_website(
+        &self,
+        args: &VendorAppsAddWebsiteArgs,
+        on: OnProgress<'_>,
+    ) -> Result<VendorAppInstallResult, ActionError> {
+        install::add_website(&Context::from_env()?, args, &Output::Reported(on))
+    }
+
     fn remove(
         &self,
         root_helper_socket: &Path,
@@ -135,6 +144,49 @@ pub fn show(name: &str) -> Result<VendorAppDetails, ActionError> {
         name: name.to_string(),
         release: false,
     })
+}
+
+/// A website before it is added, for the person to look over.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Website {
+    /// The page its app would open at.
+    pub address: String,
+    /// The name it gives itself, or one made from its address.
+    pub name: String,
+    /// Its icon as a PNG, 256 pixels a side. None when it gives none that can
+    /// be used, or was not read.
+    pub icon: Option<Vec<u8>>,
+    /// Why it could not be read, in a sentence or two for the person. It can
+    /// still be added.
+    pub unread: Option<String>,
+}
+
+/// What [`look_up_site`] found at an address.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LookedUp {
+    New(Website),
+    /// An app of the catalog or of the person's own has this website already.
+    Known {
+        /// The name of its recipe.
+        name: String,
+    },
+}
+
+/// Looks up what a person typed as a website's address, for them to see before
+/// `vendor-apps add-website` adds it, which reads the site again. It reads the
+/// network, and an error says in words what is wrong with the address.
+pub fn look_up_site(typed: &str) -> Result<LookedUp, ActionError> {
+    let address = website::address_of(typed).map_err(ActionError::invalid_input)?;
+    if let Some(name) = install::known(&Context::from_env()?, &address) {
+        return Ok(LookedUp::Known { name });
+    }
+    let site = website::look_up(&website::Online::new(), &address);
+    Ok(LookedUp::New(Website {
+        address,
+        name: site.name,
+        icon: site.icon,
+        unread: site.unread,
+    }))
 }
 
 /// Identifies the recipe from which an install confirmation was prepared.

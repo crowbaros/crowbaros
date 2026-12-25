@@ -4,7 +4,7 @@ use std::sync::Arc;
 use super::claims::{self, For, Held};
 use super::{
     AsRoot, Context, START_FILE, check_home, check_root_acts, kept_appimage, kept_program, label, packages,
-    refuse_systems_root, reported_version, run_unmet_root_acts, write_start,
+    refuse_systems_root, reported_version, run_unmet_root_acts, web, write_start,
 };
 use crate::format::appimage::{self, AppImage};
 use crate::format::unpacked;
@@ -42,7 +42,10 @@ pub(crate) fn install_app(
             "The {name} recipe changed. Review it again before installing."
         )));
     }
-    let recipe = found.entry.download();
+    if let Some(web) = found.entry.web().cloned() {
+        return web::install(cx, found, &web, out);
+    }
+    let recipe = found.download().map_err(ActionError::invalid_input)?;
     recipe.check_supported().map_err(ActionError::invalid_input)?;
     check_home(cx, &found).map_err(ActionError::invalid_input)?;
     let machine = recipe.machine(cx.arch, cx.musl).map_err(ActionError::invalid_input)?;
@@ -98,7 +101,7 @@ fn announce(found: &Found, release: &Release, asset: &Asset, expected: &digest::
         expected.hex,
         expected.source
     ));
-    if let Some(step) = &found.entry.download().install {
+    if let Some(step) = found.entry.download().and_then(|recipe| recipe.install.as_ref()) {
         let run: Vec<String> = step.run.iter().map(|arg| with_version(arg, &release.tag)).collect();
         let creates: Vec<String> = step.creates.iter().map(|path| format!("~/{path}")).collect();
         out.out_line(&format!(
@@ -148,7 +151,7 @@ pub(super) fn preflight_install(
     expected_record: Option<&Record>,
     out: &Output<'_>,
 ) -> Result<Preflight, ActionError> {
-    let recipe = found.entry.download();
+    let recipe = found.download().map_err(ActionError::invalid_input)?;
     let name = &found.name;
     let asset_name = recipe
         .asset_of(machine, &release.tag)
@@ -207,7 +210,7 @@ pub(super) fn classify_install_error(msg: String) -> ActionError {
 /// The launcher entry and icons of an app unpacked in `staged`, its entry
 /// made to start the program the app keeps.
 fn stage_launcher(cx: &Context, found: &Found, staged: &Path) -> Result<launcher::Files, String> {
-    let recipe = found.entry.download();
+    let recipe = found.download()?;
     let Some(desktop) = &recipe.desktop else {
         return Ok(Vec::new());
     };
@@ -256,7 +259,7 @@ fn stage_appimage(
     std::fs::rename(download, &path).map_err(|e| format!("cannot move the download into place: {e}"))?;
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
         .map_err(|e| format!("cannot make the AppImage runnable: {e}"))?;
-    let desktop = found.entry.download().desktop.as_ref();
+    let desktop = found.download()?.desktop.as_ref();
     let supplied = desktop
         .and_then(|d| d.icon_file.as_deref())
         .map(|file| appimage::recipe_icon(&found.path, file))
@@ -316,7 +319,7 @@ pub(super) fn put_in_place(
     fetched: &Fetched,
     out: &Output<'_>,
 ) -> Result<VendorAppInstallResult, String> {
-    let recipe = found.entry.download();
+    let recipe = found.download()?;
     let name = &found.name;
     let asset = release.asset(&fetched.checked.asset)?;
     let expected = &fetched.checked.expected;
@@ -425,6 +428,7 @@ pub(super) fn put_in_place(
         }
     }
     let mut record = Record {
+        web: None,
         recipe: found.path.clone(),
         origin: release.origin.clone(),
         asset: asset.name.clone(),
@@ -515,10 +519,10 @@ pub(super) fn put_in_place(
     Ok(VendorAppInstallResult {
         name: name.clone(),
         origin: release.origin.clone(),
-        release: release.tag.clone(),
-        asset: asset.name.clone(),
-        sha256: got.sha256,
-        sha512: got.sha512,
+        release: Some(release.tag.clone()),
+        asset: Some(asset.name.clone()),
+        sha256: Some(got.sha256),
+        sha512: Some(got.sha512),
         installed_path: installed_folder.display().to_string(),
         version: reported,
         links: linked.iter().map(|p| p.display().to_string()).collect(),
@@ -531,8 +535,7 @@ fn say_what_it_lacks(cx: &Context, found: &Found, out: &Output<'_>) {
     let Some(root) = found
         .entry
         .download()
-        .root
-        .as_ref()
+        .and_then(|recipe| recipe.root.as_ref())
         .filter(|root| !root.packages.is_empty())
     else {
         return;

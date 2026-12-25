@@ -981,6 +981,26 @@ that takes no other program's word for who is asking.
   settings, and the whole machine's memory and load, in `/proc`. Isolation
   cannot give back the time, processor use and disk space a command takes.
 
+### Web apps
+
+- **A web app is a launcher entry, and the browser holds the rest.** Its entry
+  runs `crowbar web-app` with its address, which becomes the person's default
+  browser when that is built on Chromium, and Chromium otherwise. The browser is
+  chosen each time it opens, so changing the default moves every web app. A
+  browser puts the site in the app ID of the window, after its own name and
+  before its profile's, and `matches_app_id` compares the sites alone, so the
+  dock finds the entry whichever browser it is. Nothing of a web app runs outside
+  the browser, and CrowbarOS keeps none of its data.
+- **Reading a website for its name and icon reaches the public internet alone.**
+  An address can come from a page the Agent read, so it must not lead this
+  machine to something on the person's own network. Each request, after each
+  redirect, goes only to a name whose every address is public, and to the very
+  addresses that were checked. No proxy is used, since one would look the name up
+  itself. A site on a private network can still be an app: it is not read, and
+  its name comes from its address. No script runs. An icon is drawn into a PNG
+  of our own, and an SVG that reuses parts of itself is not drawn, since a small
+  one can cost more than the machine has.
+
 ### Which thread is asking
 
 - **Each thread's processes are in a control group of the thread's own**,
@@ -3394,7 +3414,8 @@ person's decision at the pull request ([`AGENTS.md`](../AGENTS.md#checks)).
   `wrappers` list for `gpui-pre`, `ureq`, `backhand`, `liblzma` and `ruzstd`
   must match the direct workspace dependencies on that crate. Only
   `crowbar-vendor-apps`, `crowbar-transfer` and `crowbar-lever` may use
-  `ureq`. The installer fetches releases. The LocalSend engine registers with
+  `ureq`. The installer fetches releases, and reads a website's page and icon for a
+  [web app](#web-apps). The LocalSend engine registers with
   a nearby device over HTTPS, pins its certificate and disables proxies and
   redirects. Lever calls configured direct Providers on cancellable workers
   with redirects disabled. Only a worker reads the selected API key.

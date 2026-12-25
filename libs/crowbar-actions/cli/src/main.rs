@@ -13,7 +13,7 @@ mod terminal;
 use cli_flags::{parse_action_flags, split_flag};
 use cli_help::{action_help, usage};
 use crowbar_actions::appearance::AppearancePaths;
-use crowbar_actions::apps::FolderApps;
+use crowbar_actions::apps::{FolderApps, open_web_app};
 use crowbar_actions::describe::{ActionId, describe, describe_only};
 use crowbar_actions::dispatch::{DispatchContext, format_human, prepare_json, run_json_streaming_in};
 use crowbar_actions::error::ActionError;
@@ -464,6 +464,14 @@ fn main() -> ExitCode {
                 ExitCode::from(err.exit_code())
             }
         };
+    }
+    if args.first().map(String::as_str) == Some("web-app") {
+        let failed = match &args[1..] {
+            [address] => open_web_app(address),
+            _ => ActionError::invalid_input("Usage: crowbar web-app <address>"),
+        };
+        eprintln!("crowbar: {}: {}", failed.kind, failed.message);
+        return ExitCode::from(failed.exit_code());
     }
     if args == app_job::COMMAND {
         return match app_job::carry_out(&root_helper::default_socket_path(), &crowbar_vendor_apps::Engine) {

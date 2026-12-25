@@ -19,7 +19,7 @@ use crowbar_actions::error::ActionError;
 use crowbar_actions::job::StepName;
 use crowbar_actions::software::installed_versions;
 use crowbar_actions::text::size;
-use crowbar_actions::vendor_apps::recipe::{Format, Found, check_keeps, check_work};
+use crowbar_actions::vendor_apps::recipe::{Format, Found, WebApp, check_keeps, check_work};
 use crowbar_actions::vendor_apps::{
     VendorAppCheckItem, VendorAppCheckResult, VendorAppCheckStatus, VendorAppKept, VendorAppProcess,
     VendorAppRemoveResult, VendorAppUpdateItem, VendorAppUpdateResult, VendorAppsRemoveArgs,
@@ -137,7 +137,7 @@ pub(crate) fn check_apps(
 }
 
 pub(super) fn running_now(cx: &Context, found: &Found, record: &Record) -> Vec<VendorAppProcess> {
-    let removal = removal_now(record.removal.as_ref(), Some(found.entry.download()));
+    let removal = removal_now(record.removal.as_ref(), found.entry.download());
     let keeps = removal.as_ref().map_or(&[][..], |removal| &removal.keeps[..]);
     let folder = cx.home.app(&found.name);
     let real = leftovers::resolved(&folder);
@@ -207,7 +207,7 @@ pub(super) struct Newer {
 impl Newer {
     pub(super) fn asset(&self) -> Result<&Asset, String> {
         self.release
-            .asset(&self.found.entry.download().asset_of(&self.machine, &self.release.tag)?)
+            .asset(&self.found.download()?.asset_of(&self.machine, &self.release.tag)?)
     }
 
     pub(super) fn asset_size(&self) -> Option<u64> {
@@ -218,10 +218,13 @@ impl Newer {
 /// Looks up an installed app's latest release and compares it with the one
 /// installed. Only the release's metadata and published checksums are read.
 pub(super) fn look_up(cx: &Context, name: &str, record: &Record) -> Result<Lookup, Missed> {
+    if record.web.is_some() {
+        return Ok(Lookup::UpdatesItself { version: None });
+    }
     let Some(found) = cx.places.find(name).map_err(ActionError::invalid_input)? else {
         return Err(ActionError::invalid_input("its recipe is gone, so it cannot be updated").into());
     };
-    let recipe = found.entry.download();
+    let recipe = found.download().map_err(ActionError::invalid_input)?;
     if recipe.updates_itself {
         return Ok(Lookup::UpdatesItself {
             version: reported_version(cx, name, record).ok(),
@@ -354,7 +357,7 @@ fn update_one(
         )),
     }
     out.out_line(&found.describe());
-    check_root_acts(found.entry.download(), &release.tag)?;
+    check_root_acts(found.download().map_err(ActionError::invalid_input)?, &release.tag)?;
     let checked: Checked = match preflight_install(cx, &found, &release, &machine, Some(record), out)? {
         Preflight::Proceed(checked) => checked,
         Preflight::Skipped(message) => {
@@ -420,7 +423,7 @@ pub(super) fn put_if_unchanged(
     Ok(VendorAppUpdateItem {
         name: res.name,
         status: "updated".to_string(),
-        release: Some(res.release),
+        release: res.release,
         version: res.version,
         message: None,
         root_acts_ran: res.root_acts_ran,
@@ -601,6 +604,10 @@ pub(crate) fn remove_app(
     for path in &trashed {
         out.out_line(&format!("Moved {} to the Trash.", cx.home.show(path)));
     }
+    let removed_recipe = match &record.web {
+        Some(_) => remove_own_web_recipe(cx, name, out),
+        None => None,
+    };
     let left = say_what_is_left(cx, name, &record, kept_error, [folder.clone(), real_folder], out);
     Ok(VendorAppRemoveResult {
         name: name.to_string(),
@@ -608,6 +615,7 @@ pub(crate) fn remove_app(
         removed_links,
         removed_creates,
         removed_desktop_files,
+        removed_recipe,
         root_acts_ran,
         still_running: left.still_running,
         kept: left.kept,
@@ -617,6 +625,19 @@ pub(crate) fn remove_app(
         removed_packages: packages,
         trashed: trashed.iter().map(|path| path.display().to_string()).collect(),
     })
+}
+
+fn remove_own_web_recipe(cx: &Context, name: &str, out: &Output<'_>) -> Option<String> {
+    let found = cx.places.find(name).ok().flatten()?;
+    if !found.mine || found.entry.web().is_none() {
+        return None;
+    }
+    if let Err(e) = cx.home.remove_recipe(name) {
+        out.err_line(&format!("crowbar vendor-apps: {e}"));
+        return None;
+    }
+    out.out_line(&format!("Removed your recipe {}.", cx.home.show(&found.path)));
+    Some(found.path.display().to_string())
 }
 
 /// What removing an app left in the home and running.
@@ -682,7 +703,13 @@ fn say_what_is_left(
         let pids: Vec<String> = still_running.iter().map(|p| p.pid.to_string()).collect();
         out.out_line(&format!("To stop them: kill {}", pids.join(" ")));
     }
-    if named.is_empty() {
+    if let Some(address) = &record.web {
+        let host = WebApp {
+            address: address.clone(),
+        }
+        .host();
+        out.out_line(&format!("Your browser keeps {host}'s data and your sign-in there."));
+    } else if named.is_empty() {
         out.out_line(&format!("{name}'s own settings and data in your home are kept."));
     } else if !kept.is_empty() {
         out.out_line(&format!("{name}'s own settings and data in your home are kept:"));
