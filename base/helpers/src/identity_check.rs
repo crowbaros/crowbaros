@@ -464,7 +464,7 @@ mod tests {
             let path = path.clone();
             let service = std::thread::spawn(move || {
                 let mut stream = UnixStream::connect(path).unwrap();
-                line::write_json_line(&mut stream, &request).unwrap();
+                line::write_json_line(&mut stream, &request).ok()?;
                 let mut reply = String::new();
                 stream.read_to_string(&mut reply).ok()?;
                 Some(serde_json::from_str::<Value>(&reply).unwrap())
