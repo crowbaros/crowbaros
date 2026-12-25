@@ -114,6 +114,7 @@ struct HandOver {
 }
 
 enum After {
+    Cancel,
     Removal(ItemId),
     Install(ItemId),
     Discard,
@@ -124,6 +125,7 @@ struct Left {
     query: String,
     offset: Point<Pixels>,
     focus: Option<FocusHandle>,
+    held: Option<(usize, String)>,
 }
 
 pub(crate) fn bind_keys(cx: &mut App) {
@@ -309,6 +311,10 @@ impl Software {
         if failed.is_some_and(|job| begun == Some(&job.job)) {
             self.hands_over = None;
         }
+        if self.can_cancel_what_was_asked() && self.resting_place(cx).is_focused(w) {
+            self.hands_over = None;
+            w.focus(&self.pen.focus(MAIN, cx), cx);
+        }
         if is_catalog {
             let catalog = self.shelf.catalog.clone();
             self.updates.update(cx, |updates, cx| updates.know(catalog, cx));
@@ -456,6 +462,13 @@ impl Software {
     }
 
     fn go(&mut self, route: Route, w: &mut Window, cx: &mut Context<Self>) {
+        self.turn_to(route, w, cx);
+        if w.last_input_was_keyboard() && self.route != Route::Search && self.root.is_focused(w) {
+            w.focus(&self.resting_place(cx), cx);
+        }
+    }
+
+    fn turn_to(&mut self, route: Route, w: &mut Window, cx: &mut Context<Self>) {
         self.close_pages(w, cx);
         if route == self.route {
             if route == Route::Updates {
@@ -481,6 +494,7 @@ impl Software {
             query: searched.unwrap_or_default(),
             offset: self.scroll.offset(),
             focus: w.focused(cx).filter(|focus| *focus != self.root),
+            held: self.held.take(),
         };
         let query = if route == Route::Search {
             self.opened.query.clone()
@@ -593,7 +607,8 @@ impl Software {
         let query = left.as_ref().map_or_default(|left| left.query.clone());
         self.show(to, query, w, cx);
         self.scroll.set_offset(left.as_ref().map_or_default(|left| left.offset));
-        let focus = left.and_then(|left| left.focus);
+        let (focus, held) = left.map_or_default(|left| (left.focus, left.held));
+        self.held.replace(held);
         let focus = match focus {
             Some(focus) => focus,
             None if w.last_input_was_keyboard() => self.resting_place(cx),
@@ -664,9 +679,27 @@ impl Software {
         }
     }
 
+    fn can_cancel_what_was_asked(&self) -> bool {
+        let Some(HandOver {
+            to: After::Cancel,
+            job: Some(asked),
+            ..
+        }) = &self.hands_over
+        else {
+            return false;
+        };
+        let job = self.shelf.job.as_ref();
+        job.is_some_and(|job| job.ended.is_none() && job.job == *asked)
+    }
+
     fn hand_over(&mut self) -> Option<String> {
-        let seen = &self.seen;
-        let id = match self.hands_over.take_if(|hand_over| hand_over.from == *seen)?.to {
+        let (seen, can_cancel) = (&self.seen, self.can_cancel_what_was_asked());
+        let is_due = |hand_over: &mut HandOver| match hand_over.to {
+            After::Cancel => can_cancel,
+            _ => hand_over.from == *seen,
+        };
+        let id = match self.hands_over.take_if(is_due)?.to {
+            After::Cancel => return Some(MAIN.into()),
             After::Discard => return Some(item_page::BACK.into()),
             After::Removal(next) => {
                 return self.rows().contains(&next).then(|| format!("page-{}", next.key()));
@@ -744,7 +777,10 @@ impl Software {
                 hands_over = self.after_a_removal(id).map(After::Removal);
                 match &self.route {
                     Route::Installed => w.focus(&self.pen.focus(&format!("act-{}", id.key()), cx), cx),
-                    Route::Item(shown) if shown == id => w.focus(&self.pen.focus(MAIN, cx), cx),
+                    Route::Item(shown) if shown == id => {
+                        hands_over = Some(After::Cancel);
+                        w.focus(&self.pen.focus(MAIN, cx), cx);
+                    }
                     _ => {}
                 }
             }

@@ -96,13 +96,17 @@ brings it to the front.
 
 After **Install**, the focus stays in the same place: on **Cancel**, then on
 **Open**. An app that has nothing to open leaves it on its name. **Update
-everything** hands it to **Cancel** in the same way. After a removal it goes to the
-next row of the list, or stays beside the app's name on its page.
+everything** hands it to **Cancel** in the same way, and so does a removal that is
+confirmed on the item's own page. After a removal it goes to the next row of the
+list, or stays beside the app's name on its page.
 
 When a control goes and nothing takes its place, the focus moves to the name of the
 page, to the bar of a narrow window, or to **Browse apps** once nothing is
-installed. A page opened with a key begins on its name. From there Tab goes on to
-the page's first control, and the arrows scroll.
+installed. The page of an app or a package opened with a key begins on its name.
+The other pages do so too, or on the bar in a narrow window, unless the focus is on
+something that stays, such as the sidebar or the search field. Updates begins on its
+first button. From the name, Tab goes on to the page's first control, and the arrows
+scroll.
 
 The later clicks of a double click count only where the first changed nothing, so
 they never press a button that came up under the pointer.

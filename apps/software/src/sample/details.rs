@@ -69,6 +69,8 @@ fn package(name: &str) -> Option<PackageDetails> {
             homepage: None,
             repository: None,
             architecture: None,
+            app: None,
+            other_apps: Vec::new(),
         },
         download: Some(4 * MB),
         also: Vec::new(),

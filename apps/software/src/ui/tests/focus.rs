@@ -236,6 +236,117 @@ fn what_a_key_opens_leaves_the_focus_on_something_with_a_name(cx: &mut TestAppCo
     assert_eq!(page.focused(), "krita");
 }
 
+#[gpui::test]
+fn a_page_s_own_keys_leave_the_focus_on_something_with_a_name(cx: &mut TestAppContext) {
+    let pages = [
+        ("ctrl-1", Route::Discover(None), "Discover"),
+        ("ctrl-2", Route::Installed, "Installed"),
+        ("ctrl-3", Route::Updates, "Check again"),
+        ("ctrl-4", Route::System(Listed::Installed), "System packages"),
+    ];
+    for width in [940., 460.] {
+        let named = |name: &str| match name {
+            "Check again" => name.to_owned(),
+            _ if width < 704. => format!("Pages: {name}"),
+            _ => name.to_owned(),
+        };
+        for (_, from, _) in &pages {
+            for (keys, to, name) in &pages {
+                let mut page = shown(Opening::At(from.clone()), cx);
+                page.resize(width, 660.);
+                assert_eq!(page.focused(), "");
+                page.keys(keys);
+                assert_eq!(page.route(), *to);
+                assert_eq!(page.focused(), named(name), "{keys} from {from:?} at {width}");
+            }
+        }
+    }
+    let mut page = shown(Opening::At(Route::Discover(None)), cx);
+    for (keys, _, name) in &pages {
+        page.click(Role::Tab, "Installed");
+        page.click(Role::Tab, "Discover");
+        assert_eq!(page.focused(), "");
+        page.keys(keys);
+        assert_eq!(page.focused(), *name, "{keys} after a click");
+    }
+}
+
+fn confirm_the_removal(page: &mut Shown<'_>, name: &str) {
+    page.tab_to(&format!("Remove {name}…"));
+    page.keys("enter tab enter");
+}
+
+#[gpui::test]
+fn a_removal_confirmed_from_an_item_s_page_hands_the_focus_to_its_cancel(cx: &mut TestAppContext) {
+    let mut own = catalog(Path::new(""));
+    let discord = own.iter_mut().find(|item| item.id == app("discord")).unwrap();
+    discord.state = State::Installed;
+    discord.opens = None;
+    let warnings = Vec::new();
+    let own = Reading::Catalog { apps: own, warnings };
+    for (id, name) in [
+        (package("krita"), "krita"),
+        (app("discord"), "Discord"),
+        (app("google-chrome"), "Google Chrome"),
+    ] {
+        for keys in ["", "tab", "shift-tab"] {
+            let mut page = shown(Opening::At(Route::Item(id.clone())), cx);
+            page.reads(Part::Catalog, own.clone());
+            confirm_the_removal(&mut page, name);
+            assert_eq!(page.route(), Route::Item(id.clone()));
+            page.keys(keys);
+            let before = page.focused();
+            assert!(!before.is_empty());
+            page.job(Some(job(id.clone(), name, Doing::Remove, None)));
+            let stays = before.starts_with("Back to");
+            let cancel = format!("Cancel Removing {name}");
+            assert_eq!(page.focused(), if stays { before } else { cancel }, "{name}, {keys:?}");
+        }
+    }
+}
+
+#[gpui::test]
+fn only_the_removal_that_was_confirmed_takes_the_focus(cx: &mut TestAppContext) {
+    let krita = package("krita");
+    let mut other = job(krita.clone(), "krita", Doing::Remove, None);
+    other.job = "1798211100-8".into();
+    let mut page = shown(Opening::At(Route::Item(krita.clone())), cx);
+    confirm_the_removal(&mut page, "krita");
+    page.job(Some(job(krita.clone(), "krita", Doing::Remove, Some(How::CalledOff))));
+    page.job(Some(other.clone()));
+    assert_eq!(page.focused(), "krita");
+
+    let mut page = shown(Opening::At(Route::Item(krita)), cx);
+    page.machine.refuse("Spotify is being installed.");
+    confirm_the_removal(&mut page, "krita");
+    assert_eq!(page.focused(), "krita");
+    page.job(Some(other));
+    assert_eq!(page.focused(), "krita");
+}
+
+#[gpui::test]
+fn back_has_the_row_that_led_away_however_far_it_was_scrolled(cx: &mut TestAppContext) {
+    for (name, leaves, back) in [
+        ("krita", "enter", "alt-left"),
+        ("krita", "ctrl-1", "alt-left"),
+        ("Remove krita…", "enter", "escape"),
+    ] {
+        let mut page = shown(Opening::At(Route::System(Listed::Installed)), cx);
+        page.tab_to(name);
+        page.app.update_in(page.win, |app, _, cx| {
+            app.scroll.set_offset(gpui::point(px(0.), px(-9000.)));
+            cx.notify();
+        });
+        page.win.run_until_parked();
+        page.keys(leaves);
+        assert_ne!(page.route(), Route::System(Listed::Installed));
+        page.keys(back);
+        assert_eq!(page.route(), Route::System(Listed::Installed));
+        assert_eq!(page.focused(), name, "{leaves}");
+        page.tree().assert_visible(Role::Link, "krita");
+    }
+}
+
 fn installed_by_hand(name: &str) -> SystemRow {
     SystemRow {
         name: name.into(),
