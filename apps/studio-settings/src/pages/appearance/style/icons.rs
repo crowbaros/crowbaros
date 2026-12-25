@@ -256,17 +256,17 @@ impl Controls {
         let progress = page.shelf.progress(pack);
         let roomy = m.control() >= f32::from(p.grow(560.));
         let source = format!("{}, {}", source(pack, roomy), pack.license);
-        let button = match (progress, self.acts.get(&pack.id)) {
-            (None, Some(focus)) => Some(act_button(pack, focus, "Install", tools, move |this, cx| {
-                packs::install(this, pack, cx);
-            })),
-            (Some(done), Some(focus)) if done < 1. => {
-                Some(act_button(pack, focus, "Cancel", tools, move |this, cx| {
-                    packs::cancel(this, pack, cx);
-                }))
+        let button = self.acts.get(&pack.id).map(|focus| {
+            if progress.is_some() {
+                act_button(pack, focus, "Cancel", tools, move |this, cx| {
+                    packs::cancel(this, pack, cx)
+                })
+            } else {
+                act_button(pack, focus, "Install", tools, move |this, cx| {
+                    packs::install(this, pack, cx)
+                })
             }
-            _ => None,
-        };
+        });
         line(p)
             .debug_selector(|| format!("Offer {}", pack.name))
             .pr(px(6.))

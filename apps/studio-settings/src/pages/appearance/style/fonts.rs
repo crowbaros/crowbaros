@@ -208,6 +208,14 @@ impl Picker {
         true
     }
 
+    pub(super) fn keep_focus(&self, window: &mut Window, cx: &mut Context<Settings>) -> bool {
+        let kept = self.open && self.inside(window, cx);
+        if kept {
+            window.focus(&self.search.focus_handle(cx), cx);
+        }
+        kept
+    }
+
     pub(super) fn hide(&mut self, cx: &mut Context<Settings>) {
         if std::mem::take(&mut self.open) {
             self.found.clear();

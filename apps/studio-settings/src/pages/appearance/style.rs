@@ -178,6 +178,10 @@ impl Controls {
         self.close_choices(window, cx) || self.desktop.collapse(window, cx)
     }
 
+    pub(super) fn keep_focus(&self, window: &mut Window, cx: &mut Context<Settings>) -> bool {
+        self.pickers.iter().any(|picker| picker.keep_focus(window, cx))
+    }
+
     pub(super) fn follow_fonts(&mut self, fonts: Typography, cx: &mut Context<Settings>) {
         if std::mem::replace(&mut self.fonts, fonts) != fonts {
             FontBook::follow(fonts, cx);

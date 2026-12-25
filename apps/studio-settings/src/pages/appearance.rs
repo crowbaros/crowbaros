@@ -258,11 +258,16 @@ impl AppearancePage {
     }
 
     pub(crate) fn restore_focus(&mut self, window: &mut Window, cx: &mut Context<Settings>) {
-        let on_themes = self.tabs.current == Tab::Themes;
         if let Some(problem) = self.state.unreadable() {
             window.focus(self.recovery.first(problem), cx);
-        } else if !(on_themes && self.keep_focus_in_header(window, cx)) {
-            window.focus(self.tabs.focus(), cx);
+        } else {
+            let kept = match self.tabs.current {
+                Tab::Themes => self.keep_focus_in_header(window, cx),
+                Tab::Style => self.style.keep_focus(window, cx),
+            };
+            if !kept {
+                window.focus(self.tabs.focus(), cx);
+            }
         }
         window.defer(cx, |window, _| window.refresh());
     }

@@ -63,7 +63,7 @@ pub(super) fn choose_font(cx: &mut VisualTestContext, field: &str, name: &str) {
     focused(cx, Role::Button, &format!("{field}: {name}"));
 }
 
-fn font(name: &str) -> FontName {
+pub(super) fn font(name: &str) -> FontName {
     FontName::new(name).unwrap()
 }
 
@@ -78,18 +78,19 @@ fn family(name: &str, source: FontSource) -> FontFamily {
 #[derive(Default)]
 pub(super) struct Shop {
     pub(super) installed: Mutex<Vec<&'static str>>,
-    added: Mutex<Vec<FontName>>,
-    many: usize,
-    offline: bool,
-    refused: Option<(&'static str, FontRefusal)>,
-    held: Option<Gate>,
+    pub(super) added: Mutex<Vec<FontName>>,
+    pub(super) many: usize,
+    pub(super) offline: bool,
+    pub(super) refused: Option<(&'static str, FontRefusal)>,
+    pub(super) held: Option<Gate>,
+    pub(super) unpacks: Option<Gate>,
 }
 
 #[derive(Default)]
-struct Gate {
+pub(super) struct Gate {
     open: Mutex<bool>,
     opened: Condvar,
-    waiting: AtomicUsize,
+    pub(super) waiting: AtomicUsize,
 }
 
 impl Gate {
@@ -99,7 +100,7 @@ impl Gate {
         drop(self.opened.wait_while(open, |open| !*open).unwrap());
     }
 
-    fn open(&self) {
+    pub(super) fn open(&self) {
         *self.open.lock().unwrap() = true;
         self.opened.notify_all();
     }
@@ -192,6 +193,9 @@ impl Library for Shop {
             gate.wait();
         }
         (progress.downloaded)(pack.bytes());
+        if let Some(gate) = &self.unpacks {
+            gate.wait();
+        }
         self.installed.lock().unwrap().push(pack.id);
         Ok(())
     }
@@ -248,7 +252,7 @@ fn options(cx: &mut VisualTestContext) -> Vec<String> {
     options.map(|item| item.name.clone()).collect()
 }
 
-fn chosen(cx: &mut VisualTestContext, field: &str) -> String {
+pub(super) fn chosen(cx: &mut VisualTestContext, field: &str) -> String {
     let tree = assert_window_tree(cx);
     let start = format!("{field}: ");
     let mut names = tree.controls.iter().filter_map(|item| item.name.strip_prefix(&start));
