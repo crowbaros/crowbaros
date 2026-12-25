@@ -18,6 +18,7 @@ pub(crate) fn record(version: &str) -> Record {
         sha512: None,
         links: BTreeMap::from([("codex".to_string(), format!("codex-{version}"))]),
         version: vec!["codex".into()],
+        version_env: BTreeMap::new(),
         creates: Vec::new(),
         install_id: String::new(),
         appimage: None,

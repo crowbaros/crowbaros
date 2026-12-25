@@ -20,7 +20,7 @@ pub(crate) fn release(recipe: &Recipe, folder: &str, machine: &str) -> Result<Re
     let manifest = recipe.asset(machine)?;
     let address = format!("{folder}/{manifest}");
     // Pin fetch beneath the recipe's folder so redirects cannot swap in another vendor's manifest.
-    let text = fetch::text_under(&address, "application/json", folder)?;
+    let text = fetch::text_under(&address, "application/json", folder, &recipe.origin.redirects)?;
     let named = read(&text).map_err(|e| format!("the release manifest {address}: {e}"))?;
     Ok(Release {
         tag: named.version,
@@ -31,6 +31,7 @@ pub(crate) fn release(recipe: &Recipe, folder: &str, machine: &str) -> Result<Re
             url: named.url,
             digest: Some(named.digest),
         }],
+        redirects: recipe.origin.redirects.clone(),
     })
 }
 

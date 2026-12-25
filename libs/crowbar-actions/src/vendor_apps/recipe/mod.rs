@@ -14,4 +14,4 @@ pub use model::{
     Checksum, Desktop, Field, Format, InstallStep, Origin, Recipe, Removal, RootCommand, RootSteps, Start, StartAction,
     makes_program,
 };
-pub use validate::{check_creates, check_keeps, check_name, parse};
+pub use validate::{MAX_VERSION_ENV, check_creates, check_keeps, check_name, check_version_env, parse};

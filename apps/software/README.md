@@ -58,8 +58,8 @@ person's own in `~/.config/crowbaros/recipes/`) through
 or **Remove** them through `crowbar_vendor_apps`, the vendor-app engine
 ([`crowbar-vendor-apps`](../../libs/crowbar-vendor-apps/README.md)). Recipes without
 `[root]` run completely as the person with no ask; recipes declaring `[root]`
-acts send their whole ordered list to Base's root helper behind one Fulcrum ask
-before anything changes in home, streaming live output into the window.
+acts send those still needed, in order, to Base's root helper behind one Fulcrum
+ask before anything changes in home, streaming live output into the window.
 
 Opening Vendor apps also runs `crowbar_vendor_apps::check`, which looks up
 each installed app that does not update itself and installs nothing. An app

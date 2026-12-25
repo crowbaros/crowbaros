@@ -5,7 +5,6 @@ all-features = true
 [advisories]
 yanked = "deny"
 ignore = [
-    { id = "RUSTSEC-2026-0344", reason = "ruzstd 0.8.3 decompression bomb OOM fixed in 0.9.1; upgrade requires a semver-breaking bump in crowbar-vendor-apps" },
     { id = "RUSTSEC-2026-0367", reason = "zip 3.0.0 ZipArchive::extract SUID preservation; apps/files uses manual by_index extraction and masks mode to 0o600 | (mode & 0o100)" },
     { id = "RUSTSEC-2026-0368", reason = "zip 3.0.0 ZipArchive::extract symlink traversal; apps/files uses manual by_index extraction and rejects non-regular/non-dir entries" },
     { id = "RUSTSEC-2026-0369", reason = "zip 3.0.0 ZipStreamReader symlink traversal; apps/files never uses ZipStreamReader and rejects links" },

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 use super::*;
+use crowbar_actions::vendor_apps::recipe::RootCommand;
 use crowbar_ui::{assert_window_omits, assert_window_tree};
 use gpui::{Role, TestAppContext, VisualTestContext};
 
@@ -392,6 +393,29 @@ fn vendor_actions_follow_the_app_and_the_update_decision(cx: &mut TestAppContext
         details.assert_visible(Role::Button, name);
     }
     assert_window_omits(win, "private-origin");
+    let shown = view.read_with(win, |app, _| app.workflow.vendor_details.clone().unwrap());
+    let command: RootCommand = serde_json::from_value(serde_json::json!({ "argv": ["/usr/bin/true"] })).unwrap();
+    for (commands, wanted) in [
+        (
+            vec![],
+            "Asks for root once if any of these Void packages are missing:\n  cairo",
+        ),
+        (
+            vec![command],
+            "Requires root via Base's root helper behind one Fulcrum ask:\n  Void packages, if missing: cairo\n  \
+             Install: /usr/bin/true (in /)",
+        ),
+    ] {
+        show(&view, win, Page::VendorDetails("draw".into()), |flow| {
+            flow.vendor_details = Some(VendorAppDetails {
+                needs_root: true,
+                root_packages: vec!["cairo".into()],
+                root_install: commands,
+                ..shown.clone()
+            });
+        });
+        assert_window_tree(win).assert_visible(Role::Label, wanted);
+    }
     show(&view, win, Page::VendorApps, |flow| flow.pending = true);
     let pending = assert_window_tree(win);
     pending.assert_visible(Role::Status, "Reading vendor apps…");

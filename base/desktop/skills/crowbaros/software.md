@@ -9,7 +9,18 @@ For software outside Void's repositories, check `crowbar vendor-apps list`.
 Inspect a recipe with `crowbar vendor-apps show <name>` and install with
 `crowbar vendor-apps install <name>`. Personal recipes belong under
 `~/.config/crowbaros/recipes/`. Use `crowbar describe vendor-apps` for
-recipe actions.
+recipe actions and `crowbar describe vendor-apps save` for every recipe key.
+
+When you write a recipe:
+
+- Every download needs a checksum its vendor publishes. Where there is none,
+  say so and write no recipe.
+- A redirect to another host is refused unless `origin.redirects` names that
+  host. Name one only after seeing the vendor's own site redirect to it.
+- `desktop.entry` and `desktop.icons` say where a tarball, or a Debian package
+  that keeps them outside the usual folders, has its launcher entry and icons.
+- Name Void packages the app needs in `root.packages`. Only those missing
+  raise an ask, on install and on update.
 
 ## Browsers and sign-ins
 

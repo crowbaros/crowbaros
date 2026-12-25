@@ -28,7 +28,7 @@ pub(crate) fn release(recipe: &Recipe, machine: &str) -> Result<Release, String>
     let architecture = recipe.asset(machine)?;
     let index = format!("dists/{suite}/{component}/binary-{architecture}/Packages");
     let address = format!("{repository}/{index}");
-    let text = fetch::text_under(&address, "text/plain", &repository)?;
+    let text = fetch::text_under(&address, "text/plain", &repository, &origin.redirects)?;
     let stanza = choose(&text, &package, architecture, origin.tag.as_deref()).map_err(|e| format!("{address}: {e}"))?;
     let file = stanza
         .filename
@@ -45,6 +45,7 @@ pub(crate) fn release(recipe: &Recipe, machine: &str) -> Result<Release, String>
             url: format!("{repository}/{}", stanza.filename),
             digest: Some(format!("sha256:{}", stanza.sha256)),
         }],
+        redirects: origin.redirects.clone(),
     })
 }
 

@@ -12,6 +12,14 @@ impl Recipe {
         if !self.version.is_empty() {
             let _ = writeln!(out, "version = {}", toml_str_array(&self.version));
         }
+        if !self.version_env.is_empty() {
+            let set: Vec<String> = self
+                .version_env
+                .iter()
+                .map(|(name, value)| format!("{} = {}", toml_key(name), toml_str(value)))
+                .collect();
+            let _ = writeln!(out, "version_env = {{ {} }}", set.join(", "));
+        }
 
         out.push_str("\n[origin]\n");
         if let Some(v) = &self.origin.github {
@@ -43,6 +51,9 @@ impl Recipe {
         }
         if let Some(v) = &self.origin.tag {
             let _ = writeln!(out, "tag = {}", toml_str(v));
+        }
+        if !self.origin.redirects.is_empty() {
+            let _ = writeln!(out, "redirects = {}", toml_str_array(&self.origin.redirects));
         }
 
         out.push_str("\n[assets]\n");

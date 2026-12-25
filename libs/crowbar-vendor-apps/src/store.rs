@@ -392,6 +392,8 @@ pub(crate) struct Record {
     /// a program in `~/.local/bin` the vendor's install step made. An
     /// AppImage names none: its version is read from the AppImage.
     pub(crate) version: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) version_env: BTreeMap<String, String>,
     /// What the vendor's install step made, as paths from the home.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) creates: Vec<String>,

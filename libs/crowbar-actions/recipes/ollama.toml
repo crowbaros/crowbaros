@@ -1,0 +1,21 @@
+description = "Ollama, which runs language models on this machine"
+format = "tarball"
+updates_itself = false
+version = ["ollama", "--version"]
+version_env = { OLLAMA_HOST = "127.0.0.1:1" }
+
+[origin]
+github = "ollama/ollama"
+
+[assets]
+x86_64 = "ollama-linux-amd64.tar.zst"
+aarch64 = "ollama-linux-arm64.tar.zst"
+
+[checksum]
+source = "github-digest"
+
+[links]
+ollama = "bin/ollama"
+
+[remove]
+keeps = [".ollama"]

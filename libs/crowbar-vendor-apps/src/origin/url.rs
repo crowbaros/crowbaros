@@ -14,7 +14,7 @@ pub(crate) fn release(recipe: &Recipe, url: &str) -> Result<Release, String> {
         (Some(tag), _) => check_version(tag).map_err(|e| format!("`origin.tag`: {e}"))?,
         (None, Some(latest)) => {
             let address = format!("{url}/{latest}");
-            let text = fetch::text(&address, "text/plain")?;
+            let text = fetch::text(&address, "text/plain", &recipe.origin.redirects)?;
             check_version(&text).map_err(|e| format!("{address}: {e}"))?
         }
         (None, None) => return Err("`origin.url` needs `origin.latest` or `origin.tag`".into()),
@@ -41,6 +41,7 @@ pub(crate) fn release(recipe: &Recipe, url: &str) -> Result<Release, String> {
             })
             .collect(),
         tag: version,
+        redirects: recipe.origin.redirects.clone(),
     })
 }
 

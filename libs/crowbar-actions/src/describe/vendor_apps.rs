@@ -139,7 +139,7 @@ fn vendor_app_save_input_schema() -> Value {
                     "format": {
                         "type": "string",
                         "enum": ["tarball", "appimage", "binary", "deb"],
-                        "description": "Release archive/file format: tarball (.tar.gz), appimage (kept whole, FUSE mounted), binary (single file or .zst), or deb (unpacked from an apt repo, no scripts run)."
+                        "description": "Release archive/file format: tarball (.tar.gz, or .tar.zst where the name ends in .zst), appimage (kept whole, FUSE mounted), binary (single file or .zst), or deb (unpacked from an apt repo, no scripts run)."
                     },
                     "updates_itself": {
                         "type": "boolean",
@@ -149,6 +149,12 @@ fn vendor_app_save_input_schema() -> Value {
                         "type": "array",
                         "items": { "type": "string" },
                         "description": "Command that prints the installed version (e.g. ['codex', '--version']). Omit for appimage."
+                    },
+                    "version_env": {
+                        "type": "object",
+                        "description": "Optional environment variables for the version command, when it would otherwise report something other than the installed program, such as a server it finds (e.g. {'OLLAMA_HOST': '127.0.0.1:1'}, where no server answers). Each name is at most 64 bytes, and each value 1024.",
+                        "maxProperties": crate::vendor_apps::recipe::MAX_VERSION_ENV,
+                        "additionalProperties": { "type": "string" }
                     },
                     "origin": {
                         "type": "object",
@@ -162,7 +168,12 @@ fn vendor_app_save_input_schema() -> Value {
                             "component": { "type": "string", "description": "Apt component (e.g. 'main')." },
                             "package": { "type": "string", "description": "Debian package name in the apt index." },
                             "manifests": { "type": "string", "description": "HTTPS address of a vendor's folder of release manifests; assets names each machine's manifest under it, and checksum.source must be 'manifests'." },
-                            "tag": { "type": "string", "description": "Optional pinned release tag or version." }
+                            "tag": { "type": "string", "description": "Optional pinned release tag or version." },
+                            "redirects": {
+                                "type": "array",
+                                "items": { "type": "string" },
+                                "description": "Other hosts the origin may redirect to, each spelled out as host or host:port (e.g. 'downloads.example.org'), never a pattern. A redirect to any other host is refused; GitHub's own file hosts need no entry with github. Name a host only when the vendor's own site redirects to it."
+                            }
                         },
                         "additionalProperties": false
                     },
@@ -204,13 +215,13 @@ fn vendor_app_save_input_schema() -> Value {
                     },
                     "desktop": {
                         "type": "object",
-                        "description": "Launcher entry and icon extraction settings for appimage or deb.",
+                        "description": "Launcher entry and icon settings for appimage, deb, or tarball.",
                         "properties": {
-                            "entry": { "type": "string", "description": "Desktop entry filename (e.g. 't3code.desktop')." },
-                            "app_id": { "type": "string", "description": "Wayland application ID for matching windows to a generated terminal launcher." },
+                            "entry": { "type": "string", "description": "The app's desktop entry: a filename at an AppImage's top or in a deb's usr/share/applications (e.g. 't3code.desktop'), or for a deb or tarball a path in the app's folder (e.g. 'usr/share/spotify/spotify.desktop'). Required for a tarball." },
+                            "app_id": { "type": "string", "description": "Wayland application ID of the app's windows, when its desktop entry's StartupWMClass does not already name it." },
                             "icon_file": { "type": "string", "description": "Square PNG filename beside an AppImage recipe to supply its launcher icon." },
                             "terminal": { "type": "string", "description": "Display name for a DwarFS terminal AppImage without self-updates. Use instead of entry." },
-                            "icons": { "type": "string", "description": "For deb only: relative icon path pattern containing {size}." }
+                            "icons": { "type": "string", "description": "For deb or tarball: relative icon path pattern containing {size}." }
                         },
                         "additionalProperties": false
                     },
@@ -263,7 +274,7 @@ fn vendor_app_save_input_schema() -> Value {
                                 "type": "array",
                                 "maxItems": crowbar_ipc::root_helper::MAX_PACKAGES_PER_ACT,
                                 "items": { "type": "string" },
-                                "description": "Void XBPS packages installed via software install before installing the vendor app."
+                                "description": "Void XBPS packages the app needs, installed via software install before the vendor app. Those XBPS already has are left out, so they raise no ask."
                             },
                             "install": { "type": "array", "items": root_command_schema() },
                             "remove": { "type": "array", "items": root_command_schema() }
@@ -373,7 +384,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
             summary: "Install a vendor app from its recipe, which may require acts as root.".to_string(),
-            description: "Install a vendor app by its recipe name (for example antigravity-cli, claude-code, codex, google-chrome, t3-code, or a recipe created with vendor-apps save). Downloads the vendor's release, verifies its SHA-256 (or the SHA-512 a release manifest gives), and places the app in ~/.local/share/crowbaros/apps/<name>/ as the person. If the recipe declares [root] acts, all root acts go to Base's root helper behind one Fulcrum ask before anything in home changes, and a refusal runs nothing. Recipes without [root] raise no ask.".to_string(),
+            description: "Install a vendor app by its recipe name (for example antigravity-cli, claude-code, codex, google-chrome, t3-code, or a recipe created with vendor-apps save). Downloads the vendor's release, verifies its SHA-256 (or the SHA-512 a release manifest gives), and places the app in ~/.local/share/crowbaros/apps/<name>/ as the person. If the recipe declares [root] acts, those still needed go to Base's root helper behind one Fulcrum ask before anything in home changes, and a refusal runs nothing. Void packages already installed are left out. With no root act left, there is no ask.".to_string(),
             mutates: true,
             needs_root: false,
             input_schema: json!({
@@ -483,7 +494,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
             summary: "Update vendor apps that do not update themselves. Recipes may require acts as root.".to_string(),
-            description: "Check installed vendor apps (or only the recipes listed in 'names') against their upstream releases and install newer versions for apps that do not update themselves. Apps with updates_itself=true are skipped. If an app's recipe declares [root] acts and needs an update, those root acts run behind one Fulcrum ask first.".to_string(),
+            description: "Check installed vendor apps (or only the recipes listed in 'names') against their upstream releases and install newer versions for apps that do not update themselves. Apps with updates_itself=true are skipped. If an app's recipe declares [root] acts and needs an update, those still needed run behind one Fulcrum ask first: Void packages already installed are left out, and with nothing left there is no ask.".to_string(),
             mutates: true,
             needs_root: false,
             input_schema: json!({

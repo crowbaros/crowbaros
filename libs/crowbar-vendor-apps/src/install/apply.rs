@@ -1,11 +1,11 @@
-use std::fmt::Write as _;
 use std::path::Path;
 
 use super::{
     Context, START_FILE, check_home, kept_appimage, kept_program, refuse_systems_root, reported_version, run_root_acts,
-    write_start,
+    unmet_root_acts, write_start,
 };
 use crate::format::appimage::{self, AppImage};
+use crate::format::unpacked;
 use crate::journal::{self, Journal};
 use crate::origin::{self, Release};
 use crate::output::Output;
@@ -41,10 +41,7 @@ pub(crate) fn install_app(
         .machine(cx.arch, cx.musl)
         .map_err(ActionError::invalid_input)?;
     let release = origin::release(&found.recipe, &machine).map_err(ActionError::unavailable)?;
-    let root_acts = found
-        .recipe
-        .install_root_acts(&release.tag)
-        .map_err(ActionError::invalid_input)?;
+    let root_acts = unmet_root_acts(&found.recipe, &release.tag, out)?;
     let _ = found
         .recipe
         .remove_root_commands(&release.tag)
@@ -123,21 +120,29 @@ pub(super) fn classify_install_error(msg: String) -> ActionError {
     }
 }
 
-/// The launcher entry and icons of a package unpacked in `staged`, its
-/// entry made to start the program the app keeps.
-fn stage_deb_launcher(cx: &Context, found: &Found, staged: &Path) -> Result<launcher::Files, String> {
+/// The launcher entry and icons of an app unpacked in `staged`, its entry
+/// made to start the program the app keeps.
+fn stage_launcher(cx: &Context, found: &Found, staged: &Path) -> Result<launcher::Files, String> {
     let Some(desktop) = &found.recipe.desktop else {
         return Ok(Vec::new());
     };
     let name = &found.name;
-    let (entry, text) = format::deb::entry(staged, desktop.entry.as_deref())?;
-    let icons = format::deb::icons(staged, desktop_entry::value(&text, "Icon"), desktop.icons.as_deref());
+    let named = desktop.entry.as_deref().map(|named| match found.recipe.format {
+        Format::Deb => unpacked::package_entry(named),
+        _ => named.into(),
+    });
+    let (entry, text) = unpacked::entry(staged, named.as_deref())?;
+    let icons = unpacked::icons(staged, desktop_entry::value(&text, "Icon"), desktop.icons.as_deref());
     let icon = (!icons.is_empty()).then_some(name.as_str());
     let kept = kept_program(cx, found)?;
     let actions = found.recipe.start.as_ref().map_or(&[][..], |start| &start.actions);
     let rewritten = desktop_entry::rewrite(&text, &kept, icon)
         .and_then(|entry| desktop_entry::add_actions(&entry, &kept, actions))
-        .map_err(|e| format!("the package's launcher entry {entry} is refused: {e}"))?;
+        .and_then(|entry| match &desktop.app_id {
+            Some(id) => desktop_entry::with_app_id(&entry, id),
+            None => Ok(entry),
+        })
+        .map_err(|e| format!("the app's launcher entry {entry} is refused: {e}"))?;
     Ok(launcher::files(&cx.home, name, rewritten, icons))
 }
 
@@ -173,12 +178,9 @@ fn stage_appimage(
         .transpose()?;
     let (version, text, icons) = if let Some(terminal) = desktop.and_then(|d| d.terminal.as_deref()) {
         appimage::check_dwarfs(&path)?;
-        let mut text = format!(
+        let text = format!(
             "[Desktop Entry]\nType=Application\nName={terminal}\nExec=AppRun\nIcon=utilities-terminal\nCategories=System;TerminalEmulator;\n"
         );
-        if let Some(id) = desktop.and_then(|d| d.app_id.as_deref()) {
-            let _ = writeln!(text, "StartupWMClass={id}");
-        }
         (
             AppImageVersion::Release(tag.to_owned()),
             text,
@@ -195,6 +197,10 @@ fn stage_appimage(
     };
     let icon = (!icons.is_empty()).then_some(name.as_str());
     let rewritten = desktop_entry::rewrite(&text, &kept_appimage(cx, name), icon)
+        .and_then(|entry| match desktop.and_then(|d| d.app_id.as_deref()) {
+            Some(id) => desktop_entry::with_app_id(&entry, id),
+            None => Ok(entry),
+        })
         .map_err(|e| format!("the AppImage's launcher entry for {name} is refused: {e}"))?;
     Ok(StagedAppImage {
         record: AppImageRecord { file, version },
@@ -251,7 +257,7 @@ pub(super) fn put_in_place(
     let staging = cx.home.staging(name, lock)?;
     let download = staging.path.join("download");
     journal.output.out_line(&format!("Downloading {}", asset.url));
-    let got = fetch::download(&asset.url, &download)?;
+    let got = fetch::download(&asset.url, &download, &release.redirects)?;
     let kind = expected.algorithm.name();
     if !expected.matches(&got) {
         return Err(format!(
@@ -283,10 +289,7 @@ pub(super) fn put_in_place(
             }
             _ => {}
         }
-        match recipe.format {
-            Format::Deb => (None, stage_deb_launcher(cx, found, &staged)?),
-            _ => (None, Vec::new()),
-        }
+        (None, stage_launcher(cx, found, &staged)?)
     };
     let ours = replacing.as_ref().map_or(&[][..], |old| &old.desktop[..]);
     launcher::check_free(&cx.home, &desktop, ours)?;
@@ -335,7 +338,7 @@ pub(super) fn put_in_place(
                 Some(target) => staged.join(target),
                 None => cx.home.bin().join(version),
             };
-            let reported = version::reported(&program, &recipe.version[1..])
+            let reported = version::reported(&program, &recipe.version[1..], &recipe.version_env)
                 .map_err(|e| format!("{name}'s install step ran, but {e}, so {name} is not installed"))?;
             if version::number(&reported) != Some(wanted) {
                 return Err(format!(
@@ -358,6 +361,7 @@ pub(super) fn put_in_place(
         sha512: Some(got.sha512.clone()),
         links: links.clone(),
         version: recipe.version.clone(),
+        version_env: recipe.version_env.clone(),
         creates: recipe.install.as_ref().map_or_default(|step| step.creates.clone()),
         appimage,
         desktop: desktop_paths.clone(),

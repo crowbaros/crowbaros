@@ -18,7 +18,7 @@ use crate::{desktop_entry, is_systems_root, machine, version, void};
 use crowbar_actions::error::ActionError;
 use crowbar_actions::root_helper;
 use crowbar_actions::software::XBPS_INSTALL_NAME;
-use crowbar_actions::vendor_apps::recipe::{Format, Found, Places, Start};
+use crowbar_actions::vendor_apps::recipe::{Format, Found, Places, Recipe, Start};
 
 pub(crate) use apply::install_app;
 pub(crate) use lifecycle::{check_apps, remove_app, update_apps};
@@ -114,7 +114,8 @@ pub(super) fn reported_version(cx: &Context, name: &str, record: &Record) -> Res
         .ok_or("its record names no version command")?;
     let path = installed_program(cx, name, record, program)
         .ok_or_else(|| format!("its version command names {program}, which it does not link"))?;
-    version::reported(&path, args)
+    crowbar_actions::vendor_apps::recipe::check_version_env(&record.version_env)?;
+    version::reported(&path, args, &record.version_env)
 }
 
 /// Where the installed app keeps the program a record's command names: a
@@ -208,6 +209,26 @@ pub(super) fn run_before_removal(cx: &Context, name: &str, record: &Record, out:
     ));
 }
 
+pub(super) fn unmet_root_acts(recipe: &Recipe, tag: &str, out: &mut Output<'_>) -> Result<Vec<RootAct>, ActionError> {
+    let named = recipe.root.as_ref().map_or(&[][..], |root| &root.packages[..]);
+    let mut installed = Vec::new();
+    if !named.is_empty() {
+        match void::installed() {
+            Ok(there) => installed.extend(named.iter().filter(|name| there.contains_key(*name))),
+            Err(e) => out.out_line(&format!(
+                "Which Void packages are installed is not known, so all the recipe names are asked for: {e}"
+            )),
+        }
+    }
+    if !installed.is_empty() {
+        let names: Vec<&str> = installed.iter().map(|name| name.as_str()).collect();
+        out.out_line(&format!("Void packages already installed: {}.", names.join(", ")));
+    }
+    recipe
+        .install_root_acts(tag, |name| installed.iter().any(|there| *there == name))
+        .map_err(ActionError::invalid_input)
+}
+
 pub(super) fn run_root_acts(
     root_helper_socket: &Path,
     label: &str,
@@ -230,12 +251,12 @@ pub(super) fn run_root_acts(
 
 /// Refuses, before anything is written, a home whose path the app's
 /// launcher entry could not hold safely: its `Exec` line names the AppImage,
-/// or the program a package's entry starts, by its full path.
+/// or the program an unpacked app's entry starts, by its full path.
 pub(super) fn check_home(cx: &Context, found: &Found) -> Result<(), String> {
     if found.recipe.format == Format::Appimage {
         desktop_entry::exec_argument(&kept_appimage(cx, &found.name))?;
     }
-    if found.recipe.format == Format::Deb && found.recipe.desktop.is_some() {
+    if found.recipe.format != Format::Appimage && found.recipe.desktop.is_some() {
         desktop_entry::exec_argument(&vendor_program(cx, found)?)?;
     }
     Ok(())
@@ -247,7 +268,7 @@ pub(super) const START_FILE: &str = "crowbar-start";
 /// Where Base keeps the programs a recipe's `[start]` names.
 const START_PROGRAMS: &str = "/usr/local/lib/crowbaros/start";
 
-/// The program a package's launcher entry starts, where the app keeps it:
+/// The program an unpacked app's launcher entry starts, where it is kept:
 /// the `[start]` script where the recipe has one, or the vendor's own.
 pub(super) fn kept_program(cx: &Context, found: &Found) -> Result<PathBuf, String> {
     match &found.recipe.start {
@@ -358,6 +379,34 @@ mod tests {
         assert_eq!(error.kind, ErrorKind::Conflict, "{error}");
         assert!(error.message.contains("changed"));
         assert!(cx.home.record(name).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_record_s_variables_are_checked_before_the_version_command_runs_with_them() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at(dir.path());
+        let program = home.app("codex").join("codex-1");
+        std::fs::create_dir_all(home.app("codex")).unwrap();
+        std::fs::write(&program, "#!/bin/sh\necho \"codex 1.0 $A\"\n").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let places = Places::new(home.recipes());
+        let cx = Context {
+            home,
+            places,
+            arch: "x86_64",
+            musl: false,
+        };
+        let mut record = crate::journal::tests::record("1");
+        let mut reported = |name: &str, value: String| {
+            record.version_env = [(name.to_string(), value)].into();
+            reported_version(&cx, "codex", &record)
+        };
+        assert_eq!(reported("A", "set".into()).unwrap(), "codex 1.0 set");
+        for (name, value) in [("A", "x".repeat(1025)), ("A", "x\ny".into()), ("1A", "x".into())] {
+            let error = reported(name, value).unwrap_err();
+            assert!(error.contains("`version_env"), "{error}");
+        }
     }
 
     #[test]

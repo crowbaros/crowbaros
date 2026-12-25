@@ -1,0 +1,25 @@
+description = "Zed, a code editor"
+format = "tarball"
+updates_itself = true
+version = ["zed", "--version"]
+
+[origin]
+github = "zed-industries/zed"
+
+[assets]
+x86_64 = "zed-linux-x86_64.tar.gz"
+aarch64 = "zed-linux-aarch64.tar.gz"
+
+[checksum]
+source = "github-digest"
+
+[links]
+zed = "zed.app/bin/zed"
+
+[desktop]
+entry = "zed.app/share/applications/dev.zed.Zed.desktop"
+icons = "zed.app/share/icons/hicolor/{size}x{size}/apps/zed.png"
+app_id = "dev.zed.Zed"
+
+[remove]
+keeps = [".config/zed", ".local/share/zed", ".cache/zed"]

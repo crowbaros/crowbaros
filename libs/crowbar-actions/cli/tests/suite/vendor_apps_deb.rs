@@ -16,17 +16,18 @@ use sha2::{Digest, Sha256};
 
 const GOOGLE_CHROME: &str = include_str!("../../../recipes/google-chrome.toml");
 const REPOSITORY: &str = "https://dl.google.com/linux/chrome/deb";
+pub(super) const REDIRECT: &[u8] = b"redirect: ";
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
 
 /// This machine's Debian architecture, as the recipe names it.
-fn architecture() -> &'static str {
+pub(super) fn architecture() -> &'static str {
     match std::env::consts::ARCH {
         "aarch64" => "arm64",
         _ => "amd64",
     }
 }
 
-fn png(edge: u32) -> Vec<u8> {
+pub(super) fn png(edge: u32) -> Vec<u8> {
     let mut bytes = PNG.to_vec();
     bytes.extend_from_slice(b"\0\0\0\rIHDR");
     bytes.extend_from_slice(&edge.to_be_bytes());
@@ -59,7 +60,7 @@ Exec=/usr/bin/google-chrome-stable --incognito
 /// A tar of `(path, mode, contents)`; a mode of 0 makes a symbolic link to
 /// the contents. Emits leading `./` and parent directory entries, as
 /// `dpkg-deb` does.
-fn tar(files: &[(&str, u32, &[u8])]) -> Vec<u8> {
+pub(super) fn tar(files: &[(&str, u32, &[u8])]) -> Vec<u8> {
     let mut builder = tar::Builder::new(Vec::new());
     let mut dirs = std::collections::BTreeSet::new();
     let mut root = tar::Header::new_gnu();
@@ -106,7 +107,7 @@ fn xz(bytes: &[u8]) -> Vec<u8> {
 }
 
 /// An ar archive of these members, as dpkg writes one.
-fn ar(members: &[(&str, &[u8])]) -> Vec<u8> {
+pub(super) fn ar(members: &[(&str, &[u8])]) -> Vec<u8> {
     let mut out = b"!<arch>\n".to_vec();
     for (name, body) in members {
         out.extend(format!("{name:<16}{:<12}{:<6}{:<6}{:<8}{:<10}`\n", 0, 0, 0, 100644, body.len()).bytes());
@@ -162,14 +163,14 @@ fn package(version: &str, mark: &Path) -> Vec<u8> {
     ])
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(super) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// A stand-in for Google's apt repository, on 127.0.0.1.
-struct StandIn {
-    port: u16,
-    routes: Arc<Mutex<HashMap<String, Vec<u8>>>>,
+pub(super) struct StandIn {
+    pub(super) port: u16,
+    pub(super) routes: Arc<Mutex<HashMap<String, Vec<u8>>>>,
 }
 
 impl StandIn {
@@ -194,6 +195,12 @@ impl StandIn {
                 }
                 let path = first.split_whitespace().nth(1).unwrap_or("").to_string();
                 let body = served.lock().unwrap().get(&path).cloned();
+                if let Some(to) = body.as_deref().and_then(|body| body.strip_prefix(REDIRECT)) {
+                    let _ =
+                        stream.write_all(b"HTTP/1.1 302 Found\r\nContent-Length: 0\r\nConnection: close\r\nLocation: ");
+                    let _ = stream.write_all(&[to, b"\r\n\r\n"].concat());
+                    continue;
+                }
                 let (status, body) = match body {
                     Some(body) => ("200 OK", body),
                     None => ("404 Not Found", b"not found".to_vec()),
@@ -245,14 +252,14 @@ impl StandIn {
 
 /// A person whose home is under a folder of the test's own, with the
 /// shipped Chrome recipe, pointed at the stand-in.
-struct Person {
-    root: PathBuf,
-    home: PathBuf,
-    stand_in: StandIn,
+pub(super) struct Person {
+    pub(super) root: PathBuf,
+    pub(super) home: PathBuf,
+    pub(super) stand_in: StandIn,
 }
 
 impl Person {
-    fn new() -> Person {
+    pub(super) fn new() -> Person {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let root = std::env::temp_dir().join(format!("crowbar-install-deb-{}-{n}", std::process::id()));
@@ -278,19 +285,24 @@ impl Person {
         package
     }
 
-    fn run(&self, args: &[&str]) -> Output {
+    pub(super) fn run(&self, args: &[&str]) -> Output {
+        self.run_with(args, &[])
+    }
+
+    pub(super) fn run_with(&self, args: &[&str], env: &[(&str, &Path)]) -> Output {
         Command::new(env!("CARGO_BIN_EXE_crowbar"))
             .args(args)
             .env_clear()
             .env("HOME", &self.home)
             .env("PATH", "/usr/bin:/bin")
             .env("CROWBAR_INSTALL_SHIPPED_RECIPES", self.root.join("shipped"))
+            .envs(env.iter().copied())
             .stdin(Stdio::null())
             .output()
             .unwrap()
     }
 
-    fn said(out: &Output) -> String {
+    pub(super) fn said(out: &Output) -> String {
         format!(
             "{}{}",
             String::from_utf8_lossy(&out.stdout),
@@ -298,27 +310,27 @@ impl Person {
         )
     }
 
-    fn ok(&self, args: &[&str]) -> String {
+    pub(super) fn ok(&self, args: &[&str]) -> String {
         let out = self.run(args);
         let text = Person::said(&out);
         assert!(out.status.success(), "{args:?} failed:\n{text}");
         text
     }
 
-    fn fails(&self, args: &[&str]) -> String {
+    pub(super) fn fails(&self, args: &[&str]) -> String {
         let out = self.run(args);
         let text = Person::said(&out);
         assert!(!out.status.success(), "{args:?} should have failed:\n{text}");
         text
     }
 
-    fn at(&self, relative: &str) -> PathBuf {
+    pub(super) fn at(&self, relative: &str) -> PathBuf {
         self.home.join(relative)
     }
 
     /// Every file and link under `~/.local`, but the apps' lock, relative
     /// to the home.
-    fn files_in_local(&self) -> Vec<String> {
+    pub(super) fn files_in_local(&self) -> Vec<String> {
         fn walk(dir: &Path, found: &mut Vec<PathBuf>) {
             let Ok(entries) = std::fs::read_dir(dir) else { return };
             for entry in entries.flatten() {

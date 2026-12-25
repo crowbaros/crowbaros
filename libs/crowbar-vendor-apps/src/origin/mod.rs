@@ -17,6 +17,7 @@ pub(crate) struct Release {
     /// The origin, as the command shows it before a first install.
     pub(crate) origin: String,
     pub(crate) assets: Vec<Asset>,
+    pub(crate) redirects: Vec<String>,
 }
 
 /// One file of a release.
@@ -48,7 +49,7 @@ impl Release {
 pub(crate) fn release(recipe: &Recipe, machine: &str) -> Result<Release, String> {
     let origin = &recipe.origin;
     match (&origin.github, &origin.url, &origin.apt) {
-        (Some(repository), _, _) => github::release(origin.api.as_deref(), repository, origin.tag.as_deref()),
+        (Some(repository), _, _) => github::release(origin, repository),
         (None, Some(site), _) => url::release(recipe, site),
         (None, None, Some(_)) => apt::release(recipe, machine),
         (None, None, None) => match &origin.manifests {

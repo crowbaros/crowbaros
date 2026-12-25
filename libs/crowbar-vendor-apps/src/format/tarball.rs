@@ -1,19 +1,20 @@
-//! A tar archive compressed with gzip, unpacked as the person. Every entry
+//! A tar archive compressed with gzip or zstd, unpacked as the person. Every entry
 //! must stay inside the app's folder, and none may be a device or a pipe.
 
 use std::cell::Cell;
 use std::fs::File;
-use std::io::{self, Read};
+use std::io::{self, BufReader, Read};
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 
 use flate2::read::GzDecoder;
 use tar::{Archive, EntryType};
 
+use super::zstd::{self, SUFFIX};
 use crate::store::RECORD;
 
 /// The most a tarball may unpack to: far more than any app's release.
-pub(crate) const UNPACKED_LIMIT: u64 = 4 << 30;
+pub(crate) const UNPACKED_LIMIT: u64 = 16 << 30;
 /// The most entries a tarball or `.deb` may hold.
 pub(crate) const MAX_ENTRIES: usize = 65_536;
 /// The most decoded bytes allowed for tar headers, extension metadata,
@@ -23,15 +24,22 @@ const METADATA_LIMIT: u64 = 128 << 20;
 /// and buffer before yielding a single entry (caps PAX/GNU long-name OOM).
 const HEADER_BUDGET: u64 = 1 << 20;
 
-pub(crate) fn unpack(download: &Path, into: &Path) -> Result<(), String> {
-    unpack_at_most(download, into, UNPACKED_LIMIT)
+/// Unpacks the tarball `download`, which came as the file `asset`: one whose
+/// name ends in `.zst` is compressed with zstd, and any other with gzip.
+pub(crate) fn unpack(download: &Path, asset: &str, into: &Path) -> Result<(), String> {
+    unpack_at_most(download, asset, into, UNPACKED_LIMIT)
 }
 
 /// As `unpack`, refusing a tarball whose files hold more than `limit`
 /// bytes in all, before the file that would pass it is written.
-fn unpack_at_most(download: &Path, into: &Path, limit: u64) -> Result<(), String> {
+fn unpack_at_most(download: &Path, asset: &str, into: &Path, limit: u64) -> Result<(), String> {
     let file = File::open(download).map_err(|e| format!("cannot open {}: {e}", download.display()))?;
-    unpack_tar(GzDecoder::new(file), into, limit, &|_| true)
+    if asset.ends_with(SUFFIX) {
+        let decoder = zstd::decoder(BufReader::new(file)).map_err(|e| format!("the tarball cannot be read: {e}"))?;
+        unpack_tar(decoder, into, limit, &|_| true)
+    } else {
+        unpack_tar(GzDecoder::new(file), into, limit, &|_| true)
+    }
 }
 
 /// A reader wrapper that bounds total decoded bytes, caps per-step reads
@@ -294,8 +302,11 @@ pub(crate) mod tests {
     use super::*;
     use flate2::Compression;
     use flate2::write::GzEncoder;
+    use proptest::prelude::*;
     use std::os::unix::fs::PermissionsExt;
     use tempfile::TempDir;
+
+    const GZIP: &str = "app.tar.gz";
 
     /// A tarball holding each `(path, mode, contents)`.
     pub(crate) fn tarball(files: &[(&str, u32, &[u8])]) -> Vec<u8> {
@@ -310,6 +321,71 @@ pub(crate) mod tests {
         builder.into_inner().unwrap().finish().unwrap()
     }
 
+    fn zstd(bytes: &[u8]) -> Vec<u8> {
+        ruzstd::encoding::compress_to_vec(bytes, ruzstd::encoding::CompressionLevel::Fastest)
+    }
+
+    fn gzip(bytes: &[u8]) -> Vec<u8> {
+        use std::io::Write;
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+        encoder.write_all(bytes).unwrap();
+        encoder.finish().unwrap()
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(48))]
+        #[test]
+        fn a_tarball_unpacks_to_the_same_files_whichever_way_it_is_compressed_and_never_when_cut_short(
+            files in prop::collection::btree_map(
+                "[a-z]{1,8}(/[a-z]{1,8}){0,2}\\.f",
+                prop::collection::vec(prop_oneof![Just(0u8), any::<u8>()], 0..3000),
+                1..5,
+            ),
+            cut in any::<prop::sample::Index>(),
+        ) {
+            let mut builder = tar::Builder::new(Vec::new());
+            for (path, contents) in &files {
+                let mut header = tar::Header::new_gnu();
+                header.set_size(contents.len() as u64);
+                header.set_mode(0o644);
+                builder.append_data(&mut header, path, &contents[..]).unwrap();
+            }
+            let tar = builder.into_inner().unwrap();
+            let total: u64 = files.values().map(|contents| contents.len() as u64).sum();
+            let (start, end) = tar.split_at(tar.len() / 2);
+            let two_frames = [zstd(start), zstd(end)].concat();
+            for (asset, packed) in [
+                ("app.tar.gz", gzip(&tar)),
+                ("app.tar.zst", zstd(&tar)),
+                ("app.tar.zst", two_frames),
+            ] {
+                let dir = TempDir::new().unwrap();
+                let download = dir.path().join("download");
+                std::fs::write(&download, &packed).unwrap();
+                let into = dir.path().join("app");
+                unpack_at_most(&download, asset, &into, total).unwrap();
+                for (path, contents) in &files {
+                    prop_assert_eq!(&std::fs::read(into.join(path)).unwrap(), contents);
+                }
+                if total > 0 {
+                    let error = unpack_at_most(&download, asset, &dir.path().join("over"), total - 1).unwrap_err();
+                    prop_assert!(error.contains("so it is refused"), "{}", error);
+                }
+                std::fs::write(&download, &packed[..cut.index(packed.len())]).unwrap();
+                prop_assert!(unpack(&download, asset, &dir.path().join("cut")).is_err(), "{}", asset);
+            }
+        }
+    }
+
+    #[test]
+    fn a_tarball_compressed_the_other_way_than_its_name_says_is_refused() {
+        let dir = TempDir::new().unwrap();
+        let download = dir.path().join("download");
+        std::fs::write(&download, tarball(&[("a", 0o644, b"a")])).unwrap();
+        let error = unpack(&download, "app.tar.zst", &dir.path().join("app")).unwrap_err();
+        assert!(error.contains("not compressed with zstd"), "{error}");
+    }
+
     #[test]
     fn a_tarball_unpacks_with_its_programs_runnable() {
         let dir = TempDir::new().unwrap();
@@ -320,7 +396,7 @@ pub(crate) mod tests {
         )
         .unwrap();
         let into = dir.path().join("app");
-        unpack(&download, &into).unwrap();
+        unpack(&download, GZIP, &into).unwrap();
         let mode = std::fs::metadata(into.join("codex-x")).unwrap().permissions().mode();
         assert_eq!(mode & 0o7777, 0o755, "no setuid from a vendor's tarball");
         assert_eq!(std::fs::read(into.join("doc/README")).unwrap(), b"hi");
@@ -340,13 +416,13 @@ pub(crate) mod tests {
         let mut builder = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::fast()));
         builder.append(&header, &b"x"[..]).unwrap();
         std::fs::write(&download, builder.into_inner().unwrap().finish().unwrap()).unwrap();
-        let error = unpack(&download, &dir.path().join("app")).unwrap_err();
+        let error = unpack(&download, GZIP, &dir.path().join("app")).unwrap_err();
         assert!(error.contains("outside the app's folder"), "{error}");
         assert!(!dir.path().join("escape").exists());
 
         std::fs::write(&download, tarball(&[(RECORD, 0o644, b"{}")])).unwrap();
         assert!(
-            unpack(&download, &dir.path().join("app2"))
+            unpack(&download, GZIP, &dir.path().join("app2"))
                 .unwrap_err()
                 .contains("keeps for itself")
         );
@@ -366,10 +442,10 @@ pub(crate) mod tests {
         header.set_cksum();
         builder.append(&header, &[3u8; 2000][..]).unwrap();
         std::fs::write(&download, builder.into_inner().unwrap().finish().unwrap()).unwrap();
-        let error = unpack_at_most(&download, &dir.path().join("app"), 1000).unwrap_err();
+        let error = unpack_at_most(&download, GZIP, &dir.path().join("app"), 1000).unwrap_err();
         assert!(error.contains("more than 1000 bytes"), "{error}");
         assert!(!dir.path().join("app/big").exists());
-        unpack_at_most(&download, &dir.path().join("app2"), 2000).unwrap();
+        unpack_at_most(&download, GZIP, &dir.path().join("app2"), 2000).unwrap();
         assert_eq!(std::fs::read(dir.path().join("app2/big")).unwrap().len(), 2000);
     }
 
@@ -401,7 +477,7 @@ pub(crate) mod tests {
             let download = dir.path().join("download");
             std::fs::write(&download, read_only_folder(folder_first)).unwrap();
             let into = dir.path().join("app");
-            unpack(&download, &into).unwrap();
+            unpack(&download, GZIP, &into).unwrap();
             let mode = std::fs::metadata(into.join("ro")).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o755, "folder first: {folder_first}");
             assert_eq!(std::fs::read(into.join("ro/file")).unwrap(), b"hi");
@@ -431,7 +507,7 @@ pub(crate) mod tests {
         }
         let download = dir.path().join("download");
         std::fs::write(&download, builder.into_inner().unwrap().finish().unwrap()).unwrap();
-        let error = unpack(&download, &dir.path().join("app")).unwrap_err();
+        let error = unpack(&download, GZIP, &dir.path().join("app")).unwrap_err();
         assert!(error.contains("is a symbolic link"), "{error}");
         let mode = std::fs::metadata(&victim).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o700);
@@ -443,10 +519,28 @@ pub(crate) mod tests {
         let dir = TempDir::new().unwrap();
         let download = dir.path().join("download");
         std::fs::write(&download, tarball(&[("a", 0o644, &[1; 600]), ("b", 0o644, &[2; 600])])).unwrap();
-        let error = unpack_at_most(&download, &dir.path().join("app"), 1000).unwrap_err();
+        let error = unpack_at_most(&download, GZIP, &dir.path().join("app"), 1000).unwrap_err();
         assert!(error.contains("more than 1000 bytes"), "{error}");
         assert!(!dir.path().join("app/b").exists());
-        unpack_at_most(&download, &dir.path().join("app2"), 1200).unwrap();
+        unpack_at_most(&download, GZIP, &dir.path().join("app2"), 1200).unwrap();
+    }
+
+    #[test]
+    fn a_release_of_several_gib_is_unpacked_and_one_over_16_gib_is_refused() {
+        let dir = TempDir::new().unwrap();
+        let entry_of = |size: u64| {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(size);
+            header.set_mode(0o644);
+            header.set_path("model").unwrap();
+            header.set_cksum();
+            unpack_tar(&header.as_bytes()[..], &dir.path().join("app"), UNPACKED_LIMIT, &|_| {
+                true
+            })
+            .unwrap_err()
+        };
+        assert!(entry_of(16 << 30).contains("ended partway"), "{}", entry_of(16 << 30));
+        assert!(entry_of((16 << 30) + 1).contains("so it is refused"));
     }
 
     #[test]
@@ -454,7 +548,7 @@ pub(crate) mod tests {
         let dir = TempDir::new().unwrap();
         let download = dir.path().join("download");
         std::fs::write(&download, b"not a tarball").unwrap();
-        assert!(unpack(&download, &dir.path().join("app")).is_err());
+        assert!(unpack(&download, GZIP, &dir.path().join("app")).is_err());
     }
 
     #[test]
