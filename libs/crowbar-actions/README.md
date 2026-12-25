@@ -1293,6 +1293,11 @@ what was not updated: an `app`, the `system`'s packages, or, as
 restart that a result offers and nobody answered is in the next result too. `updated` is the
 difference of what is installed before and after, never the plan.
 
+Each app has a `label` to show people: its title, with its recipe's file name
+after it unless CrowbarOS ships the recipe, since a recipe can give any title.
+`now` and `reopen` name apps the same way. The ask shows the recipe's file name,
+which is what the root helper is given.
+
 `--background`, on the desktop alone, answers as soon as the update has begun. For a
 thread, the update runs in a process of its own and the call answers at the yes.
 Before that a Stop, or 150 s with no answer, takes the ask back.

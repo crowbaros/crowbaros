@@ -51,7 +51,8 @@ The GUI runs as the person and never spawns a terminal or `sudo`.
 one button, **Update everything**. The page opens on what the last look found
 and looks again when that is older than 10 minutes or from before the machine
 started, or when the person chooses
-**Check again**. Nothing is installed by a look.
+**Check again**. Nothing is installed by a look. An app is named here as under
+[Vendor apps](#vendor-apps), while the ask names its recipe's file.
 
 The button calls `crowbar_actions::software::updates::start_in_background`,
 the same [action](../../libs/crowbar-actions/README.md#updating-everything) the

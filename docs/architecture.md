@@ -894,6 +894,17 @@ that takes no other program's word for who is asking.
   partway can leave some of each. An undo gives back files, not what a running
   program did with them. Another program of root's could still change a file in
   the moment between the last check and the write.
+- **An update of everything is one act.** `software update-everything` takes a
+  snapshot, updates Void's packages and installs the Void packages vendor apps
+  need, behind one ask with a title of its own ([what it does, in
+  order](../base/helpers/README.md#a-whole-update)). The caller supplies only
+  which parts there are and the names of apps and packages. The root helper
+  writes the title from the parts it resolved, so a request that leaves the
+  system alone is asked for as **Install packages for apps** and never as an
+  update of everything. It writes every act and command itself too, and
+  refuses a request that carries one. It alone picks the snapshots that go, by
+  a label no other act gives, and shows them in the ask. No act deletes a
+  snapshot a caller names.
 - **Acting as root in a copy of the system is no act as root.** It needs no
   ask because it has no more authority than the person's account. The copy is
   a tree of files that account owns, and a command in it is user 0 only of a
@@ -1268,6 +1279,18 @@ Three callers reach the same action:
   ([`lever/src/actions.rs`](../lever/src/actions.rs),
   [`lever/src/service/root_asks.rs`](../lever/src/service/root_asks.rs)). A
   new action reaches every harness with no change to Lever.
+
+**A change that takes long runs as a job.** `crowbar_actions::job` starts the
+`crowbar` command in a process of its own, in a process group of its own, so a closed
+window, a closed terminal or the end of a thread's call leaves it running. It
+stays in its caller's control group, so the root helper still tells a thread's
+from the person's. What it does is a small file in the person's state folder,
+written whole each time, that the app, the command and the Agent read alike. The job
+holds a file lock for as long as it lives. The kernel lets go of that with the
+process, so a job that was cut short is told from one that runs without a
+service to ask. For a thread the job ends with its call until the person says
+yes, so a Stop still takes the ask back. `software update-everything` is the
+first ([its files](../libs/crowbar-actions/README.md#jobs)).
 
 An action that needs root sends a named act to the root helper, and the trust
 model above decides whether it runs. The caller supplies services that
@@ -3154,9 +3177,12 @@ record.
   `crowbar_actions::dbus_props::watch` tells an open page that a service's
   objects changed. The launcher keeps the shell's own switch and its own
   transport, and Studio Settings keeps its own for Wi-Fi. XBPS's package database is XML, and Packages
-  reads it
-  ([`apps/software/src/transactions.rs`](../apps/software/src/transactions.rs)),
-  so `crowbar-actions` links no XML reader. The cost: a change in what one of
+  reads it as such
+  ([`apps/software/src/transactions.rs`](../apps/software/src/transactions.rs))
+  for the installed sizes a preview needs. `crowbar-actions` reads the same
+  database to look past an update of XBPS itself. It cuts entries out as lines of
+  text, since XBPS writes one key or value to a line, and refuses a file
+  written otherwise, so it links no XML reader. The cost: a change in what one of
   them prints breaks its reader, and the reader's tests know only the text
   they were written against. The check that gives each program an owner
   reads names, so it cannot tell when a program changes what it prints.
