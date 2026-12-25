@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::compact::{focused, resize};
+use super::compact::{focused, resize, wheel};
 use super::tests::{apply_theme, click_control, fake_backends, keypress, notify, set};
 use crate::Settings;
 use crowbar_actions::appearance::{self, PreferenceEdits};
@@ -347,5 +347,33 @@ fn the_wheel_scrolls_over_the_sample_which_stays_where_it_is(cx: &mut TestAppCon
             );
         }
         assert!(cx.debug_bounds("Density: Compact").unwrap().top() < start - px(200.));
+    }
+}
+
+#[gpui::test]
+fn the_sample_stays_whole_once_the_tabs_of_a_short_window_have_scrolled_away(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&root);
+    super::typography::Shop::default().open(cx);
+    cx.update(crate::bind_settings_keys);
+    let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 900., 280.);
+    keypress(cx, "ctrl-shift-i");
+    let scroll = cx.read(|cx| view.read(cx).pages.appearance.scroll.clone());
+    let mut scrolled = |lines| {
+        wheel(cx, lines);
+        assert_window_tree(cx);
+        cx.debug_bounds("Desktop sample").unwrap()
+    };
+    let below_the_tabs = scrolled(40.);
+    assert_eq!(scroll.offset().y, px(0.));
+    for lines in [-6., -20.] {
+        let sample = scrolled(lines);
+        let view = scroll.bounds();
+        assert!(sample.top() < below_the_tabs.top(), "{below_the_tabs:?} {sample:?}");
+        assert!(
+            sample.top() >= view.top() && sample.bottom() <= view.bottom(),
+            "{sample:?} in {view:?}"
+        );
     }
 }
