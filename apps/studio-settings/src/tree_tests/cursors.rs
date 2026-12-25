@@ -9,7 +9,7 @@ use crowbar_theme::cursor::{CursorEdits, Family, Size};
 use crowbar_ui::assert_window_tree;
 use gpui::{Role, TestAppContext, Toggled};
 
-const KEPT: &str = "This desktop keeps its own cursor. The choice is still saved.";
+const KEPT: &str = "This desktop keeps its own cursor. Your choice is saved.";
 
 #[gpui::test]
 fn every_cursor_style_and_size_is_a_picture_to_choose_and_holds_for_every_theme(cx: &mut TestAppContext) {
@@ -90,7 +90,7 @@ fn without_a_desktop_to_ask_a_cursor_is_still_saved(cx: &mut TestAppContext) {
     let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths.clone(), backends, w, cx));
     resize(cx, 1280., 940.);
     keypress(cx, "ctrl-shift-p");
-    let note = "Could not ask the desktop about cursors. The choice is still saved.";
+    let note = "Could not ask the desktop about cursors. Your choice is saved.";
     assert!(assert_window_tree(cx).find(Role::Status, note).is_some());
     choose(cx, "Cursor size", "40 px");
     assert_eq!(appearance::get(&paths).unwrap().cursor.size.pixels(), 40);

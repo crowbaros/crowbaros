@@ -12,6 +12,7 @@ fn bar(stage: &Stage, k: f32) -> Div {
     let text = p.interface.px(12.) * k;
     let side = || div().flex_1().flex().items_center().gap(px(8. * k));
     div()
+        .debug_selector(|| "Preview bar".into())
         .absolute()
         .top_0()
         .left_0()
@@ -65,6 +66,7 @@ fn dock(stage: &Stage, k: f32) -> Div {
         .justify_center()
         .child(
             div()
+                .debug_selector(|| "Preview dock".into())
                 .flex()
                 .gap(px((8. + f32::from(stage.style.gap)) * k))
                 .px(px(12. * k))

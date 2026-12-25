@@ -44,8 +44,8 @@ impl Controls {
                 cursor.checking = false;
                 cursor.note = match answer {
                     Ok(true) => None,
-                    Ok(false) => Some("This desktop keeps its own cursor. The choice is still saved."),
-                    Err(_) => Some("Could not ask the desktop about cursors. The choice is still saved."),
+                    Ok(false) => Some("This desktop keeps its own cursor. Your choice is saved."),
+                    Err(_) => Some("Could not ask the desktop about cursors. Your choice is saved."),
                 };
                 cx.notify();
             });

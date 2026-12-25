@@ -233,3 +233,32 @@ fn a_menu_whose_button_is_gone_closes_and_leaves_the_window_usable(cx: &mut Test
         keys(cx, "escape");
     }
 }
+
+#[gpui::test]
+fn the_preview_shows_the_bar_and_the_dock_at_the_size_the_person_chose(cx: &mut TestAppContext) {
+    use crowbar_theme::style::{Density, Size, StyleSettings};
+    let desk = Desk::new();
+    let (studio, cx) = desk.open(cx);
+    let mut measured = |density, bar_and_dock| {
+        cx.update(|_, cx| {
+            studio.update(cx, |s, cx| {
+                s.style = StyleSettings {
+                    density,
+                    bar_and_dock,
+                    ..Default::default()
+                };
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        ["Preview bar", "Preview dock"].map(|name| cx.debug_bounds(name).unwrap().size.height)
+    };
+    let [compact, spacious] = [Density::Compact, Density::Spacious].map(|density| measured(density, Size::Inherit));
+    assert!(compact[0] < spacious[0] && compact[1] < spacious[1]);
+    let [small, large] = [Size::Small, Size::Large].map(|size| measured(Density::Comfortable, size));
+    assert_eq!(
+        [small, large],
+        [compact, spacious],
+        "the size follows the density until it is set"
+    );
+}
