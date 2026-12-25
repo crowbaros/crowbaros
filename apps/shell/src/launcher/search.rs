@@ -144,9 +144,14 @@ pub(super) fn ranked(items: &[LauncherItem], query: &Query<'_>, usage: &Launcher
     matches.sort_unstable_by_key(|(score, name, tie, _)| (std::cmp::Reverse(*score), *name, *tie));
     offers.sort_unstable_by_key(|(score, name, id, _)| (std::cmp::Reverse(*score), *name, *id));
     offers.truncate(OFFERS);
-    let is_found = matches.first().is_some_and(|(score, ..)| *score >= ALIAS_PREFIX)
-        || offers.first().is_some_and(|(score, ..)| *score >= WORD);
-    let fallback = ask.filter(|_| !is_found);
+    let is_answered = matches.first().is_some_and(|(score, ..)| *score >= ALIAS_PREFIX);
+    let is_offered = offers.first().is_some_and(|(score, ..)| *score >= WORD);
+    let fallback = ask.filter(|_| !is_answered && !is_offered);
+    let (offers_first, offers_last) = if is_offered && !is_answered {
+        (offers, Vec::new())
+    } else {
+        (Vec::new(), offers)
+    };
     waiting
         .into_iter()
         .chain(active)
@@ -155,8 +160,9 @@ pub(super) fn ranked(items: &[LauncherItem], query: &Query<'_>, usage: &Launcher
             index,
             spans: Vec::new(),
         })
+        .chain(offers_first.into_iter().map(|(_, _, _, hit)| hit))
         .chain(matches.into_iter().map(|(_, _, _, hit)| hit))
-        .chain(offers.into_iter().map(|(_, _, _, hit)| hit))
+        .chain(offers_last.into_iter().map(|(_, _, _, hit)| hit))
         .collect()
 }
 

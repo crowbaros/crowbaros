@@ -1104,8 +1104,9 @@ pub struct LauncherEntries {
     #[serde(default)]
     pub offers: Vec<AppOffer>,
     /// The IDs of the listed entries whose app Software can be asked to
-    /// remove: every one but those that come with CrowbarOS or that the person
-    /// made.
+    /// remove: those it installed, and those a package brought after the
+    /// image was built. An entry of the person's own counts where it stands in
+    /// for one of those.
     #[serde(default)]
     pub removable: Vec<String>,
     /// How many entries were left out for the reply's bounds.

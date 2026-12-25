@@ -58,6 +58,7 @@ const MAX_ICON_LOOKUPS: usize = 512;
 const MAX_LISTED: usize = 4096;
 /// The person's folder of launcher entries, in their home.
 const APPLICATIONS: &str = actions_apps::PERSONAL_APPLICATIONS;
+const PACKAGE_APPLICATIONS: &str = "/usr/share/applications";
 
 /// Draws a PNG, or an SVG when the flag says so, into the icon square.
 type Draw = fn(&[u8], bool) -> Option<Vec<u8>>;
@@ -86,6 +87,7 @@ pub(super) struct Places {
     system_uid: u32,
     /// The system's folders of launcher entries, read only for the icons they name.
     system_applications: Vec<PathBuf>,
+    package_applications: PathBuf,
     /// The folders the icons the entries name are in.
     icons: IconFolders,
     recipes: recipe::Places,
@@ -121,7 +123,8 @@ impl Places {
             home: person.dir.clone(),
             uid: person.uid,
             system_uid: 0,
-            system_applications: vec!["/usr/local/share/applications".into(), "/usr/share/applications".into()],
+            system_applications: vec!["/usr/local/share/applications".into(), PACKAGE_APPLICATIONS.into()],
+            package_applications: PACKAGE_APPLICATIONS.into(),
             icons: IconFolders::for_person(person.dir.clone()),
             recipes: recipe::Places::new(person.dir.join(PERSON_CONFIG_DIR).join("recipes")),
             base_apps: BASE_APPS.into(),
@@ -434,8 +437,8 @@ fn system_icon_names(
             }
         }
     }
-    for (id, file) in files.into_iter().take(MAX_ENTRY_READS) {
-        let Ok((file, _)) = open_regular_nonblock(&file, None) else {
+    for (id, entry_file) in files.into_iter().take(MAX_ENTRY_READS) {
+        let Ok((file, _)) = open_regular_nonblock(&entry_file, None) else {
             continue;
         };
         let Ok(data) = read_owned(file, places.owners(), Owner::System, MAX_ENTRY_BYTES) else {
@@ -450,7 +453,7 @@ fn system_icon_names(
             actions.extend(actions_apps::action_icons(text, &locale));
         }
         if keys.is_an_app(path, places) {
-            installed.add_systems(id, &keys);
+            installed.add_systems(id, &keys, entry_file.starts_with(&places.package_applications));
         }
     }
     names

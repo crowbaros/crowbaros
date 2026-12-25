@@ -135,6 +135,29 @@ fn an_app_that_is_not_installed_is_offered_by_its_name_and_its_words_below_all_t
 }
 
 #[gpui::test]
+fn an_offer_by_name_comes_before_matches_too_weak_to_answer_and_after_any_other(cx: &mut TestAppContext) {
+    let mut settings = app_entry("com.example.Settings.desktop", "Agents");
+    settings.keywords = "claude;gantry".into();
+    let long = app_entry("long.desktop", "Fix the settings page so a long label can break");
+    let (model, _, mut win) = opened(cx);
+    let mut known = catalog(vec![settings, long]);
+    known.software.offers.extend([
+        offer("Slack", "Team chat", "messages"),
+        offer("Claude Desktop", "Chat with Claude", "ai"),
+    ]);
+    learn(&model, known.clone(), &mut win);
+    let (settings, long) = ("Agents", "Fix the settings page so a long label can break");
+    assert_eq!(search(&mut win, "slack"), ["Install Slack", long]);
+    assert_eq!(search(&mut win, "claude desktop"), ["Install Claude Desktop", settings]);
+    let rows = search(&mut win, "gantry");
+    assert!(asks(&rows) && rows[1] == settings, "{rows:?}");
+
+    known.apps.push(app_entry("slackware.desktop", "Slackware News"));
+    learn(&model, known, &mut win);
+    assert_eq!(search(&mut win, "slack"), ["Slackware News", long, "Install Slack"]);
+}
+
+#[gpui::test]
 fn an_offer_says_the_app_is_not_installed_and_marks_the_letters_that_match(cx: &mut TestAppContext) {
     let (model, handle, mut win) = opened(cx);
     learn(&model, catalog(apps()), &mut win);

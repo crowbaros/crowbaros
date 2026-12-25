@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 pub(super) const BASE_APPS: &str = "/usr/share/crowbaros/base-apps";
+const CROWBAROS_APPS: &str = "com.crowbaros.";
 const MAX_BASE_APPS_BYTES: u64 = 256 << 10;
 const MAX_OFFERS: usize = 64;
 
@@ -14,6 +15,7 @@ const MAX_OFFERS: usize = 64;
 pub(super) struct Installed {
     person: BTreeSet<String>,
     system: BTreeSet<String>,
+    local: BTreeSet<String>,
     names: BTreeSet<String>,
 }
 
@@ -23,7 +25,10 @@ impl Installed {
         self.names.extend(keys.name.map(str::to_lowercase));
     }
 
-    pub(super) fn add_systems(&mut self, id: String, keys: &Keys<'_>) {
+    pub(super) fn add_systems(&mut self, id: String, keys: &Keys<'_>, is_packaged: bool) {
+        if !is_packaged {
+            self.local.insert(id.clone());
+        }
         self.system.insert(id);
         self.names.extend(keys.name.map(str::to_lowercase));
     }
@@ -73,7 +78,11 @@ pub(super) fn removable(places: &Places, installed: &Installed) -> BTreeSet<Stri
             .is_some_and(|name| check_name(name).is_ok() && machine.install_record(name).is_file())
     };
     let base = base_apps(&places.base_apps);
-    let was_added = |id: &&String| base.as_ref().is_some_and(|base| !base.contains(*id));
+    let was_added = |id: &&String| {
+        !installed.local.contains(*id)
+            && !id.starts_with(CROWBAROS_APPS)
+            && base.as_ref().is_some_and(|base| !base.contains(*id))
+    };
     let of_the_persons = installed.person.iter().filter(is_an_apps);
     of_the_persons
         .chain(installed.system.iter().filter(was_added))

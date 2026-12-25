@@ -658,11 +658,15 @@ entry's is, after all of those and beside the 128 they may take. It is in
 
 `removable` has the IDs of the entries whose app Software can be asked to
 remove: the person's `<name>.desktop` where that app is installed in the home,
-and each of the system's that is not in `/usr/share/crowbaros/base-apps`. The
-image build writes that list last
-([`install-desktop.sh`](../host/install-desktop.sh), `base-apps`), from the
-entries the image comes with. A running system never writes it. Without the
-list no entry of the system's is in `removable`. Software still says no when
+and each in `/usr/share/applications`, where packages put theirs, that is not in
+`/usr/share/crowbaros/base-apps`. An ID that is also in
+`/usr/local/share/applications` is left out, since no package owns that entry.
+So is every `com.crowbaros.` ID, since a live apply can bring a CrowbarOS app the
+list does not have. An entry of the person's own that stands in for a package's
+does not take its ID out: Software removes the package. The image build writes
+the list last ([`install-desktop.sh`](../host/install-desktop.sh), `base-apps`),
+from the entries the image comes with. A running system never writes it. Without
+the list no entry of the system's is in `removable`. Software still says no when
 CrowbarOS or another package needs the app.
 
 ## Build and test

@@ -40,7 +40,11 @@ impl Fixture {
             home: self.home(),
             uid: sys::uid(),
             system_uid: sys::uid(),
-            system_applications: vec![self.dir.path().join("system/applications")],
+            system_applications: vec![
+                self.dir.path().join("local/applications"),
+                self.dir.path().join("system/applications"),
+            ],
+            package_applications: self.dir.path().join("system/applications"),
             icons: IconFolders::in_places(
                 self.home(),
                 vec![self.dir.path().join("system/icons")],
@@ -1755,16 +1759,29 @@ fn an_offers_icon_takes_no_place_from_an_installed_apps() {
 }
 
 #[test]
-fn an_entry_can_be_removed_when_software_installed_it_or_it_came_after_the_image() {
+fn an_entry_can_be_removed_when_software_installed_it_or_a_package_brought_it_after_the_image() {
     let home = catalog();
-    home.entry("harbor.desktop", "");
-    home.entry("made-by-hand.desktop", "");
-    home.write(RECORD, "{}");
-    for id in ["foot.desktop", "krita.desktop", "kde4/okular.desktop"] {
+    let system = |folder: &str, id: &str| {
         home.write(
-            &format!("system/applications/{id}"),
+            &format!("{folder}/{id}"),
             format!("[Desktop Entry]\nType=Application\nName={id}\nExec=true\n"),
         );
+    };
+    home.entry("harbor.desktop", "");
+    home.entry("made-by-hand.desktop", "");
+    home.entry("krita.desktop", "");
+    home.write(RECORD, "{}");
+    for id in [
+        "com.crowbaros.New.desktop",
+        "foot.desktop",
+        "krita.desktop",
+        "kde4/okular.desktop",
+        "built.desktop",
+    ] {
+        system("system/applications", id);
+    }
+    for id in ["built.desktop", "made.desktop"] {
+        system("local/applications", id);
     }
     assert_eq!(home.reply()["removable"], json!(["harbor.desktop"]));
     home.write("base-apps", "chromium.desktop\nfoot.desktop\n");

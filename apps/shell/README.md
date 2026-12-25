@@ -354,7 +354,9 @@ exercise the choices and verify which prompts reach the harness.
   while you type.
 - **Remove…** in an app's actions, in the grid and the launcher, opens
   Software on the question that removes the app. Apps that come with
-  CrowbarOS do not have it, and neither does an entry you made yourself.
+  CrowbarOS do not have it, and neither does an entry you made yourself or
+  one in `/usr/local`. Your own copy of a package's entry has it, and it
+  removes the package. Your copy stays.
 - Tap Super or press Super+Space for the launcher. **Waiting for you**
   opens Agent threads with pending requests or asks. **Recent** shows up
   to six choices, filling spare places with dock pins and built-in apps,
@@ -366,11 +368,13 @@ exercise the choices and verify which prompts reach the harness.
   `snip` also finds Screenshot.
 - Type the name of an app in Software's catalog that is not installed, and
   the last rows offer it: **Install Spotify**, with **Not installed** and what
-  the app is below. Enter opens its page in Software, where you decide. The
-  launcher installs nothing itself. Up to three such rows show, from two
-  letters on, and only for a match in an app's name or its search words. They
-  stay out of **Recent** and of the search history. Your own recipes and other
-  Void packages are found in Software alone.
+  the app is below. When a word of its name matches and all other matches are
+  weak, such as letters scattered through a long title, the offers come first.
+  Enter opens the app's page in Software, where you decide. The launcher
+  installs nothing itself. Up to three such rows show, from two letters on,
+  and only for a match in an app's name or its search words. They stay out of
+  **Recent** and of the search history. Your own recipes and other Void
+  packages are found in Software alone.
 - While the Agent shows **Waiting** or **Working**, type
   `>agent activity` to see how many requests are waiting and how many
   other threads are working. Press Escape to leave the drawer as it is,

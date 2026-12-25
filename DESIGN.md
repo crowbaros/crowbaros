@@ -265,7 +265,9 @@ in Software and never installs anything. Give the row the app's own icon, on
 a light plate where a dark theme would hide it, and the symbol for a website
 or an app where it has none. Two letters of its name or of its search words
 bring it up, never its description. Leave it out of Home. When a word of its
-name matches, **Ask Agent** does not come before it.
+name matches, **Ask Agent** does not come before it. If all other matches are
+then weak, such as letters scattered through a long title or a word in a
+description, put the offers above them, so Enter opens the app that was typed.
 
 Use palette swatches for installed themes, a quiet **Theme** label
 and separate **Active** and **Favorite** cues. Enter or Tab on
@@ -336,9 +338,10 @@ End the grid with **Get more apps**, a plus drawn as a CrowbarOS app's symbol
 is, which opens Discover in Software. It is not counted as an app and goes
 while there is text in the field.
 
-An app's actions end their dock choice with **Remove…** where Software can
+Put **Remove…** after the dock choice in an app's actions where Software can
 remove the app. It opens the question in Software and removes nothing itself.
-An app that comes with CrowbarOS has none.
+An app that comes with CrowbarOS has none, and neither has one that was put on
+the machine without Software or a package.
 
 Sort names by their letters without accents, so É stands among the E's.
 When apps are installed or removed, keep the selection on its app. When

@@ -125,9 +125,9 @@ window, or press Tab to choose an action for a result. A Settings
 result opens the page in its app's window and protects unsaved work.
 A theme result previews the design on the desktop. The person can
 keep it with Enter or leave the preview to restore the saved design.
-An app of the catalog that is not installed comes last, as **Install** and
-its name, and opens its page in Software. The launcher itself installs and
-removes nothing.
+An app of the catalog that is not installed comes below every good match, as
+**Install** and its name, and opens its page in Software. The launcher itself
+installs and removes nothing.
 The person can type a calculation and copy its answer. The launcher
 learns from choices on this account without calling a Model.
 
