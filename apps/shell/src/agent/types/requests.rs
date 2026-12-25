@@ -352,6 +352,9 @@ pub(crate) fn human_app_name(app_id: &str) -> String {
     if trimmed.is_empty() {
         return String::new();
     }
+    if let Some(host) = crowbar_actions::apps::web_app_host(trimmed) {
+        return host.to_string();
+    }
     if let Some((_, last)) = trimmed.rsplit_once('.')
         && !last.is_empty()
     {

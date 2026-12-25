@@ -69,7 +69,7 @@ fn each_kind_of_act_is_asked_with_the_title_sentence_and_rows_of_its_kind() {
                 None,
                 &[
                     ("Packages", "tree", true),
-                    ("Command", "/usr/bin/xbps-remove -Ry -- tree", true),
+                    ("Command", "/usr/bin/xbps-remove -y -- tree", true),
                 ],
             ),
         ),

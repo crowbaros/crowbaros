@@ -237,7 +237,9 @@ impl Person {
 
     fn recipe_at(&self, tag: Option<&str>) -> String {
         let mut entry = Entry::parse("codex", CODEX).unwrap();
-        let Source::Download(recipe) = &mut entry.source;
+        let Source::Download(recipe) = &mut entry.source else {
+            panic!("Codex is a download");
+        };
         assert_eq!(recipe.origin.tag, None);
         recipe.origin.api = Some(self.stand_in.api());
         recipe.origin.tag = tag.map(str::to_owned);
@@ -724,8 +726,8 @@ fn remove_deletes_the_files_and_the_link_and_keeps_the_app_s_own_data() {
 /// A stand-in for the background server Codex starts from its own copy of
 /// itself in `~/.codex`: a program there that runs until it is stopped,
 /// reaped as soon as it ends, and its process id in `~/.codex/daemon.pid`.
-struct Daemon {
-    pid: u32,
+pub(super) struct Daemon {
+    pub(super) pid: u32,
     ended: Arc<std::sync::atomic::AtomicBool>,
 }
 
@@ -737,7 +739,11 @@ impl Daemon {
     /// The same, with the copy and the process id under `kept`, a path
     /// from the home.
     fn start_in(person: &Person, kept: &str) -> Daemon {
-        let bin = person.home().join(kept).join("packages/app-server-daemon/bin");
+        Daemon::start_under(&person.home().join(kept))
+    }
+
+    pub(super) fn start_under(folder: &Path) -> Daemon {
+        let bin = folder.join("packages/app-server-daemon/bin");
         std::fs::create_dir_all(&bin).unwrap();
         let sleep = ["/usr/bin/sleep", "/bin/sleep"]
             .into_iter()
@@ -754,7 +760,7 @@ impl Daemon {
             })
             .unwrap();
         let pid = child.id();
-        std::fs::write(person.home().join(kept).join("daemon.pid"), pid.to_string()).unwrap();
+        std::fs::write(folder.join("daemon.pid"), pid.to_string()).unwrap();
         let ended: Arc<std::sync::atomic::AtomicBool> = Arc::default();
         let reaped = ended.clone();
         std::thread::spawn(move || {

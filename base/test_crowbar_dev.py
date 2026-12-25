@@ -87,6 +87,9 @@ class SharedInstallDesktop(unittest.TestCase):
             self.assertEqual((stage / "usr/local/bin/crowbar-root-helper").readlink(), Path("crowbar-helpers"))
             self.assertTrue((stage / "usr/share/applications/com.crowbaros.Editor.desktop").is_file())
             self.assertTrue((stage / "usr/share/crowbaros/recipes/ghostty.toml").is_file())
+            base_packages = stage / "usr/share/crowbaros/base-packages"
+            self.assertEqual(base_packages.read_text(encoding="utf-8").splitlines(), rootfs.CFG["packages"])
+            self.assertEqual(base_packages.stat().st_mode & 0o777, 0o644)
             self.assertTrue((stage / "usr/share/crowbaros-shell/mark.png").is_file())
             self.assertEqual(
                 (stage / "home/person/.agents/skills/crowbaros").readlink(),
@@ -311,6 +314,11 @@ class TargetResolutionAndClassification(unittest.TestCase):
             set(layers),
             {"services", "system", "skills", "assets", "packages", "opencode", "spelling"},
         )
+
+    def test_a_change_of_base_s_packages_brings_the_list_of_them_too(self):
+        _, layers = crowbar_dev.classify_changed_paths(rootfs.ROOT, ["base/config.json"])
+        self.assertIn("packages", layers)
+        self.assertIn("assets", layers)
 
 
 class RestartPartitioningAndSnapshots(unittest.TestCase):

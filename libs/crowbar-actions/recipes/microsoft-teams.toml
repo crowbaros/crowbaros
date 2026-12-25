@@ -1,0 +1,11 @@
+description = "Meetings and chat for work"
+
+[app]
+name = "Microsoft Teams"
+group = "chat"
+notes = ["Screen sharing in calls doesn't work on CrowbarOS yet."]
+words = ["calls", "video", "office"]
+homepage = "https://www.microsoft.com/microsoft-teams/"
+
+[web]
+address = "https://teams.microsoft.com/"

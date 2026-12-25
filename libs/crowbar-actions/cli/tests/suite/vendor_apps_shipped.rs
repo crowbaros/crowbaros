@@ -311,6 +311,7 @@ fn publish_on_github(person: &Person, name: &str, recipe: &str, repository: &str
     let asset = crowbar_actions::vendor_apps::recipe::Entry::parse(name, recipe)
         .unwrap()
         .download()
+        .unwrap()
         .asset(std::env::consts::ARCH)
         .unwrap()
         .to_string();

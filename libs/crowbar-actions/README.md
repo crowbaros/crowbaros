@@ -186,9 +186,12 @@ conventions:
        chosen, so that no clean-up takes them for unused, streaming
        XBPS output directly from the root helper to stdout/stderr in human mode
        or returning a typed JSON result in `--json` mode.
-     - `software remove` (`mutates: true`, `needs_root: true`) — recursively
-       removes one or more Void packages (`xbps-remove -Ry`) through Base's
+     - `software remove` (`mutates: true`, `needs_root: true`) — removes the
+       named Void packages and no other (`xbps-remove -y`) through Base's
        root helper behind Fulcrum's ask (`crowbar software remove <pkg>...`).
+       XBPS refuses one that another installed package needs. What only the
+       removed ones needed stays until an [update of
+       everything](#updating-everything) cleans it up.
      - `software update` (`mutates: true`, `needs_root: true`) — syncs
        repositories and applies all pending system package updates, XBPS's
        own first (`xbps-install -Suy xbps`, then `xbps-install -Suy`), through
@@ -212,13 +215,17 @@ conventions:
        and the person's own in `~/.config/crowbaros/recipes`, plus any
        installed app whose recipe is missing or refused), with its name for people, group,
        maker, launcher entry, installed status and reported version
-       (`crowbar vendor-apps list`). The JSON answer for forty apps is under
-       24,000 bytes, which every harness gives its Model whole when an action
+       (`crowbar vendor-apps list`). The JSON answer leaves out what
+       an app has none of, and for forty-five apps is under 24,000 bytes, which every harness gives its Model whole when an action
        succeeds. A test holds it there.
      - `vendor-apps show` (`mutates: false`, `needs_root: false`) — shows one
        vendor app's recipe details, what people are told about it, TOML source,
        installed version, any `[root]` acts, and what its recipe says removing
-       it leaves in the home (`crowbar vendor-apps show <name>`). An installed
+       it leaves in the home, with sizes for an installed app, and which Void
+       packages an install adds or a removal takes (`crowbar vendor-apps show
+       <name> [--release]`). `trash_error` and `removes_packages_error` say why
+       it is not known what may go. With `release` it also looks up the latest release
+       and its size, which reads the network. An installed
        app whose recipe is refused is shown from its install record, with
        `source` `refused` and the reason in `recipe_error`.
      - `vendor-apps save` (`mutates: true`, `needs_root: false`) — validates
@@ -226,15 +233,29 @@ conventions:
        `~/.config/crowbaros/recipes/<name>.toml` from a typed `recipe` object
        or raw `toml`, with optional `check_release = true` to verify the live
        upstream release, asset, and checksum before saving.
+     - `vendor-apps discard` (`mutates: true`, `needs_root: false`) — removes
+       a person's own recipe and its icon, for an app that is not installed
+       (`crowbar vendor-apps discard <name>`).
+     - `vendor-apps add-website` (`mutates: true`, `needs_root: false`) — installs
+       a website that has no recipe as a [web app](recipes/README.md#a-web-app)
+       (`crowbar vendor-apps add-website <address> [--name <name>] [--icon
+       <path>]`), with the name and icon it gives itself unless told others, and
+       saves its recipe among the person's own.
      - `vendor-apps install` (`mutates: true`, `needs_root: false`) — carries
-       out a recipe as the person; if the recipe declares `[root]` acts, sends
+       out a recipe as the person (`crowbar vendor-apps install <name>
+       [--revision <sha256>]`). It downloads and checks the release first. If
+       the recipe declares `[root]` acts, it then sends
        those still needed to Base's root helper behind one Fulcrum ask
-       before downloading or modifying anything in home, and runs nothing on a
-       `no`.
+       before modifying anything in home, and runs nothing on a
+       `no`. With `revision`, a recipe that changed since the caller read it is
+       refused.
      - `vendor-apps remove` (`mutates: true`, `needs_root: false`) — removes
        an installed vendor app's files, links, install-step paths, and launcher
-       entries while keeping its own settings/data; runs recorded `root_remove`
-       commands behind one Fulcrum ask first, and removes nothing on a `no`.
+       entries while keeping its own settings/data, or moving them to the Trash
+       with `trash` (`crowbar vendor-apps remove <name> [--trash]`). Recorded
+       `root_remove` commands and the removal of the Void packages
+       [installed for it alone](recipes/README.md#packages-installed-for-an-app)
+       go behind one Fulcrum ask first, and nothing is removed on a `no`.
      - `vendor-apps update` (`mutates: true`, `needs_root: false`) — updates
        installed vendor apps that do not update themselves (all, or named ones).
      - `vendor-apps check` (`mutates: false`, `needs_root: false`) — looks up
@@ -331,7 +352,7 @@ conventions:
      `windows_focus`, `windows_close`, `windows_minimize`,
      `windows_unminimize`, `services_list`, `services_show`,
      `services_start`, `services_stop`, `services_restart`, `vendor_apps_list`,
-     `vendor_apps_show`, `vendor_apps_save`, `vendor_apps_install`,
+     `vendor_apps_show`, `vendor_apps_save`, `vendor_apps_discard`, `vendor_apps_add_website`, `vendor_apps_install`,
      `vendor_apps_remove`, `vendor_apps_update`; OpenCode prefixes
      the server name as `crowbar_appearance_get`, `crowbar_apps_start`,
      `crowbar_software_install`, `crowbar_vendor_apps_install`, and so on).
@@ -1285,9 +1306,11 @@ is one act for the person's button and the Agent:
    root helper removes [old kernels, unused packages and
    downloads](../../base/helpers/README.md#what-an-update-cleans-up). It
    does not read the person's home. So this side looks up which of the
-   packages XBPS calls unneeded an installed app uses, before the ask and again
-   now that the new releases are there, and has those kept. If an app cannot be
-   read, every such package stays. `cleaned` in the result says what went, how
+   packages XBPS calls unneeded an installed app uses, and which were
+   [installed for one](recipes/README.md#packages-installed-for-an-app) or are
+   needed by an install under way, before the ask and again
+   now that the new releases are there, and has those kept. If any of that cannot
+   be read, every such package stays. `cleaned` in the result says what went, how
    much it held and what could not be removed, also why when no clean-up ran.
 
 When only vendor apps have updates and none needs a Void package, there is no
@@ -1356,7 +1379,7 @@ home.
 | --- | --- |
 | `lock` | Held by the running job for its whole life, with the job's ID in it. One job of any kind runs at a time |
 | `update.json`, `update.log` | The current or last update of everything, and up to 1 MiB of its raw output |
-| `app.json`, `app.log` | The same for one app or package, so that installing one does not take the place of the update's result. Nothing writes them yet |
+| `app.json`, `app.log` | The same for one app or package, so that installing one does not take the place of the update's result |
 
 - Only the holder of the lock writes, a whole new file each time, so a reader
   never finds half of one. A change of state is written at once, and progress at
@@ -1384,8 +1407,8 @@ home.
 - A yes can come so late that the job ends before it notes it. `updates::cancel`,
   which Packages uses, and a thread's call that runs out of time then look for a
   snapshot made since the update began. If there is one, they say that the
-  update had begun, and its state becomes `interrupted`. An update without a
-  snapshot leaves nothing to look for, and a job that ends another way in that
+  update had begun, and its state becomes `interrupted`. For an update without
+  a snapshot nothing is looked for, and a job that ends another way in that
   moment, as with Ctrl+C, has nobody to look: both read `cancelled`, though the
   first step is still finished.
 - The job and its starter speak over two pipes. The job says
@@ -1393,6 +1416,38 @@ home.
   `go` to let it go on alone. An input that closes before that calls the job
   off while it can still stop.
 - A job never takes a password at the terminal it was started from.
+
+One app or package is installed, updated or removed as a job by
+`crowbar_actions::software::app_job::start`, which takes a `JobRequest` and
+answers the job's ID. It starts `crowbar software job`, which is no action: it
+reads the request as the first line of its input, before `go`, and refuses
+anyone but a starter. A program follows it with `JobWatcher` for `JobKind::App`.
+The steps of each request, in order:
+
+| Request | Steps | It can be stopped until |
+| --- | --- | --- |
+| `Install`, `Update` of a vendor app | `look`, `download`, `ask`, `install` | the yes, or `install` when nothing needs one |
+| `InstallPackages` | `look`, `ask`, `download`, `install` | the yes |
+| `AddWebsite` | `look`, `install` | `install` |
+| `Remove`, `RemovePackages` | `ask`, `remove` | the yes, or `remove` when nothing needs one |
+
+`app_job::cancel` calls one off. When the person's yes came in the same moment, it
+says that the job had begun and names the Void packages that the root helper still
+installs or removes. For an app, `app.packages` in the job's file has them from
+before the ask, unless the first act is a command of its recipe: the root helper
+then takes no package. `app.noted` has those of them that were
+[noted for the app](recipes/README.md#packages-installed-for-an-app) by then. An
+app's packages are noted before its job says that it has begun, so one that is newly
+noted tells of a yes that the job had no time to write. Nothing tells of such a yes
+where no package is newly noted, as with packages installed or removed by name, an
+app's removal, and an install that adds none, whose packages an earlier one had
+noted or whose note cannot be read. The job then reads `cancelled`, though the first step is still finished.
+
+A step with nothing to do is `skipped`. `AppResult` says whether it is `done`,
+was `refused` at the ask or `failed`, with the error. When it ends, the list of
+[updates that wait](#updating-everything) drops what it brought up to date or
+removed, and an app the last update of everything failed to update leaves that
+update's failures.
 
 ### Searching and showing packages
 
@@ -1772,7 +1827,7 @@ and replays it when the desktop starts.
 
 Vendor app recipes
 are in two crates. This one holds what makes a vendor app an action, in
-`src/vendor_apps/`: the seven actions' arguments and answers, the recipe model
+`src/vendor_apps/`: the nine actions' arguments and answers, the recipe model
 and its checks (`recipe/`), the catalog (`catalog/`), and `VendorAppsPort`, the
 port the actions are carried out through. `catalog::read` gives every app the
 recipes describe and whether it is installed. It reads files alone, runs nothing
@@ -1788,7 +1843,7 @@ and no archive reader. Base installs the recipes and their icons in
 format/origin/checksum rules, `[root]` schema, and crash-recovery guarantees.
 
 - **Dispatch reaches the engine through a port.** `DispatchContext` carries
-  `vendor_apps: &dyn VendorAppsPort` for the seven `vendor-apps` arms.
+  `vendor_apps: &dyn VendorAppsPort` for the nine `vendor-apps` arms.
   The command supplies `crowbar_vendor_apps::Engine` here and in the
   separate `theme_packages` port for reading theme archives and downloads.
 - **`crowbar vendor-apps` is the one command at a terminal.** The person
@@ -1810,17 +1865,37 @@ format/origin/checksum rules, `[root]` schema, and crash-recovery guarantees.
   XBPS prerequisites and, in a shipped recipe alone, `[[root.install]]` /
   `[[root.remove]]` explicit `argv` + `cwd` commands, never shell strings).
   `Found::allowed` refuses a root command in a recipe of the person's own.
-  Before downloading or changing anything in home, `vendor-apps install` and `vendor-apps update` leave out
+  Once the release is downloaded and checked, and before changing anything in home,
+  `vendor-apps install` and `vendor-apps update` leave out
   the Void packages XBPS has installed, and send the rest of the ordered list of
   root acts to Base's root helper behind one Fulcrum ask
   (`RootRequest::Act` for one act, `RootRequest::Batch` for several). With
   nothing left to send there is no ask. On a `no`
-  nothing downloads and nothing runs. Expanded `root.remove` commands are
+  nothing runs, nothing is put in place and the download is deleted. Expanded `root.remove` commands are
   recorded in `.crowbar-install.json` and run behind one ask before removal.
 - **Software parity.** Packages (`apps/software`) lists, inspects, installs,
   checks, updates, and removes vendor apps in its own process through
   `crowbar_vendor_apps`, with the answers' types from
   `crowbar_actions::vendor_apps`.
+
+- **Web apps.** `apps::check_address` says which address may be written to a
+  launcher entry, by the parser that reads what a person types, and `apps::site`
+  what a Chromium browser puts of it in the app ID of the window. `apps::matches_app_id` compares two of those by their sites, so
+  a web app's window belongs to its entry in any browser and profile, and
+  `apps::web_app_host` names the site where only the window is known. An entry with
+  no icon of its own names `apps::WEBSITE_ICON`, for which the shell and Studio
+  Settings draw their symbol for a website. The entry
+  runs `crowbar web-app <address>`, a plain command like `crowbar quote` and no
+  action, which becomes the browser through `apps::open_web_app`. Five browsers
+  built on Chromium are known by the program and launcher entry they share a name
+  with: Chromium, Google Chrome, Brave, Microsoft Edge and Vivaldi. An unknown one
+  as the default means Chromium. For a thread Vivaldi is left out: only the other
+  four have a start script that gives a thread a profile of its own, and a test
+  holds that list to
+  [`thread-profile.sh`](../../base/desktop/thread-profile.sh). Its control group
+  says which thread it is, and the browser is started with that thread's ID. A
+  program that the session bus started, or whose thread cannot be told, opens
+  none.
 
 ## Parity rules (extending for new pages and apps)
 

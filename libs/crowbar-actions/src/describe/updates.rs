@@ -25,7 +25,7 @@ pub(super) fn vendor_check_item_schema() -> Value {
             "label": label_schema(),
             "status": {
                 "type": "string",
-                "enum": ["available", "up_to_date", "updates_itself", "unreachable", "failed"]
+                "enum": ["available", "up_to_date", "updates_itself", "nothing_to_update", "unreachable", "failed"]
             },
             "release": { "type": "string" },
             "version": { "type": "string" },

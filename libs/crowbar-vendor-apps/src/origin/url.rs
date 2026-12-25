@@ -115,7 +115,7 @@ tool = "tool"
 "#,
         )
         .unwrap();
-        let recipe = entry.download();
+        let recipe = entry.download().unwrap();
         let release = release(recipe, recipe.origin.url.as_deref().unwrap()).unwrap();
         let asset = recipe.asset_of("aarch64", &release.tag).unwrap();
         assert_eq!(

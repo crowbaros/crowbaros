@@ -109,7 +109,7 @@ impl ItemKind {
             Self::Window { .. } | Self::DesktopAction { .. } => Icon::Application,
             Self::Workspace(_) => Icon::Display,
             Self::AgentWorkspace(_) => Icon::PanelRight,
-            Self::App(app) => app.builtin_icon().unwrap_or(Icon::Application),
+            Self::App(app) => app.symbol(),
             Self::Command(command) => command.icon(),
             Self::Setting(entry) => super::settings::icon(entry.icon),
             Self::Applications => Icon::Apps,

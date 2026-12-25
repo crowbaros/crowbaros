@@ -106,7 +106,7 @@ fn each_operation_builds_its_dry_run_command() {
     );
     assert_eq!(
         DryRun::Remove("test-thing").command(false).unwrap(),
-        ("/usr/bin/xbps-remove", vec!["-R", "-n", "--", "test-thing"])
+        ("/usr/bin/xbps-remove", vec!["-n", "--", "test-thing"])
     );
     assert_eq!(
         DryRun::Install("libc++").command(false).unwrap(),

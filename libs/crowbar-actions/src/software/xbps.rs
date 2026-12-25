@@ -5,6 +5,7 @@ use super::{
 };
 use crate::error::ActionError;
 use crate::root_helper;
+use crate::vendor_apps::VendorAppsPort;
 use crowbar_ipc::package_use::{PackageFiles, read_packages};
 use crowbar_ipc::root_helper::{OutputStream, RootAct, is_valid_xbps_package_name};
 use std::collections::{BTreeMap, HashMap};
@@ -36,9 +37,10 @@ pub(super) fn split_pkgver(id: &str) -> Result<(&str, &str), ActionError> {
 
 /// Reports whether `stderr` from an XBPS command carries an error diagnostic.
 pub fn has_xbps_stderr_error(stderr: &str) -> bool {
+    let is_there = |line: &str| line.starts_with("ERROR: Package ") && line.ends_with(" already installed.");
     stderr
         .lines()
-        .any(|line| line.starts_with("ERROR:") || line.contains("failed to fetch"))
+        .any(|line| line.starts_with("ERROR:") && !is_there(line) || line.contains("failed to fetch"))
 }
 
 fn xbps_unavailable_error(xbps_query: &Path, out: &Output, err: &str) -> ActionError {
@@ -161,22 +163,23 @@ pub fn parse_installed(text: &str) -> Result<HashMap<String, String>, ActionErro
 /// `xbps-query -l`.
 pub fn installed_versions() -> Result<HashMap<String, String>, ActionError> {
     let query = InventoryQuery::Installed;
-    let out = query
-        .command()
+    parse_installed(&answer_of(query.command(), &query.to_string())?)
+}
+
+pub(super) fn answer_of(mut command: Command, shown: &str) -> Result<String, ActionError> {
+    let out = command
         .stdin(Stdio::null())
         .output()
-        .map_err(|e| ActionError::unavailable(format!("Could not run {query}: {e}")))?;
+        .map_err(|e| ActionError::unavailable(format!("Could not run {shown}: {e}")))?;
     let said = String::from_utf8_lossy(&out.stderr);
     if !out.status.success() || has_xbps_stderr_error(&said) {
         return Err(ActionError::unavailable(format!(
-            "{query} failed ({}): {}",
+            "{shown} failed ({}): {}",
             out.status,
             said.trim()
         )));
     }
-    let list = String::from_utf8(out.stdout)
-        .map_err(|_| ActionError::corrupt_state(format!("{query} returned invalid text.")))?;
-    parse_installed(&list)
+    String::from_utf8(out.stdout).map_err(|_| ActionError::corrupt_state(format!("{shown} returned invalid text.")))
 }
 
 /// The packages that were installed only for others, that no package needs now
@@ -400,43 +403,59 @@ pub fn show_with(xbps_query: &Path, package: &str) -> Result<SoftwarePackage, Ac
 }
 
 /// Installs one or more Void packages through Base's root helper behind
-/// Fulcrum's ask, streaming XBPS output chunks directly to `on_output`.
+/// Fulcrum's ask, streaming XBPS output chunks directly to `on_output`. What
+/// `vendor_apps` has noted for its apps then loses them: they are the person's.
 pub fn install(
+    vendor_apps: &dyn VendorAppsPort,
     packages: &[String],
     sync: Option<bool>,
     on_output: impl FnMut(OutputStream, &str),
 ) -> Result<SoftwareResult, ActionError> {
-    install_at(&root_helper::default_socket_path(), packages, sync, on_output)
+    install_at(
+        &root_helper::default_socket_path(),
+        vendor_apps,
+        packages,
+        sync,
+        on_output,
+    )
 }
 
 /// Same as [`install`] targeting an explicit root helper socket path.
 pub fn install_at(
     socket: &Path,
+    vendor_apps: &dyn VendorAppsPort,
     packages: &[String],
     sync: Option<bool>,
-    on_output: impl FnMut(OutputStream, &str),
+    mut on_output: impl FnMut(OutputStream, &str),
 ) -> Result<SoftwareResult, ActionError> {
     validate_packages(packages, "software install")?;
-    let value = root_helper::run_acts_streaming(socket, &[RootAct::software_install(packages, sync)], on_output)?;
+    let value = root_helper::run_acts_streaming(socket, &[RootAct::software_install(packages, sync)], &mut on_output)?;
+    settle(vendor_apps, packages, &mut on_output);
     serde_json::from_value(value)
         .map_err(|e| ActionError::corrupt_state(format!("Unreadable software install result from root helper: {e}")))
 }
 
-/// Removes one or more Void packages recursively through Base's root helper
-/// behind Fulcrum's ask, streaming XBPS output chunks directly to `on_output`.
-pub fn remove(packages: &[String], on_output: impl FnMut(OutputStream, &str)) -> Result<SoftwareResult, ActionError> {
-    remove_at(&root_helper::default_socket_path(), packages, on_output)
+fn settle(vendor_apps: &dyn VendorAppsPort, chosen: &[String], on_output: &mut impl FnMut(OutputStream, &str)) {
+    if let Err(e) = vendor_apps.settle_packages(chosen) {
+        on_output(OutputStream::Stderr, &format!("crowbar: {e}\n"));
+    }
 }
 
-/// Same as [`remove`] targeting an explicit root helper socket path.
+/// Removes the named Void packages, and no other, through Base's root helper
+/// at `socket` behind Fulcrum's ask, streaming XBPS output chunks directly to
+/// `on_output`. Those that went then leave what `vendor_apps` has noted for
+/// its apps, however the act ended.
 pub fn remove_at(
     socket: &Path,
+    vendor_apps: &dyn VendorAppsPort,
     packages: &[String],
-    on_output: impl FnMut(OutputStream, &str),
+    mut on_output: impl FnMut(OutputStream, &str),
 ) -> Result<SoftwareResult, ActionError> {
     validate_packages(packages, "software remove")?;
-    let value = root_helper::run_acts_streaming(socket, &[RootAct::software_remove(packages)], on_output)?;
-    serde_json::from_value(value)
+    let act = RootAct::software_remove(packages);
+    let went = root_helper::run_acts_streaming(socket, &[act], &mut on_output);
+    settle(vendor_apps, &[], &mut on_output);
+    serde_json::from_value(went?)
         .map_err(|e| ActionError::corrupt_state(format!("Unreadable software remove result from root helper: {e}")))
 }
 

@@ -1,0 +1,11 @@
+description = "Voice, video and text communities"
+
+[app]
+name = "Discord"
+group = "chat"
+notes = ["Screen sharing in calls doesn't work on CrowbarOS yet."]
+words = ["voice", "communities", "servers", "gaming"]
+homepage = "https://discord.com/"
+
+[web]
+address = "https://discord.com/app"

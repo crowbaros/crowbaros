@@ -7,6 +7,7 @@ pub(crate) fn usage() -> String {
         "Usage:\n\
          \x20 crowbar describe [<thing> [<act>]]\n\
          \x20 crowbar quote [text] [options]\n\
+         \x20 crowbar web-app <address>\n\
          \x20 crowbar <thing> <act> [--json] [--input <json|->] [options]\n\
          \x20 crowbar --version | --help\n\n\
          Actions:\n",
@@ -508,7 +509,7 @@ pub(crate) fn action_help(id: ActionId) -> String {
             desc.description
         ),
         ActionId::VendorAppsShow => format!(
-            "Usage: crowbar vendor-apps show <name> [--json] [--input <json|->]\n\n{}\n",
+            "Usage: crowbar vendor-apps show <name> [--release] [--json] [--input <json|->]\n\n{}\n",
             desc.description
         ),
         ActionId::VendorAppsSave => format!(
@@ -517,11 +518,20 @@ pub(crate) fn action_help(id: ActionId) -> String {
             desc.description
         ),
         ActionId::VendorAppsInstall => format!(
-            "Usage: crowbar vendor-apps install <name> [--json] [--input <json|->]\n\n{}\n",
+            "Usage: crowbar vendor-apps install <name> [--revision <sha256>] [--json] [--input <json|->]\n\n{}\n",
             desc.description
         ),
         ActionId::VendorAppsRemove => format!(
-            "Usage: crowbar vendor-apps remove <name> [--json] [--input <json|->]\n\n{}\n",
+            "Usage: crowbar vendor-apps remove <name> [--trash] [--json] [--input <json|->]\n\n{}\n",
+            desc.description
+        ),
+        ActionId::VendorAppsDiscard => format!(
+            "Usage: crowbar vendor-apps discard <name> [--json] [--input <json|->]\n\n{}\n",
+            desc.description
+        ),
+        ActionId::VendorAppsAddWebsite => format!(
+            "Usage: crowbar vendor-apps add-website <address> [--name <name>] [--icon <path>] [--json]\n\
+             \x20      crowbar vendor-apps add-website --input <json|-> [--json]\n\n{}\n",
             desc.description
         ),
         ActionId::VendorAppsUpdate | ActionId::VendorAppsCheck => format!(

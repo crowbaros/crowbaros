@@ -13,9 +13,7 @@
 
 use super::{Watch, isolation, tree};
 use crate::error::ActionError;
-use crowbar_ipc::cgroup::{
-    CgroupCaller, DEFAULT_LEVER_CGROUP_PATH, caller_from_proc_cgroup_bytes_under, is_valid_thread_cgroup_name,
-};
+use crate::root_helper::{UnknownCaller, thread_of};
 use rustix::fs::{AtFlags, FlockOperation, Mode, OFlags, RenameFlags, flock, mkdirat, openat, renameat_with, unlinkat};
 use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
@@ -53,20 +51,12 @@ pub enum Caller {
 
 impl Caller {
     pub(super) fn read(named: Option<String>, cgroup: &[u8]) -> Result<Self, ActionError> {
-        let unknown = || ActionError::permission_denied("Could not tell which thread asks for a system copy.");
-        let named = named.filter(|thread| !thread.is_empty());
-        if named
-            .as_deref()
-            .is_some_and(|thread| !is_valid_thread_cgroup_name(thread))
-        {
-            return Err(unknown());
-        }
-        match caller_from_proc_cgroup_bytes_under(cgroup, DEFAULT_LEVER_CGROUP_PATH) {
-            CgroupCaller::Thread(thread) => Ok(Self::Thread(thread)),
-            CgroupCaller::Other => Ok(named.map_or(Self::Person, Self::Thread)),
-            CgroupCaller::Lever if named.is_some() => Ok(named.map_or(Self::Person, Self::Thread)),
-            CgroupCaller::Lever | CgroupCaller::UnderLever => Err(unknown()),
-            CgroupCaller::StartedByBus => Err(ActionError::permission_denied(
+        match thread_of(named, cgroup) {
+            Ok(thread) => Ok(thread.map_or(Self::Person, Self::Thread)),
+            Err(UnknownCaller::Unreadable) => Err(ActionError::permission_denied(
+                "Could not tell which thread asks for a system copy.",
+            )),
+            Err(UnknownCaller::StartedByBus) => Err(ActionError::permission_denied(
                 "The session bus started this program, so it can't use system copies. Run it in Foot.",
             )),
         }

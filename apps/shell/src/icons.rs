@@ -25,13 +25,12 @@ pub(crate) fn picture<'a>(
 }
 
 /// An app's icon: the shell's own for one of Base's apps, in `color`; the
-/// one its entry names, in its own colours; or the generic one.
+/// one its entry names, in its own colours; or the symbol for a website or for
+/// any app.
 pub(crate) fn app_icon(app: &catalog::AppEntry, icons: &Icons, p: UiPalette, color: u32, size: f32) -> AnyElement {
     match picture(app, icons, p.icons.packed) {
         Some((_, image)) => img(image.clone()).size(px(size)).into_any_element(),
-        None => p
-            .icon(app.builtin_icon().unwrap_or(Icon::Application), color, size)
-            .into_any_element(),
+        None => p.icon(app.symbol(), color, size).into_any_element(),
     }
 }
 

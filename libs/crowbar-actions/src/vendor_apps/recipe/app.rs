@@ -131,10 +131,7 @@ impl App {
     }
 
     pub(super) fn check(&self) -> Result<(), String> {
-        check_line("app.name", &self.name, MAX_NAME)?;
-        if self.name.contains('\\') {
-            return Err("`app.name` must hold no `\\`".into());
-        }
+        check_app_name(&self.name)?;
         if let Some(maker) = &self.maker {
             check_line("app.maker", maker, MAX_NAME)?;
         }
@@ -169,6 +166,16 @@ impl App {
         }
         Ok(())
     }
+}
+
+/// Whether `app.name` may be `name`: one line of 1 to 40 characters that shows
+/// a person all it holds.
+pub fn check_app_name(name: &str) -> Result<(), String> {
+    check_line("app.name", name, MAX_NAME)?;
+    if name.contains('\\') {
+        return Err("`app.name` must hold no `\\`".into());
+    }
+    Ok(())
 }
 
 fn is_search_word(word: &str) -> bool {

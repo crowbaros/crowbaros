@@ -397,6 +397,7 @@ def classify_changed_paths(repo_root, paths, include_lab=False):
 
         if path == "base/config.json":
             add_layer("packages")
+            add_layer("assets")
             add_layer("opencode")
             add_layer("spelling")
             continue

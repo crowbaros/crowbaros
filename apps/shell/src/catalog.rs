@@ -88,6 +88,14 @@ impl AppEntry {
         Icon::base_app(&self.id)
     }
 
+    /// The symbol drawn when no picture stands for the app.
+    pub(crate) fn symbol(&self) -> Icon {
+        self.builtin_icon().unwrap_or(match self.icon_name.as_str() {
+            actions_apps::WEBSITE_ICON => Icon::Browser,
+            _ => Icon::Application,
+        })
+    }
+
     pub(crate) fn matches_class(&self, class: &str) -> bool {
         actions_apps::matches_app_id(&self.id, &self.wm_class, class)
     }
@@ -467,7 +475,13 @@ mod tests {
         .unwrap();
         assert_eq!(entry.icon_name, "foot");
         assert_eq!(entry.builtin_icon(), Some(Icon::Terminal));
-        assert_eq!(system("gimp.desktop", "GIMP").icon_name, "");
+        let gimp = system("gimp.desktop", "GIMP");
+        assert_eq!((gimp.icon_name.as_str(), gimp.symbol()), ("", Icon::Application));
+        let website = AppEntry {
+            icon_name: actions_apps::WEBSITE_ICON.into(),
+            ..gimp
+        };
+        assert_eq!((website.builtin_icon(), website.symbol()), (None, Icon::Browser));
     }
 
     #[test]

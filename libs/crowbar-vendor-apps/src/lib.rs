@@ -3,7 +3,7 @@
 //! recipe's release, downloads and checks it, unpacks it into the person's
 //! home, and keeps the record that lets it update or remove the app.
 //!
-//! `crowbar-actions` holds the seven `vendor-apps` actions' arguments, answers,
+//! `crowbar-actions` holds the nine `vendor-apps` actions' arguments, answers,
 //! and recipe model. This crate carries them out, as [`Engine`] behind
 //! `crowbar-actions`'s `VendorAppsPort` for the `crowbar` command, and through
 //! the functions here for an app that installs in its own process.
@@ -30,17 +30,21 @@ mod store;
 )]
 mod sys;
 mod theme;
+mod trash;
 mod version;
 mod void;
+mod website;
 
 use crowbar_actions::error::ActionError;
-use crowbar_actions::job::OnProgress;
+use crowbar_actions::job::{OnProgress, text_alone};
 use crowbar_actions::root_helper;
 use crowbar_actions::vendor_apps::{
-    PlannedUpdates, VendorAppCheckResult, VendorAppDetails, VendorAppInstallResult, VendorAppList,
-    VendorAppRemoveResult, VendorAppSaveArgs, VendorAppSaveResult, VendorAppUpdateResult, VendorAppsPort,
+    PlannedUpdates, VendorAppCheckResult, VendorAppDetails, VendorAppDiscardResult, VendorAppInstallResult,
+    VendorAppList, VendorAppRemoveResult, VendorAppSaveArgs, VendorAppSaveResult, VendorAppUpdateResult,
+    VendorAppsAddWebsiteArgs, VendorAppsInstallArgs, VendorAppsPort, VendorAppsRemoveArgs, VendorAppsShowArgs,
 };
 use crowbar_ipc::root_helper::OutputStream;
+use install::Context;
 use output::Output;
 use sha2::{Digest, Sha256};
 use std::path::Path;
@@ -50,80 +54,143 @@ pub struct Engine;
 
 impl VendorAppsPort for Engine {
     fn list(&self) -> Result<VendorAppList, ActionError> {
-        list()
+        install::list_apps(&Context::from_env()?, &Output::Discard)
     }
 
-    fn show(&self, name: &str) -> Result<VendorAppDetails, ActionError> {
-        show(name)
+    fn show(&self, args: &VendorAppsShowArgs) -> Result<VendorAppDetails, ActionError> {
+        install::show_app(&Context::from_env()?, args, &Output::Discard)
+    }
+
+    fn label(&self, name: &str) -> String {
+        Context::from_env().map_or_else(|_| name.to_string(), |cx| install::label(&cx, name))
+    }
+
+    fn is_installed(&self, name: &str) -> bool {
+        Context::from_env().map_or(true, |cx| install::is_installed(&cx, name))
+    }
+
+    fn packages_added(&self, name: &str) -> Vec<String> {
+        Context::from_env().map_or_default(|cx| {
+            let added = cx.home.added_packages().unwrap_or_default().remove(name);
+            added.unwrap_or_default().into_iter().collect()
+        })
+    }
+
+    fn settle_packages(&self, chosen: &[String]) -> Result<(), ActionError> {
+        install::settle_packages(&Context::from_env()?, chosen)
     }
 
     fn save(&self, args: &VendorAppSaveArgs) -> Result<VendorAppSaveResult, ActionError> {
-        save(args)
+        install::save_recipe(&Context::from_env()?, args)
+    }
+
+    fn discard(&self, name: &str) -> Result<VendorAppDiscardResult, ActionError> {
+        install::discard_recipe(&Context::from_env()?, name, &Output::Discard)
     }
 
     fn install(
         &self,
         root_helper_socket: &Path,
-        name: &str,
-        on_output: &mut dyn FnMut(OutputStream, &str),
+        args: &VendorAppsInstallArgs,
+        on: OnProgress<'_>,
     ) -> Result<VendorAppInstallResult, ActionError> {
-        install_at(root_helper_socket, name, on_output)
+        install::install_app(&Context::from_env()?, root_helper_socket, args, &Output::Reported(on))
+    }
+
+    fn add_website(
+        &self,
+        args: &VendorAppsAddWebsiteArgs,
+        on: OnProgress<'_>,
+    ) -> Result<VendorAppInstallResult, ActionError> {
+        install::add_website(&Context::from_env()?, args, &Output::Reported(on))
     }
 
     fn remove(
         &self,
         root_helper_socket: &Path,
-        name: &str,
-        on_output: &mut dyn FnMut(OutputStream, &str),
+        args: &VendorAppsRemoveArgs,
+        on: OnProgress<'_>,
     ) -> Result<VendorAppRemoveResult, ActionError> {
-        remove_at(root_helper_socket, name, on_output)
+        install::remove_app(&Context::from_env()?, root_helper_socket, args, &Output::Reported(on))
     }
 
     fn update(
         &self,
         root_helper_socket: &Path,
         names: &[String],
-        on_output: &mut dyn FnMut(OutputStream, &str),
+        on: OnProgress<'_>,
     ) -> Result<VendorAppUpdateResult, ActionError> {
-        update_at(root_helper_socket, names, on_output)
+        install::update_apps(&Context::from_env()?, root_helper_socket, names, &Output::Reported(on))
     }
 
     fn check(&self, names: &[String]) -> Result<VendorAppCheckResult, ActionError> {
-        check(names)
+        install::check_apps(&Context::from_env()?, names, &Output::Discard)
     }
 
     fn plan_updates(&self, on: OnProgress<'_>) -> Result<Box<dyn PlannedUpdates + '_>, ActionError> {
-        Ok(Box::new(install::plan_updates(install::Context::from_env()?, on)?))
+        Ok(Box::new(install::plan_updates(Context::from_env()?, on)?))
     }
 }
 
 /// Lists all known vendor-app recipes and which are installed, with versions.
 pub fn list() -> Result<VendorAppList, ActionError> {
-    let cx = install::Context::from_env()?;
-    let mut out = Output::Discard;
-    install::list_apps(&cx, &mut out)
+    Engine.list()
 }
 
-/// Shows one vendor app's recipe details, TOML, installed state, and root acts.
+/// Shows one vendor app's recipe details, TOML, installed state, and root
+/// acts, reading no network.
 pub fn show(name: &str) -> Result<VendorAppDetails, ActionError> {
-    let cx = install::Context::from_env()?;
-    let mut out = Output::Discard;
-    install::show_app(&cx, name, &mut out)
+    Engine.show(&VendorAppsShowArgs {
+        name: name.to_string(),
+        release: false,
+    })
 }
 
-/// Validates and saves a person's recipe in `~/.config/crowbaros/recipes/<name>.toml`.
-pub fn save(args: &VendorAppSaveArgs) -> Result<VendorAppSaveResult, ActionError> {
-    let cx = install::Context::from_env()?;
-    install::save_recipe(&cx, args)
+/// A website before it is added, for the person to look over.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Website {
+    /// The page its app would open at.
+    pub address: String,
+    /// The name it gives itself, or one made from its address.
+    pub name: String,
+    /// Its icon as a PNG, 256 pixels a side. None when it gives none that can
+    /// be used, or was not read.
+    pub icon: Option<Vec<u8>>,
+    /// Why it could not be read, in a sentence or two for the person. It can
+    /// still be added.
+    pub unread: Option<String>,
 }
 
-/// Installs a vendor app by recipe name using the default root helper socket,
-/// streaming live output to `on_output`.
-pub fn install(name: &str, on_output: impl FnMut(OutputStream, &str)) -> Result<VendorAppInstallResult, ActionError> {
-    install_at(&root_helper::default_socket_path(), name, on_output)
+/// What [`look_up_site`] found at an address.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LookedUp {
+    New(Website),
+    /// An app of the catalog or of the person's own has this website already.
+    Known {
+        /// The name of its recipe.
+        name: String,
+    },
+}
+
+/// Looks up what a person typed as a website's address, for them to see before
+/// `vendor-apps add-website` adds it, which reads the site again. It reads the
+/// network, and an error says in words what is wrong with the address.
+pub fn look_up_site(typed: &str) -> Result<LookedUp, ActionError> {
+    let address = website::address_of(typed).map_err(ActionError::invalid_input)?;
+    if let Some(name) = install::known(&Context::from_env()?, &address, &Output::Discard)? {
+        return Ok(LookedUp::Known { name });
+    }
+    let site = website::look_up(&website::Online::new(), &address);
+    Ok(LookedUp::New(Website {
+        address,
+        name: site.name,
+        icon: site.icon,
+        unread: site.unread,
+    }))
 }
 
 /// Identifies the recipe from which an install confirmation was prepared.
+/// Shown, it is the `revision` of a `vendor-apps install`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RecipeRevision([u8; 32]);
 
@@ -134,38 +201,52 @@ impl RecipeRevision {
     }
 }
 
+impl std::fmt::Display for RecipeRevision {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&fetch::hex(&self.0))
+    }
+}
+
 /// Installs only if the recipe still matches the one the person confirmed.
 pub fn install_confirmed(
     name: &str,
     revision: RecipeRevision,
-    mut on_output: impl FnMut(OutputStream, &str),
+    on_output: impl FnMut(OutputStream, &str) + Send,
 ) -> Result<VendorAppInstallResult, ActionError> {
-    let cx = install::Context::from_env()?;
-    let mut out = Output::Captured(&mut on_output);
-    install::install_app(&cx, &root_helper::default_socket_path(), name, Some(revision), &mut out)
+    let args = VendorAppsInstallArgs {
+        name: name.to_string(),
+        revision: Some(revision.to_string()),
+    };
+    Engine.install(&root_helper::default_socket_path(), &args, &text_alone(on_output))
 }
 
-/// Same as [`install`] targeting an explicit root helper socket path.
+/// Installs a vendor app by recipe name through the root helper at
+/// `root_helper_socket`, streaming live output to `on_output`.
 pub fn install_at(
     root_helper_socket: &Path,
     name: &str,
-    mut on_output: impl FnMut(OutputStream, &str),
+    on_output: impl FnMut(OutputStream, &str) + Send,
 ) -> Result<VendorAppInstallResult, ActionError> {
-    let cx = install::Context::from_env()?;
-    let mut out = Output::Captured(&mut on_output);
-    install::install_app(&cx, root_helper_socket, name, None, &mut out)
+    let args = VendorAppsInstallArgs {
+        name: name.to_string(),
+        revision: None,
+    };
+    Engine.install(root_helper_socket, &args, &text_alone(on_output))
 }
 
 /// Removes an installed vendor app through the root helper at
-/// `root_helper_socket`, streaming live output to `on_output`.
+/// `root_helper_socket`, keeping its settings and data, and streaming live
+/// output to `on_output`.
 pub fn remove_at(
     root_helper_socket: &Path,
     name: &str,
-    mut on_output: impl FnMut(OutputStream, &str),
+    on_output: impl FnMut(OutputStream, &str) + Send,
 ) -> Result<VendorAppRemoveResult, ActionError> {
-    let cx = install::Context::from_env()?;
-    let mut out = Output::Captured(&mut on_output);
-    install::remove_app(&cx, root_helper_socket, name, &mut out)
+    let args = VendorAppsRemoveArgs {
+        name: name.to_string(),
+        trash: false,
+    };
+    Engine.remove(root_helper_socket, &args, &text_alone(on_output))
 }
 
 /// Updates installed vendor apps (or the named subset) through the root
@@ -173,19 +254,15 @@ pub fn remove_at(
 pub fn update_at(
     root_helper_socket: &Path,
     names: &[String],
-    mut on_output: impl FnMut(OutputStream, &str),
+    on_output: impl FnMut(OutputStream, &str) + Send,
 ) -> Result<VendorAppUpdateResult, ActionError> {
-    let cx = install::Context::from_env()?;
-    let mut out = Output::Captured(&mut on_output);
-    install::update_apps(&cx, root_helper_socket, names, &mut out)
+    Engine.update(root_helper_socket, names, &text_alone(on_output))
 }
 
 /// Looks up the latest release of installed vendor apps (or the named
 /// subset) as [`update_at`] does, and installs nothing.
 pub fn check(names: &[String]) -> Result<VendorAppCheckResult, ActionError> {
-    let cx = install::Context::from_env()?;
-    let mut out = Output::Discard;
-    install::check_apps(&cx, names, &mut out)
+    Engine.check(names)
 }
 
 /// Whether this process is the system's root: user ID 0, which is 0 outside

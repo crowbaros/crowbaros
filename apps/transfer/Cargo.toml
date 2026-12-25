@@ -19,7 +19,7 @@ gpui_platform = { workspace = true }
 log = { workspace = true }
 env_logger = { workspace = true }
 qrcode = { version = "0.15", default-features = false }
-url = "2"
+url = { workspace = true }
 
 [dev-dependencies]
 crowbar-protocol = { path = "../../libs/crowbar-protocol", features = ["test-support"] }

@@ -424,12 +424,11 @@ fn recipe_needing_root_raises_one_ask_with_whole_list_and_runs_nothing_on_no() {
     );
     let seen = helper.join().unwrap();
     assert_eq!(out.status.code(), Some(5), "expected exit 5 on refusal");
-    assert_eq!(
-        server.downloads.load(Ordering::SeqCst),
-        0,
-        "must download nothing on a no"
-    );
-    assert!(!home.join(".local/share/crowbaros/apps/rooted").exists());
+    let left: Vec<_> = fs::read_dir(home.join(".local/share/crowbaros/apps"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(left, [".lock"], "must keep nothing on a no");
     assert!(!home.join(".local/bin/rooted").exists());
     assert_eq!(seen.len(), 1, "must raise exactly one ask");
     assert_eq!(
@@ -912,7 +911,7 @@ tool = "bin/tool"
 }
 
 #[test]
-fn a_list_of_forty_apps_is_short_enough_for_every_harness_to_pass_it_on_whole() {
+fn a_list_of_forty_five_apps_is_short_enough_for_every_harness_to_pass_it_on_whole() {
     let dir = TempDir::new("forty");
     let (home, shipped) = (dir.0.join("home"), dir.0.join("shipped"));
     fs::create_dir_all(&home).unwrap();
@@ -921,7 +920,7 @@ fn a_list_of_forty_apps_is_short_enough_for_every_harness_to_pass_it_on_whole() 
     let mut recipes: Vec<PathBuf> = recipes.map(|entry| entry.unwrap().path()).collect();
     recipes.retain(|path| path.extension().is_some_and(|extension| extension == "toml"));
     recipes.sort();
-    for (at, recipe) in recipes.iter().cycle().take(40).enumerate() {
+    for (at, recipe) in recipes.iter().cycle().take(45).enumerate() {
         let name = recipe.file_stem().unwrap().to_str().unwrap();
         fs::copy(recipe, shipped.join(format!("{name}-{at}.toml"))).unwrap();
     }
@@ -929,7 +928,11 @@ fn a_list_of_forty_apps_is_short_enough_for_every_harness_to_pass_it_on_whole() 
     let out = run_crowbar(&home, &shipped, &dir.0.join("no-root-helper.sock"), None, &list, None);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let listed: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(listed["apps"].as_array().unwrap().len(), 40);
+    let apps = listed["apps"].as_array().unwrap();
+    assert_eq!(apps.len(), 45);
+    for app in apps {
+        assert!(app.as_object().unwrap().values().all(|value| !value.is_null()), "{app}");
+    }
     assert_eq!(listed.get("warnings"), None);
     let text = String::from_utf8(out.stdout).unwrap();
     let on_base = text.replace(shipped.to_str().unwrap(), "/usr/share/crowbaros/recipes");
@@ -986,7 +989,10 @@ fn a_saved_app_table_is_kept_and_answers_name_the_app_for_people() {
         assert_eq!(shown[key], app[key], "{key}");
     }
     assert_eq!(shown["entry"], "localsend.desktop");
-    assert_eq!(shown["keeps"], json!([".local/share/localsend"]));
+    assert_eq!(
+        shown["keeps"],
+        json!([{"path": ".local/share/localsend", "bytes": null}])
+    );
     assert_eq!(shown["holds"], "settings and history");
 
     let text = run(&["vendor-apps", "list", "--json"], None);

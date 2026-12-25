@@ -22,7 +22,7 @@ fn shipped() -> Vec<CatalogApp> {
     };
     let (apps, warnings) = read(&places, &machine);
     assert_eq!(warnings, [""; 0]);
-    assert!(apps.len() >= 18);
+    assert!(apps.len() >= 26);
     apps
 }
 
@@ -44,7 +44,11 @@ fn every_shipped_app_has_what_the_catalog_shows_of_it() {
         let entry = &app.found.entry;
         let name = &app.found.name;
         assert!(entry.app.group.is_some(), "{name} has no `app.group`");
-        assert!(entry.app.maker.is_some(), "{name} has no `app.maker`");
+        assert_eq!(
+            entry.app.maker.is_some(),
+            entry.download().is_some(),
+            "a download names its `app.maker`, and {name}"
+        );
         assert!(
             !entry
                 .description
@@ -52,7 +56,10 @@ fn every_shipped_app_has_what_the_catalog_shows_of_it() {
                 .contains(&entry.app.name.to_lowercase()),
             "{name}'s `description` repeats its name"
         );
-        let removal = entry.download().remove.as_ref();
+        let Some(recipe) = entry.download() else {
+            continue;
+        };
+        let removal = recipe.remove.as_ref();
         let keeps = removal.is_some_and(|removal| !removal.keeps.is_empty());
         assert_eq!(keeps, removal.is_some_and(|removal| removal.holds.is_some()), "{name}");
         if !keeps {
@@ -97,7 +104,10 @@ fn what_an_app_keeps_never_takes_in_a_folder_where_the_person_s_work_is_known_to
         ("vscode", &[".copilot/chats"]),
     ]);
     for app in shipped() {
-        let removal = app.found.entry.download().remove.clone().unwrap_or_default();
+        let Some(recipe) = app.found.entry.download() else {
+            continue;
+        };
+        let removal = recipe.remove.clone().unwrap_or_default();
         let work = known.get(app.found.name.as_str()).copied().unwrap_or_default();
         assert_eq!(removal.work, work, "{}", app.found.name);
         for kept in &removal.keeps {
@@ -117,7 +127,7 @@ fn an_app_that_shares_a_folder_with_another_says_so_before_how_to_delete_what_it
     let said: BTreeMap<String, String> = shipped()
         .into_iter()
         .filter_map(|app| {
-            let holds = app.found.entry.download().remove.as_ref()?.holds.clone()?;
+            let holds = app.found.entry.download()?.remove.as_ref()?.holds.clone()?;
             Some((app.found.name.clone(), holds))
         })
         .collect();
@@ -133,12 +143,41 @@ fn an_app_that_shares_a_folder_with_another_says_so_before_how_to_delete_what_it
 }
 
 #[test]
+fn the_web_apps_are_those_people_are_offered_and_no_two_open_alike() {
+    let apps = shipped();
+    let web: Vec<_> = apps
+        .iter()
+        .filter_map(|app| Some((app.found.name.as_str(), app.found.entry.web()?)))
+        .collect();
+    let names: Vec<&str> = web.iter().map(|(name, _)| *name).collect();
+    assert_eq!(
+        names,
+        [
+            "discord",
+            "figma",
+            "linear",
+            "microsoft-teams",
+            "notion",
+            "todoist",
+            "whatsapp",
+            "zoom"
+        ]
+    );
+    for (name, site) in &web {
+        let alike: Vec<_> = web.iter().filter(|(_, other)| other.is_at(&site.address)).collect();
+        assert_eq!(alike.len(), 1, "{name}: {alike:?}");
+    }
+}
+
+#[test]
 fn a_program_that_looks_for_its_makers_launcher_entry_finds_it_under_the_recipe_s_name() {
     let mut under_another_name = Vec::new();
     let mut unnamed_in_the_recipe = Vec::new();
     for app in shipped() {
         let name = app.found.name;
-        let recipe = app.found.entry.download();
+        let Some(recipe) = app.found.entry.download() else {
+            continue;
+        };
         let entry = recipe.desktop.as_ref().and_then(|desktop| desktop.entry.as_ref());
         match entry.map(|entry| Path::new(entry).file_stem().unwrap()) {
             Some(entry) if entry != name.as_str() => under_another_name.push(name),

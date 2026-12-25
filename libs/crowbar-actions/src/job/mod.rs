@@ -32,6 +32,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 const FOLDER: &str = "software";
@@ -152,7 +153,8 @@ pub struct Job<R> {
     /// restart.
     pub boot: String,
     pub started_at: u64,
-    /// The thread that began it.
+    /// The thread that began it, by the control group of its process. `None`
+    /// for the person, or when that is not known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread: Option<String>,
     pub request: JobRequest,
@@ -167,6 +169,18 @@ pub struct Job<R> {
     pub seen: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub update: Option<UpdateNotes>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<AppNotes>,
+}
+
+/// What only a job for one vendor app knows of itself, once it is about to ask.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppNotes {
+    /// The Void packages that the first act behind its ask installs or removes.
+    pub packages: Vec<String>,
+    /// Those of them that were noted for the app before the ask.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub noted: Vec<String>,
 }
 
 /// What only an update knows of itself while it runs.
@@ -221,10 +235,26 @@ pub enum Progress<'a> {
     Step(StepName),
     /// How much of a download is here.
     Bytes { done: u64, total: Option<u64> },
+    /// The Void packages that the first act behind the next ask installs or
+    /// removes, and those of them that are noted for the app already.
+    Packages {
+        packages: &'a [String],
+        noted: &'a [String],
+    },
 }
 
 /// Where a change reports its [`Progress`], from any thread.
 pub type OnProgress<'a> = &'a (dyn Fn(Progress<'_>) + Sync);
+
+/// A place for [`Progress`] that hands its raw output alone to `on_output`.
+pub fn text_alone(on_output: impl FnMut(OutputStream, &str) + Send) -> impl Fn(Progress<'_>) + Sync {
+    let on_output = Mutex::new(on_output);
+    move |progress| {
+        if let Progress::Text(stream, text) = progress {
+            on_output.lock().unwrap_or_else(PoisonError::into_inner)(stream, text);
+        }
+    }
+}
 
 /// Where a job is, from its file and whether its process still lives.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

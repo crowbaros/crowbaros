@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 use super::*;
-use crowbar_actions::vendor_apps::recipe::RootCommand;
+use crowbar_actions::vendor_apps::recipe::{AppKind, RootCommand};
 use crowbar_ui::{assert_window_omits, assert_window_tree};
 use gpui::{Role, TestAppContext, VisualTestContext};
 
@@ -306,6 +306,8 @@ fn vendor(name: &str, title: &str, installed: bool) -> VendorAppSummary {
         name: name.into(),
         title: title.into(),
         description: "Drawing tool".into(),
+        kind: AppKind::Download,
+        address: None,
         group: None,
         maker: None,
         format: Some("Archive".into()),
@@ -327,6 +329,8 @@ fn details() -> VendorAppDetails {
         name: "draw".into(),
         title: "Fine Draw".into(),
         description: "Drawing tool".into(),
+        kind: AppKind::Download,
+        address: None,
         group: None,
         maker: None,
         about: None,
@@ -351,9 +355,15 @@ fn details() -> VendorAppDetails {
         root_packages: vec![],
         root_install: vec![],
         root_remove: vec![],
+        missing_packages: vec![],
+        removes_packages: vec![],
+        removes_packages_error: None,
         keeps: vec![],
+        trash_error: None,
         work: vec![],
         holds: None,
+        latest: None,
+        latest_error: None,
     }
 }
 

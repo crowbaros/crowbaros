@@ -157,9 +157,13 @@ fn settings_actions() -> Vec<(ActionId, Value)> {
         })
         .map(|id| {
             let args = match id {
-                ActionId::VendorAppsShow | ActionId::VendorAppsInstall | ActionId::VendorAppsRemove => {
+                ActionId::VendorAppsShow
+                | ActionId::VendorAppsInstall
+                | ActionId::VendorAppsRemove
+                | ActionId::VendorAppsDiscard => {
                     json!({"name": "example"})
                 }
+                ActionId::VendorAppsAddWebsite => json!({"address": "example.org"}),
                 ActionId::VendorAppsSave => json!({"name": "example", "toml": ""}),
                 _ => json!({}),
             };

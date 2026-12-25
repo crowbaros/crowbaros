@@ -2,7 +2,8 @@
 
 Search Void's repositories with `crowbar software search <query>` or
 `xbps-query -Rs <name>`. Use `crowbar software install <pkg>` or
-`crowbar software remove <pkg>` for changes. These actions go through
+`crowbar software remove <pkg>` for changes. A removal takes the named packages
+alone. These actions go through
 the root helper. Fulcrum presents any required ask on the desktop.
 
 To bring the machine up to date, use `crowbar software update-everything`. It
@@ -24,11 +25,28 @@ For software outside Void's repositories, check `crowbar vendor-apps list`.
 Each app has a `title`, the name to use with the person, and a `name`, which
 the commands take.
 Inspect a recipe with `crowbar vendor-apps show <name>` and install with
-`crowbar vendor-apps install <name>`. Personal recipes belong under
-`~/.config/crowbaros/recipes/`. Use `crowbar describe vendor-apps` for
-recipe actions and `crowbar describe vendor-apps save` for every recipe key.
+`crowbar vendor-apps install <name>`. `show --release` adds the latest release
+and its size.
+`crowbar vendor-apps remove <name>` keeps the app's settings and data. Add
+`--trash` to move them to the Trash only when the person chose that, after
+telling them the paths and sizes in `keeps` and what `holds` says. A path
+with `used_by` stays, since those apps use it too. With a `trash_error` it is
+not known what may go: do not offer the move or delete the paths another way.
+The move is refused
+while the app runs, so ask them to close it. `crowbar vendor-apps discard <name>`
+removes a recipe you or the person saved, once the app is not installed.
+Personal recipes belong under
+`~/.config/crowbaros/recipes/`. Use `crowbar describe vendor-apps <act>` for
+one action, such as `save` for every recipe key.
 When `source` is `refused`, the app's recipe file is there and has a fault:
 `recipe_error` from `show` says which. Correct that file at `recipe_path`.
+
+A website can be an app too, with its own window and launcher entry. The list
+marks those it has with `kind` `web`: install and remove them like any other. For
+another site use `crowbar vendor-apps add-website <address>`, when the person
+asked for it, and tell them the name it got. It opens in their browser with their
+sign-ins. When an app has no release that a recipe can take, suggest its website.
+After removing one, say that the browser still has the site's data and sign-in.
 
 When you write a recipe:
 

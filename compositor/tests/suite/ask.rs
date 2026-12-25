@@ -246,7 +246,7 @@ fn real_pointer_click_on_yes_answers_after_half_second_never_sooner() {
         None,
         &[
             ("Packages", "tree", true),
-            ("Command", "/usr/bin/xbps-remove -Ry -- tree", true),
+            ("Command", "/usr/bin/xbps-remove -y -- tree", true),
         ],
     );
     lengthen_ask_wait(&compositor);

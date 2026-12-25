@@ -3,6 +3,7 @@
 use crowbar_protocol::launcher::ICON_EDGE;
 use resvg::{tiny_skia, usvg};
 use std::io;
+use std::panic::catch_unwind;
 
 /// The largest PNG icon decoded, on either side, in pixels.
 pub const MAX_ICON_SOURCE_EDGE: u32 = 1024;
@@ -17,16 +18,16 @@ pub fn draw_icon(bytes: &[u8], svg: bool) -> Option<Vec<u8>> {
 }
 
 /// Draws as [`draw_icon`] does, into a square `edge` pixels on a side. None
-/// for an edge outside [`DRAWN_EDGES`].
+/// for an edge outside [`DRAWN_EDGES`], or a picture that breaks the drawing.
+///
+/// An SVG of a few bytes can take minutes to draw, and nothing here limits
+/// that. Give it no SVG that nobody vouches for.
 pub fn draw_icon_at(bytes: &[u8], svg: bool, edge: u32) -> Option<Vec<u8>> {
     if !DRAWN_EDGES.contains(&edge) {
         return None;
     }
-    if svg {
-        draw_svg(bytes, edge)
-    } else {
-        draw_png(bytes, edge)
-    }
+    let draw = if svg { draw_svg } else { draw_png };
+    catch_unwind(|| draw(bytes, edge)).ok().flatten()
 }
 
 fn draw_png(bytes: &[u8], edge: u32) -> Option<Vec<u8>> {
@@ -86,4 +87,20 @@ fn draw_svg(bytes: &[u8], edge: u32) -> Option<Vec<u8>> {
             })
             .collect(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_svg_that_breaks_the_drawing_is_no_icon() {
+        let svg = |across: &str| {
+            format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {across} {across}"><path stroke="red" d="M0 0L9 9"/></svg>"#
+            )
+        };
+        assert!(draw_icon(svg("9").as_bytes(), true).is_some());
+        assert_eq!(draw_icon(svg("1e-30").as_bytes(), true), None);
+    }
 }

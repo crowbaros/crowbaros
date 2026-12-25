@@ -95,6 +95,7 @@ fn job(result: Option<UpdateResult>) -> Job<UpdateResult> {
             snapshot: Some(LABEL.into()),
             ..UpdateNotes::default()
         }),
+        app: None,
     }
 }
 

@@ -7,7 +7,7 @@
 //! closes before that, while the job changed nothing, calls it off, and its
 //! ask goes with it.
 
-use super::Writer;
+use super::{JobRequest, Writer};
 use crate::error::ActionError;
 use crowbar_protocol::describe::CROWBAR_PROGRAM;
 use rustix::process::{Signal, getpid, kill_process};
@@ -60,13 +60,16 @@ pub enum Started {
 /// its own, so that neither a closed window or terminal nor the end of the
 /// caller's group reaches it. It stays in the caller's control group, by which
 /// the root helper tells a thread.
-pub fn start(args: &[&str], tie: Tie) -> Result<Started, ActionError> {
+///
+/// A `request` is handed to it as the first line of its input, where it reads
+/// it with [`Tether::request`].
+pub fn start(args: &[&str], request: Option<&JobRequest>, tie: Tie) -> Result<Started, ActionError> {
     let mut command = Command::new(CROWBAR_PROGRAM);
     command.args(args);
-    start_as(command, tie)
+    start_as(command, request, tie)
 }
 
-pub(super) fn start_as(mut command: Command, tie: Tie) -> Result<Started, ActionError> {
+pub(super) fn start_as(mut command: Command, request: Option<&JobRequest>, tie: Tie) -> Result<Started, ActionError> {
     let could_not = |why: String| ActionError::unavailable(format!("It could not start: {why}"));
     let mut child = command
         .env(JOB_ENV, "1")
@@ -83,6 +86,10 @@ pub(super) fn start_as(mut command: Command, tie: Tie) -> Result<Started, Action
     let (Some(lines), Some(mut hold)) = (lines, input.take()) else {
         return Err(could_not("it cannot be heard.".into()));
     };
+    if let Some(request) = request {
+        let line = serde_json::to_string(request).map_err(|e| ActionError::internal(e.to_string()))?;
+        writeln!(hold, "{line}").map_err(|e| could_not(e.to_string()))?;
+    }
     let id = match lines.recv_timeout(FIRST_LINE) {
         Ok(Line::Begun(id)) => id,
         Ok(Line::Error(error)) => return Err(error),
@@ -131,6 +138,16 @@ impl Tether {
         std::env::var_os(JOB_ENV)
             .is_some_and(|set| !set.is_empty())
             .then_some(Self(()))
+    }
+
+    /// What the starter asks for, where it hands that on the input.
+    pub fn request(&self) -> Result<JobRequest, ActionError> {
+        let mut line = String::new();
+        std::io::stdin()
+            .lock()
+            .read_line(&mut line)
+            .map_err(|e| ActionError::io(format!("Cannot read what to do: {e}")))?;
+        serde_json::from_str(&line).map_err(|e| ActionError::invalid_input(format!("Cannot read what to do: {e}")))
     }
 
     /// Tells the starter that the job has begun, and calls it off when the

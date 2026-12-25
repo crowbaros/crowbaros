@@ -40,6 +40,7 @@ mod tests;
 mod types;
 mod uri;
 mod web;
+mod web_app;
 
 pub use crowbar_ipc::line::MAX_LAUNCH_REQUEST_BYTES;
 
@@ -79,4 +80,5 @@ pub use types::{
     StartFor,
 };
 pub use uri::{is_valid_uri, looks_like_cli_link};
-pub use web::check_address;
+pub use web::{WEBSITE_ICON, check_address, site, web_app_host, web_app_id};
+pub use web_app::open_web_app;

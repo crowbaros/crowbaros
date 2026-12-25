@@ -25,11 +25,11 @@ use crate::services::{self, Service, ServiceActResult, ServiceList};
 use crate::snapshots::{SnapshotChange, SnapshotInventory};
 use crate::software::{SoftwarePackage, SoftwareResult, SoftwareSearchResult};
 use crate::sound::SoundSnapshot;
-use crate::text::printable;
+use crate::text::{printable, size as size_of};
 use crate::theme::ValidationReport;
 use crate::vendor_apps::{
-    VendorAppCheckResult, VendorAppCheckStatus, VendorAppDetails, VendorAppInstallResult, VendorAppList,
-    VendorAppRemoveResult, VendorAppSaveResult, VendorAppUpdateResult,
+    VendorAppCheckResult, VendorAppCheckStatus, VendorAppDetails, VendorAppDiscardResult, VendorAppInstallResult,
+    VendorAppList, VendorAppRemoveResult, VendorAppSaveResult, VendorAppUpdateResult,
     recipe::{Entry, paragraphs},
 };
 use crate::windows::placement::{AppRule, Placement, PlacementReport};
@@ -852,21 +852,27 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
             Ok(saved) => format_vendor_app_save(&saved),
             Err(_) => serde_json::to_string_pretty(output).unwrap_or_default(),
         },
-        ActionId::VendorAppsInstall => match serde_json::from_value::<VendorAppInstallResult>(output.clone()) {
-            Ok(res) => match &res.version {
-                Some(v) => format!("Installed {} ({}).", printable(&res.name), printable(v)),
-                None => format!("Installed {} ({}).", printable(&res.name), printable(&res.release)),
-            },
-            Err(_) => serde_json::to_string_pretty(output).unwrap_or_default(),
-        },
+        ActionId::VendorAppsInstall | ActionId::VendorAppsAddWebsite => {
+            match serde_json::from_value::<VendorAppInstallResult>(output.clone()) {
+                Ok(res) => match res.version.as_ref().or(res.release.as_ref()) {
+                    Some(which) => format!("Installed {} ({}).", printable(&res.name), printable(which)),
+                    None => format!("Installed {}.", printable(&res.name)),
+                },
+                Err(_) => serde_json::to_string_pretty(output).unwrap_or_default(),
+            }
+        }
         ActionId::VendorAppsRemove => match serde_json::from_value::<VendorAppRemoveResult>(output.clone()) {
             Ok(res) => format!("Removed {}.", printable(&res.name)),
+            Err(_) => serde_json::to_string_pretty(output).unwrap_or_default(),
+        },
+        ActionId::VendorAppsDiscard => match serde_json::from_value::<VendorAppDiscardResult>(output.clone()) {
+            Ok(res) => format!("Removed your recipe {}.", printable(&res.path)),
             Err(_) => serde_json::to_string_pretty(output).unwrap_or_default(),
         },
         ActionId::VendorAppsUpdate => match serde_json::from_value::<VendorAppUpdateResult>(output.clone()) {
             Ok(res) => {
                 if res.results.is_empty() {
-                    "No vendor apps are installed.".to_string()
+                    NO_VENDOR_APP_GETS_UPDATES.to_string()
                 } else {
                     res.results
                         .iter()
@@ -887,9 +893,11 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
     }
 }
 
+const NO_VENDOR_APP_GETS_UPDATES: &str = "No vendor apps that get updates are installed.";
+
 fn format_vendor_app_check(res: &VendorAppCheckResult) -> String {
     if res.results.is_empty() {
-        return "No vendor apps are installed.".to_string();
+        return NO_VENDOR_APP_GETS_UPDATES.to_string();
     }
     res.results
         .iter()
@@ -906,6 +914,9 @@ fn format_vendor_app_check(res: &VendorAppCheckResult) -> String {
                 },
                 (VendorAppCheckStatus::UpToDate, _) => format!("{name} is up to date."),
                 (VendorAppCheckStatus::UpdatesItself, _) => format!("{name} updates itself."),
+                (VendorAppCheckStatus::NothingToUpdate, _) => {
+                    format!("{name} is a website, so there is nothing to update.")
+                }
                 (VendorAppCheckStatus::Unreachable, _) => format!(
                     "{name}: its vendor could not be reached: {}",
                     printable(item.message.as_deref().unwrap_or("no answer"))
@@ -1029,14 +1040,16 @@ fn format_vendor_app_show(details: &VendorAppDetails) -> String {
     if let Some(format) = &details.format {
         lines.push(format!("format: {}", printable(format)));
     }
-    if let Some(origin) = &details.origin {
+    if let Some(address) = &details.address {
+        lines.push(format!("web-app: {}", printable(address)));
+    } else if let Some(origin) = &details.origin {
         lines.push(format!("origin: {}", printable(origin)));
     }
     let entry = details
         .toml
         .as_deref()
         .and_then(|toml| Entry::parse(&details.name, toml).ok());
-    if let Some(recipe) = entry.as_ref().map(Entry::download) {
+    if let Some(recipe) = entry.as_ref().and_then(Entry::download) {
         if !recipe.origin.redirects.is_empty() {
             lines.push(format!("redirects: {}", printable(&recipe.origin.redirects.join(", "))));
         }
@@ -1081,14 +1094,46 @@ fn format_vendor_app_show(details: &VendorAppDetails) -> String {
             printable(&cmd.cwd)
         ));
     }
-    for path in &details.keeps {
-        lines.push(format!("keeps: ~/{}", printable(path)));
+    for (key, packages) in [
+        ("missing-packages", &details.missing_packages),
+        ("removes-packages", &details.removes_packages),
+    ] {
+        if !packages.is_empty() {
+            lines.push(format!("{key}: {}", packages.join(", ")));
+        }
+    }
+    for (key, error) in [
+        ("removes-packages-error", &details.removes_packages_error),
+        ("trash-error", &details.trash_error),
+    ] {
+        if let Some(error) = error {
+            lines.push(format!("{key}: {}", printable(error)));
+        }
+    }
+    for kept in &details.keeps {
+        let size = kept.bytes.map_or_default(|bytes| format!("  {}", size_of(bytes)));
+        let used_by = match &kept.used_by[..] {
+            [] => String::new(),
+            others => format!("  stays, used by {}", printable(&others.join(", "))),
+        };
+        lines.push(format!("keeps: ~/{}{size}{used_by}", printable(&kept.path)));
     }
     if let Some(holds) = &details.holds {
         lines.push(format!("holds: {}", printable(holds)));
     }
     for path in &details.work {
         lines.push(format!("your-work: ~/{}", printable(path)));
+    }
+    if let Some(latest) = &details.latest {
+        let size = latest.bytes.map_or_default(|bytes| format!(", {}", size_of(bytes)));
+        lines.push(format!(
+            "latest: {}{size}, checked by {}",
+            printable(&latest.release),
+            printable(&latest.checksum_source)
+        ));
+    }
+    if let Some(error) = &details.latest_error {
+        lines.push(format!("latest-error: {}", printable(error)));
     }
     lines.join("\n")
 }

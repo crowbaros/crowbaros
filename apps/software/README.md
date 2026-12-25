@@ -40,9 +40,10 @@ Repository search and package details run through `crowbar-actions`
 (`software search` and `software show`). A preview is XBPS's own dry run as
 the person.
 Execution runs through `crowbar-root-helper`, which executes `xbps-install -y`
-(or `-Sy`) or `xbps-remove -Ry` as root only after Fulcrum confirms the exact
-act bytes. Recursive removal includes newly unused
-dependencies and refuses a removal that would break other installed packages.
+(or `-Sy`) or `xbps-remove -y` as root only after Fulcrum confirms the exact
+act bytes. A removal takes the named package alone. XBPS refuses one that would
+break other installed packages. What only the removed one needed stays until an
+update of everything cleans it up.
 The GUI runs as the person and never spawns a terminal or `sudo`.
 
 ## Updates
@@ -108,7 +109,9 @@ details say why and offer only **Remove**.
 
 Recipes without `[root]` run completely as the person with no ask; recipes
 declaring `[root]` acts send those still needed, in order, to Base's root helper behind one Fulcrum
-ask before anything changes in home, streaming live output into the window.
+ask once the release is downloaded and checked and before anything changes in
+home, streaming live output into the window. Removing an app also asks for the
+Void packages that were installed for it and that nothing else needs.
 
 Opening Vendor apps also runs `crowbar_vendor_apps::check`, which looks up
 each installed app that does not update itself and installs nothing. An app

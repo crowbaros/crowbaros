@@ -655,7 +655,7 @@ impl LeverBackend for GalleryBackend {
         &self,
         _recipe: &str,
         _revision: RecipeRevision,
-        on_output: &mut dyn FnMut(&str),
+        on_output: &mut (dyn FnMut(&str) + Send),
     ) -> Result<(), BackendError> {
         on_output("Downloading Claude Code 2.1.340\n");
         Ok(())
@@ -856,6 +856,8 @@ pub(crate) fn sample_vendor_app(recipe: &str) -> VendorAppDetails {
         name: recipe.to_string(),
         title: "Claude Code".into(),
         description: "Anthropic's coding agent for the terminal".into(),
+        kind: crowbar_actions::vendor_apps::recipe::AppKind::Download,
+        address: None,
         group: Some(crowbar_actions::vendor_apps::recipe::Group::Develop),
         maker: Some("Anthropic".into()),
         about: None,
@@ -883,9 +885,15 @@ pub(crate) fn sample_vendor_app(recipe: &str) -> VendorAppDetails {
         root_packages: vec![],
         root_install: vec![],
         root_remove: vec![],
+        missing_packages: vec![],
+        removes_packages: vec![],
+        removes_packages_error: None,
         keeps: vec![],
+        trash_error: None,
         work: vec![],
         holds: None,
+        latest: None,
+        latest_error: None,
     }
 }
 

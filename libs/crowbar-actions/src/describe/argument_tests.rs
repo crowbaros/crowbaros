@@ -35,8 +35,8 @@ use crate::theme::ThemeValidateArgs;
 use crate::time_format::{TimeFormatChoice, TimeFormatGetArgs};
 use crate::transfer::{TransferDevicesArgs, TransferSendArgs, TransferSetArgs, TransferStatusArgs};
 use crate::vendor_apps::{
-    VendorAppSaveArgs, VendorAppsCheckArgs, VendorAppsInstallArgs, VendorAppsListArgs, VendorAppsRemoveArgs,
-    VendorAppsShowArgs, VendorAppsUpdateArgs,
+    VendorAppSaveArgs, VendorAppsAddWebsiteArgs, VendorAppsCheckArgs, VendorAppsDiscardArgs, VendorAppsInstallArgs,
+    VendorAppsListArgs, VendorAppsRemoveArgs, VendorAppsShowArgs, VendorAppsUpdateArgs,
 };
 use crate::windows::placement::{PlacementCaptureArgs, PlacementGetArgs, PlacementResetArgs, PlacementSetArgs};
 use crate::windows::{
@@ -167,6 +167,8 @@ fn args_type_of(id: ActionId) -> ArgsType {
         ActionId::VendorAppsRemove => args_type::<VendorAppsRemoveArgs>(),
         ActionId::VendorAppsUpdate => args_type::<VendorAppsUpdateArgs>(),
         ActionId::VendorAppsCheck => args_type::<VendorAppsCheckArgs>(),
+        ActionId::VendorAppsDiscard => args_type::<VendorAppsDiscardArgs>(),
+        ActionId::VendorAppsAddWebsite => args_type::<VendorAppsAddWebsiteArgs>(),
         ActionId::DiagnosticsCore => args_type::<CoreNameArgs>(),
         ActionId::ThemeValidate => args_type::<ThemeValidateArgs>(),
         ActionId::AppearanceSync => args_type::<AppearanceSyncArgs>(),
@@ -362,6 +364,7 @@ fn stand_in(id: ActionId, at: &str, fill: Fill) -> Option<Value> {
 
 fn decoded_and_not_declared(id: ActionId, at: &str) -> &'static [&'static str] {
     match (id, at) {
+        (ActionId::VendorAppsSave, "recipe") => &["web"],
         (ActionId::VendorAppsSave, "recipe.app") => &["plate"],
         (ActionId::VendorAppsSave, "recipe.origin") => &["api"],
         (ActionId::VendorAppsSave, "recipe.root") => &["install", "remove"],

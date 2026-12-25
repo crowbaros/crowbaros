@@ -552,6 +552,9 @@ impl QuoteSource {
         if lower == crate::catalog::AGENT_CHROME {
             return Some(crate::catalog::unlisted_name(&lower).to_string());
         }
+        if let Some(host) = crowbar_actions::apps::web_app_host(&raw) {
+            return Some(host.to_string());
+        }
         if lower.starts_with("google-chrome") || lower == "chrome" {
             return Some("Chrome".to_string());
         }

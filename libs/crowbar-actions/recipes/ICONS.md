@@ -11,7 +11,10 @@ licence gives no right to the trademark.
 
 A maker's own rules on its logo are a separate matter. The second table lists
 the apps whose makers' published rules were read and ask for permission or set
-terms. Their icons are left out. The rules of Anthropic and OpenAI cover
+terms. Their icons are left out. The published rules of
+[Figma](https://www.figma.com/using-the-figma-brand/) and
+[Linear](https://linear.app/brand) allow their logos to name them truthfully and
+unchanged, as they do here. The rules of Anthropic and OpenAI cover
 `claude-code.svg` and `codex.svg` too, which were here before those rules were
 read. The rules of the other makers in the first table were not checked.
 
@@ -27,8 +30,10 @@ are in [`icons.LICENSE`](icons.LICENSE) and
 | `claude-code.svg` | [homarr-labs/dashboard-icons](https://github.com/homarr-labs/dashboard-icons), `svg/claude-ai.svg` | `a3b1928ca23eb004d33577c7473474aeb0d58bef` | Apache-2.0 |
 | `codex.svg` | [lobehub/lobe-icons](https://github.com/lobehub/lobe-icons), `packages/static-svg/icons/codex-color.svg` | `c71762f85b4eb965f369de91a1063cd5cebbd623` | MIT |
 | `cursor.svg` | [simple-icons/simple-icons](https://github.com/simple-icons/simple-icons), `icons/cursor.svg` | `8bfa5320cbdd23ae5160ec5bb74e8464d1f48480` | CC0-1.0 |
+| `figma.svg` | [homarr-labs/dashboard-icons](https://github.com/homarr-labs/dashboard-icons), `svg/figma.svg` | `a3b1928ca23eb004d33577c7473474aeb0d58bef` | Apache-2.0 |
 | `ghostty.png` | [ghostty-org/ghostty](https://github.com/ghostty-org/ghostty), `images/gnome/256.png` | tag `v1.4.0` | MIT |
 | `google-chrome.svg` | [homarr-labs/dashboard-icons](https://github.com/homarr-labs/dashboard-icons), `svg/google-chrome.svg` | `a3b1928ca23eb004d33577c7473474aeb0d58bef` | Apache-2.0 |
+| `linear.svg` | [homarr-labs/dashboard-icons](https://github.com/homarr-labs/dashboard-icons), `svg/linear.svg` | `a3b1928ca23eb004d33577c7473474aeb0d58bef` | Apache-2.0 |
 | `obsidian.svg` | [homarr-labs/dashboard-icons](https://github.com/homarr-labs/dashboard-icons), `svg/obsidian.svg` | `a3b1928ca23eb004d33577c7473474aeb0d58bef` | Apache-2.0 |
 | `ollama.svg` | [homarr-labs/dashboard-icons](https://github.com/homarr-labs/dashboard-icons), `svg/ollama.svg` | `a3b1928ca23eb004d33577c7473474aeb0d58bef` | Apache-2.0 |
 | `slack.svg` | [homarr-labs/dashboard-icons](https://github.com/homarr-labs/dashboard-icons), `svg/slack.svg` | `a3b1928ca23eb004d33577c7473474aeb0d58bef` | Apache-2.0 |
@@ -44,13 +49,20 @@ Codex, so OpenAI's comes from lobe-icons.
 
 ## Apps with no icon here
 
-Once installed, each of these brings its own icon.
+Once installed, each of these has its own icon: an app brings it, and a web
+app's is read from its website on the person's machine.
 
 | App | Why |
 | --- | --- |
 | `brave-browser` | [Brave's terms](https://brave.com/terms-of-use/) allow no use of its logos without its written consent. |
 | `chatgpt` | [OpenAI's brand rules](https://openai.com/brand/) allow its logos only on its own terms or with its permission. |
 | `claude-desktop` | [Anthropic's trademark rules](https://www.anthropic.com/legal/trademark-guidelines) allow its logos only in material it approves beforehand. |
+| `discord` | [Discord's brand rules](https://discord.com/branding) ask for permission beyond the uses they list, which are for Discord's own users and servers. |
 | `microsoft-edge` | [Microsoft's trademark rules](https://www.microsoft.com/en-us/legal/intellectualproperty/trademarks) allow no product icon without a licence. |
+| `microsoft-teams` | [Microsoft's trademark rules](https://www.microsoft.com/en-us/legal/intellectualproperty/trademarks), as for Edge. |
+| `notion` | [Notion's trademark rules](https://notion.notion.site/Notion-Trademark-Usage-Guidelines-9826313c686a4f6e9d8a48347162714b) allow only the uses its brand guidelines or an agreement approve. |
 | `t3-code` | [Its policy](https://github.com/pingdotgg/t3code/blob/0f4bd85402e3c7c91b45c5aaa47c8795f889b53c/TRADEMARK.md) keeps its icons out of its MIT licence. |
+| `todoist` | [Todoist's terms](https://www.todoist.com/terms) allow no use of its graphics without its authorization. |
 | `vscode` | [Microsoft's rules for this icon](https://code.visualstudio.com/brand) do not allow it beside the app's name. |
+| `whatsapp` | [WhatsApp's brand rules](https://www.meta.com/brand/resources/whatsapp/whatsapp-brand/) allow only the files on its own site, on its terms. |
+| `zoom` | [Zoom's terms](https://www.zoom.com/en/trust/terms/) give no right to use its logos. |

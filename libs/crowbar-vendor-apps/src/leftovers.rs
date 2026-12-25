@@ -17,10 +17,32 @@ const DELETED: &[u8] = b" (deleted)";
 /// Each process this person can see whose program is in one of `folders`,
 /// this one aside, in the order of their ids.
 pub(crate) fn running_from(folders: &[PathBuf]) -> Vec<VendorAppProcess> {
-    running_from_in(Path::new(PROC), std::process::id(), folders)
+    processes_in(Path::new(PROC), std::process::id(), |_, program| {
+        is_in(program, folders)
+    })
 }
 
-fn running_from_in(proc: &Path, own: u32, folders: &[PathBuf]) -> Vec<VendorAppProcess> {
+pub(crate) fn using(folders: &[PathBuf]) -> Vec<VendorAppProcess> {
+    using_in(Path::new(PROC), std::process::id(), folders)
+}
+
+fn using_in(proc: &Path, own: u32, folders: &[PathBuf]) -> Vec<VendorAppProcess> {
+    processes_in(proc, own, |process, program| {
+        is_in(program, folders)
+            || std::fs::read_dir(process.join("fd"))
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter_map(|open| std::fs::read_link(open.path()).ok())
+                .any(|file| is_in(&without_deleted(&file), folders))
+    })
+}
+
+fn is_in(path: &Path, folders: &[PathBuf]) -> bool {
+    folders.iter().any(|folder| path.starts_with(folder))
+}
+
+fn processes_in(proc: &Path, own: u32, wanted: impl Fn(&Path, &Path) -> bool) -> Vec<VendorAppProcess> {
     let mut found: Vec<VendorAppProcess> = std::fs::read_dir(proc)
         .into_iter()
         .flatten()
@@ -30,8 +52,8 @@ fn running_from_in(proc: &Path, own: u32, folders: &[PathBuf]) -> Vec<VendorAppP
             if pid == own {
                 return None;
             }
-            let program = program_of(&std::fs::read_link(entry.path().join("exe")).ok()?);
-            if !folders.iter().any(|folder| program.starts_with(folder)) {
+            let program = without_deleted(&std::fs::read_link(entry.path().join("exe")).ok()?);
+            if !wanted(&entry.path(), &program) {
                 return None;
             }
             let command = std::fs::read(entry.path().join("cmdline"))
@@ -46,7 +68,7 @@ fn running_from_in(proc: &Path, own: u32, folders: &[PathBuf]) -> Vec<VendorAppP
     found
 }
 
-fn program_of(exe: &Path) -> PathBuf {
+fn without_deleted(exe: &Path) -> PathBuf {
     let bytes = exe.as_os_str().as_bytes();
     let kept = bytes.strip_suffix(DELETED).unwrap_or(bytes);
     PathBuf::from(OsStr::from_bytes(kept))
@@ -106,25 +128,6 @@ pub(crate) fn size(path: &Path) -> Option<u64> {
     Some(total)
 }
 
-/// A size as a person reads it: `504 MB`, `12 KB`, `310 bytes`.
-pub(crate) fn shown(bytes: u64) -> String {
-    const UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
-    if bytes < 1000 {
-        return format!("{bytes} bytes");
-    }
-    let mut value = bytes as f64 / 1000.0;
-    let mut unit = 0;
-    while value >= 999.5 && unit + 1 < UNITS.len() {
-        value /= 1000.0;
-        unit += 1;
-    }
-    if value < 9.95 {
-        format!("{value:.1} {}", UNITS[unit])
-    } else {
-        format!("{value:.0} {}", UNITS[unit])
-    }
-}
-
 /// A word of a command line a person can paste into a shell as it is.
 /// A path from the home is shown after `~/`, outside the quotes, so the
 /// shell still reads the `~`.
@@ -180,7 +183,7 @@ mod tests {
             PathBuf::from("/home/alex/.codex"),
         ];
         assert_eq!(
-            running_from_in(p, 99, &folders),
+            processes_in(p, 99, |_, program| is_in(program, &folders)),
             [
                 VendorAppProcess {
                     pid: 7,
@@ -216,16 +219,6 @@ mod tests {
         assert_eq!(size(&kept), Some(2100 + link_len));
         assert_eq!(size(&kept.join("auth.json")), Some(100));
         assert_eq!(size(&home.path().join(".nothing")), None);
-    }
-
-    #[test]
-    fn a_size_is_shown_as_a_person_reads_it() {
-        assert_eq!(shown(310), "310 bytes");
-        assert_eq!(shown(12_400), "12 KB");
-        assert_eq!(shown(1_500), "1.5 KB");
-        assert_eq!(shown(504_000_000), "504 MB");
-        assert_eq!(shown(999_999), "1.0 MB");
-        assert_eq!(shown(2_300_000_000), "2.3 GB");
     }
 
     #[test]

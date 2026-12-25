@@ -455,10 +455,10 @@ fn check_root_steps(root: &RootSteps) -> Result<(), String> {
             "`root` has {install_count} install acts, more than the root helper's limit of {MAX_BATCH_ACTS}"
         ));
     }
-    if root.remove.len() > MAX_BATCH_ACTS {
+    let remove_count = usize::from(!root.packages.is_empty()) + root.remove.len();
+    if remove_count > MAX_BATCH_ACTS {
         return Err(format!(
-            "`root.remove` has {} acts, more than the root helper's limit of {MAX_BATCH_ACTS}",
-            root.remove.len()
+            "`root` has {remove_count} removal acts, more than the root helper's limit of {MAX_BATCH_ACTS}"
         ));
     }
     for (i, cmd) in root.install.iter().enumerate() {
@@ -557,7 +557,8 @@ fn check_own_path(key: &str, path: &str) -> Result<(), String> {
         ));
     }
     let under = |folder: &str| path == folder || path.starts_with(&format!("{folder}/"));
-    if SHARED.contains(&path) || under(".local/share/crowbaros") || under(crowbar_fs::PERSON_CONFIG_DIR) {
+    let is_shared = SHARED.contains(&path) || under(".local/share/Trash") || under(".local/share/crowbaros");
+    if is_shared || under(crowbar_fs::PERSON_CONFIG_DIR) {
         return Err(format!("`{key}` names {path}, which holds more than this app's files"));
     }
     Ok(())

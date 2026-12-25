@@ -76,6 +76,7 @@ proptest = { version = "1", default-features = false, features = ["std"] }
 tempfile = "3"
 toml = { version = "1", default-features = false, features = ["parse", "serde"] }
 unicase = "2.10"
+url = "2"
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 zbus = { version = "5", default-features = false, features = ["blocking-api"] }
 zvariant = "5"

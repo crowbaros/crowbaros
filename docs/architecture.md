@@ -859,8 +859,16 @@ that takes no other program's word for who is asking.
 - **Nothing a vendor ships is installed as root.** The vendor-app installer
   runs as the person, and a recipe's root acts go to the root helper behind
   one ask. A recipe of the person's own, which the Agent may have written, can
-  add Void packages and runs no other command as root. Only the programs that
-  install link the installer.
+  add Void packages and runs no other command as root. The ask comes after the
+  download is checked, so a no, a cancel or a dead network leaves no package
+  behind. Only the programs that install link the installer.
+- **A removal takes what it names.** `software remove` removes the named
+  packages alone, and what XBPS says is still needed stays. Removing a vendor app
+  takes only the packages that were installed for it, and none that Base lists
+  in `/usr/share/crowbaros/base-packages`, that another installed app names or that
+  a package which stays needs. What cannot be read is unknown, never empty, and
+  unknown takes nothing: no package goes, and nothing of the app goes to the Trash
+  ([how it is told](../libs/crowbar-actions/recipes/README.md#packages-installed-for-an-app)).
 - **Changes from a copy of the system reach the real one as one act.**
   `system-copy apply` and `system-copy undo` are the root helper's own typed
   acts, held to these rules
@@ -916,8 +924,9 @@ that takes no other program's word for who is asking.
   driver or a plugin, always stays, and so does every package of a kernel that
   stays. What someone installs by name is marked as chosen, so it is never
   unused. The apps in the person's
-  home are the caller's to read, so the caller names the packages they use. It
-  can only add to what stays. Because an app's new release may use other
+  home are the caller's to read, so the caller names the packages they use, those
+  noted as installed for them and those an install under way needs. Where it cannot
+  read one of these it names every package. It can only add to what stays. Because an app's new release may use other
   packages, the clean-up waits for the caller to put the apps in place and say
   so. Then the root helper looks again and removes no more than the ask showed.
   Both sides tell a use the same way, by `crowbar_ipc::package_use`.
@@ -971,6 +980,31 @@ that takes no other program's word for who is asking.
   The command runs on the real kernel. It sees that kernel's version and
   settings, and the whole machine's memory and load, in `/proc`. Isolation
   cannot give back the time, processor use and disk space a command takes.
+
+### Web apps
+
+- **A web app is a launcher entry, and the browser holds the rest.** Its entry
+  runs `crowbar web-app` with its address, which becomes the person's default
+  browser when that is built on Chromium, and Chromium otherwise. The browser is
+  chosen each time it opens, so changing the default moves every web app. A
+  browser puts the site in the app ID of the window, after its own name and
+  before its profile's, and `matches_app_id` compares the sites alone, so the
+  dock finds the entry whichever browser it is. Nothing of a web app runs outside
+  the browser, and CrowbarOS keeps none of its data. In a thread it opens only in
+  a browser that gives the thread a profile of its own, so a thread never has the
+  person's sign-ins through one. The caller's own control group says whose it is
+  ([below](#which-thread-is-asking)), and a caller that a bus started, or whose
+  thread cannot be told, is refused.
+- **Reading a website for its name and icon reaches the public internet alone.**
+  An address can come from a page the Agent read, so it must not lead this
+  machine to something on the person's own network. Each request, after each
+  redirect, goes only to a name whose every address is public, and to the very
+  addresses that were checked. No proxy is used, since one would look the name up
+  itself. A site on a private network can still be an app: it is not read, and
+  its name comes from its address. No script runs. An icon is drawn into a PNG
+  of our own from the site's PNG or ICO. A site's SVG is never drawn. One of a
+  hundred bytes can take minutes, or more memory than the machine has, and only
+  drawing it would tell.
 
 ### Which thread is asking
 
@@ -1308,9 +1342,13 @@ from the person's. What it does is a small file in the person's state folder,
 written whole each time, that the app, the command and the Agent read alike. The job
 holds a file lock for as long as it lives. The kernel lets go of that with the
 process, so a job that was cut short is told from one that runs without a
-service to ask. For a thread the job ends with its call until the person says
-yes, so a Stop still takes the ask back. `software update-everything` is the
-first ([its files](../libs/crowbar-actions/README.md#jobs)).
+service to ask. `software update-everything` runs as one. When a thread calls it,
+the job ends with that call until the person says yes, so a Stop still takes the
+ask back. One app or package that a program has installed, updated or removed for
+the person runs as one too: `crowbar_actions::software::app_job` starts `crowbar
+software job` with what to do as the first line of its input. No thread's call
+starts it, so its ask stays when the program that started it goes
+([their files](../libs/crowbar-actions/README.md#jobs)).
 
 An action that needs root sends a named act to the root helper, and the trust
 model above decides whether it runs. The caller supplies services that
@@ -3381,7 +3419,8 @@ person's decision at the pull request ([`AGENTS.md`](../AGENTS.md#checks)).
   `wrappers` list for `gpui-pre`, `ureq`, `backhand`, `liblzma` and `ruzstd`
   must match the direct workspace dependencies on that crate. Only
   `crowbar-vendor-apps`, `crowbar-transfer` and `crowbar-lever` may use
-  `ureq`. The installer fetches releases. The LocalSend engine registers with
+  `ureq`. The installer fetches releases, and reads a website's page and icon for a
+  [web app](#web-apps). The LocalSend engine registers with
   a nearby device over HTTPS, pins its certificate and disables proxies and
   redirects. Lever calls configured direct Providers on cancellable workers
   with redirects disabled. Only a worker reads the selected API key.

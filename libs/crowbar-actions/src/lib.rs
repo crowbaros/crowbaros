@@ -6,6 +6,8 @@
 //! crate directly; the `crowbar` command is a thin face on it; Lever makes the
 //! Agent's tools from `crowbar describe`.
 
+#![recursion_limit = "256"]
+
 pub mod appearance;
 pub mod apps;
 pub mod bluetooth;
