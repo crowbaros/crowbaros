@@ -2,7 +2,7 @@ use super::super::entries::{READ_FILE, changed, open_entry};
 use super::files::copy_file;
 use super::seen::Seen;
 use super::stage::{DIRECTORY, PRIVATE};
-use super::{CopyFolder, CopySource, CopyTask, CreateProjectCopy, File, Path, Progress, Result, failure};
+use super::{CopyFolder, CopySource, CopyTask, CreateProjectCopy, File, Path, Progress, Result, failure, shown};
 use rustix::fs::{AtFlags, FileType, Mode, mkdirat, openat, statat};
 use rustix::io::Errno;
 use std::collections::BTreeSet;
@@ -71,7 +71,7 @@ fn look(root: &File, path: &Path) -> Result<Found> {
 fn refused(file: &Path, task: &CopyTask) -> super::ProjectError {
     failure(&format!(
         "A copy can’t take {}, which can limit what {} may do here. Work in the folder, or ask the person.",
-        file.display(),
+        shown(file).unwrap_or("a settings file"),
         task.harness
     ))
 }

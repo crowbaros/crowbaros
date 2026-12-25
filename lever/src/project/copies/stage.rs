@@ -163,7 +163,8 @@ impl Stage {
 impl Drop for Stage {
     fn drop(&mut self) {
         if self.discard_on_failure
-            && let Ok(Some(folder)) = Leftover::set_aside(&self.parent, &self.name, &self.id, &self.working.identity)
+            && let Ok(SetAside::Moved(folder)) =
+                Leftover::set_aside(&self.parent, &self.name, &self.id, &self.working.identity)
         {
             let _ = folder.remove();
         }
@@ -183,17 +184,34 @@ pub(crate) struct Leftover {
     directory: File,
 }
 
+pub(crate) enum SetAside {
+    Moved(Leftover),
+    Gone,
+    Replaced,
+}
+
+impl SetAside {
+    pub(crate) fn folder(self) -> Result<Option<Leftover>> {
+        match self {
+            Self::Moved(folder) => Ok(Some(folder)),
+            Self::Gone => Ok(None),
+            Self::Replaced => Err(failure("The copy was replaced. Its folder is kept.")),
+        }
+    }
+}
+
 impl Leftover {
-    fn set_aside(parent: &File, name: &str, id: &str, expected: &str) -> Result<Option<Self>> {
+    fn set_aside(parent: &File, name: &str, id: &str, expected: &str) -> Result<SetAside> {
         let Some(directory) = folder_in(parent, OsStr::new(name))? else {
-            return Ok(None);
+            return Ok(SetAside::Gone);
         };
         if !same_folder(expected, &identity(&directory)?) {
-            return Err(failure("The copy was replaced. Its folder is kept."));
+            return Ok(SetAside::Replaced);
         }
-        rename_within(parent, name, &format!("{REMOVING}{id}"))?;
-        Ok(Some(Self {
-            parent: parent.try_clone()?,
+        let parent = parent.try_clone()?;
+        rename_within(&parent, name, &format!("{REMOVING}{id}"))?;
+        Ok(SetAside::Moved(Self {
+            parent,
             id: id.to_owned(),
             directory,
         }))
@@ -201,6 +219,10 @@ impl Leftover {
 
     pub(crate) fn id(&self) -> &str {
         &self.id
+    }
+
+    pub(crate) fn identity(&self) -> Result<String> {
+        Ok(identity(&self.directory)?)
     }
 
     pub(crate) fn remove(self) -> Result<()> {
@@ -213,15 +235,15 @@ impl Leftover {
     }
 }
 
-pub(crate) fn set_aside(copy: &ProjectCopy) -> Result<Option<Leftover>> {
+pub(crate) fn set_aside(copy: &ProjectCopy) -> Result<SetAside> {
     let path = Path::new(&copy.working.path);
     let parent = path.parent().ok_or_else(|| failure("Missing copy folder."))?;
     let Some(parent) = copies_folder(parent)? else {
-        return Ok(None);
+        return Ok(SetAside::Gone);
     };
     let take = |name: &str| Leftover::set_aside(&parent, name, &copy.id, &copy.working.identity);
     match take(&format!("{PREPARED}{}", copy.id)) {
-        Ok(None) => take(&copy.id),
+        Ok(SetAside::Gone) => take(&copy.id),
         staged => staged,
     }
 }

@@ -1759,8 +1759,8 @@ impl<'a> Recorder<'a> {
         self.store.keep_unstarted_copy(id)
     }
 
-    pub(super) fn forget_unpublished_copy(&self, id: &str) -> Result<(), ProjectError> {
-        self.store.forget_unpublished_copy(id)
+    pub(super) fn forget_unpublished_copy(&self, id: &str, folder: &str) -> Result<(), ProjectError> {
+        self.store.forget_unpublished_copy(id, folder)
     }
 
     pub(super) fn begin_launch(&self, launch: crate::store::LaunchRecord<'_>) -> Result<(), String> {

@@ -12,14 +12,14 @@ use super::entries::{Ignores, excluded_name};
 use crowbar_fs::open_dir_beneath_nofollow;
 use crowbar_protocol::lever::{
     CopyExclusion, CopyExclusions, CopyFolder, CopyStart, CopyUser, CreateProjectCopy, DirectoryIdentity, LaunchCopy,
-    ProjectCopy, ProjectCopyStatus, same_folder,
+    ProjectCopy, ProjectCopyStatus, UpdateProject, same_folder,
 };
 pub(super) use git::{info_exclude, starts};
 use git2::Oid;
 use rustix::fs::FileType;
 use seen::Seen;
 pub use settings::{SettingsAbove, SettingsFiles};
-pub(crate) use stage::{Leftover, leftovers, set_aside};
+pub(crate) use stage::{Leftover, SetAside, leftovers, set_aside};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, Metadata};
 use std::io;
@@ -151,6 +151,11 @@ impl From<rustix::io::Errno> for ProjectError {
 
 fn text(value: &str, limit: usize) -> bool {
     !value.trim().is_empty() && value.len() <= limit && !value.contains(char::is_control)
+}
+
+fn shown(path: &Path) -> Option<&str> {
+    path.to_str()
+        .filter(|name| text(name, 512) && !name.contains(UpdateProject::unsafe_character))
 }
 
 fn relative(path: &str) -> bool {
@@ -377,7 +382,7 @@ fn kept_changing(folder: &CopyFolder, start: &CopyStart) -> ProjectError {
     };
     ProjectError::SourceChanged(format!(
         "Files in {} kept changing while Lever copied them. Try again when that work ends{commit}.",
-        folder.path
+        shown(Path::new(&folder.path)).unwrap_or("this folder")
     ))
 }
 
@@ -579,7 +584,7 @@ impl<'a> Progress<'a> {
                 count: paths.len() as u64,
                 examples: paths
                     .iter()
-                    .filter_map(|p| p.to_str().filter(|s| text(s, 512)))
+                    .filter_map(|path| shown(path))
                     .take(match reason {
                         CopyExclusion::SensitiveEdit | CopyExclusion::Uncompared => NAMED_EXAMPLES,
                         _ => EXAMPLES,

@@ -747,8 +747,11 @@ impl Store {
         Ok(Some(copy))
     }
 
-    pub(crate) fn forget_unpublished_copy(&self, id: &str) -> Result<(), ProjectError> {
-        self.conn.execute("DELETE FROM project_copies WHERE id=?1", [id])?;
+    pub(crate) fn forget_unpublished_copy(&self, id: &str, folder: &str) -> Result<(), ProjectError> {
+        self.conn.execute(
+            "DELETE FROM project_copies WHERE id=?1 AND same_folder(json_extract(details,'$.working.identity'),?2)",
+            [id, folder],
+        )?;
         Ok(())
     }
 

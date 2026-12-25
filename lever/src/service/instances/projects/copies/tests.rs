@@ -784,12 +784,15 @@ fn a_failed_copy_that_was_recorded_is_never_taken_for_a_whole_one_wherever_lever
                 desk.service.discard_unpublished_copy(&copy, &mut desk.log);
                 until("the folder goes", || desk.folders().is_empty());
             } else if stop != Stop::Recorded {
-                let folder = copies::set_aside(&copy).unwrap();
+                let folder = copies::set_aside(&copy).unwrap().folder().unwrap();
                 assert!(folder.is_some());
                 let left = desk.copies().join(format!(".removing-{}", copy.id));
                 assert_eq!(files(&left, false).len(), 21);
                 if stop != Stop::SetAside {
-                    desk.service.record().forget_unpublished_copy(&copy.id).unwrap();
+                    desk.service
+                        .record()
+                        .forget_unpublished_copy(&copy.id, &copy.working.identity)
+                        .unwrap();
                 }
                 if stop == Stop::HalfRemoved {
                     for n in 0..10 {
@@ -810,12 +813,82 @@ fn a_failed_copy_that_was_recorded_is_never_taken_for_a_whole_one_wherever_lever
 }
 
 #[test]
+fn a_failed_copy_whose_folder_cannot_be_renamed_stays_recorded_and_whole() {
+    for (task, folder) in [(false, false), (false, true), (true, false), (true, true)] {
+        let what = format!("task {task}, blocked by a folder {folder}");
+        let mut desk = Desk::new();
+        let away = desk.dir.join("away");
+        let request = desk.request("work");
+        assert_eq!(desk.order(1, request, task, None), None);
+        until("the copy is complete", || {
+            desk.folders().iter().any(|name| name.starts_with(".preparing-"))
+        });
+        let staged = desk.folders().pop_first().unwrap();
+        let id = staged.strip_prefix(".preparing-").unwrap().to_owned();
+        let blocker = desk.copies().join(format!(".removing-{id}"));
+        if folder {
+            fs::create_dir(&blocker).unwrap();
+        } else {
+            fs::write(&blocker, "keep").unwrap();
+        }
+        fs::rename(&desk.source, &away).unwrap();
+        let mut ended = Ended::new();
+        desk.settle(&mut ended);
+        let reply = &ended[if task { "work" } else { "peer 1" }];
+        assert_eq!(
+            said(reply),
+            format!(
+                "The folder is missing or was replaced. Check {}.",
+                desk.source.display()
+            ),
+            "{what}"
+        );
+        fs::rename(&away, &desk.source).unwrap();
+        let held = task.then_some(r#"{"task":"t-parent"}"#);
+        assert_eq!(desk.rows()[&id].as_deref(), held, "{what}");
+        let whole = files(&desk.source, false);
+        assert_eq!(files(&desk.copies().join(&staged), false), whole, "{what}");
+        desk.restart();
+        if folder {
+            until("the empty folder goes", || !blocker.exists());
+        }
+        if task && !desk.rows().contains_key(&id) {
+            until("the copy goes", || desk.folders().is_empty());
+            continue;
+        }
+        assert_eq!(desk.rows()[&id], None, "{what}");
+        let again = desk.create("work");
+        assert_eq!(again["copy"]["id"], id, "{what}: {again}");
+        assert_eq!(files(&desk.copies().join(&id), false), whole, "{what}");
+        assert_eq!(blocker.exists(), !folder);
+    }
+}
+
+#[test]
+fn a_failed_copy_whose_folder_is_gone_or_replaced_is_forgotten() {
+    for replaced in [false, true] {
+        let mut desk = Desk::new();
+        let copy = desk.made("work");
+        let staged = at(&copy).with_file_name(format!(".preparing-{}", copy.id));
+        fs::rename(at(&copy), desk.dir.join("away")).unwrap();
+        if replaced {
+            fs::create_dir(&staged).unwrap();
+            fs::write(staged.join("unique"), "keep").unwrap();
+        }
+        desk.service.discard_unpublished_copy(&copy, &mut desk.log);
+        assert!(desk.rows().is_empty());
+        std::thread::sleep(Duration::from_millis(20));
+        assert_eq!(staged.join("unique").exists(), replaced);
+    }
+}
+
+#[test]
 fn listed_projects_show_a_whole_page_of_copies_whatever_delegates_are_given() {
     let mut desk = Desk::new();
     let mut own = Vec::new();
     let mut held = Vec::new();
     for n in 0..18 {
-        if [2, 3, 18].contains(&n) {
+        if [2, 3].contains(&n) {
             held.push(desk.made(&format!("task-{n}")));
         }
         let made = desk.create(&format!("own-{n}"));

@@ -4,7 +4,7 @@ mod start;
 
 use super::{
     Committed, CopyExclusion, CopySource, CopyStart, File, MAX_BLOB, Path, PathBuf, Progress, ProjectError, Result,
-    below, excluded_name, failure, files, invalid, seen, settings, stage::pinned,
+    below, excluded_name, failure, files, invalid, seen, settings, shown, stage::pinned,
 };
 use crowbar_protocol::lever::{ComparedCommit, CopyGit};
 use git2::{
@@ -86,10 +86,10 @@ impl Indexed {
 }
 
 fn too_large(path: &Path, size: usize) -> ProjectError {
-    let tenths = (size as u64 * 10).div_ceil(1024 * 1024);
+    let tenths = (size as u128 * 10).div_ceil(1024 * 1024);
     failure(&format!(
         "{} is {}.{} MiB. A copy can have committed files of up to {} MiB. Work in the project’s folder, or ask the Agent for a copy without this file.",
-        path.display(),
+        shown(path).unwrap_or("A committed file"),
         tenths / 10,
         tenths % 10,
         MAX_BLOB / (1024 * 1024)
@@ -371,7 +371,7 @@ fn compared(
         return Err(invalid(&format!(
             "Commit {} is not in {}{project}. Fetch it or leave out compare_with.",
             &wanted[..12],
-            source.read().path
+            shown(Path::new(&source.read().path)).unwrap_or("this folder")
         )));
     }
     let left_out = std::mem::take(&mut progress.excluded);

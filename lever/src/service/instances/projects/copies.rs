@@ -4,7 +4,7 @@ mod tests;
 use super::Service;
 use crate::log::{Event, Log};
 use crate::project::ProjectError;
-use crate::project::copies::{self, CopySource};
+use crate::project::copies::{self, CopySource, SetAside};
 use crate::service::wire::{PeerReply, RequestOutcome, error_outcome, error_reply, store_failed};
 use crate::store::CopyLaunch;
 use crowbar_protocol::lever::{
@@ -459,14 +459,20 @@ impl Service {
     }
 
     fn discard_unpublished_copy(&mut self, copy: &ProjectCopy, log: &mut Log) {
-        let folder = copies::set_aside(copy).unwrap_or_else(|error| {
+        let mut kept = |error: ProjectError| {
             let _ = log.write(
                 Event::Error,
                 &format!("the folder of an unfinished project copy is kept: {}", error.message()),
             );
-            None
-        });
-        match self.record().forget_unpublished_copy(&copy.id) {
+        };
+        let folder = match copies::set_aside(copy) {
+            Ok(aside) => aside.folder().unwrap_or_else(|error| {
+                kept(error);
+                None
+            }),
+            Err(error) => return kept(error),
+        };
+        match self.record().forget_unpublished_copy(&copy.id, &copy.working.identity) {
             Ok(()) => remove_leftovers(folder.into_iter().collect()),
             Err(error) => store_failed(log, error.message()),
         }
@@ -480,14 +486,14 @@ impl Service {
                 record.keep_unstarted_copy(&copy.id)?;
                 return Ok(None);
             }
-            let folder = match copies::set_aside(copy) {
+            let folder = match copies::set_aside(copy).and_then(SetAside::folder) {
                 Ok(folder) => folder,
                 Err(error) => {
                     record.keep_unstarted_copy(&copy.id)?;
                     return Err(error);
                 }
             };
-            record.forget_unpublished_copy(&copy.id)?;
+            record.forget_unpublished_copy(&copy.id, &copy.working.identity)?;
             Ok(folder)
         });
         match removed {
@@ -512,7 +518,9 @@ impl Service {
         match found {
             Ok((mut left, copies)) => {
                 left.retain(|folder| {
-                    let forgotten = self.record().forget_unpublished_copy(folder.id());
+                    let forgotten = folder
+                        .identity()
+                        .and_then(|identity| self.record().forget_unpublished_copy(folder.id(), &identity));
                     if let Err(error) = &forgotten {
                         store_failed(log, error.message());
                     }

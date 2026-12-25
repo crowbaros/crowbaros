@@ -2120,7 +2120,8 @@ today from the deliveries that establish these guarantees.
   it and that the folder is the one it made. If a check fails, the copy stays
   and the hold ends. Before Lever deletes anything in a copy's folder, it
   gives the folder a name that no one takes for a complete copy, and then
-  forgets the record. A copy ID grants no authority.
+  forgets the record. If it can't rename the folder, it deletes nothing and
+  keeps the record, so the copy can still be found. A copy ID grants no authority.
   An independent launch can prepare a copy or claim an available one
   from the selected project. When approval is required, ask before
   preparation and again with the actual folder and harness choices.

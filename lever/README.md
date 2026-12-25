@@ -6330,7 +6330,10 @@ fetch it.
 ```
 
 Review `exclusions` before using the copy. Each reason has a count and
-up to three example paths. An omitted directory counts once. Lever
+up to three example paths. An omitted directory counts once. A path with a
+control character or a hidden direction mark, or longer than 512 bytes, is
+counted but never shown, and a refusal then says `A committed file` or similar
+instead of the name. Lever
 skips Git metadata, submodules, links, special files, other devices,
 common sensitive names such as `.env`, `.ssh` and `*.pem`, and generated
 paths such as `build`, `target` and `node_modules`. What is committed comes
@@ -6393,7 +6396,9 @@ recorded the copy for publication, cancellation returns `refused`.
 Check the list or retry the original request to learn the outcome.
 If publication fails after that, Lever forgets the record and removes the
 folder, and the key can be used again. This also holds when Lever ends
-during the removal: its next start finishes it.
+during the removal: its next start finishes it. If Lever can't rename the
+folder for its removal, it deletes nothing and keeps the record. Repeat the
+request to publish that copy.
 If Lever stopped after recording a copy but before publishing it, the
 list can show the working folder as unavailable. Repeat the request to
 finish publication. Lever checks the original staging folder, source
@@ -6409,9 +6414,10 @@ action can use it, and its setup can't be trusted. If no task takes it,
 Lever removes the copy and its record, published or not: at once when the
 work is cancelled or its caller is lost, otherwise at Lever's next start.
 Lever first checks that no thread or launch uses the copy and that its
-folder is still the one it made. If one of these checks fails, Lever keeps
-the folder and ends the hold, so the copy is then like any other. A copy
-that a task took is never removed this way.
+folder is still the one it made. If one of these checks fails, or Lever
+can't rename the folder for its removal, Lever keeps the folder and ends the
+hold, so the copy is then like any other. A copy that a task took is never
+removed this way.
 
 Lever prepares at most four copies at a time, also of one project. A fifth
 creation returns `working`, and so does a `key` whose copy is still being made or cancelled.

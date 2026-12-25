@@ -707,6 +707,77 @@ fn a_committed_file_too_large_for_a_copy_is_named_and_can_be_left_out() {
 }
 
 #[test]
+fn a_committed_file_of_any_claimed_size_is_refused_with_that_size() {
+    let fixture = Fixture::repository();
+    let source = &fixture.source;
+    put(source, "film", "small");
+    fixture.commit("first");
+    let id = git(source, &["rev-parse", "HEAD:film"]);
+    let path = source.join(".git/objects").join(&id[..2]).join(&id[2..]);
+    allow_running(&path, false);
+    for (size, shown) in [
+        (u64::MAX / 10 + 1, "1759218604441.7"),
+        (i64::MAX as u64, "8796093022208.0"),
+    ] {
+        let object = format!("blob {size}\0small");
+        let length = object.len() as u8;
+        let stored = [0x78, 0x01, 0x01, length, 0, !length, 0xff];
+        fs::write(&path, [&stored, object.as_bytes()].concat()).unwrap();
+        let said = message(fixture.made(&request(), folder(source)));
+        assert!(said.starts_with(&format!("film is {shown} MiB. ")), "{said}");
+        fixture.empty();
+    }
+}
+
+#[test]
+fn a_name_that_could_change_how_a_message_reads_is_never_shown() {
+    let fixture = Fixture::repository();
+    let source = &fixture.source;
+    git(source, &["config", "core.compression", "0"]);
+    for name in [
+        "film\nis fine.",
+        "film\u{1b}[2J",
+        "film\u{202e}gpj",
+        "film\u{2066}gpj",
+        "film\u{200f}gpj",
+    ] {
+        large(source, name, MAX_BLOB as u64 + 1);
+        fixture.commit("film");
+        let said = message(fixture.made(&request(), folder(source)));
+        assert!(said.starts_with("A committed file is 64.1 MiB. "), "{said:?}");
+        fs::remove_file(source.join(name)).unwrap();
+        git(source, &["commit", "-q", "-a", "-m", "without"]);
+
+        put(source, Path::new(name).join("page"), "inner");
+        let inside = CopySource {
+            task: delegate(source).task.map(|task| CopyTask {
+                from: Some(folder(&source.join(name))),
+                ..task
+            }),
+            ..delegate(source)
+        };
+        put(source, Path::new(name).join(SETTINGS[0]), "denies");
+        let said = message(fixture.made(&request(), inside));
+        assert!(
+            said.starts_with("A copy can’t take a settings file, which "),
+            "{said:?}"
+        );
+        let from = folder(&source.join(name));
+        let said = kept_changing(&from, &CopyStart::Current).message().to_owned();
+        assert!(said.starts_with("Files in this folder kept changing "), "{said:?}");
+        fs::remove_dir_all(source.join(name)).unwrap();
+
+        symlink("page", source.join(name)).unwrap();
+        let copy = fixture.made(&request(), folder(source)).unwrap();
+        let link = copy.exclusions.iter().find(|row| row.reason == CopyExclusion::Link);
+        let link = link.unwrap();
+        assert_eq!((link.count, link.examples.len()), (1, 0));
+        fs::remove_file(source.join(name)).unwrap();
+        fs::rename(at(&copy), fixture.root.join(&copy.id)).unwrap();
+    }
+}
+
+#[test]
 fn a_git_object_whose_file_is_far_larger_than_what_it_holds_is_refused_before_it_is_read() {
     let fixture = Fixture::repository();
     let source = &fixture.source;

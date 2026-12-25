@@ -71,7 +71,7 @@ impl Fixture {
             },
         );
         if let (Err(_), Some(copy)) = (&result, recorded)
-            && let Ok(Some(folder)) = set_aside(&copy)
+            && let Ok(SetAside::Moved(folder)) = set_aside(&copy)
         {
             folder.remove().unwrap();
         }
