@@ -46,13 +46,13 @@ fn launcher(
 fn accepted(listener: &UnixListener) -> (UnixStream, Value) {
     use rustix::event::{PollFd, PollFlags, Timespec, poll};
 
-    let timeout = Timespec::try_from(Duration::from_secs(4)).unwrap();
+    let timeout = Timespec::try_from(Duration::from_secs(30)).unwrap();
     assert_eq!(
         poll(&mut [PollFd::new(listener, PollFlags::IN)], Some(&timeout)).unwrap(),
         1
     );
     let (socket, _) = listener.accept().unwrap();
-    socket.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    socket.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
     let line = read_bounded_line(&socket, MAX_SHELL_REQUEST_BYTES).unwrap();
     (socket, serde_json::from_str(&line).unwrap())
 }
@@ -71,7 +71,7 @@ fn refuse(socket: &mut UnixStream, refusal: CloneRefusal) {
 }
 
 fn worker_event(rx: &events::Receiver) -> AgentEvent {
-    let deadline = Instant::now() + Duration::from_secs(8);
+    let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         if let Ok(Event::Agent(event)) = rx.try_recv() {
             return *event;

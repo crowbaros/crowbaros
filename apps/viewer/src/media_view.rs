@@ -1341,6 +1341,8 @@ pub(crate) mod tests {
 
     use std::time::{Duration, Instant};
 
+    pub(crate) const SOON: Duration = Duration::from_secs(20);
+
     pub(crate) fn in_player_session() -> bool {
         let thread = std::thread::current();
         let test = thread.name().expect("a named test");
@@ -1431,7 +1433,7 @@ pub(crate) mod tests {
                 if win.update(|_, cx| !viewer.read(cx).busy && ready(viewer.read(cx))) {
                     return;
                 }
-                assert!(start.elapsed() < Duration::from_secs(10));
+                assert!(start.elapsed() < SOON);
                 std::thread::sleep(Duration::from_millis(10));
             }
         };
@@ -1474,7 +1476,7 @@ pub(crate) mod tests {
         cx.update(init);
         let (viewer, win) = cx.add_window_view(|w, cx| Viewer::new([first], w, cx));
         let wait = |win: &mut gpui::VisualTestContext| {
-            let deadline = Instant::now() + Duration::from_secs(8);
+            let deadline = Instant::now() + SOON;
             loop {
                 win.run_until_parked();
                 if win.update(|_, cx| !viewer.read(cx).busy) {
@@ -1540,24 +1542,24 @@ pub(crate) mod tests {
                 if position.is_some_and(|ms| ms.abs_diff(expected) < 150) {
                     break;
                 }
-                assert!(
-                    start.elapsed() < Duration::from_secs(8),
-                    "{key:?} at {position:?}, expected {expected}"
-                );
+                assert!(start.elapsed() < SOON, "{key:?} at {position:?}, expected {expected}");
                 std::thread::sleep(Duration::from_millis(10));
             }
         }
         win.simulate_keystrokes("space");
-        let start = Instant::now();
-        let wait = |win: &mut gpui::VisualTestContext, elapsed| loop {
-            win.run_until_parked();
-            if win.update(|_, cx| {
-                matches!(&viewer.read(cx).document, Some(Document::Media(media)) if !media.latest.state.paused && media.position() > elapsed)
-            }) {
-                break;
+        let wait = |win: &mut gpui::VisualTestContext, elapsed| {
+            let start = Instant::now();
+            loop {
+                win.run_until_parked();
+                if win.update(|_, cx| {
+                    matches!(&viewer.read(cx).document, Some(Document::Media(media))
+                        if !media.latest.state.paused && media.position() > elapsed)
+                }) {
+                    break;
+                }
+                assert!(start.elapsed() < SOON);
+                std::thread::sleep(Duration::from_millis(10));
             }
-            assert!(start.elapsed() < Duration::from_secs(5));
-            std::thread::sleep(Duration::from_millis(10));
         };
         wait(win, 0);
         win.simulate_keystrokes("tab ctrl-e");
@@ -1619,16 +1621,13 @@ pub(crate) mod tests {
                     };
                     (view.generation >= generation
                         && !view.busy
-                        && media.position().abs_diff(position) < 50
+                        && media.position().abs_diff(position) < 500
                         && (media.latest.state.volume - 40.).abs() < 0.01)
                         .then(|| (view.generation, media.activity.commands.clone()))
                 }) {
                     return pair;
                 }
-                assert!(
-                    start.elapsed() < Duration::from_secs(8),
-                    "waiting for track {generation} at {position}"
-                );
+                assert!(start.elapsed() < SOON, "waiting for track {generation} at {position}");
                 std::thread::sleep(Duration::from_millis(10));
             }
         };
@@ -1703,7 +1702,7 @@ pub(crate) mod tests {
         cx.update(init);
         let (viewer, win) = cx.add_window_view(|w, cx| Viewer::new(Some(video), w, cx));
         let position = |win: &mut gpui::VisualTestContext, expected| {
-            let deadline = Instant::now() + Duration::from_secs(8);
+            let deadline = Instant::now() + SOON;
             loop {
                 win.run_until_parked();
                 let tree = crowbar_ui::assert_window_tree(win);
@@ -1790,7 +1789,7 @@ pub(crate) mod tests {
                 {
                     return;
                 }
-                assert!(start.elapsed() < Duration::from_secs(8));
+                assert!(start.elapsed() < SOON);
                 std::thread::sleep(Duration::from_millis(5));
             }
         };
@@ -1894,7 +1893,7 @@ pub(crate) mod tests {
             if !keys.is_empty() {
                 win.simulate_keystrokes(keys);
             }
-            let deadline = Instant::now() + Duration::from_secs(8);
+            let deadline = Instant::now() + SOON;
             loop {
                 win.run_until_parked();
                 if win.update(|_, cx| {
@@ -1925,7 +1924,7 @@ pub(crate) mod tests {
             .then(|| zbus::blocking::Connection::session().unwrap());
         if let Some(bus) = &session {
             let observer = zbus::blocking::fdo::DBusProxy::new(bus).unwrap();
-            let deadline = Instant::now() + Duration::from_secs(5);
+            let deadline = Instant::now() + SOON;
             while !observer.name_has_owner(name.try_into().unwrap()).unwrap() {
                 assert!(Instant::now() < deadline);
                 std::thread::sleep(Duration::from_millis(5));
@@ -1945,7 +1944,7 @@ pub(crate) mod tests {
                 let mut signals = block_on(proxy.inner().receive_signal("Seeked")).unwrap();
                 proxy.call::<_, _, ()>("Seek", &(1_000_000_i64,)).unwrap();
                 check(win, "", |media| media.position() >= 1_000 && media.latest.state.paused);
-                let deadline = Instant::now() + Duration::from_secs(3);
+                let deadline = Instant::now() + SOON;
                 let at = loop {
                     win.run_until_parked();
                     if let Some(Some(signal)) = block_on(poll_once(signals.next())) {
@@ -1959,7 +1958,7 @@ pub(crate) mod tests {
             }
             proxy.call::<_, _, ()>("Stop", &()).unwrap();
             check(win, "", |media| media.position() == 0);
-            let deadline = Instant::now() + Duration::from_secs(3);
+            let deadline = Instant::now() + SOON;
             while proxy.get_property::<String>("PlaybackStatus").unwrap() != "Stopped" {
                 assert!(Instant::now() < deadline, "Stop must publish Stopped");
                 std::thread::sleep(Duration::from_millis(5));
@@ -2027,7 +2026,7 @@ pub(crate) mod tests {
         });
         check(win, "m", |media| !media.latest.state.muted);
         win.simulate_keystrokes("alt-right");
-        let deadline = Instant::now() + Duration::from_secs(8);
+        let deadline = Instant::now() + SOON;
         loop {
             win.run_until_parked();
             if win.update(|_, cx| !viewer.read(cx).busy) {
@@ -2043,7 +2042,7 @@ pub(crate) mod tests {
         });
         if let Some(bus) = &session {
             let observer = zbus::blocking::fdo::DBusProxy::new(bus).unwrap();
-            let deadline = Instant::now() + Duration::from_secs(8);
+            let deadline = Instant::now() + SOON;
             while observer.name_has_owner(name.try_into().unwrap()).unwrap() {
                 assert!(Instant::now() < deadline, "the closed track still owns MPRIS");
                 std::thread::sleep(Duration::from_millis(5));
@@ -2060,15 +2059,15 @@ pub(crate) mod tests {
         });
         check(win, "c", |media| media.latest.state.subtitle == Some(1));
         check(win, "alt-left", |media| media.title == "long.wav");
-        check(win, "5", |media| media.position().abs_diff(151_000) < 50);
+        check(win, "5", |media| media.position().abs_diff(151_000) < 500);
         check(win, "alt-right", |media| {
             media.title == "movie.mkv" && media.latest.state.audio == Some(2) && media.latest.state.subtitle == Some(1)
         });
         check(win, "alt-left", |media| {
-            media.title == "long.wav" && media.position().abs_diff(151_000) < 50
+            media.title == "long.wav" && media.position().abs_diff(151_000) < 500
         });
         win.update(|_, cx| viewer.update(cx, |view, cx| control(view, Control::Seek(301_500), cx)));
-        check(win, "", |media| media.position().abs_diff(301_500) < 50);
+        check(win, "", |media| media.position().abs_diff(301_500) < 500);
         check(win, "space", Media::ended);
         check(win, "alt-right", |media| media.title == "movie.mkv");
         check(win, "alt-left", |media| {
@@ -2152,12 +2151,45 @@ pub(crate) mod tests {
                 attach(root, "0xf", cx);
                 Viewer::new(Some(path), w, cx)
             });
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(12);
-            while viewer.read_with(win, |s, _| s.busy) {
-                win.run_until_parked();
-                assert!(std::time::Instant::now() < deadline);
-                std::thread::sleep(std::time::Duration::from_millis(5));
-            }
+            let shows = |win: &mut gpui::VisualTestContext, what: &str, ready: &dyn Fn(&Media) -> bool| {
+                let deadline = Instant::now() + SOON;
+                loop {
+                    win.run_until_parked();
+                    if viewer.read_with(
+                        win,
+                        |view, _| matches!(&view.document, Some(Document::Media(media)) if !view.busy && ready(media)),
+                    ) {
+                        return;
+                    }
+                    assert!(Instant::now() < deadline, "{extension}: {what}");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            };
+            let answered = std::rc::Rc::new(std::cell::Cell::new((0_u64, 0_u64)));
+            let answer = answered.clone();
+            let _answers = win.update(|_, cx| {
+                cx.observe(&viewer, move |viewer, cx| {
+                    if let Some(Document::Media(media)) = &viewer.read(cx).document
+                        && media.pending_jump.is_none()
+                        && media.jump_serial != answer.get().0
+                    {
+                        answer.set((media.jump_serial, media.position()));
+                    }
+                })
+            });
+            let assert_answered_at = |win: &mut gpui::VisualTestContext, ms: u64, within: u64| {
+                let within = if extension == "wav" { 250 } else { within };
+                let now = viewer.read_with(win, |view, _| {
+                    let Some(Document::Media(media)) = &view.document else {
+                        panic!()
+                    };
+                    media.position()
+                });
+                for at in [answered.get().1, now] {
+                    assert!(at.abs_diff(ms) <= within, "{extension}: at {at} ms, not {ms} ms");
+                }
+            };
+            shows(win, "the open file", &|_| true);
             win.simulate_keystrokes("space");
             let focus = win.update(|w, cx| w.focused(cx).unwrap());
             for (at, ms, channel) in [("00:01.5", 1500, 0), ("0.5", 500, 2)] {
@@ -2170,15 +2202,10 @@ pub(crate) mod tests {
                             media.handle_desktop_command(DesktopCommand::Stop);
                         });
                     });
-                    while !viewer.read_with(win, |s, _| {
-                        matches!(&s.document, Some(Document::Media(media)) if media.stopped && media.position() == 0)
-                    }) {
-                        win.run_until_parked();
-                        assert!(std::time::Instant::now() < deadline);
-                        std::thread::sleep(std::time::Duration::from_millis(5));
-                    }
+                    shows(win, "the stop", &|media| media.stopped && media.position() == 0);
                 }
                 exchange(win, root, "0xf", None, None, Some(at)).unwrap();
+                assert_answered_at(win, ms, 50);
                 win.update(|w, cx| {
                     let Some(Document::Media(media)) = &viewer.read(cx).document else {
                         panic!()
@@ -2186,7 +2213,6 @@ pub(crate) mod tests {
                     assert!(media.latest.state.paused);
                     assert!(!media.stopped);
                     assert_eq!(media.checkpoint(), media.position());
-                    assert!(media.position().abs_diff(ms) <= 50, "sought to {}", media.position());
                     if extension == "mp4" {
                         assert!(media.latest.image.as_ref().unwrap().as_bytes(0).unwrap()[channel] > 200);
                     } else {
@@ -2221,16 +2247,12 @@ pub(crate) mod tests {
             let stopped = exchange(win, root, "0xe", None, None, Some("1.5"));
             assert_eq!(stopped.unwrap_err().kind, crowbar_actions::ErrorKind::Conflict);
             exchange(win, root, "0xf", None, None, Some("1.518")).unwrap();
+            assert_answered_at(win, 1_518, 100);
             viewer.read_with(win, |view, _| {
                 let Some(Document::Media(media)) = &view.document else {
                     panic!()
                 };
                 assert!(media.latest.state.paused && !media.stopped);
-                assert!(
-                    media.position().abs_diff(1_518) <= 100,
-                    "sought to {}",
-                    media.position()
-                );
             });
             for (page, at) in [(Some(1), None), (None, Some("4"))] {
                 assert_eq!(

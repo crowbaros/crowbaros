@@ -245,7 +245,7 @@ fn a_result_read_after_the_comparison_is_not_reported_again() {
     let mut working = Working::new("full-access");
     let (parent, child) = (working.parent.clone(), working.child.clone());
     working.end(&child, 1);
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + LIMIT;
     loop {
         let result = working.result();
         if result["files"]["comparison"] == "complete" {

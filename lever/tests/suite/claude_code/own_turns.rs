@@ -323,8 +323,12 @@ fn claude_stop_while_a_message_waits_on_a_mode_ends_the_turn_it_began_itself() {
         stop(&mut person, &thread);
         let events = turn_events(&mut person, &thread, mine);
         assert_eq!(events.last().unwrap()["event"], "stopped", "{events:?}");
-        std::thread::sleep(Duration::from_millis(1500));
-        assert_eq!(harness_runs(&mut person), !ignores);
+        if ignores {
+            common::wait_until("the harness to be stopped", || !harness_runs(&mut person));
+        } else {
+            std::thread::sleep(Duration::from_millis(1500));
+            assert!(harness_runs(&mut person));
+        }
         let record = resume(&mut person, &thread);
         assert_eq!(record["turns"].as_array().unwrap().len(), 3, "{record}");
     }

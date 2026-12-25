@@ -141,11 +141,13 @@ fn test_codex(script: &str, capture: Option<&std::path::Path>) -> Codex {
 }
 
 fn finish_departing(mut departing: Vec<Departing>) {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(20);
     while !departing.is_empty() {
         assert!(Instant::now() < deadline, "departing process never ended");
-        let now = Instant::now();
-        departing.retain_mut(|d| d.advance(now).is_none());
+        departing.retain_mut(|d| {
+            let before = d.deadline().checked_sub(Duration::from_millis(1)).unwrap();
+            d.advance(before).is_none()
+        });
         if !departing.is_empty() {
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -1342,7 +1344,7 @@ fn resolve_fork_discard_preserves_original_discard_deadline() {
         recovered: false,
     });
     codex.request_fork_discard("fork-deadline-1".into(), "failed".into(), AfterDiscard::Fail);
-    let expected_1 = Instant::now() + Duration::from_millis(400);
+    let expected_1 = Instant::now() + Duration::from_secs(60);
     codex.protocol.discarding_fork.as_mut().unwrap().deadline = expected_1;
     codex.resolve_fork_discard("fork-deadline-1", true);
     let discard_1 = codex.protocol.discarding_fork.as_ref().unwrap();
@@ -1370,7 +1372,7 @@ fn resolve_fork_discard_preserves_original_discard_deadline() {
     });
     let open_id = codex.call("thread/fork", json!({}), Pending::Open);
     codex.await_fork_reply_for_discard(open_id, "access violated".into());
-    let expected_2 = Instant::now() + Duration::from_millis(350);
+    let expected_2 = Instant::now() + Duration::from_secs(50);
     codex.protocol.discarding_fork.as_mut().unwrap().deadline = expected_2;
     codex.receive(Frame {
         id: Some(json!(open_id)),
@@ -1882,7 +1884,7 @@ fn prepare_stop_preserves_unflushed_mixed_epipe_and_wouldblock_fork_archives() {
     codex.prepare_stop();
     assert!(codex.protocol.fork_archive_unflushed);
     assert_eq!(codex.pending_fork_discards_on_stop(), vec!["fork-epipe".to_string()]);
-    finish_departing(Box::new(codex).stop());
+    Box::new(codex).kill_tree(&[]);
 
     let wb_release = dir.join("wb-release");
     let wb_out = dir.join("wb.jsonl");

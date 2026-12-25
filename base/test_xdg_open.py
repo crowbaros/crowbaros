@@ -45,7 +45,7 @@ touch "$HOME/done"
         (self.root / 'mimeapps.list').write_text(
             f'[Default Applications]\n{handler}=browser.desktop\n')
         try:
-            result = subprocess.run([WRAPPER, url], env=self.env, capture_output=True, timeout=3)
+            result = subprocess.run([WRAPPER, url], env=self.env, capture_output=True, timeout=30)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual((result.stdout, result.stderr), (b'', b''))
             self.wait_for('ready')
@@ -56,7 +56,7 @@ touch "$HOME/done"
         self.wait_for('done')
 
     def wait_for(self, name):
-        for _ in range(150):
+        for _ in range(1000):
             if (self.root / name).exists():
                 return
             time.sleep(0.02)
@@ -64,7 +64,7 @@ touch "$HOME/done"
 
     def test_missing_browser_reports_failure_without_printing_the_link(self):
         url = 'https://example.org/login?code=private'
-        result = subprocess.run([WRAPPER, url], env=self.env, capture_output=True, timeout=3)
+        result = subprocess.run([WRAPPER, url], env=self.env, capture_output=True, timeout=30)
         self.assertEqual(result.returncode, 4)
         self.assertIn(b'browser', result.stderr)
         self.assertNotIn(url.encode(), result.stderr + result.stdout)
@@ -79,7 +79,7 @@ touch "$HOME/done"
                               (headless, [url])]:
             with self.subTest(args=args):
                 expected, actual = [
-                    subprocess.run([program, *args], env=session, capture_output=True, timeout=3)
+                    subprocess.run([program, *args], env=session, capture_output=True, timeout=30)
                     for program in (UPSTREAM, WRAPPER)
                 ]
                 self.assertEqual(actual.returncode, expected.returncode)

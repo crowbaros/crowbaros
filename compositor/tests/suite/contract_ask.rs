@@ -7,7 +7,7 @@ use super::ask::{
     wait_for_ask, wait_for_ask_ready, wait_for_no_ask,
 };
 use crate::common::{
-    Compositor, agent_ops::LeverOpsHarness, contract::Contract, control::Control, json::Json, own_uid,
+    Compositor, WAIT, agent_ops::LeverOpsHarness, contract::Contract, control::Control, json::Json, own_uid,
 };
 
 const KEY_ESC: u32 = 1;
@@ -115,7 +115,7 @@ fn fulcrum_takes_and_answers_every_message_of_the_root_helpers_ask_channel() {
     wait_for_no_ask(&compositor);
 
     helper.send(&threads);
-    let waiting = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    let waiting = std::time::Instant::now() + WAIT;
     while compositor.with(|state| state.ask_waiting_threads_for_tests()) != [thread.clone()] {
         assert!(std::time::Instant::now() < waiting, "the thread's ask does not wait");
         std::thread::sleep(std::time::Duration::from_millis(10));

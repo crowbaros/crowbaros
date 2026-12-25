@@ -163,7 +163,7 @@ impl State {
         let (px, py) = (self.pointer_at().0.floor() as i32, self.pointer_at().1.floor() as i32);
         if pressed {
             if let Some(track) = self.asks.active().and_then(|a| a.scrollbar_rect_desktop)
-                && rect_contains(track, px, py)
+                && track.contains(px, py)
             {
                 if let Some(active) = self.asks.active_mut() {
                     active.dragging_scrollbar = true;
@@ -253,11 +253,11 @@ impl State {
 
     fn ask_button_at(&self, x: i32, y: i32) -> Option<AskButton> {
         let active = self.asks.active()?;
-        if rect_contains(active.yes_rect_desktop, x, y) {
+        if active.yes_rect_desktop.contains(x, y) {
             Some(AskButton::Yes)
-        } else if rect_contains(active.no_rect_desktop, x, y) {
+        } else if active.no_rect_desktop.contains(x, y) {
             Some(AskButton::No)
-        } else if active.allow_rect_desktop.is_some_and(|rect| rect_contains(rect, x, y)) {
+        } else if active.allow_rect_desktop.is_some_and(|rect| rect.contains(x, y)) {
             Some(AskButton::Allow)
         } else {
             None

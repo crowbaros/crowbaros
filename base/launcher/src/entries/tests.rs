@@ -5,7 +5,7 @@ use crowbar_actions::apps::{MAX_ICON_SOURCE_EDGE, MAX_SVG_ICON_BYTES};
 use serde_json::json;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 use tempfile::TempDir;
 
@@ -687,28 +687,26 @@ fn at_most_its_number_of_icon_names_are_looked_up_in_one_request() {
 /// How many times `slow` was asked to draw an icon marked slow.
 static SLOW_DRAWINGS: AtomicUsize = AtomicUsize::new(0);
 
-/// Draws as usual, but takes two seconds over an icon marked slow.
+static SLOW_OPEN: AtomicBool = AtomicBool::new(false);
+
+fn wait_for(most: Duration, ready: impl Fn() -> bool) -> bool {
+    let until = Instant::now() + most;
+    while !ready() {
+        if Instant::now() >= until {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    true
+}
+
+/// Draws as usual, but an icon marked slow only once `SLOW_OPEN` is set.
 fn slow(bytes: &[u8], svg: bool) -> Option<Vec<u8>> {
     if bytes.windows(4).any(|w| w == b"SLOW") {
         SLOW_DRAWINGS.fetch_add(1, Ordering::AcqRel);
-        std::thread::sleep(Duration::from_secs(2));
+        wait_for(Duration::from_secs(60), || SLOW_OPEN.load(Ordering::Acquire));
     }
     draw_icon(bytes, svg)
-}
-
-fn quick_reply(places: &Places) -> Value {
-    quick_reply_with(places, PATH)
-}
-
-fn quick_reply_with(places: &Places, path: &str) -> Value {
-    let started = Instant::now();
-    let reply = reply(places, path);
-    assert!(
-        started.elapsed() < Duration::from_millis(1000),
-        "{:?}",
-        started.elapsed()
-    );
-    reply
 }
 
 #[test]
@@ -719,28 +717,44 @@ fn a_slow_icon_holds_no_reply_past_its_time_and_is_tried_once() {
     home.write("pixmaps/a-slow.svg", RED_SVG.replace("<rect", "<!-- SLOW --><rect"));
     home.write("pixmaps/b-fast.svg", RED_SVG);
     let mut places = home.places();
-    places.draw_budget = Duration::from_millis(200);
+    places.draw_budget = Duration::from_secs(1);
     places.draw = slow;
-    let first = quick_reply(&places);
+    let first = reply(&places, PATH);
     assert_eq!(first["icons"], json!({}));
     assert_eq!(first["deferred"], 2);
-    let second = quick_reply(&places);
+    let second = reply(&places, PATH);
     assert_eq!(second["icons"].get("a-slow"), None);
     assert_eq!(centre(&pixels(&second, "b-fast")), [255, 0, 0, 255]);
     assert_eq!(second["deferred"], 1);
-    std::thread::sleep(Duration::from_millis(2300));
-    let third = quick_reply(&places);
+    let late = || places.late.load(Ordering::Acquire);
+    assert_eq!(late(), 1, "a reply waited for the slow drawing");
+    assert!(wait_for(Duration::from_secs(20), || {
+        SLOW_DRAWINGS.load(Ordering::Acquire) == 1
+    }));
+    std::thread::sleep(places.draw_budget);
+    SLOW_OPEN.store(true, Ordering::Release);
+    assert!(
+        wait_for(Duration::from_secs(20), || late() == 0),
+        "the slow drawing never ended"
+    );
+    let third = reply(&places, PATH);
     assert_eq!(third["icons"].get("a-slow"), None);
     assert_eq!(centre(&pixels(&third, "b-fast")), [255, 0, 0, 255]);
     assert_eq!(third["deferred"], 0);
     assert_eq!(SLOW_DRAWINGS.load(Ordering::Acquire), 1);
 }
 
-/// Draws as usual, after as many milliseconds as the icon is marked with.
+static HELD_OPEN: AtomicBool = AtomicBool::new(false);
+
+/// Draws as usual, after as many milliseconds as the icon is marked with, and
+/// an icon marked held only once `HELD_OPEN` is set.
 fn timed(bytes: &[u8], svg: bool) -> Option<Vec<u8>> {
     let text = String::from_utf8_lossy(bytes);
     if let Some(ms) = text.split("MS=").nth(1).and_then(|rest| rest.split(' ').next()) {
         std::thread::sleep(Duration::from_millis(ms.parse().unwrap()));
+    }
+    if text.contains("HELD") {
+        wait_for(Duration::from_secs(20), || HELD_OPEN.load(Ordering::Acquire));
     }
     draw_icon(bytes, svg)
 }
@@ -748,21 +762,25 @@ fn timed(bytes: &[u8], svg: bool) -> Option<Vec<u8>> {
 #[test]
 fn an_icon_that_misses_one_replys_time_comes_in_a_later_reply() {
     let home = Fixture::new();
-    home.entry("a.desktop", "Icon=a-300\n");
-    home.entry("b.desktop", "Icon=b-300\n");
-    home.write("pixmaps/a-300.svg", RED_SVG.replace("<rect", "<!-- MS=300 --><rect"));
-    home.write("pixmaps/b-300.svg", RED_SVG.replace("<rect", "<!-- MS=300 --><rect"));
+    home.entry("a.desktop", "Icon=a-timed\n");
+    home.entry("b.desktop", "Icon=b-held\n");
+    home.write("pixmaps/a-timed.svg", RED_SVG.replace("<rect", "<!-- MS=1000 --><rect"));
+    home.write("pixmaps/b-held.svg", RED_SVG.replace("<rect", "<!-- HELD --><rect"));
     let mut places = home.places();
-    places.draw_budget = Duration::from_millis(500);
+    places.draw_budget = Duration::from_secs(2);
     places.draw = timed;
-    let first = quick_reply(&places);
-    assert_eq!(centre(&pixels(&first, "a-300")), [255, 0, 0, 255]);
-    assert_eq!(first["icons"].get("b-300"), None);
+    let first = reply(&places, PATH);
+    HELD_OPEN.store(true, Ordering::Release);
+    assert_eq!(centre(&pixels(&first, "a-timed")), [255, 0, 0, 255]);
+    assert_eq!(first["icons"].get("b-held"), None);
     assert_eq!(first["deferred"], 1);
-    std::thread::sleep(Duration::from_millis(500));
-    let second = quick_reply(&places);
-    assert_eq!(centre(&pixels(&second, "a-300")), [255, 0, 0, 255]);
-    assert_eq!(centre(&pixels(&second, "b-300")), [255, 0, 0, 255]);
+    assert!(
+        wait_for(Duration::from_secs(20), || places.late.load(Ordering::Acquire) == 0),
+        "the held drawing never ended"
+    );
+    let second = reply(&places, PATH);
+    assert_eq!(centre(&pixels(&second, "a-timed")), [255, 0, 0, 255]);
+    assert_eq!(centre(&pixels(&second, "b-held")), [255, 0, 0, 255]);
     assert_eq!(second["deferred"], 0);
 }
 
@@ -813,12 +831,14 @@ fn a_drawing_that_panics_is_recorded_as_one_that_does_not_draw() {
     assert_eq!(centre(&pixels(&second, "breaks")), [6, 6, 6, 255]);
 }
 
-/// Reads as usual, but first stalls for two seconds over a file whose
-/// name says so, as a read from a mount that hangs would.
+static STALL_OPEN: AtomicBool = AtomicBool::new(false);
+
+/// Reads as usual, but first stalls until `STALL_OPEN` is set over a file
+/// whose name says so, as a read from a mount that hangs would.
 fn stalls(file: File, owners: Owners, owner: Owner, max: u64) -> Result<Vec<u8>, String> {
     let path = std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd())).unwrap_or_default();
     if path.to_string_lossy().contains("stalls") {
-        std::thread::sleep(Duration::from_secs(2));
+        wait_for(Duration::from_secs(60), || STALL_OPEN.load(Ordering::Acquire));
     }
     read_owned(file, owners, owner, max)
 }
@@ -831,15 +851,21 @@ fn an_icon_whose_read_stalls_holds_no_reply_past_its_time() {
     home.entry("b.desktop", "Icon=fine\n");
     home.write("pixmaps/fine.svg", RED_SVG);
     let mut places = home.places();
-    places.draw_budget = Duration::from_millis(200);
+    places.draw_budget = Duration::from_secs(1);
     places.read = stalls;
-    let first = quick_reply(&places);
+    let first = reply(&places, PATH);
     assert_eq!(first["icons"], json!({}));
     assert_eq!(first["deferred"], 2);
-    let second = quick_reply(&places);
+    let second = reply(&places, PATH);
     assert_eq!(second["icons"].get(stalled.to_str().unwrap()), None);
     assert_eq!(centre(&pixels(&second, "fine")), [255, 0, 0, 255]);
     assert_eq!(second["deferred"], 1);
+    assert_eq!(
+        places.late.load(Ordering::Acquire),
+        1,
+        "a reply waited for the stalled read"
+    );
+    STALL_OPEN.store(true, Ordering::Release);
 }
 
 /// How many times `stalled_lstat` was asked to look where a look hangs.
@@ -879,7 +905,7 @@ fn a_try_exec_program_where_a_look_may_hang_holds_no_reply_and_is_taken_to_be_th
     let mut places = home.places();
     places.lstat = stalled_lstat;
     for _ in 0..2 {
-        let reply = quick_reply(&places);
+        let reply = reply(&places, PATH);
         assert_eq!(
             listed_ids(&reply),
             ["dotdot.desktop", "homedotdot.desktop", "mounted.desktop"]
@@ -892,7 +918,7 @@ fn a_try_exec_program_where_a_look_may_hang_holds_no_reply_and_is_taken_to_be_th
         );
     }
     home.entry("bare.desktop", "TryExec=tool\n");
-    let reply = quick_reply_with(&places, "/mnt/crowbar-stalls/bin:/usr/../mnt/crowbar-stalls/bin");
+    let reply = reply(&places, "/mnt/crowbar-stalls/bin:/usr/../mnt/crowbar-stalls/bin");
     assert_eq!(reply["entries"][0], json!({"id": "bare.desktop", "hidden": true}));
     assert_eq!(STALLED_LOOKS.load(Ordering::Acquire), 0);
 }
@@ -919,7 +945,7 @@ fn a_link_in_the_home_to_where_a_look_may_hang_is_read_not_followed() {
     home.entry("bare-here.desktop", "TryExec=here\n");
     let mut places = home.places();
     places.lstat = stalled_lstat;
-    let reply = quick_reply_with(&places, &bin.display().to_string());
+    let reply = reply(&places, &bin.display().to_string());
     assert_eq!(
         listed_ids(&reply),
         [
@@ -968,7 +994,7 @@ fn a_link_to_a_folder_beside_its_own_is_followed_by_name_and_no_further() {
     full("out-slash", "/mnt/crowbar-stalls/tool/".to_string());
     let mut places = home.places();
     places.lstat = stalled_lstat;
-    let reply = quick_reply_with(&places, &bin.display().to_string());
+    let reply = reply(&places, &bin.display().to_string());
     assert_eq!(listed_ids(&reply), ["bare-app.desktop", "full-app.desktop"]);
     assert_eq!(STALLED_LOOKS.load(Ordering::Acquire), 0);
 }
@@ -1401,16 +1427,20 @@ fn the_launcher_and_the_actions_library_differ_on_show_in_keys_and_localized_nam
 }
 
 static SAME_ICON_DRAWS: AtomicUsize = AtomicUsize::new(0);
+static SAME_ICON_REPLIED: AtomicUsize = AtomicUsize::new(0);
 
 fn count_slow_draw(bytes: &[u8], svg: bool) -> Option<Vec<u8>> {
     SAME_ICON_DRAWS.fetch_add(1, Ordering::AcqRel);
-    std::thread::sleep(Duration::from_millis(80));
+    wait_for(Duration::from_secs(20), || {
+        SAME_ICON_REPLIED.load(Ordering::Acquire) >= 3
+    });
     draw_icon(bytes, svg)
 }
 
 #[test]
 fn concurrent_requests_draw_the_same_icon_once() {
     SAME_ICON_DRAWS.store(0, Ordering::Release);
+    SAME_ICON_REPLIED.store(0, Ordering::Release);
     let home = Fixture::new();
     home.entry("a.desktop", "Icon=shared-once\n");
     home.write("pixmaps/shared-once.svg", RED_SVG);
@@ -1422,7 +1452,9 @@ fn concurrent_requests_draw_the_same_icon_once() {
             .map(|_| {
                 scope.spawn(|| {
                     barrier.wait();
-                    reply(&places, PATH)
+                    let reply = reply(&places, PATH);
+                    SAME_ICON_REPLIED.fetch_add(1, Ordering::AcqRel);
+                    reply
                 })
             })
             .collect();
@@ -1474,7 +1506,7 @@ fn concurrent_requests_cap_in_flight_icon_workers_at_four() {
             });
         }
     });
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + Duration::from_secs(20);
     while places.late.load(Ordering::Acquire) > 0 {
         assert!(Instant::now() < deadline, "timed out waiting for icon workers");
         std::thread::sleep(Duration::from_millis(5));

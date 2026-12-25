@@ -351,6 +351,7 @@ pub struct FulcrumWaylandManager {
     last_connect_attempt: Option<Instant>,
     reconnect_generation: u64,
     last_told: Option<Vec<DesktopWindow>>,
+    pub(crate) revoke_reconnect: Duration,
 }
 
 #[derive(Clone, Debug)]
@@ -392,6 +393,7 @@ impl FulcrumWaylandManager {
             last_connect_attempt: None,
             reconnect_generation: 0,
             last_told: None,
+            revoke_reconnect: Duration::from_millis(250),
         }
     }
 
@@ -959,7 +961,7 @@ impl FulcrumWaylandManager {
         };
         if !ok {
             self.drop_connection();
-            self.try_connect(Duration::from_millis(250));
+            self.try_connect(self.revoke_reconnect);
         }
         ok
     }

@@ -1452,6 +1452,12 @@ fn a_copy_can_be_cancelled_as_soon_as_its_request_is_out() {
         assert_eq!(ended["code"], "cancelled", "{ended}");
         assert!(listed(&mut drawer, &project).is_empty());
     }
+    for part in 1..20 {
+        fs::remove_dir_all(book.join(format!("part-{part}"))).unwrap();
+    }
+    for page in 1..100 {
+        fs::remove_file(book.join(format!("part-0/page-{}", page * 20))).unwrap();
+    }
     create(&mut drawer, &start);
 }
 

@@ -344,8 +344,10 @@ fn reply_for_caller(peer_id: u64, is_mcp: bool, outcome: Result<ImageCompletion,
 
 impl Service {
     #[cfg(any(test, feature = "test-support"))]
-    pub fn set_image_gen_timeout_for_test(&mut self, timeout: Duration) {
-        self.titles.image_gen.timeout = timeout;
+    pub fn expire_image_generation_for_test(&mut self) {
+        for run in self.titles.image_gen.runs.values_mut() {
+            run.deadline = Instant::now();
+        }
     }
 
     fn thread_image_backend(&self, thread_id: &str) -> (String, Option<&'static str>) {
@@ -1288,7 +1290,7 @@ mod tests {
                 })
                 .unwrap();
             });
-            let deadline = Instant::now() + Duration::from_secs(3);
+            let deadline = Instant::now() + Duration::from_secs(20);
             while !worker.is_finished() {
                 assert!(Instant::now() < deadline);
                 std::thread::yield_now();

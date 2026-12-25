@@ -2204,13 +2204,13 @@ fn main() -> ExitCode {
                 let uuid = msg.get("uuid").and_then(Value::as_str).unwrap_or("").to_string();
                 let (lock, cv) = &*shared;
                 let mut guard = lock.lock().unwrap();
+                let received = limited.then(|| {
+                    json!({"event":"review","text":prompt,"guide":guide,"pid":std::process::id(),"session_id":session_id})
+                });
                 if limited {
-                    append_log(
-                        guard.log_path.as_deref(),
-                        &json!({"event":"review","text":prompt,"guide":guide,"pid":std::process::id(),"session_id":session_id}),
-                    );
                     emit(&out, &init);
                     if prompt == "/cost" {
+                        append_log(guard.log_path.as_deref(), &received.unwrap_or_default());
                         let local = json!({"type":"assistant","message":{"model":"<synthetic>","content":[{"type":"text","text":"/cost isn't available in this environment."}]}});
                         emit(&out, guard.script.limited_check_message.as_ref().unwrap_or(&local));
                         emit(
@@ -2221,6 +2221,9 @@ fn main() -> ExitCode {
                     }
                 }
                 if guard.turn_running {
+                    if let Some(received) = &received {
+                        append_log(guard.log_path.as_deref(), received);
+                    }
                     append_log(
                         guard.log_path.as_deref(),
                         &json!({ "event": "steer_queued", "uuid": uuid }),
@@ -2241,6 +2244,9 @@ fn main() -> ExitCode {
                         "type":"user","promptId":prompt_id,"message":{"role":"user","content":prompt}
                     }),
                 );
+                if let Some(received) = &received {
+                    append_log(guard.log_path.as_deref(), received);
+                }
                 let steps = if unsaved_run {
                     let mut steps = Vec::new();
                     if guard.script.regenerate_delay_ms > 0 && prompt.contains("Its title now is:") {

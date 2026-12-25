@@ -1,3 +1,4 @@
+use super::viewed_image::connected_lever;
 use super::*;
 use crate::agent::{AgentController, AgentEffect, AgentIntent, ThreadAction, connected_controller};
 use crowbar_protocol::lever::{GeneratedImageLaunchStatus, GeneratedImageTarget, OpenGeneratedImage};
@@ -137,33 +138,13 @@ fn generated_image_feedback_tracks_the_current_attempt_and_only_the_card_that_st
 
 #[test]
 fn generated_image_launch_sends_only_ids_on_a_separate_connection_while_stop_stays_available() {
-    let dir = short_temp_dir("cs-image");
-    let sock = dir.join("surface");
-    let listener = UnixListener::bind(&sock).unwrap();
-    let (tx, mut rx) = events::channel();
-    let sender = start(sock, tx.carrying());
-    let mut main = accept_status_request(&listener);
-    send_bootstrap_status(&mut main);
-    assert_eq!(read_frame(&mut main).unwrap()["op"], "list");
-    main.write_all(&encode_frame(&json!({"reply":"list","threads":[]})))
-        .unwrap();
-    assert_eq!(read_frame(&mut main).unwrap()["op"], "watch");
-    main.write_all(&encode_frame(&json!({"reply":"activity","working":[],"waiting":[]})))
-        .unwrap();
-    assert_eq!(read_frame(&mut main).unwrap()["op"], "list");
-    main.write_all(&encode_frame(&json!({"reply":"list","threads":[]})))
-        .unwrap();
-    answer_waits_and_projects(&mut main);
-    run_with_deadline(&mut rx, &tx, INIT_DEADLINE, |event| {
-        matches!(event, AgentEvent::Connected { .. })
-    });
-    listener.set_nonblocking(true).unwrap();
+    let mut lever = connected_lever("cs-image");
     for (id, status) in [
         ("other", GeneratedImageLaunchStatus::Unavailable),
         ("image-sunset", GeneratedImageLaunchStatus::Missing),
     ] {
         let started = Instant::now();
-        sender.dispatch(AgentCommand::OpenGeneratedImage {
+        lever.sender.dispatch(AgentCommand::OpenGeneratedImage {
             request: OpenGeneratedImage {
                 thread: "thread".into(),
                 id: "image-sunset".into(),
@@ -171,26 +152,14 @@ fn generated_image_launch_sends_only_ids_on_a_separate_connection_while_stop_sta
             },
             started,
         });
-        let mut action = loop {
-            match listener.accept() {
-                Ok((stream, _)) => break stream,
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                    assert!(started.elapsed() < INIT_DEADLINE);
-                    std::thread::sleep(Duration::from_millis(1));
-                }
-                Err(e) => panic!("{e}"),
-            }
-        };
-        action.set_read_timeout(Some(INIT_DEADLINE)).unwrap();
-        assert_eq!(read_frame(&mut action).unwrap(), json!({"version":1}));
-        action.write_all(&encode_frame(&json!({"version":1}))).unwrap();
+        let mut action = lever.accept();
         assert_eq!(
             read_frame(&mut action).unwrap(),
             json!({"op":"open-generated-image","thread":"thread","id":"image-sunset","target":"viewer"})
         );
-        sender.stop_turn("thread".into(), Some(1));
+        lever.sender.stop_turn("thread".into(), Some(1));
         assert_eq!(
-            read_frame(&mut main).unwrap(),
+            read_frame(&mut lever.main).unwrap(),
             json!({"op":"stop","thread":"thread","turn":1})
         );
         action
@@ -198,7 +167,7 @@ fn generated_image_launch_sends_only_ids_on_a_separate_connection_while_stop_sta
                 &json!({"reply":"generated-image-launch","thread":"thread","id":id,"status":"missing"}),
             ))
             .unwrap();
-        run_with_deadline(&mut rx, &tx, INIT_DEADLINE, |event| match event {
+        run_with_deadline(&mut lever.rx, &lever.tx, INIT_DEADLINE, |event| match event {
             AgentEvent::GeneratedImageLaunch {
                 thread,
                 id,
@@ -215,6 +184,5 @@ fn generated_image_launch_sends_only_ids_on_a_separate_connection_while_stop_sta
             _ => false,
         });
     }
-    drop(listener);
-    std::fs::remove_dir_all(dir).unwrap();
+    std::fs::remove_dir_all(&lever.dir).unwrap();
 }

@@ -3,7 +3,7 @@ use super::super::yolo::{
     visudo_check_with,
 };
 use super::super::yolo_link::YoloLink;
-use super::TempSocket;
+use super::{TempSocket, patience};
 use crowbar_ipc::frames::FramedStream;
 use crowbar_ipc::root_helper::{FULCRUM_ASK_VERSION, MAX_REQUEST_FRAME, YoloMode};
 use serde_json::{Value, json};
@@ -154,11 +154,10 @@ impl Drop for Linked {
     }
 }
 
-/// Plays Fulcrum's end: takes the link's connection within a few seconds
-/// and answers its version.
+/// Plays Fulcrum's end: takes the link's connection and answers its version.
 pub(super) fn accept_link(listener: &UnixListener) -> FramedStream {
     listener.set_nonblocking(true).unwrap();
-    let until = Instant::now() + Duration::from_secs(5);
+    let until = patience();
     let stream = loop {
         match listener.accept() {
             Ok((stream, _)) => break stream,
@@ -169,7 +168,7 @@ pub(super) fn accept_link(listener: &UnixListener) -> FramedStream {
         }
     };
     stream.set_nonblocking(false).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = patience();
     let mut framed = FramedStream::from_stream(stream, MAX_REQUEST_FRAME);
     let stated: Value = framed.read_frame_before(deadline).unwrap();
     assert_eq!(stated, json!({ "version": FULCRUM_ASK_VERSION }));
@@ -178,9 +177,7 @@ pub(super) fn accept_link(listener: &UnixListener) -> FramedStream {
 }
 
 pub(super) fn next_request(fulcrum: &mut FramedStream) -> Value {
-    fulcrum
-        .read_frame_before(Instant::now() + Duration::from_secs(5))
-        .unwrap()
+    fulcrum.read_frame_before(patience()).unwrap()
 }
 
 #[test]
@@ -489,16 +486,12 @@ fn a_timed_rule_past_its_deadline_is_removed_while_fulcrum_is_away() {
 
     link.clock.store(UNTIL, Ordering::Relaxed);
 
-    let until = Instant::now() + Duration::from_secs(2);
-    while rig.text().is_some() && Instant::now() < until {
+    let until = Instant::now() + Duration::from_secs(20);
+    while !rig.logs().iter().any(|line| line.contains("off:deadline")) {
+        assert!(Instant::now() < until, "{:?}", rig.logs());
         std::thread::sleep(Duration::from_millis(10));
     }
     assert_eq!(rig.text(), None);
-    assert!(
-        rig.logs().iter().any(|line| line.contains("off:deadline")),
-        "{:?}",
-        rig.logs()
-    );
 }
 
 #[test]
@@ -623,7 +616,7 @@ fn a_fifo_at_the_rules_path_is_read_as_unknown_without_waiting_on_it() {
     });
 
     let (read, told) = rx
-        .recv_timeout(Duration::from_secs(2))
+        .recv_timeout(Duration::from_secs(20))
         .expect("reading the record waited on a FIFO");
     assert!(matches!(read, Recorded::Unknown(_)), "{read:?}");
     assert_eq!(told, YoloMode::Off);

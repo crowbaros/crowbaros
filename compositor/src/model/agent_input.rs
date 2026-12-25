@@ -173,6 +173,9 @@ pub(crate) struct AgentInput {
     client_keymap: HashMap<ClientId, Arc<SealedKeymap>>,
     /// Whether YOLO mode was on when the Agent's input last looked.
     yolo_seen: bool,
+    /// The paced steps that came due while a test holds the pace.
+    #[cfg(any(test, feature = "test-support"))]
+    held_ticks_for_tests: Option<Vec<u64>>,
 }
 
 impl AgentInput {
@@ -579,6 +582,25 @@ impl AgentInput {
     pub(crate) fn allocate_pace_id(&mut self) -> u64 {
         self.next_pace += 1;
         self.next_pace
+    }
+
+    /// Holds the paced steps that come due from now on, or stops holding
+    /// them, and returns those held until now.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn hold_ticks_for_tests(&mut self, hold: bool) -> Vec<u64> {
+        let held = self.held_ticks_for_tests.take().unwrap_or_default();
+        self.held_ticks_for_tests = hold.then(Vec::new);
+        held
+    }
+
+    /// Keeps a paced step that came due, and says whether the pace is held.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn keep_tick_for_tests(&mut self, id: u64) -> bool {
+        let Some(held) = self.held_ticks_for_tests.as_mut() else {
+            return false;
+        };
+        held.push(id);
+        true
     }
 
     /// Records a pending paced op.

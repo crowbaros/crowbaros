@@ -7,7 +7,7 @@ use super::instances::InstanceCoordinator;
 use super::wire::{Effects, PeerReply, ReplyFrame, ThreadChange, error_reply, store_failed, thread_updated, unix_now};
 use super::{HarnessKey, Service};
 use crate::discovery::{
-    self, DiscoveryRunner, DiscoverySchedule, KnownSessions, PassEnd, SessionDiscoverer, StoreWrites,
+    self, DiscoveryRunner, DiscoverySchedule, DiscoveryWaits, KnownSessions, PassEnd, SessionDiscoverer, StoreWrites,
 };
 use crate::factory;
 use crate::harness::ExternalSession;
@@ -31,7 +31,7 @@ const DEFAULT_LIVE_LIST_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Default debounce after a harness's session store changes on disk before
 /// Lever lists its sessions to pick up any started outside Lever.
-pub const DEFAULT_DISCOVERY_DEBOUNCE: Duration = Duration::from_millis(400);
+pub const DEFAULT_DISCOVERY_DEBOUNCE: Duration = DiscoveryWaits::DEFAULT.debounce;
 
 #[derive(Debug, Clone, Copy)]
 enum StoreSeen {
@@ -86,15 +86,19 @@ impl InstanceDiscovery {
     fn new(
         config: Option<HarnessInstanceConfig>,
         discoverer: Option<Box<dyn SessionDiscoverer>>,
-        debounce: Duration,
+        waits: DiscoveryWaits,
     ) -> Self {
-        let runner = discoverer.and_then(|d| DiscoveryRunner::new(d).ok());
+        let runner = discoverer.and_then(|mut d| {
+            d.set_waits(waits);
+            DiscoveryRunner::new(d).ok()
+        });
         let watcher = runner.as_ref().and_then(|runner| {
             StoreWatcher::watch(runner.watch_specs(), runner.needs_classification())
                 .ok()
                 .flatten()
         });
-        let mut schedule = DiscoverySchedule::new(debounce, discovery::DISCOVERY_MAX_WAIT);
+        let mut schedule = DiscoverySchedule::new(waits.debounce, discovery::DISCOVERY_MAX_WAIT);
+        schedule.recheck_after = waits.recheck;
         let store_seen = if runner.as_ref().is_some_and(DiscoveryRunner::has_store_data) {
             schedule.request(Instant::now());
             StoreSeen::Ready
@@ -106,7 +110,7 @@ impl InstanceDiscovery {
             watcher,
             runner,
             schedule,
-            debounce,
+            debounce: waits.debounce,
             store_seen,
             live_list_owner: None,
             live_list_asked: None,
@@ -140,7 +144,7 @@ impl InstanceDiscovery {
 
 pub(super) struct DiscoveryCoordinator {
     by_instance: BTreeMap<String, InstanceDiscovery>,
-    debounce: Duration,
+    waits: DiscoveryWaits,
     live_list_timeout: Duration,
     /// Discovered threads whose history load is queued or in flight:
     /// `thread_id -> (harness_session_id, cwd)`.
@@ -152,10 +156,10 @@ pub(super) struct DiscoveryCoordinator {
 }
 
 impl DiscoveryCoordinator {
-    pub(super) fn new_empty(debounce: Duration) -> Self {
+    pub(super) fn new_empty(waits: impl Into<DiscoveryWaits>) -> Self {
         Self {
             by_instance: BTreeMap::new(),
-            debounce,
+            waits: waits.into(),
             live_list_timeout: DEFAULT_LIVE_LIST_TIMEOUT,
             loading_history: HashMap::new(),
             dispatched_history: HashSet::new(),
@@ -175,7 +179,7 @@ impl DiscoveryCoordinator {
         if let (Some(id), Some(disc)) = (instance_id, discoverer) {
             coord
                 .by_instance
-                .insert(id, InstanceDiscovery::new(None, Some(disc), debounce));
+                .insert(id, InstanceDiscovery::new(None, Some(disc), debounce.into()));
         }
         coord
     }
@@ -444,7 +448,7 @@ impl DiscoveryCoordinator {
                 factory::discoverer_for_harness_with_keyring(&hcfg, instances.keyring(), inst.sensitive_env.clone());
             if disc.is_some() {
                 self.by_instance
-                    .insert(inst.id.clone(), InstanceDiscovery::new(Some(inst), disc, self.debounce));
+                    .insert(inst.id.clone(), InstanceDiscovery::new(Some(inst), disc, self.waits));
             } else {
                 self.by_instance.remove(&inst.id);
             }
@@ -1330,7 +1334,7 @@ mod tests {
         let start = Instant::now();
         let due = start + RECONCILE_AFTER;
         let mut coordinator = DiscoveryCoordinator::new_empty(DEFAULT_DISCOVERY_DEBOUNCE);
-        let mut running = InstanceDiscovery::new(None, Some(Box::new(EmptyStore)), coordinator.debounce);
+        let mut running = InstanceDiscovery::new(None, Some(Box::new(EmptyStore)), coordinator.waits);
         running.schedule.reconcile_write(start, start);
         running
             .runner
@@ -1338,7 +1342,7 @@ mod tests {
             .unwrap()
             .request_classify(Vec::new(), KnownSessions::default());
         coordinator.by_instance.insert("running".into(), running);
-        let mut idle = InstanceDiscovery::new(None, None, coordinator.debounce);
+        let mut idle = InstanceDiscovery::new(None, None, coordinator.waits);
         idle.schedule.request(due);
         coordinator.by_instance.insert("idle".into(), idle);
 
@@ -1351,7 +1355,7 @@ mod tests {
             events: libc::POLLIN,
             revents: 0,
         };
-        assert_eq!(sys::poll(std::slice::from_mut(&mut fd), 3000).unwrap(), 1);
+        assert_eq!(sys::poll(std::slice::from_mut(&mut fd), 20_000).unwrap(), 1);
         assert!(matches!(runner.take_result(), Some((Ok(_), false))));
         assert_eq!(coordinator.next_wait(due), Some(Duration::ZERO));
         assert_eq!(coordinator.take_due_instances(due), ["running"]);
@@ -1367,7 +1371,7 @@ mod tests {
         let start = Instant::now();
         let due = start + RECONCILE_AFTER;
         let mut coordinator = DiscoveryCoordinator::new_empty(DEFAULT_DISCOVERY_DEBOUNCE);
-        let mut live = InstanceDiscovery::new(None, None, coordinator.debounce);
+        let mut live = InstanceDiscovery::new(None, None, coordinator.waits);
         live.live_list_owner = Some(HarnessKey::Probe("live".into()));
         live.live_list_asked = Some((start, StoreWrites::default()));
         live.schedule.reconcile_write(start, start);

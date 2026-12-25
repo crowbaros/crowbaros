@@ -656,6 +656,36 @@ mod tests {
     }
 
     #[test]
+    fn a_paced_draw_is_due_one_margin_before_the_next_blank_at_every_moment_of_a_refresh() {
+        let flip = 10_000_000_000u64;
+        for period in [PERIOD_60HZ_NS, PERIOD_120HZ_NS, PERIOD_240HZ_NS] {
+            let mut pacing = OutputPacing::default();
+            pacing.record_flip_completed(flip, period, true);
+            let latest = period - INITIAL_MARGIN_NS;
+            for refresh in 0..4u64 {
+                let start = flip + refresh * period;
+                let blank = start + period;
+                for into in (0..latest).step_by(9_973).chain([latest - 1]) {
+                    let (deadline, scheduled) = pacing.plan_deadline(period, start + into).unwrap();
+                    assert_eq!(
+                        deadline,
+                        blank - INITIAL_MARGIN_NS,
+                        "{into} ns into a refresh of {period} ns"
+                    );
+                    assert_eq!(scheduled.target_blank_ns, blank);
+                    assert_eq!(scheduled.margin_ns, INITIAL_MARGIN_NS);
+                }
+                for into in (latest..period).step_by(9_973).chain([period - 1]) {
+                    assert!(
+                        pacing.plan_deadline(period, start + into).is_none(),
+                        "{into} ns into a refresh of {period} ns is too late to wait"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn adaptive_margin_uses_p95_plus_safety_and_clamps_to_bounds() {
         let mut pacing = OutputPacing::default();
         assert_eq!(pacing.margin_ns(PERIOD_60HZ_NS), Some(INITIAL_MARGIN_NS));

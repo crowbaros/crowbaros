@@ -100,7 +100,7 @@ fn cancellation_and_disconnect_before_recording_release_workers_and_preserve_the
     assert_eq!(denied.reply.unwrap()["code"], "unauthorized");
     assert_eq!(request(&mut svc, &mut log, 3, &cancel).unwrap()["reply"], "ok");
     svc.on_peer_gone(2);
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + LIMIT;
     let mut cancelled = 0;
     while svc.wait_poll_fds().len() > idle {
         for reply in svc.on_wake(&mut log).replies {
@@ -146,7 +146,7 @@ fn listing_a_project_during_a_copy_returns_the_previously_published_work() {
     );
     assert!(request(&mut svc, &mut log, 3, &start("first")).is_none());
     assert!(request(&mut svc, &mut log, 2, &list).is_none());
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + LIMIT;
     let mut replies = Vec::new();
     while replies.len() < 3 {
         replies.extend(svc.on_wake(&mut log).replies);
@@ -209,7 +209,10 @@ fn wait_for_copy_step(svc: &Service) {
         events: libc::POLLIN,
         revents: 0,
     }];
-    assert_eq!(crowbar_lever::sys::poll(&mut worker, 3000).unwrap(), 1);
+    assert_eq!(
+        crowbar_lever::sys::poll(&mut worker, LIMIT.as_millis() as i32).unwrap(),
+        1
+    );
     assert_ne!(worker[0].revents & (libc::POLLIN | libc::POLLHUP), 0);
 }
 
@@ -321,7 +324,7 @@ fn stop_cancel_and_disconnect_before_publication_leave_no_copy_launch_or_prompt(
                 assert_eq!(request(&mut svc, &mut log, 2, &cancel).unwrap()["code"], "refused");
             }
         }
-        let deadline = Instant::now() + Duration::from_secs(3);
+        let deadline = Instant::now() + LIMIT;
         let mut replies = Vec::new();
         while svc.wait_poll_fds().len() > idle {
             replies.extend(svc.on_wake(&mut log).replies);
@@ -394,7 +397,7 @@ fn drive_launch_replies(
     log: &mut Log,
     expected: usize,
 ) -> Vec<(u64, Value)> {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + LIMIT;
     let mut replies = Vec::new();
     let mut initialized = handle.spawns();
     while replies.len() < expected {
@@ -562,7 +565,7 @@ fn retry_after_explicit_cancel_waits_and_launches_while_cancel_stop_and_disconne
             }
             _ => svc.on_peer_gone(2),
         }
-        let deadline = Instant::now() + Duration::from_secs(3);
+        let deadline = Instant::now() + LIMIT;
         let mut replies = Vec::new();
         while svc.wait_poll_fds().len() > idle {
             replies.extend(svc.on_wake(&mut log).replies);
@@ -627,7 +630,7 @@ fn waiting_retry_never_switches_to_a_new_root_default_after_cancellation() {
         assert!(request(&mut svc, &mut log, 2, &start).is_none());
         if change_while_waiting {
             set_default("root");
-            let deadline = Instant::now() + Duration::from_secs(3);
+            let deadline = Instant::now() + LIMIT;
             let mut replies = Vec::new();
             while svc.wait_poll_fds().len() > idle || replies.is_empty() {
                 replies.extend(svc.on_wake(&mut log).replies);
@@ -682,7 +685,7 @@ fn expired_copy_waiter_receives_one_timeout_and_never_relaunches() {
     assert!(request(&mut svc, &mut log, 2, &start).is_none());
     svc.expire_copies_for_test();
     assert_eq!(request(&mut svc, &mut log, 3, &start).unwrap()["code"], "working");
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + LIMIT;
     let mut replies = Vec::new();
     while svc.wait_poll_fds().len() > idle {
         replies.extend(svc.on_wake(&mut log).replies);
@@ -781,7 +784,7 @@ fn bridge_copy_waiter_stops_with_caller_and_relaunches_when_caller_stays_live() 
         if stop_caller {
             let stop = json!({"op":"stop","thread":caller});
             assert_eq!(request(&mut svc, &mut log, 1, &stop).unwrap()["reply"], "ok");
-            let deadline = Instant::now() + Duration::from_secs(3);
+            let deadline = Instant::now() + LIMIT;
             let mut replies = Vec::new();
             while svc.wait_poll_fds().len() > idle || replies.is_empty() {
                 replies.extend(svc.on_wake(&mut log).replies);

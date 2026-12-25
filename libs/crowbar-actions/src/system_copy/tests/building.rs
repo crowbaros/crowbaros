@@ -1,6 +1,6 @@
 use super::super::build::EMPTY;
 use super::super::isolation::COVERED;
-use super::super::store::{MAX_COPIES, MAX_COPIES_OF_A_THREAD, Store};
+use super::super::store::{MAX_COPIES, MAX_COPIES_OF_A_THREAD, Store, lock_soon_with};
 use super::super::*;
 use super::fixture::{Fixture, changes, discard, fingerprint, put, scratch, set_mode};
 use crate::error::ErrorKind;
@@ -292,13 +292,24 @@ fn a_create_waits_for_a_list_that_is_reading() {
     fixture.create();
     let reader = File::open(fixture.copies.store.join("lock")).unwrap();
     flock(&reader, FlockOperation::NonBlockingLockShared).unwrap();
-    std::thread::scope(|scope| {
-        scope.spawn(|| {
-            std::thread::sleep(Duration::from_millis(50));
+    let began = Instant::now();
+    let refused = fixture.copies.create(&|| false).unwrap_err();
+    assert_eq!(refused.kind, ErrorKind::Conflict);
+    assert!(began.elapsed() >= Duration::from_millis(200), "{:?}", began.elapsed());
+
+    let folder = File::open(&fixture.copies.store).unwrap();
+    let mut pauses = 0;
+    let lock = lock_soon_with(&folder, OFlags::CREATE, || {
+        pauses += 1;
+        if pauses == 3 {
             flock(&reader, FlockOperation::Unlock).unwrap();
-        });
-        fixture.create();
-    });
+        }
+    })
+    .unwrap();
+    assert!(lock.is_some());
+    assert_eq!(pauses, 3);
+    drop(lock);
+    fixture.create();
 }
 
 #[test]

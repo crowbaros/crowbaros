@@ -82,7 +82,7 @@ impl Switcher {
             };
             for stream in service.incoming() {
                 let mut stream = stream.unwrap();
-                stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+                stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
                 let Ok(bytes) = read_request_line(&mut stream, MAX_SHELL_REQUEST_BYTES) else {
                     continue;
                 };
@@ -260,6 +260,14 @@ impl Switcher {
             cx.refresh_windows();
         });
         self.window.run_until_parked();
+    }
+
+    fn wait_for_owners(&self, count: usize) {
+        let until = std::time::Instant::now() + Duration::from_secs(20);
+        while self.owners.lock().unwrap().len() < count {
+            assert!(std::time::Instant::now() < until, "fewer than {count} connections");
+            std::thread::yield_now();
+        }
     }
 
     fn assert_disconnected(&self) {
@@ -1864,11 +1872,7 @@ fn an_arrow_burst_publication_before_the_worker_reply_cannot_paint_after_escape(
     ui.window.run_until_parked();
     let start = ui.prepare_preview();
     let worker = std::thread::spawn(start);
-    let until = std::time::Instant::now() + Duration::from_secs(3);
-    while ui.owners.lock().unwrap().is_empty() {
-        assert!(std::time::Instant::now() < until);
-        std::thread::yield_now();
-    }
+    ui.wait_for_owners(1);
     let first = first_arrow_picture(&ui, cx);
     assert_saved_after_queued_picture(&ui, first.clone(), cx);
     ui.keys("escape");
@@ -1888,11 +1892,7 @@ fn an_arrow_burst_reversal_while_the_next_reply_is_withheld_requests_a_new_recei
     ui.window.run_until_parked();
     let start = ui.prepare_preview();
     let worker = std::thread::spawn(start);
-    let until = std::time::Instant::now() + Duration::from_secs(3);
-    while ui.owners.lock().unwrap().len() < 2 {
-        assert!(std::time::Instant::now() < until);
-        std::thread::yield_now();
-    }
+    ui.wait_for_owners(2);
     ui.keys("left");
     assert!(worker.join().unwrap().is_err());
     let commands = ui.trials();

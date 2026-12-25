@@ -85,8 +85,17 @@ impl Scene {
         self.wake();
     }
 
+    fn wait_for_report(&mut self) {
+        let deadline = std::time::Instant::now() + LIMIT;
+        while self.reports().is_empty() {
+            assert!(std::time::Instant::now() < deadline, "the report did not come");
+            std::thread::sleep(Duration::from_millis(1));
+            self.wake();
+        }
+    }
+
     fn begin_report(&mut self) -> bool {
-        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        let deadline = std::time::Instant::now() + LIMIT;
         loop {
             let begun = self.reports().last().map_or(0, |(turn, _)| *turn);
             if begun > self.turn {
@@ -765,6 +774,7 @@ fn a_group_with_an_interrupted_task_shows_which_results_still_come() {
             let now = scene.followed(now);
             assert_eq!(states(&now), [held, held, held]);
         } else {
+            scene.wait_for_report();
             assert_eq!(scene.reports(), [(3, vec!["second".to_owned(), "third".to_owned()])]);
             let now = scene.followed(now);
             let told = (RecoveryState::Claimed { turn: 3 }, false);

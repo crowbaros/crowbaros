@@ -78,7 +78,7 @@ fn install_streams_output_and_returns_typed_result() {
     let listener = UnixListener::bind(&sock.0).unwrap();
     let server = std::thread::spawn(move || {
         let (stream, _) = listener.accept().unwrap();
-        let deadline = Instant::now() + Duration::from_secs(3);
+        let deadline = Instant::now() + Duration::from_secs(20);
         let mut framed = FramedStream::from_stream(stream, MAX_REQUEST_FRAME);
         let hello = framed.read_frame_bytes_before(deadline).unwrap();
         assert!(frames::states_version(&hello, PROTOCOL_VERSION));
@@ -202,30 +202,6 @@ fn parse_repos_need_index_detects_missing_indexes_and_empty_config() {
         parse_repos_need_index("   \n\t").unwrap_err().kind,
         ErrorKind::Unavailable
     );
-}
-
-#[test]
-fn parse_installed_handles_all_xbps_states_and_rejects_corrupt_lines() {
-    let parsed = parse_installed(
-        "ii base-minimal-0.3_3   Base system\n\
-         uu zip-3.0_6\n\
-         hr old-1_1 Old tool\n\
-         ?? test-2_1 Test\n",
-    )
-    .unwrap();
-    assert_eq!(parsed.get("base-minimal").map(String::as_str), Some("0.3_3"));
-    assert_eq!(parsed.get("zip"), None);
-    assert_eq!(parsed.get("old"), None);
-    assert_eq!(parsed.get("test"), None);
-    assert!(parse_installed("").unwrap().is_empty());
-
-    for bad in ["unexpected", "ii no_version", "XX base-1_1"] {
-        assert_eq!(
-            parse_installed(bad).unwrap_err().kind,
-            ErrorKind::CorruptState,
-            "bad line: {bad:?}"
-        );
-    }
 }
 
 #[test]

@@ -539,7 +539,7 @@ fn a_watcher_follows_creation_external_replacement_and_removal_of_each_list() {
     let (tx, rx) = mpsc::channel();
     let handle = DefaultAppsWatcher::spawn_with(&desktop.paths, move || tx.send(()).is_ok()).unwrap();
     let receive = |id: Option<&str>| {
-        rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        rx.recv_timeout(Duration::from_secs(20)).unwrap();
         let state = get(&desktop.paths).unwrap();
         assert_eq!(state.row(AppCategory::TextEditor).current.as_deref(), id);
     };

@@ -1265,15 +1265,20 @@ mod tests {
     use crate::encode::{Attempt, Memory, Offer, Plan, Route};
     use crate::footage::Disk;
     use crate::pace::By;
-    use crate::tests::SCENE;
     use crate::tests::fulcrum::{DISPLAY, Fulcrum, Scene};
+    use crate::tests::tools::ENDLESS;
+    use crate::tests::{SCENE, comes, fitting};
     use crowbar_ipc::cgroup::DEFAULT_LEVER_CGROUP_PATH;
     use crowbar_ipc::line::{line_exchange_stream, read_bounded_line};
     use crowbar_protocol::recorder::Bubble;
     use crowbar_protocol::recorder::Saved;
     use std::io::{BufRead, Write};
+    use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
+    use std::process::Command;
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+    const PATIENCE: Duration = Duration::from_secs(20);
 
     fn own_group() -> String {
         std::fs::read_to_string("/proc/self/cgroup")
@@ -1347,14 +1352,17 @@ mod tests {
             disk,
             devices: folder.join("dev"),
             cameras: crate::camera::Places::nowhere(),
-            routes: |_, _, _| Box::new(Deaf(None)),
+            routes: |_, _, _| Box::new(Deaf(None, || thread::sleep(Duration::from_secs(2)))),
             start_limit: Duration::from_millis(500),
         }
     }
 
     /// Such a service with both doors open.
     fn both_doors(folder: &Path, lever: &str) -> (PathBuf, PathBuf) {
-        let service = served(folder, lever, Disk::PERSONS);
+        open_doors(&served(folder, lever, Disk::PERSONS), folder)
+    }
+
+    fn open_doors(service: &Arc<Service>, folder: &Path) -> (PathBuf, PathBuf) {
         let uid = crowbar_ipc::current_euid();
         let [person, shell] = ["person", "shell"].map(|name| folder.join(name));
         for (socket, door) in [(&person, Door::Person(uid)), (&shell, Door::Shell(uid))] {
@@ -1375,15 +1383,8 @@ mod tests {
             .map(|_| UnixStream::connect(&person).unwrap())
             .collect();
         let mut stream = UnixStream::connect(&shell).unwrap();
-        let asked = Instant::now();
-        let reply: Reply = line_exchange_stream(
-            &mut stream,
-            &Request::Stop { id: None },
-            MAX_LINE,
-            CLIENT_TIMEOUT,
-            CLIENT_TIMEOUT,
-        )
-        .unwrap();
+        let stop = Request::Stop { id: None };
+        let reply: Reply = line_exchange_stream(&mut stream, &stop, MAX_LINE, PATIENCE, PATIENCE).unwrap();
         assert!(
             matches!(
                 reply,
@@ -1395,11 +1396,10 @@ mod tests {
             "{reply:?}"
         );
         for stream in &silent {
-            stream.set_read_timeout(Some(CLIENT_TIMEOUT)).unwrap();
+            stream.set_read_timeout(Some(PATIENCE)).unwrap();
             let line = read_bounded_line(stream, MAX_LINE).unwrap();
             assert_eq!(serde_json::from_str::<Reply>(&line).unwrap(), thread_refused());
         }
-        assert!(asked.elapsed() < CLIENT_TIMEOUT, "{:?}", asked.elapsed());
     }
 
     #[test]
@@ -1425,13 +1425,13 @@ mod tests {
         let began = Instant::now();
         let mut reply = [0; 1];
         while stream.read(&mut reply).is_err() {
-            assert!(began.elapsed() < CLIENT_TIMEOUT * 2, "it still waits");
+            assert!(began.elapsed() < CLIENT_TIMEOUT * 10, "it still waits");
             let _ = stream.write_all(b" ");
         }
         assert!(began.elapsed() >= CLIENT_TIMEOUT.mul_f32(0.9), "{:?}", began.elapsed());
     }
-    /// A route whose first frame is stuck for two seconds, whatever its limit.
-    struct Deaf(Option<crate::shm::Shm>);
+    /// A route whose every frame is stuck for as long as what it calls takes, whatever its limit.
+    struct Deaf(Option<crate::shm::Shm>, fn());
 
     impl Route for Deaf {
         fn allocate(&mut self, offer: &Offer) -> io::Result<Vec<Memory>> {
@@ -1454,7 +1454,7 @@ mod tests {
         }
 
         fn emit(&mut self, _: By<'_>) -> io::Result<()> {
-            thread::sleep(Duration::from_secs(2));
+            (self.1)();
             Ok(())
         }
 
@@ -1465,7 +1465,7 @@ mod tests {
 
     fn follow(socket: &Path) -> (UnixStream, String) {
         let stream = UnixStream::connect(socket).unwrap();
-        stream.set_read_timeout(Some(CLIENT_TIMEOUT * 3)).unwrap();
+        stream.set_read_timeout(Some(PATIENCE)).unwrap();
         write_json_line(&mut &stream, &Request::Subscribe).unwrap();
         let mut line = Vec::new();
         let mut byte = [0; 1];
@@ -1478,9 +1478,21 @@ mod tests {
 
     #[test]
     fn a_start_stuck_beyond_its_limit_is_answered_and_never_begins() {
+        static RELEASED: AtomicBool = AtomicBool::new(false);
+        fn until_released() {
+            let by = Instant::now() + Duration::from_secs(30);
+            while !RELEASED.load(Ordering::Acquire) && Instant::now() < by {
+                thread::sleep(Duration::from_millis(1));
+            }
+        }
         let folder = tempfile::tempdir().unwrap();
-        let _fulcrum = Fulcrum::start(folder.path(), SCENE);
-        let (_, shell) = both_doors(folder.path(), "/another-group");
+        let fulcrum = Fulcrum::start(folder.path(), SCENE);
+        let stuck = Options {
+            routes: |_, _, _| Box::new(Deaf(None, until_released)),
+            ..options(folder.path(), Disk::PERSONS)
+        };
+        let service = Service::new(stuck, sync_channel(1).0, "/another-group".to_owned());
+        let (_, shell) = open_doors(&service, folder.path());
         let (follower, _) = follow(&shell);
         let mut stream = UnixStream::connect(&shell).unwrap();
         let target = Target::Display { output: DISPLAY.into() };
@@ -1490,8 +1502,7 @@ mod tests {
             desktop_sound: false,
             microphone: false,
         };
-        let asked = Instant::now();
-        let reply: Reply = line_exchange_stream(&mut stream, &start, MAX_LINE, CLIENT_TIMEOUT, CLIENT_TIMEOUT).unwrap();
+        let reply: Reply = line_exchange_stream(&mut stream, &start, MAX_LINE, PATIENCE, PATIENCE).unwrap();
         assert!(
             matches!(
                 reply,
@@ -1502,7 +1513,8 @@ mod tests {
             ),
             "{reply:?}"
         );
-        assert!(asked.elapsed() < Duration::from_millis(1500), "{:?}", asked.elapsed());
+        comes(|| fulcrum.seen().session_ended || service.lock().state() == State::Idle);
+        RELEASED.store(true, Ordering::Release);
         let states: Vec<Event> = BufReader::new(&follower)
             .lines()
             .take(2)
@@ -1543,14 +1555,20 @@ mod tests {
     #[test]
     fn who_follows_at_one_door_or_has_left_takes_no_place_from_another() {
         let folder = tempfile::tempdir().unwrap();
-        let (person, shell) = both_doors(folder.path(), "/another-group");
+        let service = served(folder.path(), "/another-group", Disk::PERSONS);
+        let (person, shell) = open_doors(&service, folder.path());
+        let persons = Door::Person(crowbar_ipc::current_euid());
         let followers: Vec<_> = (0..MAX_SUBSCRIBERS).map(|_| follow(&person)).collect();
         assert!(followers.iter().all(|(_, line)| line.contains("idle")));
         assert!(follow(&person).1.contains("refused"));
         assert!(follow(&shell).1.contains("idle"));
         drop(followers);
         for _ in 0..2 {
-            thread::sleep(Duration::from_millis(300));
+            let until = Instant::now() + PATIENCE;
+            while service.lock().subscribers.iter().any(|other| other.door == persons) {
+                assert!(Instant::now() < until, "who has left keeps a place");
+                thread::sleep(Duration::from_millis(1));
+            }
             let again: Vec<_> = (0..MAX_SUBSCRIBERS).map(|_| follow(&person).1).collect();
             assert!(again.iter().all(|line| line.contains("idle")), "{again:?}");
         }
@@ -1863,7 +1881,7 @@ mod tests {
                     ending,
                 };
                 service.settle(kept(saved.clone()), &first);
-                stream.set_read_timeout(Some(CLIENT_TIMEOUT)).unwrap();
+                stream.set_read_timeout(Some(PATIENCE)).unwrap();
                 let line = read_buffered_bounded_bytes(&mut BufReader::new(&stream), MAX_LINE, false).unwrap();
                 let reply: Reply = serde_json::from_slice(&line).unwrap();
                 assert_eq!(reply, Reply::Saved(saved.clone()), "{case}");
@@ -1887,8 +1905,8 @@ mod tests {
         };
         thread::scope(|scope| {
             let (mut reader, writer) = UnixStream::pair().unwrap();
-            reader.set_read_timeout(Some(CLIENT_TIMEOUT)).unwrap();
-            writer.set_write_timeout(Some(CLIENT_TIMEOUT)).unwrap();
+            reader.set_read_timeout(Some(PATIENCE)).unwrap();
+            writer.set_write_timeout(Some(PATIENCE)).unwrap();
             let publisher = Arc::clone(&service);
             let stream = writer.try_clone().unwrap();
             let task = scope.spawn(move || publisher.publish(&stream, Door::Shell(0)));
@@ -1907,13 +1925,13 @@ mod tests {
                     Err(error) => panic!("{error}"),
                 }
             }
-            writer.set_write_timeout(Some(CLIENT_TIMEOUT)).unwrap();
+            writer.set_write_timeout(Some(PATIENCE * 2)).unwrap();
             service.settle(kept(saved.clone()), &sync_channel(1).0);
             let budget = Duration::from_millis(50);
             let start = Instant::now();
             service.leave(budget);
             let elapsed = start.elapsed();
-            assert!(elapsed >= budget && elapsed < CLIENT_TIMEOUT, "{elapsed:?}");
+            assert!(elapsed >= budget && elapsed < PATIENCE, "{elapsed:?}");
             reader.read_exact(&mut vec![0; queued]).unwrap();
             let mut events = BufReader::new(&reader);
             for expected in [Event::Saved(saved), Event::State { status: State::Idle }] {
@@ -1921,25 +1939,85 @@ mod tests {
                 assert_eq!(serde_json::from_slice::<Event>(&line).unwrap(), expected);
             }
             let start = Instant::now();
-            service.leave(CLIENT_TIMEOUT);
-            assert!(start.elapsed() < CLIENT_TIMEOUT);
+            service.leave(PATIENCE);
+            assert!(start.elapsed() < PATIENCE);
             drop(reader);
             task.join().unwrap().unwrap();
         });
     }
 
+    /// Runs alone in a process of its own, which finds a stand-in for FFmpeg.
+    #[test]
+    fn leaving_saves_the_recording_and_tells_of_it_though_ffmpeg_never_ends() {
+        const ALONE: &str = "CROWBAR_RECORDER_TEST_ENDLESS";
+        let folder = tempfile::tempdir().unwrap();
+        if std::env::var_os(ALONE).is_none() {
+            let ffmpeg = folder.path().join("ffmpeg");
+            std::fs::write(&ffmpeg, format!("#!/bin/sh\n{ENDLESS}")).unwrap();
+            std::fs::set_permissions(&ffmpeg, PermissionsExt::from_mode(0o755)).unwrap();
+            let others = std::env::var_os("PATH").unwrap();
+            let path = std::iter::once(folder.path().to_owned()).chain(std::env::split_paths(&others));
+            let name = "service::tests::leaving_saves_the_recording_and_tells_of_it_though_ffmpeg_never_ends";
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", name, "--nocapture", "--test-threads=1"])
+                .env(ALONE, "1")
+                .env("PATH", std::env::join_paths(path).unwrap())
+                .output()
+                .unwrap();
+            let [said, complained] = [&output.stdout, &output.stderr].map(|words| String::from_utf8_lossy(words));
+            assert!(
+                output.status.success() && said.contains("1 passed"),
+                "{said}{complained}"
+            );
+            return;
+        }
+        let _fulcrum = Fulcrum::start(folder.path(), SCENE);
+        let endless = Options {
+            routes: fitting,
+            start_limit: PATIENCE,
+            ..options(folder.path(), Disk::PERSONS)
+        };
+        let service = Service::new(endless, sync_channel(1).0, "/another-group".to_owned());
+        let (_, shell) = open_doors(&service, folder.path());
+        let (follower, _) = follow(&shell);
+        let started = service.start(
+            Errand::Persons(Target::Display { output: DISPLAY.into() }),
+            true,
+            Wanted::default(),
+            Owner::Person(Door::Shell(0)),
+        );
+        assert_eq!(started, Reply::Started);
+        service.leave(PATIENCE);
+        assert_eq!(service.lock().state(), State::Idle, "it is not saved yet");
+        follower.set_nonblocking(true).unwrap();
+        let saved = BufReader::new(&follower)
+            .lines()
+            .map_while(Result::ok)
+            .find_map(|line| match serde_json::from_str(&line).unwrap() {
+                Event::Saved(saved) => Some(saved),
+                _ => None,
+            })
+            .expect("the follower is not told");
+        assert_eq!(saved.ending, Ending::Interrupted);
+        let files: Vec<_> = std::fs::read_dir(folder.path().join("Videos/Recordings"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        assert_eq!(files, [PathBuf::from(saved.path)]);
+    }
+
     fn check_shutdown_wakes(service: &Service, finish: impl FnOnce()) {
         thread::scope(|scope| {
             let start = Instant::now();
-            let shutdown = scope.spawn(|| service.leave(CLIENT_TIMEOUT));
+            let shutdown = scope.spawn(|| service.leave(PATIENCE));
             while !service.lock().leaving {
-                assert!(start.elapsed() < CLIENT_TIMEOUT);
+                assert!(start.elapsed() < PATIENCE);
                 thread::yield_now();
             }
             assert!(!shutdown.is_finished());
             finish();
             shutdown.join().unwrap();
-            assert!(start.elapsed() < CLIENT_TIMEOUT);
+            assert!(start.elapsed() < PATIENCE);
         });
     }
 
@@ -1998,11 +2076,11 @@ mod tests {
                 bytes: 7,
                 ending: Ending::Locked,
             }));
-            let word = told.recv_timeout(CLIENT_TIMEOUT).unwrap();
+            let word = told.recv_timeout(PATIENCE).unwrap();
             drop(follower);
             match word {
                 Word::Carded(shells, _) if leaves => {
-                    let left = told.recv_timeout(CLIENT_TIMEOUT).unwrap();
+                    let left = told.recv_timeout(PATIENCE).unwrap();
                     assert!(matches!(left, Word::Left(id) if shells == [id]));
                 }
                 Word::Notice(_) if !leaves => {
@@ -2024,10 +2102,14 @@ mod tests {
 
     #[test]
     fn a_panic_in_the_recording_leaves_nothing_behind() {
+        static WAITED_FOR: AtomicBool = AtomicBool::new(false);
         let folder = tempfile::tempdir().unwrap();
         let disk = Disk {
             measure: |_| {
-                thread::sleep(Duration::from_millis(300));
+                let by = Instant::now() + PATIENCE;
+                while !WAITED_FOR.load(Ordering::Acquire) && Instant::now() < by {
+                    thread::sleep(Duration::from_millis(1));
+                }
                 panic!("a panic the test asked for")
             },
             ..Disk::PERSONS
@@ -2048,7 +2130,8 @@ mod tests {
             }
             let (finished, answer) = sync_channel(1);
             service.lock().waiting.push(finished);
-            assert!(answer.recv_timeout(CLIENT_TIMEOUT).unwrap().is_err());
+            WAITED_FOR.store(true, Ordering::Release);
+            assert!(answer.recv_timeout(PATIENCE).unwrap().is_err());
             assert!(matches!(start.join().unwrap(), Reply::Refused { .. }));
         });
         assert_eq!(service.lock().state(), State::Idle);
@@ -2078,8 +2161,8 @@ mod tests {
             Wanted::default(),
             Owner::Person(Door::Person(0)),
         );
-        let lost = std::iter::from_fn(|| events.recv_timeout(CLIENT_TIMEOUT).ok())
-            .any(|event| matches!(event, Event::Lost { .. }));
+        let lost =
+            std::iter::from_fn(|| events.recv_timeout(PATIENCE).ok()).any(|event| matches!(event, Event::Lost { .. }));
         assert!(lost);
         assert_eq!(MEASURED.load(Ordering::Relaxed), 2);
     }

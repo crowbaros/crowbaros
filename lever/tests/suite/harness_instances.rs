@@ -21,7 +21,7 @@ fn read_reply(peer: &mut std::os::unix::net::UnixStream) -> Value {
 }
 
 fn wait_for_instances(peer: &mut std::os::unix::net::UnixStream, mut pred: impl FnMut(&Value) -> bool) -> Value {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         write_frame(peer, &json!({ "op": "instances" })).unwrap();
         let reply = read_reply(peer);
@@ -1291,10 +1291,11 @@ fn disabling_new_thread_instance_falls_through_and_independent_instances_share_s
 fn removing_instance_unblocks_pending_models_and_bad_settings_blocks_writes() {
     let dir = TempDir::new();
     let script = dir.0.join("slow-models.json");
+    let log = dir.0.join("slow.log");
     std::fs::write(
         &script,
         serde_json::to_vec(&json!({
-            "new_session_delay_ms": 2000,
+            "new_session_waits_for": dir.0.join("never"),
             "models": [{ "id": "slow/m1", "name": "Slow M1" }],
             "default_model": "slow/m1"
         }))
@@ -1312,7 +1313,7 @@ fn removing_instance_unblocks_pending_models_and_bad_settings_blocks_writes() {
                 "accent": "#49D7E8",
                 "enabled": true,
                 "program": stub_bin(),
-                "args": ["--script", script.to_str().unwrap()]
+                "args": ["--script", script.to_str().unwrap(), "--log", log.to_str().unwrap()]
             }
         ]
     });
@@ -1323,11 +1324,14 @@ fn removing_instance_unblocks_pending_models_and_bad_settings_blocks_writes() {
     let mut admin = handshake(&lever.person);
 
     write_frame(&mut waiter, &json!({ "op": "models", "instance": "slow-acp" })).unwrap();
-    std::thread::sleep(Duration::from_millis(100));
+    wait_until("the harness to be asked for its Models", || {
+        std::fs::read_to_string(&log)
+            .unwrap_or_default()
+            .contains("session/new")
+    });
     write_frame(&mut admin, &json!({ "op": "remove-instance", "id": "slow-acp" })).unwrap();
     assert_eq!(read_reply(&mut admin)["reply"], "ok");
 
-    waiter.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     let err = read_reply(&mut waiter);
     assert_eq!(err["reply"], "error", "{err}");
     assert_eq!(err["code"], "instance-removed", "{err}");

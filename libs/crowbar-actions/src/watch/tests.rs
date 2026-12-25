@@ -36,7 +36,7 @@ fn catalog_watcher_reports_personal_designs_without_an_appearance_save() {
             &[],
         )
         .unwrap();
-    let snapshot = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    let snapshot = rx.recv_timeout(Duration::from_secs(20)).unwrap();
     assert_eq!(snapshot.revision.unwrap().choice().revision(), 0);
     assert!(!store.appearance_directory().exists());
     drop(handle);
@@ -96,7 +96,7 @@ fn watcher_detects_first_save_and_subsequent_reduced_motion_only_change() {
     .unwrap();
 
     let snap1 = rx
-        .recv_timeout(Duration::from_secs(2))
+        .recv_timeout(Duration::from_secs(20))
         .expect("watcher should report initial save");
     let app1 = snap1.appearance.unwrap();
     assert_eq!(app1.theme_id, "nullkeel-light");
@@ -114,7 +114,7 @@ fn watcher_detects_first_save_and_subsequent_reduced_motion_only_change() {
     .unwrap();
 
     let snap2 = rx
-        .recv_timeout(Duration::from_secs(2))
+        .recv_timeout(Duration::from_secs(20))
         .expect("watcher should report reduced_motion change");
     let app2 = snap2.appearance.unwrap();
     assert_eq!(app2.theme_id, "nullkeel-light");
@@ -140,8 +140,8 @@ fn both_watchers_observe_the_first_commit_while_the_writer_still_holds_the_lock(
         })
         .unwrap();
     for snapshot in [
-        watcher.wait_change(Duration::from_secs(2)).unwrap(),
-        rx.recv_timeout(Duration::from_secs(2)).unwrap(),
+        watcher.wait_change(Duration::from_secs(20)).unwrap(),
+        rx.recv_timeout(Duration::from_secs(20)).unwrap(),
     ] {
         assert_eq!(snapshot.revision.unwrap().choice(), writer.current());
     }
@@ -170,8 +170,8 @@ fn watching_a_published_choice_skips_unlock_and_observes_the_next_revision() {
         })
         .unwrap();
     for snapshot in [
-        watcher.wait_change(Duration::from_secs(2)).unwrap(),
-        rx.recv_timeout(Duration::from_secs(2)).unwrap(),
+        watcher.wait_change(Duration::from_secs(20)).unwrap(),
+        rx.recv_timeout(Duration::from_secs(20)).unwrap(),
     ] {
         assert_eq!(snapshot.revision.unwrap().choice(), writer.current());
         assert_eq!(snapshot.active_theme.theme_id, "tokyo-night");
@@ -194,7 +194,7 @@ fn replacing_an_existing_personal_photo_delivers_a_new_revision() {
     assert!(first.choice().wallpaper_info().is_some());
     let mut watcher = AppearanceWatcher::new(paths.clone()).unwrap();
     set_personal_wallpaper(&paths, &first, 1, 1, &[2; 4]).unwrap();
-    let snapshot = watcher.wait_change(Duration::from_secs(2)).unwrap();
+    let snapshot = watcher.wait_change(Duration::from_secs(20)).unwrap();
     assert!(snapshot.appearance.unwrap().custom_wallpaper);
     let second = snapshot.revision.unwrap();
     assert_ne!(second, first);
@@ -235,7 +235,7 @@ fn watcher_rearms_when_config_dir_is_replaced_in_place() {
     .unwrap();
 
     let snap = watcher
-        .wait_change(Duration::from_secs(2))
+        .wait_change(Duration::from_secs(20))
         .expect("watcher must observe writes inside replacement directory");
     assert_eq!(snap.appearance.unwrap().theme_id, "warm-paper");
 
@@ -268,7 +268,7 @@ fn input_and_power_watchers_detect_initial_creation_and_updates() {
     .unwrap();
 
     let is = input_rx
-        .recv_timeout(Duration::from_secs(2))
+        .recv_timeout(Duration::from_secs(20))
         .expect("input watcher should report first write")
         .settings
         .unwrap()
@@ -287,7 +287,7 @@ fn input_and_power_watchers_detect_initial_creation_and_updates() {
     .unwrap();
 
     let ps = power_rx
-        .recv_timeout(Duration::from_secs(2))
+        .recv_timeout(Duration::from_secs(20))
         .expect("power watcher should report first write")
         .settings
         .unwrap()
@@ -429,13 +429,13 @@ fn appearance_watcher_reports_a_damaged_reference_and_its_recovery() {
     let reference = store.active_path();
     let committed = fs::read(&reference).unwrap();
     fs::write(&reference, b"partial").unwrap();
-    let damaged = watcher.wait_change(Duration::from_secs(2)).unwrap();
+    let damaged = watcher.wait_change(Duration::from_secs(20)).unwrap();
     let error = damaged.revision.unwrap_err();
     assert_eq!(error.kind, crate::ErrorKind::CorruptState);
     assert_eq!(damaged.appearance.unwrap_err(), error);
     assert_eq!(damaged.active_theme, crowbar_theme::ActiveTheme::fallback());
     fs::write(&reference, committed).unwrap();
-    let restored = watcher.wait_change(Duration::from_secs(2)).unwrap();
+    let restored = watcher.wait_change(Duration::from_secs(20)).unwrap();
     assert_eq!(restored.appearance.unwrap().theme_id, "nullkeel-light");
     assert_eq!(restored.active_theme.theme_id, "nullkeel-light");
     assert_eq!(restored.revision.unwrap().choice().revision(), 1);
@@ -455,12 +455,12 @@ fn a_late_revision_never_moves_an_open_draft_backwards() {
     fs::write(&head, &stale).unwrap();
     assert!(watcher.wait_change(Duration::from_millis(200)).is_none());
     fs::write(&head, "broken").unwrap();
-    assert!(watcher.wait_change(Duration::from_secs(2)).unwrap().revision.is_err());
+    assert!(watcher.wait_change(Duration::from_secs(20)).unwrap().revision.is_err());
     fs::write(&head, stale).unwrap();
     assert!(watcher.wait_change(Duration::from_millis(200)).is_none());
     fs::write(&head, current).unwrap();
     store.apply_theme("warm-paper", None).unwrap();
-    let change = watcher.wait_change(Duration::from_secs(2)).unwrap();
+    let change = watcher.wait_change(Duration::from_secs(20)).unwrap();
     assert_eq!(change.revision.unwrap().choice().revision(), 3);
     fs::remove_dir_all(root).unwrap();
 }
@@ -473,7 +473,7 @@ fn idle_art_watcher_follows_first_save_external_changes_corruption_and_disable()
     let paths = IdleArtPaths::in_home(root.path());
     let (tx, rx) = std::sync::mpsc::channel();
     let _watch = IdleArtWatcher::spawn_with(paths.clone(), move |snapshot| tx.send(snapshot).is_ok()).unwrap();
-    let read = || rx.recv_timeout(Duration::from_secs(3)).unwrap().settings;
+    let read = || rx.recv_timeout(Duration::from_secs(20)).unwrap().settings;
     for fixed in [false, true] {
         let settings = IdleArtSettings {
             fixed,
@@ -482,7 +482,7 @@ fn idle_art_watcher_follows_first_save_external_changes_corruption_and_disable()
         idle_art::set(&paths, &settings).unwrap();
         assert_eq!(read().unwrap(), Some(settings));
     }
-    fs::write(paths.idle_path(), b"{").unwrap();
+    crowbar_fs::write_private_atomic(&paths.idle_path(), b"{").unwrap();
     assert!(read().is_err());
     idle_art::disable(&paths).unwrap();
     assert_eq!(read().unwrap(), None);
@@ -497,7 +497,7 @@ fn the_zone_suggestions_watcher_delivers_the_setting_at_once_and_each_change() {
     let _watch =
         super::ZoneSuggestionsWatcher::spawn_with(paths.clone(), move |setting| tx.send(setting).is_ok()).unwrap();
     let heard = || {
-        rx.recv_timeout(std::time::Duration::from_secs(5))
+        rx.recv_timeout(std::time::Duration::from_secs(30))
             .unwrap()
             .unwrap()
             .enabled

@@ -574,7 +574,7 @@ class GuestHelperExecutionTests(unittest.TestCase):
                 text=True,
             )
             try:
-                deadline = time.monotonic() + 5.0
+                deadline = time.monotonic() + 20.0
                 while not marker.exists() and time.monotonic() < deadline:
                     time.sleep(0.05)
                 self.assertTrue(marker.exists(), 'temp shadow should be active before SIGTERM')

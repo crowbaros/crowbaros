@@ -159,59 +159,75 @@ mod tests {
     use std::process::{Command, Stdio};
 
     fn stopped(script: &str) -> Departing {
-        let child = Command::new("sh")
+        let mut child = Command::new("sh")
             .args(["-c", script])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();
-        HarnessProcess::from_child("test", child)
-            .ok()
-            .unwrap()
-            .stop()
-            .expect("the harness is still running")
+        let mut ready = [0u8; 6];
+        child.stdout.as_mut().unwrap().read_exact(&mut ready).unwrap();
+        assert_eq!(&ready, b"ready\n");
+        let process = HarnessProcess::from_child("test", child).ok().unwrap();
+        let asked = Instant::now();
+        let departing = process.stop().expect("the harness is still running");
+        assert!(departing.deadline() >= asked + CLOSE_PATIENCE);
+        departing
     }
 
-    fn run_out(mut departing: Departing) -> (Ending, Duration) {
-        let started = Instant::now();
+    fn just_before(deadline: Instant) -> Instant {
+        deadline.checked_sub(Duration::from_millis(1)).unwrap()
+    }
+
+    fn ended_at(departing: &mut Departing, now: Instant) -> Ending {
+        let limit = Instant::now() + Duration::from_secs(20);
         loop {
-            if let Some(ending) = departing.advance(Instant::now()) {
-                return (ending, started.elapsed());
+            if let Some(ending) = departing.advance(now) {
+                return ending;
             }
+            assert!(Instant::now() < limit, "the harness never ended");
             std::thread::sleep(Duration::from_millis(5));
         }
     }
 
     #[test]
     fn a_harness_that_ends_when_its_input_closes_is_told_so() {
-        let (ending, _) = run_out(stopped("cat >/dev/null"));
-        assert_eq!(ending, Ending::Closed);
+        let mut departing = stopped("echo ready; cat >/dev/null");
+        let before = just_before(departing.deadline());
+        assert_eq!(ended_at(&mut departing, before), Ending::Closed);
     }
 
     #[test]
     fn stopping_returns_before_a_harness_that_lingers_has_ended() {
-        let mut departing = stopped("trap '' TERM; while :; do sleep 0.05; done");
+        let mut departing = stopped("trap '' TERM; echo ready; while :; do sleep 0.05; done");
         let pid = departing.pid();
-        let now = Instant::now();
-        assert_eq!(departing.advance(now), None);
-        assert!(departing.deadline() > now);
-        let (ending, took) = run_out(departing);
-        assert_eq!(ending, Ending::Killed);
-        assert!(took >= CLOSE_PATIENCE + TERM_PATIENCE, "took {took:?}");
-        assert!(took < Duration::from_secs(2), "took {took:?}");
+        let due = departing.deadline();
+        assert_eq!(departing.advance(just_before(due)), None);
+        assert_eq!(departing.deadline(), due);
+        assert_eq!(departing.advance(due), None);
+        assert_eq!(departing.deadline(), due + TERM_PATIENCE);
+        let due = departing.deadline();
+        assert_eq!(departing.advance(just_before(due)), None);
+        assert_eq!(departing.deadline(), due);
+        assert_eq!(departing.advance(due), None);
+        assert_eq!(departing.deadline(), due + KILL_RECHECK);
+        assert_eq!(ended_at(&mut departing, due), Ending::Killed);
         assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists());
     }
 
     #[test]
     fn a_harness_that_ignores_its_input_closing_is_sent_sigterm() {
-        let (ending, took) = run_out(stopped("while :; do sleep 0.05; done"));
-        assert_eq!(ending, Ending::Terminated);
-        assert!(took >= CLOSE_PATIENCE, "took {took:?}");
+        let mut departing = stopped("echo ready; while :; do sleep 0.05; done");
+        let due = departing.deadline();
+        assert_eq!(departing.advance(just_before(due)), None);
+        assert_eq!(departing.advance(due), None);
+        assert_eq!(ended_at(&mut departing, due), Ending::Terminated);
     }
 
     #[test]
     fn what_a_harness_writes_as_it_ends_is_read_and_thrown_away() {
-        let (ending, _) = run_out(stopped("cat >/dev/null; head -c 1000000 /dev/zero"));
-        assert_eq!(ending, Ending::Closed);
+        let mut departing = stopped("echo ready; cat >/dev/null; head -c 1000000 /dev/zero");
+        let before = just_before(departing.deadline());
+        assert_eq!(ended_at(&mut departing, before), Ending::Closed);
     }
 }

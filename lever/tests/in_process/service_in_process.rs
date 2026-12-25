@@ -25,8 +25,8 @@ mod wait_thread;
 
 use crate::common;
 
-use common::TempDir;
 use common::fake_harness::{FakeHarnessHandle, FakeSessionDiscoverer, RecordedCall};
+use common::{LIMIT, TempDir};
 use crowbar_lever::discovery::SessionDiscoverer;
 use crowbar_lever::harness::{
     EffortOption, EffortSelector, EffortTarget, ExternalSession, HarnessCapabilities, HarnessCommand, HarnessConfig,
@@ -115,7 +115,7 @@ fn latest_author(db: &rusqlite::Connection, thread: &str) -> (u64, bool) {
 }
 
 fn drive_harness_start(svc: &mut Service, log: &mut Log, thread_id: &str) {
-    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    let deadline = std::time::Instant::now() + LIMIT;
     while !svc
         .harness_poll_fds()
         .iter()
@@ -150,7 +150,7 @@ pub(super) fn drive_init_and_session(
 }
 
 fn wait_for_project_prompt(svc: &mut Service, handle: &FakeHarnessHandle, log: &mut Log, thread: &str, expected: u64) {
-    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    let deadline = std::time::Instant::now() + LIMIT;
     while !handle.calls().iter().any(|call| {
         matches!(
             call, RecordedCall::SendPrompt {thread_id,turn,..} if thread_id == thread && *turn == expected
@@ -5480,6 +5480,7 @@ fn a_drawer_send_before_the_next_reconnect_gets_a_socket_from_the_restarted_fulc
     let dir = TempDir::new();
     let fulcrum = FakeFulcrum::start(&dir.0, enriched_snapshot_a());
     let (mut svc, handle, mut log, _) = build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
+    svc.set_fulcrum_patience_for_test(LIMIT);
     svc.handle_request(1, false, false, &json!({ "op": "status" }), &mut log);
     drop(fulcrum);
     svc.on_wake(&mut log);
@@ -9463,9 +9464,8 @@ fn read_terminal_timeout_drains_late_frame_expires_on_wake_and_blocks_pipe_chord
         "blocked pipe chords must not reach Fulcrum"
     );
 
-    let wait_ms = svc.poll_timeout_ms();
-    assert!(wait_ms >= 0);
-    std::thread::sleep(Duration::from_millis(wait_ms as u64 + 10));
+    assert!((0..=40).contains(&svc.poll_timeout_ms()));
+    std::thread::sleep(Duration::from_millis(50));
     let timed_out = svc.on_wake(&mut log);
     assert_eq!(timed_out.replies.len(), 1);
     assert_eq!(timed_out.replies[0].peer_id, 500);
@@ -9543,15 +9543,13 @@ fn read_terminal_timeout_drains_late_frame_expires_on_wake_and_blocks_pipe_chord
     );
     assert_eq!(fulcrum.state.lock().unwrap().input_requests.len(), 3);
 
-    let w1 = svc.poll_timeout_ms().max(1) as u64;
-    std::thread::sleep(Duration::from_millis(w1 + 10));
+    std::thread::sleep(Duration::from_millis(50));
     let out1 = svc.on_wake(&mut log);
     assert_eq!(out1.replies.len(), 1);
     assert_eq!(out1.replies[0].peer_id, 510);
     assert_eq!(fulcrum.state.lock().unwrap().input_requests.len(), 3);
 
-    let w2 = svc.poll_timeout_ms().max(1) as u64;
-    std::thread::sleep(Duration::from_millis(w2 + 10));
+    std::thread::sleep(Duration::from_millis(50));
     let _ = svc.on_wake(&mut log);
     assert_eq!(fulcrum.state.lock().unwrap().input_requests.len(), 4);
     assert_eq!(fulcrum.state.lock().unwrap().input_requests[3]["id"], "0x2");
@@ -10986,7 +10984,11 @@ fn stop_preempts_draw_wait_while_thread_socket_accept_queue_is_full() {
             .iter()
             .any(|b| b.message["thread"] == tid && b.message["turn"] == 1 && b.message["event"] == "stopped")
     );
-    assert!(start.elapsed() < Duration::from_secs(2));
+    assert!(
+        start.elapsed() < Duration::from_secs(8),
+        "Stop must not wait out the draw wait's own 9 s limit: {:?}",
+        start.elapsed()
+    );
     svc.shutdown(&mut log).unwrap();
 }
 
@@ -11306,6 +11308,7 @@ fn parked_alias_draw_wait_does_not_destroy_reused_ephemeral_id_after_reconnect()
         }),
     );
     let (mut svc, handle, mut log, _db) = build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
+    svc.set_fulcrum_patience_for_test(LIMIT);
 
     fulcrum.grant_use("pending:alias-gen", "0x1", "allowance");
     let (send_reply, _, _) = request_with_capture(
@@ -11325,7 +11328,29 @@ fn parked_alias_draw_wait_does_not_destroy_reused_ephemeral_id_after_reconnect()
     drive_init_and_session(&mut svc, &handle, &mut log, &tid, "ses-alias-gen", "ask-first");
     let (auth, session_tok) = mcp_credentials(&handle, &tid);
 
+    let alias_sockets = |connection: usize| {
+        let state = fulcrum.state.lock().unwrap();
+        let sockets = state.created_thread_sockets.iter();
+        sockets
+            .filter(|(seq, _, key)| *seq == connection && key == "pending:alias-gen")
+            .count()
+    };
+    let wait_for_alias_socket = |svc: &mut Service, log: &mut Log, connection: usize, count: usize| {
+        let deadline = std::time::Instant::now() + LIMIT;
+        while alias_sockets(connection) < count {
+            for reply in svc.on_wake(log).replies {
+                assert!(![50, 52].contains(&reply.peer_id), "{}", reply.message);
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "no alias socket on connection #{connection}"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+
     fulcrum.state.lock().unwrap().stall_granted_wait = true;
+    let captured = alias_sockets(1);
     let wait1 = svc.handle_request(
         50,
         false,
@@ -11339,7 +11364,12 @@ fn parked_alias_draw_wait_does_not_destroy_reused_ephemeral_id_after_reconnect()
         }),
         &mut log,
     );
-    assert!(wait1.reply.is_none(), "alias draw wait must park on connection #1");
+    assert!(
+        wait1.reply.is_none(),
+        "alias draw wait must park on connection #1: {:?}",
+        wait1.reply
+    );
+    wait_for_alias_socket(&mut svc, &mut log, 1, captured + 1);
 
     fulcrum.state.lock().unwrap().drop_keep_socket_on_next_refresh = true;
     let _ = svc.handle_request(
@@ -11373,6 +11403,7 @@ fn parked_alias_draw_wait_does_not_destroy_reused_ephemeral_id_after_reconnect()
         "second alias draw wait must park on connection #2: {:?}",
         wait2.reply
     );
+    wait_for_alias_socket(&mut svc, &mut log, 2, 1);
 
     let (conn1_alias_id, conn2_alias_id) = {
         let g = fulcrum.state.lock().unwrap();
@@ -13756,7 +13787,7 @@ fn project_result(
     log: &mut Log,
     peer_id: u64,
 ) -> (serde_json::Value, Vec<crowbar_lever::service::Broadcast>) {
-    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    let deadline = std::time::Instant::now() + LIMIT;
     loop {
         let effects = svc.on_wake(log);
         if let Some(reply) = effects.replies.into_iter().find(|r| r.peer_id == peer_id) {

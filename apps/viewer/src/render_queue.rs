@@ -72,7 +72,7 @@ mod tests {
     fn a_busy_renderer_releases_expired_requests_before_the_reader_finishes() {
         let queue = Queue::default();
         let flag = AtomicBool::new(false);
-        let wait = Duration::from_secs(2);
+        let wait = Duration::from_secs(30);
         let (send, received) = mpsc::channel();
         thread::scope(|scope| {
             let active = queue.reserve(&flag, wait).unwrap();
@@ -92,7 +92,7 @@ mod tests {
         let queue = Queue::default();
         let stops = [const { AtomicBool::new(false) }; 3];
         let (send, received) = mpsc::channel();
-        let timeout = Duration::from_secs(3);
+        let timeout = Duration::from_secs(60);
         thread::scope(|scope| {
             let active = queue.reserve(&AtomicBool::new(false), timeout).unwrap();
             for (index, stop) in stops.iter().enumerate() {

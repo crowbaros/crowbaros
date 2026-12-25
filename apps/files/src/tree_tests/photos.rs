@@ -3,9 +3,12 @@ use super::{
     named::{browser, press},
     *,
 };
-use crate::photo::{
-    PhotoJob,
-    test_support::{PHOTO, Reader, photo_sized},
+use crate::{
+    fs_model::test_support::wait_for_a_later_time,
+    photo::{
+        PhotoJob,
+        test_support::{PHOTO, Reader, photo_sized},
+    },
 };
 use crowbar_ui::assert_window_tree;
 use gpui::{TestAppContext, VisualTestContext, size};
@@ -160,7 +163,9 @@ fn a_photo_that_could_not_be_read_is_read_again_only_once_its_file_changes(cx: &
     assert!(assert_window_tree(win).find(Role::Status, LOADING).is_none());
     finish(&app, win, job);
 
-    fs::write(dir.path().join("beach.HEIC"), photo_sized(48, 48)).unwrap();
+    let photo = dir.path().join("beach.HEIC");
+    wait_for_a_later_time(&photo);
+    fs::write(&photo, photo_sized(48, 48)).unwrap();
     let working = Arc::new(Reader::default());
     win.update(|_, cx| app.update(cx, |app, _| app.controller.set_launcher(working.clone())));
     press(win, "f5");

@@ -818,28 +818,36 @@ mod tests {
 
     #[test]
     fn until_it_ends_leaves_unread_typing_in_input_for_next_wanted_line() {
-        let (ours, mut theirs) = UnixStream::pair().unwrap();
-        let (quiet, _kept) = UnixStream::pair().unwrap();
-        let mut lever = Connection::over(ours, quiet.as_raw_fd());
-        let (typing, mut keys) = UnixStream::pair().unwrap();
-        lever.input = typing.as_raw_fd();
-        keys.write_all(b"hello\n").unwrap();
-        let delayed = std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(50));
-            let msg = r#"{"event":"done","thread":"t-1","turn":1}"#;
-            let framed = [&(msg.len() as u32).to_be_bytes(), msg.as_bytes()].concat();
-            theirs.write_all(&framed).unwrap();
-            theirs
-        });
-        assert!(matches!(
-            lever.next(Typing::UntilItEnds).unwrap(),
-            Happening::Server(msg) if matches!(*msg, ServerMessage::Event(Event::Done { ref thread, turn: 1 }) if thread == "t-1")
-        ));
-        assert!(lever.typed_ahead);
-        assert!(lever.typed.is_empty());
-        assert_eq!(sys::waiting(lever.input), Some(6));
-        assert!(matches!(lever.next(Typing::Wanted).unwrap(), Happening::Line(line) if line == "hello"));
-        let _theirs = delayed.join().unwrap();
+        let attempt = |delay: std::time::Duration| {
+            let (ours, mut theirs) = UnixStream::pair().unwrap();
+            let (quiet, _kept) = UnixStream::pair().unwrap();
+            let mut lever = Connection::over(ours, quiet.as_raw_fd());
+            let (typing, mut keys) = UnixStream::pair().unwrap();
+            lever.input = typing.as_raw_fd();
+            keys.write_all(b"hello\n").unwrap();
+            let delayed = std::thread::spawn(move || {
+                std::thread::sleep(delay);
+                let msg = r#"{"event":"done","thread":"t-1","turn":1}"#;
+                let framed = [&(msg.len() as u32).to_be_bytes(), msg.as_bytes()].concat();
+                theirs.write_all(&framed).unwrap();
+                theirs
+            });
+            assert!(matches!(
+                lever.next(Typing::UntilItEnds).unwrap(),
+                Happening::Server(msg) if matches!(*msg, ServerMessage::Event(Event::Done { ref thread, turn: 1 }) if thread == "t-1")
+            ));
+            let typed_ahead = lever.typed_ahead;
+            assert!(lever.typed.is_empty());
+            assert_eq!(sys::waiting(lever.input), Some(6));
+            assert!(matches!(lever.next(Typing::Wanted).unwrap(), Happening::Line(line) if line == "hello"));
+            let _theirs = delayed.join().unwrap();
+            typed_ahead
+        };
+        assert!(
+            [50, 500, 5000]
+                .into_iter()
+                .any(|ms| attempt(std::time::Duration::from_millis(ms)))
+        );
     }
 
     fn given(lever: &mut Connection) -> Vec<String> {

@@ -167,6 +167,9 @@ pub(super) fn keep_running(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rustix::io::Errno;
+    use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
+    use std::os::fd::OwnedFd;
     use std::os::unix::net::UnixListener;
     use tempfile::TempDir;
 
@@ -220,7 +223,8 @@ mod tests {
 
     /// A stand-in bus: this test binary again, running `a_stand_in_bus`
     /// alone, which listens at `socket` itself, as dbus-daemon does, for
-    /// `seconds` and then exits.
+    /// `seconds`, or, when that is 0, until it takes a connection, for 20
+    /// seconds at most, and then exits.
     fn stand_in(socket: &Path, seconds: f64) -> io::Result<Child> {
         Command::new(std::env::current_exe()?)
             .args([
@@ -246,8 +250,16 @@ mod tests {
         let seconds: f64 = std::env::var("CROWBAR_STAND_IN_FOR").unwrap().parse().unwrap();
         // As dbus-daemon does, it replaces a socket left at its path.
         let _ = std::fs::remove_file(&socket);
-        let _listener = UnixListener::bind(&socket).unwrap();
-        std::thread::sleep(Duration::from_secs_f64(seconds));
+        let listener = UnixListener::bind(&socket).unwrap();
+        if seconds > 0.0 {
+            std::thread::sleep(Duration::from_secs_f64(seconds));
+        } else {
+            listener.set_nonblocking(true).unwrap();
+            let until = Instant::now() + Duration::from_secs(20);
+            while listener.accept().is_err() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
         // Exit while still listening like a real bus, before the test harness drops the socket.
         #[expect(
             clippy::disallowed_methods,
@@ -370,7 +382,7 @@ mod tests {
         let mut starts = 0;
         let mut start_bus = || {
             starts += 1;
-            stand_in(&path, 0.3)
+            stand_in(&path, 0.0)
         };
         let first = start(&mut start_bus, &path, QUICK).unwrap();
         let mut logged = Vec::new();
@@ -422,15 +434,17 @@ mod tests {
         last.wait().unwrap();
     }
 
-    fn a_wedged_bus(path: &Path) -> (UnixListener, Vec<UnixStream>) {
+    fn a_wedged_bus(path: &Path) -> (UnixListener, Vec<OwnedFd>) {
         let listener = UnixListener::bind(path).unwrap();
         rustix::net::listen(&listener, 0).unwrap();
+        let address = SocketAddrUnix::new(path).unwrap();
         let mut queued = Vec::new();
         for _ in 0..64 {
-            let deadline = Instant::now() + Duration::from_millis(30);
-            match connect_before(path, deadline) {
-                Ok(stream) => queued.push(stream),
-                Err(FrameError::TimedOut) if !queued.is_empty() => return (listener, queued),
+            let flags = SocketFlags::NONBLOCK | SocketFlags::CLOEXEC;
+            let socket = rustix::net::socket_with(AddressFamily::UNIX, SocketType::STREAM, flags, None).unwrap();
+            match rustix::net::connect(&socket, &address) {
+                Ok(()) => queued.push(socket),
+                Err(Errno::AGAIN) if !queued.is_empty() => return (listener, queued),
                 Err(other) => panic!("{other:?}"),
             }
         }
@@ -461,7 +475,7 @@ mod tests {
             ..QUICK
         };
         let spawned = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let result = within(Duration::from_secs(5), {
+        let result = within(Duration::from_secs(20), {
             let spawned = spawned.clone();
             move || {
                 start(
@@ -485,8 +499,8 @@ mod tests {
         let path = dir.path().join("bus");
         let _wedged = a_wedged_bus(&path);
         let mut child = Command::new("/bin/sleep").arg("0.3").spawn().unwrap();
-        let error = within(Duration::from_secs(2), move || {
-            wait_until_it_answers(&mut child, &path, Duration::from_secs(5))
+        let error = within(Duration::from_secs(20), move || {
+            wait_until_it_answers(&mut child, &path, Duration::from_secs(60))
         })
         .unwrap_err();
         assert!(error.contains("exited before it answered"), "{error}");
@@ -503,7 +517,7 @@ mod tests {
         };
         let running = Command::new("/bin/sleep").arg("30").spawn().unwrap();
         let pid = running.id();
-        let logged = within(Duration::from_secs(5), move || {
+        let logged = within(Duration::from_secs(20), move || {
             let mut logged = Vec::new();
             keep_running(
                 Some(running),

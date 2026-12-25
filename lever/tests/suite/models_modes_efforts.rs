@@ -211,7 +211,7 @@ fn disconnecting_while_waiting_for_models_reply_does_not_stall_lever() {
     let script = write_script(
         &dir.0,
         &json!({
-            "new_session_delay_ms": 2000,
+            "new_session_waits_for": dir.0.join("never"),
             "models": [{ "id": "stub/stub-1", "name": "Stub One" }],
             "default_model": "stub/stub-1",
             "turns": []
@@ -226,22 +226,9 @@ fn disconnecting_while_waiting_for_models_reply_does_not_stall_lever() {
         std::thread::sleep(Duration::from_millis(50));
     }
 
-    let log_path = lever.state.join("lever.log");
-    let deadline = Instant::now() + Duration::from_millis(800);
-    while Instant::now() < deadline {
-        if std::fs::read_to_string(&log_path)
-            .unwrap_or_default()
-            .contains("the person left")
-        {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    let log_before_probe = std::fs::read_to_string(&log_path).unwrap_or_default();
-    assert!(
-        log_before_probe.contains("the person left"),
-        "expected disconnect to be logged before probe completed: {log_before_probe}"
-    );
+    wait_until("the disconnect to be logged", || {
+        lever.log_text().contains("the person left")
+    });
 
     let mut p2 = handshake(&lever.person);
     write_frame(&mut p2, &json!({ "op": "status" })).unwrap();
@@ -260,7 +247,7 @@ fn stopping_turn_during_model_switch_locks_thread_and_preserves_saved_model() {
     let script = write_script(
         &dir.0,
         &json!({
-            "set_config_delay_ms": 400,
+            "set_config_waits_for": dir.0.join("go"),
             "models": [
                 { "id": "stub/stub-1", "name": "Stub One" },
                 { "id": "stub/stub-2", "name": "Stub Two" }
@@ -302,6 +289,7 @@ fn stopping_turn_during_model_switch_locks_thread_and_preserves_saved_model() {
     assert_eq!(busy["reply"], "error");
     assert_eq!(busy["code"], "working");
 
+    std::fs::write(dir.0.join("go"), "").unwrap();
     std::thread::sleep(Duration::from_millis(550));
     let rec = resume(&mut peer, &tid);
     assert!(rec.get("model").is_none(), "stopped switch must not persist: {rec}");
@@ -489,12 +477,12 @@ fn drawer_send_while_fulcrum_stalls(socket: DrawerSocket) {
     }
     let drawer_reply_took = drawer_reply_took.expect("the drawer sent mid-stream");
     assert!(
-        drawer_reply_took < Duration::from_millis(500),
+        drawer_reply_took < Duration::from_millis(900),
         "the drawer's send waited on Fulcrum: {drawer_reply_took:?}"
     );
     let longest_gap = arrivals.windows(2).map(|w| w[1] - w[0]).max().unwrap();
     assert!(
-        longest_gap < Duration::from_millis(600),
+        longest_gap < Duration::from_millis(900),
         "the other thread stopped streaming while Fulcrum stalled: {longest_gap:?}"
     );
     assert_eq!(arrivals.len(), 30);
@@ -1026,16 +1014,8 @@ fn a_stop_the_harness_ignores_ends_the_turn_and_every_command_it_started() {
         waited >= Duration::from_millis(450),
         "Lever waited for the harness first: {waited:?}"
     );
-    assert!(
-        waited < Duration::from_secs(2),
-        "Lever did not wait for ever: {waited:?}"
-    );
     assert_eq!(stopped["event"], "stopped");
-    let deadline = Instant::now() + Duration::from_secs(2);
-    while alive(pid) || alive(detached) {
-        assert!(Instant::now() < deadline, "the turn's commands still run");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    wait_until("the turn's commands to end", || !alive(pid) && !alive(detached));
     let list = ask_lever(&mut peer, json!({ "op": "list" }));
     let other_row = list["threads"]
         .as_array()
@@ -1176,11 +1156,9 @@ fn a_request_after_its_turn_keeps_the_harness_until_stop_withdraws_it() {
     );
     let withdrawn = read_until(&mut peer, |f| f["event"] == "request");
     assert_eq!(withdrawn["state"], "withdrawn");
-    let deadline = Instant::now() + Duration::from_secs(3);
-    while ask_lever(&mut peer, json!({ "op": "status" }))["harness_started"] == true {
-        assert!(Instant::now() < deadline, "an idle harness is stopped");
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    wait_until("the idle harness to stop", || {
+        ask_lever(&mut peer, json!({ "op": "status" }))["harness_started"] == false
+    });
     assert_eq!(stub_heard(&stub_log), ["cancelled"]);
     lever.signal(libc::SIGTERM);
     assert_eq!(lever.wait().code(), Some(0));

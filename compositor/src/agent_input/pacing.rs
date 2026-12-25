@@ -445,6 +445,36 @@ impl State {
     /// Event loop timer callback advancing one step of an in-flight paced Agent
     /// input op, or finishing it immediately if the window moved out of sight.
     pub(crate) fn agent_input_pace_tick(&mut self, pace_id: u64) {
+        #[cfg(any(test, feature = "test-support"))]
+        if self.agent_input.keep_tick_for_tests(pace_id) {
+            return;
+        }
+        self.run_agent_pace_tick(pace_id);
+    }
+
+    /// Holds every paced step of the Agent's input from now on, or runs the
+    /// steps held and lets the pace go on.
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn hold_agent_pace_for_tests(&mut self, hold: bool) {
+        for pace_id in self.agent_input.hold_ticks_for_tests(hold) {
+            self.run_agent_pace_tick(pace_id);
+        }
+    }
+
+    /// Runs the paced steps held now, each once, and says whether there were
+    /// any.
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn step_agent_pace_for_tests(&mut self) -> bool {
+        let held = self.agent_input.hold_ticks_for_tests(true);
+        for &pace_id in &held {
+            self.run_agent_pace_tick(pace_id);
+        }
+        !held.is_empty()
+    }
+
+    fn run_agent_pace_tick(&mut self, pace_id: u64) {
         let Some(mut pending) = self.agent_input.take_paced(pace_id) else {
             return;
         };
@@ -680,4 +710,32 @@ pub(super) fn glide_points(
         }
     }
     pts
+}
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    /// Contract: typing on screen never takes more than ten seconds between
+    /// its first and its last character, keeps 25 ms between characters up to
+    /// 401 of them, and never spaces a longer burst by less than 5 ms or more
+    /// than 25 ms. A single character has no wait.
+    /// Domain: every count of characters up to 65,535, above the 2,048 bytes
+    /// one `input_text` may hold.
+    /// Assumptions / bounds: None; full domain of `u16`.
+    #[kani::proof]
+    fn typing_pace_stays_within_ten_seconds() {
+        let count = usize::from(kani::any::<u16>());
+        let (chunk, interval) = typing_pace_for(count);
+        if count <= 1 {
+            assert!(chunk == 1 && interval == Duration::ZERO);
+            return;
+        }
+        assert!(chunk >= 1);
+        assert!(interval >= Duration::from_millis(5) && interval <= Duration::from_millis(25));
+        assert!(interval.as_millis() * (count.div_ceil(chunk) as u128 - 1) <= 10_000);
+        if count <= 401 {
+            assert!(chunk == 1 && interval == Duration::from_millis(25));
+        }
+    }
 }

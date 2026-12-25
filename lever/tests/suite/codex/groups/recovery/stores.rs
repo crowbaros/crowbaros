@@ -593,7 +593,7 @@ fn a_slow_pair_of_account_checks_still_delivers_the_approved_prompt_once() {
     std::fs::remove_file(dir.0.join("hold-review")).unwrap();
     for home in stores {
         wait_until("checking the account", || home.join("checking-account").exists());
-        std::thread::sleep(std::time::Duration::from_millis(5500));
+        std::thread::sleep(std::time::Duration::from_secs(3));
         assert_eq!(call(&mut peer, json!({"op":"status"}))["reply"], "status");
         let current = tasks(&mut peer, &parent);
         assert_eq!(current[0]["state"], "working", "{current}");

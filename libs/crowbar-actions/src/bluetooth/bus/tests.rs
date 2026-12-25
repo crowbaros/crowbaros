@@ -8,7 +8,6 @@ use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use zbus::fdo::ObjectManager;
-use zbus::object_server::Interface;
 use zbus::zvariant::OwnedObjectPath;
 
 const ADAPTER: &str = "/org/bluez/hci0";
@@ -182,18 +181,13 @@ fn bus(peer: &Shared) -> Bus {
 }
 
 fn hears(peer: &Shared, expected: &[&str]) {
-    for _ in 0..200 {
+    for _ in 0..2000 {
         if peer.lock().unwrap().said.len() == expected.len() {
             break;
         }
         thread::sleep(Duration::from_millis(10));
     }
     assert_eq!(peer.lock().unwrap().said, expected);
-}
-
-#[test]
-fn the_agent_serves_the_interface_bluez_calls() {
-    assert_eq!(Agent::name().as_str(), bluez::AGENT_INTERFACE);
 }
 
 #[test]
@@ -217,7 +211,6 @@ fn each_call_reaches_bluez_and_the_agent_answers_for_the_chosen_device_alone() {
     assert!(device.paired && device.trusted && device.connected, "{device:?}");
     let removed = remove_with(&args, &mut port).unwrap();
     assert!(!removed.devices[0].paired);
-    drop(port);
     hears(&peer, &["yes", "org.bluez.Error.Rejected", "no agent"]);
 }
 

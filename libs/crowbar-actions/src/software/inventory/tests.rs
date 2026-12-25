@@ -168,7 +168,9 @@ fn the_two_readers_of_the_list_refuse_the_same_rows_in_different_words() {
         ),
     ] {
         assert_eq!(parse_inventory(bad, "").unwrap_err().message, inventory, "{bad:?}");
-        assert_eq!(parse_installed(bad).unwrap_err().message, installed, "{bad:?}");
+        let refused = parse_installed(bad).unwrap_err();
+        assert_eq!(refused.kind, ErrorKind::CorruptState, "{bad:?}");
+        assert_eq!(refused.message, installed, "{bad:?}");
     }
 }
 

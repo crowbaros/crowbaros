@@ -62,7 +62,9 @@ mod tests {
         let listen = || {
             let (tx, rx) = mpsc::channel();
             let watch = subscribe(paths.clone(), move |next| tx.send(next).is_ok()).unwrap();
-            (watch, move || rx.recv_timeout(Duration::from_secs(4)).unwrap().unwrap())
+            (watch, move || {
+                rx.recv_timeout(Duration::from_secs(30)).unwrap().unwrap()
+            })
         };
         let (watch, next) = listen();
         assert!(next().enabled);

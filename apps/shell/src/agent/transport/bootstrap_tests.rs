@@ -58,7 +58,9 @@ type Step = (&'static str, Vec<Vec<u8>>);
 fn serve_requests(mut peer: UnixStream, script: Vec<Step>, closes: bool) -> Vec<String> {
     let mut ops = Vec::new();
     for (op, frames) in script {
-        let request: serde_json::Value = crowbar_ipc::frames::read_frame(&mut peer, MAX_FRAME).unwrap();
+        let Ok(request) = crowbar_ipc::frames::read_frame::<serde_json::Value>(&mut peer, MAX_FRAME) else {
+            return ops;
+        };
         if op.starts_with('{') {
             assert_eq!(request, serde_json::from_str::<serde_json::Value>(op).unwrap());
         } else {
@@ -93,6 +95,17 @@ fn bootstrap(asked: Asked, script: &[(&'static str, &[&'static str])]) -> String
     bootstrap_from(asked, selection.as_ref(), script)
 }
 
+fn bootstrap_timing_out(asked: Asked, script: &[(&'static str, &[&'static str])]) -> String {
+    let mut wait = SOON;
+    loop {
+        let outcome = bootstrap(Asked { wait, ..asked }, script);
+        if outcome != "fatal: Timed out waiting for Lever" || wait >= LATER {
+            return outcome;
+        }
+        wait *= 2;
+    }
+}
+
 fn bootstrap_from(asked: Asked, source: Option<&ThreadSource>, script: &[(&'static str, &[&'static str])]) -> String {
     static SEQ: AtomicUsize = AtomicUsize::new(0);
     let dir = PathBuf::from("/tmp").join(format!(
@@ -111,10 +124,16 @@ fn bootstrap_from(asked: Asked, source: Option<&ThreadSource>, script: &[(&'stat
     let closes = asked.closes;
     let server = std::thread::spawn(move || {
         let (mut peer, _) = listener.accept().unwrap();
-        let hello: serde_json::Value = crowbar_ipc::frames::read_frame(&mut peer, MAX_FRAME).unwrap();
+        let Ok(hello) = crowbar_ipc::frames::read_frame::<serde_json::Value>(&mut peer, MAX_FRAME) else {
+            return Vec::new();
+        };
         assert_eq!(hello, serde_json::json!({ "version": 1 }));
-        peer.write_all(&encode_frame(&serde_json::json!({ "version": 1 })))
-            .unwrap();
+        if peer
+            .write_all(&encode_frame(&serde_json::json!({ "version": 1 })))
+            .is_err()
+        {
+            return Vec::new();
+        }
         serve_requests(peer, script, closes)
     });
     let result = connect_and_bootstrap(&sock, source, asked.list, asked.skip, asked.wait);
@@ -268,20 +287,8 @@ fn every_outcome_of_resuming_the_thread_that_was_open_is_as_it_was() {
             },
             &[("status", &[STATUS]), ("resume", &[])],
         ),
-        bootstrap(
-            Asked {
-                wait: SOON,
-                ..WITH_A_THREAD
-            },
-            &[("status", &[STATUS]), ("resume", &[])],
-        ),
-        bootstrap(
-            Asked {
-                wait: SOON,
-                ..WITH_A_THREAD
-            },
-            &[("status", &[STATUS]), ("resume", &[AN_EVENT])],
-        ),
+        bootstrap_timing_out(WITH_A_THREAD, &[("status", &[STATUS]), ("resume", &[])]),
+        resume(&[AN_EVENT]),
         bootstrap(
             Asked {
                 skip: Some(("t-1", SkipResumeReason::TimedOut)),
@@ -346,12 +353,9 @@ fn every_outcome_of_choosing_a_thread_from_the_list_is_as_it_was() {
         then_resume(WITH_THE_LIST, &[STORAGE_ERROR]),
         then_resume(WITH_THE_LIST, &[REFUSED_FOR_A_THREAD]),
         then_resume(WITH_THE_LIST, &[TOO_LONG]),
-        then_resume(
-            Asked {
-                wait: SOON,
-                ..WITH_THE_LIST
-            },
-            &[],
+        bootstrap_timing_out(
+            WITH_THE_LIST,
+            &[("status", &[STATUS]), ("list", &[LIST]), ("resume", &[])],
         ),
         then_resume(
             Asked {

@@ -473,6 +473,13 @@ impl Service {
         self.root_asks.in_turn_wait = wait;
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn expire_root_asks_in_turn_for_test(&mut self) {
+        for in_turn in self.root_asks.asks.values_mut().filter_map(|ask| ask.in_turn.as_mut()) {
+            in_turn.deadline = Instant::now();
+        }
+    }
+
     /// A thread's tool, called at `since`, asks to act as root: one act, or an
     /// ordered list of them behind one ask. The reply waits for the person's
     /// answer.

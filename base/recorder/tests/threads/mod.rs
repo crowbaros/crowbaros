@@ -460,7 +460,15 @@ fn what_was_heard_is_told_and_never_a_microphone_that_was_lost() {
         microphone: Some(FIRST),
         ..allowed()
     });
-    std::thread::sleep(Duration::from_secs(1));
+    recorder.until(|state| {
+        matches!(
+            state,
+            State::Recording {
+                microphone: Source::Lost,
+                ..
+            }
+        )
+    });
     recorder.stop_for_thread(TICKET);
     assert_eq!(
         begun.made().microphone,

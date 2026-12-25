@@ -150,9 +150,16 @@ mod tests {
     #[test]
     fn a_bucket_fills_no_more_than_its_burst() {
         let start = Instant::now();
-        let mut limits = Limits::new(start);
         let later = start + Duration::from_secs(3600);
-        let passed = (0..100).filter(|_| limits.allow("app", later)).count();
-        assert_eq!(passed, APP_BURST as usize);
+        let mut limits = Limits::new(start);
+        for now in [start, later] {
+            let passed = (0..100).filter(|_| limits.allow("app", now)).count();
+            assert_eq!(passed, APP_BURST as usize);
+        }
+        let mut limits = Limits::new(start);
+        for (names, now) in [(0..1000, start), (1000..2000, later)] {
+            let passed = names.filter(|n| limits.allow(&format!("app-{n}"), now)).count();
+            assert_eq!(passed, ALL_BURST as usize);
+        }
     }
 }

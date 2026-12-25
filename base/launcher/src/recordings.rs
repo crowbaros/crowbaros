@@ -198,11 +198,12 @@ mod tests {
         let began = Instant::now();
         trim(&person, NAME).unwrap();
         assert!(
-            began.elapsed() < Duration::from_secs(5),
+            began.elapsed() < Duration::from_secs(20),
             "it does not wait for the window"
         );
+        let until = Instant::now() + Duration::from_secs(20);
         while !noted.exists() {
-            assert!(began.elapsed() < Duration::from_secs(20));
+            assert!(Instant::now() < until);
             std::thread::sleep(Duration::from_millis(5));
         }
         let noted = fs::read_to_string(noted).unwrap();

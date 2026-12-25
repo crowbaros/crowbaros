@@ -137,7 +137,7 @@ class KeepCore(unittest.TestCase):
                 waiting.wait(timeout=0.5)
             self.assertEqual(self.kept(), [])
             fcntl.flock(lock, fcntl.LOCK_UN)
-            self.assertEqual(waiting.wait(timeout=5), 0)
+            self.assertEqual(waiting.wait(timeout=20), 0)
         self.assertEqual(self.kept(), ['core.crowbaros-shell.42.1765300000'])
 
     def test_the_kernel_hands_every_argument_the_handler_reads(self):

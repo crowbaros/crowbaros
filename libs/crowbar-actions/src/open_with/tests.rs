@@ -505,12 +505,18 @@ fn finding_the_apps_ends_in_time_however_many_types_there_are() {
         "mimetype",
         "#!/bin/sh\nshift 3\nfor file; do echo \"text/x-${file##*.}\"; done\n",
     );
-    desktop.replace_script("xdg-mime", "#!/bin/sh\nsleep 0.2\necho app.desktop\n");
+    let asked = desktop.dir.path().join("asked");
+    desktop.replace_script(
+        "xdg-mime",
+        &format!(
+            "#!/bin/sh\necho >> '{}'\nsleep 0.2\necho app.desktop\n",
+            asked.display()
+        ),
+    );
     let files: Vec<_> = (0..20).map(|n| format!("/files/a.{n}")).collect();
-    let began = Instant::now();
     let error = desktop.look_up(&files, Duration::from_millis(500)).unwrap_err();
     assert_eq!(error.message, "Finding the apps took too long. Try again.");
-    assert!(began.elapsed() < Duration::from_secs(3));
+    assert!(fs::read_to_string(&asked).unwrap_or_default().lines().count() < files.len());
 }
 
 #[test]

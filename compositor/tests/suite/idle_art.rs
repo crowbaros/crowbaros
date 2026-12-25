@@ -37,7 +37,7 @@ const BACKGROUND: u32 = 0xffaa_8844;
 const SEA: u32 = 0xff20_7090;
 const SKY: u32 = 0xff80_aac0;
 const OFFER: Duration = Duration::from_millis(80);
-const WAIT: Duration = Duration::from_secs(4);
+const WAIT: Duration = Duration::from_secs(20);
 const START: &str = r#"{"op":"start_screensaver"}"#;
 const KEYBOARD_ONLY: &[u8] = include_bytes!("../fixtures/idle-art/keyboard-only");
 
@@ -318,15 +318,13 @@ fn mouse_activity_during_manual_playback_cannot_delay_lock_or_escape_the_lock_sc
     let mut control = Control::connect(&compositor);
     let path = compositor.dir.join("idle");
     let listener = UnixListener::bind(&path).unwrap();
-    compositor.with(move |state| {
-        state.offer_idle_art(path, Duration::from_secs(120));
-        state.lock_after_idle(Some(Duration::from_millis(600)));
-    });
+    compositor.with(move |state| state.offer_idle_art(path, Duration::from_secs(120)));
     assert_eq!(control.ask(START), r#"{"reply":"ok"}"#);
     let (mut permission, stream) = manual_invitation(&listener);
     permission.write_all(KEYBOARD_ONLY).unwrap();
     let mut player = Client::new(stream).unwrap();
     display(&mut player, 0, SEA);
+    compositor.with(|state| state.lock_after_idle_during_art_for_tests(Duration::from_millis(600)));
     let deadline = Instant::now() + WAIT;
     while !compositor.with(|state| state.locked()) {
         assert!(Instant::now() < deadline);
@@ -427,13 +425,13 @@ fn a_player_stuck_before_or_after_mapping_cannot_delay_lock_or_draw_on_return() 
     for mapped in [false, true] {
         let compositor = small_display();
         let (_app, _) = desktop(&compositor);
-        compositor.with(|state| state.lock_after_idle(Some(Duration::from_millis(600))));
         let listener = listen(&compositor);
         let (permission, stream) = invitation(&listener);
         let mut client = Client::new(stream).unwrap();
         if mapped {
             display(&mut client, 0, SEA);
         }
+        compositor.with(|state| state.lock_after_idle_during_art_for_tests(Duration::from_millis(600)));
         ended(permission);
         assert!(compositor.with(|state| state.locked()));
         assert_eq!(compositor.screen(0).pixel(64, 64), Some(LOCKED_BACKGROUND));

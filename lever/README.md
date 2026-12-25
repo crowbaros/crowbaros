@@ -126,6 +126,7 @@ crowbar-lever \
   [--fulcrum-wayland-socket <path>] \
   [--cgroup-dir <path>] [--services-report <path>] [--thread-files <dir>] \
   [--idle-timeout-ms <ms>] [--stop-timeout-ms <ms>] [--wake-quiet-ms <ms>] [--discovery-debounce-ms <ms>] [--discovery-timeout-ms <ms>] [--start-again-ms <ms>] \
+  [--discovery-recheck-ms <ms>] [--export-foreground-ms <ms>] [--export-timeout-ms <ms>] [--export-retry-ms <ms>] \
   [--version-deadline-ms <ms>] [--stall-deadline-ms <ms>]
 ```
 
@@ -638,10 +639,13 @@ deleted.
 One Lever runs for each state directory. Before it opens its log, its
 `running` marker, its database, or its sockets, Lever takes an exclusive
 `flock(2)` on `<state>/lock` and holds it until it exits. A second Lever started
-on the same state directory finds the lock held, says so on standard error, and
-exits with status `1`, leaving the first one's sockets and state alone. The
-kernel drops the lock when Lever dies, so a Lever started after a kill takes it,
-clears the surface and person sockets left behind, and logs the restart.
+on the same state directory finds the lock held, waits up to a second for it,
+says so on standard error, and exits with status `1`, leaving the first one's
+sockets and state alone. The wait is there because a child that a killed Lever
+was just starting can hold the lock for a moment longer. The kernel drops the
+lock once Lever and any such child let go of it, so a Lever started after a kill
+takes it, clears the surface and person sockets left behind, and logs the
+restart.
 
 Told to stop (`SIGTERM` or `SIGINT`), Lever closes its peer connections, stops
 any running harness child and waits for it to be gone, marks any turn still
@@ -2055,9 +2059,9 @@ ACP today:
     quiet. A follow-up that lists the same, records no session Lever did not
     know of, and still sees a change brings another at most three times in a
     row, in case a harness writes to its store as it ends. One pass 5 s
-    later looks once more. The same limit applies to Lever's own running
-    harness, where a write during listing can be its own turn's or the
-    person's. A pass that finishes without an overlapping write ends
+    later (`--discovery-recheck-ms`) looks once more. The same limit
+    applies to Lever's own running harness, where a write during listing
+    can be its own turn's or the person's. A pass that finishes without an overlapping write ends
     that run of follow-ups. A write between passes can bring up to
     three more while an export is still running. The same holds when
     the listing watched every target, saw no further change and a write
@@ -2088,9 +2092,9 @@ ACP today:
     `session/list` and classifies each unseen session with OpenCode's own
     `opencode session export --standalone <id>`, without reading OpenCode's
     internal SQLite schema. Lever starts with the newest sessions. The
-    first export gets up to 15 s. After 0.5 s it can finish in the
-    background so a store change can bring a fresh listing. Each active
-    discovery runner allows one such export and one other command at a
+    first export gets up to 15 s (`--export-timeout-ms`). After 0.5 s
+    (`--export-foreground-ms`) it can finish in the background so a store
+    change can bring a fresh listing. Each active discovery runner allows one such export and one other command at a
     time. When an instance changes or is disabled, its old runner can
     still be finishing as a new one starts.
     Later exports share the pass's 2 s budget, including in new passes
@@ -2176,8 +2180,9 @@ ACP today:
     An unstamped foreground result affected by a write gets up to
     two further checks. A background export that cannot be
     confirmed gets one more pair of checks. If the result is still
-    inconclusive, Lever tries again after 5 s and once more after a
-    further 10 s. Other sessions can still appear during those waits.
+    inconclusive, Lever tries again after 5 s (`--export-retry-ms`) and
+    once more after twice that. Other sessions can still appear during
+    those waits.
 
     If the same session remains inconclusive, Lever stops asking until
     its listing changes or the watcher sees a write while no discovery
@@ -2259,8 +2264,9 @@ ACP today:
     An unarchived session becomes a thread only when its export has messages
     and no parent. Only an export that names a parent marks it a subagent.
     When a regular export fails or reaches its full deadline, Lever tries
-    again after a wait that doubles each time, from 5 s up to 5 minutes,
-    or at once when the harness changes it. Sessions Lever started itself,
+    again after a wait that doubles each time, from 5 s
+    (`--export-retry-ms`) up to 5 minutes, or at once when the harness
+    changes it. Sessions Lever started itself,
     the sessions it opens to read what the harness offers, the sessions a
     replacement took over from, and subagents Lever knows about are never
     listed twice or promoted to threads.

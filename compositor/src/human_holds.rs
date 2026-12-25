@@ -109,10 +109,12 @@ impl State {
         self.human_holds.retain_processes(&live_pkeys);
     }
 
-    /// Overrides the human-input hold quiet period (for tests).
+    /// Overrides the human-input hold quiet period (for tests), for the holds
+    /// that run now too.
     #[cfg(any(test, feature = "test-support"))]
     pub fn set_human_hold_duration(&mut self, duration: std::time::Duration) {
         self.human_holds.set_duration(duration);
+        self.schedule_human_hold_timer();
     }
 
     /// Whether the single human-hold expiration timer is currently armed.

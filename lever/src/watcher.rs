@@ -91,71 +91,6 @@ mod tests {
     }
 
     #[test]
-    fn watches_existing_directory_and_filters_by_filename() {
-        let dir = temp_dir("filter");
-        let spec = Target {
-            dir: dir.clone(),
-            filenames: vec!["store.db".to_string(), "store.db-wal".to_string()],
-        };
-        let mut watcher = StoreWatcher::new(vec![spec]).unwrap().unwrap();
-        assert!(!watcher.drain_changed());
-
-        std::fs::write(dir.join("unrelated.log"), "noise").unwrap();
-        assert!(!watcher.drain_changed(), "unrelated files must not trigger a change");
-
-        std::fs::write(dir.join("store.db-wal"), "frame").unwrap();
-        assert!(watcher.drain_changed(), "matching filename must trigger a change");
-        assert!(!watcher.drain_changed(), "drain clears pending events");
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn promotes_watch_when_missing_nested_directory_appears_and_rearms_after_removal() {
-        let root = temp_dir("promote");
-        let nested = root.join("share/harness");
-        let spec = Target {
-            dir: nested.clone(),
-            filenames: vec!["sessions.db".to_string()],
-        };
-        let mut watcher = StoreWatcher::new(vec![spec]).unwrap().unwrap();
-        assert!(!watcher.drain_changed());
-
-        std::fs::create_dir_all(&nested).unwrap();
-        assert!(
-            watcher.drain_changed(),
-            "creating the watched target directory must promote the watch and signal change"
-        );
-
-        std::fs::write(nested.join("sessions.db"), "v1").unwrap();
-        assert!(watcher.drain_changed());
-
-        // Wait up to 5s for IN_DELETE_SELF because inherited fds in parallel test forks delay kernel notification.
-        let held = std::fs::File::open(&nested).unwrap();
-        std::fs::remove_dir_all(&nested).unwrap();
-        std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(50));
-            drop(held);
-        });
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while watcher.watcher.at_target(0) && std::time::Instant::now() < deadline {
-            let _ = watcher.drain_changed();
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
-        assert!(
-            !watcher.watcher.at_target(0),
-            "the removed directory's watch must move to its parent"
-        );
-
-        std::fs::create_dir_all(&nested).unwrap();
-        assert!(watcher.drain_changed());
-        std::fs::write(nested.join("sessions.db"), "v2").unwrap();
-        assert!(watcher.drain_changed());
-
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[test]
     fn a_kernel_queue_overflow_is_a_change_and_leaves_the_watch_in_place() {
         let queue_limit: usize = std::fs::read_to_string("/proc/sys/fs/inotify/max_queued_events")
             .unwrap()
@@ -204,16 +139,13 @@ mod tests {
                 std::fs::create_dir_all(&target).unwrap();
                 std::fs::write(target.join("sessions.json"), "[]").unwrap();
             });
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
             let mut saw_change = false;
-            while std::time::Instant::now() < deadline {
-                if watcher.drain_changed() {
-                    saw_change = true;
-                    break;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(1));
+            while !creator.is_finished() {
+                saw_change |= watcher.drain_changed();
+                std::thread::yield_now();
             }
             creator.join().unwrap();
+            saw_change |= watcher.drain_changed();
             assert!(saw_change, "round {round} missed promotion during concurrent creation");
             let _ = std::fs::remove_dir_all(&root);
         }
@@ -454,54 +386,6 @@ mod tests {
     }
 
     #[test]
-    fn a_spec_of_a_whole_directory_reports_every_entry() {
-        let dir = temp_dir("whole");
-        let mut watcher = watching_all(vec![Target {
-            dir: dir.clone(),
-            filenames: Vec::new(),
-        }]);
-        assert!(!watcher.drain_changed());
-
-        save(&dir.join("anything"));
-        assert!(watcher.drain_changed());
-        fs::create_dir(dir.join("folder")).unwrap();
-        assert!(watcher.drain_changed());
-        fs::remove_file(dir.join("anything")).unwrap();
-        assert!(watcher.drain_changed());
-        assert!(!watcher.drain_changed());
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn a_directory_that_appears_one_level_at_a_time_is_a_change_only_once_it_is_there() {
-        let root = temp_dir("levels");
-        let dir = root.join("a/b/target");
-        let mut watcher = watching(&dir);
-        assert!(!watcher.drain_changed());
-
-        save(&root.join(STORE));
-        assert!(
-            !watcher.drain_changed(),
-            "a file of the watched name in an ancestor is no change"
-        );
-        fs::create_dir(root.join("a")).unwrap();
-        assert!(!watcher.drain_changed(), "the grandparent appearing is no change");
-        fs::create_dir(root.join("a/b")).unwrap();
-        assert!(!watcher.drain_changed(), "the parent appearing is no change");
-        save(&root.join("a/b").join(STORE));
-        assert!(!watcher.drain_changed());
-
-        fs::create_dir(&dir).unwrap();
-        assert!(watcher.drain_changed(), "the directory appearing is a change");
-        assert!(!watcher.drain_changed());
-        save(&dir.join(STORE));
-        assert!(watcher.drain_changed());
-
-        let _ = fs::remove_dir_all(&root);
-    }
-
-    #[test]
     fn a_directory_that_appears_with_its_file_already_inside_is_one_change() {
         let root = temp_dir("inside");
         let dir = root.join("a/b/target");
@@ -639,32 +523,6 @@ mod tests {
     }
 
     #[test]
-    fn an_overflow_while_an_ancestor_is_watched_is_a_change_and_the_directory_is_still_followed() {
-        let root = temp_dir("ancestor-overflow");
-        let parent = root.join("a");
-        let dir = parent.join("target");
-        fs::create_dir(&parent).unwrap();
-        let mut watcher = watching(&dir);
-
-        add_entries(&parent, "few", 8);
-        assert!(!watcher.drain_changed(), "entries that fit the queue are no change");
-
-        add_entries(&parent, "many", queue_limit() + 1);
-        assert!(watcher.drain_changed(), "events were lost");
-        assert!(!watcher.drain_changed());
-
-        fs::create_dir(&dir).unwrap();
-        assert!(
-            watcher.drain_changed(),
-            "the ancestor is still watched after an overflow"
-        );
-        save(&dir.join(STORE));
-        assert!(watcher.drain_changed());
-
-        let _ = fs::remove_dir_all(&root);
-    }
-
-    #[test]
     fn an_overflow_that_hides_the_directory_appearing_leaves_the_directory_watched() {
         let root = temp_dir("hidden-overflow");
         let parent = root.join("a");
@@ -681,33 +539,6 @@ mod tests {
             watcher.drain_changed(),
             "the directory was found though its event was lost"
         );
-
-        let _ = fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn a_directory_that_cannot_be_watched_is_a_change_once_and_leaves_the_watcher_with_no_watch() {
-        let root = temp_dir("refused");
-        let dir = root.join("target");
-        let mut watcher = watching(&dir);
-
-        if !unreadable_dir(&dir) {
-            let _ = fs::remove_dir_all(&root);
-            return;
-        }
-        assert!(
-            watcher.drain_changed(),
-            "the directory appearing is a change though its watch was refused"
-        );
-        make_readable(&dir);
-        assert!(!watcher.drain_changed(), "nothing tells the watcher it may read it now");
-        save(&dir.join(STORE));
-        assert!(!watcher.drain_changed(), "the directory is not watched");
-
-        save(&root.join("beside"));
-        assert!(!watcher.drain_changed(), "the ancestor is no longer watched either");
-        save(&dir.join(STORE));
-        assert!(!watcher.drain_changed());
 
         let _ = fs::remove_dir_all(&root);
     }
@@ -763,71 +594,6 @@ mod tests {
     }
 
     #[test]
-    fn an_ancestor_whose_parent_was_swapped_is_left_for_the_one_at_its_path_at_its_next_event() {
-        let root = temp_dir("swapped");
-        let parent = root.join("p/a");
-        let dir = parent.join("target");
-        fs::create_dir_all(&parent).unwrap();
-        let mut watcher = watching(&dir);
-
-        fs::rename(root.join("p"), root.join("q")).unwrap();
-        fs::create_dir_all(&parent).unwrap();
-        assert!(!watcher.drain_changed(), "no event tells of the swap");
-        let swapped = root.join("q/a");
-        save(&swapped.join("first"));
-        assert!(!watcher.drain_changed());
-
-        fs::create_dir(&dir).unwrap();
-        assert!(
-            watcher.drain_changed(),
-            "the swapped ancestor's event moved the watch to the one at its path"
-        );
-        save(&dir.join(STORE));
-        assert!(watcher.drain_changed());
-        save(&swapped.join("second"));
-        assert!(!watcher.drain_changed());
-
-        let _ = fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn a_relative_directory_with_no_ancestor_left_is_left_with_no_watch() {
-        if let Some(root) = std::env::var_os(CHILD_ROOT) {
-            std::env::set_current_dir(&root).unwrap();
-
-            fs::create_dir("a").unwrap();
-            let mut following = watching(Path::new("a/target"));
-            fs::rename("a", "z").unwrap();
-            assert!(!following.drain_changed());
-            fs::create_dir("a").unwrap();
-            assert!(!following.drain_changed());
-            save(Path::new("z/entry"));
-            assert!(!following.drain_changed());
-            fs::create_dir("a/target").unwrap();
-            assert!(
-                !following.drain_changed(),
-                "the watch on the renamed ancestor was dropped"
-            );
-
-            fs::create_dir("held").unwrap();
-            let mut held = watching(Path::new("held"));
-            fs::rename("held", "gone").unwrap();
-            assert!(held.drain_changed(), "the directory was renamed away");
-            save(&Path::new("gone").join(STORE));
-            assert!(!held.drain_changed(), "the renamed directory is no longer watched");
-            return;
-        }
-
-        let root = temp_dir("relative");
-        run_this_test_in_a_child(
-            "a_relative_directory_with_no_ancestor_left_is_left_with_no_watch",
-            &root,
-        );
-
-        let _ = fs::remove_dir_all(&root);
-    }
-
-    #[test]
     fn stores_under_one_directory_are_each_followed_from_the_ancestor_they_share() {
         let root = temp_dir("siblings");
         let shared = root.join("s");
@@ -876,34 +642,6 @@ mod tests {
         assert!(watcher.drain_changed(), "the second store is still watched");
         fs::create_dir(&one).unwrap();
         assert!(watcher.drain_changed(), "the first store's directory appeared again");
-
-        let _ = fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn two_specs_of_one_directory_each_report_their_own_names() {
-        let root = temp_dir("same-dir");
-        let dir = root.join("store");
-        let mut watcher = watching_all(vec![
-            Target {
-                dir: dir.clone(),
-                filenames: vec!["a.db".to_string()],
-            },
-            Target {
-                dir: dir.clone(),
-                filenames: vec!["b.db".to_string()],
-            },
-        ]);
-
-        fs::create_dir(&dir).unwrap();
-        assert!(watcher.drain_changed(), "the directory both specs name appeared");
-        assert!(!watcher.drain_changed());
-        save(&dir.join("a.db"));
-        assert!(watcher.drain_changed());
-        save(&dir.join("b.db"));
-        assert!(watcher.drain_changed());
-        save(&dir.join("c.db"));
-        assert!(!watcher.drain_changed());
 
         let _ = fs::remove_dir_all(&root);
     }

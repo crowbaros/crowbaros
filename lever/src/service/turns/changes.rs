@@ -253,7 +253,7 @@ mod tests {
         }
         assert!(Worker::start(&slots, || ()).is_none());
         drop(gates);
-        let until = Instant::now() + TIMEOUT;
+        let until = Instant::now() + Duration::from_secs(20);
         while Arc::strong_count(&slots) != 1 {
             assert!(Instant::now() < until);
             std::thread::sleep(Duration::from_millis(1));

@@ -1,7 +1,7 @@
 use super::super::acts::{PowerAct, ResolvedAct, ResolvedPlan, SoftwareAct};
 use super::super::fulcrum::{AskOutcome, ask_fulcrum_on_socket};
-use super::TempSocket;
 use super::yolo::{Linked, Rig, UNTIL, UNTIL_OFF_RULE, UNTIL_RULE, accept_link, next_request};
+use super::{TempSocket, wait_until};
 use crowbar_ipc::frames::FramedStream;
 use crowbar_ipc::root_helper::{AskAct, CallerIdentity, FULCRUM_ASK_VERSION, MAX_REQUEST_FRAME, YoloMode};
 use serde_json::{Value, json};
@@ -317,7 +317,7 @@ fn a_timed_rule_is_removed_at_its_deadline_with_nothing_sent_and_fulcrums_off_is
 
     link.clock.store(UNTIL, Ordering::Relaxed);
 
-    let until = Instant::now() + Duration::from_secs(2);
+    let until = Instant::now() + Duration::from_secs(20);
     while rig.text().is_some() && Instant::now() < until {
         std::thread::sleep(Duration::from_millis(10));
     }
@@ -338,6 +338,7 @@ fn the_link_waits_for_fulcrum_and_connects_again_when_it_goes() {
     record.set(YoloMode::UntilOff, UNTIL).unwrap();
     let socket = TempSocket::new("yolo-again");
     let _link = Linked::start(&socket.0, record, UNTIL, &rig.logs);
+    wait_until(|| rig.logs().iter().any(|line| line.contains("connect_failed")));
     std::thread::sleep(Duration::from_millis(150));
     let listener = UnixListener::bind(&socket.0).unwrap();
 
