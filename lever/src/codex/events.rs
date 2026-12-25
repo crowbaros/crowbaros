@@ -304,6 +304,8 @@ impl Codex {
                 }
                 p.configured_instructions = result["config"]["developer_instructions"].as_str().map(str::to_owned);
                 let copy = p.copies.holding(&p.cwd).map(|copy| copy.follow(&result)).transpose()?;
+                let runs_hooks = matches!(p.work, Some(Work::Open { .. })) && p.limited.is_none() && !self.unsaved;
+                let hooks = copy.as_ref().filter(|_| runs_hooks).and_then(InCopy::hooks_query);
                 let access = Box::new(Access::read(&result)?.in_copy(copy).for_cwd(&p.cwd));
                 if p.limited.is_some() {
                     self.call(
@@ -311,6 +313,8 @@ impl Codex {
                         json!({"limit":1000}),
                         Pending::Features(access),
                     );
+                } else if let Some(params) = hooks {
+                    self.call("hooks/list", params, Pending::Hooks(access));
                 } else {
                     self.requirements(access);
                 }
@@ -321,6 +325,12 @@ impl Codex {
             Pending::Features(access) => {
                 if let Some(limited) = &mut self.protocol.limited {
                     limited.turn_off(&result)?;
+                }
+                self.requirements(access);
+            }
+            Pending::Hooks(mut access) => {
+                if let Some(copy) = access.copy_mut() {
+                    copy.take_hooks(&result)?;
                 }
                 self.requirements(access);
             }
@@ -430,6 +440,12 @@ impl Codex {
                 }
             }
             Pending::Instructions(opened) => self.ready(&opened)?,
+            Pending::InCopy(opened) => {
+                if let Some(copy) = self.protocol.access.as_mut().and_then(Access::copy_mut) {
+                    copy.check_hooks(&result)?;
+                }
+                self.ready(&opened)?;
+            }
             Pending::Turn(_) => self.bind_turn(required(&result["turn"], "id")?),
             Pending::Compact(_)
             | Pending::Suggestion(..)
@@ -1239,7 +1255,7 @@ impl Codex {
             params["ephemeral"] = json!(self.unsaved);
             "thread/start"
         };
-        let access = p.access.as_ref().ok_or("No access policy for this session.")?;
+        let access = p.access.as_mut().ok_or("No access policy for this session.")?;
         access.apply_thread(&mut params);
         if let Some(limited) = &p.limited {
             limited.apply(&mut params, p.loading.is_none(), servers)?;
@@ -1254,7 +1270,9 @@ impl Codex {
                 params["config"][format!("mcp_servers.{}", server.name)] = server_config(server);
             }
         }
-        access.apply_trust(&mut params);
+        if let Some(copy) = access.copy_mut() {
+            copy.open(&mut params, method == "thread/start");
+        }
         if let Some(text) = &p.instructions.text {
             let configured = p
                 .configured_instructions
@@ -1458,9 +1476,13 @@ impl Codex {
         if p.loading.as_deref().is_some_and(|old| old != sid) {
             return Err("Codex resumed a different session.".into());
         }
-        let access = p.access.as_ref().ok_or("Codex did not report access.")?;
+        let access = p.access.as_mut().ok_or("Codex did not report access.")?;
         if let Err(message) = access.verify_thread(result) {
             self.stop_for_access(message);
+            return Ok(());
+        }
+        if let Some((method, params)) = access.after_opening(sid) {
+            self.call(method, params, Pending::InCopy(Box::new(result.clone())));
             return Ok(());
         }
         if let Some(text) = p.instruction_change.take() {

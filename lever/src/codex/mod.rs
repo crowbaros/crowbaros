@@ -19,6 +19,7 @@ use crate::mcp::{self, McpServerSpec};
 use access::Access;
 #[cfg(test)]
 pub(crate) use access::opened_mode;
+use copies::InCopy;
 use crowbar_protocol::lever::{CODEX_HOME_ENV, StartFailure};
 pub(crate) use discovery::discoverer;
 use extras::{Ability, Control, Extras, SettingsChange};
@@ -309,6 +310,7 @@ enum Pending {
     Config,
     Features(Box<Access>),
     Requirements(Box<Access>),
+    Hooks(Box<Access>),
     Scope,
     ForkScope,
     ForkTurns,
@@ -319,6 +321,7 @@ enum Pending {
     History,
     Turn(u64),
     Instructions(Box<Value>),
+    InCopy(Box<Value>),
     Compact(u64),
     Settings(u64, extras::SettingsChange),
     Steer(u64, String),
@@ -476,6 +479,7 @@ impl Protocol {
                     | Pending::ForkTurns
                     | Pending::ForkGoal(_)
                     | Pending::Instructions(_)
+                    | Pending::InCopy(_)
                     | Pending::LimitedFeatures(_)
                     | Pending::LimitedTools(_)
             )
@@ -492,6 +496,7 @@ impl Protocol {
                     | Pending::Config
                     | Pending::Features(_)
                     | Pending::Requirements(_)
+                    | Pending::Hooks(_)
                     | Pending::Scope
                     | Pending::History
                     | Pending::Open
@@ -499,6 +504,7 @@ impl Protocol {
                     | Pending::ForkTurns
                     | Pending::ForkGoal(_)
                     | Pending::Instructions(_)
+                    | Pending::InCopy(_)
                     | Pending::LimitedFeatures(_)
                     | Pending::LimitedTools(_)
             )

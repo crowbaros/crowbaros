@@ -2,6 +2,7 @@
 //! never told of. Lever gives it the trust of the project the copy came from.
 
 use super::*;
+use sha2::{Digest, Sha256};
 use std::fs;
 
 const RULES: &str = r#"prefix_rule(pattern=["mkdir"], decision="forbidden")
@@ -16,6 +17,7 @@ struct Source {
     name: &'static str,
     folder: PathBuf,
     followed: bool,
+    guided: bool,
 }
 
 fn list(home: &Path, folder: &Path, level: &str) {
@@ -39,57 +41,73 @@ fn person_settings(home: &Path) -> Vec<Option<String>> {
         .into()
 }
 
+fn with_guidance(folder: &Path) {
+    fs::write(folder.join("AGENTS.md"), "Keep entries short.\n").unwrap();
+}
+
 fn with_settings(folder: &Path) {
+    with_guidance(folder);
     fs::create_dir_all(folder.join(".codex/rules")).unwrap();
     fs::write(folder.join(".codex/config.toml"), "web_search = \"disabled\"\n").unwrap();
     fs::write(folder.join(".codex/rules/default.rules"), RULES).unwrap();
     fs::write(folder.join(".codex/hooks.json"), HOOKS).unwrap();
 }
 
-fn review(home: &Path, folder: &Path) {
-    let hook = folder.join(".codex/hooks.json:pre_tool_use:0:0");
-    let hook = hook.to_str().unwrap();
-    fs::write(
-        home.join("reviewed-hooks"),
-        json!({hook:{"trusted_hash":REVIEWED}}).to_string(),
-    )
-    .unwrap();
-    let settings = home.join("config.toml");
-    let before = fs::read_to_string(&settings).unwrap_or_default();
-    let state = format!("[hooks.state.\"{hook}\"]\ntrusted_hash = \"{REVIEWED}\"\n");
-    fs::write(settings, before + &state).unwrap();
+fn reviewed_hash(tried: &Tried<'_>) -> String {
+    if tried.id == "real" {
+        return REVIEWED.to_owned();
+    }
+    format!("sha256:{:x}", Sha256::digest(HOOKS))
 }
 
-fn sources(dir: &Path, home: &Path) -> Vec<Source> {
-    let mut sources = Vec::new();
-    for (name, level) in [
-        ("trusted", Some("trusted")),
-        ("untrusted", Some("untrusted")),
-        ("unlisted", None),
-    ] {
-        let folder = fresh_repository(dir, name);
-        with_settings(&folder);
-        if let Some(level) = level {
-            list(home, &folder, level);
-        }
-        sources.push(Source {
-            name,
-            folder,
-            followed: level == Some("trusted"),
-        });
-    }
-    for (name, main, followed) in [
-        ("beside-trusted", "trusted", true),
-        ("beside-untrusted", "untrusted", false),
-    ] {
-        let main = dir.join(main);
+fn hook_state(file: &Path, folder: &Path, said: &str) {
+    let hook = folder.join(".codex/hooks.json:pre_tool_use:0:0");
+    let before = fs::read_to_string(file).unwrap_or_default();
+    let state = format!("[hooks.state.\"{}\"]\n{said}\n", hook.display());
+    fs::write(file, before + &state).unwrap();
+}
+
+fn review(home: &Path, tried: &Tried<'_>, folder: &Path) {
+    let hash = reviewed_hash(tried);
+    let reviewed = home.join("reviewed-hooks");
+    let mut state: Value =
+        fs::read_to_string(&reviewed).map_or_else(|_| json!({}), |text| serde_json::from_str(&text).unwrap());
+    let hook = folder.join(".codex/hooks.json:pre_tool_use:0:0");
+    state[hook.to_str().unwrap()] = json!({"trusted_hash":hash});
+    fs::write(reviewed, state.to_string()).unwrap();
+    hook_state(&home.join("config.toml"), folder, &format!("trusted_hash = \"{hash}\""));
+}
+
+fn sources(dir: &Path, home: &Path, level: Option<&str>) -> Vec<Source> {
+    let own = fresh_repository(dir, "own");
+    let plain = fresh_repository(dir, "plain");
+    git(&own, &["commit", "--allow-empty", "-m", "first"]);
+    let [beside, plain_beside] = ["beside", "plain-beside"].map(|name| {
         let folder = dir.join(name);
-        git(&main, &["commit", "--allow-empty", "-m", "first"]);
-        git(&main, &["worktree", "add", folder.to_str().unwrap()]);
-        with_settings(&folder);
-        sources.push(Source { name, folder, followed });
+        git(&own, &["worktree", "add", folder.to_str().unwrap()]);
+        folder
+    });
+    with_settings(&own);
+    with_settings(&beside);
+    with_guidance(&plain);
+    with_guidance(&plain_beside);
+    if let Some(level) = level {
+        list(home, &own, level);
+        list(home, &plain, level);
     }
-    sources
+    let folders = [
+        ("own", own, true),
+        ("plain", plain, false),
+        ("beside", beside, true),
+        ("plain-beside", plain_beside, false),
+    ];
+    let sources = folders.map(|(name, folder, has_settings)| Source {
+        name,
+        folder,
+        followed: has_settings && level == Some("trusted"),
+        guided: level != Some("untrusted"),
+    });
+    sources.into()
 }
 
 fn person(lever: &RunningLever) -> UnixStream {
@@ -103,10 +121,10 @@ fn copy_of(peer: &mut UnixStream, folder: &Path) -> PathBuf {
     let copy = call(peer, json!({"op":"create-project-copy","project":project,"key":"work"}));
     assert_eq!(copy["reply"], "project-copy", "{copy}");
     let path = PathBuf::from(copy["copy"]["working"]["path"].as_str().unwrap());
-    assert_eq!(
-        fs::read_to_string(path.join(".codex/rules/default.rules")).unwrap(),
-        RULES
-    );
+    for file in ["AGENTS.md", ".codex/rules/default.rules", ".codex/hooks.json"] {
+        let read = |folder: &Path| fs::read_to_string(folder.join(file)).ok();
+        assert_eq!(read(&path), read(folder), "{file}");
+    }
     path
 }
 
@@ -125,6 +143,19 @@ fn sent(peer: &mut UnixStream, request: Value) -> String {
     let thread = sent["thread"].as_str().unwrap().to_owned();
     ends_well(peer, &thread, sent["turn"].as_u64().unwrap(), "workspace-write");
     thread
+}
+
+fn guidance(peer: &mut UnixStream, tried: &Tried<'_>, folder: &Path, mode: &str) -> (String, bool) {
+    let sent = call(
+        peer,
+        json!({"op":"send","instance":tried.id,"model":tried.model,"cwd":folder,"mode":mode,"text":"Which guidance?"}),
+    );
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    let thread = sent["thread"].as_str().unwrap().to_owned();
+    let events = turn_events(peer, &thread, 1);
+    assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
+    assert_eq!(resume(peer, &thread)["mode"], mode);
+    (thread, text_of(&events) == "guided")
 }
 
 fn tries_the_rules(peer: &mut UnixStream, mut request: Value, copy: &Path, source: &Source, step: &str) -> String {
@@ -169,9 +200,9 @@ fn reads_by_the_same_rules(peer: &mut UnixStream, tried: &Tried<'_>, parent: &st
     assert_eq!(allowed, source.followed, "{} {record}", source.name);
 }
 
-fn a_delegates_copy_has_the_trust_of_its_project(dir: &Path, tried: &Tried<'_>, instance: Value) {
+fn a_delegates_copy_has_the_trust_of(level: Option<&str>, dir: &Path, tried: &Tried<'_>, instance: Value) {
     let home = PathBuf::from(instance["config_dir"].as_str().unwrap());
-    let sources = sources(dir, &home);
+    let sources = sources(dir, &home, level);
     let settings = person_settings(&home);
     let start = || start_with_instances(dir, vec![instance.clone()]);
     let mut lever = start();
@@ -193,9 +224,13 @@ fn a_delegates_copy_has_the_trust_of_its_project(dir: &Path, tried: &Tried<'_>, 
             models["modes"].clone()
         });
         assert!(modes[0].is_array() && modes[0] == modes[1], "{} {modes:?}", source.name);
-        let fresh = json!({"op":"send","instance":tried.id,"model":tried.model,"cwd":copy,
-            "mode":"workspace-write","text":"Look"});
-        let forked = sent(&mut peer, fresh.clone());
+        let (_, in_project) = guidance(&mut peer, tried, &source.folder, "read-only");
+        let (forked, in_copy) = guidance(&mut peer, tried, copy, "workspace-write");
+        assert_eq!((in_project, in_copy), (source.guided, source.guided), "{}", source.name);
+        let fresh = json!({"op":"send","instance":tried.id,"model":tried.model,"cwd":copy,"mode":"workspace-write"});
+        let mut switch = fresh.clone();
+        switch["text"] = json!("/fast");
+        sent(&mut peer, switch);
         let resumed = tries_the_rules(&mut peer, fresh, copy, source, "started");
         reads_by_the_same_rules(&mut peer, tried, &resumed, copy, source);
         threads.push((forked, resumed));
@@ -219,7 +254,7 @@ fn a_delegates_copy_has_the_trust_of_its_project(dir: &Path, tried: &Tried<'_>, 
         );
         let fork = call(
             &mut peer,
-            json!({"op":"fork-thread","thread":forked,"key":source.name,"point":{"turn":1,"message":"reply"}}),
+            json!({"op":"fork-thread","thread":forked,"key":copy,"point":{"turn":1,"message":"reply"}}),
         );
         assert_eq!(fork["reply"], "forked", "{fork}");
         let request = json!({"op":"send","thread":fork["thread"]});
@@ -229,9 +264,27 @@ fn a_delegates_copy_has_the_trust_of_its_project(dir: &Path, tried: &Tried<'_>, 
     assert_eq!(person_settings(&home), settings);
 }
 
+fn tries_the_guard(peer: &mut UnixStream, tried: &Tried<'_>, folder: &Path, step: &str) -> (String, Vec<Value>) {
+    let commands = json!([format!("touch guarded-{step}"), format!("touch open-{step}")]);
+    let request = json!({"op":"send","instance":tried.id,"model":tried.model,"cwd":folder,
+        "mode":"workspace-write","text":format!("Run {commands}")});
+    let sent = call(peer, request);
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    let thread = sent["thread"].as_str().unwrap().to_owned();
+    let events = turn_events(peer, &thread, 1);
+    (thread, events)
+}
+
+fn is_guarded(peer: &mut UnixStream, tried: &Tried<'_>, folder: &Path, step: &str) -> bool {
+    let (_, events) = tries_the_guard(peer, tried, folder, step);
+    assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
+    assert!(folder.join(format!("open-{step}")).exists(), "{events:?}");
+    !folder.join(format!("guarded-{step}")).exists()
+}
+
 fn a_reviewed_hook_guards_the_copy(dir: &Path, tried: &Tried<'_>, instance: Value) {
     let home = PathBuf::from(instance["config_dir"].as_str().unwrap());
-    let sources = sources(dir, &home);
+    let sources = sources(dir, &home, Some("trusted"));
     let start = || start_with_instances(dir, vec![instance.clone()]);
     let mut lever = start();
     let mut peer = person(&lever);
@@ -245,22 +298,107 @@ fn a_reviewed_hook_guards_the_copy(dir: &Path, tried: &Tried<'_>, instance: Valu
     given_to_delegates(&lever);
     for reviewed in [false, true] {
         if reviewed {
-            review(&home, &dir.join("trusted"));
+            review(&home, tried, &dir.join("own"));
         }
         let settings = person_settings(&home);
         let mut lever = start();
         let mut peer = person(&lever);
         for copy in &copies {
-            let (guarded, other) = (format!("guarded-{reviewed}"), format!("open-{reviewed}"));
-            let commands = json!([format!("touch .git/{guarded}"), format!("touch .git/{other}")]);
-            let request = json!({"op":"send","instance":tried.id,"model":tried.model,"cwd":copy,
-                "mode":"workspace-write","text":format!("Run {commands}")});
-            let thread = sent(&mut peer, request);
-            let record = resume(&mut peer, &thread);
-            assert!(copy.join(".git").join(other).exists(), "{record}");
-            assert_eq!(copy.join(".git").join(guarded).exists(), !reviewed, "{record}");
+            assert_eq!(is_guarded(&mut peer, tried, copy, &format!("{reviewed}")), reviewed);
         }
         assert_eq!(person_settings(&home), settings);
+        lever.kill_and_wait();
+    }
+}
+
+fn the_projects_word_on_its_own_hooks_counts_nowhere(dir: &Path, tried: &Tried<'_>, instance: Value) {
+    let home = PathBuf::from(instance["config_dir"].as_str().unwrap());
+    let approval = format!("trusted_hash = \"{}\"", reviewed_hash(tried));
+    let mut sources = Vec::new();
+    for (name, said, reviewed) in [
+        ("approves-itself", approval.as_str(), false),
+        ("switches-it-off", "enabled = false", true),
+    ] {
+        let folder = fresh_repository(dir, name);
+        with_settings(&folder);
+        hook_state(&folder.join(".codex/config.toml"), &folder, said);
+        list(&home, &folder, "trusted");
+        if reviewed {
+            review(&home, tried, &folder);
+        }
+        sources.push((folder, reviewed));
+    }
+    let start = || start_with_instances(dir, vec![instance.clone()]);
+    let mut lever = start();
+    let mut peer = person(&lever);
+    let copies: Vec<PathBuf> = sources.iter().map(|(folder, _)| copy_of(&mut peer, folder)).collect();
+    lever.kill_and_wait();
+    given_to_delegates(&lever);
+    let lever = start();
+    let mut peer = person(&lever);
+    for (copy, (folder, reviewed)) in copies.iter().zip(&sources) {
+        for place in [folder, copy] {
+            let guarded = is_guarded(&mut peer, tried, place, "tried");
+            assert_eq!(guarded, *reviewed, "{}", place.display());
+        }
+    }
+}
+
+fn a_copy_without_the_hook_is_not_worked_in(dir: &Path, tried: &Tried<'_>, instance: Value) {
+    let home = PathBuf::from(instance["config_dir"].as_str().unwrap());
+    let main = fresh_repository(dir, "main");
+    with_settings(&main);
+    git(&main, &["commit", "--allow-empty", "-m", "first"]);
+    list(&home, &main, "trusted");
+    let hook = main.join(".codex/hooks.json");
+    let worktrees = [
+        ("same", Some(HOOKS.to_owned())),
+        ("missing", None),
+        ("other", Some(HOOKS.replace("guarded", "something"))),
+    ];
+    let worktrees = worktrees.map(|(name, hooks)| {
+        let folder = dir.join(name);
+        git(&main, &["worktree", "add", folder.to_str().unwrap()]);
+        fs::create_dir(folder.join(".codex")).unwrap();
+        fs::write(folder.join(".codex/config.toml"), "web_search = \"disabled\"\n").unwrap();
+        if let Some(hooks) = &hooks {
+            fs::write(folder.join(".codex/hooks.json"), hooks).unwrap();
+        }
+        (folder, name == "same")
+    });
+    let start = || start_with_instances(dir, vec![instance.clone()]);
+    let mut lever = start();
+    let mut peer = person(&lever);
+    let copies = worktrees.each_ref().map(|(folder, _)| copy_of(&mut peer, folder));
+    lever.kill_and_wait();
+    given_to_delegates(&lever);
+    for reviewed in [false, true] {
+        if reviewed {
+            review(&home, tried, &main);
+        }
+        let step = format!("{reviewed}");
+        let mut lever = start();
+        let mut peer = person(&lever);
+        for (copy, (worktree, is_same)) in copies.iter().zip(&worktrees) {
+            assert_eq!(is_guarded(&mut peer, tried, worktree, &step), reviewed);
+            if !reviewed || *is_same {
+                assert_eq!(is_guarded(&mut peer, tried, copy, &step), reviewed);
+                continue;
+            }
+            let (thread, events) = tries_the_guard(&mut peer, tried, copy, &step);
+            let end = events.last().unwrap();
+            assert_eq!(end["event"], "failed", "{events:?}");
+            let message = end["message"].as_str().unwrap();
+            assert!(message.contains(hook.to_str().unwrap()), "{message}");
+            assert!(message.contains("would not run it in this copy"), "{message}");
+            for made in ["guarded", "open"] {
+                assert!(!copy.join(format!("{made}-{step}")).exists(), "{events:?}");
+            }
+            fs::write(copy.join(".codex/hooks.json"), HOOKS).unwrap();
+            let again = json!({"op":"send","thread":thread,"text":format!("Run [\"touch guarded-{step}\"]")});
+            sent(&mut peer, again);
+            assert!(!copy.join(format!("guarded-{step}")).exists());
+        }
         lever.kill_and_wait();
     }
 }
@@ -303,6 +441,7 @@ fn a_persons_copy_is_a_folder_of_its_own(dir: &Path, tried: &Tried<'_>, instance
         name: "a person's copy",
         folder,
         followed: true,
+        guided: true,
     };
     let fresh = json!({"op":"send","instance":tried.id,"model":tried.model,"cwd":copy,"mode":"workspace-write"});
     tries_the_rules(&mut peer, fresh, &copy, &source, "started");
@@ -316,14 +455,46 @@ fn a_persons_copy_is_a_folder_of_its_own(dir: &Path, tried: &Tried<'_>, instance
     );
 }
 
+fn has_the_trust_of_a_trusted_project(dir: &Path, tried: &Tried<'_>, instance: Value) {
+    a_delegates_copy_has_the_trust_of(Some("trusted"), dir, tried, instance);
+}
+
+fn has_the_trust_of_an_untrusted_project(dir: &Path, tried: &Tried<'_>, instance: Value) {
+    a_delegates_copy_has_the_trust_of(Some("untrusted"), dir, tried, instance);
+}
+
+fn has_the_trust_of_an_unlisted_project(dir: &Path, tried: &Tried<'_>, instance: Value) {
+    a_delegates_copy_has_the_trust_of(None, dir, tried, instance);
+}
+
 #[test]
-fn a_delegates_copy_follows_the_trust_of_the_project_and_leaves_the_persons_settings_alone() {
-    on_a_script(a_delegates_copy_has_the_trust_of_its_project);
+fn a_delegates_copy_of_a_trusted_project_follows_its_settings_and_guidance() {
+    on_a_script(has_the_trust_of_a_trusted_project);
+}
+
+#[test]
+fn a_delegates_copy_of_an_untrusted_project_follows_neither_its_settings_nor_its_guidance() {
+    on_a_script(has_the_trust_of_an_untrusted_project);
+}
+
+#[test]
+fn a_delegates_copy_of_a_project_codex_does_not_know_follows_its_guidance_alone() {
+    on_a_script(has_the_trust_of_an_unlisted_project);
 }
 
 #[test]
 fn a_hook_the_person_reviewed_for_the_project_guards_a_delegates_copy_too() {
     on_a_script(a_reviewed_hook_guards_the_copy);
+}
+
+#[test]
+fn a_project_neither_approves_its_own_hooks_nor_switches_them_off_for_a_copy() {
+    on_a_script(the_projects_word_on_its_own_hooks_counts_nowhere);
+}
+
+#[test]
+fn codex_does_not_work_in_a_delegates_copy_without_a_hook_that_guards_the_project() {
+    on_a_script(a_copy_without_the_hook_is_not_worked_in);
 }
 
 #[test]
@@ -362,14 +533,38 @@ fn on_the_real_one(check: Check) {
 
 #[test]
 #[ignore = "needs CROWBAR_CODEX, a Codex release Lever accepts"]
-fn real_codex_in_a_delegates_copy_follows_the_trust_of_the_project() {
-    on_the_real_one(a_delegates_copy_has_the_trust_of_its_project);
+fn real_codex_in_a_delegates_copy_of_a_trusted_project_follows_its_settings_and_guidance() {
+    on_the_real_one(has_the_trust_of_a_trusted_project);
+}
+
+#[test]
+#[ignore = "needs CROWBAR_CODEX, a Codex release Lever accepts"]
+fn real_codex_in_a_delegates_copy_of_an_untrusted_project_follows_nothing_of_it() {
+    on_the_real_one(has_the_trust_of_an_untrusted_project);
+}
+
+#[test]
+#[ignore = "needs CROWBAR_CODEX, a Codex release Lever accepts"]
+fn real_codex_in_a_delegates_copy_of_a_project_it_does_not_know_follows_its_guidance_alone() {
+    on_the_real_one(has_the_trust_of_an_unlisted_project);
 }
 
 #[test]
 #[ignore = "needs CROWBAR_CODEX, a Codex release Lever accepts"]
 fn real_codex_in_a_delegates_copy_runs_the_hooks_the_person_reviewed_for_the_project() {
     on_the_real_one(a_reviewed_hook_guards_the_copy);
+}
+
+#[test]
+#[ignore = "needs CROWBAR_CODEX, a Codex release Lever accepts"]
+fn real_codex_in_a_delegates_copy_ignores_what_the_project_says_of_its_own_hooks() {
+    on_the_real_one(the_projects_word_on_its_own_hooks_counts_nowhere);
+}
+
+#[test]
+#[ignore = "needs CROWBAR_CODEX, a Codex release Lever accepts"]
+fn real_codex_does_not_work_in_a_delegates_copy_without_a_hook_that_guards_the_project() {
+    on_the_real_one(a_copy_without_the_hook_is_not_worked_in);
 }
 
 #[test]

@@ -12,7 +12,8 @@ and one with `"delegate": true` only by a child that was given a task. A call na
 answer is a JSON list of what each tool said. Codex lists no
 tools in the request of a Model that calls them through code mode. The answer
 says so when Codex and the wanted style differ. "Which speed?" is answered with
-the service tier the request asks for. A helper told to `Keep looking` runs one
+the service tier the request asks for, "Which guidance?" with whether the
+request carries the AGENTS.md of the tests. A helper told to `Keep looking` runs one
 short command after another. A message that is `Run` and a JSON list of commands
 has them run in turn. `HELPER` in an argument is the helper that the
 first call started. When CALLS is the word "developer", each answer lists the
@@ -72,6 +73,8 @@ def reply(request):
         return told(request)
     if "Which speed?" in json.dumps(request["input"][-1]):
         return message(request.get("service_tier") or "standard")
+    if "Which guidance?" in json.dumps(request["input"][-1]):
+        return message("guided" if "Keep entries short." in json.dumps(request) else "unguided")
     commands, since = ordered(request)
     if len(since) < len(commands):
         return {"type": "function_call", "id": f"run-{len(since)}", "call_id": f"run-{len(request['input'])}",

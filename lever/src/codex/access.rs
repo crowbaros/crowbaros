@@ -211,6 +211,10 @@ impl Access {
         Self { copy, ..self }
     }
 
+    pub(super) fn copy_mut(&mut self) -> Option<&mut InCopy> {
+        self.copy.as_mut()
+    }
+
     pub(super) fn for_cwd(mut self, cwd: &str) -> Self {
         cwd.clone_into(&mut self.cwd);
         let listed = self.copy.as_ref().map_or(cwd, |copy| &copy.source);
@@ -371,10 +375,9 @@ impl Access {
         }
     }
 
-    pub(super) fn apply_trust(&self, params: &mut Value) {
-        if let Some(copy) = &self.copy {
-            copy.apply(params);
-        }
+    pub(super) fn after_opening(&mut self, session: &str) -> Option<(&'static str, Value)> {
+        let policy = self.policy();
+        self.copy.as_mut()?.after_opening(session, policy)
     }
 
     pub(super) fn apply_turn(&self, params: &mut Value) {
@@ -391,9 +394,18 @@ impl Access {
 
     pub(super) fn verify_thread(&self, result: &Value) -> Result<(), Failure> {
         let sandbox = EffectiveSandbox::deserialize(&result["sandbox"]).map_err(|_| SCOPE_CHANGED)?;
-        if !self.folder_matches(result)
-            || result["thread"]["cwd"] != self.cwd
-            || sandbox.mode(result) != Some(self.selected)
+        let expected = if self.copy.as_ref().is_some_and(InCopy::starts_read_only) {
+            AccessMode {
+                writes: WriteScope::ReadOnly,
+                network: false,
+                exclude_tmp: false,
+                exclude_tmpdir: false,
+                ..self.selected
+            }
+        } else {
+            self.selected
+        };
+        if !self.folder_matches(result) || result["thread"]["cwd"] != self.cwd || sandbox.mode(result) != Some(expected)
         {
             return Err(SCOPE_CHANGED.into());
         }
