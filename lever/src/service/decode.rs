@@ -515,7 +515,7 @@ const MAX_EXPECTED_FILES: usize = 32;
 const MAX_EXPECTED_FILE_BYTES: usize = 1024;
 
 const DELEGATE_FIELDS: &str = "Give a key and one to three assignments, each with an instance, Model, effort and brief. \
-     Access, continue_child, context, files, done_when and stop_when belong to one assignment. \
+     Access, after, continue_child, context, files, done_when and stop_when belong to one assignment. \
      Messages, earlier_turns and report belong to the whole request.";
 
 pub(super) fn delegate_request(value: Value) -> Result<DelegateRequest, RequestOutcome> {
@@ -544,6 +544,36 @@ pub(super) fn delegate_request(value: Value) -> Result<DelegateRequest, RequestO
     Ok(request)
 }
 
+fn check_order(group: &crate::store::DelegateGroup) -> Result<(), String> {
+    let count = group.assignments.len();
+    for (index, choice) in group.assignments.iter().enumerate() {
+        if choice.after.is_empty() {
+            continue;
+        }
+        if group.messages {
+            return Err("Delegates that exchange messages start together. Leave out messages or the order.".into());
+        }
+        if choice.continue_child.is_some() {
+            return Err("A task that waits starts a new thread. Leave out continue_child or the order.".into());
+        }
+        let number = index + 1;
+        for &before in &choice.after {
+            let before = before as usize;
+            if !(1..=count).contains(&before) {
+                return Err(format!(
+                    "Assignment {number} waits for assignment {before}, and this request has {count}."
+                ));
+            }
+            if before >= number {
+                return Err(format!(
+                    "Assignment {number} can’t wait for assignment {before}. List each assignment after the ones it waits for, so that none waits for itself."
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn validate_group(group: &crate::store::DelegateGroup) -> Result<(), RequestOutcome> {
     let valid = |s: &str, max: usize| !s.trim().is_empty() && s.len() <= max && !s.contains(char::is_control);
     let text = |s: &str, max: usize| !s.trim().is_empty() && s.len() <= max && !s.contains('\0');
@@ -558,6 +588,9 @@ pub(super) fn validate_group(group: &crate::store::DelegateGroup) -> Result<(), 
         return invalid(
             "Earlier turns go only to delegates that exchange messages. Turn messages on or choose text for context.",
         );
+    }
+    if let Err(reason) = check_order(group) {
+        return invalid(&reason);
     }
     let mut continued = std::collections::HashSet::new();
     for choice in &group.assignments {
@@ -1768,7 +1801,7 @@ fn send_shares(value: &Value) -> Decoded<Vec<SendShare>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{request, unread_frame_writes_settings, writes_settings};
+    use super::{delegate_request, request, unread_frame_writes_settings, validate_group, writes_settings};
     use crowbar_protocol::lever::{
         AddedModel, CapabilitySettings, CapabilityTarget, ClientRequest, ErrorCode, HarnessInstanceConfig, HarnessKind,
         InstanceModelsConfig, LastPick, NewThreadStart, ProjectCapabilityQuery, ProjectCapabilityScope, ProviderConfig,
@@ -1804,6 +1837,48 @@ mod tests {
                 }],
             },
             watch_paths: vec!["/tmp/a-harness/sessions".into()],
+        }
+    }
+
+    #[test]
+    fn an_order_is_taken_exactly_when_every_assignment_waits_for_earlier_ones() {
+        const POSITIONS: u32 = 5;
+        let assignment = json!({"instance":"work","model":"one","effort":"high","brief":"Look"});
+        let subsets: Vec<Vec<u32>> = (0..1u32 << POSITIONS)
+            .map(|bits| (0..POSITIONS).filter(|n| bits & 1 << n != 0).collect())
+            .collect();
+        for count in 1..=3usize {
+            let whole = json!({"thread":"t","turn":1,"key":"one","assignments":vec![&assignment; count]});
+            let mut group: crate::store::DelegateGroup = delegate_request(whole).ok().unwrap().into();
+            for case in 0..subsets.len().pow(count as u32) {
+                let orders: Vec<_> = (0..count)
+                    .map(|index| &subsets[case / subsets.len().pow(index as u32) % subsets.len()])
+                    .collect();
+                for (choice, order) in group.assignments.iter_mut().zip(&orders) {
+                    choice.after.clone_from(order);
+                }
+                let first_wrong = orders.iter().enumerate().find_map(|(index, order)| {
+                    let number = index as u32 + 1;
+                    let wrong = order.iter().find(|before| !(1..number).contains(before))?;
+                    Some((number, *wrong))
+                });
+                let refusal = validate_group(&group).err();
+                let reply = refusal.as_ref().and_then(|outcome| outcome.reply.as_ref());
+                let Some((number, wrong)) = first_wrong else {
+                    assert!(refusal.is_none(), "{orders:?}");
+                    continue;
+                };
+                assert_eq!(reply.unwrap().refusal_code(), Some(&ErrorCode::InvalidRequest));
+                let said = reply.unwrap().refusal_message().unwrap();
+                let expected = if (1..=count as u32).contains(&wrong) {
+                    format!(
+                        "Assignment {number} can’t wait for assignment {wrong}. List each assignment after the ones it waits for"
+                    )
+                } else {
+                    format!("Assignment {number} waits for assignment {wrong}, and this request has {count}.")
+                };
+                assert!(said.starts_with(&expected), "{orders:?}: {said}");
+            }
         }
     }
 

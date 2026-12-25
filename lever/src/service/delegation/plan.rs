@@ -20,6 +20,7 @@ const CANNOT_WRITE: &str = "This assignment names files to change, and a delegat
 const CANNOT_EXCHANGE: &str =
     "This harness can’t exchange messages with read-only access. Give it the parent’s access or leave messages off.";
 const CALLER_UNPROVEN: &str = "This harness can’t prove which session is calling, so it can’t exchange messages.";
+pub(super) const UNVERIFIED: &str = "The folder or sign-in could not be verified. Check the assignment again.";
 const KEEPS_ITS_MESSAGES: &str = "This child can’t change how it exchanges messages. Start a fresh one.";
 
 pub(in crate::service) enum DelegatePlans {
@@ -27,7 +28,7 @@ pub(in crate::service) enum DelegatePlans {
     Ready(Vec<DelegatePlan>, Option<FolderFingerprint>),
 }
 
-enum Refusal {
+pub(super) enum Refusal {
     Access(String),
     Unavailable(String),
     Request(RequestOutcome),
@@ -73,13 +74,13 @@ fn takes_files(choice: &Assignment, can_write: bool) -> Result<(), Refusal> {
     }
 }
 
-struct Planning<'a> {
-    request: &'a DelegateGroup,
-    limits: Vec<&'a ProjectDelegation>,
-    directory: CatalogDirectory<'a>,
-    folder: &'a CheckedFolder,
-    result: &'a ProjectResult,
-    bindings_checked: bool,
+pub(super) struct Planning<'a> {
+    pub(super) request: Option<&'a DelegateGroup>,
+    pub(super) limits: Vec<&'a ProjectDelegation>,
+    pub(super) directory: CatalogDirectory<'a>,
+    pub(super) folder: &'a CheckedFolder,
+    pub(super) result: &'a ProjectResult,
+    pub(super) bindings_checked: bool,
 }
 
 fn offers(
@@ -156,7 +157,7 @@ impl Service {
             DelegateRequester::Person => Vec::new(),
             DelegateRequester::Agent => self.chosen_targets(request)?,
         };
-        let proposed = request
+        let mut proposed = request
             .assignments
             .iter()
             .map(|choice| {
@@ -177,6 +178,10 @@ impl Service {
                 }
             })
             .collect::<Result<Vec<_>, _>>()?;
+        for (index, choice) in request.assignments.iter().enumerate() {
+            let (earlier, rest) = proposed.split_at_mut(index);
+            rest[0].refuse_after(&choice.after, earlier);
+        }
         starting(requester, request, &proposed)?;
         Ok(proposed)
     }
@@ -260,10 +265,7 @@ impl Service {
                 Given::Parent(mode)
             }
         };
-        let gets = match &given {
-            Given::Parent(_) => DelegateAccess::Parent,
-            Given::Limited(access, _) => *access,
-        };
+        let gets = given.access();
         Ok(Proposed::Start {
             given,
             chosen: chosen.filter(|chosen| asked != Some(*chosen) && gets.exceeds(*chosen)),
@@ -289,7 +291,7 @@ impl Service {
             return Err(refused(CHANGED));
         }
         let planning = Planning {
-            request,
+            request: Some(request),
             limits: self.delegate_project_limits(&parent.cwd, &check.folders, result.matches())?,
             directory: self.delegate_directory(Some(&request.thread), &parent.cwd, result)?,
             folder,
@@ -298,25 +300,29 @@ impl Service {
         };
         let mut plans = Vec::new();
         let mut targets = std::collections::BTreeSet::new();
-        for (choice, member) in request.assignments.iter().zip(&mut proposed) {
+        for (index, choice) in request.assignments.iter().enumerate() {
+            let (earlier, rest) = proposed.split_at_mut(index);
+            let member = &mut rest[0];
+            member.refuse_after(&choice.after, earlier);
             if let Proposed::Start { given, .. } = member {
                 match self.plan_delegate(&planning, choice, given) {
+                    Ok(plan) if !choice.after.is_empty() => {
+                        plans.push(DelegatePlan::Waits {
+                            access: plan.access(),
+                            mode: plan.mode(),
+                            allowed: check.allowed,
+                        });
+                        continue;
+                    }
                     Ok(plan) => {
-                        let verification = self.limited_verification(&choice.instance);
-                        if plan.access().limited()
-                            && (verification == Some(factory::LimitedVerification::Store)
-                                || verification.is_some() && choice.continue_child.is_none())
-                        {
+                        if self.binding_needed(choice, &plan) {
                             targets.insert(choice.instance.clone());
                         }
                         plans.push(plan);
                         continue;
                     }
                     Err(refusal) => {
-                        *member = refusal.recorded(Some(match given {
-                            Given::Parent(_) => DelegateAccess::Parent,
-                            Given::Limited(access, _) => *access,
-                        }))?;
+                        *member = refusal.recorded(Some(given.access()))?;
                     }
                 }
             }
@@ -332,9 +338,7 @@ impl Service {
         let catalog = planning.directory.folders.map(FolderFingerprint::checked);
         if let Some((original, expected)) = &check.targets {
             if original != folder || !targets.is_subset(expected) || !result.bindings_current(self, &targets) {
-                return Err(
-                    requester.unavailable("The folder or sign-in could not be verified. Check the assignment again.")
-                );
+                return Err(requester.unavailable(UNVERIFIED));
             }
         } else if !targets.is_empty() {
             check.targets = Some((folder.clone(), targets));
@@ -343,7 +347,14 @@ impl Service {
         Ok(DelegatePlans::Ready(plans, catalog))
     }
 
-    fn plan_delegate(
+    pub(super) fn binding_needed(&self, choice: &Assignment, plan: &DelegatePlan) -> bool {
+        let verification = self.limited_verification(&choice.instance);
+        plan.access().limited()
+            && (verification == Some(factory::LimitedVerification::Store)
+                || verification.is_some() && choice.continue_child.is_none())
+    }
+
+    pub(super) fn plan_delegate(
         &self,
         planning: &Planning<'_>,
         choice: &Assignment,
@@ -457,8 +468,9 @@ impl Service {
                 return Err(unavailable());
             }
         }
+        let request = planning.request.ok_or_else(unavailable)?;
         let session_id = record
-            .limited_session_id(planning.request, choice, planning.folder, &continuation_key)
+            .limited_session_id(request, choice, planning.folder, &continuation_key)
             .map_err(storage)?
             .filter(|session| self.session_free(&inst.id, child, session))
             .ok_or_else(unavailable)?;
@@ -485,8 +497,9 @@ impl Service {
         name: String,
     ) -> Result<DelegatePlan, Refusal> {
         let record = self.recorded();
+        let request = planning.request.ok_or_else(|| denied(NOT_CONTINUED))?;
         let session_id = record
-            .ordinary_session_id(&planning.request.thread, choice, planning.folder)
+            .ordinary_session_id(&request.thread, choice, planning.folder)
             .map_err(storage)?
             .filter(|session| self.session_free(&choice.instance, child, session))
             .ok_or_else(|| denied(NOT_CONTINUED))?;

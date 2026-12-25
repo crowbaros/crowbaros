@@ -111,6 +111,7 @@ impl Service {
             self.next_discussion_wait(),
             self.next_authorized_prompt(),
             self.next_start_again(),
+            self.next_task_start(),
             self.next_steer_check(),
             self.next_catalog_search(),
             self.next_copy_models(),
@@ -348,6 +349,10 @@ impl Service {
                         self.launch_group(peer, check, DelegateRequester::Person, &result, log)
                     }
                 }
+                ProjectCheck::StartTask(check) => {
+                    effects.broadcasts.extend(self.checked_task_start(check, &result, log));
+                    continue;
+                }
                 ProjectCheck::Steer {
                     client,
                     turn,
@@ -508,6 +513,9 @@ impl Service {
         effects.broadcasts.extend(self.reap_stale_and_idle_harnesses(log));
         effects.broadcasts.extend(self.keep_sides_within_parents(log));
         effects.broadcasts.extend(self.finish_tasks(log));
+        effects
+            .broadcasts
+            .extend(self.advance_waiting_tasks(std::time::Instant::now(), log));
         let had_delegate_drains = !delegate_drains.is_empty();
         for (thread_id, queued_id, person_retry, folders, result) in delegate_drains {
             self.drain_queue(
@@ -530,6 +538,7 @@ impl Service {
         let previous = effects.broadcasts.len();
         let mut changes = self.recorded().recovery_changes(log);
         changes.extend(self.recorded().mode_changes(log));
+        changes.extend(self.recorded().wait_changes(log));
         for change in changes {
             if !effects.broadcasts[..previous]
                 .iter()

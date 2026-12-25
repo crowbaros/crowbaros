@@ -222,7 +222,6 @@ pub(crate) enum DelegatePlan {
         own_mode: String,
         session_id: Option<String>,
     },
-    #[cfg_attr(not(test), expect(dead_code, reason = "no request gives an order yet"))]
     Waits {
         access: DelegateAccess,
         mode: String,

@@ -91,6 +91,13 @@ impl Store {
         Ok(())
     }
 
+    pub(crate) fn any_waiting(&self) -> Result<bool, String> {
+        self.conn
+            .prepare_cached("SELECT 1 FROM tasks WHERE ended_at IS NULL AND state='starting' LIMIT 1")
+            .and_then(|mut query| query.exists([]))
+            .map_err(|e| format!("could not look for tasks that wait: {e}"))
+    }
+
     pub(crate) fn due_tasks(&self) -> Result<Vec<WaitingTask>, String> {
         self.due(None)
     }

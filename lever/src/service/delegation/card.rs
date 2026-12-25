@@ -42,6 +42,19 @@ fn same_target(target: &TurnDelegate, choice: &Assignment) -> bool {
     target.matches_assignment(&choice.instance, &choice.model, &choice.effort)
 }
 
+fn starts_after(after: &[u32]) -> Option<String> {
+    let positions = std::collections::BTreeSet::from_iter(after);
+    let named: Vec<_> = positions.iter().map(ToString::to_string).collect();
+    match named.as_slice() {
+        [] => None,
+        [one] => Some(format!("Starts after {one} has succeeded and gets its result.")),
+        _ => Some(format!(
+            "Starts after {} have succeeded and gets their results.",
+            named.join(" and ")
+        )),
+    }
+}
+
 impl Service {
     pub(in crate::service) fn proposal(
         &self,
@@ -57,6 +70,11 @@ impl Service {
             request,
             members,
         })
+    }
+
+    pub(super) fn asks_before_delegating(&self) -> bool {
+        self.delegation_settings()
+            .is_none_or(|settings| settings.when != DelegationWhen::WheneverUseful)
     }
 
     pub(super) fn parent_acts_freely(&self, thread: &str, parent: &ThreadMeta) -> bool {
@@ -104,6 +122,9 @@ impl Service {
             if let Some(chosen) = chosen {
                 let _ = write!(text, "\nThis is more than you chose for it: {}", chosen.label());
             }
+            if let Some(order) = starts_after(&choice.after) {
+                let _ = write!(text, "\n{order}");
+            }
             let _ = write!(text, "\n\n{}", choice.brief);
             for (label, extra) in [
                 ("Context", &choice.context),
@@ -127,9 +148,7 @@ impl Service {
     pub(in crate::service) fn assignment_card(&self, proposal: &Proposal) -> Option<Card> {
         let request = &proposal.request;
         let replaced = self.replaced_choice(request);
-        let asks_first = !self
-            .delegation_settings()
-            .is_some_and(|settings| settings.when == DelegationWhen::WheneverUseful);
+        let asks_first = self.asks_before_delegating();
         let access_asks = proposal
             .members
             .iter()

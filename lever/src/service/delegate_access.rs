@@ -1,5 +1,5 @@
 use super::proposed::Given;
-use super::thread_access::{has_full_access, within};
+use super::thread_access::{acts_freely, has_full_access, within};
 use crate::factory::{can_leave_out_commands, instances_share_modes};
 use crowbar_protocol::lever::{DelegateAccess, HarnessInstanceConfig, HarnessKind, is_known_mode};
 
@@ -13,6 +13,8 @@ const ONLY_READS: &str = "This child can only read. Continue it as it is or star
 const ASKS_OTHERWISE: &str = "This child’s mode and the parent’s differ in when they ask the person, so Lever can’t keep to both. Ask the person to change one, or start fresh.";
 const LESS_THAN_PARENT: &str =
     "This child has less access than this thread. Continue it as it is or start a fresh one.";
+const NO_LONGER_FITS: &str = "The parent’s access changed after this work was given. Give it again.";
+pub(super) const MUST_ASK: &str = "The parent has to ask before work like this starts now. Give it again.";
 const HAS_PARENTS: &str = "This child has its parent’s access. Start a fresh one for less.";
 
 pub(super) struct Giver<'a> {
@@ -59,6 +61,31 @@ pub(super) fn give(
     match offer {
         Ok(best) => Ok(Given::Limited(best, Some(why))),
         Err(reason) => Err(format!("{why} {reason}")),
+    }
+}
+
+pub(super) fn still_given(
+    giver: &Giver<'_>,
+    same_harness: bool,
+    child: HarnessKind,
+    (saved, mode): (DelegateAccess, &str),
+    offer: Result<DelegateAccess, &str>,
+    allowed: bool,
+) -> Result<Given, String> {
+    if !is_known_mode(giver.mode) {
+        return Err(UNCONFIRMED.into());
+    }
+    let given = if saved.limited() {
+        Given::Limited(opened(child, offer?, saved)?, None)
+    } else if !giver.in_copy && fits(giver.kind, giver.mode, same_harness, saved, mode) {
+        Given::Parent(mode.to_owned())
+    } else {
+        return Err(NO_LONGER_FITS.into());
+    };
+    if allowed || saved.limited() && !saved.runs_commands() || acts_freely(giver.mode) {
+        Ok(given)
+    } else {
+        Err(MUST_ASK.into())
     }
 }
 
@@ -116,10 +143,10 @@ pub(super) fn continued_mode(own: &str, held: String, needed: Option<&str>) -> R
 
 #[cfg(test)]
 mod tests {
-    use super::{Giver, continued, continued_mode, fits, give, same_harness};
-    use crate::service::proposed::Given;
+    use super::{Giver, continued, continued_mode, fits, give, same_harness, still_given};
+    use crate::service::proposed::{Given, Proposed};
     use crate::service::sides::limited;
-    use crate::service::thread_access::{has_full_access, within};
+    use crate::service::thread_access::{acts_freely, has_full_access, within};
     use crowbar_protocol::lever::{
         AccessMode, CHOOSE_ACCESS, CONFIGURED_ACCESS, DelegateAccess, HarnessInstanceConfig, HarnessKind, Review,
         WriteScope, is_known_mode,
@@ -415,6 +442,62 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn work_that_waited_starts_with_what_was_approved_or_not_at_all() {
+        let saved: Vec<_> = known_modes()
+            .into_iter()
+            .map(|mode| (DelegateAccess::Parent, mode))
+            .chain(DelegateAccess::LIMITS.map(|limit| (limit, "read-only+never".to_owned())))
+            .collect();
+        every_case(|case| {
+            if case.asked.is_some() {
+                return;
+            }
+            let giver = Giver {
+                kind: case.parent,
+                mode: &case.mode,
+                in_copy: case.in_copy,
+            };
+            let start = |access, mode: &str, allowed| {
+                still_given(&giver, case.same, case.child, (access, mode), case.offer, allowed)
+            };
+            for (access, mode) in &saved {
+                let approved = if access.limited() {
+                    Given::Limited(*access, None)
+                } else {
+                    Given::Parent(mode.clone())
+                };
+                let needs_yes = Proposed::Start {
+                    given: approved.clone(),
+                    chosen: None,
+                }
+                .needs_the_person(acts_freely(&case.mode));
+                for allowed in [false, true] {
+                    let starts = start(*access, mode, allowed);
+                    if let Ok(given) = &starts {
+                        assert_eq!(*given, approved, "{case}");
+                        assert!(fits(case.parent, &case.mode, case.same, *access, mode), "{case} {mode}");
+                        assert!(access.limited() || !case.in_copy, "{case} {mode}");
+                    }
+                    assert!(starts.is_err() || allowed || !needs_yes, "{case} {mode}");
+                    assert_eq!(
+                        starts.is_ok(),
+                        (allowed || !needs_yes) && start(*access, mode, true).is_ok(),
+                        "{case} {mode}"
+                    );
+                }
+            }
+            if let Ok(given) = &case.given {
+                let mode = match given {
+                    Given::Parent(mode) => mode,
+                    Given::Limited(..) => "read-only+never",
+                };
+                let unchanged = start(given.access(), mode, true).map(|again| again.access());
+                assert_eq!(unchanged, Ok(given.access()), "{case}");
+            }
+        });
     }
 
     #[test]

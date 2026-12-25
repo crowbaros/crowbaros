@@ -1,0 +1,259 @@
+use super::super::delegate_access::{MUST_ASK, same_harness, still_given};
+use super::super::instances::{ProjectCheck, ProjectResult, StartCheck};
+use super::super::journal::UNSAVED_RETRY;
+use super::super::thread_access::live_session;
+use super::super::wire::{Broadcast, ReplyFrame, RequestOutcome, ok_reply, store_failed};
+use super::plan::{Planning, Refusal, UNVERIFIED};
+use super::{DelegatePlan, DelegateStatus, FolderFingerprint, Service, refused, storage};
+use crate::log::Log;
+use crate::store::WaitingTask;
+use crowbar_protocol::lever::{ErrorCode, InstanceState, same_folder};
+use std::collections::{BTreeSet, HashSet};
+use std::time::Instant;
+
+const FOLDER_CHANGED: &str = "The parent’s folder changed after this work was given. Give it again.";
+const FOLDER_UNCHECKED: &str = "Lever could not check the folder in time. Give it again.";
+
+pub(in crate::service) struct PlannedStart {
+    pub(in crate::service) waiting: WaitingTask,
+    pub(in crate::service) plan: DelegatePlan,
+    pub(in crate::service) catalog: Option<FolderFingerprint>,
+}
+
+pub(in crate::service) enum NoStart {
+    Waits,
+    LookAgain,
+    CheckBindings(Box<StartCheck>),
+    Unchecked(&'static str),
+    Unsaved(String),
+    Refused(String),
+}
+
+impl From<RequestOutcome> for NoStart {
+    fn from(outcome: RequestOutcome) -> Self {
+        let reply = outcome.reply.as_ref();
+        let reason = reply.and_then(ReplyFrame::refusal_message).unwrap_or_default().into();
+        if reply.and_then(ReplyFrame::refusal_code) == Some(&ErrorCode::StorageError) {
+            Self::Unsaved(reason)
+        } else {
+            Self::Refused(reason)
+        }
+    }
+}
+
+impl From<Refusal> for NoStart {
+    fn from(refusal: Refusal) -> Self {
+        match refusal {
+            Refusal::Access(reason) | Refusal::Unavailable(reason) => Self::Refused(reason),
+            Refusal::Request(outcome) => outcome.into(),
+        }
+    }
+}
+
+impl Service {
+    pub(in crate::service) fn advance_waiting_tasks(&mut self, now: Instant, log: &mut Log) -> Vec<Broadcast> {
+        let mut broadcasts = Vec::new();
+        let due = self.recorded().any_waiting().and_then(|waiting| {
+            if !waiting {
+                return Ok(Vec::new());
+            }
+            broadcasts = self.record().end_held_out()?;
+            self.recorded().due_tasks()
+        });
+        let due = match due {
+            Ok(due) => {
+                self.turns.look_at_waiting_tasks_again(None);
+                due
+            }
+            Err(err) => {
+                store_failed(log, &err);
+                self.turns.look_at_waiting_tasks_again(Some(now + UNSAVED_RETRY));
+                return broadcasts;
+            }
+        };
+        let tasks: HashSet<_> = due.iter().map(|waiting| waiting.task.id.as_str()).collect();
+        self.turns.keep_task_starts(&tasks);
+        for waiting in &due {
+            let task = waiting.task.id.as_str();
+            if self.checking_task_start(task) || self.turns.task_start_waits(task, now) {
+                continue;
+            }
+            match self.start_waits(waiting) {
+                Ok(true) => {}
+                Ok(false) => {
+                    let check = StartCheck {
+                        task: task.to_owned(),
+                        parent: waiting.parent.clone(),
+                        folders: self.folder_rules(waiting.folder.cwd.clone()),
+                        targets: None,
+                    };
+                    broadcasts.extend(self.check_task_start(check, log));
+                }
+                Err(err) => {
+                    store_failed(log, &err);
+                    self.turns.put_off_task_start(task, now + UNSAVED_RETRY);
+                }
+            }
+        }
+        broadcasts
+    }
+
+    fn start_waits(&self, waiting: &WaitingTask) -> Result<bool, String> {
+        let record = self.recorded();
+        let parent = waiting.parent.as_str();
+        let group = waiting.task.group.as_str();
+        let Some(meta) = record.meta(parent)? else {
+            return Ok(true);
+        };
+        if record.group_stop_pending(group)
+            || meta.has_pending_move()
+            || self.session_change_pending(parent)
+            || self.turn_starting(parent)
+            || !live_session(self, parent, &meta)
+            || self.checking_instances()
+            || self.instance_settles(&waiting.assignment.instance, &waiting.folder.cwd)
+        {
+            return Ok(true);
+        }
+        let compared = record.group_tasks(parent, group)?.into_iter().any(|task| {
+            waiting.task.after.iter().any(|before| before.task == task.id)
+                && task
+                    .child
+                    .is_some_and(|child| record.comparing_turn(&child.thread, child.turn))
+        });
+        Ok(compared)
+    }
+
+    fn instance_settles(&self, id: &str, cwd: &str) -> bool {
+        self.instance_config(id)
+            .filter(|instance| instance.enabled)
+            .is_some_and(|instance| {
+                self.instance_status(instance).state.for_work(instance.kind) == InstanceState::Locked
+                    || self.reading_models(id, cwd)
+                    || self.any_free_models_stale_for(id)
+            })
+    }
+
+    fn check_task_start(&mut self, check: StartCheck, log: &mut Log) -> Vec<Broadcast> {
+        let task = check.task.clone();
+        if !self.has_project_check_room() {
+            self.turns.put_off_task_start(&task, Instant::now() + UNSAVED_RETRY);
+            return Vec::new();
+        }
+        let outcome = self.start_project_check(None, ProjectCheck::StartTask(check));
+        match outcome.reply.as_ref().and_then(ReplyFrame::refusal_code) {
+            None => Vec::new(),
+            Some(ErrorCode::StorageError) => self.start_put_off(&task, outcome.into(), log),
+            Some(_) => self.start_put_off(&task, NoStart::Unchecked(FOLDER_UNCHECKED), log),
+        }
+    }
+
+    pub(in crate::service) fn start_put_off(&mut self, task: &str, why: NoStart, log: &mut Log) -> Vec<Broadcast> {
+        let now = Instant::now();
+        let reason = match why {
+            NoStart::Waits => return Vec::new(),
+            NoStart::CheckBindings(check) => return self.check_task_start(*check, log),
+            NoStart::Unchecked(_) if self.turns.task_start_unanswered(task, now) => return Vec::new(),
+            NoStart::LookAgain => {
+                self.turns.put_off_task_start(task, now + UNSAVED_RETRY);
+                return Vec::new();
+            }
+            NoStart::Unsaved(err) => {
+                store_failed(log, &err);
+                self.turns.put_off_task_start(task, now + UNSAVED_RETRY);
+                return Vec::new();
+            }
+            NoStart::Unchecked(reason) => reason.to_owned(),
+            NoStart::Refused(reason) => reason,
+        };
+        self.record().not_started(task, &reason).unwrap_or_else(|err| {
+            store_failed(log, &err);
+            self.turns.put_off_task_start(task, now + UNSAVED_RETRY);
+            Vec::new()
+        })
+    }
+
+    pub(in crate::service) fn plan_start(
+        &self,
+        mut check: StartCheck,
+        result: &ProjectResult,
+    ) -> Result<PlannedStart, NoStart> {
+        let waiting = self.recorded().due_task(&check.task).map_err(NoStart::Unsaved)?;
+        let waiting = waiting.ok_or(NoStart::Waits)?;
+        if self.start_waits(&waiting).map_err(NoStart::Unsaved)? || self.project_revision() != check.folders.revision {
+            return Err(NoStart::Waits);
+        }
+        if result.unanswered {
+            return Err(NoStart::Unchecked(FOLDER_UNCHECKED));
+        }
+        let choice = &waiting.assignment;
+        self.delegate_permission(&choice.instance, Some(&[]))
+            .map_err(|status| refused(status.label()))?;
+        if !self.project_settings_current(check.folders.revision) {
+            return Err(NoStart::LookAgain);
+        }
+        let parent = self.delegate_parent(&waiting.parent)?;
+        let folder = result
+            .folder()
+            .filter(|folder| {
+                folder.cwd == waiting.folder.cwd
+                    && folder.cwd == parent.cwd
+                    && same_folder(&waiting.folder.identity, &folder.identity)
+            })
+            .ok_or_else(|| refused(FOLDER_CHANGED))?;
+        let giving = self.giving(&waiting.parent, &parent)?;
+        let instance = self
+            .instance_config(&choice.instance)
+            .ok_or_else(|| refused("There is no such harness."))?;
+        if !instance.enabled {
+            return Err(refused(DelegateStatus::Off.label()).into());
+        }
+        let limits = self.delegate_project_limits(&folder.cwd, &check.folders, result.matches())?;
+        self.delegate_permission(&choice.instance, Some(&limits))
+            .map_err(|status| refused(status.label()))?;
+        if self.asks_before_delegating() && !waiting.allowed {
+            return Err(refused(MUST_ASK).into());
+        }
+        let given = still_given(
+            &giving.giver(),
+            same_harness(giving.instance, instance),
+            instance.kind,
+            (waiting.task.access, &waiting.task.mode),
+            self.read_only_offer(instance, &folder.cwd),
+            waiting.allowed,
+        )
+        .map_err(NoStart::Refused)?;
+        let planning = Planning {
+            request: None,
+            limits,
+            directory: self.delegate_directory(Some(&waiting.parent), &folder.cwd, result)?,
+            folder,
+            result,
+            bindings_checked: check.targets.is_some(),
+        };
+        let plan = self.plan_delegate(&planning, choice, &given)?;
+        if self.binding_needed(choice, &plan) {
+            let Some((checked, targets)) = &check.targets else {
+                check.targets = Some((folder.clone(), BTreeSet::from([choice.instance.clone()])));
+                return Err(NoStart::CheckBindings(Box::new(check)));
+            };
+            if checked != folder || !targets.contains(&choice.instance) || !result.bindings_current(self, targets) {
+                return Err(NoStart::Unchecked(UNVERIFIED));
+            }
+        }
+        let catalog = planning.directory.folders.map(FolderFingerprint::checked);
+        Ok(PlannedStart { waiting, plan, catalog })
+    }
+
+    pub(in crate::service) fn stop_waiting_task(&mut self, task: &str) -> RequestOutcome {
+        match self.record().cancel_waiting(task) {
+            Ok(broadcasts) if broadcasts.is_empty() => refused("This task no longer waits to start. Check it again."),
+            Ok(broadcasts) => RequestOutcome {
+                reply: Some(ok_reply()),
+                subscribe: None,
+                broadcasts,
+            },
+            Err(err) => storage(err),
+        }
+    }
+}

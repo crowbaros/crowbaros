@@ -6,9 +6,10 @@ mod launch;
 use super::catalog::CatalogSource;
 use super::catalog::{FirstChoices, ModelQuery, PERSON_SWITCHES, StartRequest, turned_off};
 use super::decode::SendRequest;
-use super::delegation::{DelegateCheck, DelegatePlans, DelegateRequester, TaskDelivery};
+use super::delegation::{DelegateCheck, DelegatePlans, DelegateRequester, NoStart, PlannedStart, TaskDelivery};
 use super::instances::{
     AssignmentCheck, AutomaticStart, CheckedCopy, DirectoryRequest, FolderRules, ProjectCheck, ProjectResult,
+    StartCheck,
 };
 use super::journal::UNSAVED_RETRY;
 use super::record_parts::{PART_BYTES, Part, TURNS_READ_AT_ONCE, can_change, slice_from};
@@ -340,6 +341,21 @@ struct PreparedTurn<'a> {
     images: Vec<PreparedImage>,
     documents: Vec<PreparedDocument>,
     started_at: i64,
+}
+
+struct Work<'a> {
+    parent: &'a str,
+    cwd: &'a str,
+    choice: &'a crowbar_protocol::lever::Assignment,
+    prompt: &'a str,
+    catalog_folder: Option<FolderFingerprint>,
+}
+
+struct AssignmentLaunch {
+    target: SendTarget,
+    message: SendRequest,
+    access: Option<String>,
+    given: DelegateAccess,
 }
 
 struct RecordedTurn<'a> {
@@ -4277,47 +4293,17 @@ impl Service {
         let request = &check.request;
         let mut launches = Vec::new();
         for (choice, plan) in request.assignments.iter().zip(&plans) {
-            let (child, name, existing_session_id, mode, access) = match plan {
-                DelegatePlan::Limited {
-                    child,
-                    name,
-                    session_id,
-                    ..
-                } => (child, name, session_id, LIMITED_ACCESS.id(), Some(LIMITED_ACCESS.id())),
-                DelegatePlan::Parent {
-                    child,
-                    name,
-                    mode,
-                    session_id,
-                    ..
-                } => match self.access_for_delegate(&request.thread, &choice.instance, mode) {
-                    Ok(access) => (child, name, session_id, mode.clone(), access),
-                    Err(outcome) => return outcome,
-                },
-                DelegatePlan::Waits { .. } | DelegatePlan::Refused { .. } => continue,
+            let work = Work {
+                parent: &request.thread,
+                cwd: &parent.cwd,
+                choice,
+                prompt: &request.prompt(choice),
+                catalog_folder,
             };
-            let mut message = match SendRequest::to_thread(child, &request.prompt(choice)) {
-                Ok(message) => message,
+            match self.assignment_launch(&work, plan) {
+                Ok(launch) => launches.extend(launch),
                 Err(outcome) => return outcome,
-            };
-            message.model = Some(choice.model.clone());
-            message.catalog_folder = catalog_folder;
-            let target = SendTarget {
-                new_thread: existing_session_id.is_none(),
-                mode_changed: !plan.access().limited() && existing_session_id.is_some(),
-                existing_session_id: existing_session_id.clone(),
-                effort_required: true,
-                mode,
-                ..SendTarget::read_only(
-                    child.clone(),
-                    &choice.instance,
-                    name.clone(),
-                    &parent.cwd,
-                    &choice.model,
-                    &choice.effort,
-                )
-            };
-            launches.push((target, message, access, plan.access()));
+            }
         }
         let started_at = unix_now();
         let super::record::RecordedGroup {
@@ -4331,13 +4317,11 @@ impl Service {
             Ok(saved) => saved,
             Err(err) => return turn_write_failed(Vec::new(), &err, log),
         };
-        for ((target, message, access, given), turn) in launches.into_iter().zip(turns) {
-            let mut recorded = RecordedTurn::ready(SendOrigin::Assignment(given), &message, target, turn, started_at);
-            recorded.prepared.access = access;
-            broadcasts.extend(self.launch_recorded_turn(recorded, log).broadcasts);
+        for (launch, turn) in launches.into_iter().zip(turns) {
+            broadcasts.extend(self.launch_assignment(launch, turn, started_at, log));
         }
         for (member, proposed) in receipt.tasks.iter_mut().zip(&check.proposed) {
-            if let DelegateOutcome::Started { why, .. } = &mut member.outcome {
+            if let DelegateOutcome::Started { why, .. } | DelegateOutcome::Waits { why, .. } = &mut member.outcome {
                 *why = proposed.why().map(str::to_owned);
             }
         }
@@ -4345,6 +4329,109 @@ impl Service {
             reply: Some(WireReply::Delegated(receipt).into()),
             subscribe: None,
             broadcasts,
+        }
+    }
+
+    fn assignment_launch(
+        &self,
+        work: &Work<'_>,
+        plan: &DelegatePlan,
+    ) -> Result<Option<AssignmentLaunch>, RequestOutcome> {
+        let choice = work.choice;
+        let (child, name, existing_session_id, mode, access) = match plan {
+            DelegatePlan::Limited {
+                child,
+                name,
+                session_id,
+                ..
+            } => (child, name, session_id, LIMITED_ACCESS.id(), Some(LIMITED_ACCESS.id())),
+            DelegatePlan::Parent {
+                child,
+                name,
+                mode,
+                session_id,
+                ..
+            } => {
+                let access = self.access_for_delegate(work.parent, &choice.instance, mode)?;
+                (child, name, session_id, mode.clone(), access)
+            }
+            DelegatePlan::Waits { .. } | DelegatePlan::Refused { .. } => return Ok(None),
+        };
+        let mut message = SendRequest::to_thread(child, work.prompt)?;
+        message.model = Some(choice.model.clone());
+        message.catalog_folder = work.catalog_folder;
+        let target = SendTarget {
+            new_thread: existing_session_id.is_none(),
+            mode_changed: !plan.access().limited() && existing_session_id.is_some(),
+            existing_session_id: existing_session_id.clone(),
+            effort_required: true,
+            mode,
+            ..SendTarget::read_only(
+                child.clone(),
+                &choice.instance,
+                name.clone(),
+                work.cwd,
+                &choice.model,
+                &choice.effort,
+            )
+        };
+        Ok(Some(AssignmentLaunch {
+            target,
+            message,
+            access,
+            given: plan.access(),
+        }))
+    }
+
+    fn launch_assignment(
+        &mut self,
+        launch: AssignmentLaunch,
+        turn: u64,
+        started_at: i64,
+        log: &mut Log,
+    ) -> Vec<Broadcast> {
+        let AssignmentLaunch {
+            target,
+            message,
+            access,
+            given,
+        } = launch;
+        let mut recorded = RecordedTurn::ready(SendOrigin::Assignment(given), &message, target, turn, started_at);
+        recorded.prepared.access = access;
+        self.launch_recorded_turn(recorded, log).broadcasts
+    }
+
+    pub(super) fn checked_task_start(
+        &mut self,
+        check: StartCheck,
+        result: &ProjectResult,
+        log: &mut Log,
+    ) -> Vec<Broadcast> {
+        let task = check.task.clone();
+        let PlannedStart { waiting, plan, catalog } = match self.plan_start(check, result) {
+            Ok(planned) => planned,
+            Err(why) => return self.start_put_off(&task, why, log),
+        };
+        let work = Work {
+            parent: &waiting.parent,
+            cwd: &waiting.folder.cwd,
+            choice: &waiting.assignment,
+            prompt: &waiting.prompt(),
+            catalog_folder: catalog,
+        };
+        let launch = match self.assignment_launch(&work, &plan) {
+            Ok(Some(launch)) => launch,
+            Ok(None) => return Vec::new(),
+            Err(outcome) => return self.start_put_off(&task, outcome.into(), log),
+        };
+        let now = unix_now();
+        match self.record().begin_waiting(&task, &plan, now, log) {
+            Ok(Some((turn, mut broadcasts))) => {
+                broadcasts.extend(self.launch_assignment(launch, turn, now, log));
+                broadcasts
+            }
+            Ok(None) => Vec::new(),
+            Err(err) => self.start_put_off(&task, NoStart::Unsaved(err), log),
         }
     }
 

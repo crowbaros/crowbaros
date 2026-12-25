@@ -5,10 +5,6 @@ mod discussion;
 mod forks;
 mod instructions;
 mod launches;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the service gives and starts no waiting task yet")
-)]
 mod order;
 mod projects;
 mod recovery;
@@ -17,6 +13,7 @@ mod returns;
 mod search;
 mod sides;
 
+pub(crate) use order::{PrerequisiteResult, WaitingTask};
 pub(crate) use projects::NoteFilter;
 pub(crate) use retries::NextStart;
 

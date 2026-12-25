@@ -9,6 +9,7 @@ use crate::log::Log;
 use crate::service::wire::{Broadcast, store_failed};
 use crate::store::NextStart;
 use crowbar_protocol::lever::{FailureCause, StartFailure, TaskSummary};
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 const START_AGAIN_AFTER: Duration = Duration::from_secs(2);
@@ -27,7 +28,47 @@ fn wait_before(first: Duration, start: u32) -> Duration {
     first.saturating_mul(LONGER_EACH_TIME.saturating_pow(start.saturating_sub(2)))
 }
 
+#[derive(Default)]
+pub(super) struct TaskStarts {
+    put_off: HashMap<String, PutOff>,
+    look_again: Option<Instant>,
+}
+
+#[derive(Default)]
+struct PutOff {
+    unanswered: u32,
+    until: Option<Instant>,
+}
+
 impl TurnTracker {
+    pub(in crate::service) fn look_at_waiting_tasks_again(&mut self, at: Option<Instant>) {
+        self.task_starts.look_again = at;
+    }
+
+    pub(in crate::service) fn keep_task_starts(&mut self, due: &HashSet<&str>) {
+        self.task_starts.put_off.retain(|task, _| due.contains(task.as_str()));
+    }
+
+    pub(in crate::service) fn put_off_task_start(&mut self, task: &str, until: Instant) {
+        self.task_starts.put_off.entry(task.to_owned()).or_default().until = Some(until);
+    }
+
+    pub(in crate::service) fn task_start_unanswered(&mut self, task: &str, now: Instant) -> bool {
+        let first = self.start_again_after.unwrap_or(START_AGAIN_AFTER);
+        let start = self.task_starts.put_off.entry(task.to_owned()).or_default();
+        start.unanswered += 1;
+        let next = start.unanswered + 1;
+        start.until = Some(now + wait_before(first, next));
+        next <= NextStart::LIMIT
+    }
+
+    pub(in crate::service) fn task_start_waits(&mut self, task: &str, now: Instant) -> bool {
+        self.task_starts.put_off.get_mut(task).is_some_and(|start| {
+            start.until.take_if(|until| *until <= now);
+            start.until.is_some()
+        })
+    }
+
     fn starts_due(&self, now: Instant) -> Vec<(String, u64)> {
         let mut due: Vec<_> = self
             .working_turns()
@@ -62,6 +103,18 @@ impl Service {
                 TurnDispatch::WaitingToStartAgain { due } => Some(due.saturating_duration_since(now)),
                 _ => None,
             })
+            .min()
+    }
+
+    pub(in crate::service) fn next_task_start(&self) -> Option<Duration> {
+        let starts = &self.turns.task_starts;
+        let now = Instant::now();
+        starts
+            .put_off
+            .values()
+            .filter_map(|start| start.until)
+            .chain(starts.look_again)
+            .map(|at| at.saturating_duration_since(now))
             .min()
     }
 

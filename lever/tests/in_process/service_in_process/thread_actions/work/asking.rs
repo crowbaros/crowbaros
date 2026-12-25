@@ -17,37 +17,7 @@ pub(super) const CHILDREN: [(&str, &str, &str); 5] = [
 
 pub(super) fn fleet(parent: HarnessKind, mode: &str) -> Pair {
     let mut pair = Pair::build(mode, None, |store, harness, fulcrum, dir, log| {
-        let mut instances = vec![json!({"id":"fake","name":"Fake","kind":parent,"program":"fake-harness"})];
-        for (id, kind, _) in CHILDREN {
-            let mut instance = json!({"id":id,"name":id,"kind":kind,"program":kind});
-            if id == "claude" {
-                instance["config_dir"] = json!(dir.0.join("no-claude"));
-            }
-            if id == "opencode" {
-                instance["args"] = json!(["acp"]);
-                instance["free_hosted_models"] = json!(true);
-            }
-            instances.push(instance);
-        }
-        let settings = LeverSettings {
-            instances: serde_json::from_value(json!(instances)).unwrap(),
-            ..Default::default()
-        };
-        let mut service = Service::with_settings(
-            store,
-            SettingsManager::in_memory(settings),
-            Box::new(harness.factory()),
-            Box::new(catalog::Version("9.0.0")),
-            crowbar_lever::keyring::MemoryKeyring::unlocked(),
-            Some(fulcrum.sock.clone()),
-            dir.0.join("tool.sock"),
-            DEFAULT_IDLE_TIMEOUT,
-            DEFAULT_STOP_TIMEOUT,
-            DEFAULT_WAKE_QUIET,
-            DEFAULT_DISCOVERY_DEBOUNCE,
-        );
-        catalog::settle_instances(&mut service, log);
-        service
+        serve_fleet(parent, store, harness, fulcrum.sock.clone(), &dir.0, log)
     });
     pair.harness.send_models_to_the_asker();
     for (id, _, model) in CHILDREN {
@@ -58,9 +28,54 @@ pub(super) fn fleet(parent: HarnessKind, mode: &str) -> Pair {
     pair
 }
 
-fn offer_model(pair: &mut Pair, instance: &str, model: &str) {
+pub(super) fn serve_fleet(
+    parent: HarnessKind,
+    store: Store,
+    harness: &FakeHarnessHandle,
+    fulcrum: PathBuf,
+    dir: &std::path::Path,
+    log: &mut Log,
+) -> Service {
+    let mut instances = vec![json!({"id":"fake","name":"Fake","kind":parent,"program":"fake-harness"})];
+    for (id, kind, _) in CHILDREN {
+        let mut instance = json!({"id":id,"name":id,"kind":kind,"program":kind});
+        if id == "claude" {
+            instance["config_dir"] = json!(dir.join("no-claude"));
+        }
+        if id == "opencode" {
+            instance["args"] = json!(["acp"]);
+            instance["free_hosted_models"] = json!(true);
+        }
+        instances.push(instance);
+    }
+    let settings = LeverSettings {
+        instances: serde_json::from_value(json!(instances)).unwrap(),
+        ..Default::default()
+    };
+    let mut service = Service::with_settings(
+        store,
+        SettingsManager::in_memory(settings),
+        Box::new(harness.factory()),
+        Box::new(catalog::Version("9.0.0")),
+        crowbar_lever::keyring::MemoryKeyring::unlocked(),
+        Some(fulcrum),
+        dir.join("tool.sock"),
+        DEFAULT_IDLE_TIMEOUT,
+        DEFAULT_STOP_TIMEOUT,
+        DEFAULT_WAKE_QUIET,
+        DEFAULT_DISCOVERY_DEBOUNCE,
+    );
+    catalog::settle_instances(&mut service, log);
+    service
+}
+
+pub(super) fn offer_model(pair: &mut Pair, instance: &str, model: &str) {
     let read = json!({"op":"models","instance":instance,"cwd":pair.project});
     pair.service.handle_request(3, true, false, &read, &mut pair.log);
+    answer_models(pair, model);
+}
+
+pub(super) fn answer_models(pair: &mut Pair, model: &str) {
     pair.wait_for(|c| matches!(c, RecordedCall::Spawn { .. }));
     pair.selected(HarnessEvent::Initialized);
     let RecordedCall::ProbeModels { cwd, .. } = pair.wait_for(|c| matches!(c, RecordedCall::ProbeModels { .. })) else {

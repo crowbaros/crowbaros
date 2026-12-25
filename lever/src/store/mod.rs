@@ -16,7 +16,7 @@ mod threads;
 mod turns;
 mod waits;
 
-pub(crate) use threads::{NextStart, NoteFilter};
+pub(crate) use threads::{NextStart, NoteFilter, PrerequisiteResult, WaitingTask};
 
 #[cfg(test)]
 mod tests;

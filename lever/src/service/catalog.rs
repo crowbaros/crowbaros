@@ -2275,6 +2275,15 @@ impl Service {
             .is_some_and(|c| !c.models_refresh_pending.is_empty())
     }
 
+    pub(super) fn reading_models(&self, instance_id: &str, cwd: &str) -> bool {
+        let reads = Probe::models(self.models_dir(instance_id, Some(cwd)));
+        self.models_refresh_pending(instance_id)
+            || self
+                .catalog
+                .instance(instance_id)
+                .is_some_and(|c| c.probe(&reads).is_some())
+    }
+
     /// Stops an instance's idle probe harness and reads what the instance
     /// offers again, after a sign-in.
     pub(super) fn refresh_models_after_sign_in(&mut self, key: &HarnessKey, instance_id: &str, log: &mut Log) {

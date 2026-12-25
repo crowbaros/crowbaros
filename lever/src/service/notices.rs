@@ -35,8 +35,9 @@ fn quoted(label: &str) -> String {
     format!("“{inside}”")
 }
 
-fn outcome(state: &TaskState) -> &str {
-    match state {
+fn outcome(task: &TaskSummary) -> &str {
+    match &task.state {
+        _ if task.never_started() => "didn’t start",
         TaskState::Done => "finished",
         TaskState::Failed => "failed",
         TaskState::Stopped => "was stopped",
@@ -163,7 +164,7 @@ impl Service {
                         .map_or(task.instance.as_str(), |instance| instance.name.as_str())
                 ),
             };
-            let _ = write!(note, "{name} {}. ", outcome(&task.state));
+            let _ = write!(note, "{name} {}. ", outcome(task));
             if let Some(reason) = task.error.as_ref().filter(|_| task.state == TaskState::Failed) {
                 note.push_str(reason);
                 note.push(' ');
@@ -177,7 +178,7 @@ impl Service {
                     "task": task.id,
                     "group": task.group,
                     "purpose": task.purpose,
-                    "outcome": outcome(&task.state),
+                    "outcome": outcome(task),
                     "reason": task.error,
                 })
             })

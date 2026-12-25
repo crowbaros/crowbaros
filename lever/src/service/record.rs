@@ -22,12 +22,12 @@ use crate::project::copies::{CopyPage, CopyPlan, CopyUse};
 use crate::project::{Folder, ForkChoice, PreparedProject, ProjectError, ProjectPaths};
 use crate::store::{
     ActPatch, ActPlace, ActRecord, ArchiveScope, CheckedFolder, CommitThreadMove, CopyLaunch, DelegateGroup,
-    DelegatePlan, DiscussionPage, DiscussionScope, DiscussionSeat, GroupStop, LeftAct, NewNotice, NewQueuedTurn,
-    NewRequest, NewTaskMessage, NewThread, NewThreadMove, NewVideo, PendingMoveUpdate, PostResult, PriorMessage,
-    ProjectStop, QueuedRecord, RequestRecord, RunningTasks, Said, SameSessionTarget, SideLink, Speaker, Store,
-    SubagentActPatch, SubagentPatch, SubagentRecord, TaskEvidence, TaskResult, TaskResultPage, TaskReturn, ThreadMeta,
-    ThreadMoveRecord, ThreadRecord, ThreadSummary, TitleBy, TurnRecord, UntoldTask, VideoSource, ViewedFiles,
-    WaitRecord,
+    DelegatePlan, DiscussionPage, DiscussionScope, DiscussionSeat, FinishedTask, GroupStop, LeftAct, NewNotice,
+    NewQueuedTurn, NewRequest, NewTaskMessage, NewThread, NewThreadMove, NewVideo, PendingMoveUpdate, PostResult,
+    PrerequisiteResult, PriorMessage, ProjectStop, QueuedRecord, RequestRecord, RunningTasks, Said, SameSessionTarget,
+    SideLink, Speaker, Store, SubagentActPatch, SubagentPatch, SubagentRecord, TaskEvidence, TaskResult,
+    TaskResultPage, TaskReturn, ThreadMeta, ThreadMoveRecord, ThreadRecord, ThreadSummary, TitleBy, TurnRecord,
+    UntoldTask, VideoSource, ViewedFiles, WaitRecord, WaitingTask,
 };
 use crowbar_protocol::lever::{ActState, Assignment, ErrorCode, RECORDING_ACT, TOOL_GENERATE_IMAGE};
 use crowbar_protocol::lever::{
@@ -1019,6 +1019,35 @@ impl<'a> Recorded<'a> {
         }
     }
 
+    pub(super) fn wait_changes(&self, log: &mut Log) -> Vec<Broadcast> {
+        match self.store.take_changed_waits() {
+            Ok(changes) => changes
+                .into_iter()
+                .map(|(thread, task)| task_event(thread, task))
+                .collect(),
+            Err(err) => {
+                store_failed(log, &err);
+                Vec::new()
+            }
+        }
+    }
+
+    pub(super) fn any_waiting(&self) -> Result<bool, String> {
+        self.store.any_waiting()
+    }
+
+    pub(super) fn due_tasks(&self) -> Result<Vec<WaitingTask>, String> {
+        self.store.due_tasks()
+    }
+
+    pub(super) fn due_task(&self, task: &str) -> Result<Option<WaitingTask>, String> {
+        self.store.due_task(task)
+    }
+
+    pub(super) fn prerequisite_results(&self, task: &str) -> Result<Vec<PrerequisiteResult>, String> {
+        self.store.prerequisite_results(task)
+    }
+
     pub(super) fn mode_changes(&self, log: &mut Log) -> Vec<Broadcast> {
         match self.store.take_changed_children() {
             Ok(changes) => changes
@@ -1871,35 +1900,98 @@ impl<'a> Recorder<'a> {
         log: &mut Log,
     ) -> Result<RecordedGroup, String> {
         let (mut receipt, tasks) = self.store.begin_group(request, folder, plans, by_person, now)?;
-        let mut turns = Vec::new();
-        let mut writers = Vec::new();
+        let turns = tasks
+            .iter()
+            .filter_map(|task| Some(task.child.as_ref()?.turn))
+            .collect();
         let mut broadcasts = Vec::new();
-        for task in tasks {
-            let assignment = (request.thread.clone(), task);
-            if let Some(child) = &assignment.1.child {
-                turns.push(child.turn);
-                if !assignment.1.access.limited() {
-                    writers.push((child.thread.clone(), child.turn));
-                }
-                self.turns.remember_parent(&child.thread, Some(&assignment));
+        for (parent, task) in self.tasks_begun(&request.thread, tasks, log) {
+            if let Some(member) = receipt.tasks.iter_mut().find(|member| member.task == task.id)
+                && let DelegateOutcome::Started { overlaps, .. } = &mut member.outcome
+            {
+                overlaps.clone_from(&task.overlaps);
             }
-            broadcasts.push(task_event(assignment.0, assignment.1));
-        }
-        for (child, turn) in writers {
-            for (parent, task) in self.files_noted(&child, turn, false, log) {
-                if let Some(member) = receipt.tasks.iter_mut().find(|member| member.task == task.id)
-                    && let DelegateOutcome::Started { overlaps, .. } = &mut member.outcome
-                {
-                    overlaps.clone_from(&task.overlaps);
-                }
-                broadcasts.push(task_event(parent, task));
-            }
+            broadcasts.push(task_event(parent, task));
         }
         Ok(RecordedGroup {
             receipt,
             turns,
             broadcasts,
         })
+    }
+
+    fn tasks_begun(&mut self, parent: &str, tasks: Vec<TaskSummary>, log: &mut Log) -> Vec<(String, TaskSummary)> {
+        let mut writers = Vec::new();
+        let mut begun = Vec::new();
+        for task in tasks {
+            let assignment = (parent.to_owned(), task);
+            if let Some(child) = &assignment.1.child {
+                if !assignment.1.access.limited() {
+                    writers.push((child.thread.clone(), child.turn));
+                }
+                self.turns.remember_parent(&child.thread, Some(&assignment));
+            }
+            begun.push(assignment);
+        }
+        for (child, turn) in writers {
+            begun.extend(self.files_noted(&child, turn, false, log));
+        }
+        begun
+    }
+
+    pub(super) fn begin_waiting(
+        &mut self,
+        task: &str,
+        plan: &DelegatePlan,
+        now: i64,
+        log: &mut Log,
+    ) -> Result<Option<(u64, Vec<Broadcast>)>, String> {
+        let Some((parent, started)) = self.store.begin_waiting(task, plan, now)? else {
+            return Ok(None);
+        };
+        let turn = started.child.as_ref().ok_or("The started task has no child.")?.turn;
+        let events = self.tasks_begun(&parent, vec![started], log);
+        Ok(Some((
+            turn,
+            events
+                .into_iter()
+                .map(|(parent, task)| task_event(parent, task))
+                .collect(),
+        )))
+    }
+
+    pub(super) fn end_held_out(&mut self) -> Result<Vec<Broadcast>, String> {
+        let ended = self.store.end_held_out(unix_now())?;
+        Ok(self.tasks_ended(ended))
+    }
+
+    pub(super) fn not_started(&mut self, task: &str, reason: &str) -> Result<Vec<Broadcast>, String> {
+        let ended = self.store.not_started(task, reason, unix_now())?;
+        Ok(self.tasks_ended(ended))
+    }
+
+    pub(super) fn cancel_waiting(&mut self, task: &str) -> Result<Vec<Broadcast>, String> {
+        let ended = self.store.cancel_waiting(task, unix_now())?;
+        Ok(self.tasks_ended(ended))
+    }
+
+    fn tasks_ended(&mut self, ended: Vec<FinishedTask>) -> Vec<Broadcast> {
+        ended.into_iter().map(|finished| self.task_ended(finished)).collect()
+    }
+
+    fn task_ended(&mut self, finished: FinishedTask) -> Broadcast {
+        let mut assignment = finished.assignment;
+        self.turns.look_for_notices(&assignment.0);
+        if let Some(ready) = finished.ready {
+            self.journal.keep_return(ready, false);
+        }
+        if assignment.1.report != TaskReport::Group {
+            assignment.1.return_pending = false;
+        }
+        if let Some(child) = &assignment.1.child {
+            self.turns.remember_parent(&child.thread, Some(&assignment));
+        }
+        task_event(assignment.0, assignment.1)
     }
 
     fn files_noted(&mut self, thread: &str, turn: u64, changed: bool, log: &mut Log) -> Vec<(String, TaskSummary)> {
@@ -2197,18 +2289,7 @@ impl<'a> Recorder<'a> {
                 continue;
             }
             match self.store.finish_task(&thread, turn, unix_now()) {
-                Ok(Some(finished)) => {
-                    let mut assignment = finished.assignment;
-                    self.turns.look_for_notices(&assignment.0);
-                    if let Some(ready) = finished.ready {
-                        self.journal.keep_return(ready, false);
-                    }
-                    if assignment.1.report != TaskReport::Group {
-                        assignment.1.return_pending = false;
-                    }
-                    self.turns.remember_parent(&thread, Some(&assignment));
-                    events.push(task_event(assignment.0, assignment.1));
-                }
+                Ok(Some(finished)) => events.push(self.task_ended(finished)),
                 Ok(None) => {}
                 Err(err) => {
                     store_failed(log, &err);
