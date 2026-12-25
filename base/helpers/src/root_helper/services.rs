@@ -1,6 +1,6 @@
 use super::Failure;
 use super::acts::ServiceAct;
-use crowbar_ipc::root_helper::{RootErrorCode, SERVICE_DIR, SERVICE_SOURCE_DIR};
+use crowbar_ipc::root_helper::{RootErrorCode, SERVICE_DIR, SERVICE_SOURCE_DIR, kept_up_service};
 use serde_json::Value;
 use std::fs;
 use std::io;
@@ -16,6 +16,7 @@ pub(super) struct Services {
     pub(super) source: PathBuf,
     pub(super) owner: u32,
     pub(super) within: Duration,
+    pub(super) is_kept_up: fn(&str) -> bool,
 }
 
 type FolderId = (u64, u64);
@@ -31,6 +32,7 @@ impl Services {
             source: SERVICE_SOURCE_DIR.into(),
             owner: 0,
             within: WITHIN,
+            is_kept_up: |name| kept_up_service(name).is_some(),
         }
     }
 
@@ -105,6 +107,10 @@ impl Services {
             && self.supervised_folders(name).iter().all(|folder| *folder == linked)
     }
 
+    fn must_run_on(&self, name: &str) -> bool {
+        (self.is_kept_up)(name) && self.is_linked(name) && !self.supervised_folders(name).is_empty()
+    }
+
     fn comes_to(&self, is_so: impl Fn() -> bool) -> bool {
         let until = Instant::now() + self.within;
         while !is_so() {
@@ -129,17 +135,17 @@ impl Services {
         let seconds = self.within.as_secs();
         let is_off = |why: String| (RootErrorCode::IoError, format!("'{name}' was not turned on: {why}"));
         let is_on = |why: String| format!("'{name}' starts with the machine, and did not start now: {why}");
-        if !self.is_up(name) {
+        if !self.is_up(name) && !self.must_run_on(name) {
             if !self.let_go(name).map_err(|e| is_off(e.to_string()))? {
                 return Err(is_off(format!(
                     "runit did not let its earlier run go within {seconds} seconds. Try again later, or after a restart."
                 )));
             }
             symlink(self.source.join(name), self.on.join(name)).map_err(|e| is_off(e.to_string()))?;
-            if !self.comes_to(|| self.is_taken_up(name)) {
-                let why = format!("runit did not take it up within {seconds} seconds.");
-                return Err((RootErrorCode::IoError, is_on(why)));
-            }
+        }
+        if !self.comes_to(|| self.is_taken_up(name)) {
+            let why = format!("runit did not take it up within {seconds} seconds.");
+            return Err((RootErrorCode::IoError, is_on(why)));
         }
         start().map_err(|(code, why)| (code, is_on(why)))
     }

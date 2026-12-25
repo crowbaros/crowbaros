@@ -2,7 +2,7 @@ use super::super::acts::{ResolvedAct, ServiceAct, SoftwareAct};
 use super::super::fulcrum::AskOutcome;
 use super::super::services::Services;
 use super::{FakeBackend, PERSON_UID, exchange_pair, exchange_stream, person_cred};
-use crowbar_ipc::root_helper::{RootAct, RootErrorCode, RootReply, RootRequest};
+use crowbar_ipc::root_helper::{KEPT_UP_SERVICES, RootAct, RootErrorCode, RootReply, RootRequest};
 use serde_json::{Value, json};
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
@@ -33,6 +33,7 @@ impl Machine {
             source: dir.path().join("sv"),
             owner: fs::metadata(dir.path()).unwrap().uid(),
             within: SHORT,
+            is_kept_up: |name| name.starts_with("kept"),
         };
         for folder in [&services.on, &services.source] {
             fs::create_dir(folder).unwrap();
@@ -319,6 +320,41 @@ fn a_link_that_a_removed_package_left_is_made_again_so_that_runit_takes_the_pack
     machine.installs(name);
     assert!(!machine.is_run_from_where_its_link_leads(name));
     assert_eq!(turns_on(), yes(), "at once, when the earlier one still ran");
+}
+
+#[test]
+fn turning_a_service_on_that_base_keeps_up_never_ends_what_runs_of_it() {
+    let is_kept_up = Services::of_the_system().is_kept_up;
+    assert!(KEPT_UP_SERVICES.iter().all(|(name, _)| is_kept_up(name)));
+    assert!(!is_kept_up("tailscaled"));
+
+    let mut machine = Machine::new();
+    machine.services.within = LONG;
+    let name = &only_here("kept");
+    symlink(machine.services.source.join(name), machine.link(name)).unwrap();
+    let _runit = Runit::looks_at(&machine.services.on);
+    machine.installs(name);
+    assert_eq!(machine.services.turn_on(name, yes), yes(), "nothing ran of it");
+    assert!(machine.is_run_from_where_its_link_leads(name));
+
+    let is_left = |machine: &Machine| {
+        let link = fs::symlink_metadata(machine.link(name)).unwrap().ino();
+        (link, machine.services.supervised_folders(name))
+    };
+    let before = is_left(&machine);
+    machine.package_goes(name);
+    let came_back = machine.installs(name);
+    assert_eq!(machine.services.turn_on(name, yes), yes(), "sv reaches the earlier run");
+    thread::sleep(SHORT);
+    assert_eq!(is_left(&machine), before);
+    assert!(!machine.is_run_from_where_its_link_leads(name));
+
+    fs::remove_file(came_back.join("supervise")).unwrap();
+    machine.services.within = SHORT;
+    let (_, why) = machine.services.turn_on(name, never).unwrap_err();
+    assert!(why.contains("starts with the machine"), "{why}");
+    thread::sleep(SHORT);
+    assert_eq!(is_left(&machine), before, "sv does not reach the earlier run");
 }
 
 #[test]

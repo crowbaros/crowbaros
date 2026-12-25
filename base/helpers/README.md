@@ -218,6 +218,11 @@ The decisions settled here:
      helper first waits up to 15 seconds until every `runsv` of that name is gone,
      since it holds the lock that the next one needs. If one is still there, the
      service is left off, and the error says that it was not turned on.
+     While a `runsv` of [a service Base keeps up](#the-services-base-keeps-up) runs,
+     its link is never made again, since that would stop the service. The helper
+     runs only `sv start`. runit takes a package that came back up when it next looks
+     at its folder: when the machine starts, or when another service is turned on or
+     off.
      `disable` runs `sv stop` and then removes the link, so a service that does not
      stop stays on. It then waits up to 15 seconds for its `runsv` to go too. That
      can take longer, as when a process the service left behind holds its log open:
@@ -656,7 +661,8 @@ since are named on the card and in the answer, and stay as they are.
 
 Base needs these up for the desktop to work, so the root helper refuses
 `services stop`, `services restart` and `services disable` for them, from the person
-or a thread, alone or in a batch. `services start` may bring one that is down back. The refusal is
+or a thread, alone or in a batch. `services start` may bring one that is down back, and
+turning on one that runs never stops it. The refusal is
 `permission-denied`, says what the service is, and comes before any ask; the
 audit line reads `refused:kept_up`. The list is
 `crowbar_ipc::root_helper::KEPT_UP_SERVICES`, which `crowbar` and Monitor read
