@@ -53,7 +53,8 @@ The GUI runs as the person and never spawns a terminal or `sudo`.
 
 Choose **Vendor apps** in the top bar to browse known vendor-app recipes
 (CrowbarOS's shipped recipes in `/usr/share/crowbaros/recipes/` and the
-person's own in `~/.config/crowbaros/recipes/`) through
+person's own in `~/.config/crowbaros/recipes/`), each under the name its recipe
+gives it, through
 `crowbar_vendor_apps::list` and `show`, and to **Install**, **Update**,
 or **Remove** them through `crowbar_vendor_apps`, the vendor-app engine
 ([`crowbar-vendor-apps`](../../libs/crowbar-vendor-apps/README.md)). Recipes without

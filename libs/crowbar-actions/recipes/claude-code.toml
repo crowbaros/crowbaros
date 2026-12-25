@@ -7,10 +7,17 @@
 # install step places it in ~/.local/share/claude and links
 # ~/.local/bin/claude to it, and it updates itself from there. Its settings
 # and sign-in are in ~/.claude and ~/.claude.json, which removing it leaves.
-description = "Claude Code, Anthropic's coding agent for the terminal"
+description = "Anthropic's coding agent for the terminal"
 format = "binary"
 updates_itself = true
 version = ["claude", "--version"]
+
+[app]
+name = "Claude Code"
+group = "develop"
+maker = "Anthropic"
+words = ["ai", "programming"]
+homepage = "https://claude.com/product/claude-code"
 
 [origin]
 url = "https://downloads.claude.ai/claude-code-releases"

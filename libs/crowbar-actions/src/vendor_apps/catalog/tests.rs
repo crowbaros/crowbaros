@@ -1,0 +1,56 @@
+use super::*;
+use crate::vendor_apps::recipe::Places;
+use std::path::{Path, PathBuf};
+
+fn recipes() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("recipes")
+}
+
+#[test]
+fn an_app_is_there_once_its_record_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let places = Places {
+        person: dir.path().join("person"),
+        shipped: recipes(),
+    };
+    let machine = Machine {
+        home: dir.path().into(),
+    };
+    let present = || -> Vec<String> {
+        let (apps, _) = read(&places, &machine);
+        apps.into_iter()
+            .filter(|app| app.present)
+            .map(|app| app.found.name)
+            .collect()
+    };
+    let folder = dir.path().join(APPS_FOLDER).join("codex");
+    std::fs::create_dir_all(folder.join("bin")).unwrap();
+    assert_eq!(present(), [""; 0]);
+    std::fs::write(folder.join(INSTALL_RECORD), "{}").unwrap();
+    assert_eq!(present(), ["codex"]);
+}
+
+#[cfg(feature = "icons")]
+#[test]
+fn an_app_s_icon_is_a_file_of_its_name_beside_its_recipe_and_never_a_link() {
+    let dir = tempfile::tempdir().unwrap();
+    let person = dir.path().join("person");
+    std::fs::create_dir_all(&person).unwrap();
+    std::fs::copy(recipes().join("codex.toml"), person.join("codex.toml")).unwrap();
+    let places = Places {
+        person: person.clone(),
+        shipped: recipes(),
+    };
+    let machine = Machine {
+        home: dir.path().into(),
+    };
+    let icon = || {
+        let (apps, _) = read(&places, &machine);
+        apps.iter().find(|app| app.found.name == "codex").unwrap().draw_icon(48)
+    };
+    assert_eq!(icon(), None);
+    std::os::unix::fs::symlink(recipes().join("codex.svg"), person.join("codex.svg")).unwrap();
+    assert_eq!(icon(), None);
+    std::fs::copy(recipes().join("ghostty.png"), person.join("codex.png")).unwrap();
+    assert!(icon().is_some());
+}

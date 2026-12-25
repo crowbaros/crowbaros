@@ -1,8 +1,17 @@
-description = "Ollama, which runs language models on this machine"
+description = "Run AI models on this machine"
 format = "tarball"
 updates_itself = false
 version = ["ollama", "--version"]
 version_env = { OLLAMA_HOST = "127.0.0.1:1" }
+
+[app]
+name = "Ollama"
+group = "services"
+maker = "Ollama"
+notes = ["It doesn't start by itself. Type “ollama serve” in a terminal to start it."]
+words = ["llm", "server"]
+homepage = "https://ollama.com/"
+plate = true
 
 [origin]
 github = "ollama/ollama"
@@ -19,3 +28,4 @@ ollama = "bin/ollama"
 
 [remove]
 keeps = [".ollama"]
+holds = "the models you downloaded"

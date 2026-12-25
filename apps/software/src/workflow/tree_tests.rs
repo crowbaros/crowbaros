@@ -289,10 +289,13 @@ fn preview_names_the_exact_changes_and_leaves_raw_transaction_output_private(cx:
     assert_window_omits(win, "private-command-output");
 }
 
-fn vendor(name: &str, installed: bool) -> VendorAppSummary {
+fn vendor(name: &str, title: &str, installed: bool) -> VendorAppSummary {
     VendorAppSummary {
         name: name.into(),
+        title: title.into(),
         description: "Drawing tool".into(),
+        group: None,
+        maker: None,
         format: Some("Archive".into()),
         updates_itself: Some(false),
         needs_root: false,
@@ -300,6 +303,7 @@ fn vendor(name: &str, installed: bool) -> VendorAppSummary {
         replaces_shipped: false,
         recipe_path: None,
         origin: None,
+        entry: None,
         installed,
         version: installed.then(|| "1".into()),
         version_error: None,
@@ -320,7 +324,7 @@ fn a_vendor_warning_with_an_origin_is_neither_a_public_url_nor_an_operation_fail
 fn vendor_actions_follow_the_app_and_the_update_decision(cx: &mut TestAppContext) {
     let (view, win) = window(cx);
     show(&view, win, Page::VendorApps, |flow| {
-        flow.vendor_apps = vec![vendor("draw", true), vendor("sketch", false)];
+        flow.vendor_apps = vec![vendor("draw", "Fine Draw", true), vendor("sketch", "Sketch It", false)];
         flow.vendor_checks.insert(
             "draw".into(),
             VendorAppCheckItem {
@@ -335,8 +339,11 @@ fn vendor_actions_follow_the_app_and_the_update_decision(cx: &mut TestAppContext
     });
     let tree = assert_window_tree(win);
     assert!(tree.assert_visible(Role::TextInput, "Filter vendor apps").focused);
-    tree.assert_visible(Role::Group, "draw · Drawing tool · Shipped · 2 available · 1 installed");
-    tree.assert_visible(Role::Group, "sketch · Drawing tool · Shipped · Available");
+    tree.assert_visible(
+        Role::Group,
+        "Fine Draw · Drawing tool · Shipped · 2 available · 1 installed",
+    );
+    tree.assert_visible(Role::Group, "Sketch It · Drawing tool · Shipped · Available");
     tree.assert_visible(
         Role::Status,
         "1 app with an update available (2 vendor apps, 1 installed)",
@@ -344,29 +351,35 @@ fn vendor_actions_follow_the_app_and_the_update_decision(cx: &mut TestAppContext
     for name in [
         "Refresh",
         "Update all",
-        "Details for draw",
-        "Details for sketch",
-        "Update draw",
-        "Remove draw…",
-        "Install sketch",
+        "Details for Fine Draw",
+        "Details for Sketch It",
+        "Update Fine Draw",
+        "Remove Fine Draw…",
+        "Install Sketch It",
     ] {
         assert!(!tree.assert_visible(Role::Button, name).disabled);
     }
-    win.simulate_input("sketch");
+    win.simulate_input("sketch it");
     let filtered = assert_window_tree(win);
     assert_eq!(
         filtered
             .assert_visible(Role::TextInput, "Filter vendor apps")
             .value
             .as_deref(),
-        Some("sketch")
+        Some("sketch it")
     );
-    assert!(filtered.find(Role::Button, "Update draw").is_none());
-    filtered.assert_visible(Role::Button, "Install sketch");
+    assert!(filtered.find(Role::Button, "Update Fine Draw").is_none());
+    filtered.assert_visible(Role::Button, "Install Sketch It");
     show(&view, win, Page::VendorDetails("draw".into()), |flow| {
         flow.vendor_details = Some(VendorAppDetails {
             name: "draw".into(),
+            title: "Fine Draw".into(),
             description: "Drawing tool".into(),
+            group: None,
+            maker: None,
+            about: None,
+            notes: vec![],
+            homepage: None,
             format: Some("Archive".into()),
             updates_itself: Some(false),
             needs_root: false,
@@ -375,6 +388,7 @@ fn vendor_actions_follow_the_app_and_the_update_decision(cx: &mut TestAppContext
             recipe_path: None,
             toml: None,
             origin: Some("https://example.org/download?key=private-origin".into()),
+            entry: None,
             installed: true,
             version: Some("1".into()),
             version_error: None,
@@ -384,10 +398,12 @@ fn vendor_actions_follow_the_app_and_the_update_decision(cx: &mut TestAppContext
             root_packages: vec![],
             root_install: vec![],
             root_remove: vec![],
+            keeps: vec![],
+            holds: None,
         });
     });
     let details = assert_window_tree(win);
-    details.assert_visible(Role::Heading, "draw");
+    details.assert_visible(Role::Heading, "Fine Draw");
     details.assert_visible(Role::Label, "2 available · 1 installed");
     for name in ["Vendor apps", "Reinstall", "Update", "Remove"] {
         details.assert_visible(Role::Button, name);
@@ -419,7 +435,7 @@ fn vendor_actions_follow_the_app_and_the_update_decision(cx: &mut TestAppContext
     show(&view, win, Page::VendorApps, |flow| flow.pending = true);
     let pending = assert_window_tree(win);
     pending.assert_visible(Role::Status, "Reading vendor apps…");
-    for name in ["Refresh", "Update all", "Install sketch"] {
+    for name in ["Refresh", "Update all", "Install Sketch It"] {
         assert!(pending.assert_visible(Role::Button, name).disabled);
     }
     for page in [Page::VendorApps, Page::VendorDetails("draw".into())] {
@@ -428,6 +444,13 @@ fn vendor_actions_follow_the_app_and_the_update_decision(cx: &mut TestAppContext
         failed.assert_visible(Role::Alert, "Recipe unavailable.");
         failed.assert_visible(Role::Button, "Retry");
     }
+    show(
+        &view,
+        win,
+        Page::VendorExecuting(VendorOperation::Install("sketch".into())),
+        |_| {},
+    );
+    assert_window_tree(win).assert_visible(Role::Heading, "Install Sketch It");
     show(&view, win, Page::VendorFinished(VendorOperation::UpdateAll), |flow| {
         flow.error = Some("Cannot read https://example.org/releases?key=private-origin".into());
     });

@@ -55,10 +55,17 @@ fn recipe_details(recipe: &str) -> VendorAppDetails {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join(format!("../../libs/crowbar-actions/recipes/{recipe}.toml"));
     let toml = std::fs::read_to_string(path).unwrap();
-    let shipped = crowbar_actions::vendor_apps::recipe::parse(&toml).unwrap();
+    let entry = crowbar_actions::vendor_apps::recipe::Entry::parse(recipe, &toml).unwrap();
+    let shipped = entry.download().clone();
     VendorAppDetails {
         name: recipe.to_string(),
-        description: shipped.description.clone(),
+        title: entry.app.name,
+        description: entry.description,
+        group: entry.app.group,
+        maker: entry.app.maker,
+        about: entry.app.about,
+        notes: entry.app.notes,
+        homepage: entry.app.homepage,
         format: Some(shipped.format.as_str().into()),
         updates_itself: Some(shipped.updates_itself),
         needs_root: shipped.needs_root(),
@@ -67,6 +74,7 @@ fn recipe_details(recipe: &str) -> VendorAppDetails {
         recipe_path: Some(format!("/usr/share/crowbaros/recipes/{recipe}.toml")),
         toml: Some(toml),
         origin: Some(shipped.origin_summary()),
+        entry: None,
         installed: false,
         version: None,
         version_error: None,
@@ -76,6 +84,8 @@ fn recipe_details(recipe: &str) -> VendorAppDetails {
         root_packages: vec![],
         root_install: vec![],
         root_remove: vec![],
+        keeps: vec![],
+        holds: None,
     }
 }
 

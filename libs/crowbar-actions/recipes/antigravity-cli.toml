@@ -9,10 +9,17 @@
 # already, so this recipe names no install step. `agy` updates itself in
 # place. Its settings and sign-in are its own, under the home, and removing
 # it leaves them.
-description = "Antigravity CLI, Google's coding agent for the terminal"
+description = "Google's coding agent for the terminal"
 format = "tarball"
 updates_itself = true
 version = ["agy", "--version"]
+
+[app]
+name = "Antigravity CLI"
+group = "develop"
+maker = "Google"
+words = ["ai", "agy", "gemini", "programming"]
+homepage = "https://antigravity.google/"
 
 [origin]
 manifests = "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests"

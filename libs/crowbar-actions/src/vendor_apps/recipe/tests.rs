@@ -14,6 +14,17 @@ const SLACK: &str = include_str!("../../../recipes/slack.toml");
 const ZED: &str = include_str!("../../../recipes/zed.toml");
 const OLLAMA: &str = include_str!("../../../recipes/ollama.toml");
 
+fn parse(text: &str) -> Result<Recipe, String> {
+    Entry::parse("app", text).map(|entry| entry.download().clone())
+}
+
+fn assert_survives_rendering(text: &str) {
+    let entry = Entry::parse("app", text).unwrap();
+    let rendered = entry.to_toml();
+    let reread = Entry::parse("app", &rendered).unwrap_or_else(|e| panic!("{e}, in:\n{rendered}"));
+    assert_eq!(reread, entry, "{rendered}");
+}
+
 const MANIFESTS: &str =
     "manifests = \"https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests\"";
 
@@ -34,7 +45,7 @@ fn the_shipped_antigravity_cli_recipe_reads_and_is_supported() {
         recipe.origin_summary(),
         "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests"
     );
-    assert_eq!(parse(&recipe.to_toml()).unwrap(), recipe);
+    assert_survives_rendering(ANTIGRAVITY_CLI);
 }
 
 #[test]
@@ -119,7 +130,7 @@ fn chrome_starts_with_base_s_program_and_only_a_package_s_launcher_entry_can() {
     assert_eq!(start.with, "google-chrome");
     let actions: Vec<_> = start.actions.iter().map(|action| action.argument.as_str()).collect();
     assert_eq!(actions, ["--crowbar-agent-sign-in", "--crowbar-agent-clear"]);
-    assert_eq!(parse(&recipe.to_toml()).unwrap(), recipe);
+    assert_survives_rendering(GOOGLE_CHROME);
 
     for (from, to, what) in [
         (
@@ -176,7 +187,7 @@ fn the_shipped_cursor_recipe_installs_the_stable_editor_on_both_architectures() 
         assert_eq!(recipe.asset(arch).unwrap(), deb);
         assert_eq!(recipe.links_for(arch)["cursor"], "usr/share/cursor/bin/cursor");
     }
-    assert_eq!(parse(&recipe.to_toml()).unwrap(), recipe);
+    assert_survives_rendering(CURSOR);
 }
 
 #[test]
@@ -435,9 +446,10 @@ fn the_shipped_codex_recipe_reads_and_is_supported() {
         Some(Removal {
             before: ["codex", "app-server", "daemon", "stop"].map(String::from).to_vec(),
             keeps: vec![".codex".into()],
+            holds: Some("settings, sign-in and past sessions".into()),
         })
     );
-    assert_eq!(parse(&recipe.to_toml()).unwrap(), recipe);
+    assert_survives_rendering(CODEX);
 }
 
 #[test]
@@ -487,7 +499,8 @@ fn removal_runs_a_program_the_app_has_and_keeps_only_the_app_s_own_dot_paths() {
         error.contains("`remove.before` starts with `other`, which is neither one of the programs in `links`"),
         "{error}"
     );
-    let error = parse(&CODEX.replace(&format!("{before}\n{keeps}\n"), "")).unwrap_err();
+    let holds = "holds = \"settings, sign-in and past sessions\"";
+    let error = parse(&CODEX.replace(&format!("{before}\n{keeps}\n{holds}\n"), "")).unwrap_err();
     assert!(error.contains("`[remove]` names neither"), "{error}");
     let claude = format!("{CLAUDE_CODE}\n[remove]\nkeeps = [\".local/share/claude/data\"]\n");
     let error = parse(&claude).unwrap_err();
@@ -499,6 +512,12 @@ fn removal_runs_a_program_the_app_has_and_keeps_only_the_app_s_own_dot_paths() {
     parse(&claude).unwrap().check_supported().unwrap();
     let error = parse(&CODEX.replace(keeps, "kept = []")).unwrap_err();
     assert!(error.contains("unknown field `kept`"), "{error}");
+
+    let error = parse(&CODEX.replace(&format!("{keeps}\n"), "")).unwrap_err();
+    assert!(error.contains("`remove.holds`"), "{error}");
+    let long = format!("holds = \"{}\"", "a".repeat(121));
+    let error = parse(&CODEX.replace(holds, &long)).unwrap_err();
+    assert!(error.contains("`remove.holds`"), "{error}");
 }
 
 #[test]
@@ -506,6 +525,7 @@ fn an_unknown_key_is_refused_by_its_name() {
     for (text, key) in [
         (format!("homepage = \"https://example.org\"\n{CODEX}"), "homepage"),
         (CODEX.replace("[origin]\n", "[origin]\nbranch = \"main\"\n"), "branch"),
+        (CODEX.replace("[app]\n", "[app]\nauthor = \"Me\"\n"), "author"),
         (
             CODEX.replace(
                 "source = \"github-digest\"",
@@ -689,11 +709,7 @@ fn root_steps_validate_expand_and_round_trip_through_toml() {
     }
 
     for sample in [CODEX, CLAUDE_CODE, T3_CODE, GOOGLE_CHROME, with_root.as_str()] {
-        let parsed = parse(sample).unwrap();
-        let rendered = parsed.to_toml();
-        let reparsed =
-            parse(&rendered).unwrap_or_else(|e| panic!("failed to reparse rendered TOML:\n{rendered}\nerror: {e}"));
-        assert_eq!(parsed, reparsed);
+        assert_survives_rendering(sample);
     }
 
     for (bad_root, needle) in [
@@ -746,7 +762,7 @@ fn ghostty_uses_the_community_release_for_each_architecture() {
     assert_eq!(recipe.format, Format::Appimage);
     assert_eq!(recipe.origin.github.as_deref(), Some("pkgforge-dev/ghostty-appimage"));
     assert_eq!(recipe.checksum, Checksum::GithubDigest {});
-    assert_eq!(parse(&recipe.to_toml()).unwrap(), recipe);
+    assert_survives_rendering(text);
     for arch in ["aarch64", "x86_64"] {
         for tag in ["v1.4.0", "1.4.0"] {
             assert_eq!(
@@ -771,7 +787,7 @@ fn ghostty_uses_the_community_release_for_each_architecture() {
     }
     for invalid in [
         text.replace("false", "true"),
-        text.replace("Ghostty\"", "Ghostty\\nExec=other\""),
+        text.replace("terminal = \"Ghostty\"", "terminal = \"Ghostty\\nExec=other\""),
         format!("{text}\nentry = \"other.desktop\""),
     ] {
         assert!(parse(&invalid).unwrap_err().contains("desktop.terminal"));
@@ -783,7 +799,7 @@ fn the_shipped_spotify_slack_zed_and_ollama_recipes_read_and_are_supported() {
     for text in [SPOTIFY, SLACK, ZED, OLLAMA] {
         let recipe = parse(text).unwrap();
         recipe.check_supported().unwrap();
-        assert_eq!(parse(&recipe.to_toml()).unwrap(), recipe);
+        assert_survives_rendering(text);
     }
     for text in [SPOTIFY, SLACK] {
         let recipe = parse(text).unwrap();
@@ -869,7 +885,7 @@ fn a_host_a_redirect_may_lead_to_is_spelled_out_and_never_a_pattern_or_an_addres
         );
         let recipe = parse(&named).unwrap();
         assert_eq!(recipe.origin.redirects, ["cdn.example.org", "cdn.example.org:8443"]);
-        assert_eq!(parse(&recipe.to_toml()).unwrap(), recipe);
+        assert_survives_rendering(&named);
     }
 }
 
@@ -916,7 +932,186 @@ fn a_launcher_entry_is_a_path_in_an_unpacked_app_s_folder_and_a_tarball_s_recipe
     assert!(error.contains("which the launcher entry starts"), "{error}");
 }
 
+fn codex_with(key: &str, value: &str) -> Result<Entry, String> {
+    let text: String = CODEX
+        .lines()
+        .filter(|line| !line.starts_with(&format!("{key} = ")))
+        .map(|line| match line {
+            "[app]" if key != "description" => format!("[app]\n{key} = {value}\n"),
+            line => format!("{line}\n"),
+        })
+        .collect();
+    let head = if key == "description" {
+        format!("description = {value}\n")
+    } else {
+        String::new()
+    };
+    Entry::parse("codex", &(head + &text))
+}
+
+#[test]
+fn each_value_people_see_is_held_to_its_length_and_to_text_that_can_be_seen() {
+    let text = |length: usize| format!("{:?}", "é".repeat(length));
+    let list = |of: &str, length: usize| format!("[{}]", vec![of; length].join(", "));
+    for (key, most) in [("description", 80), ("name", 40), ("maker", 40)] {
+        codex_with(key, &text(most)).unwrap();
+        for bad in [
+            text(most + 1),
+            text(0),
+            "\"two\\nlines\"".into(),
+            "\" spaced\"".into(),
+            "\"turned \\u202E round\"".into(),
+        ] {
+            let error = codex_with(key, &bad).unwrap_err();
+            assert!(error.contains(&format!("{key}`")), "{key} = {bad}: {error}");
+        }
+    }
+    for (key, good, bad) in [
+        ("name", "\"Codex\"".to_string(), vec!["\"a\\\\b\"".to_string()]),
+        (
+            "about",
+            "\"One.\\n\\nTwo.\"".into(),
+            vec![text(601), text(0), "\"a\\tb\"".into()],
+        ),
+        (
+            "notes",
+            list(&text(160), 3),
+            vec![list("\"a\"", 4), list(&text(161), 1), "[\"\"]".into()],
+        ),
+        (
+            "words",
+            list(&text(24), 12),
+            vec![
+                list("\"ab\"", 13),
+                "[\"a\"]".into(),
+                "[\"Ab\"]".into(),
+                "[\"a b\"]".into(),
+                list(&text(25), 1),
+            ],
+        ),
+        (
+            "homepage",
+            "\"https://example.org/\"".into(),
+            vec!["\"http://example.org/\"".into(), "\"example.org\"".into()],
+        ),
+        (
+            "group",
+            "\"services\"".into(),
+            vec!["\"games\"".into(), "\"Chat\"".into()],
+        ),
+    ] {
+        codex_with(key, &good).unwrap_or_else(|e| panic!("{key} = {good}: {e}"));
+        for bad in bad {
+            assert!(codex_with(key, &bad).is_err(), "{key} = {bad}");
+        }
+    }
+    let nameless = CODEX.replace("name = \"Codex\"\n", "");
+    assert!(Entry::parse("codex", &nameless).unwrap_err().contains("`name`"));
+}
+
+#[test]
+fn a_recipe_with_no_app_table_is_named_for_its_file() {
+    let (before, rest) = CODEX.split_once("[app]\n").unwrap();
+    let (_, after) = rest.split_once("\n\n").unwrap();
+    let bare = format!("{before}{after}");
+    for (file, name) in [
+        ("my-tool", "My Tool"),
+        ("t3-code", "T3 Code"),
+        ("app.2_beta", "App 2 Beta"),
+        ("a--b", "A B"),
+    ] {
+        let entry = Entry::parse(file, &bare).unwrap();
+        assert_eq!(entry.app, App::named_for(file));
+        assert_eq!(entry.app.name, name);
+        assert_eq!(entry.app.group, None);
+    }
+}
+
+#[test]
+fn a_release_date_in_a_signature_is_read_from_the_file() {
+    let entry = Entry::parse(
+        "codex",
+        &format!("{CODEX}\n[signature]\nsince = 2026-01-02T03:04:05Z\n"),
+    )
+    .unwrap();
+    let signature = entry.download().signature.as_ref().unwrap();
+    assert!(signature["since"].is_datetime());
+}
+
+#[test]
+fn a_recipe_of_the_person_s_own_adds_void_packages_and_runs_no_command_as_root() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let places = Places {
+        person: dir.path().join("person"),
+        shipped: dir.path().join("shipped"),
+    };
+    let command = "[[root.install]]\nargv = [\"/usr/bin/true\"]\n";
+    let removal = "[[root.remove]]\nargv = [\"/usr/bin/true\"]\n";
+    let packages = "[root]\npackages = [\"libfoo\"]\n";
+    for (root, allowed) in [
+        (packages.to_string(), true),
+        (command.to_string(), false),
+        (removal.to_string(), false),
+        (format!("{packages}\n{command}"), false),
+    ] {
+        for (folder, taken) in [(&places.shipped, true), (&places.person, allowed)] {
+            std::fs::create_dir_all(folder).unwrap();
+            std::fs::write(folder.join("codex.toml"), format!("{CODEX}\n{root}")).unwrap();
+            let (found, warnings) = places.list_all();
+            assert_eq!(found.len(), usize::from(taken), "{root}");
+            match places.find("codex") {
+                Ok(found) => assert!(taken && found.is_some(), "{root}"),
+                Err(error) => {
+                    assert!(!taken && error.contains("runs no other command as root"), "{error}");
+                    assert_eq!(warnings, [error]);
+                }
+            }
+        }
+        std::fs::remove_file(places.person.join("codex.toml")).unwrap();
+    }
+}
+
+fn app() -> impl Strategy<Value = App> {
+    let line = "[!-~é“](.{0,20}[!-~é”])?".prop_filter("nothing unseen", |text| {
+        !text.chars().any(crowbar_ipc::root_helper::unseen) && text.trim() == text
+    });
+    (
+        line.clone()
+            .prop_filter("a name has no backslash", |name| !name.contains('\\')),
+        prop::option::of(prop::sample::select(Group::ALL.to_vec())),
+        prop::option::of(line.clone()),
+        prop::option::of("[a-z\"“]{1,20}(\n\n[a-z\"“]{1,20})?"),
+        prop::collection::vec(line, 0..=3),
+        prop::collection::vec("[a-z0-9é\"]{2,24}", 0..=12),
+        prop::option::of(Just("https://example.org/a?b=%20c".to_string())),
+        any::<bool>(),
+    )
+        .prop_map(|(name, group, maker, about, notes, words, homepage, plate)| App {
+            name,
+            group,
+            maker,
+            about,
+            notes,
+            words,
+            homepage,
+            plate,
+        })
+}
+
 proptest! {
+    #[test]
+    fn an_entry_is_the_same_after_it_is_written_and_read_again(
+        app in prop::option::of(app()),
+        file in "[a-z0-9][a-z0-9._-]{0,63}",
+        text in prop::sample::select(vec![
+            ANTIGRAVITY_CLI, CLAUDE_CODE, CODEX, CURSOR, GOOGLE_CHROME, OLLAMA, SLACK, SPOTIFY, T3_CODE, ZED,
+        ]),
+    ) {
+        let mut entry = Entry::parse(&file, text).unwrap();
+        entry.app = app.unwrap_or_else(|| App::named_for(&file));
+        prop_assert_eq!(Entry::parse("another", &entry.to_toml()).unwrap(), entry);
+    }
+
     #[test]
     fn only_the_void_packages_missing_are_asked_for_and_every_root_command_is(
         packages in prop::collection::btree_map("lib[a-z]{1,6}", any::<bool>(), 0..6),

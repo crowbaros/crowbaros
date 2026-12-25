@@ -1,7 +1,15 @@
-description = "Cursor, an AI code editor"
+description = "Code editor with AI built in"
 format = "deb"
 updates_itself = false
 version = ["cursor", "--version"]
+
+[app]
+name = "Cursor"
+group = "develop"
+maker = "Cursor"
+words = ["ide", "programming"]
+homepage = "https://cursor.com/"
+plate = true
 
 [origin]
 apt = "https://downloads.cursor.com/aptrepo"
@@ -24,6 +32,7 @@ entry = "cursor.desktop"
 
 [remove]
 keeps = [".config/Cursor", ".cursor"]
+holds = "settings, extensions and sign-in"
 
 [signature]
 pgp = "dists/stable/InRelease"

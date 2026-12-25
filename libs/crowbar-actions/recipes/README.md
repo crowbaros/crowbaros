@@ -59,8 +59,9 @@ crowbar vendor-apps save --json --input -    # validate and write a custom recip
   service's `launcher_entries` request (#459). See
   [An AppImage](#an-appimage), [A Debian package](#a-debian-package) and
   [A tarball](#a-tarball).
-- **List.** Every recipe, CrowbarOS's and the person's own, with whether its
-  app is installed, and for an installed app the version the app itself
+- **List.** Every recipe, CrowbarOS's and the person's own, with the app's
+  name, group and maker, whether it is installed, and for an installed app
+  the version the app itself
   prints, from the command its recipe names: the first line with a version
   number in it, on its output or else on its errors, without a `Warning: `
   before it. An AppImage's is the
@@ -139,10 +140,17 @@ bare program beside it: the program looks for what it needs, such as its
 and `codex` is linked to its `bin/codex`:
 
 ```toml
-description = "Codex, OpenAI's coding agent for the terminal"
+description = "OpenAI's coding agent for the terminal"
 format = "tarball"
 updates_itself = false
 version = ["codex", "--version"]
+
+[app]
+name = "Codex"
+group = "develop"
+maker = "OpenAI"
+words = ["ai", "chatgpt", "programming"]
+homepage = "https://github.com/openai/codex"
 
 [origin]
 github = "openai/codex"
@@ -160,7 +168,11 @@ codex = "bin/codex"
 [remove]
 before = ["codex", "app-server", "daemon", "stop"]
 keeps = [".codex"]
+holds = "settings, sign-in and past sessions"
 ```
+
+The examples after this one leave out their `[app]` table and `remove.holds`.
+See [What people see](#what-people-see).
 
 [`recipes/claude-code.toml`](claude-code.toml) takes one program,
 compressed with zstd, from Anthropic's own site, checks it against a field
@@ -168,7 +180,7 @@ of the manifest beside it, and hands over to the program's own install
 step, which places it and from then on updates it:
 
 ```toml
-description = "Claude Code, Anthropic's coding agent for the terminal"
+description = "Anthropic's coding agent for the terminal"
 format = "binary"
 updates_itself = true
 version = ["claude", "--version"]
@@ -233,7 +245,8 @@ Every key:
 
 | Key | Must have | What it says |
 | --- | --- | --- |
-| `description` | yes | One line: what the app is. |
+| `description` | yes | One line that says what the app is, without its name: `Google's web browser`. 1 to 80 characters. |
+| `[app]` | shipped: yes, your own: no | What people see of the app: `name`, `group`, `maker`, `about`, `notes`, `words`, `homepage` and `plate`. See [What people see](#what-people-see). |
 | `format` | yes | `tarball`: a tar archive compressed with gzip, or with zstd where the file's name ends in `.zst`, unpacked into the app's folder. `appimage`: an AppImage, kept whole at a fixed path and mounted with FUSE. `binary`: one program, plain or compressed with zstd, kept in the app's folder under the file's name without `.zst`: `claude.zst` becomes `claude`. A file whose name ends in `.zst` is decompressed by the command itself. `deb`: a Debian package from an apt repository, whose files, and none of its scripts, are unpacked into the app's folder. |
 | `updates_itself` | yes | `true` when the app keeps itself up to date, so `--update` leaves it. |
 | `version` | but for an AppImage | The command that prints the app's version, as a list. Its first word is one of the programs in `links`, or a program the install step makes in `~/.local/bin`. An AppImage's recipe names none. Its launcher entry or the recorded release tag gives its version. |
@@ -254,12 +267,35 @@ Every key:
 | `[install]` | no, and never for a `.deb` | The vendor's own install step, run after the download is checked: `run`, the program in the app's folder and its arguments, and `creates`, what the step makes, as paths from the home, so removing the app undoes it. Each path is under `.local` or `.cache`, and none is a folder other apps share, such as `.local/bin` or `.cache` itself. An AppImage's recipe names none. |
 | `[desktop]` | no | For a DwarFS terminal AppImage, `desktop.terminal` gives the display name. For other apps the release supplies the launcher entry. An AppImage recipe can supply a square PNG with `desktop.icon_file`. `desktop.entry`: the launcher entry to take, at an AppImage's top or in a package's `usr/share/applications`, such as `t3code.desktop`, which it needs only when there is more than one. For a `.deb` that keeps its entry elsewhere, and always for a tarball, its path in the app's folder: `usr/share/spotify/spotify.desktop`. `desktop.icons`: for a tarball, or a `.deb` whose icons are not in the hicolor theme, where each size is in the app's folder, with `{size}` for the edge: `opt/google/chrome/product_logo_{size}.png`. `desktop.app_id`: the Wayland application ID of the app's windows, written as the entry's `StartupWMClass`, for an app whose own entry does not name it, at most 255 characters. |
 | `[start]` | no, and only for a `.deb` with `[desktop]` | A program Base ships in `/usr/local/lib/crowbaros/start` that starts the app. `start.with`: its name there. The app's folder gets a script, `crowbar-start`, which gives that program the path of the one `version` names, then the arguments. On a Base without it, the script starts the app's own program, and refuses the actions below and any start by a thread, whose windows would open in the person's app. The link and the launcher entry both run the script. `[[start.actions]]`: actions to add to the launcher entry, each with an `id`, the `name` the launcher shows and the one `argument` it passes, such as `--sign-in`. |
-| `[remove]` | no | What removing the app does besides deleting what was installed. `remove.before`: a command run as the person before the app's files are removed, and after any `[[root.remove]]` acts, its first word one of the programs in `links` or one `install.creates` makes in `.local/bin`. `remove.keeps`: what the app keeps of its own, as paths from the home, each a dot folder or file of the home or a path under one, written as `install.creates` is, never a folder other apps share, and never one that holds the person's keys or shell settings, such as `.ssh`, `.gnupg`, `.local/share/keyrings`, or `.bashrc`. Removing the app leaves them and says how large each is and how to delete it. |
+| `[remove]` | no | What removing the app does besides deleting what was installed. `remove.before`: a command run as the person before the app's files are removed, and after any `[[root.remove]]` acts, its first word one of the programs in `links` or one `install.creates` makes in `.local/bin`. `remove.keeps`: what the app keeps of its own, as paths from the home, each a dot folder or file of the home or a path under one, written as `install.creates` is, never a folder other apps share, and never one that holds the person's keys or shell settings, such as `.ssh`, `.gnupg`, `.local/share/keyrings`, or `.bashrc`. Removing the app leaves them and says how large each is and how to delete it. `remove.holds`: one line of up to 120 characters that says what is in them, such as `settings and sign-in`. It is only for a recipe with `keeps`, and a shipped recipe with `keeps` has it. |
+| `[root]` | no | Void packages the app needs and, in a shipped recipe, commands to run as root. See [below](#optional-root-section-behind-one-ask). |
 | `[signature]` | no | The place for a signature the release carries. It is read, and not checked yet: the install says so. |
 
 `{version}` stands for the release's version, its tag on GitHub, in the
 paths under a vendor's site, in `checksum.file`, and in `install.run`.
 In asset names, `{version-no-v}` drops one leading `v` from the tag.
+
+### What people see
+
+`description` and the `[app]` table are for people. They are plain text on one
+line, with no space at either end and no character that cannot be seen.
+`app.about` alone may have several lines.
+
+| Key | Must have | What it says |
+| --- | --- | --- |
+| `app.name` | in `[app]` | The app's name as people know it, up to 40 characters: `Google Chrome`. With no `[app]`, the name is the recipe's file name, each word capitalised: `my-tool` is **My Tool**. |
+| `app.group` | shipped | `browsers`, `chat`, `work`, `develop`, `create` or `services`. |
+| `app.maker` | shipped | Who publishes the release, up to 40 characters: `Google`. For Ghostty it is `pkgforge`, which builds the package. |
+| `app.about` | no | More than the description says, up to 600 characters. A blank line starts a paragraph. |
+| `app.notes` | no | What to know before installing it, such as what does not work: up to 3 lines of up to 160 characters. |
+| `app.words` | no | Up to 12 lowercase words that find the app besides its name, each 2 to 24 characters. |
+| `app.homepage` | no | The app's own page, an `https` address. |
+| `app.plate` | no | `true` when the icon is a dark mark that a dark theme would hide, so it is shown on a light plate. |
+
+**The icon is a file, not a key**: `<name>.svg`, or else `<name>.png`, beside
+the recipe. An SVG is at most 256 KiB, and a PNG at most 1 MiB and 1024 pixels
+on a side. A link is not followed. Each shipped icon has its source and licence
+in [`ICONS.md`](ICONS.md), and so does each shipped app that has none.
 
 ### The vendor's install step
 
@@ -361,7 +397,7 @@ For a SquashFS AppImage, the installer reads the launcher and, by default,
 the icons from the image. T3 Code's recipe illustrates this path.
 
 ```toml
-description = "T3 Code, a desktop app for coding agents"
+description = "Desktop app for coding agents"
 format = "appimage"
 updates_itself = true
 
@@ -446,7 +482,7 @@ not from the recipe, because it holds a build number the version does not
 give. [`recipes/antigravity-cli.toml`](antigravity-cli.toml):
 
 ```toml
-description = "Antigravity CLI, Google's coding agent for the terminal"
+description = "Google's coding agent for the terminal"
 format = "tarball"
 updates_itself = true
 version = ["agy", "--version"]
@@ -529,7 +565,7 @@ an address where none answers, so it gives the installed program's own.
 Google Chrome's recipe:
 
 ```toml
-description = "Google Chrome, Google's web browser"
+description = "Google's web browser"
 format = "deb"
 updates_itself = false
 version = ["google-chrome", "--version"]
@@ -688,7 +724,12 @@ entry `lib/sub` is refused.
 ## Optional `[root]` section (behind one ask)
 
 A recipe may declare an optional `[root]` section when the vendor app needs
-Void system packages or explicit system-level setup:
+Void system packages or explicit system-level setup. A recipe of the person's
+own may name only `packages`. One that names a root command is refused when it
+is read: by `show`, `save`, `install` and `update`, while `list` gives a warning
+and goes on. An app installed from such a recipe before is still shown, from
+its record, and can be removed. This is a rule of the installer, not a wall:
+any program of the person's can send the root helper an ask of its own.
 
 ```toml
 [root]
@@ -733,6 +774,8 @@ A person or Lever can create or update a recipe in
   `crowbar describe vendor-apps save`) or raw `toml` text, plus
   `check_release` (default `false`). Saving creates or updates the person's
   recipe file at `~/.config/crowbaros/recipes/<name>.toml`.
+- Takes the `[app]` table in either form. It writes no icon: put one beside the
+  recipe by hand.
 - Always validates every key, origin URL (HTTPS for real hosts; loopback HTTP
   allowed only for local test fixtures), format rule, path rule, and `[root]`
   bound before writing atomically with no symlink following.

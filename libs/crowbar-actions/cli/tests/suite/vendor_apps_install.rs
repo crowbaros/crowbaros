@@ -12,7 +12,7 @@ use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
-use crowbar_actions::vendor_apps::recipe::{self, Recipe};
+use crowbar_actions::vendor_apps::recipe::{Entry, Source};
 use flate2::Compression;
 use flate2::write::GzEncoder;
 use sha2::{Digest, Sha256, Sha512};
@@ -235,15 +235,17 @@ impl Person {
         self.root.join("shipped")
     }
 
-    /// The shipped Codex recipe, pointed at the stand-in.
-    fn shipped_recipe(&self) -> Recipe {
-        let mut recipe = recipe::parse(CODEX).unwrap();
+    fn recipe_at(&self, tag: Option<&str>) -> String {
+        let mut entry = Entry::parse("codex", CODEX).unwrap();
+        let Source::Download(recipe) = &mut entry.source;
+        assert_eq!(recipe.origin.tag, None);
         recipe.origin.api = Some(self.stand_in.api());
-        recipe
+        recipe.origin.tag = tag.map(str::to_owned);
+        entry.to_toml()
     }
 
     fn recipe(&self) -> String {
-        self.shipped_recipe().to_toml()
+        self.recipe_at(None)
     }
 
     fn write_recipe(&self, folder: &Path, text: &str) {
@@ -349,10 +351,7 @@ impl Drop for Person {
 fn the_shipped_codex_recipe_follows_the_latest_release_and_a_tag_keeps_one() {
     for (tag, after) in [(None, "9.0.0"), (Some("rust-v0.1.0"), "0.1.0")] {
         let person = Person::new();
-        let mut recipe = person.shipped_recipe();
-        assert_eq!(recipe.origin.tag, None);
-        recipe.origin.tag = tag.map(str::to_owned);
-        person.write_recipe(&person.shipped(), &recipe.to_toml());
+        person.write_recipe(&person.shipped(), &person.recipe_at(tag));
         person.stand_in.publish("0.1.0", None, None);
         person.ok(&["vendor-apps", "install", "codex"]);
         assert_eq!(person.codex_says(), "codex-cli 0.1.0");

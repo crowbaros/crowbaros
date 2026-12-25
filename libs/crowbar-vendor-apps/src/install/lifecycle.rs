@@ -119,7 +119,7 @@ pub(crate) fn check_apps(
                     let keeps = record
                         .removal
                         .as_ref()
-                        .or(found.recipe.remove.as_ref())
+                        .or(found.entry.download().remove.as_ref())
                         .map_or(&[][..], |removal| &removal.keeps[..]);
                     let folder = cx.home.app(name);
                     let real = leftovers::resolved(&folder);
@@ -202,19 +202,16 @@ fn look_up(cx: &Context, name: &str, record: &Record) -> Result<Lookup, Missed> 
     let Some(found) = cx.places.find(name).map_err(ActionError::invalid_input)? else {
         return Err(ActionError::invalid_input("its recipe is gone, so it cannot be updated").into());
     };
-    if found.recipe.updates_itself {
+    let recipe = found.entry.download();
+    if recipe.updates_itself {
         return Ok(Lookup::UpdatesItself {
             version: reported_version(cx, name, record).ok(),
         });
     }
-    found.recipe.check_supported().map_err(ActionError::invalid_input)?;
+    recipe.check_supported().map_err(ActionError::invalid_input)?;
     check_home(cx, &found).map_err(ActionError::invalid_input)?;
-    let machine = found
-        .recipe
-        .machine(cx.arch, cx.musl)
-        .map_err(ActionError::invalid_input)?;
-    let release =
-        origin::release(&found.recipe, &machine).map_err(|e| Missed::Unreached(ActionError::unavailable(e)))?;
+    let machine = recipe.machine(cx.arch, cx.musl).map_err(ActionError::invalid_input)?;
+    let release = origin::release(recipe, &machine).map_err(|e| Missed::Unreached(ActionError::unavailable(e)))?;
     let reported = reported_version(cx, name, record);
     let up_to_date = |message: String, version: Option<String>, release: Release| {
         Ok(Lookup::UpToDate {
@@ -223,14 +220,13 @@ fn look_up(cx: &Context, name: &str, record: &Record) -> Result<Lookup, Missed> 
             message,
         })
     };
-    if found.recipe.format == Format::Deb {
-        let asset_name = found
-            .recipe
+    if recipe.format == Format::Deb {
+        let asset_name = recipe
             .asset_of(&machine, &release.tag)
             .map_err(ActionError::invalid_input)?;
         let asset = release.asset(&asset_name).map_err(ActionError::unavailable)?;
         let expected =
-            checksum::expected(&found.recipe.checksum, &release, asset, &machine).map_err(ActionError::unavailable)?;
+            checksum::expected(&recipe.checksum, &release, asset, &machine).map_err(ActionError::unavailable)?;
         if record.is_file(&asset.name, &expected) {
             let msg = match &reported {
                 Ok(line) => format!("{name} is up to date: {line}"),
@@ -260,13 +256,12 @@ fn look_up(cx: &Context, name: &str, record: &Record) -> Result<Lookup, Missed> 
             return up_to_date(msg, reported.ok(), release);
         }
         // Fall back to asset/checksum match when tag has no version or differs from --version output.
-        let asset_name = found
-            .recipe
+        let asset_name = recipe
             .asset_of(&machine, &release.tag)
             .map_err(ActionError::invalid_input)?;
         let asset = release.asset(&asset_name).map_err(ActionError::unavailable)?;
         let expected =
-            checksum::expected(&found.recipe.checksum, &release, asset, &machine).map_err(ActionError::unavailable)?;
+            checksum::expected(&recipe.checksum, &release, asset, &machine).map_err(ActionError::unavailable)?;
         if record.is_file(&asset.name, &expected) {
             let msg = format!(
                 "{name} is up to date: the release {} is the one installed.",
@@ -339,9 +334,10 @@ fn update_one(
         )),
     }
     out.out_line(&found.describe());
-    let root_acts = unmet_root_acts(&found.recipe, &release.tag, out)?;
+    let root_acts = unmet_root_acts(found.entry.download(), &release.tag, out)?;
     let _ = found
-        .recipe
+        .entry
+        .download()
         .remove_root_commands(&release.tag)
         .map_err(ActionError::invalid_input)?;
     let (preflighted, root_acts_ran) = if root_acts.is_empty() {
@@ -466,7 +462,7 @@ pub(crate) fn remove_app(
             .find(name)
             .ok()
             .flatten()
-            .and_then(|found| found.recipe.remove);
+            .and_then(|found| found.entry.download().remove.clone());
     }
     run_before_removal(cx, name, &record, out);
     let mut removed_links = Vec::new();

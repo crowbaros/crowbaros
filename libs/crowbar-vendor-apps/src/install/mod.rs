@@ -253,10 +253,11 @@ pub(super) fn run_root_acts(
 /// launcher entry could not hold safely: its `Exec` line names the AppImage,
 /// or the program an unpacked app's entry starts, by its full path.
 pub(super) fn check_home(cx: &Context, found: &Found) -> Result<(), String> {
-    if found.recipe.format == Format::Appimage {
+    let recipe = found.entry.download();
+    if recipe.format == Format::Appimage {
         desktop_entry::exec_argument(&kept_appimage(cx, &found.name))?;
     }
-    if found.recipe.format != Format::Appimage && found.recipe.desktop.is_some() {
+    if recipe.format != Format::Appimage && recipe.desktop.is_some() {
         desktop_entry::exec_argument(&vendor_program(cx, found)?)?;
     }
     Ok(())
@@ -271,7 +272,7 @@ const START_PROGRAMS: &str = "/usr/local/lib/crowbaros/start";
 /// The program an unpacked app's launcher entry starts, where it is kept:
 /// the `[start]` script where the recipe has one, or the vendor's own.
 pub(super) fn kept_program(cx: &Context, found: &Found) -> Result<PathBuf, String> {
-    match &found.recipe.start {
+    match &found.entry.download().start {
         Some(_) => Ok(cx.home.app(&found.name).join(START_FILE)),
         None => vendor_program(cx, found),
     }
@@ -329,8 +330,9 @@ exec "{program}" "$@"
 
 /// The vendor's program the recipe's `version` names, where the app keeps it.
 fn vendor_program(cx: &Context, found: &Found) -> Result<PathBuf, String> {
-    let program = &found.recipe.version[0];
-    let links = found.recipe.links_for(cx.arch);
+    let recipe = found.entry.download();
+    let program = &recipe.version[0];
+    let links = recipe.links_for(cx.arch);
     let target = links
         .get(program)
         .ok_or_else(|| format!("`version` starts with `{program}`, which is not one of the programs in `links`"))?;

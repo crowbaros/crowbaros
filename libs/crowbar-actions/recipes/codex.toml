@@ -6,10 +6,17 @@
 # removing it leaves. Once started, Codex copies itself into ~/.codex and
 # runs its background server from that copy, so removing it stops that
 # server first.
-description = "Codex, OpenAI's coding agent for the terminal"
+description = "OpenAI's coding agent for the terminal"
 format = "tarball"
 updates_itself = false
 version = ["codex", "--version"]
+
+[app]
+name = "Codex"
+group = "develop"
+maker = "OpenAI"
+words = ["ai", "chatgpt", "programming"]
+homepage = "https://github.com/openai/codex"
 
 [origin]
 github = "openai/codex"
@@ -27,3 +34,4 @@ codex = "bin/codex"
 [remove]
 before = ["codex", "app-server", "daemon", "stop"]
 keeps = [".codex"]
+holds = "settings, sign-in and past sessions"

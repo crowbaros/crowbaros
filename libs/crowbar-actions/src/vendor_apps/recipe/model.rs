@@ -16,8 +16,6 @@ const MAX_ROOT_VERSION_BYTES: usize = 64;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Recipe {
-    /// One line that says what the app is.
-    pub description: String,
     pub format: Format,
     /// Whether the app keeps itself up to date, so `--update` leaves it.
     pub updates_itself: bool,
@@ -251,6 +249,9 @@ pub struct Removal {
     /// delete it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keeps: Vec<String>,
+    /// One line that says what is in the paths `keeps` names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub holds: Option<String>,
 }
 
 fn default_root_cwd() -> String {
@@ -405,6 +406,11 @@ impl RootSteps {
 }
 
 impl Recipe {
+    /// Whether installing the app gives it a launcher entry.
+    pub fn has_launcher_entry(&self) -> bool {
+        self.format == Format::Appimage || self.desktop.is_some()
+    }
+
     /// Whether this recipe declares any privileged acts for the root helper.
     pub fn needs_root(&self) -> bool {
         self.root.is_some()

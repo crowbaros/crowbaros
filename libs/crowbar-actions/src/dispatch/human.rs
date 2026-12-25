@@ -865,6 +865,14 @@ fn format_close(answer: &WindowCloseAnswer) -> String {
     }
 }
 
+fn named(title: &str, description: &str) -> String {
+    if description.is_empty() {
+        printable(title)
+    } else {
+        format!("{}: {}", printable(title), printable(description))
+    }
+}
+
 fn format_vendor_app_list(list: &VendorAppList) -> String {
     let mut lines = Vec::new();
     if list.apps.is_empty() {
@@ -887,7 +895,7 @@ fn format_vendor_app_list(list: &VendorAppList) -> String {
                 if app.needs_root {
                     src.push_str(", root");
                 }
-                [printable(&app.name), state, src, printable(&app.description)]
+                [printable(&app.name), state, src, named(&app.title, &app.description)]
             })
             .collect();
         let w0 = rows.iter().map(|r| r[0].chars().count()).max().unwrap_or(0);
@@ -908,9 +916,31 @@ fn format_vendor_app_list(list: &VendorAppList) -> String {
 }
 
 fn format_vendor_app_show(details: &VendorAppDetails) -> String {
-    let mut lines = vec![format!("name: {}", printable(&details.name))];
+    let mut lines = vec![
+        format!("name: {}", printable(&details.name)),
+        format!("title: {}", printable(&details.title)),
+    ];
     if !details.description.is_empty() {
         lines.push(format!("description: {}", printable(&details.description)));
+    }
+    if let Some(group) = details.group {
+        lines.push(format!("group: {}", group.label()));
+    }
+    for (key, value) in [("maker", &details.maker), ("homepage", &details.homepage)] {
+        if let Some(value) = value {
+            lines.push(format!("{key}: {}", printable(value)));
+        }
+    }
+    for paragraph in details
+        .about
+        .iter()
+        .flat_map(|about| about.lines())
+        .filter(|line| !line.is_empty())
+    {
+        lines.push(format!("about: {}", printable(paragraph)));
+    }
+    for note in &details.notes {
+        lines.push(format!("note: {}", printable(note)));
     }
     lines.push(format!("source: {}", printable(&details.source)));
     if details.replaces_shipped {
@@ -922,7 +952,11 @@ fn format_vendor_app_show(details: &VendorAppDetails) -> String {
     if let Some(origin) = &details.origin {
         lines.push(format!("origin: {}", printable(origin)));
     }
-    if let Some(recipe) = details.toml.as_deref().and_then(|toml| recipe::parse(toml).ok()) {
+    let entry = details
+        .toml
+        .as_deref()
+        .and_then(|toml| Entry::parse(&details.name, toml).ok());
+    if let Some(recipe) = entry.as_ref().map(Entry::download) {
         if !recipe.origin.redirects.is_empty() {
             lines.push(format!("redirects: {}", printable(&recipe.origin.redirects.join(", "))));
         }
@@ -963,6 +997,12 @@ fn format_vendor_app_show(details: &VendorAppDetails) -> String {
             printable(&cmd.argv.join(" ")),
             printable(&cmd.cwd)
         ));
+    }
+    for path in &details.keeps {
+        lines.push(format!("keeps: ~/{}", printable(path)));
+    }
+    if let Some(holds) = &details.holds {
+        lines.push(format!("holds: {}", printable(holds)));
     }
     lines.join("\n")
 }

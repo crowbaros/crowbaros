@@ -93,7 +93,8 @@ mod tests {
 
     #[test]
     fn a_pinned_version_names_the_release_s_files_under_the_site() {
-        let recipe = crowbar_actions::vendor_apps::recipe::parse(
+        let entry = crowbar_actions::vendor_apps::recipe::Entry::parse(
+            "tool",
             r#"description = "Tool"
 format = "binary"
 updates_itself = false
@@ -113,7 +114,8 @@ tool = "tool"
 "#,
         )
         .unwrap();
-        let release = release(&recipe, recipe.origin.url.as_deref().unwrap()).unwrap();
+        let recipe = entry.download();
+        let release = release(recipe, recipe.origin.url.as_deref().unwrap()).unwrap();
         let asset = recipe.asset_of("aarch64", &release.tag).unwrap();
         assert_eq!(
             release.asset(&asset).unwrap().url,

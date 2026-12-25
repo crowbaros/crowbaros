@@ -34,16 +34,13 @@ pub(crate) fn install_app(
             "The {name} recipe changed. Review it again before installing."
         )));
     }
-    found.recipe.check_supported().map_err(ActionError::invalid_input)?;
+    let recipe = found.entry.download();
+    recipe.check_supported().map_err(ActionError::invalid_input)?;
     check_home(cx, &found).map_err(ActionError::invalid_input)?;
-    let machine = found
-        .recipe
-        .machine(cx.arch, cx.musl)
-        .map_err(ActionError::invalid_input)?;
-    let release = origin::release(&found.recipe, &machine).map_err(ActionError::unavailable)?;
-    let root_acts = unmet_root_acts(&found.recipe, &release.tag, out)?;
-    let _ = found
-        .recipe
+    let machine = recipe.machine(cx.arch, cx.musl).map_err(ActionError::invalid_input)?;
+    let release = origin::release(recipe, &machine).map_err(ActionError::unavailable)?;
+    let root_acts = unmet_root_acts(recipe, &release.tag, out)?;
+    let _ = recipe
         .remove_root_commands(&release.tag)
         .map_err(ActionError::invalid_input)?;
     let (preflighted, root_acts_ran) = if root_acts.is_empty() {
@@ -75,7 +72,7 @@ pub(super) fn preflight_install(
     expected_record: Option<&Record>,
     out: &mut Output<'_>,
 ) -> Result<Preflight, ActionError> {
-    let recipe = &found.recipe;
+    let recipe = found.entry.download();
     let name = &found.name;
     let asset_name = recipe
         .asset_of(machine, &release.tag)
@@ -123,11 +120,12 @@ pub(super) fn classify_install_error(msg: String) -> ActionError {
 /// The launcher entry and icons of an app unpacked in `staged`, its entry
 /// made to start the program the app keeps.
 fn stage_launcher(cx: &Context, found: &Found, staged: &Path) -> Result<launcher::Files, String> {
-    let Some(desktop) = &found.recipe.desktop else {
+    let recipe = found.entry.download();
+    let Some(desktop) = &recipe.desktop else {
         return Ok(Vec::new());
     };
     let name = &found.name;
-    let named = desktop.entry.as_deref().map(|named| match found.recipe.format {
+    let named = desktop.entry.as_deref().map(|named| match recipe.format {
         Format::Deb => unpacked::package_entry(named),
         _ => named.into(),
     });
@@ -135,7 +133,7 @@ fn stage_launcher(cx: &Context, found: &Found, staged: &Path) -> Result<launcher
     let icons = unpacked::icons(staged, desktop_entry::value(&text, "Icon"), desktop.icons.as_deref());
     let icon = (!icons.is_empty()).then_some(name.as_str());
     let kept = kept_program(cx, found)?;
-    let actions = found.recipe.start.as_ref().map_or(&[][..], |start| &start.actions);
+    let actions = recipe.start.as_ref().map_or(&[][..], |start| &start.actions);
     let rewritten = desktop_entry::rewrite(&text, &kept, icon)
         .and_then(|entry| desktop_entry::add_actions(&entry, &kept, actions))
         .and_then(|entry| match &desktop.app_id {
@@ -171,7 +169,7 @@ fn stage_appimage(
     std::fs::rename(download, &path).map_err(|e| format!("cannot move the download into place: {e}"))?;
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
         .map_err(|e| format!("cannot make the AppImage runnable: {e}"))?;
-    let desktop = found.recipe.desktop.as_ref();
+    let desktop = found.entry.download().desktop.as_ref();
     let supplied = desktop
         .and_then(|d| d.icon_file.as_deref())
         .map(|file| appimage::recipe_icon(&found.path, file))
@@ -219,7 +217,7 @@ pub(super) fn put_in_place(
     preflighted: Option<digest::Expected>,
     out: &mut Output<'_>,
 ) -> Result<VendorAppInstallResult, String> {
-    let recipe = &found.recipe;
+    let recipe = found.entry.download();
     let name = &found.name;
     let machine = recipe.machine(cx.arch, cx.musl)?;
     let asset = release.asset(&recipe.asset_of(&machine, &release.tag)?)?;
@@ -228,7 +226,7 @@ pub(super) fn put_in_place(
         None => checksum::expected(&recipe.checksum, release, asset, &machine)?,
     };
     let replacing = cx.home.record(name)?;
-    out.out_line(&recipe.description);
+    out.out_line(&format!("{}: {}", found.entry.app.name, found.entry.description));
     out.out_line(&format!("  Origin:  {}, release {}", release.origin, release.tag));
     out.out_line(&format!("  File:    {}", asset.name));
     out.out_line(&format!(

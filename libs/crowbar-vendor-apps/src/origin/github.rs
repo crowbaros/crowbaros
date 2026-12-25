@@ -88,7 +88,8 @@ mod tests {
 
     fn pinned(tag: &str) -> Origin {
         let recipe = include_str!("../../../crowbar-actions/recipes/codex.toml");
-        let mut origin = crowbar_actions::vendor_apps::recipe::parse(recipe).unwrap().origin;
+        let entry = crowbar_actions::vendor_apps::recipe::Entry::parse("codex", recipe).unwrap();
+        let mut origin = entry.download().origin.clone();
         origin.api = Some("http://127.0.0.1:9".into());
         origin.tag = Some(tag.into());
         origin

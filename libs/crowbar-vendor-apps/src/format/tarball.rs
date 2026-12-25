@@ -11,7 +11,7 @@ use flate2::read::GzDecoder;
 use tar::{Archive, EntryType};
 
 use super::zstd::{self, SUFFIX};
-use crate::store::RECORD;
+use crowbar_actions::vendor_apps::catalog::INSTALL_RECORD;
 
 /// The most a tarball may unpack to: far more than any app's release.
 pub(crate) const UNPACKED_LIMIT: u64 = 16 << 30;
@@ -270,9 +270,10 @@ fn check_archive_path(path: &Path, label: &str) -> Result<PathBuf, String> {
     if !inside {
         return Err(format!("{label} {shown} would land outside the app's folder"));
     }
-    if path.components().find(|c| matches!(c, Component::Normal(_))) == Some(Component::Normal(RECORD.as_ref())) {
+    if path.components().find(|c| matches!(c, Component::Normal(_))) == Some(Component::Normal(INSTALL_RECORD.as_ref()))
+    {
         return Err(format!(
-            "the tarball holds {RECORD}, the name crowbar vendor-apps keeps for itself"
+            "the tarball holds {INSTALL_RECORD}, the name crowbar vendor-apps keeps for itself"
         ));
     }
     Ok(path
@@ -420,7 +421,7 @@ pub(crate) mod tests {
         assert!(error.contains("outside the app's folder"), "{error}");
         assert!(!dir.path().join("escape").exists());
 
-        std::fs::write(&download, tarball(&[(RECORD, 0o644, b"{}")])).unwrap();
+        std::fs::write(&download, tarball(&[(INSTALL_RECORD, 0o644, b"{}")])).unwrap();
         assert!(
             unpack(&download, GZIP, &dir.path().join("app2"))
                 .unwrap_err()
@@ -565,13 +566,13 @@ pub(crate) mod tests {
         file.set_mode(0o644);
         file.set_entry_type(EntryType::Regular);
         builder
-            .append_data(&mut file, format!("alias/{RECORD}"), &b"{}"[..])
+            .append_data(&mut file, format!("alias/{INSTALL_RECORD}"), &b"{}"[..])
             .unwrap();
         let raw = builder.into_inner().unwrap();
         let into = dir.path().join("app1");
         let err = unpack_tar(raw.as_slice(), &into, UNPACKED_LIMIT, &|_| true).unwrap_err();
         assert!(err.contains("is a symbolic link"), "{err}");
-        assert!(!into.join(RECORD).exists());
+        assert!(!into.join(INSTALL_RECORD).exists());
 
         let mut builder = tar::Builder::new(Vec::new());
         let mut link = tar::Header::new_gnu();

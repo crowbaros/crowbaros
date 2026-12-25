@@ -1,0 +1,171 @@
+use crowbar_ipc::root_helper::unseen;
+use serde::{Deserialize, Serialize};
+
+const MAX_DESCRIPTION: usize = 80;
+const MAX_NAME: usize = 40;
+const MAX_ABOUT: usize = 600;
+const MAX_NOTES: usize = 3;
+const MAX_NOTE: usize = 160;
+const MAX_WORDS: usize = 12;
+const WORD_LENGTH: std::ops::RangeInclusive<usize> = 2..=24;
+
+/// What people see of an app: the `[app]` table of its recipe.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct App {
+    /// The app's name as people know it, such as `Google Chrome`.
+    pub name: String,
+    /// The group of the catalog it is in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<Group>,
+    /// Who publishes the release, such as `Google`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub maker: Option<String>,
+    /// More than its one line says, in paragraphs a blank line parts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub about: Option<String>,
+    /// What to know before installing it, such as what does not work.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
+    /// Lowercase words that find it besides its name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub words: Vec<String>,
+    /// The app's own page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub homepage: Option<String>,
+    /// Whether its icon needs a light plate behind it on a dark theme.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub plate: bool,
+}
+
+/// A group of the catalog.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Group {
+    Browsers,
+    Chat,
+    Work,
+    Develop,
+    Create,
+    Services,
+}
+
+impl Group {
+    /// Every group, in the order the catalog shows them.
+    pub const ALL: [Self; 6] = [
+        Self::Browsers,
+        Self::Chat,
+        Self::Work,
+        Self::Develop,
+        Self::Create,
+        Self::Services,
+    ];
+
+    /// The group as a recipe's `app.group` spells it.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Browsers => "browsers",
+            Self::Chat => "chat",
+            Self::Work => "work",
+            Self::Develop => "develop",
+            Self::Create => "create",
+            Self::Services => "services",
+        }
+    }
+
+    /// The group's heading.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Browsers => "Browsers",
+            Self::Chat => "Chat",
+            Self::Work => "Work",
+            Self::Develop => "Develop",
+            Self::Create => "Create",
+            Self::Services => "Services",
+        }
+    }
+}
+
+impl App {
+    /// The app of a recipe with no `[app]`, named for the recipe's file:
+    /// `my-tool` is `My Tool`.
+    pub fn named_for(file: &str) -> Self {
+        let words: Vec<String> = file
+            .split(['-', '_', '.'])
+            .filter_map(|word| {
+                let mut letters = word.chars();
+                let first = letters.next()?;
+                Some(first.to_uppercase().chain(letters).collect())
+            })
+            .collect();
+        let name: String = words.join(" ").chars().take(MAX_NAME).collect();
+        Self {
+            name: name.trim_end().to_string(),
+            group: None,
+            maker: None,
+            about: None,
+            notes: Vec::new(),
+            words: Vec::new(),
+            homepage: None,
+            plate: false,
+        }
+    }
+
+    pub(super) fn check(&self) -> Result<(), String> {
+        check_line("app.name", &self.name, MAX_NAME)?;
+        if self.name.contains('\\') {
+            return Err("`app.name` must hold no `\\`".into());
+        }
+        if let Some(maker) = &self.maker {
+            check_line("app.maker", maker, MAX_NAME)?;
+        }
+        if let Some(about) = &self.about
+            && (about.trim().is_empty()
+                || about.chars().count() > MAX_ABOUT
+                || about.chars().any(|c| c != '\n' && unseen(c)))
+        {
+            return Err(format!(
+                "`app.about` must be up to {MAX_ABOUT} characters of plain text, its paragraphs parted by a blank line"
+            ));
+        }
+        if self.notes.len() > MAX_NOTES {
+            return Err(format!("`app.notes` has more than {MAX_NOTES} lines"));
+        }
+        for note in &self.notes {
+            check_line("app.notes", note, MAX_NOTE)?;
+        }
+        if self.words.len() > MAX_WORDS {
+            return Err(format!("`app.words` has more than {MAX_WORDS} words"));
+        }
+        if let Some(word) = self.words.iter().find(|word| !is_search_word(word)) {
+            return Err(format!(
+                "`app.words` names {word:?}: each is one lowercase word of {} to {} characters",
+                WORD_LENGTH.start(),
+                WORD_LENGTH.end()
+            ));
+        }
+        if let Some(homepage) = &self.homepage {
+            crate::apps::check_address(homepage).map_err(|e| format!("`app.homepage`: {e}"))?;
+        }
+        Ok(())
+    }
+}
+
+fn is_search_word(word: &str) -> bool {
+    WORD_LENGTH.contains(&word.chars().count())
+        && !word.chars().any(|c| c.is_whitespace() || unseen(c))
+        && word.to_lowercase() == word
+}
+
+pub(super) fn check_description(description: &str) -> Result<(), String> {
+    check_line("description", description, MAX_DESCRIPTION)
+}
+
+pub(super) fn check_line(key: &str, text: &str, most: usize) -> Result<(), String> {
+    if text.is_empty() || text.trim() != text || text.chars().count() > most || text.chars().any(unseen) {
+        return Err(format!(
+            "`{key}` must be one line of 1 to {most} characters, with no space at either end and nothing that cannot be seen"
+        ));
+    }
+    Ok(())
+}

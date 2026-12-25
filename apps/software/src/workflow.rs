@@ -324,6 +324,7 @@ impl Packages {
             .filter(|(_, app)| {
                 query.is_empty()
                     || app.name.to_lowercase().contains(&query)
+                    || app.title.to_lowercase().contains(&query)
                     || app.description.to_lowercase().contains(&query)
                     || app.origin.as_deref().is_some_and(|o| o.to_lowercase().contains(&query))
             })
@@ -333,6 +334,14 @@ impl Packages {
             self.workflow.vendor_scroll.scroll_to_item(0, ScrollStrategy::Top);
         }
         cx.notify();
+    }
+
+    fn vendor_title(&self, name: &str) -> String {
+        self.workflow
+            .vendor_apps
+            .iter()
+            .find(|app| app.name == name)
+            .map_or_else(|| name.to_string(), |app| app.title.clone())
     }
 
     fn vendor_details(&mut self, name: String, w: &mut Window, cx: &mut Context<Self>) {
@@ -438,9 +447,9 @@ impl Packages {
             Page::Executing => "Transaction in progress".into(),
             Page::Finished(_) => "Transaction output".into(),
             Page::VendorApps => "Vendor apps".into(),
-            Page::VendorDetails(name) => name.clone(),
-            Page::VendorExecuting(op) => op.title(),
-            Page::VendorFinished(op) => format!("{} — output", op.title()),
+            Page::VendorDetails(name) => self.vendor_title(name),
+            Page::VendorExecuting(op) => op.title(|name| self.vendor_title(name)),
+            Page::VendorFinished(op) => format!("{} — output", op.title(|name| self.vendor_title(name))),
             Page::Installed => unreachable!(),
         };
         let mut header = div()
@@ -846,6 +855,7 @@ impl Packages {
                                     .map(|i| {
                                         let row = app.workflow.vendor_apps[app.workflow.vendor_visible[i]].clone();
                                         let name = row.name.clone();
+                                        let title = row.title.clone();
                                         let detail_name = name.clone();
                                         let op_name = name.clone();
                                         let badge = match row.source.as_str() {
@@ -873,9 +883,9 @@ impl Packages {
                                         let update_name = check.map(|_| name.clone());
                                         let action_label = if row.installed { "Remove…" } else { "Install" };
                                         let action_name = if row.installed {
-                                            format!("Remove {name}…")
+                                            format!("Remove {title}…")
                                         } else {
-                                            format!("Install {name}")
+                                            format!("Install {title}")
                                         };
                                         let can_act =
                                             !app.workflow.pending && (row.installed || row.source != "missing");
@@ -883,7 +893,7 @@ impl Packages {
                                         div()
                                             .id(("vendor", app.workflow.vendor_visible[i]))
                                             .role(Role::Group)
-                                            .aria_label(format!("{name} · {} · {meta} · {state}", row.description))
+                                            .aria_label(format!("{title} · {} · {meta} · {state}", row.description))
                                             .h(p.grow(68.))
                                             .w_full()
                                             .flex()
@@ -900,7 +910,7 @@ impl Packages {
                                                             .flex()
                                                             .items_center()
                                                             .gap(px(8.))
-                                                            .child(div().truncate().child(name.clone()))
+                                                            .child(div().truncate().child(title.clone()))
                                                             .child(
                                                                 div()
                                                                     .text_size(p.interface.px(12.))
@@ -933,7 +943,7 @@ impl Packages {
                                                             );
                                                         },
                                                     )
-                                                    .aria_label(format!("Update {name}")),
+                                                    .aria_label(format!("Update {title}")),
                                                 )
                                             })
                                             .child(
@@ -945,7 +955,7 @@ impl Packages {
                                                     cx,
                                                     move |app, w, cx| app.vendor_details(detail_name.clone(), w, cx),
                                                 )
-                                                .aria_label(format!("Details for {name}")),
+                                                .aria_label(format!("Details for {title}")),
                                             )
                                             .child(
                                                 app.workflow_button(
@@ -1043,7 +1053,7 @@ impl Packages {
                             body = body.child(text(
                                 "running-warning",
                                 Role::Alert,
-                                running_warning(name.as_str(), check),
+                                running_warning(&details.title, check),
                             ));
                         }
                     }

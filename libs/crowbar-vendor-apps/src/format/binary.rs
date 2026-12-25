@@ -9,14 +9,14 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use super::zstd::{self, SUFFIX};
-use crate::store::RECORD;
+use crowbar_actions::vendor_apps::catalog::INSTALL_RECORD;
 
 /// The name the program has in the app's folder, from the name of the
 /// file it came as, which may be a path on a vendor's site.
 pub(crate) fn program_name(asset: &str) -> Result<&str, String> {
     let file = asset.rsplit('/').next().unwrap_or(asset);
     let name = file.strip_suffix(SUFFIX).unwrap_or(file);
-    if name.is_empty() || name == "." || name == ".." || name == RECORD {
+    if name.is_empty() || name == "." || name == ".." || name == INSTALL_RECORD {
         return Err(format!("{asset} cannot be a program's name"));
     }
     Ok(name)
@@ -129,7 +129,7 @@ mod tests {
         fs::write(&download, b"not zstd at all").unwrap();
         let error = unpack(&download, "tool.zst", &dir.path().join("app")).unwrap_err();
         assert!(error.contains("not compressed with zstd"), "{error}");
-        assert!(program_name(&format!("{RECORD}.zst")).is_err());
+        assert!(program_name(&format!("{INSTALL_RECORD}.zst")).is_err());
         assert!(program_name("1.0/.zst").is_err());
         assert_eq!(program_name("2.1.0/linux-x64/claude.zst").unwrap(), "claude");
     }

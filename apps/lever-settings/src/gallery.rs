@@ -854,7 +854,13 @@ fn resolve_gallery(image: &mut ImageGenerationStatusWire, limit: Option<&Project
 pub(crate) fn sample_vendor_app(recipe: &str) -> VendorAppDetails {
     VendorAppDetails {
         name: recipe.to_string(),
-        description: "Claude Code, Anthropic's coding agent for the terminal".into(),
+        title: "Claude Code".into(),
+        description: "Anthropic's coding agent for the terminal".into(),
+        group: Some(crowbar_actions::vendor_apps::recipe::Group::Develop),
+        maker: Some("Anthropic".into()),
+        about: None,
+        notes: vec![],
+        homepage: Some("https://claude.com/product/claude-code".into()),
         format: Some("binary".into()),
         updates_itself: Some(true),
         needs_root: false,
@@ -866,6 +872,7 @@ pub(crate) fn sample_vendor_app(recipe: &str) -> VendorAppDetails {
         )),
         toml: Some(include_str!("../../../libs/crowbar-actions/recipes/claude-code.toml").into()),
         origin: Some("https://downloads.claude.ai/claude-code-releases".into()),
+        entry: None,
         installed: false,
         version: None,
         version_error: None,
@@ -875,6 +882,8 @@ pub(crate) fn sample_vendor_app(recipe: &str) -> VendorAppDetails {
         root_packages: vec![],
         root_install: vec![],
         root_remove: vec![],
+        keeps: vec![],
+        holds: None,
     }
 }
 

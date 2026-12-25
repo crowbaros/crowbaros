@@ -3,7 +3,7 @@
 use super::PERSONAL_ICONS;
 use super::desktop_entry::HICOLOR_PNG_SIZES;
 #[cfg(feature = "icons")]
-use super::draw_icon;
+use super::draw_icon_at;
 use super::icon_theme::{self, FoundTheme};
 use crowbar_protocol::launcher::ICON_EDGE;
 use crowbar_theme::icons::PackName;
@@ -193,21 +193,27 @@ impl IconFolders {
         crowbar_fs::open_regular_beneath_nofollow(folder, &relative, most)
     }
 
-    /// The icon named by `Icon=`, drawn by [`draw_icon`] from the first file
+    /// The icon named by `Icon=`, drawn by [`draw_icon`](super::draw_icon) from the first file
     /// that is small enough and can be drawn, opened as [`open`](Self::open) says.
     #[cfg(feature = "icons")]
     pub fn draw(&self, value: &str) -> Option<Vec<u8>> {
         self.candidates(value)
             .into_iter()
-            .find_map(|(folder, relative, system)| {
-                let svg = relative.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg"));
-                let max = if svg { MAX_SVG_ICON_BYTES } else { MAX_PNG_ICON_BYTES };
-                let (file, _) = Self::open(&folder, &relative, system, Some(max)).ok()?;
-                let mut bytes = Vec::new();
-                file.take(max).read_to_end(&mut bytes).ok()?;
-                draw_icon(&bytes, svg)
-            })
+            .find_map(|(folder, relative, system)| draw_file_beneath(&folder, &relative, system, ICON_EDGE))
     }
+}
+
+/// The icon file at `relative` in `folder`, drawn `edge` pixels on a side.
+/// None for one too large to read or that cannot be drawn. A link is
+/// followed only with `links`.
+#[cfg(feature = "icons")]
+pub(crate) fn draw_file_beneath(folder: &Path, relative: &Path, system: bool, edge: u32) -> Option<Vec<u8>> {
+    let svg = relative.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg"));
+    let max = if svg { MAX_SVG_ICON_BYTES } else { MAX_PNG_ICON_BYTES };
+    let (file, _) = IconFolders::open(folder, relative, system, Some(max)).ok()?;
+    let mut bytes = Vec::new();
+    file.take(max).read_to_end(&mut bytes).ok()?;
+    draw_icon_at(&bytes, svg, edge)
 }
 
 #[cfg(test)]

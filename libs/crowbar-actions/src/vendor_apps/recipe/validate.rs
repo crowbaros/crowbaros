@@ -3,7 +3,10 @@ use std::path::Path;
 
 use crowbar_ipc::root_helper::{MAX_BATCH_ACTS, MAX_PACKAGES_PER_ACT, is_valid_xbps_package_name};
 
+use super::app::check_line;
 use super::model::{ARCHITECTURES, Checksum, Field, Format, MUSL, Recipe, RootSteps, Start, check_root_command};
+
+const MAX_HOLDS: usize = 120;
 
 /// Folders of the home that hold more than one app's files, which no
 /// install step may claim as its own.
@@ -41,20 +44,9 @@ pub fn check_name(name: &str) -> Result<(), String> {
     }
 }
 
-/// Reads a recipe from its TOML text and checks its shape. What this
-/// version cannot do yet is [`Recipe::check_supported`]'s to refuse.
-pub fn parse(text: &str) -> Result<Recipe, String> {
-    let recipe: Recipe = toml::from_str(text).map_err(|e| e.message().to_string())?;
-    recipe.check_shape()?;
-    Ok(recipe)
-}
-
 impl Recipe {
     /// What any recipe must hold, whether or not this version can install it.
-    fn check_shape(&self) -> Result<(), String> {
-        if self.description.trim().is_empty() || self.description.contains('\n') {
-            return Err("`description` must be one line".into());
-        }
+    pub(super) fn check_shape(&self) -> Result<(), String> {
         match (self.format, self.version.is_empty()) {
             (Format::Appimage, false) => {
                 return Err(
@@ -292,6 +284,14 @@ impl Recipe {
             if removal.before.is_empty() && removal.keeps.is_empty() {
                 return Err("`[remove]` names neither `before` nor `keeps`".into());
             }
+            if let Some(holds) = &removal.holds {
+                if removal.keeps.is_empty() {
+                    return Err(
+                        "`remove.holds` says what is in the paths `remove.keeps` names, and it names none".into(),
+                    );
+                }
+                check_line("remove.holds", holds, MAX_HOLDS)?;
+            }
             if let Some(program) = removal.before.first() {
                 check_name(program).map_err(|e| format!("`remove.before`: {e}"))?;
             }
@@ -310,12 +310,6 @@ impl Recipe {
             check_root_steps(root)?;
         }
         Ok(())
-    }
-
-    /// Validates both shape and support rules for a recipe constructed in memory.
-    pub fn validate(&self) -> Result<(), String> {
-        self.check_shape()?;
-        self.check_supported()
     }
 
     /// Refuses what this version of the command cannot do yet. Each part

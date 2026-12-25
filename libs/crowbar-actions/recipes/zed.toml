@@ -1,7 +1,15 @@
-description = "Zed, a code editor"
+description = "Fast code editor"
 format = "tarball"
 updates_itself = true
 version = ["zed", "--version"]
+
+[app]
+name = "Zed"
+group = "develop"
+maker = "Zed"
+words = ["ide", "programming"]
+homepage = "https://zed.dev/"
+plate = true
 
 [origin]
 github = "zed-industries/zed"
@@ -23,3 +31,4 @@ app_id = "dev.zed.Zed"
 
 [remove]
 keeps = [".config/zed", ".local/share/zed", ".cache/zed"]
+holds = "settings, extensions and history"

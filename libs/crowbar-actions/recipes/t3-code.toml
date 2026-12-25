@@ -1,7 +1,14 @@
-description = "T3 Code, a desktop app for coding agents"
+description = "Desktop app for coding agents"
 format = "appimage"
 # Its own updater replaces the AppImage in place, at the same name.
 updates_itself = true
+
+[app]
+name = "T3 Code"
+group = "develop"
+maker = "T3 Tools"
+words = ["ai", "programming"]
+homepage = "https://t3.codes/"
 
 [origin]
 github = "pingdotgg/t3code"

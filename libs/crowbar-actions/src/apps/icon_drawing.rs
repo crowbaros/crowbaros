@@ -6,15 +6,30 @@ use std::io;
 
 /// The largest PNG icon decoded, on either side, in pixels.
 pub const MAX_ICON_SOURCE_EDGE: u32 = 1024;
+/// The sizes an icon is drawn at, in pixels on a side.
+pub const DRAWN_EDGES: std::ops::RangeInclusive<u32> = 16..=256;
 
 /// Draws a PNG, or an SVG when the flag says so, into a square
 /// [`ICON_EDGE`] pixels on a side, centred, keeping its shape, as straight
 /// RGBA. A compressed SVG is refused, and nothing an SVG links to is read.
 pub fn draw_icon(bytes: &[u8], svg: bool) -> Option<Vec<u8>> {
-    if svg { draw_svg(bytes) } else { draw_png(bytes) }
+    draw_icon_at(bytes, svg, ICON_EDGE)
 }
 
-fn draw_png(bytes: &[u8]) -> Option<Vec<u8>> {
+/// Draws as [`draw_icon`] does, into a square `edge` pixels on a side. None
+/// for an edge outside [`DRAWN_EDGES`].
+pub fn draw_icon_at(bytes: &[u8], svg: bool, edge: u32) -> Option<Vec<u8>> {
+    if !DRAWN_EDGES.contains(&edge) {
+        return None;
+    }
+    if svg {
+        draw_svg(bytes, edge)
+    } else {
+        draw_png(bytes, edge)
+    }
+}
+
+fn draw_png(bytes: &[u8], edge: u32) -> Option<Vec<u8>> {
     if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         return None;
     }
@@ -26,23 +41,23 @@ fn draw_png(bytes: &[u8]) -> Option<Vec<u8>> {
     reader.limits(limits);
     let source = reader.decode().ok()?.into_rgba8();
     let (width, height) = source.dimensions();
-    let scale = ICON_EDGE as f32 / width.max(height) as f32;
+    let scale = edge as f32 / width.max(height) as f32;
     let (w, h) = (
-        ((width as f32 * scale).round() as u32).clamp(1, ICON_EDGE),
-        ((height as f32 * scale).round() as u32).clamp(1, ICON_EDGE),
+        ((width as f32 * scale).round() as u32).clamp(1, edge),
+        ((height as f32 * scale).round() as u32).clamp(1, edge),
     );
     let scaled = image::imageops::resize(&source, w, h, image::imageops::FilterType::Lanczos3);
-    let mut square = image::RgbaImage::new(ICON_EDGE, ICON_EDGE);
+    let mut square = image::RgbaImage::new(edge, edge);
     image::imageops::overlay(
         &mut square,
         &scaled,
-        i64::from((ICON_EDGE - w) / 2),
-        i64::from((ICON_EDGE - h) / 2),
+        i64::from((edge - w) / 2),
+        i64::from((edge - h) / 2),
     );
     Some(square.into_raw())
 }
 
-fn draw_svg(bytes: &[u8]) -> Option<Vec<u8>> {
+fn draw_svg(bytes: &[u8], edge: u32) -> Option<Vec<u8>> {
     // Text only, so no compressed SVG unpacks to more than was read.
     let text = std::str::from_utf8(bytes).ok()?;
     let options = usvg::Options {
@@ -55,9 +70,9 @@ fn draw_svg(bytes: &[u8]) -> Option<Vec<u8>> {
     };
     let tree = usvg::Tree::from_str(text, &options).ok()?;
     let size = tree.size();
-    let scale = ICON_EDGE as f32 / size.width().max(size.height());
-    let offset = |side: f32| (ICON_EDGE as f32 - side * scale) / 2.;
-    let mut pixmap = tiny_skia::Pixmap::new(ICON_EDGE, ICON_EDGE)?;
+    let scale = edge as f32 / size.width().max(size.height());
+    let offset = |side: f32| (edge as f32 - side * scale) / 2.;
+    let mut pixmap = tiny_skia::Pixmap::new(edge, edge)?;
     let transform =
         tiny_skia::Transform::from_scale(scale, scale).post_translate(offset(size.width()), offset(size.height()));
     resvg::render(&tree, transform, &mut pixmap.as_mut());
