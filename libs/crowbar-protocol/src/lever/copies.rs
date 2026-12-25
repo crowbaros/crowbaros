@@ -63,9 +63,10 @@ pub struct ProjectCopy {
     pub project: String,
     pub key: String,
     pub source: CopyFolder,
-    /// The folder the work was given from, when that is not `source`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub from: Option<CopyFolder>,
+    /// The folders the work was given in on its way here, the first giver's
+    /// first and the last giver's last. A copy the person makes has none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub from: Vec<CopyFolder>,
     pub working: CopyFolder,
     pub start: CopyStart,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -495,7 +496,7 @@ mod tests {
             project: "p-book".into(),
             key: "draft".into(),
             source: folder("/work/book"),
-            from: None,
+            from: Vec::new(),
             working: folder("/copies/c-one"),
             start: CopyStart::Current,
             git: Some(CopyGit {

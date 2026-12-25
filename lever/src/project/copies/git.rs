@@ -411,7 +411,7 @@ fn bad_name() -> ProjectError {
 pub(super) fn prepare(
     root: &File,
     source: &CopySource,
-    settings: &[&'static Path],
+    settings: &[PathBuf],
     dest: &File,
     id: &str,
     progress: &mut Progress<'_>,

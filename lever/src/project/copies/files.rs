@@ -2,7 +2,7 @@ use super::super::entries::{READ_FILE, changed, git_metadata, open_entry, unchan
 use super::rules::{Found, Within, find};
 use super::seen::{Listed, Seen};
 use super::stage::{DIRECTORY, PRIVATE};
-use super::{CopyExclusion, File, MAX_BLOB, Path, Progress, Result, failure};
+use super::{CopyExclusion, File, MAX_BLOB, Path, PathBuf, Progress, Result, failure};
 use git2::{Odb, Oid};
 use rustix::fs::{Dir, Mode, OFlags, ioctl_ficlone, mkdirat, openat};
 use rustix::io::Errno;
@@ -51,7 +51,7 @@ fn copy_chunks(progress: &Progress<'_>, mut source: impl Read, mut dest: impl Wr
     Ok(())
 }
 
-fn is_executable(meta: &Metadata) -> bool {
+pub(super) fn is_executable(meta: &Metadata) -> bool {
     meta.mode() & 0o100 != 0
 }
 
@@ -103,7 +103,7 @@ pub(super) fn copy_current(
     root: &File,
     dest: &File,
     objects: Option<&Odb<'_>>,
-    settings: &[&Path],
+    settings: &[PathBuf],
     progress: &mut Progress<'_>,
 ) -> Result<()> {
     if git_metadata(root)? {
@@ -112,7 +112,7 @@ pub(super) fn copy_current(
         ));
     }
     for path in settings {
-        progress.tracked.entry(path.to_path_buf()).or_insert(None);
+        progress.tracked.entry(path.clone()).or_insert(None);
     }
     let mut walk = Walk { progress, objects };
     walk.folder(root, dest, Path::new(""), None)

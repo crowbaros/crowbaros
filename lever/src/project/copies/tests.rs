@@ -1,3 +1,4 @@
+mod limits;
 pub(super) mod repository;
 
 use super::*;
@@ -64,6 +65,7 @@ impl Fixture {
             &self.state,
             &self.cancel,
             Instant::now() + TIME_LIMIT,
+            &OnceLock::new(),
             |copy| {
                 save(copy.clone())?;
                 recorded = Some(copy);

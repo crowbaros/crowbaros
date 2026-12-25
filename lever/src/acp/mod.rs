@@ -117,6 +117,7 @@ pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
     instructions: InstructionChannel::Missing,
     guidance_files: GuidanceFiles::NONE,
     settings_files: SettingsFiles::NONE,
+    person_settings: |_| Vec::new(),
     continuation_key: acp_continuation_key,
     known_modes: &[],
     models_follow_cwd: true,

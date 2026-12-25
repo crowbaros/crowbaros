@@ -43,7 +43,7 @@ fn a_copy_prepared_after_its_caller_was_deleted_cannot_reserve_the_copy_or_reque
         key: request.key.clone(),
         project,
         source,
-        from: None,
+        from: Vec::new(),
         working: CopyFolder {
             path: state.join("copies/copy-1").to_str().unwrap().into(),
             identity: "1:2:4".into(),

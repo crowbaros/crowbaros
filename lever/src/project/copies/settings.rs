@@ -1,14 +1,18 @@
 use super::super::entries::{READ_FILE, changed, open_entry};
-use super::files::copy_file;
-use super::seen::Seen;
+use super::files::{copy_file, is_executable};
+use super::limits::{Limits, PathRules};
+use super::seen::{self, Seen};
 use super::stage::{DIRECTORY, PRIVATE};
-use super::{CopyFolder, CopySource, CopyTask, CreateProjectCopy, File, Path, Progress, Result, failure, shown};
-use rustix::fs::{AtFlags, FileType, Mode, mkdirat, openat, statat};
+use super::{
+    CopyFolder, CopySource, CopyStart, CopyTask, File, Path, PathBuf, Progress, ProjectError, Result, failure, shown,
+};
+use rustix::fs::{AtFlags, Dir, FileType, Mode, mkdirat, openat, statat};
 use rustix::io::Errno;
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::fs::Metadata;
-use std::io::ErrorKind;
+use std::io::{BufRead, BufReader, ErrorKind};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 
 /// How far above the working folder a harness kind reads a settings file.
@@ -23,23 +27,41 @@ pub enum SettingsAbove {
 
 /// The files of a project whose settings can limit what a harness kind does
 /// there. It reads them by itself.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug)]
 pub struct SettingsFiles {
-    /// Paths from the working folder.
+    /// Paths from the working folder. A folder stands for every file in it.
     pub names: &'static [&'static str],
+    /// Files and folders of the project that the kind follows by itself, with
+    /// what they add as well as what they limit.
+    pub loads: &'static [&'static str],
     pub above: SettingsAbove,
+    /// Reads the rules in such a file that deny something or ask first, or
+    /// none when it can't. Absent for a kind whose rules name no paths.
+    pub limits: Option<Limits>,
+}
+
+/// Where the person keeps their own settings of a harness.
+#[derive(Clone, Debug)]
+pub struct PersonSettings {
+    /// What `~` means in them.
+    pub home: PathBuf,
+    /// Files and folders of files. Some may be missing.
+    pub files: Vec<PathBuf>,
 }
 
 impl SettingsFiles {
     pub const NONE: Self = Self {
         names: &[],
+        loads: &[],
         above: SettingsAbove::Never,
+        limits: None,
     };
 }
 
 enum Found {
     Missing,
     File(File, Metadata),
+    Folder(File),
     Other,
 }
 
@@ -55,7 +77,12 @@ fn look(root: &File, path: &Path) -> Result<Found> {
         };
         match (FileType::from_raw_mode(stat.st_mode), parts.peek().is_none()) {
             _ if stat.st_dev != device => return Ok(Found::Other),
-            (FileType::Directory, false) => dir = open_entry(&dir, part, DIRECTORY, &stat)?.0,
+            (FileType::Directory, last) => {
+                dir = open_entry(&dir, part, DIRECTORY, &stat)?.0;
+                if last {
+                    return Ok(Found::Folder(dir));
+                }
+            }
             (FileType::RegularFile, true) if stat.st_nlink == 1 => {
                 let (file, meta) = open_entry(&dir, part, READ_FILE, &stat)?;
                 return Ok(Found::File(file, meta));
@@ -68,7 +95,7 @@ fn look(root: &File, path: &Path) -> Result<Found> {
     Ok(Found::Other)
 }
 
-fn refused(file: &Path, task: &CopyTask) -> super::ProjectError {
+fn refused(file: &Path, task: &CopyTask) -> ProjectError {
     failure(&format!(
         "A copy can’t take {}, which can limit what {} may do here. Work in the folder, or ask the person.",
         shown(file).unwrap_or("a settings file"),
@@ -99,24 +126,48 @@ fn is_missing(path: &Path) -> bool {
         .is_err_and(|error| matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory))
 }
 
+fn collect(
+    root: &File,
+    path: &Path,
+    task: &CopyTask,
+    progress: &mut Progress<'_>,
+    files: &mut Vec<PathBuf>,
+) -> Result<()> {
+    progress.visit(path)?;
+    match look(root, path)? {
+        Found::Missing => {}
+        Found::File(..) => files.push(path.to_owned()),
+        Found::Other => return Err(refused(path, task)),
+        Found::Folder(dir) => {
+            let mut names = BTreeSet::new();
+            for entry in Dir::read_from(&dir)? {
+                names.insert(OsStr::from_bytes(entry?.file_name().to_bytes()).to_owned());
+            }
+            for name in names.iter().filter(|name| *name != "." && *name != "..") {
+                collect(root, &path.join(name), task, progress, files)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn found(
     root: &File,
     source: &CopySource,
     copies: &Path,
-    request: &CreateProjectCopy,
-) -> Result<Vec<&'static Path>> {
+    progress: &mut Progress<'_>,
+) -> Result<Vec<PathBuf>> {
     let Some(task) = &source.task else {
         return Ok(Vec::new());
     };
     let reads = task.settings.above;
     let copy = copies.join("copy");
-    let kept: BTreeSet<_> = above(&copy, reads).collect();
-    let lost: Vec<_> = above(Path::new(&source.project.path), reads)
-        .filter(|folder| !kept.contains(folder))
-        .collect();
+    let around_copy: BTreeSet<_> = above(&copy, reads).collect();
+    let (kept, lost): (Vec<_>, Vec<_>) =
+        above(Path::new(&source.project.path), reads).partition(|folder| around_copy.contains(folder));
     let mut files = Vec::new();
     for name in task.settings.names.iter().map(Path::new) {
-        for folder in task.from.iter().flat_map(|from| between(source.read(), from)) {
+        for folder in between(source.read(), &task.from) {
             let path = folder.join(name);
             if !matches!(look(root, &path)?, Found::Missing) {
                 return Err(refused(&path, task));
@@ -129,29 +180,115 @@ pub(super) fn found(
         {
             return Err(refused(&path, task));
         }
-        match look(root, name)? {
-            Found::Missing => {}
-            Found::File(..) if !request.exclude.iter().any(|left_out| name.starts_with(left_out)) => files.push(name),
-            _ => return Err(refused(name, task)),
+        collect(root, name, task, progress, &mut files)?;
+    }
+    let left_out = |file: &&PathBuf| progress.request.exclude.iter().any(|path| file.starts_with(path));
+    if let Some(file) = files.iter().find(left_out) {
+        return Err(refused(file, task));
+    }
+    for left_out in progress.request.exclude.iter().map(Path::new) {
+        let is_loaded = task.settings.loads.iter().any(|name| left_out.starts_with(name));
+        if is_loaded && !matches!(look(root, left_out)?, Found::Missing) {
+            return Err(refused(left_out, task));
         }
+    }
+    if let Some(limits) = task.settings.limits {
+        check_rules(source, task, limits, (root, &files), &kept)?;
     }
     Ok(files)
 }
 
+fn check_rules(
+    source: &CopySource,
+    task: &CopyTask,
+    limits: Limits,
+    (root, files): (&File, &[PathBuf]),
+    kept: &[&Path],
+) -> Result<()> {
+    let rules = PathRules::new(&source.read().path, &task.person.home, limits);
+    for path in files {
+        if let Found::File(file, _) = look(root, path)? {
+            rules.check(path, &file)?;
+        }
+    }
+    let around = kept
+        .iter()
+        .flat_map(|folder| task.settings.names.iter().map(|name| folder.join(name)));
+    for path in around.chain(task.person.files.iter().cloned()) {
+        rules.check_at(&path)?;
+    }
+    Ok(())
+}
+
+fn same(root: &File, dest: &File, path: &Path, progress: &Progress<'_>) -> Result<bool> {
+    let (Found::File(ours, before), Found::File(copied, after)) = (look(root, path)?, look(dest, path)?) else {
+        return Ok(false);
+    };
+    if before.len() != after.len() || !progress.ignores_modes && is_executable(&before) != is_executable(&after) {
+        return Ok(false);
+    }
+    let (mut ours, mut copied) = (BufReader::new(ours), BufReader::new(copied));
+    loop {
+        progress.check()?;
+        let (left, right) = (ours.fill_buf()?, copied.fill_buf()?);
+        let len = left.len().min(right.len());
+        if len == 0 || left[..len] != right[..len] {
+            return Ok(left.is_empty() && right.is_empty());
+        }
+        ours.consume(len);
+        copied.consume(len);
+    }
+}
+
+fn cannot_start(file: &Path, folder: &CopyFolder, is_missing: bool, task: &CopyTask) -> ProjectError {
+    let file = shown(file).unwrap_or("A settings file");
+    let folder = shown(Path::new(&folder.path)).unwrap_or("this folder");
+    let differs = if is_missing {
+        "is not in"
+    } else {
+        "differs from the one in"
+    };
+    failure(&format!(
+        "A copy can’t start there. {file} {differs} {folder}, and {} follows it. Leave out start.",
+        task.harness
+    ))
+}
+
 pub(super) fn confirm(
-    settings: &[&'static Path],
+    settings: &[PathBuf],
     root: &File,
     source: &CopySource,
     copies: &Path,
     dest: &File,
-    request: &CreateProjectCopy,
+    progress: &mut Progress<'_>,
 ) -> Result<()> {
-    if found(root, source, copies, request)? != settings {
+    let Some(task) = &source.task else {
+        return Ok(());
+    };
+    if found(root, source, copies, progress)? != settings {
         return Err(changed());
     }
-    for name in settings {
-        if let (Some(task), false) = (&source.task, matches!(look(dest, name)?, Found::File(..))) {
-            return Err(refused(name, task));
+    for path in settings {
+        if !same(root, dest, path, progress)? {
+            seen::confirm(root, progress)?;
+            return Err(refused(path, task));
+        }
+    }
+    if task.acts_freely {
+        return Ok(());
+    }
+    let mut loaded = Vec::new();
+    for name in task.settings.loads.iter().map(Path::new) {
+        collect(dest, name, task, progress, &mut loaded)?;
+    }
+    for path in &loaded {
+        if !same(root, dest, path, progress)? {
+            seen::confirm(root, progress)?;
+            if progress.request.start == CopyStart::Current {
+                return Err(refused(path, task));
+            }
+            let is_missing = matches!(look(root, path)?, Found::Missing);
+            return Err(cannot_start(path, source.read(), is_missing, task));
         }
     }
     Ok(())
@@ -170,13 +307,13 @@ fn folder_for(dest: &File, path: &Path) -> Result<File> {
     Ok(dir)
 }
 
-pub(super) fn copy(settings: &[&'static Path], root: &File, dest: &File, progress: &mut Progress<'_>) -> Result<()> {
+pub(super) fn copy(settings: &[PathBuf], root: &File, dest: &File, progress: &mut Progress<'_>) -> Result<()> {
     for path in settings {
         let Found::File(file, meta) = look(root, path)? else {
             return Err(changed());
         };
         let name = path.file_name().unwrap_or(OsStr::new(""));
-        progress.seen.insert(path.to_path_buf(), Seen::file(&meta));
+        progress.seen.insert(path.clone(), Seen::file(&meta));
         copy_file(progress, path, file, &meta, &folder_for(dest, path)?, name)?;
     }
     Ok(())

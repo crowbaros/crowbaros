@@ -76,9 +76,12 @@ pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
         within_repository: true,
     },
     settings_files: SettingsFiles {
-        names: &[".codex/config.toml"],
+        names: &[".codex/config.toml", ".codex/hooks.json", ".codex/rules"],
+        loads: &[".codex"],
         above: SettingsAbove::Repository,
+        limits: None,
     },
+    person_settings: |_| Vec::new(),
     skills_dir: |instance, home, _| Some(instance.codex_home(home).join("skills")),
     continuation_key: |instance, home| store_key(&instance.id, &instance.codex_home(home)),
     known_modes: &["read-only", "workspace-write", "unrestricted"],

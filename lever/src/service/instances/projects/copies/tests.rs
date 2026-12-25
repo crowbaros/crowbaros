@@ -1,7 +1,7 @@
 use super::*;
 use crate::factory::ProductionHarnessFactory;
 use crate::harness::HarnessConfig;
-use crate::project::copies::{CopyPlan, CopyTask, SettingsAbove, SettingsFiles};
+use crate::project::copies::{CopyPlan, CopyTask, PersonSettings, SettingsFiles};
 use crate::service::wire;
 use crate::store::Store;
 use crowbar_protocol::lever::{CopyStart, HarnessKind};
@@ -135,6 +135,24 @@ impl Desk {
         self.service.clear_unfinished_copies(&mut self.log);
     }
 
+    fn for_task(source: CopyFolder) -> CopySource {
+        let task = CopyTask {
+            parent: PARENT.into(),
+            from: source.clone(),
+            harness: "Claude Code".into(),
+            settings: SettingsFiles::NONE,
+            person: PersonSettings {
+                home: "/".into(),
+                files: Vec::new(),
+            },
+            acts_freely: true,
+        };
+        CopySource {
+            task: Some(task),
+            ..source.into()
+        }
+    }
+
     fn create(&mut self, key: &str) -> Value {
         let mut request = serde_json::to_value(self.request(key)).unwrap();
         request["op"] = json!("create-project-copy");
@@ -204,20 +222,36 @@ impl Desk {
         }
     }
 
+    fn copy_from(&mut self, key: &str, from: &Path, managed: Option<&ProjectCopy>) -> ProjectCopy {
+        let request = self.request(key);
+        let Ok(CopyPlan::New { source, state }) = self.service.recorded().copy_plan(&request) else {
+            panic!("a new copy");
+        };
+        let mut source = Self::for_task(source);
+        source.managed = managed.map(|copy| Box::new(copy.clone()));
+        source.task.as_mut().unwrap().from = CopyFolder {
+            path: from.to_str().unwrap().into(),
+            identity: crowbar_protocol::lever::DirectoryIdentity::at(from).unwrap().0,
+        };
+        let order = CopyOrder {
+            request,
+            source,
+            state,
+            launch: None,
+            until: None,
+        };
+        assert!(self.service.start_copy(None, order).reply.is_none());
+        let mut ended = Ended::new();
+        self.settle(&mut ended);
+        let made = ended.remove(key).unwrap().unwrap();
+        *self.service.recorded().managed_copy(&self.project, &made.id).unwrap()
+    }
+
     fn order(&mut self, peer: u64, request: CreateProjectCopy, task: bool, until: Option<Instant>) -> Option<Value> {
         let Ok(CopyPlan::New { source, state }) = self.service.recorded().copy_plan(&request) else {
             panic!("a new copy");
         };
-        let mut source = CopySource::from(source);
-        source.task = task.then(|| CopyTask {
-            parent: PARENT.into(),
-            from: None,
-            harness: "Claude Code".into(),
-            settings: SettingsFiles {
-                names: &[],
-                above: SettingsAbove::Never,
-            },
-        });
+        let source = if task { Self::for_task(source) } else { source.into() };
         let order = CopyOrder {
             request,
             source,
@@ -571,6 +605,108 @@ fn what_is_not_copied_when_the_callers_time_ends_is_refused_and_the_rest_is_kept
         assert_eq!(said(&ended["far"]), NO_TIME);
         let made = ["one", "two"].map(|key| ended[key].as_ref().unwrap().as_ref());
         desk.holds_only(&made);
+    }
+}
+
+#[test]
+fn a_copy_whose_source_kept_changing_says_so_when_its_time_ends_in_a_later_try() {
+    let mut desk = Desk::new();
+    let source = desk.source.clone();
+    git(&source, &["init", "-q", "-b", "main"]);
+    for n in 0..200 {
+        fs::write(source.join(format!("page-{n}")), "page").unwrap();
+    }
+    git(&source, &["add", "-A"]);
+    git(&source, &["commit", "-q", "-m", "First"]);
+    for (key, end, expected) in [
+        ("person", None, "Files in "),
+        ("task", None, "Files in "),
+        ("ends", Some(Instant::now() + LIMIT * 10), NO_TIME),
+    ] {
+        let request = desk.request(key);
+        assert_eq!(desk.order(1, request, key != "person", end), None);
+        let changed = Arc::clone(&desk.job(key).unwrap().changed);
+        let mut n = 0;
+        until("a try ends because files changed", || {
+            n += 1;
+            fs::write(source.join("text"), n.to_string()).unwrap();
+            changed.get().is_some()
+        });
+        let lock = source.join(".git/index.lock");
+        fs::write(&lock, "").unwrap();
+        desk.service.expire_pending_copies_for_test();
+        let mut ended = Ended::new();
+        desk.settle(&mut ended);
+        fs::remove_file(&lock).unwrap();
+        let name = if key == "person" { "peer 1" } else { key };
+        assert!(
+            said(&ended[name]).starts_with(expected),
+            "{key}: {}",
+            said(&ended[name])
+        );
+        desk.holds_only(&[]);
+    }
+}
+
+#[test]
+fn the_rules_of_every_folder_the_work_came_through_follow_a_copy_whatever_became_of_it() {
+    let mut desk = Desk::new();
+    let inner = desk.source.join("inner");
+    for folder in ["inner/deep", "other", "inner-2"] {
+        fs::create_dir_all(desk.source.join(folder)).unwrap();
+        fs::write(desk.source.join(folder).join("page"), folder).unwrap();
+    }
+    let alias = desk.dir.join("alias");
+    symlink(&inner, &alias).unwrap();
+    let first = desk.copy_from("first", &inner.join("deep"), None);
+    let second = desk.copy_from("second", &at(&first).join("other"), Some(&first));
+    let third = desk.copy_from("third", at(&second), Some(&second));
+    let whole = desk.copy_from("whole", &desk.source.clone(), None);
+    let rules = [
+        inner,
+        alias,
+        desk.source.clone(),
+        desk.source.join("other"),
+        desk.source.join("inner-2"),
+    ];
+    let applies = |copy: &ProjectCopy, is_shared: bool| {
+        let folder = if is_shared {
+            at(copy).join("other")
+        } else {
+            at(copy).to_owned()
+        };
+        let mut resolved = super::super::resolve(Some(folder.clone()), &rules, true, None);
+        let checked = super::super::destination_folders(
+            folder.to_str().unwrap(),
+            Path::new("/"),
+            &[],
+            Some(&(Box::new(copy.clone()), !is_shared)),
+            &rules,
+            resolved.as_mut(),
+        );
+        checked.map(|_| resolved.unwrap().matches)
+    };
+    let through = [true, true, true, false, false];
+    for is_shared in [false, true] {
+        for copy in [&first, &second, &third] {
+            assert_eq!(applies(copy, is_shared).unwrap(), through, "{} {is_shared}", copy.key);
+        }
+        assert_eq!(applies(&whole, is_shared).unwrap(), [false, false, true, false, false]);
+    }
+    fs::rename(desk.source.join("inner/deep"), desk.dir.join("deep")).unwrap();
+    fs::rename(at(&first), desk.dir.join("away")).unwrap();
+    for is_shared in [false, true] {
+        for copy in [&second, &third] {
+            assert_eq!(applies(copy, is_shared).unwrap(), through, "{} {is_shared}", copy.key);
+        }
+    }
+    fs::rename(desk.source.join("inner"), desk.dir.join("inner")).unwrap();
+    for copy in [&second, &third] {
+        assert!(applies(copy, false).is_err() && applies(copy, true).is_err());
+    }
+    symlink(desk.source.join("other"), desk.source.join("inner")).unwrap();
+    for copy in [&second, &third] {
+        assert_eq!(applies(copy, false).unwrap(), [true, false, true, false, false]);
     }
 }
 

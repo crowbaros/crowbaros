@@ -25,7 +25,7 @@ pub(super) const ASK_FIRST_EXPLORE_SUBAGENT: &str = "crowbar-ask-first-explore";
 
 /// What a rule does.
 const ASK: &str = "ask";
-const ALLOW: &str = "allow";
+pub(super) const ALLOW: &str = "allow";
 const DENY: &str = "deny";
 
 /// The settings documents OpenCode reads for every directory, in its order,
@@ -37,7 +37,7 @@ pub(crate) fn person_settings(env: &[(String, String)]) -> Vec<Value> {
         .collect()
 }
 
-pub(super) fn settings_files(env: &[(String, String)]) -> impl Iterator<Item = (PathBuf, Value)> {
+pub(super) fn settings_paths(env: &[(String, String)]) -> Vec<PathBuf> {
     let var = |key: &str| env_var(env, key);
     let config_dir = var(OPENCODE_CONFIG_DIR_ENV)
         .map(PathBuf::from)
@@ -49,7 +49,11 @@ pub(super) fn settings_files(env: &[(String, String)]) -> impl Iterator<Item = (
         files.push(dir.join("opencode.jsonc"));
     }
     files.extend(var("OPENCODE_CONFIG").map(PathBuf::from));
-    files.into_iter().filter_map(|path| {
+    files
+}
+
+pub(super) fn settings_files(env: &[(String, String)]) -> impl Iterator<Item = (PathBuf, Value)> {
+    settings_paths(env).into_iter().filter_map(|path| {
         let text = std::fs::read_to_string(&path).ok()?;
         Some((path, parse_jsonc(&text)?))
     })
