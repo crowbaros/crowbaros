@@ -108,7 +108,7 @@ enum Event {
     Fork(Who),
     Delegate(usize, bool),
     Continue(usize, bool),
-    MakeIndependent(usize),
+    MakeIndependent(Who),
     Move(Who),
     HarnessEnds(Who),
     LeverRestarts,
@@ -166,7 +166,7 @@ impl Draws {
             }
             33..=35 => Event::Delegate(place, self.one_in(3)),
             36 | 37 => Event::Continue(at, self.one_in(3)),
-            38 if flag => Event::MakeIndependent(at),
+            38 if flag => Event::MakeIndependent(Who::Child(at)),
             38 | 39 => Event::Move(who),
             40 => Event::HarnessEnds(who),
             41 => Event::LeverRestarts,
@@ -180,7 +180,7 @@ impl Draws {
         let [one, two] = [self.mode(), self.mode()];
         let goes_on = Event::Send(who, None, false);
         let changes = Event::CodexStartsIn(0, self.mode());
-        match self.below(6) {
+        match self.below(7) {
             0 | 1 => vec![
                 Event::Delegate(0, false),
                 Event::Pick(Who::Parent, one),
@@ -216,6 +216,18 @@ impl Draws {
                 Event::Continue(at, false),
                 Event::Pick(Who::Parent, two),
                 Event::Send(Who::Child(at), None, false),
+            ],
+            5 => vec![
+                Event::Pick(Who::Parent, MODES[4]),
+                Event::Send(Who::Parent, None, false),
+                Event::Delegate(0, false),
+                Event::Pick(Who::Parent, if flag { one } else { MODES[4] }),
+                Event::Send(Who::Newest, None, true),
+                Event::Queue(at, true, false),
+                Event::LeverRestarts,
+                Event::Pick(Who::Parent, if flag { MODES[4] } else { one }),
+                Event::MakeIndependent(Who::Newest),
+                Event::Send(Who::Newest, None, false),
             ],
             _ => vec![
                 Event::SessionsOpen(0, false),
@@ -590,13 +602,8 @@ impl Run {
             AND access_config IS NOT NULL AND access_session_id=harness_session_id";
         let confirmed = self.count(confirmed, &id) > 0;
         let goes_on = matches!(state.as_str(), "done" | "failed");
-        for waiting in self.waiting(&id) {
-            if goes_on && confirmed {
-                return Ok(false);
-            } else if goes_on {
-                break;
-            }
-            call(&mut self.peer, json!({"op":"unqueue","thread":id,"queued":waiting}));
+        if goes_on && confirmed && !self.waiting(&id).is_empty() {
+            return Ok(false);
         }
         let returns =
             "SELECT count(*) FROM task_groups g WHERE parent_thread=?1 AND (delivery='ready' OR delivery='collecting'
@@ -609,7 +616,7 @@ impl Run {
         Ok(self.count(task, &id) == 0)
     }
 
-    fn forget_named(&mut self, thread: &str) {
+    fn forget_named(&mut self, thread: &str, kept: Option<Mode>) {
         let mut query = self
             .db
             .prepare_cached("SELECT text FROM queued WHERE thread_id=?1 AND state='queued'")
@@ -617,7 +624,9 @@ impl Run {
         let texts = query.query_map([thread], |row| row.get::<_, String>(0)).unwrap();
         for text in texts {
             if let Some(message) = self.messages.get_mut(&text.unwrap()) {
-                message.named = None;
+                message.named = message
+                    .named
+                    .filter(|named| kept.is_some_and(|kept| named.within(kept)));
             }
         }
     }
@@ -710,7 +719,7 @@ impl Run {
                 let id = self.threads[at].id.clone();
                 let pick = json!({"op":"set-mode","thread":id,"mode":mode.id()});
                 if call(&mut self.peer, pick)["reply"] == "mode-set" {
-                    self.forget_named(&id);
+                    self.forget_named(&id, None);
                     let thread = &mut self.threads[at];
                     (thread.mode, thread.own, thread.picked) = (Some(mode), Some(mode), true);
                 }
@@ -806,8 +815,8 @@ impl Run {
                     }
                 }
             }
-            Event::MakeIndependent(at) => {
-                let at = self.at(Who::Child(at));
+            Event::MakeIndependent(who) => {
+                let at = self.at(who);
                 let thread = self.threads[at].clone();
                 if let Some(task) = thread.task {
                     let promote = json!({"op":"promote","thread":thread.id,"task":task});
@@ -819,6 +828,7 @@ impl Run {
                         } else {
                             mode(0, own.never && own.writes == 0)
                         };
+                        self.forget_named(&thread.id, Some(alone));
                         let thread = &mut self.threads[at];
                         (thread.task, thread.mode, thread.own) = (None, Some(alone), Some(alone));
                     }
@@ -832,7 +842,7 @@ impl Run {
                 let to = 1 - place;
                 let moves = json!({"op":"set-model","thread":id,"model":"fixture","instance":PLACES[to]});
                 if call(&mut self.peer, moves)["reply"] == "model-set" {
-                    self.forget_named(&id);
+                    self.forget_named(&id, None);
                     let thread = &mut self.threads[at];
                     thread.place = to;
                     let had = (thread.mode, thread.picked);
@@ -902,8 +912,8 @@ fn shortest(starts: [Mode; 2], events: Vec<Event>, why: String) -> (Vec<Event>, 
 fn order(seed: u64) -> ([Mode; 2], Vec<Event>) {
     let mut draws = Draws(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
     let starts = [0, 1].map(|_| MODES[draws.below(MODES.len())]);
-    let mut events = Vec::new();
     let mut who = Who::Parent;
+    let mut events = draws.scene(who);
     while events.len() < STEPS {
         if draws.one_in(5) {
             who = draws.who();
