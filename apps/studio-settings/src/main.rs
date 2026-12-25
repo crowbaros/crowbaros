@@ -660,7 +660,7 @@ impl Render for Settings {
                     .when(vertical_inset < 16., gpui::Styled::pb_2)
                     .px(px(inset)),
             )
-            .child(scroll::bar(handle, p));
+            .child(scroll::bar(handle, p, window));
         let roomy = Layout::sidebar_has_room(PageId::ALL.len(), p, window);
         let mut nav = sidebar(layout.sidebar(p.text_size()), p)
             .border_r_0()

@@ -3,7 +3,7 @@
 
 use super::{WallpapersPage, create, full_text, is_cut, text_width};
 use crate::{
-    Settings, layout,
+    Settings,
     pages::{
         appearance::{
             state::Choice,
@@ -314,7 +314,7 @@ fn adjust_button(page: &WallpapersPage, tools: &Tools<'_, '_>) -> Stateful<Div> 
         )
         .aria_expanded(open)
         .gap(px(6.))
-        .child(layout::disclosure(tools.palette, open))
+        .child(crowbar_ui::compact::disclosure(tools.palette, open))
 }
 
 fn adjustments(page: &WallpapersPage, tools: &Tools<'_, '_>) -> Div {

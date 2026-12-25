@@ -5,7 +5,7 @@ use super::{
 };
 use crate::{
     Settings,
-    layout::{self, Layout},
+    layout::Layout,
     pages::{
         choices,
         common::{PageAction, device_button, reveal_group, tab_focus},
@@ -286,7 +286,7 @@ impl Controls<'_> {
                             .child(state),
                     ),
             )
-            .child(layout::disclosure(p, open));
+            .child(crowbar_ui::compact::disclosure(p, open));
         let focus = row.trigger.clone();
         let trigger = choices::activate(trigger, enabled, cx, move |this, w, cx| {
             w.focus(&focus, cx);

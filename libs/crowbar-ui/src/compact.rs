@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: MIT
 
-use crate::{TextInput, UiPalette};
+use crate::{ButtonLabel, ButtonVariant, Icon, TextInput, UiPalette, action_button};
 use crowbar_theme::contrast_ratio;
 use gpui::{
-    App, BoxShadow, Div, Entity, Focusable, MouseButton, Stateful, Window, div, prelude::*, px, rgb, rgba,
-    transparent_black,
+    App, BoxShadow, ClickEvent, Div, ElementId, Entity, FocusHandle, Focusable, FontWeight, KeyDownEvent, MouseButton,
+    Role, SharedString, Stateful, Window, div, prelude::*, px, rgb, rgba, transparent_black,
 };
+use std::ops::RangeInclusive;
 
 fn readable_on_panels(p: UiPalette, color: u32, minimum: f64) -> bool {
     [p.canvas, p.surface, p.surface_elevated].into_iter().all(|bg| {
@@ -151,9 +152,191 @@ pub fn search_field(
         })
 }
 
+/// The chevron of a control that opens what is below it, down while it is
+/// closed and up while it is open.
+pub fn disclosure(p: UiPalette, expanded: bool) -> impl IntoElement {
+    let chevron = if expanded { Icon::ChevronUp } else { Icon::ChevronDown };
+    p.icon(chevron, p.text, 12.).flex_none()
+}
+
+/// One page of an app, as [`page_tab`] draws it.
+pub struct PageTab<'a> {
+    pub id: ElementId,
+    pub icon: Icon,
+    pub label: SharedString,
+    pub selected: bool,
+    pub focus: &'a FocusHandle,
+}
+
+/// A page's tab in an app's sidebar, or in the list a narrow window shows in
+/// place of it. The caller sets its height and corners.
+pub fn page_tab(
+    tab: PageTab<'_>,
+    p: UiPalette,
+    window: &Window,
+    on_activate: impl Fn(&mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let PageTab {
+        id,
+        icon,
+        label,
+        selected,
+        focus,
+    } = tab;
+    let variant = if selected {
+        ButtonVariant::Primary
+    } else {
+        ButtonVariant::Secondary
+    };
+    action_button(
+        id,
+        focus,
+        ButtonLabel::leading(icon, label),
+        p,
+        window,
+        variant,
+        true,
+        on_activate,
+    )
+    .role(Role::Tab)
+    .aria_selected(selected)
+    .line_height(p.interface.line(23.))
+    .justify_start()
+    .flex_none()
+    .px_2()
+    .when(!selected && !focus.is_focused(window), |tab| {
+        tab.border_color(transparent_black())
+    })
+}
+
+/// The tab that Up, Down, Home or End leads to in an upright list of `count`,
+/// from the focused one. With none focused, Down and Up begin at the first and
+/// the last that are in view.
+pub fn page_after(
+    event: &KeyDownEvent,
+    focused: Option<usize>,
+    in_view: RangeInclusive<usize>,
+    count: usize,
+) -> Option<usize> {
+    if event.keystroke.modifiers.modified() || count == 0 {
+        return None;
+    }
+    match event.keystroke.key.as_str() {
+        "down" => Some(focused.map_or(*in_view.start(), |at| (at + 1) % count)),
+        "up" => Some(focused.map_or(*in_view.end(), |at| (at + count - 1) % count)),
+        "home" => Some(0),
+        "end" => Some(count - 1),
+        _ => None,
+    }
+}
+
+/// One of a row of underlined tabs, as [`text_tab`] draws it.
+pub struct TextTab<'a> {
+    pub id: ElementId,
+    pub label: SharedString,
+    pub selected: bool,
+    pub focus: &'a FocusHandle,
+}
+
+/// The row [`text_tab`]s stand in, named for a screen reader. The caller sets
+/// its height, and takes the arrow keys.
+pub fn text_tabs(id: impl Into<ElementId>, name: impl Into<SharedString>, compact: bool) -> Stateful<Div> {
+    div()
+        .id(id)
+        .role(Role::TabList)
+        .aria_label(name)
+        .flex()
+        .gap(px(if compact { 10. } else { 18. }))
+}
+
+/// A tab that is only its words, underlined while it is chosen, as tall as the
+/// row it stands in.
+pub fn text_tab(
+    tab: TextTab<'_>,
+    compact: bool,
+    p: UiPalette,
+    window: &Window,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let TextTab {
+        id,
+        label,
+        selected,
+        focus,
+    } = tab;
+    div()
+        .id(id)
+        .role(Role::Tab)
+        .aria_label(label.clone())
+        .aria_selected(selected)
+        .track_focus(focus)
+        .relative()
+        .h_full()
+        .flex()
+        .flex_none()
+        .items_center()
+        .cursor_pointer()
+        .whitespace_nowrap()
+        .text_size(p.interface.px(if compact { 13. } else { 14. }))
+        .font_weight(if selected {
+            FontWeight::BOLD
+        } else {
+            p.interface.emphasis()
+        })
+        .text_color(rgb(if selected { p.text } else { p.muted }))
+        .when(!selected, |d| d.hover(move |s| s.text_color(rgb(p.text))))
+        .child(
+            div()
+                .px_1()
+                .rounded(px(5.))
+                .when(focus.is_focused(window) && window.last_input_was_keyboard(), |d| {
+                    focus_ring(d, p)
+                })
+                .child(label),
+        )
+        .child(
+            div()
+                .absolute()
+                .bottom(px(-1.))
+                .left_1()
+                .right_1()
+                .h(px(2.))
+                .rounded_full()
+                .when(selected, |d| d.bg(rgb(signal(p)))),
+        )
+        .on_click(on_click)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::Keystroke;
+
+    #[test]
+    fn the_arrows_go_round_a_list_of_pages_and_begin_at_what_is_in_view() {
+        let press = |key: &'static str, focused, count| {
+            let event = KeyDownEvent {
+                keystroke: Keystroke::parse(key).unwrap(),
+                is_held: false,
+                prefer_character_input: false,
+            };
+            page_after(&event, focused, 1..=2, count)
+        };
+        for count in 1..6 {
+            for at in 0..count {
+                let down = press("down", Some(at), count).unwrap();
+                assert_eq!(press("up", Some(down), count), Some(at));
+                assert!(down < count);
+            }
+            assert_eq!(press("home", None, count), Some(0));
+            assert_eq!(press("end", None, count), Some(count - 1));
+        }
+        assert_eq!(press("down", None, 4), Some(1));
+        assert_eq!(press("up", None, 4), Some(2));
+        assert_eq!(press("ctrl-down", Some(0), 4), None);
+        assert_eq!(press("left", Some(0), 4), None);
+        assert_eq!(press("down", None, 0), None);
+    }
 
     #[test]
     fn samples_that_blend_into_the_panel_keep_the_original_fill_and_a_visible_edge() {

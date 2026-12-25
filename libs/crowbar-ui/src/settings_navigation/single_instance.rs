@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! Per-user single-instance control socket for Settings apps, verified with
+//! Per-user single-instance control socket for the Settings apps and Software, verified with
 //! `SO_PEERCRED` and framed with [`crowbar_ipc::line`].
 
 use crowbar_ipc::line::{LineError, line_exchange_stream, read_bounded_line, write_json_line};
@@ -24,7 +24,7 @@ const CLIENT_WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 const SERVER_READ_TIMEOUT: Duration = Duration::from_secs(2);
 const SERVER_WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// Errors returned while acquiring or forwarding to a Settings single-instance socket.
+/// Errors returned while acquiring or forwarding to a single-instance socket.
 #[derive(Debug)]
 pub enum SingleInstanceError {
     Io(io::Error),
@@ -43,7 +43,7 @@ impl fmt::Display for SingleInstanceError {
                 write!(f, "peer UID mismatch: expected {expected}, got {actual}")
             }
             Self::InvalidPath(message) => f.write_str(message),
-            Self::TimedOut => f.write_str("timed out waiting for running settings instance"),
+            Self::TimedOut => f.write_str("timed out waiting for the window that is open"),
         }
     }
 }
