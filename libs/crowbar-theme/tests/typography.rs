@@ -7,7 +7,7 @@ use crowbar_theme::{
     gtk_font, render_foot_ini,
     store::{AppSupport, Application, FileStatus},
     test_fonts,
-    typography::{FontEdits, FontName, Typography},
+    typography::{FontEdits, FontName, TextSize, Typography},
 };
 use proptest::prelude::*;
 use std::{fs, os::unix::fs::symlink, path::Path};
@@ -286,6 +286,30 @@ fn a_terminal_font_named_in_an_included_file_stays_the_persons() {
     account.write("foot/mine.ini", "pad=4x4\n");
     account.choose(fonts("Inter", "Hack"));
     assert!(account.read("foot/theme.ini").contains("font=Hack:"));
+}
+
+#[test]
+fn a_ghostty_text_size_scales_the_persons_own_and_waits_while_a_file_of_theirs_cannot_be_read() {
+    for (included, size) in [("mine.conf", Some("font-size = 24.5")), ("folder", None)] {
+        let account = Account::new();
+        account.write(
+            "ghostty/config",
+            &format!("config-file = ../crowbaros/ghostty.conf\nconfig-file = {included}\n"),
+        );
+        account.write("ghostty/mine.conf", "font-size = 20\n");
+        account.write("ghostty/folder/mine.conf", "font-size = 20\n");
+        let mut lock = account.store().lock_appearance().unwrap();
+        lock.save_preferences(|saved| saved.text_size = TextSize::new(16).unwrap())
+            .unwrap();
+        lock.project_app_files();
+        let written = account.read("crowbaros/ghostty.conf");
+        assert!(written.contains("background"));
+        assert_eq!(
+            written.lines().find(|line| line.contains("font-size")),
+            size,
+            "{included}"
+        );
+    }
 }
 
 #[test]

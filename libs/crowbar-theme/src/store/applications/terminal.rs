@@ -92,17 +92,18 @@ impl<'a> Terminal<'a> {
     }
 
     /// The chosen font for Ghostty, unless the person's own configuration names one, and their own
-    /// font size scaled to a text size, to the half point. At the default size theirs applies.
+    /// font size scaled to a text size, to the half point. At the default size theirs applies, and
+    /// so does all of it while a file of theirs cannot be read.
     fn ghostty_font(&self, active: &ActiveTheme) -> String {
-        let read = self.personal_texts();
-        let readable = read.is_some();
-        let own = read.unwrap_or_default();
+        let Some(own) = self.personal_texts() else {
+            return String::new();
+        };
         let mut text = String::new();
         let families: Vec<_> = own
             .iter()
             .flat_map(|config| settings(config, GHOSTTY_FONT_FAMILY))
             .collect();
-        if readable && (families.is_empty() || families == GHOSTTY_SHIPPED_FAMILIES) {
+        if families.is_empty() || families == GHOSTTY_SHIPPED_FAMILIES {
             let font = active.typography.monospace;
             let _ = writeln!(text, "{GHOSTTY_FONT_FAMILY} = \"\"\n{GHOSTTY_FONT_FAMILY} = \"{font}\"");
         }
