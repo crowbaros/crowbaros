@@ -61,7 +61,17 @@ fn brief_choice<'a>(key: &str, label: &'a str) -> &'a str {
         ("cancel", "Cancel turn") => "End turn",
         ("always", "Always allow" | "Allow always") => "Always",
         ("allowance", "Allow in thread") => "In thread",
+        ("elsewhere", "Allow in separate copies" | "In separate copies") => "In copies",
+        ("elsewhere", "Allow in the project folder" | "In the project folder") => "In folder",
         ("never", "Never allow" | "Always reject") => "Never",
+        _ => label,
+    }
+}
+
+fn compact_choice<'a>(key: &str, label: &'a str, compact: bool) -> &'a str {
+    match (key, label) {
+        ("elsewhere", "Allow in separate copies") if compact => "In separate copies",
+        ("elsewhere", "Allow in the project folder") if compact => "In the project folder",
         _ => label,
     }
 }
@@ -888,9 +898,11 @@ impl AgentSurface {
         } = row;
         let answerable = waiting && self.reachable;
         let once = answer_key == "once";
-        let (name, warning) = choice_warning(&label).map_or((label.as_str(), None), |(name, note)| (name, Some(note)));
+        let shown_label = compact_choice(answer_key, &label, compact);
+        let (name, warning) =
+            choice_warning(shown_label).map_or((shown_label, None), |(name, note)| (name, Some(note)));
         let name = if narrow { brief_choice(answer_key, name) } else { name };
-        let long = long_choice_name(&label, compact);
+        let long = long_choice_name(shown_label, compact);
         let separate = long || warning.is_some_and(|note| warning_in_details(note, compact));
         let caption = long.then_some(match answer_key {
             "once" | "always" if narrow => "Allow",
@@ -1369,8 +1381,9 @@ impl AgentSurface {
                     .iter()
                     .map(|choice| permission_label(&request.kind, choice))
                     .collect::<Vec<_>>();
-                for (index, label) in labels.iter().enumerate() {
+                for (index, (choice, label)) in request.answers.iter().zip(&labels).enumerate() {
                     let shortcut = (interactive && index < 9).then_some(index + 1);
+                    let label = compact_choice(&choice.answer, label, compact);
                     if let Some(details) = choice_details(label, compact, shortcut) {
                         body = body.child(
                             div()

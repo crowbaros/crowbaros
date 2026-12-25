@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+mod copies;
 mod nested;
 
 use super::fixtures::*;
@@ -19,6 +20,7 @@ pub(super) fn scene(name: &str) -> Scene {
     if let Some(scene) = super::notes::scene(name)
         .or_else(|| super::folders::scene(name))
         .or_else(|| nested::scene(name))
+        .or_else(|| copies::scene(name))
     {
         return scene;
     }

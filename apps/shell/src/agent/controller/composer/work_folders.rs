@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 use super::{AgentEffect, AgentState, Composer, DraftPlace, DraftWorkspace};
+use crate::agent::controller::child::own_copy;
 use crate::agent::controller::{FocusTarget, FolderAction, ProjectFormState, UnsentThreadDraft};
 use crate::agent::types::{AgentCommand, AgentEvent, ThreadSummary};
 use crowbar_protocol::lever::{
@@ -236,6 +237,12 @@ struct Look {
     found: Result<Box<WorkFolder>, String>,
 }
 
+#[derive(Debug)]
+struct CopyFacts {
+    start: String,
+    left_out: Vec<String>,
+}
+
 #[derive(Debug, Default)]
 pub(in crate::agent::controller) struct WorkFolders {
     pickers: Vec<FolderPicker>,
@@ -245,12 +252,42 @@ pub(in crate::agent::controller) struct WorkFolders {
     known: Option<Look>,
     starts: HashMap<String, StartsIn>,
     making: HashMap<String, Making>,
-    left_out: HashMap<String, Vec<String>>,
+    copies: HashMap<String, CopyFacts>,
+    looked_up: Option<String>,
 }
 
 impl WorkFolders {
     fn remember(&mut self, copy: &ProjectCopy) {
-        self.left_out.insert(copy.id.clone(), copy.left_out().collect());
+        let facts = CopyFacts {
+            start: copy.start.describe(),
+            left_out: copy.left_out().collect(),
+        };
+        self.copies.insert(copy.id.clone(), facts);
+    }
+
+    fn look_up_own_copy(&mut self, state: &AgentState, effects: &mut Vec<AgentEffect>) {
+        let project = state.open_thread_summary().and_then(|row| row.project.as_ref());
+        let Some((copy, project)) = own_copy(state).zip(project) else {
+            return;
+        };
+        if self.copies.contains_key(&copy.copy_id)
+            || self.looked_up.as_ref() == Some(&copy.copy_id)
+            || self.pickers.iter().any(FolderPicker::busy)
+        {
+            return;
+        }
+        self.looked_up = Some(copy.copy_id.clone());
+        effects.push(AgentEffect::SendLeverCommand(AgentCommand::ProjectCopies(
+            ProjectCopies {
+                project: project.clone(),
+                before: None,
+                id: self.looked_up.clone(),
+            },
+        )));
+    }
+
+    fn found_own_copy(&mut self, copies: &[ProjectCopyStatus]) -> bool {
+        matches!(copies, [only] if self.looked_up.take_if(|id| *id == only.copy.id).is_some())
     }
 
     fn keep(&mut self, picker: FolderPicker) {
@@ -311,8 +348,13 @@ impl Composer {
 
     pub(in crate::agent::controller) fn fork_left_out(&self, state: &AgentState) -> Option<String> {
         let copy = state.open_thread_summary()?.fork.as_ref()?.copy.as_ref()?;
-        let left = self.folders.left_out.get(copy)?;
-        Some(left_out(left))
+        let known = self.folders.copies.get(copy)?;
+        Some(left_out(&known.left_out))
+    }
+
+    pub(in crate::agent::controller) fn own_copy_facts(&self, state: &AgentState) -> Option<String> {
+        let known = self.folders.copies.get(&own_copy(state)?.copy_id)?;
+        Some(format!("Made from: {}\n{}", known.start, left_out(&known.left_out)))
     }
 
     pub(in crate::agent::controller) fn draft_copy(&self, state: &AgentState) -> Option<&ProjectCopy> {
@@ -662,6 +704,9 @@ impl Composer {
             .pickers
             .retain(|picker| picker.shown(state, &key) || picker.unsettled());
         self.make_copies(effects);
+        if showing && state.connected() {
+            self.folders.look_up_own_copy(state, effects);
+        }
         let place = match self.folder_picker(state) {
             Some(picker) => picker.source.clone().map(|folder| (picker.project.clone(), folder)),
             None => self
@@ -733,6 +778,13 @@ impl Composer {
             _ => {
                 if let AgentEvent::ProjectCopies { copies, .. } = event {
                     copies.iter().for_each(|row| self.folders.remember(&row.copy));
+                    if self.folders.found_own_copy(copies) {
+                        effects.push(AgentEffect::NotifyDrawer);
+                        return;
+                    }
+                }
+                if matches!(event, AgentEvent::Disconnected) {
+                    self.folders.looked_up = None;
                 }
                 if !self.hear_pickers(event, state, effects) {
                     return;

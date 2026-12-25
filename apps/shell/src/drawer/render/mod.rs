@@ -60,6 +60,7 @@ mod link_notice;
 mod markdown_view;
 mod notes;
 mod picker;
+mod places;
 mod quotes;
 mod shares;
 pub(super) mod shimmer;

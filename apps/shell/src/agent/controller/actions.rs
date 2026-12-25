@@ -1386,9 +1386,10 @@ impl AgentController {
                 let Some(record) = self.in_hand.child.evidence.as_ref().filter(|e| !e.outcome.is_active()) else {
                     return false;
                 };
+                let parent = self.in_hand.child.parent(&self.state);
                 let draft = RecheckDraft {
                     task: record.task.clone(),
-                    original: child::recheck_message(&self.state, child::recheck_target(record)),
+                    original: child::recheck_message(&self.state, parent.as_deref(), child::recheck_target(record)),
                 };
                 self.set_composer_text(draft.original.clone(), effects);
                 self.composer.rechecks.insert(thread, draft);
