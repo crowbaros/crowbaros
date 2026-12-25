@@ -132,6 +132,9 @@ impl Ignores {
         if kind == FileType::Directory {
             return Ok(());
         }
+        if kind == FileType::RegularFile && stat.st_nlink == 0 {
+            return Err(changed());
+        }
         if kind != FileType::RegularFile || stat.st_nlink != 1 || stat.st_dev != dir.metadata()?.dev() {
             return Err(failure(
                 "Lever needs a local, regular .gitignore file without links. Check the file or exclude the folder.",
@@ -161,11 +164,18 @@ impl Ignores {
 }
 
 pub(super) fn changed() -> ProjectError {
-    failure("The source changed while Lever was copying it. Check the files and try again.")
+    ProjectError::SourceChanged("The source changed while Lever was copying it. Check the files and try again.".into())
+}
+
+pub(super) fn vanished(error: Errno) -> ProjectError {
+    match error {
+        Errno::NOENT | Errno::LOOP | Errno::NOTDIR => changed(),
+        _ => error.into(),
+    }
 }
 
 pub(super) fn open_entry(dir: &File, name: &OsStr, flags: OFlags, stat: &Stat) -> Result<(File, Metadata)> {
-    let entry = File::from(openat(dir, name, flags, Mode::empty())?);
+    let entry = File::from(openat(dir, name, flags, Mode::empty()).map_err(vanished)?);
     let meta = entry.metadata()?;
     if meta.dev() != stat.st_dev
         || meta.ino() != stat.st_ino

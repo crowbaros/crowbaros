@@ -1,6 +1,6 @@
 use crate::harness::{
     AccountIdentity, AccountProbe, FirstTitleTiming, GuidanceFiles, HarnessConfig, HarnessKindSpec, InstructionChannel,
-    canonicalize_best_effort,
+    SettingsAbove, SettingsFiles, canonicalize_best_effort,
 };
 use crate::sys::{self, WorkerChild};
 use crowbar_protocol::lever::{
@@ -74,6 +74,10 @@ pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
     guidance_files: GuidanceFiles {
         names: &[&["AGENTS.override.md", "AGENTS.md"]],
         within_repository: true,
+    },
+    settings_files: SettingsFiles {
+        names: &[".codex/config.toml"],
+        above: SettingsAbove::Repository,
     },
     skills_dir: |instance, home, _| Some(instance.codex_home(home).join("skills")),
     continuation_key: |instance, home| store_key(&instance.id, &instance.codex_home(home)),

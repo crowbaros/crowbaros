@@ -6,7 +6,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::{Command, Output};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 fn create(peer: &mut UnixStream, request: &Value) -> Value {
     let reply = ask_lever(peer, request.clone());
@@ -150,6 +150,48 @@ fn retrying_a_recorded_copy_publishes_only_its_original_staging_folder() {
     assert_eq!(fs::read(path.join("page")).unwrap(), b"draft");
     assert_eq!(fs::read(source.join("page")).unwrap(), b"new");
     assert_eq!(listed(&mut peer, &project).len(), 1);
+}
+
+#[test]
+fn a_copy_that_was_being_removed_when_lever_was_killed_is_made_anew_or_whole() {
+    const PAGES: usize = 1500;
+    let dir = TempDir::new();
+    let source = dir.0.join("Book");
+    let away = dir.0.join("Away");
+    fs::create_dir(&source).unwrap();
+    for n in 0..PAGES {
+        fs::write(source.join(n.to_string()), "page").unwrap();
+    }
+    let copies = dir.0.join("state/copies");
+    let entries = |path: &Path| fs::read_dir(path).map_or(0, Iterator::count);
+    let staged = |prefix: &str| {
+        let found = fs::read_dir(&copies).ok()?.flatten().map(|entry| entry.path());
+        found
+            .into_iter()
+            .find(|path| path.file_name().unwrap().to_string_lossy().starts_with(prefix))
+    };
+    for round in 0..4 {
+        let mut lever = RunningLever::start(&dir.0, my_uid(), my_uid());
+        assert_eq!(lever.state.join("copies"), copies);
+        let mut peer = handshake(&lever.person);
+        let project = open(&mut peer, &source);
+        let request = json!({"op":"create-project-copy","project":project,"key":round.to_string()});
+        write_frame(&mut peer, &request).unwrap();
+        let end = Instant::now() + Duration::from_secs(20);
+        while staged(".preparing-").is_none() {
+            assert!(Instant::now() < end, "no copy was prepared");
+        }
+        fs::rename(&source, &away).unwrap();
+        let end = Instant::now() + Duration::from_secs(1);
+        while Instant::now() < end && staged(".").is_some_and(|path| entries(&path) >= PAGES) {}
+        lever.kill_and_wait();
+        fs::rename(&away, &source).unwrap();
+        let restarted = RunningLever::start(&dir.0, my_uid(), my_uid());
+        let mut peer = handshake(&restarted.person);
+        let copy = create(&mut peer, &request);
+        assert_eq!(copy["files"], PAGES);
+        assert_eq!(entries(working(&copy)), PAGES);
+    }
 }
 
 #[test]
@@ -313,7 +355,15 @@ fn missing_or_replaced_roots_and_working_folders_are_reported_without_recreating
     fs::remove_file(&source).unwrap();
     fs::rename(&away, &source).unwrap();
     fs::rename(path, &away).unwrap();
-    assert_eq!(ask_lever(&mut peer, request.clone())["code"], "project-error");
+    let refused = ask_lever(&mut peer, request.clone());
+    assert_eq!(refused["code"], "project-error");
+    assert_eq!(
+        refused["message"],
+        format!(
+            "The files of this copy are gone. Put them back in {}, or use a new key to make another copy.",
+            path.display()
+        )
+    );
     assert!(!path.exists());
     fs::create_dir(path).unwrap();
     fs::write(path.join("other"), "replacement").unwrap();
@@ -514,8 +564,8 @@ fn linked_git_worktrees_keep_unique_changes_and_excluded_objects_out_of_the_copy
     );
     git(&source, &["commit", "-m", "tracked exclusions"]);
     let revision = git(&source, &["rev-parse", "HEAD"]);
-    let objects = [".env", "target/cache", "private/.env", "private/draft", "link"]
-        .map(|name| git(&source, &["rev-parse", &format!("HEAD:{name}")]));
+    let objects =
+        ["private/.env", "private/draft", "link"].map(|name| git(&source, &["rev-parse", &format!("HEAD:{name}")]));
     fs::create_dir_all(source.join("vendor")).unwrap();
     fs::write(source.join("vendor/extra"), "from submodule").unwrap();
     fs::write(source.join("keep"), "manual edit").unwrap();
@@ -545,11 +595,14 @@ fn linked_git_worktrees_keep_unique_changes_and_excluded_objects_out_of_the_copy
             git(path, &["worktree", "list", "--porcelain"]).lines().next(),
             Some(format!("worktree {}", path.display()).as_str())
         );
-        for reason in ["sensitive", "generated", "requested", "link", "submodule"] {
+        for reason in ["requested", "link", "submodule"] {
             assert_eq!(excluded(&copy, reason), 1);
         }
         assert!(!copy["exclusions"].to_string().contains("private/"));
-        for name in [".env", "target", "private", "link", "vendor", "local", "note.bak"] {
+        for name in [".env", "target/cache"] {
+            assert_eq!(fs::read_to_string(path.join(name)).unwrap(), name);
+        }
+        for name in ["private", "link", "vendor", "local", "note.bak"] {
             assert!(path.join(name).symlink_metadata().is_err(), "{name}");
         }
         for object in objects.iter().chain([&staged, &revision, &original]) {
@@ -559,6 +612,7 @@ fn linked_git_worktrees_keep_unique_changes_and_excluded_objects_out_of_the_copy
         git(path, &["fsck", "--no-dangling"]);
         if start == "current" {
             assert_eq!(excluded(&copy, "ignored"), 2);
+            assert_eq!(excluded(&copy, "sensitive-edit"), 1);
             assert_eq!(fs::read(path.join("keep")).unwrap(), b"manual edit");
             assert_eq!(git(path, &["status", "--porcelain"]), "D  extra\n M keep");
         } else {
@@ -569,6 +623,59 @@ fn linked_git_worktrees_keep_unique_changes_and_excluded_objects_out_of_the_copy
     assert_eq!(git(&main, &["worktree", "list", "--porcelain"]), before);
     assert_eq!(git(&source, &["ls-files", "--stage"]), index);
     assert_eq!(fs::read(source.join(".env")).unwrap(), b"edited");
+}
+
+#[test]
+fn a_copy_takes_a_commit_to_compare_with_and_keeps_committed_files_whatever_their_names() {
+    let dir = TempDir::new();
+    let source = dir.0.join("Book");
+    let first = repo(&source);
+    for name in ["secrets/tests.rs", "build/run.sh", ".env"] {
+        fs::create_dir_all(source.join(name).parent().unwrap()).unwrap();
+        fs::write(source.join(name), "committed").unwrap();
+    }
+    git(&source, &["add", "-f", "."]);
+    git(&source, &["commit", "-m", "second"]);
+    let second = git(&source, &["rev-parse", "HEAD"]);
+    fs::write(source.join(".env"), "private").unwrap();
+    fs::write(source.join("secrets/mine"), "private").unwrap();
+    let lever = RunningLever::start(&dir.0, my_uid(), my_uid());
+    let mut peer = handshake(&lever.surface);
+    let project = open(&mut peer, &source);
+    let request = json!({"op":"create-project-copy","project":project,"key":"compare","compare_with":first});
+    let copy = create(&mut peer, &request);
+    let path = working(&copy);
+    assert_eq!(
+        copy["git"]["compared"],
+        json!({"source_revision":first,"revision":first})
+    );
+    assert_eq!(copy["git"]["base_revision"], second);
+    assert_eq!(git(path, &["rev-parse", "lever-base"]), first);
+    assert_eq!(
+        git(path, &["diff", "--name-only", "lever-base", "HEAD"]),
+        ".env\nbuild/run.sh\nsecrets/tests.rs"
+    );
+    assert_eq!(git(path, &["status", "--porcelain"]), "");
+    for name in ["secrets/tests.rs", "build/run.sh", ".env"] {
+        assert_eq!(fs::read(path.join(name)).unwrap(), b"committed", "{name}");
+    }
+    assert!(!path.join("secrets/mine").exists());
+    for (reason, name) in [("sensitive", "secrets/mine"), ("sensitive-edit", ".env")] {
+        let row = json!({"reason":reason,"count":1,"examples":[name]});
+        assert!(copy["exclusions"].as_array().unwrap().contains(&row), "{copy}");
+    }
+    assert_eq!(create(&mut peer, &request), copy);
+    for (key, id) in [
+        ("compare", second.as_str()),
+        ("short", &first[..10]),
+        ("missing", "0123456789012345678901234567890123456789"),
+    ] {
+        let mut other = request.clone();
+        other["key"] = json!(key);
+        other["compare_with"] = json!(id);
+        assert_eq!(ask_lever(&mut peer, other)["code"], "invalid-request", "{key}");
+    }
+    assert_eq!(listed(&mut peer, &project).len(), 1);
 }
 
 #[test]
@@ -1459,6 +1566,61 @@ fn a_copy_can_be_cancelled_as_soon_as_its_request_is_out() {
         fs::remove_file(book.join(format!("part-0/page-{}", page * 20))).unwrap();
     }
     create(&mut drawer, &start);
+}
+
+#[test]
+fn a_lever_killed_while_it_copies_leaves_no_half_copy_after_the_next_start() {
+    let dir = TempDir::new();
+    let book = dir.0.join("Book");
+    for page in 0..500 {
+        let part = book.join(format!("part-{}", page % 20));
+        fs::create_dir_all(&part).unwrap();
+        fs::write(part.join(format!("page-{page}")), "page").unwrap();
+    }
+    let mut lever = RunningLever::start(&dir.0, my_uid(), my_uid());
+    let mut person = handshake(&lever.person);
+    let project = open(&mut person, &book);
+    let start = |key: &str| json!({"op":"create-project-copy","project":project,"key":key});
+    let first = create(&mut person, &start("first"));
+    fs::write(working(&first).join("unique"), "keep").unwrap();
+    let copies = lever.state.join("copies");
+    let names = || -> Vec<String> {
+        let found = fs::read_dir(&copies).unwrap();
+        found
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect()
+    };
+    let _callers = ["one", "two", "three"].map(|key| {
+        let mut caller = handshake(&lever.surface);
+        write_frame(&mut caller, &start(key)).unwrap();
+        caller
+    });
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while names().len() < 4 {
+        assert!(Instant::now() < deadline, "{:?}", names());
+    }
+    lever.kill_and_wait();
+    let left = names();
+    assert!(left.iter().any(|name| name.starts_with(".copying-")), "{left:?}");
+    let restarted = RunningLever::start(&dir.0, my_uid(), my_uid());
+    while names().iter().any(|name| name.starts_with(".copying-")) {
+        assert!(Instant::now() < deadline, "{:?}", names());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(fs::read(working(&first).join("unique")).unwrap(), b"keep");
+    assert_eq!(fs::read_dir(&book).unwrap().count(), 20);
+    let callers = ["one", "two", "three"].map(|key| {
+        let mut caller = handshake(&restarted.surface);
+        caller.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
+        write_frame(&mut caller, &start(key)).unwrap();
+        caller
+    });
+    for mut caller in callers {
+        let made = read_until(&mut caller, |frame| frame.get("reply").is_some());
+        assert_eq!(made["copy"]["files"], 500, "{made}");
+    }
+    let mut person = handshake(&restarted.person);
+    assert_eq!(listed(&mut person, &project).len(), 4);
 }
 
 #[test]

@@ -498,6 +498,7 @@ impl PlaceOptions {
                 start: Some(copy_start(start)?),
                 branch: self.branch,
                 exclude: self.exclude,
+                compare_with: None,
                 ..Default::default()
             })))),
             (None, _) if copy_options => Err("--exclude and --branch go with --copy.".into()),

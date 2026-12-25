@@ -1,11 +1,14 @@
 use super::super::entries::{READ_FILE, changed, git_metadata, open_entry, unchanged};
+use super::rules::{Found, Within, find};
+use super::seen::{Listed, Seen};
 use super::stage::{DIRECTORY, PRIVATE};
-use super::{CopyExclusion, File, Path, Progress, Result, failure};
-use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, ioctl_ficlone, mkdirat, openat, statat};
+use super::{CopyExclusion, File, MAX_BLOB, Path, Progress, Result, failure};
+use git2::{Odb, Oid};
+use rustix::fs::{Dir, Mode, OFlags, ioctl_ficlone, mkdirat, openat};
 use rustix::io::Errno;
 use std::ffi::OsStr;
 use std::fs::Metadata;
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 
@@ -36,15 +39,33 @@ fn copy_chunks(progress: &Progress<'_>, mut source: impl Read, mut dest: impl Wr
     while left > 0 {
         progress.check()?;
         let len = left.min(CHUNK as u64) as usize;
-        source.read_exact(&mut buffer[..len])?;
+        source
+            .read_exact(&mut buffer[..len])
+            .map_err(|error| match error.kind() {
+                ErrorKind::UnexpectedEof => changed(),
+                _ => error.into(),
+            })?;
         dest.write_all(&buffer[..len])?;
         left -= len as u64;
     }
     Ok(())
 }
 
-fn copy_file(progress: &mut Progress<'_>, source: File, before: &Metadata, dest: File) -> Result<()> {
+fn is_executable(meta: &Metadata) -> bool {
+    meta.mode() & 0o100 != 0
+}
+
+pub(super) fn copy_file(
+    progress: &mut Progress<'_>,
+    path: &Path,
+    source: File,
+    before: &Metadata,
+    dir: &File,
+    name: &OsStr,
+) -> Result<()> {
     progress.charge(before.len())?;
+    let executable = is_executable(before);
+    let dest = new_file(dir, name, executable)?;
     if let Err(error) = ioctl_ficlone(&dest, &source) {
         if !matches!(
             error,
@@ -58,82 +79,130 @@ fn copy_file(progress: &mut Progress<'_>, source: File, before: &Metadata, dest:
         return Err(changed());
     }
     unchanged(&source, before)?;
-    dest.sync_data()?;
-    progress.files += 1;
-    progress.bytes += before.len();
+    let known = progress.unedited(path, before);
+    progress.wrote(path, executable, before.len(), known);
     Ok(())
 }
 
-pub(super) fn copy_current(root: &File, dest: &File, progress: &mut Progress<'_>) -> Result<()> {
+pub(super) fn write_file(
+    progress: &mut Progress<'_>,
+    path: &Path,
+    dir: &File,
+    executable: bool,
+    (id, data): (Oid, &[u8]),
+) -> Result<()> {
+    let size = data.len() as u64;
+    progress.charge(size)?;
+    let name = path.file_name().ok_or_else(changed)?;
+    new_file(dir, name, executable)?.write_all(data)?;
+    progress.wrote(path, executable, size, Some(id));
+    Ok(())
+}
+
+pub(super) fn copy_current(
+    root: &File,
+    dest: &File,
+    objects: Option<&Odb<'_>>,
+    settings: &[&Path],
+    progress: &mut Progress<'_>,
+) -> Result<()> {
     if git_metadata(root)? {
         return Err(failure(
             "This looks like Git metadata. Choose a working folder to copy.",
         ));
     }
-    visit(root, dest, Path::new(""), false, progress)
-}
-
-fn tracked(progress: &Progress<'_>, path: &Path, kind: FileType) -> bool {
-    if kind != FileType::Directory {
-        return progress.tracked.contains(path);
+    for path in settings {
+        progress.tracked.entry(path.to_path_buf()).or_insert(None);
     }
-    use std::ops::Bound::{Excluded, Unbounded};
-    progress
-        .tracked
-        .range::<Path, _>((Excluded(path), Unbounded))
-        .next()
-        .is_some_and(|p| p.starts_with(path))
+    let mut walk = Walk { progress, objects };
+    walk.folder(root, dest, Path::new(""), None)
 }
 
-fn visit(source: &File, dest: &File, relative: &Path, parent_ignored: bool, progress: &mut Progress<'_>) -> Result<()> {
-    let before = source.metadata()?;
-    let previous = progress.ignores.stack.len();
-    progress.ignores.read(source, relative)?;
-    for entry in Dir::read_from(source)? {
-        let entry = entry?;
-        let name = OsStr::from_bytes(entry.file_name().to_bytes());
-        if name == "." || name == ".." {
-            continue;
+fn same_text(file: &File, meta: &Metadata, committed: &[u8]) -> Result<bool> {
+    if meta.len() > MAX_BLOB as u64 {
+        return Ok(false);
+    }
+    let mut data = Vec::new();
+    file.take(meta.len()).read_to_end(&mut data)?;
+    unchanged(file, meta)?;
+    if data == committed {
+        return Ok(true);
+    }
+    let mut kept = 0;
+    for i in 0..data.len() {
+        if data[i] != b'\r' || data.get(i + 1) != Some(&b'\n') {
+            data[kept] = data[i];
+            kept += 1;
         }
-        let path = relative.join(name);
-        progress.visit(&path)?;
-        if progress.excluded(&path) {
-            continue;
-        }
-        let stat = statat(source, name, AtFlags::SYMLINK_NOFOLLOW)?;
-        let kind = FileType::from_raw_mode(stat.st_mode);
-        let skip = parent_ignored || progress.ignores.matched(&path, kind == FileType::Directory);
-        if skip && !tracked(progress, &path, kind) {
-            progress.skip(&path, CopyExclusion::Ignored);
-            continue;
-        }
-        if before.dev() != stat.st_dev {
-            progress.skip(&path, CopyExclusion::Special);
-            continue;
-        }
-        match kind {
-            FileType::Directory => {
-                let (child, _) = open_entry(source, name, DIRECTORY, &stat)?;
-                if git_metadata(&child)? {
-                    progress.skip(&path, CopyExclusion::GitMetadata);
-                    continue;
+    }
+    data.truncate(kept);
+    Ok(data == committed)
+}
+
+struct Walk<'w, 'p> {
+    progress: &'w mut Progress<'p>,
+    objects: Option<&'w Odb<'w>>,
+}
+
+impl Walk<'_, '_> {
+    fn folder(&mut self, source: &File, dest: &File, relative: &Path, hidden: Option<CopyExclusion>) -> Result<()> {
+        let before = source.metadata()?;
+        let within = Within {
+            device: before.dev(),
+            hidden,
+        };
+        let mut again = false;
+        let previous = self.progress.ignores.stack.len();
+        self.progress.ignores.read(source, relative)?;
+        for entry in Dir::read_from(source)? {
+            let entry = entry?;
+            let name = OsStr::from_bytes(entry.file_name().to_bytes());
+            if name == "." || name == ".." {
+                continue;
+            }
+            let path = relative.join(name);
+            self.progress.visit(&path)?;
+            match find(self.progress, &self.progress.ignores, source, &path, within)? {
+                Found::Gone => return Err(changed()),
+                Found::Named(why) => self.progress.skip(&path, why),
+                Found::Unusable(why) => {
+                    again = true;
+                    self.progress.skip(&path, why);
                 }
-                let target = new_folder(dest, name)?;
-                visit(&child, &target, &path, skip, progress)?;
+                Found::Folder(child, hidden) => {
+                    let target = new_folder(dest, name)?;
+                    self.folder(&child, &target, &path, hidden)?;
+                }
+                Found::File(stat, committed) => {
+                    let (file, meta) = open_entry(source, name, READ_FILE, &stat)?;
+                    self.progress.seen.insert(path.clone(), Seen::file(&meta));
+                    if committed {
+                        self.committed(&path, &file, &meta, dest)?;
+                    } else {
+                        copy_file(self.progress, &path, file, &meta, dest, name)?;
+                    }
+                }
             }
-            FileType::RegularFile if stat.st_nlink == 1 => {
-                let (file, meta) = open_entry(source, name, READ_FILE, &stat)?;
-                let target = new_file(dest, name, meta.mode() & 0o100 != 0)?;
-                copy_file(progress, file, &meta, target)?;
-            }
-            FileType::Symlink | FileType::RegularFile => progress.skip(&path, CopyExclusion::Link),
-            _ => progress.skip(&path, CopyExclusion::Special),
         }
+        self.progress.ignores.stack.truncate(previous);
+        self.progress
+            .seen
+            .insert(relative.to_owned(), Seen::folder(&before, Listed { within, again }));
+        Ok(())
     }
-    progress.ignores.stack.truncate(previous);
-    unchanged(source, &before)?;
-    dest.sync_all()?;
-    Ok(())
+
+    fn committed(&mut self, path: &Path, file: &File, meta: &Metadata, dest: &File) -> Result<()> {
+        let (Some(objects), Some(item)) = (self.objects, self.progress.committed.get(path)) else {
+            return Err(changed());
+        };
+        let (id, executable) = (item.id, item.executable);
+        let blob = objects.read(id)?;
+        let same_mode = self.progress.ignores_modes || executable == is_executable(meta);
+        if !same_mode || self.progress.unedited(path, meta) != Some(id) && !same_text(file, meta, blob.data())? {
+            self.progress.skip(path, CopyExclusion::SensitiveEdit);
+        }
+        write_file(self.progress, path, dest, executable, (id, blob.data()))
+    }
 }
 
 #[cfg(test)]
@@ -175,15 +244,17 @@ mod tests {
             start: CopyStart::Current,
             branch: None,
             exclude: Vec::new(),
+            compare_with: None,
         };
         let cancel = AtomicBool::new(false);
-        let progress = Progress::new(&request, &cancel, Instant::now() + TIME_LIMIT);
+        let progress = Progress::new(&request, None, &cancel, Instant::now() + TIME_LIMIT);
         let bytes = vec![5; 2 * CHUNK + 17];
         let len = bytes.len() as u64;
         let mut saved = Vec::new();
         copy_chunks(&progress, &bytes[..], &mut saved, len).unwrap();
         assert_eq!(saved, bytes);
-        assert!(copy_chunks(&progress, &bytes[..CHUNK], io::sink(), len).is_err());
+        let short = copy_chunks(&progress, &bytes[..CHUNK], io::sink(), len);
+        assert!(matches!(short, Err(ProjectError::SourceChanged(_))));
         for stop in [false, true] {
             let mut dest = OneChunk {
                 written: 0,

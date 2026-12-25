@@ -6,7 +6,7 @@ pub(in crate::service) use actions::{ActionFolders, CheckedActions};
 use capabilities::CapabilityFolders;
 pub(in crate::service) use capabilities::ImageScope;
 pub(super) use copies::PendingCopy;
-pub(in crate::service) use copies::{CancelledCopy, CopyCompletion, LaunchCopyJoin};
+pub(in crate::service) use copies::{CancelledCopy, CopyCompletion, CopyOrder, LaunchCopyJoin};
 
 use super::super::decode::{DiscussionCall, MainCaller, SendRequest, first_copy};
 use super::super::proposed::Proposed;

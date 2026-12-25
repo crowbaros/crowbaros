@@ -1,6 +1,6 @@
 use super::Store;
 use crate::project::actions::CopySetup;
-use crate::project::copies::{CopyPage, CopyPlan, CopyUse};
+use crate::project::copies::{BRANCH_TAKEN, CopyPage, CopyPlan, CopyUse};
 use crate::project::{Folder, FolderFingerprint, ForkChoice, ProjectError, SavedFolder};
 use crowbar_protocol::lever::{
     ChooseForkCopy, CopyFolder, CopyUser, CreateProjectCopy, ProjectCopies, ProjectCopy, ThreadCopy, ThreadLaunch,
@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 
 const PAGE_SIZE: usize = 16;
 const COPY_IN_USE: &str = "Another thread already uses this copy. Choose a different copy.";
+pub(super) const COPY_FOR_TASK: &str = "This copy is being prepared for a delegate. Choose a different copy.";
 
 fn invalid(message: &str) -> ProjectError {
     ProjectError::Invalid(message.into())
@@ -108,20 +109,16 @@ impl Store {
     }
 
     pub(crate) fn free_copy(&self, copy: &ProjectCopy) -> Result<BTreeSet<String>, ProjectError> {
-        if self.setup_open(copy)? {
+        if matches!(
+            self.copy_setup(copy)?,
+            Some(CopySetup::Review(_) | CopySetup::Attempt { .. })
+        ) {
             return Err(invalid(
                 "Finish reviewing or recovering setup before choosing this copy.",
             ));
         }
         self.other_working_folders(copy, None)?
             .ok_or_else(|| invalid(COPY_IN_USE))
-    }
-
-    fn setup_open(&self, copy: &ProjectCopy) -> Result<bool, ProjectError> {
-        Ok(matches!(
-            self.copy_setup(copy)?,
-            Some(CopySetup::Review(_) | CopySetup::Attempt { .. })
-        ))
     }
 
     pub(crate) fn copy_uses(&self, page: &CopyPage) -> Result<Vec<CopyUse>, ProjectError> {
@@ -145,7 +142,8 @@ impl Store {
                     .optional()?;
                 Ok(CopyUse {
                     used_by,
-                    held: self.copy_reserved(&copy.id, None)? || self.setup_open(copy)?,
+                    held: self.copy_reserved(&copy.id, None)?
+                        || self.copy_setup(copy)?.is_some_and(|setup| setup != CopySetup::Used),
                 })
             })
             .collect()
@@ -314,9 +312,7 @@ impl Store {
             params![source.identity, branch],
             |row| row.get::<_, bool>(0),
         )? {
-            return Err(invalid(
-                "Another copy already uses this branch. Choose a different name.",
-            ));
+            return Err(invalid(BRANCH_TAKEN));
         }
         Ok(())
     }
@@ -342,6 +338,57 @@ impl Store {
                 branch,
                 encode(copy)?
             ],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn save_task_copy(
+        &self,
+        request: &CreateProjectCopy,
+        copy: &ProjectCopy,
+        parent: &str,
+    ) -> Result<(), ProjectError> {
+        let tx = self.conn.unchecked_transaction()?;
+        self.save_copy(request, copy)?;
+        let held = tx.execute(
+            "UPDATE project_copies SET setup=?1 WHERE id=?2 AND EXISTS(SELECT 1 FROM threads WHERE id=?3)",
+            params![encode(&CopySetup::Task(parent.to_owned()))?, copy.id, parent],
+        )?;
+        if held != 1 {
+            return Err(ProjectError::Cancelled);
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub(crate) fn unstarted_copies(&self) -> Result<Vec<ProjectCopy>, ProjectError> {
+        let mut statement = self
+            .conn
+            .prepare("SELECT details FROM project_copies WHERE json_extract(setup,'$.task') IS NOT NULL")?;
+        let mut rows = statement.query([])?;
+        let mut copies = Vec::new();
+        while let Some(row) = rows.next()? {
+            copies.push(read_copy(&row.get::<_, String>(0)?)?);
+        }
+        Ok(copies)
+    }
+
+    pub(crate) fn copy_unstarted(&self, copy: &ProjectCopy) -> Result<bool, ProjectError> {
+        let path = &copy.working.path;
+        Ok(self.copies_directory()?.join(&copy.id) == Path::new(path)
+            && self.conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM project_copies WHERE id=?1 AND json_extract(setup,'$.task') IS NOT NULL
+                    AND NOT EXISTS(SELECT 1 FROM threads WHERE copy_id=?1 OR cwd=?2 OR (cwd>?2||'/' AND cwd<?2||'0'))
+                    AND NOT EXISTS(SELECT 1 FROM launch_requests WHERE preparing_copy=?1))",
+                params![copy.id, path],
+                |row| row.get::<_, bool>(0),
+            )?)
+    }
+
+    pub(crate) fn keep_unstarted_copy(&self, id: &str) -> Result<(), ProjectError> {
+        self.conn.execute(
+            "UPDATE project_copies SET setup=NULL WHERE id=?1 AND json_extract(setup,'$.task') IS NOT NULL",
+            [id],
         )?;
         Ok(())
     }
@@ -408,7 +455,7 @@ impl Store {
                 "SELECT EXISTS(SELECT 1 FROM project_copies c WHERE c.id=?1
                     AND same_folder(json_extract(c.details,'$.working.identity'),?2)
                     AND json_extract(c.details,'$.working.path')=?3
-                    AND json_extract(c.setup,'$.attempt') IS NULL
+                    AND json_extract(c.setup,'$.attempt') IS NULL AND json_extract(c.setup,'$.task') IS NULL
                     AND NOT EXISTS(SELECT 1 FROM threads WHERE copy_id=c.id)
                     AND NOT EXISTS(SELECT 1 FROM launch_requests WHERE preparing_copy=c.id))",
                 params![id, folder.identity, folder.path],
@@ -438,7 +485,11 @@ impl Store {
         if claimed || next_path.is_some_and(|path| path.starts_with(&below)) {
             return Ok(None);
         }
-        if caller.is_some() || !matches!(self.copy_setup(copy)?, Some(CopySetup::Attempt { .. })) {
+        let setup = self.copy_setup(copy)?;
+        if matches!(setup, Some(CopySetup::Task(_))) {
+            return Err(invalid(COPY_FOR_TASK));
+        }
+        if caller.is_some() || !matches!(setup, Some(CopySetup::Attempt { .. })) {
             self.check_copy_reservation(&copy.id, caller)?;
         }
         super::saved_working_folders(&self.conn).map(Some)
@@ -698,16 +749,21 @@ impl Store {
         Ok(Some(copy))
     }
 
-    pub(crate) fn forget_unpublished_copy(&self, id: &str) -> Result<(), ProjectError> {
-        self.conn.execute("DELETE FROM project_copies WHERE id=?1", [id])?;
+    pub(crate) fn forget_unpublished_copy(&self, id: &str, folder: &str) -> Result<(), ProjectError> {
+        self.conn.execute(
+            "DELETE FROM project_copies WHERE id=?1 AND same_folder(json_extract(details,'$.working.identity'),?2)",
+            [id, folder],
+        )?;
         Ok(())
     }
 
     pub(crate) fn project_copies(
         &self,
         query: &ProjectCopies,
-        pending: Option<&str>,
+        pending: &[&str],
+        with_held_for_tasks: bool,
     ) -> Result<CopyPage, ProjectError> {
+        let pending = encode(&pending)?;
         if !self.conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM projects WHERE id=?1)",
             [&query.project],
@@ -718,7 +774,8 @@ impl Store {
         let sequence = |id: &str| -> Result<i64, ProjectError> {
             self.conn
                 .query_row(
-                    "SELECT sequence FROM project_copies WHERE project=?1 AND id=?2 AND request_key IS NOT ?3",
+                    "SELECT sequence FROM project_copies WHERE project=?1 AND id=?2
+                     AND request_key NOT IN (SELECT value FROM json_each(?3))",
                     params![query.project, id, pending],
                     |row| row.get(0),
                 )
@@ -737,10 +794,19 @@ impl Store {
             ),
         };
         let mut statement = self.conn.prepare(
-            "SELECT details FROM project_copies WHERE project=?1 AND sequence BETWEEN ?2 AND ?3 AND request_key IS NOT ?5
+            "SELECT details FROM project_copies WHERE project=?1 AND sequence BETWEEN ?2 AND ?3
+             AND request_key NOT IN (SELECT value FROM json_each(?5))
+             AND (?6 OR json_extract(setup,'$.task') IS NULL)
              ORDER BY sequence DESC LIMIT ?4",
         )?;
-        let mut rows = statement.query(params![query.project, lower, upper, PAGE_SIZE as i64 + 1, pending])?;
+        let mut rows = statement.query(params![
+            query.project,
+            lower,
+            upper,
+            PAGE_SIZE as i64 + 1,
+            pending,
+            with_held_for_tasks
+        ])?;
         let mut copies = Vec::new();
         while let Some(row) = rows.next()? {
             copies.push(read_copy(&row.get::<_, String>(0)?)?);

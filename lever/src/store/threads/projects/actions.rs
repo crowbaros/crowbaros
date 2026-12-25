@@ -1,5 +1,6 @@
+use super::copies::COPY_FOR_TASK;
 use super::{ProjectError, Store, projects, read_start, switches_column};
-use crate::project::actions::ActionProject;
+use crate::project::actions::{ActionProject, CopySetup};
 use crowbar_protocol::lever::{CopyFolder, ListProjects, ProjectCopy, ProjectIcon, ProjectScript, ProjectSummary};
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -62,23 +63,22 @@ impl Store {
         project(&self.conn, id)
     }
 
-    pub(crate) fn action_copy(
-        &self,
-        project: &str,
-        path: &str,
-        pending: Option<&str>,
-    ) -> Result<ProjectCopy, ProjectError> {
+    pub(crate) fn action_copy(&self, project: &str, path: &str, pending: &[&str]) -> Result<ProjectCopy, ProjectError> {
         let id: String = self
             .conn
             .query_row(
-                "SELECT id FROM project_copies WHERE project=?1 AND request_key IS NOT ?2
+                "SELECT id FROM project_copies WHERE project=?1 AND request_key NOT IN (SELECT value FROM json_each(?2))
              AND json_extract(details,'$.working.path')=?3",
-                params![project, pending, path],
+                params![project, serde_json::to_string(pending).map_err(|_| storage())?, path],
                 |row| row.get(0),
             )
             .optional()?
             .ok_or_else(|| ProjectError::Invalid("Choose a managed copy listed for this project.".into()))?;
-        self.managed_copy(project, &id).map(|copy| *copy)
+        let copy = self.managed_copy(project, &id)?;
+        if matches!(self.copy_setup(&copy)?, Some(CopySetup::Task(_))) {
+            return Err(ProjectError::Invalid(COPY_FOR_TASK.into()));
+        }
+        Ok(*copy)
     }
 
     pub(crate) fn save_action_project(

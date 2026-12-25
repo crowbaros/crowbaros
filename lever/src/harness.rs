@@ -6,6 +6,7 @@
 //! names, or internal IDs cross this boundary into Lever's service or store.
 
 use crate::mcp::McpServerSpec;
+pub use crate::project::copies::{SettingsAbove, SettingsFiles};
 use crowbar_protocol::lever::{
     AccessMode, FailureCause, HarnessInstanceConfig, HarnessKind, InstanceState, Review, StartFailure, TurnOrigin,
     WriteScope,
@@ -1671,6 +1672,7 @@ pub struct HarnessKindSpec {
     pub also_reads_skills: &'static [&'static str],
     pub instructions: InstructionChannel,
     pub guidance_files: GuidanceFiles,
+    pub settings_files: SettingsFiles,
     /// Resolves the continuation key identifying this instance's backing session store.
     pub continuation_key: ContinuationKeyResolver,
     /// Canonical Lever modes this harness kind is known to offer before live probing.

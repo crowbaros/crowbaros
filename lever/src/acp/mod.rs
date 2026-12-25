@@ -40,7 +40,7 @@ use crate::discovery::{SessionDiscoverer, watch_specs_from_paths};
 use crate::harness::{
     Departing, EffortSelector, EffortTarget, ExternalSession, Failure, FirstTitleTiming, GuidanceFiles, Harness,
     HarnessCapabilities, HarnessConfig, HarnessEvent, HarnessKindSpec, HarnessLaunchOptions, HarnessSpawnError,
-    InstructionChannel,
+    InstructionChannel, SettingsFiles,
 };
 use crate::harness_process::HarnessProcess;
 use crate::keyring::Keyring;
@@ -116,6 +116,7 @@ pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
     also_reads_skills: &[],
     instructions: InstructionChannel::Missing,
     guidance_files: GuidanceFiles::NONE,
+    settings_files: SettingsFiles::NONE,
     continuation_key: acp_continuation_key,
     known_modes: &[],
     models_follow_cwd: true,

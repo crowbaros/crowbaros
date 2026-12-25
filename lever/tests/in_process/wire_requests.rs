@@ -438,6 +438,7 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
             start: Default::default(),
             branch: None,
             exclude: vec![],
+            compare_with: None,
         }),
         ClientRequest::ProjectCopies(crowbar_protocol::lever::ProjectCopies {
             project: "p-book".into(),

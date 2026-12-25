@@ -857,6 +857,7 @@ fn in_a_copy(name: &str) -> (Tree, String, crate::project::Folder) {
         start: copy.start.clone(),
         branch: None,
         exclude: Vec::new(),
+        compare_with: None,
     };
     store.save_copy(&request, &copy).unwrap();
     let folder = crate::project::Folder {

@@ -55,6 +55,7 @@ fn prepare(
         start: options.start.clone().unwrap_or_default(),
         branch: options.branch.clone(),
         exclude: options.exclude.clone(),
+        compare_with: options.compare_with.clone(),
     }))?;
     let Reply::ProjectCopy { copy } = reply else {
         refused(&reply);

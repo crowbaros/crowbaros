@@ -69,6 +69,29 @@ fn image_generation_checks_the_copy_and_its_original_folder_for_the_thread() {
 }
 
 #[test]
+fn a_launch_in_a_copy_can_name_the_commit_to_compare_with() {
+    let dir = TempDir::new();
+    let root = dir.0.join("Book");
+    let first = repo(&root);
+    fs::write(root.join("text"), "second").unwrap();
+    git(&root, &["commit", "-am", "second"]);
+    let lever = start(&dir.0);
+    let mut person = handshake(&lever.person);
+    let project = open(&mut person, &root);
+    let launch = |commit: &str| {
+        request(json!({"project":project,"instance":"fixture",
+            "workspace":{"type":"copy","compare_with":commit}}))
+    };
+    let refused = call(&mut person, launch(&first[..7]));
+    assert_eq!(refused["code"], "invalid-request", "{refused}");
+    let launched = call(&mut person, launch(&first));
+    assert_eq!(launched["reply"], "thread-launched", "{launched}");
+    let path = Path::new(launched["cwd"].as_str().unwrap());
+    assert_eq!(git(path, &["diff", "--name-only", "lever-base", "HEAD"]), "text");
+    assert_eq!(copies(&mut person, &project).len(), 1);
+}
+
+#[test]
 fn ordinary_launch_uses_the_chosen_root_and_probes_opens_and_prompts_in_the_copy() {
     let dir = TempDir::new();
     let book = dir.0.join("Book");

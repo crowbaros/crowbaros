@@ -1,12 +1,33 @@
+pub(super) mod repository;
+
 use super::*;
 use std::fs;
 use std::os::unix::fs::symlink;
 
-struct Fixture {
+pub(super) fn request() -> CreateProjectCopy {
+    CreateProjectCopy {
+        project: "p-book".into(),
+        key: "draft".into(),
+        folder: None,
+        start: CopyStart::Current,
+        branch: None,
+        exclude: Vec::new(),
+        compare_with: None,
+    }
+}
+
+fn folder(path: &Path) -> CopyFolder {
+    CopyFolder {
+        path: path.to_str().unwrap().to_owned(),
+        identity: DirectoryIdentity::at(path).unwrap().0,
+    }
+}
+
+pub(super) struct Fixture {
     root: PathBuf,
-    source: PathBuf,
+    pub(super) source: PathBuf,
     state: PathBuf,
-    cancel: AtomicBool,
+    pub(super) cancel: AtomicBool,
 }
 
 impl Fixture {
@@ -27,26 +48,34 @@ impl Fixture {
     }
 
     fn start(&self, save: impl FnOnce(Box<ProjectCopy>) -> Result<()>) -> Result<()> {
-        let request = CreateProjectCopy {
-            project: "p-book".into(),
-            key: "draft".into(),
-            folder: None,
-            start: CopyStart::Current,
-            branch: None,
-            exclude: Vec::new(),
-        };
-        let folder = CopyFolder {
-            path: self.source.to_str().unwrap().to_owned(),
-            identity: DirectoryIdentity::at(&self.source).unwrap().0,
-        };
-        create(
-            &request,
-            folder,
+        self.copy(&request(), folder(&self.source), save)
+    }
+
+    fn copy(
+        &self,
+        request: &CreateProjectCopy,
+        source: impl Into<CopySource>,
+        save: impl FnOnce(Box<ProjectCopy>) -> Result<()>,
+    ) -> Result<()> {
+        let mut recorded = None;
+        let result = create(
+            request,
+            source,
             &self.state,
             &self.cancel,
             Instant::now() + TIME_LIMIT,
-            save,
-        )
+            |copy| {
+                save(copy.clone())?;
+                recorded = Some(copy);
+                Ok(())
+            },
+        );
+        if let (Err(_), Some(copy)) = (&result, recorded)
+            && let Ok(SetAside::Moved(folder)) = set_aside(&copy)
+        {
+            folder.remove().unwrap();
+        }
+        result
     }
 
     fn empty(&self) {

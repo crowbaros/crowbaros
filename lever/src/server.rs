@@ -762,6 +762,7 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
         service.set_skills_sync(skills_sync, log);
     }
     service.set_cgroups(cgroups);
+    service.clear_unfinished_copies(log);
     if let Some(path) = options.services_report {
         service.set_services_report(path);
     }
