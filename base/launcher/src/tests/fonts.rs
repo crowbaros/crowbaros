@@ -1,19 +1,5 @@
 use super::*;
-use crowbar_theme::{fontconfig, typography::FontName};
-
-const MANROPE: &[u8] = include_bytes!("../../../../libs/crowbar-ui/fonts/Manrope-Regular.ttf");
-
-fn named(family: &str) -> Vec<u8> {
-    let wide = |name: &str| name.encode_utf16().flat_map(u16::to_be_bytes).collect::<Vec<_>>();
-    let mut font = MANROPE.to_vec();
-    for (from, to) in [(wide("Manrope"), wide(family)), (b"Manrope".to_vec(), family.into())] {
-        assert_eq!(from.len(), to.len());
-        while let Some(at) = font.windows(from.len()).position(|part| part == from) {
-            font[at..at + to.len()].copy_from_slice(&to);
-        }
-    }
-    font
-}
+use crowbar_theme::{fontconfig, test_fonts, typography::FontName};
 
 struct Desktop {
     home: Home,
@@ -72,7 +58,7 @@ fn the_shell_gets_the_files_of_the_fonts_in_use_from_the_persons_home_and_of_no_
     assert_eq!(desktop.ask("Mankind"), (json!({"ok": true, "bytes": []}), Vec::new()));
     let fonts = desktop.home.path().join(fontconfig::PERSONAL_FONTS);
     std::fs::create_dir_all(fonts.join("mine")).unwrap();
-    let font = named("Mankind");
+    let font = test_fonts::font(&["Mankind"], false);
     std::fs::write(fonts.join("mine/mankind.ttf"), &font).unwrap();
     let (header, bytes) = desktop.ask("Mankind");
     assert_eq!(header, json!({"ok": true, "bytes": [font.len()]}));

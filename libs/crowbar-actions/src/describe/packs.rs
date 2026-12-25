@@ -75,6 +75,14 @@ fn addition(names: &str) -> Value {
     schema
 }
 
+fn removal(names: &str) -> Value {
+    let mut schema = change(names);
+    schema["properties"]["kept"] = json!({
+        "type":"array","items":{"type":"string"},"description":"The added files that stay because they were changed since, by name."
+    });
+    schema
+}
+
 fn change(names: &str) -> Value {
     json!({
         "type":"object","additionalProperties":false,"required":["names","changed"],
@@ -119,13 +127,13 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
         ),
         Action::FontsRemove => (
             "Remove a font that was installed or added through CrowbarOS.",
-            "Take away a font of a fonts install, or move the files of an added font to the Trash. A name stands for what the list shows under it, so an added font goes before an install of the same name. Files CrowbarOS did not put there and the system's fonts stay. Where the desktop uses it, the bundled font is drawn in its place and the choice is kept.",
+            "Take away a font of a fonts install, or move the files of an added font to the Trash. A name stands for what the list shows under it, so an added font goes before an install of the same name. Files CrowbarOS did not put there and the system's fonts stay, and so does an added file that was changed since, named in kept. Where the desktop uses it, the bundled font is drawn in its place and the choice is kept.",
             true,
             json!({
                 "type":"object","additionalProperties":false,"required":["name"],
                 "properties":{"name":{"type":"string","minLength":1,"maxLength":63,"description":"The font's name, or the ID of its install."}}
             }),
-            change("Every font that was in the files removed."),
+            removal("Every font that was in the files removed."),
         ),
         Action::IconPacksList => (
             "List the installed icon packs and the ones CrowbarOS can install.",

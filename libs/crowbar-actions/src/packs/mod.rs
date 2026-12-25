@@ -111,6 +111,9 @@ pub struct PackChange {
     /// The files of an addition that could not be read, by name.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unread: Vec<String>,
+    /// The files of a removed font that stayed because they were changed since, by name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kept: Vec<String>,
 }
 
 /// The catalog's pack with this ID, of the kind an action works on.

@@ -531,17 +531,22 @@ pub fn run_json_streaming_in(
                 changed: added.changed,
                 refused: added.refused,
                 unread: added.unread,
+                ..PackChange::default()
             })
         }
         ActionId::FontsRemove => {
             let parsed: FontsRemoveArgs = serde_json::from_value(args).map_err(|e| invalid_arguments(id, &e))?;
-            let removed = packs()?.remove_font(&parsed.name)?;
+            let (names, kept) = packs()?
+                .remove_font(&parsed.name)?
+                .map_or_else(Default::default, |font| (font.names, font.kept));
             serde_json::json!(PackChange {
-                changed: removed.is_some(),
-                names: removed.map_or_else(
-                    || vec![parsed.name],
-                    |font| font.names.iter().map(ToString::to_string).collect()
-                ),
+                changed: !names.is_empty(),
+                names: if names.is_empty() {
+                    vec![parsed.name]
+                } else {
+                    names.iter().map(ToString::to_string).collect()
+                },
+                kept,
                 ..PackChange::default()
             })
         }

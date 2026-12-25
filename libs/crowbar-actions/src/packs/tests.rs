@@ -6,7 +6,7 @@ use super::{
     *,
 };
 use crate::{ErrorKind, apps::IconFolders, test_scripts::write_script};
-use crowbar_theme::{fontconfig, icons::PackName, typography::FontName};
+use crowbar_theme::{fontconfig, icons::PackName, test_fonts, typography::FontName};
 use proptest::prelude::*;
 use sha2::{Digest, Sha256};
 use std::{
@@ -577,6 +577,27 @@ fn a_persons_own_files_are_copied_once_and_go_to_the_trash() {
 }
 
 #[test]
+fn an_added_file_that_was_changed_since_stays_and_is_named() {
+    let account = Account::new();
+    let scan = script(account.dir.path(), "fc-scan", SCAN);
+    let folder = format!("{FONTS}/crowbaros-added");
+    for file in ["a.ttf", "b.ttf"] {
+        account.write(file, font(&format!("Mine-{file}")));
+        let file = account.dir.path().join(file);
+        account.packs.add_fonts_with(&scan, &[file]).unwrap();
+    }
+    account.write(&format!("{folder}/b.ttf"), font("Mine-changed"));
+    let remove = || account.packs.remove_font("Mine").unwrap();
+    let removed = remove().unwrap();
+    assert_eq!((removed.names, removed.kept), (names(&["Mine"]), vec!["b.ttf".into()]));
+    let again = remove().unwrap();
+    assert_eq!((again.names, again.kept), (Vec::new(), vec!["b.ttf".into()]));
+    assert_eq!(account.inside(&folder), ["b.ttf", store::RECEIPT]);
+    fs::remove_file(account.dir.path().join(&folder).join("b.ttf")).unwrap();
+    assert_eq!(remove(), None);
+}
+
+#[test]
 fn an_addition_that_stops_partway_takes_back_what_it_had_placed() {
     let account = Account::new();
     let scan = script(account.dir.path(), "fc-scan", SCAN);
@@ -934,9 +955,6 @@ fn what_a_cut_short_install_left_goes_with_the_next_one_and_an_unmarked_folder_s
     );
 }
 
-const REAL_FONT: &[u8] = include_bytes!("../../../crowbar-ui/fonts/Manrope-Regular.ttf");
-const EVEN_FONT: &[u8] = include_bytes!("../../../crowbar-ui/fonts/IBMPlexMono-Regular.ttf");
-
 impl Account {
     fn fontconfig(&self) -> Option<[String; 2]> {
         let [fonts, cache] = [FONTS, "cache"].map(|folder| self.dir.path().join(folder).display().to_string());
@@ -968,8 +986,8 @@ fn fontconfig_names_a_font_the_moment_it_is_added_or_installed_and_no_longer_onc
         let font = lists.into_iter().flatten().find(|font| font.name.as_str() == name)?;
         Some(font.source)
     };
-    account.write("In/Even.ttf", EVEN_FONT);
-    account.write("In/Plain.ttf", REAL_FONT);
+    account.write("In/Even.ttf", test_fonts::font(&["Even"], true));
+    account.write("In/Plain.ttf", test_fonts::font(&["Plain"], false));
     account
         .packs
         .add_fonts_with(&scan, &[account.dir.path().join("In/Even.ttf")])
@@ -982,24 +1000,24 @@ fn fontconfig_names_a_font_the_moment_it_is_added_or_installed_and_no_longer_onc
             .unwrap();
         fontconfig::read_faces(&String::from_utf8(output.stdout).unwrap()).len()
     };
-    assert_eq!((faces("IBM Plex Mono"), faces("Manrope")), (1, 0));
+    assert_eq!((faces("Even"), faces("Plain")), (1, 0));
     for round in 0..4 {
         account.packs.add_fonts_with(&scan, &plain).unwrap();
-        assert_eq!(faces("Manrope"), 1, "round {round}");
-        assert!(account.packs.remove_font("Manrope").unwrap().is_some());
-        assert_eq!(faces("Manrope"), 0, "round {round}");
+        assert_eq!(faces("Plain"), 1, "round {round}");
+        assert!(account.packs.remove_font("Plain").unwrap().is_some());
+        assert_eq!(faces("Plain"), 0, "round {round}");
     }
-    assert!(account.packs.remove_font("IBM Plex Mono").unwrap().is_some());
+    assert!(account.packs.remove_font("Even").unwrap().is_some());
     for round in 0..6 {
         let name = NAMES[round % 2];
-        account.write(&format!("In/{name}.ttf"), called(name));
+        account.write(&format!("In/{name}.ttf"), test_fonts::font(&[name], false));
         let file = [account.dir.path().join(format!("In/{name}.ttf"))];
         account.packs.add_fonts_with(&scan, &file).unwrap();
         let listed = NAMES.map(faces);
         assert_eq!(listed, NAMES.map(|known| usize::from(known == name)), "round {round}");
         assert!(account.packs.remove_font(name).unwrap().is_some());
     }
-    account.write("release/A.ttf", REAL_FONT);
+    account.write("release/A.ttf", test_fonts::font(&["Plain"], false));
     account.write("release/OFL.txt", "terms");
     let bytes = account.packed("release", "--xz");
     let take = Take::Files(Archive::TarXz, &["A.ttf", "OFL.txt"]);
@@ -1007,54 +1025,14 @@ fn fontconfig_names_a_font_the_moment_it_is_added_or_installed_and_no_longer_onc
     let curl = account.curl(&bytes, OK);
     for round in 0..3 {
         account.install(&curl, pack).unwrap();
-        assert_eq!(faces("Manrope"), 1, "round {round}");
+        assert_eq!(faces("Plain"), 1, "round {round}");
         assert!(account.packs.remove(pack).unwrap());
-        assert_eq!(faces("Manrope"), 0, "round {round}");
+        assert_eq!(faces("Plain"), 0, "round {round}");
     }
     assert_eq!(source("DejaVu Sans"), None);
 }
 
 const NAMES: [&str; 3] = ["Mankind", "Mantled", "Maroons"];
-
-fn wide(text: &str) -> Vec<u8> {
-    text.encode_utf16().flat_map(u16::to_be_bytes).collect()
-}
-
-fn called(name: &str) -> Vec<u8> {
-    let (from, to) = (wide("Manrope"), wide(name));
-    assert_eq!(from.len(), to.len());
-    let mut font = REAL_FONT.to_vec();
-    while let Some(at) = font.windows(from.len()).position(|part| part == from) {
-        font[at..at + to.len()].copy_from_slice(&to);
-    }
-    font
-}
-
-fn also_called_manrope(name: &str) -> Vec<u8> {
-    const RECORD: usize = 12;
-    const VERSION: usize = 5;
-    const SPARE: usize = 25;
-    let mut font = called(name);
-    let number = |font: &[u8], at: usize| usize::from(u16::from_be_bytes([font[at], font[at + 1]]));
-    let entry = font.windows(4).position(|tag| tag == b"name").unwrap();
-    let table = u32::from_be_bytes(font[entry + 8..entry + 12].try_into().unwrap()) as usize;
-    let of = |kind: usize| {
-        (0..number(&font, table + 2))
-            .map(|at| table + 6 + RECORD * at)
-            .find(|record| number(&font, record + 6) == kind)
-            .unwrap()
-    };
-    let (version, spare) = (of(VERSION), of(SPARE));
-    let second = wide("Manrope");
-    let place = number(&font, version + 10);
-    let text = table + number(&font, table + 4) + place;
-    assert!(number(&font, version + 8) >= second.len());
-    font[text..text + second.len()].copy_from_slice(&second);
-    for (field, value) in [(4, 0x407), (6, 1), (8, second.len()), (10, place)] {
-        font[spare + field..spare + field + 2].copy_from_slice(&(value as u16).to_be_bytes());
-    }
-    font
-}
 
 #[derive(Clone, Copy, Debug)]
 enum Change {
@@ -1079,7 +1057,7 @@ proptest! {
         let account = Account::new();
         let Some([list, scan]) = account.fontconfig() else { return Ok(()) };
         let files = NAMES.map(|name| {
-            account.write(&format!("in/{name}.ttf"), called(name));
+            account.write(&format!("in/{name}.ttf"), test_fonts::font(&[name], false));
             account.dir.path().join(format!("in/{name}.ttf"))
         });
         let pack = pack("sample", Kind::MonospaceFont, b"", Take::File("Even.ttf"));
@@ -1095,13 +1073,13 @@ proptest! {
                     there.remove(NAMES[at]);
                 }
                 Change::Install => {
-                    let even = [Piece::new("Even.ttf", EVEN_FONT.to_vec())];
+                    let even = [Piece::new("Even.ttf", test_fonts::font(&["Even"], true))];
                     account.packs.store().unwrap().publish(pack.id, &even, &account.packs.folder(pack)).unwrap();
-                    there.insert("IBM Plex Mono");
+                    there.insert("Even");
                 }
                 Change::Uninstall => {
                     account.packs.remove(pack).unwrap();
-                    there.remove("IBM Plex Mono");
+                    there.remove("Even");
                 }
             }
             let faces = account.packs.faces_listed(&list, fontconfig::list_args()).unwrap();
@@ -1113,7 +1091,8 @@ proptest! {
 
 #[test]
 fn a_font_that_also_goes_by_the_name_of_a_bundled_one_is_not_handed_over() {
-    for (font, handed) in [(called("Mankind"), true), (also_called_manrope("Mankind"), false)] {
+    for (names_of, handed) in [(&["Mankind"][..], true), (&["Mankind", "Manrope"], false)] {
+        let font = test_fonts::font(names_of, false);
         let account = Account::new();
         let Some([list, scan]) = account.fontconfig() else {
             break;

@@ -72,8 +72,10 @@ pub struct AddedFonts {
 /// What removing a font took away.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RemovedFont {
-    /// Every family its files held.
+    /// Every family its files held. None when every file stayed.
     pub names: Vec<FontName>,
+    /// The files that were changed since they were added, by name. They stayed.
+    pub kept: Vec<String>,
     /// Whether the files are in the Trash, as the person's own are.
     pub trashed: bool,
 }
@@ -363,6 +365,7 @@ impl Packs {
         };
         Ok(self.remove(pack)?.then(|| RemovedFont {
             names: FontName::new(pack.family).into_iter().collect(),
+            kept: Vec::new(),
             trashed: false,
         }))
     }
@@ -379,10 +382,16 @@ impl Packs {
         };
         let times = FolderTimes::before(&folder);
         let trash = crowbar_fs::trash::home_trash(&self.home);
-        let mut names = Vec::new();
+        let (mut names, mut changed) = (Vec::new(), Vec::new());
         let mut failed = false;
         receipt.files.retain(|file| {
-            if failed || !file.fonts.contains(&family) || !file.agrees(&folder) {
+            if failed || !file.fonts.contains(&family) {
+                return true;
+            }
+            if !file.agrees(&folder) {
+                if folder.join(&file.path).symlink_metadata().is_ok() {
+                    changed.push(file.path.clone());
+                }
                 return true;
             }
             failed = crowbar_fs::trash::move_to_trash_in(&folder.join(&file.path), &trash).is_err();
@@ -398,7 +407,11 @@ impl Packs {
         }
         names.sort_unstable();
         names.dedup();
-        Ok((!names.is_empty()).then_some(RemovedFont { names, trashed: true }))
+        Ok((!names.is_empty() || !changed.is_empty()).then_some(RemovedFont {
+            names,
+            kept: changed,
+            trashed: true,
+        }))
     }
 }
 

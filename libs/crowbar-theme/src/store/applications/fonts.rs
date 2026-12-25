@@ -26,7 +26,7 @@ fn own_rules(xdg: &Path, ours: &Path) -> Vec<Generic> {
             let mut paths = Vec::new();
             for include in fontconfig::includes(text)? {
                 let near = if include.in_config {
-                    xdg.join(&include.name)
+                    xdg.join(include.name.trim_start_matches('/'))
                 } else {
                     personal::resolve(&include.name, file, xdg)?
                 };

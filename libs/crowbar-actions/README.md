@@ -2222,7 +2222,8 @@ Files that hold no font are left out and named under `refused`, and files that
 cannot be read under `unread`. `fonts remove` takes away a font of an install
 and moves added files to the Trash. A name stands for what the list shows under
 it: an added font first, and else an install. The reply names every font that
-was in the files. It never touches the system's fonts.
+was in the files. An added file that was changed since stays and is named under
+`kept`. It never touches the system's fonts.
 
 Each folder CrowbarOS makes, for a font, for added files or for an icon pack,
 holds `crowbaros-receipt.json`, which gives the size and SHA-256 digest of every

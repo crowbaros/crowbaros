@@ -300,34 +300,44 @@ fn adding_fonts_names_the_files_it_left_out_and_removing_one_names_all_it_took()
         std::fs::write(&path, bytes).unwrap();
         path.display().to_string()
     };
-    let font = file(
-        "small.ttf",
-        include_bytes!("../../../../../crowbar-ui/fonts/Manrope-Regular.ttf"),
-    );
+    let font = file("small.ttf", &crowbar_theme::test_fonts::font(&["Small"], false));
     let (notes, words) = (file("notes.ttf", b"words"), file("words.otf", b"words"));
     let without_fontconfig = home.run(&["fonts", "add", &font, "--json"], None);
     if without_fontconfig.status.code() == Some(i32::from(ErrorKind::Unavailable.exit_code())) {
         return;
     }
-    run(&home, &["fonts", "remove", "Manrope"]);
+    run(&home, &["fonts", "remove", "Small"]);
     let gone = home.root.join("gone.ttf").display().to_string();
     let said = run(&home, &["fonts", "add", &font, &notes, &gone]);
     assert_eq!(
         said.trim(),
-        "Installed Manrope. Choose it with crowbar appearance set. Left out notes.ttf, which is not a font. Could not read gone.ttf."
+        "Installed Small. Choose it with crowbar appearance set. Left out notes.ttf, which is not a font. Could not read gone.ttf."
     );
+    let placed = home.root.join(".local/share/fonts/crowbaros-added/small.ttf");
+    let (made, mut edited) = (std::fs::read(&placed).unwrap(), std::fs::read(&placed).unwrap());
+    edited.push(0);
+    std::fs::write(&placed, edited).unwrap();
+    assert_eq!(
+        run(&home, &["fonts", "remove", "Small"]).trim(),
+        "Small is still installed. small.ttf was changed since it was added, so it stays."
+    );
+    assert_eq!(
+        result(&home, &["fonts", "remove", "Small"]),
+        json!({"names": ["Small"], "changed": false, "kept": ["small.ttf"]})
+    );
+    std::fs::write(&placed, made).unwrap();
     let again = result(&home, &["fonts", "add", &font, &notes, &words, &gone]);
     assert_eq!(
         again,
-        json!({"names": ["Manrope"], "changed": false, "refused": ["notes.ttf", "words.otf"], "unread": ["gone.ttf"]})
+        json!({"names": ["Small"], "changed": false, "refused": ["notes.ttf", "words.otf"], "unread": ["gone.ttf"]})
     );
     refused(&home, &["fonts", "add", &notes], ErrorKind::InvalidInput);
     assert_eq!(
-        result(&home, &["fonts", "remove", "Manrope"]),
-        json!({"names": ["Manrope"], "changed": true})
+        result(&home, &["fonts", "remove", "Small"]),
+        json!({"names": ["Small"], "changed": true})
     );
     assert_eq!(
-        result(&home, &["fonts", "remove", "Manrope"]),
-        json!({"names": ["Manrope"], "changed": false})
+        result(&home, &["fonts", "remove", "Small"]),
+        json!({"names": ["Small"], "changed": false})
     );
 }

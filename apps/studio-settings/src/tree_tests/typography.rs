@@ -235,6 +235,7 @@ impl Library for Shop {
         self.added.lock().unwrap().retain(|added| *added != name);
         Ok(Some(RemovedFont {
             names: vec![name],
+            kept: Vec::new(),
             trashed: true,
         }))
     }

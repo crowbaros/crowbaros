@@ -1518,6 +1518,7 @@ dependencies = [
  "crowbar-actions",
  "crowbar-ipc",
  "crowbar-protocol",
+ "crowbar-theme",
  "crowbar-vendor-apps",
  "flate2",
  "fulcrum-wire",

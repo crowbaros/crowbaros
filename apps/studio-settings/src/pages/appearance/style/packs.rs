@@ -547,8 +547,19 @@ pub(super) fn remove_font(this: &mut Settings, name: FontName, cx: &mut Context<
                 return Ok(format!("{} was gone already.", font_title(name.as_str())));
             };
             let names: Vec<_> = removed.names.iter().map(|name| font_title(name.as_str())).collect();
-            let verb = if names.len() == 1 { "is" } else { "are" };
-            Ok(format!("{} {verb} in the Trash.", names.join(", ")))
+            let done = match names.len() {
+                0 => format!("{} is still installed.", font_title(name.as_str())),
+                1 => format!("{} is in the Trash.", names[0]),
+                _ => format!("{} are in the Trash.", names.join(", ")),
+            };
+            Ok(match removed.kept.as_slice() {
+                [] => done,
+                [file] => format!("{done} {file} was changed since it was added, so it stays."),
+                files => format!(
+                    "{done} {} files were changed since they were added, so they stay.",
+                    files.len()
+                ),
+            })
         },
         cx,
     );

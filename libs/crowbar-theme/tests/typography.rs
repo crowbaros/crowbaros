@@ -6,6 +6,7 @@ use crowbar_theme::{
     fontconfig::{family_args, read_faces},
     gtk_font, render_foot_ini,
     store::{AppSupport, Application, FileStatus},
+    test_fonts,
     typography::{FontEdits, FontName, Typography},
 };
 use proptest::prelude::*;
@@ -337,13 +338,17 @@ impl Fontconfig {
         account.write(
             "fonts.conf",
             &format!(
-                "<fontconfig><dir>{}/../crowbar-ui/fonts</dir><cachedir>{}/cache</cachedir>\n\
+                "<fontconfig><dir>{0}/fonts</dir><cachedir>{0}/cache</cachedir>\n\
                  <include ignore_missing=\"yes\" prefix=\"xdg\">fontconfig/conf.d</include>\n\
                  <include ignore_missing=\"yes\" prefix=\"xdg\">fontconfig/fonts.conf</include></fontconfig>",
-                env!("CARGO_MANIFEST_DIR"),
                 account.0.path().display()
             ),
         );
+        for (name, even) in [("Manrope", false), ("IBM Plex Mono", true)] {
+            let file = account.0.path().join(format!("fonts/{name}.ttf"));
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, test_fonts::font(&[name], even)).unwrap();
+        }
         let program = Some("/usr/bin/fc-match").filter(|program| Path::new(program).exists());
         Self { account, program }
     }
@@ -401,6 +406,7 @@ fn a_fontconfig_rule_of_the_persons_wins_wherever_an_include_leads_to_it() {
         "<include>HOME/dots/mine.conf</include>",
         "<include>~/dots/mine.conf</include>",
         "<include prefix=\"xdg\">../dots/mine.conf</include>",
+        "<include prefix=\"xdg\">/../dots/mine.conf</include>",
         "<include ignore_missing=\"yes\"\n>~/dots/rules</include>",
         "<include>~/dots/first.conf</include>",
         "<include>~/dots/linked.conf</include>",
