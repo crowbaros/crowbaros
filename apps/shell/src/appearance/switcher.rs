@@ -5,6 +5,7 @@ mod input;
 mod interaction_tests;
 mod menu;
 mod pictures;
+mod segments;
 #[cfg(test)]
 mod tests;
 mod view;
@@ -19,7 +20,6 @@ use crate::{
     model::{ActivePopover, Model, Popover, clear_active_popover_if, close_active_popover},
     ui::layer,
 };
-use crowbar_protocol::launcher::ThemeHint;
 use crowbar_theme::{Appearance, typography::TextSize};
 use crowbar_ui::{FocusPool, TextInput, TextInputEvent};
 use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
@@ -70,7 +70,8 @@ impl Popover for ThemeSwitcher {
 
 fn compact(w: &Window, text: TextSize) -> bool {
     let size = w.viewport_size();
-    (size.width > px(0.) && size.width < px(600.)) || (size.height > px(0.) && size.height < px(text.grow(368.)))
+    (size.width > px(0.) && size.width < px(600.))
+        || (size.height > px(0.) && size.height < px(view::strip_needs(text)))
 }
 
 impl ThemeSwitcher {
@@ -114,12 +115,12 @@ impl ThemeSwitcher {
         compact(w, self.browser.model.read(cx).palette().text_size())
     }
 
-    fn favorite_target(&self, w: &Window, cx: &App) -> Option<&ThemeHint> {
+    fn favorite_target(&self, w: &Window, cx: &App) -> Option<(usize, bool)> {
         let index = self.browser.index()?;
         if self.compact(w, cx) && self.browser.wallpapers && self.can_follow() && self.browser.active != Some(index) {
             return None;
         }
-        self.browser.hint(index)
+        Some((index, self.browser.favorite(index)?))
     }
 
     fn customize_target(&self, cx: &App) -> Option<usize> {
@@ -229,11 +230,14 @@ impl ThemeView for ThemeSwitcher {
     }
 
     fn guide_loaded(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.browser.cursor.is_none() {
-            self.browser.reselect();
-            if self.browser.query.is_empty() && self.browser.cursor.is_some() {
-                self.focus_cursor(w, cx);
-            }
+        if self.browser.cursor_listed() {
+            return;
+        }
+        let focused = self.cursor_focused(w);
+        let waiting = self.browser.cursor.is_none() && self.browser.query.is_empty();
+        self.browser.narrow();
+        if focused || waiting && self.browser.cursor.is_some() {
+            self.focus_cursor(w, cx);
         }
     }
 

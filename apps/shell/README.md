@@ -2702,7 +2702,8 @@ inside both. For example, press Ctrl+2 and then Ctrl+T for your dark
 favorites. The first tab says **Favorites** or **Recent** while one is on.
 The switcher keeps the filter until you close it, even if the desktop
 changes meanwhile, and opens on **All** again. When only the filter hides
-what you typed, **Search all themes** drops the filter and keeps the words.
+what you typed, press Enter for **Search all themes**, which drops the
+filter and keeps the words.
 
 With large text on a narrow desktop the tone moves into **•••**, and the
 first tab names the whole filter, such as **Dark favorites**. It also moves on
@@ -2726,7 +2727,7 @@ could not preview, even when you return to **Themes**.
 | --- | --- |
 | Left or Right, Home or End | Try a choice in the current row |
 | Down or Up | Switch between **Themes** and **Wallpapers** |
-| Type or Ctrl+F | Search by name or catalog ID. Enter tries the result |
+| Type or Ctrl+F | Search by name or catalog ID. Enter tries the result, or widens a search that found nothing |
 | Ctrl+1, Ctrl+2, Ctrl+3 | Show all themes, favorites or recent choices in the chosen tone |
 | Ctrl+T | Change the tone from All to Dark to Light |
 | Ctrl+D | Add or remove a favorite |
@@ -2736,13 +2737,14 @@ could not preview, even when you return to **Themes**.
 | Escape or a click outside | Drop the preview and return to your work |
 
 The outer ring marks keyboard focus. Tab and Shift+Tab move it without
-trying a choice. Left and Right on **All**, **Dark** or **Light** change
-the tone, and Enter goes on to the themes. Immediately after opening,
+trying a choice. They stop once at **All**, **Dark** or **Light**, on the
+chosen one. Left and Right change the tone there, and Enter goes on to the
+themes. Immediately after opening,
 Shift+Tab goes to **Create theme…**. While typing, Left and Right edit the search. Press Down to
 return to the themes. **Wallpapers** shows the design name in place of
 the search field. Press Ctrl+F to return to the same search. An empty
-result keeps the preview in place. Choose **Show all themes** to clear
-both the query and the filter. **Clear search** in the field clears only
+result keeps the preview in place. Press Enter or choose **Show all
+themes** to clear both the query and the filter. **Clear search** in the field clears only
 the words. **Create theme…** opens Theme Studio. For example, try **Ember**, then
 press Down and Right to browse its five studies. Each card shows its own
 colors in the saved desktop style and density.

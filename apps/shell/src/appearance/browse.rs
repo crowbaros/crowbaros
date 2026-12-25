@@ -172,6 +172,12 @@ impl Browser {
         self.hints.get(index)?.as_ref()
     }
 
+    pub(crate) fn favorite(&self, index: usize) -> Option<bool> {
+        self.hint(index)
+            .filter(|_| self.loading.is_none())
+            .and_then(|hint| hint.favorite)
+    }
+
     pub(crate) fn mark(&mut self, id: &str, favorite: bool) {
         if let Some(item) = self.hints.iter_mut().flatten().find(|item| item.id == id) {
             item.favorite = Some(favorite);
@@ -233,7 +239,11 @@ impl Browser {
     }
 
     pub(crate) fn loading_marks(&self) -> bool {
-        self.filter != Filter::All && self.loading.is_some() && self.hints.is_empty()
+        self.filter != Filter::All && self.loading.is_some() && self.hints.iter().all(Option::is_none)
+    }
+
+    pub(crate) fn cursor_listed(&self) -> bool {
+        self.index().is_some_and(|index| self.results().contains(&index))
     }
 
     pub(crate) fn narrow(&mut self) {

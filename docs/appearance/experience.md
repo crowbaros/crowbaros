@@ -23,7 +23,8 @@ themes. The filters combine. **Customize** opens the theme in
 - A trial with the person's own picture pinned shows that picture.
 - Some apps may need reopening after **Keep**. If nothing matches a
   search, **Show all themes** clears it without ending the trial. When only
-  the filter hides a match, **Search all themes** keeps the words.
+  the filter hides a match, **Search all themes** keeps the words. Enter in
+  the search field does the same.
 
 Use **Super+Shift+T** for themes, **Super+Shift+B** for wallpapers and
 **Super+Shift+A** for Appearance. These shortcuts are unavailable on the

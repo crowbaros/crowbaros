@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use super::{
-    super::{Filter, SwitcherControl, ThemeSwitcher, browse::TONES},
+    super::{Filter, SwitcherControl, ThemeSwitcher, ThemeView, browse::TONES},
     Reply, Switcher,
 };
 use crowbar_actions::appearance::catalog_fingerprint;
@@ -160,9 +160,8 @@ fn arrows_walk_the_tones_and_enter_goes_to_the_themes(cx: &mut TestAppContext) {
     let mut ui = Switcher::open(false, cx);
     resize(&mut ui, 1024., 768.);
     ui.keys("ctrl-f shift-tab");
-    assert_eq!(focused(&mut ui).name, "Light");
-    ui.keys("shift-tab shift-tab");
     assert_eq!(focused(&mut ui).name, "All");
+    assert!(says(&mut ui, "← → Change tone   Enter Themes   Ctrl+T From anywhere"));
     for (key, expected, count) in [
         ("right", "Dark", 2),
         ("right", "Light", 1),
@@ -177,7 +176,15 @@ fn arrows_walk_the_tones_and_enter_goes_to_the_themes(cx: &mut TestAppContext) {
         assert_eq!(cards(&mut ui).len(), count);
     }
     assert!(ui.trials().is_empty());
-    ui.keys("shift-tab enter");
+    ui.keys("tab");
+    assert_eq!(focused(&mut ui).role, Role::TextInput);
+    ui.keys("shift-tab");
+    assert_eq!(focused(&mut ui).name, "Light");
+    ui.keys("shift-tab");
+    assert_eq!(focused(&mut ui).name, "Themes");
+    ui.keys("tab");
+    assert_eq!(focused(&mut ui).name, "Light");
+    ui.keys("left enter");
     assert_eq!(tone(&mut ui), "Dark");
     assert!(focused(&mut ui).name.contains("nullkeel-dark"));
     ui.keys("right");
@@ -255,7 +262,15 @@ fn a_search_that_only_the_filter_hides_widens_in_one_step_and_keeps_its_words(cx
                 "No matching light favorites"
             }
         ));
-        ui.click_button("Search all themes");
+        if width > 600. {
+            assert!(says(&mut ui, "Enter Search all themes"));
+        }
+        assert!(
+            assert_window_tree(&mut ui.window)
+                .find(Role::Button, "Search all themes")
+                .is_some()
+        );
+        ui.keys("enter");
         assert_eq!(cards(&mut ui).len(), 1);
         assert!(focused(&mut ui).name.contains("nord"));
         ui.keys("z z");
@@ -264,7 +279,7 @@ fn a_search_that_only_the_filter_hides_widens_in_one_step_and_keeps_its_words(cx
                 .find(Role::Button, "Search all themes")
                 .is_none()
         );
-        ui.click_button("Show all themes");
+        ui.keys("enter");
         assert!(!cards(&mut ui).is_empty());
         ui.window.update(|w, cx| {
             let view = w.root::<ThemeSwitcher>().unwrap().unwrap();
@@ -347,6 +362,9 @@ fn favorites_still_loading_are_not_reported_as_missing(cx: &mut TestAppContext) 
             .update(cx, |this, w, cx| {
                 this.activate(SwitcherControl::Filter(Filter::Favorites), w, cx);
                 this.activate(SwitcherControl::Tone(Some(Appearance::Dark)), w, cx);
+                assert_eq!(this.empty_message(false), "Loading dark favorites…");
+                this.browser.refresh(cx);
+                this.browser.load_guide(w, cx);
                 assert_eq!(this.empty_message(false), "Loading dark favorites…");
             })
             .unwrap();
@@ -467,5 +485,233 @@ fn a_slow_save_keeps_showing_the_theme_it_saves(cx: &mut TestAppContext) {
         ui.window.run_until_parked();
         assert_eq!(ui.trials()[1]["action"], "apply");
         assert!(ui.model.read_with(cx, |m, _| m.active_popover.is_none()));
+    }
+}
+
+fn guide(ui: &mut Switcher, favorites: &[&str]) {
+    ui.window.update(|w, cx| {
+        let view = w.root::<ThemeSwitcher>().unwrap().unwrap();
+        view.update(cx, |this, cx| {
+            let choices = this
+                .browser
+                .themes
+                .iter()
+                .enumerate()
+                .map(|(i, theme)| ThemeHint {
+                    id: theme.id.clone(),
+                    design: catalog_fingerprint(theme).unwrap(),
+                    favorite: Some(favorites.contains(&theme.id.as_str())),
+                    recent_rank: Some(i),
+                    background: theme.backgrounds.first().cloned(),
+                })
+                .collect();
+            assert!(this.browser.install(ThemeGuide {
+                revision: this.browser.revision,
+                choices,
+            }));
+            ThemeView::guide_loaded(this, w, cx);
+            cx.notify();
+        });
+    });
+    ui.window.run_until_parked();
+}
+
+#[gpui::test]
+fn a_fresh_guide_that_drops_the_chosen_theme_moves_the_keyboard_to_one_on_screen(cx: &mut TestAppContext) {
+    for (keys, left, lands) in [
+        ("ctrl-2", &["nord"][..], "nord"),
+        ("ctrl-2", &[], "Search themes"),
+        ("ctrl-2 down", &["nord"], "nord"),
+        ("ctrl-2 ctrl-f", &["nord"], "Search themes"),
+    ] {
+        let mut ui = Switcher::open(false, cx);
+        resize(&mut ui, 1024., 768.);
+        guide(&mut ui, &["nullkeel-dark", "nord"]);
+        ui.keys(keys);
+        guide(&mut ui, left);
+        assert_eq!(cards(&mut ui).len(), left.len(), "{keys}");
+        assert!(focused(&mut ui).name.contains(lands), "{keys}");
+        if lands == "nord" {
+            assert!(says(&mut ui, "Press Enter to preview Nord"), "{keys}");
+        }
+        ui.keys("escape");
+        assert!(ui.model.read_with(cx, |m, _| m.active_popover.is_none()), "{keys}");
+        assert!(ui.trials().is_empty(), "{keys}");
+    }
+}
+
+#[gpui::test]
+fn a_favorite_cannot_be_changed_while_an_older_answer_may_still_replace_it(cx: &mut TestAppContext) {
+    let mut ui = Switcher::open(false, cx);
+    resize(&mut ui, 1024., 768.);
+    ui.window.update(|w, cx| {
+        let view = w.root::<ThemeSwitcher>().unwrap().unwrap();
+        view.update(cx, |this, cx| {
+            this.browser.load_guide(w, cx);
+            assert!(this.browser.loading.is_some());
+            this.activate(SwitcherControl::Favorite, w, cx);
+            assert!(!this.browser.busy);
+        });
+    });
+    ui.window.run_until_parked();
+    assert!(ui.calls("favorite_theme").is_empty());
+    ui.keys("ctrl-d");
+    assert_eq!(ui.calls("favorite_theme").len(), 1);
+}
+
+#[gpui::test]
+fn a_small_desktop_names_the_filter_before_a_pinned_picture(cx: &mut TestAppContext) {
+    let mut ui = Switcher::open(true, cx);
+    resize(&mut ui, 320., 200.);
+    assert!(says(&mut ui, "Picture pinned"));
+    ui.keys("ctrl-t n");
+    assert!(says(&mut ui, "Dark · 1/2"));
+    let tree = capture_window_tree(&mut ui.window).unwrap();
+    let status = tree.nodes.iter().find(|(_, node)| node.label() == Some("Dark · 1/2"));
+    assert_eq!(status.unwrap().1.description(), Some("Picture pinned"));
+}
+
+fn real_fonts() -> TestAppContext {
+    let platform = gpui_platform::current_platform(true);
+    let cx = TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, platform.text_system());
+    cx.update(crowbar_ui::load_fonts);
+    cx
+}
+
+fn panel(ui: &mut Switcher) -> (f64, f64) {
+    let report = assert_window_tree(&mut ui.window);
+    let bounds = report.find(Role::Dialog, "Quick Theme Switcher").unwrap().bounds;
+    let scale = ui.window.update(|w, _| f64::from(w.scale_factor()));
+    let bounds = bounds.unwrap();
+    (bounds.y0 / scale, bounds.y1 / scale)
+}
+
+#[test]
+fn the_strip_stays_wherever_it_fits_under_the_bar() {
+    use crate::ui::{BAR_HEIGHT, text_sizes};
+    use crowbar_theme::typography::TextSize;
+    let mut cx = real_fonts();
+    for pinned in [false, true] {
+        let mut ui = Switcher::open(pinned, &mut cx);
+        for size in TextSize::STOPS {
+            text_sizes::set(&ui.model, size.px(), &mut ui.window);
+            let least = (300..700)
+                .map(|height| height as f32)
+                .find(|&height| {
+                    ui.window.simulate_resize(gpui::size(px(760.), px(height)));
+                    !ui.window.update(|w, _| super::super::compact(w, size))
+                })
+                .unwrap();
+            ui.window.run_until_parked();
+            let (top, _) = panel(&mut ui);
+            let bar = f64::from(size.grow(BAR_HEIGHT));
+            assert!(top >= bar + 4., "{size:?}: {top} at {least}, under {bar}");
+            if pinned {
+                assert!(top <= bar + 9., "{size:?}: {top} at {least}, under {bar}");
+            }
+        }
+        for (width, height) in [(760., 560.), (853., 533.)] {
+            resize(&mut ui, width, height);
+            assert_eq!(tone(&mut ui), "All");
+        }
+        ui.keys("escape");
+    }
+}
+
+#[test]
+fn a_preview_never_moves_the_strip() {
+    use crate::ui::text_sizes;
+    let mut cx = real_fonts();
+    for pixels in text_sizes::WALK {
+        for (width, height) in [(640., 560.), (760., 560.), (1000., 700.), (1440., 900.)] {
+            let mut ui = Switcher::open(false, &mut cx);
+            text_sizes::set(&ui.model, pixels, &mut ui.window);
+            resize(&mut ui, width, height);
+            let before = panel(&mut ui);
+            let still = |ui: &mut Switcher, step: &str| {
+                assert_eq!(panel(ui), before, "{pixels} {width} {step}");
+            };
+            ui.keys("n o r d");
+            still(&mut ui, "search");
+            ui.keys("enter");
+            still(&mut ui, "loading");
+            ui.observe(1);
+            text_sizes::set(&ui.model, pixels, &mut ui.window);
+            assert!(says(&mut ui, "Cancel returns to Nullkeel Dark"));
+            still(&mut ui, "preview");
+            for keys in ["ctrl-f", "ctrl-l", "ctrl-t", "ctrl-2", "ctrl-f z", "ctrl-l down", "up"] {
+                ui.keys(keys);
+                still(&mut ui, keys);
+            }
+            ui.keys("escape");
+        }
+    }
+}
+
+#[test]
+fn the_heading_fits_every_font_filter_and_text_size() {
+    use crate::ui::text_sizes;
+    use crowbar_theme::typography::{Pairing, Weight};
+    let mut cx = real_fonts();
+    let mut ui = Switcher::open(false, &mut cx);
+    let scale = f64::from(ui.window.update(|w, _| w.scale_factor()));
+    for pairing in Pairing::ALL {
+        ui.window.update(|_, cx| {
+            ui.model.update(cx, |m, _| {
+                let font = &mut m.themes.as_mut().unwrap().active.typography.interface;
+                font.family = pairing.families().0;
+                font.weight = Weight::Bold;
+            });
+        });
+        for pixels in [11, 13, 16, 20] {
+            let p = text_sizes::set(&ui.model, pixels, &mut ui.window);
+            for width in (600..1280).step_by(40).map(|w| w as f32) {
+                resize(&mut ui, width, 800.);
+                for filter in [Filter::All, Filter::Favorites, Filter::Recent] {
+                    ui.window.update(|w, cx| {
+                        let view = w.root::<ThemeSwitcher>().unwrap().unwrap();
+                        view.update(cx, |this, cx| {
+                            this.browser.filter = filter;
+                            this.browser.tone = Some(Appearance::Light);
+                            this.narrow(w, cx);
+                        });
+                    });
+                    ui.window.run_until_parked();
+                    let at = format!("{pairing:?} {pixels} at {width}, {filter:?}");
+                    let report = assert_window_tree(&mut ui.window);
+                    let find = |role, name| report.find(role, name).and_then(|c| c.bounds);
+                    let edge = find(Role::Dialog, "Quick Theme Switcher").unwrap().x1 - 16. * scale;
+                    let more = find(Role::Button, "Theme options").unwrap();
+                    let field = find(Role::TextInput, "Search themes").unwrap();
+                    let tabs = find(Role::Tab, "Wallpapers").unwrap();
+                    let group = find(Role::RadioGroup, "Tone").unwrap_or(field);
+                    assert!(more.x1 <= edge, "{at}: {more:?} past {edge}");
+                    assert!(tabs.x1 + 8. * scale <= group.x0, "{at}: {tabs:?} {group:?}");
+                    let words =
+                        text_sizes::shaped(&mut ui.window, "Search themes", p.interface.font(), p.interface.px(13.));
+                    let room = if filter == Filter::All {
+                        words
+                    } else {
+                        f64::from(p.text_size().grow(60.)) * scale
+                    };
+                    assert!(field.width() >= room, "{at}: {field:?} needs {room}");
+                }
+            }
+        }
+    }
+    ui.keys("escape");
+}
+
+#[gpui::test]
+fn filtering_leaves_the_first_tile_where_it_was(cx: &mut TestAppContext) {
+    let mut ui = Switcher::open(false, cx);
+    for width in [640., 760., 1440.] {
+        resize(&mut ui, width, 700.);
+        let first = |ui: &mut Switcher| super::cards(&assert_window_tree(&mut ui.window))[0].bounds.unwrap().x0;
+        let whole = first(&mut ui);
+        for keys in ["ctrl-t", "ctrl-t", "ctrl-2 ctrl-t", "down", "ctrl-l"] {
+            ui.keys(keys);
+            assert_eq!(first(&mut ui), whole, "{keys} at {width}");
+        }
     }
 }

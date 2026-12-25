@@ -100,6 +100,10 @@ impl ThemeSwitcher {
         )
     }
 
+    fn pin_note(&self) -> Option<&'static str> {
+        self.browser.pin.as_ref().map(|_| "Picture pinned")
+    }
+
     fn small_status(&self, layout: &Layout, ready: bool, contrast: ContrastMode, cx: &App) -> String {
         if let Some((_, warning)) = &self.browser.warning {
             return warning.clone();
@@ -125,18 +129,18 @@ impl ThemeSwitcher {
             return format!("Preview · {}", self.browser.themes[live.choice.index].name);
         }
         let narrow = ready && !layout.holds(235.);
-        if narrow && contrast == ContrastMode::Adjusted {
+        if narrow && contrast == ContrastMode::Adjusted && self.browser.scope_label().is_none() {
             return "Safer colors".into();
         }
-        if let Some(note) = contrast.notice() {
+        let scope = self.browser.scope_label().filter(|_| !layout.wallpapers);
+        if scope.is_none()
+            && let Some(note) = contrast.notice().or(self.pin_note())
+        {
             return note.into();
         }
-        if self.browser.pin.is_some() {
-            return "Picture pinned".into();
-        }
         let count = format!("{}/{}", layout.position + 1, layout.results);
-        let label = match self.browser.scope_label() {
-            Some(scope) if !layout.wallpapers => scope,
+        let label = match scope {
+            Some(scope) => scope,
             _ if ready => "Preview".into(),
             _ if self.browser.active.is_some() && self.browser.active == self.browser.index() => {
                 self.browser.saved_mark().into()
@@ -156,7 +160,7 @@ impl ThemeSwitcher {
         let p = self.browser.model.read(cx).palette();
         let ready = self.keep_target(w, cx).is_some();
         let message = self.small_status(layout, ready, p.contrast, cx);
-        let detail = p.contrast.notice().filter(|&note| note != message);
+        let detail = p.contrast.notice().or(self.pin_note()).filter(|&note| note != message);
         let status = label(message.clone())
             .id("theme-status")
             .role(Role::Status)

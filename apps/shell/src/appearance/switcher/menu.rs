@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: MIT
 
-use super::{Filter, SwitcherControl as Control, ThemeSwitcher, browse::TONES};
+use super::{
+    Filter, SwitcherControl as Control, ThemeSwitcher,
+    browse::TONES,
+    segments::{segment, track},
+};
 use crowbar_theme::Appearance;
 use crowbar_ui::{UiPalette, bind_activate, compact::signal};
 use gpui::{prelude::*, *};
@@ -14,7 +18,7 @@ pub(super) struct Item {
 }
 
 pub(super) fn items(view: &ThemeSwitcher, w: &Window, cx: &App) -> Vec<Item> {
-    let favorite = view.favorite_target(w, cx).and_then(|h| h.favorite);
+    let favorite = view.favorite_target(w, cx).map(|(_, marked)| marked);
     let mut items = vec![
         Item {
             control: Control::Filter(Filter::All),
@@ -36,7 +40,7 @@ pub(super) fn items(view: &ThemeSwitcher, w: &Window, cx: &App) -> Vec<Item> {
         items.extend(TONES.map(|tone| Item {
             control: Control::Tone(tone),
             title: tone.map_or("All tones", Appearance::label),
-            shortcut: "",
+            shortcut: "Ctrl+T",
         }));
     }
     if let Some(marked) = favorite {
@@ -65,6 +69,14 @@ pub(super) fn items(view: &ThemeSwitcher, w: &Window, cx: &App) -> Vec<Item> {
     items
 }
 
+fn keys(shortcut: &'static str, p: UiPalette) -> Div {
+    div()
+        .flex_none()
+        .text_size(p.interface.px(12.))
+        .text_color(rgb(p.muted))
+        .child(shortcut)
+}
+
 pub(super) fn render(
     view: &mut ThemeSwitcher,
     width: f32,
@@ -76,6 +88,7 @@ pub(super) fn render(
     let compact = view.compact(w, cx);
     let grouped = compact && height < f32::from(p.grow(240.));
     let short = height < f32::from(p.grow(164.));
+    let wide = width >= f32::from(p.grow(260.));
     let mut has_focus = view.menu_focus.is_focused(w);
     let menu = div()
         .id("theme-actions")
@@ -124,8 +137,16 @@ pub(super) fn render(
             Control::Tone(_) => 1,
             _ => 2,
         };
-        let apart = std::mem::replace(&mut group, next) != next && !compact;
-        let mut row = div().flex().flex_none().when(apart, |el| el.mt(px(6.)));
+        let before = std::mem::replace(&mut group, next);
+        let apart = before != next && before != 1 && !compact;
+        let choices = matches!(items[0].control, Control::Tone(_)) || grouped && next == 0;
+        let mut row = if choices && !short {
+            track(p)
+        } else {
+            div().flex().items_center()
+        }
+        .flex_1()
+        .min_w_0();
         for item in items {
             let control = item.control.clone();
             let handle = view.controls.handle(control.clone(), cx);
@@ -169,6 +190,7 @@ pub(super) fn render(
                 .hover(move |el| el.bg(rgb(p.surface_elevated)));
             let option = if beside {
                 let title = match (&control, target) {
+                    (Control::Tone(None), _) if !grouped => "All".into(),
                     (Control::Filter(Filter::All), _) => "All".into(),
                     (Control::Customize, Some(name)) => format!("Edit {name}").into(),
                     _ => title,
@@ -177,11 +199,8 @@ pub(super) fn render(
                     .h(p.grow(if short { 23. } else { 28. }))
                     .text_size(p.interface.px(if short { 11.5 } else { 12.5 }))
                     .justify_center()
-                    .when(selected, |el| {
-                        el.bg(rgba((signal(p) << 8) | 0x1c))
-                            .text_color(rgb(signal(p)))
-                            .font_weight(FontWeight::SEMIBOLD)
-                    })
+                    .when(choices, |el| segment(el, selected, p))
+                    .when(focused, |el| el.border_2().border_color(rgb(signal(p))))
                     .child(div().min_w_0().truncate().child(title))
             } else {
                 option
@@ -193,21 +212,24 @@ pub(super) fn render(
                         mark.child(p.icon(crowbar_ui::Icon::Check, signal(p), 14.))
                     }))
                     .child(div().flex_1().min_w_0().truncate().child(title))
-                    .when(width >= f32::from(p.grow(260.)), |el| {
-                        el.child(
-                            div()
-                                .text_size(p.interface.px(12.))
-                                .text_color(rgb(p.muted))
-                                .child(item.shortcut),
-                        )
-                    })
+                    .when(wide, |el| el.child(keys(item.shortcut, p)))
             };
             let weak = cx.weak_entity();
             row = row.child(bind_activate(option, true, move |w, cx| {
                 let _ = weak.update(cx, |this, cx| this.activate(control.clone(), w, cx));
             }));
         }
-        list = list.child(row);
+        let line = div().flex().flex_none().items_center().when(apart, |el| el.mt(px(6.)));
+        list = list.child(if choices && !grouped {
+            line.my(px(6.))
+                .pl(px(32.))
+                .pr(px(10.))
+                .gap(px(8.))
+                .child(row)
+                .when(wide, |line| line.child(keys(items[0].shortcut, p)))
+        } else {
+            line.when(choices && !short, |line| line.mb(px(4.))).child(row)
+        });
     }
     let layer = div()
         .absolute()

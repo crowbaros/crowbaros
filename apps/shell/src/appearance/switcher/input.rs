@@ -42,7 +42,7 @@ impl ThemeSwitcher {
         step.index(current, TONES.len()).and_then(|index| TONES[index])
     }
 
-    fn tone_focused(&self, w: &Window) -> bool {
+    pub(super) fn tone_focused(&self, w: &Window) -> bool {
         TONES.iter().any(|&tone| {
             self.controls
                 .get(&Control::Tone(tone))
@@ -60,6 +60,10 @@ impl ThemeSwitcher {
         self.browser.tone = None;
         self.browser.filter = Filter::All;
         self.clear_search(w, cx);
+    }
+
+    pub(super) fn offers_more(&self) -> bool {
+        self.browser.cursor.is_none() && !self.browser.themes.is_empty() && !self.browser.loading_marks()
     }
 
     fn widen(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -221,11 +225,9 @@ impl ThemeSwitcher {
             Control::Clear => self.clear_search(w, cx),
             Control::ShowAll => self.widen(w, cx),
             Control::Favorite => {
-                if let Some(hint) = self.favorite_target(w, cx)
-                    && let Some(favorite) = hint.favorite
-                {
-                    self.browser
-                        .operate(Operation::Favorite(hint.id.clone(), !favorite), w, cx);
+                if let Some((index, favorite)) = self.favorite_target(w, cx) {
+                    let id = self.browser.themes[index].id.clone();
+                    self.browser.operate(Operation::Favorite(id, !favorite), w, cx);
                 }
             }
             Control::Follow => {
@@ -366,6 +368,8 @@ impl ThemeSwitcher {
                     if let Some(choice) = self.browser.cursor.clone() {
                         self.focus_cursor(w, cx);
                         self.select(choice, w, cx);
+                    } else if self.offers_more() {
+                        self.widen(w, cx);
                     }
                 }
                 _ if !typing && k.key != "space" => {

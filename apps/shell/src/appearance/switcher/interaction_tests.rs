@@ -655,7 +655,7 @@ fn previews_and_keeps_an_edited_theme(edited_since: fn(&mut crowbar_theme::Activ
         .find(Role::RadioButton, "Theme: Nullkeel Dark · nullkeel-dark · Edited")
         .unwrap();
     assert_eq!(card.toggled, Some(gpui::Toggled::True));
-    let hint = "This theme was edited. Press Enter to preview the changes.";
+    let hint = "Edited. Press Enter to preview the changes.";
     assert!(report.find(Role::Status, hint).is_some());
     ui.keys("enter");
     let trials = ui.trials();
@@ -1020,7 +1020,7 @@ fn an_empty_theme_search_offers_recovery_in_place_of_cursor_directions(cx: &mut 
     ui.window.run_until_parked();
     let tree = crowbar_ui::assert_window_tree(&mut ui.window);
     assert!(tree.find(gpui::Role::Status, "No themes match “zzzz”").is_some());
-    assert!(tree.find(gpui::Role::Status, "Ctrl+L  Show all themes").is_some());
+    assert!(tree.find(gpui::Role::Status, "Enter Show all themes").is_some());
     assert!(tree.find(gpui::Role::Tab, "Wallpapers").unwrap().disabled);
     let clear = tree.find(gpui::Role::Button, "Clear search").unwrap().bounds.unwrap();
     assert!(clear.y0 < position.y1 && clear.x1 <= position.x1);
@@ -2300,8 +2300,8 @@ fn the_switcher_leaves_the_desktop_visible_and_only_offers_relevant_actions(cx: 
     let scale = f64::from(ui.window.update(|w, _| w.scale_factor()));
     assert!(panel.y0 > 540. * scale, "{panel:?}");
     assert!(panel.y1 <= 888. * scale, "{panel:?}");
-    let strip = report.find(Role::RadioGroup, "Themes").unwrap().bounds.unwrap();
-    assert!((strip.x0 - panel.x0) < 24. * scale, "{strip:?} {panel:?}");
+    let first = cards(&report)[0].bounds.unwrap();
+    assert!((first.x0 - panel.x0) < 60. * scale, "{first:?} {panel:?}");
     for hidden in ["Keep", "Create theme…", "Favorite", "Next theme", "Next wallpaper"] {
         assert!(report.find(Role::Button, hidden).is_none(), "{hidden}");
     }

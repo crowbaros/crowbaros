@@ -175,7 +175,6 @@ fn an_empty_search_does_not_offer_to_keep_an_unidentified_preview(cx: &mut TestA
     assert!(assert_window_tree(&mut ui.window).find(Role::Button, "Keep").is_none());
     ui.keys("enter");
     assert_eq!(ui.trials().len(), 1);
-    ui.click_button("Show all themes");
     visible(&mut ui, Role::Button, "Keep", 38., 22.);
     ui.keys("escape");
     assert_eq!(ui.trials().len(), 1);
@@ -589,8 +588,8 @@ fn the_switcher_and_its_menu_grow_their_rows_and_keep_controls_apart_at_every_te
         for pixels in text_sizes::WALK {
             let p = text_sizes::set(&ui.model, pixels, &mut ui.window);
             let text = p.text_size();
-            let small = width < 600. || height < text.grow(368.);
             resize(&mut ui, width, height);
+            let small = ui.window.update(|w, _| super::super::compact(w, text));
             let report = assert_window_tree(&mut ui.window);
             text_sizes::assert_apart(&mut ui.window, &report, &roles);
             visible(&mut ui, Role::Dialog, "Quick Theme Switcher", 190., 88.);
