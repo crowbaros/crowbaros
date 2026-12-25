@@ -5,8 +5,10 @@ use super::*;
 mod after_start;
 mod asking;
 mod authors;
+mod branches;
 mod groups;
 mod messages;
+mod orders;
 mod overlaps;
 mod starts;
 
@@ -446,7 +448,7 @@ fn a_child_works_with_its_parents_access_and_its_answer_comes_back_once() {
 }
 
 #[test]
-fn a_child_cannot_give_work_reach_other_threads_or_change_the_project() {
+fn a_child_can_give_work_but_reaches_no_other_thread_and_leaves_the_project_alone() {
     let mut working = Working::new("full-access");
     let other = working.pair.target.clone();
     working.act_as_child();
@@ -469,11 +471,11 @@ fn a_child_cannot_give_work_reach_other_threads_or_change_the_project() {
         .iter()
         .filter_map(|tool| tool["name"].as_str())
         .collect();
+    for name in ["delegate", "delegate_targets", "task_result", "cancel_task"] {
+        assert!(names.contains(&name), "{name}");
+    }
     for (name, arguments) in [
-        ("delegate", json!({"key":"k","assignments":[]})),
-        ("delegate_targets", json!({})),
         ("launch_thread", json!({"plain_talk":true})),
-        ("cancel_task", json!({"task":"task"})),
         ("send_thread", json!({"thread_id":other,"message":"Hello"})),
         ("stop_thread", json!({"thread_id":working.parent})),
         ("update_project", json!({})),
@@ -482,7 +484,7 @@ fn a_child_cannot_give_work_reach_other_threads_or_change_the_project() {
     ] {
         assert!(name == "make_project" || !names.contains(&name), "{name}");
         let call = tool(pair, "child", name, arguments);
-        refused(&pair.response(&call), "A child can’t give work");
+        refused(&pair.response(&call), "A child can’t start independent threads");
     }
     let child = working.child.clone();
     for request in [
@@ -507,13 +509,7 @@ fn a_child_cannot_give_work_reach_other_threads_or_change_the_project() {
         assert_eq!(reply["reply"], "error", "{request} {reply}");
     }
     let by_person = person(pair, &json!({"op":"delegate-targets","thread":child}));
-    assert!(
-        by_person["message"]
-            .as_str()
-            .unwrap()
-            .contains("A child can’t give work"),
-        "{by_person}"
-    );
+    assert_eq!(by_person["reply"], "delegate-targets", "{by_person}");
     for name in ["read_thread", "list_threads"] {
         let call = tool(pair, "child", name, json!({}));
         assert_eq!(pair.response(&call)["ok"], false, "{name}");
@@ -1021,17 +1017,14 @@ fn saved_results_of_interrupted_work_return_to_a_parent_in_any_mode() {
 }
 
 #[test]
-fn a_thread_that_began_as_a_child_is_told_plainly_that_it_cannot_give_work() {
+fn a_thread_that_began_as_a_child_can_give_work_as_a_thread_of_its_own() {
     let mut working = Working::new("full-access");
     let child = working.child.clone();
     working.end(&child, 1);
     assert_eq!(working.promote()["reply"], "ok");
     let targets = person(&mut working.pair, &json!({"op":"delegate-targets","thread":child}));
-    assert_eq!(targets["code"], "refused", "{targets}");
-    assert!(
-        targets["message"].as_str().unwrap().contains("began as a child"),
-        "{targets}"
-    );
+    assert_eq!(targets["targets"][0]["access"], "parent", "{targets}");
+    assert_eq!(targets["capacity"]["level"], 0, "{targets}");
 }
 
 #[test]
@@ -1049,7 +1042,6 @@ fn a_thread_that_began_as_a_child_reaches_no_other_thread_and_leaves_its_project
     assert!(working.prompt(2).is_some());
     working.act_as_child();
     for (name, arguments) in [
-        ("delegate", json!({"key":"k","assignments":[]})),
         ("launch_thread", json!({"plain_talk":true})),
         ("send_thread", json!({"thread_id":other,"message":"Hello"})),
         ("stop_thread", json!({"thread_id":parent})),
@@ -1082,18 +1074,16 @@ fn guidance_lists_only_what_a_child_can_use_and_says_why() {
         "{parent}"
     );
     let attached = guidance(&mut working, &child);
-    assert!(attached.contains("A child can’t give work"), "{attached}");
+    assert!(
+        attached.contains("A child can’t start independent threads"),
+        "{attached}"
+    );
     assert_eq!(working.promote()["reply"], "ok");
     let former = guidance(&mut working, &child);
     assert!(former.contains("This thread began as a child"), "{former}");
     for text in [attached, former] {
-        for tool in [
-            "delegate",
-            "launch_thread",
-            "make_project",
-            "update_project",
-            "message_thread",
-        ] {
+        assert!(text.contains("\"delegate\""), "{text}");
+        for tool in ["launch_thread", "make_project", "update_project", "message_thread"] {
             assert!(!text.contains(&format!("\"{tool}\"")), "{tool}: {text}");
         }
         assert!(!text.contains("Side can’t"), "{text}");

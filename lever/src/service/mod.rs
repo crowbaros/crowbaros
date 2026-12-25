@@ -1291,6 +1291,11 @@ impl Service {
         self.record().interrupt_recorded_thread(thread_id, log)
     }
 
+    fn tell_threads_above(&mut self, broadcasts: &mut Vec<wire::Broadcast>, log: &mut Log) {
+        let above = self.record().rows_above(broadcasts, log);
+        broadcasts.extend(above);
+    }
+
     fn finish_tasks(&mut self, log: &mut Log) -> Vec<wire::Broadcast> {
         Recorder::new(&self.store, &mut self.journal, &mut self.turns).finish_tasks(
             |thread| {

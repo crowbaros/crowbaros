@@ -38,6 +38,11 @@ order of up to five endings, harness answers, readings and turn ends for two
 tasks. In each one a result reaches the parent exactly once, by reading or by
 a report, and never again as a notice.
 
+[The branch checks](../thread_actions/work/orders.rs) do the same for a
+delegate that gave work to two others, with questions from the person in
+between. Each result counts once, and the delegate's own task ends with the
+answer that follows the last one.
+
 ## Run the checks
 
 From the repository root, exercise the [service](sequences.rs) with a

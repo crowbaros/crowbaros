@@ -1,0 +1,61 @@
+use super::TurnTracker;
+use crowbar_protocol::lever::{TaskDelegates, TaskRecovery, TaskSummary};
+use std::collections::{BTreeSet, HashMap};
+
+#[derive(PartialEq, Eq)]
+struct ToldRow {
+    turn: Option<u64>,
+    waiting: bool,
+    delegates: Option<TaskDelegates>,
+    independent: bool,
+    return_pending: bool,
+    recovery: Option<TaskRecovery>,
+}
+
+impl ToldRow {
+    fn of(task: &TaskSummary) -> Self {
+        Self {
+            turn: task.child.as_ref().map(|child| child.turn),
+            waiting: task.waiting,
+            delegates: task.delegates,
+            independent: task.independent,
+            return_pending: task.return_pending,
+            recovery: task.recovery,
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct RowsTold {
+    open: HashMap<String, ToldRow>,
+    to_check: BTreeSet<String>,
+}
+
+impl TurnTracker {
+    pub(in crate::service) fn check_row_of(&mut self, child: &str) {
+        self.rows.to_check.insert(child.to_owned());
+    }
+
+    pub(in crate::service) fn next_row_to_check(&mut self) -> Option<String> {
+        self.rows.to_check.pop_first()
+    }
+
+    pub(in crate::service) fn row_told(&mut self, parent: &str, task: &TaskSummary) {
+        let changed = if task.ended.is_some() {
+            self.rows.open.remove(&task.id);
+            true
+        } else {
+            let row = ToldRow::of(task);
+            let same = self.rows.open.get(&task.id) == Some(&row);
+            self.rows.open.insert(task.id.clone(), row);
+            !same
+        };
+        if changed {
+            self.check_row_of(parent);
+        }
+    }
+
+    pub(in crate::service) fn told_row(&self, task: &TaskSummary) -> bool {
+        self.rows.open.get(&task.id) == Some(&ToldRow::of(task))
+    }
+}

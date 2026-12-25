@@ -14,9 +14,7 @@ mod search;
 mod sides;
 
 pub(super) use branches::waiting_for_delegates;
-pub(crate) use branches::{Admission, BranchLimits};
-#[cfg(test)]
-pub(crate) use branches::{Full, PlacesTaken};
+pub(crate) use branches::{Admission, BranchLimits, Full, PlacesTaken};
 pub(crate) use projects::NoteFilter;
 pub(crate) use retries::NextStart;
 
@@ -509,19 +507,25 @@ impl Store {
             .map_err(|e| format!("could not read the active child task: {e}"))
     }
 
-    pub(crate) fn delegate_thread(&self, thread: &str) -> Result<Option<(TaskParent, String)>, String> {
+    pub(crate) fn delegate_thread(&self, thread: &str) -> Result<Option<DelegateThread>, String> {
         self.conn
             .query_row(
                 &format!("{DELEGATE_THREADS} SELECT * FROM delegates WHERE child_thread=?1"),
                 [thread],
-                |row| Ok((task_parent(row)?, row.get("instance")?)),
+                |row| {
+                    Ok(DelegateThread {
+                        parent: task_parent(row)?,
+                        instance: row.get("instance")?,
+                        can_delegate: row.get("can_delegate")?,
+                    })
+                },
             )
             .optional()
             .map_err(|e| format!("could not read the task's parent: {e}"))
     }
 
     pub(crate) fn task_parent(&self, thread: &str) -> Result<Option<TaskParent>, String> {
-        Ok(self.delegate_thread(thread)?.map(|(parent, _)| parent))
+        Ok(self.delegate_thread(thread)?.map(|delegate| delegate.parent))
     }
 
     #[cfg(test)]

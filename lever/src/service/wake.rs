@@ -550,6 +550,7 @@ impl Service {
         self.finish_thread_waits(&mut effects.replies);
         self.finish_discussions(&mut effects);
         effects.broadcasts.extend(self.take_deferred_broadcasts());
+        self.tell_threads_above(&mut effects.broadcasts, log);
         effects.broadcasts.extend(self.activity_changed());
         effects.replies.extend(self.drain_peer_replies());
         self.close_idle_windows(log);

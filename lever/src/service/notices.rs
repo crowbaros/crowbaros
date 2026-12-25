@@ -93,7 +93,7 @@ impl Service {
         self.may_take_notice(parent, turn)
             && !self.machine_turns_stopped(parent)
             && !self.recorded().has_queued(parent)
-            && self.offers_main_tools(parent)
+            && self.takes_task_calls(parent)
             && !self
                 .thread_harness(parent)
                 .is_some_and(crate::harness::Harness::has_pending_events)

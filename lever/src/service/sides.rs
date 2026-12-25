@@ -11,12 +11,20 @@ pub(super) use crowbar_protocol::lever::is_known_mode as known;
 use crowbar_protocol::lever::{
     AccessMode, DelegateAccess, ErrorCode, HarnessInstanceConfig, Review, WriteScope, canonical_mode_name,
 };
+use std::borrow::Cow;
 
 const CANNOT_DELEGATE: &str = "Side can’t give work to other threads or launch one. Ask for that in the parent thread.";
 
-const CHILD_CANNOT_DELEGATE: &str = "A child can’t give work to other threads, act on them, change the project’s settings or run its actions. Finish with what remains so the parent can decide.";
+const CHILD_CANNOT_REACH: &str = "A child can’t start independent threads, message other threads or change the project. Report what remains so the parent can decide.";
 
-const FORMER_CHILD_CANNOT_DELEGATE: &str = "This thread began as a child, so it can’t give work to other threads, message them, change the project’s settings or run its actions. Start a new thread for that.";
+const FORMER_CHILD_CANNOT_REACH: &str = "This thread began as a child, so it can’t start independent threads, message other threads or change the project. Start a new thread for that.";
+
+const READS: &str = "This read-only session can’t give work to other threads. Report what remains.";
+
+const NOT_COMPARED: &str = "Lever can’t compare this child’s access with its parent’s now. Choose the parent’s access again or make this thread independent.";
+const SIDE_NOT_COMPARED: &str = "Lever can’t compare this Side’s access with its parent’s now. Choose the parent’s access again or make this Side independent.";
+
+const LONGEST_CHAIN: usize = 64;
 
 const OVER_PARENT: &str =
     "Side can’t have more access than its parent. Change the parent’s access first or make this Side independent.";
@@ -28,8 +36,22 @@ const CHILD_STAYS: &str = "This child stays in its folder and harness. Make it i
 const CHILD_ASKS_OTHERWISE: &str = "This child’s mode and its parent’s differ in when they ask you, so Lever can’t keep to both. Change one of the modes or make this thread independent.";
 const SIDE_ASKS_OTHERWISE: &str = "This Side’s mode and its parent’s differ in when they ask you, so Lever can’t keep to both. Change one of the modes or make this Side independent.";
 
+fn last_level(levels: u8) -> String {
+    if levels == 1 {
+        "Lever Settings allow 1 level of delegates, so a delegate can’t give work to others. Do the work here or report what remains.".into()
+    } else {
+        format!(
+            "Lever Settings allow {levels} levels of delegates and this thread is at the last one. Do the work here or report what remains."
+        )
+    }
+}
+
 fn storage(err: String) -> RequestOutcome {
     error_outcome(ErrorCode::StorageError, &err)
+}
+
+fn not_compared(link: &SideLink) -> &'static str {
+    if link.delegate { NOT_COMPARED } else { SIDE_NOT_COMPARED }
 }
 
 fn refused(message: &str) -> RequestOutcome {
@@ -80,21 +102,43 @@ fn while_planning(mode: &str) -> String {
 }
 
 impl Service {
-    pub(super) fn may_delegate(&self, thread: &str) -> bool {
-        matches!(self.recorded().side_parent(thread), Ok(None))
+    pub(super) fn may_have_delegates(&self, thread: &str) -> bool {
+        let record = self.recorded();
+        matches!(record.side_parent(thread), Ok(None))
             && matches!(self.read_only_side(thread), Ok(None))
-            && !self.began_as_delegate(thread)
+            && match record.read_only_thread(thread) {
+                Ok(limited) => limited.is_none_or(|(link, _)| link.can_delegate),
+                Err(_) => false,
+            }
+    }
+
+    pub(super) fn may_delegate(&self, thread: &str) -> bool {
+        let level = self.recorded().level(thread);
+        self.may_have_delegates(thread) && level.is_ok_and(|level| level < self.branch_limits().levels)
     }
 
     pub(super) fn began_as_delegate(&self, thread: &str) -> bool {
         !matches!(self.recorded().task_parent(thread), Ok(None))
     }
 
-    pub(super) fn cannot_delegate(&self, thread: &str) -> &'static str {
+    pub(super) fn cannot_delegate(&self, thread: &str) -> Cow<'static, str> {
+        let level = match self.recorded().task_parent(thread) {
+            Ok(None) => return CANNOT_DELEGATE.into(),
+            Ok(Some(_)) if !self.may_have_delegates(thread) => return READS.into(),
+            Ok(Some(_)) => self.recorded().level(thread),
+            Err(err) => Err(err),
+        };
+        match level {
+            Ok(_) => last_level(self.branch_limits().levels).into(),
+            Err(err) => err.into(),
+        }
+    }
+
+    pub(super) fn cannot_reach(&self, thread: &str) -> &'static str {
         match self.recorded().task_parent(thread) {
             Ok(None) => CANNOT_DELEGATE,
-            Ok(Some(parent)) if parent.independent => FORMER_CHILD_CANNOT_DELEGATE,
-            Ok(Some(_)) | Err(_) => CHILD_CANNOT_DELEGATE,
+            Ok(Some(parent)) if parent.independent => FORMER_CHILD_CANNOT_REACH,
+            Ok(Some(_)) | Err(_) => CHILD_CANNOT_REACH,
         }
     }
 
@@ -140,6 +184,9 @@ impl Service {
     /// another folder. A child that Lever cannot compare with its parent asks
     /// the person first from then on.
     pub(super) fn mode_alone(&self, link: &SideLink) -> String {
+        if self.parent_exceeds(link, false) {
+            return reads_and_asks(&link.mode);
+        }
         match self.held_mode(link) {
             Ok(held) => {
                 return keeps_to_both(&link.own_mode, held, link.delegate)
@@ -199,6 +246,9 @@ impl Service {
             } else {
                 "The parent moved to another folder. Make this Side independent to keep working here."
             }));
+        }
+        if self.parent_exceeds(link, true) {
+            return Err(refused(not_compared(link)));
         }
         Ok(self.access_now(&link.parent, mode))
     }
@@ -271,13 +321,10 @@ impl Service {
             || self
                 .parent_instance(link)
                 .is_some_and(|parent| self.matches_parent(link, parent));
-        comparable.then(|| limited(&link.own_mode, &ceiling)).flatten().ok_or_else(|| {
-            refused(if link.delegate {
-                "Lever can’t compare this child’s access with its parent’s now. Choose the parent’s access again or make this thread independent."
-            } else {
-                "Lever can’t compare this Side’s access with its parent’s now. Choose the parent’s access again or make this Side independent."
-            })
-        })
+        comparable
+            .then(|| limited(&link.own_mode, &ceiling))
+            .flatten()
+            .ok_or_else(|| refused(not_compared(link)))
     }
 
     pub(super) fn keep_side_mode(&mut self, link: &SideLink) -> Result<Option<String>, RequestOutcome> {
@@ -300,9 +347,9 @@ impl Service {
         Ok(Some(mode))
     }
 
-    pub(super) fn keep_idle_side(&mut self, link: &SideLink, log: &mut Log) -> Vec<Broadcast> {
+    pub(super) fn keep_idle_side(&mut self, link: &SideLink, log: &mut Log) -> (bool, Vec<Broadcast>) {
         let Ok(mode) = self.side_mode(link) else {
-            return Vec::new();
+            return Default::default();
         };
         let key = HarnessKey::Thread(link.side.clone());
         let open = self
@@ -311,10 +358,13 @@ impl Service {
         let differs = open.is_some_and(|open| open != mode);
         let works = self.thread_busy(&link.side) || self.slot_has_active_work(&key);
         if differs && works && !self.over_parent(link, std::slice::from_ref(&link.mode)) {
-            return Vec::new();
+            return Default::default();
         }
-        if self.keep_side_mode(link).is_err() || !differs || works {
-            return Vec::new();
+        let Ok(changed) = self.keep_side_mode(link) else {
+            return Default::default();
+        };
+        if !differs || works {
+            return (changed.is_some(), Vec::new());
         }
         let why = if link.delegate {
             "to keep the child within its parent’s access"
@@ -322,17 +372,73 @@ impl Service {
             "to give Side its own access again"
         };
         self.stop_harness_slot(&key, why, log);
-        self.recover_recorded_thread(&link.side, log)
+        (changed.is_some(), self.recover_recorded_thread(&link.side, log))
     }
 
     pub(super) fn over_parent(&self, link: &SideLink, modes: &[String]) -> bool {
+        self.over_own_parent(link, modes) || !modes.is_empty() && link.works_beside() && self.parent_exceeds(link, true)
+    }
+
+    fn parent_exceeds(&self, link: &SideLink, in_folder: bool) -> bool {
+        let record = self.recorded();
+        let mut parent = link.parent.clone();
+        for _ in 0..LONGEST_CHAIN {
+            match record.held_link(&parent) {
+                Ok(Some(above)) if above.works_beside() => {
+                    let mode = std::slice::from_ref(&above.mode);
+                    if in_folder && self.over_own_parent(&above, mode) || self.more_than_parent(&above, mode) {
+                        return true;
+                    }
+                    parent = above.parent;
+                }
+                Ok(_) => return false,
+                Err(_) => return true,
+            }
+        }
+        true
+    }
+
+    pub(super) fn stands_under_parents(&self, thread: &str) -> Result<bool, String> {
+        let record = self.recorded();
+        if let Some(link) = record.delegate_link(thread)?
+            && self.over_parent(&link, std::slice::from_ref(&link.mode))
+        {
+            return Ok(false);
+        }
+        self.parents_available(thread)
+    }
+
+    pub(super) fn parents_available(&self, thread: &str) -> Result<bool, String> {
+        let record = self.recorded();
+        let above = record.threads_above(thread)?;
+        if above.is_empty() {
+            return Ok(true);
+        }
+        let folder = |thread: &str| Ok::<_, String>(record.meta(thread)?.map(|meta| meta.cwd));
+        let Some(cwd) = folder(thread)? else { return Ok(false) };
+        for parent in above {
+            if record.archived(&parent)?
+                || record.being_deleted(&parent)
+                || record.stop_pending(Some(&parent))
+                || folder(&parent)?.as_ref() != Some(&cwd)
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    fn over_own_parent(&self, link: &SideLink, modes: &[String]) -> bool {
+        link.works_beside() && link.parent_mode.is_some() && !link.same_folder && !modes.is_empty()
+            || self.more_than_parent(link, modes)
+    }
+
+    fn more_than_parent(&self, link: &SideLink, modes: &[String]) -> bool {
         let Some(mode) = self.parent_mode(link).filter(|_| link.works_beside()) else {
             return false;
         };
         let ceiling = self.access_now(&link.parent, mode);
-        modes
-            .iter()
-            .any(|mode| !link.same_folder || !self.within_parent(link, mode, &ceiling))
+        modes.iter().any(|mode| !self.within_parent(link, mode, &ceiling))
     }
 
     pub(super) fn side_exceeds_parent(&self, thread: &str, mode: &str) -> bool {

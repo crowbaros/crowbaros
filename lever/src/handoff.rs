@@ -260,6 +260,35 @@ pub(crate) struct DelegateGuide<'a> {
     pub writes: bool,
     pub acts: bool,
     pub messages: bool,
+    pub gives_work: GivesWork,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum GivesWork {
+    Yes,
+    LastLevel(u8),
+    ReadOnly,
+    NoCaller,
+}
+
+impl GivesWork {
+    fn text(self) -> String {
+        match self {
+            Self::Yes => "You can give parts of this task to other threads with delegate. They get no more access than you have, \
+                 and their results come back to you. Do small or connected work yourself. \
+                 If you wait for them, finish your turn. Lever wakes you with the results, and your last answer goes to the parent, \
+                 so make it cover the whole task and name the files they changed."
+                .into(),
+            Self::LastLevel(1) => {
+                "You can’t give work to other threads. Lever Settings allow 1 level of delegates and this is it.".into()
+            }
+            Self::LastLevel(levels) => format!(
+                "You can’t give work to other threads. Lever Settings allow {levels} levels of delegates and this is the last."
+            ),
+            Self::ReadOnly => "You can’t give work to other threads from this read-only session.".into(),
+            Self::NoCaller => "You can’t give work to other threads from this session.".into(),
+        }
+    }
 }
 
 impl DelegateGuide<'_> {
@@ -301,7 +330,8 @@ impl DelegateGuide<'_> {
             .into(),
         );
         lines.push(format!(
-            "You can’t give work to other threads or start one. {}",
+            "{} You can’t start an independent thread. {}",
+            self.gives_work.text(),
             if self.messages {
                 "Use task_messages to read what this group wrote and task_message to write to it. \
                  The parent and the person can read the discussion."
@@ -927,6 +957,7 @@ mod tests {
             writes: true,
             acts: true,
             messages: false,
+            gives_work: GivesWork::Yes,
         }
         .text();
         assert_eq!(guide.matches("</delegated-task>").count(), 1, "{guide}");
@@ -945,9 +976,15 @@ mod tests {
                         writes,
                         acts,
                         messages,
+                        gives_work: GivesWork::ReadOnly,
                     }
                     .text();
-                    for always in ["t-parent", "What it may do.", "gets that answer", "can’t give work"] {
+                    for always in [
+                        "t-parent",
+                        "What it may do.",
+                        "gets that answer",
+                        "from this read-only session. You can’t start an independent thread.",
+                    ] {
                         assert!(guide.contains(always), "{always}: {guide}");
                     }
                     assert!(!guide.contains("expects you to change"), "{guide}");
@@ -961,6 +998,25 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_delegate_is_told_whether_it_can_give_work_on() {
+        for (gives_work, says) in [
+            (GivesWork::Yes, "give parts of this task to other threads with delegate"),
+            (GivesWork::LastLevel(1), "allow 1 level of delegates"),
+            (GivesWork::LastLevel(3), "allow 3 levels of delegates"),
+            (GivesWork::ReadOnly, "from this read-only session"),
+            (GivesWork::NoCaller, "from this session"),
+        ] {
+            let text = gives_work.text();
+            assert!(text.contains(says), "{text}");
+            assert_eq!(
+                text.contains("can’t give work"),
+                !matches!(gives_work, GivesWork::Yes),
+                "{text}"
+            );
         }
     }
 

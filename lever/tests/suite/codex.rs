@@ -1847,7 +1847,7 @@ fn target_discovery_explains_why_a_delegate_cannot_give_work() {
         response["message"]
             .as_str()
             .unwrap()
-            .starts_with("A child can’t give work"),
+            .starts_with("This read-only session can’t give work"),
         "{response}"
     );
 }

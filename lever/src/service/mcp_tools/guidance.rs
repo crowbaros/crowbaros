@@ -136,7 +136,8 @@ impl Service {
         let mut tools = named(mcp::tool_definitions().as_array().map_or(&[], Vec::as_slice));
         tools.extend(named(&self.thread_tools(thread, limit)));
         if self.began_as_delegate(thread) {
-            tools.retain(|tool| !mcp::delegates(tool) && !mcp::reaches_past_the_child(tool));
+            tools.retain(|tool| !mcp::reaches_past_the_child(tool));
+            unavailable.push(self.cannot_reach(thread).into());
         }
         if self.actions.tools().is_empty() {
             unavailable.push("Lever could not read the system's actions.".into());
@@ -144,7 +145,7 @@ impl Service {
         if !self.offers_main_tools(thread) {
             unavailable.push("Delegation and project tools need a running session that can use them.".into());
         } else if !self.may_delegate(thread) {
-            unavailable.push(self.cannot_delegate(thread).into());
+            unavailable.push(self.cannot_delegate(thread).into_owned());
         }
         ThreadCapabilities {
             tools,

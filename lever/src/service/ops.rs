@@ -39,9 +39,9 @@ use crate::sys;
 use crate::version::LEVER_VERSION;
 use crowbar_protocol::lever::{
     AccessMode, CHOOSE_ACCESS, CONFIGURED_ACCESS, ClientRequest, DelegateAccess, DelegateOutcome,
-    DocumentAttachmentWire, ErrorCode, Event as WireEvent, HarnessInstanceConfig, ImageAttachmentWire,
-    MAX_ACTIVE_DELEGATES, QueuedState, Reply as WireReply, RequestLink, ResumedWire, SendDelegate, SendShare,
-    SubagentState, TextName, TextSliceWire, ThreadSummary, TurnDelegate, TurnOrigin, TurnState, TurnsWire, WaitMessage,
+    DocumentAttachmentWire, ErrorCode, Event as WireEvent, HarnessInstanceConfig, ImageAttachmentWire, QueuedState,
+    Reply as WireReply, RequestLink, ResumedWire, SendDelegate, SendShare, SubagentState, TextName, TextSliceWire,
+    ThreadSummary, TurnDelegate, TurnOrigin, TurnState, TurnsWire, WaitMessage,
 };
 use std::collections::HashSet;
 
@@ -2169,13 +2169,7 @@ impl Service {
         let Some(parent) = record.task_parent(thread).map_err(storage)?.filter(|p| !p.independent) else {
             return Ok(());
         };
-        if record.delegate_count(&parent.thread, Some(thread)).map_err(storage)? < MAX_ACTIVE_DELEGATES {
-            return Ok(());
-        }
-        Err(error_outcome(
-            ErrorCode::Refused,
-            "The parent already has three other delegates working. Wait for one to finish.",
-        ))
+        self.require_place_for(thread, &parent.thread)
     }
 
     fn side_to_release<'a>(&self, client: SendClient, request: &'a SendRequest) -> Option<(&'a str, &'a str)> {
@@ -4064,13 +4058,25 @@ impl Service {
         };
         if !active.from_person
             && !self
-                .recorded()
-                .task_folder_matches(child, folder, TaskEvidence::Assignment(active.turn))
+                .given_folder_matches(child, active.turn, folder)
                 .map_err(|err| error_outcome(ErrorCode::StorageError, &err))?
         {
             return Err(refused("The task’s folder changed before the message was sent."));
         }
         Ok(ready.then(|| sid.to_owned()))
+    }
+
+    fn given_folder_matches(&self, child: &str, turn: u64, folder: &CheckedFolder) -> Result<bool, String> {
+        let record = self.recorded();
+        let reports = matches!(
+            record.latest_turn(child)?,
+            Some((latest, _, Some(TurnOrigin::TaskResult))) if latest == turn
+        );
+        if reports && !record.task_folder_matches(child, folder, TaskEvidence::Report(turn))? {
+            return Ok(false);
+        }
+        Ok(reports && !record.is_assigned_turn(child, turn)?
+            || record.task_folder_matches(child, folder, TaskEvidence::Assignment(turn))?)
     }
 
     pub(super) fn checked_task_prompt(
@@ -4544,7 +4550,9 @@ impl Service {
             && self.recorded().needs_task_handoff(&target.thread_id).unwrap_or(true)
         {
             Some(TaskContext::Handoff)
-        } else if matches!(origin, SendOrigin::TaskResult(_)) {
+        } else if matches!(origin, SendOrigin::TaskResult(_))
+            && matches!(self.recorded().read_only_thread(&target.thread_id), Ok(None))
+        {
             Some(TaskContext::Report)
         } else {
             None

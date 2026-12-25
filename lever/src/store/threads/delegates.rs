@@ -540,9 +540,9 @@ impl Store {
         self.conn
             .query_row(
                 &format!(
-                    "{DELEGATE_THREADS} SELECT instance,model,effort,cwd,access,limited_to,discussion_profile
+                    "{DELEGATE_THREADS} SELECT instance,model,effort,cwd,access,limited_to,discussion_profile,can_delegate
                       FROM delegates WHERE child_thread=?1 AND limited_to<>'parent'
-                      UNION ALL SELECT instance,model,effort,cwd,access,NULL,0 FROM thread_sides WHERE child=?1 AND read_only=1"
+                      UNION ALL SELECT instance,model,effort,cwd,access,NULL,0,0 FROM thread_sides WHERE child=?1 AND read_only=1"
                 ),
                 [thread],
                 |row| {
@@ -550,6 +550,7 @@ impl Store {
                         row.get::<_, String>(0)?,
                         LimitedSession {
                             collaborate: row.get(6)?,
+                            delegates: row.get(7)?,
                             access: row.get_ref("limited_to")?.as_str_or_null()?.map(|_| limited_to(row)).transpose()?,
                             model: row.get(1)?,
                             effort: row.get(2)?,

@@ -402,12 +402,14 @@ mod tests {
             effort: "medium".into(),
             access: Some(crowbar_protocol::lever::DelegateAccess::Commands),
             collaborate: false,
+            delegates: false,
         }
     }
 
     fn collaborator() -> Limited {
         Limited::new(LimitedSession {
             collaborate: true,
+            delegates: false,
             ..session()
         })
     }
@@ -569,6 +571,7 @@ mod tests {
         for collaborate in [false, true] {
             let mut limited = Limited::new(LimitedSession {
                 collaborate,
+                delegates: false,
                 ..session()
             });
             assert_eq!(limited.configure(&config), Ok(()));

@@ -2,7 +2,7 @@ use super::super::thread_access;
 use super::super::turns::{TurnDispatch, WorkingTurn};
 use super::{
     CheckedFolder, DelegateUse, FolderFingerprint, FolderRules, ProjectCheck, ProjectResult, RequestOutcome, Service,
-    ThreadMeta, factory, refused, require_capacity, storage,
+    ThreadMeta, factory, refused, storage,
 };
 use crate::store::{RecoveryPlan, RecoveryTurn};
 use crowbar_protocol::lever::RecoverTasks;
@@ -118,7 +118,7 @@ impl Service {
     }
 
     fn recovery_parent(&self, thread: &str) -> Result<ThreadMeta, RequestOutcome> {
-        let parent = self.delegate_parent(thread)?;
+        let parent = self.task_owner(thread)?;
         self.check_recovery_owner(thread, &parent)?;
         Ok(parent)
     }
@@ -281,7 +281,7 @@ impl Service {
         let directory = self.delegate_directory(Some(&request.thread), &parent.cwd, result)?;
         let plan = self.recorded().recovery_plan(request, folder).map_err(storage)?
             .ok_or_else(|| refused("This choice is no longer available. Check the group, its folder and any work that may already have been sent."))?;
-        require_capacity(self.delegate_capacity(&request.thread)?, plan.turns.len())?;
+        self.require_places(&request.thread, plan.turns.len())?;
         let mut names = Vec::new();
         for saved in &plan.turns {
             self.check_recovery_child(saved, result)?;

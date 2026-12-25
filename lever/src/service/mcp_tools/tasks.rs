@@ -4,8 +4,8 @@ use super::super::instances::ProjectCheck;
 use super::super::wire::ReplyFrame;
 use super::{Approval, McpCall, RequestOutcome, Service, WireReply, error_outcome, mcp, mcp_result};
 use crate::log::Log;
-use crate::store::{CheckedFolder, DelegateGroup, GroupStop, TaskEvidence, TaskResult, TaskResultPage};
-use crowbar_protocol::lever::{DelegateStatus, ErrorCode, TaskChild, TaskState};
+use crate::store::{CheckedFolder, DelegateGroup, GroupStop, TaskEvidence, TaskResult, TaskResultPage, TaskStop};
+use crowbar_protocol::lever::{DelegateStatus, ErrorCode, TaskState};
 use serde::Serialize;
 
 #[derive(serde::Deserialize)]
@@ -25,11 +25,13 @@ pub(super) enum TaskTool {
     Targets { instance: Option<String> },
     Give(Box<Proposal>),
     Result { page: TaskResultPage, cwd: String },
-    Stop(TaskChild),
+    Stop(TaskStop),
     StopGroup(GroupStop),
 }
 
 const CHANGED_SINCE: &str = "The access or the work changed after the person allowed it. Give it again.";
+
+const ACCESS_UNCONFIRMED: &str = "Lever can’t confirm this thread’s access, so no harness can take a task. Check its mode with the person or do the work here.";
 
 fn bad_request(message: &str) -> RequestOutcome {
     error_outcome(ErrorCode::InvalidRequest, message)
@@ -76,14 +78,12 @@ impl Service {
         };
         outcome.subscribe = None;
         outcome.reply = Some(if !targets.iter().any(takes_work) {
-            let message = if targets
+            let message = targets
                 .iter()
-                .any(|target| target.status == DelegateStatus::IncompatibleAccess)
-            {
-                "Lever can’t confirm this thread’s access, so no harness can take a task. Check its mode with the person or do the work here."
-            } else {
-                NO_ELIGIBLE_HARNESS
-            };
+                .find(|target| target.status == DelegateStatus::IncompatibleAccess)
+                .map_or(NO_ELIGIBLE_HARNESS, |target| {
+                    target.detail.as_deref().unwrap_or(ACCESS_UNCONFIRMED)
+                });
             tool_json(&serde_json::json!({"targets": [], "message": message}))
         } else if capacity.is_some() {
             tool_json(choices)
@@ -170,7 +170,11 @@ impl Service {
                         .child
                         .filter(|_| result.task.ended.is_none())
                         .ok_or_else(|| bad_request("This task has already ended."))?;
-                    TaskTool::Stop(child)
+                    let below = self.recorded().work_below(&result.task.id);
+                    TaskTool::Stop(TaskStop {
+                        child,
+                        below: below.map_err(|err| error_outcome(ErrorCode::StorageError, &err))?,
+                    })
                 }
             },
         };
@@ -287,7 +291,7 @@ impl Service {
                 } = *proposal;
                 self.check_assignment(peer, request, members, allowed, cwd, Some(caller))
             }
-            TaskTool::Stop(child) => self.cancel_delegate(child, log),
+            TaskTool::Stop(stop) => self.cancel_delegate(stop, log),
             TaskTool::StopGroup(stop) => self.stop_group(stop, log),
             TaskTool::Result { page, cwd } => self.check_project_folders(
                 peer,

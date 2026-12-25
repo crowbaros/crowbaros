@@ -120,17 +120,22 @@ impl MainCaller {
     }
 
     pub(in super::super) fn valid(&self, service: &Service, thread: &str) -> bool {
-        service.offers_main_tools(thread) && self.current(service, thread)
+        (service.offers_main_tools(thread)
+            || service.limited_giver(thread) && self.limited_bridge_ready(service, thread))
+            && self.current(service, thread)
+    }
+
+    fn limited_bridge_ready(&self, service: &Service, thread: &str) -> bool {
+        !self.token.is_empty()
+            && service
+                .thread_harness(thread)
+                .is_some_and(|h| h.task_calls_ready() == std::task::Poll::Ready(true))
     }
 
     pub(super) fn discussion_valid(&self, service: &Service, thread: &str) -> bool {
         matches!(self.proof, MainProof::Call { .. })
             && (service.offers_main_tools(thread)
-                || service.collaborator(thread)
-                    && !self.token.is_empty()
-                    && service
-                        .thread_harness(thread)
-                        .is_some_and(|h| h.task_calls_ready() == std::task::Poll::Ready(true)))
+                || service.collaborator(thread) && self.limited_bridge_ready(service, thread))
             && self.current(service, thread)
     }
 

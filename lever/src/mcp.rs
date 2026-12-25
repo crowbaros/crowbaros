@@ -272,13 +272,12 @@ pub(crate) fn is_main_tool(tool: &str) -> bool {
     MAIN_TOOLS.contains(&tool)
 }
 
-pub(crate) fn delegates(tool: &str) -> bool {
-    is_task_tool(tool) || tool == TOOL_LAUNCH_THREAD
-}
-
-/// Tools that act on other threads or on the project itself.
 pub(crate) fn reaches_past_the_child(tool: &str) -> bool {
-    THREAD_ACTIONS.contains(&tool) || matches!(tool, TOOL_UPDATE_PROJECT | TOOL_RUN_PROJECT_SCRIPT | TOOL_MAKE_PROJECT)
+    THREAD_ACTIONS.contains(&tool)
+        || matches!(
+            tool,
+            TOOL_LAUNCH_THREAD | TOOL_UPDATE_PROJECT | TOOL_RUN_PROJECT_SCRIPT | TOOL_MAKE_PROJECT
+        )
 }
 
 pub(crate) const LAUNCH_APPROVAL_TITLE: &str = "Start an independent thread?";
@@ -444,6 +443,14 @@ pub(crate) fn launch_tool_definition() -> Value {
 
 pub(crate) const THREAD_ACTIONS: &[&str] = &[TOOL_SEND_THREAD, TOOL_STOP_THREAD];
 pub(crate) const DISCUSSION_TOOLS: &[&str] = &[TOOL_TASK_MESSAGE, TOOL_TASK_MESSAGES];
+pub(crate) const LIMITED_TASK_TOOLS: &[&str] = &[
+    TOOL_TASK_MESSAGE,
+    TOOL_TASK_MESSAGES,
+    TOOL_DELEGATE_TARGETS,
+    TOOL_DELEGATE,
+    TOOL_TASK_RESULT,
+    TOOL_CANCEL_TASK,
+];
 pub(crate) const MAX_TASK_MESSAGE_BYTES: usize = 1024;
 pub(crate) const MAX_DISCUSSION_WAIT_MS: u64 = 30_000;
 pub(crate) const SEND_APPROVAL_TITLE: &str = "Send a message to another thread";
@@ -651,6 +658,13 @@ pub(crate) fn discussion_tool_definitions() -> Vec<Value> {
     ]
 }
 
+pub(crate) fn limited_tool_definitions(names: &[&str]) -> Vec<Value> {
+    let mut tools = discussion_tool_definitions();
+    tools.extend(task_tool_definitions());
+    tools.retain(|tool| tool["name"].as_str().is_some_and(|name| names.contains(&name)));
+    tools
+}
+
 pub(crate) fn task_tool_definitions() -> Vec<Value> {
     let name = json!({"type":"string","minLength":1});
     let purpose = json!({"type":"string","minLength":1,"maxLength":crowbar_protocol::lever::MAX_TASK_PURPOSE_CHARS,
@@ -660,13 +674,13 @@ pub(crate) fn task_tool_definitions() -> Vec<Value> {
     vec![
         json!({
             "name": TOOL_DELEGATE_TARGETS,
-            "description":"List who can take a task from this thread, in this folder. The access, mode and allows of a target are what a delegate there gets when you leave access out. why says when that is less than you have. read_only is what the target offers when you ask for less, with its own Models. messages says whether it can exchange messages. Use the exact instance, Model and effort. If targets is empty, give the person only the message. capacity.available counts free places across this thread’s groups. It reserves nothing. Ask before replacing a target the person chose. When a choice of your own fails, another available target can take the work within the same access, privacy and cost limits.",
+            "description":"List who can take a task from this thread, in this folder. The access, mode and allows of a target are what a delegate there gets when you leave access out. why says when that is less than you have. read_only is what the target offers when you ask for less, with its own Models. messages says whether it can exchange messages. Use the exact instance, Model and effort. If targets is empty, give the person only the message. capacity.available counts what can start now, within this thread’s own places and those of the originating thread above it. It reserves nothing. Ask before replacing a target the person chose. When a choice of your own fails, another available target can take the work within the same access, privacy and cost limits.",
             "inputSchema":{"type":"object","properties":{"instance":name},"additionalProperties":false},
             "annotations":read
         }),
         json!({
             "name": TOOL_DELEGATE,
-            "description":"Give work to one to three other threads in this folder. The brief says what the work is: a review, a question, a change or a check. Each delegate gets this thread’s access where Lever can match it and can only read where it can’t. For work that fits a native helper, prefer that. The person may be asked before anything starts. The receipt lists each task in order with the access it has, or why it was refused. Reuse a key only for an identical retry in this turn. Keep working or finish your turn to wait. Lever tells you as each task ends and returns what you haven’t read, so do not poll. Check what a delegate changed yourself.",
+            "description":"Give work to one to three other threads in this folder. The brief says what the work is: a review, a question, a change or a check. Each delegate gets this thread’s access where Lever can match it and can only read where it can’t. For work that fits a native helper, prefer that. The person may be asked before anything starts. The receipt lists each task in order with the access it has, or why it was refused. Reuse a key only for an identical retry in this turn. Keep working or finish your turn to wait. Lever tells you as each task ends and returns what you haven’t read, so do not poll. A delegate can give part of its work to others within the limits in Lever Settings. Check what a delegate changed yourself.",
             "inputSchema":{"type":"object","properties":{
                 "key":{"type":"string","minLength":1,"maxLength":128},
                 "purpose":purpose,
@@ -708,7 +722,7 @@ pub(crate) fn task_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": TOOL_CANCEL_TASK,
-            "description":"Stop one attached assignment with its task ID, or all unfinished attached assignments in one group with the group ID from the receipt. A group Stop also cancels its pending automatic return. Completed answers and independent threads stay available.",
+            "description":"Stop one attached assignment with its task ID, or all unfinished attached assignments in one group with the group ID from the receipt. This also stops the work given under it. A group Stop also cancels its pending automatic return. Completed answers and independent threads stay available.",
             "inputSchema":{"type":"object","properties":{"task":name,"group":name},
                 "minProperties":1,"maxProperties":1,"additionalProperties":false},
             "annotations":{"readOnlyHint":false,"destructiveHint":true,"idempotentHint":true,"openWorldHint":false}

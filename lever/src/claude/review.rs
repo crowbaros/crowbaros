@@ -444,6 +444,7 @@ mod tests {
             model: "sonnet".into(),
             effort: "high".into(),
             collaborate: false,
+            delegates: false,
         };
         Limited::new(
             session,

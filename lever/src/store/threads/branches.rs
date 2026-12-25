@@ -51,7 +51,7 @@ pub(crate) struct Admission {
     pub now: i64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct PlacesTaken {
     pub parent: usize,
     pub branch: usize,
@@ -354,6 +354,16 @@ impl Store {
             .map_err(failed)
     }
 
+    pub(crate) fn child_waits(&self, thread: &str) -> Result<bool, String> {
+        self.conn
+            .prepare_cached(
+                "SELECT EXISTS (SELECT 1 FROM tasks_waiting_for_delegates WHERE task IN (
+                     SELECT id FROM tasks WHERE child_thread=?1 AND ended_at IS NULL))",
+            )
+            .and_then(|mut q| q.query_row([thread], |row| row.get(0)))
+            .map_err(failed)
+    }
+
     pub(crate) fn tasks_to_finish(&self) -> Result<Vec<(String, u64)>, String> {
         self.conn
             .prepare_cached(
@@ -370,9 +380,8 @@ impl Store {
             .map_err(failed)
     }
 
-    pub(super) fn carry_assignment(&self, group: &str, turn: u64) -> Result<(), String> {
-        let task: Option<String> = self
-            .conn
+    pub(crate) fn assignment_waiting_for(&self, group: &str) -> Result<Option<String>, String> {
+        self.conn
             .query_row(
                 "SELECT t.id FROM task_groups g JOIN tasks t ON t.id=g.within_task
                  WHERE g.id=?1 AND t.child_thread=g.parent_thread AND t.ended_at IS NULL AND t.stop_scope IS NULL",
@@ -380,8 +389,23 @@ impl Store {
                 |row| row.get(0),
             )
             .optional()
-            .map_err(failed)?;
-        let Some(task) = task else { return Ok(()) };
+            .map_err(failed)
+    }
+
+    pub(crate) fn has_given_work(&self, thread: &str) -> Result<bool, String> {
+        self.conn
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM task_groups WHERE parent_thread=?1)",
+                [thread],
+                |row| row.get(0),
+            )
+            .map_err(failed)
+    }
+
+    pub(super) fn carry_assignment(&self, group: &str, turn: u64) -> Result<(), String> {
+        let Some(task) = self.assignment_waiting_for(group)? else {
+            return Ok(());
+        };
         self.conn
             .execute(
                 "UPDATE turns AS n SET continues=COALESCE(a.continues,a.turn_number),done_when=a.done_when,

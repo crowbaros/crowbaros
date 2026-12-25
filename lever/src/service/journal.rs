@@ -4,8 +4,8 @@
 //! or `waiting` state.
 
 use super::wire::unix_now;
-use crate::store::{GroupStop, Store, SubagentRecord, TaskReturn, ThreadRecord, ThreadSummary};
-use crowbar_protocol::lever::{RequestState, SubagentState, TaskChild, ThreadState, TurnState};
+use crate::store::{GroupStop, Store, SubagentRecord, TaskReturn, TaskStop, ThreadRecord, ThreadSummary};
+use crowbar_protocol::lever::{RequestState, SubagentState, ThreadState, TurnState};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::time::{Duration, Instant};
 
@@ -40,7 +40,7 @@ struct RequestEnd {
 pub(super) enum PendingStop {
     AllQueues,
     Queue(String),
-    Delegate(TaskChild),
+    Delegate(TaskStop),
     Group(GroupStop),
     Waits(Option<String>),
     NewWaits(Option<String>),
@@ -57,7 +57,7 @@ impl PendingStop {
         match self {
             Self::AllQueues => true,
             Self::Queue(thread) => thread == id,
-            Self::Delegate(child) => child.thread == id,
+            Self::Delegate(stop) => stop.child.thread == id || stop.below.iter().any(|child| child.thread == id),
             Self::Group(stop) => {
                 stop.children.iter().any(|child| child.thread == id) || stop.attached.iter().any(|thread| thread == id)
             }

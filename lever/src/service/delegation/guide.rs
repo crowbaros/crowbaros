@@ -1,7 +1,9 @@
 use super::super::thread_access::has_full_access;
 use super::Service;
-use crate::handoff::DelegateGuide;
-use crowbar_protocol::lever::{AccessMode, DelegateAccess, HarnessKind, Review, full_mode_name, mode_can_write};
+use crate::handoff::{DelegateGuide, GivesWork};
+use crowbar_protocol::lever::{
+    AccessMode, DelegateAccess, HarnessKind, Review, TaskSummary, full_mode_name, mode_can_write,
+};
 
 const FULL: &str = "You have the parent’s access: files, commands, network and the tools this harness has.";
 const NO_CHANGES: &str = " You can’t change files.";
@@ -48,6 +50,19 @@ fn ordinary_access(kind: HarnessKind, mode: &str, parent: Option<&str>) -> Strin
 }
 
 impl Service {
+    fn gives_work(&self, child: &str, task: &TaskSummary) -> GivesWork {
+        let known = |instance| self.callers_unknown(Some(child), instance).is_none();
+        if !self.may_have_delegates(child) {
+            GivesWork::ReadOnly
+        } else if !self.may_delegate(child) {
+            GivesWork::LastLevel(self.branch_limits().levels)
+        } else if task.access.limited() || self.instance_config(&task.instance).is_some_and(known) {
+            GivesWork::Yes
+        } else {
+            GivesWork::NoCaller
+        }
+    }
+
     pub(in crate::service) fn delegate_guide(&self, child: &str, turn: u64) -> Result<Option<String>, String> {
         let record = self.recorded();
         let Some((parent, task)) = record
@@ -80,6 +95,7 @@ impl Service {
                 writes: !limited && mode_can_write(&task.mode),
                 acts: !limited,
                 messages: record.exchanges_messages(&task.group)?,
+                gives_work: self.gives_work(child, &task),
             }
             .text(),
         ))

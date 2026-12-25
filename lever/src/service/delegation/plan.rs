@@ -5,7 +5,7 @@ use super::super::wire::{ReplyFrame, RequestOutcome};
 use super::ordinary::{CHANGED, Giving};
 use super::{
     CatalogDirectory, CheckedFolder, DelegatePlan, DelegateRequester, DelegateStatus, FolderFingerprint,
-    NO_ELIGIBLE_HARNESS, Service, ThreadMeta, factory, refused, require_capacity, storage,
+    NO_ELIGIBLE_HARNESS, Service, ThreadMeta, factory, refused, storage,
 };
 use crate::store::DelegateGroup;
 use crowbar_protocol::lever::{
@@ -14,6 +14,7 @@ use crowbar_protocol::lever::{
 };
 
 const BUSY: &str = "This child is busy. Wait for it to finish or start fresh.";
+const GIVEN_UPWARD: &str = "A thread can’t give work to itself or to a thread above it. Start a fresh one.";
 const NOT_CONTINUED: &str =
     "Choose an idle child of this parent with the same folder, harness, Model and effort, or start fresh.";
 const CANNOT_WRITE: &str = "This assignment names files to change, and a delegate here could only read.";
@@ -328,7 +329,7 @@ impl Service {
             }
         }
         let count = starting(requester, request, &proposed)?;
-        require_capacity(self.delegate_capacity(&request.thread)?, count)?;
+        self.require_places(&request.thread, count)?;
         let catalog = planning.directory.folders.map(FolderFingerprint::checked);
         if let Some((original, expected)) = &check.targets {
             if original != folder || !targets.is_subset(expected) || !result.bindings_current(self, &targets) {
@@ -405,6 +406,15 @@ impl Service {
 
     fn idle_child(&self, parent: &str, child: &str) -> Result<DelegateAccess, Refusal> {
         let record = self.recorded();
+        if child == parent
+            || record
+                .threads_above(parent)
+                .map_err(storage)?
+                .iter()
+                .any(|id| id == child)
+        {
+            return Err(denied(GIVEN_UPWARD));
+        }
         let task = record
             .task_for_child(child)
             .map_err(storage)?
@@ -417,7 +427,7 @@ impl Service {
         {
             return Err(denied(NOT_CONTINUED));
         }
-        if !self.free_for_machine_turn(child) || record.return_waits_for_work(child) {
+        if task.ended.is_none() || !self.free_for_machine_turn(child) || record.return_waits_for_work(child) {
             return Err(denied(BUSY));
         }
         Ok(task.access)

@@ -124,6 +124,11 @@ fn unavailable_delegation_keeps_harness_and_parent_details_out_of_tool_results()
     assert!(!dir.0.join("review-opened").exists());
 }
 
+fn capacity_with(active: usize) -> Value {
+    json!({"limit":3,"active":active,"available":3-active,
+           "branch":{"limit":8,"active":active},"level":0,"levels":3})
+}
+
 #[test]
 fn targets_show_only_this_parents_capacity_across_groups_and_instances() {
     let dir = TempDir::new();
@@ -200,9 +205,9 @@ fn targets_show_only_this_parents_capacity_across_groups_and_instances() {
     assert_eq!(unavailable, &json!({"targets":[],"message": NO_HARNESS}));
     assert!(one.get("capacity").is_none());
     for (reply, active, current) in [(empty, 0, &all), (partial, 1, &fixture_only), (full, 3, &all)] {
-        assert_eq!(current["capacity"], json!({"limit":3,"active":3,"available":0}));
+        assert_eq!(current["capacity"], capacity_with(3));
         let mut expected = current.clone();
-        expected["capacity"] = json!({"limit":3,"active":active,"available":3-active});
+        expected["capacity"] = capacity_with(active);
         let decoded: crowbar_protocol::lever::Reply = serde_json::from_value(reply.clone()).unwrap();
         assert_eq!(serde_json::to_value(decoded).unwrap(), expected);
         assert_eq!(reply, &expected);
@@ -264,13 +269,13 @@ fn targets_reclaim_a_place_after_completion_and_after_promotion() {
     crate::common::wait_until("two running reviews", || {
         dir.0.join("ready-1").exists() && dir.0.join("ready-2").exists()
     });
-    assert_eq!(capacity(&mut peer), json!({"limit":3,"active":2,"available":1}));
+    assert_eq!(capacity(&mut peer), capacity_with(2));
     std::fs::write(dir.0.join("release-1"), "").unwrap();
     assert_eq!(task_ended(&mut peer, &members[0])["state"], "done");
-    assert_eq!(capacity(&mut peer), json!({"limit":3,"active":1,"available":2}));
+    assert_eq!(capacity(&mut peer), capacity_with(1));
     let promote = json!({"op":"promote","thread":members[1]["child"],"task":members[1]["task"]});
     assert_eq!(call(&mut peer, promote)["reply"], "ok");
-    assert_eq!(capacity(&mut peer), json!({"limit":3,"active":0,"available":3}));
+    assert_eq!(capacity(&mut peer), capacity_with(0));
     std::fs::write(dir.0.join("release-2"), "").unwrap();
     assert_eq!(task_ended(&mut peer, &members[1])["state"], "done");
 }

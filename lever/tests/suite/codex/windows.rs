@@ -213,7 +213,12 @@ fn a_child_cannot_use_what_is_the_parents_and_asks_the_person_for_its_own() {
         "{heard:?}"
     );
     let tools = result["tools"].as_array().unwrap();
-    for (tool, offered) in [("delegate", false), ("task_message", true), ("task_messages", true)] {
+    for (tool, offered) in [
+        ("delegate", true),
+        ("launch_thread", false),
+        ("task_message", true),
+        ("task_messages", true),
+    ] {
         assert_eq!(tools.contains(&json!(tool)), offered, "{tool}: {result}");
     }
     let parent = resume(&mut desk.peer, &parent)["turns"][0].clone();

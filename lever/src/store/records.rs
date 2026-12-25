@@ -266,6 +266,18 @@ impl TaskEnding {
     }
 }
 
+pub(crate) struct DelegateThread {
+    pub parent: TaskParent,
+    pub instance: String,
+    pub can_delegate: bool,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct TaskStop {
+    pub child: TaskChild,
+    pub below: Vec<TaskChild>,
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct GroupStop {
     pub parent: String,

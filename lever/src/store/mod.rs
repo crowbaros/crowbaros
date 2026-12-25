@@ -16,9 +16,7 @@ mod threads;
 mod turns;
 mod waits;
 
-pub(crate) use threads::{Admission, BranchLimits, NextStart, NoteFilter};
-#[cfg(test)]
-use threads::{Full, PlacesTaken};
+pub(crate) use threads::{Admission, BranchLimits, Full, NextStart, NoteFilter, PlacesTaken};
 
 #[cfg(test)]
 mod tests;

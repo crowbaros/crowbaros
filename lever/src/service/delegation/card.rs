@@ -61,6 +61,7 @@ impl Service {
 
     pub(super) fn parent_acts_freely(&self, thread: &str, parent: &ThreadMeta) -> bool {
         acts_freely(&self.access_now(thread, &parent.mode))
+            || matches!(self.recorded().read_only_thread(thread), Ok(Some(_)))
     }
 
     fn describe_work(&self, parent: &ThreadMeta, request: &DelegateGroup, members: &[Proposed]) -> String {
