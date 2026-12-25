@@ -2384,7 +2384,7 @@ fn old_thread_records_need_no_task_fields_and_task_events_share_the_turn_summary
     };
     let turn: TurnWire = serde_json::from_value(json!({"turn":3,"message":"Look","tasks":[summary]})).unwrap();
     assert_eq!(thread, "parent");
-    assert_eq!(turn.tasks, vec![task]);
+    assert_eq!(turn.tasks, vec![*task]);
     assert_eq!(serde_json::to_value(&turn.tasks[0]).unwrap(), summary);
     let mut named = summary;
     named["group_purpose"] = json!("Reviewing the change");

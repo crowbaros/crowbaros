@@ -1356,7 +1356,7 @@ pub enum Event {
     },
     Task {
         thread: String,
-        task: TaskSummary,
+        task: Box<TaskSummary>,
     },
     Subagent {
         thread: String,

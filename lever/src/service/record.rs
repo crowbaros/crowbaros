@@ -87,7 +87,11 @@ pub(super) struct RecordedGroup {
 fn task_event(thread: String, task: TaskSummary) -> Broadcast {
     Broadcast {
         thread_id: thread.clone(),
-        message: WireEvent::Task { thread, task }.into(),
+        message: WireEvent::Task {
+            thread,
+            task: Box::new(task),
+        }
+        .into(),
     }
 }
 
