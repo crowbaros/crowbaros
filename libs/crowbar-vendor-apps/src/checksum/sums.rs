@@ -7,7 +7,7 @@ use crate::origin::Release;
 
 pub(crate) fn expected(release: &Release, sums: &str, file: &str) -> Result<Expected, String> {
     let asset = release.asset(sums)?;
-    let text = fetch::text(&asset.url, "text/plain")?;
+    let text = fetch::text(&asset.url, "text/plain", &release.redirects)?;
     let sha256 = find(&text, file).map_err(|e| format!("{sums}: {e}"))?;
     Ok(Expected::sha256(
         sha256,

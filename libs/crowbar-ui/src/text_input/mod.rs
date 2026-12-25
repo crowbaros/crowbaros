@@ -194,6 +194,11 @@ impl TextInput {
         self
     }
 
+    /// Names the field again when what it searches or edits changes.
+    pub fn set_aria_label(&mut self, label: impl Into<SharedString>) {
+        self.aria_label = Some(label.into());
+    }
+
     pub fn text(&self) -> &str {
         self.state.text()
     }

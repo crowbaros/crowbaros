@@ -145,7 +145,7 @@ namespaces they say that they were skipped, and fail only if
 
 The vendor-app installer's tests are here too, since this is the program
 that installs at a terminal: `tests/suite/vendor_apps_install.rs`,
-`vendor_apps_deb.rs`, and `vendor_apps_appimage.rs` serve a stand-in for each
+`vendor_apps_deb.rs`, `vendor_apps_appimage.rs`, and `vendor_apps_shipped.rs` serve a stand-in for each
 origin on the loopback address and run `crowbar vendor-apps` in a home of
 their own. They never reach the network. They build their stand-in releases
 with `backhand`, `liblzma`, and `ruzstd`, which are dependencies of the tests

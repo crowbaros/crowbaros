@@ -39,15 +39,16 @@ mod terminal;
 mod tests;
 mod types;
 mod uri;
+mod web;
 
 pub use crowbar_ipc::line::MAX_LAUNCH_REQUEST_BYTES;
 
-pub(crate) use catalog::valid_id;
 pub use catalog::{
     PERSONAL_APPLICATIONS, PERSONAL_BIN, PERSONAL_ICONS, current_locale, discover_personal_and_system,
     discover_system_in, list, list_in, merge_entries, personal_application_dir, personal_application_dir_in,
     read_personal_entries_in, read_personal_entry_names, read_personal_entry_text, system_application_dirs,
 };
+pub(crate) use catalog::{entry_folders, valid_id};
 pub use desktop_entry::{
     HICOLOR_PNG_SIZES, MAX_DESKTOP_ENTRY_BYTES, action_entry, action_icons, is_executable, main_group_pairs,
     matches_app_id, parse_desktop_entry, parse_desktop_entry_with, try_exec_runs, try_exec_runs_with_lstat,
@@ -56,8 +57,10 @@ pub use desktop_entry::{
 pub(crate) use folder::Catalog;
 pub use folder::{FolderApp, FolderApps, FolderCommand, OpenFolderArgs, OpenFolderResult, open_folder, open_folder_at};
 #[cfg(feature = "icons")]
-pub use icon_drawing::{MAX_ICON_SOURCE_EDGE, draw_icon};
+pub use icon_drawing::{DRAWN_EDGES, MAX_ICON_SOURCE_EDGE, draw_icon, draw_icon_at};
 pub use icon_theme::{FoundTheme, INDEX_FILE, IconTheme};
+#[cfg(feature = "icons")]
+pub(crate) use icons::draw_icon_file;
 pub use icons::{IconFolders, MAX_PNG_ICON_BYTES, MAX_SVG_ICON_BYTES, hicolor_png_sizes};
 #[cfg(test)]
 pub(crate) use launch::start_with;
@@ -76,3 +79,4 @@ pub use types::{
     StartFor,
 };
 pub use uri::{is_valid_uri, looks_like_cli_link};
+pub use web::check_address;

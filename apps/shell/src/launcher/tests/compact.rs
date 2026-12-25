@@ -7,7 +7,7 @@ use super::{
 };
 use crate::{
     launcher::{Launcher, refresh_entries},
-    ui::{DOCK_HEIGHT, bar_strip, text_sizes},
+    ui::{Edges, bar_strip, text_sizes},
 };
 use gpui::{FontWeight, Role, TestAppContext, TestDispatcher, TextRun, VisualTestContext, font, px, size};
 
@@ -16,23 +16,24 @@ fn resize(view: &mut VisualTestContext, width: f32, height: f32) {
     view.run_until_parked();
 }
 
-fn fits(view: &mut VisualTestContext, width: f32, height: f32) {
+pub(super) fn fits(view: &mut VisualTestContext, width: f32, height: f32) {
     resize(view, width, height);
-    let text = view.update(|w, cx| {
+    let edges = view.update(|w, cx| {
         let launcher = w.root::<Launcher>().unwrap().unwrap();
-        launcher.read(cx).model.read(cx).palette().text_size()
+        Edges::from(launcher.read(cx).palette(w, cx))
     });
+    let text = edges.text;
     let panel = view.debug_bounds("Applications panel").unwrap();
     let footer = view.debug_bounds("Applications footer");
     let bottom = if height >= text.grow(200.) {
-        height - DOCK_HEIGHT
+        height - edges.dock
     } else {
         height - 4.
     };
     assert!(
         panel.left() >= px(4.)
             && panel.right() <= px(width - 4.)
-            && panel.top() >= px(bar_strip(text, width))
+            && panel.top() >= px(bar_strip(edges, width))
             && panel.bottom() <= px(bottom),
         "{panel:?} at {width}×{height} with {text} text"
     );
@@ -185,10 +186,10 @@ fn a_single_row_counts_choices_one_at_a_time(cx: &mut TestAppContext) {
     resize(&mut view, 213., 133.);
     view.simulate_keystrokes("pagedown");
     let tree = crowbar_ui::assert_window_tree(&mut view);
-    assert!(tree.find(Role::Status, "2 of 6").is_some());
+    assert!(tree.find(Role::Status, "2 of 7").is_some());
     resize(&mut view, 320., 200.);
     let tree = crowbar_ui::assert_window_tree(&mut view);
-    assert!(tree.find(Role::Status, "2–3 of 6").is_some());
+    assert!(tree.find(Role::Status, "2–3 of 7").is_some());
 }
 
 #[test]
@@ -346,7 +347,7 @@ fn home_headings_leave_the_first_recent_app_and_its_menu_reachable(cx: &mut Test
     }
 }
 
-const DISPLAYS: [(f32, f32); 10] = [
+pub(super) const DISPLAYS: [(f32, f32); 10] = [
     (213., 133.),
     (232., 145.),
     (256., 160.),

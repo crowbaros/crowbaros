@@ -1,0 +1,37 @@
+description = "Team messages and channels"
+format = "deb"
+updates_itself = false
+version = ["slack", "--version"]
+
+[app]
+name = "Slack"
+group = "chat"
+maker = "Slack"
+words = ["work", "calls"]
+homepage = "https://slack.com/"
+
+[origin]
+apt = "https://packagecloud.io/slacktechnologies/slack/debian"
+suite = "jessie"
+component = "main"
+package = "slack-desktop"
+redirects = ["d3fo0g5hm7lbuv.cloudfront.net"]
+
+[assets]
+x86_64 = "amd64"
+
+[checksum]
+source = "apt"
+
+[links]
+slack = "usr/lib/slack/slack"
+
+[desktop]
+entry = "slack.desktop"
+
+[remove]
+keeps = [".config/Slack"]
+holds = "settings and sign-in"
+
+[signature]
+pgp = "dists/jessie/InRelease"

@@ -3685,3 +3685,25 @@ fn a_replacement_list_reports_only_work_that_finished_while_each_peer_watched() 
     assert_eq!(two["finished"], false);
     lever.kill_and_wait();
 }
+
+#[test]
+fn children_that_end_do_not_cost_lever_its_connection_to_fulcrum() {
+    let dir = TempDir::new();
+    let script = write_script(&dir.0, &json!({ "turns": [] }));
+    let fulcrum = common::fake_fulcrum::FakeFulcrum::start(&dir.0, Vec::new());
+    let lever = Stub::new(&script)
+        .lever_args(&["--fulcrum-wayland-socket", fulcrum.socket.to_str().unwrap()])
+        .start(&dir.0, my_uid());
+    fulcrum.wait_manager_told();
+    let connections = || fulcrum.state.lock().unwrap().manager_connections;
+    let end = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < end && connections() == 1 {
+        for _ in 0..100 {
+            lever.signal(libc::SIGCHLD);
+        }
+    }
+    let mut peer = handshake(&lever.person);
+    write_frame(&mut peer, &json!({ "op": "status" })).unwrap();
+    read_until(&mut peer, |frame| frame["reply"] == "status");
+    assert_eq!(connections(), 1);
+}

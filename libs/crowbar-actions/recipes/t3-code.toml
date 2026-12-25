@@ -1,7 +1,14 @@
-description = "T3 Code, a desktop app for coding agents"
+description = "Desktop app for coding agents"
 format = "appimage"
 # Its own updater replaces the AppImage in place, at the same name.
 updates_itself = true
+
+[app]
+name = "T3 Code"
+group = "develop"
+maker = "T3 Tools"
+words = ["ai", "programming"]
+homepage = "https://t3.codes/"
 
 [origin]
 github = "pingdotgg/t3code"
@@ -15,3 +22,17 @@ source = "github-digest"
 
 [desktop]
 entry = "t3code.desktop"
+
+[remove]
+keeps = [
+    ".config/t3code-v2",
+    ".t3/userdata",
+    ".t3/workflows",
+    ".t3/bin",
+    ".t3/caches",
+    ".t3/runtime",
+    ".t3/ssh-launch",
+    ".t3/tools",
+]
+work = [".t3/worktrees", ".t3/scratch", ".t3/projects"]
+holds = "settings, sign-in, threads and saved workflows"

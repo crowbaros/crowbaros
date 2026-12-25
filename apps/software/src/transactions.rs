@@ -327,12 +327,13 @@ pub enum VendorOperation {
 }
 
 impl VendorOperation {
-    pub fn title(&self) -> String {
+    /// What the operation is called, with the app's own name from `title_of`.
+    pub fn title(&self, title_of: impl Fn(&str) -> String) -> String {
         match self {
-            Self::Install(name) => format!("Install {name}"),
-            Self::Update(name) => format!("Update {name}"),
+            Self::Install(name) => format!("Install {}", title_of(name)),
+            Self::Update(name) => format!("Update {}", title_of(name)),
             Self::UpdateAll => "Update vendor apps".into(),
-            Self::Remove(name) => format!("Remove {name}"),
+            Self::Remove(name) => format!("Remove {}", title_of(name)),
         }
     }
 }
@@ -1050,13 +1051,15 @@ esac
 
     #[test]
     fn vendor_operation_titles_and_delegation_work() {
-        assert_eq!(
-            VendorOperation::Install("claude-code".into()).title(),
-            "Install claude-code"
-        );
-        assert_eq!(VendorOperation::Update("codex".into()).title(), "Update codex");
-        assert_eq!(VendorOperation::UpdateAll.title(), "Update vendor apps");
-        assert_eq!(VendorOperation::Remove("t3-code".into()).title(), "Remove t3-code");
+        let title = |name: &str| format!("<{name}>");
+        for (operation, said) in [
+            (VendorOperation::Install("claude-code".into()), "Install <claude-code>"),
+            (VendorOperation::Update("codex".into()), "Update <codex>"),
+            (VendorOperation::UpdateAll, "Update vendor apps"),
+            (VendorOperation::Remove("t3-code".into()), "Remove <t3-code>"),
+        ] {
+            assert_eq!(operation.title(title), said);
+        }
 
         let sock = PathBuf::from("/tmp/cb-sw-va-unused.sock");
         let err = vendor_execute_at(&sock, &VendorOperation::Install("../bad".into()), |_| {}).unwrap_err();

@@ -9,6 +9,7 @@ It runs as root, then as the person. It binds the shell's launcher socket (`/run
 
 It checks peers with `SO_PEERCRED`. Each shell or person request starts with a JSON
 line (`crowbar_ipc::line`). The shell's [appearance watch](#what-it-serves-the-shell),
+[launcher entries watch](#what-it-serves-the-shell),
 [spelling watch](#spelling), [time format watch](#time-format) and native
 palette watches stream updates.
 Other requests receive one reply. Each listener handles up to 16 concurrent
@@ -605,6 +606,19 @@ person's entries and the icon folders are still read on the request's own
 thread, so a home on a file system that stalls can hold that request's slot.
 The whole reply is at most 4 MiB. What does not fit is left out, and
 `omitted` counts the entries left out for the reply's bounds.
+
+`watch_launcher_entries` tells the shell when to read them again. The
+launcher follows the person's folder of entries, the system's folders of
+entries and the folders beneath them, and every folder an icon's name is looked for in
+([`LauncherEntriesWatcher`](../../libs/crowbar-actions/src/watch/entries.rs)),
+whether or not they are there yet. The folders inside an icon pack are left out:
+the shell reads the entries again when the person chooses another pack, and
+when a pack comes or goes. It sends `{"ok":true}` once the watch is
+in place and one more after each burst of changes, an icon that comes after
+its entry included. The line says nothing of what changed. The watch has its
+own slot and sleeps while nothing changes. The shell reconnects with
+increasing delays after a lost connection, and reads the entries again when
+the watch is back in place.
 
 ## Build and test
 

@@ -1,0 +1,31 @@
+description = "Run AI models on this machine"
+format = "tarball"
+updates_itself = false
+version = ["ollama", "--version"]
+version_env = { OLLAMA_HOST = "127.0.0.1:1" }
+
+[app]
+name = "Ollama"
+group = "services"
+maker = "Ollama"
+notes = ["It doesn't start by itself. Type “ollama serve” in a terminal to start it."]
+words = ["llm", "server"]
+homepage = "https://ollama.com/"
+plate = true
+
+[origin]
+github = "ollama/ollama"
+
+[assets]
+x86_64 = "ollama-linux-amd64.tar.zst"
+aarch64 = "ollama-linux-arm64.tar.zst"
+
+[checksum]
+source = "github-digest"
+
+[links]
+ollama = "bin/ollama"
+
+[remove]
+keeps = [".ollama"]
+holds = "the models you downloaded or made, the key you sign in with, and past prompts"

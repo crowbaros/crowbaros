@@ -61,14 +61,20 @@ fn command_line(raw: &[u8]) -> String {
 }
 
 /// `path` with every link on the way resolved, as the kernel names a
-/// process's program: the path itself where it is there, its parent's
-/// otherwise, and the path as given where neither is.
+/// process's program: as much of it as is there, and the rest as given.
 pub(crate) fn resolved(path: &Path) -> PathBuf {
-    if let Ok(real) = std::fs::canonicalize(path) {
-        return real;
-    }
-    match (path.parent().map(std::fs::canonicalize), path.file_name()) {
-        (Some(Ok(parent)), Some(last)) => parent.join(last),
+    path.ancestors()
+        .find_map(|there| {
+            let real = std::fs::canonicalize(there).ok()?;
+            Some(real.join(path.strip_prefix(there).ok()?))
+        })
+        .unwrap_or_else(|| path.to_path_buf())
+}
+
+/// `path` with every link above it resolved, and none in its own place.
+pub(crate) fn resolved_above(path: &Path) -> PathBuf {
+    match (path.parent(), path.file_name()) {
+        (Some(above), Some(name)) => resolved(above).join(name),
         _ => path.to_path_buf(),
     }
 }

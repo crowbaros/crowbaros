@@ -7,12 +7,23 @@
 # `agy`. Google's own installer then runs `agy install`, which only adds
 # ~/.local/bin to PATH in the shell's profiles; Base puts it on PATH
 # already, so this recipe names no install step. `agy` updates itself in
-# place. Its settings and sign-in are its own, under the home, and removing
-# it leaves them.
-description = "Antigravity CLI, Google's coding agent for the terminal"
+# place. Its settings and conversations are in ~/.gemini/antigravity-cli,
+# which removing it leaves. The plans, notes and pictures it makes in a
+# conversation are in its brain folder, and older versions started outside a
+# folder the person trusts wrote what they made in its scratch folder. The
+# rest of ~/.gemini is for Google's other tools too. A sign-in is in the
+# keyring, or in that folder without one.
+description = "Google's coding agent for the terminal"
 format = "tarball"
 updates_itself = true
 version = ["agy", "--version"]
+
+[app]
+name = "Antigravity CLI"
+group = "develop"
+maker = "Google"
+words = ["ai", "agy", "gemini", "programming"]
+homepage = "https://antigravity.google/"
 
 [origin]
 manifests = "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests"
@@ -28,3 +39,24 @@ source = "manifests"
 
 [links]
 agy = "antigravity"
+
+[remove]
+keeps = [
+    ".gemini/antigravity-cli/settings.json",
+    ".gemini/antigravity-cli/keybindings.json",
+    ".gemini/antigravity-cli/antigravity-oauth-token",
+    ".gemini/antigravity-cli/plugins",
+    ".gemini/antigravity-cli/skills",
+    ".gemini/antigravity-cli/history.jsonl",
+    ".gemini/antigravity-cli/conversations",
+    ".gemini/antigravity-cli/implicit",
+    ".gemini/antigravity-cli/builtin",
+    ".gemini/antigravity-cli/cache",
+    ".gemini/antigravity-cli/crashes",
+    ".gemini/antigravity-cli/log",
+    ".gemini/antigravity-cli/mcp",
+    ".gemini/antigravity-cli/presence",
+    ".gemini/antigravity-cli/updater",
+]
+work = [".gemini/antigravity-cli/brain", ".gemini/antigravity-cli/scratch"]
+holds = "settings, sign-in, past conversations, and the skills you added to it"

@@ -18,6 +18,7 @@ pub(crate) fn record(version: &str) -> Record {
         sha512: None,
         links: BTreeMap::from([("codex".to_string(), format!("codex-{version}"))]),
         version: vec!["codex".into()],
+        version_env: BTreeMap::new(),
         creates: Vec::new(),
         install_id: String::new(),
         appimage: None,
@@ -295,11 +296,11 @@ fn what_cannot_be_put_back_keeps_the_journal_and_the_next_lock_finishes() {
         assert!(error.contains("is kept until it can be"), "{error}");
     }
     assert!(home.record("codex").unwrap().is_none());
-    assert!(home.backup("codex").join(RECORD).exists());
+    assert!(home.backup("codex").join(INSTALL_RECORD).exists());
     fs::create_dir_all(home.app("tool")).unwrap();
     home.write_record("tool", &record("t")).unwrap();
     drop(home.lock().unwrap());
-    assert!(home.backup("codex").join(RECORD).exists());
+    assert!(home.backup("codex").join(INSTALL_RECORD).exists());
     assert!(home.app("codex").is_dir());
     assert!(home.installed().unwrap().contains_key("tool"));
     fs::remove_file(home.bin()).unwrap();

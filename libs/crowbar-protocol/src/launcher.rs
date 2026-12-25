@@ -135,6 +135,9 @@ pub const CONNECTED_TRIAL: Duration = Duration::from_secs(120);
 /// launcher service writes no more and the shell reads no more.
 pub const MAX_ENTRIES_REPLY_BYTES: usize = 4 << 20;
 
+/// The longest line of [`Request::WatchLauncherEntries`], newline included.
+pub const MAX_ENTRIES_CHANGED_BYTES: usize = 128;
+
 /// The longest reply to [`Request::InspectAttachment`], newline included,
 /// carrying a base64-encoded image up to 32 MiB plus JSON framing.
 pub const MAX_ATTACHMENT_INSPECT_REPLY_BYTES: usize = 48 << 20;
@@ -507,6 +510,10 @@ pub enum Request {
     /// The person's own launcher entries, and the icons launcher entries
     /// name, drawn. Replies with [`LauncherEntries`].
     LauncherEntries {},
+    /// Receive [`Done`] when armed and after each change to a launcher entry
+    /// or to a folder of the icons they name. Read [`Request::LauncherEntries`]
+    /// after each.
+    WatchLauncherEntries {},
     /// Start the app of a desktop entry, as the person. Replies with
     /// [`Done`].
     Launch {
@@ -1359,7 +1366,7 @@ mod tests {
     use serde_json::json;
     use std::collections::BTreeSet;
 
-    const REQUEST_VARIANTS: usize = 59;
+    const REQUEST_VARIANTS: usize = 60;
 
     fn variant(request: &Request) -> usize {
         match request {
@@ -1422,6 +1429,7 @@ mod tests {
             Request::CheckClone { .. } => 33,
             Request::OpenBrowser { .. } => 52,
             Request::WatchTimeFormat {} => 53,
+            Request::WatchLauncherEntries {} => 59,
         }
     }
 
@@ -1629,6 +1637,10 @@ mod tests {
                 json!({"op": "save_dock_pins", "pins": []}),
             ),
             (Request::LauncherEntries {}, json!({"op": "launcher_entries"})),
+            (
+                Request::WatchLauncherEntries {},
+                json!({"op": "watch_launcher_entries"}),
+            ),
             (
                 Request::LaunchAction {
                     desktop: FOOT.into(),
@@ -2405,6 +2417,7 @@ mod tests {
             "dock_pins",
             "launcher_usage",
             "launcher_entries",
+            "watch_launcher_entries",
             "quick_status",
             "toggle_mute",
             "toggle_mic_mute",

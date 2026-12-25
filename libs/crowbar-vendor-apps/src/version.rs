@@ -1,6 +1,7 @@
 //! The version an app reports, read from the app itself, and the version a
 //! release's tag names, so the two can be compared.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
@@ -49,17 +50,24 @@ pub(crate) fn number(text: &str) -> Option<&str> {
     None
 }
 
-/// What the app prints when asked its version: the first line it writes.
-pub(crate) fn reported(program: &Path, args: &[String]) -> Result<String, String> {
-    reported_within(program, args, TIMEOUT)
+/// What the app prints when asked its version: the first line that holds a
+/// version number, on its output or else on its errors, or the first of all
+/// where none does, without a `Warning: ` before it.
+pub(crate) fn reported(program: &Path, args: &[String], env: &BTreeMap<String, String>) -> Result<String, String> {
+    reported_within(program, args, env, TIMEOUT)
 }
 
 /// The same, given at most `timeout`. The app runs in a process group of
 /// its own, so a process it leaves behind holding its output is stopped
 /// with it, and the wait ends.
-fn reported_within(program: &Path, args: &[String], timeout: Duration) -> Result<String, String> {
+fn reported_within(
+    program: &Path,
+    args: &[String],
+    env: &BTreeMap<String, String>,
+    timeout: Duration,
+) -> Result<String, String> {
     // The app may have been written a moment ago, by the install.
-    let output = crate::exec::output_within(Command::new(program).args(args), timeout)
+    let output = crate::exec::output_within(Command::new(program).args(args).envs(env), timeout)
         .map_err(|e| format!("cannot run {}: {e}", program.display()))?
         .ok_or_else(|| {
             format!(
@@ -68,17 +76,15 @@ fn reported_within(program: &Path, args: &[String], timeout: Duration) -> Result
                 timeout.as_secs()
             )
         })?;
-    let first = |bytes: &[u8]| {
-        String::from_utf8_lossy(bytes)
-            .lines()
-            .map(str::trim)
-            .find(|line| !line.is_empty())
-            .map(String::from)
+    let first = |wanted: fn(&str) -> bool| {
+        [&output.stdout, &output.stderr].into_iter().find_map(|bytes| {
+            let text = String::from_utf8_lossy(bytes);
+            let line = text.lines().map(str::trim).find(|line| wanted(line))?;
+            Some(line.strip_prefix("Warning: ").unwrap_or(line).to_string())
+        })
     };
-    match (
-        output.status.success(),
-        first(&output.stdout).or_else(|| first(&output.stderr)),
-    ) {
+    let line = first(|line| number(line).is_some()).or_else(|| first(|line| !line.is_empty()));
+    match (output.status.success(), line) {
         (true, Some(line)) => Ok(line),
         (true, None) => Err(format!("{} printed no version", program.display())),
         (false, line) => Err(format!(
@@ -107,19 +113,49 @@ mod tests {
     }
 
     #[test]
-    fn the_version_is_the_first_line_the_app_prints() {
+    fn the_version_is_the_first_line_with_a_number_or_the_first_of_all() {
         let args = ["-c".to_string(), "echo; echo 'tool 1.2.3'; echo more".to_string()];
-        assert_eq!(reported(Path::new("/bin/sh"), &args).unwrap(), "tool 1.2.3");
+        assert_eq!(
+            reported(Path::new("/bin/sh"), &args, &BTreeMap::new()).unwrap(),
+            "tool 1.2.3"
+        );
+        let warned = [
+            "-c".to_string(),
+            "echo 'Warning: no server'; echo 'Warning: version is 0.40.26'".to_string(),
+        ];
+        assert_eq!(
+            reported(Path::new("/bin/sh"), &warned, &BTreeMap::new()).unwrap(),
+            "version is 0.40.26"
+        );
+        let beside = [
+            "-c".to_string(),
+            "echo 'loading settings'; echo 'tool 1.2.3' >&2".to_string(),
+        ];
+        assert_eq!(
+            reported(Path::new("/bin/sh"), &beside, &BTreeMap::new()).unwrap(),
+            "tool 1.2.3"
+        );
+        let both = ["-c".to_string(), "echo 'lib 9.9' >&2; echo 'tool 1.2.3'".to_string()];
+        assert_eq!(
+            reported(Path::new("/bin/sh"), &both, &BTreeMap::new()).unwrap(),
+            "tool 1.2.3"
+        );
+        let none = ["-c".to_string(), "echo tool; echo more; echo other >&2".to_string()];
+        assert_eq!(reported(Path::new("/bin/sh"), &none, &BTreeMap::new()).unwrap(), "tool");
         let failing = ["-c".to_string(), "echo broken >&2; exit 3".to_string()];
-        assert!(reported(Path::new("/bin/sh"), &failing).unwrap_err().contains("broken"));
-        assert!(reported(Path::new("/nonexistent/app"), &[]).is_err());
+        assert!(
+            reported(Path::new("/bin/sh"), &failing, &BTreeMap::new())
+                .unwrap_err()
+                .contains("broken")
+        );
+        assert!(reported(Path::new("/nonexistent/app"), &[], &BTreeMap::new()).is_err());
     }
 
     #[test]
     fn an_app_that_leaves_a_process_holding_its_output_is_stopped_in_time() {
         let start = std::time::Instant::now();
         let args = ["-c".to_string(), "sleep 60 & sleep 60".to_string()];
-        let error = reported_within(Path::new("/bin/sh"), &args, Duration::from_secs(1)).unwrap_err();
+        let error = reported_within(Path::new("/bin/sh"), &args, &BTreeMap::new(), Duration::from_secs(1)).unwrap_err();
         assert!(error.contains("did not say its version"), "{error}");
         assert!(start.elapsed() < Duration::from_secs(10));
     }

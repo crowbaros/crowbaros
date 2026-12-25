@@ -1,0 +1,41 @@
+description = "Music and podcasts"
+format = "deb"
+updates_itself = false
+version = ["spotify", "--version"]
+
+[app]
+name = "Spotify"
+group = "create"
+maker = "Spotify"
+about = "Stream music and podcasts, and control playback on your other devices. You sign in the first time you open it."
+words = ["audio", "songs"]
+homepage = "https://www.spotify.com/"
+
+[origin]
+apt = "https://repository.spotify.com"
+suite = "stable"
+component = "non-free"
+package = "spotify-client"
+
+[assets]
+x86_64 = "amd64"
+
+[checksum]
+source = "apt"
+
+[links]
+spotify = "usr/share/spotify/spotify"
+
+[desktop]
+entry = "usr/share/spotify/spotify.desktop"
+icons = "usr/share/spotify/icons/spotify-linux-{size}.png"
+
+[remove]
+keeps = [".config/spotify", ".cache/spotify"]
+holds = "settings, sign-in and saved music"
+
+[root]
+packages = ["libayatana-appindicator", "libayatana-indicator"]
+
+[signature]
+pgp = "dists/stable/InRelease"

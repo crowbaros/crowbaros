@@ -3464,7 +3464,7 @@ class PortalChecks(unittest.TestCase):
         return '\n'.join([
             'had 0', 'initial 1', 'dark 1', 'light 2', 'restored 1', 'signals 2 1 ',
             'namespaces org.freedesktop.appearance org.gnome.desktop.interface ',
-            'gtk-keys text-scaling-factor ',
+            'gtk-keys font-name monospace-font-name text-scaling-factor ',
             f'backend {self.UID} {boot_checks.BUS_ADDRESS}', 'desktop CrowbarOS:GNOME',
         ]) + '\n'
 
@@ -3509,15 +3509,42 @@ class PortalChecks(unittest.TestCase):
                                'namespaces org.freedesktop.appearance org.gnome.desktop.interface '
                                'org.gnome.desktop.wm.preferences'),
                               ('namespaces org.freedesktop.appearance org.gnome.desktop.interface', 'namespaces '),
-                              ('gtk-keys text-scaling-factor', 'gtk-keys gtk-theme text-scaling-factor'),
-                              ('gtk-keys text-scaling-factor', 'gtk-keys font-name'),
-                              ('gtk-keys text-scaling-factor', 'gtk-keys '),
+                              ('text-scaling-factor', 'gtk-theme text-scaling-factor'),
+                              ('gtk-keys font-name ', 'gtk-keys '), (' monospace-font-name', ''),
+                              (' text-scaling-factor', ''),
                               (f'backend {self.UID}', 'backend 0'),
                               (boot_checks.BUS_ADDRESS, 'unix:path=/tmp/other'),
                               ('desktop CrowbarOS:GNOME', 'desktop GNOME'),
                               ('desktop CrowbarOS:GNOME', 'desktop CrowbarOS')):
             self.assertFalse(ok(good.replace(before, after)), (before, after))
         self.assertFalse(ok(''))
+
+    def test_the_portal_s_keys_are_read_without_their_values(self):
+        reply = """\
+            method return time=1 sender=:1.9 -> destination=:1.8 serial=7 reply_serial=2
+               array [
+                  dict entry(
+                     string "org.gnome.desktop.interface"
+                     array [
+                        dict entry(
+                           string "text-scaling-factor"
+                           variant                         double 1
+                        )
+                        dict entry(
+                           string "font-name"
+                           variant                         string "Manrope, 11"
+                        )
+                        dict entry(
+                           string "monospace-font-name"
+                           variant                         string "IBM Plex Mono, 11"
+                        )
+                     ]
+                  )
+               ]
+            """
+        keys = subprocess.run(['sh', '-c', boot_checks.PORTAL_KEYS_IN_REPLY], input=reply,
+                              capture_output=True, text=True, check=True).stdout
+        self.assertEqual(keys.split(), boot_checks.PORTAL_GTK_KEYS)
 
     def test_a_service_s_bus_is_read_without_the_id_the_bus_adds(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -5022,7 +5049,7 @@ class VendorAppsChecks(unittest.TestCase):
             'shipped root 644\n'
             'install-rc 0\n'
             f'install-out Using your recipe {HOME}/.config/crowbaros/recipes/crowbar-check-tool.toml.\n'
-            "install-out A stand-in tool for Base's boot check\n"
+            "install-out Crowbar Check Tool: A stand-in tool for Base's boot check\n"
             'install-out   Origin:  http://127.0.0.1:40123/repos/stand-in/tool, release v1.0.0\n'
             'install-out   File:    tool.tar.gz\n'
             f"install-out   SHA-256: {'3' * 64} (GitHub's digest of the file)\n"
@@ -5036,7 +5063,7 @@ class VendorAppsChecks(unittest.TestCase):
             f'link {HOME}/.local/share/crowbaros/apps/crowbar-check-tool/tool\n'
             f'home {HOME}\n'
             "list crowbar-check-tool  installed (crowbar-check-tool 1.0.0)  person         "
-            "A stand-in tool for Base's boot check\n"
+            "Crowbar Check Tool: A stand-in tool for Base's boot check\n"
             'remove-rc 0\n'
             'data kept\n'
             "void Void's repositories carry ripgrep: install it with `sudo xbps-install ripgrep`.\n"
@@ -5075,10 +5102,12 @@ class VendorAppsChecks(unittest.TestCase):
         self.assertIn('install -m 644 "$REPO_ROOT"/libs/crowbar-actions/recipes/*.toml "$R/usr/share/crowbaros/recipes/"',
                       script)
 
-        for suffix in ('png', 'LICENSE'):
-            self.assertTrue((rootfs.ROOT / f'libs/crowbar-actions/recipes/ghostty.{suffix}').is_file())
-            self.assertIn(f'install -m 644 "$REPO_ROOT"/libs/crowbar-actions/recipes/*.{suffix} "$R/usr/share/crowbaros/recipes/"',
+        for file in ('ghostty.png', 'codex.svg', 'icons.LICENSE'):
+            self.assertTrue((rootfs.ROOT / 'libs/crowbar-actions/recipes' / file).is_file())
+            self.assertIn(f'install -m 644 "$REPO_ROOT"/libs/crowbar-actions/recipes/*.{file.split(".")[1]} "$R/usr/share/crowbaros/recipes/"',
                           script)
+        self.assertIn('install -m 644 "$REPO_ROOT/libs/crowbar-actions/recipes/ICONS.md" "$R/usr/share/crowbaros/recipes/"',
+                      script)
 
     def test_the_check_runs_as_the_person_and_the_root_check_as_root(self):
         command, _, as_person = self.checks[self.NAME]
@@ -5157,7 +5186,7 @@ class VendorAppsChecks(unittest.TestCase):
                 ('The download matches its SHA-256.', 'The download was not checked.'),
                 ('install-out No signature was checked', 'install-out A signature was checked'),
                 ('install-out Linked', 'install-out Password: \ninstall-out Linked'),
-                ("install-out A stand-in tool", "install-out Downloading early\ninstall-out A stand-in tool"),
+                ("install-out Crowbar Check Tool: A stand-in tool", "install-out Downloading early\ninstall-out Crowbar Check Tool: A stand-in tool"),
                 ('run crowbar-check-tool 1.0.0', 'run '),
                 (f'link {self.HOME}/.local/share/crowbaros/apps/', 'link /opt/'),
                 ('list crowbar-check-tool  installed (crowbar-check-tool 1.0.0)', 'list '),

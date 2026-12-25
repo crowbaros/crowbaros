@@ -7,11 +7,12 @@
 //! Nothing here downloads, checks, or unpacks. The engine that does is the
 //! `crowbar-vendor-apps` crate, which implements [`VendorAppsPort`].
 
+pub mod catalog;
 pub mod recipe;
 
 use crate::error::ActionError;
 use crowbar_ipc::root_helper::OutputStream;
-use recipe::{Recipe, RootCommand};
+use recipe::{EntryInput, Group, RootCommand};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -33,15 +34,15 @@ pub struct VendorAppsShowArgs {
 }
 
 /// Arguments for `vendor-apps save`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VendorAppSaveArgs {
     pub name: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub recipe: Option<Recipe>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
+    pub recipe: Option<EntryInput>,
+    #[serde(default)]
     pub toml: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub check_release: Option<bool>,
 }
 
@@ -80,14 +81,22 @@ pub struct VendorAppsCheckArgs {
 #[serde(deny_unknown_fields)]
 pub struct VendorAppSummary {
     pub name: String,
+    /// The app's name as people know it.
+    pub title: String,
     pub description: String,
+    pub group: Option<Group>,
+    pub maker: Option<String>,
     pub format: Option<String>,
     pub updates_itself: Option<bool>,
     pub needs_root: bool,
+    /// `shipped` or `person`, `missing` for an installed app with no recipe,
+    /// or `refused` for one whose recipe cannot be used.
     pub source: String,
     pub replaces_shipped: bool,
     pub recipe_path: Option<String>,
     pub origin: Option<String>,
+    /// The ID of its launcher entry, which it has or gets on install.
+    pub entry: Option<String>,
     pub installed: bool,
     pub version: Option<String>,
     pub version_error: Option<String>,
@@ -107,15 +116,28 @@ pub struct VendorAppList {
 #[serde(deny_unknown_fields)]
 pub struct VendorAppDetails {
     pub name: String,
+    /// The app's name as people know it.
+    pub title: String,
     pub description: String,
+    pub group: Option<Group>,
+    pub maker: Option<String>,
+    pub about: Option<String>,
+    pub notes: Vec<String>,
+    pub homepage: Option<String>,
     pub format: Option<String>,
     pub updates_itself: Option<bool>,
     pub needs_root: bool,
+    /// `shipped` or `person`, `missing` for an installed app with no recipe,
+    /// or `refused` for one whose recipe cannot be used.
     pub source: String,
     pub replaces_shipped: bool,
     pub recipe_path: Option<String>,
+    /// Why the recipe at `recipe_path` cannot be used.
+    pub recipe_error: Option<String>,
     pub toml: Option<String>,
     pub origin: Option<String>,
+    /// The ID of its launcher entry, which it has or gets on install.
+    pub entry: Option<String>,
     pub installed: bool,
     pub version: Option<String>,
     pub version_error: Option<String>,
@@ -125,6 +147,12 @@ pub struct VendorAppDetails {
     pub root_packages: Vec<String>,
     pub root_install: Vec<RootCommand>,
     pub root_remove: Vec<RootCommand>,
+    /// What removing the app leaves in the home, as paths from it.
+    pub keeps: Vec<String>,
+    /// Where the person's own work can be, which is not the app's to delete.
+    pub work: Vec<String>,
+    /// What is in those paths.
+    pub holds: Option<String>,
 }
 
 /// Live release probe returned by `vendor-apps save` when `check_release` is true.
@@ -188,6 +216,12 @@ pub struct VendorAppRemoveResult {
     pub still_running: Vec<VendorAppProcess>,
     /// What the app keeps of its own in the home, and left there.
     pub kept: Vec<VendorAppKept>,
+    /// What the paths in `kept` can hold, as the app's recipe says it, such
+    /// as text the person never saved to a file.
+    pub holds: Option<String>,
+    /// Where the person's own work can be, of the folders left that hold
+    /// anything. It is not the app's to delete.
+    pub work: Vec<String>,
 }
 
 /// A process of the app's own, left running.

@@ -479,7 +479,8 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                 }
                 if let Some(w) = model.read(cx).popover::<launcher::Launcher>() {
                     match result {
-                        Ok(()) => close_active_popover(model, cx),
+                        Ok(()) if w.read(cx).is_ok_and(|v| v.busy) => close_active_popover(model, cx),
+                        Ok(()) => {}
                         Err(error) => {
                             let _ = w.update(cx, |v, _, cx| {
                                 v.busy = false;
@@ -873,8 +874,8 @@ fn run() -> anyhow::Result<()> {
 
         launcher::preload(model.clone(), cx);
 
-        // The person's entries, which only Base's launcher service can read.
-        catalog::refresh(model.read(cx).launcher_client.clone(), model.read(cx).tx.carrying());
+        let (client, tx) = (model.read(cx).launcher_client.clone(), model.read(cx).tx.carrying());
+        catalog::follow(client, tx, cx);
 
         let events_model = model.clone();
         cx.spawn(async move |cx| {

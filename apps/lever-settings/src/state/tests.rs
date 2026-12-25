@@ -55,18 +55,27 @@ fn recipe_details(recipe: &str) -> VendorAppDetails {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join(format!("../../libs/crowbar-actions/recipes/{recipe}.toml"));
     let toml = std::fs::read_to_string(path).unwrap();
-    let shipped = crowbar_actions::vendor_apps::recipe::parse(&toml).unwrap();
+    let entry = crowbar_actions::vendor_apps::recipe::Entry::parse(recipe, &toml).unwrap();
+    let shipped = entry.download().clone();
     VendorAppDetails {
         name: recipe.to_string(),
-        description: shipped.description.clone(),
+        title: entry.app.name,
+        description: entry.description,
+        group: entry.app.group,
+        maker: entry.app.maker,
+        about: entry.app.about,
+        notes: entry.app.notes,
+        homepage: entry.app.homepage,
         format: Some(shipped.format.as_str().into()),
         updates_itself: Some(shipped.updates_itself),
         needs_root: shipped.needs_root(),
         source: "shipped".into(),
         replaces_shipped: false,
         recipe_path: Some(format!("/usr/share/crowbaros/recipes/{recipe}.toml")),
+        recipe_error: None,
         toml: Some(toml),
         origin: Some(shipped.origin_summary()),
+        entry: None,
         installed: false,
         version: None,
         version_error: None,
@@ -76,6 +85,9 @@ fn recipe_details(recipe: &str) -> VendorAppDetails {
         root_packages: vec![],
         root_install: vec![],
         root_remove: vec![],
+        keeps: vec![],
+        work: vec![],
+        holds: None,
     }
 }
 
@@ -1252,6 +1264,25 @@ fn an_install_requires_the_recipe_that_supplied_the_download_address() {
     state.apply_install_details(id, Ok(details));
     assert!(state.confirm.is_none());
     assert!(state.refusal_error.as_deref().unwrap().contains("recipe"));
+}
+
+#[test]
+fn a_refused_recipe_stops_the_install_and_says_why() {
+    let (backend, mut state) = missing_antigravity();
+    let id = ANTIGRAVITY_INSTANCE_ID;
+    let recipe = state.request_install(id).unwrap();
+    let mut details = backend.vendor_app(&recipe).unwrap();
+    details.toml = None;
+    details.source = "refused".into();
+    details.recipe_error = Some("the recipe is refused: unknown variant `tarbal`".into());
+    state.apply_install_details(id, Ok(details));
+    assert!(state.confirm.is_none());
+    let said = state.refusal_error.as_deref().unwrap();
+    assert!(
+        said.ends_with(": the recipe is refused: unknown variant `tarbal`"),
+        "{said}"
+    );
+    assert!(!said.contains("missing"), "{said}");
 }
 
 #[test]

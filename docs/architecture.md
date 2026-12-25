@@ -858,7 +858,9 @@ that takes no other program's word for who is asking.
   and none of the desktop's contracts in `crowbar-protocol`.
 - **Nothing a vendor ships is installed as root.** The vendor-app installer
   runs as the person, and a recipe's root acts go to the root helper behind
-  one ask. Only the programs that install link the installer.
+  one ask. A recipe of the person's own, which the Agent may have written, can
+  add Void packages and runs no other command as root. Only the programs that
+  install link the installer.
 - **Changes from a copy of the system reach the real one as one act.**
   `system-copy apply` and `system-copy undo` are the root helper's own typed
   acts, held to these rules
@@ -3266,7 +3268,8 @@ person's decision at the pull request ([`AGENTS.md`](../AGENTS.md#checks)).
   Lever's store watcher ([`watcher.rs`](../lever/src/watcher.rs)) each run
   on it with their own events: the first through `DirWatcher::keeping`,
   which follows one directory and keeps the watch it has until a better one
-  is placed, and the second through `DirWatcher::replacing` with
+  is placed, or for the folders of launcher entries and their icons through
+  `DirWatcher::replacing`, and the second through `DirWatcher::replacing` with
   `crowbar_fs::dir_watcher::Target` directly, which follows
   several and places every watch again when one must move. The parts of its
   loop are private to `crowbar-fs`, so no other crate can build another.
@@ -3807,3 +3810,7 @@ own commands no longer use before `main` saves a cache.
 [`Harness releases`](../.github/workflows/harnesses.yml) runs every day, apart
 from CI. It tests Lever on the latest release of each harness and reports what
 fails [on an issue](development/lever-harness-releases.md).
+
+[`Void apps`](../.github/workflows/void-apps.yml) runs every week, apart from
+CI. It collects the [names and icons of Void's apps](development/void-apps.md)
+from their packages and publishes them as one archive.

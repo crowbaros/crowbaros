@@ -349,7 +349,9 @@ fn stand_in(id: ActionId, at: &str, fill: Fill) -> Option<Value> {
 
 fn decoded_and_not_declared(id: ActionId, at: &str) -> &'static [&'static str] {
     match (id, at) {
+        (ActionId::VendorAppsSave, "recipe.app") => &["plate"],
         (ActionId::VendorAppsSave, "recipe.origin") => &["api"],
+        (ActionId::VendorAppsSave, "recipe.root") => &["install", "remove"],
         _ => &[],
     }
 }

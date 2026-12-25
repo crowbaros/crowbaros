@@ -1,7 +1,15 @@
-description = "Cursor, an AI code editor"
+description = "Code editor with AI built in"
 format = "deb"
 updates_itself = false
 version = ["cursor", "--version"]
+
+[app]
+name = "Cursor"
+group = "develop"
+maker = "Cursor"
+words = ["ide", "programming"]
+homepage = "https://cursor.com/"
+plate = true
 
 [origin]
 apt = "https://downloads.cursor.com/aptrepo"
@@ -23,7 +31,28 @@ cursor = "usr/share/cursor/bin/cursor"
 entry = "cursor.desktop"
 
 [remove]
-keeps = [".config/Cursor", ".cursor"]
+keeps = [
+    ".config/Cursor",
+    ".cursor/argv.json",
+    ".cursor/cli-config.json",
+    ".cursor/hooks.json",
+    ".cursor/mcp.json",
+    ".cursor/permissions.json",
+    ".cursor/sandbox.json",
+    ".cursor/agents",
+    ".cursor/commands",
+    ".cursor/hooks",
+    ".cursor/rules",
+    ".cursor/skills",
+    ".cursor/skills-cursor",
+    ".cursor/extensions",
+    ".cursor/plugins",
+    ".cursor/plans",
+    ".cursor/ai-tracking",
+    ".cursor/sandbox-policies",
+]
+work = [".cursor/worktrees", ".cursor/projects"]
+holds = "settings, extensions, sign-in, past chats, plans, skills and rules, and text you had not saved to a file"
 
 [signature]
 pgp = "dists/stable/InRelease"

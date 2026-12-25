@@ -14,7 +14,7 @@ pub(crate) fn release(recipe: &Recipe, url: &str) -> Result<Release, String> {
         (Some(tag), _) => check_version(tag).map_err(|e| format!("`origin.tag`: {e}"))?,
         (None, Some(latest)) => {
             let address = format!("{url}/{latest}");
-            let text = fetch::text(&address, "text/plain")?;
+            let text = fetch::text(&address, "text/plain", &recipe.origin.redirects)?;
             check_version(&text).map_err(|e| format!("{address}: {e}"))?
         }
         (None, None) => return Err("`origin.url` needs `origin.latest` or `origin.tag`".into()),
@@ -41,6 +41,7 @@ pub(crate) fn release(recipe: &Recipe, url: &str) -> Result<Release, String> {
             })
             .collect(),
         tag: version,
+        redirects: recipe.origin.redirects.clone(),
     })
 }
 
@@ -92,7 +93,8 @@ mod tests {
 
     #[test]
     fn a_pinned_version_names_the_release_s_files_under_the_site() {
-        let recipe = crowbar_actions::vendor_apps::recipe::parse(
+        let entry = crowbar_actions::vendor_apps::recipe::Entry::parse(
+            "tool",
             r#"description = "Tool"
 format = "binary"
 updates_itself = false
@@ -112,7 +114,8 @@ tool = "tool"
 "#,
         )
         .unwrap();
-        let release = release(&recipe, recipe.origin.url.as_deref().unwrap()).unwrap();
+        let recipe = entry.download();
+        let release = release(recipe, recipe.origin.url.as_deref().unwrap()).unwrap();
         let asset = recipe.asset_of("aarch64", &release.tag).unwrap();
         assert_eq!(
             release.asset(&asset).unwrap().url,

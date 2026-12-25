@@ -1,0 +1,34 @@
+description = "Fast code editor"
+format = "tarball"
+updates_itself = true
+version = ["zed", "--version"]
+
+[app]
+name = "Zed"
+group = "develop"
+maker = "Zed"
+words = ["ide", "programming"]
+homepage = "https://zed.dev/"
+plate = true
+
+[origin]
+github = "zed-industries/zed"
+
+[assets]
+x86_64 = "zed-linux-x86_64.tar.gz"
+aarch64 = "zed-linux-aarch64.tar.gz"
+
+[checksum]
+source = "github-digest"
+
+[links]
+zed = "zed.app/bin/zed"
+
+[desktop]
+entry = "zed.app/share/applications/dev.zed.Zed.desktop"
+icons = "zed.app/share/icons/hicolor/{size}x{size}/apps/zed.png"
+app_id = "dev.zed.Zed"
+
+[remove]
+keeps = [".config/zed", ".local/share/zed", ".cache/zed"]
+holds = "settings, extensions, threads, and text you had not saved to a file"

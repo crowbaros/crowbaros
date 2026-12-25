@@ -343,21 +343,50 @@ fn removing_the_app_takes_the_appimage_its_entry_and_icons_and_keeps_its_data() 
     let person = Person::new();
     person.stand_in.publish(appimage("0.1.13"), None);
     person.ok(&["vendor-apps", "install", "t3-code"]);
-    for data in [".t3/userdata/state.sqlite", ".config/T3 Code/Preferences"] {
+    for data in [".t3/userdata/state.sqlite", ".config/t3code-v2/Preferences"] {
         std::fs::create_dir_all(person.at(data).parent().unwrap()).unwrap();
         std::fs::write(person.at(data), "the person's").unwrap();
     }
     let out = person.ok(&["vendor-apps", "remove", "t3-code"]);
     assert!(out.contains("Removed its launcher entry and icons, 3 files."), "{out}");
     assert!(
-        out.contains("t3-code's own settings and data in your home are kept."),
+        out.contains(
+            "They can hold settings, sign-in, threads and saved workflows.\n\
+             To delete them: rm -r ~/.config/t3code-v2 ~/.t3/userdata\n"
+        ),
         "{out}"
     );
     assert_eq!(person.files_in_local(), Vec::<String>::new());
-    for data in [".t3/userdata/state.sqlite", ".config/T3 Code/Preferences"] {
+    for data in [".t3/userdata/state.sqlite", ".config/t3code-v2/Preferences"] {
         assert_eq!(std::fs::read_to_string(person.at(data)).unwrap(), "the person's");
     }
     assert!(person.ok(&["vendor-apps", "list"]).contains("t3-code  available"));
+}
+
+#[test]
+fn removing_the_app_never_offers_to_delete_or_stop_what_is_in_the_person_s_worktrees() {
+    let person = Person::new();
+    person.stand_in.publish(appimage("0.1.13"), None);
+    person.ok(&["vendor-apps", "install", "t3-code"]);
+    let work = person.at(".t3/worktrees/site/server");
+    for file in [person.at(".t3/userdata/state.sqlite"), work.clone()] {
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, "the person's").unwrap();
+    }
+    let shown = person.ok(&["vendor-apps", "show", "t3-code"]);
+    assert!(shown.contains("your-work: ~/.t3/worktrees"), "{shown}");
+    let out = person.ok(&["vendor-apps", "remove", "t3-code"]);
+    let delete: Vec<&str> = out
+        .lines()
+        .filter_map(|line| line.split_once("rm -r "))
+        .flat_map(|(_, paths)| paths.split(' '))
+        .collect();
+    assert_eq!(delete, ["~/.t3/userdata"], "{out}");
+    assert!(
+        out.contains("Your own work can be in ~/.t3/worktrees. It stays, and is not the app's to delete."),
+        "{out}"
+    );
+    assert_eq!(std::fs::read_to_string(work).unwrap(), "the person's");
 }
 
 #[test]

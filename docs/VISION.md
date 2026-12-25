@@ -86,9 +86,14 @@ The [Appearance plan](appearance/README.md) describes the work in stages.
 
 Nothing else is installed.
 
-## The Command Launcher
+## Applications and the Command Launcher
 
-The launcher brings pending Agent requests and recent choices together.
+**Applications** in the dock and the bar shows every installed app in one
+grid, from A to Z. The person can type to narrow it, and an app installed
+or removed meanwhile appears or goes.
+
+The launcher brings pending Agent requests and recent choices together,
+and its last recent row opens Applications.
 It searches installed apps and their actions, windows, workspaces,
 projects and their actions, active and recent threads, Settings pages
 and shell commands locally.

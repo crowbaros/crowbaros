@@ -8,7 +8,7 @@ use crate::origin::Release;
 
 pub(crate) fn expected(release: &Release, manifest: &str, field: &str) -> Result<Expected, String> {
     let asset = release.asset(manifest)?;
-    let text = fetch::text(&asset.url, "application/json")?;
+    let text = fetch::text(&asset.url, "application/json", &release.redirects)?;
     let sha256 = find(&text, field).map_err(|e| format!("the manifest {manifest}: {e}"))?;
     Ok(Expected::sha256(
         sha256,

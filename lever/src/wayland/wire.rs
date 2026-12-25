@@ -4,7 +4,7 @@ use fulcrum_wire::{
     ConnectionError, Encode, Incoming,
     client::{self, Connect, Received, SendError, Session},
 };
-use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use rustix::event::PollFlags;
 use std::{
     collections::VecDeque,
     os::{
@@ -117,17 +117,8 @@ impl RawWayland {
     }
 
     pub(crate) fn is_peer_closed(&self) -> bool {
-        let mut fds = [PollFd::new(
-            self.session.stream(),
-            PollFlags::RDHUP | PollFlags::HUP | PollFlags::ERR,
-        )];
-        let zero = Timespec { tv_sec: 0, tv_nsec: 0 };
-        match poll(&mut fds, Some(&zero)) {
-            Ok(_) => fds[0]
-                .revents()
-                .intersects(PollFlags::RDHUP | PollFlags::HUP | PollFlags::ERR),
-            Err(_) => true,
-        }
+        let closed = PollFlags::RDHUP | PollFlags::HUP | PollFlags::ERR;
+        crate::sys::ready_now(self.session.stream(), closed).map_or(true, |seen| seen.intersects(closed))
     }
 
     pub(crate) fn alloc_id(&mut self) -> u32 {

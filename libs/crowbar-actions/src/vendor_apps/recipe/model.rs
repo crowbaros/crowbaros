@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use crowbar_ipc::root_helper::{MAX_COMMAND_ARG_BYTES, MAX_COMMAND_ARGS, RootAct};
+use crowbar_ipc::root_helper::{MAX_COMMAND_ARG_BYTES, MAX_COMMAND_ARGS, RootAct, misleads};
 use serde::{Deserialize, Serialize};
 
 /// The architectures a recipe may name a file for, as Rust names them.
@@ -16,8 +16,6 @@ const MAX_ROOT_VERSION_BYTES: usize = 64;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Recipe {
-    /// One line that says what the app is.
-    pub description: String,
     pub format: Format,
     /// Whether the app keeps itself up to date, so `--update` leaves it.
     pub updates_itself: bool,
@@ -26,6 +24,10 @@ pub struct Recipe {
     /// from its launcher entry.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub version: Vec<String>,
+    /// Environment variables set for `version`, for an app that would
+    /// otherwise answer for something else, such as a server it finds.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub version_env: BTreeMap<String, String>,
     pub origin: Origin,
     /// The file to take from a release, for each machine: an architecture,
     /// or one with musl's libc, `<arch>-musl`.
@@ -61,7 +63,8 @@ pub struct Recipe {
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Clone, Copy)]
 #[serde(rename_all = "lowercase")]
 pub enum Format {
-    /// A tar archive compressed with gzip, unpacked into the app's folder.
+    /// A tar archive compressed with gzip, or with zstd where its name ends
+    /// in `.zst`, unpacked into the app's folder.
     Tarball,
     /// An AppImage, kept whole and mounted with FUSE.
     Appimage,
@@ -121,6 +124,11 @@ pub struct Origin {
     /// its version.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tag: Option<String>,
+    /// The other hosts the origin may redirect to, each as `host` or
+    /// `host:port`. A redirect to any other host is refused, but for
+    /// GitHub's own hosts with `github`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub redirects: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -166,19 +174,22 @@ impl Field {
 #[serde(deny_unknown_fields)]
 pub struct Desktop {
     /// The launcher entry to take: for an AppImage, one at its top; for a
-    /// `.deb`, one in its `usr/share/applications`. Needed only where there
-    /// is more than one.
+    /// `.deb`, one in its `usr/share/applications`, or a path in the app's
+    /// folder. Needed only where there is more than one, or none there. For
+    /// a tarball, a path in the app's folder, and always needed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entry: Option<String>,
-    /// For a `.deb` that keeps its icons outside the hicolor theme, where
-    /// each size is in the app's folder: a path in which `{size}` stands
-    /// for the edge, such as `opt/google/chrome/product_logo_{size}.png`.
+    /// For a tarball, or a `.deb` that keeps its icons outside the hicolor
+    /// theme, where each size is in the app's folder: a path in which
+    /// `{size}` stands for the edge, such as
+    /// `opt/google/chrome/product_logo_{size}.png`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icons: Option<String>,
     /// Display name for a terminal launcher supplied by the recipe for a DwarFS AppImage.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal: Option<String>,
-    /// Wayland application ID for matching windows to a generated terminal launcher.
+    /// Wayland application ID of the app's windows, for matching them to a
+    /// launcher entry whose own `StartupWMClass` does not name it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app_id: Option<String>,
     /// Square PNG beside an AppImage recipe to use as its launcher icon.
@@ -235,9 +246,17 @@ pub struct Removal {
     pub before: Vec<String>,
     /// What the app keeps of its own, as paths from the person's home.
     /// Removing the app leaves each, and says how large it is and how to
-    /// delete it.
+    /// delete it. None is, holds or is in a path `work` names.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keeps: Vec<String>,
+    /// Where the person's own work can be beside what the app keeps, such
+    /// as its git worktrees, as paths from the home. Removing the app leaves
+    /// each, and never offers to delete it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub work: Vec<String>,
+    /// One line that says what is in the paths `keeps` names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub holds: Option<String>,
 }
 
 fn default_root_cwd() -> String {
@@ -308,6 +327,16 @@ pub(super) fn check_root_command(cmd: &RootCommand) -> Result<(), String> {
     if !cmd.cwd.starts_with('/') || cmd.cwd.len() > MAX_COMMAND_ARG_BYTES || cmd.cwd.contains('\0') {
         return Err(format!("`cwd` ({:?}) must be an absolute path", cmd.cwd));
     }
+    if let Some(text) = cmd
+        .argv
+        .iter()
+        .chain([&cmd.cwd])
+        .find(|text| text.chars().any(misleads))
+    {
+        return Err(format!(
+            "{text:?} holds a control character, or one that is drawn as nothing or as another space"
+        ));
+    }
     Ok(())
 }
 
@@ -351,8 +380,8 @@ impl RootCommand {
 #[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RootSteps {
-    /// Void XBPS packages to install via `software install` before installing
-    /// the vendor app.
+    /// Void XBPS packages the app needs, each installed via `software install`
+    /// before the vendor app where XBPS does not have it already.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub packages: Vec<String>,
     /// Explicit root commands to run in order during install/update.
@@ -366,10 +395,16 @@ pub struct RootSteps {
 impl RootSteps {
     /// Ordered list of privileged acts to run behind one ask during install or
     /// update, validating `{version}` expansion and every resulting command.
-    pub(super) fn install_acts(&self, version: &str) -> Result<Vec<RootAct>, String> {
-        let mut acts = Vec::with_capacity(usize::from(!self.packages.is_empty()) + self.install.len());
-        if !self.packages.is_empty() {
-            acts.push(RootAct::software_install(&self.packages, None));
+    /// Leaves out each Void package `is_installed` already has.
+    pub(super) fn install_acts(
+        &self,
+        version: &str,
+        is_installed: impl Fn(&str) -> bool,
+    ) -> Result<Vec<RootAct>, String> {
+        let missing: Vec<String> = self.packages.iter().filter(|p| !is_installed(p)).cloned().collect();
+        let mut acts = Vec::with_capacity(usize::from(!missing.is_empty()) + self.install.len());
+        if !missing.is_empty() {
+            acts.push(RootAct::software_install(&missing, None));
         }
         for cmd in &self.install {
             acts.push(cmd.to_root_act(Some(version))?);
@@ -386,15 +421,26 @@ impl RootSteps {
 }
 
 impl Recipe {
+    /// Whether installing the app gives it a launcher entry.
+    pub fn has_launcher_entry(&self) -> bool {
+        self.format == Format::Appimage || self.desktop.is_some()
+    }
+
     /// Whether this recipe declares any privileged acts for the root helper.
     pub fn needs_root(&self) -> bool {
         self.root.is_some()
     }
 
-    /// Ordered list of root acts to run behind one ask during install or update.
-    pub fn install_root_acts(&self, version: &str) -> Result<Vec<RootAct>, String> {
+    /// Ordered list of root acts to run behind one ask during install or
+    /// update. A Void package `is_installed` already has is left out, and
+    /// every command is kept: nothing tells whether one is met.
+    pub fn install_root_acts(
+        &self,
+        version: &str,
+        is_installed: impl Fn(&str) -> bool,
+    ) -> Result<Vec<RootAct>, String> {
         match &self.root {
-            Some(r) => r.install_acts(version),
+            Some(r) => r.install_acts(version, is_installed),
             None => Ok(Vec::new()),
         }
     }

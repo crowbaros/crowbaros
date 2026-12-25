@@ -26,6 +26,7 @@ ICON = ('<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">'
         '<circle cx="32" cy="32" r="12" fill="#ffffff"/></svg>')
 # The first result's icon, as the launcher draws it on the guest's display.
 FIRST_ICON = (354, 112, 40, 40)
+FRESH_DOCK_APPLICATIONS = (560, 935)
 
 
 def _write_entry(session):
@@ -412,13 +413,54 @@ def _compact(session):
         compact_notifications.configure(session, original)
 
 
+def _applications(session):
+    def totals():
+        return [int(line.split('SHELL apps total=', 1)[1].split()[0]) for line in session.shell_log().splitlines()
+                if 'SHELL apps total=' in line]
+
+    def opened(count):
+        return session.shell_log().count('SHELL applications open=true') > count
+
+    opens = session.shell_log().count('SHELL applications open=true')
+    session.click(*FRESH_DOCK_APPLICATIONS)
+    session.wait("the dock's button opens Applications", lambda: opened(opens))
+    time.sleep(1)
+    before = totals()[-1]
+    session.capture('launcher-entries-applications')
+    _write_entry(session)
+    session.wait('an app installed while Applications is open is read', lambda: totals()[-1] == before + 1)
+    time.sleep(1)
+    session.type('smplvndr')
+    session.capture('launcher-entries-applications-installed')
+    session.key('tab')
+    time.sleep(0.3)
+    session.capture('launcher-entries-applications-actions')
+    session.key('esc')
+    session.key('esc')
+    _remove_entry(session)
+    session.wait('an app removed while Applications is open is read', lambda: totals()[-1] == before)
+    time.sleep(0.5)
+    session.capture('launcher-entries-applications-removed')
+    session.key('esc')
+    time.sleep(0.5)
+    session.capture('launcher-entries-applications-closed')
+    _open_launcher(session)
+    opens = session.shell_log().count('SHELL applications open=true')
+    session.type('apps')
+    session.capture('launcher-entries-applications-row')
+    session.key('ret')
+    session.wait('the Applications row opens the grid', lambda: opened(opens))
+    session.key('esc')
+
+
 def launcher_entries(session):
     with (session.backup_config(APPEARANCE_CONFIG),
           session.backup_config(('crowbaros/launcher.json',), under='.local/state')):
         portal._save_dark(session)
         session.wait('the shell follows Dark', lambda: 'SHELL theme=nullkeel-dark' in session.shell_log())
-        _write_entry(session)
         try:
+            _applications(session)
+            _write_entry(session)
             _in_theme(session, 'dark')
             portal._open_settings(session)
             portal._choose(session, 'Light')

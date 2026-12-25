@@ -28,6 +28,7 @@ use crate::theme::ValidationReport;
 use crate::vendor_apps::{
     VendorAppCheckResult, VendorAppCheckStatus, VendorAppDetails, VendorAppInstallResult, VendorAppList,
     VendorAppRemoveResult, VendorAppSaveResult, VendorAppUpdateResult,
+    recipe::{Entry, paragraphs},
 };
 use crate::windows::placement::{AppRule, Placement, PlacementReport};
 use crate::windows::{
@@ -865,6 +866,14 @@ fn format_close(answer: &WindowCloseAnswer) -> String {
     }
 }
 
+fn named(title: &str, description: &str) -> String {
+    if description.is_empty() {
+        printable(title)
+    } else {
+        format!("{}: {}", printable(title), printable(description))
+    }
+}
+
 fn format_vendor_app_list(list: &VendorAppList) -> String {
     let mut lines = Vec::new();
     if list.apps.is_empty() {
@@ -887,7 +896,7 @@ fn format_vendor_app_list(list: &VendorAppList) -> String {
                 if app.needs_root {
                     src.push_str(", root");
                 }
-                [printable(&app.name), state, src, printable(&app.description)]
+                [printable(&app.name), state, src, named(&app.title, &app.description)]
             })
             .collect();
         let w0 = rows.iter().map(|r| r[0].chars().count()).max().unwrap_or(0);
@@ -908,9 +917,26 @@ fn format_vendor_app_list(list: &VendorAppList) -> String {
 }
 
 fn format_vendor_app_show(details: &VendorAppDetails) -> String {
-    let mut lines = vec![format!("name: {}", printable(&details.name))];
+    let mut lines = vec![
+        format!("name: {}", printable(&details.name)),
+        format!("title: {}", printable(&details.title)),
+    ];
     if !details.description.is_empty() {
         lines.push(format!("description: {}", printable(&details.description)));
+    }
+    if let Some(group) = details.group {
+        lines.push(format!("group: {}", group.label()));
+    }
+    for (key, value) in [("maker", &details.maker), ("homepage", &details.homepage)] {
+        if let Some(value) = value {
+            lines.push(format!("{key}: {}", printable(value)));
+        }
+    }
+    for paragraph in details.about.iter().flat_map(|about| paragraphs(about)) {
+        lines.push(format!("about: {}", printable(&paragraph)));
+    }
+    for note in &details.notes {
+        lines.push(format!("note: {}", printable(note)));
     }
     lines.push(format!("source: {}", printable(&details.source)));
     if details.replaces_shipped {
@@ -921,6 +947,18 @@ fn format_vendor_app_show(details: &VendorAppDetails) -> String {
     }
     if let Some(origin) = &details.origin {
         lines.push(format!("origin: {}", printable(origin)));
+    }
+    let entry = details
+        .toml
+        .as_deref()
+        .and_then(|toml| Entry::parse(&details.name, toml).ok());
+    if let Some(recipe) = entry.as_ref().map(Entry::download) {
+        if !recipe.origin.redirects.is_empty() {
+            lines.push(format!("redirects: {}", printable(&recipe.origin.redirects.join(", "))));
+        }
+        for (name, value) in &recipe.version_env {
+            lines.push(format!("version-env: {}", printable(&format!("{name}={value}"))));
+        }
     }
     if let Some(updates_itself) = details.updates_itself {
         lines.push(format!("updates-itself: {updates_itself}"));
@@ -939,6 +977,9 @@ fn format_vendor_app_show(details: &VendorAppDetails) -> String {
     if let Some(path) = &details.recipe_path {
         lines.push(format!("recipe: {}", printable(path)));
     }
+    if let Some(error) = &details.recipe_error {
+        lines.push(format!("recipe-error: {}", printable(error)));
+    }
     if !details.root_packages.is_empty() {
         lines.push(format!("root-packages: {}", details.root_packages.join(", ")));
     }
@@ -955,6 +996,15 @@ fn format_vendor_app_show(details: &VendorAppDetails) -> String {
             printable(&cmd.argv.join(" ")),
             printable(&cmd.cwd)
         ));
+    }
+    for path in &details.keeps {
+        lines.push(format!("keeps: ~/{}", printable(path)));
+    }
+    if let Some(holds) = &details.holds {
+        lines.push(format!("holds: {}", printable(holds)));
+    }
+    for path in &details.work {
+        lines.push(format!("your-work: ~/{}", printable(path)));
     }
     lines.join("\n")
 }

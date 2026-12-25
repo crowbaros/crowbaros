@@ -13,12 +13,19 @@ mod icon_cache;
 #[cfg(test)]
 mod tests;
 
+use crate::feed::Feed;
 use crate::person_state::{read_appearance, theme_store};
 use crate::sys::Account;
 use base64::Engine;
-use crowbar_actions::apps::{self as actions_apps, IconFolders, draw_icon};
+use crowbar_actions::{
+    apps::{self as actions_apps, IconFolders, draw_icon},
+    watch::LauncherEntriesWatcher,
+};
 use crowbar_fs::open_regular_nonblock;
-use crowbar_protocol::launcher::{ICON_EDGE, LauncherEntries, MAX_ENTRIES_REPLY_BYTES, PersonEntry, Reply, WireIcon};
+use crowbar_ipc::line::write_json_line;
+use crowbar_protocol::launcher::{
+    Done, ICON_EDGE, LauncherEntries, MAX_ENTRIES_REPLY_BYTES, PersonEntry, Reply, WireIcon,
+};
 use crowbar_theme::icons::AppIcons;
 use icon_cache::{DRAW_BUDGET, LATE, Lookup};
 use serde_json::Value;
@@ -26,7 +33,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{self, Read};
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::{fs::MetadataExt, net::UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicUsize;
 use std::time::Duration;
@@ -132,6 +139,20 @@ pub(super) fn reply(places: &Places, path: &str) -> Value {
         Ok(entries) => Reply::Accepted(entries).to_value(),
         Err(error) => Reply::<LauncherEntries>::refused(error).to_value(),
     }
+}
+
+pub(super) fn watch(places: &Places, mut stream: UnixStream) {
+    let (Ok(output), Ok(())) = (stream.try_clone(), stream.set_read_timeout(None)) else {
+        return;
+    };
+    let mut feed = Feed(output);
+    let system = places.system_applications.clone();
+    let Ok(_watch) = LauncherEntriesWatcher::spawn_with(&places.home, system, &places.icons, move || {
+        write_json_line(&mut feed.0, &Reply::Accepted(Done {})).is_ok()
+    }) else {
+        return;
+    };
+    let _ = stream.read(&mut [0]);
 }
 
 fn entries(places: &Places, path: &str) -> Result<LauncherEntries, serde_json::Error> {

@@ -51,7 +51,7 @@ impl AppearanceSnapshot {
 /// Alias retained for callers of [`AppearanceWatcher::spawn`] and [`AppearanceWatcher::spawn_with`].
 pub type AppearanceWatchHandle = WatchHandle;
 
-fn spawn_watcher<W, F>(thread_name: &str, instance: W, on_change: F) -> Result<WatchHandle, ActionError>
+pub(super) fn spawn_watcher<W, F>(thread_name: &str, instance: W, on_change: F) -> Result<WatchHandle, ActionError>
 where
     W: SnapshotWatcher,
     F: FnMut(W::Snapshot) -> bool + Send + 'static,

@@ -12,7 +12,7 @@ use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
-use crowbar_actions::vendor_apps::recipe::{self, Recipe};
+use crowbar_actions::vendor_apps::recipe::{Entry, Source};
 use flate2::Compression;
 use flate2::write::GzEncoder;
 use sha2::{Digest, Sha256, Sha512};
@@ -235,15 +235,17 @@ impl Person {
         self.root.join("shipped")
     }
 
-    /// The shipped Codex recipe, pointed at the stand-in.
-    fn shipped_recipe(&self) -> Recipe {
-        let mut recipe = recipe::parse(CODEX).unwrap();
+    fn recipe_at(&self, tag: Option<&str>) -> String {
+        let mut entry = Entry::parse("codex", CODEX).unwrap();
+        let Source::Download(recipe) = &mut entry.source;
+        assert_eq!(recipe.origin.tag, None);
         recipe.origin.api = Some(self.stand_in.api());
-        recipe
+        recipe.origin.tag = tag.map(str::to_owned);
+        entry.to_toml()
     }
 
     fn recipe(&self) -> String {
-        self.shipped_recipe().to_toml()
+        self.recipe_at(None)
     }
 
     fn write_recipe(&self, folder: &Path, text: &str) {
@@ -349,10 +351,7 @@ impl Drop for Person {
 fn the_shipped_codex_recipe_follows_the_latest_release_and_a_tag_keeps_one() {
     for (tag, after) in [(None, "9.0.0"), (Some("rust-v0.1.0"), "0.1.0")] {
         let person = Person::new();
-        let mut recipe = person.shipped_recipe();
-        assert_eq!(recipe.origin.tag, None);
-        recipe.origin.tag = tag.map(str::to_owned);
-        person.write_recipe(&person.shipped(), &recipe.to_toml());
+        person.write_recipe(&person.shipped(), &person.recipe_at(tag));
         person.stand_in.publish("0.1.0", None, None);
         person.ok(&["vendor-apps", "install", "codex"]);
         assert_eq!(person.codex_says(), "codex-cli 0.1.0");
@@ -629,7 +628,7 @@ fn check_says_a_running_app_runs_and_leaves_an_app_that_updates_itself_unasked()
     assert_eq!(answer["results"][0]["status"], "available", "{answer}");
     assert_eq!(answer["results"][0]["running"][0]["pid"], running.id(), "{answer}");
 
-    let kept = person.home().join(".codex/server");
+    let kept = person.home().join(".codex/packages/server");
     std::fs::create_dir_all(&kept).unwrap();
     let server = kept.join("codex-server");
     std::fs::copy("/bin/sleep", &server).unwrap();
@@ -820,11 +819,10 @@ fn removing_codex_stops_its_own_server_first_and_says_what_it_keeps_and_how_to_d
     assert!(daemon.has_ended(), "{out}");
     assert!(!out.contains("still run"), "{out}");
     assert!(
-        out.contains("codex keeps its own settings and data in ~/.codex, ")
-            && out.contains("To delete them: rm -r ~/.codex"),
+        out.contains("codex's own settings and data in your home are kept:\n  ~/.codex/auth.json  1.2 KB\n")
+            && out.contains("To delete them: rm -r ~/.codex/auth.json ~/.codex/packages\n"),
         "{out}"
     );
-    assert!(!out.contains("own settings and data in your home are kept"), "{out}");
     assert!(person.home().join(".codex/auth.json").is_file());
     assert_eq!(person.files_in_local(), Vec::<String>::new());
 }
@@ -844,7 +842,7 @@ fn codex_installed_before_its_recipe_named_a_removal_still_has_its_server_stoppe
     let daemon = Daemon::start(&person);
     let out = person.ok(&["vendor-apps", "remove", "codex"]);
     assert!(daemon.has_ended(), "{out}");
-    assert!(out.contains("To delete them: rm -r ~/.codex"), "{out}");
+    assert!(out.contains("To delete them: rm -r ~/.codex/packages\n"), "{out}");
 }
 
 #[test]
@@ -871,9 +869,7 @@ fn a_server_is_found_through_a_home_reached_by_a_link_and_after_its_folder_is_de
 #[test]
 fn a_server_is_found_after_its_folder_under_a_linked_config_is_deleted() {
     let person = Person::new();
-    let recipe = person
-        .recipe()
-        .replace("keeps = [\".codex\"]", "keeps = [\".config/codex\"]");
+    let recipe = person.recipe().replace("\".codex/packages\"", "\".config/codex\"");
     person.write_recipe(&person.person_recipes(), &recipe);
     person.stand_in.publish("0.1.0", None, None);
     person.ok(&["vendor-apps", "install", "codex"]);
@@ -888,6 +884,32 @@ fn a_server_is_found_after_its_folder_under_a_linked_config_is_deleted() {
 }
 
 #[test]
+fn an_app_installed_before_its_recipe_named_the_person_s_work_offers_none_of_it_for_deletion() {
+    let person = Person::new();
+    let recipe = person.recipe().replace(
+        "keeps = [\".codex/packages\"]",
+        "keeps = [\".codex/packages\"]\nwork = [\".codex/worktrees\"]",
+    );
+    assert!(recipe.contains("worktrees"));
+    person.write_recipe(&person.person_recipes(), &recipe);
+    person.stand_in.publish("0.1.0", None, None);
+    person.ok(&["vendor-apps", "install", "codex"]);
+    let record_path = person.app().join(".crowbar-install.json");
+    let mut record: serde_json::Value = serde_json::from_slice(&std::fs::read(&record_path).unwrap()).unwrap();
+    record["removal"] = serde_json::json!({ "keeps": [".codex"] });
+    std::fs::write(&record_path, serde_json::to_vec(&record).unwrap()).unwrap();
+    for folder in [".codex/packages/standalone", ".codex/worktrees/site"] {
+        std::fs::create_dir_all(person.home().join(folder)).unwrap();
+        std::fs::write(person.home().join(folder).join("file"), "text").unwrap();
+    }
+    let shown = person.ok(&["vendor-apps", "show", "codex"]);
+    assert!(shown.contains("your-work: ~/.codex/worktrees"), "{shown}");
+    let out = person.ok(&["vendor-apps", "remove", "codex"]);
+    assert!(out.contains("To delete them: rm -r ~/.codex/packages\n"), "{out}");
+    assert!(out.contains("Your own work can be in ~/.codex/worktrees"), "{out}");
+}
+
+#[test]
 fn a_record_that_keeps_more_than_the_app_s_own_is_not_followed_on_remove() {
     let person = Person::new();
     person.write_recipe(&person.person_recipes(), &person.recipe());
@@ -898,6 +920,7 @@ fn a_record_that_keeps_more_than_the_app_s_own_is_not_followed_on_remove() {
     record["removal"]["keeps"] = serde_json::json!([".ssh"]);
     std::fs::write(&record_path, serde_json::to_vec(&record).unwrap()).unwrap();
     std::fs::create_dir_all(person.home().join(".ssh")).unwrap();
+    std::fs::remove_file(person.person_recipes().join("codex.toml")).unwrap();
     let out = person.ok(&["vendor-apps", "remove", "codex"]);
     assert!(
         out.contains("record is not followed here, and the path is left"),
@@ -1004,14 +1027,58 @@ fn the_result_of_removing_codex_names_what_still_runs_and_what_it_keeps() {
         result["still_running"],
         serde_json::json!([{ "pid": daemon.pid, "command": format!("{} 300", program.display()) }])
     );
-    let bytes = std::fs::metadata(&program).unwrap().len()
-        + std::fs::metadata(person.home().join(".codex/daemon.pid"))
-            .unwrap()
-            .len();
+    let bytes = std::fs::metadata(&program).unwrap().len();
     assert_eq!(
         result["kept"],
-        serde_json::json!([{ "path": ".codex", "bytes": bytes }])
+        serde_json::json!([{ "path": ".codex/packages", "bytes": bytes }])
     );
+    assert_eq!(
+        result["holds"],
+        "settings, sign-in, past sessions, and the skills and instructions you wrote for it"
+    );
+    assert_eq!(result["work"], serde_json::json!([]));
+}
+
+#[test]
+fn a_program_run_from_a_worktree_is_not_the_app_s_to_stop_nor_the_worktree_to_delete() {
+    let person = Person::new();
+    person.write_recipe(&person.person_recipes(), &person.recipe());
+    person.stand_in.publish("0.1.0", None, None);
+    person.ok(&["vendor-apps", "install", "codex"]);
+    let server = Daemon::start_in(&person, ".codex/worktrees/site");
+    std::fs::create_dir_all(person.home().join(".codex/generated_images")).unwrap();
+    let printed = person.ok(&["vendor-apps", "remove", "codex", "--json"]);
+    let result: serde_json::Value = serde_json::from_str(&printed).unwrap();
+    assert_eq!(result["still_running"], serde_json::json!([]));
+    assert_eq!(result["kept"], serde_json::json!([]));
+    assert_eq!(result["holds"], serde_json::Value::Null);
+    assert_eq!(result["work"], serde_json::json!([".codex/worktrees"]));
+    assert!(Path::new(&format!("/proc/{}", server.pid)).exists());
+}
+
+#[test]
+fn a_program_in_the_person_s_folder_that_a_kept_path_links_to_is_not_the_app_s_to_stop() {
+    let person = Person::new();
+    person.write_recipe(&person.person_recipes(), &person.recipe());
+    person.stand_in.publish("0.1.0", None, None);
+    person.ok(&["vendor-apps", "install", "codex"]);
+    let server = Daemon::start_in(&person, "dotfiles/skills");
+    std::fs::create_dir_all(person.home().join(".codex")).unwrap();
+    std::os::unix::fs::symlink(
+        person.home().join("dotfiles/skills"),
+        person.home().join(".codex/skills"),
+    )
+    .unwrap();
+    person.stand_in.publish("0.2.0", None, None);
+    let checked: serde_json::Value =
+        serde_json::from_str(&person.ok(&["vendor-apps", "check", "codex", "--json"])).unwrap();
+    assert_eq!(checked["results"][0]["status"], "available", "{checked}");
+    assert_eq!(checked["results"][0].get("running"), None, "{checked}");
+    let printed = person.ok(&["vendor-apps", "remove", "codex", "--json"]);
+    let result: serde_json::Value = serde_json::from_str(&printed).unwrap();
+    assert_eq!(result["still_running"], serde_json::json!([]));
+    assert_eq!(result["kept"][0]["path"], ".codex/skills");
+    assert!(Path::new(&format!("/proc/{}", server.pid)).exists());
 }
 
 #[test]
@@ -1092,7 +1159,10 @@ fn a_part_not_supported_yet_is_refused_before_anything_is_fetched() {
     let person = Person::new();
     person.write_recipe(
         &person.person_recipes(),
-        &format!("{}\n[desktop]\nentry = \"codex.desktop\"\n", person.recipe()),
+        &format!(
+            "{}\n[desktop]\nentry = \"codex.desktop\"\n",
+            person.recipe().replace("format = \"tarball\"", "format = \"binary\"")
+        ),
     );
     let out = person.fails(&["vendor-apps", "install", "codex"]);
     assert!(out.contains("(`[desktop]`) is not supported yet"), "{out}");
@@ -1545,7 +1615,7 @@ fn removing_claude_code_deletes_what_its_step_made_and_keeps_its_settings_and_si
         );
     }
     assert!(
-        out.contains("claude-code's own settings and data in your home are kept."),
+        out.contains("To delete them: rm -r ~/.claude.json ~/.claude/settings.json\n"),
         "{out}"
     );
     assert_eq!(person.files_in_local(), Vec::<String>::new());

@@ -217,10 +217,8 @@ impl HarnessProcess {
     }
 
     pub(crate) fn output_drained(&self) -> bool {
-        use rustix::event::{PollFd, PollFlags, Timespec, poll};
-
-        let mut fds = [PollFd::new(&self.stdout, PollFlags::IN)];
-        self.read_buf.is_empty() && matches!(poll(&mut fds, Some(&Timespec::default())), Ok(0))
+        self.read_buf.is_empty()
+            && sys::ready_now(&self.stdout, rustix::event::PollFlags::IN).is_ok_and(|ready| ready.is_empty())
     }
 
     pub(crate) fn stdin_fd(&self) -> Option<RawFd> {

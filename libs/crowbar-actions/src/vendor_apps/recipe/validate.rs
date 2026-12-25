@@ -1,8 +1,12 @@
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use crowbar_ipc::root_helper::{MAX_BATCH_ACTS, MAX_PACKAGES_PER_ACT, is_valid_xbps_package_name};
 
+use super::app::check_line;
 use super::model::{ARCHITECTURES, Checksum, Field, Format, MUSL, Recipe, RootSteps, Start, check_root_command};
+
+const MAX_HOLDS: usize = 120;
 
 /// Folders of the home that hold more than one app's files, which no
 /// install step may claim as its own.
@@ -17,6 +21,12 @@ const SHARED: &[&str] = &[
     crate::apps::PERSONAL_ICONS,
     ".local/state",
 ];
+
+/// The most variables `version_env` may set.
+pub const MAX_VERSION_ENV: usize = 16;
+const MAX_VARIABLE_NAME_BYTES: usize = 64;
+const MAX_VARIABLE_VALUE_BYTES: usize = 1024;
+const MAX_APP_ID_BYTES: usize = 255;
 
 /// An app's name: what its recipe file, its folder, and its record are called.
 pub fn check_name(name: &str) -> Result<(), String> {
@@ -34,20 +44,9 @@ pub fn check_name(name: &str) -> Result<(), String> {
     }
 }
 
-/// Reads a recipe from its TOML text and checks its shape. What this
-/// version cannot do yet is [`Recipe::check_supported`]'s to refuse.
-pub fn parse(text: &str) -> Result<Recipe, String> {
-    let recipe: Recipe = toml::from_str(text).map_err(|e| e.message().to_string())?;
-    recipe.check_shape()?;
-    Ok(recipe)
-}
-
 impl Recipe {
     /// What any recipe must hold, whether or not this version can install it.
-    fn check_shape(&self) -> Result<(), String> {
-        if self.description.trim().is_empty() || self.description.contains('\n') {
-            return Err("`description` must be one line".into());
-        }
+    pub(super) fn check_shape(&self) -> Result<(), String> {
         match (self.format, self.version.is_empty()) {
             (Format::Appimage, false) => {
                 return Err(
@@ -57,6 +56,10 @@ impl Recipe {
             (Format::Appimage, true) | (_, false) => {}
             (_, true) => return Err("`version` names no command".into()),
         }
+        if self.version.is_empty() && !self.version_env.is_empty() {
+            return Err("`version_env` is for the command `version` names, and this recipe names none".into());
+        }
+        check_version_env(&self.version_env)?;
         let origin = &self.origin;
         let apt_keys = [
             ("suite", &origin.suite),
@@ -138,8 +141,14 @@ impl Recipe {
                 "a `.deb`'s recipe names no install step (`[install]`): none of a package's scripts run".into(),
             );
         }
-        if self.desktop.as_ref().is_some_and(|d| d.icons.is_some()) && self.format != Format::Deb {
-            return Err("`desktop.icons` is for a `.deb`, whose icons are files in the app's folder".into());
+        for host in &origin.redirects {
+            check_host(host).map_err(|e| format!("`origin.redirects`: {e}"))?;
+        }
+        let unpacked = matches!(self.format, Format::Deb | Format::Tarball);
+        if self.desktop.as_ref().is_some_and(|d| d.icons.is_some()) && !unpacked {
+            return Err(
+                "`desktop.icons` is for a `.deb` or a tarball, whose icons are files in the app's folder".into(),
+            );
         }
         if origin.github.is_some() && origin.latest.is_some() {
             return Err("`origin.latest` is for a vendor's site (`origin.url`)".into());
@@ -209,14 +218,13 @@ impl Recipe {
         }
         if let Some(desktop) = &self.desktop
             && let Some(id) = &desktop.app_id
-            && (desktop.terminal.is_none()
-                || id.is_empty()
+            && (id.is_empty()
+                || id.len() > MAX_APP_ID_BYTES
                 || !id.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)))
         {
-            return Err(
-                "`desktop.app_id` requires a terminal and an ID made of letters, digits, dots, underscores or hyphens"
-                    .into(),
-            );
+            return Err(format!(
+                "`desktop.app_id` must be made of letters, digits, dots, underscores or hyphens, at most {MAX_APP_ID_BYTES}"
+            ));
         }
         if let Some(file) = self.desktop.as_ref().and_then(|d| d.icon_file.as_deref()) {
             check_file_name(file).map_err(|e| format!("`desktop.icon_file`: {e}"))?;
@@ -225,10 +233,20 @@ impl Recipe {
             }
         }
         if let Some(entry) = self.desktop.as_ref().and_then(|d| d.entry.as_deref()) {
-            check_file_name(entry).map_err(|e| format!("`desktop.entry`: {e}"))?;
+            let checked = if unpacked {
+                check_relative(entry)
+            } else {
+                check_file_name(entry)
+            };
+            checked.map_err(|e| format!("`desktop.entry`: {e}"))?;
             if !entry.ends_with(".desktop") {
                 return Err(format!("`desktop.entry`: {entry:?} is not a launcher entry's name"));
             }
+        }
+        if self.format == Format::Tarball && self.desktop.as_ref().is_some_and(|d| d.entry.is_none()) {
+            return Err(
+                "a tarball's `[desktop]` needs `desktop.entry`, its launcher entry's path in the app's folder".into(),
+            );
         }
         if let Some(icons) = self.desktop.as_ref().and_then(|d| d.icons.as_deref()) {
             check_relative(icons).map_err(|e| format!("`desktop.icons`: {e}"))?;
@@ -266,17 +284,41 @@ impl Recipe {
             if removal.before.is_empty() && removal.keeps.is_empty() {
                 return Err("`[remove]` names neither `before` nor `keeps`".into());
             }
+            if let Some(holds) = &removal.holds {
+                if removal.keeps.is_empty() {
+                    return Err(
+                        "`remove.holds` says what is in the paths `remove.keeps` names, and it names none".into(),
+                    );
+                }
+                check_line("remove.holds", holds, MAX_HOLDS)?;
+            }
             if let Some(program) = removal.before.first() {
                 check_name(program).map_err(|e| format!("`remove.before`: {e}"))?;
             }
             let creates = self.install.as_ref().map_or(&[][..], |step| &step.creates[..]);
             let within = |inner: &str, outer: &str| inner == outer || inner.starts_with(&format!("{outer}/"));
+            let overlaps = |path: &str, others: &[String]| {
+                let other = others.iter().find(|other| within(path, other) || within(other, path));
+                other.cloned()
+            };
+            for path in &removal.work {
+                check_work(path)?;
+            }
             for path in &removal.keeps {
                 check_keeps(path)?;
-                if let Some(made) = creates.iter().find(|made| within(path, made) || within(made, path)) {
+                if let Some(work) = overlaps(path, &removal.work) {
                     return Err(format!(
-                        "`remove.keeps` names {path}, which overlaps {made} in `install.creates`, which removing the app deletes"
+                        "`remove.keeps` names {path}, which overlaps {work} in `remove.work`, where the person's own work can be: name only what the app keeps beside it"
                     ));
+                }
+            }
+            for (key, paths) in [("keeps", &removal.keeps), ("work", &removal.work)] {
+                for path in paths {
+                    if let Some(made) = overlaps(path, creates) {
+                        return Err(format!(
+                            "`remove.{key}` names {path}, which overlaps {made} in `install.creates`, which removing the app deletes"
+                        ));
+                    }
                 }
             }
         }
@@ -284,12 +326,6 @@ impl Recipe {
             check_root_steps(root)?;
         }
         Ok(())
-    }
-
-    /// Validates both shape and support rules for a recipe constructed in memory.
-    pub fn validate(&self) -> Result<(), String> {
-        self.check_shape()?;
-        self.check_supported()
     }
 
     /// Refuses what this version of the command cannot do yet. Each part
@@ -315,10 +351,15 @@ impl Recipe {
             }
             return Ok(());
         }
-        if self.desktop.is_some() && self.format != Format::Deb {
-            return not_yet("a launcher entry and icons for a tarball or a bare binary (`[desktop]`)".into());
+        if self.desktop.is_some() && self.format == Format::Binary {
+            return not_yet("a launcher entry and icons for a bare binary (`[desktop]`)".into());
         }
         let program = &self.version[0];
+        if self.desktop.is_some() && !self.links.contains_key(program) {
+            return Err(format!(
+                "`version` starts with `{program}`, which the launcher entry starts, and which is not one of the programs in `links`"
+            ));
+        }
         match &self.install {
             None if self.links.is_empty() => {
                 Err("a recipe must link at least one program (`links`), or name an install step (`[install]`)".into())
@@ -332,6 +373,36 @@ impl Recipe {
             _ => Ok(()),
         }
     }
+}
+
+/// The environment variables of a recipe's `version_env`, or of the copy an
+/// install's record keeps.
+pub fn check_version_env(variables: &BTreeMap<String, String>) -> Result<(), String> {
+    if variables.len() > MAX_VERSION_ENV {
+        return Err(format!("`version_env` names more than {MAX_VERSION_ENV} variables"));
+    }
+    variables
+        .iter()
+        .try_for_each(|(name, value)| check_variable(name, value))
+}
+
+fn check_variable(name: &str, value: &str) -> Result<(), String> {
+    if name.len() > MAX_VARIABLE_NAME_BYTES || value.len() > MAX_VARIABLE_VALUE_BYTES {
+        return Err(format!(
+            "`version_env` names a variable longer than {MAX_VARIABLE_NAME_BYTES} bytes, or gives one a value longer than {MAX_VARIABLE_VALUE_BYTES}"
+        ));
+    }
+    let named = name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if !named {
+        return Err(format!(
+            "`version_env` names {name:?}, which is not an environment variable: use letters, digits and `_`, not starting with a digit"
+        ));
+    }
+    if value.chars().any(char::is_control) {
+        return Err(format!("`version_env.{name}` must be one line of text"));
+    }
+    Ok(())
 }
 
 /// Validates a `[start]` section: its words go into a script and a launcher
@@ -457,13 +528,25 @@ pub fn check_keeps(path: &str) -> Result<(), String> {
             "`remove.keeps` names {path}, which holds the person's own keys or settings, not an app's"
         ));
     }
-    if !path.starts_with('.') {
-        return Err(format!(
-            "`remove.keeps` names {path}: what an app keeps of its own is a dot folder or file of the home, \
-             or a path under one"
-        ));
+    check_dot_path("remove.keeps", path)
+}
+
+/// A path where the person's own work can be beside what an app keeps, from
+/// the home, as `remove.work` and an install's record name it: written as
+/// `remove.keeps` is.
+pub fn check_work(path: &str) -> Result<(), String> {
+    check_own_path("remove.work", path)?;
+    check_dot_path("remove.work", path)
+}
+
+fn check_dot_path(key: &str, path: &str) -> Result<(), String> {
+    if path.starts_with('.') {
+        Ok(())
+    } else {
+        Err(format!(
+            "`{key}` names {path}: it is a dot folder or file of the home, or a path under one"
+        ))
     }
-    Ok(())
 }
 
 fn check_own_path(key: &str, path: &str) -> Result<(), String> {
@@ -521,6 +604,28 @@ fn check_apt_word(word: &str) -> Result<(), String> {
         Err(format!("{word:?} is not a word an apt repository names"))
     } else {
         Ok(())
+    }
+}
+
+fn check_host(host: &str) -> Result<(), String> {
+    let (name, port) = match host.split_once(':') {
+        Some((name, port)) => (name, Some(port)),
+        None => (host, None),
+    };
+    let label = |label: &str| {
+        !label.is_empty()
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+    };
+    let port_ok =
+        port.is_none_or(|port| port.chars().all(|c| c.is_ascii_digit()) && port.parse::<u16>().is_ok_and(|n| n != 0));
+    if name.split('.').all(label) && port_ok {
+        Ok(())
+    } else {
+        Err(format!(
+            "{host:?} is not a host's name, such as `downloads.example.org`"
+        ))
     }
 }
 

@@ -5,12 +5,21 @@
 # Each release is one program, compressed with zstd, with its SHA-256 in a
 # JSON manifest beside it. Once that file is checked, the program's own
 # install step places it in ~/.local/share/claude and links
-# ~/.local/bin/claude to it, and it updates itself from there. Its settings
-# and sign-in are in ~/.claude and ~/.claude.json, which removing it leaves.
-description = "Claude Code, Anthropic's coding agent for the terminal"
+# ~/.local/bin/claude to it, and it updates itself from there. What it
+# keeps is in ~/.claude and ~/.claude.json, which removing it leaves. A git
+# worktree it makes goes in .claude/worktrees of the repository, which is
+# ~/.claude/worktrees for a home that is one.
+description = "Anthropic's coding agent for the terminal"
 format = "binary"
 updates_itself = true
 version = ["claude", "--version"]
+
+[app]
+name = "Claude Code"
+group = "develop"
+maker = "Anthropic"
+words = ["ai", "programming"]
+homepage = "https://claude.com/product/claude-code"
 
 [origin]
 url = "https://downloads.claude.ai/claude-code-releases"
@@ -37,6 +46,43 @@ aarch64-musl = "platforms.linux-arm64-musl.checksum"
 [install]
 run = ["claude", "install", "{version}"]
 creates = [".local/bin/claude", ".local/share/claude", ".local/state/claude", ".cache/claude"]
+
+[remove]
+keeps = [
+    ".claude.json",
+    ".claude/.credentials.json",
+    ".claude/settings.json",
+    ".claude/keybindings.json",
+    ".claude/CLAUDE.md",
+    ".claude/agent-memory",
+    ".claude/agents",
+    ".claude/commands",
+    ".claude/output-styles",
+    ".claude/rules",
+    ".claude/skills",
+    ".claude/themes",
+    ".claude/workflows",
+    ".claude/plugins",
+    ".claude/history.jsonl",
+    ".claude/projects",
+    ".claude/sessions",
+    ".claude/jobs",
+    ".claude/daemon",
+    ".claude/tasks",
+    ".claude/plans",
+    ".claude/file-history",
+    ".claude/paste-cache",
+    ".claude/uploads",
+    ".claude/backups",
+    ".claude/cache",
+    ".claude/debug",
+    ".claude/session-env",
+    ".claude/shell-snapshots",
+    ".claude/stats-cache.json",
+    ".claude/usage-data",
+]
+work = [".claude/worktrees"]
+holds = "settings, sign-in, past sessions, plans, and the skills and instructions you wrote for it"
 
 # Anthropic signs each manifest with PGP. It is not checked yet.
 [signature]
