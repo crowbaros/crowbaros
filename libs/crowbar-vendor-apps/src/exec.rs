@@ -16,6 +16,8 @@ use rustix::process::{Pid, Signal};
 /// How many times a busy program is tried, and the longest wait between.
 const TRIES: u32 = 20;
 const LONGEST_WAIT: Duration = Duration::from_millis(100);
+const FAILS_WITHIN: Duration = Duration::from_millis(500);
+const POLL: Duration = Duration::from_millis(10);
 
 /// `command.spawn()`, tried again while the program is busy being written.
 pub(crate) fn spawn(command: &mut Command) -> std::io::Result<Child> {
@@ -108,40 +110,60 @@ pub(crate) fn read_until<T>(
         });
     }
     drop(send);
-    let until = Instant::now() + timeout;
+    let mut until = Instant::now() + timeout;
     let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
     let mut has_ended = false;
-    let answer = loop {
+    let mut answer = None;
+    loop {
         let left = until.saturating_duration_since(Instant::now());
         match receive.recv_timeout(left) {
-            Ok((which, Some(chunk))) => {
+            Ok((which, chunk)) => {
+                let is_all = chunk.is_none();
+                let chunk = chunk.unwrap_or_default();
                 let room = most.saturating_sub(said.iter().map(Vec::len).sum());
-                let is_full = chunk.len() > room;
                 said[which].extend_from_slice(&chunk[..chunk.len().min(room)]);
-                let found = find(&text(&said[which]), false);
-                if found.is_some() || is_full {
-                    break found;
+                if answer.is_none() {
+                    answer = find(&text(&said[which]), is_all);
+                    if answer.is_some() {
+                        until = until.min(Instant::now() + FAILS_WITHIN);
+                    }
+                }
+                if chunk.len() > room {
+                    break;
                 }
             }
-            Ok((which, None)) => {
-                let found = find(&text(&said[which]), true);
-                if found.is_some() {
-                    break found;
-                }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                answer = answer.or_else(|| said.iter().find_map(|said| find(&text(said), true)));
+                break;
             }
-            Err(mpsc::RecvTimeoutError::Timeout) => break said.iter().find_map(|said| find(&text(said), true)),
             Err(mpsc::RecvTimeoutError::Disconnected) => {
                 has_ended = true;
-                break None;
+                break;
             }
         }
-    };
+    }
+    if answer.is_some() && fails_by(&mut child, until)? {
+        has_ended = true;
+        answer = None;
+    }
     kill_group(child.id() as i32);
     child.wait()?;
     Ok(answer.ok_or_else(|| NotFound {
         said: said.iter().map(|said| text(said)).collect::<Vec<_>>().join("\n"),
         has_ended,
     }))
+}
+
+fn fails_by(child: &mut Child, until: Instant) -> std::io::Result<bool> {
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(!status.success());
+        }
+        if Instant::now() >= until {
+            return Ok(false);
+        }
+        std::thread::sleep(POLL);
+    }
 }
 
 fn process(id: i32) -> Option<Pid> {
@@ -235,6 +257,23 @@ mod tests {
         assert_eq!(
             not_found("echo out; echo err >&2; exit 1", long),
             ("out\n\nerr\n".to_string(), true)
+        );
+    }
+
+    #[test]
+    fn what_a_program_says_as_it_fails_is_no_answer() {
+        let long = Duration::from_secs(60);
+        for script in [
+            "echo go:here; exit 1",
+            "echo go:here; sleep 0.1; echo no; exit 1",
+            "echo go:here; exec false",
+        ] {
+            let NotFound { said, has_ended } = said_by(script, long, 1000).unwrap_err();
+            assert!(said.contains("go:here") && has_ended, "{script}: {said}");
+        }
+        assert_eq!(
+            said_by("echo go:here; sleep 0.1; exit 0", long, 1000),
+            Ok("here".into())
         );
     }
 

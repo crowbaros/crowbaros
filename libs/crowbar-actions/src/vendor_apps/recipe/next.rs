@@ -10,6 +10,7 @@ const MAX_WORDS: usize = 16;
 const MAX_LINES: usize = 4;
 const MAX_LINE: usize = 120;
 const NEVER_IN_A_LINK: [char; 6] = ['"', '`', '<', '>', '\\', '\u{7f}'];
+const ENDS_A_SENTENCE: [char; 8] = ['.', ',', ':', ';', '!', '?', ')', '\''];
 
 /// The step that is left to the person once an app is installed, such as
 /// signing in: the `[next]` table of its recipe.
@@ -74,16 +75,19 @@ impl Next {
                 .any(|line| self.done_says.iter().any(|done| done == line.trim()))
     }
 
-    /// The address `run` printed, in the text it gave so far. One at the very
-    /// end of the text counts only when that is `all` it says, since the rest of
-    /// it may still come.
+    /// The address `run` printed, in the text it gave so far. It says more than
+    /// `link`, and one that a colon follows is what an error is about. One at the
+    /// very end of the text counts only when that is `all` it says, since the
+    /// rest of it may still come.
     pub fn address_in(&self, text: &str, all: bool) -> Option<String> {
         text.match_indices(&self.link).find_map(|(at, _)| {
             let rest = &text[at..];
             let ends = |c: char| c.is_whitespace() || c.is_control() || NEVER_IN_A_LINK.contains(&c);
             let end = rest.find(ends).or_else(|| all.then_some(rest.len()))?;
-            let address = &rest[..end];
-            check_address(address).is_ok().then(|| address.to_string())
+            let address = rest[..end].trim_end_matches(ENDS_A_SENTENCE);
+            let after = rest[address.len()..].trim_start_matches(NEVER_IN_A_LINK);
+            let is_one = address.len() > self.link.len() && !after.starts_with(':') && check_address(address).is_ok();
+            is_one.then(|| address.to_string())
         })
     }
 }

@@ -467,10 +467,26 @@ pub(super) fn remove(
     if let Err(e) = noted {
         out.err_line(&format!("crowbar vendor-apps: {e}"));
     }
-    let root_acts_ran = ran?;
+    let title = &found.entry.app.name;
+    let root_acts_ran = ran.map_err(|e| {
+        let is_there = there.as_ref().is_ok_and(|there| there.contains_key(app.package()));
+        if !began.get() || !is_there {
+            return e;
+        }
+        let off: String = (services.iter())
+            .filter(|service| !machine.service_is_on(service))
+            .map(|service| format!(" The {service} service is off."))
+            .collect();
+        let or_back = if off.is_empty() {
+            ""
+        } else {
+            ", or install it again to turn that back on"
+        };
+        let rest = format!("{title} is still installed.{off} Remove it again to finish{or_back}.");
+        ActionError::new(e.kind, format!("{} {rest}", e.message))
+    })?;
 
     let _lock = journal::lock(&cx.home, out).map_err(ActionError::io)?;
-    let title = &found.entry.app.name;
     out.out_line(&format!("Removed the Void packages {}.", going.join(", ")));
     for service in &services {
         out.out_line(&format!("The {service} service is off."));

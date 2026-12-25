@@ -647,6 +647,8 @@ the app's own package, or it is part of CrowbarOS, the removal is refused before
 ask, and `setup.needed_by` in `show` says why. Who else needs a package or a service is
 read from the recipes CrowbarOS ships, whatever the person has under the same name.
 Where one of those cannot be read and may be a Void app's, nothing is removed.
+When the removal fails partway, the error says that the app is still installed, and
+which of its services are off by then.
 `apps/.set-up.json` keeps what an
 install did, by app:
 
@@ -680,9 +682,11 @@ of one they are given by name.
 gives them too when the step is left. `vendor-apps next <name>` runs
 `done`, for up to 5 seconds, as the person. With `--begin`, and the step not done, it
 runs `run` too and reads up to 64 KiB of what it says, for up to 20 seconds. The first
-address that begins with `link`, wherever it stands in the text, is the answer, once it
-passes the [rule for a web app's address](#a-web-app). The program is then ended. The
-command opens nothing: that is its caller's to do.
+address that begins with `link` and goes on after it, wherever it stands in the text, is
+the answer, once it passes the [rule for a web app's address](#a-web-app). One that an
+error is about is none: one with a colon after it, or from a program that fails within
+half a second of printing it. The program is then ended. The command opens nothing: that
+is its caller's to do.
 
 A setup can stop holding. Signing out of Tailscale also takes back the person's
 permission to manage it, so `tailscale up` is refused. When `run` ends by itself with no

@@ -533,7 +533,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
                 (
                     "Turn a service on, now and each time the machine starts.",
                     format!(
-                        "Turn on a runit service that a package put in {SERVICE_SOURCE_DIR}: it starts now, and each time the machine starts, via Base's root helper behind Fulcrum's ask. Use it for a service of a package software install added. An app of vendor-apps turns on its own. One that is on already is left on and started. If it does not start, it stays on and the error says why: read it with services show, and turn it off with services disable if the person wants it gone."
+                        "Turn on a runit service that a package put in {SERVICE_SOURCE_DIR}: it starts now, and each time the machine starts, via Base's root helper behind Fulcrum's ask. Use it for a service of a package software install added. An app of vendor-apps turns on its own. One that is on already is left on and started. If it does not start, the error says why and whether it is on: read it with services show, and turn it off with services disable if the person wants it gone."
                     ),
                     "The service's name, its folder in /etc/sv. A package often names it for its program: sshd, tailscaled.",
                 )

@@ -664,11 +664,19 @@ fn a_no_changes_nothing_and_a_removal_that_fails_leaves_the_app_to_be_removed_or
         noted,
         json!({"tailscale": {"services": ["tailscaled"], "commands_ran": true}})
     );
-    let _told = void.answers(Answer::No);
-    void.refused(&["vendor-apps", "remove", "tailscale"]);
+    let removal_says = |answer| {
+        let _told = void.answers(answer);
+        void.refused(&["vendor-apps", "remove", "tailscale"])
+    };
+    let said = removal_says(Answer::No);
+    assert!(!said.contains("still installed"), "{said}");
     assert_eq!(void.noted(".set-up.json"), noted);
-    let _told = void.answers(Answer::FailsAt(1));
-    void.refused(&["vendor-apps", "remove", "tailscale"]);
+    let said = removal_says(Answer::FailsAt(0));
+    let both = "Batch failed at act 1 of 2: no answer. Tailscale is still installed. Remove it again to finish.";
+    assert!(said.contains(both), "{said}");
+    let said = removal_says(Answer::FailsAt(1));
+    let is_off = "Batch failed at act 2 of 2: no answer. Tailscale is still installed. The tailscaled service is off. Remove it again to finish, or install it again to turn that back on.";
+    assert!(said.contains(is_off), "{said}");
     assert!(!void.is_on("tailscaled"));
     assert_eq!(void.show("tailscale")["setup"]["unfinished"], true);
     let told = void.answers(Answer::Yes);
@@ -744,6 +752,22 @@ fn what_undoes_the_setup_runs_first_and_only_where_the_setup_ran() {
             "software remove tool"
         ]
     );
+}
+
+#[test]
+fn an_app_whose_package_holds_no_file_is_shown_and_removed_like_any_other() {
+    let void = Void::new();
+    void.app("tool", "packages = [\"metapackage\"]\nservices = [\"toold\"]\n");
+    let told = void.answers(Answer::Yes);
+    void.json(&["vendor-apps", "install", "tool"]);
+    asked(&told);
+    let shown = void.show("tool");
+    assert_eq!(
+        (&shown["removes_packages"], &shown["removes_packages_error"]),
+        (&json!(["metapackage"]), &Value::Null)
+    );
+    void.json(&["vendor-apps", "remove", "tool"]);
+    assert_eq!(asked(&told), ["services disable toold", "software remove metapackage"]);
 }
 
 #[test]

@@ -1284,7 +1284,7 @@ Each may be started, and `services stop`, `services restart` and
 The library refuses that `permission-denied`, with what the service is,
 before it connects, and the root helper refuses it again on its own, which
 covers Lever's calls straight to the root helper. `services list` marks each in
-`kept_up`. The stop and restart summaries flag this restriction. Each
+`kept_up`. The stop, restart and disable summaries flag this restriction. Each
 service action's full description in `crowbar describe` names the services.
 
 ## Diagnostics

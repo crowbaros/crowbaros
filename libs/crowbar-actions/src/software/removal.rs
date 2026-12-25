@@ -5,12 +5,12 @@
 #[cfg(test)]
 mod tests;
 
-use super::xbps::{answer_of, split_pkgver};
+use super::xbps::{answer_of, run_xbps_optional, split_pkgver};
 use super::{XBPS_QUERY_NAME, is_valid_xbps_package_name};
 use crate::error::ActionError;
 use crowbar_ipc::package_use::PackageFiles;
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// The packages the image build installs by name, one a line. They are part
@@ -54,11 +54,10 @@ fn parse_needed_by(text: &str) -> Result<Vec<String>, ActionError> {
         .collect()
 }
 
-/// The path of every file an installed package has: `xbps-query -f`.
+/// The path of every file an installed package has: `xbps-query -f`. One that
+/// only names other packages has none.
 pub fn files_of(package: &str) -> Result<Vec<PathBuf>, ActionError> {
-    let mut command = Command::new(XBPS_QUERY_NAME);
-    command.args(["-f", package]).env("LC_ALL", "C");
-    let listed = answer_of(command, &format!("{XBPS_QUERY_NAME} -f"))?;
+    let listed = run_xbps_optional(Path::new(XBPS_QUERY_NAME), &["-f", package])?.unwrap_or_default();
     Ok(PackageFiles::parse(&listed, "").paths().map(PathBuf::from).collect())
 }
 

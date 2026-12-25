@@ -1438,6 +1438,8 @@ fn the_address_a_step_goes_on_at_is_found_wherever_its_program_prints_it_and_onl
         format!("go to <{link}> now"),
         format!("`{link}`"),
         format!("see:{link}\u{7}"),
+        format!("Go to {link}. Then come back."),
+        format!("Is https://login.tailscale.com/ reachable? Go to {link} to see."),
     ] {
         assert_eq!(next.address_in(&said, false).as_deref(), Some(link), "{said}");
     }
@@ -1450,6 +1452,11 @@ fn the_address_a_step_goes_on_at_is_found_wherever_its_program_prints_it_and_onl
         "http://login.tailscale.com/a/1 ",
         "https://login.tailscale.com/a/$HOME ",
         "https://login.tailscale.com/../a ",
+        "failed to reach https://login.tailscale.com/ in time",
+        "failed to reach https://login.tailscale.com/: connection refused",
+        "failed to reach (https://login.tailscale.com/).",
+        "Post \"https://login.tailscale.com/machine/register\": connection refused",
+        "https://login.tailscale.com/key: connection refused",
         "",
     ] {
         assert_eq!(next.address_in(said, true), None, "{said}");
