@@ -68,12 +68,18 @@ pub(crate) fn output_within(command: &mut Command, timeout: Duration) -> std::io
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct NotFound {
+    pub(crate) said: String,
+    pub(crate) has_ended: bool,
+}
+
 pub(crate) fn read_until<T>(
     command: &mut Command,
     timeout: Duration,
     most: usize,
     find: impl Fn(&str, bool) -> Option<T>,
-) -> std::io::Result<Result<T, String>> {
+) -> std::io::Result<Result<T, NotFound>> {
     command
         .process_group(0)
         .stdin(Stdio::null())
@@ -104,6 +110,7 @@ pub(crate) fn read_until<T>(
     drop(send);
     let until = Instant::now() + timeout;
     let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    let mut has_ended = false;
     let answer = loop {
         let left = until.saturating_duration_since(Instant::now());
         match receive.recv_timeout(left) {
@@ -123,12 +130,18 @@ pub(crate) fn read_until<T>(
                 }
             }
             Err(mpsc::RecvTimeoutError::Timeout) => break said.iter().find_map(|said| find(&text(said), true)),
-            Err(mpsc::RecvTimeoutError::Disconnected) => break None,
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                has_ended = true;
+                break None;
+            }
         }
     };
     kill_group(child.id() as i32);
     child.wait()?;
-    Ok(answer.ok_or_else(|| said.iter().map(|said| text(said)).collect::<Vec<_>>().join("\n")))
+    Ok(answer.ok_or_else(|| NotFound {
+        said: said.iter().map(|said| text(said)).collect::<Vec<_>>().join("\n"),
+        has_ended,
+    }))
 }
 
 fn process(id: i32) -> Option<Pid> {
@@ -181,7 +194,7 @@ mod tests {
         assert!(file.is_none());
     }
 
-    fn said_by(script: &str, within: Duration, most: usize) -> Result<String, String> {
+    fn said_by(script: &str, within: Duration, most: usize) -> Result<String, NotFound> {
         let find = |said: &str, all: bool| {
             let (_, rest) = said.split_once("go:")?;
             let end = rest.find('\n').or_else(|| all.then_some(rest.len()))?;
@@ -211,13 +224,17 @@ mod tests {
         assert_eq!(said_by("printf go:here", long, 1000), Ok("here".into()), "all of it");
         let slow = Duration::from_millis(300);
         assert_eq!(said_by("printf go:here; sleep 300", slow, 1000), Ok("here".into()));
+        let not_found = |script, within| {
+            let NotFound { said, has_ended } = said_by(script, within, 1000).unwrap_err();
+            (said, has_ended)
+        };
         assert_eq!(
-            said_by("echo no >&2; exec sleep 300", slow, 1000).unwrap_err().trim(),
-            "no"
+            not_found("echo no >&2; exec sleep 300", slow),
+            ("\nno\n".to_string(), false)
         );
         assert_eq!(
-            said_by("echo out; echo err >&2; exit 1", long, 1000),
-            Err("out\n\nerr\n".into())
+            not_found("echo out; echo err >&2; exit 1", long),
+            ("out\n\nerr\n".to_string(), true)
         );
     }
 
@@ -229,7 +246,7 @@ mod tests {
             Ok("here".into())
         );
         let cut = said_by("yes no | head -c 90; echo go:here; sleep 300", long, 95);
-        assert_eq!(cut.unwrap_err().len(), 96);
+        assert_eq!(cut.unwrap_err().said.len(), 96);
         assert!(said_by("yes", long, 64 << 10).is_err());
     }
 

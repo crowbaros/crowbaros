@@ -58,7 +58,7 @@ A website the person installs as an app, with its own window, icon and launcher 
 _Avoid_: PWA, site shortcut, webapp
 
 **Void app**:
-An app from Void's packages that the catalog has, with the setup that makes it ready to use, such as a service turned on. XBPS installs it, as root, and updates it with the system. Its setup is unfinished while any of it is missing, whoever installed the packages.
+An app from Void's packages that the catalog has, with the setup that makes it ready to use, such as a service turned on. XBPS installs it, as root, and updates it with the system. Its setup is unfinished while any of it is missing or no longer holds, whoever installed the packages.
 _Avoid_: System app, native app
 
 **Recipe**:

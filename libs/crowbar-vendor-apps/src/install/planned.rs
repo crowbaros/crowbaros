@@ -7,7 +7,7 @@ use super::apply::{Checked, Fetched, Preflight, fetch_checked, preflight_install
 use super::claims::For;
 use super::lifecycle::{Lookup, Missed, Newer, look_up, put};
 use super::side_by_side::side_by_side;
-use super::{AsRoot, Context, label, packages, refuse_systems_root, unmet_packages, void_apps};
+use super::{AsRoot, Context, label, packages, refuse_systems_root, unmet_packages, void_apps_but};
 use crate::format::appimage::AppImage;
 use crate::output::Output;
 use crate::store::{AppImageVersion, Record};
@@ -195,7 +195,6 @@ fn in_use(cx: &Context, unneeded: &BTreeMap<String, PackageFiles>) -> Result<BTr
     journal::refuse_while_any_kept(&cx.home).map_err(ActionError::io)?;
     let mut search = UseSearch::new(unneeded);
     let mut used = packages::noted_or_claimed(cx).map_err(ActionError::io)?;
-    used.extend(void_apps(cx).flat_map(|found| found.entry.void_packages().to_vec()));
     for (name, record) in cx.home.installed().map_err(ActionError::io)? {
         let unread = |e: String| ActionError::io(format!("{name}: {e}"));
         let found = cx.places.find(&name).map_err(unread)?;
@@ -231,6 +230,8 @@ fn in_use(cx: &Context, unneeded: &BTreeMap<String, PackageFiles>) -> Result<BTr
             AppImageVersion::Release(_) => {}
         }
     }
+    let void_apps = void_apps_but(cx, None).map_err(ActionError::io)?;
+    used.extend(void_apps.iter().flat_map(|found| found.entry.void_packages().to_vec()));
     used.extend(search.used());
     used.retain(|package| unneeded.contains_key(package));
     Ok(used)
@@ -409,6 +410,13 @@ mod tests {
         fs::create_dir_all(&database).unwrap();
         fs::write(database.join(".tool-files.plist"), "").unwrap();
         assert_eq!(apps.in_use().unwrap(), ["named", "tool"]);
+        let own = apps.cx.places.person.join("app.toml");
+        for replaced in [RECIPE, "broken = "] {
+            fs::write(&own, replaced).unwrap();
+            assert_eq!(apps.in_use().unwrap(), ["named", "tool"], "{replaced}");
+        }
+        fs::write(apps.cx.places.shipped.join("app.toml"), "[void]\nbroken = ").unwrap();
+        assert!(apps.in_use().unwrap_err().contains("is refused"));
     }
 
     #[test]

@@ -30,8 +30,8 @@ use crowbar_actions::job::StepName;
 use crowbar_actions::root_helper;
 use crowbar_actions::software::{XBPS_INSTALL_NAME, installed_versions};
 use crowbar_actions::vendor_apps;
-use crowbar_actions::vendor_apps::catalog;
-use crowbar_actions::vendor_apps::recipe::{App, AppKind, Entry, Format, Found, Places, Recipe, Removal, Start};
+use crowbar_actions::vendor_apps::catalog::is_present;
+use crowbar_actions::vendor_apps::recipe::{App, Entry, Format, Found, Places, Recipe, Removal, Start};
 
 pub(crate) use apply::install_app;
 pub(crate) use keeps::in_use;
@@ -97,7 +97,7 @@ pub(super) fn other_apps(cx: &Context, app: &str) -> Result<Vec<Other>, String> 
         })
     };
     let mut others: Vec<Other> = installed.map(with_recipe).collect::<Result<_, String>>()?;
-    others.extend(void_apps(cx).filter(|found| found.name != app).map(|found| Other {
+    others.extend(void_apps_but(cx, Some(app))?.into_iter().map(|found| Other {
         name: found.name,
         record: Record::default(),
         entry: Some(found.entry),
@@ -105,10 +105,10 @@ pub(super) fn other_apps(cx: &Context, app: &str) -> Result<Vec<Other>, String> 
     Ok(others)
 }
 
-pub(super) fn void_apps(cx: &Context) -> impl Iterator<Item = Found> {
-    let (apps, _) = catalog::read(&cx.places, &cx.home.machine());
-    let is_one = |app: &catalog::CatalogApp| app.present && app.found.entry.source.kind() == AppKind::Void;
-    apps.into_iter().filter(is_one).map(|app| app.found)
+pub(super) fn void_apps_but(cx: &Context, app: Option<&str>) -> Result<Vec<Found>, String> {
+    let machine = cx.home.machine();
+    let is_one = |found: &Found| is_present(&found.name, &found.entry, &machine);
+    Ok(cx.places.void_apps_but(app)?.into_iter().filter(is_one).collect())
 }
 
 fn carried_by_void(name: &str) -> String {

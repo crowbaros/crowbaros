@@ -3,6 +3,7 @@ use std::collections::BTreeSet;
 use crowbar_ipc::root_helper::{is_valid_service_name, is_valid_xbps_package_name, kept_up_service};
 use serde::{Deserialize, Serialize};
 
+use super::app::check_line;
 use super::model::{Removal, RootCommand, check_root_command};
 
 /// Stands for the person's login name in a command of `void.setup` and
@@ -11,6 +12,7 @@ pub const PERSON: &str = "{person}";
 const MAX_PACKAGES: usize = 16;
 const MAX_SERVICES: usize = 4;
 const MAX_COMMANDS: usize = 4;
+const MAX_STAYS: usize = 120;
 
 /// An app in Void's packages, and the setup that is part of having it: the
 /// `[void]` table of its recipe, with the recipe's `[remove]`.
@@ -26,6 +28,10 @@ pub struct VoidApp {
     /// The runit services to turn on, once the packages are there.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub services: Vec<String>,
+    /// One sentence that says what a removal leaves on the machine outside the
+    /// home.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stays: Option<String>,
     /// Root commands to run once the services are on. Running one again does
     /// no harm.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -77,6 +83,9 @@ impl VoidApp {
             return Err(format!(
                 "`void.services` names `{name}`, which Base keeps up: it is {what}"
             ));
+        }
+        if let Some(stays) = &self.stays {
+            check_line("void.stays", stays, MAX_STAYS)?;
         }
         for (key, commands) in [("setup", &self.setup), ("undo", &self.undo)] {
             if commands.len() > MAX_COMMANDS {

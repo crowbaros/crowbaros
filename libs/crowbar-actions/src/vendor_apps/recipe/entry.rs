@@ -55,7 +55,7 @@ pub enum Source {
     /// Its maker's own release, downloaded into the person's home.
     Download(Box<Recipe>),
     /// Void's own packages, with the setup that makes an app of them.
-    Void(VoidApp),
+    Void(Box<VoidApp>),
     /// A website, opened in a window of its own.
     Web(WebApp),
 }
@@ -121,10 +121,10 @@ impl<'de> Deserialize<'de> for EntryInput {
                 let removal = head.source.remove(REMOVE).map(Removal::deserialize);
                 has_no_more(&head.source, "`[void]` is for an app in Void's packages")?;
                 let void = VoidApp::deserialize(void).map_err(D::Error::custom)?;
-                Source::Void(VoidApp {
+                Source::Void(Box::new(VoidApp {
                     removal: removal.transpose().map_err(D::Error::custom)?,
                     ..void
-                })
+                }))
             }
             (Some(_), Some(_)) => return Err(D::Error::custom("a recipe has one of `[web]` and `[void]`, not both")),
             (None, None) => {

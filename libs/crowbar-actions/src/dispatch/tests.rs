@@ -540,6 +540,7 @@ impl VendorAppsPort for FakeVendorApps {
             work: Vec::new(),
             removed_packages: Vec::new(),
             turned_off: Vec::new(),
+            stays: None,
             trashed: Vec::new(),
         })
     }

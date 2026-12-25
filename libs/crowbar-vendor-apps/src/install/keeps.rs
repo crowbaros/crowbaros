@@ -30,10 +30,14 @@ pub(super) fn of_others(cx: &Context, app: &str) -> Result<OthersPaths, String> 
         let removals = [record.removal, entry.and_then(|entry| entry.removal().cloned())];
         let of_removal = |removal: Removal| removal.keeps.into_iter().chain(removal.work);
         let paths = removals.into_iter().flatten().flat_map(of_removal);
-        Ok((name, paths.chain(record.creates).collect()))
+        Ok::<_, String>((name, paths.chain(record.creates).collect()))
     };
-    let others: Result<_, String> = other_apps(cx, app)?.into_iter().map(used_by).collect();
-    others.map(OthersPaths)
+    let mut others: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for other in other_apps(cx, app)? {
+        let (name, paths): (String, Vec<String>) = used_by(other)?;
+        others.entry(name).or_default().extend(paths);
+    }
+    Ok(OthersPaths(others))
 }
 
 fn check_record(cx: &Context, name: &str, removal: Option<&Removal>, creates: &[String]) -> Result<(), String> {

@@ -270,12 +270,13 @@ pub struct VendorAppDetails {
 #[serde(deny_unknown_fields)]
 pub struct VendorAppSetup {
     /// Whether the app is installed and part of this is not done: a service is
-    /// off, one of `missing_packages` is needed too, or, with neither, a
-    /// command of `root_install` did not run.
+    /// off or not running, one of `missing_packages` is needed too, or, with neither, a
+    /// command of `root_install` did not run or no longer holds.
     pub unfinished: bool,
     /// The services an install turns on.
     pub services: Vec<String>,
-    /// Those of `services` that are off, for an installed app.
+    /// Those of `services` that are off, or on and not running, for an
+    /// installed app.
     pub services_off: Vec<String>,
     /// Those of `services` that removing the app turns off: it turned them on
     /// and no other app needs them, or they go with its packages.
@@ -283,6 +284,9 @@ pub struct VendorAppSetup {
     /// Why the installed app cannot be removed: the packages that need it, or
     /// `CrowbarOS` where it is part of the system.
     pub needed_by: Vec<String>,
+    /// One sentence that says what a removal leaves on the machine outside the
+    /// home.
+    pub stays: Option<String>,
 }
 
 impl From<&Next> for NextStep {
@@ -418,6 +422,9 @@ pub struct VendorAppRemoveResult {
     /// The services that were turned off.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub turned_off: Vec<String>,
+    /// One sentence that says what stays on the machine outside the home.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stays: Option<String>,
     /// What was moved to the Trash, by the full path it had.
     pub trashed: Vec<String>,
 }

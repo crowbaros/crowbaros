@@ -890,7 +890,8 @@ that takes no other program's word for who is asking.
   keeps up. A Void app's packages, services and setup commands go to it as one list of
   such acts, in order, behind one yes, so the ask shows each. Removing the app turns off
   only what installing it turned on, where no other app names it, and what goes with its
-  packages. What was there before stays.
+  packages. Who else names a service or a package is read from the recipes CrowbarOS
+  ships, so no recipe of the person's own can hide it. What was there before stays.
 - **Changes from a copy of the system reach the real one as one act.**
   `system-copy apply` and `system-copy undo` are the root helper's own typed
   acts, held to these rules

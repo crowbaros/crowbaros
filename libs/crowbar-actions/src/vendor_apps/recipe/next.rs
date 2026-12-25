@@ -7,6 +7,8 @@ use crate::apps::check_address;
 const MAX_LABEL: usize = 24;
 const MAX_SAYS: usize = 120;
 const MAX_WORDS: usize = 16;
+const MAX_LINES: usize = 4;
+const MAX_LINE: usize = 120;
 const NEVER_IN_A_LINK: [char; 6] = ['"', '`', '<', '>', '\\', '\u{7f}'];
 
 /// The step that is left to the person once an app is installed, such as
@@ -20,6 +22,10 @@ pub struct Next {
     pub says: String,
     /// A command of the app's that exits 0 once the step is done.
     pub done: Vec<String>,
+    /// Lines, each whole, that `done` prints when the step is done and it fails
+    /// for another reason, such as an app that is signed in and turned off.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub done_says: Vec<String>,
     /// The command of the app's that begins the step. It prints the address to
     /// open.
     pub run: Vec<String>,
@@ -47,11 +53,25 @@ impl Next {
                 ));
             }
         }
+        if self.done_says.len() > MAX_LINES {
+            return Err(format!("`next.done_says` has more than {MAX_LINES} lines"));
+        }
+        for line in &self.done_says {
+            check_line("next.done_says", line, MAX_LINE)?;
+        }
         check_address(&self.link).map_err(|e| format!("`next.link`: {e}"))?;
         if !self.link.ends_with('/') {
             return Err(format!("`next.link` must end in `/`, and {:?} does not", self.link));
         }
         Ok(())
+    }
+
+    /// Whether the step is done, by how `done` ended and what it printed.
+    pub fn is_done(&self, succeeded: bool, said: &str) -> bool {
+        succeeded
+            || said
+                .lines()
+                .any(|line| self.done_says.iter().any(|done| done == line.trim()))
     }
 
     /// The address `run` printed, in the text it gave so far. One at the very

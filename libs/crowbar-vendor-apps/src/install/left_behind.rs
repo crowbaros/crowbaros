@@ -52,6 +52,7 @@ pub(super) fn say_what_is_left(
     record: &Record,
     kept_error: Option<String>,
     app_folders: &[PathBuf],
+    stays: Option<&str>,
     out: &Output<'_>,
 ) -> Left {
     let keeps: &[String] = record.removal.as_ref().map_or(&[], |removal| &removal.keeps);
@@ -100,7 +101,9 @@ pub(super) fn say_what_is_left(
         .host();
         out.out_line(&format!("Your browser keeps {host}'s data and your sign-in there."));
     } else if named.is_empty() {
-        out.out_line(&format!("{name}'s own settings and data in your home are kept."));
+        if stays.is_none() {
+            out.out_line(&format!("{name}'s own settings and data in your home are kept."));
+        }
     } else if !kept.is_empty() {
         out.out_line(&format!("{name}'s own settings and data in your home are kept:"));
         let mut delete = String::new();
@@ -124,6 +127,9 @@ pub(super) fn say_what_is_left(
         if !delete.is_empty() {
             out.out_line(&format!("To delete them: rm -r{delete}"));
         }
+    }
+    if let Some(stays) = stays {
+        out.out_line(&leftovers::printable(stays));
     }
     let work: Vec<String> = record.removal.as_ref().map_or_default(|removal| {
         let holds_any = |path: &&String| {

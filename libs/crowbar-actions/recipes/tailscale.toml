@@ -12,6 +12,7 @@ plate = true
 [void]
 packages = ["tailscale"]
 services = ["tailscaled"]
+stays = "This machine's sign-in and your permission to manage Tailscale stay, in /var/lib/tailscale."
 
 [[void.setup]]
 argv = ["/usr/bin/tailscale", "set", "--operator={person}"]
@@ -20,5 +21,6 @@ argv = ["/usr/bin/tailscale", "set", "--operator={person}"]
 label = "Sign in"
 says = "One step left. Sign in to add this machine to your network."
 done = ["tailscale", "status"]
+done_says = ["Tailscale is stopped.", "Machine is not yet approved by tailnet admin."]
 run = ["tailscale", "up"]
 link = "https://login.tailscale.com/"

@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, TryLockError};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use crowbar_actions::apps::{PERSONAL_BIN, PERSONAL_ICONS};
 use crowbar_actions::error::ActionError;
@@ -48,6 +49,8 @@ pub(crate) struct SetUp {
     pub(crate) services: BTreeSet<String>,
     #[serde(default)]
     pub(crate) commands_ran: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) unfinished: bool,
 }
 
 /// The app's folder, as it is made in a staging folder before it is put in
@@ -278,6 +281,12 @@ impl Home {
             Some(apps) => self.set_up_in(&apps),
             None => Ok(SetUpApps::new()),
         }
+    }
+
+    pub(crate) fn since_set_up_changed(&self) -> Option<Duration> {
+        let written = |path: &Path| std::fs::metadata(path).and_then(|about| about.modified());
+        let written = written(&self.apps().join(SET_UP)).or_else(|_| written(&self.apps()));
+        Some(written.ok()?.elapsed().unwrap_or(Duration::ZERO))
     }
 
     fn set_up_in(&self, apps: &beneath::Dir) -> Result<SetUpApps, String> {

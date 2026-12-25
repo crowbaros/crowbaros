@@ -1,6 +1,7 @@
 use std::cell::Cell;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use super::claims::{self, For};
 use super::keeps::{self, for_the_trash};
@@ -8,10 +9,11 @@ use super::left_behind::{refuse_while_used, say_what_is_left};
 use super::packages::PART_OF_THE_SYSTEM;
 use super::{AsRoot, Context, Other, label, noting_packages, other_apps, packages, run_root_acts};
 use crate::output::Output;
-use crate::store::{Record, SetUp};
+use crate::store::{Record, SetUp, SetUpApps};
 use crate::{journal, trash};
 use crowbar_actions::error::ActionError;
 use crowbar_actions::job::StepName;
+use crowbar_actions::services::{self, Service, ServiceState};
 use crowbar_actions::software::{self, installed_versions};
 use crowbar_actions::vendor_apps::catalog::is_present;
 use crowbar_actions::vendor_apps::recipe::{Found, PERSON, RootCommand, VoidApp};
@@ -23,28 +25,90 @@ use crowbar_ipc::root_helper::{MAX_PACKAGES_PER_ACT, RootAct, SERVICE_SOURCE_DIR
 pub(super) const VOID: &str = "Void";
 const ACCOUNTS: &str = "/etc/passwd";
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ServiceNeeds {
+    TurningOn,
+    Starting,
+    Repeating,
+}
+
 pub(super) struct Left {
     pub(super) missing: Vec<String>,
-    pub(super) services_off: Vec<String>,
+    services: Vec<(String, ServiceNeeds)>,
     commands_are_due: bool,
 }
 
 impl Left {
     pub(super) fn of(cx: &Context, app: &VoidApp, set_up: Option<&SetUp>, has: impl Fn(&str) -> bool) -> Self {
         let machine = cx.home.machine();
-        let ran = has(app.package()) && set_up.is_some_and(|set_up| set_up.commands_ran);
+        let has_it = has(app.package());
+        let ran = has_it && set_up.is_some_and(|set_up| set_up.commands_ran);
+        let is_unfinished = set_up.is_some_and(|set_up| set_up.unfinished);
+        let is_linked = |name: &String| machine.service_is_on(name);
+        let running = if app.services.iter().any(is_linked) {
+            running_since_set_up(cx)
+        } else {
+            BTreeMap::new()
+        };
+        let needs = |name: &String| match running.get(name) {
+            _ if !is_linked(name) => Some(ServiceNeeds::TurningOn),
+            Some(true) => None,
+            Some(false) => Some(ServiceNeeds::Starting),
+            None => is_unfinished.then_some(ServiceNeeds::Repeating),
+        };
         Self {
             missing: app.packages.iter().filter(|name| !has(name)).cloned().collect(),
-            services_off: (app.services.iter())
-                .filter(|name| !machine.service_is_on(name))
-                .cloned()
+            services: (app.services.iter())
+                .filter_map(|name| Some((name.clone(), needs(name)?)))
                 .collect(),
-            commands_are_due: !app.setup.is_empty() && !ran,
+            commands_are_due: !app.setup.is_empty() && (!ran || is_unfinished),
         }
     }
 
     pub(super) fn is_any(&self) -> bool {
-        !self.missing.is_empty() || !self.services_off.is_empty() || self.commands_are_due
+        !self.missing.is_empty() || !self.services.is_empty() || self.commands_are_due
+    }
+
+    fn services_that_need(&self, one_of: &[ServiceNeeds]) -> Vec<String> {
+        let needs = self.services.iter().filter(|(_, needs)| one_of.contains(needs));
+        needs.map(|(name, _)| name.clone()).collect()
+    }
+}
+
+fn running_since_set_up(cx: &Context) -> BTreeMap<String, bool> {
+    let Ok(report) = services::list() else {
+        return BTreeMap::new();
+    };
+    let is_older = |changed: Duration| Duration::from_secs(report.report_age_secs + 2) > changed;
+    if cx.home.since_set_up_changed().is_some_and(is_older) {
+        return BTreeMap::new();
+    }
+    let runs = |service: Service| match service.state {
+        ServiceState::Run => Some((service.name, true)),
+        ServiceState::Down => Some((service.name, false)),
+        ServiceState::Finish | ServiceState::Unknown => None,
+    };
+    report.services.into_iter().filter_map(runs).collect()
+}
+
+pub(super) fn has_to_be_repeated(cx: &Context, found: &Found, app: &VoidApp) -> bool {
+    if app.services.is_empty() && app.setup.is_empty() {
+        return false;
+    }
+    let noted = cx
+        .home
+        .change_set_up(|apps| apps.entry(found.name.clone()).or_default().unfinished = true);
+    noted.is_ok() && left_of(cx, found, app).is_any()
+}
+
+pub(super) fn note_that_its_setup_holds(cx: &Context, name: &str) {
+    let is_unfinished = |apps: SetUpApps| apps.get(name).is_some_and(|app| app.unfinished);
+    if cx.home.set_up().is_ok_and(is_unfinished) {
+        let _ = cx.home.change_set_up(|apps| {
+            if let Some(app) = apps.get_mut(name) {
+                app.unfinished = false;
+            }
+        });
     }
 }
 
@@ -141,11 +205,7 @@ pub(super) fn install(
         software::pending_install(&left.missing)?;
         acts.push(RootAct::software_install(&left.missing, None));
     }
-    acts.extend(
-        left.services_off
-            .iter()
-            .map(|service| RootAct::service(ServiceAct::Enable, service)),
-    );
+    acts.extend((left.services.iter()).map(|(service, _)| RootAct::service(ServiceAct::Enable, service)));
     acts.extend(commands);
     let at_the_yes = if left.missing.is_empty() {
         StepName::SetUp
@@ -177,7 +237,7 @@ pub(super) fn install(
     if ran == 0 {
         out.out_line(&format!("{title} is installed and set up already."));
     }
-    for service in &left.services_off {
+    for (service, _) in &left.services {
         out.out_line(&format!("The {service} service is on, and starts with the machine."));
     }
     Ok(VendorAppInstallResult {
@@ -207,8 +267,8 @@ fn say_if_it_fails(noted: Result<(), String>, out: &Output<'_>) {
 fn note(cx: &Context, name: &str, left: &Left) -> Result<(), String> {
     cx.home.change_set_up(|apps| {
         let app = apps.entry(name.to_string()).or_default();
-        app.services.extend(left.services_off.iter().cloned());
-        app.commands_ran &= !left.commands_are_due;
+        app.services.extend(left.services_that_need(&[ServiceNeeds::TurningOn]));
+        app.unfinished = true;
     })
 }
 
@@ -218,16 +278,30 @@ fn settle(cx: &Context, name: &str, left: &Left, went_well: bool) -> Result<(), 
         let app = apps.entry(name.to_string()).or_default();
         app.services.retain(|service| machine.service_is_on(service));
         app.commands_ran |= left.commands_are_due && went_well;
+        app.unfinished = !went_well;
     })
 }
 
-fn others_services(cx: &Context, name: &str) -> Result<BTreeSet<String>, String> {
-    let services = |other: Other| Some(other.entry?.void()?.services.clone());
-    Ok(other_apps(cx, name)?
-        .into_iter()
-        .filter_map(services)
-        .flatten()
-        .collect())
+fn others_services(cx: &Context, name: &str) -> Result<BTreeMap<String, Vec<String>>, String> {
+    let services = |other: Other| Some((other.name, other.entry?.void()?.services.clone()));
+    Ok(other_apps(cx, name)?.into_iter().filter_map(services).collect())
+}
+
+fn forget(cx: &Context, name: &str) -> Result<(), String> {
+    let others = others_services(cx, name);
+    let machine = cx.home.machine();
+    cx.home.change_set_up(|apps| {
+        let its = apps.remove(name).unwrap_or_default().services;
+        for (other, services) in others.iter().flatten() {
+            let shared = services.iter().filter(|service| its.contains(*service));
+            let still_on = shared.filter(|service| machine.service_is_on(service));
+            apps.entry(other.clone())
+                .or_default()
+                .services
+                .extend(still_on.cloned());
+        }
+    })?;
+    others.map(|_| ())
 }
 
 fn turned_off(
@@ -245,13 +319,14 @@ fn turned_off(
         return Ok(Vec::new());
     }
     let others = others_services(cx, name).map_err(ActionError::corrupt_state)?;
+    let is_anothers = |service: &String| others.values().any(|services| services.contains(service));
     let mut files = BTreeSet::new();
     for package in going {
         files.extend(software::files_of(package)?);
     }
     let goes_with_a_package = |service: &str| files.contains(&Path::new(SERVICE_SOURCE_DIR).join(service).join("run"));
     let is_its_alone =
-        |service: &String| set_up.is_some_and(|set_up| set_up.services.contains(service)) && !others.contains(service);
+        |service: &String| set_up.is_some_and(|set_up| set_up.services.contains(service)) && !is_anothers(service);
     Ok(on
         .into_iter()
         .filter(|service| is_its_alone(service) || goes_with_a_package(service))
@@ -267,6 +342,7 @@ pub(super) struct Shown {
 pub(super) fn shown(cx: &Context, found: &Found, app: &VoidApp, others_known: &Result<(), String>) -> Shown {
     let mut setup = VendorAppSetup {
         services: app.services.clone(),
+        stays: app.stays.clone(),
         ..VendorAppSetup::default()
     };
     if !is_present(&found.name, &found.entry, &cx.home.machine()) {
@@ -277,7 +353,7 @@ pub(super) fn shown(cx: &Context, found: &Found, app: &VoidApp, others_known: &R
     }
     let left = left_of(cx, found, app);
     setup.unfinished = left.is_any();
-    setup.services_off = left.services_off;
+    setup.services_off = left.services_that_need(&[ServiceNeeds::TurningOn, ServiceNeeds::Starting]);
     let removes = packages::app_going(cx, &found.name, app.package(), others_known).and_then(|going| {
         let going = match going {
             Ok(going) => going,
@@ -378,14 +454,16 @@ pub(super) fn remove(
     }
     let is_gone = there.as_ref().is_ok_and(|there| !there.contains_key(app.package()));
     let machine = cx.home.machine();
-    let noted = cx.home.change_set_up(|apps| {
-        if is_gone {
-            apps.remove(name);
-        } else if let Some(app) = apps.get_mut(name) {
-            app.services.retain(|service| machine.service_is_on(service));
-            app.commands_ran &= !(undoes && began.get());
-        }
-    });
+    let noted = if is_gone {
+        forget(cx, name)
+    } else {
+        cx.home.change_set_up(|apps| {
+            if let Some(app) = apps.get_mut(name) {
+                app.services.retain(|service| machine.service_is_on(service));
+                app.commands_ran &= !(undoes && began.get());
+            }
+        })
+    };
     if let Err(e) = noted {
         out.err_line(&format!("crowbar vendor-apps: {e}"));
     }
@@ -413,7 +491,7 @@ pub(super) fn remove(
     }
     let kept_error = keeps::removal_of(cx, name, &record).err().or(others_known().err());
     record.removal.clone_from(&app.removal);
-    let left = say_what_is_left(cx, name, &record, kept_error, &programs, out);
+    let left = say_what_is_left(cx, name, &record, kept_error, &programs, app.stays.as_deref(), out);
     Ok(VendorAppRemoveResult {
         name: name.to_string(),
         removed_path: None,
@@ -429,6 +507,7 @@ pub(super) fn remove(
         work: left.work,
         removed_packages: going,
         turned_off: services,
+        stays: app.stays.clone(),
         trashed: trashed.iter().map(|path| path.display().to_string()).collect(),
     })
 }

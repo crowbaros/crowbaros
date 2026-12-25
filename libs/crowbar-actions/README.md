@@ -228,8 +228,8 @@ conventions:
        installed app, and which Void
        packages an install adds or a removal takes (`crowbar vendor-apps show
        <name> [--release]`). For a [Void app](recipes/README.md#a-void-app) `setup` has
-       its services, those that are off, those a removal turns off, whether the setup is
-       unfinished and what needs the app. `next` is the step an install leaves to the person. `trash_error` and `removes_packages_error` say why
+       its services, those that are off or do not run, those a removal turns off, whether the
+       setup is unfinished, what needs the app and what a removal leaves on the machine. `next` is the step an install leaves to the person. `trash_error` and `removes_packages_error` say why
        it is not known what may go, and `trash_waits_for` names what has to be
        closed before its data can go to the Trash. With `release` it also looks up the latest release
        and its size, which reads the network. An installed

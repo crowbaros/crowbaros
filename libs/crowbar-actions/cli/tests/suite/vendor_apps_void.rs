@@ -5,6 +5,7 @@
 
 use super::software_jobs::{finish, install, job, start};
 use super::software_updates::{Machine, says};
+use crowbar_actions::describe::{ActionId, descriptor_for};
 use crowbar_actions::job::{AppOutcome, JobRequest, NextStep, StepName, StepState};
 use crowbar_ipc::root_helper::{AskRefusal, OutputStream, RootAct, RootErrorCode, RootReply, RootRequest};
 use serde_json::{Value, json};
@@ -13,13 +14,32 @@ use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc::Receiver;
+use std::time::{Duration, SystemTime};
 
 const TAILSCALE: &str = include_str!("../../../recipes/tailscale.toml");
 const LINK: &str = "https://login.tailscale.com/a/0123456789abc";
-const TAILSCALE_PROGRAM: &str = "at=$(dirname \"$0\")/../..\ncase \"$1\" in\n  \
-     status) [ -e \"$at/signed-in\" ] ;;\n  \
-     up) echo $$ > \"$at/up\"; printf '\\nTo authenticate, visit:\\n\\n\\thttps://login.tailscale.com/a/0123456789abc\\n\\n' >&2; exec sleep 300 ;;\n  \
-     *) exit 9 ;;\nesac";
+const STAYS: &str = "This machine's sign-in and your permission to manage Tailscale stay, in /var/lib/tailscale.";
+const TAILSCALE_PROGRAM: &str = r#"at=$(dirname "$0")/../..
+state=$(cat "$at/state" 2> /dev/null)
+case "$1" in
+  status | up)
+    if ! [ -e "$at/var/service/tailscaled" ] || [ -e "$at/stopped" ]; then
+      echo 'failed to connect to local tailscaled' >&2
+      exit 1
+    fi ;;
+esac
+case "$1" in
+  status) echo "${state:-Logged out.}"; [ "$state" = Running ] ;;
+  up)
+    if ! [ -e "$at/operator" ]; then
+      printf "Access denied: checkprefs access denied\n\nUse 'sudo tailscale up'.\n" >&2
+      exit 1
+    fi
+    echo $$ > "$at/up"
+    printf '\nTo authenticate, visit:\n\n\thttps://login.tailscale.com/a/0123456789abc\n\n' >&2
+    exec sleep 300 ;;
+  *) exit 9 ;;
+esac"#;
 
 struct Void {
     machine: Machine,
@@ -88,6 +108,24 @@ impl Void {
     fn noted(&self, file: &str) -> Value {
         let path = self.machine.dir.0.join("home/.local/share/crowbaros/apps").join(file);
         fs::read(path).map_or(Value::Null, |text| serde_json::from_slice(&text).unwrap())
+    }
+
+    fn reported(&self, service: &str, status: &str) {
+        let row = |state| format!("{state}: /var/service/{service}: {status}\n");
+        let state = if status.starts_with("(pid") { "run" } else { "down" };
+        fs::write(self.machine.dir.0.join("services"), row(state)).unwrap();
+    }
+
+    fn set_up_a_while_ago(&self) {
+        let apps = self.machine.dir.0.join("home/.local/share/crowbaros/apps");
+        let note = fs::File::open(apps.join(".set-up.json")).or_else(|_| fs::File::open(apps));
+        note.unwrap()
+            .set_modified(SystemTime::now() - Duration::from_secs(60))
+            .unwrap();
+    }
+
+    fn next(&self, begin: &[&str]) -> Value {
+        self.json(&[&["vendor-apps", "next", "tailscale"][..], begin].concat())
     }
 
     fn answers(&self, answer: Answer) -> Receiver<RootRequest> {
@@ -167,8 +205,14 @@ fn turn_on(dir: &Path, service: &str) {
 }
 
 fn carry_out(dir: &Path, act: &RootAct) -> Vec<String> {
-    let RootAct::Action { thing, act, args } = act else {
-        return Vec::new();
+    let (thing, act, args) = match act {
+        RootAct::Action { thing, act, args } => (thing, act, args),
+        RootAct::Command { argv, .. } => {
+            if argv.iter().any(|word| word.starts_with("--operator=")) {
+                fs::write(dir.join("system/operator"), "").unwrap();
+            }
+            return Vec::new();
+        }
     };
     let packages = || {
         let names = args["packages"].as_array().unwrap().iter();
@@ -197,7 +241,13 @@ fn carry_out(dir: &Path, act: &RootAct) -> Vec<String> {
                 fs::remove_file(database(&package)).unwrap();
             }
         }
-        ("services", "enable") => turn_on(dir, args["name"].as_str().unwrap()),
+        ("services", "enable") => {
+            let service = args["name"].as_str().unwrap();
+            if !dir.join("system/var/service").join(service).exists() {
+                turn_on(dir, service);
+            }
+            let _ = fs::remove_file(dir.join("system/stopped"));
+        }
         ("services", "disable") => {
             fs::remove_file(dir.join("system/var/service").join(args["name"].as_str().unwrap())).unwrap();
         }
@@ -220,7 +270,7 @@ fn one_yes_installs_tailscale_turns_its_service_on_and_leads_to_the_sign_in_and_
     let nothing = json!([]);
     assert_eq!(
         shown["setup"],
-        json!({"unfinished": false, "services": ["tailscaled"], "services_off": [], "turns_off": [], "needed_by": []})
+        json!({"unfinished": false, "services": ["tailscaled"], "services_off": [], "turns_off": [], "needed_by": [], "stays": STAYS})
     );
     let set = json!([{"argv": ["/usr/bin/tailscale", "set", "--operator=alex"], "cwd": "/"}]);
     assert_eq!((&shown["root_install"], &shown["root_remove"]), (&set, &nothing));
@@ -261,11 +311,13 @@ fn one_yes_installs_tailscale_turns_its_service_on_and_leads_to_the_sign_in_and_
     let again = void.json(&["vendor-apps", "install", "tailscale"]);
     assert_eq!((again["root_acts_ran"].as_u64(), asked(&told).len()), (Some(0), 0));
 
-    let next = |begin: &[&str]| void.json(&[&["vendor-apps", "next", "tailscale"][..], begin].concat());
-    assert_eq!(next(&[]), json!({"name": "tailscale", "done": false, "link": null}));
+    assert_eq!(
+        void.next(&[]),
+        json!({"name": "tailscale", "done": false, "link": null})
+    );
     assert!(!void.system("up").exists(), "it is only begun when that is asked for");
     assert_eq!(
-        next(&["--begin"]),
+        void.next(&["--begin"]),
         json!({"name": "tailscale", "done": false, "link": LINK})
     );
     let up = fs::read_to_string(void.system("up")).unwrap();
@@ -273,9 +325,9 @@ fn one_yes_installs_tailscale_turns_its_service_on_and_leads_to_the_sign_in_and_
         !Path::new("/proc").join(up.trim()).exists(),
         "the program is ended once it said where"
     );
-    fs::write(void.system("signed-in"), "").unwrap();
+    fs::write(void.system("state"), "Running").unwrap();
     assert_eq!(
-        next(&["--begin"]),
+        void.next(&["--begin"]),
         json!({"name": "tailscale", "done": true, "link": null})
     );
 
@@ -333,6 +385,181 @@ fn a_service_another_app_needs_too_stays_on_until_the_last_of_them_goes() {
     void.json(&["vendor-apps", "remove", "one"]);
     assert_eq!(asked(&told), ["software remove one"]);
     assert!(void.is_on("shared"));
+    assert_eq!(void.show("two")["setup"]["turns_off"], json!(["shared"]));
+    void.json(&["vendor-apps", "remove", "two"]);
+    assert_eq!(asked(&told), ["services disable shared", "software remove two"]);
+    assert_eq!(void.noted(".set-up.json"), Value::Null);
+}
+
+#[test]
+fn what_another_app_needs_stays_whatever_the_person_s_own_recipe_of_that_name_says() {
+    let void = Void::new();
+    for app in ["one", "two"] {
+        void.app(
+            app,
+            &format!("packages = [\"{app}\", \"lib\"]\nservices = [\"shared\"]\n"),
+        );
+    }
+    let told = void.answers(Answer::Yes);
+    for app in ["one", "two"] {
+        void.json(&["vendor-apps", "install", app]);
+        asked(&told);
+    }
+    let removal = || {
+        let shown = void.show("one");
+        assert_eq!(shown["removes_packages_error"], Value::Null);
+        (shown["removes_packages"].clone(), shown["setup"]["turns_off"].clone())
+    };
+    let its_own = (json!(["one"]), json!([]));
+    assert_eq!(removal(), its_own);
+    void.machine.own_recipe("two", "");
+    assert_eq!(removal(), its_own);
+    let own = void.machine.dir.0.join("home/.config/crowbaros/recipes/two.toml");
+    fs::write(own, "broken = ").unwrap();
+    assert_eq!(removal(), its_own);
+
+    void.recipe("three", "[web]\nbroken = ");
+    assert_eq!(removal(), its_own, "no Void app");
+    void.recipe("two", "[void]\nbroken = ");
+    let shown = void.show("one");
+    let why = shown["removes_packages_error"].as_str().unwrap();
+    assert!(why.contains("two.toml"), "{why}");
+    let said = void.refused(&["vendor-apps", "remove", "one"]);
+    assert!(said.contains("two.toml"), "{said}");
+    assert_eq!(asked(&told), [""; 0]);
+}
+
+#[test]
+fn a_setup_that_no_longer_holds_is_unfinished_once_the_next_step_is_refused_and_an_install_repeats_it() {
+    let void = Void::new();
+    void.tailscale();
+    let told = void.answers(Answer::Yes);
+    void.json(&["vendor-apps", "install", "tailscale"]);
+    asked(&told);
+    void.reported("tailscaled", "(pid 812) 3600s");
+    fs::remove_file(void.system("operator")).unwrap();
+    assert_eq!(void.next(&[])["done"], false);
+    assert_eq!(void.show("tailscale")["setup"]["unfinished"], false);
+    let refused = void.refused(&["vendor-apps", "next", "tailscale", "--begin"]);
+    for said in [
+        "Install it again to repeat its setup",
+        "Access denied",
+        "sudo tailscale up",
+    ] {
+        assert!(refused.contains(said), "{refused}");
+    }
+    assert_eq!(void.show("tailscale")["setup"]["unfinished"], true);
+    fs::write(void.system("state"), "Running").unwrap();
+    assert_eq!(void.next(&[])["done"], true);
+    assert_eq!(
+        void.show("tailscale")["setup"]["unfinished"],
+        false,
+        "someone signed in another way"
+    );
+    fs::remove_file(void.system("state")).unwrap();
+    void.refused(&["vendor-apps", "next", "tailscale", "--begin"]);
+    void.set_up_a_while_ago();
+    let again = void.json(&["vendor-apps", "install", "tailscale"]);
+    assert_eq!(asked(&told), ["/usr/bin/tailscale set --operator=alex"]);
+    assert_eq!(again["next"]["label"], "Sign in");
+    assert_eq!(void.show("tailscale")["setup"]["unfinished"], false);
+    assert_eq!(void.next(&["--begin"])["link"], LINK);
+}
+
+#[test]
+fn a_service_that_is_on_and_stopped_is_left_to_start_and_its_app_did_not_turn_it_on() {
+    let void = Void::new();
+    void.tailscale();
+    let told = void.answers(Answer::Yes);
+    void.json(&["vendor-apps", "install", "tailscale"]);
+    asked(&told);
+    let setup = || {
+        let setup = void.show("tailscale")["setup"].clone();
+        (setup["unfinished"].clone(), setup["services_off"].clone())
+    };
+    let is_finished = (json!(false), json!([]));
+    fs::write(void.system("stopped"), "").unwrap();
+    void.reported("tailscaled", "5s, normally up");
+    assert_eq!(setup(), is_finished, "the report is from before the install ended");
+    void.set_up_a_while_ago();
+    assert_eq!(setup(), (json!(true), json!(["tailscaled"])));
+    let first = void.refused(&["vendor-apps", "next", "tailscale", "--begin"]);
+    assert!(first.contains("Tailscale's setup is unfinished"), "{first}");
+    void.json(&["vendor-apps", "install", "tailscale"]);
+    assert_eq!(asked(&told), ["services enable tailscaled"]);
+    assert_eq!(setup(), is_finished);
+
+    void.app("engine", "packages = [\"engine\"]\nservices = [\"theirs\"]\n");
+    void.turns_on("theirs");
+    void.reported("theirs", "5s, normally up");
+    void.set_up_a_while_ago();
+    void.json(&["vendor-apps", "install", "engine"]);
+    assert_eq!(asked(&told), ["software install engine", "services enable theirs"]);
+    assert_eq!(void.show("engine")["setup"]["turns_off"], json!([]));
+}
+
+#[test]
+fn a_service_that_is_on_and_did_not_start_is_started_by_the_next_install() {
+    let void = Void::new();
+    void.app("engine", "packages = [\"engine\"]\nservices = [\"engined\"]\n");
+    void.turns_on("engined");
+    void.reported("engined", "5s, normally up");
+    let _told = void.answers(Answer::FailsAt(1));
+    void.refused(&["vendor-apps", "install", "engine"]);
+    assert!(void.is_on("engined"));
+    assert_eq!(void.show("engine")["setup"]["unfinished"], true);
+    let told = void.answers(Answer::Yes);
+    void.json(&["vendor-apps", "install", "engine"]);
+    assert_eq!(asked(&told), ["services enable engined"]);
+    assert_eq!(void.noted(".set-up.json"), Value::Null);
+    assert_eq!(void.show("engine")["setup"]["unfinished"], false);
+    void.set_up_a_while_ago();
+    assert_eq!(void.show("engine")["setup"]["unfinished"], true, "it stopped since");
+}
+
+#[test]
+fn a_sign_in_that_is_done_is_not_asked_for_while_tailscale_is_off_or_waits_for_an_approval() {
+    let void = Void::new();
+    void.tailscale();
+    let _told = void.answers(Answer::Yes);
+    void.json(&["vendor-apps", "install", "tailscale"]);
+    for (state, done) in [
+        ("Running", true),
+        ("Tailscale is stopped.", true),
+        ("Machine is not yet approved by tailnet admin.", true),
+        ("Logged out.", false),
+        ("unexpected state: NoState", false),
+    ] {
+        fs::write(void.system("state"), state).unwrap();
+        assert_eq!(void.next(&[])["done"], done, "{state}");
+        let _ = fs::remove_file(void.system("up"));
+        assert_eq!(void.next(&["--begin"])["done"], done, "{state}");
+        assert_eq!(void.system("up").exists(), !done, "{state}");
+        let again = void.json(&["vendor-apps", "install", "tailscale"]);
+        assert_eq!(again.get("next").is_none(), done, "{state}");
+    }
+}
+
+#[test]
+fn a_removal_says_what_stays_on_the_machine() {
+    let void = Void::new();
+    void.tailscale();
+    let _told = void.answers(Answer::Yes);
+    void.json(&["vendor-apps", "install", "tailscale"]);
+    let out = void.machine.run(&["vendor-apps", "remove", "tailscale"]);
+    let said = String::from_utf8([out.stdout, out.stderr].concat()).unwrap();
+    assert!(said.contains(STAYS), "{said}");
+    assert!(!said.contains("in your home"), "{said}");
+    void.json(&["vendor-apps", "install", "tailscale"]);
+    let removed = void.json(&["vendor-apps", "remove", "tailscale"]);
+    assert_eq!(
+        (&removed["stays"], &removed["turned_off"]),
+        (&json!(STAYS), &json!(["tailscaled"]))
+    );
+    let said_to_be = descriptor_for(ActionId::VendorAppsRemove).output_schema;
+    for key in removed.as_object().unwrap().keys() {
+        assert!(said_to_be["properties"].get(key).is_some(), "{key}");
+    }
 }
 
 #[test]
@@ -383,7 +610,10 @@ fn a_setup_that_fails_leaves_the_app_installed_and_the_rest_of_it_to_finish() {
             1,
             &["services enable tailscaled", "/usr/bin/tailscale set --operator=alex"],
         ),
-        (2, &["/usr/bin/tailscale set --operator=alex"]),
+        (
+            2,
+            &["services enable tailscaled", "/usr/bin/tailscale set --operator=alex"],
+        ),
     ] {
         let void = Void::new();
         void.tailscale();

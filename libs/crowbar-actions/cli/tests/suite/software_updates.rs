@@ -133,6 +133,7 @@ impl Machine {
             .env("CROWBAR_XBPS_QUERY", self.dir.0.join("bin/xbps-query"))
             .env("CROWBAR_TEST_BASE_PACKAGES", self.dir.0.join("base-packages"))
             .env("CROWBAR_TEST_SYSTEM", self.dir.0.join("system"))
+            .env("CROWBAR_SERVICES_REPORT", self.dir.0.join("services"))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());

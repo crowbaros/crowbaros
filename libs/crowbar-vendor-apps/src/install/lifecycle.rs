@@ -665,7 +665,7 @@ pub(crate) fn remove_app(
         Some(_) => remove_own_web_recipe(cx, name, out),
         None => None,
     };
-    let left = say_what_is_left(cx, name, &record, kept_error, &[folder.clone(), real_folder], out);
+    let left = say_what_is_left(cx, name, &record, kept_error, &[folder.clone(), real_folder], None, out);
     Ok(VendorAppRemoveResult {
         name: name.to_string(),
         removed_path: Some(folder.display().to_string()),
@@ -681,6 +681,7 @@ pub(crate) fn remove_app(
         work: left.work,
         removed_packages: packages,
         turned_off: Vec::new(),
+        stays: None,
         trashed: trashed.iter().map(|path| path.display().to_string()).collect(),
     })
 }

@@ -130,11 +130,12 @@ fn setup_schema() -> Value {
         "properties": {
             "unfinished": { "type": "boolean", "description": "Installed, and part of this is not done. vendor-apps install does what is left, behind one ask." },
             "services": names("The services an install turns on."),
-            "services_off": names("Those that are off."),
+            "services_off": names("Those that are off, or on and not running."),
             "turns_off": names("Those removing the app turns off."),
-            "needed_by": names("Why it cannot be removed: the packages that need it, or CrowbarOS.")
+            "needed_by": names("Why it cannot be removed: the packages that need it, or CrowbarOS."),
+            "stays": { "type": ["string", "null"], "description": "What a removal leaves on the machine outside the home, such as a sign-in. Tell the person." }
         },
-        "required": ["unfinished", "services", "services_off", "turns_off", "needed_by"],
+        "required": ["unfinished", "services", "services_off", "turns_off", "needed_by", "stays"],
         "additionalProperties": false
     })
 }
@@ -604,7 +605,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
             summary: "See whether the step after an app's install is done, or begin it.".to_string(),
-            description: "Some apps leave one step to the person once they are installed, such as Tailscale's sign-in (next in vendor-apps show). This says whether that step is done. With begin=true, and the step not done, it also begins it and returns the page's address in link. Give the person the link or open it for them. The step is theirs: never sign in for them. It is done once this says so. Runs a program of the app as the person, with no root and no ask, and can take up to 30 seconds. An app that is not installed, or whose setup is unfinished, has to be installed first.".to_string(),
+            description: "Some apps leave one step to the person once they are installed, such as Tailscale's sign-in (next in vendor-apps show). This says whether that step is done. With begin=true, and the step not done, it also begins it and returns the page's address in link. Give the person the link or open it for them. The step is theirs: never sign in for them. It is done once this says so. Runs a program of the app as the person, with no root and no ask, and can take up to 30 seconds. An app that is not installed, or whose setup is unfinished, has to be installed first. Where beginning fails and says to install it again, vendor-apps install repeats its setup.".to_string(),
             mutates: true,
             needs_root: false,
             input_schema: json!({
@@ -631,7 +632,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
             summary: "Remove a vendor app, keeping its settings unless told otherwise. Removal may require acts as root.".to_string(),
-            description: "Remove an installed app. For a web app its launcher entry and icon go, and a recipe the person had of it, while the browser keeps the site's data and sign-in: tell the person. For an app of Void's packages, its setup is undone, the services it turned on are turned off and its packages removed, behind one ask, and what was there before stays. It is refused while another package needs the app. For any other, remove its files, ~/.local/bin links, vendor install-step paths, and launcher entries while keeping the app's own settings and sign-in data in home. Void packages installed for it that nothing else needs go too. They and any root removal commands it recorded run through Base's root helper behind one Fulcrum ask first, and nothing is removed on a refusal. A recipe's remove.before step (such as stopping the app's own background server) then runs as the person. The result names the app's own processes still running (still_running) and what it keeps in home with sizes (kept); nothing stops or deletes those. With trash=true what it keeps goes to the Trash instead, once the rest is gone, except what another app uses too (used_by). That is refused while the app runs. Pass it only when the person chose it, after telling them what holds says. Folders in work can hold the person's own work: never delete them as the app's.".to_string(),
+            description: "Remove an installed app. For a web app its launcher entry and icon go, and a recipe the person had of it, while the browser keeps the site's data and sign-in: tell the person. For an app of Void's packages, the services it turned on are turned off and its packages removed, behind one ask. What was there before stays, and stays in the result says what else is left on the machine, such as a sign-in: tell the person. It is refused while another package needs the app. For any other, remove its files, ~/.local/bin links, vendor install-step paths, and launcher entries while keeping the app's own settings and sign-in data in home. Void packages installed for it that nothing else needs go too. They and any root removal commands it recorded run through Base's root helper behind one Fulcrum ask first, and nothing is removed on a refusal. A recipe's remove.before step (such as stopping the app's own background server) then runs as the person. The result names the app's own processes still running (still_running) and what it keeps in home with sizes (kept); nothing stops or deletes those. With trash=true what it keeps goes to the Trash instead, once the rest is gone, except what another app uses too (used_by). That is refused while the app runs. Pass it only when the person chose it, after telling them what holds says. Folders in work can hold the person's own work: never delete them as the app's.".to_string(),
             mutates: true,
             needs_root: false,
             input_schema: json!({
@@ -689,6 +690,12 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
                         "description": "The Void packages that went with the app.",
                         "items": { "type": "string" }
                     },
+                    "turned_off": {
+                        "type": "array",
+                        "description": "The services that were turned off.",
+                        "items": { "type": "string" }
+                    },
+                    "stays": { "type": "string", "description": "What is left on the machine outside the home, such as a sign-in. Tell the person." },
                     "trashed": {
                         "type": "array",
                         "description": "What was moved to the Trash, by the full path it had.",

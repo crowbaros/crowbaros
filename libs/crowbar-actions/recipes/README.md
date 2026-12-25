@@ -603,6 +603,7 @@ plate = true
 [void]
 packages = ["tailscale"]
 services = ["tailscaled"]
+stays = "This machine's sign-in and your permission to manage Tailscale stay, in /var/lib/tailscale."
 
 [[void.setup]]
 argv = ["/usr/bin/tailscale", "set", "--operator={person}"]
@@ -611,6 +612,7 @@ argv = ["/usr/bin/tailscale", "set", "--operator={person}"]
 label = "Sign in"
 says = "One step left. Sign in to add this machine to your network."
 done = ["tailscale", "status"]
+done_says = ["Tailscale is stopped.", "Machine is not yet approved by tailnet admin."]
 run = ["tailscale", "up"]
 link = "https://login.tailscale.com/"
 ```
@@ -620,6 +622,7 @@ link = "https://login.tailscale.com/"
 | `void.packages` | yes | 1 to 16 Void packages. The first is the app itself: the app is installed when that one is. |
 | `void.entry` | no | The ID of the launcher entry its packages bring, such as `firefox.desktop`. Left out for a tool or a service with no window. |
 | `void.services` | no | Up to 4 runit services from `/etc/sv` to turn on, none that [Base keeps up](../../../base/helpers/README.md#the-services-base-keeps-up). |
+| `void.stays` | no | One sentence, up to 120 characters: what a removal leaves on the machine outside the home. `show` and the removal's answer give it. |
 | `[[void.setup]]` | no | Up to 4 root commands, `argv` and `cwd` as in [`[[root.install]]`](#optional-root-section-behind-one-ask), run once the services are on. Running one again must do no harm. `{person}` stands for the person's login name. |
 | `[[void.undo]]` | no | The same, run first when the app is removed. A command that fails stops the removal, so name only one that works whatever state the app is in. |
 | `[remove]` | no | `keeps`, `holds` and `work`, as for a download. |
@@ -628,18 +631,23 @@ link = "https://login.tailscale.com/"
 the packages that are missing, `services enable` of each service that is off, and
 the setup commands. What is done already is left out, so installing it again does
 the rest of a setup that stopped partway, and asks for nothing when nothing is
-left. An app that someone installed by hand, or whose service was turned off,
-counts as installed with its setup unfinished: `list` and `show` say
-`setup_unfinished` and `setup.unfinished`. Where XBPS does not know a package, the
+left. An app that someone installed by hand, or whose service was turned off or does
+not run, counts as installed with its setup unfinished: `list` and `show` say
+`setup_unfinished` and `setup.unfinished`. Whether a service runs is read from
+[Base's report](../README.md#services), once that is newer than the last setup. Where XBPS does not know a package, the
 install ends before the ask.
 
 **Removing it** sends one list too: the commands of `void.undo` where the setup
 commands ran, `services disable`, and `software remove`. A service goes off when
 installing this app turned it on and no other installed Void app names it, or when it
-goes with one of the packages. The app's own package goes, and those of the others
+goes with one of the packages. One that stays on because another app names it is then
+that app's to turn off, when it goes. The app's own package goes, and those of the others
 [installed for it](#packages-installed-for-an-app). What was there before stays. When something needs
 the app's own package, or it is part of CrowbarOS, the removal is refused before any
-ask, and `setup.needed_by` in `show` says why. `apps/.set-up.json` keeps what an
+ask, and `setup.needed_by` in `show` says why. Who else needs a package or a service is
+read from the recipes CrowbarOS ships, whatever the person has under the same name.
+Where one of those cannot be read and may be a Void app's, nothing is removed.
+`apps/.set-up.json` keeps what an
 install did, by app:
 
 ```json
@@ -647,7 +655,9 @@ install did, by app:
 ```
 
 It is written as the root helper begins and settled when it ends, as
-`.packages.json` is. Where it cannot be read, the setup commands count as not run and
+`.packages.json` is. In between, and after a setup that failed, it also says
+`unfinished`, and an install then sends the setup commands again, and `services enable`
+of each service that is not known to run. Where it cannot be read, the setup commands count as not run and
 a service that does not go with a package stays on.
 
 **It updates with the system.** `update` and `check` pass a Void app over, and say so
@@ -655,13 +665,14 @@ of one they are given by name.
 
 ### The step after the install
 
-`[next]` is for a Void app or a download, and all five keys are needed:
+`[next]` is for a Void app or a download, and all its keys but `done_says` are needed:
 
 | Key | What it says |
 | --- | --- |
 | `next.label` | What its button says, up to 24 characters. |
 | `next.says` | One line, up to 120 characters: what is left, and why. |
 | `next.done` | A command that exits 0 once the step is done. Its first word is a program of the app: one in `/usr/bin` for a Void app, one of `links` for a download. |
+| `next.done_says` | Up to 4 lines of up to 120 characters that `done` prints, each on a line of its own, when the step is done and it fails for another reason. A Tailscale that is signed in and turned off prints `Tailscale is stopped.`, and must not be asked to sign in, which would turn it on. |
 | `next.run` | A command that begins the step and prints the address to open. |
 | `next.link` | What that address begins with: a site's `https` address up to a `/`. |
 
@@ -672,6 +683,12 @@ runs `run` too and reads up to 64 KiB of what it says, for up to 20 seconds. The
 address that begins with `link`, wherever it stands in the text, is the answer, once it
 passes the [rule for a web app's address](#a-web-app). The program is then ended. The
 command opens nothing: that is its caller's to do.
+
+A setup can stop holding. Signing out of Tailscale also takes back the person's
+permission to manage it, so `tailscale up` is refused. When `run` ends by itself with no
+address, the setup of a Void app therefore counts as unfinished, the error says to
+install it again, and that repeats the setup. The error also has what the program said,
+up to 1,000 characters of it. A step that turns out to be done ends that.
 
 ### Only a recipe that CrowbarOS ships
 

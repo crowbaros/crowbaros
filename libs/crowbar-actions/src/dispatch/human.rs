@@ -1128,6 +1128,9 @@ fn format_vendor_app_show(details: &VendorAppDetails) -> String {
                 lines.push(format!("{key}: {}", names.join(", ")));
             }
         }
+        if let Some(stays) = &setup.stays {
+            lines.push(format!("stays: {}", printable(stays)));
+        }
     }
     if let Some(next) = &details.next {
         lines.push(format!("next: {}. {}", printable(&next.label), printable(&next.says)));

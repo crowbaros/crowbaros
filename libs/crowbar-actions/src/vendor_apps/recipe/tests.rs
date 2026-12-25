@@ -1286,6 +1286,7 @@ const EVERY_VOID_KEY: &str = r#"description = "A web browser"
 packages = ["firefox", "firefox-i18n-de"]
 entry = "firefox.desktop"
 services = ["one", "two"]
+stays = "Your profile stays."
 [[void.setup]]
 argv = ["/usr/bin/firefox", "--for={person}"]
 cwd = "/var"
@@ -1355,6 +1356,7 @@ fn an_app_of_void_s_packages_is_its_packages_and_their_setup_and_nothing_of_a_do
             "`void.entry`",
         ),
         ("services =", "colour = \"red\"\nservices =", "unknown field `colour`"),
+        ("stays = \"", "stays = \" ", "`void.stays`"),
         ("{person}", "{version}", "`void.setup[0]`"),
         ("/usr/bin/tailscale\"", "/usr/bin/{person}\"", "`argv[0]`"),
         ("--operator", "--\u{200b}operator", "drawn as nothing"),
@@ -1381,6 +1383,12 @@ fn a_next_step_names_programs_of_the_app_and_a_site_by_its_https_address() {
             "done = []",
             "`next.done` names no program",
         ),
+        ("done_says = [", "done_says = [\"\", ", "`next.done_says`"),
+        (
+            "done_says = [",
+            "done_says = [\"a\", \"b\", \"c\", ",
+            "has more than 4 lines",
+        ),
         ("run = [\"tailscale\"", "run = [\"/bin/sh\"", "`next.run`"),
         ("\"up\"", "\"u\\np\"", "no control character"),
         ("https://login", "http://login", "`next.link`"),
@@ -1401,6 +1409,21 @@ fn a_next_step_names_programs_of_the_app_and_a_site_by_its_https_address() {
     assert_eq!(codex.next.as_ref().unwrap().run, ["codex", "up"]);
     let error = Entry::parse("codex", &format!("{CODEX}\n{}", next.replace("codex", "other"))).unwrap_err();
     assert!(error.contains("not one of the programs in `links`"), "{error}");
+}
+
+#[test]
+fn a_step_is_done_when_its_check_succeeds_or_prints_one_of_its_lines_whole() {
+    let next = Entry::parse("tailscale", TAILSCALE).unwrap().next.unwrap();
+    assert!(next.is_done(true, "Logged out."));
+    assert!(next.is_done(false, "# Health check:\n  Tailscale is stopped.\n"));
+    for said in [
+        "",
+        "Logged out.\n",
+        "Tailscale is stopped. Not really.",
+        "unexpected state: NoState",
+    ] {
+        assert!(!next.is_done(false, said), "{said}");
+    }
 }
 
 #[test]

@@ -25,6 +25,9 @@ impl Entry {
                 if !void.services.is_empty() {
                     let _ = writeln!(out, "services = {}", toml_str_array(&void.services));
                 }
+                if let Some(stays) = &void.stays {
+                    let _ = writeln!(out, "stays = {}", toml_str(stays));
+                }
                 write_commands(&mut out, "void.setup", &void.setup);
                 write_commands(&mut out, "void.undo", &void.undo);
                 if let Some(removal) = &void.removal {
@@ -49,6 +52,9 @@ impl Next {
         let _ = writeln!(out, "label = {}", toml_str(&self.label));
         let _ = writeln!(out, "says = {}", toml_str(&self.says));
         let _ = writeln!(out, "done = {}", toml_str_array(&self.done));
+        if !self.done_says.is_empty() {
+            let _ = writeln!(out, "done_says = {}", toml_str_array(&self.done_says));
+        }
         let _ = writeln!(out, "run = {}", toml_str_array(&self.run));
         let _ = writeln!(out, "link = {}", toml_str(&self.link));
     }
