@@ -1204,7 +1204,7 @@ impl AgentSurface {
         let elapsed = elapsed.filter(|s| *s > 0);
         let assignment = controller
             .assignment(turn.turn)
-            .filter(|task| subagent.is_none() && task.state.is_active());
+            .filter(|task| subagent.is_none() && !turn.from_task && task.state.is_active());
         let held = assignment.is_some_and(crowbar_protocol::lever::TaskSummary::waits_to_retry);
         let attempt = assignment.and_then(crowbar_protocol::lever::TaskSummary::retry_status);
         let retry_reason = assignment
@@ -2352,7 +2352,7 @@ impl AgentSurface {
                 col = col.child(Self::share_request_card(turn, req, p));
             }
             if !working && has_trailing_answer && (assignment || controller.state.task_parent().is_some()) {
-                let heading = if assignment { "Task answer" } else { "Follow-up" };
+                let heading = controller.answer_name(turn);
                 col = col.child(
                     div()
                         .w_full()

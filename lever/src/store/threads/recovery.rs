@@ -1,5 +1,7 @@
 use super::returns::Arrival;
-use super::{CheckedFolder, RecoveryPlan, RecoveryTurn, Store, TASK_COLUMNS, TaskReturn, TaskSummary, task_summary};
+use super::{
+    BranchLimits, CheckedFolder, RecoveryPlan, RecoveryTurn, Store, TASK_COLUMNS, TaskReturn, TaskSummary, task_summary,
+};
 use crate::harness::LIMITED_ACCESS;
 use crowbar_protocol::lever::{
     MAX_ACTIVE_DELEGATES, RecoverTasks, RecoveryAction, RecoveryState, TaskRecovery, TurnOrigin,
@@ -228,13 +230,16 @@ impl Store {
         request: &RecoverTasks,
         folder: &CheckedFolder,
         plan: &RecoveryPlan,
+        limits: BranchLimits,
         now: i64,
     ) -> Result<Vec<TaskSummary>, String> {
         let changed = "The group changed. Check the assignments again.";
         self.all_or_none("resume the assignments", || {
             if self.recovery_plan(request, folder)?.as_ref() != Some(plan)
                 || !plan.turns.is_empty()
-                    && self.active_delegates(&request.thread)?.len() + plan.turns.len() > MAX_ACTIVE_DELEGATES
+                    && !limits
+                        .places(self.places_taken(&request.thread)?)
+                        .is_ok_and(|places| plan.turns.len() <= places)
             {
                 return Err(changed.into());
             }
@@ -244,7 +249,8 @@ impl Store {
             let updated = self
                 .conn
                 .execute(
-                    "UPDATE task_groups SET on_hold=CASE WHEN ?3=0 THEN 0 ELSE on_hold END,delivery=CASE
+                    "UPDATE task_groups SET on_hold=CASE WHEN ?3=0 THEN 0 ELSE on_hold END,
+                        needs_decision=CASE WHEN ?3=0 THEN 0 ELSE needs_decision END,delivery=CASE
                         WHEN ?3=0 THEN 'ready'
                         WHEN ?3<(SELECT count(*) FROM tasks WHERE group_id=?1 AND state='interrupted') THEN 'held'
                         ELSE 'collecting' END
@@ -272,7 +278,7 @@ impl Store {
                 let updated = self
                     .conn
                     .execute(
-                        "UPDATE tasks SET child_turn=?4,state='working',ended_at=NULL,error=NULL,
+                        "UPDATE tasks SET child_turn=?4,state='working',ended_at=NULL,error=NULL,decided=1,
                         starts=1,start_failure=NULL,last_start_failed=0,
                         return_turn=NULL,read_turn=NULL,notice_turn=NULL,replaced_turn=NULL,
                         progress_turn=CASE WHEN ?5='send-again' THEN (

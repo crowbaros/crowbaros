@@ -35,16 +35,16 @@ use crate::mcp::Delivery;
 use crate::project::copies::CopyLimits;
 use crate::project::{Folder, FolderFingerprint, ProjectError};
 use crate::store::{
-    CheckedFolder, DelegatePlan, HandoffKind, NewThread, QueuedFolder, QueuedRecord, SavedAccess, TaskEvidence,
-    TaskReturn, ThreadMeta, ThreadRecord, WaitRecord,
+    Admission, CheckedFolder, DelegatePlan, HandoffKind, NewThread, QueuedFolder, QueuedRecord, SavedAccess,
+    TaskEvidence, TaskReturn, ThreadMeta, ThreadRecord, WaitRecord,
 };
 use crate::sys;
 use crate::version::LEVER_VERSION;
 use crowbar_protocol::lever::{
     AccessMode, CHOOSE_ACCESS, CONFIGURED_ACCESS, ClientRequest, DelegateAccess, DocumentAttachmentWire, ErrorCode,
-    Event as WireEvent, HarnessInstanceConfig, ImageAttachmentWire, MAX_ACTIVE_DELEGATES, QueuedState,
-    Reply as WireReply, RequestLink, ResumedWire, SendDelegate, SendShare, SubagentState, TextName, TextSliceWire,
-    ThreadSummary, TurnDelegate, TurnOrigin, TurnState, TurnsWire, WaitMessage,
+    Event as WireEvent, HarnessInstanceConfig, ImageAttachmentWire, QueuedState, Reply as WireReply, RequestLink,
+    ResumedWire, SendDelegate, SendShare, SubagentState, TextName, TextSliceWire, ThreadSummary, TurnDelegate,
+    TurnOrigin, TurnState, TurnsWire, WaitMessage,
 };
 use std::collections::HashSet;
 
@@ -1194,7 +1194,7 @@ impl Service {
                 || self
                     .thread_harness(parent)
                     .is_some_and(crate::harness::Harness::has_pending_events)
-                || !self.free_for_machine_turn(parent)
+                || !self.free_for_results(parent)
             {
                 self.record().keep_return(target, false);
                 continue;
@@ -2133,7 +2133,10 @@ impl Service {
                     return error_outcome(ErrorCode::Refused, message);
                 }
                 if request.delegate.is_some() || request.resolved_delegate.is_some() {
-                    return error_outcome(ErrorCode::Refused, "A read-only child cannot delegate another task.");
+                    return error_outcome(
+                        ErrorCode::Refused,
+                        "You can’t choose a delegate in a message to a child that can only read. Send the message without one.",
+                    );
                 }
                 if !request.images.is_empty()
                     || !request.documents.is_empty()
@@ -2194,13 +2197,7 @@ impl Service {
         let Some(parent) = record.task_parent(thread).map_err(storage)?.filter(|p| !p.independent) else {
             return Ok(());
         };
-        if record.delegate_count(&parent.thread, Some(thread)).map_err(storage)? < MAX_ACTIVE_DELEGATES {
-            return Ok(());
-        }
-        Err(error_outcome(
-            ErrorCode::Refused,
-            "The parent already has three other delegates working. Wait for one to finish.",
-        ))
+        self.require_place_for(thread, &parent.thread)
     }
 
     fn side_to_release<'a>(&self, client: SendClient, request: &'a SendRequest) -> Option<(&'a str, &'a str)> {
@@ -2248,7 +2245,7 @@ impl Service {
     }
 
     pub(super) fn handle_watch(&self) -> RequestOutcome {
-        let (working, waiting) = self.turns.current_activity();
+        let (working, waiting) = self.turns.current_activity(self.recorded().held_until_a_decision());
         RequestOutcome {
             reply: Some(WireReply::Activity { working, waiting }.into()),
             subscribe: Some(ACTIVITY.to_string()),
@@ -2846,7 +2843,7 @@ impl Service {
                 .recorded()
                 .held_link(tid)
                 .map_err(|err| error_outcome(ErrorCode::StorageError, &err))?
-            && let Some(mode) = self.keep_side_mode(&link)?
+            && let Some(mode) = self.keep_side_mode(&link, &self.troubles_above(&link))?
         {
             meta.mode = mode;
         }
@@ -4099,13 +4096,25 @@ impl Service {
         };
         if !active.from_person
             && !self
-                .recorded()
-                .task_folder_matches(child, folder, TaskEvidence::Assignment(active.turn))
+                .given_folder_matches(child, active.turn, folder)
                 .map_err(|err| error_outcome(ErrorCode::StorageError, &err))?
         {
             return Err(refused("The task’s folder changed before the message was sent."));
         }
         Ok(ready.then(|| sid.to_owned()))
+    }
+
+    fn given_folder_matches(&self, child: &str, turn: u64, folder: &CheckedFolder) -> Result<bool, String> {
+        let record = self.recorded();
+        let reports = matches!(
+            record.latest_turn(child)?,
+            Some((latest, _, Some(TurnOrigin::TaskResult))) if latest == turn
+        );
+        if reports && !record.task_folder_matches(child, folder, TaskEvidence::Report(turn))? {
+            return Ok(false);
+        }
+        Ok(reports && !record.is_assigned_turn(child, turn)?
+            || record.task_folder_matches(child, folder, TaskEvidence::Assignment(turn))?)
     }
 
     pub(super) fn checked_task_prompt(
@@ -4323,14 +4332,16 @@ impl Service {
             }
         }
         let started_at = unix_now();
+        let admission = Admission {
+            by_person,
+            limits: self.branch_limits(),
+            now: started_at,
+        };
         let super::record::RecordedGroup {
             receipt,
             mut broadcasts,
             turns,
-        } = match self
-            .record()
-            .begin_group(request, folder, &plans, by_person, started_at, log)
-        {
+        } = match self.record().begin_group(request, folder, &plans, admission, log) {
             Ok(saved) => saved,
             Err(err) => return turn_write_failed(Vec::new(), &err, log),
         };
@@ -4489,7 +4500,8 @@ impl Service {
             launches.push((target, message, saved.access));
         }
         let now = unix_now();
-        let turns = match self.record().begin_recovery(&request, folder, &plan, now) {
+        let limits = self.branch_limits();
+        let turns = match self.record().begin_recovery(&request, folder, &plan, limits, now) {
             Ok(turns) => turns,
             Err(err) => return turn_write_failed(Vec::new(), &err, log),
         };
@@ -4635,7 +4647,9 @@ impl Service {
             && self.recorded().needs_task_handoff(&target.thread_id).unwrap_or(true)
         {
             Some(TaskContext::Handoff)
-        } else if matches!(origin, SendOrigin::TaskResult(_)) {
+        } else if matches!(origin, SendOrigin::TaskResult(_))
+            && !matches!(self.recorded().read_only_thread(&target.thread_id), Ok(Some(_)))
+        {
             Some(TaskContext::Report)
         } else {
             None

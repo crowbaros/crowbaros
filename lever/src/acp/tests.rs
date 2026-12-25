@@ -1286,6 +1286,7 @@ fn limited_harness() -> AcpHarness {
         "t".into(),
         crate::harness::LimitedSession {
             collaborate: false,
+            delegates: false,
             access: Some(crowbar_protocol::lever::DelegateAccess::FilesOnly),
             cwd: "/tmp".into(),
             model: "example".into(),
@@ -1297,6 +1298,55 @@ fn limited_harness() -> AcpHarness {
         Box::new(|_, _| None),
     ));
     harness
+}
+
+struct NamesItsTools;
+
+impl AcpDialect for NamesItsTools {
+    fn limited_tool(&self, _update: &Value, _name: &str) -> bool {
+        true
+    }
+
+    fn prepare_spawn_env(&self, config: &HarnessConfig, options: HarnessLaunchOptions) -> crate::acp::SpawnEnvResult {
+        GenericAcpDialect.prepare_spawn_env(config, options)
+    }
+
+    fn prepare_discovery_env(&self, config: &HarnessConfig) -> crate::acp::SpawnEnvResult {
+        GenericAcpDialect.prepare_discovery_env(config)
+    }
+
+    fn mode_pairs(&self) -> &'static [(&'static str, &'static str)] {
+        GenericAcpDialect.mode_pairs()
+    }
+}
+
+#[test]
+fn a_limited_session_may_call_exactly_the_task_tools_it_was_opened_with() {
+    use crate::mcp::{DISCUSSION_TOOLS, LIMITED_TASK_TOOLS};
+    for (collaborate, delegates, may_call) in [
+        (false, false, &[][..]),
+        (true, false, DISCUSSION_TOOLS),
+        (false, true, LIMITED_TASK_TOOLS),
+        (true, true, LIMITED_TASK_TOOLS),
+    ] {
+        let mut harness = limited_harness();
+        let limited = harness.session_modes.limited.as_mut().unwrap();
+        (limited.target.collaborate, limited.target.delegates) = (collaborate, delegates);
+        for (at, tool) in LIMITED_TASK_TOOLS
+            .iter()
+            .chain(&["read_thread", "launch_thread"])
+            .enumerate()
+        {
+            let name = crowbar_protocol::lever::prefixed_tool_name(tool);
+            let call = json!({"sessionUpdate":"tool_call","toolCallId":format!("call-{at}"),"name":name,"title":name,"kind":"other"});
+            assert_eq!(
+                limited.accept_tool(&NamesItsTools, &call),
+                may_call.contains(tool),
+                "{collaborate} {delegates} {tool}"
+            );
+        }
+        Box::new(harness).kill_tree(&[]);
+    }
 }
 
 #[test]

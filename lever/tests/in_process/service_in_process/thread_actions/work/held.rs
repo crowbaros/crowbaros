@@ -1,0 +1,273 @@
+use super::asking::{FULL, asks, assign, by_person, parent_on, receipt, request};
+use super::branches::{changes, task_rows};
+use super::*;
+
+const STILL_WAITS: &str = "Your answer to the parent still waits for the person";
+const ITS_ANSWER_WAITS: &str = "The answer to this task waits for the person";
+
+impl Working {
+    pub(super) fn read_first(&self, children: &[&str]) -> String {
+        let unread = children.iter().map(|child| self.task_id(child));
+        let unread = unread.collect::<Vec<_>>().join(", ");
+        format!(
+            "Your answer to the parent that gave you this task waits for the person until you have read {unread} with task_result."
+        )
+    }
+
+    pub(super) fn task_id(&self, child: &str) -> String {
+        self.text("SELECT id FROM tasks WHERE child_thread=?1", child)
+    }
+
+    pub(super) fn breaks_off(&mut self, thread: &str, turn: u64) -> Vec<Value> {
+        self.pair.harness.mark_exited(thread);
+        self.rows_until(|working| working.turn_state(thread, turn) != "working" && working.task_of(thread) != "working")
+    }
+
+    pub(super) fn reads(&mut self, reader: &str, child: &str) -> (Value, Vec<Value>) {
+        let task = self.task_id(child);
+        let session = self.turn_to(reader);
+        let call = tool(&self.pair, &session, "task_result", json!({"task":task}));
+        let pair = &mut self.pair;
+        let outcome = pair
+            .service
+            .handle_request_from(TOOL, false, true, Some(pair.peer), &call, &mut pair.log);
+        let mut rows = task_rows(outcome.broadcasts);
+        let mut reply = outcome.reply;
+        let deadline = Instant::now() + LIMIT;
+        while reply.is_none() {
+            assert!(Instant::now() < deadline, "no result");
+            let woken = pair.service.on_wake(&mut pair.log);
+            rows.extend(task_rows(woken.broadcasts));
+            let found = woken.replies.into_iter().find(|reply| reply.peer_id == TOOL);
+            reply = found.map(|reply| reply.message);
+        }
+        rows.extend(self.rows_until(|_| true));
+        (result(&reply.unwrap()), rows)
+    }
+
+    pub(super) fn heard(&self, thread: &str) -> String {
+        let calls = self.pair.harness.calls();
+        let said = calls.iter().filter_map(|call| match call {
+            RecordedCall::Steer { thread_id, text, .. } if thread_id == thread => Some(text.as_str()),
+            _ => None,
+        });
+        said.collect()
+    }
+
+    pub(super) fn listed_as_waiting(&mut self) -> Vec<String> {
+        let list = by_person(&mut self.pair, &json!({"op":"list"}));
+        let watch = by_person(&mut self.pair, &json!({"op":"watch"}));
+        let threads = list["threads"].as_array().unwrap().iter();
+        let waiting: Vec<_> = threads
+            .filter(|thread| thread["waiting"] == true)
+            .map(|thread| thread["thread"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(watch["waiting"], json!(waiting), "{watch}");
+        waiting
+    }
+
+    fn gives_together(&mut self, giver: &str) -> [String; 2] {
+        let mut group = request("together", &[assign("fake"), assign("fake")]);
+        group["report"] = json!("group");
+        let given = receipt(&self.calls_tool(giver, "delegate", group));
+        [0, 1].map(|n| {
+            let child = given["tasks"][n]["child"].as_str().unwrap().to_owned();
+            self.opens(&child, 1, MODEL);
+            child
+        })
+    }
+
+    pub(super) fn brings_up(&mut self, parent: &str, child: &str) -> Value {
+        let row = self.row_of(parent, child);
+        let recover = json!({"op":"recover-tasks","thread":parent,"group":row["group"],
+            "revision":row["recovery"]["revision"],"action":{"kind":"return-results"}});
+        person(&mut self.pair, &recover)
+    }
+}
+
+#[test]
+fn an_interrupted_result_the_assigned_turn_read_does_not_keep_its_answer_from_the_parent() {
+    let mut working = parent_on(HarnessKind::OpenCode, FULL);
+    let chain = working.chain(&["fake", "fake"]);
+    let [top, middle, bottom] = [0, 1, 2].map(|level| chain[level].clone());
+    let rows = working.breaks_off(&bottom, 1);
+    assert!(changes(&rows, &middle).last().is_some_and(|row| row.2), "{rows:?}");
+    let told = working.heard(&middle);
+    assert!(told.contains(&working.read_first(&[&bottom])), "{told}");
+    let (result, rows) = working.reads(&middle, &bottom);
+    assert_eq!(
+        (&result["state"], &result["note"]),
+        (&json!("interrupted"), &Value::Null)
+    );
+    assert!(changes(&rows, &middle).last().is_some_and(|row| !row.2), "{rows:?}");
+    working.finishes(&middle, 1);
+    assert_eq!(working.task_of(&middle), "done");
+    assert!(working.listed_as_waiting().is_empty());
+    working.finishes(&top, 1);
+    let report = working.prompt_in(&top, 2).unwrap();
+    assert!(report.contains(&format!("Answer 1 of {middle}.")), "{report}");
+
+    assert_eq!(working.brings_up(&middle, &bottom)["reply"], "ok");
+    let later = working.prompt_in(&middle, 2).unwrap();
+    assert!(
+        later.starts_with("Results for turn 1.") && !later.contains("Your answer"),
+        "{later}"
+    );
+    working.finishes(&middle, 2);
+    working.finishes(&top, 2);
+    working.rows_until(|_| true);
+    assert_eq!(working.task_of(&middle), "done");
+    let turns = "SELECT CAST(max(turn_number) AS TEXT) FROM turns WHERE thread_id=?1";
+    assert_eq!(working.text(turns, &top), "2");
+}
+
+#[test]
+fn the_rest_of_a_group_comes_back_once_the_assigned_turn_read_what_was_interrupted_in_it() {
+    for ends_later in [false, true] {
+        let mut working = parent_on(HarnessKind::OpenCode, FULL);
+        let top = working.parent.clone();
+        let (middle, _) = working.child_of(&top, "middle", &assign("fake"));
+        let [whole, broken] = working.gives_together(&middle);
+        if !ends_later {
+            working.finishes(&whole, 1);
+        }
+        working.breaks_off(&broken, 1);
+        if ends_later {
+            let told = working.heard(&middle);
+            assert!(told.contains(&working.read_first(&[&broken])), "{told}");
+        }
+        assert_eq!(working.reads(&middle, &broken).0["note"], Value::Null);
+        working.finishes(&middle, 1);
+        assert_eq!(working.task_of(&middle), "working");
+        assert!(working.listed_as_waiting().is_empty());
+        if ends_later {
+            working.finishes(&whole, 1);
+        }
+        let report = working.prompt_in(&middle, 2).unwrap();
+        assert!(report.contains(&format!("Answer 1 of {whole}.")), "{report}");
+        assert!(report.contains("Your answer now goes to the parent"), "{report}");
+        working.finishes(&middle, 2);
+        assert_eq!(working.task_of(&middle), "done");
+        working.finishes(&top, 1);
+        let report = working.prompt_in(&top, 2).unwrap();
+        assert!(report.contains(&format!("Answer 2 of {middle}.")), "{report}");
+
+        assert_eq!(working.brings_up(&middle, &broken)["reply"], "ok");
+        let later = working.prompt_in(&middle, 3).unwrap();
+        assert!(
+            later.contains(&working.task_id(&broken))
+                && !later.contains(&format!("Answer 1 of {whole}."))
+                && !later.contains("Your answer"),
+            "{later}"
+        );
+    }
+}
+
+#[test]
+fn an_unread_interrupted_result_holds_the_answer_and_every_place_says_it_waits_for_the_person() {
+    let mut working = parent_on(HarnessKind::OpenCode, FULL);
+    let chain = working.chain(&["fake", "fake", "fake"]);
+    let [top, middle, low, bottom] = [0, 1, 2, 3].map(|level| chain[level].clone());
+    working.breaks_off(&bottom, 1);
+    assert!(working.listed_as_waiting().is_empty(), "its reader still works");
+    working.finishes(&low, 1);
+    assert_eq!(working.task_of(&low), "working");
+    assert_eq!(working.listed_as_waiting(), std::slice::from_ref(&low));
+    for (parent, child) in [(&top, &middle), (&middle, &low)] {
+        let row = working.row_of(parent, child);
+        assert_eq!(row["waiting"], true, "{row}");
+    }
+    let note = working.reads(&middle, &low).0["note"].clone();
+    assert!(note.as_str().unwrap().starts_with(ITS_ANSWER_WAITS), "{note}");
+
+    working.follows_up(&low, 2);
+    let note = working.reads(&low, &bottom).0["note"].clone();
+    assert!(note.as_str().unwrap().starts_with(STILL_WAITS), "{note}");
+    working.finishes(&low, 2);
+    assert_eq!(working.task_of(&low), "working");
+    assert_eq!(working.listed_as_waiting(), std::slice::from_ref(&low));
+
+    assert_eq!(working.brings_up(&low, &bottom)["reply"], "ok");
+    assert!(
+        working
+            .prompt_in(&low, 3)
+            .unwrap()
+            .contains("Your answer now goes to the parent")
+    );
+    assert!(working.listed_as_waiting().is_empty());
+    working.finishes(&low, 3);
+    assert_eq!(working.task_of(&low), "done");
+}
+
+#[test]
+fn a_report_says_the_answer_waits_when_only_interrupted_work_is_left_and_reading_it_there_ends_the_task() {
+    let mut working = parent_on(HarnessKind::OpenCode, FULL);
+    let top = working.parent.clone();
+    let (middle, _) = working.child_of(&top, "middle", &assign("fake"));
+    let (broken, _) = working.child_of(&middle, "broken", &assign("fake"));
+    let (whole, _) = working.child_of(&middle, "whole", &assign("fake"));
+    working.finishes(&middle, 1);
+    working.breaks_off(&broken, 1);
+    working.finishes(&whole, 1);
+    let report = working.prompt_in(&middle, 2).unwrap();
+    assert!(report.contains(&working.read_first(&[&broken])), "{report}");
+    working.reads(&middle, &broken);
+    working.finishes(&middle, 2);
+    assert_eq!(working.task_of(&middle), "done");
+}
+
+#[test]
+fn a_session_is_sent_to_read_models_only_with_a_tool_it_has() {
+    for reader in [false, true] {
+        let mut working = parent_on(HarnessKind::OpenCode, FULL);
+        let top = working.parent.clone();
+        let given = if reader {
+            asks("codex", "commands")
+        } else {
+            assign("fake")
+        };
+        let (child, _) = working.child_of(&top, "child", &given);
+        working.finishes(&child, 1);
+        working.pair.db.execute("DELETE FROM harness_catalogs", []).unwrap();
+        let mut working = working.restart_with_every_harness(HarnessKind::OpenCode);
+        let next = json!({"op":"send","thread":child,"text":"Go on"});
+        assert_eq!(person(&mut working.pair, &next)["reply"], "sent");
+        working.opens(&child, 2, given["model"].as_str().unwrap());
+        let shared = crowbar_lever::mcp::tool_definitions();
+        let shared: Vec<_> = shared
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tool| tool["name"].as_str().unwrap())
+            .collect();
+        let offered = working.tool_names(&child);
+        let has = |tool: &str| offered.iter().any(|name| name == tool) || !reader && shared.contains(&tool);
+        assert!(shared.contains(&"list_harnesses"));
+        let targets = working.calls_tool(&child, "delegate_targets", json!({}));
+        let refused = working.passes_on(&child, "unread", &assign("claude"));
+        for told in [targets, refused] {
+            let text = told["text"].as_str().unwrap();
+            assert!(text.contains("hasn’t read the Models"), "{told}");
+            for tool in shared.iter().filter(|tool| tool.contains('_') && text.contains(*tool)) {
+                assert!(has(tool), "{tool}: {told}");
+            }
+            assert_eq!(text.contains("list_harnesses"), !reader, "{told}");
+        }
+    }
+}
+
+#[test]
+fn a_brief_is_sent_though_its_giver_ended_its_turn_while_a_helper_of_its_own_works_on() {
+    for given in [assign("fake"), asks("codex", "commands")] {
+        let mut working = parent_on(HarnessKind::OpenCode, FULL);
+        let middle = working.chain(&["fake"])[1].clone();
+        working.pair.selected(task_helper(&middle, "working"));
+        let reply = working.passes_on(&middle, "last", &given);
+        let child = receipt(&reply)["tasks"][0]["child"].as_str().unwrap().to_owned();
+        working.finishes(&middle, 1);
+        let brief = working.opens(&child, 1, given["model"].as_str().unwrap());
+        assert!(brief.contains(given["brief"].as_str().unwrap()), "{brief}");
+        let listed = working.calls_tool(&child, "delegate_targets", json!({}));
+        assert_eq!(listed["ok"], true, "{listed}");
+    }
+}

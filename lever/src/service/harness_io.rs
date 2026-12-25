@@ -205,6 +205,7 @@ impl Service {
         effects.broadcasts.extend(self.reap_stale_and_idle_harnesses(log));
         effects.broadcasts.extend(self.drain_queues(&[], log));
         effects.broadcasts.extend(self.keep_sides_within_parents(log));
+        self.tell_threads_above(&mut effects.broadcasts, log);
         effects.broadcasts.extend(self.activity_changed());
         effects.replies.extend(self.drain_peer_replies());
         effects

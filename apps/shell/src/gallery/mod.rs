@@ -79,7 +79,7 @@ pub(crate) use dock::run_dock;
 use dock::{DOCK_SCENES, dock_apps, dock_options, dock_snapshot};
 pub(crate) use record::run_record;
 
-pub(crate) const SCENES: [&str; 157] = [
+pub(crate) const SCENES: [&str; 163] = [
     "thread",
     "thread-more",
     "generated-image",
@@ -193,6 +193,12 @@ pub(crate) const SCENES: [&str; 157] = [
     "delegate-unknown",
     "delegates-editing",
     "delegate-editing",
+    "delegates-nested",
+    "delegates-nested-list",
+    "delegate-waiting",
+    "delegate-order",
+    "delegate-order-held",
+    "delegate-grandchild",
     "subagents",
     "subagents-open",
     "subagent-work",
@@ -1032,6 +1038,55 @@ mod tests {
                 "delegate-editing" => {
                     let parent = state.task_parent().unwrap();
                     assert!(!parent.access.limited());
+                }
+                "delegates-nested" | "delegates-nested-list" => {
+                    let said: Vec<_> = state.turns()[0]
+                        .tasks
+                        .iter()
+                        .map(|task| task.delegates_status().unwrap())
+                        .collect();
+                    assert_eq!(
+                        said,
+                        [
+                            "Waiting for 2 delegates",
+                            "1 delegate working",
+                            "Waiting for 1 delegate"
+                        ]
+                    );
+                    assert_eq!(state.list_view(), name == "delegates-nested-list");
+                }
+                "delegate-order" => {
+                    let snapshot = controller.render_snapshot();
+                    let said = |tasks: &[crowbar_protocol::lever::TaskSummary]| tasks[0].delegates_status();
+                    let above = &snapshot.parent_state.as_ref().unwrap().turns()[0].tasks;
+                    assert_eq!(said(above).as_deref(), Some("Waiting for 1 delegate"));
+                    let tasks = &state.turns()[0].tasks;
+                    assert_eq!(
+                        tasks
+                            .iter()
+                            .map(crowbar_protocol::lever::TaskSummary::waits_to_start)
+                            .collect::<Vec<_>>(),
+                        [false, false, true]
+                    );
+                }
+                "delegate-order-held" => {
+                    let snapshot = controller.render_snapshot();
+                    let above = &snapshot.parent_state.as_ref().unwrap().turns()[0].tasks;
+                    assert_eq!(above[0].state, crowbar_protocol::lever::TaskState::Interrupted);
+                    let tasks = &state.turns()[0].tasks;
+                    let close = crowbar_protocol::lever::RecoveryAction::ReturnResults {};
+                    assert!(close.request("restart", tasks).is_some());
+                    assert_eq!(
+                        tasks[2].wait_status().as_deref(),
+                        Some("Ready to start. Decide about this thread’s unfinished task or this group to go on.")
+                    );
+                }
+                "delegate-waiting" | "delegate-grandchild" => {
+                    let snapshot = controller.render_snapshot();
+                    let parent = snapshot.parent_state.as_ref().unwrap();
+                    assert_eq!(parent.thread(), state.beside_parent(), "{name}");
+                    assert_eq!(parent.task_parent().is_some(), name == "delegate-grandchild");
+                    assert!(state.can_stop(), "{name}");
                 }
                 "delegates" | "delegates-done" | "delegates-failed" => {
                     assert_eq!(state.turns()[1].tasks.len(), 3, "{name}");

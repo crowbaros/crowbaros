@@ -5,6 +5,7 @@ import subprocess
 from pathlib import Path
 import sys
 import time
+from contextlib import contextmanager
 
 root = Path(__file__).parent
 home = Path.home()
@@ -13,8 +14,9 @@ agent = "crowbar-limited"
 sid = "ses_" + home.name
 case = (root / "case").read_text() if (root / "case").exists() else ""
 installed = (root / "version").read_text() if (root / "version").exists() else "2.4.5"
-rules = [{"action": "*", "resource": "*", "effect": "deny"},
-         {"action": "read", "resource": "*", "effect": "allow"}]
+limited_tools = ["task_message", "task_messages", "delegate_targets", "delegate", "task_result", "cancel_task"]
+if (root / "limited-tools").exists():
+    limited_tools = json.loads((root / "limited-tools").read_text())
 
 
 def note(text):
@@ -22,7 +24,8 @@ def note(text):
         print(text, file=f)
 
 
-def count_examples(server):
+@contextmanager
+def task_tools(server):
     env = {v["name"]:v["value"] for v in server["env"]}
     assert env["CROWBAR_MCP_SESSION"]
     proc = subprocess.Popen([server["command"], *server["args"]], env={**os.environ, **env},
@@ -45,15 +48,26 @@ def count_examples(server):
 
     try:
         rpc("initialize")
-        assert sorted(t["name"] for t in rpc("tools/list")["tools"]) == ["task_message","task_messages"]
+        assert sorted(t["name"] for t in rpc("tools/list")["tools"]) == sorted(limited_tools)
         assert rpc("tools/call", name="read_thread", arguments={}, _meta={"ai.opencode/sessionID":sid})["isError"]
+        yield call
+    finally:
+        proc.stdin.close()
+        proc.wait(timeout=3)
+
+
+def count_examples(server):
+    with task_tools(server) as call:
         page = call("task_messages", wait_ms=10000)
         direct, = page["messages"]
         assert direct["text"] == "How many recovery examples are there?"
         call("task_message", key="count", to="group", reply_to=direct["id"], text="Both examples are covered.")
-    finally:
-        proc.stdin.close()
-        proc.wait(timeout=3)
+
+
+def give_part(server):
+    with task_tools(server) as call:
+        call("delegate_targets")
+        call("delegate", **json.loads((root / "part").read_text()))
 
 
 def publish_pid(name):
@@ -148,10 +162,8 @@ if is_limited:
     assert os.getcwd() == "/tmp"
     assert "OPENCODE_CONFIG_DIR" not in os.environ and "EXTRA" not in os.environ
     config = json.loads(os.environ["OPENCODE_CONFIG_CONTENT"])
-    permissions = {"*":"deny", "read":"allow"}
-    if case == "discussion":
-        permissions.update({"crowbar_task_message":"allow", "crowbar_task_messages":"allow"})
-        rules = [{"action":name,"resource":"*","effect":value} for name,value in config["permission"].items()]
+    permissions = {"*":"deny", "read":"allow", **{"crowbar_" + tool:"allow" for tool in limited_tools}}
+    rules = [{"action":name,"resource":"*","effect":value} for name,value in config["permission"].items()]
     assert config["permission"] == config["agent"][agent]["permission"] == permissions
     assert "mcp" not in config and config["enabled_providers"] == ["opencode"]
 if sys.argv[1] == "api":
@@ -186,7 +198,7 @@ for line in sys.stdin:
     elif method == "session/resume":
         assert is_limited and params["sessionId"] == sid and params["cwd"] == os.getcwd()
         assert not params.get("additionalDirectories")
-        if case == "discussion":
+        if limited_tools:
             server, = params["mcpServers"]
             assert server["name"] == "crowbar" and server["args"] == ["mcp-bridge"]
         else:
@@ -220,6 +232,10 @@ for line in sys.stdin:
             count_examples(server)
             send(method="session/update", params={"sessionId":sid,"update":{
                 "sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Two recovery examples checked."}}})
+            send(id=prompt, result={"stopReason":"end_turn"})
+            continue
+        if params["prompt"][-1]["text"] == "Give a part of this on":
+            give_part(server)
             send(id=prompt, result={"stopReason":"end_turn"})
             continue
         if case.startswith("refresh"):

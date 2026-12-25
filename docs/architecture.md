@@ -905,6 +905,22 @@ that takes no other program's word for who is asking.
   refuses a request that carries one. It alone picks the snapshots that go, by
   a label no other act gives, and shows them in the ask. No act deletes a
   snapshot a caller names.
+
+  The same yes covers a clean-up of old kernels, unused packages and
+  downloads. The root helper alone decides what may go, from files root owns,
+  and shows it in the ask. XBPS knows nothing of CrowbarOS's own programs, so
+  the root helper looks for each package's programs and libraries by name in
+  `/usr/local`, `/etc` and `/opt`, and keeps a package it finds there. That keeps
+  too much on purpose: a name can be in a file by chance. A package that holds
+  anything found by its place and not by a name, such as firmware, a font, a
+  driver or a plugin, always stays, and so does every package of a kernel that
+  stays. What someone installs by name is marked as chosen, so it is never
+  unused. The apps in the person's
+  home are the caller's to read, so the caller names the packages they use. It
+  can only add to what stays. Because an app's new release may use other
+  packages, the clean-up waits for the caller to put the apps in place and say
+  so. Then the root helper looks again and removes no more than the ask showed.
+  Both sides tell a use the same way, by `crowbar_ipc::package_use`.
 - **Acting as root in a copy of the system is no act as root.** It needs no
   ask because it has no more authority than the person's account. The copy is
   a tree of files that account owns, and a command in it is user 0 only of a
@@ -2500,7 +2516,8 @@ from what [Lever supports today](../lever/README.md#delegate).
   verified. Reject a missing requirement before sending text, including after
   a restart or change of settings. Give exactly the limit that was asked for
   or refuse it. Add nothing to these restricted sessions that a delegate with
-  its parent's access already has.
+  its parent's access already has. The one addition is Lever's task tools,
+  where Lever can verify the session's exact tool list.
 - **Bind the access to the child.** Record with each task whether its
   delegate has the parent's access or which limit it has, in the assignment
   transaction. That record alone decides which session opens. A value Lever
@@ -2536,13 +2553,13 @@ from what [Lever supports today](../lever/README.md#delegate).
   servers its harness has in any thread. It opens and uses windows in its own
   workspace. It shares one rule with Side, held in [one
   module](../lever/src/service/sides.rs): nothing it runs may exceed the
-  parent's access now, planning included. Lever compares the live sessions
-  after every request and harness event and stops work that exceeds it. Check
+  access of any thread above it now, planning included. Lever compares the live
+  sessions after every request and harness event and stops work that exceeds it. Check
   the parent, folder, project limits, access and Model again right before
-  sending the brief. Refuse the child's calls that would delegate, launch,
-  read or send to another thread, change the project's settings or run its
-  actions. Only [messages in its own group](../lever/README.md#task-messages)
-  are left open. It can look up the project's notes and suggest one. Leave out
+  sending the brief. Refuse the child's calls that would launch an independent
+  thread, read or send to another thread, change the project's settings or run
+  its actions. Its own delegates and [messages in its
+  group](../lever/README.md#task-messages) are left open. It can look up the project's notes and suggest one. Leave out
   the parent's shares and root allowances. The child asks for its own. The
   answer returns even if the parent has less access by then, since the work
   used the parent's own.
@@ -2551,6 +2568,17 @@ from what [Lever supports today](../lever/README.md#delegate).
   differ in when they ask the person, so that no mode keeps to both. Keep that
   child idle and refuse its next message with the reason. Made independent, it
   only reads and still asks.
+- **A branch is bounded.** A delegate is an ordinary parent to the threads it
+  gives work to, through the same tools, checks, results and Stop. The
+  originating thread is the first one upward that nobody holds as a child. Its
+  delegates are the first level. Lever allows new work while the giver is above
+  the last level and has a place, and the branch has one. Both counts and the
+  level are read in the transaction that saves the work, with the limits in
+  force then. Lowering a limit stops nothing. [One
+  module](../lever/src/store/threads/branches.rs) walks the tree, so that no
+  other code decides who is above or below. A thread made independent takes its
+  branch along and starts its own counts. A child's parent never changes, so no
+  request can make a loop.
 - **One rule decides a delegate's access.** It is [a pure
   function](../lever/src/service/delegate_access.rs) of the parent's confirmed
   mode, the two harnesses and the access asked for, and the target list, the
@@ -2583,13 +2611,21 @@ from what [Lever supports today](../lever/README.md#delegate).
   due and which can no longer start. One transaction ends the waiting and
   creates the child, so a task starts at most once. The start gives the approved
   access or nothing. It never asks the person, and it checks the parent, folder,
-  limits, Model and policy again. A waiting task takes one of its parent's
-  places from the request until it ends.
+  limits, Model and policy again. The parent must still fit under every thread
+  above it. A waiting task takes one of its parent's places, and one of the
+  branch's, from the request until it ends. So a full branch never holds it up, and
+  its level counts when it is given. It keeps the task of the child that gave it
+  open like any work below. It would keep it open for good behind an interrupted
+  task, so it ends once the turn that answers has read that result. Under a child
+  whose own task ended early, nothing starts before the person decides about that
+  task or about the group.
 - **An overlap is a warning, with its evidence.** Threads that work together
   share a folder with no lock. [One
   module](../lever/src/store/turns/overlap.rs) finds the files that a delegate
   with its parent's access and a related thread both touched while both
-  worked. Keep its three sources apart: what the parent expected, what a
+  worked. Related threads are the whole branch, up to the originating thread and
+  down again. A result covers the work given below it, so none of that overlaps
+  with the thread that got the result. Keep its three sources apart: what the parent expected, what a
   harness reported, and what differs with nobody to account for it. A harness
   names each file it finished changing in one event, whatever its own protocol
   calls that. Never guess an author from the comparison alone, and never hold
@@ -2635,7 +2671,14 @@ from what [Lever supports today](../lever/README.md#delegate).
   The `task_arrivals` view in the [schema](../lever/src/store/schema.rs) alone
   decides whether a result has arrived, goes in the next report, comes later,
   waits on hold or never comes. Reports, notices, handoffs and what the clients
-  show all read it. A target the person chose
+  show all read it. A task stays open while results of work given under it can
+  still come back. The turn that brings one becomes the assigned turn, and the
+  answer of the last such turn goes to the parent. Only the assigned turn takes a
+  result for the assignment, since the answer of any other turn stays in the
+  child. An interrupted result keeps the task open until the assigned turn has read
+  it. In a group that reports together it holds the other results until then too.
+  A result that comes back starts its turn whatever the limits on delegates,
+  so it is never stuck behind new work. A target the person chose
   [stands until the outcome was reported or read](../lever/README.md#delegate)
   and the person wrote since. Each turn records whether the person wrote its
   message, set where the message arrives. Never infer that from a missing origin
@@ -2668,7 +2711,11 @@ from what [Lever supports today](../lever/README.md#delegate).
 - **Recover only on the person's decision.** A harness lost after dispatch
   or a restart holds an unclaimed group. Interrupted work wakes no parent.
   In a group that reports each result, the others still return while Lever
-  runs. Silence alone leaves a command or request
+  runs. The group records whether its hold waits for the person or only until the
+  parent can take the results. The views `releasing_tasks` and `released_groups`
+  in the [schema](../lever/src/store/schema.rs) alone say which endings and
+  readings lift one. A hold that waits for the person is lifted only by work they
+  sent on since the last restart, at any level. Silence alone leaves a command or request
   active. Only a delegate that was limited to reading can be resumed or sent
   its brief again. Lever can't know which effects one with its parent's access
   had, so it offers the saved results, and the parent checks the folder and
@@ -3529,12 +3576,12 @@ the programs a crate starts is
   CrowbarOS drives from outside, keeping who may spell it (`spelled_by`)
   apart from who starts it (`started_by`). Entries with `spelled_by` are held
   wherever a string spells them as a whole word: `xbps-query`,
-  `xbps-install`, `xbps-remove`, and `/var/db/xbps` (`crowbar-actions` and
-  `base/helpers`); `curl`, `wpctl`, `pw-mon`, `fjord`, `mimetype`, `net.connman.iwd`, and `org.bluez`
+  `xbps-install`, `xbps-remove`, `xbps-pkgdb`, and `/var/db/xbps`
+  (`crowbar-actions` and `base/helpers`); `curl`, `wpctl`, `pw-mon`, `fjord`, `mimetype`, `net.connman.iwd`, and `org.bluez`
   (`crowbar-actions`); `fc-list` and `fc-scan` (`crowbar-theme`); `ffprobe` (`crowbar-actions`) and `ffmpeg`
   (`crowbar-actions` to read and trim, `base/recorder` to record); `/usr/bin/reboot`, `/usr/bin/poweroff`, and
   `/usr/bin/zzz` (`crowbar-ipc`, through `PowerAct::program`); `/usr/bin/sv`,
-  `visudo`, and `/usr/bin/gnome-keyring-daemon` (`base/helpers`); and `org.a11y.Bus`
+  `visudo`, `vkpurge`, and `/usr/bin/gnome-keyring-daemon` (`base/helpers`); and `org.a11y.Bus`
   (`crowbar-protocol`, in `crowbar_protocol::buses`).
 - **Every program a crate starts has an owner.** Every program a crate starts
   by a string or constant is listed with its starters in `started_by`:

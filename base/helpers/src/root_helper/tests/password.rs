@@ -81,16 +81,13 @@ fn off_the_desktop_the_persons_act_takes_their_password_and_raises_no_ask() {
     assert_eq!(account, "crowbar");
     assert_eq!(
         act,
-        "Install software\nPackages: tree\nCommand: /usr/bin/xbps-install -y -- tree"
+        "Install software\nPackages: tree\nCommand: /usr/bin/xbps-install -y -- tree\nThen: /usr/bin/xbps-pkgdb -m manual -- tree"
     );
     assert_eq!(frames[2], RootReply::Running, "{frames:?}");
     assert!(matches!(frames.last(), Some(RootReply::Ok { .. })), "{frames:?}");
     assert_eq!(
         backend.executed(),
-        vec![ResolvedAct::Software(SoftwareAct::Install {
-            packages: vec!["tree".into()],
-            sync: false,
-        })]
+        vec![ResolvedAct::Software(SoftwareAct::install(vec!["tree".into()], false))]
     );
     assert_eq!(backend.password_pauses.load(Ordering::Relaxed), 1);
     assert_eq!(backend.events()[0].outcome, "ok:password:wrong=1");

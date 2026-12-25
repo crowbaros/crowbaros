@@ -325,6 +325,10 @@ def delegates(*args):
         capture(14, 'retry-spent')
     with gallery_scene('delegate-child-retrying', *args) as (_, capture, _, _):
         capture(15, 'child-retrying')
+    with gallery_scene('delegates-nested', *args) as (_, capture, _, _):
+        capture(16, 'nested')
+    with gallery_scene('delegate-grandchild', *args) as (_, capture, _, _):
+        capture(17, 'grandchild')
 
 
 def main():
@@ -342,7 +346,7 @@ def main():
     options = parser.parse_args()
     layouts = LAYOUTS
     if options.delegates:
-        prefix, check, steps = 'delegates', delegates, 16
+        prefix, check, steps = 'delegates', delegates, 18
         layouts = (LAYOUTS[0], ('drawer', 360, 'large'), *LAYOUTS[1:])
     elif options.generated_images:
         prefix, check, steps = 'generated-images', generated_images, 4

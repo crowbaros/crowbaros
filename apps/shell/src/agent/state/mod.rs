@@ -16,9 +16,9 @@ mod snapshot_tests;
 mod test_support;
 
 use super::types::{
-    ActState, CatalogScope, CommandInfo, EffortInfo, LastPick, Mark, ModeInfo, ModelInfo, NewThreadStart, Offer,
-    PendingMoveWire, RequestView, ResumedThread, StatusInfo, Subagent, ThreadMoveWire, ThreadSummary, Turn, TurnState,
-    WaitWire, request_view, share_request_view,
+    ActState, Attachments, CatalogScope, CommandInfo, EffortInfo, LastPick, Mark, ModeInfo, ModelInfo, NewThreadStart,
+    Offer, PendingMoveWire, RequestView, ResumedThread, StatusInfo, Subagent, ThreadMoveWire, ThreadSummary, Turn,
+    TurnState, WaitWire, request_view, share_request_view,
 };
 use crate::compositor::{ActiveCaptureStream, ActiveWindowUse, ShareAllowance};
 use crowbar_protocol::lever::DelegateTarget;
@@ -650,7 +650,7 @@ impl AgentState {
             || self.command_runs_on()
     }
 
-    fn tasks(&self) -> impl Iterator<Item = &TaskSummary> {
+    pub(crate) fn tasks(&self) -> impl Iterator<Item = &TaskSummary> + Clone {
         self.thread_instance
             .earlier_tasks
             .iter()
@@ -739,9 +739,10 @@ impl AgentState {
 
     fn child_work(&self, owner: Option<&str>) -> bool {
         owner.is_some_and(|owner| {
+            let attachments = Attachments::of(&self.threads);
             self.threads
                 .iter()
-                .any(|child| (child.working || child.waiting) && super::types::attached_to(child) == Some(owner))
+                .any(|child| (child.working || child.waiting) && attachments.is_under(child, owner))
         })
     }
 
@@ -1467,19 +1468,14 @@ impl AgentState {
             .threads
             .iter()
             .filter(move |t| !t.archived && (searching || t.side.as_ref().is_none_or(|s| s.independent)));
-        let parents: std::collections::HashMap<_, _> = visible
-            .clone()
-            .filter(|t| !searching && t.parent.as_ref().is_none_or(|link| link.independent))
-            .map(|t| (t.thread.as_str(), t))
-            .collect();
+        let attachments = Attachments::of(&self.threads);
         let mut seen = std::collections::HashSet::new();
         visible.filter_map(move |thread| {
-            let row = thread
-                .parent
-                .as_ref()
-                .filter(|link| !link.independent)
-                .and_then(|link| parents.get(link.thread.as_str()).copied())
-                .unwrap_or(thread);
+            let row = if searching {
+                thread
+            } else {
+                attachments.originating(thread)
+            };
             seen.insert(row.thread.as_str()).then_some(row)
         })
     }

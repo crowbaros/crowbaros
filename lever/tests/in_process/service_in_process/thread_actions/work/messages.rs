@@ -60,7 +60,7 @@ fn group(assignments: &[Value], messages: bool) -> Group {
 }
 
 impl Working {
-    fn turn_to(&mut self, thread: &str) -> String {
+    pub(super) fn turn_to(&mut self, thread: &str) -> String {
         thread.clone_into(&mut self.child);
         self.act_as_child();
         if thread == self.parent {
@@ -70,7 +70,7 @@ impl Working {
         }
     }
 
-    fn calls_tool(&mut self, thread: &str, name: &str, arguments: Value) -> Value {
+    pub(super) fn calls_tool(&mut self, thread: &str, name: &str, arguments: Value) -> Value {
         let session = self.turn_to(thread);
         let call = tool(&self.pair, &session, name, arguments);
         self.pair.response(&call)
@@ -209,16 +209,19 @@ fn a_delegate_outside_a_discussion_is_told_so_and_reaches_no_other_group() {
     let sent = json!({"op":"send","thread":child,"text":"What else?"});
     assert_eq!(person(&mut working.pair, &sent)["reply"], "sent");
     assert!(working.prompt_in(&child, 2).is_some());
-    refused(&working.calls_tool(&child, "task_messages", json!({})), UNAVAILABLE);
+    refused(
+        &working.calls_tool(&child, "task_messages", json!({})),
+        "Give the group ID from the assignment receipt.",
+    );
     working.end(&child, 2);
     assert_eq!(working.promote()["reply"], "ok");
     let sent = json!({"op":"send","thread":child,"text":"And now?"});
     assert_eq!(person(&mut working.pair, &sent)["reply"], "sent");
     assert!(working.prompt_in(&child, 3).is_some());
-    assert_eq!((working.message_tools(&child), shown(&mut working, &child)), (0, 0));
+    assert_eq!((working.message_tools(&child), shown(&mut working, &child)), (2, 2));
     refused(
         &working.calls_tool(&child, "task_messages", json!({})),
-        "This thread began as a child",
+        "Give the group ID from the assignment receipt.",
     );
     let count = "SELECT CAST(count(*) AS TEXT) FROM task_messages WHERE ?1<>''";
     assert_eq!(working.text(count, &child), "0");

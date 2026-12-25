@@ -28,10 +28,11 @@ pub use crowbar_protocol::lever::{
     ANTIGRAVITY_INSTANCE_ID, CLAUDE_CODE_INSTANCE_ID, CODEX_INSTANCE_ID, OPENCODE_INSTANCE_ID,
 };
 /// Current schema version of `lever.json`.
-pub const SETTINGS_VERSION: u32 = 4;
+pub const SETTINGS_VERSION: u32 = 5;
 const BASIC_SETTINGS_VERSION: u32 = 1;
 const PROJECT_SETTINGS_VERSION: u32 = 2;
 const CAPABILITY_SETTINGS_VERSION: u32 = 3;
+const PROJECT_CAPABILITY_SETTINGS_VERSION: u32 = 4;
 /// Hard ceiling on settings file size so a malformed file cannot exhaust memory.
 const MAX_SETTINGS_BYTES: usize = 1024 * 1024;
 
@@ -197,8 +198,10 @@ impl Default for LeverSettings {
 
 impl LeverSettings {
     fn file_version(&self) -> u32 {
-        if !self.project_capabilities.is_empty() {
+        if !self.delegation.default_limits() {
             SETTINGS_VERSION
+        } else if !self.project_capabilities.is_empty() {
+            PROJECT_CAPABILITY_SETTINGS_VERSION
         } else if !self.providers.is_empty() || !self.capabilities.is_default() {
             CAPABILITY_SETTINGS_VERSION
         } else if !self.project_delegation.is_empty() {
@@ -405,6 +408,21 @@ pub(crate) fn validate_delegation(settings: &DelegationSettings) -> Result<(), S
     if settings.disabled.iter().any(|id| !is_valid_instance_id(id)) {
         return Err("Use a valid harness instance ID for delegation.".into());
     }
+    let (levels, active) = (DelegationSettings::LEVELS, DelegationSettings::ACTIVE);
+    if !levels.contains(&settings.levels) {
+        return Err(format!(
+            "Choose {} to {} levels of delegates.",
+            levels.start(),
+            levels.end()
+        ));
+    }
+    if !active.contains(&settings.active) {
+        return Err(format!(
+            "Choose {} to {} delegates at once.",
+            active.start(),
+            active.end()
+        ));
+    }
     Ok(())
 }
 
@@ -581,7 +599,11 @@ pub fn validate_capabilities(
 pub fn validate_settings(settings: &LeverSettings) -> Result<(), String> {
     if !matches!(
         settings.version,
-        BASIC_SETTINGS_VERSION | PROJECT_SETTINGS_VERSION | CAPABILITY_SETTINGS_VERSION | SETTINGS_VERSION
+        BASIC_SETTINGS_VERSION
+            | PROJECT_SETTINGS_VERSION
+            | CAPABILITY_SETTINGS_VERSION
+            | PROJECT_CAPABILITY_SETTINGS_VERSION
+            | SETTINGS_VERSION
     ) {
         return Err(format!("Unsupported settings file version {}.", settings.version));
     }
@@ -1485,6 +1507,61 @@ mod tests {
                 cleared.project_capabilities.clear();
                 manager.save(cleared).unwrap();
                 assert_eq!(SettingsManager::from_file(path.clone()).settings(), &saved);
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn limits_on_delegates_keep_to_their_range_and_only_a_change_moves_the_file_version() {
+        let dir = temp_dir("delegate-limits");
+        let path = dir.join("lever.json");
+        let mut originals = vec![LeverSettings::default(), with_capabilities()];
+        for original in originals.clone() {
+            let mut limited = original.clone();
+            limited.project_delegation.push(ProjectDelegation {
+                folder: "/work".into(),
+                allowed: Default::default(),
+            });
+            let mut capable = limited.clone();
+            capable.project_capabilities.push(ProjectCapabilityPolicy {
+                folder: "/work".into(),
+                image_generation: ProjectCapabilityRule::Off {},
+            });
+            originals.extend([limited, capable]);
+        }
+        for original in originals {
+            let mut manager = SettingsManager::from_file(path.clone());
+            manager.save(original).unwrap();
+            let saved = manager.settings().clone();
+            let written = std::fs::read(&path).unwrap();
+            assert!(saved.version < SETTINGS_VERSION);
+            for (levels, active) in [(1, 8), (3, 16), (5, 1)] {
+                let mut changed = saved.clone();
+                changed.delegation.levels = levels;
+                changed.delegation.active = active;
+                manager.save(changed).unwrap();
+                let loaded = SettingsManager::from_file(path.clone());
+                assert_eq!(loaded.settings(), manager.settings());
+                assert_eq!(loaded.settings().version, SETTINGS_VERSION);
+                let limits = &loaded.settings().delegation;
+                assert_eq!((limits.levels, limits.active), (levels, active));
+                for (part, wrong, reason) in [
+                    ("levels", 0, "Choose 1 to 5 levels of delegates."),
+                    ("levels", 6, "Choose 1 to 5 levels of delegates."),
+                    ("active", 0, "Choose 1 to 16 delegates at once."),
+                    ("active", 17, "Choose 1 to 16 delegates at once."),
+                ] {
+                    let mut bad = serde_json::to_value(manager.settings()).unwrap();
+                    bad["delegation"][part] = wrong.into();
+                    std::fs::write(&path, serde_json::to_vec(&bad).unwrap()).unwrap();
+                    assert!(matches!(manager.reload_now(), ReloadOutcome::Error(why) if why.contains(reason)));
+                    assert_eq!(manager.settings(), loaded.settings());
+                    write_settings_file(&path, loaded.settings()).unwrap();
+                    assert_eq!(manager.reload_now(), ReloadOutcome::Updated);
+                }
+                manager.save(saved.clone()).unwrap();
+                assert_eq!(std::fs::read(&path).unwrap(), written);
             }
         }
         std::fs::remove_dir_all(dir).unwrap();

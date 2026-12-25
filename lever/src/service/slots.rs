@@ -679,9 +679,21 @@ impl Service {
         (slot.limited.is_none() && !slot.env_stale && slot.kill_wanted.is_none()).then_some(slot.instance_id.as_str())
     }
 
+    pub(super) fn task_slot(&self, thread: &str) -> Option<&str> {
+        self.ordinary_slot(thread).or_else(|| match self.limited_slot(thread)? {
+            (instance, session, false)
+                if session.delegates
+                    && self.recorded().limited_session(thread, instance).ok()?.as_ref() == Some(session) =>
+            {
+                Some(instance)
+            }
+            _ => None,
+        })
+    }
+
     pub(super) fn mcp_servers_for_thread(&mut self, thread_id: &str) -> Vec<crate::mcp::McpServerSpec> {
         let permissions = match self.limited_slot(thread_id) {
-            Some((_, session, false)) if session.collaborate => Vec::new(),
+            Some((_, session, false)) if !session.tools().is_empty() => Vec::new(),
             Some(_) => return Vec::new(),
             None => self.actions.permission_specs(),
         };
@@ -1746,7 +1758,7 @@ impl Service {
         let mcp_server = if limited.is_none() {
             self.mcp.register_harness(&key, self.actions.permission_specs())
         } else {
-            if limited.as_ref().is_some_and(|session| session.collaborate) {
+            if limited.as_ref().is_some_and(|session| !session.tools().is_empty()) {
                 self.mcp.register_harness(&key, Vec::new());
             }
             None
@@ -2526,6 +2538,7 @@ mod tests {
         ManagedHarness {
             limited: limited.then(|| LimitedSession {
                 collaborate: false,
+                delegates: false,
                 access: Some(crowbar_protocol::lever::DelegateAccess::FilesOnly),
                 cwd: "/tmp".into(),
                 model: "m".into(),

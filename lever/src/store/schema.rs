@@ -1,6 +1,6 @@
 //! SQLite schema definition and startup crash recovery.
 
-use super::threads::{ATTACHED_BRANCH, UNSETTLED_ASSIGNMENT_WORK};
+use super::threads::{ATTACHED_BRANCH, UNSETTLED_ASSIGNMENT_WORK, waiting_for_delegates};
 use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
 use std::path::Path;
@@ -32,6 +32,11 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
     create_if_empty(conn).map_err(failed)?;
 
     recover_tasks(conn, now)?;
+    conn.execute_batch(&format!(
+        "CREATE TEMP VIEW tasks_waiting_for_delegates AS {}",
+        waiting_for_delegates()
+    ))
+    .map_err(|e| format!("could not follow the work of delegates: {e}"))?;
     conn.execute_batch(
         "CREATE TEMP TRIGGER interrupted_return AFTER UPDATE OF state ON main.turns
          WHEN NEW.origin='task-result' AND NEW.state='interrupted'
@@ -114,6 +119,17 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
          BEGIN
              INSERT OR IGNORE INTO delegates_to_check VALUES (NEW.id);
          END;
+         CREATE TEMP TABLE waiting_shares (thread_id TEXT, turn_number INTEGER, PRIMARY KEY(thread_id,turn_number)) WITHOUT ROWID;
+         CREATE TEMP VIEW tasks_asking AS
+         SELECT t.id AS task FROM main.tasks t WHERE t.ended_at IS NULL AND EXISTS (
+             SELECT 1 FROM (
+                 SELECT turn_number FROM main.requests WHERE thread_id=t.child_thread AND state='waiting'
+                 UNION ALL
+                 SELECT turn_number FROM waiting_shares WHERE thread_id=t.child_thread
+             ) q WHERE q.turn_number>=t.child_turn AND NOT EXISTS (
+                 SELECT 1 FROM main.turns later WHERE later.thread_id=t.child_thread
+                   AND later.turn_number>t.child_turn AND later.turn_number<=q.turn_number
+                   AND later.origin IS NOT 'harness'));
          CREATE TEMP VIEW undispatched_attempts AS
          SELECT c.thread_id,c.turn_number,c.mode,c.assignment_start,c.state FROM main.turns c
          WHERE c.state IN ('interrupted','failed','stopped') AND c.origin='assignment'
@@ -153,27 +169,31 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
            AND NOT EXISTS (SELECT 1 FROM main.promotions p WHERE p.child_thread=t.child_thread)
            AND NOT EXISTS (SELECT 1 FROM main.turns later WHERE later.thread_id=h.id AND later.turn_number>c.turn_number)
            AND NOT EXISTS (SELECT 1 FROM main.steers s WHERE s.thread_id=h.id AND s.turn_number=c.turn_number);
-         CREATE TEMP VIEW decided_tasks AS
-         SELECT t.id AS task FROM main.tasks t
-           JOIN main.turns c ON c.thread_id=t.child_thread AND c.turn_number=t.child_turn
-         WHERE c.assignment_start IN ('resume','send-again');
          CREATE TEMP VIEW releasing_tasks AS
-         SELECT t.id AS task FROM main.tasks t
-         WHERE NOT EXISTS (SELECT 1 FROM main.task_prerequisites p WHERE p.task=t.id)
-            OR EXISTS (SELECT 1 FROM decided_tasks d WHERE d.task=t.id);
+         SELECT t.id AS task FROM main.tasks t JOIN main.task_groups g ON g.id=t.group_id
+         WHERE t.decided OR NOT g.needs_decision
+           AND NOT EXISTS (SELECT 1 FROM main.task_prerequisites p WHERE p.task=t.id);
+         CREATE TEMP VIEW released_groups AS
+         SELECT g.id FROM main.task_groups g
+         WHERE g.delivery='held' AND g.report<>'each' AND g.within_task IS NOT NULL AND NOT EXISTS (
+             SELECT 1 FROM main.tasks o WHERE o.group_id=g.id AND o.state='interrupted'
+               AND o.return_turn IS NULL AND o.read_turn IS NULL);
          CREATE TEMP VIEW task_arrivals AS
          SELECT a.task,a.arrival,a.turn,a.only_read,EXISTS (
              SELECT 1 FROM main.turns r WHERE r.thread_id=a.parent_thread AND r.turn_number=a.turn
                AND r.origin='task-result' AND r.state='interrupted') AS turn_interrupted
          FROM (SELECT t.id AS task,g.parent_thread,CASE
              WHEN t.return_turn IS NOT NULL OR t.read_turn IS NOT NULL AND t.state<>'interrupted' THEN 'arrived'
-             WHEN g.delivery NOT IN ('collecting','ready','held') OR g.report='each' AND t.state='refused' THEN 'never'
+             WHEN g.delivery NOT IN ('collecting','ready','held')
+               OR t.state='refused' AND (g.report='each' OR g.id IN (SELECT id FROM released_groups WHERE id=g.id)) THEN 'never'
              WHEN g.delivery='ready' THEN 'next'
-             WHEN t.state='interrupted' OR g.delivery='held' AND g.report<>'each' THEN 'on-hold'
-             WHEN t.ended_at IS NULL AND g.delivery='held' AND g.on_hold AND NOT EXISTS (
+             WHEN t.state='interrupted' OR g.delivery='held' AND g.report<>'each'
+               AND g.id NOT IN (SELECT id FROM released_groups WHERE id=g.id) THEN 'on-hold'
+             WHEN g.delivery='held' AND g.on_hold AND NOT EXISTS (
                SELECT 1 FROM main.tasks o JOIN releasing_tasks d ON d.task=o.id
                WHERE o.group_id=g.id AND o.ended_at IS NULL) THEN 'on-hold'
-             WHEN t.ended_at IS NULL OR g.report<>'each' THEN 'later'
+             WHEN t.ended_at IS NULL OR g.report<>'each' AND (g.delivery='collecting' OR EXISTS (
+               SELECT 1 FROM main.tasks o WHERE o.group_id=g.id AND o.ended_at IS NULL)) THEN 'later'
              WHEN g.on_hold THEN 'on-hold'
              ELSE 'next' END AS arrival,
            COALESCE(t.return_turn,t.read_turn,g.return_turn,(SELECT max(COALESCE(o.return_turn,o.read_turn))
@@ -289,28 +309,32 @@ pub(super) fn recover_tasks(conn: &Connection, now: i64) -> Result<(), String> {
         [now],
     )
     .map_err(failed)?;
+    let waiting = waiting_for_delegates();
     tx.execute(
         &format!(
             "UPDATE tasks AS t SET state=c.state, ended_at=c.ended_at
              FROM turns c
              WHERE t.ended_at IS NULL AND c.thread_id=t.child_thread AND c.turn_number=t.child_turn
                AND c.state IN ('done','failed','stopped','interrupted') AND c.ended_at IS NOT NULL
-               AND NOT {UNSETTLED_ASSIGNMENT_WORK}"
+               AND NOT {UNSETTLED_ASSIGNMENT_WORK} AND t.id NOT IN ({waiting})"
         ),
         [],
     )
     .map_err(failed)?;
     tx.execute(
-        "UPDATE tasks SET state='interrupted',ended_at=?1
-         WHERE ended_at IS NULL AND id NOT IN (SELECT task FROM waiting_tasks)",
+        &format!(
+            "UPDATE tasks SET state='interrupted',ended_at=?1 WHERE ended_at IS NULL
+               AND id NOT IN (SELECT task FROM waiting_tasks) AND id NOT IN ({waiting})"
+        ),
         [now],
     )
     .map_err(failed)?;
     tx.execute(
-        "UPDATE task_groups SET delivery='held', on_hold=1, recovery_version=recovery_version+1
+        "UPDATE task_groups SET delivery='held', on_hold=1, needs_decision=1, recovery_version=recovery_version+1
          WHERE delivery IN ('collecting','ready','held')",
         [],
     )
+    .and_then(|_| tx.execute("UPDATE tasks SET decided=0 WHERE decided", []))
     .map_err(failed)?;
     tx.commit().map_err(failed)
 }
@@ -451,6 +475,7 @@ CREATE TABLE turns (
     from_person INTEGER NOT NULL DEFAULT 0,
     sent_by INTEGER,
     prompted INTEGER NOT NULL DEFAULT 0,
+    continues INTEGER,
     UNIQUE(thread_id, turn_number)
 );
 CREATE INDEX working_turns ON turns(thread_id, turn_number) WHERE state = 'working';
@@ -639,7 +664,9 @@ CREATE TABLE task_groups (
     stopped INTEGER NOT NULL DEFAULT 0 CHECK(stopped=0 OR (stopped=1 AND delivery='suppressed')),
     report TEXT NOT NULL DEFAULT 'group',
     on_hold INTEGER NOT NULL DEFAULT 0,
+    needs_decision INTEGER NOT NULL DEFAULT 0 CHECK(needs_decision=0 OR on_hold<>0),
     heard_turn INTEGER,
+    within_task TEXT,
     FOREIGN KEY(parent_thread, parent_turn) REFERENCES turns(thread_id, turn_number) ON DELETE CASCADE,
     FOREIGN KEY(parent_thread, return_turn) REFERENCES turns(thread_id, turn_number) ON DELETE CASCADE,
     UNIQUE(parent_thread, parent_turn, caller_key),
@@ -649,6 +676,7 @@ CREATE TABLE task_groups (
 CREATE INDEX task_groups_history ON task_groups(parent_thread, seq);
 CREATE INDEX held_task_groups ON task_groups(parent_thread, parent_turn, seq) WHERE delivery='held';
 CREATE INDEX ready_task_groups ON task_groups(parent_thread,id) WHERE delivery='ready';
+CREATE INDEX groups_within_task ON task_groups(within_task) WHERE within_task IS NOT NULL;
 CREATE TABLE task_discussions (
     group_id TEXT PRIMARY KEY NOT NULL REFERENCES task_groups(id) ON DELETE CASCADE,
     revision INTEGER NOT NULL DEFAULT 0,
@@ -706,6 +734,8 @@ CREATE TABLE tasks (
     return_turn INTEGER,
     read_turn INTEGER,
     notice_turn INTEGER,
+    can_delegate INTEGER NOT NULL DEFAULT 0 CHECK(can_delegate IN (0,1)),
+    decided INTEGER NOT NULL DEFAULT 0 CHECK(decided IN (0,1)),
     UNIQUE(child_thread, child_turn),
     FOREIGN KEY(child_thread, child_turn) REFERENCES turns(thread_id, turn_number) ON DELETE SET NULL,
     UNIQUE(group_id, position),
@@ -742,7 +772,8 @@ CREATE TABLE promotions (
     limited_to TEXT NOT NULL CHECK (limited_to IN ('parent','files-only','commands','commands-with-scratch')),
     child_turn INTEGER,
     folder_id TEXT,
-    discussion_profile INTEGER NOT NULL DEFAULT 0
+    discussion_profile INTEGER NOT NULL DEFAULT 0,
+    can_delegate INTEGER NOT NULL DEFAULT 0 CHECK(can_delegate IN (0,1))
 );
 CREATE TABLE projects (
     id TEXT PRIMARY KEY NOT NULL,

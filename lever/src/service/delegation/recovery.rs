@@ -5,7 +5,7 @@ use super::super::thread_access;
 use super::super::turns::{TurnDispatch, WorkingTurn};
 use super::{
     CheckedFolder, DelegateUse, FolderFingerprint, ProjectCheck, ProjectResult, RequestOutcome, Service, ThreadMeta,
-    factory, refused, require_capacity, storage,
+    factory, refused, storage,
 };
 use crate::store::{RecoveryPlan, RecoveryTurn};
 use crowbar_protocol::lever::RecoverTasks;
@@ -139,13 +139,13 @@ impl Service {
     }
 
     fn recovery_parent(&self, thread: &str) -> Result<ThreadMeta, RequestOutcome> {
-        let parent = self.delegate_parent(thread)?;
+        let parent = self.task_owner(thread)?;
         self.check_recovery_owner(thread, &parent)?;
         Ok(parent)
     }
 
     pub(super) fn check_recovery_owner(&self, thread: &str, parent: &ThreadMeta) -> Result<(), RequestOutcome> {
-        if self.machine_turns_stopped(thread) || self.recorded().stop_pending(Some(thread)) {
+        if self.results_stopped(thread) || self.recorded().stop_pending(Some(thread)) {
             return Err(refused(
                 "Stop still applies to the parent. The assignments will stay on hold.",
             ));
@@ -301,7 +301,7 @@ impl Service {
         let directory = self.delegate_directory(Some(&request.thread), &parent.cwd, result)?;
         let plan = self.recorded().recovery_plan(request, folder).map_err(storage)?
             .ok_or_else(|| refused("This choice is no longer available. Check the group, its folder and any work that may already have been sent."))?;
-        require_capacity(self.delegate_capacity(&request.thread)?, plan.turns.len())?;
+        self.require_places(&request.thread, plan.turns.len())?;
         for saved in &plan.turns {
             self.check_recovery_child(saved, result)?;
         }

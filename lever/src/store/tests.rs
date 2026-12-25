@@ -1,14 +1,17 @@
 mod access;
+mod branches;
 mod catalogs;
 mod discussion;
 mod forks;
 mod generated_images;
 mod launches;
 mod limits;
+mod nested;
 mod notes;
 mod order;
 mod projects;
 mod promotion;
+mod related;
 mod repeat;
 mod resume;
 mod retries;
@@ -1125,6 +1128,14 @@ fn store_in_temp(name: &str) -> Store {
     ));
     std::fs::create_dir_all(&dir).unwrap();
     Store::open(&dir.join("lever.sqlite"), 1).unwrap()
+}
+
+fn admission(by_person: bool, now: i64) -> Admission {
+    Admission {
+        by_person,
+        limits: BranchLimits::default(),
+        now,
+    }
 }
 
 fn begin_thread(store: &Store, id: &str, title: &str) -> u64 {
@@ -3173,6 +3184,7 @@ fn an_interrupted_group_keeps_its_ordered_receipt_and_never_starts_a_return_on_r
         replaces: Vec::new(),
     };
     let launch = |name: &str| DelegatePlan::Limited {
+        carries_tools: false,
         why: None,
         access: crowbar_protocol::lever::DelegateAccess::FilesOnly,
         session_id: None,
@@ -3189,7 +3201,9 @@ fn an_interrupted_group_keeps_its_ordered_receipt_and_never_starts_a_return_on_r
         cwd: "/tmp".into(),
         identity: "1:2".into(),
     };
-    let (receipt, tasks) = store.begin_group(&request, &folder, &plans, true, 12).unwrap();
+    let (receipt, tasks) = store
+        .begin_group(&request, &folder, &plans, admission(true, 12))
+        .unwrap();
     assert_eq!(tasks.len(), 3);
     assert_eq!(
         store.limited_session("one", "one").unwrap().unwrap().access,
@@ -3204,7 +3218,15 @@ fn an_interrupted_group_keeps_its_ordered_receipt_and_never_starts_a_return_on_r
     );
     store.conn.execute("UPDATE task_groups SET report='group'", []).unwrap();
     store.finish_turn("three", 1, &TurnState::Done, None, 13).unwrap();
-    assert!(store.finish_task("three", 1, 13).unwrap().unwrap().ready.is_none());
+    assert!(
+        store
+            .finish_task("three", 1, 13)
+            .unwrap()
+            .finished()
+            .unwrap()
+            .ready
+            .is_none()
+    );
     store.close().unwrap();
     let first = TaskResultPage {
         task: tasks[0].id.clone(),

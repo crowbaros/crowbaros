@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::{attached_to, display_title, project_name, row_title_or_untitled};
+use super::{Attachments, display_title, project_name, row_title_or_untitled};
 use crate::agent::{
     AgentController, AgentRenderSnapshot, UnsentThreadDraft, display_folder_path,
     types::{FinishedTurn, format_local_second},
@@ -370,25 +370,23 @@ fn groups_for<'a>(controller: &'a AgentRenderSnapshot, query: &str, focused: Opt
             group.drafts.push(draft);
         }
     }
-    let owners: HashMap<_, _> = state
-        .threads()
-        .iter()
-        .filter(|t| !t.archived && attached_to(t).is_none())
-        .map(|t| (t.thread.as_str(), t.project.as_deref()))
-        .collect();
+    let attachments = Attachments::of(state.threads());
     let project_of = |thread: &'a ThreadSummary| {
-        attached_to(thread)
-            .and_then(|parent| owners.get(parent).copied())
-            .unwrap_or(thread.project.as_deref())
+        attachments
+            .originating(thread)
+            .project
+            .as_deref()
             .filter(|id| !controller.project.received_projects || listed.contains(id))
     };
     let beside = state.beside_parent().filter(|_| query.is_empty());
     for thread in state.threads().iter().filter(|t| !t.archived) {
         if let Some(group) = groups.get_mut(&project_of(thread)) {
             let id = thread.thread.as_str();
-            let row = attached_to(thread)
-                .filter(|parent| query.is_empty() && owners.contains_key(parent))
-                .unwrap_or(id);
+            let row = if query.is_empty() {
+                attachments.originating(thread).thread.as_str()
+            } else {
+                id
+            };
             if row != id {
                 group.attached.insert(id, row);
             }

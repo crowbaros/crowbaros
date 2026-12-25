@@ -545,7 +545,7 @@ impl AgentSurface {
         let child = state.thread()?;
         let enabled = state.connected() && !state.is_busy();
         let evidence = controller.task_evidence.as_deref().filter(|e| e.task == link.task);
-        if evidence.is_none() && !controller.may_have_evidence() {
+        if controller.waits_for_delegates() || evidence.is_none() && !controller.may_have_evidence() {
             return None;
         }
         let (title, caution) = if !state.connected() {
@@ -648,7 +648,7 @@ impl AgentSurface {
                 .gap(px(6.))
                 .child(disclosure_icon(expanded, link_ink(p))),
             );
-            if !controller.confirm_promotion && !state.can_stop() && clear {
+            if !controller.confirm_promotion && !state.can_stop() && !record.outcome.is_active() && clear {
                 let tip = format!(
                     "Edit a message to this thread about turn {} before sending",
                     recheck_target(record).turn

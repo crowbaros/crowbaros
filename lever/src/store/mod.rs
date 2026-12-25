@@ -16,7 +16,10 @@ mod threads;
 mod turns;
 mod waits;
 
-pub(crate) use threads::{NextStart, NoteFilter, PrerequisiteResult, WaitingTask};
+pub(crate) use threads::{
+    Admission, AssignmentAnswer, BranchLimits, Full, NextStart, NoteFilter, PlacesTaken, PrerequisiteResult,
+    ResultRead, WaitingTask,
+};
 
 #[cfg(test)]
 mod tests;
@@ -74,6 +77,8 @@ fn generated_image(
         thumbnail_base64,
     })))
 }
+
+const CACHED_STATEMENTS: usize = 128;
 
 /// Minimum base64 characters starting with an image magic signature treated as
 /// an encoded image payload (the smallest valid 1x1 PNG is 67 bytes = 92
@@ -513,6 +518,17 @@ pub struct Store {
 }
 
 impl Store {
+    #[cfg(feature = "test-support")]
+    pub(crate) fn count_queries_for_test(&self) -> usize {
+        use rusqlite::trace::TraceEventCodes;
+        thread_local! {
+            static SEEN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        }
+        let count = |_: rusqlite::trace::TraceEvent<'_>| SEEN.set(SEEN.get() + 1);
+        self.conn.trace_v2(TraceEventCodes::SQLITE_TRACE_PROFILE, Some(count));
+        SEEN.take()
+    }
+
     pub(crate) fn catalogs(&self) -> catalogs::Catalogs<'_> {
         catalogs::Catalogs(&self.conn)
     }
@@ -549,6 +565,7 @@ impl Store {
         drop(file);
 
         let conn = Connection::open(path).map_err(|e| format!("could not open database {}: {e}", path.display()))?;
+        conn.set_prepared_statement_cache_capacity(CACHED_STATEMENTS);
         folders::register(&conn).map_err(|e| format!("could not prepare folder checks: {e}"))?;
         schema::initialize(&conn, path, now)?;
         tighten_permissions(path)?;

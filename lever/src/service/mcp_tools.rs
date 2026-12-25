@@ -31,6 +31,7 @@ use crate::project::ProjectTarget;
 use crate::sys;
 use crowbar_protocol::lever::{ErrorCode, ProjectCapabilityRule, Reply as WireReply};
 use serde_json::{Value, json};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -287,19 +288,32 @@ impl Service {
         self.limited_slot(thread).is_some() || !matches!(self.recorded().read_only_thread(thread), Ok(None))
     }
 
-    pub(super) fn discussion_bridge(&self, thread: &str) -> bool {
-        self.limited_slot(thread).is_some_and(|(id, session, stale)| {
-            session.collaborate
-                && !stale
+    fn limited_tools(&self, thread: &str) -> &'static [&'static str] {
+        let open = self.limited_slot(thread).filter(|(id, _, stale)| {
+            !stale
                 && self
                     .instance_config(id)
                     .is_some_and(|instance| instance.enabled && crate::factory::can_collaborate(instance.kind))
-        })
+        });
+        open.map_or(&[], |(_, session, _)| session.tools())
+    }
+
+    fn limited_giver(&self, thread: &str) -> bool {
+        self.limited_tools(thread).contains(&mcp::TOOL_DELEGATE) && self.may_have_delegates(thread)
     }
 
     fn collaborator(&self, thread: &str) -> bool {
-        self.discussion_bridge(thread)
-            && matches!(self.recorded().read_only_thread(thread), Ok(Some((source, _))) if !source.independent && source.task.is_some())
+        self.limited_giver(thread)
+            || self.limited_tools(thread).contains(&mcp::TOOL_TASK_MESSAGE)
+                && matches!(self.recorded().read_only_thread(thread), Ok(Some((source, _))) if !source.independent && source.task.is_some())
+    }
+
+    pub(super) fn takes_task_calls(&self, thread: &str) -> bool {
+        self.offers_main_tools(thread)
+            || self.limited_giver(thread)
+                && self
+                    .thread_harness(thread)
+                    .is_some_and(|h| h.task_calls_ready() == std::task::Poll::Ready(true))
     }
 
     pub(super) fn offers_main_tools(&self, thread: &str) -> bool {
@@ -356,37 +370,49 @@ impl Service {
         self.mcp_tool_list(owner, Ok(None))
     }
 
-    fn kept_from(&self, tool: &str, thread: &str) -> bool {
-        if mcp::DISCUSSION_TOOLS.contains(&tool) {
-            return !self.may_discuss(thread);
+    fn kept_from(&self, tool: &str, thread: &str) -> Option<Cow<'static, str>> {
+        let ordinary = matches!(self.recorded().read_only_thread(thread), Ok(None));
+        if mcp::reaches_past_the_child(tool) {
+            let refused =
+                self.began_as_delegate(thread) || tool == mcp::TOOL_LAUNCH_THREAD && !self.may_have_delegates(thread);
+            return (ordinary && refused).then(|| self.cannot_reach(thread).into());
         }
-        (mcp::delegates(tool) || mcp::reaches_past_the_child(tool) && self.began_as_delegate(thread))
-            && !self.may_delegate(thread)
+        let refused = match tool {
+            _ if mcp::DISCUSSION_TOOLS.contains(&tool) => ordinary && !self.may_discuss(thread),
+            mcp::TOOL_DELEGATE | mcp::TOOL_DELEGATE_TARGETS => !self.may_delegate(thread),
+            mcp::TOOL_TASK_RESULT | mcp::TOOL_CANCEL_TASK => !self.may_have_delegates(thread),
+            _ => false,
+        };
+        refused.then(|| self.cannot_delegate(thread))
     }
 
     fn assignment_tools(&self, thread: &str) -> Option<Vec<Value>> {
-        if !self.restricted_bridge(thread) {
-            return None;
-        }
-        Some(if self.discussion_bridge(thread) {
-            mcp::discussion_tool_definitions()
+        self.restricted_bridge(thread)
+            .then(|| mcp::limited_tool_definitions(self.limited_tools(thread)))
+    }
+
+    fn task_tools(&self, thread: &str) -> Vec<Value> {
+        if self.may_delegate(thread) {
+            mcp::task_tool_definitions()
+        } else if self.may_have_delegates(thread) && self.recorded().has_given_work(thread) != Ok(false) {
+            mcp::limited_tool_definitions(&[mcp::TOOL_TASK_RESULT, mcp::TOOL_CANCEL_TASK])
         } else {
             Vec::new()
-        })
+        }
     }
 
     fn thread_tools(&mut self, thread: &str, limit: Result<Option<ProjectCapabilityRule>, ()>) -> Vec<Value> {
         self.refresh_actions();
         let mut tools = self.actions.mcp_tool_definitions();
         if self.offers_main_tools(thread) {
-            if self.may_delegate(thread) {
-                tools.extend(mcp::task_tool_definitions());
-                tools.push(mcp::launch_tool_definition());
-            }
+            tools.extend(self.task_tools(thread));
             if self.may_discuss(thread) {
                 tools.extend(mcp::discussion_tool_definitions());
             }
             if !self.began_as_delegate(thread) {
+                if self.may_have_delegates(thread) {
+                    tools.push(mcp::launch_tool_definition());
+                }
                 tools.extend(mcp::thread_action_definitions());
                 tools.push(mcp::update_project_tool());
                 tools.push(mcp::run_project_script_tool());
@@ -517,14 +543,14 @@ impl Service {
         if tool.is_empty() {
             return mcp_error("Missing tool name.");
         }
-        if self.kept_from(tool, &owner_tid) && matches!(self.recorded().read_only_thread(&owner_tid), Ok(None)) {
-            return mcp_error(self.cannot_delegate(&owner_tid));
+        if let Some(reason) = self.kept_from(tool, &owner_tid) {
+            return mcp_error(&reason);
         }
 
         if mcp::DISCUSSION_TOOLS.contains(&tool) {
             return self.start_discussion(peer_id, &owner_tid, &call);
         }
-        if self.restricted_bridge(&owner_tid) {
+        if self.restricted_bridge(&owner_tid) && !(mcp::is_task_tool(tool) && self.limited_giver(&owner_tid)) {
             return mcp_error(match tool {
                 mcp::TOOL_READ_THREAD | mcp::TOOL_LIST_THREADS | mcp::TOOL_WAIT_THREAD => {
                     crate::thread_read::UNAVAILABLE

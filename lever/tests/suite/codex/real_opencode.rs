@@ -2,7 +2,10 @@
 //! It answers as OpenCode's own provider, so OpenCode needs no setting that a
 //! person would not have.
 
-use super::real_client::{Model, PATIENCE, heard, ready_when, shares_a_message, start_script};
+use super::real_client::{
+    Model, PATIENCE, an_order_under_a_delegate, heard, parts_in_order, ready_when, shares_a_message, start_script,
+    three_levels,
+};
 use super::*;
 use crate::common::wait_within;
 use std::fs;
@@ -10,6 +13,15 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
 const MODEL: &str = "opencode/example-free";
+const OFFERED: [&str; 7] = [
+    "crowbar_cancel_task",
+    "crowbar_delegate",
+    "crowbar_delegate_targets",
+    "crowbar_task_message",
+    "crowbar_task_messages",
+    "crowbar_task_result",
+    "read",
+];
 
 fn real_opencode(dir: &Path, calls: &Value) -> (Model, Value) {
     let program = std::env::var("CROWBAR_OPENCODE").expect("set CROWBAR_OPENCODE to the program");
@@ -55,7 +67,7 @@ pub(super) fn watching(lever: &RunningLever, thread: &str) -> UnixStream {
 
 #[test]
 #[ignore = "needs CROWBAR_OPENCODE, an OpenCode release Lever accepts"]
-fn real_opencode_limited_delegate_has_no_tool_but_read() {
+fn real_opencode_limited_delegate_has_no_tool_but_read_and_the_task_tools() {
     let dir = TempDir::new();
     let work = project(&dir.0);
     let calls = json!([{"name":"read","arguments":{"path":work.join("draft.txt")}}]);
@@ -74,7 +86,82 @@ fn real_opencode_limited_delegate_has_no_tool_but_read() {
     assert_eq!(ended["state"], "done", "{ended} {}", resume(&mut peer, child));
     let heard = heard(&mut peer, child);
     assert!(heard[0].to_string().contains("The draft"), "{heard:?}");
-    assert_eq!(heard[1], json!(["read"]), "{heard:?}");
+    assert_eq!(heard[1], json!(OFFERED), "{heard:?}");
+}
+
+#[test]
+#[ignore = "needs CROWBAR_OPENCODE, an OpenCode release Lever accepts"]
+fn real_opencode_delegate_that_only_reads_gives_work_on_and_gets_its_result() {
+    let dir = TempDir::new();
+    let work = project(&dir.0);
+    let calls = json!([
+        {"name":"crowbar_delegate_targets","arguments":{"instance":"real"}},
+        {"name":"crowbar_delegate","arguments":{"key":"part","assignments":[
+            {"instance":"real","model":MODEL,"effort":"high","brief":"Read the draft."}]}}
+    ]);
+    let (_model, instance) = real_opencode(&dir.0, &calls);
+    let (lever, mut peer, parent) = delegate_parent_in(&dir.0, vec![instance], &work);
+    ready(&mut peer, &work);
+    let mut watcher = watching(&lever, &parent);
+    let mut request = limited_task(&parent, "real", "Make the calls.");
+    request["assignments"][0]["instance"] = json!("real");
+    request["assignments"][0]["model"] = json!(MODEL);
+    request["assignments"][0]["access"] = json!("files-only");
+    let receipt = call(&mut peer, request);
+    assert_eq!(receipt["reply"], "delegated", "{receipt}");
+    let ended = task_ended(&mut watcher, &receipt);
+    let reader = receipt["tasks"][0]["child"].as_str().unwrap();
+    let record = resume(&mut peer, reader);
+    assert_eq!(ended["state"], "done", "{ended} {record}");
+    assert_eq!(ended["child"]["turn"], 2, "{ended} {record}");
+    let heard = heard(&mut peer, reader);
+    assert_eq!(heard[1]["tasks"][0]["access"], "files-only", "{heard:?}");
+    let report = record["turns"][1]["message"].as_str().unwrap();
+    assert!(report.contains("ready"), "{report}");
+}
+
+#[test]
+#[ignore = "needs CROWBAR_OPENCODE, an OpenCode release Lever accepts"]
+fn real_opencode_gives_work_down_three_levels_with_the_access_of_the_first() {
+    let dir = TempDir::new();
+    let work = project(&dir.0);
+    let calls = json!([
+        {"name":"shell","arguments":{"command":"echo ran >> made","description":"Check it"}},
+        {"name":"crowbar_delegate","arguments":{"key":"on","assignments":[
+            {"instance":"real","model":MODEL,"effort":"high","brief":"Make the calls.","access":"parent"}]}}
+    ]);
+    let (_model, instance) = real_opencode(&dir.0, &calls);
+    let lever = start_with_instances(&dir.0, vec![instance]);
+    let mut person = handshake(&lever.person);
+    ready(&mut person, &work);
+    let heard = three_levels(&lever, &mut person, &work, MODEL, "full-access", "Make the calls.");
+    for (level, given) in [(0, true), (1, true), (2, false)] {
+        assert_eq!(heard[level][1]["reply"] == "delegated", given, "{heard:?}");
+        let offered = heard[level][2].as_array().unwrap();
+        assert_eq!(offered.contains(&json!("crowbar_delegate")), given, "{offered:?}");
+        assert!(!offered.contains(&json!("crowbar_launch_thread")), "{offered:?}");
+    }
+    assert_eq!(fs::read_to_string(work.join("made")).unwrap(), "ran\nran\nran\n");
+}
+
+#[test]
+#[ignore = "needs CROWBAR_OPENCODE, an OpenCode release Lever accepts"]
+fn real_opencode_as_a_delegate_gives_an_order_and_one_answer_goes_up() {
+    let dir = TempDir::new();
+    let work = project(&dir.0);
+    let calls = json!([
+        {"name":"shell","arguments":{"command":"echo ran >> made","description":"Check it"}},
+        {"name":"crowbar_delegate","arguments":parts_in_order(MODEL, "Make the calls.")}
+    ]);
+    let (_model, instance) = real_opencode(&dir.0, &calls);
+    let lever = start_with_instances(&dir.0, vec![instance]);
+    let mut person = handshake(&lever.person);
+    ready(&mut person, &work);
+    let heard = an_order_under_a_delegate(&lever, &mut person, &work, MODEL, "full-access", "Make the calls.");
+    for (index, heard) in heard.iter().enumerate() {
+        assert_eq!(heard[1]["reply"] == "delegated", index == 0, "{heard:?}");
+    }
+    assert_eq!(fs::read_to_string(work.join("made")).unwrap(), "ran\n".repeat(4));
 }
 
 #[test]
@@ -115,8 +202,7 @@ fn real_opencode_shares_a_message_with_the_parent_whatever_its_access() {
             json!({"instance":"real","model":MODEL,"effort":"high","brief":"Make the calls.","access":access});
         let heard = shares_a_message(&lever, &mut peer, &dir.0, &parent, &assignment);
         if access == "files-only" {
-            let offered = json!(["crowbar_task_message", "crowbar_task_messages", "read"]);
-            assert_eq!(heard[2], offered, "{heard:?}");
+            assert_eq!(heard[2], json!(OFFERED), "{heard:?}");
         }
     }
 }
@@ -157,7 +243,14 @@ fn real_opencode_gives_a_child_its_parents_full_access_and_keeps_its_sessions() 
     assert!(heard[0].to_string().contains("The draft"), "{heard:?}");
     assert_eq!(fs::read_to_string(work.join("draft.txt")).unwrap(), "changed\n");
     assert_eq!(fs::read_to_string(work.join("made")).unwrap(), "ran\n");
-    assert!(!heard[3].to_string().contains("delegate"), "{heard:?}");
+    let offered = heard[3].as_array().unwrap();
+    for (tool, given) in [
+        ("crowbar_delegate", true),
+        ("crowbar_task_result", true),
+        ("crowbar_launch_thread", false),
+    ] {
+        assert_eq!(offered.contains(&json!(tool)), given, "{tool}: {offered:?}");
+    }
     wait_within(PATIENCE, "the parent to get the result", || {
         resume(&mut person, &parent)["turns"][1]["state"] == "done"
     });

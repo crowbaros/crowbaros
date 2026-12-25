@@ -295,6 +295,12 @@ impl Service {
         self.set_cgroups(crate::cgroup::CgroupManager::init(root, log));
     }
 
+    pub fn queries_for_test(&mut self, work: impl FnOnce(&mut Self)) -> usize {
+        self.count_queries_for_test();
+        work(self);
+        self.count_queries_for_test()
+    }
+
     pub fn expire_project_checks_for_test(&mut self) {
         self.expire_pending_project_checks_for_test();
     }

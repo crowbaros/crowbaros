@@ -3,6 +3,7 @@
 mod changes;
 mod instructions;
 mod retries;
+mod rows;
 
 use super::compaction::{COMPACT, Candidate};
 use super::notices::{Notices, PendingNotice};
@@ -18,8 +19,8 @@ use super::{HarnessKey, Service};
 use crate::harness::{Failure, task_failure};
 use crate::log::Log;
 use crate::store::{
-    CommitThreadMove, HandoffKind, NewThreadMove, QueuedRecord, RequestRecord, RetiredSession, Speaker, SubagentRecord,
-    ThreadMeta, ThreadPlace,
+    AttachedDelegate, CommitThreadMove, HandoffKind, NewThreadMove, QueuedRecord, RequestRecord, RetiredSession,
+    Speaker, SubagentRecord, ThreadMeta, ThreadPlace,
 };
 use crowbar_protocol::lever::{
     ActState, ChangeSummary, CompactionState, DelegateAccess, ErrorCode, Event as WireEvent, FailureCause, HarnessKind,
@@ -383,7 +384,7 @@ struct MovedCommand {
 
 enum StopUntil {
     PersonalMessage,
-    PersonalTurn,
+    NextTurn,
 }
 
 #[derive(Default)]
@@ -418,6 +419,7 @@ pub(super) struct TurnTracker {
     live_act_output: HashMap<(String, String), String>,
     pending_act_output: HashMap<(String, String), String>,
     last_task_activity: HashMap<String, (Option<String>, bool)>,
+    rows: rows::RowsTold,
     child_thought_bytes: HashMap<String, usize>,
     pending_deletes: Vec<PendingDelete>,
     /// Threads that moved to a new project folder while a turn was in flight,
@@ -785,6 +787,10 @@ impl TurnTracker {
                     }
                 }
             }
+        } else if !matches!(turn.dispatch, TurnDispatch::HarnessStarted { .. })
+            && self.stop_held_for_assignment(&thread_id)
+        {
+            self.lift_held_stop(&thread_id);
         }
         let mut replaced = self.working_turns.insert(thread_id, turn);
         if let Some(delivery) = replaced.as_mut().and_then(|turn| turn.delivery.as_mut()) {
@@ -1283,7 +1289,11 @@ impl TurnTracker {
     }
 
     fn hold_assignment_stop(&mut self, thread_id: &str) {
-        self.held_stops.insert(thread_id.into(), StopUntil::PersonalTurn);
+        self.held_stops.insert(thread_id.into(), StopUntil::NextTurn);
+    }
+
+    pub(super) fn stop_held_for_assignment(&self, thread_id: &str) -> bool {
+        matches!(self.held_stops.get(thread_id), Some(StopUntil::NextTurn))
     }
 
     pub(super) fn personal_message_accepted(&mut self, thread_id: &str) {
@@ -1306,17 +1316,42 @@ impl TurnTracker {
 
     pub(super) fn remember_parent(&mut self, child: &str, assignment: Option<&(String, TaskSummary)>) {
         if let Some((parent, task)) = assignment.filter(|(_, task)| !task.independent) {
-            self.task_parents.insert(
-                child.to_owned(),
-                (parent.clone(), task.state.is_active().then_some(task.turn)),
-            );
+            self.remember_delegate(AttachedDelegate {
+                child: child.to_owned(),
+                parent: parent.clone(),
+                given_in: task.state.is_active().then_some(task.turn),
+            });
         } else {
             self.task_parents.remove(child);
         }
     }
 
+    pub(super) fn remember_delegate(&mut self, delegate: AttachedDelegate) {
+        self.task_parents
+            .insert(delegate.child, (delegate.parent, delegate.given_in));
+    }
+
     pub(super) fn attached_task_parent(&self, child: &str) -> Option<&str> {
         self.task_parents.get(child).map(|(parent, _)| parent.as_str())
+    }
+
+    pub(super) fn any_open_task(&self) -> bool {
+        self.task_parents.values().any(|(_, given)| given.is_some())
+    }
+
+    pub(super) fn has_open_task(&self, child: &str) -> bool {
+        self.task_parents.get(child).is_some_and(|(_, given)| given.is_some())
+    }
+
+    pub(super) fn levels_above(&self, thread: &str) -> usize {
+        let parent = |thread: &&str| {
+            let side = || self.side_parents.get(*thread).map(String::as_str);
+            self.attached_task_parent(thread).or_else(side)
+        };
+        std::iter::successors(Some(thread), parent)
+            .skip(1)
+            .take(self.task_parents.len() + self.side_parents.len())
+            .count()
     }
 
     pub(super) fn attached_task_children(&self) -> impl Iterator<Item = &str> {
@@ -1340,7 +1375,23 @@ impl TurnTracker {
             .map(|(child, _)| child.clone())
     }
 
+    pub(super) fn working_below(&self, origin: &str) -> Vec<String> {
+        let under_origin = |child: &&String| {
+            std::iter::successors(Some(child.as_str()), |thread| self.attached_task_parent(thread))
+                .skip(1)
+                .take(self.task_parents.len())
+                .any(|above| above == origin)
+        };
+        self.task_parents
+            .keys()
+            .filter(|child| self.has_live_session_work(child))
+            .filter(under_origin)
+            .cloned()
+            .collect()
+    }
+
     pub(super) fn known_children(&self, thread: &str, turn: Option<u64>) -> Vec<String> {
+        let turn = turn.filter(|_| !self.has_open_task(thread));
         let mut attached: HashMap<&str, Vec<&str>> = HashMap::new();
         for (child, parent) in &self.side_parents {
             if parent != thread || turn.is_none() || turn == self.working_turn_number(thread) {
@@ -1535,9 +1586,9 @@ impl TurnTracker {
     }
 
     /// Threads working (in their own turn, in a subagent or in a command that
-    /// moved to the background), and threads with a request that waits, each
-    /// sorted.
-    pub(super) fn current_activity(&self) -> (Vec<String>, Vec<String>) {
+    /// moved to the background), and threads that wait for the person: with a
+    /// request, or in `on_hold`. Each is sorted.
+    pub(super) fn current_activity(&self, on_hold: HashSet<String>) -> (Vec<String>, Vec<String>) {
         let mut working: Vec<String> = self.threads_at_work().cloned().collect();
         working.sort();
         working.dedup();
@@ -1546,6 +1597,7 @@ impl TurnTracker {
             .values()
             .map(|w| w.thread_id.clone())
             .chain(self.shares.waiting_shares().map(|w| w.thread_id.clone()))
+            .chain(on_hold)
             .collect();
         waiting.sort();
         waiting.dedup();
@@ -1554,8 +1606,8 @@ impl TurnTracker {
 
     /// An `activity` event for peers that watch, when what is working or
     /// waiting changed since it was last said.
-    pub(super) fn activity_changed(&mut self) -> Option<Broadcast> {
-        let now = self.current_activity();
+    pub(super) fn activity_changed(&mut self, on_hold: HashSet<String>) -> Option<Broadcast> {
+        let now = self.current_activity(on_hold);
         if now == self.activity {
             return None;
         }
@@ -1822,18 +1874,24 @@ impl Service {
         self.turns.has_working_turn(thread_id) || self.session_change_pending(thread_id)
     }
 
-    /// Children doing work that have a session or a turn, whatever it reports,
-    /// and those at rest whose parent has changed.
-    pub(super) fn children_to_keep(&self) -> Vec<crate::store::SideLink> {
-        let live = |child: &str| self.thread_harness(child).is_some() || self.has_work_to_stop(child);
-        let mut links: Vec<_> = self
+    pub(super) fn links_to_keep(&self) -> Vec<crate::store::SideLink> {
+        let live = |child: &str| {
+            self.thread_harness(child).is_some()
+                || self.has_work_to_stop(child)
+                || self.recorded().waits_for_delegates(child)
+        };
+        let mut links = self.recorded().sides_to_keep().unwrap_or_default();
+        let children: Vec<_> = self
             .turns
             .attached_task_children()
             .filter(|child| live(child))
-            .filter_map(|child| self.recorded().delegate_link(child).ok().flatten())
             .collect();
+        if !children.is_empty() {
+            links.extend(self.recorded().delegate_links_of(&children).unwrap_or_default());
+        }
         let resting = self.recorded().take_delegates_to_keep().unwrap_or_default();
         links.extend(resting.into_iter().filter(|link| !live(&link.side)));
+        links.sort_by_cached_key(|link| self.turns.levels_above(&link.side));
         links
     }
 
@@ -1849,7 +1907,7 @@ impl Service {
         active
             .map(|active| active.mode.clone())
             .or_else(|| {
-                self.has_work_to_stop(thread_id)
+                (self.has_work_to_stop(thread_id) || self.recorded().waits_for_delegates(thread_id))
                     .then(|| self.recorded().last_turn_mode(thread_id).unwrap_or_default())
             })
             .into_iter()
@@ -1861,8 +1919,15 @@ impl Service {
     /// thread's session, or the thread is being deleted or waiting on
     /// outliving subagents/requests/steers before detaching a pre-move session.
     pub(super) fn session_change_pending(&self, thread_id: &str) -> bool {
+        self.recorded().task_pending(thread_id) || self.session_changes(thread_id)
+    }
+
+    pub(super) fn giver_changes(&self, thread_id: &str) -> bool {
+        self.recorded().stop_pending(Some(thread_id)) || self.session_changes(thread_id)
+    }
+
+    fn session_changes(&self, thread_id: &str) -> bool {
         self.turns.deleting(thread_id)
-            || self.recorded().task_pending(thread_id)
             || self.catalog.has_pending_set_model(thread_id)
             || self.catalog.has_mode_in_flight(thread_id)
             || self.discovery.is_loading_history(thread_id)

@@ -5,7 +5,7 @@ use super::super::wire::{ReplyFrame, RequestOutcome};
 use super::ordinary::{CHANGED, Giving};
 use super::{
     CatalogDirectory, CheckedFolder, DelegatePlan, DelegateRequester, DelegateStatus, FolderFingerprint, Service,
-    ThreadMeta, factory, refused, require_capacity, storage, told_to_agent,
+    ThreadMeta, factory, refused, storage, told_to_agent,
 };
 use crate::store::DelegateGroup;
 use crowbar_protocol::lever::{
@@ -14,6 +14,7 @@ use crowbar_protocol::lever::{
 };
 
 const BUSY: &str = "This child is busy. Wait for it to finish or start fresh.";
+const GIVEN_UPWARD: &str = "A thread can’t give work to itself or to a thread above it. Start a fresh one.";
 const NOT_CONTINUED: &str =
     "Choose an idle child of this parent with the same folder, harness, Model and effort, or start fresh.";
 const CANNOT_WRITE: &str = "This assignment names files to change, and a delegate here could only read.";
@@ -148,7 +149,7 @@ fn starting(
     let unavailable = unavailable.join("\n");
     let unavailable = match requester {
         DelegateRequester::Person => unavailable.as_str(),
-        DelegateRequester::Agent => told_to_agent(&unavailable),
+        DelegateRequester::Agent { models_unread } => told_to_agent(&unavailable, models_unread),
     };
     Err(refused(&format!("{denials}\n{unavailable}")))
 }
@@ -163,7 +164,7 @@ impl Service {
         let giving = self.giving(&request.thread, parent)?;
         let chosen = match requester {
             DelegateRequester::Person => Vec::new(),
-            DelegateRequester::Agent => self.chosen_targets(request)?,
+            DelegateRequester::Agent { .. } => self.chosen_targets(request)?,
         };
         let mut proposed = request
             .assignments
@@ -267,7 +268,12 @@ impl Service {
                     Some((child, _)) => {
                         let link = self.child_link(child)?;
                         let needed = (choice.access == Some(DelegateAccess::Parent)).then_some(mode.as_str());
-                        let mode = continued_mode(&link.own_mode, self.held_mode(&link)?, needed).map_err(denied)?;
+                        let mode = continued_mode(
+                            &link.own_mode,
+                            self.held_mode(&link, &self.troubles_above(&link))?,
+                            needed,
+                        )
+                        .map_err(denied)?;
                         if forbidden.contains(&mode) {
                             return Err(denied(FORBIDS_CHILD));
                         }
@@ -331,6 +337,7 @@ impl Service {
                         plans.push(DelegatePlan::Waits {
                             access: plan.access(),
                             mode: plan.mode(),
+                            carries_tools: plan.carries_tools(),
                             allowed: check.allowed,
                             why,
                         });
@@ -357,7 +364,7 @@ impl Service {
             }
         }
         let count = starting(requester, request, &proposed)?;
-        require_capacity(self.delegate_capacity(&request.thread)?, count)?;
+        self.require_places(&request.thread, count)?;
         let catalog = planning.directory.folders.map(FolderFingerprint::checked);
         if let Some((original, expected)) = &check.targets {
             if original != folder || !targets.is_subset(expected) || !result.bindings_current(self, &targets) {
@@ -401,6 +408,7 @@ impl Service {
                     return self.continue_limited(planning, choice, inst, child, *access, name);
                 }
                 Ok(DelegatePlan::Limited {
+                    carries_tools: factory::can_collaborate(inst.kind),
                     child: format!("t-{}", crate::sys::random_hex(6)),
                     name,
                     access: *access,
@@ -441,6 +449,15 @@ impl Service {
 
     fn idle_child(&self, parent: &str, child: &str) -> Result<DelegateAccess, Refusal> {
         let record = self.recorded();
+        if child == parent
+            || record
+                .threads_above(parent)
+                .map_err(storage)?
+                .iter()
+                .any(|id| id == child)
+        {
+            return Err(denied(GIVEN_UPWARD));
+        }
         let task = record
             .task_for_child(child)
             .map_err(storage)?
@@ -453,7 +470,7 @@ impl Service {
         {
             return Err(denied(NOT_CONTINUED));
         }
-        if !self.free_for_machine_turn(child) || record.return_waits_for_work(child) {
+        if task.ended.is_none() || !self.free_for_machine_turn(child) || record.return_waits_for_work(child) {
             return Err(denied(BUSY));
         }
         Ok(task.access)
@@ -505,6 +522,7 @@ impl Service {
             .filter(|session| session.access == Some(access))
             .ok_or_else(unavailable)?;
         Ok(DelegatePlan::Limited {
+            carries_tools: factory::can_collaborate(inst.kind),
             child: child.into(),
             name,
             access,

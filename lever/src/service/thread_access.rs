@@ -90,7 +90,7 @@ pub(super) fn live_session(service: &Service, thread: &str, meta: &ThreadMeta) -
     let Some(harness) = service.thread_harness(thread) else {
         return meta.working_turn.is_none();
     };
-    let Some(instance) = service.ordinary_slot(thread) else {
+    let Some(instance) = service.task_slot(thread) else {
         return false;
     };
     if Some(instance) != meta.harness_instance.as_deref() {

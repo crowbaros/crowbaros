@@ -200,7 +200,7 @@ independent opinion still comes from a fresh child.
 
 Let the person promote a child with its attached work. Keep the original
 task, answer and source link. Explain what will continue before detaching.
-Cover deeper branches with store fixtures until nested work is available.
+Cover deeper branches with [nested work](#l18-delegate-within-a-bounded-branch).
 
 - Promote a working child. Verify the former parent’s Stop leaves it running.
   Restart, resume work in the promoted thread and repeat the check. Stop on

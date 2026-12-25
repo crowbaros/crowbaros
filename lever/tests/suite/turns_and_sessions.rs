@@ -1514,7 +1514,10 @@ fn lever_speaks_every_message_documented_in_readme() {
     let group_fixture = TempDir::new();
     let (_groups, mut caller, parent_id) = crate::codex::delegate_parent(&group_fixture.0);
     let available = ask_lever(&mut caller, json!({"op":"delegate-targets","thread":parent_id}));
-    assert_eq!(available["capacity"], json!({"active":0,"limit":3,"available":3}));
+    assert_eq!(
+        available["capacity"],
+        json!({"active":0,"limit":3,"available":3,"branch":{"active":0,"limit":8},"level":0,"levels":3})
+    );
     let documented = blocks.iter().find(|b| b["reply"] == "delegate-targets").unwrap();
     let keys = |target: &Value| target.as_object().unwrap().keys().cloned().collect::<BTreeSet<_>>();
     let ready = available["targets"].as_array().unwrap();

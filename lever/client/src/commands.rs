@@ -6,12 +6,12 @@ use crate::connection::{Connection, Happening, Typing, plain};
 use crate::ended::Ended;
 use crate::render::{access_name, discussion_lines, mode_name, refused, switched_on, task_line, task_origin};
 use crowbar_protocol::lever::{
-    CancelCapabilityRequest, CapabilityAvailability, CapabilityBackend, CapabilityResolvedTarget, CapabilityTarget,
-    ClientRequest, DelegateAccess, DelegateModel, DelegateOutcome, DelegateRequest, DelegateStatus, DelegateTarget,
-    ErrorCode, Event, GenerateImageRequest, HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind,
-    InstanceModelsConfig, InstancesSnapshot, LaunchThread, LaunchWorkspace, ModelInfo, NewThreadStart,
-    ProviderKeyStatus, REPEAT_WARNING, RecoverTasks, RecoveryAction, Reply, TaskHistory, TaskOverlap, TaskSummary,
-    ThreadState, WindowsClosing,
+    BranchCapacity, CancelCapabilityRequest, CapabilityAvailability, CapabilityBackend, CapabilityResolvedTarget,
+    CapabilityTarget, ClientRequest, DelegateAccess, DelegateDepth, DelegateModel, DelegateOutcome, DelegateRequest,
+    DelegateStatus, DelegateTarget, ErrorCode, Event, GenerateImageRequest, HarnessInstanceConfig,
+    HarnessInstanceStatus, HarnessKind, InstanceModelsConfig, InstancesSnapshot, LaunchThread, LaunchWorkspace,
+    ModelInfo, NewThreadStart, ProviderKeyStatus, REPEAT_WARNING, RecoverTasks, RecoveryAction, Reply, TaskHistory,
+    TaskOverlap, TaskSummary, ThreadState, ThreadSummary, WindowsClosing,
 };
 use std::collections::BTreeMap;
 use std::io::{Read, Result};
@@ -800,6 +800,44 @@ pub(crate) fn models(lever: &mut Connection, instance: Option<&str>) -> Result<E
     Ok(Ended::Done)
 }
 
+fn listed_threads(lever: &mut Connection) -> Result<Option<Vec<ThreadSummary>>> {
+    let reply = lever.request(&ClientRequest::List {
+        watch: false,
+        archived: false,
+    })?;
+    let Reply::List { threads } = reply else {
+        refused(&reply);
+        return Ok(None);
+    };
+    Ok(Some(threads))
+}
+
+fn originating<'a>(threads: &'a [ThreadSummary], thread: &'a str) -> &'a str {
+    let given_by = |thread: &&str| {
+        let parent = threads
+            .iter()
+            .find(|listed| listed.thread == **thread)?
+            .parent
+            .as_ref()?;
+        (!parent.independent).then_some(parent.thread.as_str())
+    };
+    std::iter::successors(Some(thread), given_by)
+        .take(threads.len() + 1)
+        .last()
+        .unwrap_or(thread)
+}
+
+fn branch_line(branch: BranchCapacity, depth: DelegateDepth, originating: &str) -> String {
+    format!(
+        "{} of {} places taken under {} · level {} of {}",
+        branch.active,
+        branch.limit,
+        plain(originating),
+        depth.level,
+        depth.levels
+    )
+}
+
 pub(crate) fn promote(lever: &mut Connection, thread: &str) -> Result<Ended> {
     let reply = lever.request(&ClientRequest::Tasks {
         thread: thread.into(),
@@ -817,7 +855,11 @@ pub(crate) fn promote(lever: &mut Connection, thread: &str) -> Result<Ended> {
         return Ok(Ended::Refused);
     };
     eprintln!("{} · {}", plain(thread), task_origin(&source));
-    eprintln!("{}", source.promotion_explanation());
+    let Some(threads) = listed_threads(lever)? else {
+        return Ok(Ended::Failed);
+    };
+    let gave_work = threads.iter().any(|listed| listed.is_delegate_of(thread));
+    eprintln!("{}", source.promotion_explanation(gave_work));
     if let Some(ended) = confirm(lever, "Make this thread independent?", None)? {
         return Ok(ended);
     }
@@ -979,6 +1021,9 @@ pub(crate) fn tasks(lever: &mut Connection, thread: &str) -> Result<Ended> {
                 println!("  {}", task_line(task, status));
                 if let Some(activity) = task.activity.as_deref().filter(|_| task.state.is_active()) {
                     println!("    {}", plain(activity));
+                }
+                if let Some(child) = task.child.as_ref().filter(|_| task.delegates.is_some()) {
+                    println!("    crowbar-agent tasks {}", plain(&child.thread));
                 }
                 if let Some(answer) = task.excerpt.as_deref().filter(|_| task.recovery.is_some()) {
                     println!("    {}", plain(answer));
@@ -1246,6 +1291,19 @@ pub(crate) fn targets(lever: &mut Connection, thread: &str, instance: Option<&st
     }
     if let Some(capacity) = capacity {
         println!("{} of {} places free", capacity.available, capacity.limit);
+        if let (Some(branch), Some(depth)) = (capacity.branch, capacity.depth)
+            && (depth.level > 0 || branch.active > 0)
+        {
+            let originating = if depth.level == 0 {
+                thread.clone()
+            } else {
+                let Some(threads) = listed_threads(lever)? else {
+                    return Ok(Ended::Failed);
+                };
+                originating(&threads, &thread).to_owned()
+            };
+            println!("{}", branch_line(branch, depth, &originating));
+        }
     }
     if targets.is_empty() {
         println!("No harness instances are configured.");
@@ -1924,6 +1982,47 @@ pub(crate) fn default_start(lever: &mut Connection, update: Option<NewThreadStar
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_originating_thread_is_the_first_one_upward_that_nobody_holds() {
+        use serde_json::json;
+        let threads: Vec<ThreadSummary> = [
+            ("low", Some(("middle", false))),
+            ("middle", Some(("top", false))),
+            ("top", None),
+            ("freed", Some(("top", true))),
+            ("below-freed", Some(("freed", false))),
+            ("orphan", Some(("gone", false))),
+            ("one", Some(("other", false))),
+            ("other", Some(("one", false))),
+        ]
+        .into_iter()
+        .map(|(thread, parent)| {
+            let parent = parent.map(|(parent, independent)| {
+                json!({"thread":parent,"turn":1,"group":"work","task":thread,"access":"parent","independent":independent})
+            });
+            serde_json::from_value(json!({"thread":thread,"title":"","parent":parent})).unwrap()
+        })
+        .collect();
+        for (thread, top) in [
+            ("low", "top"),
+            ("middle", "top"),
+            ("top", "top"),
+            ("below-freed", "freed"),
+            ("freed", "freed"),
+            ("orphan", "gone"),
+            ("unlisted", "unlisted"),
+        ] {
+            assert_eq!(originating(&threads, thread), top, "{thread}");
+        }
+        assert!(["one", "other"].contains(&originating(&threads, "one")));
+        let line = branch_line(
+            BranchCapacity { limit: 8, active: 6 },
+            DelegateDepth { level: 1, levels: 3 },
+            "t-top\u{1b}[2J",
+        );
+        assert_eq!(line, "6 of 8 places taken under t-top␛[2J · level 1 of 3");
+    }
 
     #[test]
     fn a_harness_whose_models_are_unread_names_the_command_that_reads_them() {

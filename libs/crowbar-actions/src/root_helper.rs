@@ -11,7 +11,7 @@ use crate::error::{ActionError, ErrorKind};
 use crowbar_ipc::frames::{FrameError, FramedStream};
 use crowbar_ipc::root_helper::{
     BeginError, Exchange, MAX_REPLY_FRAME, OutputStream, RootAct, RootErrorCode, RootReply, RootRequest, UpdateAnswer,
-    UpdateRequest, password_frame, resolve_socket_path,
+    UpdateRequest, UpdateTurn, password_frame, resolve_socket_path,
 };
 use crowbar_ipc::secret::Secret;
 use serde_json::Value;
@@ -215,15 +215,20 @@ pub fn call_streaming(
     call_told(socket, request, output_alone(on_output))
 }
 
-fn output_alone(mut on_output: impl FnMut(OutputStream, &str)) -> impl FnMut(RootReply) {
+fn output_alone(mut on_output: impl FnMut(OutputStream, &str)) -> impl FnMut(RootReply) -> Option<UpdateTurn> {
     move |reply| {
         if let RootReply::Output { stream, text } = reply {
             on_output(stream, &text);
         }
+        None
     }
 }
 
-fn call_told(socket: &Path, request: &RootRequest, on_reply: impl FnMut(RootReply)) -> Result<RootReply, ActionError> {
+fn call_told(
+    socket: &Path,
+    request: &RootRequest,
+    on_reply: impl FnMut(RootReply) -> Option<UpdateTurn>,
+) -> Result<RootReply, ActionError> {
     call_streaming_with_source(
         socket,
         request,
@@ -238,7 +243,7 @@ fn call_streaming_with_source(
     socket: &Path,
     request: &RootRequest,
     handshake_timeout: Duration,
-    on_reply: impl FnMut(RootReply),
+    on_reply: impl FnMut(RootReply) -> Option<UpdateTurn>,
     source: Option<&dyn PasswordSource>,
     password_peer_uid: u32,
 ) -> Result<RootReply, ActionError> {
@@ -273,12 +278,13 @@ fn call_streaming_with_handshake_timeout(
 
 /// How long the caller has to send the password once it has it.
 const PASSWORD_SEND_TIMEOUT: Duration = Duration::from_secs(10);
+const TURN_SEND_TIMEOUT: Duration = Duration::from_secs(10);
 
 fn call_streaming_with(
     socket: &Path,
     request: &RootRequest,
     handshake_timeout: Duration,
-    mut on_reply: impl FnMut(RootReply),
+    mut on_reply: impl FnMut(RootReply) -> Option<UpdateTurn>,
     prompt: &mut dyn PasswordPrompt,
     password_peer_uid: u32,
 ) -> Result<RootReply, ActionError> {
@@ -307,7 +313,15 @@ fn call_streaming_with(
             // Restore the terminal once the helper moves past password prompts.
             prompt.done();
             match reply {
-                RootReply::Output { .. } | RootReply::Running | RootReply::Step { .. } => on_reply(reply),
+                RootReply::Output { .. } | RootReply::Running | RootReply::Step { .. } => {
+                    on_reply(reply);
+                }
+                RootReply::YourTurn { .. } => {
+                    let Some(turn) = on_reply(reply.clone()) else {
+                        return Ok(reply);
+                    };
+                    let _ = exchange.answer_turn(&turn, Instant::now() + TURN_SEND_TIMEOUT);
+                }
                 terminal => return Ok(terminal),
             }
             continue;
@@ -416,7 +430,7 @@ pub fn run_acts_streaming_with_thread(
 pub(crate) fn run_update(
     socket: &Path,
     request: &UpdateRequest,
-    on_reply: impl FnMut(RootReply),
+    on_reply: impl FnMut(RootReply) -> Option<UpdateTurn>,
 ) -> Result<UpdateAnswer, ActionError> {
     let request = RootRequest::Act {
         act: RootAct::software_update_everything(request),
@@ -553,7 +567,7 @@ mod tests {
             &sock,
             &install_request(),
             CALL_TIMEOUT,
-            |_| {},
+            |_| None,
             &mut FnPrompt(ask),
             own_uid(),
         )
@@ -587,7 +601,7 @@ mod tests {
             &sock,
             &install_request(),
             CALL_TIMEOUT,
-            |_| {},
+            |_| None,
             &mut FnPrompt(ask),
             own_uid(),
         )
@@ -621,7 +635,7 @@ mod tests {
             &sock,
             &install_request(),
             CALL_TIMEOUT,
-            |_| {},
+            |_| None,
             &mut FnPrompt(ask),
             ROOT_UID,
         )
@@ -641,7 +655,7 @@ mod tests {
             &sock,
             &install_request(),
             CALL_TIMEOUT,
-            |_| {},
+            |_| None,
             &mut FnPrompt(|_: &str, _: &str, _: bool| PasswordAnswer::Cancelled),
             own_uid(),
         )
@@ -653,7 +667,7 @@ mod tests {
         let _ = std::fs::remove_file(&sock);
         let helper = password_taking_helper(UnixListener::bind(&sock).unwrap(), b"test-only-pw");
         let err =
-            call_streaming_with_source(&sock, &install_request(), CALL_TIMEOUT, |_| {}, None, own_uid()).unwrap_err();
+            call_streaming_with_source(&sock, &install_request(), CALL_TIMEOUT, |_| None, None, own_uid()).unwrap_err();
         assert!(helper.join().unwrap().is_empty(), "the helper heard no password");
         let _ = std::fs::remove_file(&sock);
         assert_eq!(err.kind, ErrorKind::Unavailable);
@@ -682,7 +696,7 @@ mod tests {
             &sock,
             &install_request(),
             CALL_TIMEOUT,
-            |_| {},
+            |_| None,
             Some(&source),
             own_uid(),
         )
@@ -819,5 +833,28 @@ mod tests {
             RootRequest::Batch { acts: a, thread_id: Some(t) } if a.len() == 2 && t == "t-123"
         ));
         assert!(matches!(&seen[1], RootRequest::Act { thread_id: None, .. }));
+    }
+
+    #[test]
+    fn an_act_that_takes_no_turn_ends_when_it_is_offered_one() {
+        let sock = temp_socket("turn");
+        let listener = UnixListener::bind(&sock).unwrap();
+        let helper = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let deadline = Instant::now() + Duration::from_secs(20);
+            let mut framed = FramedStream::from_stream(stream, MAX_REQUEST_FRAME);
+            framed.handshake_before(PROTOCOL_VERSION, deadline).unwrap();
+            let _request: RootRequest = framed.read_frame_before(deadline).unwrap();
+            let offered = RootReply::YourTurn {
+                restart: Vec::new(),
+                packages: Vec::new(),
+            };
+            framed.write_frame_before(&offered, deadline).unwrap();
+            framed.read_frame_bytes_before(deadline).is_err()
+        });
+        let error = run_acts_streaming_with_thread(&sock, &[RootAct::software_update()], None, |_, _| {}).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Internal);
+        assert!(helper.join().unwrap(), "nothing is answered");
+        std::fs::remove_file(&sock).unwrap();
     }
 }

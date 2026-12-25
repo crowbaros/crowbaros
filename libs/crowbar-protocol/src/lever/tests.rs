@@ -2426,7 +2426,12 @@ fn the_question_before_independence_says_when_a_child_keeps_its_access_and_when_
             "thread":"parent","turn":1,"group":"check","task":"test","access":access
         }))
         .unwrap();
-        let said = source.promotion_explanation();
+        let said = source.promotion_explanation(false);
+        assert!(!said.contains("gave work to"), "{access:?}: {said}");
+        assert_eq!(
+            source.promotion_explanation(true),
+            format!("{said} The threads it gave work to go with it.")
+        );
         let ordinary = access == DelegateAccess::Parent;
         assert_eq!(said.contains("same read-only access"), !ordinary, "{access:?}: {said}");
         for promise in [
@@ -2875,6 +2880,135 @@ fn only_a_new_revision_on_the_same_interrupted_child_can_advance_an_assigned_tur
     sibling.recovery.as_mut().unwrap().revision = 3;
     let action = RecoveryAction::ResumeRemaining {};
     assert!(action.request("parent", &[before, sibling]).is_none());
+}
+
+#[test]
+fn a_row_follows_its_child_to_the_turn_that_answers_and_never_back() {
+    let states: Vec<_> = TaskState::KNOWN
+        .iter()
+        .cloned()
+        .chain([TaskState::from("future")])
+        .collect();
+    let at = |state: &TaskState, thread: &str, turn, independent| TaskSummary {
+        state: state.clone(),
+        ended: (!state.is_active()).then_some(2),
+        child: Some(TaskChild {
+            thread: thread.into(),
+            turn,
+        }),
+        independent,
+        recovery: None,
+        ..held_assignment()
+    };
+    for (old, new) in states.iter().flat_map(|old| states.iter().map(move |new| (old, new))) {
+        for independent in [false, true] {
+            for (before, after) in (1..4).flat_map(|before| (1..4).map(move |after| (before, after))) {
+                let case = format!("{old} at {before}, {new} at {after}, independent: {independent}");
+                let previous = at(old, "child", before, independent);
+                let next = at(new, "child", after, independent);
+                let accepted = next.supersedes(&previous);
+                let starts_over = *old == TaskState::Working && *new == TaskState::Starting;
+                if after < before {
+                    assert!(!accepted, "{case}");
+                } else if after > before {
+                    assert_eq!(accepted, old.is_active() && !starts_over, "{case}");
+                }
+                assert!(!at(new, "other", after, independent).supersedes(&previous), "{case}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_waiting_task_says_what_it_waits_for_until_it_ends() {
+    let working = TaskSummary {
+        state: TaskState::Working,
+        ended: None,
+        recovery: None,
+        ..held_assignment()
+    };
+    assert!(serde_json::to_value(&working).unwrap().get("delegates").is_none());
+    assert_eq!(working.delegates_status(), None);
+    for (count, starting, awaited, said) in [
+        (0, 0, false, None),
+        (1, 0, false, Some("1 delegate working")),
+        (2, 1, false, Some("2 delegates working")),
+        (0, 1, false, Some("1 task waits to start")),
+        (0, 2, false, Some("2 tasks wait to start")),
+        (0, 0, true, Some("Waiting for its delegates")),
+        (0, 1, true, Some("Waiting for 1 task to start")),
+        (0, 2, true, Some("Waiting for 2 tasks to start")),
+        (1, 2, true, Some("Waiting for 1 delegate")),
+        (8, 0, true, Some("Waiting for 8 delegates")),
+    ] {
+        let mut wire = serde_json::to_value(&working).unwrap();
+        wire["delegates"] = json!({"working":count});
+        if starting > 0 {
+            wire["delegates"]["starting"] = json!(starting);
+        }
+        if awaited {
+            wire["delegates"]["awaited"] = json!(true);
+        }
+        let mut task: TaskSummary = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&task).unwrap(), wire);
+        assert_eq!(task.delegates_status().as_deref(), said);
+        assert!(task.supersedes(&working) && working.supersedes(&task));
+        task.state = TaskState::Stopped;
+        assert_eq!(task.delegates_status(), None);
+    }
+}
+
+#[test]
+fn capacity_says_how_deep_a_thread_is_and_what_the_threads_above_it_leave() {
+    let place = json!({"limit":3,"active":1,"available":2});
+    let mut whole = place.clone();
+    whole["branch"] = json!({"limit":8,"active":6});
+    whole["level"] = json!(1);
+    whole["levels"] = json!(3);
+    for wire in [&place, &whole] {
+        let capacity: DelegateCapacity = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(serde_json::to_value(capacity).unwrap(), *wire);
+    }
+    let capacity: DelegateCapacity = serde_json::from_value(whole).unwrap();
+    assert_eq!(capacity.branch, Some(BranchCapacity { limit: 8, active: 6 }));
+    assert_eq!(capacity.depth, Some(DelegateDepth { level: 1, levels: 3 }));
+}
+
+#[test]
+fn changed_limits_are_kept_and_default_ones_are_left_out() {
+    let default: DelegationSettings = serde_json::from_value(json!({})).unwrap();
+    assert_eq!((default.levels, default.active), (3, 8));
+    assert!(default.is_default() && default.default_limits());
+    assert_eq!(
+        serde_json::to_value(&default).unwrap(),
+        json!({"when":"whenever-useful"})
+    );
+    for (levels, active) in
+        DelegationSettings::LEVELS.flat_map(|levels| DelegationSettings::ACTIVE.map(move |n| (levels, n)))
+    {
+        let limits = DelegationSettings {
+            levels,
+            active,
+            ..DelegationSettings::default()
+        };
+        let unchanged = (levels, active) == (3, 8);
+        assert_eq!((limits.is_default(), limits.default_limits()), (unchanged, unchanged));
+        let wire = serde_json::to_value(&limits).unwrap();
+        assert_eq!(wire.get("levels").is_some(), levels != 3, "{wire}");
+        assert_eq!(wire.get("active").is_some(), active != 8, "{wire}");
+        assert_eq!(serde_json::from_value::<DelegationSettings>(wire).unwrap(), limits);
+    }
+    for wrong in [
+        json!({"levels":"3"}),
+        json!({"levels":-1}),
+        json!({"active":256}),
+        json!({"active":null}),
+    ] {
+        assert!(
+            serde_json::from_value::<DelegationSettings>(wrong.clone()).is_err(),
+            "{wrong}"
+        );
+    }
 }
 
 #[test]

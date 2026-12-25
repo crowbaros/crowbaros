@@ -172,6 +172,7 @@ fn a_root_helper_that_goes_away_during_an_act_leaves_word_of_where_to_look() {
     helper.join().unwrap();
     assert_eq!(code, Some(4), "{lost}");
     assert!(lost.contains("crowbar system-copy applied"), "{lost}");
+    fs::remove_file(&socket).unwrap();
     let (code, never_sent) = undo();
     assert_eq!(code, Some(4), "{never_sent}");
     assert!(!never_sent.contains("system-copy applied"), "{never_sent}");

@@ -67,7 +67,7 @@ fn parse(call: &McpCall<'_>) -> Option<(Option<String>, DiscussionAction)> {
 
 impl Service {
     pub(super) fn may_discuss(&self, thread: &str) -> bool {
-        self.may_delegate(thread) || matches!(self.recorded().delegate_link(thread), Ok(Some(_)))
+        self.may_have_delegates(thread) || matches!(self.recorded().delegate_link(thread), Ok(Some(_)))
     }
 
     pub(super) fn start_discussion(&mut self, peer: u64, thread: &str, call: &McpCall<'_>) -> RequestOutcome {
@@ -91,7 +91,7 @@ impl Service {
         let (parent, group) = match (seat, group) {
             (Some(seat), _) if seat.exchanges => (seat.parent, seat.group),
             (Some(_), _) => return refused(INDEPENDENT),
-            (None, _) if !self.may_delegate(thread) => return refused(UNAVAILABLE),
+            (None, _) if !self.may_have_delegates(thread) => return refused(UNAVAILABLE),
             (None, Some(group)) => (thread.into(), group),
             (None, None) => return refused("Give the group ID from the assignment receipt."),
         };

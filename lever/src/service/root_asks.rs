@@ -304,6 +304,12 @@ fn run_root_request(stream: UnixStream, request: &RootRequest, on_running: &mut 
                     },
                 };
             }
+            Ok(RootReply::YourTurn { .. }) => {
+                return RootOutcome::Failed {
+                    message: "The root helper offered a turn, which only an update of everything takes.".into(),
+                    output: tail(&output, MAX_OUTPUT_TAIL).to_string(),
+                };
+            }
             Ok(RootReply::Status { .. }) => {
                 return RootOutcome::Failed {
                     message: "The root helper answered with its status, not the act.".into(),

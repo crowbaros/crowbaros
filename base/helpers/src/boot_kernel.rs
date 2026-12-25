@@ -269,18 +269,71 @@ fn newer_kernels(root: &Path, boots: &str) -> io::Result<Vec<String>> {
     let Some(boots) = kernel_version(boots) else {
         return Ok(Vec::new());
     };
-    let mut newer = Vec::new();
-    for entry in fs::read_dir(root.join("boot"))? {
-        let name = entry?.file_name();
-        let Some(version) = name.to_str().and_then(|name| name.strip_prefix("vmlinuz-")) else {
-            continue;
-        };
-        if let Some(parsed) = kernel_version(version).filter(|parsed| *parsed > boots) {
-            newer.push((parsed, version.to_string()));
-        }
-    }
+    let mut newer: Vec<_> = kernels_in(root)?
+        .into_iter()
+        .filter_map(|version| Some((kernel_version(&version)?, version)))
+        .filter(|(parsed, _)| *parsed > boots)
+        .collect();
     newer.sort_by(|a, b| b.0.cmp(&a.0));
     Ok(newer.into_iter().map(|(_, version)| version).collect())
+}
+
+fn kernels_in(root: &Path) -> io::Result<Vec<String>> {
+    let mut versions = Vec::new();
+    for entry in fs::read_dir(root.join("boot"))? {
+        let name = entry?.file_name();
+        versions.extend(
+            name.to_str()
+                .and_then(|name| name.strip_prefix("vmlinuz-"))
+                .map(str::to_string),
+        );
+    }
+    Ok(versions)
+}
+
+pub(crate) fn old_kernels(root: &Path) -> io::Result<Vec<String>> {
+    let there = kernels_in(root)?;
+    let running = fs::read_to_string(root.join("proc/sys/kernel/osrelease"))?;
+    let running = running.trim();
+    match boots(root)? {
+        Some((menus, menus_lacks)) if menus_lacks.is_empty() => {
+            let nvidia = nvidia_installed(root, &menus)?;
+            old_among(&there, running, &menus, &|version| {
+                Ok(lacks(root, version, nvidia)?.is_empty())
+            })
+        }
+        _ => Ok(Vec::new()),
+    }
+}
+
+fn old_among(
+    there: &[String],
+    running: &str,
+    menus: &str,
+    can_boot: &dyn Fn(&str) -> io::Result<bool>,
+) -> io::Result<Vec<String>> {
+    let Some(running) = kernel_version(running) else {
+        return Ok(Vec::new());
+    };
+    let mut older: Vec<_> = there
+        .iter()
+        .filter_map(|version| Some((kernel_version(version)?, version)))
+        .filter(|(parsed, _)| *parsed < running)
+        .collect();
+    older.sort();
+    let mut falls_back_to = older.last().map(|(_, version)| *version);
+    for (_, version) in older.iter().rev() {
+        if can_boot(version)? {
+            falls_back_to = Some(version);
+            break;
+        }
+    }
+    Ok(older
+        .into_iter()
+        .map(|(_, version)| version)
+        .filter(|version| *version != menus && Some(*version) != falls_back_to)
+        .cloned()
+        .collect())
 }
 
 /// A Void kernel version, `6.18.10_1`, as its release's numbers and its
@@ -351,6 +404,8 @@ const HOOK_NOTE: &str = "The boot menu moves to a newer kernel only once the upd
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
+    use std::collections::BTreeSet;
     use tempfile::TempDir;
 
     const MENU_TEXT: &str = "menuentry \"CrowbarOS base (Void Linux, kernel 6.18.9_1)\" {\n    linux $crowbar_path/boot/vmlinuz-6.18.9_1 root=LABEL=crowbaros-root rw nvidia-drm.modeset=1\n    initrd $crowbar_path/boot/initramfs-6.18.9_1.img\n}\n";
@@ -647,5 +702,112 @@ mod tests {
         let root = Root::with_menu().kernel("6.18.9_1", &[]);
         fs::write(root.path("boot/vmlinuz-6.18.9_1.old"), "kernel").unwrap();
         assert_eq!(root.settle(), Settled::Boots("6.18.9_1".into()));
+    }
+    fn running(root: Root, version: &str) -> Root {
+        fs::create_dir_all(root.path("proc/sys/kernel")).unwrap();
+        fs::write(root.path("proc/sys/kernel/osrelease"), format!("{version}\n")).unwrap();
+        root
+    }
+
+    fn old(root: &Root) -> Vec<String> {
+        old_kernels(root.0.path()).unwrap()
+    }
+
+    #[test]
+    fn only_kernels_before_the_one_that_ran_last_are_old() {
+        let root = Root::with_menu()
+            .kernel("6.12.30_1", &[])
+            .kernel("6.18.7_1", &[])
+            .kernel("6.18.8_1", &[])
+            .kernel("6.18.9_1", &[]);
+        let root = running(root, "6.18.9_1");
+        assert_eq!(old(&root), ["6.12.30_1", "6.18.7_1"]);
+
+        let root = root.kernel("6.18.10_1", &[]);
+        assert!(matches!(root.settle(), Settled::Moved { .. }));
+        assert_eq!(old(&root), ["6.12.30_1", "6.18.7_1"]);
+
+        let root = running(root, "6.18.10_1");
+        assert_eq!(old(&root), ["6.12.30_1", "6.18.7_1", "6.18.8_1"]);
+    }
+
+    #[test]
+    fn a_kernel_held_back_does_not_take_the_place_of_the_last_one_that_can_boot() {
+        let root = Root::with_menu()
+            .nvidia()
+            .kernel("6.18.7_1", &NVIDIA_MODULES)
+            .kernel("6.18.8_1", &NVIDIA_MODULES)
+            .kernel("6.18.9_1", &NVIDIA_MODULES)
+            .kernel("6.18.10_1", &[]);
+        assert!(matches!(root.settle(), Settled::Held { .. }));
+        let root = root.kernel("6.18.11_1", &NVIDIA_MODULES);
+        assert!(matches!(root.settle(), Settled::Moved { .. }));
+        let root = running(root, "6.18.11_1");
+        assert_eq!(old(&root), ["6.18.7_1", "6.18.8_1", "6.18.10_1"]);
+
+        for version in ["6.18.7_1", "6.18.8_1", "6.18.9_1"] {
+            fs::remove_file(root.path(&format!("boot/initramfs-{version}.img"))).unwrap();
+        }
+        assert_eq!(old(&root), ["6.18.7_1", "6.18.8_1", "6.18.9_1"]);
+    }
+
+    #[test]
+    fn no_kernel_is_old_while_what_the_machine_starts_with_is_not_known() {
+        let full = || {
+            let root = Root::with_menu()
+                .kernel("6.18.7_1", &[])
+                .kernel("6.18.8_1", &[])
+                .kernel("6.18.9_1", &[]);
+            running(root, "6.18.9_1")
+        };
+        assert_eq!(old(&full()), ["6.18.7_1"]);
+
+        let no_menu = full();
+        fs::remove_file(no_menu.path(MENU)).unwrap();
+        assert!(old(&no_menu).is_empty());
+
+        let not_ready = full();
+        fs::remove_file(not_ready.path("boot/initramfs-6.18.9_1.img")).unwrap();
+        assert!(old(&not_ready).is_empty());
+
+        assert!(old(&running(full(), "6.18.9-custom")).is_empty());
+
+        let unreadable = full();
+        fs::write(unreadable.path(MENU), "menuentry {}\n").unwrap();
+        assert!(old_kernels(unreadable.0.path()).is_err());
+        let unknown = full();
+        fs::remove_file(unknown.path("proc/sys/kernel/osrelease")).unwrap();
+        assert!(old_kernels(unknown.0.path()).is_err());
+    }
+
+    proptest! {
+        #[test]
+        fn the_running_kernel_the_menus_the_newest_before_that_can_boot_and_every_newer_one_are_never_old(
+            there in prop::collection::btree_set((6..8_u8, 0..4_u8, prop::option::of(0..12_u8), 1..3_u8), 1..9),
+            odd in prop::collection::vec("[0-9a-z.-]{1,9}", 0..3),
+            running in any::<prop::sample::Index>(),
+            menus in any::<prop::sample::Index>(),
+            can_boot in prop::collection::vec(any::<bool>(), 9),
+        ) {
+            let name = |(major, minor, patch, revision): &(u8, u8, Option<u8>, u8)| match patch {
+                Some(patch) => format!("{major}.{minor}.{patch}_{revision}"),
+                None => format!("{major}.{minor}_{revision}"),
+            };
+            let in_order: Vec<String> = there.iter().map(name).collect();
+            let running = running.index(in_order.len());
+            let menus = in_order[menus.index(in_order.len())].clone();
+            let mut all: Vec<String> = in_order.iter().rev().chain(&odd).cloned().collect();
+            all.rotate_left(1);
+
+            let boots = |version: &str| Ok(can_boot[in_order.iter().position(|there| there == version).unwrap()]);
+            let old = old_among(&all, &in_order[running], &menus, &boots).unwrap();
+            let old: BTreeSet<String> = old.into_iter().collect();
+            let falls_back_to = (0..running).rev().find(|index| can_boot[*index]).or(running.checked_sub(1));
+            let expected: BTreeSet<String> = (0..running)
+                .filter(|index| Some(*index) != falls_back_to && in_order[*index] != menus)
+                .map(|index| in_order[index].clone())
+                .collect();
+            prop_assert_eq!(old, expected);
+        }
     }
 }

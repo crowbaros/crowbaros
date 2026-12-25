@@ -141,7 +141,7 @@ fn a_collaborator_waits_for_its_bridge_to_start_and_fails_if_the_bridge_does() {
         let task = task_ended(&mut watcher, &receipt);
         if order == "failed" {
             assert_eq!(task["state"], "failed", "{task}");
-            assert!(task["error"].as_str().unwrap().contains("task message tools"), "{task}");
+            assert!(task["error"].as_str().unwrap().contains("Lever’s task tools"), "{task}");
             assert!(!dir.0.join("reviews").exists());
         } else {
             assert_eq!(task["state"], "done", "{order} {task}");
@@ -153,14 +153,14 @@ fn a_collaborator_waits_for_its_bridge_to_start_and_fails_if_the_bridge_does() {
 fn an_unexpected_tool_withholds_the_brief_from_a_collaborator() {
     let dir = TempDir::new();
     let (lever, mut peer, parent) = delegate_parent(&dir.0);
-    std::fs::write(dir.0.join("extra-discussion-tool"), "").unwrap();
+    std::fs::write(dir.0.join("extra-task-tool"), "").unwrap();
     let mut watcher = handshake(&lever.person);
     resume(&mut watcher, &parent);
     let turn = send_calls(&dir.0, &mut peer, &parent, json!([collaborative("refuse", &json!({}))]));
     let receipt = tool_results(&mut peer, &parent, turn)["replies"][0]["tasks"][0].clone();
     let task = task_ended(&mut watcher, &receipt);
     assert_eq!(task["state"], "failed", "{task}");
-    assert!(task["error"].as_str().unwrap().contains("task message tools"), "{task}");
+    assert!(task["error"].as_str().unwrap().contains("Lever’s task tools"), "{task}");
     assert!(!dir.0.join("reviews").exists());
 }
 

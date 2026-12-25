@@ -250,7 +250,7 @@ impl Service {
         for (peer_id, check, result) in self.checked_projects() {
             let resolved = result.matches();
             use super::instances::ProjectCheck;
-            use super::mcp_tools::{stale_caller, task_reply};
+            use super::mcp_tools::stale_caller;
             let outcome = match check {
                 ProjectCheck::SendDelegate {
                     client,
@@ -341,11 +341,13 @@ impl Service {
                 ProjectCheck::Assign(check) => {
                     let Some(peer) = peer_id else { continue };
                     if let Some(caller) = &check.caller {
-                        task_reply(if caller.valid(self, &check.request.thread) {
-                            self.launch_group(peer, check, DelegateRequester::Agent, &result, log)
+                        let agent = self.agent_of(&check.request.thread);
+                        let outcome = if caller.valid(self, &check.request.thread) {
+                            self.launch_group(peer, check, agent, &result, log)
                         } else {
                             stale_caller()
-                        })
+                        };
+                        self.receipt_reply(outcome)
                     } else {
                         self.launch_group(peer, check, DelegateRequester::Person, &result, log)
                     }
@@ -414,12 +416,13 @@ impl Service {
                             &result,
                         )
                     };
-                    if let Some(caller) = caller {
-                        Self::targets_reply(if thread.as_deref().is_some_and(|id| caller.valid(self, id)) {
+                    if let Some((caller, thread)) = caller.zip(thread.as_deref()) {
+                        let outcome = if caller.valid(self, thread) {
                             check()
                         } else {
                             stale_caller()
-                        })
+                        };
+                        self.targets_reply(thread, outcome)
                     } else {
                         check()
                     }
@@ -561,6 +564,7 @@ impl Service {
         self.finish_thread_waits(&mut effects.replies);
         self.finish_discussions(&mut effects);
         effects.broadcasts.extend(self.take_deferred_broadcasts());
+        self.tell_threads_above(&mut effects.broadcasts, log);
         effects.broadcasts.extend(self.activity_changed());
         effects.replies.extend(self.drain_peer_replies());
         self.close_idle_windows(log);

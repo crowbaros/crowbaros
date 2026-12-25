@@ -30,14 +30,14 @@ fn model(instance: &str) -> &'static str {
         .map_or(MODEL, |(_, _, model)| model)
 }
 
-fn evidence(working: &mut Working) -> Value {
+pub(super) fn evidence(working: &mut Working) -> Value {
     let query = json!({"op":"task-evidence","thread":working.child});
     let reply = person(&mut working.pair, &query);
     assert_eq!(reply["reply"], "task-evidence", "{reply}");
     reply["evidence"].clone()
 }
 
-fn recheck(working: &mut Working) -> Value {
+pub(super) fn recheck(working: &mut Working) -> Value {
     let task = working.text(
         "SELECT id FROM tasks WHERE child_thread=?1 ORDER BY child_turn DESC LIMIT 1",
         &working.child,
@@ -154,7 +154,10 @@ fn a_child_that_changed_its_folder_or_left_its_parent_has_nothing_to_compare() {
     let refused = recheck(&mut working);
     assert_eq!(refused["code"], "refused", "{refused}");
     assert!(
-        refused["message"].as_str().unwrap().contains("changed files itself"),
+        refused["message"]
+            .as_str()
+            .unwrap()
+            .contains("This thread, or one it gave work to, changed files"),
         "{refused}"
     );
 

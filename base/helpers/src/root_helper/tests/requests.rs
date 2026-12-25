@@ -9,17 +9,11 @@ fn the_request_a_caller_makes_for_each_action_is_the_act_the_root_helper_carries
     for (request, resolved) in [
         (
             RootAct::software_install(&packages, Some(false)),
-            ResolvedAct::Software(SoftwareAct::Install {
-                packages: packages.to_vec(),
-                sync: false,
-            }),
+            ResolvedAct::Software(SoftwareAct::install(packages.to_vec(), false)),
         ),
         (
             RootAct::software_install(&packages, None),
-            ResolvedAct::Software(SoftwareAct::Install {
-                packages: packages.to_vec(),
-                sync: true,
-            }),
+            ResolvedAct::Software(SoftwareAct::install(packages.to_vec(), true)),
         ),
         (
             RootAct::software_remove(&packages),

@@ -17,6 +17,14 @@ pub(super) const CHILDREN: [(&str, &str, &str); 5] = [
     ("acp", "acp", "sample"),
 ];
 
+impl Working {
+    pub(super) fn restart_with_every_harness(self, parent: HarnessKind) -> Self {
+        self.restart_as(|store, harness, fulcrum, dir, log| {
+            serve_fleet(parent, store, harness, fulcrum.sock.clone(), &dir.0, log)
+        })
+    }
+}
+
 pub(super) fn fleet(parent: HarnessKind, mode: &str) -> Pair {
     let mut pair = Pair::build(mode, None, |store, harness, fulcrum, dir, log| {
         serve_fleet(parent, store, harness, fulcrum.sock.clone(), &dir.0, log)
@@ -63,7 +71,7 @@ pub(super) fn serve_fleet(
         Some(fulcrum),
         dir.join("tool.sock"),
         DEFAULT_IDLE_TIMEOUT,
-        DEFAULT_STOP_TIMEOUT,
+        LIMIT,
         DEFAULT_WAKE_QUIET,
         DEFAULT_DISCOVERY_DEBOUNCE,
     );

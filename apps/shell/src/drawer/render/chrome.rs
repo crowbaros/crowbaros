@@ -2136,16 +2136,15 @@ impl AgentSurface {
         p: Palette,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let label = state.task_parent().map_or(
-            "Stop",
-            |task| {
-                if task.independent { "Stop thread" } else { "Stop task" }
-            },
-        );
+        let (label, tip) = match state.task_parent() {
+            None => ("Stop", "Stop"),
+            Some(task) if task.independent => ("Stop thread", "Stop this thread and the work it gave to other threads"),
+            Some(_) => ("Stop task", "Stop this task and the work it gave to other threads"),
+        };
         self.stop_button(
             state,
             Some(if narrow { "Stop" } else { label }),
-            label,
+            if state.attached_work() { tip } else { label },
             AgentIntent::StopTurn,
             p,
             cx,

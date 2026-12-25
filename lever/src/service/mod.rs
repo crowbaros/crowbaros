@@ -896,9 +896,8 @@ impl Service {
         for (side, parent) in service.store.attached_sides().unwrap_or_default() {
             service.turns.remember_side(&side, Some(&parent));
         }
-        for child in service.store.attached_delegates().unwrap_or_default() {
-            let assignment = service.store.task_for_child(&child).ok().flatten();
-            service.turns.remember_parent(&child, assignment.as_ref());
+        for delegate in service.store.attached_delegates().unwrap_or_default() {
+            service.turns.remember_delegate(delegate);
         }
         service
     }
@@ -1297,6 +1296,11 @@ impl Service {
             return Vec::new();
         }
         self.record().interrupt_recorded_thread(thread_id, log)
+    }
+
+    fn tell_threads_above(&mut self, broadcasts: &mut Vec<wire::Broadcast>, log: &mut Log) {
+        let above = self.record().rows_above(broadcasts, log);
+        broadcasts.extend(above);
     }
 
     fn finish_tasks(&mut self, log: &mut Log) -> Vec<wire::Broadcast> {
@@ -2037,7 +2041,8 @@ impl Service {
     /// and each thread the Agent can no longer read.
     fn activity_changed(&mut self) -> Vec<wire::Broadcast> {
         let mut broadcasts = self.end_lost_reads();
-        broadcasts.extend(self.turns.activity_changed());
+        let on_hold = self.recorded().held_until_a_decision();
+        broadcasts.extend(self.turns.activity_changed(on_hold));
         broadcasts
     }
 
@@ -2067,6 +2072,11 @@ impl Service {
 
     fn agent_home(&mut self, peer: u64, request: crowbar_protocol::lever::AgentHomeRequest) -> wire::RequestOutcome {
         self.pending_actions.agent_home(peer, request)
+    }
+
+    #[cfg(feature = "test-support")]
+    fn count_queries_for_test(&self) -> usize {
+        self.store.count_queries_for_test()
     }
 
     fn store_dir(&self) -> Option<PathBuf> {

@@ -7,15 +7,16 @@ the root helper. Fulcrum presents any required ask on the desktop.
 
 To bring the machine up to date, use `crowbar software update-everything`. It
 updates Void packages and vendor apps after a snapshot, behind one ask.
+It then removes old kernels, packages nothing uses and downloaded package files.
 `crowbar software check` lists what waits and installs nothing. When only
 vendor apps have updates and none needs a Void package, there is no ask and no
 snapshot, and the apps are updated at once. Otherwise the update answers once
 the person says yes. It then goes on by itself, so follow it with
 `crowbar software progress --wait 150` while its state is `looking`, `asking`
 or `running`. On `finished`, tell the person what failed, which apps to open
-again and whether to restart, naming each app by its `label`. `interrupted` means that it stopped partway: say
-so, and name the snapshot in `job.update.snapshot`, if there is one, as the
-way back. `cancelled` means that nothing was changed. If no snapshot can be
+again and whether to restart, naming each app by its `label`. `interrupted` means that it stopped partway, or
+only its clean-up did when the `clean_up` step had begun: say so, and name the
+snapshot in `job.update.snapshot`, if there is one, as the way back. `cancelled` means that nothing was changed. If no snapshot can be
 made, nothing is updated: say why and let the person decide. Never pass
 `--without-snapshot` unless they chose that.
 

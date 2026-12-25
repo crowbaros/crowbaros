@@ -381,7 +381,7 @@ impl HarnessFactory for ProductionHarnessFactory {
         }
         if options.limited.as_ref().is_some_and(|limited| {
             !spec.limited_efforts.contains(&limited.effort.as_str())
-                || limited.collaborate && !can_collaborate(config.kind)
+                || limited.has_tools() && !can_collaborate(config.kind)
         }) {
             return Err(HarnessSpawnError::Harness(
                 "This harness cannot verify a read-only session.".into(),

@@ -111,6 +111,19 @@ impl AgentRenderSnapshot {
         child::assignment(self.parent_state.as_deref(), &self.state, turn)
     }
 
+    pub(crate) fn waits_for_delegates(&self) -> bool {
+        child::waits_for_delegates(self.parent_state.as_deref(), &self.state)
+    }
+
+    pub(crate) fn answer_name(&self, turn: &crate::agent::Turn) -> &'static str {
+        child::answer_name(
+            self.parent_state.as_deref(),
+            &self.state,
+            self.task_evidence.as_deref(),
+            turn,
+        )
+    }
+
     pub(crate) fn may_have_evidence(&self) -> bool {
         child::may_have_evidence(self.parent_state.as_deref(), &self.state)
     }
@@ -263,7 +276,7 @@ impl AgentController {
                 .as_ref()
                 .map(|request| request.group.clone()),
             confirm_promotion: self.confirm_promotion(),
-            recheck: recheck.map(|draft| child::RecheckState::for_task(&self.state, &draft.task)),
+            recheck: recheck.map(|draft| self.in_hand.child.recheck(&self.state, &draft.task)),
             unedited_recheck: recheck.is_some_and(|draft| draft.original == self.composer.current_draft),
             checking_evidence: self.in_hand.child.checking,
             draft: self.composer.current_draft.clone(),

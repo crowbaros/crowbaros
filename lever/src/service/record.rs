@@ -10,9 +10,9 @@ use super::journal::{PendingStop, WriteBehindJournal};
 use super::own_act::{ImageRecord, OwnAct};
 use super::turns::{TurnDispatch, TurnTracker, Waiting, WorkingSubagent};
 use super::wire::{
-    Broadcast, PeerReply, ThreadChange, act_event, act_output_event, compaction_event, note_wire, queued_event,
-    request_event, store_failed, subagent_act_event, subagent_text_event, text_event, thought_event, thread_moved,
-    thread_updated, unix_now, video_event,
+    Broadcast, EventFrame, PeerReply, ThreadChange, act_event, act_output_event, compaction_event, note_wire,
+    queued_event, request_event, store_failed, subagent_act_event, subagent_text_event, text_event, thought_event,
+    thread_moved, thread_updated, unix_now, video_event,
 };
 use crate::attachments::{StillPicture, VideoFile, ViewedPicture};
 use crate::harness::{LimitedSession, SessionHistory};
@@ -21,13 +21,14 @@ use crate::project::actions::{ActionProject, CopySetup};
 use crate::project::copies::{CopyPage, CopyPlan, CopyUse};
 use crate::project::{Folder, ForkChoice, PreparedProject, ProjectError, ProjectPaths};
 use crate::store::{
-    ActPatch, ActPlace, ActRecord, ArchiveScope, CheckedFolder, CommitThreadMove, CopyLaunch, DelegateGroup,
-    DelegatePlan, DiscussionPage, DiscussionScope, DiscussionSeat, FinishedTask, GroupStop, LeftAct, NewNotice,
-    NewQueuedTurn, NewRequest, NewTaskMessage, NewThread, NewThreadMove, NewVideo, PendingMoveUpdate, PostResult,
-    PrerequisiteResult, PriorMessage, ProjectStop, QueuedRecord, RequestRecord, RunningTasks, Said, SameSessionTarget,
-    SavedAccess, SideLink, Speaker, Store, SubagentActPatch, SubagentPatch, SubagentRecord, TaskEvidence, TaskResult,
-    TaskResultPage, TaskReturn, ThreadMeta, ThreadMoveRecord, ThreadRecord, ThreadSummary, TitleBy, TurnRecord,
-    UntoldTask, VideoSource, ViewedFiles, WaitRecord, WaitingTask,
+    ActPatch, ActPlace, ActRecord, Admission, ArchiveScope, AssignmentAnswer, BranchLimits, CheckedFolder,
+    CommitThreadMove, CopyLaunch, DelegateGroup, DelegatePlan, DelegateThread, DiscussionPage, DiscussionScope,
+    DiscussionSeat, FinishedTask, GroupStop, LeftAct, NewNotice, NewQueuedTurn, NewRequest, NewTaskMessage, NewThread,
+    NewThreadMove, NewVideo, PendingMoveUpdate, PlacesTaken, PostResult, PrerequisiteResult, PriorMessage, ProjectStop,
+    QueuedRecord, RequestRecord, ResultRead, RunningTasks, Said, SameSessionTarget, SavedAccess, SideLink, Speaker,
+    Store, SubagentActPatch, SubagentPatch, SubagentRecord, TaskEnding, TaskEvidence, TaskResult, TaskResultPage,
+    TaskReturn, TaskStop, ThreadMeta, ThreadMoveRecord, ThreadRecord, ThreadSummary, TitleBy, TurnRecord, UntoldTask,
+    VideoSource, ViewedFiles, WaitRecord, WaitingTask,
 };
 use crowbar_protocol::lever::{ActState, Assignment, ErrorCode, RECORDING_ACT, StartNeed, TOOL_GENERATE_IMAGE};
 use crowbar_protocol::lever::{
@@ -76,6 +77,7 @@ pub(super) struct ReadOnlyLink {
     pub(super) thread: String,
     pub(super) independent: bool,
     pub(super) task: Option<String>,
+    pub(super) can_delegate: bool,
 }
 
 pub(super) struct RecordedGroup {
@@ -588,11 +590,11 @@ impl<'a> Recorded<'a> {
     }
 
     pub(super) fn needs_task_handoff(&self, thread: &str) -> Result<bool, String> {
-        Ok(self.store.task_handoff_pending(thread)? || self.delegate_count(thread, None)? != 0)
+        Ok(self.store.task_handoff_pending(thread)? || self.delegate_count(thread)? != 0)
     }
 
     pub(super) fn tasks_running(&self, thread: &str) -> Result<bool, String> {
-        Ok(self.store.tasks_collecting(thread)? || self.delegate_count(thread, None)? != 0)
+        Ok(self.store.tasks_collecting(thread)? || self.delegate_count(thread)? != 0)
     }
 
     pub(super) fn pending_task_move(&self, thread: &str) -> Result<bool, String> {
@@ -719,6 +721,16 @@ impl<'a> Recorded<'a> {
                 .turns
                 .working_turn(thread_id)
                 .is_some_and(|active| active.stop_asked.is_some())
+    }
+
+    pub(super) fn is_stopping(&self, thread: &str) -> bool {
+        self.turns
+            .working_turn(thread)
+            .map_or_else(|| self.turns.stop_held(thread), |active| active.stop_asked.is_some())
+    }
+
+    pub(super) fn stop_holds_results(&self, thread: &str) -> bool {
+        self.stop_stands(thread) && !self.turns.stop_held_for_assignment(thread)
     }
 
     /// Whether a Stop of a thread caught `turn`: it holds until the
@@ -967,6 +979,10 @@ impl<'a> Recorded<'a> {
         self.store.task_files(child, turn)
     }
 
+    pub(super) fn files_of_whole_task(&self, task: &str, child: &TaskChild) -> Result<crate::store::TaskFiles, String> {
+        self.store.files_of_whole_task(task, &child.thread, child.turn)
+    }
+
     pub(super) fn task_result(&self, parent: &str, page: &TaskResultPage) -> Result<Option<TaskResult>, String> {
         self.store.task_result(parent, page)
     }
@@ -1060,6 +1076,10 @@ impl<'a> Recorded<'a> {
         self.store.tasks_ready_under_a_stop()
     }
 
+    pub(super) fn tasks_ready_under_broken_off_work(&self) -> Result<Vec<WaitingTask>, String> {
+        self.store.tasks_ready_under_broken_off_work()
+    }
+
     pub(super) fn due_task(&self, task: &str) -> Result<Option<WaitingTask>, String> {
         self.store.due_task(task)
     }
@@ -1132,13 +1152,80 @@ impl<'a> Recorded<'a> {
         self.store.limited_session_id(request, choice, folder, continuation_key)
     }
 
-    pub(super) fn delegate_count(&self, thread: &str, except: Option<&str>) -> Result<usize, String> {
+    fn delegates_at_work(&self, thread: &str) -> Result<HashSet<String>, String> {
         let mut active = self.store.active_delegates(thread)?;
         active.extend(self.turns.working_children(thread));
-        if let Some(child) = except {
-            active.remove(child);
+        Ok(active)
+    }
+
+    pub(super) fn delegate_count(&self, thread: &str) -> Result<usize, String> {
+        Ok(self.delegates_at_work(thread)?.len())
+    }
+
+    pub(super) fn places_taken(&self, thread: &str, except: Option<&str>) -> Result<Option<PlacesTaken>, String> {
+        let lineage = self.store.lineage(thread)?;
+        let mut branch = self.store.active_in_branch(&lineage.origin)?;
+        branch.extend(self.turns.working_below(&lineage.origin));
+        if except.is_some_and(|child| branch.contains(child)) {
+            return Ok(None);
         }
-        Ok(active.len())
+        Ok(Some(PlacesTaken {
+            parent: self.delegate_count(thread)?,
+            branch: branch.len(),
+            level: lineage.level,
+        }))
+    }
+
+    pub(super) fn is_assigned_turn(&self, thread: &str, turn: u64) -> Result<bool, String> {
+        self.store.is_assigned_turn(thread, turn)
+    }
+
+    pub(super) fn threads_above(&self, thread: &str) -> Result<Vec<String>, String> {
+        self.store.threads_above(thread)
+    }
+
+    pub(super) fn level(&self, thread: &str) -> Result<u8, String> {
+        Ok(self.store.lineage(thread)?.level)
+    }
+
+    pub(super) fn has_given_work(&self, thread: &str) -> Result<bool, String> {
+        self.store.has_given_work(thread)
+    }
+
+    pub(super) fn results_to_read(&self, thread: &str) -> Result<Vec<String>, String> {
+        self.store.results_to_read(thread)
+    }
+
+    pub(super) fn reading_ends_tasks(&self, thread: &str) -> Result<bool, String> {
+        self.store.reading_ends_tasks(thread)
+    }
+
+    pub(super) fn held_until_a_decision(&self) -> HashSet<String> {
+        let mut held = self.store.parents_of_starts_that_need_the_person().unwrap_or_default();
+        if self.turns.any_open_task() {
+            held.extend(self.store.answers_on_hold().unwrap_or_default());
+        }
+        held
+    }
+
+    pub(super) fn answer_from(&self, group: &str) -> Result<Option<AssignmentAnswer>, String> {
+        self.store.answer_from(group)
+    }
+
+    pub(super) fn went_on_after(&self, assigned: &TaskChild) -> Result<bool, String> {
+        self.store.went_on_after(assigned)
+    }
+
+    pub(super) fn waits_for_delegates(&self, thread: &str) -> bool {
+        self.turns.has_open_task(thread)
+            && !self.turns.works(thread)
+            && !self.journal.task_pending(thread)
+            && self.store.child_waits(thread) == Ok(true)
+    }
+
+    pub(super) fn work_below(&self, task: &str) -> Result<Vec<TaskChild>, String> {
+        let below = self.store.work_below(&[task.to_owned()])?;
+        Ok(below.into_iter().filter_map(|task| task.child).collect())
     }
 
     pub(super) fn task_for_child(&self, thread: &str) -> Result<Option<(String, TaskSummary)>, String> {
@@ -1146,7 +1233,12 @@ impl<'a> Recorded<'a> {
     }
 
     pub(super) fn read_only_thread(&self, thread: &str) -> Result<Option<(ReadOnlyLink, String)>, String> {
-        if let Some((parent, instance)) = self.store.delegate_thread(thread)? {
+        if let Some(DelegateThread {
+            parent,
+            instance,
+            can_delegate,
+        }) = self.store.delegate_thread(thread)?
+        {
             if !parent.access.limited() {
                 return Ok(None);
             }
@@ -1155,6 +1247,7 @@ impl<'a> Recorded<'a> {
                     thread: parent.thread,
                     independent: parent.independent,
                     task: Some(parent.task),
+                    can_delegate,
                 },
                 instance,
             )));
@@ -1165,6 +1258,7 @@ impl<'a> Recorded<'a> {
                     thread: side.parent,
                     independent: side.independent,
                     task: None,
+                    can_delegate: false,
                 },
                 side.instance,
             )
@@ -1186,6 +1280,10 @@ impl<'a> Recorded<'a> {
 
     pub(super) fn delegate_link(&self, thread: &str) -> Result<Option<SideLink>, String> {
         self.store.delegate_link(thread)
+    }
+
+    pub(super) fn delegate_links_of(&self, children: &[&str]) -> Result<Vec<SideLink>, String> {
+        self.store.delegate_links_of(children)
     }
 
     pub(super) fn ordinary_session_id(
@@ -1295,7 +1393,7 @@ impl<'a> Recorded<'a> {
     }
 
     fn parent_activity(&self, thread: &str) -> Option<ParentActivity> {
-        if self.stop_stands(thread) || self.stop_pending(Some(thread)) {
+        if self.stop_holds_results(thread) || self.stop_pending(Some(thread)) {
             return None;
         }
         Some(ParentActivity::while_collecting(
@@ -1614,6 +1712,7 @@ impl<'a> Recorded<'a> {
             None => self.store.list_threads()?,
         };
         let collecting = self.store.groups_collecting(None)?;
+        let on_hold = self.held_until_a_decision();
         for thread in &mut threads {
             if let Some(parent) = &mut thread.parent
                 && collecting.contains(&parent.group)
@@ -1622,9 +1721,9 @@ impl<'a> Recorded<'a> {
             }
             let has_working_turn = self.turns.has_working_turn(&thread.id);
             let works_beside_a_turn = self.turns.has_work_beside_a_turn(&thread.id);
-            let has_waiting_request = self.waiting_on_person(&thread.id);
+            let waits = self.waiting_on_person(&thread.id) || on_hold.contains(&thread.id);
             self.journal
-                .overlay_thread_summary(thread, has_working_turn, works_beside_a_turn, has_waiting_request);
+                .overlay_thread_summary(thread, has_working_turn, works_beside_a_turn, waits);
         }
         Ok(threads)
     }
@@ -1926,11 +2025,10 @@ impl<'a> Recorder<'a> {
         request: &DelegateGroup,
         folder: &CheckedFolder,
         plans: &[DelegatePlan],
-        by_person: bool,
-        now: i64,
+        admission: Admission,
         log: &mut Log,
     ) -> Result<RecordedGroup, String> {
-        let (mut receipt, tasks) = self.store.begin_group(request, folder, plans, by_person, now)?;
+        let (mut receipt, tasks) = self.store.begin_group(request, folder, plans, admission)?;
         let turns = tasks
             .iter()
             .filter_map(|task| Some(task.child.as_ref()?.turn))
@@ -1949,6 +2047,38 @@ impl<'a> Recorder<'a> {
             turns,
             broadcasts,
         })
+    }
+
+    pub(super) fn rows_above(&mut self, broadcasts: &[Broadcast], log: &mut Log) -> Vec<Broadcast> {
+        for broadcast in broadcasts {
+            if let EventFrame::Event(event) = &broadcast.message
+                && let WireEvent::Task { thread, task } = event.as_ref()
+            {
+                self.turns.row_told(thread, task);
+            }
+        }
+        if let Some(shares) = self.turns.changed_shares() {
+            match self.store.set_waiting_shares(&shares) {
+                Ok(()) => self.turns.shares_told(shares),
+                Err(err) => store_failed(log, &err),
+            }
+        }
+        let mut events = Vec::new();
+        while let Some(child) = self.turns.next_row_to_check() {
+            let row = self.store.active_task_for_child(&child).and_then(|row| {
+                let changed = row.filter(|(_, task)| !self.turns.told_row(task));
+                self.store.with_changes(changed)
+            });
+            match row {
+                Ok(Some((parent, task))) => {
+                    self.turns.row_told(&parent, &task);
+                    events.push(task_event(parent, task));
+                }
+                Ok(None) => {}
+                Err(err) => store_failed(log, &err),
+            }
+        }
+        events
     }
 
     fn tasks_begun(&mut self, parent: &str, tasks: Vec<TaskSummary>, log: &mut Log) -> Vec<(String, TaskSummary)> {
@@ -2015,6 +2145,11 @@ impl<'a> Recorder<'a> {
     }
 
     fn task_ended(&mut self, finished: FinishedTask) -> Broadcast {
+        if let Some(child) = &finished.assignment.1.child {
+            for group in &finished.held {
+                self.journal.group_changed(&child.thread, group);
+            }
+        }
         let mut assignment = finished.assignment;
         self.turns.look_for_notices(&assignment.0);
         if let Some(ready) = finished.ready {
@@ -2030,15 +2165,18 @@ impl<'a> Recorder<'a> {
     }
 
     fn files_noted(&mut self, thread: &str, turn: u64, changed: bool, log: &mut Log) -> Vec<(String, TaskSummary)> {
-        let tasks = self.store.note_overlaps(thread, turn).and_then(|children| {
-            let mut children: BTreeSet<_> = children.into_iter().collect();
+        let tasks = self.store.note_overlaps(thread, turn).and_then(|shares| {
+            let shares: BTreeSet<_> = shares.into_iter().collect();
+            let mut children = shares.clone();
             if changed {
                 children.extend(self.store.tasks_beside(thread, turn)?);
             }
-            children
-                .into_iter()
-                .filter_map(|(child, turn)| self.store.child_assignment(&child, Some(turn)).transpose())
-                .collect::<Result<Vec<_>, _>>()
+            let mut tasks = Vec::new();
+            for child in children {
+                let task = self.store.child_assignment(&child.0, Some(child.1))?;
+                tasks.extend(task.filter(|(_, task)| shares.contains(&child) || !self.turns.told_files(task)));
+            }
+            Ok(tasks)
         });
         tasks.unwrap_or_else(|err| {
             store_failed(log, &err);
@@ -2079,9 +2217,10 @@ impl<'a> Recorder<'a> {
         request: &crowbar_protocol::lever::RecoverTasks,
         folder: &CheckedFolder,
         plan: &crate::store::RecoveryPlan,
+        limits: BranchLimits,
         now: i64,
     ) -> Result<Vec<u64>, String> {
-        let tasks = self.store.recover_assignments(request, folder, plan, now)?;
+        let tasks = self.store.recover_assignments(request, folder, plan, limits, now)?;
         let mut turns = Vec::new();
         for task in tasks {
             if let Some(child) = task.child.clone()
@@ -2197,8 +2336,8 @@ impl<'a> Recorder<'a> {
             .collect())
     }
 
-    pub(super) fn cancel_task(&mut self, child: &TaskChild) -> Result<(), String> {
-        self.store.cancel_task(child)
+    pub(super) fn cancel_task(&mut self, stop: &TaskStop) -> Result<(), String> {
+        self.store.cancel_task(&stop.child)
     }
 
     pub(super) fn post_message(
@@ -2282,6 +2421,8 @@ impl<'a> Recorder<'a> {
     }
 
     pub(super) fn result_turn_begun(&mut self, target: &TaskReturn, message: &str, now: i64) -> Result<u64, String> {
+        self.turns
+            .remember_parent(&target.parent, self.store.task_for_child(&target.parent)?.as_ref());
         let turn = self.store.begin_result_turn(target, message, now)?;
         self.journal.group_changed(&target.parent, &target.group);
         Ok(turn)
@@ -2291,11 +2432,23 @@ impl<'a> Recorder<'a> {
         self.store.heard_of(parent, turn, work)
     }
 
-    pub(super) fn result_read(&mut self, parent: &str, task: &str, turn: u64, arrives: bool) -> Result<(), String> {
-        if let Some(group) = self.store.result_read(parent, task, turn, arrives)? {
-            self.journal.group_changed(parent, &group);
+    pub(super) fn result_read(
+        &mut self,
+        parent: &str,
+        task: &str,
+        turn: u64,
+        arrives: bool,
+    ) -> Result<Vec<Broadcast>, String> {
+        let read = self.store.result_read(parent, task, turn, arrives, unix_now())?;
+        let Some(ResultRead { group, report, ended }) = read else {
+            return Ok(Vec::new());
+        };
+        let ended = self.tasks_ended(ended);
+        if let Some(report) = report {
+            self.journal.keep_return(report, false);
         }
-        Ok(())
+        self.journal.group_changed(parent, &group);
+        Ok(ended)
     }
 
     pub(super) fn notice_taken(&mut self, notice: &NewNotice<'_>, log: &mut Log) -> Vec<Broadcast> {
@@ -2318,17 +2471,27 @@ impl<'a> Recorder<'a> {
 
     pub(super) fn finish_tasks(&mut self, buffered: impl Fn(&str) -> bool, log: &mut Log) -> Vec<Broadcast> {
         let mut events = Vec::new();
-        for (thread, turn) in self.journal.take_task_endings() {
+        let endings = self.journal.take_task_endings();
+        let mut ended = self.store.tasks_to_finish().unwrap_or_else(|err| {
+            store_failed(log, &err);
+            Vec::new()
+        });
+        ended.retain(|task| !endings.contains(task));
+        let endings = endings.into_iter().map(|ending| (ending, true));
+        for ((thread, turn), kept) in endings.chain(ended.into_iter().map(|task| (task, false))) {
             if self.turns.has_live_session_work(&thread)
                 || self.journal.task_waits_for_writes(&thread)
                 || buffered(&thread)
             {
-                self.journal.keep_task_ending(thread, turn, false);
+                if kept {
+                    self.journal.keep_task_ending(thread, turn, false);
+                }
                 continue;
             }
             match self.store.finish_task(&thread, turn, unix_now()) {
-                Ok(Some(finished)) => events.push(self.task_ended(finished)),
-                Ok(None) => {}
+                Ok(TaskEnding::Finished(finished)) => events.push(self.task_ended(*finished)),
+                Ok(TaskEnding::Awaits) => self.turns.check_row_of(&thread),
+                Ok(TaskEnding::NotAssigned) => {}
                 Err(err) => {
                     store_failed(log, &err);
                     self.journal.keep_task_ending(thread, turn, true);
@@ -2403,6 +2566,9 @@ impl<'a> Recorder<'a> {
             }
             _ => None,
         };
+        if self.turns.has_open_task(thread_id) {
+            self.turns.check_row_of(thread_id);
+        }
         match reopened {
             Some(turn) => Ok(turn),
             None => self.store.begin_harness_turn(thread_id, now).map_err(|err| {
@@ -2936,6 +3102,9 @@ impl<'a> Recorder<'a> {
             }
         };
         if !self.turns.note_child_task_activity(child_thread, &task) {
+            if !self.turns.told_row(&task) {
+                self.turns.check_row_of(child_thread);
+            }
             return None;
         }
         self.store
@@ -3202,6 +3371,7 @@ impl<'a> Recorder<'a> {
             self.journal.push_turn_ending(thread_id, turn, state, error);
         }
         match self.store.is_assigned_turn(thread_id, turn) {
+            Ok(false) if self.turns.has_open_task(thread_id) => self.turns.check_row_of(thread_id),
             Ok(false) => {}
             Ok(true) => self.journal.keep_task_ending(thread_id.into(), turn, false),
             Err(err) => {
@@ -3612,6 +3782,7 @@ impl<'a> Recorder<'a> {
                     thread_id: request.thread_id.to_string(),
                     message: request_event(request.thread_id, request.turn_number, &record),
                 };
+                self.turns.check_row_of(request.thread_id);
                 self.turns.hold_request(
                     record.id.clone(),
                     Waiting {
@@ -3664,12 +3835,11 @@ impl<'a> Recorder<'a> {
             }
         };
         self.mark_readable(&thread_id, turn, &mut record);
-        let mut events = vec![Broadcast {
-            thread_id: thread_id.clone(),
+        self.turns.check_row_of(&thread_id);
+        vec![Broadcast {
             message: request_event(&thread_id, turn, &record),
-        }];
-        events.extend(self.child_task_activity(&thread_id, log));
-        events
+            thread_id,
+        }]
     }
 
     pub(super) fn image_act(&mut self, record: ImageRecord) -> Vec<Broadcast> {

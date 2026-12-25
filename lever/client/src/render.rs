@@ -220,6 +220,9 @@ pub(crate) fn task_line(task: &TaskSummary, group_status: Option<RecoveryState>)
     }
     if task.waiting {
         line.push_str(" · Waiting for you");
+    } else if let Some(delegates) = task.delegates_status() {
+        line.push_str(" · ");
+        line.push_str(&delegates);
     }
     let retry_reason = task.retry_reason();
     let retry_status = task
@@ -1481,6 +1484,58 @@ mod tests {
     }
 
     #[test]
+    fn a_task_line_follows_a_child_that_waits_for_its_delegates_to_its_last_answer() {
+        use super::{Answer, TaskSummary, ThreadActivity, task_line};
+        use serde_json::json;
+        let row = |turn: u64, state: &str, delegates: serde_json::Value, waiting: bool| -> TaskSummary {
+            serde_json::from_value(json!({
+                "id":"split","group":"group","turn":1,"position":0,"state":state,"access":"parent","mode":"full-access",
+                "instance":"work","model":"example","started":1,"ended":(state != "working").then_some(5),
+                "child":{"thread":"child","turn":turn},"delegates":delegates,"waiting":waiting
+            }))
+            .unwrap()
+        };
+        let line = |state: &str, turn: u64, says: &str| {
+            format!("split  work · example · {state} · child turn {turn} · Full access{says}")
+        };
+        let works = |working: u32| json!({"working":working});
+        let awaits = |working: u32| json!({"working":working,"awaited":true});
+        let mut activity = ThreadActivity::default();
+        let mut answer = Answer::new();
+        for (step, says) in [
+            (row(1, "working", json!(null), false), line("working", 1, "")),
+            (
+                row(1, "working", works(2), false),
+                line("working", 1, " · 2 delegates working"),
+            ),
+            (
+                row(1, "working", awaits(2), false),
+                line("working", 1, " · Waiting for 2 delegates"),
+            ),
+            (
+                row(1, "working", awaits(1), true),
+                line("working", 1, " · Waiting for you"),
+            ),
+            (
+                row(1, "working", awaits(0), false),
+                line("working", 1, " · Waiting for its delegates"),
+            ),
+            (
+                row(1, "working", json!({"working":0,"starting":1,"awaited":true}), false),
+                line("working", 1, " · Waiting for 1 task to start"),
+            ),
+            (row(2, "working", json!(null), false), line("working", 2, "")),
+            (row(2, "done", json!(null), false), line("done", 2, "")),
+        ] {
+            assert_eq!(task_line(&step, None), says);
+            assert!(activity.should_print_task(&step), "{says}");
+            activity.show_task(&mut answer, "parent", &step).unwrap();
+            assert!(!activity.should_print_task(&step), "{says}");
+        }
+        assert!(!activity.should_print_task(&row(1, "working", works(2), false)));
+    }
+
+    #[test]
     fn a_task_says_what_it_waits_for_or_why_it_never_started() {
         use super::{Answer, RecoveryState, TaskSummary, ThreadActivity, task_line};
         use serde_json::{Value, json};
@@ -1556,6 +1611,7 @@ mod tests {
             recovery: None,
             retry: None,
             waiting: false,
+            delegates: None,
             group_stopped: false,
             return_pending: false,
             report: Default::default(),

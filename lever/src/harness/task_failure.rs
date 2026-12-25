@@ -22,8 +22,8 @@ pub(crate) const SUPPORT: &str =
     "This version of the harness cannot confirm read-only support. Choose another harness or another program.";
 pub(crate) const RECORD: &str = "Antigravity’s own session record did not confirm read-only access, so no message was sent. An update to the CLI can cause this. Other Antigravity work is not affected.";
 pub(crate) const CUSTOMIZED: &str = "Lever cannot confirm a read-only Antigravity session in this folder. It may have its own agent settings, such as an .agents folder, or be reached through a link.";
-pub(crate) const DISCUSSION: &str =
-    "The harness could not verify the task message tools. Check the instance’s tool servers.";
+pub(crate) const TASK_TOOLS: &str =
+    "The harness could not verify Lever’s task tools. Check the instance’s tool servers.";
 pub(crate) const FOLDER_CHECK: &str =
     "Lever could not check the folder in time, so no message was sent. Try again shortly.";
 pub(crate) const UNCHECKED: &str = "Lever could not check this task before its brief was sent. Nothing was sent.";
@@ -105,7 +105,7 @@ fn known(error: Option<&str>, never_sent: bool) -> Option<&'static str> {
         Some(SUPPORT) => SUPPORT,
         Some(RECORD) => RECORD,
         Some(CUSTOMIZED) => CUSTOMIZED,
-        Some(DISCUSSION) => DISCUSSION,
+        Some(TASK_TOOLS) => TASK_TOOLS,
         Some(FOLDER_CHECK) => FOLDER_CHECK,
         Some(UNCHECKED) => UNCHECKED,
         Some(UNAVAILABLE) => UNAVAILABLE,
@@ -245,7 +245,7 @@ mod tests {
             SUPPORT,
             RECORD,
             CUSTOMIZED,
-            DISCUSSION,
+            TASK_TOOLS,
             CHANGED,
             HELPER,
             BACKGROUND,

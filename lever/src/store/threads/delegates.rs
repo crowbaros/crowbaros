@@ -1,8 +1,8 @@
 use super::returns::{Arrival, CHOICE_CAN_STAND, HOLD_RETURNS, STILL_REPORTS, TO_REPORT};
 use super::{
-    CheckedFolder, DELEGATE_THREADS, DelegateGroup, DelegatePlan, GroupStop, NewThread, Store, TASK_COLUMNS,
-    TaskConditions, TaskEvidence, TaskProgress, TaskResult, TaskResultPage, TaskReturn, TurnOrigin, first_line_preview,
-    limited_to, task_summary,
+    AT_WORK, Admission, CheckedFolder, DELEGATE_THREADS, DelegateGroup, DelegatePlan, GroupStop, NewThread, Store,
+    TASK_COLUMNS, TaskConditions, TaskEvidence, TaskProgress, TaskResult, TaskResultPage, TaskReturn, TurnOrigin,
+    first_line_preview, limited_to, task_summary,
 };
 use crate::harness::{LIMITED_ACCESS, LimitedSession, task_failure};
 use crate::observation::Observation;
@@ -136,6 +136,7 @@ fn read_result(row: &rusqlite::Row<'_>, offset: u32) -> rusqlite::Result<TaskRes
     Ok(TaskResult {
         task,
         untrusted_evidence: true,
+        note: None,
         files: None,
         conditions: (done_when.is_some() || stop_when.is_some()).then_some(TaskConditions { done_when, stop_when }),
         prompt_sent: row.get("prompt_sent")?,
@@ -179,27 +180,54 @@ impl Store {
             .map_err(failed)?
             .collect::<Result<Vec<_>, _>>()
             .map_err(failed)?;
-        Ok((!members.is_empty()).then(|| GroupStop {
+        if members.is_empty() {
+            return Ok(None);
+        }
+        let mut children: Vec<_> = members.into_iter().flatten().collect();
+        let mut attached = Vec::new();
+        if by_person {
+            let working = self.threads_working_on(group, &children)?;
+            let mut threads = self.threads_attached_below(&working)?;
+            threads.extend(working.into_iter().skip(children.len()));
+            attached.extend(threads);
+        } else {
+            let below = self.work_below(&self.attached_tasks(group)?)?;
+            children.extend(below.into_iter().filter_map(|task| task.child));
+        }
+        Ok(Some(GroupStop {
             parent: parent.into(),
             group: group.into(),
-            children: members.into_iter().flatten().collect(),
+            children,
+            attached,
             by_person,
         }))
     }
 
+    pub(super) fn attached_tasks(&self, group: &str) -> Result<Vec<String>, String> {
+        self.conn
+            .prepare_cached(
+                "SELECT id FROM tasks t WHERE group_id=?1
+                   AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=t.child_thread) ORDER BY position",
+            )
+            .and_then(|mut q| q.query_map([group], |row| row.get(0))?.collect())
+            .map_err(|e| format!("could not read the group's assignments: {e}"))
+    }
+
     pub(crate) fn stop_group(&self, stop: &GroupStop, now: i64) -> Result<Vec<TaskSummary>, String> {
         self.all_or_none("stop the task group", || {
-            let changed = self
+            let giver: Option<Option<String>> = self
                 .conn
-                .execute(
+                .query_row(
                     "UPDATE task_groups SET delivery='suppressed',stopped=1
-                 WHERE parent_thread=?1 AND id=?2 AND delivery<>'delivered' AND NOT stopped",
+                 WHERE parent_thread=?1 AND id=?2 AND delivery<>'delivered' AND NOT stopped RETURNING within_task",
                     params![stop.parent, stop.group],
+                    |row| row.get(0),
                 )
+                .optional()
                 .map_err(|e| format!("could not suppress the group return: {e}"))?;
-            if changed == 0 {
+            let Some(giver) = giver else {
                 return Ok(Vec::new());
-            }
+            };
             if !stop.by_person {
                 self.stopped_by_parent(&stop.group)?;
             }
@@ -214,6 +242,11 @@ impl Store {
                     params![stop.group, stop.by_person, now],
                 )
                 .map_err(|e| format!("could not stop the group's assignments: {e}"))?;
+            self.stop_work_below(&self.attached_tasks(&stop.group)?, stop.by_person)?;
+            if stop.by_person {
+                self.stop_attached_work(&self.threads_working_on(&stop.group, &stop.children)?)?;
+            }
+            self.stop_unanswered(giver.as_slice())?;
             self.group_tasks(&stop.parent, &stop.group)
         })
     }
@@ -391,14 +424,10 @@ impl Store {
     pub(crate) fn active_delegates(&self, thread: &str) -> Result<HashSet<String>, String> {
         let failed = |e| format!("could not check the parent's tasks: {e}");
         self.conn
-            .prepare(
+            .prepare(&format!(
                 "SELECT DISTINCT COALESCE(t.child_thread,t.id) FROM task_groups g JOIN tasks t ON t.group_id=g.id
-             WHERE g.parent_thread=?1 AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=t.child_thread)
-                AND (t.ended_at IS NULL
-                 OR EXISTS (SELECT 1 FROM turns c WHERE c.thread_id=t.child_thread AND c.state='working')
-                 OR EXISTS (SELECT 1 FROM queued q WHERE q.thread_id=t.child_thread
-                     AND q.state IN ('queued','steering','confirming')))",
-            )
+             WHERE g.parent_thread=?1 AND {AT_WORK}"
+            ))
             .map_err(failed)?
             .query_map([thread], |r| r.get(0))
             .map_err(failed)?
@@ -524,9 +553,9 @@ impl Store {
         self.conn
             .query_row(
                 &format!(
-                    "{DELEGATE_THREADS} SELECT instance,model,effort,cwd,access,limited_to,discussion_profile
+                    "{DELEGATE_THREADS} SELECT instance,model,effort,cwd,access,limited_to,discussion_profile,can_delegate
                       FROM delegates WHERE child_thread=?1 AND limited_to<>'parent'
-                      UNION ALL SELECT instance,model,effort,cwd,access,NULL,0 FROM thread_sides WHERE child=?1 AND read_only=1"
+                      UNION ALL SELECT instance,model,effort,cwd,access,NULL,0,0 FROM thread_sides WHERE child=?1 AND read_only=1"
                 ),
                 [thread],
                 |row| {
@@ -534,6 +563,7 @@ impl Store {
                         row.get::<_, String>(0)?,
                         LimitedSession {
                             collaborate: row.get(6)?,
+                            delegates: row.get(7)?,
                             access: row.get_ref("limited_to")?.as_str_or_null()?.map(|_| limited_to(row)).transpose()?,
                             model: row.get(1)?,
                             effort: row.get(2)?,
@@ -644,8 +674,7 @@ impl Store {
         request: &DelegateGroup,
         folder: &CheckedFolder,
         plans: &[DelegatePlan],
-        by_person: bool,
-        now: i64,
+        Admission { by_person, limits, now }: Admission,
     ) -> Result<(DelegateReceipt, Vec<TaskSummary>), String> {
         let cwd = folder.cwd.as_str();
         let group = format!("g-{}", sys::random_hex(12));
@@ -654,11 +683,13 @@ impl Store {
             .filter(|p| !matches!(p, DelegatePlan::Refused { .. }))
             .count();
         self.all_or_none("record the tasks", || {
+            let within = self.open_task(&request.thread, request.turn)?;
+            let taken = self.places_taken(&request.thread)?;
+            let below_last_level = taken.level + 1 < limits.levels;
             if count == 0
                 || plans.len() != request.assignments.len()
-                || plans.len() > MAX_ACTIVE_DELEGATES
-                || self.active_delegates(&request.thread)?.len() + count > MAX_ACTIVE_DELEGATES
-                || self.task_parent(&request.thread)?.is_some()
+                || !limits.room(taken).is_ok_and(|room| count <= room)
+                || within.as_ref().is_some_and(|task| task.stopped)
             {
                 return Err("This parent cannot take the requested tasks.".into());
             }
@@ -681,8 +712,8 @@ impl Store {
             self.conn
                 .execute(
                     "INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,delivery,
-                                           created_at,purpose,folder_id,report)
-                 SELECT ?1,?2,?3,?4,?5,CASE WHEN waits_stopped THEN 'suppressed' ELSE 'collecting' END,?6,?7,?8,?9
+                                           created_at,purpose,folder_id,report,within_task)
+                 SELECT ?1,?2,?3,?4,?5,CASE WHEN waits_stopped THEN 'suppressed' ELSE 'collecting' END,?6,?7,?8,?9,?10
                  FROM threads WHERE id=?2 AND archived=0",
                     params![
                         group,
@@ -694,6 +725,7 @@ impl Store {
                         request.purpose,
                         folder.identity,
                         request.report.as_str(),
+                        within.map(|task| task.id),
                     ],
                 )
                 .map_err(|e| format!("could not save the group: {e}"))?;
@@ -724,8 +756,10 @@ impl Store {
                 self.conn
                     .execute(
                         "INSERT INTO tasks (id,group_id,position,instance,model,effort,cwd,access,state,created_at,
-                                        child_thread,child_turn,ended_at,error,purpose,at,seq,person_chose,limited_to,why)
-                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20)",
+                                        child_thread,child_turn,ended_at,error,purpose,at,seq,person_chose,limited_to,
+                                        why,can_delegate)
+                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,COALESCE((
+                         SELECT can_delegate FROM tasks WHERE child_thread=?11 ORDER BY child_turn DESC LIMIT 1),?21))",
                         params![
                             id,
                             group,
@@ -747,6 +781,7 @@ impl Store {
                             person_chose,
                             plan.access().id(),
                             plan.why(),
+                            below_last_level && plan.carries_tools(),
                         ],
                     )
                     .map_err(|e| format!("could not save the task: {e}"))?;
@@ -909,8 +944,7 @@ impl Store {
                 .map_err(|e| format!("could not hold the interrupted assignment: {e}"))?;
             return Ok(None);
         }
-        let settled = self
-            .conn
+        self.conn
             .execute(
                 "UPDATE task_groups SET delivery='ready'
                  WHERE id=?1 AND delivery='collecting'
@@ -920,31 +954,37 @@ impl Store {
             .map_err(|e| format!("could not mark the results ready: {e}"))?;
         self.conn
             .execute(
-                "UPDATE task_groups SET on_hold=0 WHERE id=?1 AND report='each' AND (delivery='collecting'
+                "UPDATE task_groups SET on_hold=0,needs_decision=0 WHERE id=?1 AND (delivery='collecting'
                     OR delivery='held' AND EXISTS (SELECT 1 FROM releasing_tasks WHERE task=?2))",
                 [&task.group, &task.id],
             )
             .map_err(|e| format!("could not queue the result: {e}"))?;
+        self.report_of(parent, &task.group)
+    }
+
+    pub(super) fn report_of(&self, parent: &str, group: &str) -> Result<Option<TaskReturn>, String> {
         self.conn
             .query_row(
-                "SELECT COALESCE(p.session_instance,p.harness_instance),(SELECT cwd FROM tasks WHERE id=?3),g.recovery_version>0
-                 FROM task_groups g JOIN threads p ON p.id=?2
-                 WHERE g.id=?1 AND (?4 OR g.report='each' AND NOT g.on_hold AND g.delivery IN ('collecting','held'))",
-                params![task.group, parent, task.id, settled != 0],
+                &format!(
+                    "SELECT COALESCE(p.session_instance,p.harness_instance),t.cwd,g.recovery_version>0,g.parent_turn
+                     FROM task_groups g JOIN threads p ON p.id=g.parent_thread JOIN tasks t ON t.group_id=g.id
+                     WHERE g.id=?1 AND p.id=?2 AND t.state<>'refused' AND {TO_REPORT} LIMIT 1"
+                ),
+                params![group, parent],
                 |row| {
                     Ok(TaskReturn {
                         tasks: Vec::new(),
                         recovered: row.get(2)?,
                         parent: parent.into(),
-                        turn: task.turn,
-                        group: task.group.clone(),
+                        turn: row.get::<_, i64>(3)? as u64,
+                        group: group.into(),
                         instance: row.get(0)?,
                         cwd: row.get(1)?,
                     })
                 },
             )
             .optional()
-            .map_err(|e| format!("could not mark the results ready: {e}"))
+            .map_err(|e| format!("could not check whether the group reports: {e}"))
     }
 
     pub(crate) fn group_results(&self, target: &TaskReturn) -> Result<Vec<TaskResult>, String> {
@@ -1079,6 +1119,7 @@ impl Store {
                 )
                 .map_err(|e| format!("could not close the group's report: {e}"))?;
             self.heard_of(&target.parent, turn, &[&target.group])?;
+            self.carry_assignment(&target.group, turn)?;
             Ok(turn)
         })
     }

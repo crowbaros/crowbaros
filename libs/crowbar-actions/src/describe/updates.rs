@@ -122,7 +122,23 @@ fn result_schema() -> Value {
                 "items": { "type": "string" },
                 "description": "The apps, by label, that still run their old version until they are opened again."
             },
-            "restart": restart_schema("Why the machine should restart. Empty when it need not.")
+            "restart": restart_schema("Why the machine should restart. Empty when it need not."),
+            "cleaned": {
+                "type": "object",
+                "description": "What the update left behind and then removed. Left out when it did not come as far as that.",
+                "properties": {
+                    "kernels": { "type": "array", "items": { "type": "string" }, "description": "The versions of the old kernels." },
+                    "packages": { "type": "array", "items": { "type": "string" }, "description": "The packages nothing used." },
+                    "downloads": { "type": "integer", "minimum": 0, "description": "How many downloaded package files." },
+                    "bytes": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "How much all of it held. What a snapshot still holds is free once that snapshot goes."
+                    },
+                    "problems": { "type": "array", "items": { "type": "string" }, "description": "What could not be removed, and why." }
+                },
+                "required": ["kernels", "packages", "downloads", "bytes", "problems"]
+            }
         },
         "required": ["finished_at", "outcome", "updated", "failed", "reopen", "restart"]
     })
@@ -149,7 +165,7 @@ fn report_schema() -> Value {
                                 "type": "string",
                                 "description": "The label of the snapshot it made, which goes back to before it."
                             },
-                            "restart": restart_schema("Why the machine should restart, as an update before this one said and nobody answered.")
+                            "restart": restart_schema("Why the machine should restart, as an update before this one said and nobody answered. For one cut short once Void's packages were updated, also why it needs one itself.")
                         }
                     },
                     "result": result_schema()
@@ -216,7 +232,7 @@ pub(super) fn update_everything(id: ActionId) -> ActionDescriptor {
         thing: id.thing().to_string(),
         act: id.act().to_string(),
         summary: "Update Void packages and vendor apps after a snapshot, behind one ask.".to_string(),
-        description: "Bring the whole machine up to date: Void packages and vendor apps, after a snapshot, behind one ask. When no snapshot can be made, nothing is updated. When only vendor apps have updates and none needs a Void package, there is no ask and no snapshot, since no snapshot holds the home, and the apps are updated at once. From a thread it answers once the person said yes, or at once when there is no ask, and then goes on by itself, also after a Stop. Follow it with 'software progress' and wait while its state is looking, asking or running. Pass without_snapshot only when the person chose to go on without one.".to_string(),
+        description: "Bring the whole machine up to date: Void packages and vendor apps, after a snapshot, behind one ask. When no snapshot can be made, nothing is updated. Once the system is up to date, it removes old kernels, packages nothing uses and downloaded package files. When only vendor apps have updates and none needs a Void package, there is no ask and no snapshot, since no snapshot holds the home, and the apps are updated at once. From a thread it answers once the person said yes, or at once when there is no ask, and then goes on by itself, also after a Stop. Follow it with 'software progress' and wait while its state is looking, asking or running. Pass without_snapshot only when the person chose to go on without one.".to_string(),
         mutates: true,
         needs_root: false,
         input_schema: json!({
@@ -242,7 +258,7 @@ pub(super) fn progress(id: ActionId) -> ActionDescriptor {
         thing: id.thing().to_string(),
         act: id.act().to_string(),
         summary: "Say where the current or last update of everything is.".to_string(),
-        description: "Read where the current or last 'software update-everything' is, and how it went once it is finished: what was updated, what failed and why, which apps to open again, and whether the machine should restart. With 'wait', answer when its state changes or after that many seconds.".to_string(),
+        description: "Read where the current or last 'software update-everything' is, and how it went once it is finished: what was updated, what failed and why, which apps to open again, whether the machine should restart, and what was cleaned up. With 'wait', answer when its state changes or after that many seconds.".to_string(),
         mutates: false,
         needs_root: false,
         input_schema: json!({

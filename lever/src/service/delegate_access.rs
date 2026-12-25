@@ -24,9 +24,12 @@ const NO_LONGER_FITS: &str = "The parent’s access changed after this work was 
 pub(super) const MUST_ASK: &str = "The parent has to ask before work like this starts now. Give it again.";
 const HAS_PARENTS: &str = "This child has its parent’s access. Start a fresh one for less.";
 
+const MORE_THAN_READS: &str = "This thread can only read, so a delegate can’t have more access than that. Choose another harness or ask for less.";
+
 pub(super) struct Giver<'a> {
     pub(super) kind: HarnessKind,
     pub(super) mode: &'a str,
+    pub(super) limited: Option<DelegateAccess>,
     pub(super) in_copy: bool,
 }
 
@@ -35,7 +38,7 @@ pub(super) fn give(
     same_harness: bool,
     child: HarnessKind,
     asked: Option<DelegateAccess>,
-    offer: Result<DelegateAccess, &str>,
+    offer: Result<DelegateAccess, &'static str>,
     forbidden: &[String],
 ) -> Result<Given, String> {
     let giver = giver.filter(|giver| is_known_mode(giver.mode)).ok_or(UNCONFIRMED)?;
@@ -46,6 +49,9 @@ pub(super) fn give(
             Err(NO_LIMITED_SESSION)
         }
     });
+    if let Some(own) = giver.limited {
+        return Ok(Given::Limited(within_limit(own, child, asked, offer)?, None));
+    }
     if let Some(limit) = asked.filter(|asked| asked.limited()) {
         return Ok(Given::Limited(opened(child, offer?, limit)?, None));
     }
@@ -80,6 +86,32 @@ pub(super) fn give(
     }
 }
 
+fn within_limit(
+    own: DelegateAccess,
+    child: HarnessKind,
+    asked: Option<DelegateAccess>,
+    offer: Result<DelegateAccess, &'static str>,
+) -> Result<DelegateAccess, &'static str> {
+    match asked {
+        Some(DelegateAccess::Parent) => Err(NEEDS_PARENT),
+        Some(limit) if limit.exceeds(own) => Err(MORE_THAN_READS),
+        Some(limit) => opened(child, offer?, limit),
+        None => {
+            let best = offer?;
+            DelegateAccess::LIMITS
+                .into_iter()
+                .rev()
+                .filter(|limit| !limit.exceeds(own))
+                .find(|limit| opened(child, best, *limit).is_ok())
+                .ok_or(MORE_THAN_READS)
+        }
+    }
+}
+
+pub(super) fn exceeds_giver(giver: &Giver<'_>, access: DelegateAccess) -> bool {
+    giver.limited.is_some_and(|own| access.exceeds(own))
+}
+
 pub(super) fn still_given(
     giver: &Giver<'_>,
     same_harness: bool,
@@ -92,6 +124,9 @@ pub(super) fn still_given(
     if !is_known_mode(giver.mode) {
         return Err(UNCONFIRMED.into());
     }
+    if exceeds_giver(giver, saved) {
+        return Err(NO_LONGER_FITS.into());
+    }
     let given = if saved.limited() {
         Given::Limited(opened(child, offer?, saved)?, None)
     } else if !giver.in_copy && fits(giver.kind, giver.mode, same_harness, saved, mode) {
@@ -102,7 +137,7 @@ pub(super) fn still_given(
     } else {
         return Err(NO_LONGER_FITS.into());
     };
-    if allowed || saved.limited() && !saved.runs_commands() || acts_freely(giver.mode) {
+    if allowed || saved.limited() && !saved.runs_commands() || giver.limited.is_some() || acts_freely(giver.mode) {
         Ok(given)
     } else {
         Err(MUST_ASK.into())
@@ -164,8 +199,8 @@ pub(super) fn continued_mode(own: &str, held: String, needed: Option<&str>) -> R
 #[cfg(test)]
 mod tests {
     use super::{
-        FORBIDDEN, Giver, NEEDS_PARENT, NO_LIMITED_SESSION, NOW_FORBIDDEN, continued, continued_mode, fits, give,
-        same_harness, still_given,
+        FORBIDDEN, Giver, MORE_THAN_READS, NEEDS_PARENT, NO_LIMITED_SESSION, NOW_FORBIDDEN, continued, continued_mode,
+        fits, give, opened, same_harness, still_given,
     };
     use crate::service::proposed::{Given, Proposed};
     use crate::service::sides::limited;
@@ -174,6 +209,7 @@ mod tests {
         AccessMode, CHOOSE_ACCESS, CONFIGURED_ACCESS, DelegateAccess, HarnessInstanceConfig, HarnessKind, Review,
         WriteScope, is_known_mode,
     };
+    use std::collections::BTreeSet;
 
     const KINDS: [HarnessKind; 5] = [
         HarnessKind::ClaudeCode,
@@ -290,6 +326,7 @@ mod tests {
                                     let giver = Giver {
                                         kind: parent,
                                         mode,
+                                        limited: None,
                                         in_copy,
                                     };
                                     let (own, full) = (mode.as_str(), full_mode(child));
@@ -534,6 +571,164 @@ mod tests {
         }
     }
 
+    fn reader(kind: HarnessKind, own: DelegateAccess) -> Giver<'static> {
+        Giver {
+            kind,
+            mode: "read-only+never",
+            limited: Some(own),
+            in_copy: false,
+        }
+    }
+
+    #[test]
+    fn a_parent_that_only_reads_gives_exactly_what_was_asked_and_never_more_than_it_has() {
+        for own in DelegateAccess::LIMITS {
+            for parent in KINDS {
+                for child in KINDS {
+                    for (same, asked) in asks().flat_map(|asked| [(true, asked), (false, asked)]) {
+                        for offer in offers() {
+                            let policy = |forbidden: &[String]| {
+                                give(Some(&reader(parent, own)), same, child, asked, offer, forbidden)
+                            };
+                            let given = policy(&[]);
+                            assert_eq!(policy(&[full_mode(child).into(), "read-only+never".into()]), given);
+                            let case = format!("{own:?} {child:?} {asked:?} {offer:?} {given:?}");
+                            match given {
+                                Ok(Given::Parent(_)) => panic!("{case}"),
+                                Ok(Given::Limited(access, why)) => {
+                                    assert!(access.limited() && !access.exceeds(own) && why.is_none(), "{case}");
+                                    assert!(asked.is_none_or(|asked| asked == access), "{case}");
+                                    assert_eq!(opened(child, offer.unwrap(), access), Ok(access), "{case}");
+                                    assert!(fits(parent, "read-only+never", same, access, ""), "{case}");
+                                }
+                                Err(reason) => {
+                                    let above = asked.is_some_and(|asked| asked.limited() && asked.exceeds(own));
+                                    assert_eq!(reason == MORE_THAN_READS, above || none_fits(own, child, asked, offer));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn none_fits(
+        own: DelegateAccess,
+        child: HarnessKind,
+        asked: Option<DelegateAccess>,
+        offer: Result<DelegateAccess, &'static str>,
+    ) -> bool {
+        let opens = |best| {
+            DelegateAccess::LIMITS
+                .into_iter()
+                .any(|limit| !limit.exceeds(own) && opened(child, best, limit).is_ok())
+        };
+        asked.is_none() && offer.is_ok_and(|best| best.limited() && !opens(best))
+    }
+
+    #[test]
+    fn a_parent_that_only_reads_gives_the_most_its_limit_and_the_harness_both_allow() {
+        use DelegateAccess::{Commands, CommandsWithScratch, FilesOnly};
+        use HarnessKind::{Antigravity, ClaudeCode, Codex, OpenCode};
+        for (child, best, gives) in [
+            (
+                ClaudeCode,
+                CommandsWithScratch,
+                [Some(FilesOnly), Some(FilesOnly), Some(CommandsWithScratch)],
+            ),
+            (ClaudeCode, FilesOnly, [Some(FilesOnly); 3]),
+            (Codex, Commands, [None, Some(Commands), Some(Commands)]),
+            (OpenCode, FilesOnly, [Some(FilesOnly); 3]),
+            (Antigravity, FilesOnly, [Some(FilesOnly); 3]),
+        ] {
+            for (own, expected) in DelegateAccess::LIMITS.into_iter().zip(gives) {
+                let given = give(Some(&reader(Codex, own)), child == Codex, child, None, Ok(best), &[]);
+                let expected = expected.map_or_else(
+                    || Err(MORE_THAN_READS.to_owned()),
+                    |access| Ok(Given::Limited(access, None)),
+                );
+                assert_eq!(given, expected, "{child:?} {own:?}");
+            }
+        }
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+    struct Member {
+        harness: usize,
+        mode: String,
+        limited: Option<&'static str>,
+    }
+
+    impl Member {
+        fn access(&self) -> DelegateAccess {
+            let limited = self.limited.and_then(DelegateAccess::parse);
+            limited.unwrap_or(DelegateAccess::Parent)
+        }
+    }
+
+    const HARNESSES: [(HarnessKind, DelegateAccess); 6] = [
+        (HarnessKind::ClaudeCode, DelegateAccess::CommandsWithScratch),
+        (HarnessKind::Codex, DelegateAccess::Commands),
+        (HarnessKind::OpenCode, DelegateAccess::FilesOnly),
+        (HarnessKind::Antigravity, DelegateAccess::FilesOnly),
+        (HarnessKind::Acp, DelegateAccess::FilesOnly),
+        (HarnessKind::Acp, DelegateAccess::FilesOnly),
+    ];
+
+    fn given_by(parent: &Member) -> BTreeSet<Member> {
+        let mut members = BTreeSet::new();
+        for (harness, (child, best)) in HARNESSES.into_iter().enumerate() {
+            for (asked, in_copy) in asks().flat_map(|asked| [(asked, false), (asked, true)]) {
+                let giver = Giver {
+                    kind: HARNESSES[parent.harness].0,
+                    mode: &parent.mode,
+                    limited: parent.limited.and_then(DelegateAccess::parse),
+                    in_copy,
+                };
+                let given = give(Some(&giver), harness == parent.harness, child, asked, Ok(best), &[]);
+                members.extend(given.ok().map(|given| match given {
+                    Given::Parent(mode) => Member {
+                        harness,
+                        mode,
+                        limited: None,
+                    },
+                    Given::Limited(access, _) => Member {
+                        harness,
+                        mode: "read-only+never".into(),
+                        limited: Some(access.id()),
+                    },
+                }));
+            }
+        }
+        members
+    }
+
+    #[test]
+    fn nothing_given_on_through_five_levels_has_more_access_than_any_thread_above() {
+        let ordinary = known_modes().into_iter().map(|mode| (mode, None));
+        let limited = DelegateAccess::LIMITS.map(|limit| ("read-only+never".to_owned(), Some(limit.id())));
+        for (mode, limited) in ordinary.chain(limited) {
+            for (harness, (kind, _)) in HARNESSES.into_iter().enumerate() {
+                let top = Member {
+                    harness,
+                    mode: mode.clone(),
+                    limited,
+                };
+                let mut below = BTreeSet::from([top.clone()]);
+                for _ in 0..5 {
+                    below = below.iter().flat_map(given_by).collect();
+                    for member in &below {
+                        let same = member.harness == harness;
+                        let access = member.access();
+                        assert!(fits(kind, &mode, same, access, &member.mode), "{top:?} {member:?}");
+                        assert!(!access.exceeds(top.access()), "{top:?} {member:?}");
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn work_that_waited_starts_with_what_was_approved_or_not_at_all() {
         let saved: Vec<_> = known_modes()
@@ -548,6 +743,7 @@ mod tests {
             let giver = Giver {
                 kind: case.parent,
                 mode: &case.mode,
+                limited: None,
                 in_copy: case.in_copy,
             };
             let start_under = |forbidden, access, mode: &str, allowed| {
@@ -596,6 +792,35 @@ mod tests {
                 assert_eq!(unchanged, Ok(given.access()), "{case}");
             }
         });
+    }
+
+    #[test]
+    fn work_that_waited_under_a_parent_that_only_reads_starts_within_its_limit_and_asks_nobody() {
+        for own in DelegateAccess::LIMITS {
+            for parent in KINDS {
+                for (child, same) in KINDS.into_iter().map(|child| (child, child == parent)) {
+                    for (offer, allowed) in offers().flat_map(|offer| [(offer, false), (offer, true)]) {
+                        let start = |access, mode: &str| {
+                            let giver = reader(parent, own);
+                            still_given(&giver, same, child, (access, mode), offer, &[], allowed)
+                        };
+                        for access in DelegateAccess::LIMITS {
+                            let opens = offer.is_ok_and(|best| opened(child, best, access).is_ok());
+                            let starts = start(access, "read-only+never");
+                            let case = format!("{own:?} {parent:?} {child:?} {access:?} {offer:?} {starts:?}");
+                            assert_eq!(starts.is_ok(), opens && !access.exceeds(own), "{case}");
+                            assert!(starts.is_err() || starts == Ok(Given::Limited(access, None)), "{case}");
+                        }
+                        for mode in known_modes() {
+                            assert!(
+                                start(DelegateAccess::Parent, &mode).is_err(),
+                                "{own:?} {child:?} {mode}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]

@@ -5,7 +5,7 @@ use crate::workflow::tree_tests::window;
 use crowbar_actions::job::{Job, JobRequest, NewJob, PastUpdate, UpdateNotes, Writer};
 use crowbar_actions::snapshots::Snapshot;
 use crowbar_actions::software::PendingPackage;
-use crowbar_actions::software::updates::{RestartReason, UpdatedKind};
+use crowbar_actions::software::updates::{CleanedUp, RestartReason, UpdatedKind};
 use crowbar_actions::vendor_apps::{VendorAppCheckItem, VendorAppCheckStatus};
 use crowbar_ui::{assert_window_omits, assert_window_tree};
 use crowbaros_software::transactions::VendorOperation;
@@ -108,6 +108,7 @@ fn result(outcome: UpdateOutcome) -> UpdateResult {
         failed: Vec::new(),
         reopen: Vec::new(),
         restart: Vec::new(),
+        cleaned: None,
     }
 }
 
@@ -359,6 +360,7 @@ fn an_update_under_way_says_each_step_and_keeps_raw_output_private(cx: &mut Test
         },
         step(StepName::System, StepState::Waiting),
         step(StepName::Apps, StepState::Skipped),
+        step(StepName::CleanUp, StepState::Waiting),
     ];
     page.shows(JobState::Running, running);
     let tree = assert_window_tree(page.win);
@@ -368,6 +370,7 @@ fn an_update_under_way_says_each_step_and_keeps_raw_output_private(cx: &mut Test
     tree.assert_visible(Role::ProgressIndicator, "Downloading");
     tree.assert_visible(Role::Group, "Updating the system");
     tree.assert_visible(Role::Group, "Updating apps · Not needed");
+    tree.assert_visible(Role::Group, "Cleaning up");
     assert!(tree.find(Role::Button, "Cancel").is_none());
     page.set(|app, _| {
         app.log = "private-command-output".into();
@@ -394,6 +397,44 @@ fn two_parts_under_way_each_have_a_bar_of_their_own(cx: &mut TestAppContext) {
     });
     assert_ne!(bars[0].0, bars[1].0);
     assert!(bars[0].1 < bars[1].1, "{bars:?}");
+}
+
+#[gpui::test]
+fn a_result_says_what_was_cleaned_up_and_points_to_what_was_not(cx: &mut TestAppContext) {
+    let mut page = Screen::open(cx);
+    let mut cleaned = CleanedUp {
+        kernels: vec!["6.18.60_1".into()],
+        packages: vec!["libmid".into(), "orphan".into()],
+        downloads: 28,
+        bytes: 1_100_000_000,
+        problems: Vec::new(),
+    };
+    let said = [
+        "Cleaned up 1.1 GB · An old kernel, 2 packages nothing used and old downloads",
+        "Cleaned up 1.1 GB · An old kernel, 2 packages nothing used and old downloads. What could not be removed is under Details.",
+        "Not everything was cleaned up · What could not be removed is under Details.",
+    ];
+    for words in said {
+        let mut done = result(UpdateOutcome::Updated);
+        done.cleaned = Some(cleaned.clone());
+        page.shows(JobState::Finished, job(Some(done)));
+        assert_window_tree(page.win).assert_visible(Role::Group, words);
+        if cleaned.problems.is_empty() {
+            cleaned
+                .problems
+                .push("/usr/bin/xbps-remove private-command-output".into());
+        } else {
+            cleaned = CleanedUp {
+                problems: cleaned.problems,
+                ..CleanedUp::default()
+            };
+        }
+    }
+    assert_window_omits(page.win, "private-command-output");
+    let mut done = result(UpdateOutcome::Updated);
+    done.cleaned = Some(CleanedUp::default());
+    page.shows(JobState::Finished, job(Some(done)));
+    assert_window_omits(page.win, "cleaned up");
 }
 
 #[gpui::test]
@@ -599,13 +640,26 @@ fn an_update_that_changed_nothing_is_said_in_words(cx: &mut TestAppContext) {
         let counts_none = |name: &str| name.split_whitespace().any(|word| word == "0");
         assert!(tree.controls.iter().all(|c| !counts_none(&c.name)), "{says}");
     }
-    page.shows(JobState::Cancelled, job(Some(result(UpdateOutcome::Updated))));
+    let mut only_cleaned_up = result(UpdateOutcome::Updated);
+    only_cleaned_up.cleaned = Some(CleanedUp {
+        downloads: 28,
+        bytes: 1_100_000_000,
+        ..CleanedUp::default()
+    });
+    page.shows(JobState::Finished, job(Some(only_cleaned_up)));
+    let tree = assert_window_tree(page.win);
+    tree.assert_visible(Role::Group, "Cleaned up 1.1 GB · Old downloads");
+    assert!(
+        tree.controls
+            .iter()
+            .any(|c| c.role == Role::Status && c.name.ends_with(" and brought nothing new"))
+    );
     page.set(|app, cx| {
         app.snapshots = vec![LABEL.into()];
         app.leave_the_result(cx);
     });
     let tree = assert_window_tree(page.win);
-    let before = "Before an update that changed nothing · ";
+    let before = "Before an update that brought nothing new · ";
     assert!(tree.controls.iter().any(|c| c.name.starts_with(before)));
 }
 
@@ -944,6 +998,32 @@ fn an_update_cut_short_offers_to_finish_it_and_the_way_back(cx: &mut TestAppCont
     staged.assert_visible(Role::Heading, "Restart to go back");
     assert!(staged.assert_visible(Role::Button, &back).disabled);
     assert!(staged.find(Role::Button, "Update everything").is_none());
+}
+
+#[gpui::test]
+fn an_update_cut_short_in_its_clean_up_says_that_the_updating_was_done(cx: &mut TestAppContext) {
+    let mut page = Screen::open(cx);
+    let mut cut_short = job(None);
+    cut_short.steps = vec![
+        step(StepName::Apps, StepState::Done),
+        step(StepName::CleanUp, StepState::Running),
+    ];
+    cut_short.update.as_mut().unwrap().restart = vec![RestartReason::Kernel];
+    page.shows(JobState::Interrupted, cut_short);
+    let tree = assert_window_tree(page.win);
+    tree.assert_visible(Role::Heading, "The update stopped partway");
+    tree.assert_visible(
+        Role::Alert,
+        "What could be updated is updated. It stopped while it cleaned up, and the next update of the system cleans up the rest.",
+    );
+    tree.assert_visible(Role::Heading, "Restart to finish");
+    page.set(|app, cx| {
+        app.snapshots = vec![LABEL.into()];
+        app.leave_the_result(cx);
+    });
+    let tree = assert_window_tree(page.win);
+    let before = "Before an update that stopped partway · ";
+    assert!(tree.controls.iter().any(|c| c.name.starts_with(before)));
 }
 
 #[gpui::test]
