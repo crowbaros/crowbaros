@@ -1329,7 +1329,8 @@ when it updates one app, take out what they brought up to date as they end, and
 `InstalledWatcher` hears when an update may have been made, and
 `updates::leave_what_waits`, which Base's update check calls, takes out each
 package that is no longer at its `from` and each app installed again or removed
-since the look.
+since the look. For an app that Packages updates, either may come first, so the
+app's old version is kept with it in `failed`.
 
 ### Jobs
 

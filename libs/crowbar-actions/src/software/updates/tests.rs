@@ -1058,6 +1058,67 @@ fn an_app_updated_by_itself_leaves_the_failures_and_the_rest_of_the_result_stays
 }
 
 #[test]
+fn an_app_updated_after_it_failed_says_its_old_version_whoever_takes_it_out_first() {
+    use crate::vendor_apps::catalog::Machine;
+    use std::time::UNIX_EPOCH;
+
+    for taken_out_first in [false, true] {
+        let mut rig = Rig::new();
+        let vendors = Vendors {
+            checked: vec![item("away", VendorAppCheckStatus::Available)],
+            ..Vendors::default()
+        };
+        check_with(&rig.jobs, &vendors, &|| Ok(Vec::new())).unwrap();
+        rig.vendors.apps = vec![("broken", Goes::FailsToDownload, vec![])];
+        rig.vendors.missed = vec![VendorAppCheckItem {
+            version: None,
+            ..item("away", VendorAppCheckStatus::Unreachable)
+        }];
+        let id = rig.update(false).0.unwrap().job.unwrap().id;
+        assert_eq!(waits(&rig.jobs), ["broken", "away"]);
+
+        let machine = Machine {
+            home: rig.dir.path().join("home"),
+        };
+        let installed_at = ReadyUpdates::read(&rig.jobs).checked_at + 1;
+        for name in ["broken", "away"] {
+            let record = machine.install_record(name);
+            std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+            std::fs::write(&record, "{}").unwrap();
+            let written_at = UNIX_EPOCH + Duration::from_secs(installed_at);
+            std::fs::File::open(&record).unwrap().set_modified(written_at).unwrap();
+        }
+        if taken_out_first {
+            ReadyUpdates::leave_what_waits(&rig.jobs, &HashMap::new(), &machine, installed_at).unwrap();
+            assert!(waits(&rig.jobs).is_empty());
+        }
+        for name in ["broken", "away"] {
+            let updated = VendorAppUpdateItem {
+                name: name.into(),
+                status: "updated".into(),
+                release: Some("v2".into()),
+                version: Some("2".into()),
+                message: None,
+                root_acts_ran: 0,
+            };
+            updated_since(&rig.jobs, Some(&id), &updated).unwrap();
+            let report = UpdateReport::read(&rig.jobs).unwrap();
+            let first = &report.result().unwrap().updated[0];
+            assert_eq!((first.name.as_str(), first.from.as_deref()), (name, Some("1")));
+        }
+        assert!(waits(&rig.jobs).is_empty());
+        assert!(
+            UpdateReport::read(&rig.jobs)
+                .unwrap()
+                .result()
+                .unwrap()
+                .failed
+                .is_empty()
+        );
+    }
+}
+
+#[test]
 fn a_restart_nobody_answered_is_offered_by_the_next_update_too() {
     let mut rig = Rig::new();
     rig.says.pop();

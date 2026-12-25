@@ -238,6 +238,7 @@ fn updates_found_after_a_result_are_listed_once_it_has_nothing_left_to_tell(cx: 
             kind: FailedKind::App,
             name: "zoom".into(),
             label: Some("Zoom".into()),
+            version: None,
             message: "The file does not match.".into(),
         }],
         ..done()
@@ -411,12 +412,14 @@ fn a_result_puts_the_restart_first_then_what_failed_and_the_way_back(cx: &mut Te
             kind: FailedKind::System,
             name: "Void packages".into(),
             label: None,
+            version: None,
             message: "/usr/bin/xbps-install (exit status: 2): ERROR: private-command-output".into(),
         },
         NotUpdated {
             kind: FailedKind::App,
             name: "ghostty".into(),
             label: Some("Ghostty (ghostty)".into()),
+            version: None,
             message: "cannot fetch https://example.org/private-address".into(),
         },
     ];
@@ -573,6 +576,7 @@ fn an_update_that_changed_nothing_is_said_in_words(cx: &mut TestAppContext) {
         kind: FailedKind::App,
         name: "zoom".into(),
         label: None,
+        version: None,
         message: "The vendor hung up.".into(),
     };
     for (outcome, failed, says) in [
@@ -681,6 +685,7 @@ fn what_could_not_be_looked_up_is_no_app_and_is_tried_with_everything(cx: &mut T
             kind,
             name: "any name".into(),
             label: None,
+            version: None,
             message: message.into(),
         }];
         page.shows(JobState::Finished, job(Some(done)));
@@ -698,6 +703,7 @@ fn trying_one_app_again_keeps_the_restart_and_the_other_failures(cx: &mut TestAp
         kind: FailedKind::App,
         name: name.into(),
         label: Some(format!("The {name} app")),
+        version: None,
         message: "The vendor hung up.".into(),
     };
     let jobs = Jobs::at(page.folder.path().to_path_buf());
