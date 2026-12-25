@@ -1140,6 +1140,13 @@ fn a_late_copy_of_an_ended_request_never_goes_to_the_next_one_with_the_same_key(
     assert_eq!(desk.told(), []);
     desk.service.cancel_checks(Some(PARENT), Some(1));
     assert_eq!(desk.told(), [(2, STOPPED.into())]);
+    let late = AssignmentCheck {
+        prepared: true,
+        ..checking("work")
+    };
+    let result = ProjectResult::default();
+    let answer = desk.service.checked_assignment(2, late, &result, &mut desk.log);
+    assert!(answer.is_none(), "a check that ends after its request answers nothing");
     assert_eq!(desk.service.next_preparing(), Some(Duration::ZERO));
     desk.service.advance_preparing(&mut desk.log);
     assert_eq!(desk.service.next_preparing(), None);

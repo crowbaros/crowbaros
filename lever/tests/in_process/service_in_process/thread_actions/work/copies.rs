@@ -168,9 +168,7 @@ impl Step {
         let mut pair = project(FULL);
         repository(&pair.project);
         if self == Self::BetweenTwo {
-            for page in 0..1000 {
-                fs::write(pair.project.join(format!("page-{page}")), "new").unwrap();
-            }
+            hold_copies(&pair);
         }
         let idle = pair.service.wait_poll_fds().len();
         let quick = copying(&json!({"start":{"revision":"HEAD"}}));
@@ -207,14 +205,17 @@ fn end(pair: &mut Pair, how: &str) {
 }
 
 #[test]
+fn work_that_ends_before_its_copies_are_made_leaves_no_task_and_no_copy_and_gets_one_answer() {
+    ends_before_it_is_recorded(&[Step::Asked, Step::Copying, Step::BetweenTwo]);
+}
+
+#[test]
 fn work_that_ends_before_it_is_recorded_leaves_no_task_and_no_copy_and_gets_one_answer() {
-    for step in [
-        Step::Asked,
-        Step::Copying,
-        Step::BetweenTwo,
-        Step::Copied,
-        Step::CheckingAgain,
-    ] {
+    ends_before_it_is_recorded(&[Step::Copied, Step::CheckingAgain]);
+}
+
+fn ends_before_it_is_recorded(steps: &[Step]) {
+    for &step in steps {
         for how in ENDS {
             let (mut pair, mut told) = step.reach();
             assert!(told.is_empty(), "{step:?} {how}: {told:?}");
@@ -226,6 +227,9 @@ fn work_that_ends_before_it_is_recorded_leaves_no_task_and_no_copy_and_gets_one_
             assert_eq!(fs::read_to_string(pair.project.join("text")).unwrap(), "original");
             if how == "the caller goes" {
                 assert!(told.is_empty(), "{step:?} {how}: {told:?}");
+                if step == Step::BetweenTwo {
+                    let_copies_go_on(&pair);
+                }
                 let again = tool(&pair, "main", "delegate", request("work", &[copying(&json!({}))]));
                 receipt(&pair.response(&again));
             } else {
@@ -317,17 +321,26 @@ impl Pair {
     }
 }
 
-fn held_open(pair: &mut Pair, key: &str, members: usize) {
-    let slow = copying(&json!({}));
-    pair.begins(request(key, &vec![slow; members]));
-    let told = pair.until("a copy begins", |pair| !pair.copies().is_empty());
-    assert!(told.is_empty(), "{told:?}");
+fn hold_copies(pair: &Pair) {
+    fs::write(pair.project.join(".git/index.lock"), "").unwrap();
 }
 
-fn many_pages(pair: &Pair) {
-    for page in 0..4000 {
-        fs::write(pair.project.join(format!("page-{page}")), "new").unwrap();
-    }
+fn let_copies_go_on(pair: &Pair) {
+    fs::remove_file(pair.project.join(".git/index.lock")).unwrap();
+}
+
+fn held_open(pair: &mut Pair, session: &str, key: &str, members: usize) {
+    hold_copies(pair);
+    let call = tool(
+        pair,
+        session,
+        "delegate",
+        request(key, &vec![copying(&json!({})); members]),
+    );
+    let immediate = pair.begin(&call);
+    assert!(immediate.is_none(), "{immediate:?}");
+    let told = pair.until("a copy begins", |pair| !pair.copies().is_empty());
+    assert!(told.is_empty(), "{told:?}");
 }
 
 #[test]
@@ -396,11 +409,17 @@ fn what_changes_while_copies_are_made_refuses_the_work_and_removes_them() {
     ];
     for (at, (says, change)) in changes.into_iter().enumerate() {
         let mut pair = project(FULL);
-        many_pages(&pair);
-        pair.begins(request("work", &[copying(&json!({}))]));
-        let made = |pair: &Pair| pair.copies().iter().any(|name| at < 3 || !name.starts_with('.'));
-        assert!(pair.until("the copy", made).is_empty());
-        change(&mut pair);
+        repository(&pair.project);
+        held_open(&mut pair, "main", "work", 1);
+        if at < 3 {
+            change(&mut pair);
+            let_copies_go_on(&pair);
+        } else {
+            let_copies_go_on(&pair);
+            let made = |pair: &Pair| pair.copies().iter().any(|name| !name.starts_with('.'));
+            assert!(pair.until("the copy", made).is_empty());
+            change(&mut pair);
+        }
         refused(&pair.next(), says);
         assert_eq!((pair.count("tasks"), pair.count("threads")), (0, 2), "{at}");
         if at < 3 {
@@ -417,7 +436,7 @@ fn what_changes_while_copies_are_made_refuses_the_work_and_removes_them() {
 #[test]
 fn copies_being_made_hold_the_places_of_their_delegates_until_the_work_starts_or_ends() {
     let mut pair = project(FULL);
-    many_pages(&pair);
+    repository(&pair.project);
     let first = receipt(&pair.response(&tool(
         &pair,
         "main",
@@ -432,7 +451,7 @@ fn copies_being_made_hold_the_places_of_their_delegates_until_the_work_starts_or
     let pair = &mut working.pair;
     assert_eq!(pair.capacity(), (0, 3));
 
-    held_open(pair, "work", 3);
+    held_open(pair, "main", "work", 3);
     assert_eq!(pair.capacity(), (3, 0));
     let same = tool(pair, "main", "delegate", request("work", &vec![copying(&json!({})); 3]));
     refused(&pair.asks_as(OTHER, &same), PREPARING);
@@ -456,6 +475,7 @@ fn copies_being_made_hold_the_places_of_their_delegates_until_the_work_starts_or
 
     assert_eq!(pair.count("project_copies"), 0, "the copies were made too soon");
     pair.service.on_peer_gone(TOOL);
+    let_copies_go_on(pair);
     assert_eq!(pair.capacity(), (0, 3));
     let work = tool(pair, "main", "delegate", request("work", &vec![copying(&json!({})); 3]));
     let given = receipt(&pair.response(&work));
@@ -468,12 +488,12 @@ fn copies_being_made_hold_the_places_of_their_delegates_until_the_work_starts_or
 #[test]
 fn places_held_for_copies_count_for_the_whole_branch() {
     let mut top = working(project(FULL));
-    many_pages(&top.pair);
+    repository(&top.pair.project);
     top.limits(3, 4);
     let parent = top.parent.clone();
     let (child, _) = top.child_of(&parent, "first", &with("fake", &json!({})));
     top.turn_to(&parent);
-    held_open(&mut top.pair, "work", 2);
+    held_open(&mut top.pair, "main", "work", 2);
     top.turn_to(&child);
     let two = request("two", &vec![with("fake", &json!({})); 2]);
     let call = tool(&top.pair, &child, "delegate", two);
@@ -880,7 +900,8 @@ fn a_copy_needs_a_project_and_a_parent_that_may_see_all_of_it() {
 fn a_recovery_waits_for_a_place_that_a_copy_being_made_holds() {
     let mut working = parent_on(HarnessKind::OpenCode, FULL);
     let top = working.parent.clone();
-    many_pages(&working.pair);
+    fs::write(working.pair.project.join("text"), "original").unwrap();
+    repository(&working.pair.project);
     let reads = working.passes_on(&top, "read", &asks("codex", "commands"));
     let reader = receipt(&reads)["tasks"][0]["child"].as_str().unwrap().to_owned();
     let mut working = working.restart_with_every_harness(HarnessKind::OpenCode);
@@ -890,14 +911,7 @@ fn a_recovery_waits_for_a_place_that_a_copy_being_made_holds() {
     assert_eq!(person(&mut working.pair, &send)["reply"], "sent");
     working.opens(&top, 2, MODEL);
     working.turn_to(&top);
-    let call = tool(
-        &working.pair,
-        &top,
-        "delegate",
-        request("work", &vec![copying(&json!({})); 3]),
-    );
-    assert!(working.pair.begin(&call).is_none());
-    working.pair.until("a copy begins", |pair| !pair.copies().is_empty());
+    held_open(&mut working.pair, &top, "work", 3);
     let row = working.row_of(&top, &reader);
     assert_eq!(row["recovery"]["state"], "unsent", "{row}");
     let recover = json!({"op":"recover-tasks","thread":top,"group":row["group"],

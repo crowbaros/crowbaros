@@ -563,7 +563,7 @@ impl Service {
         effects
     }
 
-    fn checked_assignment(
+    pub(super) fn checked_assignment(
         &mut self,
         peer: u64,
         check: AssignmentCheck,
