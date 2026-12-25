@@ -217,9 +217,9 @@ pub(crate) fn show_app(
         .as_ref()
         .map(|record| keeps::for_the_trash(cx, name, record, &others_known));
     let (trash_waits_for, trash_error) = match for_the_trash {
-        Some(Ok(ready)) if ready.removal.before.is_empty() => (leftovers::using(&ready.folders), None),
+        Some(Ok(ready)) => (ready.waits_for(), None),
         Some(Err(e)) => (Vec::new(), Some(e.message)),
-        Some(Ok(_)) | None => (Vec::new(), None),
+        None => (Vec::new(), None),
     };
     let others = match &record {
         Some(_) => keeps::of_others(cx, name).unwrap_or_default(),

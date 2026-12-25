@@ -9,7 +9,7 @@ use crate::model::remove::question;
 use crate::model::shelf::{Loaded, Reading, Shelf};
 use crate::model::system::Why;
 use crate::sample;
-use crowbar_actions::vendor_apps::VendorAppDetails;
+use crowbar_actions::vendor_apps::{VendorAppDetails, VendorAppProcess};
 use proptest::prelude::*;
 
 fn offers_removal(shelf: &Shelf, id: &ItemId) -> bool {
@@ -95,6 +95,27 @@ fn several_folders_have_a_size_each_and_none_is_known_until_it_is_measured() {
     assert_eq!(blocked(&details(&id), false), None);
     let runs = blocked(&details(&id), true);
     assert_eq!(runs.as_deref(), Some("Close Google Chrome first."));
+    let process = |pid, command: &str| VendorAppProcess {
+        pid,
+        command: command.into(),
+    };
+    let others = [
+        process(8, "/usr/bin/tail -f /home/alex/.config/google-chrome/secret"),
+        process(9, "-bash"),
+        process(10, "tail notes"),
+    ];
+    let held = |own: bool| {
+        let others = others.clone();
+        move |app: &mut VendorAppDetails| {
+            app.trash_waits_for.retain(|_| own);
+            app.trash_waits_for.extend(others);
+        }
+    };
+    assert_eq!(blocked(&told(&id, held(true)), true), runs);
+    assert_eq!(
+        blocked(&told(&id, held(false)), true).as_deref(),
+        Some("Close tail and bash first, so nothing writes to the folders of Google Chrome.")
+    );
     let closed = |app: &mut VendorAppDetails| app.trash_waits_for.clear();
     assert_eq!(blocked(&told(&id, closed), true), None);
     let kept = |app: &mut VendorAppDetails| app.trash_error = Some("The Trash cannot be used.".into());

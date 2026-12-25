@@ -6,6 +6,7 @@ use crate::model::item::ItemId;
 use crate::model::page::Details;
 use crate::model::shelf::{Loaded, Part, Reading};
 use crowbar_actions::job::JobRequest;
+use crowbar_vendor_apps::InUse;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -24,10 +25,18 @@ struct Script {
     tell: Option<Tell>,
 }
 
+impl Script {
+    fn told(&self, id: &ItemId) -> Said<Details> {
+        let told = self.details.get(id).cloned();
+        told.unwrap_or_else(|| details(id).ok_or_else(|| "There is no such app.".into()))
+    }
+}
+
 /// A call that a [`Scripted`] machine was given, but for its reads.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Asked {
     Show { id: ItemId, release: bool },
+    InUse(String),
     Start(JobRequest),
     Cancel(String),
     Seen(String),
@@ -128,8 +137,18 @@ impl Machine for Scripted {
             id: id.clone(),
             release,
         });
-        let told = script.details.get(id).cloned();
-        told.unwrap_or_else(|| details(id).ok_or_else(|| "There is no such app.".into()))
+        script.told(id)
+    }
+
+    fn in_use(&self, app: &str) -> Option<InUse> {
+        let mut script = self.script();
+        script.asked.push(Asked::InUse(app.into()));
+        let told = script.told(&ItemId::App(app.into())).ok()?;
+        let app = told.of_an_app()?;
+        Some(InUse {
+            running: app.running.clone(),
+            trash_waits_for: app.trash_waits_for.clone(),
+        })
     }
 
     fn owner_of(&self, entry: &str) -> Said<Option<ItemId>> {

@@ -2,7 +2,7 @@
 
 use super::act::{Act, Route};
 use super::facts;
-pub use super::facts::{Details, Fact, PackageDetails, WebDetails};
+pub use super::facts::{Details, Fact, NO_BROWSER, PackageDetails, WebDetails};
 use super::item::{AppItem, IconRef, ItemId, Mine, State, WEB_APP};
 use super::job::{Doing, How, JobView};
 use super::shelf::{Loaded, Shelf};
@@ -148,7 +148,7 @@ fn blocked(shelf: &Shelf, needs_network: bool) -> Option<String> {
 }
 
 fn running<'a>(id: &ItemId, shelf: &'a Shelf) -> Option<&'a JobView> {
-    shelf.job.as_ref().filter(|job| job.item == *id && job.ended.is_none())
+    shelf.under_way().filter(|job| job.item == *id)
 }
 
 fn button(label: &str, about: &str, act: Act, look: Look, blocked: Option<String>) -> Button {

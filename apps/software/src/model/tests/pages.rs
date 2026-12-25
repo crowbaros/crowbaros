@@ -170,6 +170,11 @@ fn each_fact_is_there_only_while_it_is_true() {
     };
     assert_eq!(installed("Version").as_deref(), Some("4.1"));
     assert_eq!(installed("Installed size").as_deref(), Some("300 MB"));
+    let empty = AppItem {
+        bytes: Some(0),
+        ..there.clone()
+    };
+    assert_eq!(shown(&empty, |app| app.installed = true, "Installed size"), None);
     assert_eq!(installed("Start").as_deref(), Some("Type slack in a terminal"));
     for gone in ["Needs", "Download", "Also adds", "Checked by"] {
         assert_eq!(installed(gone), None, "{gone}");
@@ -296,6 +301,19 @@ fn a_package_says_whether_it_can_go_and_who_needs_it() {
             ("Needs", "Your yes once, to install a system package", ""),
         ]
     );
+    let size_of = |bytes, told: &str| {
+        let Loaded::Ready(Details::Package(mut read)) = details(&package("krita")) else {
+            panic!("krita is a package");
+        };
+        read.package.installed_size = Some(told.into());
+        let mut item = shelf.item(&package("krita")).unwrap();
+        item.bytes = bytes;
+        let page = page(&item, &Loaded::Ready(Details::Package(read)), &shelf);
+        let size = page.facts.into_iter().find(|fact| fact.label == "Installed size");
+        size.map(|size| size.value)
+    };
+    assert_eq!(size_of(None, "12MB").as_deref(), Some("13 MB"));
+    assert_eq!([size_of(Some(0), "0B"), size_of(None, "0B")], [None, None]);
     let mut there = sample::packages();
     let mesa = there.rows.iter_mut().find(|row| row.name == "mesa").unwrap();
     for (needed_by, words) in [

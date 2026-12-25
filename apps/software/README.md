@@ -57,11 +57,12 @@ launcher entry go, with the person's own recipe if it has one, and the browser
 keeps the site's data and sign-in. When it is not known whether another app uses
 the folders, or the Trash cannot be used, there is no offer and the question says
 why. While the offer is ticked and a program uses the app's folders, the question
-says to close the app first, and **Remove** waits until it is closed. When it is
-not known what else needs the app's packages, it says that they stay. A package
-that CrowbarOS or another package needs has no **Remove…**, and says why. Removing
-a package takes that one alone. What only it needed stays until an update of
-everything cleans it up.
+says to close the app first, or names the other program that does, and **Remove**
+waits until it is closed. From the yes until the job for it is there, nothing
+starts the app from its page or its row. When it is not known what else needs the
+app's packages, it says that they stay. A package that CrowbarOS or another
+package needs has no **Remove…**, and says why. Removing a package takes that one
+alone. What only it needed stays until an update of everything cleans it up.
 
 Without a network the pages still open. **Install**, **Update**, **Update
 everything** and **Check again** wait.

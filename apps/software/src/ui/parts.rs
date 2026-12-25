@@ -107,6 +107,7 @@ pub(super) fn link(
     focus: &FocusHandle,
     words: impl Into<SharedString>,
     name: impl Into<SharedString>,
+    enabled: bool,
     p: UiPalette,
     w: &Window,
 ) -> Stateful<Div> {
@@ -114,18 +115,25 @@ pub(super) fn link(
         .id(id)
         .role(Role::Button)
         .aria_label(name)
+        .aria_disabled(!enabled)
         .track_focus(focus)
         .flex_none()
         .min_h(px(24.))
         .flex()
         .items_center()
         .rounded(px(4.))
-        .cursor_pointer()
         .font_weight(p.interface.emphasis())
         .text_color(rgb(p.text))
-        .underline()
-        .text_decoration_color(rgb(p.line))
-        .hover(move |link| link.text_decoration_color(rgb(p.text)))
+        .map(|link| {
+            if enabled {
+                link.cursor_pointer()
+                    .underline()
+                    .text_decoration_color(rgb(p.line))
+                    .hover(move |link| link.text_decoration_color(rgb(p.text)))
+            } else {
+                link.opacity(0.5)
+            }
+        })
         .child(words.into());
     marked(link, focus, p, w)
 }

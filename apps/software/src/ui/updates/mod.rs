@@ -637,9 +637,7 @@ impl Updates {
     ) -> Stateful<Div> {
         let focus = self.buttons.handle(id.into(), cx).tab_stop(enabled);
         let page = cx.weak_entity();
-        let link = link(id, &focus, words, name, self.palette, w)
-            .aria_disabled(!enabled)
-            .when(!enabled, |link| link.opacity(0.5).cursor_default());
+        let link = link(id, &focus, words, name, enabled, self.palette, w);
         bind_activate(link, enabled, move |w, cx| {
             let _ = page.update(cx, |page, cx| act(page, w, cx));
         })

@@ -165,6 +165,7 @@ impl Pen {
             &focus,
             words.to_owned(),
             name,
+            true,
             self.p,
             w,
         );
@@ -175,9 +176,8 @@ impl Pen {
         let enabled = button.blocked.is_none();
         let id = SharedString::from(id.to_owned());
         let focus = self.focus(&id, cx).tab_stop(enabled);
-        let ask = link(id, &focus, button.label, button.name, self.p, w)
-            .aria_disabled(!enabled)
-            .when_some(button.blocked, |ask, why| ask.aria_description(why).opacity(0.5));
+        let ask = link(id, &focus, button.label, button.name, enabled, self.p, w)
+            .when_some(button.blocked, gpui::StatefulInteractiveElement::aria_description);
         bind_activate(ask, enabled, self.does(button.act))
     }
 
@@ -320,10 +320,10 @@ impl Pen {
             RowEnd::Installed => return self.aside("Installed").into_any_element(),
             RowEnd::Nothing => return div().into_any_element(),
             RowEnd::Percent(percent) => (Some(percent), format!("{percent}%")),
-            RowEnd::Working => (None, shelf.job.as_ref().map_or("", |job| job.stage).to_owned()),
+            RowEnd::Working => (None, shelf.under_way().map_or("", |job| job.stage).to_owned()),
         };
         let focus = self.focus(&id, cx);
-        let title = shelf.job.as_ref().map_or_default(JobView::title);
+        let title = shelf.under_way().map_or_default(JobView::title);
         let shown = numbers(div())
             .id(SharedString::from(id))
             .role(Role::ProgressIndicator)

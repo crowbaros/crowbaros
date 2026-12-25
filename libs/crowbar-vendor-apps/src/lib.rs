@@ -41,7 +41,7 @@ use crowbar_actions::root_helper;
 use crowbar_actions::vendor_apps::catalog::{self, CatalogApp, CatalogWatcher};
 use crowbar_actions::vendor_apps::{
     PlannedUpdates, VendorAppCheckResult, VendorAppDetails, VendorAppDiscardResult, VendorAppInstallResult,
-    VendorAppList, VendorAppRemoveResult, VendorAppSaveArgs, VendorAppSaveResult, VendorAppSummary,
+    VendorAppList, VendorAppProcess, VendorAppRemoveResult, VendorAppSaveArgs, VendorAppSaveResult, VendorAppSummary,
     VendorAppUpdateResult, VendorAppsAddWebsiteArgs, VendorAppsInstallArgs, VendorAppsPort, VendorAppsRemoveArgs,
     VendorAppsShowArgs,
 };
@@ -176,6 +176,22 @@ pub fn watch_catalog(on_change: impl FnMut() -> bool + Send + 'static) -> Result
 /// every folder of the app's.
 pub fn size(name: &str) -> Option<u64> {
     install::size(&Context::from_env().ok()?, name)
+}
+
+/// What runs of an installed app, and what has to be closed before what it
+/// keeps can go to the Trash.
+pub struct InUse {
+    /// As [`VendorAppDetails::running`].
+    pub running: Vec<VendorAppProcess>,
+    /// As [`VendorAppDetails::trash_waits_for`].
+    pub trash_waits_for: Vec<VendorAppProcess>,
+}
+
+/// The part of [`show`] that changes while the person closes an app. It starts
+/// nothing and measures nothing, so it can be asked for again and again. An
+/// error where nothing may go to the Trash.
+pub fn in_use(name: &str) -> Result<InUse, ActionError> {
+    install::in_use(&Context::from_env()?, name)
 }
 
 /// The Void packages that installed apps need, each with the apps that need

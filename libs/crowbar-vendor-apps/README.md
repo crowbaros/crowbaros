@@ -51,7 +51,8 @@ publication. Theme packages supply no vendor recipe or program to run.
 - Lever Settings (`apps/lever-settings`) installs in its own process.
 - Software (`apps/software`) reads through `catalog`, which runs nothing and is
   followed with `watch_catalog`, through `list` for the versions, `size` and
-  `Engine::show`. `packages_in_use` tells it which Void packages the installed
+  `Engine::show`. `in_use` tells it what an app that is to be removed waits for,
+  over and over, and starts and measures nothing. `packages_in_use` tells it which Void packages the installed
   apps need. It installs, updates and removes through jobs that the `crowbar`
   command carries out.
 - `look_up_site` is for a form that shows a website before it is added: its

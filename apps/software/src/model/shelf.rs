@@ -29,6 +29,8 @@ pub struct Shelf {
     pub updates: ReadyUpdates,
     /// The job for one app that runs, or the last one until its result is left.
     pub job: Option<JobView>,
+    /// The removal the person confirmed, until its job is there.
+    pub asked: Option<JobView>,
     /// How far an update of everything is, while one runs.
     pub updating: Option<Underway>,
     pub online: bool,
@@ -163,6 +165,7 @@ impl Default for Shelf {
             void: Loaded::Loading,
             updates: ReadyUpdates::default(),
             job: None,
+            asked: None,
             updating: None,
             online: true,
             measured: Vec::new(),
@@ -267,6 +270,12 @@ impl Shelf {
     /// nothing else can begin.
     pub fn is_busy(&self) -> bool {
         self.updating.is_some() || self.job.as_ref().is_some_and(|job| job.ended.is_none())
+    }
+
+    /// The job for one app that runs, or the removal that is about to.
+    pub fn under_way(&self) -> Option<&JobView> {
+        let runs = self.job.as_ref().filter(|job| job.ended.is_none());
+        runs.or(self.asked.as_ref())
     }
 
     /// Every app there is a row for: the catalog's, the person's own and those

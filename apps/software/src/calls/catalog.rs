@@ -36,6 +36,14 @@ fn of(catalog: &Catalog, is_there: &dyn Fn(&String) -> bool) -> Reading {
     }
 }
 
+pub(super) fn is_a_web_app(entry: &str, catalog: &Reading) -> bool {
+    let Reading::Catalog { apps, .. } = catalog else {
+        return false;
+    };
+    apps.iter()
+        .any(|app| app.is_web() && app.opens.as_deref() == Some(entry))
+}
+
 fn item(known: &CatalogApp) -> AppItem {
     let found = &known.found;
     let app = &found.entry.app;
@@ -320,6 +328,17 @@ fast-web = "fast-web.AppImage"
         assert_eq!(icon(true, false), IconRef::symbol(Symbol::Website));
         let symbol = Symbol::Website;
         assert_eq!(icon(true, true), IconRef { picture, symbol });
+    }
+
+    #[test]
+    fn a_web_app_is_told_by_its_launcher_entry() {
+        let catalog = Catalog {
+            apps: vec![known("fast-web", false, true), website("notion", false, true)],
+            ..Catalog::default()
+        };
+        let read = of(&catalog, &|_| true);
+        let told = ["notion.desktop", "fast-web.desktop", "other.desktop"].map(|entry| is_a_web_app(entry, &read));
+        assert_eq!(told, [true, false, false]);
     }
 
     #[test]

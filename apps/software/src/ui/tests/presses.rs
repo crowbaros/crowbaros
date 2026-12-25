@@ -2,6 +2,7 @@
 
 use super::*;
 use crowbar_ui::TreeControl;
+use crowbaros_software::model::page::remove_package_button;
 use crowbaros_software::sample;
 use gpui::{Modifiers, MouseButton, MouseUpEvent};
 
@@ -62,6 +63,32 @@ fn quick_clicks_on_one_control_that_stays_all_count(cx: &mut TestAppContext) {
         press(&mut page, &on, click);
         let toggled = page.tree().assert_visible(Role::CheckBox, tick).toggled;
         assert_eq!(toggled, Some(is_ticked.into()), "click {click}");
+    }
+}
+
+#[gpui::test]
+fn a_link_that_cannot_be_used_has_no_hand_and_no_underline(cx: &mut TestAppContext) {
+    let mut page = shown(Opening::At(Route::System(Listed::Installed)), cx);
+    let name = "Remove krita…";
+    for (job, cursor) in [(None, Some("PointingHand")), (Some(sample::installing()), None)] {
+        let is_free = job.is_none();
+        page.job(job);
+        let on = page.tree().assert_visible(Role::Button, name).clone();
+        assert_eq!(on.disabled, !is_free);
+        let scale = page.win.update(|w, _| w.scale_factor());
+        let at = on.center_logical(scale).unwrap();
+        page.win.simulate_mouse_move(at, None, Modifiers::none());
+        page.win.run_until_parked();
+        let state = page.win.cx.read(App::debug_state);
+        assert_eq!(state["windows"][0]["cursor_style"].as_str(), cursor);
+        let is_underlined = page.app.update_in(page.win, |app, w, cx| {
+            let row = app.shelf.package("krita").unwrap();
+            let mut ask = app
+                .pen
+                .ask("krita", remove_package_button(row, &app.shelf).unwrap(), w, cx);
+            ask.style().text.underline.is_some()
+        });
+        assert_eq!(is_underlined, is_free);
     }
 }
 

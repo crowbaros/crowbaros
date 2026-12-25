@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use super::failure::{DISK_IS_FULL, of_the_system, printed, said};
-use super::item::ItemId;
+use super::item::{AppItem, ItemId};
 use crowbar_actions::error::ActionError;
 use crowbar_actions::job::{AppOutcome, AppResult, Job, JobRequest, JobState, Step, StepName, StepState};
 use crowbar_actions::vendor_apps::{
@@ -26,6 +26,22 @@ pub struct JobView {
 }
 
 impl JobView {
+    /// The removal of `item` before its job is there, which nothing can stop
+    /// yet.
+    pub fn of_a_removal(item: &AppItem) -> Self {
+        let Underway { stage, percent } = Underway::of(&[]);
+        Self {
+            job: String::new(),
+            item: item.id.clone(),
+            name: item.label(),
+            doing: Doing::Remove,
+            stage,
+            percent,
+            can_stop: false,
+            ended: None,
+        }
+    }
+
     /// What it does, as a screen reader names it: `Installing Spotify`.
     pub fn title(&self) -> String {
         format!("{} {}", self.doing.words(), self.name)

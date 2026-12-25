@@ -182,6 +182,13 @@ fn an_app_that_runs_has_to_be_closed_before_its_data_goes_and_the_question_sees_
         let tree = page.tree();
         tree.assert_visible(Role::Status, "Close Google Chrome first.");
         assert!(tree.assert_visible(Role::Button, "Remove Google Chrome").disabled);
+        page.machine.asked();
+        page.win.executor().advance_clock(3 * LOOK_EVERY);
+        page.win.run_until_parked();
+        let asked = page.machine.asked();
+        assert!(!asked.is_empty());
+        let only_what_is_in_use = |asked: &Asked| *asked == Asked::InUse("google-chrome".into());
+        assert!(asked.iter().all(only_what_is_in_use), "{asked:?}");
         page.machine.say(id.clone(), Ok(chrome(false)));
         looks_again(&mut page);
         page.win.run_until_parked();

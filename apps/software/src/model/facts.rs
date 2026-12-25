@@ -12,7 +12,8 @@ use crowbar_actions::vendor_apps::recipe::paragraphs;
 
 const A_LITTLE: u64 = 5_000_000;
 const NAMED_AT_MOST: usize = 3;
-const NO_BROWSER: &str = "None of your browsers can open it in a window of its own. Install Chromium for it.";
+/// What is said of a web app that no installed browser can open.
+pub const NO_BROWSER: &str = "None of your browsers can open it in a window of its own. Install Chromium for it.";
 const RUNS_NOW: &str = "It is running now. Reopen it afterwards.";
 
 /// What is read of one app or package once its page opens.
@@ -118,7 +119,7 @@ fn of_an_app(item: &AppItem, app: &VendorAppDetails, shelf: &Shelf) -> Vec<Optio
         download.map(|bytes| fact("Download", size(bytes))),
         item.bytes
             .filter(|_| app.installed)
-            .map(|bytes| fact("Installed size", size(bytes))),
+            .and_then(|bytes| installed_size(size(bytes))),
         also_adds(adds, app.missing_packages_bytes),
         (!app.installed).then(|| Fact {
             small: is_own.then(|| "A recipe of your own can never install the maker's files as root.".into()),
@@ -245,8 +246,8 @@ fn of_a_package(item: &AppItem, details: &PackageDetails, shelf: &Shelf) -> Vec<
             .filter(|_| is_new)
             .map(|bytes| fact("Download", size(bytes))),
         match (item.bytes, &package.installed_size) {
-            (Some(bytes), _) => Some(fact("Installed size", size(bytes))),
-            (None, Some(told)) => Some(fact("Installed size", in_our_units(told))),
+            (Some(bytes), _) => installed_size(size(bytes)),
+            (None, Some(told)) => installed_size(in_our_units(told)),
             (None, None) => None,
         },
         also_adds(&details.also, None).filter(|_| is_new),
@@ -254,6 +255,10 @@ fn of_a_package(item: &AppItem, details: &PackageDetails, shelf: &Shelf) -> Vec<
         is_new.then(|| fact("Needs", "Your yes once, to install a system package")),
         stays(&item.needed_by).map(|why| fact("Stays", why)),
     ]
+}
+
+fn installed_size(words: String) -> Option<Fact> {
+    (words != size(0)).then(|| fact("Installed size", words))
 }
 
 fn in_our_units(told: &str) -> String {

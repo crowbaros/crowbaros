@@ -306,6 +306,35 @@ fn a_removal_confirmed_from_an_item_s_page_hands_the_focus_to_its_cancel(cx: &mu
 }
 
 #[gpui::test]
+fn nothing_starts_from_the_yes_to_a_removal_until_its_job_is_there(cx: &mut TestAppContext) {
+    for (name, id) in [("Google Chrome", app("google-chrome")), ("Signal", app("signal"))] {
+        let (open, removing) = (format!("Open {name}"), format!("Removing {name}"));
+        for (route, rests_on) in [(Route::Item(id.clone()), name), (Route::Installed, removing.as_str())] {
+            let mut page = shown(Opening::At(route.clone()), cx);
+            confirm_the_removal(&mut page, name);
+            assert_eq!((page.route(), page.focused().as_str()), (route.clone(), rests_on));
+            page.machine.asked();
+            for keys in ["enter", "space", "tab enter", "shift-tab shift-tab enter"] {
+                page.keys(keys);
+                let asked = page.machine.asked();
+                let starts = |asked: &Asked| matches!(asked, Asked::Open(_) | Asked::Start(_));
+                assert!(!asked.iter().any(starts), "{keys}: {asked:?}");
+            }
+            go(&mut page, route.clone());
+            assert!(page.tree().find(Role::Button, &open).is_none());
+            page.job(Some(job(id.clone(), name, Doing::Remove, None)));
+            page.job(Some(job(id.clone(), name, Doing::Remove, Some(How::CalledOff))));
+            page.tree().assert_visible(Role::Button, &open);
+
+            let mut page = shown(Opening::At(route), cx);
+            page.machine.refuse("Spotify is being installed.");
+            confirm_the_removal(&mut page, name);
+            page.tree().assert_visible(Role::Button, &open);
+        }
+    }
+}
+
+#[gpui::test]
 fn only_the_removal_that_was_confirmed_takes_the_focus(cx: &mut TestAppContext) {
     let krita = package("krita");
     let mut other = job(krita.clone(), "krita", Doing::Remove, None);

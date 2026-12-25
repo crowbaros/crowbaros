@@ -1826,6 +1826,78 @@ fn an_app_whose_data_could_not_go_leaves_the_updates_that_wait_and_a_trash_that_
     assert_eq!(waits(), 0);
 }
 
+const IS_IN_USE: &str = "SOFTWARE_APP_IN_USE";
+
+#[test]
+fn a_process_that_says_what_is_in_use() {
+    if let Ok(app) = std::env::var(IS_IN_USE) {
+        let in_use = crowbar_vendor_apps::in_use(&app).unwrap();
+        println!("\nin use: {}", json!([in_use.running, in_use.trash_waits_for]));
+    }
+}
+
+fn in_use(machine: &Machine, app: &str) -> Value {
+    let asks = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "software_jobs::a_process_that_says_what_is_in_use",
+            "--nocapture",
+        ])
+        .env_clear()
+        .env("HOME", machine.dir.0.join("home"))
+        .env("CROWBAR_INSTALL_SHIPPED_RECIPES", machine.dir.0.join("shipped"))
+        .env(IS_IN_USE, app)
+        .output()
+        .unwrap();
+    let out = String::from_utf8(asks.stdout).unwrap();
+    let said = out.lines().find_map(|line| line.strip_prefix("in use: "));
+    serde_json::from_str(said.unwrap_or_else(|| panic!("{out}"))).unwrap()
+}
+
+#[test]
+fn what_is_in_use_is_told_as_the_whole_answer_tells_it_and_starts_nothing_of_the_app() {
+    let machine = Machine::new();
+    with_data(&machine);
+    let program = fs::canonicalize(home(&machine, ".local/bin/tool")).unwrap();
+    let (own, started) = (program.with_file_name("sleep"), home(&machine, "started"));
+    let counts = format!("#!/bin/sh\necho >> {}\necho tool 1.0\n", started.display());
+    let written = Command::new("/bin/sh")
+        .args(["-c", "cp /usr/bin/sleep \"$0\" && printf %s \"$1\" > \"$2\""])
+        .args([own.as_os_str(), counts.as_ref(), program.as_os_str()])
+        .status();
+    assert!(written.unwrap().success());
+    let mut own = Command::new(own).arg("600").spawn().unwrap();
+    let mut other = Command::new("/usr/bin/tail")
+        .args(["-f", "/dev/null"])
+        .stdin(fs::File::open(home(&machine, ".config/tool/file")).unwrap())
+        .spawn()
+        .unwrap();
+    let shown = machine.json(&["vendor-apps", "show", "tool", "--json"]);
+    let starts = || fs::read(&started).unwrap().len();
+    let before = starts();
+    let told = in_use(&machine, "tool");
+    let after = starts();
+    for child in [&mut own, &mut other] {
+        child.kill().unwrap();
+        child.wait().unwrap();
+    }
+    assert_eq!(told, json!([shown["running"], shown["trash_waits_for"]]));
+    let pids = |of: &Value| -> Vec<u64> {
+        of.as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|one| one["pid"].as_u64())
+            .collect()
+    };
+    assert_eq!(pids(&told[0]), [u64::from(own.id())]);
+    let mut both = [own.id(), other.id()].map(u64::from);
+    both.sort_unstable();
+    assert_eq!(pids(&told[1]), both);
+    assert!(before > 0);
+    assert_eq!(after, before);
+    assert_eq!(in_use(&machine, "tool"), json!([[], []]));
+}
+
 #[test]
 fn the_trash_is_refused_with_nothing_removed_while_a_program_uses_the_app_s_folders() {
     let machine = Machine::new();

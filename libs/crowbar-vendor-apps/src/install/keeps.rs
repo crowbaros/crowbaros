@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use super::{Context, Other, label, other_apps, removal_now};
 use crate::store::Record;
-use crate::{leftovers, trash};
+use crate::{InUse, leftovers, trash};
 use crowbar_actions::error::ActionError;
 use crowbar_actions::vendor_apps::catalog::INSTALL_RECORD;
 use crowbar_actions::vendor_apps::recipe::{Recipe, Removal, check_creates, check_keeps, check_work};
@@ -57,7 +57,10 @@ pub(super) fn removal_of(cx: &Context, name: &str, record: &Record) -> Result<Re
 
 pub(super) fn running_now(cx: &Context, name: &str, recipe: Option<&Recipe>, record: &Record) -> Vec<VendorAppProcess> {
     let removal = removal_now(record.removal.as_ref(), recipe);
-    let keeps = removal.as_ref().map_or(&[][..], |removal| &removal.keeps[..]);
+    running_beside(cx, name, removal.as_ref().map_or(&[][..], |removal| &removal.keeps[..]))
+}
+
+fn running_beside(cx: &Context, name: &str, keeps: &[String]) -> Vec<VendorAppProcess> {
     let folder = cx.home.app(name);
     let real = leftovers::resolved(&folder);
     let (folders, _) = own_folders(cx, [folder, real], keeps);
@@ -118,6 +121,26 @@ pub(super) fn for_the_trash(
         folders,
         paths,
         trash,
+    })
+}
+
+impl ForTheTrash {
+    pub(super) fn waits_for(&self) -> Vec<VendorAppProcess> {
+        if self.removal.before.is_empty() {
+            leftovers::using(&self.folders)
+        } else {
+            Vec::new()
+        }
+    }
+}
+
+pub(crate) fn in_use(cx: &Context, name: &str) -> Result<InUse, ActionError> {
+    let record = cx.home.record(name).map_err(ActionError::io)?;
+    let record = record.ok_or_else(|| ActionError::invalid_input(format!("{name} is not installed")))?;
+    let ready = for_the_trash(cx, name, &record, &Ok(()))?;
+    Ok(InUse {
+        running: running_beside(cx, name, &ready.removal.keeps),
+        trash_waits_for: ready.waits_for(),
     })
 }
 

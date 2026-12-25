@@ -9,7 +9,7 @@ use super::shelf::{Loaded, Shelf};
 use super::system::READING;
 use crowbar_actions::software::updates::listed;
 use crowbar_actions::text::size;
-use crowbar_actions::vendor_apps::VendorAppKeeps;
+use crowbar_actions::vendor_apps::{VendorAppDetails, VendorAppKeeps, VendorAppProcess};
 use std::path::Path;
 
 /// The question before an app or a package is removed.
@@ -117,7 +117,7 @@ pub fn question(item: &AppItem, details: &Loaded<Details>, trash: bool, shelf: &
     let ticked = offer.as_ref().is_some_and(|offer| offer.is_ticked);
     let still_runs = match details {
         Loaded::Ready(Details::App(app)) if ticked && !app.trash_waits_for.is_empty() => {
-            Some(format!("Close {} first.", item.label()))
+            Some(close_first(app, &item.label()))
         }
         _ => None,
     };
@@ -136,6 +136,30 @@ pub fn question(item: &AppItem, details: &Loaded<Details>, trash: bool, shelf: &
         notes,
         blocked: blocked.or_else(|| busy(shelf)).or(still_runs).or(is_measuring),
     }
+}
+
+fn close_first(app: &VendorAppDetails, label: &str) -> String {
+    let is_its_own = |held: &VendorAppProcess| app.running.iter().any(|own| own.pid == held.pid);
+    if app.trash_waits_for.iter().any(is_its_own) {
+        return format!("Close {label} first.");
+    }
+    let mut others: Vec<&str> = Vec::new();
+    for held in &app.trash_waits_for {
+        let program = program(&held.command);
+        if !others.contains(&program) {
+            others.push(program);
+        }
+    }
+    format!(
+        "Close {} first, so nothing writes to the folders of {label}.",
+        listed(&others)
+    )
+}
+
+fn program(command: &str) -> &str {
+    let started = command.split(' ').next().unwrap_or(command);
+    let name = started.rsplit('/').next().unwrap_or(started);
+    name.trim_start_matches('-').trim_end_matches(':')
 }
 
 fn named(app: &str, shelf: &Shelf) -> String {

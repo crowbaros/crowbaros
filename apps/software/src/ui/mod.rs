@@ -28,7 +28,7 @@ use crowbaros_software::calls::{Machine, Said, Watching};
 use crowbaros_software::model::act::{Act, Fold, Listed, Route};
 use crowbaros_software::model::installed::apps as installed_apps;
 use crowbaros_software::model::item::{ItemId, State};
-use crowbaros_software::model::job::How;
+use crowbaros_software::model::job::{How, JobView};
 use crowbaros_software::model::links::{LEADS_NOWHERE, Opening, opening};
 use crowbaros_software::model::page::{Details, busy, in_the_trash};
 use crowbaros_software::model::request;
@@ -36,7 +36,7 @@ use crowbaros_software::model::search::PACKAGES_AT_ONCE;
 use crowbaros_software::model::shelf::{Loaded, Part, Reading, Shelf};
 use gpui::{
     App, Context, Div, Entity, FocusHandle, Focusable, KeyBinding, KeyDownEvent, MouseDownEvent, Pixels, Point, Role,
-    ScrollHandle, Subscription, Window, actions, div, prelude::*, relative, rgb,
+    ScrollHandle, Subscription, Task, Window, actions, div, prelude::*, relative, rgb,
 };
 use gpui_component::input::{InputEvent, InputState};
 use layout::Layout;
@@ -78,6 +78,7 @@ pub(crate) struct Software {
     turn: u64,
     pressed: (u64, u64),
     visit: u64,
+    looks: Option<Task<()>>,
     reads: HashMap<Part, u64>,
     pen: Pen,
     search: Entity<InputState>,
@@ -191,7 +192,7 @@ impl Software {
             }),
             cx.observe_window_activation(w, |this, w, cx| {
                 if w.is_window_active() && this.waits_for_it_to_close() {
-                    this.read_details(cx);
+                    this.look_what_is_in_use(cx);
                 }
             }),
         ];
@@ -219,6 +220,7 @@ impl Software {
             turn: 0,
             pressed: (0, 0),
             visit: 0,
+            looks: None,
             reads: HashMap::new(),
             pen: Pen::new(
                 palette,
@@ -288,8 +290,11 @@ impl Software {
             eprintln!("PACKAGES loaded={}", packages.rows.len());
         }
         let is_catalog = matches!(reading, Reading::Catalog { .. });
-        if matches!(reading, Reading::Job { .. }) && self.begins == Some(Begins::Answered) {
+        if let Reading::Job { app, .. } = &reading
+            && self.begins != Some(Begins::Asked)
+        {
             self.begins = None;
+            self.shelf.asked.take_if(|_| app.is_some());
         }
         if let Reading::Updates(ready) = &reading {
             let ready = ready.clone();
@@ -353,6 +358,7 @@ impl Software {
 
     fn read_details(&mut self, cx: &mut Context<Self>) {
         self.visit += 1;
+        self.looks = None;
         let (Route::Item(id) | Route::Remove(id)) = &self.route else {
             return;
         };
@@ -383,14 +389,39 @@ impl Software {
                     return;
                 }
             }
-            cx.background_executor().timer(LOOK_EVERY).await;
             let _ = this.update(cx, |this, cx| {
                 if this.visit == visit && this.waits_for_it_to_close() {
-                    this.read_details(cx);
+                    this.look_what_is_in_use(cx);
                 }
             });
         })
         .detach();
+    }
+
+    fn look_what_is_in_use(&mut self, cx: &mut Context<Self>) {
+        let Route::Remove(ItemId::App(app)) = &self.route else {
+            return;
+        };
+        let (app, machine) = (app.clone(), self.machine.clone());
+        self.looks = Some(cx.spawn(async move |this, cx| {
+            loop {
+                let (app, machine) = (app.clone(), machine.clone());
+                let look = cx.background_executor().spawn(async move { machine.in_use(&app) });
+                let in_use = look.await;
+                let goes_on = this.update(cx, |this, cx| {
+                    if let (Some(in_use), Loaded::Ready(Details::App(app))) = (in_use, &mut this.opened.details) {
+                        app.running = in_use.running;
+                        app.trash_waits_for = in_use.trash_waits_for;
+                        cx.notify();
+                    }
+                    this.waits_for_it_to_close()
+                });
+                if !goes_on.unwrap_or(false) {
+                    return;
+                }
+                cx.background_executor().timer(LOOK_EVERY).await;
+            }
+        }));
     }
 
     fn waits_for_it_to_close(&self) -> bool {
@@ -773,13 +804,14 @@ impl Software {
         if let Some(request) = request::of(&act, &self.shelf) {
             let mut hands_over = None;
             if let Act::Remove { id, .. } = &act {
+                self.shelf.asked = self.shelf.item(id).as_ref().map(JobView::of_a_removal);
                 self.go_back(w, cx);
                 hands_over = self.after_a_removal(id).map(After::Removal);
                 match &self.route {
                     Route::Installed => w.focus(&self.pen.focus(&format!("act-{}", id.key()), cx), cx),
                     Route::Item(shown) if shown == id => {
                         hands_over = Some(After::Cancel);
-                        w.focus(&self.pen.focus(MAIN, cx), cx);
+                        w.focus(&self.resting_place(cx), cx);
                     }
                     _ => {}
                 }
@@ -803,6 +835,7 @@ impl Software {
                     }
                     Err(why) => {
                         this.hands_over = None;
+                        this.shelf.asked = None;
                         Some(Notice::Problem(why))
                     }
                 }
@@ -843,7 +876,7 @@ impl Software {
             Act::TickTrash(tick) => {
                 self.opened.is_trash_ticked = tick;
                 if tick {
-                    self.read_details(cx);
+                    self.look_what_is_in_use(cx);
                 }
             }
             Act::Fold(Fold::Recipe) => self.opened.is_recipe_open = !self.opened.is_recipe_open,

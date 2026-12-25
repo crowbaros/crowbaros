@@ -10,7 +10,7 @@ mod packages;
 
 use crate::model::failure::said;
 use crate::model::item::ItemId;
-use crate::model::page::{Details, WebDetails};
+use crate::model::page::{Details, NO_BROWSER, WebDetails};
 use crate::model::shelf::{Part, Reading};
 use crowbar_actions::apps::{self, AppsStartArgs};
 use crowbar_actions::error::ActionError;
@@ -19,7 +19,7 @@ use crowbar_actions::network::{WayOutWatcher, has_a_way_out};
 use crowbar_actions::vendor_apps::recipe::{AppKind, check_name};
 use crowbar_actions::vendor_apps::{VendorAppDetails, VendorAppsPort, VendorAppsShowArgs};
 use crowbar_actions::watch::WatchHandle;
-use crowbar_vendor_apps::Engine;
+use crowbar_vendor_apps::{Engine, InUse};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -42,6 +42,10 @@ pub trait Machine: Send + Sync {
     /// What a page says of an app or a package. With `release` its latest
     /// release is looked up too, which reads the network.
     fn show(&self, id: &ItemId, release: bool) -> Said<Details>;
+
+    /// What of an installed app runs now and what the Trash waits for, or
+    /// `None` when that cannot be told.
+    fn in_use(&self, app: &str) -> Option<InUse>;
 
     /// What brought the launcher entry of this ID, or `None` for one that no
     /// app and no package did. Whether that can be removed, the question says.
@@ -161,6 +165,10 @@ impl Machine for ThisMachine {
         }
     }
 
+    fn in_use(&self, app: &str) -> Option<InUse> {
+        crowbar_vendor_apps::in_use(app).ok()
+    }
+
     fn owner_of(&self, entry: &str) -> Said<Option<ItemId>> {
         let folder = apps::personal_application_dir();
         match app_of_entry(entry, folder.as_deref(), &|app| Engine.is_installed(app)) {
@@ -182,6 +190,9 @@ impl Machine for ThisMachine {
     }
 
     fn open(&self, entry: &str) -> Said<()> {
+        if catalog::is_a_web_app(entry, &catalog::read()) && matches!(apps::web_app_browser(), Ok(None)) {
+            return Err(NO_BROWSER.into());
+        }
         let args = AppsStartArgs {
             id: entry.into(),
             files: Vec::new(),
