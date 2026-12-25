@@ -36,6 +36,24 @@ fn kept_up_note() -> String {
     )
 }
 
+const ABOUT_APPS: &str = "app is the one the package is known by, but the package can be far more than that app, as nvidia is, and other packages can have an app of the same name. So with the person, give the app's name together with the package's, and before an install or removal say what the package is from its description. software install and remove take the package's name.";
+
+fn packaged_app_schema() -> Value {
+    json!({
+        "type": "object",
+        "description": "An app in the package. Its line and categories are about the app, not the package.",
+        "properties": {
+            "entry": { "type": "string", "description": "The ID of its launcher entry, which apps start takes once it is installed." },
+            "name": { "type": "string" },
+            "line": { "type": "string", "description": "What it is." },
+            "categories": { "type": "array", "items": { "type": "string" } },
+            "icon": { "type": ["string", "null"], "description": "The path of its icon, a PNG." }
+        },
+        "required": ["entry", "name", "line", "categories", "icon"],
+        "additionalProperties": false
+    })
+}
+
 fn service_name_input_schema(description: &str) -> Value {
     json!({
         "type": "object",
@@ -247,7 +265,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
             summary: "Search Void packages by name or description.".to_string(),
-            description: "Search Void Linux repositories for packages matching a name or description, returning each match's version, summary, and installed version if installed. Runs as the person with no root and no ask. For programs Void does not carry (such as antigravity-cli, claude-code, codex, google-chrome, or t3-code), check vendor-apps list or create a recipe with vendor-apps save.".to_string(),
+            description: format!("Search Void Linux repositories for packages matching a name or description, returning each match's version, summary, and installed version if installed. A package is found by the names of the apps in it too. {ABOUT_APPS} A package with only other_apps is a collection. Runs as the person with no root and no ask. For programs Void does not carry (such as antigravity-cli, claude-code, codex, google-chrome, or t3-code), check vendor-apps list or create a recipe with vendor-apps save."),
             mutates: false,
             needs_root: false,
             input_schema: json!({
@@ -262,7 +280,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
                         "type": "integer",
                         "minimum": 1,
                         "maximum": MAX_SEARCH_LIMIT,
-                        "description": "Maximum number of matches to return (defaults to 200, up to 500)."
+                        "description": "Maximum number of matches to return (up to 500). Without it, up to 200 that fit in 45 KB. The package of that very name comes first, then one with an app of that name, then packages with an app whose name matches."
                     }
                 },
                 "required": ["query"],
@@ -281,7 +299,13 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
                                 "version": { "type": "string" },
                                 "description": { "type": "string" },
                                 "installed": { "type": "boolean" },
-                                "installed_version": { "type": ["string", "null"] }
+                                "installed_version": { "type": ["string", "null"] },
+                                "app": packaged_app_schema(),
+                                "other_apps": {
+                                    "type": "array",
+                                    "items": { "type": "string" },
+                                    "description": "The names of the other apps in the package, which are installed and removed with it. software show has more on each."
+                                }
                             },
                             "required": ["name", "version", "description", "installed", "installed_version"],
                             "additionalProperties": false
@@ -298,7 +322,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
             summary: "Show details and installed status for a Void package.".to_string(),
-            description: "Show a Void Linux package's repository version, description, installed and download sizes, license, and whether and what version is installed. Runs as the person with no root and no ask.".to_string(),
+            description: format!("Show a Void Linux package's repository version, description, installed and download sizes, license, the apps in it, and whether and what version is installed. {ABOUT_APPS} Runs as the person with no root and no ask."),
             mutates: false,
             needs_root: false,
             input_schema: json!({
@@ -328,7 +352,13 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
                     "license": { "type": ["string", "null"] },
                     "homepage": { "type": ["string", "null"] },
                     "repository": { "type": ["string", "null"] },
-                    "architecture": { "type": ["string", "null"] }
+                    "architecture": { "type": ["string", "null"] },
+                    "app": packaged_app_schema(),
+                    "other_apps": {
+                        "type": "array",
+                        "items": packaged_app_schema(),
+                        "description": "The other apps in the package, which are installed and removed with it."
+                    }
                 },
                 "required": [
                     "name",

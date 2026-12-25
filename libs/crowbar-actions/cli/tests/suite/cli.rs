@@ -1839,6 +1839,111 @@ esac
     );
 }
 
+#[test]
+fn software_search_and_show_give_a_package_the_name_and_icon_of_its_app() {
+    use crowbar_actions::software::ENV_XBPS_QUERY;
+    use serde_json::json;
+
+    let home = TempHome::new("software-names");
+    let script_path = home.root.join("fake-xbps-query.sh");
+    write_script(
+        &script_path,
+        r#"#!/bin/sh
+case "$1 ${3:-}" in
+  "-L ") echo "14809 https://repo.example.org/current (RSA signed)" ;;
+  "-l ") ;;
+  "-Rs app") seq -f '[-] an-app-of-voids-%03g-1.0.0_1 An app with a line of the length that they often have' 0 499 ;;
+  "-Rs plain") seq -f '[-] a-plain-package-%03g-1.0_1 A program with no launcher entry' 0 249 ;;
+  "-Rs nvidia") echo "[-] nvidia-580.105_1 NVIDIA drivers for linux" ;;
+  "-R nvidia") printf 'pkgname: nvidia\npkgver: nvidia-580.105_1\nshort_desc: NVIDIA drivers for linux\n' ;;
+  "-Rs "*) echo "[-] krita-6.0.5.1_1 Painting and image editing program" ;;
+  "-R krita") printf 'pkgname: krita\npkgver: krita-6.0.5.1_1\n' ;;
+  *) exit 2 ;;
+esac
+"#
+        .into(),
+    );
+    let row = |package: &str, entry: &str, name: &str| {
+        json!({
+            "package": package, "pkgver": format!("{package}-6.0.5.1_1"), "entry": entry, "name": name,
+            "line": "Digital Painting and Illustration Studio", "icon": format!("{package}.png"),
+            "categories": ["Qt", "KDE", "Graphics"],
+        })
+    };
+    let mut rows = vec![
+        row("krita", "org.kde.krita.desktop", "Krita"),
+        row("nvidia", "nvidia-settings.desktop", "NVIDIA X Server Settings"),
+    ];
+    rows.extend((0..500).map(|n| {
+        let package = format!("an-app-of-voids-{n:03}");
+        row(&package, &format!("org.example.{package}.desktop"), "An App of Void's")
+    }));
+    let folder = home.root.join("void-apps");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("apps.json"), json!({"schema": 1, "apps": rows}).to_string()).unwrap();
+    let env = [
+        (ENV_XBPS_QUERY, script_path.to_str().unwrap()),
+        ("CROWBAR_TEST_VOID_APPS", folder.to_str().unwrap()),
+    ];
+    let said = |args: &[&str]| {
+        let out = home.run_with_env(args, None, &env);
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let krita = json!({
+        "entry": "org.kde.krita.desktop", "name": "Krita",
+        "line": "Digital Painting and Illustration Studio",
+        "categories": ["Qt", "KDE", "Graphics"],
+        "icon": folder.join("icons/krita.png"),
+    });
+
+    let found: Value = serde_json::from_str(&said(&["software", "search", "krita", "--json"])).unwrap();
+    assert_eq!(found["packages"][0]["app"], krita);
+    let shown: Value = serde_json::from_str(&said(&["software", "show", "krita", "--json"])).unwrap();
+    assert_eq!((&shown["app"], shown.get("other_apps")), (&krita, None));
+    let found = said(&["software", "search", "krita"]);
+    assert!(found.contains("Painting and image editing program · Krita"), "{found}");
+    let shown = said(&["software", "show", "krita"]);
+    assert!(
+        shown.contains("\napp: Krita · Digital Painting and Illustration Studio · Qt, KDE, Graphics · "),
+        "{shown}"
+    );
+    assert!(shown.contains("icons/krita.png"), "{shown}");
+    let found = said(&["software", "search", "nvidia"]);
+    assert_eq!(
+        found.trim_end(),
+        "nvidia-580.105_1\tavailable\tNVIDIA drivers for linux · NVIDIA X Server Settings"
+    );
+    let shown = said(&["software", "show", "nvidia"]);
+    assert!(
+        shown.starts_with("name: nvidia\nversion: 580.105_1\ndescription: NVIDIA drivers for linux\n"),
+        "{shown}"
+    );
+
+    for (query, limit, matches, most) in [
+        ("plain", None, 200..=200, 45_000),
+        ("app", None, 50..=199, 45_000),
+        ("app", Some("200"), 200..=200, 256 * 1024),
+        ("app", Some("500"), 500..=500, 256 * 1024),
+    ] {
+        let mut args = vec!["software", "search", query, "--json"];
+        args.extend(limit.into_iter().flat_map(|limit| ["--limit", limit]));
+        let answer = said(&args);
+        let found: Value = serde_json::from_str(&answer).unwrap();
+        let count = found["packages"].as_array().unwrap().len();
+        assert!(matches.contains(&count), "{query} {limit:?} gives {count}");
+        assert_eq!(found["truncated"], json!(found["total"] != json!(count)));
+        assert!(answer.trim_end().len() <= most, "{count} take {} bytes", answer.len());
+    }
+
+    let nowhere = home.root.join("nowhere");
+    let env = [env[0], ("CROWBAR_TEST_VOID_APPS", nowhere.to_str().unwrap())];
+    let plain = home.run_with_env(&["software", "search", "krita", "--json"], None, &env);
+    let plain: Value = serde_json::from_slice(&plain.stdout).unwrap();
+    assert_eq!(plain["packages"][0]["name"], "krita");
+    assert_eq!(plain["packages"][0].get("app"), None);
+}
+
 /// Writes an executable script from a child `sh`, so the only descriptor open
 /// for writing it lives in that child. Written from this process, another test
 /// thread's fork could inherit the descriptor before its exec, and running the

@@ -2,8 +2,10 @@ use super::*;
 use crate::dispatch::tests::NoVendorApps;
 use crate::error::ErrorKind;
 use crate::test_scripts::write_script;
+use crate::vendor_apps::catalog::void_apps;
 use crowbar_ipc::frames::{self, FramedStream};
 use crowbar_ipc::root_helper::{MAX_REQUEST_FRAME, OutputStream, PROTOCOL_VERSION, RootAct, RootReply, RootRequest};
+use proptest::prelude::*;
 use serde_json::json;
 use std::collections::HashMap;
 use std::os::unix::net::UnixListener;
@@ -226,6 +228,8 @@ fn parse_search_handles_installed_available_empty_and_malformed_lines() {
             description: "Fast search tool".into(),
             installed: true,
             installed_version: Some("16.0.0_1".into()),
+            app: None,
+            other_apps: Vec::new(),
         }
     );
     assert_eq!(
@@ -236,6 +240,8 @@ fn parse_search_handles_installed_available_empty_and_malformed_lines() {
             description: "My library".into(),
             installed: true,
             installed_version: Some("1_1".into()),
+            app: None,
+            other_apps: Vec::new(),
         }
     );
     assert_eq!(
@@ -246,6 +252,8 @@ fn parse_search_handles_installed_available_empty_and_malformed_lines() {
             description: "Half-removed entry".into(),
             installed: false,
             installed_version: None,
+            app: None,
+            other_apps: Vec::new(),
         }
     );
     assert_eq!(
@@ -256,6 +264,8 @@ fn parse_search_handles_installed_available_empty_and_malformed_lines() {
             description: "Recursive directory listing".into(),
             installed: false,
             installed_version: None,
+            app: None,
+            other_apps: Vec::new(),
         }
     );
 
@@ -318,6 +328,8 @@ sourcepkg: foot
             homepage: Some("https://codeberg.org/dnkl/foot".into()),
             repository: Some("https://repo-default.voidlinux.org/current".into()),
             architecture: Some("x86_64".into()),
+            app: None,
+            other_apps: Vec::new(),
         }
     );
 
@@ -457,6 +469,118 @@ esac
             .kind,
         ErrorKind::Unavailable
     );
+}
+
+#[test]
+fn a_package_is_found_by_the_name_of_an_app_in_it_and_comes_first() {
+    let dir = temp_dir();
+    let log = dir.path().join("calls.log");
+    let script = write_fake_xbps_query(
+        dir.path(),
+        &format!(
+            r#"
+echo "$*" >> "{log}"
+case "$1 ${{3:-}}" in
+  "-L ") echo "14809 https://repo.example.org/current (RSA signed)" ;;
+  "-l ") echo "ii calibre-9.1_1 Ebook management" ;;
+  "-Rs viewer")
+echo "[-] aview-1_1 ASCII art viewer"
+echo "[-] zathura-1_1 Document viewer"
+;;
+  "-Rs Zathura") echo "[-] zathura-1_1 Document viewer" ;;
+  "-Rs Fuse")
+echo "[-] diffuse-1_1 Merging tool"
+echo "[-] fuse-2.9.9_1 Filesystem in Userspace"
+echo "[-] fuse-emulator-1_1 Spectrum emulator"
+;;
+  "-Rs ")
+echo "[-] aview-1_1 ASCII art viewer"
+echo "[*] calibre-9.1_1 Ebook management"
+echo "[-] krita-6_1 Painting program"
+echo "[-] zathura-1_1 Document viewer"
+;;
+  *) echo "unexpected args: $*" >&2; exit 1 ;;
+esac
+"#,
+            log = log.display()
+        ),
+    );
+    let row = |package: &str, entry: &str, name: &str| {
+        json!({"package": package, "entry": format!("{entry}.desktop"), "name": name, "line": "A line",
+               "categories": ["Office"], "icon": format!("{entry}.png")})
+    };
+    let list = |rows: &[serde_json::Value]| {
+        std::fs::write(
+            dir.path().join("apps.json"),
+            json!({"schema": 1, "apps": rows}).to_string(),
+        )
+        .unwrap();
+        void_apps::read(dir.path())
+    };
+    let zathura = row("zathura", "org.pwmt.zathura", "Zathura Viewer");
+    let apps = list(&[
+        row("calibre", "calibre-ebook-viewer", "E-book viewer"),
+        row("calibre", "calibre-gui", "Calibre"),
+        row("krita", "org.kde.krita", "Krita"),
+        row("gone", "gone", "Gone Viewer"),
+        zathura.clone(),
+    ]);
+    let names =
+        |found: &SoftwareSearchResult| -> Vec<String> { found.packages.iter().map(|hit| hit.name.clone()).collect() };
+
+    let found = xbps::search_among(&script, &apps, "viewer", None).unwrap();
+    assert_eq!(names(&found), ["zathura", "calibre", "aview"]);
+    assert_eq!((found.total, found.truncated), (3, false));
+    let calibre = &found.packages[1];
+    assert_eq!(calibre.installed_version.as_deref(), Some("9.1_1"));
+    assert_eq!(calibre.app.as_ref().unwrap().name, "Calibre");
+    assert_eq!(
+        calibre.app.as_ref().unwrap().icon,
+        Some(dir.path().join("icons/calibre-gui.png"))
+    );
+    assert_eq!(calibre.other_apps, ["E-book viewer"]);
+    assert_eq!((&found.packages[2].app, found.packages[2].other_apps.len()), (&None, 0));
+
+    let limited = xbps::search_among(&script, &apps, "viewer", Some(2)).unwrap();
+    assert_eq!(names(&limited), ["zathura", "calibre"]);
+    assert_eq!((limited.total, limited.truncated), (3, true));
+
+    let every = xbps::search_among(&script, &apps, "", None).unwrap();
+    assert_eq!(names(&every), ["aview", "calibre", "krita", "zathura"]);
+    assert_eq!(every.packages[2].app.as_ref().unwrap().name, "Krita");
+
+    let named_so = list(&[zathura.clone(), row("calibre", "calibre", "Viewer")]);
+    let found = xbps::search_among(&script, &named_so, "viewer", None).unwrap();
+    assert_eq!(names(&found), ["calibre", "zathura", "aview"]);
+    let named_so = list(&[row("krita", "krita", "Zathura Painter")]);
+    let found = xbps::search_among(&script, &named_so, "Zathura", None).unwrap();
+    assert_eq!(names(&found), ["zathura", "krita"]);
+    let named_so = list(&[
+        row("diffuse", "diffuse", "Diffuse"),
+        row("fuse-emulator", "fuse", "Fuse"),
+    ]);
+    let found = xbps::search_among(&script, &named_so, "Fuse", None).unwrap();
+    assert_eq!(names(&found), ["fuse", "fuse-emulator", "diffuse"]);
+    let found = xbps::search_among(&script, &named_so, "Fuse", Some(1)).unwrap();
+    assert_eq!((names(&found), found.total), (vec!["fuse".to_string()], 3));
+
+    let collection = list(&[
+        row("krita", "one", "Viewer One"),
+        row("krita", "another", "Another Viewer"),
+    ]);
+    let found = xbps::search_among(&script, &collection, "viewer", None).unwrap();
+    assert_eq!((names(&found)[0].as_str(), &found.packages[0].app), ("krita", &None));
+    assert_eq!(found.packages[0].other_apps, ["Viewer One", "Another Viewer"]);
+
+    std::fs::write(&log, "").unwrap();
+    let found = xbps::search_among(&script, &list(&[zathura]), "viewer", None).unwrap();
+    assert_eq!(names(&found), ["zathura", "aview"]);
+    let calls = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(calls.matches("-Rs").count(), 1, "{calls}");
+
+    let unnamed = xbps::search_among(&script, &void_apps::VoidApps::default(), "viewer", None).unwrap();
+    assert_eq!(names(&unnamed), ["aview", "zathura"]);
+    assert!(unnamed.packages.iter().all(|hit| hit.app.is_none()));
 }
 
 #[test]
@@ -721,5 +845,43 @@ echo "14809 https://repo-default.voidlinux.org/current (RSA signed)"
         let res = needs_index_with(&wrapper);
         assert_eq!(has_xbps_stderr_error(stderr), is_err, "stderr={stderr:?}");
         assert_eq!(res.is_err(), is_err, "stderr={stderr:?}, res={res:?}");
+    }
+}
+
+proptest! {
+    #[test]
+    fn an_answer_kept_within_a_size_has_as_many_of_the_first_packages_as_fit(
+        descriptions in prop::collection::vec(".{0,40}", 0..12),
+        beyond in 0_usize..3,
+        fits in any::<prop::sample::Index>(),
+        spare in 0_usize..3,
+    ) {
+        let packages: Vec<SoftwareSearchHit> = descriptions
+            .iter()
+            .map(|description| SoftwareSearchHit {
+                name: "tree".into(),
+                version: "1_1".into(),
+                description: description.clone(),
+                installed: false,
+                installed_version: None,
+                app: None,
+                other_apps: Vec::new(),
+            })
+            .collect();
+        let total = packages.len() + beyond;
+        let with = |count: usize| SoftwareSearchResult {
+            query: "\"q\"".into(),
+            packages: packages[..count].to_vec(),
+            total,
+            truncated: count < total,
+        };
+        let bytes = |result: &SoftwareSearchResult| serde_json::to_string(result).unwrap().len();
+        let most = bytes(&with(fits.index(packages.len() + 1))) + spare;
+        let mut kept = with(packages.len());
+        kept.keep_within(most).unwrap();
+        let count = kept.packages.len();
+        prop_assert_eq!(&kept, &with(count));
+        prop_assert!(bytes(&kept) <= most);
+        prop_assert!(count == packages.len() || bytes(&with(count + 1)) > most);
     }
 }

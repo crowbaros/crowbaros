@@ -102,7 +102,7 @@ if [ -n "${MURMURATION_PAIR:-}" ]; then
       /usr/local/bin/crowbar idle-art set --profile automatic
   fi
 fi
-sh "$REPO_ROOT/base/host/install-desktop.sh" "$R" spelling
+sh "$REPO_ROOT/base/host/install-desktop.sh" "$R" spelling void-apps
 HASH=$PERSON_PASSWORD_HASH
 if [ -z "$HASH" ]; then HASH=$(chroot "$R" /usr/local/bin/crowbar-unlock hash "$PERSON_PASSWORD"); fi
 chroot "$R" usermod -p "$HASH" "$PERSON"

@@ -1,8 +1,9 @@
 #!/bin/sh
 # SPDX-License-Identifier: MIT
 # Install CrowbarOS desktop assets, service definitions, system hooks, skills,
-# spelling dictionaries, and bundled OpenCode into a target root ($1, "/" for
-# the live system) for both Base image assembly and live-apply.
+# spelling dictionaries, names of Void's apps, and bundled OpenCode into a
+# target root ($1, "/" for the live system) for both Base image assembly and
+# live-apply.
 set -eu
 
 if [ "$#" -lt 2 ]; then
@@ -206,6 +207,22 @@ install_assets() {
   printf '[Icon Theme]\nInherits=Vanilla-DMZ\n' > "$R/usr/share/icons/default/index.theme"
 }
 
+replace_folder() {
+  live="$1/$2"
+  next="$1/.$2.new"
+  last="$1/.$2.old"
+  shift 2
+  rm -rf "$next"
+  install -d -m 755 "$next"
+  cp -R "$@" "$next/"
+  find "$next" -type d -exec chmod 755 {} +
+  find "$next" -type f -exec chmod 644 {} +
+  rm -rf "$last"
+  if [ -e "$live" ]; then mv "$live" "$last"; fi
+  mv "$next" "$live"
+  rm -rf "$last"
+}
+
 install_skills() {
   install -d -m 755 "$R/usr/share/crowbaros/skills"
   person_name="${PERSON:-}"
@@ -218,11 +235,7 @@ install_skills() {
   for skill in "$DESKTOP"/skills/*; do
     [ -d "$skill" ] || continue
     skill_name=$(basename "$skill")
-    rm -rf "$R/usr/share/crowbaros/skills/$skill_name"
-    install -d -m 755 "$R/usr/share/crowbaros/skills/$skill_name"
-    cp -a "$skill/." "$R/usr/share/crowbaros/skills/$skill_name/"
-    find "$R/usr/share/crowbaros/skills/$skill_name" -type d -exec chmod 755 {} +
-    find "$R/usr/share/crowbaros/skills/$skill_name" -type f -exec chmod 644 {} +
+    replace_folder "$R/usr/share/crowbaros/skills" "$skill_name" "$skill/."
     if [ -n "$person_name" ] && [ -d "$R/home/$person_name/.agents/skills" ]; then
       link="$R/home/$person_name/.agents/skills/$skill_name"
       if [ ! -e "$link" ] && [ ! -L "$link" ]; then
@@ -239,6 +252,12 @@ install_spelling() {
   sh "$REPO_ROOT/base/host/install-spelling.sh" "$ROOT_ARG"
 }
 
+install_void_apps() {
+  install -d -m 755 "$R/usr/share/crowbaros"
+  replace_folder "$R/usr/share/crowbaros" void-apps \
+    "$VOID_APPS/README" "$VOID_APPS/apps.json" "$VOID_APPS/SOURCES.tsv" "$VOID_APPS/icons" "$VOID_APPS/licenses"
+}
+
 install_opencode() {
   install_bin 755 "$OPENCODE" "$R/usr/local/bin/opencode"
   install -D -m 644 "$OPENCODE_LICENSE" "$R/usr/share/licenses/opencode/LICENSE"
@@ -252,6 +271,7 @@ for mode in "$@"; do
       install_assets
       install_skills
       install_spelling
+      install_void_apps
       install_opencode
       ;;
     system) install_system ;;
@@ -260,6 +280,7 @@ for mode in "$@"; do
     assets) install_assets ;;
     skills) install_skills ;;
     spelling) install_spelling ;;
+    void-apps) install_void_apps ;;
     opencode) install_opencode ;;
     *)
       echo "unknown install mode: $mode" >&2

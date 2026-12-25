@@ -909,6 +909,16 @@ class Entries(unittest.TestCase):
         self.assertEqual(void_apps.cleaned('x' * 61, 60), 'x' * 59 + '…')
         self.assertEqual(void_apps.cleaned('é' * 60, 60), 'é' * 60)
 
+    def test_text_has_no_character_for_which_the_desktop_would_pass_the_app_over(self):
+        rules = (ROOT / 'libs/crowbar-ipc/src/root_helper/unseen.rs').read_text().partition('#[cfg(test)]')[0]
+        named = [(int(first, 16), int(last or first, 16)) for first, last in
+                 re.findall(r"'\\u\{(\w+)\}'(?:\.\.='\\u\{(\w+)\}')?", rules)]
+        for known in (0x202E, 0x2028, 0x2800, 0x3164, 0xE0041):
+            self.assertTrue(any(first <= known <= last for first, last in named), hex(known))
+        for first, last in [*named, (0, 0x1F), (0x7F, 0xA0)]:
+            for c in map(chr, range(first, last + 1)):
+                self.assertIn(void_apps.cleaned(f'a{c}b', 60), ('ab', 'a b'), ascii(c))
+
     def test_icons_are_tried_in_the_launchers_order_for_the_size_drawn(self):
         here = [f'{HICOLOR}/scalable/apps/a.svg', f'{HICOLOR}/96x96/apps/a.png', f'{HICOLOR}/256x256/apps/a.png',
                 f'{HICOLOR}/64x64/apps/a.png', f'{HICOLOR}/16x16/apps/a.png', '/usr/share/icons/a.png',

@@ -55,7 +55,7 @@ DEFAULT_LOG_DIR = Path("/var/log")
 ROOT_HELPER_VERSION = 1
 MAX_FRAME_BYTES = 4 * 1024 * 1024
 
-LAYERS = ("assets", "skills", "services", "system", "spelling", "opencode", "packages")
+LAYERS = ("assets", "skills", "services", "system", "spelling", "void-apps", "opencode", "packages")
 RUST_DEV_COMPONENTS = ("clippy-preview", "rustfmt-preview")
 RUST_BIN_LINKS = (
     "cargo",
@@ -400,10 +400,11 @@ def classify_changed_paths(repo_root, paths, include_lab=False):
             add_layer("assets")
             add_layer("opencode")
             add_layer("spelling")
+            add_layer("void-apps")
             continue
 
         if path == "base/host/install-desktop.sh":
-            for layer in ("system", "services", "assets", "skills"):
+            for layer in ("system", "services", "assets", "skills", "spelling", "void-apps", "opencode"):
                 add_layer(layer)
             continue
 
@@ -1217,7 +1218,7 @@ def run_apply_root(plan_path):
             subprocess.run(["/usr/local/bin/crowbar-boot-kernel"], check=True)
         append_log(store, f"apply packages ({len(packages)}) {stamp}")
 
-    install_modes = [m for m in layers if m in ("system", "services", "assets", "skills", "spelling", "opencode")]
+    install_modes = [m for m in layers if m != "packages"]
     if "services" in install_modes:
         ensure_service_groups()
     if install_modes:
@@ -1561,6 +1562,8 @@ def cmd_apply(args):
         if "opencode" in layers:
             extra_env["OPENCODE"] = str(image.opencode())
             extra_env["OPENCODE_LICENSE"] = str(image.opencode_license())
+        if "void-apps" in layers:
+            extra_env["VOID_APPS"] = str(image.void_apps())
 
     git_info = git_describe(ROOT)
 

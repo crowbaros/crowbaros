@@ -6,6 +6,7 @@ mod icon;
 mod presence;
 #[cfg(test)]
 mod tests;
+pub mod void_apps;
 
 pub use presence::{APPS_FOLDER, INSTALL_RECORD, Machine, is_present};
 
