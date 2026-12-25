@@ -6,6 +6,7 @@ use super::apply::{
 };
 use super::claims::{self, For};
 use super::keeps::{self, for_the_trash, own_folders, removal_of, running_now};
+use super::query::as_installed;
 use super::side_by_side::side_by_side;
 use super::{
     AsRoot, Context, check_home, check_root_acts, label, packages, refuse_systems_root, reported_version,
@@ -226,6 +227,7 @@ pub(super) fn look_up(cx: &Context, name: &str, record: &Record) -> Result<Looku
     let Some(found) = cx.places.find(name).map_err(ActionError::invalid_input)? else {
         return Err(ActionError::invalid_input("its recipe is gone, so it cannot be updated").into());
     };
+    let found = as_installed(found, Some(record)).map_err(ActionError::invalid_input)?;
     let recipe = found.download().map_err(ActionError::invalid_input)?;
     if recipe.updates_itself {
         return Ok(Lookup::UpdatesItself {

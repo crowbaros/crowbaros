@@ -139,9 +139,11 @@ impl VendorAppsPort for Engine {
 /// The catalog as it is on this machine.
 #[derive(Default)]
 pub struct Catalog {
-    /// Every app the recipes describe, and whether it is there.
+    /// Every app the recipes describe, and whether it is there. An installed
+    /// web app has the address it opens.
     pub apps: Vec<CatalogApp>,
-    /// The installed apps whose recipe is gone or refused, without versions.
+    /// The installed apps whose recipe is gone, refused, or for an app of
+    /// another kind than is installed, without versions.
     pub with_no_recipe: Vec<VendorAppSummary>,
     /// A line for each recipe that is refused.
     pub warnings: Vec<String>,
@@ -151,10 +153,11 @@ pub struct Catalog {
 /// which asks each installed app for its version.
 pub fn catalog() -> Result<Catalog, ActionError> {
     let cx = Context::from_env()?;
-    let (apps, warnings) = catalog::read(&cx.places, &cx.home.machine());
+    let (known, warnings) = catalog::read(&cx.places, &cx.home.machine());
+    let (apps, with_no_recipe) = install::told_by_recipe(&cx, known);
     Ok(Catalog {
-        with_no_recipe: install::installed_with_no_recipe(&cx, &apps),
         apps,
+        with_no_recipe,
         warnings,
     })
 }

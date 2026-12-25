@@ -615,3 +615,109 @@ fn an_icon_whose_drawing_breaks_is_refused_and_never_ends_the_command() {
     let said = String::from_utf8(out.stderr).unwrap();
     assert!(!out.status.success() && said.contains("can't be the icon"), "{said}");
 }
+
+const SITE: &str =
+    "description = \"Drawings\"\n[app]\nname = \"Figma\"\n[web]\naddress = \"https://draw.example.org/\"\n";
+const DOWNLOAD: &str = r#"description = "Drawings"
+format = "appimage"
+updates_itself = false
+
+[origin]
+github = "example/figma"
+
+[assets]
+x86_64 = "figma.AppImage"
+aarch64 = "figma.AppImage"
+
+[checksum]
+source = "github-digest"
+
+[remove]
+keeps = [".config/figma"]
+"#;
+
+impl Person {
+    fn with_own_recipe(&self, recipe: &str) -> PathBuf {
+        fs::create_dir_all(self.home(".config/figma")).unwrap();
+        fs::write(self.home(".config/figma/data"), "drawn").unwrap();
+        fs::create_dir_all(self.home(RECIPES)).unwrap();
+        let path = self.home(RECIPES).join("figma.toml");
+        fs::write(&path, recipe).unwrap();
+        path
+    }
+}
+
+#[test]
+fn a_download_whose_recipe_is_now_for_a_website_is_shown_and_removed_as_the_download_it_is() {
+    let person = Person::new("web-was-download");
+    let recipe = person.with_own_recipe(SITE);
+    let app = person.home(".local/share/crowbaros/apps/figma");
+    fs::create_dir_all(&app).unwrap();
+    let record = json!({
+        "recipe": "/gone/figma.toml",
+        "origin": "github:example/figma",
+        "removal": { "keeps": [".config/figma"] },
+    });
+    fs::write(app.join(".crowbar-install.json"), record.to_string()).unwrap();
+
+    let shown = person.json(&["vendor-apps", "show", "figma"]);
+    for told in [&person.listed("figma"), &shown] {
+        assert_eq!(told["kind"], "download", "{told}");
+        assert_eq!(told["source"], "refused");
+        assert_eq!(told["origin"], "github:example/figma");
+        assert_eq!(told["address"], Value::Null);
+        assert_eq!(told["recipe_path"], recipe.to_str().unwrap());
+    }
+    let why = shown["recipe_error"].as_str().unwrap();
+    assert!(why.contains("is for a website"), "{why}");
+    assert_eq!(shown["keeps"], json!([{ "path": ".config/figma", "bytes": 5 }]));
+    assert_eq!(shown["trash_error"], Value::Null);
+
+    let looked = person.json(&["vendor-apps", "check", "figma"]);
+    assert_eq!(looked["results"][0]["message"], why, "{looked}");
+
+    let gone = person.json(&["vendor-apps", "remove", "figma", "--trash"]);
+    assert_eq!(gone["trashed"].as_array().unwrap().len(), 1, "{gone}");
+    assert_eq!(gone["removed_recipe"], Value::Null);
+    assert!(!person.home(".config/figma").exists());
+    assert!(recipe.is_file());
+    let told = person.listed("figma");
+    assert_eq!([&told["kind"], &told["installed"]], [&json!("web"), &json!(false)]);
+}
+
+#[test]
+fn a_website_whose_recipe_is_now_for_a_download_is_shown_and_removed_as_the_website_it_is() {
+    let person = Person::new("web-now-download");
+    person.json(&["vendor-apps", "install", "figma"]);
+    let recipe = person.with_own_recipe(DOWNLOAD);
+    let shown = person.json(&["vendor-apps", "show", "figma"]);
+    for told in [&person.listed("figma"), &shown] {
+        assert_eq!(told["kind"], "web", "{told}");
+        assert_eq!(told["source"], "refused");
+        assert_eq!(told["address"], "https://www.figma.com/files");
+    }
+    let why = shown["recipe_error"].as_str().unwrap();
+    assert!(why.contains("is for a download"), "{why}");
+    assert_eq!(shown["keeps"], json!([]));
+
+    let gone = person.json(&["vendor-apps", "remove", "figma", "--trash"]);
+    assert_eq!([&gone["trashed"], &gone["kept"]], [&json!([]), &json!([])], "{gone}");
+    assert_eq!(gone["removed_recipe"], Value::Null);
+    assert!(person.home(".config/figma/data").is_file() && recipe.is_file());
+}
+
+#[test]
+fn an_installed_website_is_shown_at_the_address_it_opens_whatever_its_recipe_says_now() {
+    let person = Person::new("web-moved");
+    person.json(&["vendor-apps", "install", "figma"]);
+    let recipe = person.with_own_recipe(SITE);
+    let shown = person.json(&["vendor-apps", "show", "figma"]);
+    for told in [&person.listed("figma"), &shown] {
+        assert_eq!(told["address"], "https://www.figma.com/files", "{told}");
+        assert_eq!(told["origin"], "www.figma.com");
+        assert_eq!(told["source"], "person");
+    }
+    assert_eq!(shown["toml"], SITE);
+    let gone = person.json(&["vendor-apps", "remove", "figma"]);
+    assert_eq!(gone["removed_recipe"], recipe.to_str().unwrap());
+}

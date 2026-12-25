@@ -22,7 +22,9 @@ to the Trash while the app is not installed.
 A web app has **Web app** beside its name. Its page says which website it is, and
 in which browser it opens now. It has no version, size or update. A website that
 CrowbarOS does not ship is always shown with its own address, whatever its recipe
-says of it. One with no icon that can be drawn has the symbol of a website.
+says of it. One with no icon that can be drawn has the symbol of a website. An
+installed app is a web app or not by how it was installed. When its recipe is now
+for the other, the page says so, and the app is removed as what it is.
 
 The search field looks through the catalog, the installed apps and every Void
 package. Apps come first. Void's packages follow under their own heading, since

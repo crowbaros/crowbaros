@@ -138,7 +138,7 @@ fn vendor_app_details_schema() -> Value {
             "source": source_schema(),
             "replaces_shipped": { "type": "boolean" },
             "recipe_path": { "type": ["string", "null"] },
-            "recipe_error": { "type": ["string", "null"], "description": "Why the recipe at recipe_path is refused. Correct that file; do not write a new one over it." },
+            "recipe_error": { "type": ["string", "null"], "description": "Why the recipe at recipe_path cannot be used. Correct a mistake in that file; do not write a new one over it." },
             "toml": { "type": ["string", "null"] },
             "origin": { "type": ["string", "null"] },
             "address": { "type": "string", "description": "The page a web app opens at. Only a web app has one." },

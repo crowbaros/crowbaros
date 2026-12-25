@@ -526,6 +526,10 @@ address = "https://discord.com/app"
 - **Removing it** takes the entry, the icon and the record, and a recipe of the
   person's own with its icon, which holds nothing else. The browser keeps the
   site's data and sign-in, and the command says so.
+- **A recipe that changes** changes nothing that is installed. The app is shown
+  at the address it opens until it is installed again. Where a download's recipe
+  becomes a website's, or the other way round, the app is shown and removed as
+  what is installed, and its recipe stays.
 
 ### Adding any website
 

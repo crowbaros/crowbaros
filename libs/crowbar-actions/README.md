@@ -228,7 +228,8 @@ conventions:
        <name> [--release]`). `trash_error` and `removes_packages_error` say why
        it is not known what may go. With `release` it also looks up the latest release
        and its size, which reads the network. An installed
-       app whose recipe is refused is shown from its install record, with
+       app whose recipe is refused, or is for a website where a download is
+       installed or the other way round, is shown from its install record, with
        `source` `refused` and the reason in `recipe_error`.
      - `vendor-apps save` (`mutates: true`, `needs_root: false`) — validates
        and atomically writes a person's recipe to

@@ -34,16 +34,19 @@ pub(crate) fn list_apps(cx: &Context, out: &Output<'_>) -> Result<VendorAppList,
 }
 
 fn listed(cx: &Context, known: Vec<CatalogApp>, installed: &BTreeMap<String, Record>) -> Vec<VendorAppSummary> {
-    let by_name: BTreeMap<String, CatalogApp> = known.into_iter().map(|app| (app.found.name.clone(), app)).collect();
+    let mut by_name: BTreeMap<String, Found> = known
+        .into_iter()
+        .map(|app| (app.found.name.clone(), app.found))
+        .collect();
     let all_names: BTreeSet<String> = by_name.keys().chain(installed.keys()).cloned().collect();
 
     let mut apps = Vec::with_capacity(all_names.len());
     for name in all_names {
-        let found = by_name.get(&name);
         let record = installed.get(&name);
+        let found = by_name.remove(&name).and_then(|found| as_installed(found, record).ok());
         let (version, version_error) = record_version(cx, &name, record);
         let summary = match (found, record) {
-            (Some(CatalogApp { found, .. }), record) => {
+            (Some(found), record) => {
                 let Entry { description, app, .. } = &found.entry;
                 let recipe = found.entry.download();
                 VendorAppSummary {
@@ -80,6 +83,25 @@ fn listed(cx: &Context, known: Vec<CatalogApp>, installed: &BTreeMap<String, Rec
     apps
 }
 
+pub(super) fn as_installed(mut found: Found, record: Option<&Record>) -> Result<Found, String> {
+    let Some(record) = record else {
+        return Ok(found);
+    };
+    match (&mut found.entry.source, &record.web) {
+        (Source::Download(_), None) => Ok(found),
+        (Source::Web(web), Some(address)) => {
+            web.address.clone_from(address);
+            Ok(found)
+        }
+        (Source::Web(_), None) => Err(of_another_kind("a download", "a website")),
+        (Source::Download(_), Some(_)) => Err(of_another_kind("a website", "a download")),
+    }
+}
+
+fn of_another_kind(installed: &str, now: &str) -> String {
+    format!("It is installed as {installed}, but its recipe is for {now} now. Remove it before you install that.")
+}
+
 fn with_no_recipe(cx: &Context, name: &str, record: &Record) -> VendorAppSummary {
     let file = cx.places.file(name);
     VendorAppSummary {
@@ -104,11 +126,19 @@ fn with_no_recipe(cx: &Context, name: &str, record: &Record) -> VendorAppSummary
     }
 }
 
-pub(crate) fn installed_with_no_recipe(cx: &Context, known: &[CatalogApp]) -> Vec<VendorAppSummary> {
+pub(crate) fn told_by_recipe(cx: &Context, known: Vec<CatalogApp>) -> (Vec<CatalogApp>, Vec<VendorAppSummary>) {
+    let record = |name: &str| cx.home.record(name).ok().flatten();
+    let by_recipe = |CatalogApp { found, present }: CatalogApp| {
+        let record = if present { record(&found.name) } else { None };
+        let found = as_installed(found, record.as_ref()).ok()?;
+        Some(CatalogApp { found, present })
+    };
+    let known: Vec<CatalogApp> = known.into_iter().filter_map(by_recipe).collect();
     let is_known = |name: &String| known.iter().any(|app| app.found.name == *name);
     let names = cx.home.installed_names().into_iter().filter(|name| !is_known(name));
-    let summary = |name: String| Some(with_no_recipe(cx, &name, &cx.home.record(&name).ok()??));
-    names.filter_map(summary).collect()
+    let by_record = |name: String| Some(with_no_recipe(cx, &name, &record(&name)?));
+    let rest = names.filter_map(by_record).collect();
+    (known, rest)
 }
 
 pub(crate) fn size(cx: &Context, name: &str) -> Option<u64> {
@@ -147,9 +177,10 @@ fn launcher_entry(name: &str, entry: Option<&Entry>, record: Option<&Record>) ->
 }
 
 /// Shows one vendor app's recipe, installed status, version, and root acts.
-/// An installed app whose recipe is refused is shown from its record, with
-/// the reason, so that it can still be removed. With `release`, its latest
-/// release is looked up too, which is the only part that reads the network.
+/// An installed app whose recipe is refused, or is for an app of another kind
+/// than is installed, is shown from its record, with the reason, so that it
+/// can still be removed. With `release`, its latest release is looked up too,
+/// which is the only part that reads the network.
 pub(crate) fn show_app(
     cx: &Context,
     args: &VendorAppsShowArgs,
@@ -160,7 +191,9 @@ pub(crate) fn show_app(
     check_name(name).map_err(ActionError::invalid_input)?;
     let lock = journal::lock_if_free(&cx.home, out).map_err(ActionError::io)?;
     let record = cx.home.record(name).map_err(ActionError::io)?;
-    let (found, recipe_error) = match cx.places.find(name) {
+    let found = cx.places.find(name);
+    let found = found.and_then(|found| found.map(|found| as_installed(found, record.as_ref())).transpose());
+    let (found, recipe_error) = match found {
         Err(why) if record.is_some() => (None, Some(why)),
         found => (found.map_err(ActionError::invalid_input)?, None),
     };
@@ -535,7 +568,8 @@ packages = ["libplayer"]
         }
         let (known, warnings) = catalog::read(&cx.places, &cx.home.machine());
         assert!(warnings[0].contains("broken.toml"), "{warnings:?}");
-        let rest = installed_with_no_recipe(&cx, &known);
+        let (known, rest) = told_by_recipe(&cx, known);
+        assert_eq!(known.len(), 1);
         let rest: Vec<_> = rest
             .iter()
             .map(|app| (app.name.as_str(), app.source.as_str(), app.installed))
@@ -551,6 +585,42 @@ packages = ["libplayer"]
         fs::create_dir_all(cx.home.app("site")).unwrap();
         cx.home.write_record("site", &website).unwrap();
         assert_eq!(size(&cx, "site"), None);
+    }
+
+    #[test]
+    fn an_installed_app_is_told_by_its_recipe_only_where_that_is_for_the_kind_that_is_installed() {
+        const SITE: &str = "description = \"A site\"\n[web]\naddress = \"https://new.example.org/\"\n";
+        const OPENS: &str = "https://old.example.org/";
+        for (recipe, web, address) in [
+            (RECIPE, None, Some(None)),
+            (SITE, Some(OPENS), Some(Some(OPENS))),
+            (SITE, None, None),
+            (RECIPE, Some(OPENS), None),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let cx = context(dir.path());
+            fs::create_dir_all(cx.home.recipes()).unwrap();
+            fs::create_dir_all(cx.home.app("app")).unwrap();
+            fs::write(cx.home.recipes().join("app.toml"), recipe).unwrap();
+            let web = web.map(str::to_owned);
+            let record = Record { web, ..record("1") };
+            let kind = record.kind();
+            cx.home.write_record("app", &record).unwrap();
+            let read = || catalog::read(&cx.places, &cx.home.machine()).0;
+            let (known, rest) = told_by_recipe(&cx, read());
+            let by_recipe = known.first().map(|app| address_of(&app.found.entry));
+            assert_eq!(
+                by_recipe,
+                address.map(|address: Option<&str>| address.map(str::to_owned))
+            );
+            assert_eq!(rest.len(), usize::from(address.is_none()));
+            let listed = listed(&cx, read(), &BTreeMap::from([("app".into(), record)]));
+            assert_eq!(listed[0].kind, kind);
+            assert_eq!(listed[0].source == "refused", address.is_none());
+            for summary in rest {
+                assert_eq!((summary.kind, summary.source.as_str()), (kind, "refused"));
+            }
+        }
     }
 
     #[test]

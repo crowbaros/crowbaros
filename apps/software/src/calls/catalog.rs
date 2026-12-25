@@ -170,6 +170,11 @@ fn measured(list: VendorAppList) -> Vec<InstalledApp> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::page::Details;
+    use crate::model::remove::question;
+    use crate::model::shelf::{Loaded, Shelf};
+    use crate::sample;
+    use crowbar_actions::vendor_apps::VendorAppKeeps;
     use crowbar_actions::vendor_apps::recipe::{Entry, Found};
     use std::path::PathBuf;
 
@@ -267,6 +272,38 @@ fast-web = "fast-web.AppImage"
         let mut replacing = website("notion", true, false);
         replacing.found.replaces = Some("/usr/share/notion.toml".into());
         assert_eq!(item(&replacing).tag(), Some("Your recipe, in place of CrowbarOS's"));
+    }
+
+    #[test]
+    fn an_app_whose_recipe_is_for_the_other_kind_is_asked_about_as_what_is_installed() {
+        let asked = |kind, address: Option<&str>| {
+            let summary = serde_json::json!({
+                "name": "localsend", "title": "LocalSend", "description": "", "kind": kind, "needs_root": false,
+                "source": "refused", "replaces_shipped": false, "recipe_path": "/nowhere/localsend.toml",
+                "origin": "github:example/localsend", "address": address, "installed": true,
+            });
+            let catalog = Catalog {
+                with_no_recipe: vec![serde_json::from_value(summary).unwrap()],
+                ..Catalog::default()
+            };
+            let item = apps(of(&catalog, &|_| true)).remove(0);
+            let Some(Details::App(mut app)) = sample::details(&sample::own_recipe().id) else {
+                panic!("LocalSend is a download");
+            };
+            app.keeps = vec![VendorAppKeeps {
+                path: ".config/localsend".into(),
+                bytes: Some(5_000),
+                used_by: Vec::new(),
+            }];
+            app.removes_packages = vec!["libnotify".into()];
+            question(&item, &Loaded::Ready(Details::App(app)), true, &Shelf::default())
+        };
+        let download = asked("download", None);
+        assert_eq!((download.says, download.offer.unwrap().is_ticked), (None, true));
+        assert_eq!(download.notes, ["Also removes libnotify."]);
+        let website = asked("web", Some("https://localsend.org/"));
+        assert!(website.says.unwrap().contains("Your browser keeps"));
+        assert_eq!((website.offer, website.notes), (None, Vec::new()));
     }
 
     #[test]

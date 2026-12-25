@@ -34,9 +34,7 @@ pub(crate) use lifecycle::{check_apps, remove_app, update_apps};
 pub(crate) use packages::in_use as packages_in_use;
 pub(crate) use packages::settle_all as settle_packages;
 pub(crate) use planned::plan_updates;
-pub(crate) use query::{
-    discard_recipe, installed_with_no_recipe, is_installed, list_apps, save_recipe, show_app, size,
-};
+pub(crate) use query::{discard_recipe, is_installed, list_apps, save_recipe, show_app, size, told_by_recipe};
 pub(crate) use web::{add_website, known};
 
 pub(crate) struct Context {
