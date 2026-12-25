@@ -400,7 +400,9 @@ can use its own subagents. Through Lever, a thread can also give a task to
 another thread, even one on a different harness. A task needs no project.
 The parent can work on while the child works, or wait. The results come
 back to the parent, which brings the answers together and says where they
-disagree or what is missing.
+disagree or what is missing. The parent can also say that a task starts only
+when others given with it have succeeded. It gets their results, and the
+parent doesn’t have to stay at work in between.
 
 The parent chooses how to divide the work and checks the result against
 the person's request. A child can ask the parent for missing context or

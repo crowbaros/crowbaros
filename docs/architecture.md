@@ -2510,6 +2510,17 @@ from what [Lever supports today](../lever/README.md#delegate).
   the access and the work it showed and nothing else. The person's choice of
   when the Agent may delegate still applies. Tell the delegate its own limits
   with the brief, so that it doesn't take a blocked network for a broken one.
+- **An order is part of the assignment.** A task can come after others of the
+  same request, which are listed before it, so [no order](../lever/README.md#starting-after-other-tasks)
+  runs in a circle. The person approves the order with the work. Lever saves the
+  task with its approved assignment and no child. Only the saved outcome `done`
+  lets the next task start. Lever never reads an answer to decide that. [One
+  module in the store](../lever/src/store/threads/order.rs) says which tasks are
+  due and which can no longer start. One transaction ends the waiting and
+  creates the child, so a task starts at most once. The start gives the approved
+  access or nothing. It never asks the person, and it checks the parent, folder,
+  limits, Model and policy again. A waiting task takes one of its parent's
+  places from the request until it ends.
 - **An overlap is a warning, with its evidence.** Threads that work together
   share a folder with no lock. [One
   module](../lever/src/store/turns/overlap.rs) finds the files that a delegate
@@ -2597,7 +2608,10 @@ from what [Lever supports today](../lever/README.md#delegate).
   active. Only a delegate that was limited to reading can be resumed or sent
   its brief again. Lever can't know which effects one with its parent's access
   had, so it offers the saved results, and the parent checks the folder and
-  gives what remains. The [recovery operation](../lever/README.md#recover-tasks)
+  gives what remains. A task that never started isn't interrupted work: nothing
+  of it began and its approval is saved. Lever can start or end one by itself
+  after a restart, but that never lifts the hold on its group's report. The
+  [recovery operation](../lever/README.md#recover-tasks)
   checks the held revision and current ownership, session, folder,
   capacity and access. The store records all selected turns and the
   group's delivery decision in one transaction. Preserve every earlier
