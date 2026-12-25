@@ -1169,7 +1169,7 @@ impl Service {
                 || self
                     .thread_harness(parent)
                     .is_some_and(crate::harness::Harness::has_pending_events)
-                || !self.free_for_machine_turn(parent)
+                || !self.free_for_results(parent)
             {
                 self.record().keep_return(target, false);
                 continue;
@@ -4551,7 +4551,7 @@ impl Service {
         {
             Some(TaskContext::Handoff)
         } else if matches!(origin, SendOrigin::TaskResult(_))
-            && matches!(self.recorded().read_only_thread(&target.thread_id), Ok(None))
+            && !matches!(self.recorded().read_only_thread(&target.thread_id), Ok(Some(_)))
         {
             Some(TaskContext::Report)
         } else {

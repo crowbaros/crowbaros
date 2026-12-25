@@ -119,8 +119,14 @@ impl Store {
     }
 
     pub(crate) fn attached_delegates(&self) -> Result<Vec<String>, String> {
-        self.delegate_links("NOT c.archived", [])
-            .map(|links| links.into_iter().map(|link| link.side).collect())
+        self.conn
+            .prepare(
+                "SELECT c.id FROM threads c WHERE NOT c.archived
+                   AND EXISTS (SELECT 1 FROM tasks WHERE child_thread=c.id)
+                   AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=c.id)",
+            )
+            .and_then(|mut q| q.query_map([], |row| row.get(0))?.collect())
+            .map_err(failed)
     }
 
     pub(crate) fn sides_to_keep(&self) -> Result<Vec<SideLink>, String> {

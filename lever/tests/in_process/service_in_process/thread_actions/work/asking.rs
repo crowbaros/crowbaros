@@ -15,39 +15,56 @@ pub(super) const CHILDREN: [(&str, &str, &str); 5] = [
     ("acp", "acp", "sample"),
 ];
 
+fn fleet_service(
+    parent: HarnessKind,
+    store: Store,
+    harness: &FakeHarnessHandle,
+    fulcrum: &FakeShareFulcrum,
+    dir: &TempDir,
+    log: &mut Log,
+) -> Service {
+    let mut instances = vec![json!({"id":"fake","name":"Fake","kind":parent,"program":"fake-harness"})];
+    for (id, kind, _) in CHILDREN {
+        let mut instance = json!({"id":id,"name":id,"kind":kind,"program":kind});
+        if id == "claude" {
+            instance["config_dir"] = json!(dir.0.join("no-claude"));
+        }
+        if id == "opencode" {
+            instance["args"] = json!(["acp"]);
+            instance["free_hosted_models"] = json!(true);
+        }
+        instances.push(instance);
+    }
+    let settings = LeverSettings {
+        instances: serde_json::from_value(json!(instances)).unwrap(),
+        ..Default::default()
+    };
+    let mut service = Service::with_settings(
+        store,
+        SettingsManager::in_memory(settings),
+        Box::new(harness.factory()),
+        Box::new(catalog::Version("9.0.0")),
+        crowbar_lever::keyring::MemoryKeyring::unlocked(),
+        Some(fulcrum.sock.clone()),
+        dir.0.join("tool.sock"),
+        DEFAULT_IDLE_TIMEOUT,
+        DEFAULT_STOP_TIMEOUT,
+        DEFAULT_WAKE_QUIET,
+        DEFAULT_DISCOVERY_DEBOUNCE,
+    );
+    catalog::settle_instances(&mut service, log);
+    service
+}
+
+impl Working {
+    pub(super) fn restart_with_every_harness(self, parent: HarnessKind) -> Self {
+        self.restart_as(|store, harness, fulcrum, dir, log| fleet_service(parent, store, harness, fulcrum, dir, log))
+    }
+}
+
 pub(super) fn fleet(parent: HarnessKind, mode: &str) -> Pair {
     let mut pair = Pair::build(mode, None, |store, harness, fulcrum, dir, log| {
-        let mut instances = vec![json!({"id":"fake","name":"Fake","kind":parent,"program":"fake-harness"})];
-        for (id, kind, _) in CHILDREN {
-            let mut instance = json!({"id":id,"name":id,"kind":kind,"program":kind});
-            if id == "claude" {
-                instance["config_dir"] = json!(dir.0.join("no-claude"));
-            }
-            if id == "opencode" {
-                instance["args"] = json!(["acp"]);
-                instance["free_hosted_models"] = json!(true);
-            }
-            instances.push(instance);
-        }
-        let settings = LeverSettings {
-            instances: serde_json::from_value(json!(instances)).unwrap(),
-            ..Default::default()
-        };
-        let mut service = Service::with_settings(
-            store,
-            SettingsManager::in_memory(settings),
-            Box::new(harness.factory()),
-            Box::new(catalog::Version("9.0.0")),
-            crowbar_lever::keyring::MemoryKeyring::unlocked(),
-            Some(fulcrum.sock.clone()),
-            dir.0.join("tool.sock"),
-            DEFAULT_IDLE_TIMEOUT,
-            DEFAULT_STOP_TIMEOUT,
-            DEFAULT_WAKE_QUIET,
-            DEFAULT_DISCOVERY_DEBOUNCE,
-        );
-        catalog::settle_instances(&mut service, log);
-        service
+        fleet_service(parent, store, harness, fulcrum, dir, log)
     });
     pair.harness.send_models_to_the_asker();
     for (id, _, model) in CHILDREN {

@@ -16,8 +16,8 @@ use crate::factory;
 use crate::harness::{LIMITED_ACCESS, LimitedSession};
 use crate::project::{FolderFingerprint, ProjectError};
 use crate::store::{
-    BranchLimits, CheckedFolder, DelegateGroup, DelegatePlan, Full, GroupStop, PlacesTaken, TaskEvidence, TaskFiles,
-    TaskResult, TaskReturn, ThreadMeta,
+    AssignmentAnswer, BranchLimits, CheckedFolder, DelegateGroup, DelegatePlan, Full, GroupStop, PlacesTaken,
+    TaskEvidence, TaskFiles, TaskResult, TaskReturn, ThreadMeta,
 };
 use crowbar_protocol::lever::{
     AccessMode, AskSide, BranchCapacity, DelegateCapacity, DelegateDepth, DelegateStatus, DelegateTarget, ErrorCode,
@@ -99,6 +99,9 @@ const PARENTS_CHANGED: &str = "A thread above this one was archived, stopped or 
 
 const ANSWERS_THE_ASSIGNMENT: &str =
     " Your answer now goes to the parent that gave you this task, so make it cover the whole task.";
+
+const LEAVES_THE_ASSIGNMENT_OPEN: &str =
+    " The task your parent gave you stays open until the rest has come back. Only your last answer goes to the parent.";
 
 const USE_THE_RESULTS: &str = "Use the evidence for what remains of the request and give one answer, following the person’s latest instructions. \
      Cite the assigned turns you rely on. Name disagreement, missing answers and truncated excerpts that affect it.";
@@ -981,10 +984,10 @@ impl Service {
         let decision = interruption_guidance(results.iter().map(|result| &result.task));
         let failure = failure_guidance(results.iter().map(|result| &result.task));
         let rest = self.rest_of_group(target, &results)?;
-        let answers = if record.answers_for_assignment(&target.group)? {
-            ANSWERS_THE_ASSIGNMENT
-        } else {
-            ""
+        let answers = match record.answer_from(&target.group)? {
+            Some(AssignmentAnswer::Final) => ANSWERS_THE_ASSIGNMENT,
+            Some(AssignmentAnswer::MoreToCome) => LEAVES_THE_ASSIGNMENT_OPEN,
+            None => "",
         };
         let data = evidence_json(&results)?;
         Ok(TaskDelivery::Send(

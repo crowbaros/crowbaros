@@ -124,7 +124,7 @@ impl Service {
     }
 
     pub(super) fn check_recovery_owner(&self, thread: &str, parent: &ThreadMeta) -> Result<(), RequestOutcome> {
-        if self.machine_turns_stopped(thread) || self.recorded().stop_pending(Some(thread)) {
+        if self.results_stopped(thread) || self.recorded().stop_pending(Some(thread)) {
             return Err(refused(
                 "Stop still applies to the parent. The assignments will stay on hold.",
             ));

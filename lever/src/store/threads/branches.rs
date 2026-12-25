@@ -71,6 +71,12 @@ pub(crate) struct BelowTask {
     pub child: Option<TaskChild>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AssignmentAnswer {
+    MoreToCome,
+    Final,
+}
+
 pub(crate) struct OpenTask {
     pub id: String,
     pub stopped: bool,
@@ -389,6 +395,37 @@ impl Store {
                 |row| row.get(0),
             )
             .optional()
+            .map_err(failed)
+    }
+
+    pub(crate) fn answer_from(&self, group: &str) -> Result<Option<AssignmentAnswer>, String> {
+        let Some(task) = self.assignment_waiting_for(group)? else {
+            return Ok(None);
+        };
+        self.conn
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM task_groups WHERE within_task=?1
+                    AND (delivery IN ('collecting','held') OR delivery='ready' AND id<>?2))",
+                [&task, group],
+                |row| row.get(0),
+            )
+            .map(|more| {
+                Some(if more {
+                    AssignmentAnswer::MoreToCome
+                } else {
+                    AssignmentAnswer::Final
+                })
+            })
+            .map_err(failed)
+    }
+
+    pub(crate) fn went_on_after(&self, assigned: &TaskChild) -> Result<bool, String> {
+        self.conn
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM turns WHERE thread_id=?1 AND turn_number>?2 AND origin IS NOT 'harness')",
+                params![assigned.thread, assigned.turn as i64],
+                |row| row.get(0),
+            )
             .map_err(failed)
     }
 

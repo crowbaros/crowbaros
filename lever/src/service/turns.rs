@@ -383,7 +383,7 @@ struct MovedCommand {
 
 enum StopUntil {
     PersonalMessage,
-    PersonalTurn,
+    NextTurn,
 }
 
 #[derive(Default)]
@@ -785,6 +785,10 @@ impl TurnTracker {
                     }
                 }
             }
+        } else if !matches!(turn.dispatch, TurnDispatch::HarnessStarted { .. })
+            && self.stop_held_for_assignment(&thread_id)
+        {
+            self.lift_held_stop(&thread_id);
         }
         let mut replaced = self.working_turns.insert(thread_id, turn);
         if let Some(delivery) = replaced.as_mut().and_then(|turn| turn.delivery.as_mut()) {
@@ -1283,7 +1287,11 @@ impl TurnTracker {
     }
 
     fn hold_assignment_stop(&mut self, thread_id: &str) {
-        self.held_stops.insert(thread_id.into(), StopUntil::PersonalTurn);
+        self.held_stops.insert(thread_id.into(), StopUntil::NextTurn);
+    }
+
+    pub(super) fn stop_held_for_assignment(&self, thread_id: &str) -> bool {
+        matches!(self.held_stops.get(thread_id), Some(StopUntil::NextTurn))
     }
 
     pub(super) fn personal_message_accepted(&mut self, thread_id: &str) {

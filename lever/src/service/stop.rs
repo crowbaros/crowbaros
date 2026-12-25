@@ -68,10 +68,19 @@ impl Service {
     }
 
     fn stop_assignment(&mut self, child: &TaskChild, by_person: bool, log: &mut Log) -> Vec<Broadcast> {
-        let continuation = self.hold_assignment_continuation(&child.thread, child.turn);
         if by_person {
+            self.hold_assignment_continuation(&child.thread, child.turn);
             return self.stop_attached(std::slice::from_ref(&child.thread), log);
         }
+        let went_on = self.recorded().went_on_after(child).unwrap_or_else(|err| {
+            store_failed(log, &err);
+            false
+        });
+        let continuation = if went_on {
+            None
+        } else {
+            self.hold_assignment_continuation(&child.thread, child.turn)
+        };
         let mut broadcasts = Vec::new();
         for turn in std::iter::once(child.turn).chain(continuation) {
             self.cancel_image_gen_for_thread(&child.thread, Some(turn), log);
@@ -269,7 +278,7 @@ impl Service {
             broadcasts.extend(undelivered);
         }
         let works = self.has_work_to_stop(side);
-        if (works || self.recorded().waits_for_delegates(side)) && !self.recorded().stop_stands(side) {
+        if (works || self.recorded().waits_for_delegates(side)) && !self.recorded().is_stopping(side) {
             let why = if link.delegate {
                 "Stopped because a child can’t have more access than its parent or work in another folder. Check what it changed. The parent can give the rest again."
             } else {

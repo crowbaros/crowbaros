@@ -3,6 +3,7 @@ use super::groups::open_on;
 use super::*;
 
 const TO_THE_PARENT: &str = "Your answer now goes to the parent that gave you this task";
+const STAYS_OPEN: &str = "The task your parent gave you stays open until the rest has come back.";
 const LAST: &str = "Lever Settings allow 3 levels of delegates and this thread is at the last one.";
 const ONLY_READS: &str = "This read-only session can’t give work to other threads.";
 
@@ -630,6 +631,170 @@ fn stopping_a_task_stops_all_it_gave_and_leaves_the_persons_own_message() {
     assert_eq!(working.text(queued, &chain[3]), "queued");
 }
 
+impl Working {
+    fn follows_up(&mut self, thread: &str, turn: u64) {
+        let follow = json!({"op":"send","thread":thread,"text":"And chapter two?"});
+        assert_eq!(person(&mut self.pair, &follow)["reply"], "sent");
+        assert!(self.prompt_in(thread, turn).is_some());
+    }
+
+    fn cancels(&mut self, parent: &str, child: &str) {
+        self.cancels_the("task", parent, child);
+    }
+
+    fn cancels_the(&mut self, scope: &str, parent: &str, child: &str) {
+        let column = if scope == "group" { "group_id" } else { "id" };
+        let id = self.text(&format!("SELECT {column} FROM tasks WHERE child_thread=?1"), child);
+        let stopped = self.calls_tool(parent, "cancel_task", json!({scope:id}));
+        assert_eq!(stopped["ok"], true, "{stopped}");
+    }
+}
+
+#[test]
+fn a_follow_up_that_outlives_its_cancelled_task_still_keeps_to_the_access_above() {
+    let mut working = parent_on(HarnessKind::OpenCode, FULL);
+    let chain = working.chain(&["fake", "fake"]);
+    let [top, middle, bottom] = [0, 1, 2].map(|level| chain[level].clone());
+    working.finishes(&middle, 1);
+    working.follows_up(&middle, 2);
+    working.pair.harness.take_calls();
+    working.cancels(&top, &middle);
+    assert!(working.told_to_stop(&bottom) && !working.told_to_stop(&middle));
+    working.reports(&top, "main", "ask-first");
+    working.rows_until(|_| true);
+    assert!(working.told_to_stop(&middle));
+}
+
+#[test]
+fn cancelling_a_task_leaves_the_follow_up_free_to_give_work_and_to_hear_of_it() {
+    for (scope, ended) in [("task", false), ("task", true), ("group", false), ("group", true)] {
+        let mut working = parent_on(HarnessKind::OpenCode, FULL);
+        let chain = working.chain(&["fake", "fake"]);
+        let [top, middle, bottom] = [0, 1, 2].map(|level| chain[level].clone());
+        working.finishes(&middle, 1);
+        working.follows_up(&middle, 2);
+        let (mut below, _) = working.child_of(&middle, "part", &assign("fake"));
+        if ended {
+            working.finishes(&middle, 2);
+        }
+        working.pair.harness.take_calls();
+        working.cancels_the(scope, &top, &middle);
+        assert!(working.told_to_stop(&bottom));
+        assert!(!working.told_to_stop(&middle) && !working.told_to_stop(&below));
+        working.stops(&bottom, 1);
+        if !ended {
+            working.finishes(&below, 1);
+            below = working.child_of(&middle, "more", &assign("fake")).0;
+            working.finishes(&middle, 2);
+            assert!(working.prompt_in(&middle, 3).is_some());
+            working.finishes(&middle, 3);
+        }
+        working.finishes(&below, 1);
+        let report = working.prompt_in(&middle, if ended { 3 } else { 4 }).unwrap();
+        assert!(report.contains(&format!("Answer 1 of {below}.")), "{report}");
+        assert!(!report.contains(TO_THE_PARENT), "{report}");
+        assert_eq!(
+            [&middle, &below].map(|child| working.task_of(child)),
+            ["stopped", "done"]
+        );
+    }
+}
+
+#[test]
+fn cancelling_the_answering_turn_still_lets_the_results_of_a_follow_up_in() {
+    let mut working = parent_on(HarnessKind::OpenCode, FULL);
+    let chain = working.chain(&["fake", "fake"]);
+    let [top, middle, bottom] = [0, 1, 2].map(|level| chain[level].clone());
+    working.finishes(&middle, 1);
+    working.follows_up(&middle, 2);
+    let (below, _) = working.child_of(&middle, "part", &assign("fake"));
+    working.finishes(&middle, 2);
+    working.finishes(&bottom, 1);
+    assert!(working.prompt_in(&middle, 3).unwrap().contains(TO_THE_PARENT));
+    working.pair.harness.take_calls();
+    working.cancels(&top, &middle);
+    assert!(working.told_to_stop(&middle) && !working.told_to_stop(&below));
+    working.stops(&middle, 3);
+    assert_eq!(working.task_of(&middle), "stopped");
+    working.finishes(&below, 1);
+    let report = working.prompt_in(&middle, 4).unwrap();
+    assert!(report.contains(&format!("Answer 1 of {below}.")), "{report}");
+    assert!(!report.contains(TO_THE_PARENT), "{report}");
+    working.child_of(&middle, "more", &assign("fake"));
+}
+
+#[test]
+fn only_the_report_that_brings_the_last_results_asks_for_the_answer_to_the_parent() {
+    for (groups, at_once) in [(1, false), (2, false), (2, true)] {
+        let mut working = parent_on(HarnessKind::OpenCode, FULL);
+        let middle = working.chain(&["fake"])[1].clone();
+        let below: Vec<_> = if groups == 1 {
+            let mut both = request("both", &[1, 2].map(|_| assign("fake")));
+            both["report"] = json!("each");
+            let given = receipt(&working.calls_tool(&middle, "delegate", both));
+            let children = [0, 1].map(|at| given["tasks"][at]["child"].as_str().unwrap().to_owned());
+            for child in &children {
+                working.opens(child, 1, MODEL);
+            }
+            children.into()
+        } else {
+            ["one", "two"]
+                .map(|key| working.child_of(&middle, key, &assign("fake")).0)
+                .into()
+        };
+        if at_once {
+            working.finishes(&below[1], 1);
+        } else {
+            working.finishes(&middle, 1);
+        }
+        working.finishes(&below[0], 1);
+        if at_once {
+            working.finishes(&middle, 1);
+        }
+        let report = working.prompt_in(&middle, 2).unwrap();
+        assert!(
+            report.contains(STAYS_OPEN) && !report.contains(TO_THE_PARENT),
+            "{report}"
+        );
+        working.finishes(&middle, 2);
+        assert_eq!(working.task_of(&middle), "working");
+        if !at_once {
+            working.finishes(&below[1], 1);
+        }
+        let report = working.prompt_in(&middle, 3).unwrap();
+        assert!(
+            !report.contains(STAYS_OPEN) && report.contains(TO_THE_PARENT),
+            "{report}"
+        );
+        working.finishes(&middle, 3);
+        assert_eq!(working.task_of(&middle), "done");
+    }
+}
+
+#[test]
+fn a_report_whose_reader_lever_cannot_place_is_not_sent_unchecked() {
+    let mut working = parent_on(HarnessKind::OpenCode, FULL);
+    let chain = working.chain(&["fake", "fake"]);
+    let [middle, bottom] = [1, 2].map(|level| chain[level].clone());
+    working.finishes(&middle, 1);
+    working
+        .pair
+        .db
+        .execute_batch(
+            "CREATE TRIGGER unreadable AFTER INSERT ON turns WHEN NEW.origin='task-result' BEGIN
+                 UPDATE tasks SET instance=CAST(instance AS BLOB) WHERE child_thread=NEW.thread_id; END;",
+        )
+        .unwrap();
+    working.finishes(&bottom, 1);
+    let latest = "SELECT group_concat(state) FROM turns WHERE thread_id=?1";
+    working.rows_until(|working| working.text(latest, &middle) == "done,failed");
+    let calls = working.pair.harness.calls();
+    let sent = calls
+        .iter()
+        .any(|call| matches!(call, RecordedCall::SendPrompt { thread_id, turn: 2, .. } if *thread_id == middle));
+    assert!(!sent, "{calls:?}");
+}
+
 fn readers_can_delegate(working: &Working) {
     working
         .pair
@@ -957,4 +1122,38 @@ fn after_a_restart_the_person_brings_saved_results_up_one_level_at_a_time() {
     working.finishes(&middle, 2);
     assert_eq!(working.task_of(&middle), "done");
     assert_eq!(bring_up(&mut working, &top, &middle)["reply"], "ok");
+}
+
+#[test]
+fn after_a_restart_a_reader_with_an_open_task_still_stops_with_the_threads_above() {
+    for answers in [false, true] {
+        let mut working = parent_on(HarnessKind::OpenCode, FULL);
+        readers_can_delegate(&working);
+        let top = working.parent.clone();
+        let (reader, _) = working.child_of(&top, "read", &asks("opencode", "files-only"));
+        let (below, _) = working.child_of(&reader, "part", &assign("opencode"));
+        working.finishes(&reader, 1);
+        let mut working = working.restart_with_every_harness(HarnessKind::OpenCode);
+        if answers {
+            let row = working.row_of(&reader, &below);
+            let recover = json!({"op":"recover-tasks","thread":reader,"group":row["group"],
+                "revision":row["recovery"]["revision"],"action":{"kind":"return-results"}});
+            let reply = person(&mut working.pair, &recover);
+            assert_eq!(reply["reply"], "ok", "{reply}");
+            let states = "SELECT group_concat(state) FROM turns WHERE thread_id=?1";
+            working.rows_until(|working| working.text(states, &reader) == "done,working");
+            working.opens(&reader, 2, "opencode/sample-free");
+        }
+        let send = json!({"op":"send","thread":top,"text":"Go on"});
+        assert_eq!(person(&mut working.pair, &send)["reply"], "sent");
+        working.opens(&top, 2, MODEL);
+        working.pair.harness.take_calls();
+        working.reports(&top, &top, "mystery");
+        working.rows_until(|_| true);
+        if answers {
+            assert!(working.told_to_stop(&reader));
+        } else {
+            assert_eq!(working.task_of(&reader), "stopped");
+        }
+    }
 }

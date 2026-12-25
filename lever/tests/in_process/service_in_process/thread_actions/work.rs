@@ -250,6 +250,29 @@ impl Working {
     }
 
     fn restart(self) -> Self {
+        self.restart_as(|store, harness, fulcrum, dir, _| {
+            Service::new(
+                store,
+                Some(HarnessConfig {
+                    kind: HarnessKind::OpenCode,
+                    ..fake_config()
+                }),
+                Box::new(harness.factory()),
+                None,
+                Some(fulcrum.sock.clone()),
+                dir.0.join("restarted.sock"),
+                DEFAULT_IDLE_TIMEOUT,
+                DEFAULT_STOP_TIMEOUT,
+                DEFAULT_WAKE_QUIET,
+                DEFAULT_DISCOVERY_DEBOUNCE,
+            )
+        })
+    }
+
+    fn restart_as(
+        self,
+        make_service: impl FnOnce(Store, &FakeHarnessHandle, &FakeShareFulcrum, &TempDir, &mut Log) -> Service,
+    ) -> Self {
         let Self {
             mut pair,
             parent,
@@ -260,21 +283,8 @@ impl Working {
             .shutdown(&mut Log::open(pair._dir.0.join("before.log")).unwrap())
             .unwrap();
         pair.harness = FakeHarnessHandle::new(full_capabilities());
-        pair.service = Service::new(
-            Store::open(std::path::Path::new(&path), unix_now()).unwrap(),
-            Some(HarnessConfig {
-                kind: HarnessKind::OpenCode,
-                ..fake_config()
-            }),
-            Box::new(pair.harness.factory()),
-            None,
-            Some(pair.fulcrum.sock.clone()),
-            pair._dir.0.join("restarted.sock"),
-            DEFAULT_IDLE_TIMEOUT,
-            DEFAULT_STOP_TIMEOUT,
-            DEFAULT_WAKE_QUIET,
-            DEFAULT_DISCOVERY_DEBOUNCE,
-        );
+        let store = Store::open(std::path::Path::new(&path), unix_now()).unwrap();
+        pair.service = make_service(store, &pair.harness, &pair.fulcrum, &pair._dir, &mut pair.log);
         Self { pair, parent, child }
     }
 

@@ -21,13 +21,13 @@ use crate::project::actions::{ActionProject, CopySetup};
 use crate::project::copies::{CopyPage, CopyPlan, CopyUse};
 use crate::project::{Folder, ForkChoice, PreparedProject, ProjectError, ProjectPaths};
 use crate::store::{
-    ActPatch, ActPlace, ActRecord, Admission, ArchiveScope, BranchLimits, CheckedFolder, CommitThreadMove, CopyLaunch,
-    DelegateGroup, DelegatePlan, DelegateThread, DiscussionPage, DiscussionScope, DiscussionSeat, GroupStop, LeftAct,
-    NewNotice, NewQueuedTurn, NewRequest, NewTaskMessage, NewThread, NewThreadMove, NewVideo, PendingMoveUpdate,
-    PlacesTaken, PostResult, PriorMessage, ProjectStop, QueuedRecord, RequestRecord, Said, SameSessionTarget, SideLink,
-    Speaker, Store, SubagentActPatch, SubagentPatch, SubagentRecord, TaskEnding, TaskEvidence, TaskResult,
-    TaskResultPage, TaskReturn, TaskStop, ThreadMeta, ThreadMoveRecord, ThreadRecord, ThreadSummary, TitleBy,
-    TurnRecord, UntoldTask, VideoSource, ViewedFiles, WaitRecord,
+    ActPatch, ActPlace, ActRecord, Admission, ArchiveScope, AssignmentAnswer, BranchLimits, CheckedFolder,
+    CommitThreadMove, CopyLaunch, DelegateGroup, DelegatePlan, DelegateThread, DiscussionPage, DiscussionScope,
+    DiscussionSeat, GroupStop, LeftAct, NewNotice, NewQueuedTurn, NewRequest, NewTaskMessage, NewThread, NewThreadMove,
+    NewVideo, PendingMoveUpdate, PlacesTaken, PostResult, PriorMessage, ProjectStop, QueuedRecord, RequestRecord, Said,
+    SameSessionTarget, SideLink, Speaker, Store, SubagentActPatch, SubagentPatch, SubagentRecord, TaskEnding,
+    TaskEvidence, TaskResult, TaskResultPage, TaskReturn, TaskStop, ThreadMeta, ThreadMoveRecord, ThreadRecord,
+    ThreadSummary, TitleBy, TurnRecord, UntoldTask, VideoSource, ViewedFiles, WaitRecord,
 };
 use crowbar_protocol::lever::{ActState, Assignment, ErrorCode, RECORDING_ACT, TOOL_GENERATE_IMAGE};
 use crowbar_protocol::lever::{
@@ -706,6 +706,16 @@ impl<'a> Recorded<'a> {
                 .is_some_and(|active| active.stop_asked.is_some())
     }
 
+    pub(super) fn is_stopping(&self, thread: &str) -> bool {
+        self.turns
+            .working_turn(thread)
+            .map_or_else(|| self.turns.stop_held(thread), |active| active.stop_asked.is_some())
+    }
+
+    pub(super) fn stop_holds_results(&self, thread: &str) -> bool {
+        self.stop_stands(thread) && !self.turns.stop_held_for_assignment(thread)
+    }
+
     /// Whether a Stop of a thread caught `turn`: it holds until the
     /// person's next message, or that turn works and was asked to stop.
     pub(super) fn stop_caught(&self, thread_id: &str, turn: u64) -> bool {
@@ -1124,8 +1134,12 @@ impl<'a> Recorded<'a> {
         self.store.has_given_work(thread)
     }
 
-    pub(super) fn answers_for_assignment(&self, group: &str) -> Result<bool, String> {
-        Ok(self.store.assignment_waiting_for(group)?.is_some())
+    pub(super) fn answer_from(&self, group: &str) -> Result<Option<AssignmentAnswer>, String> {
+        self.store.answer_from(group)
+    }
+
+    pub(super) fn went_on_after(&self, assigned: &TaskChild) -> Result<bool, String> {
+        self.store.went_on_after(assigned)
     }
 
     pub(super) fn waits_for_delegates(&self, thread: &str) -> bool {
@@ -1301,7 +1315,7 @@ impl<'a> Recorded<'a> {
     }
 
     fn parent_activity(&self, thread: &str) -> Option<ParentActivity> {
-        if self.stop_stands(thread) || self.stop_pending(Some(thread)) {
+        if self.stop_holds_results(thread) || self.stop_pending(Some(thread)) {
             return None;
         }
         Some(ParentActivity::while_collecting(
@@ -2233,6 +2247,8 @@ impl<'a> Recorder<'a> {
     }
 
     pub(super) fn result_turn_begun(&mut self, target: &TaskReturn, message: &str, now: i64) -> Result<u64, String> {
+        self.turns
+            .remember_parent(&target.parent, self.store.task_for_child(&target.parent)?.as_ref());
         let turn = self.store.begin_result_turn(target, message, now)?;
         self.journal.group_changed(&target.parent, &target.group);
         Ok(turn)

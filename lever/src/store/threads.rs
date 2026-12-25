@@ -14,7 +14,7 @@ mod search;
 mod sides;
 
 pub(super) use branches::waiting_for_delegates;
-pub(crate) use branches::{Admission, BranchLimits, Full, PlacesTaken};
+pub(crate) use branches::{Admission, AssignmentAnswer, BranchLimits, Full, PlacesTaken};
 pub(crate) use projects::NoteFilter;
 pub(crate) use retries::NextStart;
 
