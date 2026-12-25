@@ -701,6 +701,7 @@ impl Service {
                 images: Vec::new(),
                 documents: Vec::new(),
                 delegate: None,
+                mode: None,
             },
             log,
         )

@@ -62,6 +62,7 @@ fn a_message_during_automatic_work_reopens_finished_work_only_when_accepted() {
                 images: None,
                 documents: None,
                 delegate: None,
+                mode: None,
                 now: 12,
                 state: if delivery == "queued" {
                     QueuedState::Queued

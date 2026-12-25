@@ -2,7 +2,7 @@ use super::sides::project;
 use super::*;
 use crate::codex::opened_mode;
 use crate::store::{CheckedFolder, DelegatePlan};
-use crowbar_protocol::lever::{AccessMode, CHOOSE_ACCESS, ForkThread};
+use crowbar_protocol::lever::{AccessMode, CHOOSE_ACCESS, ForkThread, QueuedState};
 
 const DEFAULTS: [&str; 5] = [
     "read-only",
@@ -156,7 +156,7 @@ impl Run {
         self.made += 1;
         let mut begun = Expected {
             own: parent.mode.clone(),
-            picked: false,
+            picked: parent.picked && parent.baseline.is_none(),
             ..parent
         };
         if kind == 0 {
@@ -204,6 +204,45 @@ impl Run {
             }
         }
         self.threads.push(begun);
+    }
+
+    fn continues(&mut self, at: usize) {
+        let thread = self.threads[at].clone();
+        self.made += 1;
+        let mut request = super::limits::task();
+        request.key = format!("again-{}", self.made);
+        let choice = &mut request.assignments[0];
+        choice.continue_child = Some(thread.id.clone());
+        choice.instance = self
+            .store
+            .thread_meta(&thread.id)
+            .unwrap()
+            .unwrap()
+            .harness_instance
+            .unwrap();
+        let folder = CheckedFolder {
+            cwd: "/tmp".into(),
+            identity: "folder".into(),
+        };
+        let session_id = self.store.ordinary_session_id("parent", choice, &folder).unwrap();
+        if !thread.attached || session_id.is_none() {
+            return;
+        }
+        let plan = DelegatePlan::Parent {
+            why: None,
+            child: thread.id.clone(),
+            name: "Example".into(),
+            mode: thread.mode.clone(),
+            own_mode: thread.own,
+            session_id,
+        };
+        let (_, tasks) = self.store.begin_group(&request, &folder, &[plan], true, 20).unwrap();
+        self.message(at);
+        let turn = tasks[0].child.as_ref().unwrap().turn;
+        self.store
+            .finish_turn(&thread.id, turn, &TurnState::Done, None, 21)
+            .unwrap();
+        self.store.finish_task(&thread.id, turn, 21).unwrap();
     }
 
     fn moves(&mut self, at: usize, named: Option<&str>, end: usize) {
@@ -336,6 +375,7 @@ fn a_thread_goes_on_with_what_it_had_unless_codex_allows_less_than_at_its_last_m
                     }
                 }
                 10 | 11 => run.limits(at, draws.below(2) == 0),
+                12 => run.continues(at),
                 9 if draws.below(4) == 0 => {
                     let path = run.store.path().to_owned();
                     run.store.close().unwrap();
@@ -368,4 +408,61 @@ fn a_limited_child_returns_to_what_codex_now_allows_of_its_own_mode() {
         }
     }
     run.ends();
+}
+
+#[test]
+fn a_waiting_message_keeps_the_mode_it_names_until_the_person_picks_one_or_moves_the_thread() {
+    let read = "read-only";
+    let moves = PendingMoveUpdate {
+        target_instance: "elsewhere",
+        target_harness_name: "Elsewhere",
+        target_model: None,
+        target_mode: CHOOSE_ACCESS,
+        target_effort: None,
+        mode_tightened: true,
+        mode_named: false,
+        task_handoff: false,
+        pre_move_harness_name: Some("Codex"),
+        pre_move_kind: None,
+        pre_move_accent: None,
+        pre_move_model: None,
+        pre_move_mode: Some("unrestricted"),
+        pre_move_effort: None,
+    };
+    for (change, kept) in [("limits", true), ("picks", false), ("moves", false)] {
+        let run = Run::starts("unrestricted");
+        let store = &run.store;
+        let queued = store
+            .insert_queued(NewQueuedTurn {
+                thread_id: "parent",
+                catalog_folder: None,
+                turn_number: 1,
+                text: "Go on",
+                from_surface: false,
+                from_person: true,
+                requires_caller: false,
+                sent_by: None,
+                had_shares: false,
+                images: None,
+                documents: None,
+                delegate: None,
+                mode: Some("unrestricted"),
+                state: QueuedState::Confirming,
+                now: 20,
+            })
+            .unwrap();
+        let named = || store.saved_access("parent").unwrap().named;
+        assert!(!named());
+        match change {
+            "picks" => store.choose_thread_mode("parent", read, 20).unwrap(),
+            "moves" => store.set_pending_move_target("parent", &moves, 20).unwrap(),
+            _ => store.set_thread_mode("parent", read, 20).unwrap(),
+        }
+        assert_eq!(named(), change == "picks");
+        let (from, to) = (QueuedState::Confirming, QueuedState::Queued);
+        assert!(store.set_queued_state("parent", &queued.id, &from, &to).unwrap());
+        let waiting = store.queued_of("parent", false).unwrap();
+        assert_eq!(waiting[0].1.mode.is_some(), kept, "{change}");
+        run.ends();
+    }
 }

@@ -157,6 +157,7 @@ fn archive_recovery_drops_queued_follow_ups_only_inside_the_attached_branch() {
                 images: None,
                 documents: None,
                 delegate: None,
+                mode: None,
                 state,
                 now: 20,
             })

@@ -1049,8 +1049,12 @@ fn a_waiting_message_that_names_a_mode_keeps_side_in_it() {
         }
         beside.change_parent("full-access");
         beside.end(&side, 2);
-        let pair = &mut beside.pair;
-        wait_for_project_prompt(&mut pair.service, &pair.harness, &mut pair.log, &side, 3);
+        if promote {
+            let pair = &mut beside.pair;
+            wait_for_project_prompt(&mut pair.service, &pair.harness, &mut pair.log, &side, 3);
+        } else {
+            beside.open_session(3, "plan");
+        }
         assert_eq!(beside.prompts(&side).last().unwrap(), "Only plan this");
         assert_eq!(beside.mode(), "plan", "independent {promote}");
     }

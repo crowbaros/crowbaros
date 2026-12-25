@@ -782,7 +782,7 @@ impl Store {
                     DelegatePlan::Refused { reason, .. } => ("refused", Some(now), Some(reason)),
                     _ => ("working", None, None),
                 };
-                if let (Some(child), DelegatePlan::Parent { .. }) = (child, plan) {
+                if let (Some(child), DelegatePlan::Parent { session_id: None, .. }) = (child, plan) {
                     self.inherit_access(child, &request.thread)?;
                 }
                 if let (Some(child), Some(turn)) = (child, turn) {

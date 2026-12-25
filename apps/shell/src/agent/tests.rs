@@ -4159,6 +4159,33 @@ fn a_thread_shows_its_model_and_effort_as_soon_as_lever_says_them() {
 }
 
 #[test]
+fn a_message_refused_for_its_threads_access_asks_for_a_choice_and_a_refused_mode_does_not() {
+    let mut state = connected_state(true);
+    state.apply(
+        AgentEvent::Sent {
+            thread: "t-1".into(),
+            turn: 1,
+        },
+        true,
+    );
+    for (sending, shown) in [
+        (true, "Choose access from the available modes before sending."),
+        (false, "The Agent does not offer that mode."),
+    ] {
+        let request = sending.then(|| state.begin_sending("Go on", None));
+        state.apply(
+            AgentEvent::Error {
+                code: "invalid-mode".into(),
+                message: "x".into(),
+                request,
+            },
+            true,
+        );
+        assert_eq!(state.error(), Some(shown));
+    }
+}
+
+#[test]
 fn a_thread_has_the_commands_its_session_named_and_else_the_harness_s() {
     let named = |name: &str| CommandInfo {
         kind: Default::default(),
