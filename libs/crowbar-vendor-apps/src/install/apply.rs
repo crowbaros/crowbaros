@@ -1,35 +1,43 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
+use super::claims::{self, For, Held};
 use super::{
-    Context, START_FILE, check_home, kept_appimage, kept_program, refuse_systems_root, reported_version, run_root_acts,
-    unmet_root_acts, write_start,
+    AsRoot, Context, START_FILE, check_home, check_root_acts, kept_appimage, kept_program, label, packages,
+    refuse_systems_root, reported_version, run_unmet_root_acts, write_start,
 };
 use crate::format::appimage::{self, AppImage};
 use crate::format::unpacked;
 use crate::journal::{self, Journal};
-use crate::origin::{self, Release};
+use crate::origin::{self, Asset, Release};
 use crate::output::Output;
 use crate::store::{AppImageRecord, AppImageVersion, Lock, Record, STAGED};
 use crate::{RecipeRevision, checksum, desktop_entry, digest, fetch, format, launcher, step, version};
 use crowbar_actions::error::ActionError;
-use crowbar_actions::vendor_apps::VendorAppInstallResult;
+use crowbar_actions::job::StepName;
+use crowbar_actions::software::installed_versions;
 use crowbar_actions::vendor_apps::recipe::{Format, Found, with_version};
+use crowbar_actions::vendor_apps::{VendorAppInstallResult, VendorAppsInstallArgs};
 
-/// Typed `vendor-apps install`: carries out the recipe, running any `[root]`
-/// acts through Base's root helper behind one Fulcrum ask before touching
-/// anything in home. Pre-install checks (asset, checksum, lock recovery,
-/// `link_is_free`, `step::check_free`) run first so a recipe that cannot
-/// install never raises a root ask. On a `no`, nothing runs and nothing changes.
+/// Typed `vendor-apps install`: carries out the recipe. The release is
+/// downloaded and held to its checksum first, so that any `[root]` acts, which
+/// run through Base's root helper behind one Fulcrum ask, come only once
+/// nothing but this machine can stop the install. On a `no`, nothing runs and
+/// nothing changes. Pre-install checks (asset, checksum, lock recovery,
+/// `link_is_free`, `step::check_free`) come before all of it.
 pub(crate) fn install_app(
     cx: &Context,
     root_helper_socket: &Path,
-    name: &str,
-    expected: Option<RecipeRevision>,
-    out: &mut Output<'_>,
+    args: &VendorAppsInstallArgs,
+    out: &Output<'_>,
 ) -> Result<VendorAppInstallResult, ActionError> {
     refuse_systems_root()?;
+    out.step(StepName::Look);
+    let name = &args.name;
     let found = cx.recipe(name, out)?;
-    if expected.is_some_and(|revision| revision != RecipeRevision::of(&found.toml)) {
+    if let Some(revision) = &args.revision
+        && !revision.eq_ignore_ascii_case(&RecipeRevision::of(&found.toml).to_string())
+    {
         return Err(ActionError::conflict(format!(
             "The {name} recipe changed. Review it again before installing."
         )));
@@ -39,48 +47,106 @@ pub(crate) fn install_app(
     check_home(cx, &found).map_err(ActionError::invalid_input)?;
     let machine = recipe.machine(cx.arch, cx.musl).map_err(ActionError::invalid_input)?;
     let release = origin::release(recipe, &machine).map_err(ActionError::unavailable)?;
-    let root_acts = unmet_root_acts(recipe, &release.tag, out)?;
-    let _ = recipe
-        .remove_root_commands(&release.tag)
-        .map_err(ActionError::invalid_input)?;
-    let (readied, root_acts_ran) = if root_acts.is_empty() {
-        (Readied::default(), 0)
-    } else {
-        let Preflight::Proceed(expected) = preflight_install(cx, &found, &release, &machine, None, out)? else {
-            unreachable!("install preflight has no expected record to skip on");
-        };
-        let ran = run_root_acts(root_helper_socket, "root", &root_acts, out)?;
-        let readied = Readied {
-            expected: Some(expected),
-            fetched: None,
-        };
-        (readied, ran)
+    check_root_acts(recipe, &release.tag)?;
+    let Preflight::Proceed(checked) = preflight_install(cx, &found, &release, &machine, None, out)? else {
+        unreachable!("install preflight has no expected record to skip on");
     };
-    let lock = journal::lock(&cx.home, out).map_err(ActionError::io)?;
-    put_in_place(cx, &found, &release, &lock, root_acts_ran, readied, out).map_err(classify_install_error)
+    let was_installed = checked.was_installed;
+    let carry_out = || {
+        let fetched = fetch_checked(cx, &found, &release, checked, &|| false, out)?;
+        let as_root = run_unmet_root_acts(cx, root_helper_socket, &found, For::Install, &release.tag, out)?;
+        journal::lock(&cx.home, out)
+            .and_then(|lock| put_in_place(cx, &found, &release, &lock, &as_root, &fetched, out))
+            .map_err(|e| as_root.naming_what_stays(classify_install_error(e)))
+    };
+    carry_out().inspect_err(|_| {
+        if was_installed
+            && cx.home.is_gone(name)
+            && let Err(e) = packages::forget_if_removed(cx, name)
+        {
+            out.err_line(&format!("crowbar vendor-apps: {e}"));
+        }
+    })
 }
 
-#[derive(Default)]
-pub(super) struct Readied<'a> {
-    pub(super) expected: Option<digest::Expected>,
-    pub(super) fetched: Option<&'a Path>,
+#[derive(Clone)]
+pub(super) struct Checked {
+    asset: String,
+    expected: digest::Expected,
+    was_installed: bool,
+    _needs: Option<Arc<Held>>,
+}
+
+pub(super) struct Fetched {
+    path: PathBuf,
+    checked: Checked,
+}
+
+impl Drop for Fetched {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+fn announce(found: &Found, release: &Release, asset: &Asset, expected: &digest::Expected, out: &Output<'_>) {
+    out.out_line(&format!("{}: {}", found.entry.app.name, found.entry.description));
+    out.out_line(&format!("  Origin:  {}, release {}", release.origin, release.tag));
+    out.out_line(&format!("  File:    {}", asset.name));
+    out.out_line(&format!(
+        "  {}: {} ({})",
+        expected.algorithm.name(),
+        expected.hex,
+        expected.source
+    ));
+    if let Some(step) = &found.entry.download().install {
+        let run: Vec<String> = step.run.iter().map(|arg| with_version(arg, &release.tag)).collect();
+        let creates: Vec<String> = step.creates.iter().map(|path| format!("~/{path}")).collect();
+        out.out_line(&format!(
+            "  Then:    {}, the vendor's own install step, which makes {}",
+            run.join(" "),
+            creates.join(", ")
+        ));
+    }
+}
+
+pub(super) fn fetch_checked(
+    cx: &Context,
+    found: &Found,
+    release: &Release,
+    checked: Checked,
+    given_up: &dyn Fn() -> bool,
+    out: &Output<'_>,
+) -> Result<Fetched, ActionError> {
+    let asset = release.asset(&checked.asset).map_err(ActionError::unavailable)?;
+    announce(found, release, asset, &checked.expected, out);
+    out.step(StepName::Download);
+    out.out_line(&format!("Downloading {}", asset.url));
+    let path = cx.home.download(&found.name);
+    let here = |done, total: Option<u64>| out.bytes(done, total.or(asset.size));
+    let got =
+        fetch::download(&asset.url, &path, &release.redirects, &here, given_up).map_err(ActionError::unavailable)?;
+    let fetched = Fetched { path, checked };
+    refuse_mismatch(&fetched.checked.expected, &got).map_err(ActionError::io)?;
+    Ok(fetched)
 }
 
 pub(super) enum Preflight {
-    Proceed(digest::Expected),
+    Proceed(Checked),
     Skipped(String),
 }
 
 /// Validates release asset, checksum metadata, kept journals, link freedom,
 /// install-step path freedom, and (for updates) that the installed record has
-/// not changed, before raising any Fulcrum root ask.
+/// not changed, before raising any Fulcrum root ask. The Void packages the
+/// recipe names are then claimed for as long as the answer lives, so that no
+/// removal takes one, and an install that needs one a removal takes is refused.
 pub(super) fn preflight_install(
     cx: &Context,
     found: &Found,
     release: &Release,
     machine: &str,
     expected_record: Option<&Record>,
-    out: &mut Output<'_>,
+    out: &Output<'_>,
 ) -> Result<Preflight, ActionError> {
     let recipe = found.entry.download();
     let name = &found.name;
@@ -114,7 +180,18 @@ pub(super) fn preflight_install(
     for link in recipe.links_for(cx.arch).keys() {
         cx.home.link_is_free(link, name).map_err(classify_install_error)?;
     }
-    Ok(Preflight::Proceed(expected))
+    let needs = recipe.root.as_ref().map_or(&[][..], |root| &root.packages);
+    let of = if expected_record.is_some() {
+        For::Update
+    } else {
+        For::Install
+    };
+    Ok(Preflight::Proceed(Checked {
+        asset: asset_name,
+        expected,
+        was_installed: replacing.is_some(),
+        _needs: claims::for_what_it_needs(cx, name, of, needs)?.map(Arc::new),
+    }))
 }
 
 pub(super) fn classify_install_error(msg: String) -> ActionError {
@@ -216,7 +293,7 @@ fn stage_appimage(
     })
 }
 
-pub(super) fn refuse_mismatch(expected: &digest::Expected, got: &digest::Hashes) -> Result<(), String> {
+fn refuse_mismatch(expected: &digest::Expected, got: &digest::Hashes) -> Result<(), String> {
     if expected.matches(got) {
         return Ok(());
     }
@@ -228,43 +305,23 @@ pub(super) fn refuse_mismatch(expected: &digest::Expected, got: &digest::Hashes)
     ))
 }
 
-/// Downloads the recipe's file from this release, checks it, and puts the
-/// app in place. Nothing of a file that does not match is kept.
+/// Puts the app in place from the file fetched for this release, which is held
+/// to its checksum once more.
 pub(super) fn put_in_place(
     cx: &Context,
     found: &Found,
     release: &Release,
     lock: &Lock,
-    root_acts_ran: usize,
-    readied: Readied<'_>,
-    out: &mut Output<'_>,
+    as_root: &AsRoot,
+    fetched: &Fetched,
+    out: &Output<'_>,
 ) -> Result<VendorAppInstallResult, String> {
     let recipe = found.entry.download();
     let name = &found.name;
-    let machine = recipe.machine(cx.arch, cx.musl)?;
-    let asset = release.asset(&recipe.asset_of(&machine, &release.tag)?)?;
-    let expected = match readied.expected {
-        Some(expected) => expected,
-        None => checksum::expected(&recipe.checksum, release, asset, &machine)?,
-    };
+    let asset = release.asset(&fetched.checked.asset)?;
+    let expected = &fetched.checked.expected;
     let replacing = cx.home.record(name)?;
-    out.out_line(&format!("{}: {}", found.entry.app.name, found.entry.description));
-    out.out_line(&format!("  Origin:  {}, release {}", release.origin, release.tag));
-    out.out_line(&format!("  File:    {}", asset.name));
-    out.out_line(&format!(
-        "  {}: {} ({})",
-        expected.algorithm.name(),
-        expected.hex,
-        expected.source
-    ));
     if let Some(step) = &recipe.install {
-        let run: Vec<String> = step.run.iter().map(|arg| with_version(arg, &release.tag)).collect();
-        let creates: Vec<String> = step.creates.iter().map(|path| format!("~/{path}")).collect();
-        out.out_line(&format!(
-            "  Then:    {}, the vendor's own install step, which makes {}",
-            run.join(" "),
-            creates.join(", ")
-        ));
         let made_before = replacing.as_ref().map_or_default(|old| old.creates.as_slice());
         step::check_free(&cx.home, name, step, made_before)?;
     }
@@ -276,18 +333,10 @@ pub(super) fn put_in_place(
     let mut journal = Journal::begin(&cx.home, name, lock, out)?;
     let staging = cx.home.staging(name, lock)?;
     let download = staging.path.join("download");
-    let got = match readied.fetched {
-        Some(fetched) => {
-            std::fs::rename(fetched, &download).map_err(|e| format!("cannot use the download: {e}"))?;
-            fetch::hashes_of(&download)?
-        }
-        None => {
-            journal.output.out_line(&format!("Downloading {}", asset.url));
-            fetch::download(&asset.url, &download, &release.redirects, &|_, _| {}, &|| false)?
-        }
-    };
+    std::fs::rename(&fetched.path, &download).map_err(|e| format!("cannot use the download: {e}"))?;
+    let got = fetch::hashes_of(&download)?;
     let kind = expected.algorithm.name();
-    refuse_mismatch(&expected, &got)?;
+    refuse_mismatch(expected, &got)?;
     journal.output.out_line(&format!("The download matches its {kind}."));
     if recipe.signature.is_some() {
         journal
@@ -389,6 +438,7 @@ pub(super) fn put_in_place(
         desktop: desktop_paths.clone(),
         deb_version: (recipe.format == Format::Deb).then(|| release.tag.clone()),
         root_remove: recipe.remove_root_commands(&release.tag)?,
+        packages: recipe.root.as_ref().map_or_default(|root| root.packages.clone()),
         removal: recipe.remove.clone(),
         install_id: String::new(),
     };
@@ -455,6 +505,7 @@ pub(super) fn put_in_place(
             cx.home.show(&cx.home.bin())
         ));
     }
+    say_what_it_lacks(cx, found, out);
     let reported = reported_version(cx, name, &record).ok();
     let desktop_entries = desktop_paths
         .iter()
@@ -472,8 +523,38 @@ pub(super) fn put_in_place(
         version: reported,
         links: linked.iter().map(|p| p.display().to_string()).collect(),
         desktop_entries,
-        root_acts_ran,
+        root_acts_ran: as_root.acts,
     })
+}
+
+fn say_what_it_lacks(cx: &Context, found: &Found, out: &Output<'_>) {
+    let Some(root) = found
+        .entry
+        .download()
+        .root
+        .as_ref()
+        .filter(|root| !root.packages.is_empty())
+    else {
+        return;
+    };
+    let Ok(there) = installed_versions() else {
+        return;
+    };
+    let lacking: Vec<&str> = root
+        .packages
+        .iter()
+        .filter(|name| !there.contains_key(*name))
+        .map(String::as_str)
+        .collect();
+    if !lacking.is_empty() {
+        out.err_line(&format!(
+            "crowbar vendor-apps: {0} needs {1}, which {2} not installed. Install {0} again to have {3}.",
+            label(cx, &found.name),
+            lacking.join(", "),
+            if lacking.len() == 1 { "is" } else { "are" },
+            if lacking.len() == 1 { "it" } else { "them" },
+        ));
+    }
 }
 
 /// A file the recipe links must be in the app's folder and runnable.

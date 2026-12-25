@@ -468,6 +468,11 @@ fn removal_runs_a_program_the_app_has_and_keeps_only_the_app_s_own_dot_paths() {
             "holds more than this app's files",
         ),
         ("keeps = [\".config/crowbaros\"]", "holds more than this app's files"),
+        ("keeps = [\".local/share/Trash\"]", "holds more than this app's files"),
+        (
+            "keeps = [\".local/share/Trash/files\"]",
+            "holds more than this app's files",
+        ),
         ("keeps = [\"Documents\"]", "a dot folder or file of the home"),
         ("keeps = [\".ssh\"]", "the person's own keys or settings"),
         (
@@ -711,6 +716,15 @@ fn root_steps_validate_expand_and_round_trip_through_toml() {
 
     for sample in [CODEX, CLAUDE_CODE, T3_CODE, GOOGLE_CHROME, with_root.as_str()] {
         assert_survives_rendering(sample);
+    }
+
+    let removals = |packages: &str, count: usize| {
+        let removal = "[[root.remove]]\nargv = [\"/usr/bin/true\"]\n".repeat(count);
+        parse(&format!("{CODEX}\n[root]\npackages = [{packages}]\n{removal}"))
+    };
+    assert!(removals("\"bar\"", 31).is_ok() && removals("", 32).is_ok());
+    for refused in [removals("\"bar\"", 32), removals("", 33)] {
+        assert!(refused.err().unwrap().contains("removal acts"));
     }
 
     for (bad_root, needle) in [

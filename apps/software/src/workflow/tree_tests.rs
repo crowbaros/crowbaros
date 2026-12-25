@@ -351,9 +351,15 @@ fn details() -> VendorAppDetails {
         root_packages: vec![],
         root_install: vec![],
         root_remove: vec![],
+        missing_packages: vec![],
+        removes_packages: vec![],
+        removes_packages_error: None,
         keeps: vec![],
+        trash_error: None,
         work: vec![],
         holds: None,
+        latest: None,
+        latest_error: None,
     }
 }
 

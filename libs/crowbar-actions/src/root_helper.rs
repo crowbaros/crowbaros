@@ -8,6 +8,9 @@
 //! told the act needs a terminal, and nothing runs.
 
 use crate::error::{ActionError, ErrorKind};
+use crowbar_ipc::cgroup::{
+    CgroupCaller, DEFAULT_LEVER_CGROUP_PATH, caller_from_proc_cgroup_bytes_under, is_valid_thread_cgroup_name,
+};
 use crowbar_ipc::frames::{FrameError, FramedStream};
 use crowbar_ipc::root_helper::{
     BeginError, Exchange, MAX_REPLY_FRAME, OutputStream, RootAct, RootErrorCode, RootReply, RootRequest, UpdateAnswer,
@@ -114,6 +117,47 @@ pub fn thread_id_from_env() -> Option<String> {
     std::env::var(ENV_THREAD_ID).ok().filter(|s| !s.is_empty())
 }
 
+/// Why nobody can say which thread a process belongs to, or whether it is the
+/// person's own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum UnknownCaller {
+    StartedByBus,
+    Unreadable,
+}
+
+/// The thread a process belongs to, or `None` for the person's own. Its
+/// control group says, which it cannot leave, and `named` in its environment
+/// only where that group is no thread's.
+pub(crate) fn thread_of(named: Option<String>, cgroup: &[u8]) -> Result<Option<String>, UnknownCaller> {
+    let named = named.filter(|thread| !thread.is_empty());
+    if named
+        .as_deref()
+        .is_some_and(|thread| !is_valid_thread_cgroup_name(thread))
+    {
+        return Err(UnknownCaller::Unreadable);
+    }
+    match caller_from_proc_cgroup_bytes_under(cgroup, DEFAULT_LEVER_CGROUP_PATH) {
+        CgroupCaller::Thread(thread) => Ok(Some(thread)),
+        CgroupCaller::Other => Ok(named),
+        CgroupCaller::Lever if named.is_some() => Ok(named),
+        CgroupCaller::Lever | CgroupCaller::UnderLever => Err(UnknownCaller::Unreadable),
+        CgroupCaller::StartedByBus => Err(UnknownCaller::StartedByBus),
+    }
+}
+
+pub(crate) fn own_cgroup() -> io::Result<Vec<u8>> {
+    #[cfg(feature = "test-support")]
+    if let Some(stand_in) = std::env::var_os("CROWBAR_TEST_CGROUP") {
+        return std::fs::read(stand_in);
+    }
+    std::fs::read("/proc/self/cgroup")
+}
+
+pub(crate) fn own_thread() -> Option<String> {
+    let named = thread_id_from_env().filter(|thread| is_valid_thread_cgroup_name(thread));
+    thread_of(named.clone(), &own_cgroup().unwrap_or_default()).unwrap_or(named)
+}
+
 fn map_error_code(code: RootErrorCode) -> ErrorKind {
     match code {
         RootErrorCode::InvalidInput => ErrorKind::InvalidInput,
@@ -204,22 +248,17 @@ pub fn call(socket: &Path, request: &RootRequest) -> Result<RootReply, ActionErr
     }
 }
 
-/// Sends one typed [`RootRequest`] to the root helper at `socket`, streaming
-/// intermediate [`RootReply::Output`] frames to `on_output` with no reply
-/// timeout so interactive asks and long-running package transactions can finish.
-pub fn call_streaming(
-    socket: &Path,
-    request: &RootRequest,
-    on_output: impl FnMut(OutputStream, &str),
-) -> Result<RootReply, ActionError> {
-    call_told(socket, request, output_alone(on_output))
-}
-
-fn output_alone(mut on_output: impl FnMut(OutputStream, &str)) -> impl FnMut(RootReply) -> Option<UpdateTurn> {
+fn output_alone(mut on_output: impl FnMut(OutputStream, &str)) -> impl FnMut(RootReply) {
     move |reply| {
         if let RootReply::Output { stream, text } = reply {
             on_output(stream, &text);
         }
+    }
+}
+
+fn taking_no_turn(mut on_reply: impl FnMut(RootReply)) -> impl FnMut(RootReply) -> Option<UpdateTurn> {
+    move |reply| {
+        on_reply(reply);
         None
     }
 }
@@ -270,7 +309,7 @@ fn call_streaming_with_handshake_timeout(
         socket,
         request,
         handshake_timeout,
-        output_alone(on_output),
+        taking_no_turn(output_alone(on_output)),
         None,
         ROOT_UID,
     )
@@ -403,6 +442,21 @@ pub fn run_acts_streaming_with_thread(
     thread_id: Option<String>,
     on_output: impl FnMut(OutputStream, &str),
 ) -> Result<Value, ActionError> {
+    run_acts_told_with_thread(socket, acts, thread_id, output_alone(on_output))
+}
+
+/// As [`run_acts_streaming`], handing on each [`RootReply`] before the last,
+/// [`RootReply::Running`] at the person's yes among them.
+pub fn run_acts_told(socket: &Path, acts: &[RootAct], on_reply: impl FnMut(RootReply)) -> Result<Value, ActionError> {
+    run_acts_told_with_thread(socket, acts, thread_id_from_env(), on_reply)
+}
+
+fn run_acts_told_with_thread(
+    socket: &Path,
+    acts: &[RootAct],
+    thread_id: Option<String>,
+    on_reply: impl FnMut(RootReply),
+) -> Result<Value, ActionError> {
     if acts.is_empty() {
         return Err(ActionError::invalid_input(
             "At least one root act is required for the root helper.",
@@ -420,7 +474,7 @@ pub fn run_acts_streaming_with_thread(
             thread_id,
         }
     };
-    match call_streaming(socket, &req, on_output)? {
+    match call_told(socket, &req, taking_no_turn(on_reply))? {
         RootReply::Ok { result } => Ok(result),
         RootReply::Error { code, message } => Err(ActionError::new(map_error_code(code), message)),
         _ => Err(ActionError::internal("Unexpected reply from the root helper.")),

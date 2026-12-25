@@ -172,7 +172,7 @@ pub(crate) fn run(
     paths: StepPaths<'_>,
     version: &str,
     id: &str,
-    out: &mut Output<'_>,
+    out: &Output<'_>,
     started: &mut dyn FnMut(Group) -> Result<(), String>,
 ) -> Result<(), String> {
     let args: Vec<String> = step.run[1..].iter().map(|arg| with_version(arg, version)).collect();
@@ -227,7 +227,7 @@ fn wait_in_own_group(
     mut command: Command,
     timeout: Duration,
     reap_wait: Duration,
-    out: &mut Output<'_>,
+    out: &Output<'_>,
     started: &mut dyn FnMut(Group) -> Result<(), String>,
 ) -> Result<ExitStatus, String> {
     // Serialize process-wide signal handler swaps with terminal prompts and concurrent tests.
@@ -280,7 +280,7 @@ fn wait_in_own_group(
         crowbar_ipc::root_helper::OutputStream::Stderr,
         out_tx,
     );
-    let mut drain_output = || {
+    let drain_output = || {
         while let Ok((stream, chunk)) = out_rx.try_recv() {
             out.chunk(stream, &chunk);
         }
@@ -383,7 +383,7 @@ mod tests {
             },
             "1.2.3",
             "test",
-            &mut Output::Discard,
+            &Output::Discard,
             &mut |_| Ok(()),
         )
         .unwrap();
@@ -399,7 +399,7 @@ mod tests {
             },
             "1.2.3",
             "test",
-            &mut Output::Discard,
+            &Output::Discard,
             &mut |_| Ok(()),
         )
         .unwrap_err();
@@ -435,7 +435,7 @@ mod tests {
             command,
             Duration::from_millis(200),
             STOP_WAIT,
-            &mut Output::Discard,
+            &Output::Discard,
             &mut |_| {
                 let until = Instant::now() + Duration::from_secs(30);
                 while fs::read_to_string(&pid_file).unwrap_or_default().trim().is_empty() {
@@ -505,7 +505,7 @@ mod tests {
             },
             Duration::from_millis(200),
             Duration::ZERO,
-            &mut Output::Discard,
+            &Output::Discard,
             &mut |_| Ok(()),
         )
         .unwrap_err();

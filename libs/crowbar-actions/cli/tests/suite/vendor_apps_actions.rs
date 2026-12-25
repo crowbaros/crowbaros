@@ -424,12 +424,11 @@ fn recipe_needing_root_raises_one_ask_with_whole_list_and_runs_nothing_on_no() {
     );
     let seen = helper.join().unwrap();
     assert_eq!(out.status.code(), Some(5), "expected exit 5 on refusal");
-    assert_eq!(
-        server.downloads.load(Ordering::SeqCst),
-        0,
-        "must download nothing on a no"
-    );
-    assert!(!home.join(".local/share/crowbaros/apps/rooted").exists());
+    let left: Vec<_> = fs::read_dir(home.join(".local/share/crowbaros/apps"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(left, [".lock"], "must keep nothing on a no");
     assert!(!home.join(".local/bin/rooted").exists());
     assert_eq!(seen.len(), 1, "must raise exactly one ask");
     assert_eq!(
@@ -986,7 +985,10 @@ fn a_saved_app_table_is_kept_and_answers_name_the_app_for_people() {
         assert_eq!(shown[key], app[key], "{key}");
     }
     assert_eq!(shown["entry"], "localsend.desktop");
-    assert_eq!(shown["keeps"], json!([".local/share/localsend"]));
+    assert_eq!(
+        shown["keeps"],
+        json!([{"path": ".local/share/localsend", "bytes": null}])
+    );
     assert_eq!(shown["holds"], "settings and history");
 
     let text = run(&["vendor-apps", "list", "--json"], None);

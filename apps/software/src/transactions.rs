@@ -190,7 +190,10 @@ pub fn vendor_show(name: &str) -> Result<VendorAppDetails, String> {
 /// into `progress`.
 /// Carries out `op` on a vendor app, and answers how an update went for each
 /// app it was of.
-pub fn vendor_execute(op: &VendorOperation, progress: impl FnMut(&str)) -> Result<Vec<VendorAppUpdateItem>, String> {
+pub fn vendor_execute(
+    op: &VendorOperation,
+    progress: impl FnMut(&str) + Send,
+) -> Result<Vec<VendorAppUpdateItem>, String> {
     vendor_execute_at(&root_helper::default_socket_path(), op, progress)
 }
 
@@ -198,7 +201,7 @@ pub fn vendor_execute(op: &VendorOperation, progress: impl FnMut(&str)) -> Resul
 pub fn vendor_execute_at(
     socket: &Path,
     op: &VendorOperation,
-    mut progress: impl FnMut(&str),
+    mut progress: impl FnMut(&str) + Send,
 ) -> Result<Vec<VendorAppUpdateItem>, String> {
     let went = match op {
         VendorOperation::Install(name) => {
@@ -230,12 +233,23 @@ pub fn execute(op: &Operation, progress: impl FnMut(&str)) -> Result<(), String>
 pub fn execute_at(socket: &Path, op: &Operation, mut progress: impl FnMut(&str)) -> Result<(), String> {
     op.validate()?;
     let res = match op {
-        Operation::Install(name) => software::install_at(socket, std::slice::from_ref(name), None, |_, chunk| {
-            progress(chunk);
-        }),
-        Operation::Remove(name) => software::remove_at(socket, std::slice::from_ref(name), |_, chunk| {
-            progress(chunk);
-        }),
+        Operation::Install(name) => software::install_at(
+            socket,
+            &crowbar_vendor_apps::Engine,
+            std::slice::from_ref(name),
+            None,
+            |_, chunk| {
+                progress(chunk);
+            },
+        ),
+        Operation::Remove(name) => software::remove_at(
+            socket,
+            &crowbar_vendor_apps::Engine,
+            std::slice::from_ref(name),
+            |_, chunk| {
+                progress(chunk);
+            },
+        ),
     };
     res.map(|_| ()).map_err(|err| match err.kind {
         ErrorKind::PermissionDenied => err.message,
@@ -247,19 +261,37 @@ pub fn execute_at(socket: &Path, op: &Operation, mut progress: impl FnMut(&str))
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crowbar_ipc::frames::FramedStream;
+    use crowbar_ipc::root_helper::{
+        MAX_REQUEST_FRAME, OutputStream, PROTOCOL_VERSION, RootAct, RootReply, RootRequest,
+    };
+    use serde_json::{Value, json};
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::net::UnixListener;
     use std::path::PathBuf;
+    use std::thread::JoinHandle;
+    use std::time::{Duration, Instant};
 
     fn summarize(text: &str, installed: &InstalledSizes) -> Result<Preview, String> {
         software::summarize_dry_run(text, installed).map_err(|e| e.message)
     }
 
+    fn write_program(path: &Path, text: &str) {
+        fs::write(path, text).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        let until = Instant::now() + Duration::from_secs(20);
+        while let Err(e) = Command::new(path).stdout(Stdio::null()).status() {
+            let is_held_by_a_fork = e.kind() == std::io::ErrorKind::ExecutableFileBusy;
+            assert!(is_held_by_a_fork && Instant::now() < until, "{}: {e}", path.display());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     #[test]
     fn search_and_details_use_crowbar_actions_for_results_older_versions_empty_and_missing() {
-        use std::os::unix::fs::PermissionsExt;
-
         let dir = tempfile::Builder::new().prefix("cb-sw-tx-").tempdir().unwrap();
         let script = dir.path().join("fake-xbps-query.sh");
-        fs::write(
+        write_program(
             &script,
             r#"#!/bin/sh
 set -eu
@@ -337,11 +369,7 @@ case "${1:-}" in
   *) exit 1 ;;
 esac
 "#,
-        )
-        .unwrap();
-        let mut perms = fs::metadata(&script).unwrap().permissions();
-        perms.set_mode(0o755);
-        fs::set_permissions(&script, perms).unwrap();
+        );
 
         let rows = search_with(&script, "a-lib").unwrap();
         assert_eq!(rows.len(), 3);
@@ -523,7 +551,7 @@ esac
     fn each_operation_builds_its_dry_run_command() {
         assert_eq!(
             Operation::Remove("test-thing".into()).dry_run_command().unwrap(),
-            ("/usr/bin/xbps-remove", vec!["-R", "-n", "--", "test-thing"])
+            ("/usr/bin/xbps-remove", vec!["-n", "--", "test-thing"])
         );
         assert_eq!(
             Operation::Install("libc++".into()).dry_run_command().unwrap(),
@@ -531,68 +559,86 @@ esac
         );
     }
 
-    #[test]
-    fn execute_at_calls_root_helper_and_streams_output_without_terminal() {
-        use crowbar_ipc::frames::{self, FramedStream};
-        use crowbar_ipc::root_helper::{
-            MAX_REQUEST_FRAME, OutputStream, PROTOCOL_VERSION, RootAct, RootReply, RootRequest,
-        };
-        use std::os::unix::net::UnixListener;
-        use std::time::{Duration, Instant};
-
-        let sock = PathBuf::from("/tmp").join(format!("cb-sw-exec-{}.sock", std::process::id()));
-        let _ = fs::remove_file(&sock);
-        let listener = UnixListener::bind(&sock).unwrap();
-
-        let server = std::thread::spawn(move || {
+    fn answers_one_act(sock: &Path, act: &'static str, name: &'static str, says: &'static str) -> JoinHandle<()> {
+        let _ = fs::remove_file(sock);
+        let listener = UnixListener::bind(sock).unwrap();
+        std::thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
-            let deadline = Instant::now() + Duration::from_secs(3);
+            let deadline = Instant::now() + Duration::from_secs(20);
             let mut framed = FramedStream::from_stream(stream, MAX_REQUEST_FRAME);
-            let hello = framed.read_frame_bytes_before(deadline).unwrap();
-            assert!(frames::states_version(&hello, PROTOCOL_VERSION));
-            framed
-                .write_frame_before(&serde_json::json!({ "version": PROTOCOL_VERSION }), deadline)
-                .unwrap();
+            framed.handshake_before(PROTOCOL_VERSION, deadline).unwrap();
             let req: RootRequest = framed.read_frame_before(deadline).unwrap();
             assert_eq!(
                 req,
                 RootRequest::Act {
                     act: RootAct::Action {
                         thing: "software".into(),
-                        act: "install".into(),
-                        args: serde_json::json!({ "packages": ["tree"] }),
+                        act: act.into(),
+                        args: json!({ "packages": [name] }),
                     },
                     thread_id: None,
                 }
             );
-            framed
-                .write_frame_before(
-                    &RootReply::Output {
-                        stream: OutputStream::Stdout,
-                        text: "Unpacking tree...\n".into(),
-                    },
-                    deadline,
-                )
-                .unwrap();
-            framed
-                .write_frame_before(
-                    &RootReply::Ok {
-                        result: serde_json::json!({
-                            "action": "install",
-                            "packages": ["tree"],
-                            "exit_code": 0
-                        }),
-                    },
-                    deadline,
-                )
-                .unwrap();
-        });
+            let said = RootReply::Output {
+                stream: OutputStream::Stdout,
+                text: says.into(),
+            };
+            let result = json!({ "action": act, "packages": [name], "exit_code": 0 });
+            framed.write_frame_before(&said, deadline).unwrap();
+            framed.write_frame_before(&RootReply::Ok { result }, deadline).unwrap();
+        })
+    }
 
+    const ACTS_AT: &str = "SOFTWARE_ACTS_ON_NSS_AT";
+    const ACTS: &str = "SOFTWARE_ACTS_ON_NSS";
+
+    #[test]
+    fn a_process_that_acts_on_nss() {
+        let Some(sock) = std::env::var_os(ACTS_AT) else {
+            return;
+        };
+        let act = match std::env::var(ACTS).unwrap().as_str() {
+            "install" => Operation::Install,
+            _ => Operation::Remove,
+        };
         let mut log = String::new();
-        execute_at(&sock, &Operation::Install("tree".into()), |chunk| log.push_str(chunk)).unwrap();
+        execute_at(Path::new(&sock), &act("nss".into()), |chunk| log.push_str(chunk)).unwrap();
+        assert_eq!(log, "XBPS says so\n");
+    }
+
+    #[test]
+    fn a_package_installed_or_removed_here_is_no_longer_noted_as_an_app_s() {
+        for (act, installed) in [
+            ("install", "ii nspr-4_1 Runtime\nii nss-3_1 Keys"),
+            ("remove", "ii nspr-4_1 Runtime"),
+        ] {
+            leaves_the_note_of_an_app(act, installed);
+        }
+    }
+
+    fn leaves_the_note_of_an_app(act: &'static str, installed: &str) {
+        let dir = tempfile::Builder::new().prefix("cb-sw-rm-").tempdir().unwrap();
+        let apps = dir.path().join(".local/share/crowbaros/apps");
+        fs::create_dir_all(&apps).unwrap();
+        fs::write(apps.join(".packages.json"), r#"{"needy": ["nspr", "nss"]}"#).unwrap();
+        let query = dir.path().join("xbps-query");
+        write_program(&query, &format!("#!/bin/sh\necho '{installed}'\n"));
+        let sock = dir.path().join("rh");
+        let server = answers_one_act(&sock, act, "nss", "XBPS says so\n");
+        let acted = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "transactions::tests::a_process_that_acts_on_nss"])
+            .env_clear()
+            .env("HOME", dir.path())
+            .env("PATH", format!("{}:/usr/bin:/bin", dir.path().display()))
+            .env("CROWBAR_XBPS_QUERY", &query)
+            .env(ACTS_AT, &sock)
+            .env(ACTS, act)
+            .status()
+            .unwrap();
+        assert!(acted.success());
         server.join().unwrap();
-        let _ = fs::remove_file(&sock);
-        assert_eq!(log, "Unpacking tree...\n");
+        let noted: Value = serde_json::from_slice(&fs::read(apps.join(".packages.json")).unwrap()).unwrap();
+        assert_eq!(noted, json!({ "needy": ["nspr"] }));
     }
 
     #[test]

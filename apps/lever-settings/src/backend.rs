@@ -137,7 +137,7 @@ pub(crate) trait LeverBackend: Send + Sync {
         &self,
         recipe: &str,
         revision: RecipeRevision,
-        on_output: &mut dyn FnMut(&str),
+        on_output: &mut (dyn FnMut(&str) + Send),
     ) -> Result<(), BackendError>;
     fn read_drawer_place(&self) -> DrawerPlace;
     fn write_drawer_place(&self, place: DrawerPlace) -> Result<(), BackendError>;
@@ -811,7 +811,7 @@ impl LeverBackend for LiveLeverBackend {
         &self,
         recipe: &str,
         revision: RecipeRevision,
-        on_output: &mut dyn FnMut(&str),
+        on_output: &mut (dyn FnMut(&str) + Send),
     ) -> Result<(), BackendError> {
         crowbar_vendor_apps::install_confirmed(recipe, revision, |_, chunk| on_output(chunk))
             .map(|_| ())

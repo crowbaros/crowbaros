@@ -196,7 +196,7 @@ def thread_ask(id, act, thread=THREAD):
 
 REMOVE = act("Remove software", [
     ("Packages", "htop", True),
-    ("Command", "/usr/bin/xbps-remove -Ry -- htop", True),
+    ("Command", "/usr/bin/xbps-remove -y -- htop", True),
 ])
 COMMAND = act("Run a command as root", [
     ("Command", "/usr/bin/rsync -aHAX --delete --exclude /var/cache/xbps --exclude /var/log "

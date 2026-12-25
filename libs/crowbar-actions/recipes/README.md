@@ -14,18 +14,20 @@ Agent alike.
 What a recipe does as the person runs as the person and puts nothing outside
 the person's home. When a recipe declares a `[root]` section (Void system
 packages or explicit root commands), the root acts still needed go through
-Base's root helper behind **one** Fulcrum ask before anything is downloaded or
-written to home, and on a `no`, nothing runs and nothing changes. Void packages
+Base's root helper behind **one** Fulcrum ask. It comes once the release is
+downloaded and checked and before anything is put in place, so on a `no`, as
+after a download that fails, nothing runs and nothing changes. Void packages
 already installed are left out, and where nothing is left there is no ask.
 
 ```sh
 crowbar vendor-apps list                     # all known recipes, install state, and versions
-crowbar vendor-apps show codex               # inspect a recipe, its origin, and any [root] acts
+crowbar vendor-apps show codex [--release]   # inspect a recipe, its origin, and any [root] acts, and look up its latest release
 crowbar vendor-apps install claude-code      # carry out a recipe (runs what [root] still needs behind one ask)
 crowbar vendor-apps update [codex]           # update installed apps that do not update themselves
 crowbar vendor-apps check [codex]            # say which of them have a newer release, installing nothing
-crowbar vendor-apps remove codex             # remove the app (runs its step before removal, and recorded [root].remove behind one ask if any)
+crowbar vendor-apps remove codex [--trash]   # remove the app, and with --trash move what it keeps to the Trash
 crowbar vendor-apps save --json --input -    # validate and write a custom recipe to ~/.config/crowbaros/recipes/
+crowbar vendor-apps discard localsend        # remove a custom recipe of an app that is not installed, with its icon
 ```
 
 ## What it does
@@ -34,12 +36,15 @@ crowbar vendor-apps save --json --input -    # validate and write a custom recip
   recipe's origin names, and shows the origin, the release, the file it
   takes for this machine, and the checksum that file must have, a SHA-256,
   or a SHA-512 where that is what the origin publishes, before it
-  downloads anything. It downloads into a staging folder, checks the file,
-  and only then unpacks it and puts it in place. A file that does not match
+  downloads anything. It downloads to `apps/.download-<name>-<process id>`,
+  checks the file, has root do what `[root]` still needs, and only then unpacks
+  the file and puts the app in place. A file that does not match
   is refused and deleted, and nothing of it is left. So is a download larger
   than 8 GiB, or a tarball that unpacks to more than 16 GiB. A download that
   brings less than 64 KiB in a minute is given up, as is one not done in 24
-  hours. Each install says that no signature was checked: this version checks
+  hours. The file of a run that was stopped goes when the next one takes the
+  lock. With `--revision`, the SHA-256 of the recipe as it was read, an install
+  is refused when the recipe has changed since. Each install says that no signature was checked: this version checks
   none. A recipe with an install step of the vendor's hands over to it once
   the file is checked ([below](#the-vendors-install-step)).
 - **Where things go.** Every path comes from `HOME`, never from an XDG
@@ -92,13 +97,23 @@ crowbar vendor-apps save --json --input -    # validate and write a custom recip
   command names each process still running whose program is in the app's
   folder or in a path `remove.keeps` lists, with `kill` and the process ids
   to stop them, and each of those paths with its size, what they can hold,
-  from `remove.holds`, and one `rm -r` that deletes them. Where such a path is
-  itself a link, what it points at is not the app's, and nothing that runs from
-  there is named. It stops and deletes none of them itself, and `--json` gives
-  them as `still_running`, `kept` and `holds`. A folder `remove.work` lists
+  from `remove.holds`, and one `rm -r` that deletes them, but for those another
+  installed app uses too, which it says. When this app's recipe or another
+  installed app's cannot be read, or a record names a path that no recipe may,
+  nobody can say which of those paths are the app's alone. Then there is no
+  `rm -r`, only a process that runs from the app's folder is named, and
+  `kept_error` in `--json` gives the reason. Where such a path is itself a
+  link, what it points at is not the app's, and nothing that runs from there is
+  named. Nor is what runs from a path another installed app uses too. It stops
+  and deletes none of them itself, and `--json` gives them as `still_running`,
+  `kept` and `holds`. A folder `remove.work` lists
   stays too. Where it holds anything, the command says that the person's own
   work can be in it, and gives no command to delete it. `--json` gives it as
   `work`.
+  With `--trash`, what the app keeps goes to the Trash once everything else is
+  gone. See [Moving what an app keeps to the Trash](#moving-what-an-app-keeps-to-the-trash).
+  The Void packages installed for the app go too, where
+  [nothing else needs them](#packages-installed-for-an-app).
   So do the files an app writes for itself as it runs. T3 Code, when it
   first starts, registers itself for its `t3code:` links: it writes
   `~/.local/share/applications/com.t3tools.T3Code.desktop`, an entry with
@@ -340,8 +355,15 @@ Removing the app then says that the work stays. A recipe where a path of
 `keeps` is, holds, or is in a path of `work` is refused.
 
 While the app has a recipe that can be read, that recipe says what `keeps`,
-`work` and `holds` are, also for an app installed before it changed. The
-install's record says so for an app whose recipe is gone.
+`work` and `holds` are, also for an app installed before it changed. A recipe
+that names nothing says that the app keeps nothing, so nothing of it is offered
+for deletion, while the step before removal that the install's record has still
+runs. The record says what the app keeps only where there is no recipe. A recipe
+that is there and cannot be read may say otherwise than the record, so then
+nothing of the app goes to the Trash, no command to delete it is given and
+no Void package goes. Removing the app without `--trash` still works, from the
+record. The same holds while another app that was cut short in an install cannot
+be put back: what it keeps is not known.
 
 | Recipe | `remove.work` | What is there |
 | --- | --- | --- |
@@ -362,6 +384,35 @@ Some of what a person wrote cannot be parted from the app's own files: text an
 editor holds that was never saved to a file, or instructions and skills written
 for an agent. Say in `remove.holds` that it is there: removing the app shows
 that line before it says how to delete the paths.
+
+### Moving what an app keeps to the Trash
+
+`vendor-apps remove --trash` takes exactly the paths of `remove.keeps` that pass
+the recipe's check, and none that is, holds or is in a path of `remove.work` or
+one that another installed app uses.
+It goes by these rules:
+
+- It is refused while a process of the person's has its program in the app's
+  folder or in one of those paths, or a file open there: "Close Google Chrome
+  first, so nothing writes to its folder." It looks before any ask, and again
+  before anything in the home goes. An app with a `remove.before` step is looked
+  at only after that step, which may be what stops it.
+- Another app uses what its recipe or its install record names in
+  `remove.keeps` or `remove.work`, and what its install step made. A path both
+  use stays, and the command names the other app. `show` lists such apps for each
+  path, as `used_by`.
+- What cannot be read is not taken to be empty. The removal is refused, before
+  any ask, when the app's own recipe or another installed app's recipe or record
+  cannot be read, or when a record names a path that no recipe may. The message
+  names the file. `show` gives the same reason as `trash_error`.
+- A folder on the way to a path that is a symbolic link refuses the whole
+  removal before it begins. So does a Trash that is a link, that is no folder,
+  or that is, holds or is in one of the paths, wherever `XDG_DATA_HOME` puts it.
+  No recipe may name the Trash. A path that is a link itself goes as a link, and
+  what it points at stays.
+- The paths go last, all or none. Where one cannot be moved, those moved before
+  it come back, the app is gone, and the command says that its settings and data
+  are where they were.
 
 ### The vendor's install step
 
@@ -717,7 +768,8 @@ system's folders. The recipe names both. The program links the Ayatana
 indicator libraries, which Base does not hold, so `[root]` names Void's
 `libayatana-appindicator` and `libayatana-indicator`. Installing it raises one
 ask for those that are missing, and an update raises none while they are
-installed. Removing Spotify leaves them in place.
+installed. Removing Spotify removes those that its install added, unless
+something else needs them.
 
 [Slack](slack.toml)'s repository is on packagecloud.io, which redirects every
 request to the host that keeps its files, on `cloudfront.net`. The recipe
@@ -756,8 +808,8 @@ What each did on CrowbarOS is in the
 `~/.local/share/crowbaros/apps/<name>/.crowbar-install.json` records the
 install: the recipe it came from, the origin, the file and its SHA-256 and
 SHA-512, the
-links, what the vendor's install step made, the version command, and the
-recipe's `[remove]`, so the app can be listed and removed with no recipe at
+links, what the vendor's install step made, the version command, the Void
+packages the app needs, and the recipe's `[remove]`, so the app can be listed and removed with no recipe at
 hand. For an AppImage it
 also records the file and either the launcher entry's name or the release tag, and for a
 `.deb` the installed Debian version. For an AppImage, and for a `.deb` or a
@@ -794,10 +846,14 @@ link's place it takes only a link, and at a launcher's only a file: a
 folder, or anything else, put there since is said and left, and nothing
 there is ever removed with what it holds.
 
-While it works, the command holds `~/.local/share/crowbaros/apps/.lock`, so
-two runs never change the same folder at once; the lock is opened with no
+While it puts an app in place or removes one, the command holds
+`~/.local/share/crowbaros/apps/.lock`, so
+two runs never change the same folder at once. It does not hold it during a
+download or an ask. `list` and `show` take the lock only when it is free and
+otherwise read what is there, so they never wait for an install; the lock is opened with no
 link followed, and never emptied. Each run that takes it, `--list` too,
-puts right what a run that was stopped left: its staging folder goes; a
+puts right what a run that was stopped left: its staging folder and its download
+go; a
 journal whose id the app's record does not carry is undone, as a failure
 would be, and one whose id it does is cleaned up; and a folder with no
 record and nothing to go back to goes. A name in the apps' folder that is
@@ -854,14 +910,78 @@ cwd = "/"
   in the app's `.crowbar-install.json` record so `vendor-apps remove` can undo
   them cleanly even if the recipe changes later.
 - Total root acts in one batch (`packages` if non-empty + `install` commands,
-  or `remove` commands) are capped at 32, matching `crowbar-root-helper`.
+  or `remove` commands and the packages that go) are capped at 32, matching
+  `crowbar-root-helper`.
 - **Single ask, nothing on `no`:** Before raising the ask, CrowbarOS checks
-  the release, asset, checksum, and local install conflicts (`link_is_free`,
-  `step::check_free`). Only then are the root acts still needed sent in **one**
+  the release, asset, and local install conflicts (`link_is_free`,
+  `step::check_free`), downloads the file and holds it to its checksum. Only
+  then are the root acts still needed sent in **one**
   `RootRequest::Act` / `RootRequest::Batch` to Base's root helper (carrying
-  `CROWBAR_THREAD_ID` when invoked from Lever). If the person answers `no`,
-  nothing runs, nothing downloads, and nothing in home changes. Where no root
-  act is needed, there is no ask.
+  `CROWBAR_THREAD_ID` when invoked from Lever). If the person answers `no`, or
+  the caller goes before an answer, nothing runs, and nothing in home changes.
+  Where no root act is needed, there is no ask. When the app cannot be put in
+  place after a yes, the packages stay and the message names them.
+
+### Packages installed for an app
+
+`apps/.packages.json` keeps which Void packages were installed for which app:
+
+```json
+{"spotify": ["libayatana-appindicator", "libayatana-indicator"]}
+```
+
+The packages an app needs and XBPS does not have at the yes are written there
+then, as the root act that installs them begins and before the job says that it
+has begun, so a run that is cut short after it forgets none. An update of
+everything writes each app's as the step for its packages begins. A no, a cancel
+or an update cut short before that step leaves nothing there, so a package the
+person installs later is theirs, and so is one they install while the ask waits.
+Once the act is over, however it ended, only those that are installed stay in it.
+After `software remove`, those that went leave every app's line, so one that the
+person installs again is theirs. So is one that an app brought and the person then
+installs by name with `software install`, as `nss` or as `nss-3.1_1`: it leaves
+every app's line too. A package removed with XBPS itself leaves the lines at the
+next of these acts, and one installed again before that still counts as the app's.
+
+Removing the app removes the packages in its line, in the same ask as its
+`[[root.remove]]` commands, but for each one that
+
+- `/usr/share/crowbaros/base-packages` lists, which the image build writes from
+  `base/config.json`,
+- another installed app names, in its recipe, its record or its own line, or an
+  install or update under way needs, which then has that package in its line, or
+- an installed package that stays needs, by `xbps-query -X`.
+
+The root helper marks what an install adds as chosen, so a package that stays for
+the last reason is not cleaned up later. What the removed packages alone needed is, by
+the next [update of everything](../README.md#updating-everything), which takes no
+package that is in a line here or claimed as below.
+
+Where any of that cannot be read, or the app's own recipe cannot, no package goes.
+Nor does one while an app that was cut short in an install cannot be put back. An
+app that is in place, and has only old files that cannot be deleted, holds nothing back.
+A package that was there before the app is in no line, so it stays. `show` gives
+`missing_packages`, what an install adds, `removes_packages`, what a removal takes,
+and `removes_packages_error`, why that is not known.
+
+When `.packages.json` is broken or a link, it is left as it is. An install that adds
+packages still goes on. It says before the ask that they stay when the app is
+removed, and why.
+
+An ask can wait for minutes, so an install, an update and a removal each claim
+the packages they need or take, in `apps/.claim-<name>-<process id>`, which they
+hold locked until they are over. An install or update that needs a package which
+a removal takes is refused before it changes anything, and names the app being
+removed. A removal leaves what an install under way needs. When that install is of
+the app being removed, the removal names the packages that stay for it, and if it
+then fails or is refused, they leave the app's line. Called off or killed, it leaves
+them there, and they count as the app's when it is installed again. An update under
+way needs nothing for an app that is gone, or whose packages a removal is about to
+take. It skips that app, even when its own yes comes first, and writes no line for
+one that is gone. The kernel lets go of the lock with the process, so a claim whose
+process has ended counts for nothing. The root helper may still be removing packages for a removal
+that was cut short. An app installed in that moment is told, once it is in place,
+which of its packages are not installed.
 
 ## Creating recipes with `vendor-apps save`
 

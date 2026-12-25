@@ -54,7 +54,7 @@ fn stand_in(role: &str, folder: &Path) -> Command {
 }
 
 fn start_stand_in(folder: &Path, tie: Tie) -> Result<Started, ActionError> {
-    start::start_as(stand_in("job", folder), tie)
+    start::start_as(stand_in("job", folder), None, tie)
 }
 
 #[test]
@@ -215,7 +215,7 @@ fn a_job_that_runs_is_told_of_and_a_second_start_hears_of_it() {
 
 #[test]
 fn a_program_that_is_no_job_could_not_start() {
-    let refused = start::start_as(Command::new("/usr/bin/true"), Tie::Free).unwrap_err();
+    let refused = start::start_as(Command::new("/usr/bin/true"), None, Tie::Free).unwrap_err();
     assert_eq!(refused.kind, crate::ErrorKind::Unavailable);
 }
 

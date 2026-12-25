@@ -11,6 +11,7 @@ pub(super) enum Action {
     Remove,
     Update,
     Check,
+    Discard,
 }
 
 fn vendor_app_name_schema() -> Value {
@@ -105,6 +106,32 @@ fn vendor_app_summary_schema() -> Value {
     })
 }
 
+fn keeps_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "path": { "type": "string" },
+            "bytes": { "type": ["integer", "null"], "minimum": 0, "description": "Null when the app is not installed or nothing is there." },
+            "used_by": { "type": "array", "items": { "type": "string" }, "description": "Other installed apps that use it too, so it stays." }
+        },
+        "required": ["path", "bytes"],
+        "additionalProperties": false
+    })
+}
+
+fn latest_schema() -> Value {
+    json!({
+        "type": ["object", "null"],
+        "properties": {
+            "release": { "type": "string" },
+            "bytes": { "type": ["integer", "null"], "minimum": 0, "description": "The size of the download, where it is said." },
+            "checksum_source": { "type": "string" }
+        },
+        "required": ["release", "bytes", "checksum_source"],
+        "additionalProperties": false
+    })
+}
+
 fn vendor_app_details_schema() -> Value {
     json!({
         "type": "object",
@@ -136,9 +163,15 @@ fn vendor_app_details_schema() -> Value {
             "root_packages": { "type": "array", "items": { "type": "string" } },
             "root_install": { "type": "array", "items": root_command_schema() },
             "root_remove": { "type": "array", "items": root_command_schema() },
-            "keeps": { "type": "array", "items": { "type": "string" } },
+            "missing_packages": { "type": "array", "items": { "type": "string" }, "description": "The root_packages that are not installed, which an install adds." },
+            "removes_packages": { "type": "array", "items": { "type": "string" }, "description": "The Void packages removing the app takes too: installed for it, and needed by nothing else." },
+            "removes_packages_error": { "type": ["string", "null"], "description": "Why it is not known which packages go, so none does." },
+            "keeps": { "type": "array", "items": keeps_schema() },
+            "trash_error": { "type": ["string", "null"], "description": "Why remove with trash is refused, such as a recipe that cannot be read. Do not offer it, and do not delete the paths another way." },
             "work": { "type": "array", "items": { "type": "string" }, "description": "Folders where the person's own work can be, such as git worktrees. Never offer to delete them with the app." },
-            "holds": { "type": ["string", "null"] }
+            "holds": { "type": ["string", "null"] },
+            "latest": latest_schema(),
+            "latest_error": { "type": ["string", "null"], "description": "Why the release asked for cannot be had." }
         },
         "required": [
             "name",
@@ -168,9 +201,15 @@ fn vendor_app_details_schema() -> Value {
             "root_packages",
             "root_install",
             "root_remove",
+            "missing_packages",
+            "removes_packages",
+            "removes_packages_error",
             "keeps",
+            "trash_error",
             "work",
-            "holds"
+            "holds",
+            "latest",
+            "latest_error"
         ],
         "additionalProperties": false
     })
@@ -406,13 +445,17 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
             summary: "Show one vendor app's recipe, version, and root acts.".to_string(),
-            description: "Show full details for one vendor app or recipe by name, including what people are told about it, its recipe TOML, origin, format, installed version, links, install-step paths, any root acts, and what its recipe says removing it leaves in home (keeps, holds, work). Empty keeps means none is recorded, not that nothing stays. Useful before installing or when inspecting an existing shipped recipe (such as claude-code or codex) as a template for vendor-apps save. Runs as the person with no root and no ask.".to_string(),
+            description: "Show full details for one vendor app or recipe by name, including what people are told about it, its recipe TOML, origin, format, installed version, links, install-step paths, any root acts, what its recipe says removing it leaves in home (keeps with sizes, holds, work), and the Void packages an install adds or a removal takes. With release=true it also looks up the latest release and its size. Empty keeps means none is recorded, not that nothing stays. Useful before installing or when inspecting an existing shipped recipe (such as claude-code or codex) as a template for vendor-apps save. Runs as the person with no root and no ask.".to_string(),
             mutates: false,
             needs_root: false,
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "name": vendor_app_name_schema()
+                    "name": vendor_app_name_schema(),
+                    "release": {
+                        "type": "boolean",
+                        "description": "Also look up the latest release at its origin, which reads the network."
+                    }
                 },
                 "required": ["name"],
                 "additionalProperties": false
@@ -457,13 +500,19 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
             summary: "Install a vendor app from its recipe, which may require acts as root.".to_string(),
-            description: "Install a vendor app by its recipe name (for example antigravity-cli, claude-code, codex, google-chrome, t3-code, or a recipe created with vendor-apps save). Downloads the vendor's release, verifies its SHA-256 (or the SHA-512 a release manifest gives), and places the app in ~/.local/share/crowbaros/apps/<name>/ as the person. If the recipe declares [root] acts, those still needed go to Base's root helper behind one Fulcrum ask before anything in home changes, and a refusal runs nothing. Void packages already installed are left out. With no root act left, there is no ask.".to_string(),
+            description: "Install a vendor app by its recipe name (for example antigravity-cli, claude-code, codex, google-chrome, t3-code, or a recipe created with vendor-apps save). Downloads the vendor's release, verifies its SHA-256 (or the SHA-512 a release manifest gives), and places the app in ~/.local/share/crowbaros/apps/<name>/ as the person. If the recipe declares [root] acts, those still needed go to Base's root helper behind one Fulcrum ask once the file is downloaded and checked, before anything in home changes. A refusal runs nothing. Void packages already installed are left out. With no root act left, there is no ask.".to_string(),
             mutates: true,
             needs_root: false,
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "name": vendor_app_name_schema()
+                    "name": vendor_app_name_schema(),
+                    "revision": {
+                        "type": "string",
+                        "minLength": 64,
+                        "maxLength": 64,
+                        "description": "The SHA-256, in hex, of the recipe file as it was read. The install is refused when the recipe has changed since."
+                    }
                 },
                 "required": ["name"],
                 "additionalProperties": false
@@ -502,14 +551,18 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
         Action::Remove => ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
-            summary: "Remove a vendor app, keeping its settings. Removal may require acts as root.".to_string(),
-            description: "Remove an installed vendor app's files, ~/.local/bin links, vendor install-step paths, and launcher entries while keeping the app's own settings and sign-in data in home. If the app recorded root removal commands, they run through Base's root helper behind one Fulcrum ask first, and nothing is removed on a refusal. A recipe's remove.before step (such as stopping the app's own background server) then runs as the person. The result names the app's own processes still running (still_running) and what it keeps in home with sizes (kept); nothing stops or deletes those. Tell the person what holds says before they delete kept paths. Folders in work can hold the person's own work: never delete them as the app's.".to_string(),
+            summary: "Remove a vendor app, keeping its settings unless told otherwise. Removal may require acts as root.".to_string(),
+            description: "Remove an installed vendor app's files, ~/.local/bin links, vendor install-step paths, and launcher entries while keeping the app's own settings and sign-in data in home. Void packages installed for it that nothing else needs go too. They and any root removal commands it recorded run through Base's root helper behind one Fulcrum ask first, and nothing is removed on a refusal. A recipe's remove.before step (such as stopping the app's own background server) then runs as the person. The result names the app's own processes still running (still_running) and what it keeps in home with sizes (kept); nothing stops or deletes those. With trash=true what it keeps goes to the Trash instead, once the rest is gone, except what another app uses too (used_by). That is refused while the app runs. Pass it only when the person chose it, after telling them what holds says. Folders in work can hold the person's own work: never delete them as the app's.".to_string(),
             mutates: true,
             needs_root: false,
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "name": vendor_app_name_schema()
+                    "name": vendor_app_name_schema(),
+                    "trash": {
+                        "type": "boolean",
+                        "description": "Move the app's own settings and data to the Trash too. Only when the person chose that."
+                    }
                 },
                 "required": ["name"],
                 "additionalProperties": false
@@ -525,7 +578,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
                     "root_acts_ran": { "type": "integer", "minimum": 0 },
                     "still_running": {
                         "type": "array",
-                        "description": "The app's own processes still running, from its folder or what it keeps. Nothing stops them.",
+                        "description": "The app's own processes still running, from its folder or what it alone keeps. With a kept_error, from its folder only. Nothing stops them.",
                         "items": {
                             "type": "object",
                             "properties": {
@@ -543,11 +596,16 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
                             "type": "object",
                             "properties": {
                                 "path": { "type": "string" },
-                                "bytes": { "type": "integer", "minimum": 0 }
+                                "bytes": { "type": "integer", "minimum": 0 },
+                                "used_by": { "type": "array", "items": { "type": "string" }, "description": "Other installed apps that use it too. Leave it." }
                             },
                             "required": ["path", "bytes"],
                             "additionalProperties": false
                         }
+                    },
+                    "kept_error": {
+                        "type": ["string", "null"],
+                        "description": "Why it is not known whether the kept paths are this app's alone. Delete none of them then."
                     },
                     "holds": {
                         "type": ["string", "null"],
@@ -556,6 +614,16 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
                     "work": {
                         "type": "array",
                         "description": "Folders left in the home where the person's own work can be, such as git worktrees.",
+                        "items": { "type": "string" }
+                    },
+                    "removed_packages": {
+                        "type": "array",
+                        "description": "The Void packages that went with the app.",
+                        "items": { "type": "string" }
+                    },
+                    "trashed": {
+                        "type": "array",
+                        "description": "What was moved to the Trash, by the full path it had.",
                         "items": { "type": "string" }
                     }
                 },
@@ -568,8 +636,11 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
                     "root_acts_ran",
                     "still_running",
                     "kept",
+                    "kept_error",
                     "holds",
-                    "work"
+                    "work",
+                    "removed_packages",
+                    "trashed"
                 ],
                 "additionalProperties": false
             }),
@@ -578,7 +649,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
             summary: "Update vendor apps that do not update themselves. Recipes may require acts as root.".to_string(),
-            description: "Check installed vendor apps (or only the recipes listed in 'names') against their upstream releases and install newer versions for apps that do not update themselves. Apps with updates_itself=true are skipped. If an app's recipe declares [root] acts and needs an update, those still needed run behind one Fulcrum ask first: Void packages already installed are left out, and with nothing left there is no ask. To bring the whole machine up to date use 'software update-everything'.".to_string(),
+            description: "Check installed vendor apps (or only the recipes listed in 'names') against their upstream releases and install newer versions for apps that do not update themselves. Apps with updates_itself=true are skipped. If an app's recipe declares [root] acts and needs an update, those still needed run behind one Fulcrum ask once the release is downloaded and checked: Void packages already installed are left out, and with nothing left there is no ask. To bring the whole machine up to date use 'software update-everything'.".to_string(),
             mutates: true,
             needs_root: false,
             input_schema: json!({
@@ -616,6 +687,31 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
                     }
                 },
                 "required": ["results"],
+                "additionalProperties": false
+            }),
+        },
+        Action::Discard => ActionDescriptor {
+            thing: id.thing().to_string(),
+            act: id.act().to_string(),
+            summary: "Remove a recipe of the person's own that is not installed.".to_string(),
+            description: format!("Remove a recipe saved in ~/{}/recipes and its icon, for an app that is not installed. A shipped recipe it took the place of is used again. A recipe CrowbarOS ships and one of an installed app are refused. Runs as the person with no root and no ask.", crowbar_fs::PERSON_CONFIG_DIR),
+            mutates: true,
+            needs_root: false,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "name": vendor_app_name_schema()
+                },
+                "required": ["name"],
+                "additionalProperties": false
+            }),
+            output_schema: json!({
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string" },
+                    "path": { "type": "string", "description": "The recipe file that was removed." }
+                },
+                "required": ["name", "path"],
                 "additionalProperties": false
             }),
         },

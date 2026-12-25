@@ -1,25 +1,26 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use super::apply::{Preflight, Readied, preflight_install, refuse_mismatch};
+use super::apply::{Checked, Fetched, Preflight, fetch_checked, preflight_install};
+use super::claims::For;
 use super::lifecycle::{Lookup, Missed, Newer, look_up, put_if_unchanged, running_now};
 use super::side_by_side::side_by_side;
-use super::{Context, label, refuse_systems_root, unmet_packages};
+use super::{AsRoot, Context, label, packages, refuse_systems_root, unmet_packages};
 use crate::format::appimage::AppImage;
 use crate::output::Output;
 use crate::store::{AppImageVersion, Record};
-use crate::{digest, fetch, journal, version};
+use crate::{journal, version};
 use crowbar_actions::error::ActionError;
-use crowbar_actions::job::{OnProgress, Progress};
+use crowbar_actions::job::OnProgress;
+use crowbar_actions::software::installed_versions;
 use crowbar_actions::vendor_apps::{
     PlannedApp, PlannedUpdates, PutInPlace, VendorAppCheckItem, VendorAppCheckStatus, VendorAppProcess,
 };
 use crowbar_ipc::package_use::{PackageFiles, UseSearch};
 use crowbar_ipc::process::start_time;
-use crowbar_ipc::root_helper::OutputStream;
 
-const FETCHED: &str = ".download-";
 const RUNS_A_COMMAND_AS_ROOT: &str = "Its recipe runs a command as root. Update it by itself.";
 
 pub(crate) struct Planned {
@@ -28,22 +29,20 @@ pub(crate) struct Planned {
     ready: Vec<Ready>,
     missed: Vec<VendorAppCheckItem>,
     reached_a_vendor: bool,
+    fetched: Mutex<BTreeMap<usize, Fetched>>,
 }
 
 struct Ready {
     newer: Newer,
     record: Record,
-    expected: digest::Expected,
-}
-
-fn said_to(on: OnProgress<'_>) -> impl FnMut(OutputStream, &str) + '_ {
-    move |stream, text| on(Progress::Text(stream, text))
+    checked: Checked,
 }
 
 pub(crate) fn plan_updates(cx: Context, on: OnProgress<'_>) -> Result<Planned, ActionError> {
     refuse_systems_root()?;
+    let out = Output::Reported(on);
     let installed = {
-        let _lock = journal::lock(&cx.home, &mut Output::Captured(&mut said_to(on))).map_err(ActionError::io)?;
+        let _lock = journal::lock(&cx.home, &out).map_err(ActionError::io)?;
         cx.home.installed().map_err(ActionError::io)?
     };
     let mut planned = Planned {
@@ -52,13 +51,12 @@ pub(crate) fn plan_updates(cx: Context, on: OnProgress<'_>) -> Result<Planned, A
         ready: Vec::new(),
         missed: Vec::new(),
         reached_a_vendor: false,
+        fetched: Mutex::default(),
     };
     let looked_up = side_by_side(installed.into_iter().collect(), |(name, record)| {
-        planned.clear_fetched(&name);
         let found = look_up(&planned.cx, &name, &record);
         let reached = matches!(found, Ok(Lookup::Newer(_) | Lookup::UpToDate { .. }));
-        let mut out = Output::Captured(&mut said_to(on));
-        let found = found.and_then(|found| planned.get_ready(&name, record, found, &mut out));
+        let found = found.and_then(|found| planned.get_ready(&name, record, found, &out));
         (name, reached, found)
     });
     for (name, reached, found) in looked_up {
@@ -96,7 +94,7 @@ impl Planned {
         name: &str,
         record: Record,
         found: Lookup,
-        out: &mut Output<'_>,
+        out: &Output<'_>,
     ) -> Result<Option<(PlannedApp, Ready)>, Missed> {
         let Lookup::Newer(newer) = found else {
             return Ok(None);
@@ -105,7 +103,7 @@ impl Planned {
         if recipe.root.as_ref().is_some_and(|root| !root.install.is_empty()) {
             return Err(ActionError::unavailable(RUNS_A_COMMAND_AS_ROOT).into());
         }
-        let expected = match preflight_install(
+        let checked = match preflight_install(
             &self.cx,
             &newer.found,
             &newer.release,
@@ -113,7 +111,7 @@ impl Planned {
             Some(&record),
             out,
         )? {
-            Preflight::Proceed(expected) => expected,
+            Preflight::Proceed(checked) => checked,
             Preflight::Skipped(_) => return Ok(None),
         };
         let app = PlannedApp {
@@ -131,25 +129,13 @@ impl Planned {
         let ready = Ready {
             newer: *newer,
             record,
-            expected,
+            checked,
         };
         Ok(Some((app, ready)))
     }
 
-    fn fetched(&self, name: &str) -> PathBuf {
-        self.cx.home.apps().join(format!("{FETCHED}{name}"))
-    }
-
-    fn clear_fetched(&self, name: &str) {
-        let _ = std::fs::remove_file(self.fetched(name));
-    }
-}
-
-impl Drop for Planned {
-    fn drop(&mut self) {
-        for app in &self.apps {
-            self.clear_fetched(&app.name);
-        }
+    fn fetched(&self) -> MutexGuard<'_, BTreeMap<usize, Fetched>> {
+        self.fetched.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -166,23 +152,22 @@ impl PlannedUpdates for Planned {
         &self.missed
     }
 
+    fn note_packages(&self, app: usize) -> Result<(), ActionError> {
+        let app = &self.apps[app];
+        packages::note(&self.cx, &app.name, For::Update, &app.packages)
+    }
+
+    fn settle_packages(&self) -> Result<(), ActionError> {
+        let apps: Vec<&str> = self.apps.iter().map(|app| app.name.as_str()).collect();
+        packages::settle(&self.cx, &apps, &installed_versions()?).map_err(ActionError::io)
+    }
+
     fn fetch(&self, app: usize, on: OnProgress<'_>, given_up: &(dyn Fn() -> bool + Sync)) -> Result<(), ActionError> {
-        let ready = &self.ready[app];
-        let asset = ready.newer.asset().map_err(ActionError::unavailable)?;
-        let to = self.fetched(&self.apps[app].name);
-        said_to(on)(OutputStream::Stdout, &format!("Downloading {}\n", asset.url));
-        let on_bytes = |done, total: Option<u64>| {
-            on(Progress::Bytes {
-                done,
-                total: total.or(asset.size),
-            });
-        };
-        let got = fetch::download(&asset.url, &to, &ready.newer.release.redirects, &on_bytes, given_up)
-            .map_err(ActionError::unavailable)?;
-        refuse_mismatch(&ready.expected, &got).map_err(|e| {
-            self.clear_fetched(&self.apps[app].name);
-            ActionError::io(e)
-        })
+        let Ready { newer, checked, .. } = &self.ready[app];
+        let out = Output::Reported(on);
+        let fetched = fetch_checked(&self.cx, &newer.found, &newer.release, checked.clone(), given_up, &out)?;
+        self.fetched().insert(app, fetched);
+        Ok(())
     }
 
     fn put(&self, app: usize, on: OnProgress<'_>) -> Result<PutInPlace, ActionError> {
@@ -195,21 +180,16 @@ impl PlannedUpdates for Planned {
                 (process, began)
             })
             .collect();
-        let mut said = said_to(on);
-        let mut out = Output::Captured(&mut said);
-        let fetched = self.fetched(&found.name);
-        let readied = Readied {
-            expected: Some(ready.expected.clone()),
-            fetched: Some(&fetched),
-        };
+        let fetched = self.fetched().remove(&app);
+        let fetched = fetched.ok_or_else(|| ActionError::internal("It was not downloaded."))?;
         let item = put_if_unchanged(
             &self.cx,
             found,
             &ready.newer.release,
             &ready.record,
-            0,
-            readied,
-            &mut out,
+            &AsRoot::default(),
+            &fetched,
+            &Output::Reported(on),
         )?;
         let still_running = ran
             .into_iter()
@@ -224,12 +204,14 @@ impl PlannedUpdates for Planned {
     }
 }
 
-fn in_use(cx: &Context, packages: &BTreeMap<String, PackageFiles>) -> Result<BTreeSet<String>, ActionError> {
-    if packages.is_empty() {
+fn in_use(cx: &Context, unneeded: &BTreeMap<String, PackageFiles>) -> Result<BTreeSet<String>, ActionError> {
+    if unneeded.is_empty() {
         return Ok(BTreeSet::new());
     }
-    let mut search = UseSearch::new(packages);
-    let mut used = BTreeSet::new();
+    let _lock = journal::lock(&cx.home, &Output::Discard).map_err(ActionError::io)?;
+    journal::refuse_while_any_kept(&cx.home).map_err(ActionError::io)?;
+    let mut search = UseSearch::new(unneeded);
+    let mut used = packages::noted_or_claimed(cx).map_err(ActionError::io)?;
     for (name, record) in cx.home.installed().map_err(ActionError::io)? {
         let unread = |e: String| ActionError::io(format!("{name}: {e}"));
         let found = cx
@@ -238,6 +220,7 @@ fn in_use(cx: &Context, packages: &BTreeMap<String, PackageFiles>) -> Result<BTr
             .map_err(unread)?
             .ok_or_else(|| unread("it has no recipe to say which packages it needs".into()))?;
         used.extend(found.entry.download().void_packages().iter().cloned());
+        used.extend(record.packages);
         let made = record.creates.iter().map(|path| cx.home.join(Path::new(path)));
         for path in std::iter::once(cx.home.app(&name)).chain(made) {
             let path = match path.canonicalize() {
@@ -255,12 +238,15 @@ fn in_use(cx: &Context, packages: &BTreeMap<String, PackageFiles>) -> Result<BTr
             AppImageVersion::Entry(_) => AppImage::open(&cx.home.app(&name).join(&image.file))
                 .and_then(|image| image.search(&mut search))
                 .map_err(unread)?,
-            AppImageVersion::Release(_) if found.mine => used.extend(packages.keys().cloned()),
+            AppImageVersion::Release(_) if found.mine => {
+                let named = unneeded.iter().filter(|(_, files)| files.is_used_by_name());
+                used.extend(named.map(|(package, _)| package.clone()));
+            }
             AppImageVersion::Release(_) => {}
         }
     }
     used.extend(search.used());
-    used.retain(|package| packages.contains_key(package));
+    used.retain(|package| unneeded.contains_key(package));
     Ok(used)
 }
 
@@ -268,6 +254,7 @@ fn in_use(cx: &Context, packages: &BTreeMap<String, PackageFiles>) -> Result<BTr
 mod tests {
     use super::*;
     use crate::format::appimage::tests::{Part, appimage};
+    use crate::install::claims::{self, Claim};
     use crate::store::{AppImageRecord, Home};
     use crowbar_actions::vendor_apps::catalog::INSTALL_RECORD;
     use crowbar_actions::vendor_apps::recipe::Places;
@@ -315,12 +302,13 @@ mod tests {
         }
 
         fn in_use(&self) -> Result<Vec<String>, String> {
-            let packages = ["nss", "gtk", "tool", "named"].map(|name| {
+            let packages = ["nss", "gtk", "tool", "named", "old-kernel"].map(|name| {
                 let files = match name {
-                    "tool" => "/usr/bin/tool".into(),
-                    name => format!("/usr/lib/lib{name}.so.3"),
+                    "tool" => PackageFiles::parse("/usr/bin/tool", ""),
+                    "old-kernel" => PackageFiles::default(),
+                    name => PackageFiles::parse(&format!("/usr/lib/lib{name}.so.3"), ""),
                 };
-                (name.to_string(), PackageFiles::parse(&files, ""))
+                (name.to_string(), files)
             });
             in_use(&self.cx, &packages.into())
                 .map(|used| used.into_iter().collect())
@@ -353,7 +341,7 @@ mod tests {
     }
 
     #[test]
-    fn a_package_an_appimage_uses_is_found_inside_it_and_one_that_cannot_be_read_may_use_any() {
+    fn a_package_an_appimage_uses_is_found_inside_it_and_one_that_cannot_be_read_may_use_any_a_file_can_name() {
         let apps = Apps::new();
         fs::write(apps.cx.places.shipped.join("app.toml"), APPIMAGE).unwrap();
         let program = [&[b'-'; 9000][..], b"libgtk.so.3"].concat();
@@ -383,6 +371,9 @@ mod tests {
         assert_eq!(apps.in_use().unwrap(), [""; 0]);
         fs::write(apps.cx.places.person.join("app.toml"), &dwarfs).unwrap();
         assert_eq!(apps.in_use().unwrap(), ["gtk", "named", "nss", "tool"]);
+        let names_it = dwarfs + "\n[root]\npackages = [\"old-kernel\"]\n";
+        fs::write(apps.cx.places.person.join("app.toml"), names_it).unwrap();
+        assert_eq!(apps.in_use().unwrap(), ["gtk", "named", "nss", "old-kernel", "tool"]);
     }
 
     #[test]
@@ -396,5 +387,77 @@ mod tests {
         assert_eq!(apps.in_use().unwrap(), [""; 0]);
         fs::write(apps.cx.home.app("app").join(INSTALL_RECORD), "{").unwrap();
         assert!(apps.in_use().unwrap_err().contains("cannot read"));
+    }
+
+    #[test]
+    fn a_package_that_a_record_a_note_or_an_install_under_way_names_is_in_use() {
+        let apps = Apps::new();
+        fs::write(apps.cx.places.shipped.join("app.toml"), RECIPE).unwrap();
+        apps.install("app", &[("app", b"\x7fELF")], |record| {
+            record.packages = vec!["gtk".into()];
+        });
+        assert_eq!(apps.in_use().unwrap(), ["gtk"]);
+        apps.cx
+            .home
+            .change_added_packages(|_, added| {
+                added.insert("app".into(), ["nss".to_string()].into());
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(apps.in_use().unwrap(), ["gtk", "nss"]);
+
+        let alone = apps.cx.home.apps_alone().unwrap();
+        let claim = Claim {
+            app: "other".into(),
+            of: For::Install,
+            packages: ["tool".to_string()].into(),
+        };
+        let held = claims::hold(&apps.cx, &alone, &claim).unwrap();
+        drop(alone);
+        assert_eq!(apps.in_use().unwrap(), ["gtk", "nss", "tool"]);
+        drop(held);
+        assert_eq!(apps.in_use().unwrap(), ["gtk", "nss"]);
+        fs::write(apps.cx.home.apps().join(".packages.json"), "{").unwrap();
+        assert!(apps.in_use().unwrap_err().contains(".packages.json"));
+    }
+
+    #[test]
+    fn an_app_whose_update_was_cut_short_is_put_back_before_what_it_uses_is_told() {
+        let apps = Apps::new();
+        let named = format!("{RECIPE}\n[root]\npackages = [\"named\"]\n");
+        fs::write(apps.cx.places.shipped.join("app.toml"), named).unwrap();
+        apps.install("app", &[("app", b"\x7fELF libnss.so.3")], |_| {});
+        fs::rename(apps.cx.home.app("app"), apps.cx.home.backup("app")).unwrap();
+        assert_eq!(apps.in_use().unwrap(), ["named", "nss"]);
+        assert!(apps.cx.home.record("app").unwrap().is_some());
+    }
+
+    #[test]
+    fn an_app_whose_update_cannot_be_put_back_leaves_what_it_uses_unknown_until_it_can() {
+        let apps = Apps::new();
+        let home = &apps.cx.home;
+        fs::write(apps.cx.places.shipped.join("app.toml"), RECIPE).unwrap();
+        apps.install("app", &[("app", b"\x7fELF libnss.so.3")], |_| {});
+        fs::rename(home.app("app"), home.backup("app")).unwrap();
+        let journal = r#"{"id":"2","entries":[{"path":".local/bin/app","had":false}]}"#;
+        fs::write(home.apps().join(".journal-app.json"), journal).unwrap();
+        fs::create_dir_all(home.bin().join("app")).unwrap();
+        let unknown = apps.in_use().unwrap_err();
+        assert!(unknown.starts_with("app: what its last install changed"), "{unknown}");
+        assert!(home.backup("app").exists());
+
+        fs::rename(home.bin().join("app"), home.bin().join("mine")).unwrap();
+        assert_eq!(apps.in_use().unwrap(), ["nss"]);
+
+        apps.install("app", &[], |record| record.install_id = "3".into());
+        let journal = r#"{"id":"3","entries":[{"path":".local/bin/old","had":true}]}"#;
+        fs::write(home.apps().join(".journal-app.json"), journal).unwrap();
+        fs::create_dir_all(home.bin().join(".old.crowbar-install-backup")).unwrap();
+        assert_eq!(
+            apps.in_use().unwrap(),
+            ["nss"],
+            "it is in place, and its old files alone are in the way"
+        );
+        assert!(home.apps().join(".journal-app.json").exists());
     }
 }

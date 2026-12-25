@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT
 //! Vendor app OS actions (`vendor-apps list`, `vendor-apps show`,
-//! `vendor-apps save`, `vendor-apps install`, `vendor-apps remove`,
-//! `vendor-apps update`, `vendor-apps check`): their arguments and answers, the recipe a person
-//! or the Agent saves, and the port the actions are carried out through.
+//! `vendor-apps save`, `vendor-apps discard`, `vendor-apps install`,
+//! `vendor-apps remove`, `vendor-apps update`, `vendor-apps check`): their
+//! arguments and answers, the recipe a person or the Agent saves, and the port
+//! the actions are carried out through.
 //!
 //! Nothing here downloads, checks, or unpacks. The engine that does is the
 //! `crowbar-vendor-apps` crate, which implements [`VendorAppsPort`].
@@ -13,7 +14,6 @@ pub mod recipe;
 use crate::error::ActionError;
 use crate::job::OnProgress;
 use crowbar_ipc::package_use::PackageFiles;
-use crowbar_ipc::root_helper::OutputStream;
 use recipe::{EntryInput, Group, RootCommand};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -33,6 +33,9 @@ pub struct VendorAppsListArgs {}
 #[serde(deny_unknown_fields)]
 pub struct VendorAppsShowArgs {
     pub name: String,
+    /// Whether to look up its latest release too, which reads the network.
+    #[serde(default)]
+    pub release: bool,
 }
 
 /// Arguments for `vendor-apps save`.
@@ -53,12 +56,26 @@ pub struct VendorAppSaveArgs {
 #[serde(deny_unknown_fields)]
 pub struct VendorAppsInstallArgs {
     pub name: String,
+    /// The SHA-256, in hex, of the recipe's TOML as the caller read it. An
+    /// install of a recipe that has changed since is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<String>,
 }
 
 /// Arguments for `vendor-apps remove`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VendorAppsRemoveArgs {
+    pub name: String,
+    /// Whether to move what the app keeps of its own to the Trash.
+    #[serde(default)]
+    pub trash: bool,
+}
+
+/// Arguments for `vendor-apps discard`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VendorAppsDiscardArgs {
     pub name: String,
 }
 
@@ -149,12 +166,54 @@ pub struct VendorAppDetails {
     pub root_packages: Vec<String>,
     pub root_install: Vec<RootCommand>,
     pub root_remove: Vec<RootCommand>,
-    /// What removing the app leaves in the home, as paths from it.
-    pub keeps: Vec<String>,
+    /// The Void packages of `root_packages` that are not installed.
+    pub missing_packages: Vec<String>,
+    /// The Void packages that go with an installed app when it is removed:
+    /// those installed for it that nothing else needs.
+    pub removes_packages: Vec<String>,
+    /// Why it is not known which packages go, so that none does.
+    pub removes_packages_error: Option<String>,
+    /// What the app keeps of its own in the home, which removing it leaves
+    /// there unless the person has it moved to the Trash.
+    pub keeps: Vec<VendorAppKeeps>,
+    /// Why removing the app with what it keeps moved to the Trash is refused,
+    /// whatever runs: it is not known what the app keeps or whether another
+    /// app uses it too, or the Trash cannot be used.
+    pub trash_error: Option<String>,
     /// Where the person's own work can be, which is not the app's to delete.
     pub work: Vec<String>,
     /// What is in those paths.
     pub holds: Option<String>,
+    /// Its latest release, where that was asked for and found.
+    pub latest: Option<VendorAppRelease>,
+    /// Why the latest release that was asked for cannot be had.
+    pub latest_error: Option<String>,
+}
+
+/// A path an app keeps of its own, from the home.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VendorAppKeeps {
+    pub path: String,
+    /// What its files hold, links not followed, for an installed app. `None`
+    /// when nothing is there.
+    pub bytes: Option<u64>,
+    /// The other installed apps that use it too, so that removing this one
+    /// leaves it. That none is named says nothing while
+    /// [`trash_error`](VendorAppDetails::trash_error) says it is not known.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub used_by: Vec<String>,
+}
+
+/// An app's latest release, which an install would take.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VendorAppRelease {
+    pub release: String,
+    /// The size of the download, where the release or its server says it.
+    pub bytes: Option<u64>,
+    /// Where its checksum is published.
+    pub checksum_source: String,
 }
 
 /// Live release probe returned by `vendor-apps save` when `check_release` is true.
@@ -214,16 +273,34 @@ pub struct VendorAppRemoveResult {
     pub removed_desktop_files: usize,
     pub root_acts_ran: usize,
     /// The app's own processes still running once it is removed: each one
-    /// whose program is in the app's folder or in what the app keeps.
+    /// whose program is in the app's folder or in what the app keeps, but for
+    /// a kept path another app uses too. While `kept_error` is set, only the
+    /// app's folder counts.
     pub still_running: Vec<VendorAppProcess>,
     /// What the app keeps of its own in the home, and left there.
     pub kept: Vec<VendorAppKept>,
+    /// Why it is not known whether what is in `kept` is this app's alone, so
+    /// that none of it is to be deleted.
+    pub kept_error: Option<String>,
     /// What the paths in `kept` can hold, as the app's recipe says it, such
     /// as text the person never saved to a file.
     pub holds: Option<String>,
     /// Where the person's own work can be, of the folders left that hold
     /// anything. It is not the app's to delete.
     pub work: Vec<String>,
+    /// The Void packages that went with it.
+    pub removed_packages: Vec<String>,
+    /// What was moved to the Trash, by the full path it had.
+    pub trashed: Vec<String>,
+}
+
+/// Result returned by `vendor-apps discard`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VendorAppDiscardResult {
+    pub name: String,
+    /// The recipe file that was removed.
+    pub path: String,
 }
 
 /// A process of the app's own, left running.
@@ -242,6 +319,9 @@ pub struct VendorAppKept {
     pub path: String,
     /// What its files hold, in bytes, links not followed.
     pub bytes: u64,
+    /// The other installed apps that use it too.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub used_by: Vec<String>,
 }
 
 /// Per-app outcome in `vendor-apps update`.
@@ -339,37 +419,60 @@ impl VendorAppCheckResult {
     }
 }
 
-/// What carries out the seven `vendor-apps` actions. The engine in
+/// What carries out the eight `vendor-apps` actions. The engine in
 /// `crowbar-vendor-apps` implements it, and a program that can install hands
 /// that engine to [`crate::dispatch::DispatchContext`].
 ///
 /// An act that needs root sends its root acts to Base's root helper at
-/// `root_helper_socket`, and `on_output` takes what the act prints as it
-/// runs.
+/// `root_helper_socket`, and `on` takes what the act prints and how far it is
+/// as it runs.
 pub trait VendorAppsPort {
     /// Lists all known vendor-app recipes and which are installed, with versions.
     fn list(&self) -> Result<VendorAppList, ActionError>;
 
-    /// Shows one vendor app's recipe details, TOML, installed state, and root acts.
-    fn show(&self, name: &str) -> Result<VendorAppDetails, ActionError>;
+    /// Shows one vendor app's recipe details, TOML, installed state, and root
+    /// acts, and its latest release where that is asked for.
+    fn show(&self, args: &VendorAppsShowArgs) -> Result<VendorAppDetails, ActionError>;
+
+    /// How the app is named to people, as [`label`] has it.
+    fn label(&self, name: &str) -> String;
+
+    /// Whether the app is installed.
+    fn is_installed(&self, name: &str) -> bool;
+
+    /// The Void packages noted as installed for the app, which a removal of it
+    /// considers. None where the note cannot be read, since a removal then
+    /// takes none.
+    fn packages_added(&self, name: &str) -> Vec<String>;
+
+    /// Drops from what is noted for every app the `chosen` packages, which
+    /// were just installed by name, with or without a version, and each that is
+    /// no longer installed. A package the person installed by name is then
+    /// theirs, and stays when the app goes.
+    fn settle_packages(&self, chosen: &[String]) -> Result<(), ActionError>;
 
     /// Validates and saves a person's recipe in `~/.config/crowbaros/recipes/<name>.toml`.
     fn save(&self, args: &VendorAppSaveArgs) -> Result<VendorAppSaveResult, ActionError>;
 
-    /// Installs a vendor app by recipe name.
+    /// Removes the person's own recipe of an app that is not installed, with
+    /// its icon.
+    fn discard(&self, name: &str) -> Result<VendorAppDiscardResult, ActionError>;
+
+    /// Installs a vendor app by recipe name. Its release is downloaded and
+    /// checked before anything is asked for or changed.
     fn install(
         &self,
         root_helper_socket: &Path,
-        name: &str,
-        on_output: &mut dyn FnMut(OutputStream, &str),
+        args: &VendorAppsInstallArgs,
+        on: OnProgress<'_>,
     ) -> Result<VendorAppInstallResult, ActionError>;
 
     /// Removes an installed vendor app.
     fn remove(
         &self,
         root_helper_socket: &Path,
-        name: &str,
-        on_output: &mut dyn FnMut(OutputStream, &str),
+        args: &VendorAppsRemoveArgs,
+        on: OnProgress<'_>,
     ) -> Result<VendorAppRemoveResult, ActionError>;
 
     /// Updates installed vendor apps, or the named ones.
@@ -377,7 +480,7 @@ pub trait VendorAppsPort {
         &self,
         root_helper_socket: &Path,
         names: &[String],
-        on_output: &mut dyn FnMut(OutputStream, &str),
+        on: OnProgress<'_>,
     ) -> Result<VendorAppUpdateResult, ActionError>;
 
     /// Looks up the latest release of installed vendor apps, or the named
@@ -425,6 +528,15 @@ pub trait PlannedUpdates: Sync {
     /// be put in place by an update of everything.
     fn missed(&self) -> &[VendorAppCheckItem];
 
+    /// Notes the [`packages`](PlannedApp::packages) of the app at `app` in
+    /// [`Self::apps`], as the root helper begins to install them. An act that
+    /// ends before that leaves no note.
+    fn note_packages(&self, app: usize) -> Result<(), ActionError>;
+
+    /// Keeps which of the packages noted are installed, once that act is
+    /// over, however it ended. Removing an app takes those kept for it.
+    fn settle_packages(&self) -> Result<(), ActionError>;
+
     /// Downloads the release of the app at `app` in [`Self::apps`] and checks
     /// it against its published checksum. Nothing is put in place. Once
     /// `given_up` is true it soon ends with an error, even while the vendor
@@ -434,7 +546,8 @@ pub trait PlannedUpdates: Sync {
     /// Puts the release [`Self::fetch`] downloaded in place.
     fn put(&self, app: usize, on: OnProgress<'_>) -> Result<PutInPlace, ActionError>;
 
-    /// Those of `packages` that an installed app uses, as its files are now.
-    /// An app that cannot be read may use any of them, so it is an error.
+    /// Those of `packages` that an installed app uses, as its files are now,
+    /// that are noted as installed for an app, or that an install under way
+    /// needs. What cannot be read may name any of them, so it is an error.
     fn uses(&self, packages: &BTreeMap<String, PackageFiles>) -> Result<BTreeSet<String>, ActionError>;
 }

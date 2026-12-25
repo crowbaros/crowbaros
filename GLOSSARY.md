@@ -46,7 +46,7 @@ A program the person installs that Void's repositories do not carry, taken from 
 _Avoid_: Third-party app, external app
 
 **Recipe**:
-The file that describes one vendor app: what people see of it, where its releases come from, which file to take, how the download is checked, and any optional root acts to run through Base's root helper behind one ask.
+The file that describes one vendor app: what people see of it, where its releases come from, which file to take, how the download is checked, what the app keeps in the home, and any optional root acts to run through Base's root helper behind one ask, once the download is checked.
 _Avoid_: Manifest, formula, package
 
 **Update snapshot**:
@@ -54,7 +54,7 @@ The read-only snapshot of the system files that an update of everything takes be
 _Avoid_: Backup, restore point
 
 **Job**:
-A change to this machine's software that runs in a process of its own, so that it goes on when the window or the call that began it is gone. One runs at a time, and any program of the person's can follow it.
+A change to this machine's software, an update of everything or one app or package installed, updated or removed, that runs in a process of its own, so that it goes on when the window or the call that began it is gone. One runs at a time, and any program of the person's can follow it.
 _Avoid_: Task, transaction
 
 **Release manifest**:

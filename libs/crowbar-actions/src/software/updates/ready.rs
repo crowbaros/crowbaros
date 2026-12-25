@@ -93,7 +93,7 @@ impl ReadyUpdates {
             .collect();
     }
 
-    pub(super) fn settle(
+    pub(in crate::software) fn settle(
         jobs: &Jobs,
         installed: Option<&HashMap<String, String>>,
         put_in_place: &[String],

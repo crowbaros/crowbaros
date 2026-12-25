@@ -100,6 +100,7 @@ pub enum ActionId {
     VendorAppsRemove,
     VendorAppsUpdate,
     VendorAppsCheck,
+    VendorAppsDiscard,
     DiagnosticsCore,
     ThemeValidate,
     AppearanceSync,
@@ -208,7 +209,7 @@ pub enum ActionId {
 
 impl ActionId {
     /// Number of actions in [`ActionId`]; kept equal to the highest [`Self::index`] + 1.
-    pub const COUNT: usize = 145;
+    pub const COUNT: usize = 146;
 
     /// Every action offered by this crate, in canonical display order.
     pub const ALL: &'static [Self] = &[
@@ -357,6 +358,7 @@ impl ActionId {
         Self::WallpaperRemove,
         Self::WallpaperAdjust,
         Self::ThemeMarketplace,
+        Self::VendorAppsDiscard,
     ];
 
     /// Exhaustive 0-based index for compile-time coverage checks against [`Self::ALL`].
@@ -507,6 +509,7 @@ impl ActionId {
             Self::WallpaperRemove => 142,
             Self::WallpaperAdjust => 143,
             Self::ThemeMarketplace => 144,
+            Self::VendorAppsDiscard => 145,
         }
     }
 
@@ -615,7 +618,8 @@ impl ActionId {
             | Self::VendorAppsInstall
             | Self::VendorAppsRemove
             | Self::VendorAppsUpdate
-            | Self::VendorAppsCheck => "vendor-apps",
+            | Self::VendorAppsCheck
+            | Self::VendorAppsDiscard => "vendor-apps",
             Self::DiagnosticsCore => "diagnostics",
             Self::ThemeValidate
             | Self::ThemeList
@@ -725,7 +729,7 @@ impl ActionId {
             Self::TransferStatus | Self::RecordStatus | Self::ClockStatus => "status",
             Self::RecordPause => "pause",
             Self::RecordResume => "resume",
-            Self::RecordDiscard | Self::SystemCopyDiscard => "discard",
+            Self::RecordDiscard | Self::SystemCopyDiscard | Self::VendorAppsDiscard => "discard",
             Self::SystemCopyRun => "run",
             Self::SystemCopyChanges => "changes",
             Self::SystemCopyApplied => "applied",
@@ -927,6 +931,7 @@ pub fn descriptor_for(id: ActionId) -> ActionDescriptor {
         ActionId::VendorAppsRemove => vendor_apps::describe(id, vendor_apps::Action::Remove),
         ActionId::VendorAppsUpdate => vendor_apps::describe(id, vendor_apps::Action::Update),
         ActionId::VendorAppsCheck => vendor_apps::describe(id, vendor_apps::Action::Check),
+        ActionId::VendorAppsDiscard => vendor_apps::describe(id, vendor_apps::Action::Discard),
         ActionId::DiagnosticsCore => system::describe(id, system::Action::DiagnosticsCore),
         ActionId::ThemeValidate => theme::validate(id),
         ActionId::AppearanceSync => settings::describe(id, settings::Action::AppearanceSync),

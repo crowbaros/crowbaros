@@ -1,5 +1,5 @@
 use super::clean_up::Tools;
-use crowbar_ipc::package_use::split_package;
+use crowbar_ipc::package_use::{split_package, without_version};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -42,11 +42,4 @@ impl Installed {
         }
         self.providers.get(name).cloned().unwrap_or_default()
     }
-}
-
-fn without_version(asked: &str) -> Option<&str> {
-    let (name, version) = split_package(asked)?;
-    let (version, revision) = version.rsplit_once('_')?;
-    let is_version = !version.is_empty() && !revision.is_empty() && revision.bytes().all(|b| b.is_ascii_digit());
-    is_version.then_some(name)
 }

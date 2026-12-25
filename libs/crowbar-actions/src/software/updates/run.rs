@@ -272,7 +272,7 @@ impl Teller<'_> {
                     fetch.done = done;
                     fetch.total = total.unwrap_or(fetch.total).max(done);
                 }),
-                Progress::Step(_) => {}
+                Progress::Step(_) | Progress::Packages { .. } => {}
             },
             &|| !lock(downloads).apps.contains_key(&app),
         );
@@ -571,6 +571,9 @@ impl Update<'_> {
                 let _ = go.send(());
                 Ok(UpdateAnswer::default())
             };
+            if needs_root && let Err(e) = planned.settle_packages() {
+                self.tell.say(OutputStream::Stderr, &format!("{e}\n"));
+            }
             let answer = match answer {
                 Ok(answer) => answer,
                 Err(lost) if apps.ended.is_some() => UpdateAnswer {
@@ -671,7 +674,7 @@ impl Update<'_> {
                 self.tell.writer.begin_step(StepName::CleanUp);
                 return match self.used_by_apps(apps.planned, Some(&packages)) {
                     Ok((keep, why)) => {
-                        apps.left.extend(why);
+                        apps.left.extend(why.filter(|why| !apps.left.contains(why)));
                         Some(UpdateTurn::GoOn { keep })
                     }
                     Err(why) => {
@@ -679,6 +682,17 @@ impl Update<'_> {
                         None
                     }
                 };
+            }
+            if let RootReply::Step {
+                step: UpdateStep::App,
+                state: UpdateStepState::Begins,
+                app: Some(name),
+                ..
+            } = &reply
+                && let Some(index) = apps.planned.apps().iter().position(|app| app.name == *name)
+                && let Err(e) = apps.planned.note_packages(index)
+            {
+                self.tell.say(OutputStream::Stderr, &format!("{e}\n"));
             }
             self.root_says(reply, &mut told, downloads, go, apps);
             self.hand_on(on_output);
@@ -712,7 +726,10 @@ impl Update<'_> {
         }
         let (keep, why) = match ((self.machine.unneeded)(), asked) {
             (Ok(mut unneeded), _) => {
-                unneeded.retain(|name, _| asked.is_none_or(|asked| asked.contains(name)));
+                if let Some(asked) = asked {
+                    let files_of = |name: &String| (name.clone(), unneeded.remove(name).unwrap_or_default());
+                    unneeded = asked.iter().map(files_of).collect();
+                }
                 if unneeded.is_empty() {
                     return Ok((Vec::new(), None));
                 }
@@ -960,6 +977,14 @@ impl PlannedUpdates for NoApps {
 
     fn missed(&self) -> &[VendorAppCheckItem] {
         &[]
+    }
+
+    fn note_packages(&self, _: usize) -> Result<(), ActionError> {
+        Ok(())
+    }
+
+    fn settle_packages(&self) -> Result<(), ActionError> {
+        Ok(())
     }
 
     fn fetch(&self, _: usize, _: OnProgress<'_>, _: &(dyn Fn() -> bool + Sync)) -> Result<(), ActionError> {

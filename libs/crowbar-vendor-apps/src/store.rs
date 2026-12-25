@@ -2,14 +2,15 @@
 //! command keeps of it. Every path comes from HOME alone, never
 //! from the XDG variables, so it is the same for every login.
 
-use std::collections::BTreeMap;
-use std::fs::{self, File};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{self, File, TryLockError};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use crowbar_actions::apps::{PERSONAL_BIN, PERSONAL_ICONS};
 use crowbar_actions::error::ActionError;
 use crowbar_actions::vendor_apps::catalog::{APPS_FOLDER, INSTALL_RECORD, Machine};
+use crowbar_ipc::root_helper::is_valid_xbps_package_name;
 use serde::{Deserialize, Serialize};
 
 use crate::beneath;
@@ -24,9 +25,26 @@ fn recipes_folder() -> PathBuf {
     Path::new(crowbar_fs::PERSON_CONFIG_DIR).join("recipes")
 }
 
+pub(crate) const DOWNLOAD: &str = ".download-";
+
+const ADDED_PACKAGES: &str = ".packages.json";
+
+pub(crate) type AddedPackages = BTreeMap<String, BTreeSet<String>>;
+
 /// The app's folder, as it is made in a staging folder before it is put in
 /// place.
 pub(crate) const STAGED: &str = "app";
+
+fn read_added_packages(apps: &beneath::Dir) -> Result<AddedPackages, String> {
+    let Some(file) = apps.open_to_read(ADDED_PACKAGES.as_ref())? else {
+        return Ok(AddedPackages::new());
+    };
+    let added: AddedPackages = beneath::read_json(file)?;
+    match added.values().flatten().find(|name| !is_valid_xbps_package_name(name)) {
+        Some(name) => Err(format!("{name:?} is not a Void package's name")),
+        None => Ok(added),
+    }
+}
 
 pub(crate) struct Home {
     home: PathBuf,
@@ -116,8 +134,19 @@ impl Home {
         Ok(self.recipes().join(file))
     }
 
+    pub(crate) fn remove_recipe(&self, name: &str) -> Result<(), String> {
+        crowbar_actions::vendor_apps::recipe::check_name(name)?;
+        let Some(dir) = beneath::dir(&self.home, &recipes_folder(), false)? else {
+            return Ok(());
+        };
+        for extension in ["toml", "svg", "png"] {
+            dir.remove_file(format!("{name}.{extension}").as_ref())?;
+        }
+        Ok(())
+    }
+
     /// A path from the home, which must stay in it: its folder, and its name.
-    fn in_home<'a>(&self, path: &'a str) -> Result<(&'a Path, &'a std::ffi::OsStr), String> {
+    pub(crate) fn in_home<'a>(&self, path: &'a str) -> Result<(&'a Path, &'a std::ffi::OsStr), String> {
         let relative = Path::new(path);
         let plain = relative
             .components()
@@ -166,9 +195,61 @@ impl Home {
         Ok(Lock { _file: file })
     }
 
+    pub(crate) fn hold_if_free(&self) -> Result<Option<Lock>, String> {
+        let file = self.apps_dir()?.open_file(".lock".as_ref())?;
+        match file.try_lock() {
+            Ok(()) => Ok(Some(Lock { _file: file })),
+            Err(TryLockError::WouldBlock) => Ok(None),
+            Err(TryLockError::Error(e)) => Err(format!("cannot take the apps' lock: {e}")),
+        }
+    }
+
+    pub(crate) fn download(&self, name: &str) -> PathBuf {
+        self.apps().join(format!("{DOWNLOAD}{name}-{}", std::process::id()))
+    }
+
+    pub(crate) fn added_packages(&self) -> Result<AddedPackages, String> {
+        let Some(apps) = beneath::dir(&self.home, Path::new(APPS_FOLDER), false)? else {
+            return Ok(AddedPackages::new());
+        };
+        self.added_packages_in(&apps)
+    }
+
+    pub(crate) fn added_packages_in(&self, apps: &beneath::Dir) -> Result<AddedPackages, String> {
+        let file = self.show(&self.apps().join(ADDED_PACKAGES));
+        read_added_packages(apps).map_err(|e| format!("cannot read {file}: {e}"))
+    }
+
+    pub(crate) fn apps_alone(&self) -> Result<beneath::Dir, String> {
+        let apps = self.apps_dir()?;
+        apps.hold()?;
+        Ok(apps)
+    }
+
+    pub(crate) fn change_added_packages<T>(
+        &self,
+        change: impl FnOnce(&beneath::Dir, &mut AddedPackages) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let alone = self.apps_alone()?;
+        let before = self.added_packages_in(&alone)?;
+        let mut added = before.clone();
+        let answer = change(&alone, &mut added)?;
+        added.retain(|_, packages| !packages.is_empty());
+        if added == before {
+            return Ok(answer);
+        }
+        if added.is_empty() {
+            alone.remove_file(ADDED_PACKAGES.as_ref())?;
+            return Ok(answer);
+        }
+        let text = serde_json::to_string_pretty(&added).map_err(|e| e.to_string())? + "\n";
+        alone.write(ADDED_PACKAGES.as_ref(), text.as_bytes(), 0o644)?;
+        Ok(answer)
+    }
+
     /// After a swap that was stopped: the new folder, if it has its record,
     /// stays, and the old one goes; else the old one comes back.
-    pub(crate) fn recover(&self, name: &str, out: &mut Output<'_>) -> Result<(), String> {
+    pub(crate) fn recover(&self, name: &str, out: &Output<'_>) -> Result<(), String> {
         crowbar_actions::vendor_apps::recipe::check_name(name)?;
         let (app, backup) = (self.app(name), self.backup(name));
         if app.join(INSTALL_RECORD).exists() {
@@ -296,6 +377,11 @@ impl Home {
         }
     }
 
+    pub(crate) fn is_gone(&self, name: &str) -> bool {
+        let is_absent = |path: PathBuf| matches!(fs::symlink_metadata(path), Err(e) if e.kind() == ErrorKind::NotFound);
+        is_absent(self.app(name)) && is_absent(self.backup(name))
+    }
+
     /// Removes the app's folder, with no link followed on the way to it.
     pub(crate) fn remove_app(&self, name: &str) -> Result<(), String> {
         crowbar_actions::vendor_apps::recipe::check_name(name)?;
@@ -415,6 +501,8 @@ pub(crate) struct Record {
     /// Expanded root commands to run behind one ask when this app is removed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) root_remove: Vec<crowbar_actions::vendor_apps::recipe::RootCommand>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) packages: Vec<String>,
     /// What removing the app runs first, and what the app keeps of its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) removal: Option<crowbar_actions::vendor_apps::recipe::Removal>,

@@ -5,7 +5,7 @@ It installs a vendor app, one that Void's repositories do not carry, from its
 vendor's own release, as the person and never as root.
 
 [`crowbar-actions`](../crowbar-actions/README.md) holds what makes a vendor
-app an action: the seven `vendor-apps` actions' arguments and answers, the
+app an action: the eight `vendor-apps` actions' arguments and answers, the
 recipe model, and the port, `VendorAppsPort`, that dispatch calls. This crate
 carries the actions out. It depends on `crowbar-actions`, and
 `crowbar-actions` does not depend on it, so the HTTP client and the archive
@@ -34,10 +34,11 @@ publication. Theme packages supply no vendor recipe or program to run.
 | `sys.rs` | The crate's only `unsafe` code: the hook that ties a step's life to the command's, and the handlers of the signals that stop the command while a step runs |
 | `journal/`, `store.rs` | The record of each install in the person's home, the lock, and putting right an install that was stopped partway |
 | `launcher.rs`, `desktop_entry.rs` | The app's launcher entry and icons |
-| `leftovers.rs` | What an app leaves of its own once removed: the processes still running from its folder or from what it keeps, and the size of what it keeps |
+| `leftovers.rs` | What an app leaves of its own once removed: the processes still running from its folder or from what it keeps, those with a file open there, and the size of what it keeps |
+| `trash.rs` | Moves what a removed app keeps to the person's Trash, all of it or none |
 | `beneath.rs` | File operations that never follow a link out of the folder they are given |
 | `version.rs`, `machine.rs`, `void.rs` | What version an app reports, which libc the machine has, and whether Void carries a name |
-| `install/` | Install, list, show, save, update, check, and remove, built from the rest, and `planned.rs`, the updates of an update of everything |
+| `install/` | Install, list, show, save, discard, update, check, and remove, built from the rest, `packages.rs`, the Void packages installed for each app and which of them go with it, `claims.rs`, the packages that an install or a removal under way needs or takes, `keeps.rs`, which of an app's own paths another app uses too, and `planned.rs`, the updates of an update of everything |
 
 ## Who calls it
 
@@ -53,24 +54,35 @@ publication. Theme packages supply no vendor recipe or program to run.
 - Base's [update check](../../base/README.md#the-update-check) runs the
   `crowbar` command's `software check`, and does not link this crate.
 
+Every install and update goes the same way: look up the release and what could
+stop it, fetch the file and hold it to its checksum, have root do what is still
+needed, and put the app in place under the lock, where the file is checked
+again. What a function reports on the way, raw output, the step that begins and
+the bytes that came, goes to its caller as `crowbar_actions::job::Progress`.
+
 `VendorAppsPort::plan_updates` is for an [update of everything](../crowbar-actions/README.md#updating-everything),
 which asks once for all apps. It looks up every installed app, four at a time as
 `check` does, and checks that
 its newer release can go in place, and gives each one's missing Void packages
 to the caller instead of sending an ask of its own. The caller has those
-installed, then has each release fetched to `apps/.download-<name>`, checked
-against its published checksum, and put in place, where it is checked again. A
+installed, has each app's noted as its step begins and all settled once that act is over, then has
+each release fetched, checked against its published checksum, and put in place, where it is checked again. A
 download the caller gives up ends at once, even while the vendor says nothing.
 An app whose recipe has a `[[root.install]]` command is not planned: its
 command needs an ask that shows it.
 
 `PlannedUpdates::uses` says which of the packages an update could remove an
-installed app uses, so that they stay: those its recipe names, and those whose
-programs or libraries are named in a file of the app's folder, in what its
-install step made or inside its AppImage. An AppImage in DwarFS cannot be read.
-For a recipe CrowbarOS ships, the packages it names are the answer. For a
-person's own, every package stays. An app whose record, recipe
-or files cannot be read is an error, and the caller then keeps every package.
+installed app uses, so that they stay: those its recipe or its record names, and
+those whose programs or libraries are named in a file of the app's folder, in what
+its install step made or inside its AppImage. So do those noted as installed for an
+app and those an install, an update or a removal under way has claimed. It holds the
+lock meanwhile, so an app that was cut short in an install is put back first.
+An AppImage in DwarFS cannot be read. For a recipe CrowbarOS ships, the packages it
+names are the answer. For a person's own, every package stays whose programs or
+libraries a file could name. That leaves out an old kernel's, which stays only if it is
+named itself. An app that cannot be put back yet, or whose record, recipe or files cannot
+be read, is an error, as are a note and a claim that cannot, and the caller then keeps
+every package.
 
 The crate is a library alone: it has no program of its own.
 

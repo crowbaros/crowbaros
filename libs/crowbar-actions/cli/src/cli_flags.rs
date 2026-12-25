@@ -263,13 +263,27 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
             [package] if !package.starts_with('-') => Ok(json!({ "package": package })),
             _ => Err(ActionError::invalid_input("Usage: crowbar software show <package>")),
         },
-        ActionId::VendorAppsShow | ActionId::VendorAppsInstall | ActionId::VendorAppsRemove => match flags {
-            [name] if !name.starts_with('-') => Ok(json!({ "name": name })),
-            _ => Err(ActionError::invalid_input(format!(
-                "Usage: crowbar vendor-apps {} <name>",
-                id.act()
-            ))),
-        },
+        ActionId::VendorAppsShow
+        | ActionId::VendorAppsInstall
+        | ActionId::VendorAppsRemove
+        | ActionId::VendorAppsDiscard => {
+            let name = |name: &String| !name.starts_with('-');
+            match flags {
+                [app] if name(app) => Ok(json!({ "name": app })),
+                [app, flag] | [flag, app] if name(app) && id == ActionId::VendorAppsShow && flag == "--release" => {
+                    Ok(json!({ "name": app, "release": true }))
+                }
+                [app, flag] | [flag, app] if name(app) && id == ActionId::VendorAppsRemove && flag == "--trash" => {
+                    Ok(json!({ "name": app, "trash": true }))
+                }
+                [app, flag, revision] | [flag, revision, app]
+                    if name(app) && id == ActionId::VendorAppsInstall && flag == "--revision" =>
+                {
+                    Ok(json!({ "name": app, "revision": revision }))
+                }
+                _ => Err(ActionError::invalid_input(super::action_help(id).trim_end())),
+            }
+        }
         ActionId::VendorAppsUpdate | ActionId::VendorAppsCheck => {
             if let Some(bad) = flags.iter().find(|f| f.starts_with('-')) {
                 return Err(ActionError::invalid_input(format!(

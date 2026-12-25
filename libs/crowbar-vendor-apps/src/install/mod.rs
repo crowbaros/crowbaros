@@ -2,7 +2,10 @@
 //! remove.
 
 mod apply;
+mod claims;
+mod keeps;
 mod lifecycle;
+mod packages;
 mod planned;
 mod query;
 mod side_by_side;
@@ -11,13 +14,15 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use crowbar_ipc::root_helper::RootAct;
+use claims::For;
+use crowbar_ipc::root_helper::{RootAct, RootReply};
 
 use crate::format::appimage;
 use crate::output::Output;
 use crate::store::{AppImageVersion, Home, Record};
 use crate::{desktop_entry, is_systems_root, machine, version, void};
 use crowbar_actions::error::ActionError;
+use crowbar_actions::job::StepName;
 use crowbar_actions::root_helper;
 use crowbar_actions::software::{XBPS_INSTALL_NAME, installed_versions};
 use crowbar_actions::vendor_apps;
@@ -25,8 +30,9 @@ use crowbar_actions::vendor_apps::recipe::{App, Format, Found, Places, Recipe, R
 
 pub(crate) use apply::install_app;
 pub(crate) use lifecycle::{check_apps, remove_app, update_apps};
+pub(crate) use packages::settle_all as settle_packages;
 pub(crate) use planned::plan_updates;
-pub(crate) use query::{list_apps, save_recipe, show_app};
+pub(crate) use query::{discard_recipe, is_installed, list_apps, save_recipe, show_app};
 
 pub(crate) struct Context {
     pub(crate) home: Home,
@@ -50,13 +56,32 @@ impl Context {
 
     /// The recipe of this name, saying where it came from, or why there is
     /// none, with whether Void carries the name.
-    pub(super) fn recipe(&self, name: &str, out: &mut Output<'_>) -> Result<Found, ActionError> {
+    pub(super) fn recipe(&self, name: &str, out: &Output<'_>) -> Result<Found, ActionError> {
         if let Some(found) = self.places.find(name).map_err(ActionError::invalid_input)? {
             out.out_line(&found.describe());
             return Ok(found);
         }
         Err(missing_recipe_error(self, name))
     }
+}
+
+pub(super) struct Other {
+    pub(super) name: String,
+    pub(super) record: Record,
+    pub(super) recipe: Option<Recipe>,
+}
+
+pub(super) fn other_apps(cx: &Context, app: &str) -> Result<Vec<Other>, String> {
+    let installed = cx.home.installed()?.into_iter().filter(|(name, _)| name != app);
+    let with_recipe = |(name, record): (String, Record)| {
+        let found = cx.places.find(&name)?;
+        Ok(Other {
+            recipe: found.map(|found| found.entry.download().clone()),
+            name,
+            record,
+        })
+    };
+    installed.map(with_recipe).collect()
 }
 
 fn carried_by_void(name: &str) -> String {
@@ -136,14 +161,20 @@ fn installed_program(cx: &Context, name: &str, record: &Record, program: &str) -
 
 /// What removing an installed app does: the step before it as the record has
 /// it, to match what is installed, and what the app keeps as the recipe says
-/// today, which may know better where the person's own work can be.
-pub(super) fn removal_now(recorded: Option<&Removal>, recipe: Option<&Removal>) -> Option<Removal> {
-    match (recorded, recipe) {
-        (Some(recorded), Some(recipe)) => Some(Removal {
+/// today, which may know better where the person's own work can be. A recipe
+/// that says nothing of it names nothing the app keeps. The record speaks for
+/// it only where there is no recipe.
+pub(super) fn removal_now(recorded: Option<&Removal>, recipe: Option<&Recipe>) -> Option<Removal> {
+    let Some(recipe) = recipe else {
+        return recorded.cloned();
+    };
+    let today = recipe.remove.clone();
+    match recorded {
+        Some(recorded) => Some(Removal {
             before: recorded.before.clone(),
-            ..recipe.clone()
+            ..today.unwrap_or_default()
         }),
-        (recorded, recipe) => recorded.or(recipe).cloned(),
+        None => today,
     }
 }
 
@@ -178,7 +209,7 @@ const BEFORE_REMOVAL_TIMEOUT: Duration = Duration::from_secs(30);
 /// Runs the command the record says to run before the app is removed, as
 /// the person, with no input, and says how it went. A step that fails or
 /// runs out of time is said, and the removal goes on.
-pub(super) fn run_before_removal(cx: &Context, name: &str, record: &Record, out: &mut Output<'_>) {
+pub(super) fn run_before_removal(cx: &Context, name: &str, record: &Record, out: &Output<'_>) {
     let Some((program, args)) = record.removal.as_ref().and_then(|removal| removal.before.split_first()) else {
         return;
     };
@@ -226,14 +257,14 @@ pub(super) fn run_before_removal(cx: &Context, name: &str, record: &Record, out:
     ));
 }
 
-pub(super) fn label(cx: &Context, name: &str) -> String {
+pub(crate) fn label(cx: &Context, name: &str) -> String {
     match cx.places.find(name) {
         Ok(Some(found)) => vendor_apps::label(&found.entry.app.name, name, !found.mine),
         _ => vendor_apps::label(&App::named_for(name).name, name, false),
     }
 }
 
-pub(super) fn unmet_packages(recipe: &Recipe, out: &mut Output<'_>) -> Vec<String> {
+pub(super) fn unmet_packages(recipe: &Recipe, out: &Output<'_>) -> Vec<String> {
     let named = recipe.void_packages();
     let mut installed = Vec::new();
     if !named.is_empty() {
@@ -251,29 +282,114 @@ pub(super) fn unmet_packages(recipe: &Recipe, out: &mut Output<'_>) -> Vec<Strin
     named.iter().filter(|name| !installed.contains(name)).cloned().collect()
 }
 
-pub(super) fn unmet_root_acts(recipe: &Recipe, tag: &str, out: &mut Output<'_>) -> Result<Vec<RootAct>, ActionError> {
-    let unmet = unmet_packages(recipe, out);
+#[derive(Default)]
+pub(super) struct AsRoot {
+    pub(super) acts: usize,
+    packages: Vec<String>,
+}
+
+impl AsRoot {
+    pub(super) fn naming_what_stays(&self, error: ActionError) -> ActionError {
+        if self.packages.is_empty() {
+            return error;
+        }
+        let packages = self.packages.join(", ");
+        ActionError::new(
+            error.kind,
+            format!("{} The Void packages installed for it stay: {packages}.", error.message),
+        )
+    }
+}
+
+pub(super) fn check_root_acts(recipe: &Recipe, tag: &str) -> Result<(), ActionError> {
     recipe
-        .install_root_acts(tag, |name| !unmet.iter().any(|package| package == name))
+        .install_root_acts(tag, |_| false)
+        .and_then(|_| recipe.remove_root_commands(tag))
+        .map(|_| ())
         .map_err(ActionError::invalid_input)
+}
+
+fn run_unmet_root_acts(
+    cx: &Context,
+    root_helper_socket: &Path,
+    found: &Found,
+    of: For,
+    tag: &str,
+    out: &Output<'_>,
+) -> Result<AsRoot, ActionError> {
+    let recipe = found.entry.download();
+    let missing = unmet_packages(recipe, out);
+    let acts = recipe
+        .install_root_acts(tag, |name| !missing.iter().any(|package| package == name))
+        .map_err(ActionError::invalid_input)?;
+    let ask =
+        |on_the_yes: &dyn Fn()| run_root_acts(root_helper_socket, "root", &acts, StepName::Install, on_the_yes, out);
+    if missing.is_empty() {
+        return ask(&|| {}).map(|acts| AsRoot {
+            acts,
+            packages: Vec::new(),
+        });
+    }
+    let name = &found.name;
+    let stay = |why: &dyn std::fmt::Display| {
+        out.err_line(&format!(
+            "crowbar vendor-apps: The Void packages installed now stay when {} is removed: {why}",
+            label(cx, name)
+        ));
+    };
+    let noted = cx.home.added_packages().inspect_err(|e| stay(e));
+    let can_note = noted.is_ok();
+    let noted = noted.unwrap_or_default().remove(name).unwrap_or_default();
+    let noted: Vec<String> = missing.iter().filter(|name| noted.contains(*name)).cloned().collect();
+    out.packages(&missing, &noted);
+    let ran = ask(&|| {
+        if can_note && let Err(e) = packages::note(cx, name, of, &missing) {
+            stay(&e);
+        }
+    });
+    let mut packages = Vec::new();
+    if can_note {
+        match installed_versions() {
+            Ok(there) => {
+                let settled = packages::settle(cx, &[name], &there).and_then(|()| cx.home.added_packages());
+                let noted = settled.inspect_err(|e| stay(e)).unwrap_or_default().remove(name);
+                let noted = noted.unwrap_or_default();
+                packages.extend(missing.iter().filter(|name| noted.contains(*name)).cloned());
+            }
+            Err(e) => out.err_line(&format!("crowbar vendor-apps: {e}")),
+        }
+    }
+    match ran {
+        Ok(acts) => Ok(AsRoot { acts, packages }),
+        Err(e) => Err(AsRoot { acts: 0, packages }.naming_what_stays(e)),
+    }
 }
 
 pub(super) fn run_root_acts(
     root_helper_socket: &Path,
     label: &str,
     acts: &[RootAct],
-    out: &mut Output<'_>,
+    at_the_yes: StepName,
+    on_the_yes: impl Fn(),
+    out: &Output<'_>,
 ) -> Result<usize, ActionError> {
     if acts.is_empty() {
+        out.step(at_the_yes);
         return Ok(0);
     }
+    out.step(StepName::Ask);
     out.out_line(&format!(
         "Running {} {label} {} behind one Fulcrum ask...",
         acts.len(),
         if acts.len() == 1 { "act" } else { "acts" }
     ));
-    root_helper::run_acts_streaming(root_helper_socket, acts, |stream, text| {
-        out.chunk(stream, text);
+    root_helper::run_acts_told(root_helper_socket, acts, |reply| match reply {
+        RootReply::Running => {
+            on_the_yes();
+            out.step(at_the_yes);
+        }
+        RootReply::Output { stream, text } => out.chunk(stream, &text),
+        _ => {}
     })?;
     Ok(acts.len())
 }
@@ -377,6 +493,7 @@ pub(super) fn kept_appimage(cx: &Context, name: &str) -> PathBuf {
 mod tests {
     use super::*;
     use crowbar_actions::error::ErrorKind;
+    use crowbar_actions::vendor_apps::{VendorAppsInstallArgs, VendorAppsShowArgs};
 
     #[test]
     fn a_personal_recipe_cannot_replace_a_confirmed_download() {
@@ -398,15 +515,25 @@ mod tests {
             arch: "unsupported",
             musl: false,
         };
-        let mut out = Output::Discard;
-        let shown = show_app(&cx, name, &mut out).unwrap();
+        let out = Output::Discard;
+        let show = VendorAppsShowArgs {
+            name: name.into(),
+            release: false,
+        };
+        let shown = show_app(&cx, &show, &out).unwrap();
         assert_eq!(shown.toml.as_deref(), Some(shipped));
-        let expected = shown.toml.as_deref().map(crate::RecipeRevision::of);
-        let unchanged = install_app(&cx, dir.path(), name, expected, &mut out).unwrap_err();
+        let confirmed = VendorAppsInstallArgs {
+            name: name.into(),
+            revision: shown
+                .toml
+                .as_deref()
+                .map(|toml| crate::RecipeRevision::of(toml).to_string()),
+        };
+        let unchanged = install_app(&cx, dir.path(), &confirmed, &out).unwrap_err();
         assert!(unchanged.message.contains("architecture"));
         let changed = shipped.replace("linux_amd64.json", "other.json");
         std::fs::write(cx.places.person.join(&file), changed).unwrap();
-        let error = install_app(&cx, dir.path(), name, expected, &mut out).unwrap_err();
+        let error = install_app(&cx, dir.path(), &confirmed, &out).unwrap_err();
         assert_eq!(error.kind, ErrorKind::Conflict, "{error}");
         assert!(error.message.contains("changed"));
         assert!(cx.home.record(name).unwrap().is_none());

@@ -975,6 +975,7 @@ const COVERED_SURFACES: &[ParityRule] = &[
             "VendorAppsRemove",
             "VendorAppsUpdate",
             "VendorAppsCheck",
+            "VendorAppsDiscard",
         ],
         required_calls: &[(
             "apps/software/src/transactions.rs",

@@ -1,6 +1,8 @@
 use super::*;
 use crate::describe::describe;
 use crate::error::ErrorKind;
+use crate::job::{OnProgress, Progress};
+use crate::vendor_apps::VendorAppDiscardResult;
 use crate::windows::WindowList;
 use serde_json::json;
 use std::fs;
@@ -19,7 +21,7 @@ pub(super) fn run_json_in(
     run_json_streaming_in(thing, act, args, ctx, |_, _| {})
 }
 
-pub(super) struct NoVendorApps;
+pub(crate) struct NoVendorApps;
 
 impl NoVendorApps {
     fn none<T>() -> Result<T, ActionError> {
@@ -30,7 +32,7 @@ impl NoVendorApps {
 impl VendorAppsPort for NoVendorApps {
     fn plan_updates(
         &self,
-        _on: crate::job::OnProgress<'_>,
+        _on: OnProgress<'_>,
     ) -> Result<Box<dyn crate::vendor_apps::PlannedUpdates + '_>, ActionError> {
         Err(ActionError::unavailable("no vendor apps here"))
     }
@@ -39,7 +41,27 @@ impl VendorAppsPort for NoVendorApps {
         Self::none()
     }
 
-    fn show(&self, _name: &str) -> Result<crate::vendor_apps::VendorAppDetails, ActionError> {
+    fn show(&self, _: &VendorAppsShowArgs) -> Result<crate::vendor_apps::VendorAppDetails, ActionError> {
+        Self::none()
+    }
+
+    fn label(&self, name: &str) -> String {
+        name.into()
+    }
+
+    fn is_installed(&self, _: &str) -> bool {
+        false
+    }
+
+    fn packages_added(&self, _: &str) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn settle_packages(&self, _: &[String]) -> Result<(), ActionError> {
+        Ok(())
+    }
+
+    fn discard(&self, _: &str) -> Result<VendorAppDiscardResult, ActionError> {
         Self::none()
     }
 
@@ -50,8 +72,8 @@ impl VendorAppsPort for NoVendorApps {
     fn install(
         &self,
         _root_helper_socket: &Path,
-        _name: &str,
-        _on_output: &mut dyn FnMut(OutputStream, &str),
+        _: &VendorAppsInstallArgs,
+        _: OnProgress<'_>,
     ) -> Result<crate::vendor_apps::VendorAppInstallResult, ActionError> {
         Self::none()
     }
@@ -59,8 +81,8 @@ impl VendorAppsPort for NoVendorApps {
     fn remove(
         &self,
         _root_helper_socket: &Path,
-        _name: &str,
-        _on_output: &mut dyn FnMut(OutputStream, &str),
+        _: &VendorAppsRemoveArgs,
+        _: OnProgress<'_>,
     ) -> Result<crate::vendor_apps::VendorAppRemoveResult, ActionError> {
         Self::none()
     }
@@ -69,7 +91,7 @@ impl VendorAppsPort for NoVendorApps {
         &self,
         _root_helper_socket: &Path,
         _names: &[String],
-        _on_output: &mut dyn FnMut(OutputStream, &str),
+        _: OnProgress<'_>,
     ) -> Result<crate::vendor_apps::VendorAppUpdateResult, ActionError> {
         Self::none()
     }
@@ -374,7 +396,7 @@ impl FakeVendorApps {
 impl VendorAppsPort for FakeVendorApps {
     fn plan_updates(
         &self,
-        _on: crate::job::OnProgress<'_>,
+        _on: OnProgress<'_>,
     ) -> Result<Box<dyn crate::vendor_apps::PlannedUpdates + '_>, ActionError> {
         Err(ActionError::unavailable("no vendor apps here"))
     }
@@ -387,9 +409,34 @@ impl VendorAppsPort for FakeVendorApps {
         })
     }
 
-    fn show(&self, name: &str) -> Result<crate::vendor_apps::VendorAppDetails, ActionError> {
-        self.called(format!("show {name}"));
+    fn show(&self, args: &VendorAppsShowArgs) -> Result<crate::vendor_apps::VendorAppDetails, ActionError> {
+        let VendorAppsShowArgs { name, release } = args;
+        self.called(format!("show {name} {release}"));
         Err(ActionError::invalid_input(format!("there is no recipe for {name}")))
+    }
+
+    fn label(&self, name: &str) -> String {
+        name.into()
+    }
+
+    fn is_installed(&self, _: &str) -> bool {
+        false
+    }
+
+    fn packages_added(&self, _: &str) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn settle_packages(&self, _: &[String]) -> Result<(), ActionError> {
+        Ok(())
+    }
+
+    fn discard(&self, name: &str) -> Result<VendorAppDiscardResult, ActionError> {
+        self.called(format!("discard {name}"));
+        Ok(VendorAppDiscardResult {
+            name: name.into(),
+            path: format!("/recipes/{name}.toml"),
+        })
     }
 
     fn save(&self, args: &VendorAppSaveArgs) -> Result<crate::vendor_apps::VendorAppSaveResult, ActionError> {
@@ -400,12 +447,14 @@ impl VendorAppsPort for FakeVendorApps {
     fn install(
         &self,
         root_helper_socket: &Path,
-        name: &str,
-        on_output: &mut dyn FnMut(OutputStream, &str),
+        args: &VendorAppsInstallArgs,
+        on: OnProgress<'_>,
     ) -> Result<crate::vendor_apps::VendorAppInstallResult, ActionError> {
-        self.called(format!("install {name} {}", root_helper_socket.display()));
-        on_output(OutputStream::Stdout, "Downloading...\n");
-        on_output(OutputStream::Stderr, "a warning\n");
+        let VendorAppsInstallArgs { name, revision } = args;
+        self.called(format!("install {name} {revision:?} {}", root_helper_socket.display()));
+        on(Progress::Step(crate::job::StepName::Download));
+        on(Progress::Text(OutputStream::Stdout, "Downloading...\n"));
+        on(Progress::Text(OutputStream::Stderr, "a warning\n"));
         Ok(crate::vendor_apps::VendorAppInstallResult {
             name: name.into(),
             origin: "github.com/example/tool".into(),
@@ -424,11 +473,12 @@ impl VendorAppsPort for FakeVendorApps {
     fn remove(
         &self,
         root_helper_socket: &Path,
-        name: &str,
-        on_output: &mut dyn FnMut(OutputStream, &str),
+        args: &VendorAppsRemoveArgs,
+        on: OnProgress<'_>,
     ) -> Result<crate::vendor_apps::VendorAppRemoveResult, ActionError> {
-        self.called(format!("remove {name} {}", root_helper_socket.display()));
-        on_output(OutputStream::Stdout, "Removing...\n");
+        let VendorAppsRemoveArgs { name, trash } = args;
+        self.called(format!("remove {name} {trash} {}", root_helper_socket.display()));
+        on(Progress::Text(OutputStream::Stdout, "Removing...\n"));
         Ok(crate::vendor_apps::VendorAppRemoveResult {
             name: name.into(),
             removed_path: "/home/person/.local/share/crowbaros/apps/tool".into(),
@@ -438,8 +488,11 @@ impl VendorAppsPort for FakeVendorApps {
             root_acts_ran: 0,
             still_running: Vec::new(),
             kept: Vec::new(),
+            kept_error: None,
             holds: None,
             work: Vec::new(),
+            removed_packages: Vec::new(),
+            trashed: Vec::new(),
         })
     }
 
@@ -447,10 +500,10 @@ impl VendorAppsPort for FakeVendorApps {
         &self,
         root_helper_socket: &Path,
         names: &[String],
-        on_output: &mut dyn FnMut(OutputStream, &str),
+        on: OnProgress<'_>,
     ) -> Result<crate::vendor_apps::VendorAppUpdateResult, ActionError> {
         self.called(format!("update {names:?} {}", root_helper_socket.display()));
-        on_output(OutputStream::Stdout, "Checking...\n");
+        on(Progress::Text(OutputStream::Stdout, "Checking...\n"));
         Ok(crate::vendor_apps::VendorAppUpdateResult { results: Vec::new() })
     }
     fn check(&self, names: &[String]) -> Result<crate::vendor_apps::VendorAppCheckResult, ActionError> {
@@ -523,6 +576,14 @@ fn vendor_app_actions_dispatch_through_the_port_with_the_socket_and_the_output_a
     assert_eq!(out["release"], "v1");
     assert_eq!(out["links"], json!(["tool"]));
 
+    let revision = "ab".repeat(32);
+    run("install", json!({"name": "tool", "revision": revision})).unwrap();
+    run("remove", json!({"name": "tool", "trash": true})).unwrap();
+    run("show", json!({"name": "tool", "release": true})).unwrap_err();
+    let (id, out) = run("discard", json!({"name": "tool"})).unwrap();
+    assert_eq!(id, ActionId::VendorAppsDiscard);
+    assert_eq!(out, json!({"name": "tool", "path": "/recipes/tool.toml"}));
+
     let (id, out) = run("remove", json!({"name": "tool"})).unwrap();
     assert_eq!(id, ActionId::VendorAppsRemove);
     assert_eq!(out["removed_links"], json!(["tool"]));
@@ -547,6 +608,7 @@ fn vendor_app_actions_dispatch_through_the_port_with_the_socket_and_the_output_a
         ("install", json!({})),
         ("install", json!({"name": "tool", "extra": true})),
         ("remove", json!({"name": 7})),
+        ("discard", json!({})),
         ("update", json!({"names": "tool"})),
         ("check", json!({"names": "tool"})),
         ("check", json!({"extra": true})),
@@ -559,10 +621,14 @@ fn vendor_app_actions_dispatch_through_the_port_with_the_socket_and_the_output_a
         *port.calls.borrow(),
         [
             "list",
-            "show tool",
+            "show tool false",
             "save tool Some(\"format = \\\"tarball\\\"\\n\")",
-            "install tool /nonexistent/root-helper",
-            "remove tool /nonexistent/root-helper",
+            "install tool None /nonexistent/root-helper",
+            &format!("install tool Some({revision:?}) /nonexistent/root-helper"),
+            "remove tool true /nonexistent/root-helper",
+            "show tool true",
+            "discard tool",
+            "remove tool false /nonexistent/root-helper",
             "update [\"tool\", \"other\"] /nonexistent/root-helper",
             "update [] /nonexistent/root-helper",
             "check [\"tool\"]",
@@ -573,6 +639,9 @@ fn vendor_app_actions_dispatch_through_the_port_with_the_socket_and_the_output_a
         [
             (OutputStream::Stdout, "Downloading...\n".to_string()),
             (OutputStream::Stderr, "a warning\n".to_string()),
+            (OutputStream::Stdout, "Downloading...\n".to_string()),
+            (OutputStream::Stderr, "a warning\n".to_string()),
+            (OutputStream::Stdout, "Removing...\n".to_string()),
             (OutputStream::Stdout, "Removing...\n".to_string()),
             (OutputStream::Stdout, "Checking...\n".to_string()),
             (OutputStream::Stdout, "Checking...\n".to_string()),
