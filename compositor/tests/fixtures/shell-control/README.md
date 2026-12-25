@@ -203,7 +203,7 @@ test compares parsed JSON, so the spacing here means nothing.
 | End | Where | What its test holds |
 | --- | --- | --- |
 | Fulcrum | `fulcrum_takes_and_answers_every_message_of_the_shells_control_channel`, in [`tests/suite/contract_shell.rs`](../../suite/contract_shell.rs) | On the desk, each request is taken and does what it names, each reply is what Fulcrum sends, and each event is what Fulcrum sends when what it tells of happens |
-| The shell | `the_shell_sends_each_request_of_fulcrums_control_contract_and_reads_each_reply` and `the_shell_reads_each_event_of_fulcrums_control_contract_as_what_it_tells_of`, in [`apps/shell/src/compositor/contract.rs`](../../../../apps/shell/src/compositor/contract.rs) | `Compositor` sends each request, and reads the desk, the screenshot's display, the clipboard history, the shares, and the refusal from their replies. `shell_event` reads each event as what it tells of |
+| The shell | `the_shell_sends_each_request_of_fulcrums_control_contract_and_reads_each_reply`, in [`apps/shell/src/compositor/contract.rs`](../../../../apps/shell/src/compositor/contract.rs), and `every_event_fixture_and_its_extra_field_form_is_read_over_the_channel`, in [`apps/shell/src/compositor/tests.rs`](../../../../apps/shell/src/compositor/tests.rs) | `Compositor` sends each request, and reads the desk, the screenshot's display, the launch token, the clipboard history, the shares, and the refusal from their replies. `Compositor` reads each event as what it tells of |
 
 The [theme library](../../../../libs/crowbar-theme/tests/style.rs) also
 checks that resolving Glass on the advertised renderer gives the

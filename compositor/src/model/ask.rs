@@ -600,22 +600,3 @@ impl Asks {
 /// The room around the card its shadow takes, in logical pixels: the card's
 /// image is this much larger on every side.
 pub(crate) const CARD_SHADOW: i32 = 24;
-
-pub(crate) fn rect_contains(rect: Rect, x: i32, y: i32) -> bool {
-    x >= rect.x && y >= rect.y && x < rect.x.saturating_add(rect.width) && y < rect.y.saturating_add(rect.height)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn rect_contains_checks_half_open_bounds() {
-        let r = Rect::new(10, 20, 100, 40);
-        assert!(rect_contains(r, 10, 20));
-        assert!(rect_contains(r, 109, 59));
-        assert!(!rect_contains(r, 110, 59));
-        assert!(!rect_contains(r, 109, 60));
-        assert!(!rect_contains(r, 9, 20));
-    }
-}

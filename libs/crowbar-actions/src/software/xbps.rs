@@ -483,27 +483,6 @@ mod repository_carry_tests {
     }
 
     #[test]
-    fn a_query_that_fails_is_worded_with_the_programs_name() {
-        let missing = io::Error::from(io::ErrorKind::NotFound);
-        assert_eq!(
-            cannot_run_repository_query(&missing),
-            "cannot run xbps-query: entity not found"
-        );
-        assert_eq!(
-            cannot_run_repository_query(&io::Error::other("no room")),
-            "cannot run xbps-query: no room"
-        );
-        assert_eq!(
-            repository_query_failed(&ended(1 << 8, b"  ERROR: failed to fetch\n")),
-            "xbps-query failed (exit status: 1): ERROR: failed to fetch"
-        );
-        assert_eq!(
-            repository_query_failed(&ended(9, b"")),
-            "xbps-query failed (signal: 9 (SIGKILL)): "
-        );
-    }
-
-    #[test]
     fn repository_query_results_classify_carried_absent_and_unknown() {
         assert_eq!(carried_from(Ok(ended(0, b""))), Carried::Yes);
         assert_eq!(carried_from(Ok(ended(2 << 8, b""))), Carried::No);

@@ -103,7 +103,7 @@ impl State {
             .outputs()
             .iter()
             .find(|o| Some(o.number) == shown_on)
-            .or_else(|| self.outputs().iter().find(|o| rect_contains(o.rect(), px, py)))
+            .or_else(|| self.outputs().iter().find(|o| o.rect().contains(px, py)))
             .or_else(|| self.outputs().first())?;
         let (width, height) = output.logical_size();
         Some(AskOutputInfo {

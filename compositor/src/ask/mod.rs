@@ -33,9 +33,7 @@ pub use crate::model::ask_act::AskFace;
 use crate::{
     geometry::Rect,
     json::quote,
-    model::ask::{
-        ActiveAsk, AskButton, AskCaller, OwnAsk, PendingAsk, RootHelperConnection, RootHelperListener, rect_contains,
-    },
+    model::ask::{ActiveAsk, AskButton, AskCaller, OwnAsk, PendingAsk, RootHelperConnection, RootHelperListener},
     model::ask_act::{AskAct, Sent, root_allowance_words, yolo_words},
     model::yolo::{Recorded, Yolo, YoloDuration},
 };
@@ -268,10 +266,15 @@ mod tests {
 
     #[test]
     fn dwell_threshold_is_strictly_half_a_second() {
-        assert_eq!(ASK_DWELL, Duration::from_millis(500));
+        let mut state = State::new().unwrap();
+        state.add_output("HEADLESS-1", (1280, 800), 60_000);
+        state.raise_yolo_mode_ask(YoloDuration::OneHour).unwrap();
         let start = Instant::now();
-        assert!((start + Duration::from_millis(499)).saturating_duration_since(start) < ASK_DWELL);
-        assert!((start + Duration::from_millis(500)).saturating_duration_since(start) >= ASK_DWELL);
+        let active = state.asks.active_mut().unwrap();
+        active.shown_from = None;
+        active.dwell_started = Some(start);
+        assert!(!state.ask_is_ready(start + Duration::from_millis(499)));
+        assert!(state.ask_is_ready(start + Duration::from_millis(500)));
     }
 
     #[test]

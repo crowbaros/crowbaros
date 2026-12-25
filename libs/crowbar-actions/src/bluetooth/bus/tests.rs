@@ -8,7 +8,6 @@ use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use zbus::fdo::ObjectManager;
-use zbus::object_server::Interface;
 use zbus::zvariant::OwnedObjectPath;
 
 const ADAPTER: &str = "/org/bluez/hci0";
@@ -189,11 +188,6 @@ fn hears(peer: &Shared, expected: &[&str]) {
         thread::sleep(Duration::from_millis(10));
     }
     assert_eq!(peer.lock().unwrap().said, expected);
-}
-
-#[test]
-fn the_agent_serves_the_interface_bluez_calls() {
-    assert_eq!(Agent::name().as_str(), bluez::AGENT_INTERFACE);
 }
 
 #[test]

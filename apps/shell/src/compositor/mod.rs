@@ -19,8 +19,6 @@ pub(crate) use fulcrum::Compositor;
 pub(crate) use protocol::DisplayBounds;
 #[cfg(any(test, feature = "gallery"))]
 pub(crate) use protocol::Workspace;
-#[cfg(test)]
-use protocol::shell_event;
 pub(crate) use protocol::{
     AGENT_WORKSPACE, ActiveCaptureStream, ActiveWindowUse, Adapter, Client, DisplayScale, Event, Kind, MediaKey,
     PlacementTarget, QuoteGesture, Request, RootState, ShareAllowance, ShareKind, ShareScope, ShareTake,

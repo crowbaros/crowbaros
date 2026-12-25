@@ -970,6 +970,7 @@ mod tests {
         );
         assert!(decode_base64("not!valid").is_none());
         assert_eq!(encode_base64(&[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a]), "iVBORw0K");
+        assert_eq!(encode_base64(b"f"), "Zg==");
         assert_eq!(normalize_window_id(" 0X002A "), "0x2a");
     }
 

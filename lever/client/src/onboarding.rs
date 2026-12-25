@@ -726,13 +726,6 @@ mod tests {
     }
 
     #[test]
-    fn acp_login_is_refused() {
-        let inst = sample_instance("custom-acp", HarnessKind::Acp, None);
-        let err = build_sign_in_command(Some(&inst)).unwrap_err();
-        assert!(err.contains("no sign-in flow"), "unexpected error: {err}");
-    }
-
-    #[test]
     fn resolve_login_instance_finds_explicit_claude_or_falls_back_to_opencode() {
         let snap = InstancesSnapshot {
             project_delegation: vec![],

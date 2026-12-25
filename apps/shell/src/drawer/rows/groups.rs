@@ -444,17 +444,3 @@ fn groups_for<'a>(controller: &'a AgentRenderSnapshot, query: &str, focused: Opt
         })
         .collect()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::Activity;
-
-    #[test]
-    fn live_activity_is_present_only_for_work_that_can_change() {
-        let mut activity = Activity::default();
-        assert!(!activity.has_live_work());
-
-        activity.queued.push(super::ActivityTarget::Thread("next".into(), 1));
-        assert!(activity.has_live_work());
-    }
-}

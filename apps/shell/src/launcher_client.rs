@@ -2065,30 +2065,16 @@ mod tests {
     }
 
     #[test]
-    fn with_no_launcher_service_the_persons_entries_are_refused() {
-        assert_eq!(
-            told(LauncherClient::default().launcher_entries()).map(|got| got.entries),
-            Err("No launcher service".to_string())
-        );
-    }
-
-    #[test]
-    fn with_no_launcher_service_saved_preferences_are_refused() {
+    fn with_no_launcher_service_what_is_saved_is_refused() {
         let client = LauncherClient::default();
-        for kind in ["input", "power"] {
-            assert_eq!(
-                told(client.saved_preferences(kind)),
-                Err("No launcher service".to_string())
-            );
+        for read in [
+            told(client.launcher_entries()).map(drop),
+            told(client.saved_preferences("input")).map(drop),
+            told(client.saved_preferences("power")).map(drop),
+            told(client.appearance()).map(drop),
+        ] {
+            assert_eq!(read, Err("No launcher service".to_string()));
         }
-    }
-
-    #[test]
-    fn with_no_launcher_service_no_saved_appearance_is_read() {
-        assert_eq!(
-            told(LauncherClient::default().appearance()),
-            Err("No launcher service".into())
-        );
     }
 
     #[test]

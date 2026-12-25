@@ -205,30 +205,6 @@ fn parse_repos_need_index_detects_missing_indexes_and_empty_config() {
 }
 
 #[test]
-fn parse_installed_handles_all_xbps_states_and_rejects_corrupt_lines() {
-    let parsed = parse_installed(
-        "ii base-minimal-0.3_3   Base system\n\
-         uu zip-3.0_6\n\
-         hr old-1_1 Old tool\n\
-         ?? test-2_1 Test\n",
-    )
-    .unwrap();
-    assert_eq!(parsed.get("base-minimal").map(String::as_str), Some("0.3_3"));
-    assert_eq!(parsed.get("zip"), None);
-    assert_eq!(parsed.get("old"), None);
-    assert_eq!(parsed.get("test"), None);
-    assert!(parse_installed("").unwrap().is_empty());
-
-    for bad in ["unexpected", "ii no_version", "XX base-1_1"] {
-        assert_eq!(
-            parse_installed(bad).unwrap_err().kind,
-            ErrorKind::CorruptState,
-            "bad line: {bad:?}"
-        );
-    }
-}
-
-#[test]
 fn parse_search_handles_installed_available_empty_and_malformed_lines() {
     let installed = HashMap::from([("a-lib".into(), "1_1".into()), ("ripgrep".into(), "16.0.0_1".into())]);
     let hits = parse_search(

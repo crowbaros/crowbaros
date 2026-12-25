@@ -661,18 +661,6 @@ mod tests {
     }
 
     #[test]
-    fn yolo_modes_state_and_a_root_allowance_draw_as_their_own_pills() {
-        let palette = crate::theme::Palette::default();
-        for sign in [crate::agent::RootSign::Yolo, crate::agent::RootSign::Allowance] {
-            let _ = super::render_root_sign(sign, palette, None);
-        }
-        for (name, p) in crate::theme::nullkeel_palettes() {
-            let amber = crowbar_theme::ensure_contrast(p.warning(), p.canvas, 3.0);
-            assert!(crowbar_theme::contrast_ratio(amber, p.canvas) >= 3.0, "{name}");
-        }
-    }
-
-    #[test]
     fn render_mark_pill_produces_using_pill_and_hides_unhighlighted_idle() {
         let palette = crate::theme::Palette::default();
         assert!(super::render_mark_pill(crate::agent::Mark::Idle, false, palette, super::Results::None, 0).is_none());

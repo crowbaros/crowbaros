@@ -2,12 +2,7 @@
 //! it is, whether it has the keyboard or the pointer, and what of it is
 //! drawn.
 
-use crate::{
-    State,
-    geometry::Rect,
-    image::Image,
-    model::ask::{CARD_SHADOW, rect_contains},
-};
+use crate::{State, geometry::Rect, image::Image, model::ask::CARD_SHADOW};
 
 impl State {
     pub(crate) fn ask_or_cover_active(&self) -> bool {
@@ -64,7 +59,7 @@ impl State {
                 let (px, py) = (self.pointer_at().0.floor() as i32, self.pointer_at().1.floor() as i32);
                 // Let an in-progress grab, drag, or button press keep the pointer until it ends.
                 let busy = self.grab.is_some() || self.dragging() || self.any_button_held();
-                active.pressed.is_some() || active.dragging_scrollbar || (rect_contains(region, px, py) && !busy)
+                active.pressed.is_some() || active.dragging_scrollbar || (region.contains(px, py) && !busy)
             }
             Some(_) => true,
             None => false,

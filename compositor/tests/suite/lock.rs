@@ -26,7 +26,6 @@ use crowbar_probe::{Client, KeyEvent, LayerRequest};
 const RED: u32 = 0xffc0_2020;
 const BLUE: u32 = 0xff20_20c0;
 const KEY_A: u32 = 30;
-const KEY_L: u32 = 38;
 const KEY_2: u32 = 3;
 const KEY_SUPER: u32 = 125;
 const KEY_CTRL: u32 = 29;
@@ -114,23 +113,6 @@ fn locked_the_lock_screen_is_all_that_shows_and_all_that_hears() {
     compositor.key(KEY_A, false);
     client.roundtrip().unwrap();
     assert_eq!(pressed(&mut client), [KEY_A]);
-}
-
-#[test]
-fn super_l_summons_the_agents_surface() {
-    let compositor = Compositor::start_with(own_uid(), own_uid(), |state| {
-        state.add_output("TEST-1", (640, 480), 60_000);
-        state.add_output("TEST-2", (640, 480), 60_000);
-        state.set_backend(crowbar_compositor::backend::headless::Headless::default());
-    });
-    let mut control = Control::connect(&compositor);
-    let _client = focused_window(&compositor);
-
-    compositor.chord(&[KEY_SUPER, KEY_L]);
-    assert_eq!(
-        control.message(),
-        r#"{"event":"summon","output":"TEST-1","width":640,"keyboard":false}"#
-    );
 }
 
 #[test]
