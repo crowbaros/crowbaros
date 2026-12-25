@@ -14,7 +14,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const LOG_LIMIT: usize = 1024 * 1024;
 const LOG_FULL: &str = "\nThe rest of the output was left out.\n";
-const LOG_EMPTIED: &str = "The output up to here was left out, to make room for how the update went.\n";
+const LOG_EMPTIED: &str = "The output up to here was left out, to make room for how this went.\n";
 const BETWEEN_PROGRESS: Duration = Duration::from_secs(1);
 
 /// The one place a job runs in, held.

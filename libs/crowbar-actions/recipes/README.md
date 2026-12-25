@@ -915,10 +915,10 @@ cwd = "/"
 ```
 
 The packages an app needs and XBPS does not have are written there at the yes,
-as the root act that installs them begins, so a run that is cut short after it
-forgets none. A no or a cancel leaves nothing there, so a package the person
-installs later is theirs. Once the act is over, however it ended, only those that
-are installed stay in it. An update of everything keeps it in the same way.
+as the root act that installs them begins and before the job says that it has
+begun, so a run that is cut short after it forgets none. A no or a cancel leaves
+nothing there, so a package the person installs later is theirs. Once the act is
+over, however it ended, only those that are installed stay in it. An update of everything keeps it in the same way.
 
 Removing the app removes the packages in its line, in the same ask as its
 `[[root.remove]]` commands, but for each one that

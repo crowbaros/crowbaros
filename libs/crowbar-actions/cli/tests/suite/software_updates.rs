@@ -138,7 +138,7 @@ impl Machine {
         command
     }
 
-    fn jobs(&self) -> Jobs {
+    pub(super) fn jobs(&self) -> Jobs {
         Jobs::at(self.dir.0.join("home/.local/state/crowbaros/software"))
     }
 

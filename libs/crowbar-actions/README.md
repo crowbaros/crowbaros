@@ -1421,6 +1421,13 @@ The steps of each request, in order:
 | `InstallPackages` | `look`, `ask`, `download`, `install` | the yes |
 | `Remove`, `RemovePackages` | `ask`, `remove` | the yes, or `remove` when nothing needs one |
 
+`app_job::cancel` calls one off. When the person's yes came in the same moment, it
+says that the job had begun and names the Void packages that the root helper still
+installs or removes. An app's packages are noted before its job says that it has
+begun, so a new note tells of a yes that the job had no time to write. For packages
+installed or removed by name nothing tells of such a yes, and the job reads
+`cancelled`.
+
 A step with nothing to do is `skipped`. `AppResult` says whether it is `done`,
 was `refused` at the ask or `failed`, with the error. When it ends, the list of
 [updates that wait](#updating-everything) drops what it brought up to date or

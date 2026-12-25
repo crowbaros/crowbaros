@@ -4,7 +4,9 @@
 
 use super::software_updates::{Machine, says};
 use crowbar_actions::job::{AppOutcome, AppResult, Job, JobKind, JobRequest, JobState, Jobs, StepName, StepState};
+use crowbar_actions::software::app_job;
 use crowbar_ipc::root_helper::{AskRefusal, OutputStream, RootAct, RootErrorCode, RootReply, RootRequest};
+use rustix::process::{Pid, Signal, kill_process};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -39,7 +41,7 @@ fn downloads_left(machine: &Machine) -> usize {
 }
 
 fn jobs(machine: &Machine) -> Jobs {
-    Jobs::at(home(machine, ".local/state/crowbaros/software"))
+    machine.jobs()
 }
 
 fn job(machine: &Machine) -> (Job<AppResult>, JobState) {
@@ -319,6 +321,149 @@ fn a_run_killed_after_the_yes_forgets_no_package_it_installed() {
             "{updates_everything}"
         );
     }
+}
+
+const CANCELS: &str = "SOFTWARE_JOB_TO_CANCEL";
+
+#[test]
+fn a_process_that_cancels_a_job() {
+    let Ok(id) = std::env::var(CANCELS) else {
+        return;
+    };
+    let answer = app_job::cancel(&Jobs::for_user().unwrap(), &crowbar_vendor_apps::Engine, &id);
+    let said = answer.map_or_else(|refused| refused.message, |()| "called off".into());
+    println!("\nanswer: {said}");
+}
+
+fn cancel_as_the_yes_comes(machine: &Machine, request: &JobRequest, left: impl FnOnce()) -> (String, JobState) {
+    let (asked, answer) = answers(machine);
+    let mut child = start(machine, request);
+    asked.recv_timeout(SOON).unwrap();
+    let process = Pid::from_child(&child);
+    kill_process(process, Signal::STOP).unwrap();
+    let canceller = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "software_jobs::a_process_that_cancels_a_job", "--nocapture"])
+        .env_clear()
+        .env("HOME", machine.dir.0.join("home"))
+        .env(CANCELS, job(machine).0.id)
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let is_told_to_end = || {
+        let status = fs::read_to_string(format!("/proc/{}/status", child.id())).unwrap();
+        let waiting = status.lines().find_map(|line| line.strip_prefix("ShdPnd:")).unwrap();
+        u64::from_str_radix(waiting.trim(), 16).unwrap() & (1 << (Signal::TERM.as_raw() - 1)) != 0
+    };
+    let until = Instant::now() + SOON;
+    while !is_told_to_end() {
+        assert!(Instant::now() < until, "the job is never told to end");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    left();
+    kill_process(process, Signal::CONT).unwrap();
+    child.wait().unwrap();
+    drop(answer);
+    let out = String::from_utf8(canceller.wait_with_output().unwrap().stdout).unwrap();
+    let said = out.lines().find_map(|line| line.strip_prefix("answer: "));
+    (said.unwrap_or_else(|| panic!("{out}")).to_string(), job(machine).1)
+}
+
+#[test]
+fn a_cancel_that_crosses_the_yes_says_so_and_names_the_packages_of_the_step_under_way() {
+    let machine = needy(false);
+    let app = install(&machine, "needy");
+    let packages = || vec!["tree".to_string(), "jq".to_string()];
+    let note = |names: Value| {
+        fs::create_dir_all(app_file(&machine, "")).unwrap();
+        fs::write(app_file(&machine, ".packages.json"), names.to_string()).unwrap();
+    };
+    let begins = |ask: &str| {
+        let file = jobs(&machine).folder().join("app.json");
+        let mut kept: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        kept["can_stop"] = json!(false);
+        for step in kept["steps"].as_array_mut().unwrap() {
+            if step["step"] == "ask" {
+                step["state"] = json!(ask);
+            }
+        }
+        fs::write(&file, kept.to_string()).unwrap();
+    };
+    let cancelled = ("called off".to_string(), JobState::Cancelled);
+    let begun = |more: &str| {
+        let step = "It had already begun. The step under way is still finished, and nothing after it.";
+        (format!("{step}{more}"), JobState::Interrupted)
+    };
+
+    assert_eq!(cancel_as_the_yes_comes(&machine, &app, || ()), cancelled);
+    assert_eq!(cancel_as_the_yes_comes(&machine, &app, || begins("done")), begun(""));
+    let both = json!({"needy": ["nspr", "nss"]});
+    assert_eq!(
+        cancel_as_the_yes_comes(&machine, &app, || {
+            note(both.clone());
+            begins("done");
+        }),
+        begun(" That step installs these Void packages: nspr, nss.")
+    );
+    assert_eq!(
+        cancel_as_the_yes_comes(&machine, &app, || ()),
+        cancelled,
+        "what an earlier install noted tells nothing of this one"
+    );
+    note(json!({}));
+    assert_eq!(
+        cancel_as_the_yes_comes(&machine, &app, || note(both)),
+        begun(" That step installs these Void packages: nspr, nss.")
+    );
+    assert_eq!(
+        cancel_as_the_yes_comes(&machine, &app, || begins("skipped")),
+        ("It had already begun, and was cut short.".into(), JobState::Interrupted)
+    );
+    for (request, does) in [
+        (JobRequest::InstallPackages { packages: packages() }, "installs"),
+        (JobRequest::RemovePackages { packages: packages() }, "removes"),
+    ] {
+        assert_eq!(
+            cancel_as_the_yes_comes(&machine, &request, || begins("done")),
+            begun(&format!(" That step {does} these Void packages: tree, jq."))
+        );
+    }
+}
+
+#[test]
+fn a_job_that_says_it_has_begun_has_noted_the_packages_it_adds() {
+    let machine = needy(false);
+    let (child, answer) = ask_for_what_needy_needs(&machine, false);
+    answer.send(vec![RootReply::Running]).unwrap();
+    let until = Instant::now() + SOON;
+    while job(&machine).0.can_stop {
+        assert!(Instant::now() < until, "it never begins");
+    }
+    assert_eq!(added(&machine), json!({"needy": ["nspr", "nss"]}));
+    answer.send(done()).unwrap();
+    finish(&machine, child);
+}
+
+#[test]
+fn an_app_whose_result_cannot_be_written_is_installed_with_its_packages_noted_and_its_log_says_so() {
+    let machine = needy(false);
+    let (child, answer) = ask_for_what_needy_needs(&machine, false);
+    let file = jobs(&machine).folder().join("app.json");
+    fs::rename(&file, machine.dir.0.join("aside")).unwrap();
+    fs::create_dir(&file).unwrap();
+    machine.installed("ii mesa-2_1 Drawing\nii nss-3_1 Keys\nii nspr-4_1 Runtime\n");
+    answer.send(done()).unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(machine.version("needy"), "needy 2.0");
+    assert_eq!(added(&machine), json!({"needy": ["nspr", "nss"]}));
+    let log = jobs(&machine).log(JobKind::App);
+    assert!(log.contains("How this went could not be kept."), "{log}");
+    assert!(log.contains("app.json is in the way"), "{log}");
+    assert!(jobs(&machine).read::<AppResult>(JobKind::App).unwrap().is_none());
+
+    fs::rename(&file, machine.dir.0.join("folder")).unwrap();
+    let again = finish(&machine, start(&machine, &install(&machine, "needy")));
+    assert_eq!(again.outcome, AppOutcome::Done, "{again:?}");
 }
 
 #[test]

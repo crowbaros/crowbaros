@@ -108,6 +108,9 @@ impl VendorAppsPort for Vendors {
     fn is_installed(&self, _: &str) -> bool {
         false
     }
+    fn packages_added(&self, _: &str) -> Vec<String> {
+        Vec::new()
+    }
     fn discard(&self, _: &str) -> Result<VendorAppDiscardResult, ActionError> {
         Self::none()
     }

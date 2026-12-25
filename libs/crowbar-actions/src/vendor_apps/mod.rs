@@ -428,6 +428,10 @@ pub trait VendorAppsPort {
     /// Whether the app is installed.
     fn is_installed(&self, name: &str) -> bool;
 
+    /// The Void packages noted as installed for the app, which a removal of it
+    /// considers.
+    fn packages_added(&self, name: &str) -> Vec<String>;
+
     /// Validates and saves a person's recipe in `~/.config/crowbaros/recipes/<name>.toml`.
     fn save(&self, args: &VendorAppSaveArgs) -> Result<VendorAppSaveResult, ActionError>;
 

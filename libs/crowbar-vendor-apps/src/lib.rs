@@ -68,6 +68,13 @@ impl VendorAppsPort for Engine {
         Context::from_env().map_or(true, |cx| install::is_installed(&cx, name))
     }
 
+    fn packages_added(&self, name: &str) -> Vec<String> {
+        Context::from_env().map_or_default(|cx| {
+            let added = cx.home.added_packages().remove(name);
+            added.unwrap_or_default().into_iter().collect()
+        })
+    }
+
     fn save(&self, args: &VendorAppSaveArgs) -> Result<VendorAppSaveResult, ActionError> {
         install::save_recipe(&Context::from_env()?, args)
     }

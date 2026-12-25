@@ -11,8 +11,8 @@ use super::updates::{ReadyUpdates, UpdateResult, updated_since};
 use super::{installed_versions, pending_install, validate_packages};
 use crate::error::ActionError;
 use crate::job::{
-    self, AppOutcome, AppResult, JobKind, JobRequest, Jobs, NewJob, Progress, Started, Step, StepName, StepState,
-    Tether, Tie, Writer, now,
+    self, AppOutcome, AppResult, Job, JobKind, JobRequest, JobState, Jobs, NewJob, Progress, Started, Step, StepName,
+    StepState, Tether, Tie, Writer, now,
 };
 use crate::root_helper;
 use crate::vendor_apps::{VendorAppUpdateItem, VendorAppsInstallArgs, VendorAppsPort, VendorAppsRemoveArgs};
@@ -33,6 +33,54 @@ pub fn start(request: &JobRequest) -> Result<String, ActionError> {
         Started::Alone(id) => Ok(id),
         Started::Over | Started::TakenBack(_) => Err(ActionError::internal("It ended before it began.")),
     }
+}
+
+/// Calls off the job `id` as [`Jobs::cancel`] does. When the person's yes came
+/// in the same moment this is refused, and names the Void packages that the
+/// root helper still installs or removes.
+pub fn cancel(jobs: &Jobs, vendor_apps: &dyn VendorAppsPort, id: &str) -> Result<(), ActionError> {
+    let read = || {
+        let last = jobs.read::<AppResult>(JobKind::App).ok().flatten();
+        last.filter(|(job, _)| job.id == id)
+    };
+    let noted = |job: &Job<AppResult>| match &job.request {
+        JobRequest::Install { name, .. } | JobRequest::Update { name } => vendor_apps.packages_added(name),
+        _ => Vec::new(),
+    };
+    let before = read().filter(|(_, state)| state.is_under_way());
+    let before = before.map(|(job, _)| noted(&job));
+    let called_off = jobs.cancel(id);
+    let Some((before, (job, state))) = before.zip(read()) else {
+        return called_off;
+    };
+    let added: Vec<String> = noted(&job).into_iter().filter(|name| !before.contains(name)).collect();
+    match state {
+        JobState::Interrupted => {}
+        JobState::Cancelled if !added.is_empty() => {
+            if let Err(e) = jobs.amend(JobKind::App, id, |job: &mut Job<AppResult>| job.can_stop = false) {
+                eprintln!("crowbar: {e}");
+            }
+        }
+        _ => return called_off,
+    }
+    Err(had_begun(&job, &added))
+}
+
+fn had_begun(job: &Job<AppResult>, added: &[String]) -> ActionError {
+    if job.step(StepName::Ask).map(|ask| ask.state) == Some(StepState::Skipped) {
+        return ActionError::conflict("It had already begun, and was cut short.");
+    }
+    let (does, packages) = match &job.request {
+        JobRequest::InstallPackages { packages } => ("installs", &packages[..]),
+        JobRequest::RemovePackages { packages } => ("removes", &packages[..]),
+        _ => ("installs", added),
+    };
+    let mut error = job::had_begun(None);
+    if !packages.is_empty() {
+        let step = format!(" That step {does} these Void packages: {}.", packages.join(", "));
+        error.message.push_str(&step);
+    }
+    error
 }
 
 fn steps_of(request: &JobRequest) -> Result<&'static [StepName], ActionError> {
@@ -113,15 +161,15 @@ impl Machine<'_> {
             tether.begun(&tell.writer);
         }
         let went = self.run(request, &tell);
-        let settled = self.settle_updates(request, went.is_ok());
+        if let Err(e) = self.settle_updates(request, went.is_ok()) {
+            tell.writer.log(&format!("{e}\n"));
+        }
         tell.finish(went.as_ref().err());
         drop(tell);
-        let noted = match went {
-            Ok(Went::Updated(item)) => self.note_update(&item),
-            _ => Ok(()),
-        };
-        for error in [settled.err(), noted.err()].into_iter().flatten() {
-            eprintln!("crowbar: {error}");
+        if let Ok(Went::Updated(item)) = went
+            && let Err(e) = self.note_update(&item)
+        {
+            eprintln!("crowbar: {e}");
         }
         Ok(())
     }
@@ -247,27 +295,31 @@ impl Teller<'_> {
     }
 
     fn begin(&self, name: StepName) {
-        let mut runs = false;
-        self.writer.change(|job| {
-            let at = |name| job.steps.iter().position(|step| step.step == name);
-            let Some((reached, ask)) = at(name).zip(at(StepName::Ask)) else {
-                return;
-            };
+        let steps = self.writer.job().steps;
+        let at = |name| steps.iter().position(|step| step.step == name);
+        let Some((reached, ask)) = at(name).zip(at(StepName::Ask)) else {
+            return;
+        };
+        let reach = |job: &mut Job<AppResult>| {
             job.can_stop &= reached <= ask;
-            runs = !job.can_stop;
             for step in &mut job.steps[..reached] {
                 end(step, StepState::Done);
             }
             job.steps[reached].state = StepState::Running;
             job.steps[reached].at = Some(now());
-        });
-        if let Some(tether) = self.tether.filter(|_| runs) {
+        };
+        if reached <= ask {
+            self.writer.change(reach);
+            return;
+        }
+        self.writer.keep(reach);
+        if let Some(tether) = self.tether {
             tether.running();
         }
     }
 
     fn finish(&self, error: Option<&ActionError>) {
-        self.writer.change(|job| {
+        self.writer.keep(|job| {
             job.can_stop = false;
             let ended = error.map_or(StepState::Done, |_| StepState::Failed);
             for step in &mut job.steps {

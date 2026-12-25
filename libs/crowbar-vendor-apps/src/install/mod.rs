@@ -364,8 +364,8 @@ pub(super) fn run_root_acts(
     ));
     root_helper::run_acts_told(root_helper_socket, acts, |reply| match reply {
         RootReply::Running => {
-            out.step(at_the_yes);
             on_the_yes();
+            out.step(at_the_yes);
         }
         RootReply::Output { stream, text } => out.chunk(stream, &text),
         _ => {}
