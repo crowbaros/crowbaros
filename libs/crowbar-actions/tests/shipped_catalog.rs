@@ -113,6 +113,26 @@ fn what_an_app_keeps_never_takes_in_a_folder_where_the_person_s_work_is_known_to
 }
 
 #[test]
+fn an_app_that_shares_a_folder_with_another_says_so_before_how_to_delete_what_it_keeps() {
+    let said: BTreeMap<String, String> = shipped()
+        .into_iter()
+        .filter_map(|app| {
+            let holds = app.found.entry.download().remove.as_ref()?.holds.clone()?;
+            Some((app.found.name.clone(), holds))
+        })
+        .collect();
+    for (app, says) in [
+        ("chatgpt", "sign-in and chats in ~/.codex"),
+        ("codex", "ChatGPT app uses them too"),
+        ("claude-desktop", "not what is in ~/.claude,"),
+        ("claude-code", "Claude Desktop uses them too"),
+        ("vscode", "not what is in ~/.copilot,"),
+    ] {
+        assert!(said[app].contains(says), "{app}: {}", said[app]);
+    }
+}
+
+#[test]
 fn every_icon_has_a_source_and_every_app_with_none_has_a_reason() {
     let mut icons = BTreeSet::new();
     let mut without = BTreeSet::new();

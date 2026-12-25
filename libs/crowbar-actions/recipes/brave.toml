@@ -31,6 +31,9 @@ brave-browser = "opt/brave.com/brave/brave-browser"
 entry = "brave-browser.desktop"
 icons = "opt/brave.com/brave/product_logo_{size}.png"
 
+[start]
+with = "chromium-based"
+
 [remove]
 keeps = [".config/BraveSoftware", ".cache/BraveSoftware"]
 holds = "bookmarks, history and saved passwords on this machine"

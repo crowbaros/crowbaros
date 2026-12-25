@@ -30,6 +30,9 @@ microsoft-edge = "opt/microsoft/msedge/microsoft-edge"
 entry = "microsoft-edge.desktop"
 icons = "opt/microsoft/msedge/product_logo_{size}.png"
 
+[start]
+with = "chromium-based"
+
 [remove]
 keeps = [".config/microsoft-edge", ".cache/microsoft-edge", ".cache/Microsoft/Edge"]
 holds = "bookmarks, history and saved passwords on this machine"

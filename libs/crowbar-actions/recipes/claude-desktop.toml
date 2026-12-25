@@ -50,9 +50,13 @@ keeps = [
     ".config/Claude/Partitions",
     ".config/Claude/Claude Extensions",
     ".config/Claude/Claude Extensions Settings",
+    ".config/Claude/extensions-installations.json",
     ".config/Claude/connectors",
+    ".config/Claude/builtin-mcp-auth",
+    ".config/Claude/plugin-mcp-auth",
     ".config/Claude/claude-plugins",
     ".config/Claude/claude-code",
+    ".config/Claude/claude-code-sessions",
     ".config/Claude/claude-code-vm",
     ".config/Claude/uv-runtime",
     ".config/Claude/Cache",
@@ -69,7 +73,7 @@ work = [
     ".config/Claude/saved-changes",
     ".config/Claude/glacier",
 ]
-holds = "settings, sign-in, extensions, connectors and plugins"
+holds = "settings, sign-ins, extensions and past sessions, but not what is in ~/.claude, which Claude Code uses too"
 
 [signature]
 pgp = "dists/stable/InRelease"

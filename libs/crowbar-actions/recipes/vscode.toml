@@ -34,7 +34,7 @@ app_id = "code"
 [remove]
 keeps = [".config/Code", ".vscode/argv.json", ".vscode/extensions", ".vscode/cli", ".vscode-shared"]
 work = [".copilot/chats"]
-holds = "settings, extensions, sign-in, past chats, and text you had not saved to a file"
+holds = "settings, extensions, sign-in, past chats and text you never saved, but not what is in ~/.copilot, which Copilot shares"
 
 [signature]
 pgp = "dists/stable/InRelease"

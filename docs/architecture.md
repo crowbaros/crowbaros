@@ -998,7 +998,11 @@ that takes no other program's word for who is asking.
   changed. Google Chrome can start a thread with sign-ins the person saved for
   the Agent through a launcher action of their own. They are copied one way,
   when a thread first opens it. Its windows have an app ID of their own, so
-  the shell never takes one for the person's Google Chrome. Threads run as the
+  the shell never takes one for the person's Google Chrome. This holds for the
+  browsers with a start program in Base: Chromium, Google Chrome, Brave and
+  Microsoft Edge. Any other, such as Zen, opens the person's own profile when a
+  thread starts it or opens a link while it is the default browser. The Agent is
+  told to start one only when the person asks for it. Threads run as the
   person's account, so this keeps sign-ins apart and is not a boundary against
   a thread's processes.
 - **A window a thread opens is the thread's.** The thread lists, captures, and

@@ -36,8 +36,11 @@ In order: Brave, Edge, Zen, Obsidian, VS Code, Claude Desktop and ChatGPT.
   edited to say an older one. `check` then found the release, and `update`
   installed it. Brave, Edge, VS Code and Claude Desktop were running meanwhile.
 - **Remove.** The app's folder, its link in `~/.local/bin`, its launcher entry
-  and its icons were gone each time. What the app keeps of its own stayed and
-  was named, with its size.
+  and its icons were gone each time. What each recipe lists of the app's own
+  stayed and was named, with its size. `~/.codex`, which ChatGPT made, and
+  `~/.copilot`, which VS Code made, stayed too, and neither was named. Their
+  recipes and Claude Desktop's now say that such a folder stays, since a coding
+  agent for the terminal uses it too.
 
 ## What does not work
 

@@ -720,8 +720,12 @@ the install is refused, and names the new host, until the recipe does too.
 
 ### Browsers, editors and assistants
 
-- **Brave and Edge** are laid out as Chrome is. Neither has Chrome's `[start]`,
-  so a thread that starts one opens the person's own profile.
+- **Brave and Edge** are laid out as Chrome is. Their `[start]` names
+  `chromium-based`, which gives a thread a profile of its own. It fits any
+  browser built on Chromium that takes `--user-data-dir`. A thread cannot name
+  the person's profile of a browser that Base's
+  [`thread-profile.sh`](../../../base/desktop/thread-profile.sh) lists, so add
+  a new one there.
 - **Visual Studio Code**'s entry gives its windows' application ID as
   `com.microsoft.VSCode`, and they have `code`, so the recipe's `app_id` says
   so. Its second entry, for `vscode:` links, is not taken, since a recipe takes
@@ -729,7 +733,11 @@ the install is refused, and names the new host, until the recipe does too.
 - **Claude Desktop and ChatGPT** share a folder with a coding agent for the
   terminal, `~/.claude` and `~/.codex`. So does VS Code, with `~/.copilot`.
   Their recipes do not name that folder in `keeps`, since deleting it would take
-  the other app's settings and sign-in too.
+  the other app's settings and sign-in too, and `holds` says that it stays.
+  ChatGPT keeps its own sign-in there. The recipes of Codex and Claude Code do
+  name what is in it, and `holds` says that the desktop app uses it too.
+- **Zen** has no `[start]`, which an AppImage's recipe cannot have, so a thread
+  that starts it opens the person's own profile.
 - **Zen and Obsidian** give a version in the AppImage's launcher entry. Obsidian
   also brings its own interface up to date as it runs, in `~/.config/obsidian`.
   Its entry, as its maker wrote it, starts it with `--no-sandbox`.

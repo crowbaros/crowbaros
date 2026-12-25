@@ -1,0 +1,26 @@
+#!/bin/sh
+app=${1:?usage: chromium-based-start PROGRAM [ARGUMENT]...}
+shift
+browser=${app##*/}
+. /usr/local/lib/crowbaros/thread-profile.sh
+if [ -n "$thread" ]; then
+  case "$#:${1:-}" in
+    1:--version|1:--product-version) exec "$app" "$1" ;;
+  esac
+  profile=$custom_profile
+  if [ -z "$profile" ]; then
+    profile="$thread_dir/$browser"
+    (umask 077 && mkdir -p "$profile") || exit 1
+    if [ ! -e "$profile/Local State" ] && [ ! -e "$profile/Default" ]; then
+      (
+        umask 077
+        mkdir "$profile/Default" || exit 0
+        set -C
+        printf '%s\n' '{"browser":{"custom_chrome_frame":false}}' > "$profile/Default/Preferences"
+      )
+    fi
+  fi
+  set -- --user-data-dir="$profile" --ozone-platform=wayland --force-renderer-accessibility --no-first-run \
+    --no-default-browser-check "$@"
+fi
+exec "$app" "$@"
