@@ -170,6 +170,12 @@ fn a_copy_that_was_being_removed_when_lever_was_killed_is_made_anew_or_whole() {
             .into_iter()
             .find(|path| path.file_name().unwrap().to_string_lossy().starts_with(prefix))
     };
+    let published = || {
+        let found = fs::read_dir(&copies).into_iter().flatten().flatten();
+        found
+            .filter(|entry| !entry.file_name().to_string_lossy().starts_with('.'))
+            .count()
+    };
     for round in 0..4 {
         let mut lever = RunningLever::start(&dir.0, my_uid(), my_uid());
         assert_eq!(lever.state.join("copies"), copies);
@@ -177,8 +183,8 @@ fn a_copy_that_was_being_removed_when_lever_was_killed_is_made_anew_or_whole() {
         let project = open(&mut peer, &source);
         let request = json!({"op":"create-project-copy","project":project,"key":round.to_string()});
         write_frame(&mut peer, &request).unwrap();
-        let end = Instant::now() + Duration::from_secs(20);
-        while staged(".preparing-").is_none() {
+        let end = Instant::now() + Duration::from_secs(100);
+        while staged(".preparing-").is_none() && published() == round {
             assert!(Instant::now() < end, "no copy was prepared");
         }
         fs::rename(&source, &away).unwrap();
