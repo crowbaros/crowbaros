@@ -409,6 +409,70 @@ class Collecting(unittest.TestCase):
         self.assertEqual((apps['writer.desktop'], apps['other.desktop'].name), (last.apps[1], 'New'))
         self.assertEqual((work.waiting, work.unread, second.read), ({'common'}, {}, {}))
 
+    def test_a_linked_entry_waits_for_a_file_the_file_index_does_not_list_yet(self):
+        linked = {f'{APPS}/writer.desktop': '/usr/lib/writer.desktop'}
+        for before in ({}, {'/usr/share/pixmaps/other.svg': picture()}):
+            with self.subTest(before):
+                self.void.add('writer', {f'{APPS}/writer.desktop': entry('Old')}, run_depends=['common>=1_1'])
+                self.void.add('common', before)
+                last = self.apps()[2]
+                self.void.update('writer', linked, late=False, run_depends=['common>=2_1'])
+                self.void.update('common', {'/usr/lib/writer.desktop': entry('New')})
+                apps, work, second = self.apps(last)
+                self.assertEqual((apps['writer.desktop'].name, work.waiting, work.gone()), ('Old', {'common'}, {}))
+                self.assertEqual(second.read, {})
+                self.void.late = {}
+                apps, work, third = self.apps(second)
+                self.assertEqual((apps['writer.desktop'].name, work.waiting), ('New', set()))
+                self.assertIn('common-2_1', third.read['writer-2_1'])
+
+    def test_a_linked_entry_that_leads_nowhere_is_tried_again_until_it_leads_somewhere(self):
+        files = {'/usr/lib/writer.desktop': entry('Writer')}
+        self.void.add('writer', {f'{APPS}/writer.desktop': '/usr/lib/writer.desktop'}, run_depends=['common>=1_1'])
+        self.void.add('common', files)
+        first = self.apps()[2]
+        self.void.update('common', {}, late=False)
+        for last in (first, self.apps(first)[2]):
+            apps, work, edition = self.apps(last)
+            self.assertEqual((apps, work.waiting, edition.read), ({}, set(), {}))
+            self.assertIn('- `writer` `writer.desktop`: `it leads to', void_apps.summary(edition, work, '', 0))
+        self.void.update('common', files, late=False, version='3_1')
+        self.assertEqual(self.apps(edition)[0]['writer.desktop'].name, 'Writer')
+        del self.void.packages['common']
+        apps, _, edition = self.apps(first)
+        self.assertEqual(apps, {})
+        self.void.add('common', files)
+        self.assertEqual(self.apps(edition)[0]['writer.desktop'].name, 'Writer')
+
+    def test_what_came_from_a_package_the_file_index_lost_stays_for_one_run(self):
+        self.void.add('writer', {f'{APPS}/writer.desktop': '/usr/lib/writer.desktop'}, sourcepkg='office')
+        self.void.add('tool', {f'{APPS}/tool.desktop': entry('Tool', 'tool')}, sourcepkg='office')
+        self.void.add('plain', {f'{APPS}/plain.desktop': entry('Plain', 'plain')})
+        files = {'/usr/lib/writer.desktop': entry('Writer', 'tool'), '/usr/share/pixmaps/tool.svg': picture()}
+        self.void.add('common', files, sourcepkg='office')
+        last = self.apps()[2]
+        for name in ('common', 'papirus-icon-theme'):
+            self.void.update(name, self.void.packages[name]['files'], late=False)
+        self.void.unlisted = {'common', 'papirus-icon-theme'}
+        _, work, second = self.apps(last)
+        self.assertEqual((second.apps, second.read, work.waiting), (last.apps, {}, self.void.unlisted))
+        self.assertEqual(self.apps(second)[1].waiting, set())
+        self.void.unlisted = set()
+        apps = self.apps(second)[0]
+        self.assertEqual([apps[f'{name}.desktop'].icon.version for name in ('writer', 'tool', 'plain')], ['2_1'] * 3)
+
+    def test_an_icon_that_moves_to_a_package_the_file_index_is_behind_on_is_found_later(self):
+        self.void.add('tool', {f'{APPS}/tool.desktop': entry('Tool', 'tool'), '/usr/share/pixmaps/tool.svg': picture()},
+                      sourcepkg='suite')
+        self.void.add('art', {}, sourcepkg='suite')
+        last = self.apps()[2]
+        self.void.update('tool', {f'{APPS}/tool.desktop': entry('Tool', 'tool')}, late=False)
+        self.void.update('art', {'/usr/share/pixmaps/tool.svg': picture('blue')})
+        _, work, second = self.apps(last)
+        self.assertEqual((work.waiting, second.read), ({'art'}, {}))
+        self.void.late = {}
+        self.assertEqual(colour(self.apps(second)[0]['tool.desktop'].icon), BLUE)
+
     def test_the_themes_icons_and_the_common_licences_stay_when_the_file_index_is_behind_on_them(self):
         self.void.add('plain', {f'{APPS}/plain.desktop': entry('Plain', 'plain')})
         last = self.apps()[2]
@@ -480,6 +544,23 @@ class Collecting(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             void_apps.save(edition, '2026-12-25', Path(folder, 'archive'))
             self.assertEqual(void_apps.load(Path(folder, 'archive')), edition)
+
+    def test_a_version_the_archive_could_not_hold_costs_only_its_own_package(self):
+        def add(version, name='After'):
+            self.void.add('app', {f'{APPS}/app.desktop': entry(name), '/usr/share/pixmaps/app.svg': picture()}, version)
+        self.void.add('other', {f'{APPS}/other.desktop': entry('Other'), '/usr/share/pixmaps/app.svg': picture()})
+        add('1_1', 'Before')
+        last = self.apps()[2]
+        for version, name in (('2.6~beta_2', 'After'), ('2+13~14+v1.0.0_3', 'After'), ('2 6_1', 'Before'),
+                              ('2^6_1', 'Before'), ('2$(id)_1', 'Before')):
+            with self.subTest(version), tempfile.TemporaryDirectory() as folder:
+                add(version)
+                apps, work, edition = self.apps(last)
+                self.assertEqual((apps['app.desktop'].name, 'other.desktop' in apps), (name, True))
+                self.assertEqual(work.unread, {} if name == 'After' else {'app': 'its name or version has an odd form'})
+                void_apps.save(edition, '2026-12-25', Path(folder, 'archive'))
+                self.assertEqual(void_apps.load(Path(folder, 'archive')), edition)
+        self.assertEqual(void_apps.code('app-2.6~beta_2'), '`app-2.6~beta_2`')
 
     def test_an_app_that_is_gone_is_named_with_the_reason(self):
         for name in ('removed', 'unlisted', 'hidden', 'renamed', 'large', 'same', 'cut'):

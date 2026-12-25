@@ -18,7 +18,9 @@ work. Base does not ship the archive yet.
    changes, and one with Papirus's icon or none when Papirus changes. An icon
    that another package starts to ship is found only when the app is next read.
 3. It reads each of the others as far as its last wanted file, twelve at a
-   time. An entry that is a link into a package beside it is followed there.
+   time. An entry that is a link into a package beside it is followed there. A
+   package with one that leads nowhere is read again in every run, and the
+   summary names it each time.
 4. It keeps the entries the launcher would show, those in folders below
    `applications` too. `entry` is the name a launcher has for such a file:
    its path there, with each `/` turned into `-`.
@@ -57,12 +59,14 @@ could not be read, while the rest of its app is new.
 
 Void makes its file index after its packages, so for a package that has just
 been updated the index may still list the version before. Such a package waits
-in the same way. While it is Papirus, every app that may need its icon waits.
-A waiting package does not count as one that could not be read, since a day
-of large updates would otherwise stop the run. An app that is new to Void has
-nothing to keep and comes in the first run after the index lists it. The job
-starts late in the morning, UTC, because the index was made at 06:03 on the day
-this was measured.
+in the same way. So does an app that may need an entry or an icon from it. For
+Papirus that is every app without an icon of its own. When the index lists
+nothing at all for a package that gave an app its entry or icon, the app waits
+for one run. A waiting package does not count as one that could not be read,
+since a day of large updates would otherwise stop the run. An app that is new to
+Void has nothing to keep and comes in the first run after the index lists it.
+The job starts late in the morning, UTC, because the index was made at 06:03 on
+the day this was measured.
 
 | Run on 2026-12-25, on a desktop machine | Everything | Nothing changed |
 | --- | --- | --- |
@@ -70,7 +74,7 @@ this was measured.
 | With an icon | 1,436, of which 104 from Papirus | The same |
 | Archive | 9.1 MB | None, as nothing is new |
 | Read | 9.3 GB | Under 0.01 GB |
-| Time | 100 to 260 s | 10 to 28 s |
+| Time | 90 to 260 s | 9 to 28 s |
 
 ## The archive
 
@@ -133,9 +137,10 @@ read. It keeps what it had, and the run goes on.
   pictures of one package may take two minutes. What is kept is a square PNG
   with its picture data alone.
 - **Text.** Names and lines lose control and formatting characters and are cut
-  at 60 and 120 characters. The archive holds only names of a fixed form, and
-  a file whose path is long or has a control character is passed over. GitHub
-  takes no commands from what the build prints.
+  at 60 and 120 characters. The archive holds only names of a fixed form. A
+  package whose name or version has another form counts as one that could not be
+  read. A file whose path is long or has a control character is passed over.
+  GitHub takes no commands from what the build prints.
 
 ## Running it
 

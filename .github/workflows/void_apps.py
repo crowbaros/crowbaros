@@ -95,6 +95,7 @@ IN_COLOUR = re.compile(r'/usr/share/icons/Papirus/(?:48x48|64x64)/.+')
 FOR_ONE_BACKGROUND = re.compile('/icons/[^/]*-(?:dark|light)/', re.I)
 LICENCE = re.compile(r'/usr/share/licenses/(.+)')
 SAFE = r'[A-Za-z0-9][A-Za-z0-9+._@-]*'
+VERSIONED = r'[A-Za-z0-9][A-Za-z0-9+._@~-]*'
 ARCHIVED = re.compile(rf'README|apps\.json|build\.json|SOURCES\.tsv|icons/{SAFE}\.png|licenses/{SAFE}/{SAFE}')
 NAMED = re.compile(r'[A-Za-z0-9][A-Za-z0-9+._@-]{0,149}')
 W3C_DTD = re.compile(r'https?://www\.w3\.org/[\w/.-]+\.dtd')
@@ -194,6 +195,7 @@ class Package:
     source: str
     needs: tuple
     listed: bool = False
+    behind: bool = False
     drawing: float = 0
     files: dict = field(default_factory=dict)
     older: dict = field(default_factory=dict)
@@ -434,6 +436,8 @@ def read_void(folder):
         package.listed = package.pkgver in names
     behind = {name: packages[name] for name in (pkgver.rpartition('-')[0] for pkgver in names)
               if name in packages and not packages[name].listed}
+    for package in behind.values():
+        package.behind = True
     listed = subprocess.Popen(
         [*git, '-C', index, 'grep', '-a', '-i', '-E',
          rf'\.(desktop|{"|".join(KINDS)})( -> .*)?$|^/usr/share/licenses/', 'HEAD'], stdout=subprocess.PIPE, env=env)
@@ -692,6 +696,8 @@ def is_common(licence, common):
 def open_package(package, wanted, texts=()):
     """The wanted files of a package, those of its licences in `texts` by the
     name each has in the archive, and how many bytes were read."""
+    if not re.fullmatch(SAFE, package.name) or not re.fullmatch(VERSIONED, package.pkgver):
+        raise Unread('its name or version has an odd form')
     wanted = wanted | set(texts)
     if len(wanted) > MOST_WANTED:
         raise Unread('it has more icons and licences than any package should')
@@ -771,14 +777,18 @@ def in_turn(pool, act, items):
 class Build:
     """One run. `read` has each package that was read whole, with the others its
     apps came from: what the last edition has for it stays while none of them changes.
-    A package in `unread` failed, one in `waiting` is ahead of the file index, and
-    an app that needed either keeps what it had and is not in `read`."""
+    A package in `unread` failed. One in `late` is ahead of the file index, or has
+    nothing there though the last edition used it. `waiting` has those of them that
+    matter here. An app that needed one of either keeps what it had, and is not in `read`."""
 
     def __init__(self, packages, last, rules, say=print):
         self.packages, self.last, self.rules, self.say = packages, last, rules, say
         self.current = {package.pkgver for package in packages.values()}
         self.apps, self.licences, self.read, self.bytes = {}, {}, {}, 0
         self.unread, self.waiting, self.without = {}, set(), {}
+        used = {pkgver.rpartition('-')[0] for others in last.read.values() for pkgver in others}
+        self.late = {package.name for package in packages.values()
+                     if package.behind or not package.listed and package.name in used}
         self.before = {}
         for app in last.apps:
             self.before.setdefault(app.package, {})[app.entry] = app
@@ -890,9 +900,9 @@ class Build:
                 if not key[1] or key in self.without or resolved(package.files, path):
                     continue
                 file = posixpath.normpath(posixpath.join(posixpath.dirname(path), target))
-                beside = [self.packages[name] for name in self.related(package)]
-                late = {other.name for other in beside if other.older.get(file) == ''}
-                owner = next((other.name for other in beside if other.files.get(file) == ''), '')
+                beside = self.related(package)
+                late = self.late.intersection(beside)
+                owner = next((name for name in beside if self.packages[name].files.get(file) == ''), '')
                 if owner:
                     wanted.setdefault(owner, set()).add(file)
                     links.append((package, path, owner, file))
@@ -900,6 +910,7 @@ class Build:
                     self.again(package.name, late)
                     self.keep_entry(package, path)
                 else:
+                    self.again(package.name)
                     self.without[key] = 'it leads to a file no package beside it has'
         opened = self.open_all(pool, wanted, lambda package: ())
         for package, path, owner, file in links:
@@ -930,14 +941,14 @@ class Build:
             other = self.packages[name]
             if allowed(other):
                 offers += [(name, path) for path in places(other.files, need.value)[:3]]
-                late |= {name} if places(other.older, need.value) else set()
+                late |= self.late & {name}
         return offers[:6], late
 
     def in_theme(self):
         """Where an icon may be in the theme. While the file index is behind on it, any may be."""
         theme = self.packages[THEME]
         files = [path for path in theme.files if IN_COLOUR.fullmatch(path)]
-        late = {THEME} if theme.older else set()
+        late = self.late & {THEME}
         return lambda need: ([(THEME, path) for path in places(files, need.value)[:3]], late)
 
     def look(self, pool, needs, where):
@@ -975,7 +986,7 @@ class Build:
     def read_licences(self, pool):
         """The common licences, and a text for each icon whose own package has none."""
         common = self.packages[COMMON_LICENCES]
-        if common.older:
+        if common.name in self.late:
             self.waiting.add(common.name)
         else:
             opened = self.open_all(pool, {common.name: set()})
@@ -1094,7 +1105,8 @@ def read_row(row, files, sources):
     texts = [row[key] for key in ('package', 'pkgver', 'entry', 'name', 'line', *(['icon'] if row['icon'] else []))]
     if not all(isinstance(text, str) for text in [*texts, *row['categories']]) or not row['name'] \
             or cleaned(row['name'], MOST_NAME) != row['name'] or cleaned(row['line'], MOST_LINE) != row['line'] \
-            or not all(re.fullmatch(SAFE, row[key]) for key in ('package', 'pkgver', 'entry')):
+            or not all(re.fullmatch(SAFE, row[key]) for key in ('package', 'entry')) \
+            or not re.fullmatch(VERSIONED, row['pkgver']):
         raise Refused(f'An app is not as it should be: {ascii(row)[:300]}')
     icon = None
     if row['icon']:
@@ -1118,7 +1130,7 @@ def check(edition, last, unread):
 
 
 def code(text):
-    return '`' + re.sub(r'[^\w :/.,+()@-]', '?', text, flags=re.ASCII) + '`'
+    return '`' + re.sub(r'[^\w :/.,+()@~-]', '?', text, flags=re.ASCII) + '`'
 
 
 def summary(edition, build, archive, seconds, before=''):
