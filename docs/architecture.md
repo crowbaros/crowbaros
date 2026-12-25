@@ -1182,10 +1182,11 @@ before it unlocks. That is no act as root, so it is [no
 ask](../compositor/README.md#identity-checks), and it is no way round one.
 
 - **Fulcrum draws the card and takes the password**, and gives it to the unlock
-  helper alone. The person's CrowbarOS password belongs only on the compositor's own
-  cards, an ask as root or an identity check. No app, no part of the shell and not
-  the identity service ever has it. Nothing but the password answers: neither YOLO mode, nor a root allowance, nor
-  the confirm chord. It never shows while the desktop is locked, and takes no password
+  helper alone. The person's CrowbarOS password belongs only on the
+  compositor's own cards, an ask as root or an identity check. No app, no part
+  of the shell and not the identity service ever has it. Nothing but the
+  password answers: neither YOLO mode, nor a root allowance, nor the confirm
+  chord. It never shows while the desktop is locked, and takes no password
   while no display shows it.
 - **The identity service holds polkit's name and grants nothing.** It answers for the
   actions in `crowbar_ipc::identity_check` alone and refuses every other. It

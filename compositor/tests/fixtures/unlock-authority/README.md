@@ -22,14 +22,14 @@ Each file is one JSON document, named `<op>.<direction>.json`.
 A request but `check` names its op and nothing else. `lock` is answered once
 every display shows the desktop locked. The authority is sent no events.
 
-`check` shows the card: `app` is the app's name in 20 bytes at most,
-`sentence` what a yes allows, and `says`, which may be left out, the words
-that came with the request. Its reply waits for the person and holds the password they typed. Then the authority
-sends `check_passed`, which takes the card down, or `check_again`, which says
-that the password was wrong and waits for another. The authority is told at
-once when the person cancels or the desktop locks, in between too, so the next
-reply it reads is `cancelled`, to either request. Closing the connection ends
-the check.
+`check` shows the card: `app` is the app's name in 20 bytes at most, `sentence`
+what a yes allows, and `says`, which may be left out, the words that came with
+the request. Its reply waits for the person and holds the password they typed.
+Then the authority sends `check_passed`, which takes the card down, or
+`check_again`, which says that the password was wrong and waits for another.
+The authority is told at once when the person cancels or the desktop locks, in
+between too, so the next reply it reads is `cancelled`, to either request.
+Closing the connection ends the check.
 
 [`error.reply.json`](error.reply.json) is what Fulcrum answers to a request
 it refuses: here, a `snapshot`, which is the shell's to ask and not the
