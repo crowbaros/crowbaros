@@ -1,7 +1,5 @@
 use super::super::SystemTools;
-use super::super::acts::{
-    PowerAct, ResolvedAct, SERVICE_ACT_DEADLINE, ServiceAct, SnapshotAct, SoftwareAct, against_the_system,
-};
+use super::super::acts::{PowerAct, ResolvedAct, Resolver, SERVICE_ACT_DEADLINE, ServiceAct, SnapshotAct, SoftwareAct};
 use super::super::clean_up::Tools;
 use super::super::exec::{StderrScanner, Utf8ChunkDecoder, failure_detail, run_root_act, run_root_act_within};
 use super::super::installed::Installed;
@@ -488,8 +486,9 @@ impl Tools for Listed {
 fn install_on(installed: Installed, packages: &[&str]) -> ResolvedAct {
     let mut backend = FakeBackend::new("0::/user.slice/user-1003.slice\n");
     backend.installed = installed;
-    let packages = packages.iter().map(ToString::to_string).collect();
-    against_the_system(ResolvedAct::Software(SoftwareAct::install(packages, false)), &backend).unwrap()
+    let packages: Vec<String> = packages.iter().map(ToString::to_string).collect();
+    let install = RootAct::software_install(&packages, None);
+    Resolver::for_one_request(&backend).resolve(&install).unwrap()
 }
 
 #[test]

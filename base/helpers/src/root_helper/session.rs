@@ -1,4 +1,4 @@
-use super::acts::{ResolvedAct, against_the_system, refused_before_ask, sanitize_token};
+use super::acts::{Resolver, refused_before_ask, sanitize_token};
 use super::exec::run_approved_plan;
 use super::fulcrum::{AskOutcome, ask_fulcrum_waiting_for_thread, is_protocol_refusal};
 use super::plan::ResolvedPlan;
@@ -136,8 +136,8 @@ fn resolve_one(
             _ => {}
         }
     }
-    ResolvedAct::resolve(act, &|| backend.needs_xbps_index())
-        .and_then(|resolved| against_the_system(resolved, backend))
+    Resolver::for_one_request(backend)
+        .resolve(act)
         .map(ResolvedPlan::Single)
 }
 
@@ -207,10 +207,9 @@ fn handle_request(
                 );
             }
             let mut resolved = Vec::with_capacity(acts.len());
-            let cached_needs_index = std::cell::OnceCell::new();
-            let needs_index = || *cached_needs_index.get_or_init(|| backend.needs_xbps_index());
+            let resolver = Resolver::for_one_request(backend);
             for act in &acts {
-                match ResolvedAct::resolve(act, &needs_index).and_then(|r| against_the_system(r, backend)) {
+                match resolver.resolve(act) {
                     Ok(r) => resolved.push(r),
                     Err((code, message)) => {
                         let outcome = refused_before_ask(act, code, "refused:batch_unsupported_act");

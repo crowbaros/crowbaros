@@ -3,7 +3,7 @@ use super::super::exec::hold_acts;
 use super::super::fulcrum::AskOutcome;
 use super::super::session::serve_connection;
 use super::clean_up::{StandIn, named};
-use super::{FakeBackend, NOW, PERSON_UID, exchange_pair, patience, person_cred};
+use super::{FakeBackend, NOW, PERSON_UID, exchange_pair, exchange_stream, patience, person_cred};
 use crowbar_ipc::frames::{FrameError, FramedStream};
 use crowbar_ipc::root_helper::{
     ActRow, ActWords, AppPackages, AskAct, BatchWords, CleanUpRequest, CleanedUp, MAX_KEPT_PACKAGES, MAX_REPLY_FRAME,
@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::sync::Mutex;
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::Sender;
 
 const LABEL: &str = "update-20261225-150500";
@@ -342,6 +343,24 @@ fn an_update_of_no_system_package_is_asked_for_as_what_it_installs() {
         assert_eq!(asked.acts.len(), acts);
         assert_eq!(asked.acts.last().unwrap().title, "Install software");
     }
+}
+
+#[test]
+fn what_is_installed_is_read_once_for_a_request_whatever_it_installs() {
+    let backend = person();
+    frames_of(&backend, &everything(&["one", "two", "three"]), None).unwrap();
+    assert_eq!(backend.installed_reads.load(Ordering::Relaxed), 1);
+
+    let backend = person();
+    let install = |package: &str| RootAct::software_install(&[package.to_string()], None);
+    let batch = RootRequest::Batch {
+        acts: ["one", "two", "three"].map(install).to_vec(),
+        thread_id: None,
+    };
+    let (_, reply) = exchange_stream(person_cred(), PERSON_UID, &backend, batch).unwrap();
+    assert!(matches!(reply, RootReply::Ok { .. }), "{reply:?}");
+    assert_eq!(backend.executed().len(), 3);
+    assert_eq!(backend.installed_reads.load(Ordering::Relaxed), 1);
 }
 
 #[test]

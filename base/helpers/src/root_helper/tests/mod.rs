@@ -60,6 +60,7 @@ pub(super) struct FakeBackend {
     pub(super) needs_index: bool,
     pub(super) xbps_on_hold: bool,
     pub(super) installed: Installed,
+    pub(super) installed_reads: AtomicUsize,
     pub(super) executed: Mutex<Vec<ResolvedAct>>,
     pub(super) fail_on_act: Option<usize>,
     /// How long each act takes to run.
@@ -112,6 +113,7 @@ impl FakeBackend {
             needs_index: false,
             xbps_on_hold: false,
             installed: Installed::default(),
+            installed_reads: AtomicUsize::new(0),
             executed: Mutex::new(Vec::new()),
             fail_on_act: None,
             act_takes: Duration::ZERO,
@@ -198,6 +200,7 @@ impl Backend for FakeBackend {
     }
 
     fn installed(&self) -> Installed {
+        self.installed_reads.fetch_add(1, Ordering::Relaxed);
         self.installed.clone()
     }
 

@@ -5,7 +5,7 @@
 //! one the root helper makes, and it alone picks the snapshots, kernels and
 //! packages that go.
 
-use super::acts::{ResolvedAct, against_the_system};
+use super::acts::{ResolvedAct, Resolver};
 use super::clean_up::Leftovers;
 use super::{Backend, Failure, result_value};
 use crate::snapshots;
@@ -80,21 +80,20 @@ impl UpdatePlan {
         let request: UpdateRequest = serde_json::from_value(args.clone())
             .map_err(|e| invalid(format!("Invalid arguments for 'software update-everything': {e}")))?;
         request.check().map_err(invalid)?;
-        let needs_index = std::cell::OnceCell::new();
-        let resolve = |act: &RootAct| {
-            ResolvedAct::resolve(act, &|| *needs_index.get_or_init(|| backend.needs_xbps_index()))
-                .and_then(|act| against_the_system(act, backend))
-        };
+        let resolver = Resolver::for_one_request(backend);
         Ok(Self {
             snapshot: request.snapshot.then(|| UpdateSnapshot::resolve(backend)).transpose()?,
             system: request
                 .system
-                .then(|| resolve(&RootAct::software_update()))
+                .then(|| resolver.resolve(&RootAct::software_update()))
                 .transpose()?,
             apps: request
                 .apps
                 .into_iter()
-                .map(|app| Ok((app.name, resolve(&RootAct::software_install(&app.packages, None))?)))
+                .map(|app| {
+                    let install = RootAct::software_install(&app.packages, None);
+                    Ok((app.name, resolver.resolve(&install)?))
+                })
                 .collect::<Result<_, Failure>>()?,
             clean_up: request.clean_up.map(|clean_up| {
                 let keep = clean_up.keep.into_iter().collect();

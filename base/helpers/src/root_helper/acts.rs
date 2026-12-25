@@ -11,6 +11,7 @@ use crowbar_ipc::root_helper::{
 pub(super) use crowbar_ipc::root_helper::{PowerAct, ServiceAct};
 use crowbar_ipc::time_zone::{ZONEINFO_DIR, is_valid_zone_name};
 use serde_json::Value;
+use std::cell::OnceCell;
 use std::path::Path;
 use std::time::Duration;
 
@@ -594,14 +595,37 @@ fn parse_core_name(args: &Value) -> Result<(String, String), (RootErrorCode, Str
     Ok((name.to_string(), program.to_string()))
 }
 
+pub(super) struct Resolver<'a> {
+    backend: &'a dyn Backend,
+    needs_index: OnceCell<bool>,
+    installed: OnceCell<Installed>,
+}
+
+impl<'a> Resolver<'a> {
+    pub(super) fn for_one_request(backend: &'a dyn Backend) -> Self {
+        Self {
+            backend,
+            needs_index: OnceCell::new(),
+            installed: OnceCell::new(),
+        }
+    }
+
+    pub(super) fn resolve(&self, act: &RootAct) -> Result<ResolvedAct, (RootErrorCode, String)> {
+        let needs_index = || *self.needs_index.get_or_init(|| self.backend.needs_xbps_index());
+        let act = ResolvedAct::resolve(act, &needs_index)?;
+        against_the_system(act, self.backend, &self.installed)
+    }
+}
+
 /// What the system says of an act before its ask: a service act on a
 /// service Base does not have, or a core Base does not have, is refused,
 /// a core is given its size and where the person's copy goes, which the
 /// ask shows, an install learns which packages are there already, and an
 /// update learns whether XBPS is on hold.
-pub(super) fn against_the_system(
+fn against_the_system(
     act: ResolvedAct,
     backend: &dyn Backend,
+    installed: &OnceCell<Installed>,
 ) -> Result<ResolvedAct, (RootErrorCode, String)> {
     match act {
         ResolvedAct::Service { name, .. } if !backend.service_exists(&name) => Err((
@@ -627,7 +651,7 @@ pub(super) fn against_the_system(
             format!("No time zone named '{zone}' is in {ZONEINFO_DIR}."),
         )),
         ResolvedAct::Software(SoftwareAct::Install { packages, sync, .. }) => Ok(ResolvedAct::Software(
-            SoftwareAct::install_where(packages, sync, &backend.installed()),
+            SoftwareAct::install_where(packages, sync, installed.get_or_init(|| backend.installed())),
         )),
         ResolvedAct::Software(SoftwareAct::Update { .. }) => Ok(ResolvedAct::Software(SoftwareAct::Update {
             xbps_on_hold: backend.xbps_on_hold(),
