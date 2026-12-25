@@ -584,11 +584,15 @@ fn a_row_an_offer_moved_down_keeps_the_selection_through_later_changes(cx: &mut 
 #[gpui::test]
 fn only_an_untouched_first_row_passes_enter_on_when_its_window_closes_and_never_to_an_offer(cx: &mut TestAppContext) {
     let there = vec![app_entry("notes.desktop", "Old work notes")];
-    for (keys, apps, comes_later) in [
-        ("", Vec::new(), false),
-        ("down up", Vec::new(), false),
-        ("", there.clone(), true),
-        ("down up", there, false),
+    let by_name = offer("Work notes", "Notes", "");
+    let by_a_search_word = offer("Notion", "Notes", "work notes wiki");
+    for (keys, apps, offered, comes_later) in [
+        ("", Vec::new(), &by_name, false),
+        ("down up", Vec::new(), &by_name, false),
+        ("", Vec::new(), &by_a_search_word, false),
+        ("down up", Vec::new(), &by_a_search_word, false),
+        ("", there.clone(), &by_name, true),
+        ("down up", there, &by_name, false),
     ] {
         let (model, handle, mut win) = opened(cx);
         windows::install(&model, &mut win.cx);
@@ -597,7 +601,7 @@ fn only_an_untouched_first_row_passes_enter_on_when_its_window_closes_and_never_
             learn(&model, known.clone(), &mut win);
             assert_eq!(search(&mut win, "work notes")[0], "Work notes");
         }
-        known.software.offers.push(offer("Work notes", "Notes", ""));
+        known.software.offers.push(offered.clone());
         learn(&model, known, &mut win);
         if !comes_later {
             assert_eq!(search(&mut win, "work notes")[0], "Work notes");

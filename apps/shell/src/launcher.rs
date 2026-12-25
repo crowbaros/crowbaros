@@ -497,7 +497,10 @@ impl Launcher {
             }
         }
         self.rank(cx);
-        let follows = follows || self.selected_item().is_some_and(|item| item.offered().is_some());
+        let is_ask = |item: &&LauncherItem| matches!(item.kind, ItemKind::Ask { .. });
+        let mut shown = self.matches.iter().map(|hit| &self.items[hit.index]);
+        let first = shown.find(|item| offered_ask || !is_ask(item));
+        let follows = follows || first.is_some_and(|item| item.offered().is_some());
         if follows
             && asked
             && self.ask_fallback().is_none()
