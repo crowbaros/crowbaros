@@ -1,5 +1,4 @@
-use super::delegates::AT_WORK;
-use super::{ATTACHED_BRANCH, DELEGATE_THREADS, Store, UNSETTLED_ASSIGNMENT_WORK};
+use super::{AT_WORK, ATTACHED_BRANCH, DELEGATE_THREADS, Store, UNSETTLED_ASSIGNMENT_WORK};
 use crate::project::ProjectError;
 use crowbar_protocol::lever::{DelegationSettings, MAX_ACTIVE_DELEGATES, TaskChild, TaskDelegates};
 use rusqlite::{OptionalExtension, params};
@@ -43,6 +42,13 @@ pub(crate) struct Lineage {
 pub(crate) struct BranchLimits {
     pub levels: u8,
     pub active: usize,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Admission {
+    pub by_person: bool,
+    pub limits: BranchLimits,
+    pub now: i64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

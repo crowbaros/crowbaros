@@ -250,13 +250,6 @@ pub(crate) struct FinishedTask {
     pub held: Vec<String>,
 }
 
-#[derive(Clone, Copy)]
-pub(crate) struct Admission {
-    pub by_person: bool,
-    pub limits: super::BranchLimits,
-    pub now: i64,
-}
-
 pub(crate) enum TaskEnding {
     Finished(Box<FinishedTask>),
     Awaits,

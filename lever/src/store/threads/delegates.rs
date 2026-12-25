@@ -1,8 +1,8 @@
 use super::returns::{Arrival, CHOICE_CAN_STAND, HOLD_RETURNS, STILL_REPORTS, TO_REPORT};
 use super::{
-    Admission, CheckedFolder, DELEGATE_THREADS, DelegateGroup, DelegatePlan, GroupStop, NewThread, Store, TASK_COLUMNS,
-    TaskConditions, TaskEvidence, TaskProgress, TaskResult, TaskResultPage, TaskReturn, TurnOrigin, first_line_preview,
-    limited_to, task_summary,
+    AT_WORK, Admission, CheckedFolder, DELEGATE_THREADS, DelegateGroup, DelegatePlan, GroupStop, NewThread, Store,
+    TASK_COLUMNS, TaskConditions, TaskEvidence, TaskProgress, TaskResult, TaskResultPage, TaskReturn, TurnOrigin,
+    first_line_preview, limited_to, task_summary,
 };
 use crate::harness::{LIMITED_ACCESS, LimitedSession};
 use crate::observation::Observation;
@@ -18,12 +18,6 @@ use std::collections::HashSet;
 const HAS_WORKING_ASSIGNMENT: &str = "EXISTS (
     SELECT 1 FROM tasks live WHERE live.group_id=g.id AND live.ended_at IS NULL
       AND live.stop_scope IS NULL AND live.child_thread NOT IN (SELECT child_thread FROM promotions))";
-
-pub(super) const AT_WORK: &str = "NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=t.child_thread)
-    AND (t.ended_at IS NULL
-      OR EXISTS (SELECT 1 FROM turns c WHERE c.thread_id=t.child_thread AND c.state='working')
-      OR EXISTS (SELECT 1 FROM queued q WHERE q.thread_id=t.child_thread
-          AND q.state IN ('queued','steering','confirming')))";
 
 const REPORTED: &str = "EXISTS (SELECT 1 FROM tasks told WHERE told.group_id=g.id AND told.return_turn=?3)";
 

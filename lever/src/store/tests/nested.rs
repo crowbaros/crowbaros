@@ -454,7 +454,7 @@ fn a_question_or_a_hold_at_any_level_shows_on_every_task_above_it() {
         "the group of the last level is on hold"
     );
     assert!(!tree.store.promote("n", &middle).unwrap().is_empty());
-    assert_eq!(waiting()[0], false, "an independent thread's work is its own");
+    assert!(!waiting()[0], "an independent thread's work is its own");
     tree.close();
 }
 
@@ -741,7 +741,7 @@ impl Order {
             }
             self.take(Step::Deliver);
             if let Some((_, tasks)) = self.tree.deliver("top") {
-                assert_eq!(tasks, [self.task.clone()]);
+                assert_eq!(tasks, std::slice::from_ref(&self.task));
                 self.returned += 1;
                 self.tree.end_turn("top", &TurnState::Done);
             }

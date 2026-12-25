@@ -13,8 +13,8 @@ mod returns;
 mod search;
 mod sides;
 
-pub(crate) use branches::BranchLimits;
 pub(super) use branches::waiting_for_delegates;
+pub(crate) use branches::{Admission, BranchLimits};
 #[cfg(test)]
 pub(crate) use branches::{Full, PlacesTaken};
 pub(crate) use projects::NoteFilter;
@@ -167,6 +167,12 @@ pub(super) const UNSETTLED_ASSIGNMENT_WORK: &str = "EXISTS (
           AND later.origin IS NOT 'harness'
     )
 )";
+
+const AT_WORK: &str = "NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=t.child_thread)
+    AND (t.ended_at IS NULL
+      OR EXISTS (SELECT 1 FROM turns c WHERE c.thread_id=t.child_thread AND c.state='working')
+      OR EXISTS (SELECT 1 FROM queued q WHERE q.thread_id=t.child_thread
+          AND q.state IN ('queued','steering','confirming')))";
 
 const THREAD_ROOT: &str = "WITH RECURSIVE roots(id,turn) AS (VALUES (?1,?2)),";
 
