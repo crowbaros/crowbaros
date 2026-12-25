@@ -274,6 +274,78 @@ fn an_undo_of_a_picture_that_was_already_there_says_nothing() {
 }
 
 #[test]
+fn a_theme_chosen_after_letting_a_picture_go_keeps_the_one_another_program_pinned() {
+    fn pinned_elsewhere(account: &Account) -> SavedAppearance {
+        let theirs = account.dir.path().join("theirs.png");
+        image::RgbaImage::from_pixel(3, 1, image::Rgba([200, 32, 68, 255]))
+            .save(&theirs)
+            .unwrap();
+        account.apply(AppearanceChange {
+            wallpaper: Some(WallpaperChange::Personal(PersonalPicture::read(&theirs).unwrap())),
+            ..Default::default()
+        });
+        account.paths.theme_store().display_appearance().unwrap()
+    }
+    fn light(pinned: bool) -> (Account, AppearanceState) {
+        let account = Account::new();
+        account.apply_theme("nullkeel-light", "hoarfrost.png");
+        if pinned {
+            account.pin();
+        }
+        let state = account.open();
+        (account, state)
+    }
+    fn let_go_and_choose_nord(state: &mut AppearanceState) {
+        assert!(choose_nth(state, 0));
+        assert!(choose(state, "nord"));
+    }
+    fn keeps(account: &Account, state: &mut AppearanceState, theirs: &SavedAppearance, case: &str) {
+        account.settle(state);
+        let saved = account.paths.theme_store().display_appearance().unwrap();
+        assert_eq!(saved.theme_id(), "nord", "{case}");
+        assert_eq!(saved.wallpaper_info(), theirs.wallpaper_info(), "{case}");
+        assert!(state.pinned(), "{case}");
+    }
+
+    let (account, mut state) = light(false);
+    let theirs = pinned_elsewhere(&account);
+    pick(&mut state, account.picture());
+    let sent = state.next().unwrap();
+    let_go_and_choose_nord(&mut state);
+    account.write(&mut state, sent);
+    assert!(state.error.as_ref().unwrap().contains(MOVED));
+    keeps(&account, &mut state, &theirs, "a picture that came too late");
+
+    let (account, mut state) = light(false);
+    pick(&mut state, account.picture());
+    assert!(state.next().is_some());
+    let_go_and_choose_nord(&mut state);
+    refuse(&mut state);
+    let theirs = pinned_elsewhere(&account);
+    keeps(&account, &mut state, &theirs, "a picture that could not be written");
+
+    let (account, mut state) = light(true);
+    let theirs = pinned_elsewhere(&account);
+    state.edit(|preferences| preferences.reduced_motion ^= true);
+    let sent = state.next().unwrap();
+    let_go_and_choose_nord(&mut state);
+    account.write(&mut state, sent);
+    assert_eq!(state.error.as_deref(), Some(MOVED));
+    keeps(&account, &mut state, &theirs, "a picture nobody had seen");
+
+    let (account, mut state) = light(true);
+    assert!(choose_nth(&mut state, 0));
+    account.settle(&mut state);
+    let theirs = pinned_elsewhere(&account);
+    assert!(state.undo());
+    let undo = state.next().unwrap();
+    assert!(state.pinned());
+    let_go_and_choose_nord(&mut state);
+    account.write(&mut state, undo);
+    keeps(&account, &mut state, &theirs, "an Undo that came too late");
+}
+
+#[test]
 fn choosing_the_wallpaper_on_show_gives_up_a_picture_being_opened() {
     let account = Account::new();
     account.apply_theme("nullkeel-light", "hoarfrost.png");

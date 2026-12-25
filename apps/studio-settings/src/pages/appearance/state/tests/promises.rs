@@ -450,7 +450,7 @@ impl Window {
         let before = self.disk();
         let face = self.face();
         let own = self.state.picture_sent().map(|file| file.path.clone());
-        let lone = self.lone_wallpaper();
+        let waited = self.wallpaper_waits();
         let next = self.state.queue.choice.clone();
         let chosen = next.wallpaper.is_some();
         let undoing = self.state.queue.undo;
@@ -473,6 +473,7 @@ impl Window {
             if outdated {
                 prop_assert_eq!(&self.state.queue.choice.theme, &next.theme);
                 prop_assert_eq!(self.state.queue.choice.preferences, next.preferences);
+                prop_assert_eq!(&self.state.queue.choice.wallpaper, &None);
             }
             if matches!(step, Step::Reset) {
                 return Ok(());
@@ -516,9 +517,9 @@ impl Window {
         match &step {
             Step::Apply(change, _) => {
                 let before = before.unwrap();
+                prop_assert!(change.wallpaper.is_none() || before.revision() == seen);
                 if change.theme.is_none() {
                     prop_assert_eq!(after.theme_id(), before.theme_id());
-                    prop_assert!(change.wallpaper.is_none() || before.revision() == seen);
                 }
                 if change.wallpaper.is_none() && (change.theme.is_none() || before.wallpaper_pinned()) {
                     prop_assert_eq!(after.wallpaper_info(), before.wallpaper_info());
@@ -547,20 +548,18 @@ impl Window {
         prop_assert_eq!(self.state.saved(), &after);
         if std::mem::take(&mut self.unseen) {
             let not_undone = undoing && unchanged;
-            self.learned(&face, lone, not_undone)?;
+            self.learned(&face, waited, not_undone)?;
         }
         Ok(())
     }
 
-    fn lone_wallpaper(&self) -> bool {
-        let choice = &self.state.queue.choice;
-        choice.theme.is_none() && choice.wallpaper.is_some()
+    fn wallpaper_waits(&self) -> bool {
+        self.state.queue.choice.wallpaper.is_some()
     }
 
-    fn learned(&mut self, face: &Face, lone: bool, not_undone: bool) -> Checked {
-        prop_assert!(!self.state.opening_picture());
-        prop_assert!(!lone || self.state.queue.choice.wallpaper.is_none());
-        if lone || self.model.opening || not_undone {
+    fn learned(&mut self, face: &Face, waited: bool, not_undone: bool) -> Checked {
+        prop_assert!(!self.state.opening_picture() && !self.wallpaper_waits());
+        if waited || self.model.opening || not_undone {
             self.refused()?;
         }
         let now = self.face();
@@ -577,17 +576,17 @@ impl Window {
             return Ok(());
         }
         let face = self.face();
-        let lone = self.lone_wallpaper();
+        let waited = self.wallpaper_waits();
         self.account.read(&mut self.state);
         if self.state.unreadable().is_some() {
             prop_assert!(!self.state.queue.unsaved());
-            if lone || self.model.opening {
+            if waited || self.model.opening {
                 self.refused()?;
             }
             self.model.opening = false;
             self.model.shown = self.model.settled.clone();
         } else if std::mem::take(&mut self.unseen) {
-            self.learned(&face, lone, false)?;
+            self.learned(&face, waited, false)?;
         }
         Ok(())
     }

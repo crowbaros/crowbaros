@@ -215,8 +215,9 @@ changes, even if themes come or go. A choice there is one [change](#storage-and-
 the background as soon as it is made. The window shows it at once, sends one
 write at a time and keeps only the newest choice waiting behind it. A refused
 write returns the window to the saved desktop and keeps the choices that do not
-depend on it. A wallpaper on its own names the revision it was chosen on, so it
-never reaches a desktop the person has not seen.
+depend on it. A change of the wallpaper, also together with a theme, names the
+revision it was chosen on, so it never replaces a wallpaper the person has not
+seen. A theme or a preference alone merges with what another program saved.
 
 The [shell](../../apps/shell/src/theme_catalog.rs) subscribes to
 `watch_appearance` on the existing launcher socket. Each notification

@@ -22,8 +22,8 @@ impl AppearanceState {
         let chosen = |id: &String| !self.entry(id).is_some_and(|entry| before.shows(entry.theme()));
         let theme = choice.theme.clone().filter(chosen);
         let shown = match &choice.wallpaper {
-            _ if theme.is_some() => false,
             Some(ChosenWallpaper::Follow) => !before.pinned(),
+            _ if theme.is_some() => false,
             Some(ChosenWallpaper::Background(name)) => before.background() == Some(name),
             Some(ChosenWallpaper::Own(..)) | None => false,
         };
@@ -217,7 +217,9 @@ impl AppearanceState {
                 if now != promised && self.queue.choice.drop_wallpaper_of_theme() {
                     self.refuse(LEFT_BEHIND);
                 }
-                if error.kind != ErrorKind::Conflict {
+                if error.kind == ErrorKind::Conflict {
+                    self.leave_behind_the_unseen();
+                } else {
                     self.trim();
                 }
             }
@@ -254,7 +256,7 @@ impl AppearanceState {
     }
 
     fn leave_behind_the_unseen(&mut self) {
-        if self.queue.choice.drop_lone_wallpaper() | self.queue.opening.take().is_some() {
+        if self.queue.choice.drop_wallpaper() | self.queue.opening.take().is_some() {
             self.refuse(MOVED);
         }
     }

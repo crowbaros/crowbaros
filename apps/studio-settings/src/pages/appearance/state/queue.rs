@@ -35,7 +35,7 @@ impl Choice {
         });
         AppearanceChange {
             theme: self.theme.clone(),
-            expected_revision: (self.theme.is_none() && wallpaper.is_some()).then_some(shown.revision),
+            expected_revision: wallpaper.is_some().then_some(shown.revision),
             wallpaper,
             preferences: self.preferences,
         }
@@ -48,12 +48,12 @@ impl Choice {
         }
     }
 
-    pub(super) fn drop_lone_wallpaper(&mut self) -> bool {
-        self.theme.is_none() && self.wallpaper.take().is_some()
+    pub(super) fn drop_wallpaper(&mut self) -> bool {
+        self.wallpaper.take().is_some()
     }
 
     pub(super) fn drop_wallpaper_of_theme(&mut self) -> bool {
-        !matches!(self.wallpaper, Some(ChosenWallpaper::Own(..))) && self.drop_lone_wallpaper()
+        self.theme.is_none() && !matches!(self.wallpaper, Some(ChosenWallpaper::Own(..))) && self.drop_wallpaper()
     }
 }
 
