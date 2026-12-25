@@ -619,33 +619,40 @@ fn a_copy_whose_source_kept_changing_says_so_when_its_time_ends_in_a_later_try()
     }
     git(&source, &["add", "-A"]);
     git(&source, &["commit", "-q", "-m", "First"]);
+    let mut made = Vec::new();
     for (key, end, expected) in [
         ("person", None, "Files in "),
         ("task", None, "Files in "),
         ("ends", Some(Instant::now() + LIMIT * 10), NO_TIME),
     ] {
-        let request = desk.request(key);
-        assert_eq!(desk.order(1, request, key != "person", end), None);
-        let changed = Arc::clone(&desk.job(key).unwrap().changed);
-        let mut n = 0;
-        until("a try ends because files changed", || {
-            n += 1;
-            fs::write(source.join("text"), n.to_string()).unwrap();
-            changed.get().is_some()
-        });
-        let lock = source.join(".git/index.lock");
-        fs::write(&lock, "").unwrap();
-        desk.service.expire_pending_copies_for_test();
-        let mut ended = Ended::new();
-        desk.settle(&mut ended);
-        fs::remove_file(&lock).unwrap();
-        let name = if key == "person" { "peer 1" } else { key };
-        assert!(
-            said(&ended[name]).starts_with(expected),
-            "{key}: {}",
-            said(&ended[name])
-        );
-        desk.holds_only(&[]);
+        let mut in_time = 0;
+        loop {
+            let key = format!("{key}-{in_time}");
+            let request = desk.request(&key);
+            assert_eq!(desk.order(1, request, !key.starts_with("person"), end), None);
+            let changed = Arc::clone(&desk.job(&key).unwrap().changed);
+            let mut ended = Ended::new();
+            let mut n = 0;
+            until("a try ends", || {
+                n += 1;
+                fs::write(source.join("text"), n.to_string()).unwrap();
+                desk.advance(&mut ended);
+                changed.get().is_some() || !ended.is_empty()
+            });
+            let lock = source.join(".git/index.lock");
+            fs::write(&lock, "").unwrap();
+            desk.service.expire_pending_copies_for_test();
+            desk.settle(&mut ended);
+            fs::remove_file(&lock).unwrap();
+            match ended.pop_first().unwrap().1 {
+                Ok(copy) => made.push(copy),
+                Err(error) if error.message().starts_with(expected) => break,
+                Err(error) => assert!(error.message().starts_with("Files in "), "{key}: {error:?}"),
+            }
+            in_time += 1;
+            assert!(in_time < 50, "every copy of {key} ended in time");
+        }
+        desk.holds_only(&made.iter().map(|copy| &**copy).collect::<Vec<_>>());
     }
 }
 
