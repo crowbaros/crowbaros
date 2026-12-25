@@ -3,7 +3,6 @@ use crate::{
     Settings,
     pages::{
         PageId,
-        appearance::PreviewScope,
         common::{PageAction, page_action_button, tab_focus},
     },
     theme::Palette,
@@ -18,7 +17,6 @@ pub(crate) enum Panel {
 
 pub(crate) struct Navigation {
     pub(crate) panel: Option<Panel>,
-    pub(crate) blocked_by_draft: bool,
     details: FocusHandle,
     message: ScrollHandle,
     pages: FocusHandle,
@@ -35,7 +33,6 @@ impl Navigation {
     pub(crate) fn new(cx: &mut Context<Settings>) -> Self {
         Self {
             panel: None,
-            blocked_by_draft: false,
             details: tab_focus(cx),
             message: ScrollHandle::new(),
             pages: tab_focus(cx),
@@ -70,14 +67,6 @@ impl Settings {
             .any(|handle| handle.is_focused(window));
         let lost_control = (on_titlebar && !Layout::has_titlebar(window))
             || (self.navigation.fullscreen.is_focused(window) && !show_screen_button(window));
-        if self.close_guard.confirming_close {
-            self.navigation.panel = None;
-            let in_prompt = self.keep_editing_focus.is_focused(window) || self.discard_close_focus.is_focused(window);
-            if lost_control || (layout != Layout::Sidebar && !on_titlebar && !in_prompt) {
-                window.focus(&self.keep_editing_focus, cx);
-            }
-            return;
-        }
         let focused = self.sidebar_focus.iter().position(|f| f.is_focused(window));
         if layout != Layout::Compact {
             self.navigation.panel = None;
@@ -91,7 +80,7 @@ impl Settings {
             self.navigation.panel = None;
             return;
         }
-        let had_details = self.navigation.details.is_focused(window) || self.reload_focus.is_focused(window);
+        let had_details = self.navigation.details.is_focused(window);
         if (had_details || self.navigation.panel == Some(Panel::Error))
             && self.pages.active(self.page).error().is_none()
         {
@@ -115,7 +104,6 @@ impl Settings {
                 && (self.navigation.pages.is_focused(window)
                     || self.navigation.list.is_focused(window)
                     || self.navigation.details.is_focused(window)))
-            || (layout == Layout::Compact && self.navigation.panel.is_none() && self.reload_focus.is_focused(window))
             || lost_control
         {
             window.focus(self.page_focus(window), cx);
@@ -128,9 +116,6 @@ impl Settings {
     }
 
     pub(crate) fn toggle_pages(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.close_guard.confirming_close {
-            return;
-        }
         if self.navigation.panel != Some(Panel::Pages) && Layout::fit(window) == Layout::Compact {
             self.navigation.panel = Some(Panel::Pages);
             self.focus_current_page(window, cx);
@@ -217,22 +202,10 @@ impl Settings {
                         .flex_1()
                         .child(label),
                 )
-                .when_some(self.draft_scope(), |row, scope| row.child(scope_label(scope, true, p)))
                 .child(self.screen_button(p, w, cx));
         }
         let open = self.navigation.panel == Some(Panel::Pages);
-        let scope = self.draft_scope().filter(|_| {
-            !open
-                && (self.pages.appearance.state.compact_notice().is_some()
-                    || self.pages.appearance.state.error.is_some())
-        });
-        let caption = if open {
-            "Back"
-        } else if scope.is_some() && Layout::tight(w) {
-            "Pages"
-        } else {
-            label
-        };
+        let caption = if open { "Back" } else { label };
         let select = page_action_button(
             PageAction {
                 id: "settings-pages".into(),
@@ -268,7 +241,6 @@ impl Settings {
                 )
             })
             .child(div().flex_1())
-            .when_some(scope, |row, scope| row.child(scope_label(scope, true, p)))
             .when(show_screen_button(w), |row| row.child(self.screen_button(p, w, cx)))
     }
 
@@ -343,95 +315,10 @@ impl Settings {
             .child(crate::scroll::bar(&self.navigation.scroll, p))
     }
 
-    fn draft_scope(&self) -> Option<PreviewScope> {
-        (self.page == PageId::Appearance)
-            .then(|| self.pages.appearance.state.preview_scope())
-            .flatten()
-    }
-}
-
-fn scope_label(scope: PreviewScope, short: bool, p: Palette) -> Stateful<Div> {
-    let caption = if short { scope.short() } else { scope.label() };
-    div()
-        .id("settings-preview")
-        .debug_selector(move || caption.into())
-        .role(Role::Status)
-        .aria_label(scope.label())
-        .min_w_0()
-        .truncate()
-        .text_size(p.interface.px(12.))
-        .text_color(rgb(crowbar_ui::compact::signal(p)))
-        .child(caption)
-}
-
-impl Settings {
-    pub(crate) fn confirm_compact(&self, p: Palette, w: &Window, cx: &Context<Self>) -> Stateful<Div> {
-        let single = Layout::fit(w) == Layout::SingleRow;
-        let tight = Layout::tight(w);
-        let keep = small(
-            p,
-            page_action_button(
-                PageAction {
-                    id: "footer-keep-editing".into(),
-                    focus: &self.keep_editing_focus,
-                    label: if single { "Keep" } else { "Keep editing" }.into(),
-                    p,
-                    primary: true,
-                    enabled: true,
-                },
-                w,
-                cx,
-                Self::dismiss_close_confirmation,
-            ),
-        )
-        .aria_label("Keep editing");
-        let discard = small(
-            p,
-            page_action_button(
-                PageAction {
-                    id: "footer-discard-close".into(),
-                    focus: &self.discard_close_focus,
-                    label: if single || tight { "Discard" } else { "Discard & close" }.into(),
-                    p,
-                    primary: false,
-                    enabled: !self.pages.any_save_busy(),
-                },
-                w,
-                cx,
-                |this, w, cx| {
-                    if this.close_guard.confirming_close {
-                        this.discard_and_close(w, cx);
-                    }
-                },
-            ),
-        )
-        .aria_label("Discard & close")
-        .map(crate::pages::common::fresh_click);
-        let question = "Discard unsaved changes?";
-        div()
-            .id("settings-confirm")
-            .role(Role::AlertDialog)
-            .aria_label(question)
-            .flex()
-            .flex_1()
-            .min_h_0()
-            .items_center()
-            .justify_center()
-            .gap_1()
-            .when(!single, |d| d.flex_col().gap_2())
-            .child(
-                div()
-                    .text_size(p.interface.px(if single { 12. } else { 13. }))
-                    .child(if single { "Close?" } else { question }),
-            )
-            .child(div().flex().items_center().gap_1().child(keep).child(discard))
-    }
-
     pub(crate) fn compact_status(&self, status: String, p: Palette, window: &Window) -> Div {
-        let scope = self.draft_scope();
         let bluetooth;
         let notice = match self.page {
-            PageId::Appearance => self.pages.appearance.state.compact_notice(),
+            PageId::Appearance => None,
             PageId::Displays => self.pages.displays.state.compact_notice(),
             PageId::Windows => self.pages.windows.focused_app(window),
             PageId::Network => self.pages.network.state.compact_notice(),
@@ -451,26 +338,16 @@ impl Settings {
                 bluetooth.as_deref()
             }
         };
-        let notice = if self.navigation.blocked_by_draft && self.pages.active(self.page).has_unsaved_edits() {
-            Some("Save or undo first")
-        } else {
-            notice
-        };
-        let label = match (scope, notice) {
-            (Some(scope), None) => scope_label(scope, Layout::tight(window), p).aria_description(status),
-            _ => {
-                let caption = notice.map_or_else(|| status.clone(), str::to_owned);
-                div()
-                    .id("settings-status")
-                    .role(Role::Status)
-                    .aria_label(caption.clone())
-                    .when(notice.is_some(), |d| d.aria_description(status))
-                    .text_size(p.interface.px(12.))
-                    .min_w_0()
-                    .truncate()
-                    .child(caption)
-            }
-        };
+        let caption = notice.map_or_else(|| status.clone(), str::to_owned);
+        let label = div()
+            .id("settings-status")
+            .role(Role::Status)
+            .aria_label(caption.clone())
+            .when(notice.is_some(), |d| d.aria_description(status))
+            .text_size(p.interface.px(12.))
+            .min_w_0()
+            .truncate()
+            .child(caption);
         div().flex().flex_none().items_center().gap_1().child(label.flex_1())
     }
 }
@@ -481,12 +358,8 @@ impl Settings {
         page_action_button(
             PageAction {
                 id: "error-reload".into(),
-                focus: if self.page == PageId::Appearance {
-                    &self.reload_focus
-                } else {
-                    &self.footer_refresh_focus
-                },
-                label: active.reload_label().into(),
+                focus: &self.footer_refresh_focus,
+                label: "Refresh".into(),
                 p,
                 primary: false,
                 enabled: !self.pages.any_save_busy() && active.can_refresh(),
@@ -562,9 +435,7 @@ impl Settings {
         );
         let handle = &self.navigation.message;
         div()
-            .when(self.page != PageId::Appearance, |panel| {
-                panel.on_action(cx.listener(Self::reload))
-            })
+            .on_action(cx.listener(Self::reload))
             .flex()
             .flex_col()
             .flex_1()
@@ -584,11 +455,9 @@ impl Settings {
                     .flex_none()
                     .bg(rgb(p.surface))
                     .child(small(p, back))
-                    .when(
-                        self.pages.active(self.page).footer_mode() == crate::pages::FooterMode::Refresh
-                            || self.page == PageId::Appearance,
-                        |row| row.child(small(p, self.reload_button(p, w, cx))),
-                    ),
+                    .when(self.pages.active(self.page).has_footer(), |row| {
+                        row.child(small(p, self.reload_button(p, w, cx)))
+                    }),
             )
             .child(
                 div()

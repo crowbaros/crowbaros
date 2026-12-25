@@ -36,7 +36,7 @@ A theme is either dark or light. Families such as Nullkeel offer both as
 themes of their own. **High Contrast Dark** and **High Contrast Light** are
 themes too. They keep labels, borders and focus distinct on every surface.
 
-**Reduced motion** is on by default. Turn it off and save to allow a brief
+**Reduced motion** is on by default. Turn it off to allow a brief
 [wallpaper fade](../../apps/shell/README.md#wallpaper-transitions). Rapid
 browsing and cancellation are immediate. Text and surface colors change
 together throughout the fade.
@@ -60,54 +60,49 @@ and install it later without a connection.
 
 ## Customize
 
-**Studio Settings → Appearance** opens on a large desktop preview, the
-active theme and its wallpapers, then the gallery of themes. Browse with the
-wheel or the page arrows. Nothing changes until a person chooses a tile.
+**Studio Settings → Appearance** opens on the active theme and its
+wallpapers, then a gallery of every theme that fills the window. Choosing a
+theme or wallpaper puts it on the desktop at once and keeps it. **Undo** takes
+the last change back, and a second Undo returns it. Scrolling, searching and
+moving with the keyboard change nothing.
 
-**Desktop preview** shows each edit on the shell and in participating
-apps. Choosing a theme also tries the wallpaper last used with it or the
-first picture it offers. **Save changes** keeps every edit in one step.
-**Undo** drops them. A preview ends when the window closes, the screen locks,
-another app saves the appearance or two minutes pass without an edit.
-**Settings preview** means the edits are visible only inside Settings.
+A theme comes with the wallpaper last used with it or the first picture it
+offers. **Customize** opens it in Theme Studio. The
+[Settings guide](../../apps/studio-settings/README.md#appearance) lists the
+controls.
 
-**Customize** shows where the theme comes from and leads to the choices that
-hold for every theme. The [Settings guide](../../apps/studio-settings/README.md#appearance)
-lists the controls.
+**Style & Text** holds the choices that stay with every theme:
 
-- [**Style…**](../../apps/studio-settings/README.md#desktop-style-and-density)
-  previews a different shape or density with the same colors. Try Soft with
+- [**Desktop style**](../../apps/studio-settings/README.md#desktop-style-and-density)
+  gives the same colors a different shape or density. Try Soft with
   Spacious density, then open **Fine-tune style** to keep the bar small.
   Change the theme and the bar stays small. Choose **Inherit** to take its
   height from the density again.
-- [**Typography…**](../../apps/studio-settings/README.md#typography) sets one
+- [**Typography**](../../apps/studio-settings/README.md#typography) sets one
   text size, a font pair, or each family and weight.
-- [**Icons & cursors…**](../../apps/studio-settings/README.md#icons) sets the
+- [**Icons & cursors**](../../apps/studio-settings/README.md#icons) sets the
   icon treatment, the folder color and the cursor. With Gold folders, Files
   stays gold when the theme changes.
 
-If a change was saved elsewhere while a person edits, their own edits stay
-and every other setting follows the saved desktop. After a failed save, keep
-the edits, say what went wrong and offer a retry. Closing with unsaved edits
-offers **Keep editing** and **Discard & close**.
+A change made in another app appears in an open Settings window, and the next
+choice there keeps it. If a choice cannot be applied, Settings returns to what
+the desktop shows and says why.
 
 [The redesign plan](redesign.md) describes where these controls are going.
 
 ### Wallpapers
 
 Choosing a personal picture in Viewer, Files or Settings pins it across theme
-changes. In Settings, pinning, replacing and unpinning are previews until
-**Save changes**. Show how to follow the theme wallpaper beside the pin.
-Choosing one of a theme's wallpapers remembers it for that theme. If a
-picture is pinned, ask the person to unpin before replacing it. Moving to
-the next wallpaper respects the pin.
+changes. In Settings it leads the row of wallpapers, and choosing one of the
+theme's own releases it. Choosing one of a theme's wallpapers remembers it for
+that theme. Moving to the next wallpaper respects the pin.
 
 ### Applications
 
 Editor, Files, Viewer and the other participating apps follow the theme.
 Foot and Ghostty follow it too, and existing personal files stay in the
 person's control. Some programs need a new window for the new colors, and
-Settings says so after a save.
+Settings names them after a change.
 
 ## Create
 
@@ -188,10 +183,9 @@ explicitly chooses a reference to send to the disclosed image generator.
 
 **Undo** reverses the last saved change to the theme, wallpaper or
 preferences, whether a person or the Agent made it. A second Undo brings the
-change back. In [Studio Settings](../../apps/studio-settings/README.md#save-and-undo)
-it sits beside **Customize**, and **Ctrl+Z** does the same when no edits are
-waiting. From a terminal, use
-[`crowbar appearance undo`](../../libs/crowbar-actions/README.md#undo).
+change back. In [Studio Settings](../../apps/studio-settings/README.md#undo)
+it sits at the end of the row of tabs, and **Ctrl+Z** does the same. From a
+terminal, use [`crowbar appearance undo`](../../libs/crowbar-actions/README.md#undo).
 Undo covers the desktop. It leaves theme files, favorites and hidden themes
 alone.
 

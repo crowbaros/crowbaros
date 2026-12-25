@@ -1,140 +1,197 @@
 // SPDX-License-Identifier: MIT
-//! The saved desktop, the changes waiting for Save, and what the page shows of both.
+//! The saved desktop, the choices on their way to it, and what the page shows of both.
 
 mod choice;
-mod desktop;
+mod look;
+mod queue;
 #[cfg(test)]
 mod tests;
 
-pub(super) use choice::{Picture, origin};
-pub(super) use desktop::palette;
+pub(super) use look::{Picture, origin};
 
 use crowbar_actions::{
     ActionError,
-    appearance::{AppearanceChange, AppearancePreferences, AppearanceRevision, PreferenceEdits, SaveResult},
+    appearance::{AppearanceChange, AppearancePaths, AppearancePreferences, AppearanceRevision, SaveResult},
 };
 use crowbar_theme::{
-    Theme,
-    cursor::CursorEdits,
-    icons::IconEdits,
+    Theme, ThemeColors,
     store::{LibraryTheme, SavedAppearance},
-    style::StyleEdits,
-    typography::FontEdits,
+    wallpaper::Status,
 };
-use std::sync::LazyLock;
+use queue::{Queue, Reason};
+use std::{collections::BTreeSet, path::PathBuf, sync::LazyLock};
+
+const PICTURE_REFUSED: &str = "The wallpaper was not applied. Choose it again once your saved appearance can be read.";
 
 static NOTHING_SAVED: LazyLock<SavedAppearance> = LazyLock::new(SavedAppearance::default);
 
-const REOPEN: &str = "Reopen affected apps to see the new colors.";
-const PREVIEW_ENDED: &str = "Desktop preview ended. Your changes are still in Settings.";
+pub(super) struct Entry {
+    pub(super) listed: LibraryTheme,
+    pub(super) pictures: Vec<Option<PictureFile>>,
+}
+
+impl Entry {
+    pub(super) fn theme(&self) -> &Theme {
+        &self.listed.theme
+    }
+
+    pub(super) fn picture(&self, name: &str) -> Option<&PictureFile> {
+        let index = self.theme().backgrounds.iter().position(|listed| listed == name)?;
+        self.pictures.get(index)?.as_ref()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct PictureFile {
+    pub(super) path: PathBuf,
+    pub(super) stamp: Option<(u64, i64, i64, u64)>,
+}
+
+impl PictureFile {
+    pub(super) fn read(path: PathBuf) -> Self {
+        use std::os::unix::fs::MetadataExt;
+        let stamp = std::fs::metadata(&path)
+            .ok()
+            .map(|meta| (meta.ino(), meta.ctime(), meta.ctime_nsec(), meta.len()));
+        Self { path, stamp }
+    }
+}
+
+pub(super) struct Desktop {
+    pub(super) revision: AppearanceRevision,
+    pub(super) picture: PictureFile,
+    pub(super) undone: Option<Box<Desktop>>,
+}
+
+impl Desktop {
+    fn of(paths: &AppearancePaths, revision: AppearanceRevision) -> Self {
+        Self {
+            picture: PictureFile::read(revision.wallpaper_file(paths)),
+            revision,
+            undone: None,
+        }
+    }
+
+    pub(super) fn read(paths: &AppearancePaths, revision: AppearanceRevision) -> Self {
+        let undone = revision.undone(paths).map(|before| Box::new(Self::of(paths, before)));
+        Self {
+            undone,
+            ..Self::of(paths, revision)
+        }
+    }
+}
 
 pub(super) struct Loaded {
-    pub(super) latest: Result<AppearanceRevision, ActionError>,
-    pub(super) library: Vec<LibraryTheme>,
+    pub(super) latest: Result<Desktop, ActionError>,
+    pub(super) library: Vec<Entry>,
     pub(super) favorites: Vec<String>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PreviewScope {
-    Desktop,
-    Settings,
+pub(super) struct Written {
+    desktop: Desktop,
+    changed: bool,
+    apps: Vec<&'static str>,
+    warning: Option<String>,
 }
 
-impl PreviewScope {
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            Self::Desktop => "Desktop preview",
-            Self::Settings => "Settings preview",
+impl Written {
+    pub(super) fn read(paths: &AppearancePaths, saved: SaveResult) -> Self {
+        Self {
+            desktop: Desktop::read(paths, saved.revision),
+            changed: saved.changed,
+            apps: saved.applications.apps_to_reopen(),
+            warning: saved.theme_sync_warning,
         }
     }
 
-    pub(crate) fn short(self) -> &'static str {
+    pub(super) fn picture(&self) -> &PictureFile {
+        &self.desktop.picture
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Step {
+    Apply(AppearanceChange, Status),
+    Undo(u64),
+    Reset,
+}
+
+impl Step {
+    pub(super) fn event(&self) -> &'static str {
         match self {
-            Self::Desktop => "Live",
-            Self::Settings => "Local",
+            Self::Undo(_) => "undone",
+            Self::Apply(..) | Self::Reset => "saved",
         }
     }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct AppLook(ThemeColors, AppearancePreferences);
+
+impl AppLook {
+    fn of(desktop: &Desktop) -> Self {
+        let saved = desktop.revision.choice();
+        let preferences = AppearancePreferences {
+            reduced_motion: false,
+            ..*saved.preferences()
+        };
+        Self(saved.colors().clone(), preferences)
+    }
+}
+
+struct Reopen {
+    apps: BTreeSet<&'static str>,
+    started_with: AppLook,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Unreadable {
+    pub(super) message: String,
+    pub(super) resets: bool,
 }
 
 pub(crate) struct AppearanceState {
-    latest: Option<AppearanceRevision>,
-    pending: AppearanceChange,
-    library: Vec<LibraryTheme>,
+    latest: Option<Desktop>,
+    queue: Queue,
+    opened: u64,
+    library: Vec<Entry>,
     favorites: Vec<String>,
     loading: bool,
-    load_error: bool,
-    pub(super) busy: bool,
-    desktop_preview: bool,
-    preview_paused: bool,
-    interrupted: bool,
+    unreadable: Option<Unreadable>,
+    reopen: Option<Reopen>,
     pub(crate) error: Option<String>,
-    pub(super) status: String,
-}
-
-fn change<T: PartialEq>(saved: T, wanted: T) -> Option<T> {
-    (saved != wanted).then_some(wanted)
-}
-
-fn edits(saved: &AppearancePreferences, wanted: &AppearancePreferences) -> PreferenceEdits {
-    let (style, next) = (saved.visuals, wanted.visuals);
-    let (fonts, chosen) = (saved.typography, wanted.typography);
-    PreferenceEdits {
-        visuals: StyleEdits {
-            style: change(style.style, next.style),
-            density: change(style.density, next.density),
-            bar_height: change(style.bar_height, next.bar_height),
-            dock_icons: change(style.dock_icons, next.dock_icons),
-            frame_border: change(style.frame_border, next.frame_border),
-            corners: change(style.corners, next.corners),
-            shadow: change(style.shadow, next.shadow),
-        },
-        typography: FontEdits {
-            pairing: None,
-            interface_family: change(fonts.interface.family, chosen.interface.family),
-            interface_weight: change(fonts.interface.weight, chosen.interface.weight),
-            monospace_family: change(fonts.monospace.family, chosen.monospace.family),
-            monospace_weight: change(fonts.monospace.weight, chosen.monospace.weight),
-        },
-        icons: IconEdits {
-            treatment: change(saved.icons.treatment, wanted.icons.treatment),
-            folder: change(saved.icons.folder, wanted.icons.folder),
-        },
-        cursor: CursorEdits {
-            family: change(saved.cursor.family, wanted.cursor.family),
-            size: change(saved.cursor.size, wanted.cursor.size),
-        },
-        text_size: change(saved.text_size, wanted.text_size),
-        reduced_motion: change(saved.reduced_motion, wanted.reduced_motion),
-    }
+    reason: Reason,
 }
 
 impl AppearanceState {
     pub(super) fn new() -> Self {
         Self {
             latest: None,
-            pending: AppearanceChange::default(),
+            queue: Queue::default(),
+            opened: 0,
             library: Vec::new(),
             favorites: Vec::new(),
             loading: true,
-            load_error: false,
-            busy: false,
-            desktop_preview: false,
-            preview_paused: false,
-            interrupted: false,
+            unreadable: None,
+            reopen: None,
             error: None,
-            status: String::new(),
+            reason: Reason::Read,
         }
     }
 
     pub(super) fn latest(&self) -> Option<&AppearanceRevision> {
-        self.latest.as_ref()
+        self.latest.as_ref().map(|desktop| &desktop.revision)
     }
 
     pub(super) fn saved(&self) -> &SavedAppearance {
-        self.latest.as_ref().map_or(&NOTHING_SAVED, AppearanceRevision::choice)
+        self.latest().map_or(&NOTHING_SAVED, AppearanceRevision::choice)
     }
 
-    pub(super) fn library(&self) -> &[LibraryTheme] {
+    fn entry(&self, id: &str) -> Option<&Entry> {
+        self.library.iter().find(|entry| entry.theme().id == id)
+    }
+
+    pub(super) fn library(&self) -> &[Entry] {
         &self.library
     }
 
@@ -146,137 +203,52 @@ impl AppearanceState {
         !self.loading
     }
 
-    pub(super) fn readable(&self) -> bool {
-        !self.loading && !self.load_error
-    }
-
-    pub(super) fn in_flight(&self) -> bool {
-        self.loading || self.busy
+    pub(super) fn unreadable(&self) -> Option<&Unreadable> {
+        self.unreadable.as_ref()
     }
 
     pub(super) fn editable(&self) -> bool {
-        self.readable() && !self.busy
+        !self.loading && self.unreadable.is_none()
     }
 
-    pub(crate) fn has_unsaved_edits(&self) -> bool {
-        !self.pending.is_empty()
-    }
-
-    pub(super) fn can_save(&self) -> bool {
-        self.editable() && self.has_unsaved_edits()
-    }
-
-    pub(super) fn offers_undo(&self) -> bool {
-        !self.has_unsaved_edits() && self.saved().can_undo()
-    }
-
-    pub(super) fn preferences(&self) -> AppearancePreferences {
-        let mut preferences = *self.saved().preferences();
-        self.pending.preferences.apply(&mut preferences);
-        preferences
-    }
-
-    pub(super) fn motion_changed(&self) -> bool {
-        self.pending.preferences.reduced_motion.is_some()
-    }
-
-    pub(crate) fn edit(&mut self, change: impl FnOnce(&mut AppearancePreferences)) {
-        let mut wanted = self.preferences();
-        change(&mut wanted);
-        self.pending.preferences = edits(self.saved().preferences(), &wanted);
-        self.changed();
-    }
-
-    fn changed(&mut self) {
-        self.preview_paused = false;
-        self.status.clear();
-        if !self.load_error {
-            self.error = None;
-        }
-    }
-
-    pub(super) fn discard(&mut self) {
-        self.pending = AppearanceChange::default();
-        self.desktop_preview = false;
-        self.changed();
-    }
-
-    pub(super) fn begin_save(&mut self) -> Option<AppearanceChange> {
-        if !self.can_save() {
-            return None;
-        }
-        self.begin("Saving…");
-        Some(self.pending.clone())
-    }
-
-    pub(super) fn begin(&mut self, status: &str) {
-        self.busy = true;
-        self.interrupted = false;
-        self.error = None;
-        self.status = status.into();
-    }
-
-    pub(super) fn finish(&mut self, result: Result<SaveResult, ActionError>, done: &str, failed: &str) {
-        self.busy = false;
-        match result {
-            Ok(saved) => {
-                self.pending = AppearanceChange::default();
-                self.desktop_preview = false;
-                self.latest = Some(saved.revision);
-                self.status = match saved.applications.restart_notice() {
-                    Some(_) => format!("{done} {REOPEN}"),
-                    None => done.into(),
-                };
-                self.error = saved.theme_sync_warning;
-            }
-            Err(error) => {
-                self.status = failed.into();
-                self.error = Some(error.message);
-            }
-        }
-    }
-
-    pub(super) fn reload(&mut self) -> bool {
-        !self.in_flight() && {
-            self.loading = true;
-            true
-        }
-    }
-
-    pub(super) fn preview_shown(&mut self, visible: bool) {
-        if self.desktop_preview && !visible {
-            self.pause_preview();
-        } else {
-            self.desktop_preview = visible && !self.preview_paused;
-        }
-    }
-
-    pub(super) fn preview_ended(&mut self) {
-        self.desktop_preview = false;
-    }
-
-    pub(super) fn pause_preview(&mut self) {
-        if self.desktop_preview && self.can_save() && self.status.is_empty() {
-            self.status = PREVIEW_ENDED.into();
-        }
-        self.desktop_preview = false;
-        self.preview_paused = true;
-        self.interrupted = self.busy;
-    }
-
-    pub(crate) fn preview_scope(&self) -> Option<PreviewScope> {
-        self.has_unsaved_edits().then_some(if self.desktop_preview {
-            PreviewScope::Desktop
-        } else {
-            PreviewScope::Settings
+    pub(super) fn apps_to_reopen(&self) -> Option<String> {
+        let apps = self.reopen.as_ref()?.apps.iter().copied().collect::<Vec<_>>();
+        let (last, others) = apps.split_last()?;
+        Some(match others {
+            [] => (*last).to_owned(),
+            _ => format!("{} and {last}", others.join(", ")),
         })
     }
 
-    pub(super) fn previewed_on_desktop(&self) -> bool {
-        self.preview_scope() != Some(PreviewScope::Settings)
+    fn note_apps(&mut self, before: Option<AppLook>, apps: Vec<&'static str>) {
+        let names = apps
+            .into_iter()
+            .map(|app| if app.starts_with("GTK") { "GTK apps" } else { app });
+        match (&mut self.reopen, before) {
+            (Some(reopen), _) => reopen.apps.extend(names),
+            (None, Some(started_with)) => {
+                let apps = names.collect();
+                self.reopen = Some(Reopen { apps, started_with });
+            }
+            (None, None) => {}
+        }
+        self.forget_reopened();
     }
 
-    pub(super) fn needs_footer(&self) -> bool {
-        self.in_flight() || self.has_unsaved_edits() || !self.status.is_empty()
+    fn forget_reopened(&mut self) {
+        let shown = self.latest.as_ref().map(AppLook::of);
+        self.reopen
+            .take_if(|reopen| reopen.apps.is_empty() || shown.as_ref() == Some(&reopen.started_with));
+    }
+
+    pub(super) fn log(&self, event: &str) {
+        log::info!(
+            "STUDIO event={event} theme={} reduced_motion={} wallpaper={}",
+            self.saved().theme_id(),
+            self.saved().preferences().reduced_motion,
+            self.latest()
+                .and_then(AppearanceRevision::selected_background)
+                .unwrap_or("none"),
+        );
     }
 }

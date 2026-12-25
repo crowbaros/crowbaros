@@ -64,33 +64,31 @@ The driver starts the participants in a private directory
 with a temporary home and sockets. The clients use the normal read-only
 system catalog and a private personal catalog. Five test functions marked
 `appearance_journey_*` need this driver. Ordinary Settings tests also
-exercise the selection, failed save, motion and open edit without the
+exercise the selection, refused save, preferences and motion without the
 driver.
 
 1. Theme Studio extracts Harbor from a generated image and saves it
    with a second image. A file size limit on one command interrupts the
    first save during staging. Nothing is saved. The launcher and shell
    read the defaults.
-2. Studio Settings chooses Sharp, Compact density and large dock icons,
-   Harbor and its second picture, large Inter with semibold JetBrains
-   Mono, duotone icons with gold folders and the Solid cursor at 40 px. A
-   writer holding the lock prevents Save, and the edit survives. After
-   retry, the person changes only reduced motion. Before each Save, check
-   that the shell has the complete edit and its pixels while the command
-   still reads the saved revision. At each revision, compare Settings,
-   the shell's transferred pixels, the frame command sent to a test peer,
-   a newly opened Viewer, the terminal query and the generated Foot and
-   Ghostty background colors.
-3. Preview Light in Settings and leave Appearance. Check that Harbor
-   returns while Settings keeps the edit. Preview Light from the command
+2. Studio Settings chooses Harbor. A writer holding the lock refuses the
+   first save, Settings returns to the theme on the desktop and says why,
+   and a second try saves revision 1. The person then chooses Harbor's
+   second picture, Sharp, Compact density and large dock icons, large Inter
+   with semibold JetBrains Mono, duotone icons with gold folders and the
+   Solid cursor at 40 px, and last turns reduced motion off. Each choice is
+   saved as it is made. After the theme, the preferences and the motion
+   choice, compare Settings, the shell's transferred pixels, the frame
+   command sent to a test peer, a newly opened Viewer, the terminal query
+   and the generated Foot and Ghostty background colors.
+3. Leave Appearance with Settings open. Preview Light from the command
    line and verify the command's trial ID. Cancel and check the
    returned revision. Repeat with a connected editor killed during Preview.
    Both paths must keep every preference and restore Harbor before expiry.
    Check the desktop revision, file contents, permissions and
    modification times.
-4. Refuse a missing theme. Apply Nord from the command line while
-   Settings has a different edit. Settings names Nord as active, and Undo
-   gives up the edit.
+4. Refuse a missing theme. Apply Nord from the command line. Settings names
+   Nord as active and offers Undo.
    Discover the actions with `crowbar describe` and use the Agent's
    `--json --input -` convention to read Nord and undo that change.
 5. Remove a managed palette to simulate incomplete application updates.

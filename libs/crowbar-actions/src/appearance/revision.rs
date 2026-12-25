@@ -7,7 +7,7 @@ use crowbar_theme::{
     store::{AppearanceLock, SavedAppearance},
 };
 use sha2::{Digest, Sha256};
-use std::io;
+use std::{io, path::PathBuf};
 
 /// Fingerprint the edition of a theme shown to the person, without its location on disk.
 pub fn catalog_fingerprint(theme: &Theme) -> Result<[u8; 32], ActionError> {
@@ -80,6 +80,19 @@ impl AppearanceRevision {
 
     pub fn uses_builtin_wallpaper(&self) -> bool {
         self.builtin_wallpaper
+    }
+
+    /// The file to show for the saved desktop: its own pixels, or the built-in artwork.
+    pub fn wallpaper_file(&self, paths: &AppearancePaths) -> PathBuf {
+        let store = paths.theme_store();
+        self.choice
+            .wallpaper_file(&store)
+            .unwrap_or_else(|| store.wallpaper_path(self.choice.builtin_wallpaper()))
+    }
+
+    /// The desktop an [`undo`](super::undo) of the last change saves.
+    pub fn undone(&self, paths: &AppearancePaths) -> Option<Self> {
+        Some(Self::of(&paths.theme_store(), self.choice.undone()?))
     }
 
     pub(super) fn of(store: &ThemeStore, choice: SavedAppearance) -> Self {

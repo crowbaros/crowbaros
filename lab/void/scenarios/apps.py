@@ -674,10 +674,7 @@ def launch_settings(session, theme, *, shortcut=False):
 
 def settings_key(session, event, *keys):
     offset = len(session.app_log())
-    if keys == ('right',):
-        session.tap('right')
-    else:
-        session.key(*keys)
+    session.key(*keys)
     session.wait('Settings ' + event.rstrip(), lambda: 'STUDIO event=' + event in session.app_log()[offset:])
     return offset
 
@@ -698,7 +695,7 @@ def visit_settings_pages(session, theme):
 
 
 def studio_settings_appearance_flow(session, terminal):
-    """Visit the dark pages, preview and save Light, undo a preview and relaunch."""
+    """Visit the dark pages, choose Light and Black, undo Black and relaunch."""
     settings = launch_settings(session, 'Dark')
     session.check('Settings launch through the shell', bool(settings))
     session.capture('02-settings-before')
@@ -722,7 +719,7 @@ def studio_settings_appearance_flow(session, terminal):
     return appearance_choices(session, settings)
 
 
-def appearance_frame(session, settings, stage, pane, bar, *, preview=None):
+def appearance_frame(session, settings, stage, pane, bar):
     name = 'appearance-' + stage
     previous = None
 
@@ -736,82 +733,70 @@ def appearance_frame(session, settings, stage, pane, bar, *, preview=None):
         inside = canvas_fraction(gallery, pane)
         outside = canvas_fraction(rows[:24], bar)
         body = rows[24:]
-        if (not 0.10 < inside < 0.90 or outside <= 0.50
-                or (preview is not None and not frames_differ(preview, gallery, channels=1500))):
+        if not 0.10 < inside < 0.90 or outside <= 0.50:
             previous = None
             return None
         stable = previous is not None and not frames_differ(previous, body)
         previous = body
-        return (inside, outside, gallery) if stable else None
+        return (inside, outside) if stable else None
 
-    inside, outside, gallery = session.wait(
+    inside, outside = session.wait(
         f'{name}.png settles with {pane} in Settings and {bar} in the bar', settled, timeout=15)
     focused = session.snapshot()['active']['address'] == settings['address']
     session.check(f'{name}.png shows {pane} in focused Settings and {bar} in the bar',
                   focused,
                   f'gallery {inside:.1%}, bar {outside:.1%}, focused={focused}')
-    return gallery
 
 
 def appearance_choices(session, settings, *, review=False):
     def capture(stage, pane, bar):
         if review:
-            return appearance_frame(session, settings, stage, pane, bar)
+            appearance_frame(session, settings, stage, pane, bar)
+
+    def shell_follows(name, *events):
+        offset = len(session.shell_log())
+        return lambda: session.wait(
+            name, lambda: all(event in session.shell_log()[offset:] for event in events))
 
     capture('01-dark', 'dark', 'dark')
     session.key('ctrl', 'f')
     session.key('ret')
-    shell_offset = len(session.shell_log())
-    settings_key(session, 'preview theme=nullkeel-light ', 'right')
-    session.wait('the shell previews Light with its wallpaper',
-                 lambda: all(event in session.shell_log()[shell_offset:] for event in
-                             ('SHELL theme=nullkeel-light', 'SHELL wallpaper=custom')))
-    preview = capture('02-preview-light', 'light', 'light')
-    session.check('preview has not written preferences', session.preferences() is None)
-    settings_key(session, 'saved theme=nullkeel-light ', 'ctrl', 's')
-    saved = session.wait('Settings Save', lambda: session.preferences())
-    session.check('Save persists Light and its wallpaper',
-                  saved['theme_id'] == 'nullkeel-light' and saved['selected_background'] == 'hoarfrost.png')
-    if review:
-        appearance_frame(session, settings, '03-saved-light', 'light', 'light', preview=preview)
-    else:
+    session.tap('right')
+    session.check('moving the focus applies nothing', session.preferences() is None)
+    follows = shell_follows('the shell shows Light with its wallpaper',
+                            'SHELL theme=nullkeel-light', 'SHELL wallpaper=custom')
+    settings_key(session, 'saved theme=nullkeel-light ', 'ret')
+    follows()
+    light = session.wait('Settings saves Light', lambda: session.preferences())
+    session.check('Enter applies Light and its wallpaper',
+                  light['theme_id'] == 'nullkeel-light' and light['selected_background'] == 'hoarfrost.png')
+    capture('02-light', 'light', 'light')
+    if not review:
         session.capture('03-settings-saved')
-    shell_offset = len(session.shell_log())
-    settings_key(session, 'preview theme=nullkeel-black ', 'right')
-    session.wait('the shell previews Black',
-                 lambda: 'SHELL theme=nullkeel-black' in session.shell_log()[shell_offset:])
-    capture('04-preview-black', 'black', 'black')
-    session.check('Black preview leaves Light saved', session.preferences() == saved)
-    shell_offset = len(session.shell_log())
-    settings_key(session, 'undo', 'ctrl', 'z')
-    session.wait('Undo restores the Light desktop',
-                 lambda: 'SHELL theme=nullkeel-light' in session.shell_log()[shell_offset:])
-    capture('05-undo', 'light', 'light')
-    session.check('Undo keeps saved preferences unchanged', session.preferences() == saved)
+    session.tap('right')
+    follows = shell_follows('the shell shows Black', 'SHELL theme=nullkeel-black')
+    settings_key(session, 'saved theme=nullkeel-black ', 'ret')
+    follows()
+    capture('03-black', 'black', 'black')
+    black = session.preferences()
+    session.check('each choice is one revision',
+                  black['theme_id'] == 'nullkeel-black' and black['revision'] == light['revision'] + 1
+                  and black['can_undo'])
+    follows = shell_follows('Undo restores the Light desktop', 'SHELL theme=nullkeel-light')
+    settings_key(session, 'undone theme=nullkeel-light ', 'ctrl', 'z')
+    follows()
+    capture('04-undone', 'light', 'light')
+    undone = session.preferences()
+    session.check('Undo restores the theme and its wallpaper together',
+                  undone['theme_id'] == light['theme_id'] and undone['revision'] == black['revision'] + 1
+                  and undone['selected_background'] == light['selected_background'])
     session.key('ctrl', 'q')
-    session.wait('Settings closes cleanly',
+    session.wait('Settings closes without a question',
                  lambda: not any(c['class'] == settings['class'] for c in session.snapshot()['clients']))
     settings = launch_settings(session, 'Light', shortcut=review)
-    capture('06-reopened', 'light', 'light')
-    session.check('Settings relaunch restores saved appearance', session.preferences() == saved)
-    if review:
-        session.key('ctrl', 'f')
-        session.key('ret')
-        settings_key(session, 'preview theme=nullkeel-black ', 'right')
-        settings_key(session, 'saved theme=nullkeel-black ', 'ctrl', 's')
-        capture('07-saved-black', 'black', 'black')
-        black = session.preferences()
-        session.check('Save replaces Light with Black in one revision',
-                      black['theme_id'] == 'nullkeel-black' and black['revision'] == saved['revision'] + 1
-                      and black['can_undo'])
-        settings_key(session, 'undone theme=nullkeel-light ', 'ctrl', 'z')
-        capture('08-undone', 'light', 'light')
-        undone = session.preferences()
-        session.check('Undo restores the theme and its wallpaper together',
-                      undone['theme_id'] == saved['theme_id'] and undone['revision'] == black['revision'] + 1
-                      and undone['selected_background'] == saved['selected_background'])
-        saved = undone
-    return settings, saved
+    capture('05-reopened', 'light', 'light')
+    session.check('Settings relaunch shows the saved appearance', session.preferences() == undone)
+    return settings, undone
 
 
 def studio_settings_pages_flow(session, settings, built):

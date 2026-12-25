@@ -39,7 +39,7 @@ pub use components::{
     status_footer, titlebar, titlebar_height, toggle_pill, window_controls,
 };
 pub use cursors::CursorShape;
-pub use desktop::{artwork_title, desktop_scene, styled_desktop_scene};
+pub use desktop::{artwork_title, desktop_scene, desktop_scene_over, styled_desktop_scene};
 pub use draft::DraftGuard;
 pub use focus::FocusPool;
 pub use icons::{Icon, IconPalette};

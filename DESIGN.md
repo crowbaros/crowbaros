@@ -113,7 +113,7 @@ components:
     padding: "0 2px"
     width: "34px"
     height: "20px"
-  save-footer:
+  status-footer:
     backgroundColor: "{colors.abyss}"
     textColor: "{colors.secondary-text}"
     typography: "{typography.supporting}"
@@ -223,15 +223,17 @@ Show a time of day in the person's own format, 12-hour or 24-hour. 12-hour is th
 
 ## Layout
 
-Studio Settings requests a 980 × 720 window with an 800 × 640 minimum and opens maximized on a small display. When Fulcrum gives the app at least 704px of width and 440px of height below the titlebar, use a 176px sidebar with 16px padding, or 8px above and below when the pages need the room. Let the page list scroll when it still does not fit. Allow 24px around Appearance and center its content at up to 1056px on wide screens. Reduce vertical padding to 12px in short windows.
+Studio Settings requests a 980 × 720 window with an 800 × 640 minimum and opens maximized on a small display. When Fulcrum gives the app at least 704px of width and 440px of height below the titlebar, use a 176px sidebar with 16px padding, or 8px above and below when the pages need the room. Let the page list scroll when it still does not fit. Allow 24px around Appearance and let its content fill the window at every width. Reduce vertical padding to 12px in short windows.
 
-In a narrower or shorter window, put the current page and a chevron in a 30px header. Open the page list in the space below it. Keep **Back** in the same spot as the page name. If fewer than 88px of height remain, show the page name, any preview scope and a way to enter full screen. During a display mode change, reserve that row for the countdown, **Keep** and **Revert**. Use **Expand** and **Exit** on the narrowest screens.
+In a narrower or shorter window, put the current page and a chevron in a 30px header. Open the page list in the space below it. Keep **Back** in the same spot as the page name. If fewer than 88px of height remain, show the page name and a way to enter full screen. During a display mode change, reserve that row for the countdown, **Keep** and **Revert**. Use **Expand** and **Exit** on the narrowest screens.
 
-Keep the header and actions outside the scrolling content. Give keyboard focus room between them. Let the wheel and thumb move away from the focused item. The theme gallery uses one to five equal columns, 8px between tiles and 16px between rows. Show one to three rows and up to three wallpapers. In a narrow space, put the sample beside the name and the paging arrows beside search. Keep the query and first match together when they fit.
+Keep the header and actions outside the scrolling content. Give keyboard focus room between them. Let the wheel and thumb move away from the focused item. A page scrolls as one: never put a scrolling box inside it. The theme gallery fills the width with equal cards, at least 152px wide in a small window and 264px in a very wide one, 16px apart. Draw only the rows near the view. In a narrow space, give each theme one row with the sample beside the name. Keep the query and first match together when they fit.
 
 Show the page name once in compact windows. Give each system page one **Refresh** action in the footer. Disable it while reading and show progress alongside it. Leave room for a scrollbar at the right edge of long pages.
 
-**The Stable Actions Rule.** Keep the status and save/recovery actions reachable while the settings content scrolls.
+**The Stable Actions Rule.** Keep the status and recovery actions reachable while the settings content scrolls. In Appearance, that is the row with the tabs and Undo.
+
+**Tabs.** Where one page holds two or three views, name them in a row of plain text tabs over a hairline: 14px semibold in the muted ink, the open one bold in the text ink over a 2px line in the signal color. No fills, boxes or pills. Put a quiet action that holds for every view, such as Undo, at the end of the row. Left and Right move between tabs, and Tab stops once in the row. In a window under 300px tall the row scrolls with the page.
 
 ### Command launcher
 
@@ -314,7 +316,7 @@ Use gently rounded controls. Theme and wallpaper cards have a 10px radius and an
 
 Buttons are compact and direct: 40px high, with 16px horizontal padding, the control radius, a two-pixel border and semibold label type. Primary uses accent/on-accent; secondary uses surface/text with the line border. Focus uses the State Separation Rule. Enabled hover and disabled opacity are recorded under Elevation & Depth.
 
-The Studio Settings sidebar uses left-aligned, 34px-high destinations. Use the primary fill for the active page and leave other destinations unframed. Use 32–34px actions for the theme tools and save controls. In a compact window, use 28px rows for the page list and 24px actions. A single primary action anchors each decision.
+The Studio Settings sidebar uses left-aligned, 34px-high destinations. Use the primary fill for the active page and leave other destinations unframed. Use 32–34px actions for the theme tools. In a compact window, use 28px rows for the page list and 24px actions. A single primary action anchors each decision.
 
 A notification card's buttons, two at most, sit in one row under its text. They are 26px high with 12px semibold labels, 6px corners and a one-pixel line, on the surface color. None is primary, so a card that comes up on its own never pulls harder than the work under it. The card takes no keyboard. When a button on one of CrowbarOS's own cards changes the machine, the same change must be reachable by keyboard elsewhere, as **Switch** is in Date & Time. A button that changes nothing needs no other route: **Keep** has the same immediate result as leaving the card alone, and only spares the person the next offer.
 
@@ -446,19 +448,19 @@ The Quick Theme Switcher sits at the bottom edge of the desktop. The **Themes** 
 
 Keep the strip wherever it fits under the bar at the current text size. On a narrower or shorter desktop, show one choice between the arrows. Put the sample beside the name when space allows and leave just the name and selection mark when it does not. Keep the bar clear. Move **Customize** and the tone into the options menu, name the filter in the status line and the search field, and group the filters in one row on short screens. Name the theme each action affects, since the filtered choice and the desktop can differ. Offer **Keep** only while the visible choice identifies the live preview.
 
-The switcher and Settings share a 16∶9 desktop with two sample windows, a bar and a dock. Settings scales it from 160 to 464px wide where space permits. Narrow windows use a thumbnail next to the name. Keep the wallpaper choices under the sample and the tools close to the name. Distinguish a live **Desktop preview** from a local **Settings preview** even when a trial ends. **Customize** opens Theme Studio on that theme. Place search beside the Themes heading and use the field alone when space is tight. An empty result preserves the preview and keeps search in place. Keep **Clear search** inside the field.
+The switcher and Settings share a 16∶9 desktop with two sample windows, a bar and a dock. Settings scales it from 224 to 480px wide where the wallpapers fit beside it, and down to a thumbnail next to the name in a narrow window. Put the name, tone and wallpaper title beside the sample, with **Customize** as the one filled action, level with the end of the sample. Give a long name two lines and show the rest on hover. It opens Theme Studio on that theme. Keep the theme's wallpapers in one row as pictures without captions. Size the sample and the pictures so the row ends at the page's edge and level with the sample. **Show all** at the end of the heading opens the ones that do not fit, below the row. Name each one on hover and for assistive technology. Put **All**, **Dark** and **Light** at the start of the row above the gallery and search at its end. An empty result keeps search in place and offers to widen the filter. Keep **Clear search** inside the field.
 
-Keep [desktop style and density](apps/studio-settings/README.md#desktop-style-and-density) independent of the palette. Show one sample next to the Style and Density rows or above them in a narrow window. Keep the individual controls under **Fine-tune style**. Name the effective sizes. Keep the bar, the dock and the titlebar opaque. Keep the bar and dock inside their existing work area reservations. Show the frame in the sample. **Save changes** applies it to ordinary windows.
+Keep [desktop style and density](apps/studio-settings/README.md#desktop-style-and-density) independent of the palette. Show one sample next to the Style and Density rows or above them in a narrow window. Keep the individual controls under **Fine-tune style**. Name the effective sizes. Keep the bar, the dock and the titlebar opaque. Keep the bar and dock inside their existing work area reservations. Show the frame in the sample.
 
-Show artwork behind the sample windows and five palette dots. Keep the name and trailing check below the scene in a large tile and beside it in a compact one. Widen the tile with the text size so that themes told apart by their last word, such as High Contrast Dark and Light, keep their whole names, and shorten a longer name in the middle. Label the wallpaper with its title or personal filename. When the artwork is unavailable, show a palette sample in the theme tile. Duplicate design names include the source and catalog ID in the accessible label and heading.
+Show artwork behind the sample windows and five palette dots. Keep the name below the scene in a large tile and beside it in a compact one, with the check at its end. In Settings the favorite star stands there too, so every name starts on one line. Widen the tile with the text size so that themes told apart by their last word, such as High Contrast Dark and Light, keep their whole names, and shorten a longer name in the middle. Label the wallpaper with its title or personal filename. Draw the sample on the theme's own colors at once and let the artwork fade in over 160 ms, or appear at once under reduced motion. When the artwork is unavailable, keep the palette sample. Duplicate design names include the source and catalog ID in the accessible label and heading.
 
-Tab moves focus without changing a choice. Keep the focused group in view above the footer. In theme details, Shift+Page Down and Shift+Page Up scroll the text without changing the selection. Show a focus ring around the details panel while reading. Choosing a tile previews the design in Settings. Paging, scrolling and filtering leave the selection alone.
+Tab stops once in each group. The arrow keys, Home, End, Page Up and Page Down move the focus without changing the choice, and Enter or Space makes it. A choice in Settings applies at once: mark the tile before the write returns, and if it is refused go back and say why. Paging, scrolling and filtering leave the selection alone.
 
 ### Setting rows and switches
 
 A switch row pairs its semibold name and explanation with On/Off text and a switch. Group each Appearance switch with its label on a quiet surface with 8px vertical and 12px horizontal padding. Off uses line/text for the track and thumb. On uses accent/on-accent and moves the thumb to the end.
 
-The **Reduced motion** row says “Skip the fade between wallpapers.” This switch is on by default. Saving it takes effect on the desktop. The preview status explains when apps may need reopening.
+The **Reduced motion** row says “Skip the fade between wallpapers.” This switch is on by default. It takes effect at once.
 
 On [Displays](apps/studio-settings/README.md#displays), lead with the monitor name and keep the connector beside it. Show scale, resolution, refresh rate and logical desktop size together. Give Scale a stepper and preset buttons that wrap in narrow windows. Show Resolution and Refresh rate separately, with a chevron only where a choice exists. Start a mode confirmation on **Revert**. With several displays, fit their arrangement to the available space and use the same numbers on the map and in the Display list.
 
@@ -474,13 +476,13 @@ On [Default Apps](apps/studio-settings/README.md#default-apps), each category sh
 
 On [Storage](apps/studio-settings/README.md#storage--snapshots), show the root volume first. Give available space more weight than the total. In a narrow window, stack the figures below the mount point and file system, give the snapshot name field a full line and place each Restore button below its snapshot name. Scroll the name and button into view together when they fit. If the window is only tall enough to show the button, match it to the snapshot by number.
 
-### Status, errors and close protection
+### Status, errors and Undo
 
-The footer uses supporting text on the surface color with 8px vertical padding, or 4px in compact windows. In Appearance, show it when a change, status or action needs attention. Keep Undo and Save changes together at the trailing edge while editing. Saving disables conflicting actions. While something is unsaved, Undo discards it. Otherwise it returns to the desktop before the last change, and a second Undo brings that change back. When a short message needs the footer, move the preview scope to the header as **Live** or **Local**.
+The footer uses supporting text on the surface color with 8px vertical padding, or 4px in compact windows. Appearance has none: a choice there needs no confirmation, and what shows is what is saved.
 
-Show errors in a separate band above the footer. Let the message wrap and reserve room for **Reload saved**. A write-permission error names the settings directory and explains how to restore permission and retry. In compact windows, open the scrollable message from **Error details**. Going back keeps the unsaved choices. Reload saved reads storage again and discards the preview.
+**The Undo Rule.** Where a choice applies at once, offer Undo in place of a question before it. Show it as one quiet action with Ctrl+Z, only while there is something to undo. A second Undo brings the change back. If open apps need reopening, name them beside it until the desktop looks as it did before.
 
-When closing with unsaved changes, replace the footer actions with **Keep editing** and **Discard & close**. Give the question the whole content area in a compact window. Start on **Keep editing** and let Escape cancel the close.
+Show errors in a separate band above the footer. Let the message wrap. Say what was not done and what to do next, and leave system codes and socket paths to the log. A permission error names the settings directory and explains how to restore permission and retry. In compact windows, open the scrollable message from **Error details**. When the saved appearance cannot be read, put the reason and **Reset appearance** in place of the page, with **Try again** beside it.
 
 ### Identity and artwork
 
@@ -535,7 +537,6 @@ Fulcrum draws the ask card itself, on the CPU, from root-owned system fonts. Its
 - Do pair filled accents with on-accent text and use each palette's dedicated focus color on pale surfaces.
 - Do accompany selected and enabled states with visible labels, border treatment and switch position.
 - Do keep the native footer reachable as content scrolls at the minimum window size.
-- Do describe appearance as an app preview and desktop motion as an apply-on-Save preference.
 - Do preserve the existing brand-viewer design record within its own surface.
 
 ### Don't:

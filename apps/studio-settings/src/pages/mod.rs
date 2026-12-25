@@ -31,7 +31,7 @@ use crowbar_actions::fulcrum::{FulcrumBridge, SocketFulcrumBridge};
 use crowbar_actions::idle_art::IdleArtPaths;
 use crowbar_actions::input::InputPaths;
 use crowbar_actions::power::PowerPaths;
-use gpui::{Context, Div, FocusHandle, Window};
+use gpui::{Context, Div, FocusHandle, ScrollHandle, Window};
 use std::sync::Arc;
 
 pub(crate) type AppStarter =
@@ -43,6 +43,7 @@ pub(crate) type SystemInfoCollector = Arc<dyn Fn() -> SystemSummary + Send + Syn
 /// Injected OS ports used across Studio Settings pages.
 pub(crate) struct Backends {
     pub(crate) watch_settings: bool,
+    pub(crate) draw_pictures: bool,
     pub(crate) idle_paths: Result<IdleArtPaths, crowbar_actions::ActionError>,
     pub(crate) spelling_available: fn() -> bool,
     pub(crate) start_app: AppStarter,
@@ -63,6 +64,7 @@ impl Backends {
     pub(crate) fn system() -> Self {
         Self {
             watch_settings: true,
+            draw_pictures: true,
             idle_paths: IdleArtPaths::for_user(),
             spelling_available: || crowbar_spelling::Checker::load().is_ok(),
             start_app: Arc::new(|args| crowbar_actions::apps::start(args).map(drop)),
@@ -206,12 +208,6 @@ impl PageId {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum FooterMode {
-    SaveUndo,
-    Refresh,
-}
-
 /// Narrow contract every Studio Settings page implements for `main.rs` chrome.
 pub(crate) trait SettingsPage {
     fn on_enter(&mut self, _cx: &mut Context<Settings>) {}
@@ -226,39 +222,21 @@ pub(crate) trait SettingsPage {
     }
     /// Refreshes or reloads the page. Returns `true` when refresh started or succeeded.
     fn refresh(&mut self, cx: &mut Context<Settings>) -> bool;
-    fn dirty(&self) -> bool {
-        false
-    }
-    fn has_unsaved_edits(&self) -> bool {
-        self.dirty()
-    }
-    /// Starts saving or applying draft changes. Returns `true` when a save started.
-    fn save(&mut self, _cx: &mut Context<Settings>) -> bool {
-        false
-    }
-    /// Resets unsaved draft changes. Returns `true` when the page actually undid edits.
+    /// Reverses the last change. Returns `true` when there was one.
     fn undo(&mut self, _cx: &mut Context<Settings>) -> bool {
         false
     }
-    fn footer_mode(&self) -> FooterMode {
-        FooterMode::Refresh
-    }
-    fn primary_label(&self) -> &'static str {
-        "Save changes"
-    }
-    fn can_primary(&self) -> bool {
-        false
+    /// Whether the page shows its status and Refresh below the content.
+    fn has_footer(&self) -> bool {
+        true
     }
     fn can_refresh(&self) -> bool;
     fn keep_focus_on_refresh(&self, _window: &Window) -> bool {
         false
     }
-    /// True while a persisting write or live apply is in flight and should block closing.
+    /// True while a change is under way that closing the window would cut off.
     fn blocks_close(&self) -> bool {
         false
-    }
-    fn reload_label(&self) -> &'static str {
-        "Refresh"
     }
     fn footer_status(&self) -> String;
     fn error(&self) -> Option<String>;
@@ -269,6 +247,14 @@ pub(crate) trait SettingsPage {
         self.close_choices(window, cx)
     }
     fn clear_transient_status(&mut self) {}
+    /// The page's own scroll position, for a page that draws only what is in view.
+    fn scroll(&self) -> Option<&ScrollHandle> {
+        None
+    }
+    /// A row that stays above the scrolling content.
+    fn top_row(&self, _p: Palette, _window: &Window, _cx: &Context<Settings>) -> Option<Div> {
+        None
+    }
     fn render(&self, p: Palette, window: &Window, cx: &Context<Settings>) -> Div;
 }
 
@@ -303,6 +289,7 @@ impl Pages {
                 paths,
                 backends.start_app,
                 Arc::clone(&backends.settings_bridge),
+                backends.draw_pictures,
                 window,
                 cx,
             ),
@@ -364,10 +351,6 @@ impl Pages {
             PageId::About => &mut self.about,
             PageId::Storage => &mut self.storage,
         }
-    }
-
-    pub(crate) fn has_unsaved_edits(&self) -> bool {
-        PageId::ALL.iter().any(|&id| self.active(id).has_unsaved_edits())
     }
 
     pub(crate) fn any_save_busy(&self) -> bool {
