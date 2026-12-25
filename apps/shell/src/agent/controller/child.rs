@@ -5,6 +5,7 @@ use crate::agent::types::{ActState, AgentCommand, AgentEvent, ResumedThread};
 use crowbar_protocol::lever::{
     DelegateEvidence, EvidenceSource, EvidenceTurn, OverlapEvidence, RecoverTasks, RecoveryAction, TaskSummary,
 };
+use std::ops::Range;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -427,24 +428,57 @@ pub(super) fn waits_for_delegates(parent: Option<&AgentState>, state: &AgentStat
         .is_some_and(|task| task.state.is_active() && task.delegates.is_some_and(|delegates| delegates.awaited))
 }
 
-pub(super) fn answer_name(parent: Option<&AgentState>, state: &AgentState, turn: &Turn) -> &'static str {
-    let task = task_in_front(parent, state);
-    let answers = task.and_then(|task| task.child.as_ref()).map(|child| child.turn);
-    let newest = turns_since_assigned(state).first().is_some_and(|t| t.turn == turn.turn);
-    if answers == Some(turn.turn) {
-        if waits_for_delegates(parent, state) {
-            "Answer so far"
-        } else {
-            "Task answer"
+fn answering_turn(
+    parent: Option<&AgentState>,
+    state: &AgentState,
+    evidence: Option<&DelegateEvidence>,
+    within: &Range<u64>,
+) -> Option<u64> {
+    let link = state.task_parent()?;
+    let parent = parent.filter(|parent| parent.thread() == Some(&link.thread));
+    parent
+        .into_iter()
+        .flat_map(AgentState::tasks)
+        .filter_map(|task| task.child.as_ref())
+        .filter(|child| state.thread() == Some(&child.thread))
+        .map(|child| child.turn)
+        .chain(evidence.map(|evidence| evidence.assigned.turn))
+        .filter(|turn| within.contains(turn))
+        .max()
+}
+
+pub(super) fn answer_name(
+    parent: Option<&AgentState>,
+    state: &AgentState,
+    evidence: Option<&DelegateEvidence>,
+    turn: &Turn,
+) -> &'static str {
+    let evidence = evidence.filter(|evidence| state.task_parent().is_some_and(|link| link.task == evidence.task));
+    let assigned = |turn: &&Turn| state.is_assignment(turn);
+    let (before, after) = state
+        .turns()
+        .split_at(state.turns().partition_point(|t| t.turn <= turn.turn));
+    let from = before.iter().rfind(assigned).map_or(0, |turn| turn.turn);
+    let next = after.iter().position(|turn| assigned(&turn)).unwrap_or(after.len());
+    let unsure =
+        after[..next].iter().any(|turn| turn.from_task) || turn.tasks.iter().any(|task| task.state.is_active());
+    let within = from..after.get(next).map_or(u64::MAX, |turn| turn.turn);
+    match answering_turn(parent, state, evidence, &within) {
+        Some(answers) if answers == turn.turn => {
+            let awaited = assignment(parent, state, turn.turn).is_some() && waits_for_delegates(parent, state);
+            let open = task_in_front(parent, state).is_none()
+                && !state.working()
+                && evidence.is_some_and(|e| e.assigned.turn == turn.turn && e.outcome.is_active());
+            if open || awaited {
+                "Answer so far"
+            } else {
+                "Task answer"
+            }
         }
-    } else if newest && answers.is_some_and(|answers| answers > turn.turn) {
-        "Earlier answer"
-    } else if state.is_assignment(turn) {
-        "Task answer"
-    } else if turn.from_task {
-        "Answer"
-    } else {
-        "Follow-up"
+        Some(_) if state.is_assignment(turn) => "Earlier answer",
+        None if state.is_assignment(turn) && !unsure => "Task answer",
+        _ if state.is_assignment(turn) || turn.from_task => "Answer",
+        _ => "Follow-up",
     }
 }
 

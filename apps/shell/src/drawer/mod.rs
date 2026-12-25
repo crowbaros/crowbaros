@@ -547,18 +547,17 @@ impl AgentSurface {
     fn task_link_focus(&self, control: &str, child: &str, state: &agent::AgentState) -> Option<&FocusHandle> {
         self.scroll
             .task_focus
-            .as_ref()
-            .filter(|saved| saved.control == control && saved.child == child && state.thread() == Some(&saved.parent))
+            .iter()
+            .find(|saved| saved.control == control && saved.child == child && state.thread() == Some(&saved.parent))
             .map(|saved| &saved.handle)
     }
 
     fn remember_task_focus(&mut self, control: &str, child: &str, window: &Window, cx: &App) {
-        let state = self.model.read(cx).agent.state();
-        if state.task_parent().is_none()
-            && let Some(parent) = state.thread()
+        if let Some(parent) = self.model.read(cx).agent.state().thread()
             && let Some(handle) = window.focused(cx)
         {
-            self.scroll.task_focus = Some(focus::TaskFocus {
+            self.scroll.task_focus.retain(|saved| saved.parent != parent);
+            self.scroll.task_focus.push(focus::TaskFocus {
                 parent: parent.to_owned(),
                 child: child.to_owned(),
                 control: control.to_owned(),

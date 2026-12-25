@@ -195,3 +195,83 @@ fn the_list_and_the_choice_of_requests_name_a_thread_two_levels_down(cx: &mut Te
         "{said:?}"
     );
 }
+
+#[gpui::test]
+fn escape_returns_the_keyboard_to_the_row_opened_at_every_level(cx: &mut TestAppContext) {
+    cx.update(crate::ui::bind_keys);
+    cx.update(crate::composer::bind);
+    let record = |id: &str, parent: Option<&str>, gave: &[&str]| {
+        let tasks: Vec<_> = gave.iter().map(|id| task(id, &json!(null))).collect();
+        let mut record = json!({"reply":"resumed","thread":id,"title":format!("Work {id}"),"mode":"full-access",
+            "turns":[{"turn":1,"message":"Split this","state":"done","answer":"I gave it out.","tasks":tasks}]});
+        if let Some(parent) = parent {
+            record["parent"] = child(id, parent, false)["parent"].clone();
+        }
+        record
+    };
+    let records = [
+        record("parent", None, &["limits", "logs"]),
+        record("limits", Some("parent"), &["disk", "tape"]),
+        record("disk", Some("limits"), &["sector"]),
+        record("sector", Some("disk"), &[]),
+    ];
+    for width in [360., 900.] {
+        for by_pointer in [None, Some("disk")] {
+            let model = super::child_drawer(cx);
+            let (view, win) = cx.add_window_view(|_, cx| {
+                super::super::AgentSurface::new(model.clone(), "Virtual-1".into(), 0., width, false, cx)
+            });
+            win.simulate_resize(size(px(width), px(800.)));
+            win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+            deliver(
+                &view,
+                win,
+                json!({"event":"threads","threads":[
+                    {"thread":"parent","title":"Plan"}, child("limits", "parent", false), child("logs", "parent", false),
+                    child("disk", "limits", false), child("tape", "limits", false), child("sector", "disk", false)]}),
+            );
+            let show = |win: &mut gpui::VisualTestContext, at: usize| {
+                let id = records[at]["thread"].as_str().unwrap();
+                model.read_with(win, |m, _| assert_eq!(m.agent.state().thread(), Some(id)));
+                deliver(&view, win, records[at].clone());
+                if at > 0 {
+                    let parent = records[at - 1].clone();
+                    deliver(&view, win, json!({"reply":"task-parent","thread":id,"parent":parent}));
+                }
+                win.update(gpui::Window::simulate_next_frame);
+                win.run_until_parked();
+            };
+            let row_of = |win: &mut gpui::VisualTestContext, at: usize| {
+                let start = format!("Work {} · ", records[at]["thread"].as_str().unwrap());
+                let tree = crowbar_ui::capture_window_tree(win).unwrap();
+                let (id, node) = tree
+                    .nodes
+                    .iter()
+                    .find(|(_, node)| {
+                        node.role() == Role::Button && node.label().is_some_and(|label| label.starts_with(&start))
+                    })
+                    .unwrap();
+                (*id == tree.focus, node.label().unwrap().to_owned())
+            };
+            show(win, 0);
+            for (at, below) in records.iter().enumerate().skip(1) {
+                if by_pointer == below["thread"].as_str() {
+                    super::click_drawer_control(&view, win, "task:disk");
+                } else {
+                    let (_, label) = row_of(win, at);
+                    super::focus_button(win, &label);
+                    win.simulate_keystrokes("enter");
+                    win.run_until_parked();
+                }
+                show(win, at);
+            }
+            for at in (0..records.len() - 1).rev() {
+                win.simulate_keystrokes("escape");
+                win.run_until_parked();
+                show(win, at);
+                let opened = records[at + 1]["thread"].as_str();
+                assert_eq!(row_of(win, at + 1).0, by_pointer != opened, "{width} {opened:?}");
+            }
+        }
+    }
+}

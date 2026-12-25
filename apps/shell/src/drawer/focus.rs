@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 use super::AgentSurface;
 use crate::agent::types::{Attachments, ThreadSummary};
-use crate::agent::{PendingAskKind, PendingAskSnapshot};
+use crate::agent::{AgentState, PendingAskKind, PendingAskSnapshot};
 use gpui::{prelude::*, *};
 use std::{
     cell::{Cell, RefCell},
@@ -67,6 +67,39 @@ pub(super) struct TaskFocus {
     pub(super) control: String,
     pub(super) handle: FocusHandle,
     pub(super) pending: bool,
+}
+
+impl TaskFocus {
+    pub(super) fn keep_way_back(saved: &mut Vec<Self>, state: &AgentState) {
+        let Some(front) = state.thread().filter(|_| !saved.is_empty()) else {
+            saved.clear();
+            return;
+        };
+        let threads = state.threads();
+        let attachments = Attachments::of(threads);
+        let leads_to = |child: &str, below: &str| {
+            child == below
+                || threads
+                    .iter()
+                    .find(|thread| thread.thread == below)
+                    .is_some_and(|thread| attachments.is_under(thread, child))
+        };
+        let mut below = front.to_owned();
+        let mut kept: Vec<_> = std::mem::take(saved)
+            .into_iter()
+            .rev()
+            .filter(|level| {
+                let resting = level.parent == front && !state.list_view();
+                let keep = resting || level.pending && leads_to(&level.child, &below);
+                if keep {
+                    below.clone_from(&level.parent);
+                }
+                keep
+            })
+            .collect();
+        kept.reverse();
+        *saved = kept;
+    }
 }
 
 pub(super) struct ClosingNotice {

@@ -305,6 +305,40 @@ fn a_stop_shows_as_stopping_on_everything_below_and_on_nothing_beside_it() {
     assert!(!ctrl.stopping_threads().contains("other"));
 }
 
+#[test]
+fn stopping_a_group_leaves_later_work_of_a_member_that_has_ended_answerable() {
+    for (ended, low_turns) in [("done", 1), ("failed", 1), ("stopped", 1), ("interrupted", 2)] {
+        let mut ctrl = drawer();
+        let mut low = row("low", Some("middle"), "waiting");
+        low["turns"] = json!(low_turns);
+        let mut middle = row("middle", Some("top"), "working");
+        middle["turns"] = json!(2);
+        list(
+            &mut ctrl,
+            &[
+                low,
+                middle,
+                row("beside", Some("top"), "working"),
+                row("under", Some("beside"), "working"),
+                row("top", None, "done"),
+            ],
+        );
+        let top = record(
+            "top",
+            None,
+            &json!([{"turn":1,"message":"Plan","state":"done",
+            "tasks":[task("middle", 1, 1, ended), task("beside", 1, 1, "working")]}]),
+        );
+        open(&mut ctrl, top, None);
+        ctrl.handle_intent(AgentIntent::StopGroup {
+            parent: "top".into(),
+            group: "work".into(),
+        });
+        let stopping: BTreeSet<_> = ctrl.stopping_threads().iter().map(String::as_str).collect();
+        assert_eq!(stopping, BTreeSet::from(["beside", "under"]), "{ended}");
+    }
+}
+
 fn waiting(child_turn: u64, working: u32, awaited: bool) -> Value {
     let mut row = task("middle", 1, child_turn, "working");
     row["delegates"] = json!({"working":working,"awaited":awaited});
@@ -413,6 +447,76 @@ fn an_answer_goes_back_only_from_the_last_turn_and_a_recheck_waits_for_it() {
         ctrl.state().error(),
         Some("Wait for this thread to finish, then send the recheck again.")
     );
+}
+
+fn names_with(turns: &Value, parent: Option<&Value>, evidence: Option<Value>) -> Vec<&'static str> {
+    let mut ctrl = drawer();
+    open(&mut ctrl, record("middle", Some("top"), turns), parent);
+    if let Some(evidence) = evidence {
+        hear(&mut ctrl, evidence);
+    }
+    let snapshot = ctrl.render_snapshot();
+    ctrl.state()
+        .turns()
+        .iter()
+        .map(|turn| snapshot.answer_name(turn))
+        .collect()
+}
+
+#[test]
+fn an_answer_is_called_the_task_answer_only_when_something_says_so() {
+    let turn = |number: u64, origin: &str| {
+        let mut turn = json!({"turn":number,"message":"Go on","state":"done","answer":"Read."});
+        if !origin.is_empty() {
+            turn["origin"] = json!(origin);
+        }
+        turn
+    };
+    let went_on = json!([turn(1, "assignment"), turn(2, "task-result")]);
+    let later = record("top", None, &json!([{"turn":70,"message":"Go on","state":"done"}]));
+    for parent in [None, Some(&later)] {
+        assert_eq!(names_with(&went_on, parent, None), ["Answer", "Answer"]);
+        let told = Some(evidence(2, "done"));
+        assert_eq!(names_with(&went_on, parent, told), ["Earlier answer", "Task answer"]);
+        let told = Some(evidence(1, "done"));
+        assert_eq!(names_with(&went_on, parent, told), ["Task answer", "Answer"]);
+        let told = Some(evidence(2, "working"));
+        assert_eq!(names_with(&went_on, parent, told), ["Earlier answer", "Answer so far"]);
+        let mut other = evidence(2, "done");
+        other["evidence"]["task"] = json!("another");
+        assert_eq!(names_with(&went_on, parent, Some(other)), ["Answer", "Answer"]);
+
+        let asked = json!([turn(1, "assignment"), turn(2, "")]);
+        assert_eq!(names_with(&asked, parent, None), ["Task answer", "Follow-up"]);
+        let mut gave = turn(1, "assignment");
+        gave["tasks"] = json!([task("low", 1, 1, "working")]);
+        assert_eq!(names_with(&json!([gave]), parent, None), ["Answer"]);
+    }
+
+    let again = json!([
+        turn(1, "assignment"),
+        turn(2, "task-result"),
+        turn(3, "assignment"),
+        turn(4, "")
+    ]);
+    let mut before = task("before", 1, 2, "done");
+    before["group"] = json!("before");
+    before["child"]["thread"] = json!("middle");
+    for (known, names) in [
+        (true, ["Earlier answer", "Task answer", "Task answer", "Follow-up"]),
+        (false, ["Answer", "Answer", "Task answer", "Follow-up"]),
+    ] {
+        let mut tasks = vec![task("middle", 1, 3, "done")];
+        if known {
+            tasks.push(before.clone());
+        }
+        let top = record(
+            "top",
+            None,
+            &json!([{"turn":1,"message":"Plan","state":"done","tasks":tasks}]),
+        );
+        assert_eq!(names_with(&again, Some(&top), None), names);
+    }
 }
 
 #[test]

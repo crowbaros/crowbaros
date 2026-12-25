@@ -116,7 +116,12 @@ impl AgentRenderSnapshot {
     }
 
     pub(crate) fn answer_name(&self, turn: &crate::agent::Turn) -> &'static str {
-        child::answer_name(self.parent_state.as_deref(), &self.state, turn)
+        child::answer_name(
+            self.parent_state.as_deref(),
+            &self.state,
+            self.task_evidence.as_deref(),
+            turn,
+        )
     }
 
     pub(crate) fn may_have_evidence(&self) -> bool {

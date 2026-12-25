@@ -2066,19 +2066,13 @@ impl AgentController {
         else {
             return;
         };
-        let members = record
-            .earlier_tasks()
-            .iter()
-            .chain(record.turns().iter().flat_map(|turn| &turn.tasks))
-            .filter(|task| task.group == group);
+        let members = record.tasks().filter(|task| task.group == group);
         if members.clone().any(|task| task.group_stopped) || !members.clone().any(TaskSummary::can_stop_group) {
             return;
         }
-        for task in members.filter(|task| !task.independent) {
+        for task in members.filter(|task| task.active_and_attached()) {
             let Some(child) = &task.child else { continue };
-            if task.active_and_attached() {
-                self.in_hand.stop(&self.state, &child.thread, Some(child.turn));
-            }
+            self.in_hand.stop(&self.state, &child.thread, Some(child.turn));
             self.in_hand.stop_below(&self.state, &child.thread);
         }
         if self

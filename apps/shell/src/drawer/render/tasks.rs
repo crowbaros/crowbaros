@@ -378,7 +378,7 @@ impl FileNote {
 
 pub(super) enum TaskLink<'a> {
     Task(&'a TaskSummary),
-    Waiting(&'a str),
+    Waiting { task: &'a str, in_front: bool },
     Earlier(&'a str),
     Result(&'a TaskSummary),
 }
@@ -661,7 +661,10 @@ impl AgentSurface {
                 .children(others.map(|others| div().flex_none().text_color(rgb(p.muted)).child(others)));
             links.push(
                 self.task_link(
-                    TaskLink::Waiting(asking.task),
+                    TaskLink::Waiting {
+                        task: asking.task,
+                        in_front: state.thread() == Some(parent),
+                    },
                     &asking.thread.thread,
                     state,
                     text,
@@ -691,7 +694,7 @@ impl AgentSurface {
         p: Palette,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let hover = if matches!(link, TaskLink::Waiting(_)) {
+        let hover = if matches!(link, TaskLink::Waiting { .. }) {
             style::mix(p.canvas, p.warning(), 0.16)
         } else {
             style::hover_fill(p)
@@ -700,7 +703,7 @@ impl AgentSurface {
             TaskLink::Task(task) => (format!("task:{}", task.id), true),
             TaskLink::Earlier(task) => (format!("task:{task}"), true),
             TaskLink::Result(task) => (format!("review-result:{}", task.id), true),
-            TaskLink::Waiting(task) => (format!("review-waiting:{task}"), false),
+            TaskLink::Waiting { task, .. } => (format!("review-waiting:{task}"), false),
         };
         let jump = match link {
             TaskLink::Task(task) | TaskLink::Result(task) if task.ended.is_some() => task
@@ -709,6 +712,11 @@ impl AgentSurface {
                 .filter(|c| c.turn > 1 || linked(task, state.threads()).is_none())
                 .map(|c| c.turn),
             _ => None,
+        };
+        let in_front = match link {
+            TaskLink::Task(task) | TaskLink::Result(task) => state.tasks().any(|given| given.id == task.id),
+            TaskLink::Waiting { in_front, .. } => in_front,
+            TaskLink::Earlier(_) => true,
         };
         let selected = state.thread() == Some(thread) && jump.is_none();
         let enabled = state.connected() && !state.is_busy() && !selected;
@@ -719,7 +727,7 @@ impl AgentSurface {
             },
             None => ThreadAction::Open(thread.to_owned()),
         };
-        let saved = self.task_link_focus(&id, thread, state).filter(|_| enabled);
+        let saved = self.task_link_focus(&id, thread, state).filter(|_| enabled && in_front);
         let button = div()
             .id(SharedString::from(id.clone()))
             .role(Role::Button)
@@ -761,7 +769,7 @@ impl AgentSurface {
             button,
             move |this, keyboard, w, cx| {
                 if enabled {
-                    if keyboard {
+                    if keyboard && in_front {
                         this.remember_task_focus(&id, &child, w, cx);
                     }
                     this.action(target.clone(), w, cx);

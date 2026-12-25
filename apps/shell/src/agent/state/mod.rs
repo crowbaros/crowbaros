@@ -650,7 +650,7 @@ impl AgentState {
             || self.command_runs_on()
     }
 
-    fn tasks(&self) -> impl Iterator<Item = &TaskSummary> {
+    pub(crate) fn tasks(&self) -> impl Iterator<Item = &TaskSummary> + Clone {
         self.thread_instance
             .earlier_tasks
             .iter()

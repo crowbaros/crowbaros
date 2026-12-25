@@ -1461,7 +1461,8 @@ exercise the choices and verify which prompts reach the harness.
   takes its place while the child or one of them needs you. Open the child to
   see its own rows. An answer it gave before their results came is labelled
   **Answer so far**, then **Earlier answer**. **Task answer** is the one that
-  goes back.
+  goes back. When the drawer can’t tell which one did, such as after the parent
+  was archived, both are labelled **Answer**.
   A failure, interruption or refusal can add a reason and next step
   within the same keyboard target. So can the files that changed while a
   thread with its parent’s access worked. **Changed worker/store.rs and 2 other
@@ -1482,7 +1483,7 @@ exercise the choices and verify which prompts reach the harness.
   wide or more) or full-width on narrow screens. **Back** (`review-back`)
   or Escape returns to the parent, one level at a time. The pane beside a child
   shows the thread that gave it the work. When you open a task by keyboard,
-  focus returns to its row if still visible. A refusal or deleted child
+  focus returns to its row at each level if still visible. A refusal or deleted child
   has no thread to open.
   A [collaborating group](../../lever/README.md#task-messages) shows
   messages below its rows. **Question for parent** and the parent's answer
