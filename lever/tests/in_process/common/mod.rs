@@ -12,7 +12,10 @@ mod sources;
 #[path = "../../shared/temp_dir.rs"]
 mod temp_dir;
 
+use std::time::Duration;
 pub(crate) use temp_dir::TempDir;
+
+pub(crate) const LIMIT: Duration = Duration::from_secs(30);
 
 /// The working directory Lever reads an instance's Models for when no
 /// thread names another: the person's home.

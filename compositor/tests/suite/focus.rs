@@ -3,8 +3,6 @@
 
 use crate::common;
 
-use std::time::Duration;
-
 use common::{
     Compositor,
     control::Control,
@@ -730,10 +728,6 @@ fn a_window_that_will_not_take_the_keyboard_has_no_activated_in_its_first_config
         "the window should be activated once the exclusive layer closes"
     );
 
-    compositor.with(|state| {
-        state.set_typing_quiet(Duration::from_millis(600));
-        state.set_starting_app_hold(Duration::from_millis(1500));
-    });
     let mut thread_actions = WindowsClient::connect(&thread_socket.path).unwrap();
     assert_eq!(thread_actions.starting_app().unwrap(), Answer::Done);
     compositor.key(KEY_A, true);
@@ -806,10 +800,6 @@ fn a_window_whose_activation_prediction_fails_at_map_is_configured_inactive() {
         "dialog whose parent lost focus before map must be configured inactive"
     );
 
-    compositor.with(|state| {
-        state.set_typing_quiet(Duration::from_millis(600));
-        state.set_starting_app_hold(Duration::from_millis(1500));
-    });
     let mut typer = compositor.app();
     typer.listen_to_keyboard().unwrap();
     let _typer_win = typer

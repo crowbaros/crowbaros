@@ -27,7 +27,7 @@ class MonitorStatus(unittest.TestCase):
                                        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
             try:
                 report = state / 'services'
-                deadline = time.monotonic() + 4
+                deadline = time.monotonic() + 30
                 while not report.exists() and process.poll() is None and time.monotonic() < deadline:
                     time.sleep(0.02)
                 self.assertTrue(report.exists(), 'publisher did not produce its report')
@@ -37,7 +37,7 @@ class MonitorStatus(unittest.TestCase):
                 self.assertFalse((state / 'services.tmp').exists())
             finally:
                 os.killpg(process.pid, signal.SIGTERM)
-                process.communicate(timeout=4)
+                process.communicate(timeout=30)
 
 
 if __name__ == '__main__':

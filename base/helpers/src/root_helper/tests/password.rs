@@ -1,7 +1,7 @@
 use super::super::acts::{ResolvedAct, SoftwareAct};
 use super::super::fulcrum::AskOutcome;
 use super::super::session::serve_connection;
-use super::{FakeBackend, PERSON_UID, TEST_PASSWORD, install_request, person_cred, thread_cred};
+use super::{FakeBackend, PERSON_UID, TEST_PASSWORD, install_request, patience, person_cred, thread_cred, wait_until};
 use crowbar_ipc::frames::{FrameError, FramedStream};
 use crowbar_ipc::peer::PeerCred;
 use crowbar_ipc::root_helper::{
@@ -25,7 +25,7 @@ enum Answer {
 fn at_terminal(backend: &FakeBackend, cred: PeerCred, req: RootRequest, answers: Vec<Answer>) -> Vec<RootReply> {
     let (client_stream, server_stream) = UnixStream::pair().unwrap();
     let client = std::thread::spawn(move || {
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = patience();
         let mut framed = FramedStream::from_stream(client_stream, MAX_REPLY_FRAME);
         framed.handshake_before(PROTOCOL_VERSION, deadline).unwrap();
         framed.write_frame_before(&req, deadline).unwrap();
@@ -256,18 +256,21 @@ fn a_threads_act_never_falls_back_to_a_password() {
     backend.ask_outcome =
         AskOutcome::FulcrumUnavailable("Fulcrum ask socket unavailable: No such file or directory".into());
     let (client_stream, server_stream) = UnixStream::pair().unwrap();
-    let client = std::thread::spawn(move || {
-        let deadline = Instant::now() + Duration::from_secs(3);
-        let mut framed = FramedStream::from_stream(client_stream, MAX_REPLY_FRAME);
-        framed.handshake_before(PROTOCOL_VERSION, deadline).unwrap();
-        framed
-            .write_frame_before(&install_request("tree", None), deadline)
-            .unwrap();
-        let waited = framed.read_frame_before::<RootReply>(Instant::now() + Duration::from_millis(700));
-        assert!(matches!(waited, Err(FrameError::TimedOut)), "{waited:?}");
+    std::thread::scope(|scope| {
+        let client = scope.spawn(|| {
+            let deadline = patience();
+            let mut framed = FramedStream::from_stream(client_stream, MAX_REPLY_FRAME);
+            framed.handshake_before(PROTOCOL_VERSION, deadline).unwrap();
+            framed
+                .write_frame_before(&install_request("tree", None), deadline)
+                .unwrap();
+            wait_until(|| backend.asked_as().len() >= 2);
+            let waited = framed.read_frame_before::<RootReply>(Instant::now() + Duration::from_millis(50));
+            assert!(matches!(waited, Err(FrameError::TimedOut)), "{waited:?}");
+        });
+        serve_connection(server_stream, thread_cred(), PERSON_UID, &backend);
+        client.join().unwrap();
     });
-    serve_connection(server_stream, thread_cred(), PERSON_UID, &backend);
-    client.join().unwrap();
     assert!(
         backend.asked_as().len() >= 2,
         "it asked Fulcrum again, and only Fulcrum"

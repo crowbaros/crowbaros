@@ -43,16 +43,6 @@ printf '\000\000\000\010ftyp\000\000\000\010moov\000\000\000\010moof\000\000\000
 head -c 2500000 > /dev/null
 exec sleep 60
 "#;
-/// An encoder that takes everything and never ends by itself, whether it
-/// encodes or rewrites.
-pub(crate) const ENDLESS: &str = r#"case "$*" in
-*"-c:v copy"*) exec sleep 60 ;;
-*h264_nvenc*|*h264_vaapi*) exit 1 ;;
-esac
-printf '\000\000\000\010ftyp\000\000\000\010moov\000\000\000\010moof\000\000\000\010mdat'
-cat > /dev/null
-exec sleep 60
-"#;
 
 pub(crate) struct Recorder {
     pub(crate) folder: tempfile::TempDir,
@@ -198,9 +188,18 @@ impl Recorder {
 
     /// Has PipeWire take its time to say which microphone is the default.
     pub(crate) fn takes_to_name_the_microphone(&self, seconds: &str) {
+        self.names_the_microphone_after(&format!("sleep {seconds}; touch \"$here/answered\""));
+    }
+
+    /// Has PipeWire say which microphone is the default only once the file `answer` is there.
+    pub(crate) fn names_the_microphone_once_told(&self) {
+        self.names_the_microphone_after("until [ -e \"$here/answer\" ]; do sleep 0.01; done");
+    }
+
+    fn names_the_microphone_after(&self, wait: &str) {
         let program = self.folder.path().join("tools/pw-metadata");
         let script = std::fs::read_to_string(&program).unwrap();
-        let wait = format!("\ntouch \"$(dirname \"$0\")/asked\"; sleep {seconds}\n");
+        let wait = format!("\nhere=$(dirname \"$0\"); touch \"$here/asked\"; {wait}\n");
         std::fs::write(program, script.replacen('\n', &wait, 1)).unwrap();
     }
 

@@ -525,7 +525,8 @@ fn playing_keeps_to_what_is_kept(cx: &mut TestAppContext) {
             seen.iter().all(|at| (from - 17..=to + 1).contains(at)),
             "{round}: {from} to {to}: {seen:?}"
         );
-        std::thread::sleep(Duration::from_millis(150));
+        shows(&view, win, 180);
+        std::thread::sleep(Duration::from_millis(30));
         win.run_until_parked();
         assert_eq!(
             win.update(|_, cx| shown(view.read(cx))),
@@ -915,12 +916,12 @@ fn cancel_goes_away_when_it_no_longer_cancels(cx: &mut TestAppContext) {
     let (view, win) = open(cx, &room.path);
     win.simulate_keystrokes("shift-right");
     settled(&view, win);
-    stand_in(
-        &view,
-        win,
-        &room,
-        "case \"$*\" in *faststart*) sleep 2;; esac; exec /usr/bin/ffmpeg \"$@\"",
+    let go = room.videos.parent().unwrap().join("go");
+    let script = format!(
+        "case \"$*\" in *faststart*) while ! [ -e '{}' ]; do sleep 0.05; done;; esac; exec /usr/bin/ffmpeg \"$@\"",
+        go.display()
     );
+    stand_in(&view, win, &room, &script);
     win.simulate_keystrokes("ctrl-s");
     win.run_until_parked();
     assert!(!win.simulate_close());
@@ -952,6 +953,7 @@ fn cancel_goes_away_when_it_no_longer_cancels(cx: &mut TestAppContext) {
         tree(win).find(Role::Button, "Keep saving").is_none(),
         "there is nothing left to ask"
     );
+    std::fs::write(&go, b"").unwrap();
     let began = Instant::now();
     while !win.cx.windows().is_empty() {
         win.run_until_parked();

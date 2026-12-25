@@ -4,7 +4,7 @@ use super::super::session::{serve_connection, serve_one};
 use super::super::{AtomicSlot, MAX_THREAD_ACTS, parse_args};
 use super::{
     FakeBackend, OTHER_UID, PERSON_UID, SHELL_UID, TempSocket, exchange_pair, exchange_stream, install_request,
-    service_request, thread_cred,
+    patience, service_request, thread_cred,
 };
 use crate::sys;
 use crowbar_ipc::cgroup::{DEFAULT_LEVER_CGROUP_DIR, DEFAULT_LEVER_CGROUP_PATH};
@@ -19,7 +19,6 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Duration, Instant};
 
 #[test]
 fn refuses_crowbar_shell_root_and_other_accounts() {
@@ -59,7 +58,7 @@ fn refuses_crowbar_shell_root_and_other_accounts() {
     let req_clone = list_req.clone();
     let path_clone = sock.0.clone();
     let client = std::thread::spawn(move || {
-        let deadline = Instant::now() + Duration::from_secs(3);
+        let deadline = patience();
         let mut framed = FramedStream::connect_before(&path_clone, MAX_REPLY_FRAME, deadline)?;
         framed.handshake_before(PROTOCOL_VERSION, deadline)?;
         framed.write_frame_before(&req_clone, deadline)?;
@@ -264,7 +263,7 @@ fn lists_snapshots_over_real_socket_and_records_caller() {
     let path_clone = sock.0.clone();
 
     let client = std::thread::spawn(move || {
-        let deadline = Instant::now() + Duration::from_secs(3);
+        let deadline = patience();
         let mut framed = FramedStream::connect_before(&path_clone, MAX_REPLY_FRAME, deadline).unwrap();
         framed.handshake_before(PROTOCOL_VERSION, deadline).unwrap();
         framed
@@ -410,7 +409,7 @@ fn rejects_extra_args_bad_json_and_wrong_protocol_version() {
 
     let (client_stream, server_stream) = UnixStream::pair().unwrap();
     let client = std::thread::spawn(move || {
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let deadline = patience();
         let mut framed = FramedStream::from_stream(client_stream, MAX_REPLY_FRAME);
         framed.handshake_before(99, deadline)
     });
@@ -419,7 +418,7 @@ fn rejects_extra_args_bad_json_and_wrong_protocol_version() {
 
     let (client_stream, server_stream) = UnixStream::pair().unwrap();
     let client = std::thread::spawn(move || {
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let deadline = patience();
         let mut framed = FramedStream::from_stream(client_stream, MAX_REPLY_FRAME);
         framed.handshake_before(PROTOCOL_VERSION, deadline).unwrap();
         framed

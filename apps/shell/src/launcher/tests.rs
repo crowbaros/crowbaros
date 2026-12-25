@@ -992,7 +992,7 @@ fn settings_deep_link_launches_canonical_uri_even_when_settings_window_is_alread
     win.simulate_keystrokes("enter");
     win.run_until_parked();
 
-    let received = req_rx.recv_timeout(std::time::Duration::from_secs(3)).unwrap();
+    let received = req_rx.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
     assert_eq!(received["op"], "launch");
     assert_eq!(received["desktop"], crowbar_protocol::launcher::STUDIO_SETTINGS_DESKTOP);
     assert_eq!(

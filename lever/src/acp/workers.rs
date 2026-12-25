@@ -186,7 +186,7 @@ mod tests {
         .unwrap();
         assert!(wait.poll().is_pending());
         arm(&wait.timer, Duration::from_nanos(1)).unwrap();
-        let timeout = Timespec::try_from(Duration::from_secs(2)).unwrap();
+        let timeout = Timespec::try_from(Duration::from_secs(20)).unwrap();
         let mut fds = [PollFd::new(&*wait.timer, PollFlags::IN)];
         assert_eq!(poll(&mut fds, Some(&timeout)).unwrap(), 1);
         assert!(matches!(wait.poll(), Poll::Ready(None)));

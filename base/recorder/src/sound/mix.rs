@@ -164,10 +164,13 @@ mod tests {
             });
             for (frames, cut) in steps {
                 std::thread::sleep(Duration::from_millis(50));
-                (state.lock().unwrap().0, state.lock().unwrap().1) = (*frames, *cut);
+                let mut now = state.lock().unwrap();
+                (now.0, now.1) = (*frames, *cut);
             }
-            state.lock().unwrap().2 = Some(Instant::now());
-            state.lock().unwrap().0 += 1000;
+            let mut now = state.lock().unwrap();
+            now.0 += 1000;
+            now.2 = Some(Instant::now());
+            drop(now);
             reads.join().unwrap()
         });
         bytes

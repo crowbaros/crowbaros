@@ -17,7 +17,7 @@ use super::{
     },
     root::{answered_at_once, next_root_event, press_on_drawer, send_person_ask},
 };
-use crate::common::{Compositor, control::Control, own_uid};
+use crate::common::{Compositor, WAIT, control::Control, own_uid};
 
 const NOW: i64 = 1_800_000_000;
 const OK: &str = r#"{"reply":"ok"}"#;
@@ -324,10 +324,7 @@ fn a_timed_yolo_mode_ends_at_its_deadline_and_the_keeper_and_the_shell_are_told(
 
     compositor.with(|s| s.set_wall_clock_for_tests(Some(NOW + 1)));
     assert!(!compositor.with(|s| s.root_state()).yolo, "on past its deadline");
-    assert_eq!(
-        rh.try_recv(Duration::from_secs(3)).as_deref(),
-        Some(r#"{"event":"yolo","state":"off"}"#)
-    );
+    assert_eq!(rh.try_recv(WAIT).as_deref(), Some(r#"{"event":"yolo","state":"off"}"#));
     assert_eq!(
         root_event_where(&mut control, false),
         r#"{"event":"root","yolo":false,"allowances":[]}"#

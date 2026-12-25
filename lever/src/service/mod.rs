@@ -634,6 +634,7 @@ use wire::store_failed;
 
 use crate::actions::ActionCatalog;
 use crate::cgroup::CgroupManager;
+use crate::discovery::DiscoveryWaits;
 use crate::fulcrum;
 use crate::harness::{Harness, HarnessFactory};
 use crate::keyring::Keyring;
@@ -794,7 +795,7 @@ impl Service {
         idle_timeout: Duration,
         stop_timeout: Duration,
         wake_quiet: Duration,
-        discovery_debounce: Duration,
+        discovery_waits: impl Into<DiscoveryWaits>,
     ) -> Self {
         settings_mgr.restore_free_models_if_no_file(store.free_hosted_models().unwrap_or(false));
         if let Ok(mode) = store.default_mode() {
@@ -817,7 +818,7 @@ impl Service {
             store,
             instances,
             harness_factory,
-            DiscoveryCoordinator::new_empty(discovery_debounce),
+            DiscoveryCoordinator::new_empty(discovery_waits),
             fulcrum_wayland_socket,
             tool_socket,
             ServiceTiming {
@@ -1136,6 +1137,13 @@ impl Service {
     #[cfg(any(test, feature = "test-support"))]
     pub fn set_idle_windows_timeout_for_test(&mut self, timeout: Duration) {
         self.fulcrum.set_idle_windows_timeout(timeout);
+    }
+
+    /// Gives Fulcrum at least `patience` wherever Lever waits on it for a
+    /// connection, a snapshot, a thread's socket or an allowance.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_fulcrum_patience_for_test(&mut self, patience: Duration) {
+        self.fulcrum.set_patience(patience);
     }
 
     /// The windows that closed while the thread was idle because Lever had

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-use super::test_support::scripted;
+use super::test_support::{PATIENCE, scripted, scripted_with_late_replies};
 use super::*;
 use crowbar_actions::windows::placement::{AppRule, WindowUpdate};
 use std::collections::BTreeSet;
@@ -463,7 +463,7 @@ fn a_late_capability_reply_only_delays_materials_until_the_next_update() {
         FRAMES,
         &[contract!("set_frame_style", ".reply")] as &'static [&'static str],
     );
-    let (compositor, peer) = scripted(vec![
+    let (compositor, held, peer) = scripted_with_late_replies(vec![
         (probe, &[]),
         (
             colors,
@@ -476,7 +476,11 @@ fn a_late_capability_reply_only_delays_materials_until_the_next_update() {
         apply,
         apply,
     ]);
-    for _ in 0..3 {
+    if let Err(error) = compositor.set_frames(&framed()) {
+        assert_eq!(error.to_string(), "The compositor's reply is late");
+    }
+    held.set_read_timeout(Some(PATIENCE)).unwrap();
+    for _ in 0..2 {
         compositor.set_frames(&framed()).unwrap();
     }
     peer.join().unwrap();

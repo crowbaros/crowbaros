@@ -7,7 +7,7 @@ use crate::common;
 
 use std::time::{Duration, Instant};
 
-use common::{Compositor, own_uid};
+use common::{Compositor, WAIT, own_uid};
 use crowbar_probe::KeyEvent;
 
 const KEY_A: u32 = 30;
@@ -25,7 +25,7 @@ fn nested_in(host: &Compositor) -> Compositor {
 }
 
 fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + WAIT;
     while !done() {
         assert!(Instant::now() < deadline, "{what} did not happen");
         std::thread::sleep(Duration::from_millis(10));

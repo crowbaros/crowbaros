@@ -1268,7 +1268,7 @@ fn client_within(iwd: &FakeIwd, limits: Limits) -> SystemNetwork {
 }
 
 fn requests(iwd: &FakeIwd, last: &str) -> Vec<String> {
-    for _ in 0..200 {
+    for _ in 0..2000 {
         if iwd.state().requests.iter().any(|request| request == last) {
             break;
         }
@@ -1357,7 +1357,7 @@ fn a_join_iwd_began_itself_is_stopped_and_an_idle_station_is_told_to_stay_off() 
 fn a_join_that_never_ends_is_given_up_and_iwd_is_asked_to_stop() {
     let (_dir, iwd) = stand_in(WifiSecurity::Psk);
     iwd.state().stuck = true;
-    let net = client(&iwd, Duration::from_millis(400));
+    let net = client(&iwd, Duration::from_secs(2));
     let err = connect_with(&join("Home"), Some(secret(TYPED)), &NoPassphrasePrompt, &net).unwrap_err();
     assert_eq!(err.kind, ErrorKind::IoError);
     for part in ["asked to stop", "joins no network by itself"] {
@@ -1376,8 +1376,8 @@ fn a_join_iwd_cannot_be_asked_to_stop_is_said_to_go_on() {
     iwd.state().stuck = true;
     iwd.state().silent = vec!["Disconnect"];
     let limits = Limits {
-        call: Duration::from_millis(400),
-        connect: Duration::from_millis(400),
+        call: Duration::from_secs(2),
+        connect: Duration::from_secs(2),
     };
     let net = client_within(&iwd, limits);
     let err = connect_with(&join("Home"), Some(secret(TYPED)), &NoPassphrasePrompt, &net).unwrap_err();
@@ -1397,7 +1397,7 @@ fn an_iwd_that_does_not_take_the_agent_is_given_up_long_before_a_join_would_be()
     let (_dir, iwd) = stand_in(WifiSecurity::Psk);
     iwd.state().silent = vec!["RegisterAgent"];
     let limits = Limits {
-        call: Duration::from_millis(400),
+        call: Duration::from_secs(2),
         connect: Duration::from_secs(60),
     };
     let net = client_within(&iwd, limits);

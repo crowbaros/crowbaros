@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use crate::common;
 
-use common::{Compositor, control::Control, json::Json, own_uid};
+use common::{Compositor, WAIT, control::Control, json::Json, own_uid};
 use crowbar_compositor::{InputSource, geometry::Rect};
 use crowbar_probe::{Client, LayerRequest};
 use fulcrum_wire::{
@@ -420,7 +420,10 @@ fn super_scroll_on_bare_desktop_scales_pins_pointer_clears_launcher_and_persists
     });
     let layout_path = compositor.dir.join("super-scroll.layout");
     let path_for_init = layout_path.clone();
-    compositor.with(move |state| state.keep_layout_in(&path_for_init));
+    compositor.with(move |state| {
+        state.keep_layout_in(&path_for_init);
+        state.set_layout_save_debounce_for_tests(Some(Duration::from_secs(60)));
+    });
     let mut control = Control::connect(&compositor);
     let _ = control.frame();
 
@@ -450,12 +453,16 @@ fn super_scroll_on_bare_desktop_scales_pins_pointer_clears_launcher_and_persists
     assert!((pointer.0 - 480.0).abs() < 0.01, "pointer.x drifted: {pointer:?}");
     assert!((pointer.1 - 270.0).abs() < 0.01, "pointer.y drifted: {pointer:?}");
 
+    for _ in 0..3 {
+        compositor.with(|_| ());
+    }
     assert!(
         !layout_path.exists(),
         "rapid scrolling must not write layout before debounce or Super release"
     );
     compositor.with(|state| {
         state.handle_key_from(InputSource::Human, KEY_LEFTMETA, false, 40);
+        state.set_layout_save_debounce_for_tests(None);
     });
     let saved = std::fs::read_to_string(&layout_path).expect("layout flushed on Super release");
     assert!(
@@ -488,7 +495,7 @@ fn super_scroll_on_bare_desktop_scales_pins_pointer_clears_launcher_and_persists
     assert_eq!(compositor.with(|state| state.outputs()[1].scale_120), 360);
     assert_eq!(compositor.with(|state| state.outputs()[0].scale_120), 240);
 
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + WAIT;
     loop {
         let text = std::fs::read_to_string(&layout_path).unwrap_or_default();
         if text.contains(r#""identity":"MON-B""#) && text.contains(r#""scale":360"#) {

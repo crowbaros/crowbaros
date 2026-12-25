@@ -435,6 +435,7 @@ mod tests {
         let original = card();
         activate(&original).unwrap();
         assert_eq!(delivered.load(Ordering::SeqCst), 1);
+        crate::test_clock::wait_for_a_later_time(&jump_socket(root.path(), None, "0x2").unwrap());
         drop(first);
         assert!(activate(&original).is_err());
         let _replacement = listen();

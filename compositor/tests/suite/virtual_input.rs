@@ -28,7 +28,7 @@ use fulcrum_wire::{
 };
 
 use crate::common::{
-    self, Compositor,
+    self, Compositor, WAIT,
     agent_ops::{ContextState, ContextWindow},
     capture::LeverWayland,
     control::Control,
@@ -304,7 +304,7 @@ impl Hands {
             )
             .unwrap();
         // Give-keyboard waits behind queued thread keys, so roundtrip alone is insufficient.
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + WAIT;
         while !self.client.events.iter().any(|event| event.object == id.0) {
             assert!(Instant::now() < deadline, "give_keyboard({window}) was not answered");
             self.client.roundtrip().unwrap();
@@ -332,9 +332,9 @@ fn presses(keys: &[KeyEvent], key: u32) -> usize {
         .count()
 }
 
-/// Reads an app's key events until `enough` holds, for up to five seconds.
+/// Reads an app's key events until `enough` holds, for up to [`WAIT`].
 fn keys_until(app: &mut Client, mut enough: impl FnMut(&[KeyEvent]) -> bool) -> Vec<KeyEvent> {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + WAIT;
     let mut all = Vec::new();
     loop {
         all.extend(app.take_keys().unwrap());
@@ -346,9 +346,9 @@ fn keys_until(app: &mut Client, mut enough: impl FnMut(&[KeyEvent]) -> bool) -> 
 }
 
 /// Reads an app's pointer events until one named `name` comes, for up to
-/// five seconds.
+/// [`WAIT`].
 fn pointer_until(app: &mut Client, name: &str) -> Vec<crowbar_probe::Event> {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + WAIT;
     let mut all = Vec::new();
     loop {
         all.extend(app.take_pointer_events().unwrap());
@@ -803,7 +803,7 @@ fn a_virtual_pointer_on_an_output_clicks_the_window_under_it_and_never_the_shell
         extent,
     );
     hands.click(pointer);
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + WAIT;
     let mut events = Vec::new();
     while events
         .iter()
@@ -924,13 +924,7 @@ fn virtual_keys_in_a_window_on_screen_keep_a_typists_pace() {
         hands.key(keyboard, KEY_ALPHA, false);
     }
     hands.client.roundtrip().unwrap();
-    let first = desk.work.take_keys().unwrap();
-    assert!(presses(&first, KEY_ALPHA) < 6, "every key went at once: {first:?}");
-    let already = presses(&first, KEY_ALPHA);
-    let mut keys = first;
-    keys.extend(keys_until(&mut desk.work, |more| {
-        already + presses(more, KEY_ALPHA) >= 6
-    }));
+    let keys = keys_until(&mut desk.work, |keys| presses(keys, KEY_ALPHA) >= 6);
     let elapsed = start.elapsed();
     assert_eq!(presses(&keys, KEY_ALPHA), 6, "{keys:?}");
     assert!(elapsed >= Duration::from_millis(100), "six keys in {elapsed:?}");
@@ -1912,17 +1906,16 @@ fn a_refused_release_ends_the_drag_and_drop_the_app_made_of_the_press() {
     shrinking.roundtrip().unwrap();
     let small = shrinking.shm_buffer((100, 80), 0xff30_5050).unwrap();
     shrinking.show(window.surface, Some(&small)).unwrap();
-    settle();
-    hands.button(pointer, false);
-    settle();
     shrinking.roundtrip().unwrap();
-    assert!(
-        shrinking
-            .events
-            .iter()
-            .any(|e| e.object == source.0 && e.name == "cancelled"),
-        "the drag-and-drop was left going"
-    );
+    hands.button(pointer, false);
+    shrinking
+        .wait_until(|client| {
+            client
+                .events
+                .iter()
+                .any(|e| e.object == source.0 && e.name == "cancelled")
+        })
+        .expect("the drag-and-drop was left going");
 }
 
 fn drained(compositor: &Compositor) {
@@ -2050,8 +2043,15 @@ fn a_change_of_modifiers_dropped_at_the_bound_is_put_right_by_the_next_key() {
     drained(&desk.compositor);
     desk.work.take_keys().unwrap();
     hands.tap(keyboard, KEY_ESC);
-    keys_until(&mut desk.work, |_| true);
-    std::thread::sleep(Duration::from_millis(100));
+    desk.work
+        .wait_until(|client| {
+            client.events.iter().any(|e| {
+                e.interface == "wl_keyboard"
+                    && e.name == "key"
+                    && matches!(e.args.as_slice(), [_, _, Arg::Uint(KEY_ESC), Arg::Uint(0)])
+            })
+        })
+        .unwrap();
     desk.work.roundtrip().unwrap();
     let last = desk
         .work
@@ -2226,17 +2226,16 @@ fn a_refused_release_ends_the_drag_and_drop_while_another_button_is_held() {
     shrinking.roundtrip().unwrap();
     let small = shrinking.shm_buffer((100, 80), 0xff30_5050).unwrap();
     shrinking.show(window.surface, Some(&small)).unwrap();
-    settle();
-    hands.button(pointer, false);
-    settle();
     shrinking.roundtrip().unwrap();
-    assert!(
-        shrinking
-            .events
-            .iter()
-            .any(|e| e.object == source.0 && e.name == "cancelled"),
-        "the drag-and-drop was left going"
-    );
+    hands.button(pointer, false);
+    shrinking
+        .wait_until(|client| {
+            client
+                .events
+                .iter()
+                .any(|e| e.object == source.0 && e.name == "cancelled")
+        })
+        .expect("the drag-and-drop was left going");
 }
 
 #[test]
@@ -2350,12 +2349,13 @@ fn closing_the_threads_socket_ends_the_drag_and_drop_its_press_began() {
     settle();
     desk.lever.destroy_thread_socket(&socket).unwrap();
     desk.lever.roundtrip().unwrap();
-    settle();
-    app.roundtrip().unwrap();
-    assert!(
-        app.events.iter().any(|e| e.object == source.0 && e.name == "cancelled"),
-        "the drag-and-drop was left going after the socket closed"
-    );
+    app.wait_until(|client| {
+        client
+            .events
+            .iter()
+            .any(|e| e.object == source.0 && e.name == "cancelled")
+    })
+    .expect("the drag-and-drop was left going after the socket closed");
 }
 
 #[test]
@@ -2472,12 +2472,8 @@ fn a_new_keyboard_gets_one_keymap_and_a_thread_that_ends_takes_its_keymap_with_i
     assert!(desk.work.keymaps.last().is_some_and(|text| is_virtual_keymap(text)));
     let Desk { lever, mut work, .. } = desk;
     drop(lever);
-    settle();
-    work.roundtrip().unwrap();
-    assert!(
-        work.keymaps.last().is_some_and(|text| !is_virtual_keymap(text)),
-        "Work was left reading keys in the ended thread's keymap"
-    );
+    work.wait_until(|client| client.keymaps.last().is_some_and(|text| !is_virtual_keymap(text)))
+        .expect("Work was left reading keys in the ended thread's keymap");
 }
 
 #[test]
@@ -2545,13 +2541,8 @@ fn a_window_the_thread_typed_in_takes_its_keymap_when_it_closes() {
     app.request(first.toplevel, xdg_toplevel::Request::Destroy).unwrap();
     app.request(first.xdg_surface, xdg_surface::Request::Destroy).unwrap();
     app.request(first.surface, wl_surface::Request::Destroy).unwrap();
-    app.roundtrip().unwrap();
-    settle();
-    app.roundtrip().unwrap();
-    assert!(
-        app.keymaps.last().is_some_and(|text| !is_virtual_keymap(text)),
-        "the app was left reading keys in the thread's keymap"
-    );
+    app.wait_until(|client| client.keymaps.last().is_some_and(|text| !is_virtual_keymap(text)))
+        .expect("the app was left reading keys in the thread's keymap");
     let before = app.keymaps.len();
     app.listen_to_keyboard().unwrap();
     assert_eq!(app.keymaps.len(), before + 1, "a new keyboard was sent two keymaps");

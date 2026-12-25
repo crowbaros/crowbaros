@@ -29,33 +29,33 @@ class DraftRelay(unittest.TestCase):
             upstream = str(root / 'lever')
             listener.bind(upstream)
             listener.listen()
-            listener.settimeout(3)
+            listener.settimeout(10)
             with subprocess.Popen([sys.executable, draft_relay.__file__, path, upstream]) as relay:
                 try:
-                    deadline = time.monotonic() + 3
+                    deadline = time.monotonic() + 20
                     while not (root / 'ready').exists():
                         self.assertIsNone(relay.poll())
                         self.assertLess(time.monotonic(), deadline)
                         time.sleep(0.01)
                     (root / 'cut').write_text('before')
                     with socket.socket(socket.AF_UNIX) as drawer:
-                        drawer.settimeout(3)
+                        drawer.settimeout(10)
                         drawer.connect(str(root / 'socket'))
                         with listener.accept()[0] as lever:
-                            lever.settimeout(3)
+                            lever.settimeout(10)
                             send(drawer, {'op': 'send', 'draft_key': 'attempt'})
                             self.assertEqual(draft_relay.frame(lever)[1]['draft_key'], 'attempt')
                             send(lever, {'reply': 'sent', 'thread': 't-1', 'turn': 1})
                             self.assertEqual(drawer.recv(1), b'')
                     self.assertTrue((root / 'paused').is_file())
                     with socket.socket(socket.AF_UNIX) as drawer:
-                        drawer.settimeout(3)
+                        drawer.settimeout(10)
                         drawer.connect(str(root / 'socket'))
                         send(drawer, {'version': 1})
                         self.assertEqual(select.select([listener], [], [], 0.2)[0], [])
                         (root / 'paused').unlink()
                         with listener.accept()[0] as lever:
-                            lever.settimeout(3)
+                            lever.settimeout(10)
                             self.assertEqual(draft_relay.frame(lever)[1], {'version': 1})
                             send(lever, {'version': 1})
                             self.assertEqual(draft_relay.frame(drawer)[1], {'version': 1})
@@ -69,8 +69,8 @@ class DraftRelay(unittest.TestCase):
             drawer, downstream = socket.socketpair()
             lever, upstream = socket.socketpair()
             with drawer, downstream, lever, upstream:
-                lever.settimeout(2)
-                drawer.settimeout(2)
+                lever.settimeout(10)
+                drawer.settimeout(10)
                 worker = threading.Thread(target=draft_relay.forward, args=(root, downstream, upstream), daemon=True)
                 worker.start()
                 request = {'op': 'move-to-project', 'thread': 'one', 'turns': 1}
@@ -80,7 +80,7 @@ class DraftRelay(unittest.TestCase):
                 send(lever, event)
                 self.assertEqual(draft_relay.frame(drawer)[1], event)
                 send(lever, {'reply': 'project-saved', 'project': 'two'})
-                worker.join(2)
+                worker.join(10)
                 self.assertFalse(worker.is_alive())
                 downstream.close()
                 self.assertEqual(drawer.recv(1), b'')
@@ -95,8 +95,8 @@ class DraftRelay(unittest.TestCase):
                 drawer, downstream = socket.socketpair()
                 lever, upstream = socket.socketpair()
                 with drawer, lever, upstream, downstream:
-                    drawer.settimeout(2)
-                    lever.settimeout(2)
+                    drawer.settimeout(10)
+                    lever.settimeout(10)
                     relay = threading.Thread(target=draft_relay.forward, args=(root, downstream, upstream), daemon=True)
                     relay.start()
                     for source, destination, data in [
@@ -117,7 +117,7 @@ class DraftRelay(unittest.TestCase):
                         send(lever, reply)
                         if when == 'after':
                             self.assertEqual(draft_relay.frame(drawer)[1], reply)
-                    relay.join(2)
+                    relay.join(10)
                     self.assertFalse(relay.is_alive())
                     self.assertFalse((root / 'cut').exists())
                     downstream.close()

@@ -3568,7 +3568,7 @@ esac
     }
 
     fn wait_until(mut ready: impl FnMut() -> bool, timeout: Duration) {
-        let deadline = std::time::Instant::now() + timeout;
+        let deadline = std::time::Instant::now() + timeout.max(Duration::from_secs(20));
         while !ready() {
             assert!(std::time::Instant::now() < deadline, "timed out waiting for condition");
             std::thread::sleep(Duration::from_millis(1));
@@ -3577,8 +3577,8 @@ esac
 
     fn exchange_json(socket: &Path, request: &Value) -> Value {
         let mut stream = UnixStream::connect(socket).unwrap();
-        stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
-        stream.set_write_timeout(Some(Duration::from_secs(2))).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        stream.set_write_timeout(Some(Duration::from_secs(20))).unwrap();
         let line = format!("{request}\n");
         let _ = stream.write_all(line.as_bytes());
         let out = line::read_bounded_line(&stream, crowbar_protocol::launcher::MAX_REPLY_BYTES).unwrap();
@@ -3878,11 +3878,14 @@ esac
             Duration::from_secs(2),
         );
 
-        let started = std::time::Instant::now();
         let reply = exchange_json(&socket_path, &json!({"op": "appearance"}));
         assert_eq!(reply["ok"], true);
         assert_eq!(reply["active"]["theme_id"], json!(saved));
-        assert!(started.elapsed() < Duration::from_secs(1));
+        stalled.set_nonblocking(true).unwrap();
+        assert_eq!(
+            io::Read::read(&mut &stalled, &mut [0]).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
         wait_until(
             || server.in_flight.active.load(Ordering::Acquire) == 1,
             Duration::from_secs(2),
@@ -3912,7 +3915,7 @@ esac
                     let _ = tx.send(());
                 }
                 if let Some(rx) = self.release.lock().unwrap().take() {
-                    let _ = rx.recv_timeout(Duration::from_secs(2));
+                    let _ = rx.recv_timeout(Duration::from_secs(30));
                 }
                 Ok(CommandOutput {
                     success: false,
@@ -3945,7 +3948,7 @@ esac
 
         let quick_sock = socket_path.clone();
         let quick = std::thread::spawn(move || exchange_json(&quick_sock, &json!({"op": "quick_status"})));
-        entered_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        entered_rx.recv_timeout(Duration::from_secs(20)).unwrap();
 
         let appearance = exchange_json(&socket_path, &json!({"op": "appearance"}));
         assert_eq!(appearance["ok"], true);
@@ -3976,13 +3979,16 @@ esac
             Duration::from_secs(2),
         );
 
-        let started = std::time::Instant::now();
         let reply = exchange_json(
             &socket_path,
             &json!({"op": "save_drawer_place", "fraction": 0.42, "popped": true}),
         );
         assert_eq!(reply, json!({"ok": true}));
-        assert!(started.elapsed() < Duration::from_secs(1));
+        stalled.set_nonblocking(true).unwrap();
+        assert_eq!(
+            io::Read::read(&mut &stalled, &mut [0]).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
         assert_eq!(
             std::fs::read_to_string(home.folder().join("drawer.json")).unwrap(),
             r#"{"fraction":0.42,"popped":true}"#
@@ -4127,7 +4133,7 @@ esac
                         let _ = tx.send(());
                     }
                     if let Some(rx) = self.release.lock().unwrap().take() {
-                        let _ = rx.recv_timeout(Duration::from_secs(2));
+                        let _ = rx.recv_timeout(Duration::from_secs(30));
                     }
                     self.active.fetch_sub(1, Ordering::AcqRel);
                     return Ok(ok_out(""));
@@ -4165,7 +4171,7 @@ esac
 
         let sock1 = socket_path.clone();
         let first = std::thread::spawn(move || exchange_json(&sock1, &json!({"op": "set_volume", "percent": 40})));
-        entered_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        entered_rx.recv_timeout(Duration::from_secs(20)).unwrap();
 
         let sock2 = socket_path.clone();
         let second = std::thread::spawn(move || exchange_json(&sock2, &json!({"op": "set_volume", "percent": 80})));

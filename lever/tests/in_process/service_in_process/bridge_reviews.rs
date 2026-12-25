@@ -36,6 +36,8 @@ fn setup_caller(dir: &TempDir, kind: HarnessKind, reviewer: bool) -> Caller {
     assert_eq!(sent["reply"], "sent", "{sent}");
     let thread = sent["thread"].as_str().unwrap().to_string();
     drive_init_and_session(&mut svc, &handle, &mut log, &thread, "main", "full-access");
+    wait_for_project_prompt(&mut svc, &handle, &mut log, &thread, 1);
+    svc.on_wake(&mut log);
     let (auth, token) = mcp_credentials(&handle, &thread);
     (
         svc,
@@ -128,7 +130,8 @@ fn task_result_reads_only_the_assigned_answer_without_starting_or_resuming_work(
     }
     assert_eq!(assembled, answer);
     assert_eq!(handle.spawns(), 1);
-    assert!(handle.take_calls().is_empty());
+    let made = handle.take_calls();
+    assert!(made.is_empty(), "{made:?}");
     assert_eq!(task_delivery(&db), "manual");
     let stopped = |thread: &str| {
         db.query_row("SELECT waits_stopped FROM threads WHERE id=?1", [thread], |row| {
@@ -1057,6 +1060,7 @@ fn a_verified_parent_gets_only_the_assigned_answer_and_history_cannot_replay_tas
         }
     }
     assert_eq!(handle.spawns(), 1);
-    assert!(handle.take_calls().is_empty());
+    let made = handle.take_calls();
+    assert!(made.is_empty(), "{made:?}");
     svc.shutdown(&mut log).unwrap();
 }

@@ -125,6 +125,41 @@ pub(crate) enum Way {
     Encoded,
 }
 
+#[derive(Default)]
+struct Progress {
+    before: Option<u64>,
+    finishing: Option<Instant>,
+}
+
+impl Progress {
+    /// Whether the writer has come further since the last look. Tells `course` how far.
+    fn look(&mut self, now: Instant, report: &Path, output: &File, kept: u64, course: Option<&Course>) -> bool {
+        let written = tail(report).ok().as_deref().and_then(trim::written);
+        if let Some((course, written)) = course.zip(written) {
+            course.written.store(written.min(kept), Ordering::Relaxed);
+        }
+        let bytes = output.metadata().map_or(0, |file| file.len());
+        let advanced = self.advanced(now, written, kept, bytes);
+        if let Some((course, since)) = course.zip(self.finishing) {
+            let finishing = now.saturating_duration_since(since) > Duration::from_secs(1);
+            course.finishing.store(finishing, Ordering::Relaxed);
+        }
+        advanced
+    }
+
+    fn advanced(&mut self, now: Instant, written: Option<u64>, kept: u64, bytes: u64) -> bool {
+        if written.is_some_and(|written| written.saturating_add(1_000_000) >= kept) {
+            let since = *self.finishing.get_or_insert(now);
+            if now.saturating_duration_since(since) < Duration::from_secs(bytes / SLOWEST_DISK) {
+                return true;
+            }
+        }
+        let advanced = written != self.before;
+        self.before = written;
+        advanced
+    }
+}
+
 /// What became of the original.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Original {
@@ -246,28 +281,9 @@ impl Job {
             wall: self.writer.stalled,
         };
         let report = scratch.join(REPORT);
-        let mut before = None;
-        let mut finishing = None::<Instant>;
-        let advanced = || {
-            let written = tail(&report).ok().as_deref().and_then(trim::written);
-            if let Some(written) = written.filter(|_| shown) {
-                course.written.store(written.min(kept.length()), Ordering::Relaxed);
-            }
-            if written.is_some_and(|written| written.saturating_add(1_000_000) >= kept.length()) {
-                let since = *finishing.get_or_insert_with(Instant::now);
-                if shown {
-                    let finishing = since.elapsed() > Duration::from_secs(1);
-                    course.finishing.store(finishing, Ordering::Relaxed);
-                }
-                let bytes = output.metadata().map_or(0, |file| file.len());
-                if since.elapsed() < Duration::from_secs(bytes / SLOWEST_DISK) {
-                    return true;
-                }
-            }
-            let advanced = written != before;
-            before = written;
-            advanced
-        };
+        let mut progress = Progress::default();
+        let shown = shown.then_some(course);
+        let advanced = || progress.look(Instant::now(), &report, output, kept.length(), shown);
         let input = (&self.source.file, output);
         let place = child::Place {
             scratch,
@@ -531,4 +547,43 @@ fn tail(report: &Path) -> io::Result<String> {
     let mut bytes = Vec::new();
     file.take(REPORT_TAIL).read_to_end(&mut bytes)?;
     Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_save_goes_on_while_its_report_changes_and_stops_once_it_stands_still() {
+        let kept = 60_000_000;
+        let wall = Duration::from_secs(30);
+        let step = wall * 4 / 5;
+        let mut now = Instant::now();
+        let mut stall = child::Stall::new(now, wall);
+        let mut progress = Progress::default();
+        let scratch = tempfile::tempdir().unwrap();
+        let report = scratch.path().join(REPORT);
+        let output = tempfile::tempfile().unwrap();
+        let course = Course::default();
+        let mut goes_on = |now: Instant, written: Option<u64>| {
+            match written {
+                Some(written) => fs::write(&report, format!("out_time_us={written}\n")).unwrap(),
+                None => fs::remove_file(&report).unwrap(),
+            }
+            let advanced = progress.look(now, &report, &output, kept, Some(&course));
+            stall.goes_on(now, advanced)
+        };
+        for written in 1..=8 {
+            now += step;
+            assert!(goes_on(now, Some(written)));
+        }
+        now += step;
+        assert!(goes_on(now, None), "the report is removed");
+        now += step;
+        assert!(goes_on(now, Some(9)));
+        assert!(goes_on(now + step, Some(9)));
+        assert!(!goes_on(now + wall, Some(9)));
+        assert_eq!(course.written(), 9);
+        assert!(!course.finishing());
+    }
 }

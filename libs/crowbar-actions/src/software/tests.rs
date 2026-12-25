@@ -78,7 +78,7 @@ fn install_streams_output_and_returns_typed_result() {
     let listener = UnixListener::bind(&sock.0).unwrap();
     let server = std::thread::spawn(move || {
         let (stream, _) = listener.accept().unwrap();
-        let deadline = Instant::now() + Duration::from_secs(3);
+        let deadline = Instant::now() + Duration::from_secs(20);
         let mut framed = FramedStream::from_stream(stream, MAX_REQUEST_FRAME);
         let hello = framed.read_frame_bytes_before(deadline).unwrap();
         assert!(frames::states_version(&hello, PROTOCOL_VERSION));

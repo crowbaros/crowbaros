@@ -44,7 +44,7 @@ impl Caller {
 }
 
 fn received(svc: &mut Service, log: &mut Log, peer: u64) -> Value {
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + LIMIT;
     loop {
         if let Some(reply) = svc.on_wake(log).replies.into_iter().find(|r| r.peer_id == peer) {
             return reply.message;
@@ -89,7 +89,7 @@ fn finish_models(svc: &mut Service, handle: &FakeHarnessHandle, log: &mut Log, d
 }
 
 fn wait_for_effort(svc: &mut Service, handle: &FakeHarnessHandle, log: &mut Log, dir: &TempDir) {
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + LIMIT;
     loop {
         let wake = svc.on_wake(log);
         assert!(wake.replies.is_empty(), "{:?}", wake.replies[0].message);
@@ -225,7 +225,7 @@ fn search_reaches_past_the_preview_and_applies_the_persons_model_settings() {
     }
     assert!(handle.take_calls().is_empty());
     caller.begin(&mut svc, &mut log, 10, json!({"search":"extra labs"}));
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + LIMIT;
     while !handle
         .calls()
         .iter()
@@ -422,7 +422,7 @@ fn a_live_subagent_can_discover_choices_and_two_callers_share_one_probe() {
     assert!(svc.handle_request(4, false, true, &request, &mut log).reply.is_none());
     caller.begin(&mut svc, &mut log, 5, json!({}));
     finish_models(&mut svc, &handle, &mut log, &dir, neon());
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + LIMIT;
     let mut peers = Vec::new();
     while peers.len() < 2 {
         for reply in svc.on_wake(&mut log).replies {
@@ -538,11 +538,7 @@ fn keyring_reads_wake_discovery_and_stop_cancels_delivery_while_the_keyring_is_b
         fn read_env(&self, id: &str, _: &[String]) -> Result<Vec<(String, SecretValue)>, KeyringError> {
             assert_eq!(id, "private");
             self.started.send(()).unwrap();
-            self.release
-                .lock()
-                .unwrap()
-                .recv_timeout(Duration::from_secs(3))
-                .unwrap();
+            self.release.lock().unwrap().recv_timeout(LIMIT).unwrap();
             self.ended.send(()).unwrap();
             Ok(vec![("KEY".into(), SecretValue::new("not for the catalog"))])
         }
@@ -588,7 +584,7 @@ fn keyring_reads_wake_discovery_and_stop_cancels_delivery_while_the_keyring_is_b
         let caller = Caller::start(&mut svc, &handle, &mut log, &dir);
         let fds = svc.wait_poll_fds().len();
         caller.begin(&mut svc, &mut log, 25, json!({"instance":"private"}));
-        start.recv_timeout(Duration::from_secs(3)).unwrap();
+        start.recv_timeout(LIMIT).unwrap();
         assert_eq!(handle.spawns(), 1);
         assert!(svc.wait_poll_fds().len() > fds);
         if stop_early {
@@ -597,13 +593,13 @@ fn keyring_reads_wake_discovery_and_stop_cancels_delivery_while_the_keyring_is_b
             assert_eq!(received(&mut svc, &mut log, 25)["ok"], false);
         }
         unblock.send(()).unwrap();
-        finish.recv_timeout(Duration::from_secs(3)).unwrap();
+        finish.recv_timeout(LIMIT).unwrap();
         if stop_early {
             assert!(svc.on_wake(&mut log).replies.is_empty());
             assert_eq!(handle.spawns(), 1);
             continue;
         }
-        let deadline = Instant::now() + Duration::from_secs(3);
+        let deadline = Instant::now() + LIMIT;
         while handle.spawns() == 1 {
             assert!(svc.on_wake(&mut log).replies.is_empty());
             assert!(Instant::now() < deadline);
@@ -803,7 +799,7 @@ fn only_four_lookups_can_wait_and_disconnecting_releases_capacity() {
     caller.begin(&mut svc, &mut log, 14, json!({}));
     finish_models(&mut svc, &handle, &mut log, &dir, neon());
     let mut peers = Vec::new();
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + LIMIT;
     while peers.len() < 4 {
         for reply in svc.on_wake(&mut log).replies {
             assert_eq!(payload(&reply.message)["instances"][0]["id"], "fake");
@@ -844,7 +840,7 @@ fn an_exact_model_in_many_instances_uses_the_four_effort_probes_first() {
     let (mut svc, handle, mut log) = cached_instances(&dir, catalogs);
     let caller = Caller::start(&mut svc, &handle, &mut log, &dir);
     caller.begin(&mut svc, &mut log, 5, json!({"search":"org/neon-8"}));
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + LIMIT;
     while handle.spawns() == 1 {
         let wake = svc.on_wake(&mut log);
         assert!(wake.replies.is_empty(), "{:?}", wake.replies[0].message);
@@ -876,7 +872,7 @@ fn a_confirmed_match_does_not_hide_another_instances_efforts() {
     let (mut svc, handle, mut log) = cached_instances(&dir, vec![known, neon()]);
     let caller = Caller::start(&mut svc, &handle, &mut log, &dir);
     caller.begin(&mut svc, &mut log, 5, json!({"search":"Neon 8 High"}));
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + LIMIT;
     while handle.spawns() == 1 {
         let wake = svc.on_wake(&mut log);
         assert!(wake.replies.is_empty(), "{:?}", wake.replies[0].message);

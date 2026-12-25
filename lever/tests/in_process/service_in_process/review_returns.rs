@@ -66,7 +66,7 @@ fn returns(svc: &mut Service, log: &mut Log) -> Vec<serde_json::Value> {
 }
 
 fn drive_report(svc: &mut Service, handle: &FakeHarnessHandle, log: &mut Log, expected: u64) {
-    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    let deadline = std::time::Instant::now() + LIMIT;
     while !handle.calls().iter().any(|call| {
         matches!(call, RecordedCall::SendPrompt { thread_id, turn, .. } if thread_id == "parent" && *turn == expected)
     }) {

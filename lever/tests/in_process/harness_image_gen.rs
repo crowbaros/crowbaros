@@ -1,7 +1,7 @@
 mod projects;
 
-use crate::common::TempDir;
 use crate::common::fake_harness::{FakeHarnessHandle, RecordedCall};
+use crate::common::{LIMIT, TempDir};
 use crowbar_lever::harness::{HarnessCapabilities, HarnessEvent, ModelCatalog, TurnOutcome};
 use crowbar_lever::keyring::{Keyring, MemoryKeyring, ProviderKey};
 use crowbar_lever::log::Log;
@@ -169,7 +169,7 @@ impl Rig {
     }
 
     fn settle_probes(&mut self) {
-        let deadline = Instant::now() + Duration::from_secs(4);
+        let deadline = Instant::now() + LIMIT;
         if self
             .svc
             .handle_request(999, true, false, &json!({ "op": "instances" }), &mut self.log)
@@ -194,7 +194,7 @@ impl Rig {
         if let Some(reply) = self.person(peer_id, json!({ "op": "capability-status" })) {
             return reply;
         }
-        let deadline = Instant::now() + Duration::from_secs(4);
+        let deadline = Instant::now() + LIMIT;
         while Instant::now() < deadline {
             for reply in self.svc.on_probe_ready(&mut self.log).replies {
                 if reply.peer_id == peer_id {
@@ -244,7 +244,7 @@ impl Rig {
     }
 
     fn wait_for_peer_reply(&mut self, peer_id: u64) -> Value {
-        let deadline = Instant::now() + Duration::from_secs(4);
+        let deadline = Instant::now() + LIMIT;
         while Instant::now() < deadline {
             for reply in self.svc.take_peer_replies() {
                 if reply.peer_id == peer_id {
@@ -267,7 +267,7 @@ impl Rig {
     }
 
     fn wait_for_staging_removed(staging_dir: &Path) {
-        let deadline = Instant::now() + Duration::from_secs(4);
+        let deadline = Instant::now() + LIMIT;
         while staging_dir.exists() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -344,7 +344,7 @@ impl Rig {
     }
 
     fn latest_image_run(&mut self) -> (String, PathBuf, PathBuf, Vec<PathBuf>) {
-        let deadline = Instant::now() + Duration::from_secs(4);
+        let deadline = Instant::now() + LIMIT;
         loop {
             let image_spawns: Vec<_> = self
                 .harness
@@ -419,7 +419,7 @@ impl Rig {
 
         assert!(self.harness.mcp_servers_for(run_name).is_empty());
 
-        let deadline = Instant::now() + Duration::from_secs(4);
+        let deadline = Instant::now() + LIMIT;
         loop {
             if let Some(text) = self.harness.calls().into_iter().rev().find_map(|call| match call {
                 RecordedCall::SendPrompt { thread_id, text, .. } if thread_id == run_name => Some(text),
@@ -1013,7 +1013,7 @@ fn a_native_publication_cannot_be_reported_as_cancelled_before_its_reply() {
         result: Ok(()),
     });
     assert!(rig.read_replies().is_empty());
-    let deadline = Instant::now() + Duration::from_secs(4);
+    let deadline = Instant::now() + LIMIT;
     while !path.exists() {
         assert!(Instant::now() < deadline);
         std::thread::yield_now();
@@ -1106,7 +1106,6 @@ fn cancel_capability_stop_all_and_timeout_cleanup_staging_and_discard_late_outpu
 
     for late_completion in [false, true] {
         let mut rig = Rig::new(default_antigravity_settings(), VersionProber::default());
-        rig.svc.set_image_gen_timeout_for_test(Duration::from_secs(1));
         let out_path = rig.dir.0.join("timed-out.png");
         assert!(
             rig.person(
@@ -1123,7 +1122,7 @@ fn cancel_capability_stop_all_and_timeout_cleanup_staging_and_discard_late_outpu
         let (run_name, staging_dir, output, _) = rig.latest_image_run();
         rig.drive_image_run_to_prompt(&run_name, "sess-timeout");
 
-        std::thread::sleep(Duration::from_millis(1020));
+        rig.svc.expire_image_generation_for_test();
         if late_completion {
             fs::write(output.join("generated.png"), sample_png(8, 8)).unwrap();
             rig.generated(&run_name);

@@ -351,6 +351,14 @@ impl EventLoop {
         self.keys.contains_key(&id)
     }
 
+    /// When a timer that has not run runs out.
+    #[cfg(test)]
+    pub(crate) fn timer_due_for_test(&self, id: TimerId) -> Option<Instant> {
+        self.timers
+            .iter()
+            .find_map(|Reverse((due, timer))| (*timer == id).then_some(*due))
+    }
+
     /// The timers that have run out, earliest first.
     fn due_timers(&mut self, now: Instant) -> Vec<TimerKey> {
         let mut due = Vec::new();

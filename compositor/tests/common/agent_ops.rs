@@ -20,11 +20,14 @@ use fulcrum_wire::{
     },
 };
 
-use super::capture::{LeverWayland, RawWayland, ThreadSocket, WireFailure};
+use super::{
+    WAIT,
+    capture::{LeverWayland, RawWayland, ThreadSocket, WireFailure},
+};
 use std::fmt::Write as _;
 
 const DISPLAY_ID: u32 = 1;
-const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5);
+const DEFAULT_TIMEOUT: Duration = WAIT;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ContextDisplay {
@@ -444,20 +447,6 @@ impl ThreadOpsClient {
         }
     }
 
-    pub(crate) fn poll_events(&mut self, timeout: Duration) -> Result<(), WireFailure> {
-        let deadline = Instant::now() + timeout;
-        loop {
-            let now = Instant::now();
-            if now >= deadline {
-                return Ok(());
-            }
-            match self.raw.next_event(deadline - now)? {
-                Some(msg) => self.handle_msg(msg)?,
-                None => return Ok(()),
-            }
-        }
-    }
-
     pub(crate) fn refresh_context(&mut self) -> Result<&ContextState, WireFailure> {
         self.raw
             .send(self.context_id, crowbar_agent_context_v1::Request::Refresh)?;
@@ -682,7 +671,7 @@ impl ThreadOpsClient {
 
     pub(crate) fn text(&mut self, window_id: &str, text: &str, wait_ms: u32) -> Result<OpOutcome, WireFailure> {
         let id = self.start_text(window_id, text, wait_ms)?;
-        self.wait_op(id, Duration::from_secs(15))
+        self.wait_op(id, DEFAULT_TIMEOUT)
     }
 
     pub(crate) fn start_wait(&mut self, window_id: &str, wait_ms: u32) -> Result<u32, WireFailure> {
@@ -1055,16 +1044,32 @@ impl WaylandAgentClient {
         self.pending.push_back(pending);
     }
 
+    /// Waits until Fulcrum has read the op sent last.
+    pub(crate) fn taken(&mut self) {
+        let Some(PendingWaylandTestReply::Op { thread, .. }) = self.pending.back() else {
+            panic!("no op was sent last");
+        };
+        self.harness.thread(thread).roundtrip().expect("thread ops roundtrip");
+    }
+
+    /// The next reply, which Fulcrum must have sent already.
+    pub(crate) fn message_now(&mut self) -> String {
+        if let Some(PendingWaylandTestReply::Op { thread, .. }) = self.pending.front() {
+            self.harness.thread(thread).roundtrip().expect("thread ops roundtrip");
+        }
+        self.message_within(Duration::ZERO)
+    }
+
     pub(crate) fn message(&mut self) -> String {
+        self.message_within(WAIT)
+    }
+
+    fn message_within(&mut self, timeout: Duration) -> String {
         let next = self.pending.pop_front().expect("no pending test reply");
         match next {
             PendingWaylandTestReply::Immediate(s) => s,
             PendingWaylandTestReply::Op { thread, op_id } => {
-                let outcome = self
-                    .harness
-                    .thread(&thread)
-                    .wait_op(op_id, Duration::from_secs(15))
-                    .expect("wait_op");
+                let outcome = self.harness.thread(&thread).wait_op(op_id, timeout).expect("wait_op");
                 match outcome {
                     OpOutcome::Done { drawn } => format!(r#"{{"reply":"input_done","drawn":{drawn}}}"#),
                     OpOutcome::Refused { ref message, .. } => {

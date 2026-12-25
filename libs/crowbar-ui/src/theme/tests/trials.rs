@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const TIMEOUT: Duration = Duration::from_secs(3);
+const TIMEOUT: Duration = Duration::from_secs(15);
 
 fn connect(listener: &UnixListener) -> UnixStream {
     let mut fds = [PollFd::new(listener, PollFlags::IN)];

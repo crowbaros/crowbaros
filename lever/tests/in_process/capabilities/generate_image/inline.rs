@@ -48,7 +48,7 @@ fn generate(caller: &mut Caller, server: JoinHandle<()>) -> (PathBuf, Vec<Broadc
 fn surface_resume(svc: &mut Service, log: &mut Log, thread: &str) -> (Peer, UnixStream, Value) {
     let (server, mut client) = UnixStream::pair().unwrap();
     server.set_nonblocking(true).unwrap();
-    client.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    client.set_read_timeout(Some(LIMIT)).unwrap();
     let channel = Channel {
         peer: "surface",
         whose: "surface",
@@ -252,7 +252,7 @@ fn the_surface_gets_a_compact_preview_even_when_the_original_is_too_large_for_mc
 }
 
 fn accept_launcher(listener: &UnixListener, response: &Value) -> PersonRequest {
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + LIMIT;
     let mut stream = loop {
         match listener.accept() {
             Ok((stream, _)) => break stream,
@@ -263,7 +263,7 @@ fn accept_launcher(listener: &UnixListener, response: &Value) -> PersonRequest {
             Err(error) => panic!("{error}"),
         }
     };
-    stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    stream.set_read_timeout(Some(LIMIT)).unwrap();
     let mut line = String::new();
     BufReader::new(&stream).read_line(&mut line).unwrap();
     writeln!(stream, "{response}").unwrap();

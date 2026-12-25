@@ -514,8 +514,9 @@ class Results(unittest.TestCase):
             self.assertTrue(shown == detail or size > 700, shown)
 
     def test_the_issue_says_why_a_release_gave_no_answer(self):
-        def failures(*lines):
-            with tempfile.TemporaryDirectory() as folder, together(), patch.object(harnesses, 'TEST_SECONDS', 1), \
+        def failures(*lines, seconds):
+            with tempfile.TemporaryDirectory() as folder, together(), \
+                    patch.object(harnesses, 'TEST_SECONDS', seconds), \
                     patch.object(harnesses, 'run_tests', lambda *_: {}):
                 program = Path(folder) / 'claude'
                 program.write_text('\n'.join(['#!/bin/sh', *lines]))
@@ -523,13 +524,14 @@ class Results(unittest.TestCase):
                 tested = {harness_facts.CONTROL: RELEASES['claude']['facts'][harness_facts.CONTROL]}
                 return self.shown('claude', lambda result: harnesses.test(Path(folder), tested, False, result))
         starting, comparing = 'Starting and naming its version', 'Comparing it with the last tested release'
-        [(first, hung), (second, answered)] = failures('echo starting', '[ "$1" = --version ] && exec sleep 60')
-        self.assertEqual((first, hung), (starting, 'It did not end in 1 seconds.\nstarting'))
+        hung = failures('echo starting', '[ "$1" = --version ] && exec sleep 60', seconds=5)[0]
+        self.assertEqual(hung, (starting, 'It did not end in 5 seconds.\nstarting'))
+        [_, (second, answered)] = failures('echo starting', seconds=180)
         self.assertEqual(second, comparing)
         self.assertTrue(answered.startswith('python3 ended with 1.\nTraceback'), answered)
         self.assertRegex(answered.splitlines()[-1], '^json.decoder.JSONDecodeError: ')
-        [(ability, said)] = failures('[ "$1" = --version ] && exec echo 1.2.3', 'while read -r line; do :; done')
-        self.assertEqual((ability, said), (comparing, 'It did not end in 1 seconds.'))
+        waited = failures('[ "$1" = --version ] && exec echo 1.2.3', 'while read -r line; do :; done', seconds=1)[-1]
+        self.assertEqual(waited, (comparing, 'It did not end in 1 seconds.'))
 
 
 class RealTests(unittest.TestCase):
@@ -711,14 +713,15 @@ class Alone(unittest.TestCase):
         self.assertEqual((done.returncode, told), (0, 'AAA'))
 
     def test_what_a_command_started_ends_with_it(self):
-        with patch.object(harnesses, 'TEST_SECONDS', 1), tempfile.NamedTemporaryFile() as mark:
+        with patch.object(harnesses, 'TEST_SECONDS', 5), tempfile.NamedTemporaryFile() as mark:
             def running():
                 return [path for path in Path('/proc').glob('[0-9]*/cmdline')
                         if mark.name.encode() in self.read(path) and b'started' in self.read(path)]
-            with self.assertRaisesRegex(harnesses.Refused, '(?s)did not end in 1 seconds.*/proc/'):
+            with self.assertRaisesRegex(harnesses.Refused, '(?s)did not end in 5 seconds.*/proc/'):
                 harnesses.run(self.folder, ['sh', '-c', '''
-                    sh -c 'while :; do sleep 0.05; done' started "$1" & sleep 0.3
-                    grep -lz started /proc/[0-9]*/cmdline; sleep 60''', 'sh', mark.name])
+                    sh -c 'while :; do sleep 0.05; done' started "$1" &
+                    until grep -slzx 'starte[d]' /proc/[0-9]*/cmdline; do sleep 0.05; done
+                    sleep 60''', 'sh', mark.name])
             for _ in range(100):
                 if not running():
                     break

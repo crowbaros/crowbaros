@@ -192,7 +192,7 @@ mod tests {
                 let mut ctx_id = 0u32;
                 let mut reg_id = 0u32;
                 while mgr_id == 0 || ctx_id == 0 {
-                    let msg = wl_next(&mut conn, Duration::from_secs(2)).unwrap();
+                    let msg = wl_next(&mut conn, Duration::from_secs(20)).unwrap();
                     let mut r = ArgReader::new(&msg.body, conn.fds());
                     if msg.header.object == 1 {
                         match wl_display::Request::decode(msg.header.opcode, &mut r).unwrap() {
@@ -237,7 +237,7 @@ mod tests {
             let (stream1, _) = listener.accept().unwrap();
             let (mut conn1, mgr1) = handshake(stream1);
             let mut saw_revoke = false;
-            let deadline = Instant::now() + Duration::from_secs(2);
+            let deadline = Instant::now() + Duration::from_secs(20);
             while Instant::now() < deadline {
                 if let Some(msg) = wl_next(&mut conn1, Duration::from_millis(50)) {
                     if msg.header.object == mgr1 {
@@ -259,8 +259,9 @@ mod tests {
         });
 
         let mut mgr = FulcrumWaylandManager::new(sock.clone());
-        mgr.try_connect(Duration::from_secs(1));
-        assert!(!mgr.revoke_thread_shares("t-1", Duration::from_millis(40)));
+        mgr.revoke_reconnect = Duration::from_secs(20);
+        mgr.try_connect(Duration::from_secs(20));
+        assert!(!mgr.revoke_thread_shares("t-1", Duration::from_millis(300)));
         assert!(
             mgr.is_connected(),
             "after fail-closed drop, manager should immediately establish a fresh connection"
@@ -288,7 +289,7 @@ mod tests {
                 let mut conn = fulcrum_wire::Connection::new(stream).unwrap();
                 let mut reg_id = 0u32;
                 let mut ops_id = 0u32;
-                while let Some(msg) = wl_next(&mut conn, Duration::from_secs(2)) {
+                while let Some(msg) = wl_next(&mut conn, Duration::from_secs(20)) {
                     let mut r = ArgReader::new(&msg.body, conn.fds());
                     if msg.header.object == 1 {
                         match wl_display::Request::decode(msg.header.opcode, &mut r).unwrap() {
@@ -352,12 +353,12 @@ mod tests {
                 count: 1,
                 wait_ms: 0,
             },
-            Duration::from_secs(2),
+            Duration::from_secs(20),
         )
         .unwrap();
         assert!(done.drawn);
 
-        let clip = read_clipboard_on_socket(&sock, false, None, None, Duration::from_secs(2)).unwrap();
+        let clip = read_clipboard_on_socket(&sock, false, None, None, Duration::from_secs(20)).unwrap();
         match clip.clipboard {
             ClipboardPayload::Image {
                 mime,

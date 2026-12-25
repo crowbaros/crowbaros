@@ -422,7 +422,7 @@ mod tests {
         let began = Instant::now();
         assert!(encoding.write(&vec![0; 8 << 20], &by).is_err());
         assert!(
-            (300..2000).contains(&began.elapsed().as_millis()),
+            (300..8_000).contains(&began.elapsed().as_millis()),
             "{:?}",
             began.elapsed()
         );

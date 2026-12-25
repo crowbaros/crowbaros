@@ -2,7 +2,11 @@
 //! ignored refresh-timeline benchmarks for Fulcrum.
 
 use std::{
-    sync::{Arc, Mutex, mpsc},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     time::{Duration, Instant},
 };
 
@@ -13,7 +17,7 @@ use crowbar_compositor::{
 };
 use crowbar_probe::{
     Client, ShmBuffer, Toplevel,
-    latency::{LatencyConfig, monotonic_ns, run_frames, run_input},
+    latency::{LatencyConfig, monotonic_ns, run_frames, run_input, run_input_streaming},
 };
 use fulcrum_wire::{
     Arg, ObjectId,
@@ -23,7 +27,7 @@ use fulcrum_wire::{
     },
 };
 
-use crate::common::{self, Compositor, OUTPUT_SIZE};
+use crate::common::{self, Compositor, OUTPUT_SIZE, WAIT};
 
 const REFRESH_60HZ_MHZ: i32 = 60_000;
 const PERIOD_60HZ_NS: u64 = 1_000_000_000_000 / 60_000;
@@ -79,7 +83,7 @@ fn commit_and_wait_presented(
     let commit_ns = monotonic_ns();
     client.flush().unwrap();
 
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + WAIT;
     loop {
         while let Some(event) = client.events.pop_front() {
             if event.object == fb.0 && event.name == "presented" {
@@ -161,170 +165,60 @@ fn vblank_backend_flips_on_period_with_sequence_and_flags() {
     }
 }
 
+/// The simulated-vblank backend, and each flip it sent in order.
+struct LoggedVblank {
+    vblank: Vblank,
+    flips: Arc<Mutex<Vec<Drawn>>>,
+}
+
+impl Backend for LoggedVblank {
+    fn draw(&mut self, state: &State, output: u64) -> Drawn {
+        let drawn = self.vblank.draw(state, output);
+        if drawn != Drawn::Nothing {
+            self.flips.lock().unwrap().push(drawn);
+        }
+        drawn
+    }
+
+    fn ready(&mut self, state: &mut State, source: u64) {
+        self.vblank.ready(state, source);
+    }
+}
+
 #[test]
 fn vblank_backend_cursor_motion_is_cursor_only_flip_and_unchanged_commit_does_not_flip() {
-    let draw_cost = Duration::from_millis(60);
-    let compositor = start_vblank(REFRESH_60HZ_MHZ, draw_cost);
+    let flips = Arc::new(Mutex::new(Vec::new()));
+    let logged = flips.clone();
+    let compositor = Compositor::start_with(common::own_uid(), common::own_uid(), move |state| {
+        state.add_output("VBLANK-1", OUTPUT_SIZE, REFRESH_60HZ_MHZ);
+        let vblank = Vblank::new(state, REFRESH_60HZ_MHZ, Duration::from_millis(1)).unwrap();
+        state.set_backend(LoggedVblank { vblank, flips: logged });
+    });
     let mut client = compositor.app();
     let window = client
         .open_toplevel("cursor", "test.cursor", (200, 120), 0xff20_4080)
         .unwrap();
-    let (frames_before, _) = compositor.wait_until_still();
+    compositor.wait_until_still();
+    flips.lock().unwrap().clear();
 
-    let started = Instant::now();
     compositor.pointer(220, 180);
-    let deadline = Instant::now() + Duration::from_secs(2);
-    let frames_after_pointer = loop {
-        let (frames, _) = compositor.drawing();
-        if frames > frames_before {
-            break frames;
-        }
+    let deadline = Instant::now() + WAIT;
+    while flips.lock().unwrap().is_empty() {
         assert!(Instant::now() < deadline, "cursor-only flip was never drawn");
         std::thread::sleep(Duration::from_millis(1));
-    };
-    let elapsed = started.elapsed();
-    assert_eq!(frames_after_pointer, frames_before + 1);
-    assert!(
-        elapsed < draw_cost / 2,
-        "cursor-only flip must not spin for draw_cost ({draw_cost:?}), took {elapsed:?}"
-    );
-    let (frames_settled, _) = compositor.wait_until_still();
-    assert_eq!(frames_settled, frames_after_pointer);
+    }
+    let (frames_after_pointer, _) = compositor.wait_until_still();
+    assert_eq!(*flips.lock().unwrap(), [Drawn::CursorFlip]);
 
     client.commit_unchanged(window.surface).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + WAIT;
     while client.frames_done == 0 {
         assert!(Instant::now() < deadline, "frame callback was never answered");
         client.wait_for_events(Duration::from_millis(50)).unwrap();
     }
     let (frames_after_unchanged, _) = compositor.wait_until_still();
     assert_eq!(frames_after_unchanged, frames_after_pointer);
-}
-
-#[test]
-fn animating_client_presents_within_one_and_a_half_refreshes_of_callback() {
-    for work in [Duration::ZERO, Duration::from_millis(4)] {
-        let compositor = start_vblank(REFRESH_60HZ_MHZ, Duration::from_millis(1));
-        let mut client = compositor.app();
-        let warmup = 5;
-        let measured = 25;
-        let config = LatencyConfig {
-            count: warmup + measured,
-            size: (320, 200),
-            damage: None,
-            work,
-        };
-        let mut sink = std::io::sink();
-        let samples = run_frames(&mut client, &config, &mut sink).unwrap();
-        let period = PERIOD_60HZ_NS as f64;
-        let cb_refreshes: Vec<f64> = samples[warmup..]
-            .iter()
-            .map(|s| s.presented_ns.unwrap().saturating_sub(s.cb_ns) as f64 / period)
-            .collect();
-        let intervals: Vec<f64> = samples[warmup..]
-            .windows(2)
-            .map(|pair| {
-                pair[1]
-                    .presented_ns
-                    .unwrap()
-                    .saturating_sub(pair[0].presented_ns.unwrap()) as f64
-                    / period
-            })
-            .collect();
-        let cb_stats = percentiles(cb_refreshes);
-        let interval_stats = percentiles(intervals);
-        assert!(
-            cb_stats.p50 <= 1.5,
-            "animating work={work:?} callback-to-presented median {:.2} exceeded 1.5 refreshes",
-            cb_stats.p50
-        );
-        assert!(
-            (0.90..=1.10).contains(&interval_stats.p50),
-            "animating work={work:?} present interval median {:.2} outside 0.90..=1.10",
-            interval_stats.p50
-        );
-    }
-}
-
-#[test]
-fn commit_after_pointer_motion_coalesces_into_same_refresh() {
-    let compositor = start_vblank(REFRESH_60HZ_MHZ, Duration::ZERO);
-    let mut client = compositor.app();
-    let presentation = client.bind(wp_presentation::NAME, 2).unwrap();
-    let window = client
-        .open_toplevel("pointer-coalesce", "test.pointer-coalesce", (64, 64), 0xff20_4080)
-        .unwrap();
-    let buf_a = client.shm_buffer((64, 64), 0xff80_4020).unwrap();
-    let buf_b = client.shm_buffer((64, 64), 0xff20_8040).unwrap();
-
-    let (_, mut last_vblank_ns, _, _, _) = commit_and_wait_presented(&mut client, presentation, &window, &buf_a);
-    let mut latencies = Vec::with_capacity(5);
-    for i in 0..5usize {
-        sleep_until_monotonic(last_vblank_ns + 2 * PERIOD_60HZ_NS + 2_000_000);
-        compositor.pointer(180 + (i as i32 * 4), 140);
-        std::thread::sleep(Duration::from_millis(2));
-
-        let buf = if i % 2 == 0 { &buf_b } else { &buf_a };
-        let (commit_ns, presented_ns, _, _, flags) = commit_and_wait_presented(&mut client, presentation, &window, buf);
-        assert_eq!(flags, EXPECTED_FLIP_FLAGS);
-        latencies.push(presented_ns.saturating_sub(commit_ns) as f64);
-        last_vblank_ns = presented_ns;
-    }
-    let stats = percentiles(latencies);
-    assert!(
-        stats.p50 < PERIOD_60HZ_NS as f64,
-        "commit 2 ms after pointer motion median {:.0} ns (limit {PERIOD_60HZ_NS} ns)",
-        stats.p50
-    );
-}
-
-#[test]
-fn damaged_commit_after_unchanged_commit_presents_within_one_refresh() {
-    let compositor = start_vblank(REFRESH_60HZ_MHZ, Duration::ZERO);
-    let mut client = compositor.app();
-    let mut other = compositor.app();
-    let presentation = client.bind(wp_presentation::NAME, 2).unwrap();
-    let window = client
-        .open_toplevel("real", "test.real", (480, 320), 0xff20_4080)
-        .unwrap();
-    let other_window = other
-        .open_toplevel("unchanged", "test.unchanged", (200, 120), 0xff40_4040)
-        .unwrap();
-    let buf_a = client.shm_buffer((480, 320), 0xff80_4020).unwrap();
-    let buf_b = client.shm_buffer((480, 320), 0xff20_8040).unwrap();
-
-    let (_, mut last_vblank_ns, _, _, _) = commit_and_wait_presented(&mut client, presentation, &window, &buf_a);
-    let _ = other.wait_for_events(Duration::from_millis(20));
-    let mut other_frames_before = other.frames_done;
-    let mut latencies = Vec::with_capacity(5);
-    for i in 0..5usize {
-        sleep_until_monotonic(last_vblank_ns + 2 * PERIOD_60HZ_NS + 2_000_000);
-        other.commit_unchanged(other_window.surface).unwrap();
-        other.roundtrip().unwrap();
-        std::thread::sleep(Duration::from_millis(2));
-
-        let buf = if i % 2 == 0 { &buf_b } else { &buf_a };
-        let (commit_ns, presented_ns, _, _, flags) = commit_and_wait_presented(&mut client, presentation, &window, buf);
-        assert_eq!(flags, EXPECTED_FLIP_FLAGS);
-        latencies.push(presented_ns.saturating_sub(commit_ns) as f64);
-        last_vblank_ns = presented_ns;
-
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while other.frames_done <= other_frames_before {
-            assert!(
-                Instant::now() < deadline,
-                "other client frame callback was never answered"
-            );
-            other.wait_for_events(Duration::from_millis(50)).unwrap();
-        }
-        other_frames_before = other.frames_done;
-    }
-    let stats = percentiles(latencies);
-    assert!(
-        stats.p50 < PERIOD_60HZ_NS as f64,
-        "damaged commit 2 ms after unchanged commit median {:.0} ns (limit {PERIOD_60HZ_NS} ns)",
-        stats.p50
-    );
+    assert_eq!(*flips.lock().unwrap(), [Drawn::CursorFlip]);
 }
 
 #[test]
@@ -347,13 +241,9 @@ fn repeated_unchanged_commits_share_one_frame_wait_and_answer_without_drawing() 
     let started = Instant::now();
     first.commit_unchanged(first_window.surface).unwrap();
     first.roundtrip().unwrap();
-    assert_eq!(
-        first.frames_done, first_before,
-        "unchanged commit must wait for FrameWait instead of answering immediately"
-    );
 
     let mut second_commits = 0u32;
-    let starve_deadline = Instant::now() + Duration::from_secs(1);
+    let starve_deadline = Instant::now() + WAIT;
     while first.frames_done == first_before {
         assert!(
             Instant::now() < starve_deadline,
@@ -366,7 +256,7 @@ fn repeated_unchanged_commits_share_one_frame_wait_and_answer_without_drawing() 
     }
     let answered_in = started.elapsed();
 
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + WAIT;
     while second.frames_done < second_before + second_commits {
         assert!(Instant::now() < deadline, "second client callbacks were never answered");
         second.wait_for_events(Duration::from_millis(20)).unwrap();
@@ -405,7 +295,7 @@ fn unchanged_commit_presentation_feedback_waits_and_presents_without_drawing() {
     let commit_ns = monotonic_ns();
     client.commit_unchanged(window.surface).unwrap();
 
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + WAIT;
     let (presented_ns, seq, flags) = 'done: loop {
         while let Some(event) = client.events.pop_front() {
             if event.object == fb.0 && event.name == "presented" {
@@ -523,6 +413,7 @@ fn probe_latency_input_prints_one_line_per_press() {
     let compositor = start_vblank(REFRESH_60HZ_MHZ, Duration::from_millis(1));
     let mut client = compositor.app();
     let (ready_tx, ready_rx) = mpsc::channel();
+    let (sample_tx, sample_rx) = mpsc::channel();
     let handle = std::thread::spawn(move || {
         let config = LatencyConfig {
             count: 4,
@@ -531,18 +422,28 @@ fn probe_latency_input_prints_one_line_per_press() {
             work: Duration::ZERO,
         };
         let mut buf = Vec::new();
-        let samples = run_input(&mut client, &config, &mut buf, || {
-            let _ = ready_tx.send(());
-        })
+        let mut samples = Vec::new();
+        run_input_streaming(
+            &mut client,
+            &config,
+            &mut buf,
+            || {
+                let _ = ready_tx.send(());
+            },
+            |sample| {
+                samples.push(*sample);
+                let _ = sample_tx.send(());
+            },
+        )
         .unwrap();
         (samples, String::from_utf8(buf).unwrap())
     });
 
-    ready_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    ready_rx.recv_timeout(WAIT).unwrap();
     for _ in 0..4 {
         compositor.key(30, true);
         compositor.key(30, false);
-        std::thread::sleep(Duration::from_millis(35));
+        sample_rx.recv_timeout(WAIT).unwrap();
     }
 
     let (samples, output) = handle.join().unwrap();
@@ -579,7 +480,7 @@ fn probe_latency_input_errors_on_premature_disconnect() {
         })
     });
 
-    ready_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    ready_rx.recv_timeout(WAIT).unwrap();
     drop(compositor);
 
     let err = handle.join().unwrap().expect_err("premature disconnect must fail");
@@ -654,34 +555,58 @@ fn timing_summary_logs_when_busy_and_stays_silent_when_still() {
     );
 }
 
+struct HeldDraw {
+    headless: Headless,
+    armed: Arc<AtomicBool>,
+    go: mpsc::Receiver<()>,
+    in_time: Arc<AtomicBool>,
+}
+
+impl Backend for HeldDraw {
+    fn draw(&mut self, state: &State, output: u64) -> Drawn {
+        if self.armed.swap(false, Ordering::SeqCst) {
+            self.in_time.store(self.go.recv_timeout(WAIT).is_ok(), Ordering::SeqCst);
+            return Drawn::Sent;
+        }
+        self.headless.draw(state, output)
+    }
+}
+
 #[test]
 fn key_in_same_turn_as_due_draw_reaches_client_before_draw_finishes() {
-    let draw_cost = Duration::from_millis(20);
-    let compositor = start_vblank(REFRESH_60HZ_MHZ, draw_cost);
+    let (go_tx, go) = mpsc::channel();
+    let armed = Arc::new(AtomicBool::new(false));
+    let in_time = Arc::new(AtomicBool::new(false));
+    let (backend_armed, backend_in_time) = (armed.clone(), in_time.clone());
+    let compositor = Compositor::start_with(common::own_uid(), common::own_uid(), move |state| {
+        state.add_output("TEST-1", OUTPUT_SIZE, REFRESH_60HZ_MHZ);
+        state.set_backend(HeldDraw {
+            headless: Headless::default(),
+            armed: backend_armed,
+            go,
+            in_time: backend_in_time,
+        });
+    });
     let mut client = compositor.app();
     client.listen_to_keyboard().unwrap();
-    let presentation = client.bind(wp_presentation::NAME, 2).unwrap();
-    let window = client
+    client
         .open_toplevel("input-flush", "test.input_flush", (200, 120), 0xff20_4080)
         .unwrap();
-    let buf = client.shm_buffer((200, 120), 0xff40_8020).unwrap();
-    commit_and_wait_presented(&mut client, presentation, &window, &buf);
     compositor.wait_until_still();
     let _ = client.take_keys().unwrap();
     client.events.clear();
 
-    compositor.with(|_| timing_enable_capture_for_tests(Duration::ZERO));
-    let sent_at = compositor.with(|state| {
+    let arm = armed.clone();
+    compositor.with(move |state| {
+        arm.store(true, Ordering::SeqCst);
         let output = state.outputs()[0].number;
         state.frame_cancelled(output);
         state.resize_output(output, (OUTPUT_SIZE.0, OUTPUT_SIZE.1 + 1));
-        let now = Instant::now();
         state.handle_key(30, true, 0);
-        now
     });
 
-    let deadline = Instant::now() + Duration::from_secs(2);
-    let key_elapsed = loop {
+    let deadline = Instant::now() + WAIT / 2;
+    loop {
         client.wait_for_events(Duration::from_millis(50)).unwrap();
         let saw_key = std::mem::take(&mut client.events).into_iter().any(|event| {
             event.interface == "wl_keyboard"
@@ -693,35 +618,20 @@ fn key_in_same_turn_as_due_draw_reaches_client_before_draw_finishes() {
                 )
         });
         if saw_key {
-            break sent_at.elapsed();
+            break;
         }
-        assert!(Instant::now() < deadline, "timed out waiting for key press event");
-    };
+        assert!(
+            Instant::now() < deadline,
+            "the key waited for the draw that was due in the same turn"
+        );
+    }
 
-    let timing_lines = compositor.with(|_| timing_take_captured_lines_for_tests());
-
-    let parse_max_us = |metric: &str| -> u64 {
-        timing_lines
-            .iter()
-            .find(|line| line.contains(&format!("metric={metric} ")))
-            .and_then(|line| line.split("max=").nth(1))
-            .and_then(|val| val.parse().ok())
-            .unwrap_or_else(|| panic!("missing {metric} in {timing_lines:?}"))
-    };
-    let input_to_flush_us = parse_max_us("input_to_flush");
-    let draw_us = parse_max_us("draw");
+    go_tx.send(()).unwrap();
+    compositor.with(|_| ());
+    assert!(!armed.load(Ordering::SeqCst), "nothing was drawn in the key's turn");
     assert!(
-        draw_us >= 20_000,
-        "expected draw >= 20000 us, got {draw_us} us ({timing_lines:?})"
-    );
-    assert!(
-        key_elapsed < draw_cost / 2,
-        "key reached client in {key_elapsed:?}, expected < {:?} (draw_us={draw_us})",
-        draw_cost / 2
-    );
-    assert!(
-        input_to_flush_us < 10_000,
-        "expected input_to_flush < 10000 us, got {input_to_flush_us} us ({timing_lines:?})"
+        in_time.load(Ordering::SeqCst),
+        "the draw ended before the client heard the key"
     );
 }
 

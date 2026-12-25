@@ -758,12 +758,6 @@ fn failed_side_fork_during_competing_thread_start_archives_after_start_resolves(
         let dir = TempDir::new();
         let (lever, mut drawer, parent) = setup(&dir.0);
         let mut person = handshake(&lever.person);
-        drawer
-            .set_read_timeout(Some(std::time::Duration::from_secs(8)))
-            .unwrap();
-        person
-            .set_read_timeout(Some(std::time::Duration::from_secs(8)))
-            .unwrap();
 
         let hold_start = dir.0.join("hold-start");
         std::fs::write(&hold_start, "").unwrap();
@@ -881,12 +875,12 @@ fn what_waits_behind_a_question_side_could_not_answer_follows_the_retried_one() 
     let dir = TempDir::new();
     let (_lever, mut drawer, parent) = setup(&dir.0);
     let child = ask(&mut drawer, &parent, 1, "answer the second time");
-    crate::common::wait_within(std::time::Duration::from_secs(5), "Side to answer", || {
+    crate::common::wait_until("Side to answer", || {
         resume(&mut drawer, &child)["turns"][0]["answer"] == "waiting"
     });
     let next = json!({"op":"send","thread":child,"text":"lose the network"});
     assert_eq!(call(&mut drawer, next)["reply"], "queued");
-    crate::common::wait_within(std::time::Duration::from_secs(5), "the turn to fail", || {
+    crate::common::wait_until("the turn to fail", || {
         resume(&mut drawer, &child)["turns"][0]["state"] == "failed"
     });
     let failed = resume(&mut drawer, &child)["turns"].clone();
@@ -895,7 +889,7 @@ fn what_waits_behind_a_question_side_could_not_answer_follows_the_retried_one() 
     assert_eq!(failed[0]["queued"][0]["state"], "queued", "{failed}");
     let again = json!({"op":"send","thread":child,"text":"","retry":{"turn":1,"repeat":true}});
     assert_eq!(call(&mut drawer, again)["turn"], 2);
-    crate::common::wait_within(std::time::Duration::from_secs(5), "the queued message to go", || {
+    crate::common::wait_until("the queued message to go", || {
         resume(&mut drawer, &child)["turns"][2]["message"] == "lose the network"
     });
     let saved = resume(&mut drawer, &child);

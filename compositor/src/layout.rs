@@ -30,6 +30,7 @@ use std::{
     collections::BTreeMap,
     io::Write,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use crate::{
@@ -71,6 +72,9 @@ pub(crate) struct Layout {
     monitors: BTreeMap<String, Placement>,
     pending_save: Vec<u64>,
     save_timer: Option<TimerId>,
+    /// The wait before a change of scale is written, where a test sets
+    /// another than `LAYOUT_SAVE_DEBOUNCE`.
+    save_debounce: Option<Duration>,
 }
 
 impl Layout {
@@ -82,6 +86,7 @@ impl Layout {
             monitors: BTreeMap::new(),
             pending_save: Vec::new(),
             save_timer: None,
+            save_debounce: None,
         };
         let text = match std::fs::metadata(path) {
             Ok(metadata) if metadata.len() > MAX_FILE => {
@@ -189,6 +194,17 @@ impl Layout {
 
     pub(crate) fn take_timer(&mut self) -> Option<TimerId> {
         self.save_timer.take()
+    }
+
+    /// The wait before a change of scale is written, where a test set
+    /// another.
+    pub(crate) fn save_debounce(&self) -> Option<Duration> {
+        self.save_debounce
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn set_save_debounce(&mut self, debounce: Option<Duration>) {
+        self.save_debounce = debounce;
     }
 
     /// Writes the file whole, through a file beside it that takes its place,

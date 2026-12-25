@@ -325,6 +325,7 @@ mod tests {
         test_support::{PHOTO, Reader, photo_sized},
         *,
     };
+    use crate::fs_model::test_support::wait_for_a_later_time;
 
     fn read(preview: &mut PhotoPreview, reader: &Arc<Reader>) -> bool {
         let launcher: Arc<dyn ExternalLauncher> = reader.clone();
@@ -420,6 +421,7 @@ mod tests {
         assert!(preview.is_loading(&photo));
         stop.store(false, Ordering::Release);
         for (file, reads) in [(PHOTO, 2), (&photo_sized(48, 48), 3)] {
+            wait_for_a_later_time(&photo);
             fs::write(&photo, file).unwrap();
             for _ in 0..2 {
                 preview.recheck();
@@ -454,6 +456,7 @@ mod tests {
         assert!(Arc::ptr_eq(&shown, &preview.picture(&photo).unwrap()));
         assert!(preview.take_released().is_empty());
 
+        wait_for_a_later_time(&photo);
         fs::write(&photo, photo_sized(48, 48)).unwrap();
         preview.recheck();
         assert!(read(&mut preview, &reader));
@@ -493,7 +496,10 @@ mod tests {
         }
         let replaced = photo.clone();
         let reader = Reader {
-            meanwhile: Box::new(move |_| fs::write(&replaced, photo_sized(48, 48)).unwrap()),
+            meanwhile: Box::new(move |_| {
+                wait_for_a_later_time(&replaced);
+                fs::write(&replaced, photo_sized(48, 48)).unwrap();
+            }),
             ..Reader::default()
         };
         assert_eq!(outcome(PHOTO, reader), (false, 1));

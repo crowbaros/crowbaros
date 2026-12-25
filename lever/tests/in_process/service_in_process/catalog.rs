@@ -101,7 +101,7 @@ fn advertised_efforts_include_known_empty_and_need_no_second_probe() {
 }
 
 fn finish_checks(svc: &mut Service, log: &mut Log, idle: usize) {
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + LIMIT;
     while svc.wait_poll_fds().len() > idle {
         let wake = svc.on_wake(log);
         assert!(wake.replies.is_empty(), "{:?}", wake.replies[0].message);
@@ -111,7 +111,7 @@ fn finish_checks(svc: &mut Service, log: &mut Log, idle: usize) {
 }
 
 fn project_replies(svc: &mut Service, log: &mut Log, count: usize) -> Vec<PeerReply> {
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + LIMIT;
     let mut replies = svc.on_harness_readable(log).replies;
     while replies.len() < count {
         replies.extend(svc.on_wake(log).replies);
@@ -483,7 +483,7 @@ pub(super) fn settle_instances(svc: &mut Service, log: &mut Log) {
     {
         return;
     }
-    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    let deadline = std::time::Instant::now() + LIMIT;
     while !svc.on_probe_ready(log).replies.iter().any(|reply| reply.peer_id == 9) {
         assert!(std::time::Instant::now() < deadline);
         std::thread::yield_now();

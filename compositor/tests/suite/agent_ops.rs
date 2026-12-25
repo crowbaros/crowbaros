@@ -38,7 +38,7 @@ use fulcrum_wire::{
 };
 
 use crate::common::{
-    Compositor, OUTPUT_SIZE,
+    Compositor, OUTPUT_SIZE, WAIT,
     agent_ops::{
         ClipboardReadOutcome, ContextWatcher, LeverOpsHarness, OpOutcome, ThreadOpsClient, ThreadOpsEvent, read_all_fd,
     },
@@ -81,6 +81,27 @@ fn setup_drawer(compositor: &Compositor, shell_control: &mut Control) -> crowbar
 fn human_press_on_agent(compositor: &Compositor) {
     compositor.with(|state| state.handle_key_from(InputSource::Human, 28, true, 1));
     compositor.with(|state| state.handle_key_from(InputSource::Human, 28, false, 2));
+}
+
+/// Reads the thread's events until it hears that the person's hold on a
+/// window began or ended.
+#[track_caller]
+fn hear_hold(client: &mut ThreadOpsClient, window_id: &str, active: bool) {
+    let hold = ThreadOpsEvent::Hold {
+        window_id: window_id.to_string(),
+        active,
+    };
+    let deadline = Instant::now() + WAIT;
+    while !client.events.contains(&hold) {
+        assert!(
+            Instant::now() < deadline,
+            "hold({}) was never told: {:?}",
+            u32::from(active),
+            client.events
+        );
+        client.roundtrip().unwrap();
+        std::thread::sleep(Duration::from_millis(1));
+    }
 }
 
 fn set_clipboard_source(client: &mut crowbar_probe::Client, mime_type: &str) -> u32 {
@@ -166,7 +187,7 @@ fn set_primary_source(client: &mut crowbar_probe::Client, mime_type: &str) -> u3
 }
 
 fn serve_next_send(client: &mut crowbar_probe::Client, source: u32, payload: &[u8]) {
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + WAIT;
     loop {
         if let Some(pos) = client
             .events
@@ -210,7 +231,7 @@ fn desktop_context_protocol_streams_initial_snapshot_and_changes() {
     let _win = app
         .open_toplevel("Editor", "com.crowbaros.Editor", (400, 300), 0xff30_4050)
         .unwrap();
-    assert!(thread_ctx.wait_next_batch(Duration::from_secs(2)).unwrap());
+    assert!(thread_ctx.wait_next_batch(WAIT).unwrap());
     let win_entry = thread_ctx
         .state
         .window_by_title("Editor")
@@ -234,24 +255,24 @@ fn desktop_context_protocol_streams_initial_snapshot_and_changes() {
         ask_reply(&mut shell_control, r#"{"op":"focus_workspace","id":3}"#),
         r#"{"reply":"ok"}"#
     );
-    assert!(thread_ctx.wait_next_batch(Duration::from_secs(2)).unwrap());
+    assert!(thread_ctx.wait_next_batch(WAIT).unwrap());
     assert_eq!(thread_ctx.state.workspace, 3);
 
     compositor.with(|state| {
         state.add_output("HDMI-A-1", (1920, 1080), 60_000);
     });
-    assert!(thread_ctx.wait_next_batch(Duration::from_secs(2)).unwrap());
+    assert!(thread_ctx.wait_next_batch(WAIT).unwrap());
     assert!(thread_ctx.state.displays.contains_key("HDMI-A-1"));
 
     assert_eq!(ask_reply(&mut shell_control, r#"{"op":"lock"}"#), r#"{"reply":"ok"}"#);
-    assert!(thread_ctx.wait_next_batch(Duration::from_secs(2)).unwrap());
+    assert!(thread_ctx.wait_next_batch(WAIT).unwrap());
     assert!(thread_ctx.state.locked);
     assert_eq!(ask_reply(&mut shell_control, r#"{"op":"unlock"}"#), r#"{"reply":"ok"}"#);
-    assert!(thread_ctx.wait_next_batch(Duration::from_secs(2)).unwrap());
+    assert!(thread_ctx.wait_next_batch(WAIT).unwrap());
     assert!(!thread_ctx.state.locked);
 
     drop(app);
-    assert!(thread_ctx.wait_next_batch(Duration::from_secs(2)).unwrap());
+    assert!(thread_ctx.wait_next_batch(WAIT).unwrap());
     assert!(thread_ctx.state.windows.is_empty());
 
     drop(lever);
@@ -328,10 +349,10 @@ fn non_lever_client_on_thread_socket_drives_shared_window_gets_refusals_and_draw
     let has_press = app.events.iter().any(|ev| ev.name == "button");
     assert!(has_press, "app did not receive pointer_button events");
 
-    let op_id = ext.start_text(&win_id, "hi", 500).unwrap();
-    std::thread::sleep(Duration::from_millis(20));
+    let op_id = ext.start_text(&win_id, "hi", 5000).unwrap();
+    ext.roundtrip().unwrap();
     app.redraw(&win, (300, 200), 0xff44_88aa).unwrap();
-    let outcome = ext.wait_op(op_id, Duration::from_secs(2)).unwrap();
+    let outcome = ext.wait_op(op_id, WAIT).unwrap();
     assert_eq!(outcome, OpOutcome::Done { drawn: true });
 
     let quiet = ext.wait(&win_id, 40).unwrap();
@@ -409,7 +430,7 @@ fn non_lever_client_on_thread_socket_drives_shared_window_gets_refusals_and_draw
         ext.events
     );
 
-    compositor.with(|state| state.set_human_hold_duration(Duration::from_millis(120)));
+    compositor.with(|state| state.set_human_hold_duration(Duration::from_secs(60)));
     assert_eq!(
         ask_reply(
             &mut shell_control,
@@ -433,16 +454,8 @@ fn non_lever_client_on_thread_socket_drives_shared_window_gets_refusals_and_draw
         "{:?}",
         ext.events
     );
-    std::thread::sleep(Duration::from_millis(180));
-    ext.poll_events(Duration::from_millis(100)).unwrap();
-    assert!(
-        ext.events.contains(&ThreadOpsEvent::Hold {
-            window_id: win_id.clone(),
-            active: false
-        }),
-        "{:?}",
-        ext.events
-    );
+    compositor.with(|state| state.set_human_hold_duration(Duration::ZERO));
+    hear_hold(&mut ext, &win_id, false);
     let after_hold = ext.key(&win_id, "d", 0).unwrap();
     assert!(after_hold.is_done(), "{after_hold:?}");
 
@@ -901,15 +914,7 @@ fn human_hold_past_quiet_period_does_not_busy_spin_and_mid_hold_bind_clears_on_e
     );
 
     compositor.with(|state| state.handle_key_from(InputSource::Human, 30, true, 10));
-    client.poll_events(Duration::from_millis(100)).unwrap();
-    assert!(
-        client.events.contains(&ThreadOpsEvent::Hold {
-            window_id: win_id.clone(),
-            active: true
-        }),
-        "expected hold(1) on human press: {:?}",
-        client.events
-    );
+    hear_hold(&mut client, &win_id, true);
     std::thread::sleep(Duration::from_millis(100));
     assert!(
         !compositor.with(|state| state.has_human_hold_timer()),
@@ -917,42 +922,31 @@ fn human_hold_past_quiet_period_does_not_busy_spin_and_mid_hold_bind_clears_on_e
     );
     client.events.clear();
     compositor.with(|state| state.handle_key_from(InputSource::Human, 30, false, 11));
-    std::thread::sleep(Duration::from_millis(120));
-    client.poll_events(Duration::from_millis(100)).unwrap();
-    assert!(
-        client.events.contains(&ThreadOpsEvent::Hold {
-            window_id: win_id.clone(),
-            active: false
-        }),
-        "expected hold(0) after release + quiet period: {:?}",
-        client.events
-    );
+    hear_hold(&mut client, &win_id, false);
 
+    let clients = compositor.client_count();
     drop(client);
-    compositor.with(|state| state.set_human_hold_duration(Duration::from_millis(120)));
+    let deadline = Instant::now() + WAIT;
+    while compositor.client_count() >= clients {
+        assert!(Instant::now() < deadline, "the thread's client never went");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    compositor.with(|state| state.set_human_hold_duration(Duration::from_secs(60)));
     compositor.with(|state| state.handle_key_from(InputSource::Human, 31, true, 12));
     compositor.with(|state| state.handle_key_from(InputSource::Human, 31, false, 13));
+    assert!(
+        !compositor.with(|state| state.has_human_hold_timer()),
+        "nobody hears of the hold, so nothing waits for its end"
+    );
 
     let mut late_client = ThreadOpsClient::connect(&thread_sock.path).unwrap();
-    late_client.poll_events(Duration::from_millis(50)).unwrap();
+    hear_hold(&mut late_client, &win_id, true);
     assert!(
-        late_client.events.contains(&ThreadOpsEvent::Hold {
-            window_id: win_id.clone(),
-            active: true
-        }),
-        "binding mid-hold must immediately report hold(1): {:?}",
-        late_client.events
+        compositor.with(|state| state.has_human_hold_timer()),
+        "mid-hold bind must schedule the timer that ends the hold"
     );
-    std::thread::sleep(Duration::from_millis(180));
-    late_client.poll_events(Duration::from_millis(100)).unwrap();
-    assert!(
-        late_client.events.contains(&ThreadOpsEvent::Hold {
-            window_id: win_id.clone(),
-            active: false
-        }),
-        "mid-hold bind must schedule the timer and emit hold(0) on expiry: {:?}",
-        late_client.events
-    );
+    compositor.with(|state| state.set_human_hold_duration(Duration::ZERO));
+    hear_hold(&mut late_client, &win_id, false);
 }
 
 /// A pointer button pressed by `crowbar_agent_ops_v1.pointer_button(pressed)`

@@ -12,6 +12,7 @@ use std::{
 
 pub(crate) const RESUME_THRESHOLD_MS: u64 = 5 * 60 * 1000;
 const MAX_ENTRIES: usize = 128;
+const LOCK_WAIT: Duration = Duration::from_millis(500);
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Preferences {
@@ -41,6 +42,7 @@ pub(crate) struct PlaybackState {
     position_ms: Option<u64>,
     preferences: Preferences,
     state_path: PathBuf,
+    lock_wait: Duration,
 }
 
 fn state_path() -> Option<PathBuf> {
@@ -146,6 +148,7 @@ impl PlaybackState {
             position_ms,
             preferences: file.preferences,
             state_path,
+            lock_wait: LOCK_WAIT,
         }
     }
 
@@ -183,7 +186,7 @@ impl PlaybackState {
             return Ok(());
         };
         crowbar_fs::ensure_dir(parent, 0o700)?;
-        with_state_lock(fs::File::open(parent)?, || {
+        with_state_lock(fs::File::open(parent)?, self.lock_wait, || {
             let mut file = read_state(&self.state_path);
             preferences.sanitize();
             if preferences.volume != self.preferences.volume {
@@ -221,8 +224,8 @@ fn resumable(duration_ms: u64, position_ms: u64) -> bool {
     duration_ms > RESUME_THRESHOLD_MS && position_ms > 0 && position_ms < duration_ms.saturating_sub(1000)
 }
 
-fn with_state_lock(directory: fs::File, update: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
-    let deadline = Instant::now() + Duration::from_millis(500);
+fn with_state_lock(directory: fs::File, wait: Duration, update: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+    let deadline = Instant::now() + wait;
     loop {
         match directory.try_lock() {
             Ok(()) => return update().and(directory.unlock()),
@@ -389,6 +392,13 @@ mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
 
+    fn patient(path: &Path, state_path: PathBuf) -> PlaybackState {
+        PlaybackState {
+            lock_wait: Duration::from_secs(30),
+            ..PlaybackState::open_at(path, state_path)
+        }
+    }
+
     #[test]
     fn state_writes_release_the_lock_even_if_another_process_inherits_the_directory() {
         let root = tempfile::tempdir().unwrap();
@@ -396,7 +406,7 @@ mod tests {
             let directory = fs::File::open(root.path()).unwrap();
             let inherited = directory.try_clone().unwrap();
             let next = fs::File::open(root.path()).unwrap();
-            let result = with_state_lock(directory, || {
+            let result = with_state_lock(directory, LOCK_WAIT, || {
                 assert!(matches!(next.try_lock(), Err(fs::TryLockError::WouldBlock)));
                 if fail {
                     Err(io::Error::other("write failed"))
@@ -441,16 +451,18 @@ mod tests {
 
     #[test]
     fn a_slow_checkpoint_in_another_window_does_not_lose_the_final_position() {
+        const HELD: Duration = Duration::from_millis(160);
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("positions.json");
         let media = dir.path().join("movie.mp4");
         fs::write(&media, b"fixture").unwrap();
-        let open = || PlaybackState::open_at(&media, path.clone());
+        assert!(PlaybackState::open_at(&media, path.clone()).lock_wait > HELD);
+        let open = || patient(&media, path.clone());
         let directory = fs::File::open(dir.path()).unwrap();
         directory.try_lock().unwrap();
         let writer = open().writer();
         writer.save(600_000, 456_000, Preferences::default());
-        thread::sleep(Duration::from_millis(160));
+        thread::sleep(HELD);
         directory.unlock().unwrap();
         drop(writer);
         assert_eq!(open().resume_ms(600_000), Some(456_000));
@@ -460,7 +472,7 @@ mod tests {
     fn concurrent_windows_keep_each_others_positions_and_end_clears_the_last_write() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("positions.json");
-        let open = |name| PlaybackState::open_at(&dir.path().join(name), path.clone());
+        let open = |name| patient(&dir.path().join(name), path.clone());
         for name in ["first", "second"] {
             fs::write(dir.path().join(name), b"fixture").unwrap();
         }

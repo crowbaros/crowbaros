@@ -573,7 +573,7 @@ mod tests {
                 } else {
                     drop(peer);
                 }
-                assert!(result.recv_timeout(Duration::from_secs(2)).unwrap());
+                assert!(result.recv_timeout(Duration::from_secs(20)).unwrap());
             });
         }
     }
@@ -595,11 +595,11 @@ mod tests {
             let old = scope.spawn(move || {
                 service.stage(&socket, paths, &Client::Shell, Mode::Connected, || {
                     started.send(()).unwrap();
-                    wait.recv_timeout(Duration::from_secs(4)).unwrap();
+                    wait.recv_timeout(Duration::from_secs(30)).unwrap();
                     Err(stale())
                 })
             });
-            ready.recv_timeout(Duration::from_secs(2)).unwrap();
+            ready.recv_timeout(Duration::from_secs(20)).unwrap();
             drop(first);
             let (entered, check) = mpsc::channel();
             let new = scope.spawn(move || {
@@ -608,7 +608,7 @@ mod tests {
                     Err(stale())
                 })
             });
-            let result = check.recv_timeout(Duration::from_secs(2));
+            let result = check.recv_timeout(Duration::from_secs(20));
             resume.send(()).unwrap();
             result.unwrap();
             assert!(old.join().unwrap().is_err());

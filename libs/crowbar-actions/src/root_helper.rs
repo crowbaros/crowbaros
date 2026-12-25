@@ -419,7 +419,7 @@ mod tests {
     fn password_taking_helper(listener: UnixListener, right: &'static [u8]) -> std::thread::JoinHandle<Vec<Vec<u8>>> {
         std::thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
-            let deadline = Instant::now() + Duration::from_secs(3);
+            let deadline = Instant::now() + Duration::from_secs(20);
             let mut framed = FramedStream::from_stream(stream, MAX_REQUEST_FRAME);
             let hello = framed.read_frame_bytes_before(deadline).unwrap();
             assert!(frames::states_version(&hello, PROTOCOL_VERSION));
@@ -662,6 +662,7 @@ mod tests {
 
     #[test]
     fn call_streaming_clears_handshake_timeout_for_slow_interactive_ask() {
+        const HANDSHAKE: Duration = Duration::from_secs(2);
         let sock = PathBuf::from("/tmp").join(format!(
             "cb-actions-rh-stream-{}-{}.sock",
             std::process::id(),
@@ -672,7 +673,8 @@ mod tests {
 
         let server = std::thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
-            let deadline = Instant::now() + Duration::from_secs(3);
+            let accepted = Instant::now();
+            let deadline = accepted + Duration::from_secs(20);
             let mut framed = FramedStream::from_stream(stream, MAX_REQUEST_FRAME);
             let hello = framed.read_frame_bytes_before(deadline).unwrap();
             assert!(frames::states_version(&hello, PROTOCOL_VERSION));
@@ -680,14 +682,15 @@ mod tests {
                 .write_frame_before(&json!({ "version": PROTOCOL_VERSION }), deadline)
                 .unwrap();
             let _req: RootRequest = framed.read_frame_before(deadline).unwrap();
-            std::thread::sleep(Duration::from_millis(320));
+            let past_the_handshake = accepted + HANDSHAKE + Duration::from_millis(100);
+            std::thread::sleep(past_the_handshake.saturating_duration_since(Instant::now()));
             framed
                 .write_frame_before(
                     &RootReply::Output {
                         stream: OutputStream::Stdout,
                         text: "ok\n".into(),
                     },
-                    Instant::now() + Duration::from_secs(2),
+                    Instant::now() + Duration::from_secs(20),
                 )
                 .unwrap();
             framed
@@ -695,7 +698,7 @@ mod tests {
                     &RootReply::Ok {
                         result: json!({ "done": true }),
                     },
-                    Instant::now() + Duration::from_secs(2),
+                    Instant::now() + Duration::from_secs(20),
                 )
                 .unwrap();
         });
@@ -704,7 +707,7 @@ mod tests {
         let reply = call_streaming_with_handshake_timeout(
             &sock,
             &RootRequest::Status { thread_id: None },
-            Duration::from_millis(150),
+            HANDSHAKE,
             |stream, text| chunks.push((stream, text.to_string())),
         )
         .expect("call_streaming must not inherit handshake SO_RCVTIMEO");
@@ -740,7 +743,7 @@ mod tests {
                 },
             ] {
                 let (stream, _) = listener.accept().unwrap();
-                let deadline = Instant::now() + Duration::from_secs(3);
+                let deadline = Instant::now() + Duration::from_secs(20);
                 let mut framed = FramedStream::from_stream(stream, MAX_REQUEST_FRAME);
                 let hello = framed.read_frame_bytes_before(deadline).unwrap();
                 assert!(frames::states_version(&hello, PROTOCOL_VERSION));

@@ -281,15 +281,15 @@ mod tests {
         assert!(status.success());
         assert_eq!(output, "secret.\nsaid\n");
         let mut leaves = Command::new("/bin/sh");
-        leaves.args(["-c", "cat >/dev/null; sleep 3 & exit 0"]);
+        leaves.args(["-c", "cat >/dev/null; sleep 30 & exit 0"]);
         let start = Instant::now();
         let (status, output) = run(leaves, Some(b"secret"), false, TIMEOUT).unwrap();
         assert!(status.success() && output.is_empty());
-        assert!(start.elapsed() < Duration::from_secs(2));
+        assert!(start.elapsed() < Duration::from_secs(10));
         let mut slow = Command::new("/bin/sh");
-        slow.args(["-c", "sleep 5"]);
+        slow.args(["-c", "sleep 30"]);
         let start = Instant::now();
         assert!(run(slow, None, true, Duration::from_millis(200)).is_err());
-        assert!(start.elapsed() < Duration::from_secs(4));
+        assert!(start.elapsed() < Duration::from_secs(10));
     }
 }

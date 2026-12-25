@@ -4,6 +4,7 @@
 
 pub use crate::cgroup::DEFAULT_CGROUP_DIR;
 pub use crate::channel::Deadlines;
+pub use crate::discovery::DiscoveryWaits;
 pub use crate::service::{DEFAULT_DISCOVERY_DEBOUNCE, DEFAULT_IDLE_TIMEOUT, DEFAULT_STOP_TIMEOUT, DEFAULT_WAKE_QUIET};
 
 use crate::cgroup::CgroupManager;
@@ -49,7 +50,7 @@ pub struct Options {
     pub idle_timeout: Duration,
     pub stop_timeout: Duration,
     pub wake_quiet: Duration,
-    pub discovery_debounce: Duration,
+    pub discovery_waits: DiscoveryWaits,
     pub discovery_timeout: Option<Duration>,
     /// How long an assignment waits before its second start, or `None` for
     /// Lever's own.
@@ -746,7 +747,7 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
         options.idle_timeout,
         options.stop_timeout,
         options.wake_quiet,
-        options.discovery_debounce,
+        options.discovery_waits,
     );
     if let Some(keyring_signal) = KeyringSignal::spawn_dbus_watcher() {
         service.set_keyring_signal(keyring_signal);

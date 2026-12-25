@@ -125,6 +125,16 @@ impl Desk {
         );
         asked.len()
     }
+
+    fn asked_once_idle(&mut self) -> usize {
+        let deadline = Instant::now() + LIMIT;
+        while self.fulcrum.state.lock().unwrap().asked_to_close.is_empty() {
+            assert!(Instant::now() < deadline, "the windows were never asked to close");
+            self.svc.on_wake(&mut self.log);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        self.asked_after_the_idle_time()
+    }
 }
 
 pub(super) const NOW: u32 = fulcrum_wire::protocol::crowbar_agent_v1::crowbar_agent_manager_v1::VERSION;
@@ -141,7 +151,7 @@ fn a_threads_unseen_windows_are_asked_once_after_it_stops_working() {
             || !desk.fulcrum.state.lock().unwrap().asked_to_close.is_empty(),
         "Lever sleeps past the idle time: {wait}"
     );
-    assert_eq!(desk.asked_after_the_idle_time(), 1);
+    assert_eq!(desk.asked_once_idle(), 1);
     assert_eq!(
         desk.asked_after_the_idle_time(),
         0,
@@ -150,7 +160,7 @@ fn a_threads_unseen_windows_are_asked_once_after_it_stops_working() {
     desk.send();
     assert_eq!(desk.asked_after_the_idle_time(), 0, "it works again");
     desk.finish();
-    assert_eq!(desk.asked_after_the_idle_time(), 1);
+    assert_eq!(desk.asked_once_idle(), 1);
 }
 
 #[test]
@@ -160,11 +170,11 @@ fn windows_the_person_has_or_looks_at_are_not_asked() {
     desk.finish();
     assert_eq!(desk.asked_after_the_idle_time(), 0);
     desk.show(&[("0x7", 0, None)]);
-    assert_eq!(desk.asked_after_the_idle_time(), 1, "the person left");
+    assert_eq!(desk.asked_once_idle(), 1, "the person left");
     desk.show(&[("0x7", 0, Some("DP-1"))]);
     assert_eq!(desk.asked_after_the_idle_time(), 0);
     desk.show(&[("0x7", 0, None)]);
-    assert_eq!(desk.asked_after_the_idle_time(), 1, "the person looked again");
+    assert_eq!(desk.asked_once_idle(), 1, "the person looked again");
 }
 
 #[test]
@@ -180,7 +190,7 @@ fn a_window_the_person_just_used_starts_the_time_again() {
         desk.show(&unseen);
         desk.svc.on_wake(&mut desk.log);
         assert!(desk.asked().is_empty(), "{used:?}");
-        assert_eq!(desk.asked_after_the_idle_time(), 1, "{used:?}");
+        assert_eq!(desk.asked_once_idle(), 1, "{used:?}");
     }
 }
 
@@ -201,7 +211,7 @@ fn every_unseen_window_is_named_however_many_there_are() {
     windows.push(("0x1", 1, Some("DP-1")));
     desk.show(&windows);
     desk.finish();
-    let until = Instant::now() + Duration::from_secs(5);
+    let until = Instant::now() + LIMIT;
     let mut named = Vec::new();
     while named.len() < ids.len() && Instant::now() < until {
         desk.svc.on_wake(&mut desk.log);
@@ -226,7 +236,11 @@ fn only_a_wait_its_windows_may_end_keeps_them() {
         let mut desk = Desk::start(NOW);
         desk.tool(&desk.thread.clone(), "set_wait", wait.clone());
         desk.finish();
-        assert_eq!(desk.asked_after_the_idle_time(), usize::from(!keeps), "{wait}");
+        if keeps {
+            assert_eq!(desk.asked_after_the_idle_time(), 0, "{wait}");
+        } else {
+            assert_eq!(desk.asked_once_idle(), 1, "{wait}");
+        }
     }
 }
 
@@ -240,7 +254,7 @@ fn a_wait_that_ends_leaves_the_whole_idle_time() {
     desk.db.execute("DELETE FROM waits", []).unwrap();
     desk.svc.on_wake(&mut desk.log);
     assert!(desk.asked().is_empty(), "no time has passed since the wait ended");
-    assert_eq!(desk.asked_after_the_idle_time(), 1);
+    assert_eq!(desk.asked_once_idle(), 1);
 }
 
 #[test]
@@ -252,7 +266,7 @@ fn a_record_that_cannot_be_read_keeps_the_windows() {
         desk.db.execute_batch(&rename(table, "away")).unwrap();
         assert_eq!(desk.asked_after_the_idle_time(), 0, "{table}");
         desk.db.execute_batch(&rename("away", table)).unwrap();
-        assert_eq!(desk.asked_after_the_idle_time(), 1, "{table}");
+        assert_eq!(desk.asked_once_idle(), 1, "{table}");
     }
 }
 
@@ -263,7 +277,7 @@ fn an_answer_the_person_owes_keeps_the_windows() {
     desk.fulcrum.state.lock().unwrap().thread_asks = Some(desk.thread.clone());
     assert_eq!(desk.asked_after_the_idle_time(), 0, "Fulcrum asks the person");
     desk.fulcrum.state.lock().unwrap().thread_asks = Some(String::new());
-    assert_eq!(desk.asked_after_the_idle_time(), 1);
+    assert_eq!(desk.asked_once_idle(), 1);
 }
 
 #[test]
@@ -306,7 +320,7 @@ fn the_next_turn_learns_which_windows_closed_and_not_the_one_after() {
     let mut desk = Desk::start(NOW);
     desk.show(&[("0x7", 0, None), ("0x8", 0, None)]);
     desk.finish();
-    assert_eq!(desk.asked_after_the_idle_time(), 1);
+    assert_eq!(desk.asked_once_idle(), 1);
     desk.show(&[("0x8", 0, None)]);
     desk.svc.on_wake(&mut desk.log);
     desk.send();

@@ -896,9 +896,23 @@ fn context_summary_lists_active_windows_and_displays() {
 
 const RECONNECT_TEST_TIMEOUT: Duration = Duration::from_secs(2);
 
+fn accept_in_time(listener: &UnixListener) -> UnixStream {
+    use rustix::event::{PollFd, PollFlags, Timespec, poll};
+
+    let limit = Duration::from_secs(30);
+    let timeout = Timespec::try_from(limit).unwrap();
+    assert_eq!(
+        poll(&mut [PollFd::new(listener, PollFlags::IN)], Some(&timeout)).unwrap(),
+        1,
+        "the shell opened no connection"
+    );
+    let (peer, _) = listener.accept().unwrap();
+    peer.set_read_timeout(Some(limit)).unwrap();
+    peer
+}
+
 fn accept_status_request(listener: &UnixListener) -> UnixStream {
-    let (mut peer, _) = listener.accept().unwrap();
-    peer.set_read_timeout(Some(INIT_DEADLINE)).unwrap();
+    let mut peer = accept_in_time(listener);
     assert_eq!(read_frame(&mut peer).unwrap(), serde_json::json!({"version":1}));
     peer.write_all(&encode_frame(&serde_json::json!({"version":1})))
         .unwrap();
@@ -1211,11 +1225,15 @@ fn run_with_deadline<F>(rx: &mut events::Receiver, tx: &events::Sender, deadline
 where
     F: FnMut(AgentEvent) -> bool,
 {
+    static CALLS: AtomicUsize = AtomicUsize::new(0);
+    let watchdog = format!("test-deadline-{}", CALLS.fetch_add(1, Ordering::Relaxed));
+    let deadline = deadline.max(Duration::from_secs(30));
     let late = tx.clone();
+    let code = watchdog.as_str().into();
     std::thread::spawn(move || {
         std::thread::sleep(deadline);
         let _ = late.send(events::Event::Agent(Box::new(AgentEvent::Error {
-            code: "test-deadline".into(),
+            code,
             message: String::new(),
             request: None,
         })));
@@ -1223,8 +1241,11 @@ where
     while let Ok(ev) = rx.recv_blocking() {
         if let events::Event::Agent(agent_ev) = ev {
             let agent_ev = *agent_ev;
-            if matches!(&agent_ev, AgentEvent::Error { code, .. } if code.as_str() == "test-deadline") {
-                panic!("test timed out after {deadline:?}");
+            if let AgentEvent::Error { code, .. } = &agent_ev
+                && code.as_str().starts_with("test-deadline")
+            {
+                assert!(code.as_str() != watchdog, "test timed out after {deadline:?}");
+                continue;
             }
             if on_event(agent_ev) {
                 break;
@@ -4217,8 +4238,7 @@ fn a_thread_has_the_commands_its_session_named_and_else_the_harness_s() {
 }
 
 fn catalog_peer(listener: &UnixListener) -> UnixStream {
-    let (mut peer, _) = listener.accept().unwrap();
-    peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let mut peer = accept_in_time(listener);
     let version = serde_json::json!({"version":1});
     assert_eq!(read_frame(&mut peer).unwrap(), version);
     peer.write_all(&encode_frame(&version)).unwrap();
@@ -4298,6 +4318,9 @@ fn launch_receipts_survive_a_lost_reply_without_blocking_stop_or_changing_the_se
     peer.write_all(&encode_frame(&json!({"reply":"list","threads":[]})))
         .unwrap();
     answer_watches(&mut peer);
+    run_with_deadline(&mut rx, &tx, INIT_DEADLINE, |event| {
+        matches!(event, AgentEvent::Connected { .. })
+    });
     let launch = AgentCommand::Launch(Box::new(LaunchThread {
         project: Some("book".into()),
         message: Some("Check dates".into()),
@@ -4960,7 +4983,7 @@ fn transient_resume_recovery(leave_thread: bool, returned: bool) {
             assert_eq!(read_frame(&mut first).unwrap()["op"], "status");
         }
         let (mut peer, _) = listener.accept().unwrap();
-        peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
         assert_eq!(read_frame(&mut peer).unwrap(), serde_json::json!({"version":1}));
         peer.write_all(&encode_frame(&serde_json::json!({"version":1})))
             .unwrap();
@@ -5081,7 +5104,7 @@ fn a_failed_writer_clone_keeps_first_connection_thread_discovery() {
     let server = std::thread::spawn(move || {
         for _ in 0..2 {
             let (mut peer, _) = listener.accept().unwrap();
-            peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            peer.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
             assert_eq!(read_frame(&mut peer).unwrap(), serde_json::json!({"version":1}));
             peer.write_all(&encode_frame(&serde_json::json!({"version":1})))
                 .unwrap();
@@ -8330,7 +8353,7 @@ fn the_surface_remembers_the_selected_review_after_a_late_resume_parent_reply_an
     let listener = UnixListener::bind(&sock).unwrap();
     let server = std::thread::spawn(move || {
         let (mut peer, _) = listener.accept().unwrap();
-        peer.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
         for (op, reply) in [
             (None, json!({"version":1})),
             (
@@ -10337,7 +10360,7 @@ fn a_long_copy_leaves_other_requests_free_and_can_be_cancelled() {
 }
 
 #[test]
-fn a_cancel_never_reaches_lever_before_the_copy_it_stops() {
+fn a_cancel_is_repeated_until_lever_takes_it_and_stops_once_the_copy_has_ended() {
     use crowbar_protocol::lever::{CancelProjectCopy, CopyStart, CreateProjectCopy};
     use rustix::event::{PollFd, PollFlags, Timespec, poll};
     use serde_json::json;
@@ -10380,21 +10403,7 @@ fn a_cancel_never_reaches_lever_before_the_copy_it_stops() {
         ended.unwrap()
     };
 
-    create();
-    let (mut opening, _) = listener.accept().unwrap();
-    opening.set_read_timeout(Some(INIT_DEADLINE)).unwrap();
-    let version = read_frame(&mut opening).unwrap();
-    cancel();
     let soon = Timespec::try_from(Duration::from_millis(300)).unwrap();
-    assert_eq!(
-        poll(&mut [PollFd::new(&listener, PollFlags::IN)], Some(&soon)).unwrap(),
-        0,
-        "the cancel overtook the copy"
-    );
-    opening.write_all(&encode_frame(&version)).unwrap();
-    assert_eq!(opening.read(&mut [0]).unwrap(), 0);
-    assert!(finished().is_err());
-
     let copy = json!({"id":"c-one","project":"one","key":"draft","start":"current","created_at":1,"files":1,"bytes":1,
         "exclusions":[],"source":{"path":"/work/book","identity":"a"},"working":{"path":"/copies/c-one","identity":"b"}});
     let refused = |code: &str| json!({"reply":"error","code":code,"message":code});

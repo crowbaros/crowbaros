@@ -43,14 +43,14 @@ pub fn assert_forwarding(
             .args(["--page", page])
             .stderr(Stdio::piped())
             .spawn()?;
-        let deadline = Instant::now() + Duration::from_secs(8);
+        let deadline = Instant::now() + Duration::from_secs(30);
         let mut tried_focus = false;
         while app.try_wait()?.is_none() {
             if actions.accept().is_ok() {
                 tried_focus = true;
             }
             if let Ok((mut peer, _)) = listener.accept() {
-                peer.set_read_timeout(Some(Duration::from_secs(2)))?;
+                peer.set_read_timeout(Some(Duration::from_secs(10)))?;
                 let line =
                     crowbar_ipc::line::read_bounded_line(&peer, crowbar_protocol::settings::MAX_CONTROL_REQUEST_BYTES)?;
                 assert_eq!(

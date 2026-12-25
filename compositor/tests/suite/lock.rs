@@ -11,7 +11,7 @@ use std::{
 };
 
 use common::{
-    Compositor, another_uid,
+    Compositor, WAIT, another_uid,
     control::{Control, VERSION},
     own_uid,
 };
@@ -137,10 +137,16 @@ fn super_l_summons_the_agents_surface() {
 fn the_session_locks_itself_when_idle_unless_a_shown_surface_inhibits_it() {
     let compositor = Compositor::start();
     compositor.with(|state| state.lock_after_idle(Some(Duration::from_millis(100))));
-    std::thread::sleep(Duration::from_millis(400));
-    assert!(compositor.with(|state| state.locked()), "idle did not lock");
+    let deadline = Instant::now() + WAIT;
+    while !compositor.with(|state| state.locked()) {
+        assert!(Instant::now() < deadline, "idle did not lock");
+        std::thread::sleep(Duration::from_millis(5));
+    }
 
-    compositor.with(crowbar_compositor::State::unlock);
+    compositor.with(|state| {
+        state.lock_after_idle(None);
+        state.unlock();
+    });
     let mut client = compositor.app();
     let window = client.open_toplevel("video", "test.video", (200, 100), RED).unwrap();
     let manager = client
@@ -477,10 +483,10 @@ fn a_lock_is_answered_only_once_every_display_shows_the_session_locked() {
 
     authority.send(r#"{"op":"lock"}"#);
     authority.send(r#"{"op":"snapshot"}"#);
-    assert_eq!(authority.frame_within(Duration::from_millis(300)), None);
+    assert_eq!(authority.frame_within(Duration::from_millis(50)), None);
     displays.flip(&compositor, Some(0));
     assert_eq!(
-        authority.frame_within(Duration::from_millis(300)),
+        authority.frame_within(Duration::from_millis(50)),
         None,
         "answered while the second display showed the desktop"
     );
@@ -498,6 +504,8 @@ fn a_lock_is_answered_only_once_every_display_shows_the_session_locked() {
     }
 
     authority.send(r#"{"op":"lock"}"#);
+    compositor.with(|_| ());
+    compositor.with(|_| ());
     assert_eq!(
         authority.frame_within(Duration::from_millis(300)).as_deref(),
         Some(r#"{"reply":"ok"}"#)
@@ -506,16 +514,20 @@ fn a_lock_is_answered_only_once_every_display_shows_the_session_locked() {
 
 #[test]
 fn a_display_that_never_shows_a_frame_holds_the_lock_reply_only_so_long() {
+    const UNLOCK_HELPER_WAITS: Duration = Duration::from_secs(5);
+
     let (compositor, _displays, _client) = with_held_flips();
     let mut authority = Control::at(&with_authority(&compositor, own_uid()));
 
     let asked = Instant::now();
     authority.send(r#"{"op":"lock"}"#);
-    // Reply must arrive well before the unlock helper's 5s timeout.
     assert_eq!(authority.message(), r#"{"reply":"ok"}"#);
     let waited = asked.elapsed();
     assert!(waited >= LOCK_SHOWN_WITHIN, "answered after {waited:?}");
-    assert!(waited < Duration::from_secs(3), "answered after {waited:?}");
+    assert!(
+        waited < UNLOCK_HELPER_WAITS,
+        "answered after {waited:?}, when the unlock helper had given up"
+    );
     assert!(compositor.with(|state| state.locked()));
 }
 

@@ -57,6 +57,14 @@ impl Vblank {
     /// Installs a simulated-vblank backend on `state` with refresh rate
     /// `refresh_mhz` (in millihertz) and simulated GPU `draw_cost`.
     pub fn init(state: &mut State, refresh_mhz: i32, draw_cost: Duration) -> io::Result<()> {
+        let backend = Self::new(state, refresh_mhz, draw_cost)?;
+        state.set_backend(backend);
+        Ok(())
+    }
+
+    /// A simulated-vblank backend whose blanks `state` watches, for a backend
+    /// around it that `state` is given instead.
+    pub fn new(state: &State, refresh_mhz: i32, draw_cost: Duration) -> io::Result<Self> {
         let timer = rustix::time::timerfd_create(
             TimerfdClockId::Monotonic,
             TimerfdFlags::CLOEXEC | TimerfdFlags::NONBLOCK,
@@ -65,7 +73,7 @@ impl Vblank {
         let arm_ns = monotonic_ns();
         arm_periodic(&timer, arm_ns, period_ns)?;
         state.watch(timer.as_fd(), SOURCE_VBLANK)?;
-        let backend = Self {
+        Ok(Self {
             timer,
             arm_ns,
             period_ns,
@@ -73,9 +81,7 @@ impl Vblank {
             sequence: 0,
             draw_cost,
             outputs: HashMap::new(),
-        };
-        state.set_backend(backend);
-        Ok(())
+        })
     }
 }
 

@@ -217,12 +217,20 @@ pub(crate) fn discoverer(
             &sensitive_env,
         )));
     }
+    Some(Box::new(export_discoverer(config, keyring.as_ref(), &sensitive_env)))
+}
+
+fn export_discoverer(
+    config: &HarnessConfig,
+    keyring: Option<&Arc<dyn Keyring>>,
+    sensitive_env: &[String],
+) -> OpenCodeSessionDiscoverer {
     let lister = Box::new(acp::make_discoverer(
         config,
         watch_specs_for(config),
         Box::new(OpenCodeAcpDialect::default()),
-        keyring.as_ref(),
-        &sensitive_env,
+        keyring,
+        sensitive_env,
     ));
-    Some(Box::new(OpenCodeSessionDiscoverer::new(config.clone(), lister)))
+    OpenCodeSessionDiscoverer::new(config.clone(), lister)
 }

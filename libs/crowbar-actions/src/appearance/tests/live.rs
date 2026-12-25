@@ -25,7 +25,7 @@ fn a_thumbnail_arriving_during_a_subsequent_edit_reuses_the_displayed_wallpaper(
         let edit =
             LiveEdit::settings(saved.choice().revision(), active.clone(), index % 2 == 0).catalog(&theme, name, review);
         preview.update(&paths, Some(edit));
-        rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        rx.recv_timeout(Duration::from_secs(30)).unwrap();
         assert!(preview.showing());
         let show = next.join().unwrap();
         assert_eq!(show.edit.reduced_motion, Some(index % 2 == 0));
@@ -44,7 +44,7 @@ fn a_thumbnail_arriving_during_a_subsequent_edit_reuses_the_displayed_wallpaper(
         &paths,
         Some(LiveEdit::settings(saved.choice().revision(), active, true).catalog(&theme, name, Some([0; 32]))),
     );
-    rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    rx.recv_timeout(Duration::from_secs(30)).unwrap();
     assert!(!preview.showing());
     prior.unwrap().assert_released();
     assert_eq!(fx.revision().choice(), saved.choice());
@@ -81,7 +81,7 @@ fn a_newer_edit_and_cancel_interrupt_an_unanswered_launcher_request() {
     let fresh = preview_fixture::receive(&listener);
     let edit = LiveEdit::settings(saved.choice().revision(), active.clone(), false);
     preview.update(&paths, Some(edit));
-    rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    rx.recv_timeout(Duration::from_secs(30)).unwrap();
     assert!(preview.showing());
     let shown = fresh.join().unwrap();
     assert_eq!(shown.edit.reduced_motion, Some(false));

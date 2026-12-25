@@ -702,14 +702,13 @@ fn a_window_that_maps_after_the_person_left_the_app_stays_in_its_agents_workspac
 
 #[test]
 fn a_slow_window_opens_for_the_person_who_stays_in_the_app() {
-    let hold = std::time::Duration::from_millis(300);
     let mut desk = working_in_page();
-    desk.compositor.with(move |state| state.set_human_hold_duration(hold));
     press_a_key(&mut desk);
     desk.agents
         .open_toplevel_then("New", APP, (400, 300), LAUNCHED, |client, window| {
             commit_first(client, window)?;
-            std::thread::sleep(2 * hold);
+            desk.compositor
+                .with(|state| state.set_human_hold_duration(Duration::ZERO));
             Ok(())
         })
         .unwrap();

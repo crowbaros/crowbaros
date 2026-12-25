@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use common::{Compositor, OUTPUT_SIZE};
+use common::{Compositor, OUTPUT_SIZE, WAIT};
 use crowbar_probe::apps::{App, Role};
 
 const BTN_LEFT: u32 = 0x110;
@@ -142,10 +142,12 @@ fn text_dragged_from_one_app_is_dropped_on_another() {
     compositor.with(|state| state.pointer_button(BTN_LEFT, true, 0));
     dragger.says("drag started");
     compositor.pointer(width / 4, y);
-    // Wait for the dropper's thread to accept the DnD offer before dropping.
-    std::thread::sleep(Duration::from_millis(300));
+    let deadline = Instant::now() + WAIT;
+    while !compositor.with(|state| state.drag_would_drop_for_tests()) {
+        assert!(Instant::now() < deadline, "the dropper never took the drag");
+        std::thread::sleep(Duration::from_millis(5));
+    }
     compositor.pointer(width / 4 + 4, y);
-    std::thread::sleep(Duration::from_millis(300));
     compositor.with(|state| state.pointer_button(BTN_LEFT, false, 0));
 
     dropper.says("dropped dragged words");

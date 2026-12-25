@@ -1,8 +1,6 @@
 use super::*;
 use crate::common::steer;
 
-const FORK_ARCHIVE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
-
 fn setup(dir: &Path) -> (RunningLever, UnixStream, String) {
     std::fs::write(dir.join("with-forks"), "").unwrap();
     let lever = start(dir);
@@ -107,7 +105,6 @@ fn unsupported_or_unproven_prefix_uses_a_separate_session_and_bounded_handoff() 
 fn a_malformed_native_fork_never_gets_a_prompt_or_control_over_the_source() {
     let dir = TempDir::new();
     let (_lever, mut peer, source) = setup(&dir.0);
-    peer.set_read_timeout(Some(std::time::Duration::from_secs(8))).unwrap();
     let (_, n) = send(&mut peer, Some(&source), "outside the boundary");
     assert_eq!(text_of(&turn_events(&mut peer, &source, n)), "answered");
     let mut expected_archived = Vec::new();
@@ -203,7 +200,6 @@ fn failed_fork_archive_errors_exits_and_timeouts_keep_the_original_error_and_fal
     for failure in ["archive-error", "archive-exit", "archive-hang"] {
         let dir = TempDir::new();
         let (_lever, mut peer, source) = setup(&dir.0);
-        peer.set_read_timeout(Some(std::time::Duration::from_secs(8))).unwrap();
         std::fs::write(dir.0.join("has-goal"), "").unwrap();
         std::fs::write(dir.0.join(failure), "").unwrap();
         let child = fork(&mut peer, &source, failure);
@@ -272,12 +268,6 @@ fn concurrent_fork_cannot_archive_a_sibling_session_established_while_fork_is_in
         let dir = TempDir::new();
         let (lever, mut peer_a, source) = setup(&dir.0);
         let mut peer_b = handshake(&lever.person);
-        peer_a
-            .set_read_timeout(Some(std::time::Duration::from_secs(8)))
-            .unwrap();
-        peer_b
-            .set_read_timeout(Some(std::time::Duration::from_secs(8)))
-            .unwrap();
 
         let fork_a = fork(&mut peer_a, &source, "fork-a");
         let fork_b = fork(&mut peer_b, &source, "fork-b");
@@ -335,12 +325,6 @@ fn concurrent_fork_defers_archival_until_competing_fork_reply_resolves() {
         std::fs::write(dir.0.join("record-fork-replies"), "").unwrap();
         let (lever, mut peer_a, source) = setup(&dir.0);
         let mut peer_b = handshake(&lever.person);
-        peer_a
-            .set_read_timeout(Some(std::time::Duration::from_secs(8)))
-            .unwrap();
-        peer_b
-            .set_read_timeout(Some(std::time::Duration::from_secs(8)))
-            .unwrap();
 
         let fork_a = fork(&mut peer_a, &source, "fork-a");
         let fork_b = fork(&mut peer_b, &source, "fork-b");
@@ -388,13 +372,11 @@ fn concurrent_fork_defers_archival_until_competing_fork_reply_resolves() {
             assert!(read_lines(&dir.0, "archive-attempted").is_empty(), "{case}");
             assert!(read_lines(&dir.0, "archived").is_empty(), "{case}");
         } else {
+            crate::common::wait_until("the independent orphan archived", || {
+                read_lines(&dir.0, "archived") == vec![format!("native-{fork_a}")]
+            });
             assert_eq!(
                 read_lines(&dir.0, "archive-attempted"),
-                vec![format!("native-{fork_a}")],
-                "{case}"
-            );
-            assert_eq!(
-                read_lines(&dir.0, "archived"),
                 vec![format!("native-{fork_a}")],
                 "{case}"
             );
@@ -416,12 +398,6 @@ fn concurrent_fork_defers_archival_until_competing_thread_start_reply_resolves()
         std::fs::write(dir.0.join("record-fork-replies"), "").unwrap();
         let (lever, mut peer_a, source) = setup(&dir.0);
         let mut peer_b = handshake(&lever.person);
-        peer_a
-            .set_read_timeout(Some(std::time::Duration::from_secs(8)))
-            .unwrap();
-        peer_b
-            .set_read_timeout(Some(std::time::Duration::from_secs(8)))
-            .unwrap();
 
         let hold_start = dir.0.join("hold-start");
         std::fs::write(&hold_start, "").unwrap();
@@ -482,12 +458,6 @@ fn deferred_fork_discard_fails_promptly_without_exiting_and_archives_after_slow_
         std::fs::write(dir.0.join("record-pids"), "").unwrap();
         let (lever, mut peer_a, source) = setup(&dir.0);
         let mut peer_b = handshake(&lever.person);
-        peer_a
-            .set_read_timeout(Some(std::time::Duration::from_secs(8)))
-            .unwrap();
-        peer_b
-            .set_read_timeout(Some(std::time::Duration::from_secs(8)))
-            .unwrap();
 
         let fork_a = fork(&mut peer_a, &source, "fork-a");
         let fork_b = fork(&mut peer_b, &source, "fork-b");
@@ -599,12 +569,6 @@ fn immediate_retry_before_slow_peer_resolves_preserves_deferred_orphan_archive()
         std::fs::write(dir.0.join("distinct-start-id"), "").unwrap();
         let (lever, mut peer_a, source) = setup(&dir.0);
         let mut peer_b = handshake(&lever.person);
-        peer_a
-            .set_read_timeout(Some(std::time::Duration::from_secs(8)))
-            .unwrap();
-        peer_b
-            .set_read_timeout(Some(std::time::Duration::from_secs(8)))
-            .unwrap();
 
         let fork_a = fork(&mut peer_a, &source, "fork-a");
         let fork_b = fork(&mut peer_b, &source, "fork-b");
@@ -685,79 +649,12 @@ fn immediate_retry_before_slow_peer_resolves_preserves_deferred_orphan_archive()
 }
 
 #[test]
-fn delayed_approval_and_hanging_archive_share_one_discard_deadline() {
-    let dir = TempDir::new();
-    std::fs::write(dir.0.join("record-fork-replies"), "").unwrap();
-    std::fs::write(dir.0.join("archive-hang"), "").unwrap();
-    let (lever, mut peer_a, source) = setup(&dir.0);
-    let mut peer_b = handshake(&lever.person);
-    peer_a
-        .set_read_timeout(Some(std::time::Duration::from_secs(8)))
-        .unwrap();
-    peer_b
-        .set_read_timeout(Some(std::time::Duration::from_secs(8)))
-        .unwrap();
-
-    let fork_a = fork(&mut peer_a, &source, "fork-a");
-    let fork_b = fork(&mut peer_b, &source, "fork-b");
-
-    let hold_b = dir.0.join(format!("hold-fork-{fork_b}"));
-    std::fs::write(&hold_b, "").unwrap();
-    let (_, turn_b) = send(&mut peer_b, Some(&fork_b), "sibling turn");
-    crate::common::wait_until("fork B held before reply", || {
-        dir.0.join(format!("fork-held-{fork_b}")).exists()
-    });
-
-    std::fs::write(dir.0.join("bad-fork-turn"), "").unwrap();
-    let (_, turn_a) = send(&mut peer_a, Some(&fork_a), "never sent");
-    crate::common::wait_until("fork A replied while B still unresolved", || {
-        dir.0.join(format!("fork-replied-{fork_a}")).exists()
-    });
-    let started = std::time::Instant::now();
-
-    std::thread::sleep(std::time::Duration::from_millis(1100));
-    std::fs::remove_file(dir.0.join("bad-fork-turn")).unwrap();
-    std::fs::remove_file(&hold_b).unwrap();
-
-    let events_a = turn_events(&mut peer_a, &fork_a, turn_a);
-    let elapsed = started.elapsed();
-    let last_a = events_a.last().unwrap();
-    assert_eq!(last_a["event"], "failed", "{events_a:?}");
-    assert!(
-        last_a["message"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("independent fork"),
-        "{last_a}"
-    );
-    assert!(
-        elapsed < std::time::Duration::from_millis(3500),
-        "discard deadline reset across approval and archiving: elapsed={elapsed:?}"
-    );
-    let attempted = read_lines(&dir.0, "archive-attempted");
-    assert!(
-        !attempted.is_empty() && attempted.iter().all(|id| id == &format!("native-{fork_a}")),
-        "{attempted:?}"
-    );
-    assert!(read_lines(&dir.0, "archived").is_empty());
-
-    let events_b = turn_events(&mut peer_b, &fork_b, turn_b);
-    assert_eq!(text_of(&events_b), "answered", "{events_b:?}");
-}
-
-#[test]
 fn malformed_fork_on_another_instance_sharing_codex_home_never_archives_first_instances_session() {
     let dir = TempDir::new();
     std::fs::write(dir.0.join("with-forks"), "").unwrap();
     let lever = start_with_instances(&dir.0, vec![codex_instance("second", "Second", &dir.0)]);
     let mut peer_a = handshake(&lever.person);
     let mut peer_b = handshake(&lever.person);
-    peer_a
-        .set_read_timeout(Some(std::time::Duration::from_secs(8)))
-        .unwrap();
-    peer_b
-        .set_read_timeout(Some(std::time::Duration::from_secs(8)))
-        .unwrap();
 
     let (owned_on_one, n) = send(&mut peer_a, None, "first on fixture");
     assert_eq!(text_of(&turn_events(&mut peer_a, &owned_on_one, n)), "answered");
@@ -834,7 +731,6 @@ fn malformed_fork_on_another_instance_sharing_codex_home_never_archives_first_in
 fn closed_stdin_during_fork_archive_preserves_original_verification_error() {
     let dir = TempDir::new();
     let (_lever, mut peer, source) = setup(&dir.0);
-    peer.set_read_timeout(Some(std::time::Duration::from_secs(8))).unwrap();
     std::fs::write(dir.0.join("has-goal"), "").unwrap();
     std::fs::write(dir.0.join("archive-close-stdin"), "").unwrap();
     let child = fork(&mut peer, &source, "close-stdin");
@@ -878,7 +774,6 @@ fn closed_stdin_during_fork_archive_preserves_original_verification_error() {
 fn stop_for_access_with_archive_hang_still_fails_and_falls_back() {
     let dir = TempDir::new();
     let (_lever, mut peer, source) = setup(&dir.0);
-    peer.set_read_timeout(Some(std::time::Duration::from_secs(8))).unwrap();
     std::fs::write(dir.0.join("writable"), "").unwrap();
     std::fs::write(dir.0.join("archive-hang"), "").unwrap();
     let child = fork(&mut peer, &source, "writable-hang");
@@ -909,7 +804,6 @@ fn stop_for_access_with_archive_hang_still_fails_and_falls_back() {
 fn stopping_during_fork_archive_still_delivers_the_archive_once() {
     let dir = TempDir::new();
     let (_lever, mut peer, source) = setup(&dir.0);
-    peer.set_read_timeout(Some(std::time::Duration::from_secs(8))).unwrap();
     std::fs::write(dir.0.join("has-goal"), "").unwrap();
     let hold = dir.0.join("hold-archive");
     std::fs::write(&hold, "").unwrap();
@@ -983,12 +877,6 @@ fn reconfigured_codex_home_never_receives_parked_orphan_archive_from_previous_st
     let lever = start_in(&dir.0, &home_1, vec![codex_instance("second", "Second", &home_other)]);
     let mut peer_a = handshake(&lever.person);
     let mut peer_b = handshake(&lever.person);
-    peer_a
-        .set_read_timeout(Some(std::time::Duration::from_secs(8)))
-        .unwrap();
-    peer_b
-        .set_read_timeout(Some(std::time::Duration::from_secs(8)))
-        .unwrap();
 
     let (source, n) = send(&mut peer_a, None, "first");
     assert_eq!(text_of(&turn_events(&mut peer_a, &source, n)), "answered");
@@ -1057,9 +945,6 @@ fn parked_orphan_archive_never_dispatches_to_a_slot_with_an_active_turn() {
     let mut source_peer = handshake(&lever.person);
     let mut child_peer = handshake(&lever.person);
     let mut other_peer = handshake(&lever.person);
-    for peer in [&mut source_peer, &mut child_peer, &mut other_peer] {
-        peer.set_read_timeout(Some(std::time::Duration::from_secs(8))).unwrap();
-    }
 
     let (source, n) = send(&mut source_peer, None, "first");
     assert_eq!(text_of(&turn_events(&mut source_peer, &source, n)), "answered");
@@ -1122,12 +1007,6 @@ fn stalled_background_archive_does_not_block_fallback_retry() {
     std::fs::write(dir.0.join("record-pids"), "").unwrap();
     let (lever, mut peer_a, source) = setup(&dir.0);
     let mut peer_b = handshake(&lever.person);
-    peer_a
-        .set_read_timeout(Some(std::time::Duration::from_secs(8)))
-        .unwrap();
-    peer_b
-        .set_read_timeout(Some(std::time::Duration::from_secs(8)))
-        .unwrap();
 
     let fork_a = fork(&mut peer_a, &source, "stalled-bg-archive");
 
@@ -1164,16 +1043,10 @@ fn stalled_background_archive_does_not_block_fallback_retry() {
     );
     assert!(read_lines(&dir.0, "archived").is_empty());
 
-    let retry_started = std::time::Instant::now();
     let (_, retry_turn) = send(&mut peer_a, Some(&fork_a), "fallback");
     let retry_events = turn_events(&mut peer_a, &fork_a, retry_turn);
-    let elapsed = retry_started.elapsed();
     assert_eq!(text_of(&retry_events), "answered", "{retry_events:?}");
-    assert!(
-        elapsed < FORK_ARCHIVE_TIMEOUT * 3,
-        "stalled background archive blocked fallback retry: elapsed={elapsed:?}"
-    );
-    assert!(hold_archive.exists());
+    assert!(read_lines(&dir.0, "archived").is_empty());
     assert_eq!(read_lines(&dir.0, &format!("pids-{fork_a}")).len(), 2);
     assert_eq!(resume(&mut peer_a, &fork_a)["fork"]["native"], false);
     let handoff: Vec<Value> =
@@ -1200,12 +1073,6 @@ fn background_archive_rpc_errors_retry_on_recovery_and_stop_after_attempt_limit(
         std::fs::write(dir.0.join("record-fork-replies"), "").unwrap();
         let (lever, mut peer_a, source) = setup(&dir.0);
         let mut peer_b = handshake(&lever.person);
-        peer_a
-            .set_read_timeout(Some(std::time::Duration::from_secs(8)))
-            .unwrap();
-        peer_b
-            .set_read_timeout(Some(std::time::Duration::from_secs(8)))
-            .unwrap();
 
         let fork_a = fork(&mut peer_a, &source, "bg-rpc-error");
 

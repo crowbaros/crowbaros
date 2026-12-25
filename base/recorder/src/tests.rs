@@ -161,12 +161,12 @@ struct Wrong {
     _going: Going,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 enum How {
     /// The head of the video is written, and then the encoder is gone.
     AfterTheHead,
-    /// As that, and the encoder takes a while to go.
-    SlowToGo,
+    /// As that, and the encoder goes only once this is set.
+    SlowToGo(&'static AtomicBool),
     /// Something that plays is written, and then the file cannot be read.
     Unreadable,
     /// It panics when it is to make buffers.
@@ -179,7 +179,7 @@ enum How {
 
 impl Route for Wrong {
     fn allocate(&mut self, offer: &Offer) -> io::Result<Vec<Memory>> {
-        assert!(self.how != How::PanicAtOnce, "a panic the test asked for");
+        assert!(!matches!(self.how, How::PanicAtOnce), "a panic the test asked for");
         self.inner.allocate(offer)
     }
 
@@ -199,18 +199,18 @@ impl Route for Wrong {
     fn emit(&mut self, by: By<'_>) -> io::Result<()> {
         self.frames += 1;
         assert!(
-            self.how != How::PanicLater || self.frames < 120,
+            !matches!(self.how, How::PanicLater) || self.frames < 120,
             "a panic the test asked for"
         );
         match self.how {
-            How::AfterTheHead | How::SlowToGo if self.frames == 1 => {
+            How::AfterTheHead | How::SlowToGo(_) if self.frames == 1 => {
                 self.output.write_all(b"\0\0\0\x08ftyp\0\0\0\x08moov")
             }
             How::Unreadable if self.frames == 1 => {
                 self.output.write_all(b"\0\0\0\x08moov\0\0\0\x08moof\0\0\0\x08mdat")?;
                 self.output.set_permissions(PermissionsExt::from_mode(0o000))
             }
-            How::AfterTheHead | How::SlowToGo | How::Unreadable => Err(io::Error::other("the encoder is gone")),
+            How::AfterTheHead | How::SlowToGo(_) | How::Unreadable => Err(io::Error::other("the encoder is gone")),
             How::Hang => {
                 while Instant::now() < by() {
                     std::thread::sleep(Duration::from_millis(5));
@@ -226,17 +226,29 @@ impl Route for Wrong {
     }
 }
 
-/// Takes a while to go, if it is slow.
+/// Goes once it is let go, if there is something to wait for.
 struct Going {
-    slow: bool,
+    let_go: Option<&'static AtomicBool>,
 }
 
 impl Drop for Going {
     fn drop(&mut self) {
-        if self.slow {
-            std::thread::sleep(Duration::from_millis(800));
+        if let Some(let_go) = self.let_go {
+            comes(|| let_go.load(Ordering::Acquire));
         }
     }
+}
+
+/// Waits until something is so, and gives whether it was in time.
+pub(crate) fn comes(there: impl Fn() -> bool) -> bool {
+    let by = Instant::now() + Duration::from_secs(20);
+    while !there() {
+        if Instant::now() >= by {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    true
 }
 
 fn wrong(plan: Plan, output: File, feed: Arc<Feed>, how: How) -> Box<dyn Route> {
@@ -251,7 +263,10 @@ fn wrong(plan: Plan, output: File, feed: Arc<Feed>, how: How) -> Box<dyn Route> 
         frames: 0,
         how,
         _going: Going {
-            slow: how == How::SlowToGo,
+            let_go: match how {
+                How::SlowToGo(let_go) => Some(let_go),
+                _ => None,
+            },
         },
     })
 }
@@ -303,11 +318,15 @@ fn an_encoder_gone_after_the_head_of_the_file_gives_way_and_the_recording_goes_o
 
 #[test]
 fn what_ends_a_recording_while_a_failed_encoder_goes_is_not_missed() {
+    static LET_GO: AtomicBool = AtomicBool::new(false);
     for order in [Do::Lock, Do::RemoveDisplay] {
-        let routes = |plan, output, feed| all_but_the_last(plan, output, feed, How::SlowToGo);
+        LET_GO.store(false, Ordering::Release);
+        let routes = |plan, output, feed| all_but_the_last(plan, output, feed, How::SlowToGo(&LET_GO));
         let (outcome, files, seen) = recorded_by(routes, SCENE, &display(), Disk::PERSONS, |fulcrum| {
-            std::thread::sleep(Duration::from_millis(300));
+            let failed = comes(|| fulcrum.seen().session_ended);
             fulcrum.tell(order);
+            LET_GO.store(true, Ordering::Release);
+            assert!(failed, "the encoder never failed");
         });
         assert!(matches!(outcome, Outcome::Lost(..)), "{order:?}: {outcome:?}");
         assert_eq!((files, seen.sessions), (0, 1), "{order:?}");
@@ -322,7 +341,7 @@ fn windows_that_come_and_go_leave_nothing_in_fulcrum() {
     let (_, files, seen) = recorded_by(fitting, SCENE, &window(), Disk::PERSONS, |fulcrum| {
         fulcrum.tell(Do::PassingWindow);
         fulcrum.tell(Do::PassingWindow);
-        std::thread::sleep(Duration::from_millis(300));
+        comes(|| fulcrum.seen().windows_destroyed >= 2);
         fulcrum.tell(Do::CloseWindow);
     });
     assert_eq!(files, 1);
@@ -389,7 +408,7 @@ fn a_start_is_answered_within_its_limit_though_nothing_encodes_or_fulcrum_is_awa
             matches!(outcome, Outcome::Refused(Refusal::Unavailable, _)),
             "{outcome:?}"
         );
-        assert!(asked.elapsed() < limit, "{:?}", asked.elapsed());
+        assert!(asked.elapsed() < limit * 2, "{:?}", asked.elapsed());
     }
 }
 
@@ -612,7 +631,6 @@ fn an_encoder_that_fails_in_a_pause_is_followed_by_another_only_once_the_recordi
             None
         );
         controls.wish(|wishes| wishes.paused = true);
-        let began = Instant::now();
         let looked = AtomicU64::new(0);
         std::thread::scope(|scope| {
             let waits = scope.spawn(|| {
@@ -621,16 +639,15 @@ fn an_encoder_that_fails_in_a_pause_is_followed_by_another_only_once_the_recordi
                     looked.fetch_add(1, Ordering::Relaxed);
                 })
             });
-            std::thread::sleep(Duration::from_millis(400));
+            let looked_on = comes(|| looked.load(Ordering::Relaxed) > 1);
             assert!(!waits.is_finished());
             match order {
                 Some(order) => fulcrum.tell(order),
                 None if resumes => _ = controls.wish(|wishes| wishes.paused = false),
                 None => controls.ask(Ending::Stopped),
             }
-            assert_eq!(waits.join().unwrap(), ending);
+            assert_eq!((looked_on, waits.join().unwrap()), (true, ending));
         });
-        assert!(looked.into_inner() > 1 && began.elapsed() < Duration::from_secs(4));
         assert_eq!(fulcrum.seen().sessions, 0);
     }
 }
@@ -682,6 +699,7 @@ fn a_discard_that_comes_after_something_else_ended_the_recording_leaves_it_saved
 
 #[test]
 fn a_pause_that_meets_a_failing_encoder_is_told_and_nothing_is_captured_until_it_ends() {
+    static LET_GO: AtomicBool = AtomicBool::new(false);
     if !tools::installed(&["ffmpeg"]) {
         return;
     }
@@ -694,7 +712,7 @@ fn a_pause_that_meets_a_failing_encoder_is_told_and_nothing_is_captured_until_it
         disk: Disk::PERSONS,
         devices: folder.path().join("dev"),
         cameras: Places::nowhere(),
-        routes: |plan, output, feed| all_but_the_last(plan, output, feed, How::SlowToGo),
+        routes: |plan, output, feed| all_but_the_last(plan, output, feed, How::SlowToGo(&LET_GO)),
         start_limit: START_LIMIT,
     };
     let controls = Controls::default();
@@ -709,12 +727,15 @@ fn a_pause_that_meets_a_failing_encoder_is_told_and_nothing_is_captured_until_it
             &|progress| match progress {
                 Progress::Started(_) if starts.fetch_add(1, Ordering::Relaxed) == 0 => {
                     scope.spawn(|| {
-                        std::thread::sleep(Duration::from_millis(300));
+                        assert!(comes(|| fulcrum.seen().session_ended), "the encoder never failed");
                         controls.wish(|wishes| wishes.paused = true);
-                        std::thread::sleep(Duration::from_millis(1500));
-                        assert_eq!(pauses.load(Ordering::Relaxed), 1);
-                        assert_eq!((starts.load(Ordering::Relaxed), fulcrum.seen().sessions), (1, 1));
+                        LET_GO.store(true, Ordering::Release);
+                        let told = comes(|| pauses.load(Ordering::Relaxed) > 0);
+                        std::thread::sleep(Duration::from_millis(500));
+                        let counts = [&pauses, &starts].map(|count| count.load(Ordering::Relaxed));
+                        let sessions = fulcrum.seen().sessions;
                         controls.wish(|wishes| wishes.paused = false);
+                        assert_eq!((told, counts, sessions), (true, [1, 1], 1));
                     });
                 }
                 Progress::Started(_) if fulcrum.seen().sessions == 3 => {

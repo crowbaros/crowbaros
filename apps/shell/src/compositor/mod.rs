@@ -30,11 +30,15 @@ pub(crate) use protocol::{
 #[cfg(test)]
 pub(crate) mod test_support {
     use super::*;
+    use crate::channel::Sender;
     use std::{
         io::{Read, Write},
         os::unix::net::UnixStream,
         thread::JoinHandle,
+        time::Duration,
     };
+
+    pub(crate) const PATIENCE: Duration = Duration::from_secs(20);
 
     pub(crate) fn framed(message: &str) -> Vec<u8> {
         let mut frame = (message.len() as u32).to_be_bytes().to_vec();
@@ -58,9 +62,29 @@ pub(crate) mod test_support {
         stream.write_all(&framed(VERSION)).unwrap();
     }
 
-    pub(crate) fn scripted(script: Vec<(&'static str, &'static [&'static str])>) -> (Compositor, JoinHandle<()>) {
-        let (ours, mut theirs) = UnixStream::pair().unwrap();
-        let peer = std::thread::spawn(move || {
+    pub(crate) fn patient(ours: UnixStream, events: Option<Sender<Event>>) -> Compositor {
+        let held = ours.try_clone().unwrap();
+        let compositor = Compositor::new(ours, events).unwrap();
+        held.set_read_timeout(Some(PATIENCE)).unwrap();
+        compositor
+    }
+
+    type Script = Vec<(&'static str, &'static [&'static str])>;
+
+    pub(crate) fn scripted(script: Script) -> (Compositor, JoinHandle<()>) {
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        (patient(ours, None), answer(theirs, script))
+    }
+
+    pub(crate) fn scripted_with_late_replies(script: Script) -> (Compositor, UnixStream, JoinHandle<()>) {
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        let held = ours.try_clone().unwrap();
+        (Compositor::new(ours, None).unwrap(), held, answer(theirs, script))
+    }
+
+    fn answer(mut theirs: UnixStream, script: Script) -> JoinHandle<()> {
+        theirs.set_read_timeout(Some(PATIENCE)).unwrap();
+        std::thread::spawn(move || {
             exchange_versions(&mut theirs);
             for (expected, replies) in script {
                 let sent: serde_json::Value = serde_json::from_str(&read_frame(&mut theirs)).unwrap();
@@ -70,7 +94,6 @@ pub(crate) mod test_support {
                     theirs.write_all(&framed(reply)).unwrap();
                 }
             }
-        });
-        (Compositor::new(ours, None).unwrap(), peer)
+        })
     }
 }

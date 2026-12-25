@@ -338,6 +338,12 @@ fn build_config_options(
     (!options.is_empty()).then_some(options)
 }
 
+fn wait_for_file(path: Option<&Path>) {
+    while path.is_some_and(|path| !path.exists()) {
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
 fn read_external_sessions(script: &Script) -> Vec<StubExternalSession> {
     let mut all = script.external_sessions.clone();
     if let Some(path) = &script.sessions_file
@@ -538,13 +544,7 @@ fn run(options: Options) -> Result<(), String> {
             }
         } else if req.method.as_ref() == AGENT_METHOD_NAMES.session_new {
             thread::sleep(Duration::from_millis(script.new_session_delay_ms));
-            while script
-                .new_session_waits_for
-                .as_deref()
-                .is_some_and(|path| !path.exists())
-            {
-                thread::sleep(Duration::from_millis(10));
-            }
+            wait_for_file(script.new_session_waits_for.as_deref());
             let elsewhere = script
                 .models_only_in
                 .as_deref()
@@ -737,12 +737,15 @@ fn run(options: Options) -> Result<(), String> {
                             );
                         }
                         let delay = Duration::from_millis(script.set_config_delay_ms);
+                        let waits_for = script.set_config_waits_for.clone();
+                        let at_once = delay.is_zero() && waits_for.is_none();
                         let writer = writer.clone();
                         let rides = script.mode_reply_rides_with_ask.clone();
                         let rides_text = script.mode_reply_rides_with_text.clone();
                         let parent = sid.clone();
                         let respond = move || {
                             thread::sleep(delay);
+                            wait_for_file(waits_for.as_deref());
                             if let Some(said) = rides_text {
                                 let reply =
                                     JsonRpcMessage::wrap(Response::<SetSessionConfigOptionResponse, AcpError>::new(
@@ -800,7 +803,7 @@ fn run(options: Options) -> Result<(), String> {
                                 }),
                             ]);
                         };
-                        if delay.is_zero() {
+                        if at_once {
                             respond();
                         } else {
                             workers.push(thread::spawn(respond));
@@ -833,10 +836,13 @@ fn run(options: Options) -> Result<(), String> {
                         // When simulating effort lag, reply with the prior effort before emitting the update.
                         let lagging = script.effort_answer_lags.then(|| options(before.as_deref()));
                         let delay = Duration::from_millis(script.set_config_delay_ms);
+                        let waits_for = script.set_config_waits_for.clone();
+                        let at_once = delay.is_zero() && waits_for.is_none();
                         let writer = writer.clone();
                         let session = SessionId::new(sid.clone());
                         let respond = move || {
                             thread::sleep(delay);
+                            wait_for_file(waits_for.as_deref());
                             match lagging {
                                 Some(old) => {
                                     writer.send_result(id, SetSessionConfigOptionResponse::new(old));
@@ -848,7 +854,7 @@ fn run(options: Options) -> Result<(), String> {
                                 None => writer.send_result(id, SetSessionConfigOptionResponse::new(opts)),
                             }
                         };
-                        if delay.is_zero() {
+                        if at_once {
                             respond();
                         } else {
                             workers.push(thread::spawn(respond));
@@ -863,6 +869,8 @@ fn run(options: Options) -> Result<(), String> {
                         writer.send_error(id, AcpError::invalid_params().data(json!("unknown model")));
                     } else {
                         let delay = Duration::from_millis(script.set_config_delay_ms);
+                        let waits_for = script.set_config_waits_for.clone();
+                        let at_once = delay.is_zero() && waits_for.is_none();
                         let writer = writer.clone();
                         let models = script.models.clone();
                         let session_models = Arc::clone(&session_models);
@@ -871,9 +879,8 @@ fn run(options: Options) -> Result<(), String> {
                         let modes = Arc::clone(&modes);
                         let partial = script.partial_config_replies;
                         let respond = move || {
-                            if !delay.is_zero() {
-                                thread::sleep(delay);
-                            }
+                            thread::sleep(delay);
+                            wait_for_file(waits_for.as_deref());
                             session_models.lock().unwrap().insert(sid, val.clone());
                             let mut opts = build_config_options(
                                 models.as_deref(),
@@ -888,7 +895,7 @@ fn run(options: Options) -> Result<(), String> {
                             }
                             writer.send_result(id, SetSessionConfigOptionResponse::new(opts));
                         };
-                        if delay.is_zero() {
+                        if at_once {
                             respond();
                         } else {
                             workers.push(thread::spawn(respond));
@@ -1010,6 +1017,7 @@ fn run(options: Options) -> Result<(), String> {
                             external_history.unwrap_or_else(|| script.load_replay.clone()),
                         );
                         let delay = Duration::from_millis(script.load_delay_ms);
+                        let waits_for = script.load_waits_for.clone();
                         let cur = session_models
                             .lock()
                             .unwrap()
@@ -1035,6 +1043,7 @@ fn run(options: Options) -> Result<(), String> {
                         let commands = commands_update.clone();
                         workers.push(thread::spawn(move || {
                             thread::sleep(delay);
+                            wait_for_file(waits_for.as_deref());
                             for step in &replay {
                                 let _ = emit_step(&writer, &load_req.session_id, step, None, cur.as_deref());
                             }

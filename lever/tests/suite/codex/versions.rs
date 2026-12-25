@@ -180,10 +180,10 @@ fn a_codex_that_cannot_steer_is_asked_once_and_then_messages_wait() {
     let mut peer = handshake(&lever.person);
     let (id, _) = send(&mut peer, None, "wait");
     read_until(&mut peer, |event| event["event"] == "text");
-    for text in ["first", "second"] {
-        let sent = call(&mut peer, json!({"op":"send","thread":id,"text":text}));
-        assert_eq!(sent["reply"], "queued", "{text} {sent}");
-    }
+    steer_ends(&mut peer, &id, "first", "queued");
+    let sent = call(&mut peer, json!({"op":"send","thread":id,"text":"second"}));
+    assert_eq!(sent["reply"], "queued", "{sent}");
+    assert_eq!(sent["state"], "queued", "{sent}");
     let asked = std::fs::read_to_string(dir.0.join("refused-methods")).unwrap();
     assert_eq!(asked.matches("turn/steer").count(), 1, "{asked}");
     assert!(resume(&mut peer, &id).to_string().contains("Lever cannot use steering"));

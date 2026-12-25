@@ -18,7 +18,7 @@ fn controller() -> (LivePreview, impl Fn()) {
     let live = LivePreview::new(move || {
         let _ = tx.send(());
     });
-    (live, move || rx.recv_timeout(Duration::from_secs(4)).unwrap())
+    (live, move || rx.recv_timeout(Duration::from_secs(30)).unwrap())
 }
 
 fn pixels(desktop: &Desktop, revision: &str) -> Vec<u8> {

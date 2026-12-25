@@ -38,6 +38,18 @@ impl State {
         self.data.drag_client()
     }
 
+    /// Whether letting go of the drag now would drop on the surface under it,
+    /// for tests.
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn drag_would_drop_for_tests(&self) -> bool {
+        self.data
+            .drag()
+            .and_then(|drag| drag.target?.offer)
+            .and_then(|offer| self.data.offer(offer)?.drag.as_ref())
+            .is_some_and(|offer| offer.accepted && offer.action != 0)
+    }
+
     pub(crate) fn drag_motion(&mut self, time: u32) {
         let Some(drag) = self.data.drag() else {
             return;

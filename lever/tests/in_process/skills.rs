@@ -3,8 +3,8 @@
 
 use crate::common;
 
-use common::TempDir;
 use common::fake_harness::FakeHarnessHandle;
+use common::{LIMIT, TempDir};
 use crowbar_lever::keyring::{Keyring, MemoryKeyring};
 use crowbar_lever::log::Log;
 use crowbar_lever::probe::{InstanceProber, KeyringProbe, ProbeResult};
@@ -185,7 +185,7 @@ fn a_threads_guidance_says_which_shipped_skills_are_in_place_for_its_harness() {
     let mut states = || {
         let request = json!({"op":"guidance","thread":sent["thread"]});
         assert!(svc.handle_request(2, true, false, &request, &mut log).reply.is_none());
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let deadline = std::time::Instant::now() + LIMIT;
         let reply = loop {
             if let Some(reply) = svc.on_wake(&mut log).replies.pop() {
                 break reply.message;
@@ -258,7 +258,7 @@ fn only_a_few_inspections_run_at_once_and_a_refused_one_names_what_was_asked() {
         let refused = svc.handle_request(9, true, false, &request, &mut log).reply.unwrap();
         assert_eq!(refused["reply"], "guidance-refused", "{refused}");
         assert_eq!(refused["thread"], sent["thread"], "{refused}");
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let deadline = std::time::Instant::now() + LIMIT;
         let mut answered = 0;
         while answered < 4 {
             answered += svc.on_wake(&mut log).replies.len();

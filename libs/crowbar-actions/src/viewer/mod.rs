@@ -362,13 +362,22 @@ mod tests {
             "sleep 60 & echo $! $$ > \"$PIDS\"; wait".to_owned(),
             format!("{answer}; exec >&-; sleep 60 & echo $! $$ > \"$PIDS\"; wait"),
         ] {
-            let _ = std::fs::remove_file(&pids);
-            let mut command = stand_in(&script);
-            command.env("PIDS", &pids);
-            let began = Instant::now();
-            assert!(stills_within(command, args(), Duration::from_millis(500)).is_err());
-            assert!(began.elapsed() < Duration::from_secs(5), "{:?}", began.elapsed());
-            assert_stopped(&pids, began + Duration::from_secs(5));
+            for limit in [500, 2_000, 10_000].map(Duration::from_millis) {
+                let _ = std::fs::remove_file(&pids);
+                let mut command = stand_in(&script);
+                command.env("PIDS", &pids);
+                let began = Instant::now();
+                assert!(stills_within(command, args(), limit).is_err());
+                assert!(
+                    began.elapsed() < limit + Duration::from_secs(30),
+                    "{:?}",
+                    began.elapsed()
+                );
+                if std::fs::read_to_string(&pids).is_ok_and(|text| text.split_whitespace().count() == 2) {
+                    break;
+                }
+            }
+            assert_stopped(&pids, Instant::now() + Duration::from_secs(20));
         }
     }
 

@@ -62,7 +62,7 @@ impl Caller {
             DEFAULT_WAKE_QUIET,
             DEFAULT_DISCOVERY_DEBOUNCE,
         );
-        let deadline = Instant::now() + Duration::from_secs(4);
+        let deadline = Instant::now() + LIMIT;
         if svc
             .handle_request(9, true, false, &json!({"op":"instances"}), &mut log)
             .reply
@@ -482,9 +482,7 @@ fn stopping_disconnecting_changing_access_or_losing_a_harness_discards_late_prov
         let outcome = caller.generate(json!({"prompt":"cat","output_path":path}));
         assert!(outcome.reply.is_none(), "{:?}", outcome.reply);
         let (lock, cv) = &*gate;
-        let (guard, _) = cv
-            .wait_timeout_while(lock.lock().unwrap(), Duration::from_secs(4), |st| !st.0)
-            .unwrap();
+        let (guard, _) = cv.wait_timeout_while(lock.lock().unwrap(), LIMIT, |st| !st.0).unwrap();
         assert!(guard.0);
         drop(guard);
         if stop == "exit" {
@@ -562,9 +560,7 @@ fn a_subagent_ending_cancels_its_generation_with_the_parent_still_working() {
     let outcome = caller.generate(json!({"prompt":"circles","output_path":path}));
     assert!(outcome.reply.is_none(), "{:?}", outcome.reply);
     let (lock, cv) = &*gate;
-    let (guard, _) = cv
-        .wait_timeout_while(lock.lock().unwrap(), Duration::from_secs(4), |st| !st.0)
-        .unwrap();
+    let (guard, _) = cv.wait_timeout_while(lock.lock().unwrap(), LIMIT, |st| !st.0).unwrap();
     assert!(guard.0);
     drop(guard);
     caller.harness.push_event(done);
@@ -1027,7 +1023,7 @@ fn a_tool_list_during_keyring_refresh_uses_the_completed_provider_probe() {
     caller.keyring.clear_status_pause();
     assert!(status.reply.is_none());
     assert!(tools.reply.is_none(), "the client caches this list");
-    let deadline = Instant::now() + Duration::from_secs(4);
+    let deadline = Instant::now() + LIMIT;
     let list = loop {
         let effects = caller.svc.on_probe_ready(&mut caller.log);
         if let Some(reply) = effects.replies.into_iter().find(|r| r.peer_id == 43) {

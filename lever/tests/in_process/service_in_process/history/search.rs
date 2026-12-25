@@ -414,7 +414,10 @@ fn wait_for_scan(svc: &Service, before: &[RawFd]) {
         events: libc::POLLIN,
         revents: 0,
     }];
-    assert_eq!(crowbar_lever::sys::poll(&mut worker, 3000).unwrap(), 1);
+    assert_eq!(
+        crowbar_lever::sys::poll(&mut worker, LIMIT.as_millis() as i32).unwrap(),
+        1
+    );
 }
 
 #[test]
