@@ -74,7 +74,8 @@ its first. Choose another and **Save** puts it first in the theme.
   pictures on the window. None of these changes your colors. If one of
   several pictures cannot be used, a message names it and none are added.
 - **Use its colors** takes a new palette from the selected wallpaper.
-- **Remove**, or Delete on a selected picture, takes it out of the theme.
+- **Remove**, or Delete on a selected picture, takes it out of the theme and
+  selects the one the desktop has, if that is still there.
 
 ### Palette
 
@@ -154,9 +155,10 @@ shipped or installed theme keeps your version beside the original.
 **Apply** (Ctrl+Shift+A) saves your edits and shows the theme in one desktop
 change. It reads **Applied** while applying would change nothing: the theme is
 saved, and the desktop has these colors and the selected wallpaper, or a
-picture you pinned. A wallpaper you chose waits for **Apply**, saved or not.
-If you choose one in [Studio Settings](../studio-settings/README.md) instead,
-Theme Studio leaves it on the desktop and opens the theme with it selected.
+picture you pinned. A wallpaper you chose waits for **Apply**, saved or not,
+also if the theme changes somewhere else meanwhile. If you choose one in
+[Studio Settings](../studio-settings/README.md) instead, Theme Studio leaves
+it on the desktop and selects it. Undo and Revert of other edits keep it.
 Your fonts, icons, cursor and a pinned picture stay. To go back, use Undo in
 [Studio Settings](../studio-settings/README.md) or run
 `crowbar appearance undo`. If the desktop refuses, the theme is still saved

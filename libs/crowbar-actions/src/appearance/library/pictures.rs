@@ -293,13 +293,20 @@ impl WorkingTheme {
         Ok(())
     }
 
+    /// Take a picture out. If it was the selected one, the one the desktop has with this theme is
+    /// selected again, or the next one if that is gone too.
     pub fn remove(&mut self, index: usize) -> Result<(), ActionError> {
         if index >= self.pictures.len() {
             return Err(ActionError::invalid_input("Choose a picture in this theme."));
         }
+        let selected = self.selected == index;
         self.pictures.remove(index);
         if self.selected > index || self.selected == self.pictures.len() {
             self.selected = self.selected.saturating_sub(1);
+        }
+        let shown = |picture: &Picture| Some(picture.name()) == self.kept.as_deref();
+        if selected && let Some(shown) = self.pictures.iter().position(shown) {
+            self.selected = shown;
         }
         Ok(())
     }

@@ -47,9 +47,18 @@ pub fn open_theme(paths: &AppearancePaths, id: &str) -> Result<WorkingTheme, Act
     Ok(theme)
 }
 
-fn kept(store: &ThemeStore, theme: Option<&Theme>) -> Option<String> {
+/// The picture the desktop has with a theme after this save. If another one was chosen there in the
+/// meantime, the working copy keeps what it knew, for [`WorkingTheme::follow_wallpaper`] to see.
+fn kept_after(store: &ThemeStore, theme: &WorkingTheme, saved: &Theme) -> Option<String> {
     let desktop = store.display_appearance().unwrap_or_default();
-    usual_background(&desktop, theme?).map(str::to_owned)
+    let before = theme.saved.as_ref().and_then(|theme| usual_background(&desktop, theme));
+    let known = theme.kept.as_deref();
+    let kept = if before == known {
+        usual_background(&desktop, saved)
+    } else {
+        known
+    };
+    kept.map(str::to_owned)
 }
 
 /// Read a theme with its first picture selected, whatever the desktop shows.
@@ -161,7 +170,7 @@ pub(super) fn save_unless(
         name: entry.theme.name.clone(),
         pictures,
         selected: if theme.puts_first() { 0 } else { theme.selected },
-        kept: kept(&store, Some(&entry.theme)),
+        kept: kept_after(&store, theme, &entry.theme),
         saved: Some(entry.theme),
         ..theme.clone()
     })
@@ -206,7 +215,12 @@ pub fn save_and_apply(
 ) -> Result<(WorkingTheme, Result<SaveResult, ActionError>), ActionError> {
     let mut saved = save_theme(paths, theme)?;
     let applied = show(paths, &saved, expected_revision);
-    saved.kept = kept(&paths.theme_store(), saved.saved.as_ref());
+    if applied.is_ok()
+        && let Some(theme) = &saved.saved
+    {
+        let desktop = paths.theme_store().display_appearance().unwrap_or_default();
+        saved.kept = usual_background(&desktop, theme).map(str::to_owned);
+    }
     Ok((saved, applied))
 }
 

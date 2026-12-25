@@ -3,7 +3,10 @@
 use super::{LibraryTheme, WorkingTheme};
 use crate::{
     ActionError,
-    appearance::{AppearancePaths, pictures, selection::draws_its_picture},
+    appearance::{
+        AppearancePaths, pictures,
+        selection::{draws_its_picture, usual_background},
+    },
 };
 use crowbar_theme::{Theme, store::SavedAppearance, wallpaper};
 use std::{
@@ -56,10 +59,13 @@ fn is_current(paths: &AppearancePaths, saved: &SavedAppearance, theme: &Theme) -
     if !saved.is_theme(theme) || !saved.shows_edition(theme) {
         return false;
     }
+    if saved.wallpaper_pinned() {
+        return usual_background(saved, theme) == saved.background();
+    }
     let (Some(name), Some(info)) = (saved.background(), saved.wallpaper_info()) else {
         return true;
     };
-    if saved.wallpaper_pinned() || draws_its_picture(&store, saved, theme) {
+    if draws_its_picture(&store, saved, theme) {
         return true;
     }
     let Some(file) = store.resolve_background_path(theme, Some(name)) else {

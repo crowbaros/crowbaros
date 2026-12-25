@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: MIT
 
-use super::{Desk, keys, read, tree};
+use super::{Desk, keys, pick, read, tree};
 use crate::{
     Open,
     ui::{Action, Studio, library::RowId, session::Session, sidebar, work::Proceed},
 };
 use crowbar_actions::appearance::{
-    AppearanceChange, apply,
-    library::{delete_theme, open_theme, restore_theme, save_theme},
+    self, AppearanceChange, WallpaperChange, apply,
+    library::{WorkingTheme, delete_theme, open_theme, restore_theme, save_theme},
 };
 use crowbar_theme::{ThemeColors, extract::Study};
 use gpui::{
@@ -28,6 +28,7 @@ enum Act {
     Name(&'static str),
     Picture(usize),
     Undo,
+    UndoAll,
     Redo,
     Revert,
     Save,
@@ -43,6 +44,11 @@ enum Act {
     Reload,
     Tab(usize),
     Close,
+    Settings(usize, bool),
+    Pin(bool),
+    Release(bool),
+    ChosenThenChanged(usize, u32),
+    Chooser(usize),
 }
 
 fn noticed() -> impl Strategy<Value = bool> {
@@ -57,10 +63,11 @@ fn act() -> impl Strategy<Value = Act> {
         4 => select(Study::ALL.to_vec()).prop_map(Act::Mood),
         2 => Just(Act::Tone),
         2 => select(NAMES.to_vec()).prop_map(Act::Name),
-        1 => (0..2_usize).prop_map(Act::Picture),
+        3 => (0..3_usize).prop_map(Act::Picture),
         5 => Just(Act::Undo),
+        3 => Just(Act::UndoAll),
         2 => Just(Act::Redo),
-        1 => Just(Act::Revert),
+        3 => Just(Act::Revert),
         3 => Just(Act::Save),
         1 => Just(Act::Apply),
         2 => Just(Act::Copy),
@@ -74,6 +81,25 @@ fn act() -> impl Strategy<Value = Act> {
         4 => Just(Act::Reload),
         1 => (1..9_usize).prop_map(Act::Tab),
         1 => Just(Act::Close),
+        8 => (0..3_usize, noticed()).prop_map(|(index, noticed)| Act::Settings(index, noticed)),
+        1 => noticed().prop_map(Act::Pin),
+        1 => noticed().prop_map(Act::Release),
+        2 => (0..3_usize, any::<u32>()).prop_map(|(index, seed)| Act::ChosenThenChanged(index, seed)),
+        2 => (0..8_usize).prop_map(Act::Chooser),
+    ]
+}
+
+fn beside_settings() -> impl Strategy<Value = Act> {
+    prop_oneof![
+        3 => select(Study::ALL.to_vec()).prop_map(Act::Mood),
+        3 => (0..3_usize, noticed()).prop_map(|(index, noticed)| Act::Settings(index, noticed)),
+        2 => Just(Act::Undo),
+        1 => Just(Act::UndoAll),
+        1 => Just(Act::Redo),
+        1 => Just(Act::Revert),
+        1 => Just(Act::Save),
+        3 => (0..3_usize).prop_map(Act::Picture),
+        1 => Just(Act::Reload),
     ]
 }
 
@@ -92,14 +118,37 @@ impl Act {
                 | Self::Reload
                 | Self::Tab(_)
                 | Self::Close
+                | Self::Settings(..)
+                | Self::Pin(_)
+                | Self::Release(_)
+                | Self::Chooser(_)
         )
     }
 }
 
-type Work = (ThemeColors, (usize, usize));
+struct Work {
+    theme: WorkingTheme,
+    colors: ThemeColors,
+    steps: (usize, usize),
+}
 
-fn work(session: &Session) -> Work {
-    (session.theme.colors(), session.steps())
+impl Work {
+    fn of(session: &Session) -> Self {
+        Self {
+            theme: session.theme.clone(),
+            colors: session.theme.colors(),
+            steps: session.steps(),
+        }
+    }
+
+    fn is(&self, other: &Self) -> bool {
+        (&self.colors, self.steps) == (&other.colors, other.steps)
+    }
+
+    fn matches_desktop(mut self, desk: &Desk) -> bool {
+        self.theme.follow_wallpaper(&desk.store.display_appearance().unwrap());
+        self.steps.1 == 0 && self.theme.unchanged()
+    }
 }
 
 fn sessions(s: &Studio) -> impl Iterator<Item = &Session> {
@@ -110,13 +159,21 @@ fn waiting(s: &Studio) -> Vec<Work> {
     s.kept
         .iter()
         .filter(|session| session.holds_steps())
-        .map(work)
+        .map(Work::of)
         .collect()
 }
 
 fn do_act(studio: &Entity<Studio>, cx: &mut VisualTestContext, action: Action) {
     cx.update(|w, cx| studio.update(cx, |s, cx| s.execute(action, w, cx)));
     cx.run_until_parked();
+}
+
+fn set_wallpaper(desk: &Desk, wallpaper: WallpaperChange) -> Result<(), crowbar_actions::ActionError> {
+    let change = AppearanceChange {
+        wallpaper: Some(wallpaper),
+        ..Default::default()
+    };
+    apply(&desk.paths, &change).map(drop)
 }
 
 fn elsewhere(desk: &Desk, act: Act) {
@@ -128,6 +185,18 @@ fn elsewhere(desk: &Desk, act: Act) {
         Act::Delete(id, _) => open_theme(&desk.paths, id)
             .and_then(|theme| delete_theme(&desk.paths, id, &theme.version().unwrap()).map(drop)),
         Act::Restore(id, _) => restore_theme(&desk.paths, id).map(drop),
+        Act::Settings(index, _) => {
+            let applied = desk.store.display_appearance().unwrap();
+            let listed = desk.store.get_theme(applied.theme_id()).map(|theme| theme.backgrounds);
+            match listed.and_then(|listed| listed.get(index).cloned()) {
+                Some(name) => set_wallpaper(desk, WallpaperChange::Background(name)),
+                None => Ok(()),
+            }
+        }
+        Act::Pin(_) => appearance::load_for_edit(&desk.paths).and_then(|(revision, _)| {
+            appearance::set_personal_wallpaper(&desk.paths, &revision, 1, 1, &[7; 4]).map(drop)
+        }),
+        Act::Release(_) => set_wallpaper(desk, WallpaperChange::Follow),
         _ => Ok(()),
     };
 }
@@ -183,6 +252,13 @@ fn perform(desk: &Desk, studio: &Entity<Studio>, cx: &mut VisualTestContext, act
                 do_act(studio, cx, Action::ShowPicture(index));
             }
         }
+        Act::UndoAll => {
+            while read(studio, cx, |s| {
+                s.session.as_ref().is_some_and(|session| session.can_step(true))
+            }) {
+                do_act(studio, cx, Action::Undo);
+            }
+        }
         Act::Undo | Act::Redo => {
             let steps = |cx: &mut VisualTestContext| read(studio, cx, |s| s.session.as_ref().map(Session::steps));
             let (before, followed) = (steps(cx), read(studio, cx, Studio::superseded));
@@ -206,15 +282,48 @@ fn perform(desk: &Desk, studio: &Entity<Studio>, cx: &mut VisualTestContext, act
         Act::Revert => {
             do_act(studio, cx, Action::Revert);
             do_act(studio, cx, Action::Keep);
+            read(studio, cx, |s| {
+                assert!(s.session.as_ref().is_none_or(Session::is_new) || !s.dirty());
+            });
         }
         Act::Save => do_act(studio, cx, Action::Save),
         Act::Apply => do_act(studio, cx, Action::Apply),
         Act::Copy => do_act(studio, cx, Action::Duplicate),
-        Act::Change(.., noticed) | Act::Delete(_, noticed) | Act::Restore(_, noticed) => {
+        Act::Change(.., noticed)
+        | Act::Delete(_, noticed)
+        | Act::Restore(_, noticed)
+        | Act::Settings(_, noticed)
+        | Act::Pin(noticed)
+        | Act::Release(noticed) => {
             elsewhere(desk, act);
             if noticed {
                 keys(cx, "ctrl-r");
             }
+        }
+        Act::ChosenThenChanged(index, seed) => {
+            let free = |s: &Studio| {
+                let holds = |session: &Session| session.theme.id() == Some("bay") && session.holds_steps();
+                s.library.entry("bay").is_some() && !sessions(s).any(holds)
+            };
+            if read(studio, cx, free) {
+                do_act(studio, cx, Action::Hidden(false));
+                do_act(studio, cx, Action::Choose(RowId::Theme("bay".into())));
+                perform(desk, studio, cx, Act::Picture(index));
+                perform(desk, studio, cx, Act::Change("bay", seed, true));
+            }
+        }
+        Act::Chooser(index) => {
+            do_act(studio, cx, Action::Hidden(false));
+            let rows = read(studio, cx, sidebar::rows);
+            let row = rows[index % rows.len()].id.clone();
+            cx.update(|w, cx| {
+                studio.update(cx, |s, cx| {
+                    s.execute(Action::Choose(row), w, cx);
+                    s.execute(Action::FromImage, w, cx);
+                });
+            });
+            cx.run_until_parked();
+            pick(cx, None);
         }
         Act::DeleteEdited => {
             let edited = |id: &&&str| {
@@ -266,6 +375,14 @@ fn check(studio: &Entity<Studio>, cx: &mut VisualTestContext) {
         let s = studio.read(cx);
         assert!(s.focus.contains_focused(w, cx), "the keyboard is nowhere");
         assert!(s.question.is_none() && s.menu.is_none() && s.page.is_none());
+        assert!(s.session.is_some() && !s.opening(), "no theme can be edited");
+        for session in sessions(s) {
+            assert!(!session.loading, "a theme never finished opening");
+            assert!(
+                session.is_new() || session.dirty() != session.theme.unchanged(),
+                "the unsaved mark is wrong"
+            );
+        }
         let mut ids: Vec<_> = sessions(s).filter_map(|session| session.theme.id()).collect();
         let count = ids.len();
         ids.sort_unstable();
@@ -297,25 +414,31 @@ fn check(studio: &Entity<Studio>, cx: &mut VisualTestContext) {
 
 #[gpui::property_test(config = ProptestConfig { cases: 16, max_shrink_iters: 200, failure_persistence: None, ..Default::default() })]
 fn no_work_is_lost_hidden_or_doubled_and_the_keyboard_stays_whatever_happens(
-    #[strategy = vec(act(), 1..30)] acts: Vec<Act>,
+    #[strategy = prop_oneof![2 => vec(act(), 1..30), 1 => vec(beside_settings(), 1..30)]] acts: Vec<Act>,
     cx: &mut TestAppContext,
 ) {
     cx.executor().allow_parking();
     let desk = Desk::new();
-    let pictures = [("sea.png", [20, 176, 200]), ("dune.png", [192, 120, 60])];
+    let pictures = [
+        ("sea.png", [20, 176, 200]),
+        ("dune.png", [192, 120, 60]),
+        ("fern.png", [20, 120, 40]),
+    ];
     desk.save("Bay", &pictures.map(|(name, color)| desk.picture(name, color)));
     desk.save("Cove", &[]);
-    let cove = AppearanceChange {
-        theme: Some("cove".into()),
+    let bay = AppearanceChange {
+        theme: Some("bay".into()),
+        wallpaper: Some(WallpaperChange::Background("sea.png".into())),
         ..Default::default()
     };
-    apply(&desk.paths, &cove).unwrap();
+    apply(&desk.paths, &bay).unwrap();
     let (studio, cx) = desk.launch(cx, Some(Open::Theme("bay".into())));
     check(&studio, cx);
+    let (mut chose, mut saved) = (false, false);
     for act in acts {
         let open = |cx: &mut VisualTestContext| {
             read(&studio, cx, |s| {
-                s.session.as_ref().filter(|session| session.holds_steps()).map(work)
+                s.session.as_ref().filter(|session| session.holds_steps()).map(Work::of)
             })
         };
         let mut expected = read(&studio, cx, waiting);
@@ -324,11 +447,30 @@ fn no_work_is_lost_hidden_or_doubled_and_the_keyboard_stays_whatever_happens(
         }
         perform(&desk, &studio, cx, act);
         check(&studio, cx);
-        let mut found: Vec<_> = read(&studio, cx, |s| sessions(s).map(work).collect());
+        chose |= matches!(act, Act::Picture(_) | Act::ChosenThenChanged(..));
+        saved |= matches!(act, Act::Save | Act::Apply | Act::Made(_));
+        read(&studio, cx, |s| {
+            let mut saved_themes = sessions(s).filter(|session| !session.is_new());
+            assert!(
+                chose || !saved_themes.any(|session| session.theme.chose_wallpaper()),
+                "a wallpaper nobody chose here is selected"
+            );
+            let edited = s
+                .session
+                .as_ref()
+                .is_some_and(|session| !session.is_new() && session.dirty());
+            assert!(
+                saved || !matches!(act, Act::UndoAll) || !edited,
+                "undoing every edit leaves one"
+            );
+        });
+        let mut found: Vec<_> = read(&studio, cx, |s| sessions(s).map(Work::of).collect());
         for work in expected {
-            let at = found.iter().position(|other| *other == work);
-            assert!(at.is_some(), "{act:?} lost work");
-            found.swap_remove(at.unwrap());
+            if let Some(at) = found.iter().position(|other| other.is(&work)) {
+                found.swap_remove(at);
+            } else {
+                assert!(work.matches_desktop(&desk), "{act:?} lost work");
+            }
         }
     }
     tree(cx);

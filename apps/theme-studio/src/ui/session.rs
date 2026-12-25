@@ -7,6 +7,7 @@ use crowbar_actions::{
 use crowbar_theme::{
     accessibility::readable,
     editing::{Measurement, Role, measurements},
+    store::SavedAppearance,
 };
 use crowbar_ui::DraftGuard;
 use gpui::{RenderImage, Window};
@@ -165,6 +166,34 @@ impl Session {
         self.failing = OnceCell::new();
     }
 
+    fn steps_mut(&mut self) -> impl Iterator<Item = &mut Step> {
+        self.undo.iter_mut().chain(&mut self.redo).chain(&mut self.parked)
+    }
+
+    pub(super) fn follow_wallpaper(&mut self, desktop: &SavedAppearance) {
+        if self.loading || self.is_new() {
+            return;
+        }
+        self.steps_mut().for_each(|step| step.theme.follow_wallpaper(desktop));
+        self.saved.theme.follow_wallpaper(desktop);
+        self.theme.follow_wallpaper(desktop);
+        if self.dirty() == self.theme.unchanged() {
+            self.settle();
+        }
+    }
+
+    pub(super) fn keep_wallpaper(&mut self, earlier: &Self) {
+        if self.theme.id() != earlier.theme.id() || !earlier.theme.chose_wallpaper() {
+            return;
+        }
+        let digest = |theme: &WorkingTheme, index: usize| theme.pictures()[index].preview().digest;
+        let chosen = earlier.theme.selected().map(|index| digest(&earlier.theme, index));
+        let listed = (0..self.theme.pictures().len()).find(|&index| Some(digest(&self.theme, index)) == chosen);
+        if let Some(index) = listed {
+            self.edit(None, |theme| theme.select(index).unwrap_or_default());
+        }
+    }
+
     fn step(&self) -> Step {
         Step {
             theme: self.theme.clone(),
@@ -283,11 +312,13 @@ impl Session {
             tiles: tiles.clone(),
         };
         if self.guard.revision() == revision {
-            self.theme = theme;
+            self.theme.clone_from(&theme);
             self.tiles = tiles;
         } else {
             self.theme = theme.returned_to(&self.theme);
         }
+        self.steps_mut()
+            .for_each(|step| step.theme = theme.returned_to(&step.theme));
         self.burst = None;
         self.settle();
         Ok(())

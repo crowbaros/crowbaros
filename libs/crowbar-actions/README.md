@@ -2718,9 +2718,12 @@ palette as `--study`, `--appearance`, `--accent` and `--image` do.
 first, and `follow_wallpaper` keeps an open one in step. `save_and_apply`
 shows the selected one, and a save puts it first if it is another one than
 the desktop has. So a wallpaper the person picked in Settings stays, and does
-not reorder the theme. A pinned picture always stays. `OnDesktop::shows` is
-the one test of whether a theme is applied: true exactly when
-`save_and_apply` would change nothing, down to the pixels of the wallpaper. [The store](../crowbar-theme/README.md#the-theme-library)
+not reorder the theme. An editor calls `follow_wallpaper` on the earlier
+copies it keeps too, so that undoing another edit does not bring back a
+wallpaper the desktop merely had before. A pinned picture always stays.
+`OnDesktop::shows` is the one test of whether a theme is applied: true exactly
+when `save_and_apply` would change nothing, down to the pixels of the
+wallpaper and the one remembered under a pinned picture. [The store](../crowbar-theme/README.md#the-theme-library)
 describes the files.
 
 A save stages and verifies any new pixels and the complete record before

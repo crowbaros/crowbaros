@@ -773,10 +773,33 @@ async fn a_preview_the_desktop_ends_turns_the_switch_off_and_says_so(cx: &mut Te
     cx.condition(&studio, |s, _| s.desktop.showing()).await;
     drop(first.join().unwrap());
     cx.condition(&studio, |s, _| !s.preview.on_desktop).await;
-    says(cx, "The desktop preview ended.");
     drop(listener);
     click(cx, Role::Switch, "Preview on desktop");
     cx.condition(&studio, |s, _| !s.preview.on_desktop).await;
     says(cx, "The desktop cannot show a preview now.");
     desk.untouched();
+}
+
+#[gpui::test]
+async fn the_keyboard_switches_a_preview_on_again_after_the_desktop_ended_it(cx: &mut TestAppContext) {
+    use crowbar_actions::appearance::preview_fixture;
+    cx.executor().allow_parking();
+    let mut desk = Desk::new();
+    let listener = launcher(&mut desk);
+    let (studio, cx) = desk.open(cx);
+    cx.update(|w, cx| studio.update(cx, |s, cx| s.focus_on(Key::Desktop, w, cx)));
+    for _ in 0..2 {
+        let next = preview_fixture::receive(&listener);
+        keys(cx, "enter");
+        cx.condition(&studio, |s, _| s.desktop.showing()).await;
+        drop(next.join().unwrap());
+        while read(&studio, cx, |s| s.preview.on_desktop) {
+            std::thread::yield_now();
+            cx.run_until_parked();
+        }
+        read(&studio, cx, |s| {
+            assert!(!s.desktop.asked());
+            assert_eq!(s.message, "The desktop preview ended.");
+        });
+    }
 }

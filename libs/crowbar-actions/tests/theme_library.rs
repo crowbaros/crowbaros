@@ -888,7 +888,7 @@ proptest! {
             let desktop = store.display_appearance().unwrap();
             let entry = store.library_theme("bay").unwrap().theme;
             let pixels = desktop.wallpaper_bytes(&store).unwrap();
-            (desktop.theme_id().to_owned(), desktop.colors().clone(), pixels, entry.version())
+            (desktop, pixels, entry.version())
         };
         for act in [Act::Apply].into_iter().chain(acts).chain([Act::Apply]) {
             let before = theme.clone();
@@ -946,6 +946,40 @@ proptest! {
             }
         }
     }
+}
+
+#[test]
+fn a_theme_that_lost_the_wallpaper_remembered_under_a_pinned_picture_is_not_applied_yet() {
+    let home = Home::new();
+    let mut theme = named("Bay");
+    for (name, color) in [("a.bmp", 40), ("b.bmp", 120)] {
+        home.add(
+            &mut theme,
+            &home.picture(name, [color; 3], [color, 0, 0]),
+            PictureUse::Add,
+        );
+    }
+    home.save(&theme);
+    apply(&home, "bay");
+    let (revision, _) = appearance::load_for_edit(&home.paths).unwrap();
+    appearance::set_personal_wallpaper(&home.paths, &revision, 1, 1, &[7; 4]).unwrap();
+    let applied = |theme: &WorkingTheme| {
+        let store = home.store();
+        let desktop = store.display_appearance().unwrap();
+        OnDesktop::read(&home.paths, &desktop, &store.library()).is_some_and(|shown| shown.shows(theme))
+    };
+    theme = home.open("bay");
+    assert_eq!(theme.wallpaper(), Some("b.bmp"));
+    assert!(applied(&theme));
+    theme.remove(0).unwrap();
+    theme = home.save(&theme);
+    assert!(!applied(&theme));
+    let (saved, result) = save_and_apply(&home.paths, &theme, None).unwrap();
+    result.unwrap();
+    assert!(applied(&saved));
+    let desktop = home.store().display_appearance().unwrap();
+    assert!(desktop.wallpaper_pinned());
+    assert_eq!(desktop.background(), Some("a.bmp"));
 }
 
 #[test]

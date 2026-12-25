@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: MIT
 
 use super::{Desk, Key, choose, click, keys, pick, press, read, resize, says, tree, typed};
-use crate::ui::library::RowId;
+use crate::ui::{Action, Root, Studio, library::RowId};
 use crowbar_actions::appearance::{
     self, AppearanceChange,
-    library::{delete_theme, open_theme, save_theme},
+    library::{WorkingTheme, delete_theme, open_theme, save_theme},
 };
 use crowbar_theme::{Appearance, builtin};
-use gpui::{Focusable, Role, TestAppContext};
+use gpui::{AppContext, Focusable, Role, TestAppContext};
 
 fn apply(desk: &Desk, id: &str) {
     let change = AppearanceChange {
@@ -822,4 +822,35 @@ fn what_is_typed_while_a_save_runs_is_kept_as_the_next_edit(cx: &mut TestAppCont
     });
     keys(cx, "ctrl-s");
     assert_eq!(desk.store.get_theme("bay").unwrap().name, "Baysx");
+}
+
+#[gpui::test]
+fn a_theme_finishes_opening_while_a_file_chooser_is_open(cx: &mut TestAppContext) {
+    let desk = Desk::new();
+    desk.save("Bay", &[]);
+    cx.update(crate::ui::init);
+    let mut studio = None;
+    let (_, cx) = cx.add_window_view(|w, cx| {
+        let view = cx.new(|cx| Studio::new(desk.paths.clone(), None, w, cx));
+        view.update(cx, |s, cx| s.execute(Action::FromImage, w, cx));
+        studio = Some(view.clone());
+        Root::new(view, w, cx)
+    });
+    let studio = studio.unwrap();
+    super::resize(cx, 1180., 780.);
+    super::pick(cx, None);
+    read(&studio, cx, |s| assert!(s.ready()));
+    cx.update(|w, cx| {
+        studio.update(cx, |s, cx| {
+            s.execute(Action::Choose(RowId::Theme("bay".into())), w, cx);
+            s.execute(Action::FromImage, w, cx);
+        });
+    });
+    cx.run_until_parked();
+    super::pick(cx, None);
+    keys(cx, "ctrl-4");
+    read(&studio, cx, |s| {
+        assert!(s.ready() && s.dirty());
+        assert_eq!(s.theme().and_then(WorkingTheme::id), Some("bay"));
+    });
 }

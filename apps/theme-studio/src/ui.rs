@@ -229,6 +229,7 @@ struct Studio {
     error: bool,
     busy: bool,
     locked: bool,
+    saving: bool,
     plain_start: bool,
     wants_sidebar: bool,
     drawer: bool,
@@ -347,6 +348,7 @@ impl Studio {
             error: false,
             busy: false,
             locked: false,
+            saving: false,
             plain_start: initial.is_none(),
             wants_sidebar: true,
             drawer: false,
@@ -510,10 +512,9 @@ impl Studio {
         self.library.refresh(listing.themes);
         self.applied = listing.applied;
         self.pinned = listing.saved.as_ref().is_some_and(SavedAppearance::wallpaper_pinned);
-        if let Some(desktop) = &listing.saved {
+        if let Some(desktop) = listing.saved.as_ref().filter(|_| !self.saving) {
             let held = self.session.iter_mut().chain(&mut self.kept);
-            held.filter(|session| !session.loading)
-                .for_each(|session| session.theme.follow_wallpaper(desktop));
+            held.for_each(|session| session.follow_wallpaper(desktop));
         }
         if let Some(session) = &self.session {
             self.picker.follow_picture(&session.theme);
@@ -721,9 +722,13 @@ impl Studio {
                 }
                 s.opening = None;
                 let plain = std::mem::take(&mut s.plain_start);
+                let waits = |session: &Session| !session.loading && (s.busy || session.holds_steps());
                 match opened {
-                    _ if s.busy || s.session.as_ref().is_some_and(Session::holds_steps) => s.followed = None,
-                    Ok(session) => {
+                    _ if s.session.as_ref().is_some_and(waits) => s.followed = None,
+                    Ok(mut session) => {
+                        if let Some(earlier) = &s.session {
+                            session.keep_wallpaper(earlier);
+                        }
                         let offset = s.editor_scroll.offset();
                         let target = s.picker.open;
                         let said = (std::mem::take(&mut s.message), s.error);
@@ -784,8 +789,8 @@ impl Studio {
     fn run(&mut self, job: Job, w: &mut Window, cx: &mut Context<Self>) {
         let paths = self.paths.clone();
         let current = self.theme().cloned();
-        let saving = matches!(job, Job::Save { .. });
         self.locked = matches!(job, Job::AddPictures(_) | Job::PictureColors);
+        self.saving = matches!(job, Job::Save { .. });
         self.busy = true;
         self.say(job.status());
         cx.notify();
@@ -798,6 +803,7 @@ impl Studio {
             let _ = this.update_in(cx, |s, w, cx| {
                 s.busy = false;
                 s.locked = false;
+                let saving = std::mem::take(&mut s.saving);
                 s.message.clear();
                 let result = match result {
                     Ok(outcome) => s.finish(outcome, listing, w, cx),
@@ -838,6 +844,17 @@ impl Studio {
         if let Outcome::Saved(saved) = outcome {
             return self.saved(*saved, listing, w, cx);
         }
+        if let Outcome::Changed(theme, message) = outcome {
+            let shown = self.session.as_mut().map(|session| session.show(*theme)).transpose();
+            self.list(listing, cx);
+            shown?;
+            if let Some(index) = self.theme().and_then(WorkingTheme::selected) {
+                self.strip_scroll.scroll_to_item(index);
+            }
+            self.follow_edit(w, cx);
+            self.say(message);
+            return Ok(());
+        }
         if let Outcome::Reset(id, _) | Outcome::Deleted(Deleted { id, .. }) = &outcome {
             self.kept.retain(|session| session.theme.id() != Some(id));
             if self.theme().and_then(WorkingTheme::id) == Some(id)
@@ -860,16 +877,6 @@ impl Studio {
             }
             Outcome::Made(session) => {
                 self.enter_new(*session, w, cx);
-            }
-            Outcome::Changed(theme, message) => {
-                if let Some(session) = &mut self.session {
-                    session.show(*theme)?;
-                    if let Some(index) = session.theme.selected() {
-                        self.strip_scroll.scroll_to_item(index);
-                    }
-                }
-                self.follow_edit(w, cx);
-                self.say(message);
             }
             Outcome::Reset(id, message) => {
                 self.open(Some(id), w, cx);
@@ -895,7 +902,7 @@ impl Studio {
                 self.open(Some(id), w, cx);
                 self.say(message);
             }
-            Outcome::Saved(_) => (),
+            Outcome::Saved(_) | Outcome::Changed(..) => (),
         }
         Ok(())
     }
@@ -1148,10 +1155,11 @@ impl Studio {
         } else {
             Some(false)
         };
-        if let Some(message) = answer.and_then(|shown| self.preview.settle(shown))
-            && !self.error
-        {
-            self.say(message);
+        if let Some(message) = answer.and_then(|shown| self.preview.settle(shown)) {
+            self.desktop.cancel();
+            if !self.error {
+                self.say(message);
+            }
         }
     }
 
@@ -1505,7 +1513,9 @@ impl Studio {
         let Some(session) = &mut self.session else { return };
         let Some(index) = session.theme.selected() else { return };
         if session.remove_picture(index) {
-            let next = session.theme.selected().map_or(Key::Add, Key::Picture);
+            let selected = session.theme.selected();
+            let next = selected.map_or(Key::Add, Key::Picture);
+            self.strip_scroll.scroll_to_item(selected.unwrap_or(0));
             self.follow_edit(w, cx);
             self.focus_on(next, w, cx);
         }

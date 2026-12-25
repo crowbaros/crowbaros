@@ -1,13 +1,37 @@
 // SPDX-License-Identifier: MIT
 
 use super::{Desk, Key, choose, click, keys, pick, press, read, says, tree, typed};
-use crowbar_actions::appearance::{self, AppearanceChange, WallpaperChange, library::delete_theme};
+use crate::ui::{Action, session::Session, work::Listing};
+use crowbar_actions::appearance::{
+    self, AppearanceChange, WallpaperChange,
+    library::{delete_theme, open_theme, save_theme},
+};
 use gpui::{Entity, Role, TestAppContext, VisualTestContext};
 
 fn two(desk: &Desk) {
     let files = [("sea.png", [20, 176, 200]), ("dune.png", [192, 120, 60])];
     desk.save("Bay", &files.map(|(name, color)| desk.picture(name, color)));
     assert_eq!(listed(desk), ["dune.png", "sea.png"]);
+}
+
+fn three(desk: &Desk) {
+    let files = [
+        ("a.png", [20, 176, 200]),
+        ("b.png", [192, 120, 60]),
+        ("c.png", [60, 20, 90]),
+    ];
+    let mut theme = desk.save("Bay", &files.map(|(name, color)| desk.picture(name, color)));
+    for _ in 0..2 {
+        theme.select(2).unwrap();
+        theme = save_theme(&desk.paths, &theme).unwrap();
+    }
+    assert_eq!(listed(desk), ["a.png", "b.png", "c.png"]);
+}
+
+fn renamed(desk: &Desk, name: &str) {
+    let mut theme = open_theme(&desk.paths, "bay").unwrap();
+    theme.name = name.into();
+    save_theme(&desk.paths, &theme).unwrap();
 }
 
 fn listed(desk: &Desk) -> Vec<String> {
@@ -157,4 +181,127 @@ fn a_picture_renamed_by_a_save_keeps_that_name_after_edits_made_meanwhile(cx: &m
         assert_eq!(listed(&desk), ["sea-2.png"], "{chord}");
         assert_eq!(selected(&studio, cx), "sea-2.png");
     }
+}
+
+#[gpui::test]
+fn undo_redo_and_revert_leave_the_wallpaper_chosen_in_settings(cx: &mut TestAppContext) {
+    let desk = Desk::new();
+    three(&desk);
+    change(&desk, Some("bay"), Some("b.png"));
+    let (studio, cx) = desk.open(cx);
+    keys(cx, "ctrl-4");
+    change(&desk, None, Some("c.png"));
+    keys(cx, "ctrl-r");
+    for (chord, edited) in [("ctrl-z", false), ("ctrl-shift-z", true)] {
+        keys(cx, chord);
+        assert_eq!(selected(&studio, cx), "c.png");
+        read(&studio, cx, |s| assert_eq!(s.dirty(), edited));
+    }
+    click(cx, Role::Button, "Revert");
+    assert_eq!(selected(&studio, cx), "c.png");
+    read(&studio, cx, |s| assert!(s.unsaved().is_empty()));
+    tree(cx).assert_visible(Role::Button, "Applied");
+    keys(cx, "ctrl-z ctrl-shift-a");
+    assert_eq!(shown(&desk).as_deref(), Some("c.png"));
+    assert_eq!(listed(&desk), ["a.png", "b.png", "c.png"]);
+}
+
+#[gpui::test]
+fn a_wallpaper_chosen_in_settings_unseen_before_a_save_is_followed(cx: &mut TestAppContext) {
+    let desk = Desk::new();
+    three(&desk);
+    change(&desk, Some("bay"), Some("b.png"));
+    let (studio, cx) = desk.open(cx);
+    keys(cx, "ctrl-4");
+    change(&desk, None, Some("c.png"));
+    keys(cx, "ctrl-s");
+    for chord in ["ctrl-z", "ctrl-shift-z"] {
+        assert_eq!(selected(&studio, cx), "c.png");
+        keys(cx, chord);
+    }
+    assert_eq!(listed(&desk), ["a.png", "b.png", "c.png"]);
+    read(&studio, cx, |s| assert!(!s.dirty()));
+}
+
+#[gpui::test]
+fn the_wallpaper_chosen_here_and_then_in_settings_is_nothing_to_save(cx: &mut TestAppContext) {
+    let desk = Desk::new();
+    three(&desk);
+    change(&desk, Some("bay"), Some("b.png"));
+    let (studio, cx) = desk.open(cx);
+    press(&studio, cx, Key::Picture(2));
+    tree(cx).assert_visible(Role::Button, "Save");
+    change(&desk, None, Some("c.png"));
+    keys(cx, "ctrl-r");
+    let tree = tree(cx);
+    tree.assert_visible(Role::Button, "Applied");
+    assert!(tree.find(Role::Button, "Save").is_none() && tree.find(Role::Button, "Revert").is_none());
+    read(&studio, cx, |s| assert!(s.unsaved().is_empty()));
+}
+
+#[gpui::test]
+fn undo_goes_back_past_apply_when_the_desktop_answers_before_the_save_ends(cx: &mut TestAppContext) {
+    let desk = Desk::new();
+    three(&desk);
+    change(&desk, Some("bay"), Some("b.png"));
+    let (studio, cx) = desk.open(cx);
+    press(&studio, cx, Key::Picture(2));
+    cx.update(|w, cx| {
+        studio.update(cx, |s, cx| {
+            s.execute(Action::Apply, w, cx);
+            change(&desk, None, Some("c.png"));
+            s.list(Listing::read(&desk.paths), cx);
+        });
+    });
+    cx.run_until_parked();
+    tree(cx).assert_visible(Role::Button, "Applied");
+    keys(cx, "ctrl-z");
+    assert_eq!(selected(&studio, cx), "b.png");
+    tree(cx).assert_visible(Role::Button, "Apply");
+}
+
+#[gpui::test]
+fn a_wallpaper_that_waits_for_apply_stays_when_the_theme_changes_elsewhere(cx: &mut TestAppContext) {
+    let desk = Desk::new();
+    three(&desk);
+    change(&desk, Some("bay"), Some("b.png"));
+    let (studio, cx) = desk.open(cx);
+    let once = |cx: &mut VisualTestContext| {
+        read(&studio, cx, |s| {
+            let bay = |session: &&Session| session.theme.id() == Some("bay");
+            assert_eq!(s.session.iter().chain(&s.kept).filter(bay).count(), 1);
+            assert!(!s.dirty());
+        });
+    };
+    press(&studio, cx, Key::Picture(0));
+    renamed(&desk, "Bay two");
+    keys(cx, "ctrl-r");
+    once(cx);
+    assert_eq!(selected(&studio, cx), "a.png");
+    press(&studio, cx, Key::Picture(2));
+    keys(cx, "ctrl-s");
+    says(cx, "Saved. Apply to update the desktop.");
+    renamed(&desk, "Bay three");
+    keys(cx, "ctrl-r");
+    once(cx);
+    read(&studio, cx, |s| assert_eq!(s.theme().unwrap().name, "Bay three"));
+    assert_eq!(selected(&studio, cx), "c.png");
+    click(cx, Role::Button, "Apply");
+    assert_eq!(shown(&desk).as_deref(), Some("c.png"));
+}
+
+#[gpui::test]
+fn removing_a_wallpaper_goes_back_to_the_one_on_the_desktop(cx: &mut TestAppContext) {
+    let desk = Desk::new();
+    three(&desk);
+    change(&desk, Some("bay"), None);
+    let (studio, cx) = desk.open(cx);
+    press(&studio, cx, Key::Picture(2));
+    keys(cx, "delete");
+    assert_eq!(selected(&studio, cx), "a.png");
+    assert!(tree(cx).assert_visible(Role::RadioButton, "A").focused);
+    keys(cx, "ctrl-s");
+    assert_eq!(listed(&desk), ["a.png", "b.png"]);
+    keys(cx, "ctrl-shift-a");
+    assert_eq!(shown(&desk).as_deref(), Some("a.png"));
 }
