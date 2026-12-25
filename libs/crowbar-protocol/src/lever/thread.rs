@@ -257,8 +257,10 @@ impl RecoveryState {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskSummary {
     pub access: DelegateAccess,
-    /// The mode the child has now, or the one it was given when it is gone.
-    /// Empty when no child was started.
+    /// The mode the child has now, or the one it was given when it is gone. A
+    /// task that waits for others, or ended before it started, has the mode it
+    /// was approved for: `after` tells that no child had it. Empty for a
+    /// refused task.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub mode: String,
     /// Why the child got less access than its parent, or than was chosen for

@@ -3134,7 +3134,10 @@ The task and its child’s `parent` link include the child's
 [`access`](#access-of-a-delegate): `parent` for the parent's access, or the
 read-only limit it was given. This describes the assignment even if the harness
 fails its launch check. `mode` in either is the child's mode now, or the one the
-task was given once the child is gone. A refused task has none. The terminal
+task was given once the child is gone. A task that waits for others, or ended
+before it started, has the `access` and `mode` it was approved for. Its `after`
+shows that no child ever had them, so once such a task has ended both clients
+leave them out. A refused task has no `mode`. The terminal
 shows the mode of a child whose `access` is `parent` and the limit of any other.
 That mode can be less than the parent has now, after either was changed. The
 drawer says that a child has its parent's access only while the two are the

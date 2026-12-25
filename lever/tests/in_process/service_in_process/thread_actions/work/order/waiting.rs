@@ -206,6 +206,44 @@ fn a_failed_task_ends_what_comes_after_it_and_leaves_the_rest_to_report() {
     assert_eq!(evidence[2]["after"][0]["state"], "failed", "{text}");
 }
 
+#[test]
+fn work_that_never_began_names_the_access_it_was_approved_for_and_refused_work_names_no_mode() {
+    for (work, access, mode) in [
+        (assign("opencode"), "parent", FULL),
+        (asks("claude", "files-only"), "files-only", "read-only+never"),
+    ] {
+        let mut last = work;
+        last["after"] = json!([1]);
+        let nowhere = with("fake", &json!({"model":"nowhere"}));
+        for (end, state) in [("fail", "failed"), ("cancel", "stopped")] {
+            let mut plan = Plan::new(FULL, "each", &[assign("fake"), last.clone(), nowhere.clone()]);
+            let never_began = |plan: &mut Plan, state: &str| {
+                let row = plan.row(1);
+                assert_eq!(
+                    (&row["state"], &row["access"], &row["mode"]),
+                    (&json!(state), &json!(access), &json!(mode)),
+                    "{row}"
+                );
+                assert!(row.get("child").is_none() && row["after"].is_array(), "{row}");
+            };
+            never_began(&mut plan, "starting");
+            if end == "fail" {
+                plan.fail(0);
+            } else {
+                let task = json!({"task":plan.ids[1]});
+                assert_eq!(plan.call("cancel_task", task)["ok"], true);
+            }
+            ends_from(&mut plan, 1, state);
+            never_began(&mut plan, state);
+            let refused = plan.row(2);
+            assert_eq!(refused["state"], "refused", "{refused}");
+            for field in ["mode", "child", "after"] {
+                assert!(refused.get(field).is_none(), "{field}: {refused}");
+            }
+        }
+    }
+}
+
 fn ends_from(plan: &mut Plan, index: usize, state: &str) -> Value {
     plan.until("a task ends", |plan| plan.row(index).get("ended").is_some());
     plan.rest();
