@@ -46,20 +46,25 @@ fn answers_efforts(plan: &mut Plan, answer: Result<Vec<EffortOption>, String>) {
     });
 }
 
-fn rests_for(plan: &mut Plan, seconds: u64) {
+fn rests_for(plan: &mut Plan, seconds: u64, failed: Instant) {
     plan.rest();
-    let calls = plan.working.pair.harness.calls();
-    assert!(
-        !calls.iter().any(|call| asks_models(call) || asks_efforts(call)),
-        "{calls:?}"
-    );
-    assert_eq!(plan.row(1)["state"], "starting");
-    let wait = plan.working.pair.service.poll_timeout_ms();
-    let most = i32::try_from(seconds * 1000).unwrap();
-    assert!((most - 1000..=most).contains(&wait), "{wait} of {most}");
     let pair = &mut plan.working.pair;
-    pair.service
-        .advance_waiting_tasks_after(Duration::from_secs(seconds), &mut pair.log);
+    let calls = pair.harness.calls();
+    let asked = calls.iter().any(|call| asks_models(call) || asks_efforts(call));
+    let wait = pair.service.poll_timeout_ms();
+    let rest = Duration::from_secs(seconds);
+    let left = rest.saturating_sub(failed.elapsed());
+    if !left.is_zero() {
+        assert!(!asked, "{calls:?}");
+        let expected = left.as_millis()..=rest.as_millis();
+        assert!(
+            expected.contains(&u128::try_from(wait).unwrap()),
+            "{wait} of {expected:?}"
+        );
+        assert_eq!(plan.row(1)["state"], "starting");
+    }
+    let pair = &mut plan.working.pair;
+    pair.service.advance_waiting_tasks_after(rest, &mut pair.log);
 }
 
 fn high() -> Vec<EffortOption> {
@@ -79,20 +84,22 @@ fn without_efforts() -> ModelCatalog {
 fn models_and_efforts_are_each_read_at_once_and_again_after_a_rest() {
     for (failed_models, failed_efforts) in [(0, 0), (1, 0), (1, 2), (2, 2), (0, 3), (3, 0)] {
         let mut plan = due_without_models();
-        let rest = |plan: &mut Plan, failed: usize| {
+        let rest = |plan: &mut Plan, failed: usize, since: Instant| {
             if let Some(seconds) = [2, 8].get(failed) {
-                rests_for(plan, *seconds);
+                rests_for(plan, *seconds, since);
             }
         };
         for failed in 0..failed_models {
+            let since = Instant::now();
             answers_models(&mut plan, Err("It broke.".into()));
-            rest(&mut plan, failed);
+            rest(&mut plan, failed, since);
         }
         if failed_models < 3 {
             answers_models(&mut plan, Ok(without_efforts()));
             for failed in 0..failed_efforts {
+                let since = Instant::now();
                 answers_efforts(&mut plan, Err("It broke.".into()));
-                rest(&mut plan, failed);
+                rest(&mut plan, failed, since);
             }
         }
         if failed_models < 3 && failed_efforts < 3 {

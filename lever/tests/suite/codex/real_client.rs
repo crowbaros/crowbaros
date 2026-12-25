@@ -275,17 +275,17 @@ fn real_codex_shares_a_message_with_the_parent_whatever_its_access() {
     }
 }
 
-pub(super) fn place_in_group(groups: &Path, thread: &str) {
-    let mut group = Vec::new();
+fn processes_of(thread: &str) -> Vec<u32> {
+    let owner = format!("CROWBAR_THREAD_ID={thread}");
     let mut found: Vec<u32> = fs::read_dir("/proc")
         .unwrap()
         .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok())
         .filter(|pid| {
-            let owner = format!("CROWBAR_THREAD_ID={thread}");
             fs::read(format!("/proc/{pid}/environ"))
                 .is_ok_and(|env| env.split(|byte| *byte == 0).any(|line| line == owner.as_bytes()))
         })
         .collect();
+    let mut all = Vec::new();
     while let Some(pid) = found.pop() {
         for task in fs::read_dir(format!("/proc/{pid}/task"))
             .into_iter()
@@ -295,8 +295,22 @@ pub(super) fn place_in_group(groups: &Path, thread: &str) {
             let children = fs::read_to_string(task.path().join("children")).unwrap_or_default();
             found.extend(children.split_whitespace().map(|child| child.parse::<u32>().unwrap()));
         }
-        group.push(pid.to_string());
+        all.push(pid);
     }
+    all
+}
+
+pub(super) fn place_in_group(groups: &Path, thread: &str) {
+    let is_bridge = |pid: &u32| {
+        fs::read(format!("/proc/{pid}/cmdline"))
+            .is_ok_and(|command| command.split(|byte| *byte == 0).any(|part| part == b"mcp-bridge"))
+    };
+    let mut processes = Vec::new();
+    wait_within(PATIENCE, "the bridge to start", || {
+        processes = processes_of(thread);
+        processes.iter().any(is_bridge)
+    });
+    let group: Vec<_> = processes.iter().map(ToString::to_string).collect();
     fs::write(
         groups.join("threads").join(thread).join("cgroup.procs"),
         group.join("\n"),
@@ -317,6 +331,7 @@ fn a_side_does_what_the_person_asks(model: &str, mode: &str) {
     let fulcrum = manager_with_groups(&dir.0);
     let lever = start_with_manager(&dir.0, &fulcrum.socket, vec![instance]);
     let mut person = handshake(&lever.person);
+    person.set_read_timeout(Some(PATIENCE)).unwrap();
     ready(&mut person, &dir.0);
     let sent = call(
         &mut person,

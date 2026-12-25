@@ -157,30 +157,6 @@ impl Plain {
     }
 }
 
-impl Ground {
-    /// Draw opaque RGBA8 pixels, with an ordered dither that hides the steps between colors.
-    pub fn pixels(self, width: u32, height: u32) -> Vec<u8> {
-        const DITHER: [[f64; 4]; 4] = [
-            [0., 8., 2., 10.],
-            [12., 4., 14., 6.],
-            [3., 11., 1., 9.],
-            [15., 7., 13., 5.],
-        ];
-        let channels = |color: Rgb| <[u8; 3]>::from(color::rgb_components(color.rgb())).map(f64::from);
-        let (top, bottom) = (channels(self.top), channels(self.bottom));
-        let mut pixels = Vec::with_capacity(width as usize * height as usize * 4);
-        for y in 0..height {
-            let down = (f64::from(y) + 0.5) / f64::from(height);
-            for x in 0..width {
-                let threshold = (DITHER[y as usize % 4][x as usize % 4] + 0.5) / 16.;
-                let channel = |i: usize| (top[i] + (bottom[i] - top[i]) * down + threshold).floor() as u8;
-                pixels.extend_from_slice(&[channel(0), channel(1), channel(2), 255]);
-            }
-        }
-        pixels
-    }
-}
-
 /// A plain wallpaper, with the colors it was kept in or none while it follows the theme.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlainWallpaper {
@@ -489,30 +465,5 @@ mod tests {
             active.wallpaper.plain = None;
             assert_ne!(active.veil(), plain);
         }
-    }
-
-    #[test]
-    fn a_drawn_gradient_never_shows_a_step_between_rows() {
-        let ground = Plain::Gradient.ground(&builtin_themes()[0].colors);
-        let (width, height) = (64_u32, 512_u32);
-        let pixels = ground.pixels(width, height);
-        assert_eq!(pixels.len(), (width * height * 4) as usize);
-        let mean = |row: u32, channel: usize| {
-            let start = (row * width) as usize * 4;
-            let cells = pixels[start..start + width as usize * 4]
-                .iter()
-                .skip(channel)
-                .step_by(4);
-            cells.map(|&value| f64::from(value)).sum::<f64>() / f64::from(width)
-        };
-        for channel in 0..3 {
-            for row in (0..height - 8).step_by(4) {
-                let block = |from: u32| (0..4).map(|i| mean(from + i, channel)).sum::<f64>() / 4.;
-                assert!((block(row) - block(row + 4)).abs() <= 0.75, "row {row}");
-            }
-        }
-        let flat = Plain::Solid.ground(&builtin_themes()[0].colors).pixels(8, 8);
-        let (pixels, _) = flat.as_chunks::<4>();
-        assert!(pixels.iter().all(|pixel| pixel == &pixels[0]));
     }
 }

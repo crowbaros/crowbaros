@@ -85,14 +85,6 @@ pub fn thumbnail(bytes: Vec<u8>) -> Result<RgbaImage, String> {
     Ok(thumbnail_from_pixels(wallpaper_pixels(bytes)?))
 }
 
-/// Reduce a stored wallpaper to the same bounds as catalog thumbnails.
-pub fn wallpaper_thumbnail(bytes: &[u8]) -> Result<RgbaImage, String> {
-    let (info, pixels) = wallpaper::decode(bytes)?;
-    let image = RgbaImage::from_raw(info.width, info.height, pixels.to_vec())
-        .ok_or_else(|| "Invalid saved wallpaper dimensions.".to_owned())?;
-    Ok(thumbnail_from_pixels(image))
-}
-
 /// Reduce a decoded wallpaper to the same bounds as a catalog preview.
 pub fn thumbnail_from_pixels(image: RgbaImage) -> RgbaImage {
     thumbnail_of(&DynamicImage::ImageRgba8(image))
@@ -277,32 +269,12 @@ mod tests {
     }
 
     #[test]
-    fn catalog_and_saved_thumbnails_agree_after_desktop_downsampling() {
-        let source = RgbaImage::from_fn(5000, 40, |x, y| {
-            image::Rgba([(x % 7 * 39) as u8, (y * 6) as u8, (x % 256) as u8, 255])
-        });
-        let mut encoded = Cursor::new(Vec::new());
-        source.write_to(&mut encoded, image::ImageFormat::Png).unwrap();
-        let bytes = encoded.into_inner();
-        let preview = thumbnail(bytes.clone()).unwrap();
-        let desktop = wallpaper_pixels(bytes).unwrap();
-        assert_eq!(desktop.width(), wallpaper::MAX_EDGE);
-        let record = wallpaper::encode(desktop.width(), desktop.height(), [4; 16], desktop.as_raw()).unwrap();
-        let saved = wallpaper_thumbnail(&record).unwrap();
-        assert_eq!(preview.dimensions(), saved.dimensions());
-        assert!(preview == saved);
-    }
-
-    #[test]
-    fn saved_wallpaper_thumbnails_preserve_aspect_and_require_valid_pixels() {
+    fn thumbnails_preserve_the_aspect_and_enlarge_nothing() {
         for (width, height, expected) in [(1200, 600, (384, 192)), (600, 1200, (108, 216)), (3, 1, (3, 1))] {
             let pixels = [19, 81, 36, 255].repeat((width * height) as usize);
-            let mut bytes = wallpaper::encode(width, height, [0x2e; 16], &pixels).unwrap();
-            let small = wallpaper_thumbnail(&bytes).unwrap();
+            let small = thumbnail_from_pixels(RgbaImage::from_raw(width, height, pixels).unwrap());
             assert_eq!(small.dimensions(), expected);
             assert_eq!(small.get_pixel(0, 0).0, [19, 81, 36, 255]);
-            bytes.pop();
-            assert!(wallpaper_thumbnail(&bytes).is_err());
         }
     }
 

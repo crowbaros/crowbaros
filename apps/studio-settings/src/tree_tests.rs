@@ -304,12 +304,13 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (paths, _) = fake_backends(&dir);
         let store = paths.theme_store();
-        let revision = appearance::load_for_edit(&paths).unwrap().0;
+        let mut files = std::collections::BTreeMap::new();
         let mut seen = std::collections::BTreeMap::new();
         for design in crowbar_theme::builtin_themes() {
             for name in &design.backgrounds {
                 let file = store.resolve_background_path(&design, Some(name)).unwrap();
                 assert!(file.starts_with(dir.path()), "{name}");
+                files.insert(name.clone(), fs::read(&file).unwrap());
                 let picture = appearance::preview_background(&paths, &design, name).unwrap();
                 assert_eq!((picture.width, picture.height), (32, 18), "{name}");
                 assert_eq!(seen.entry(name.clone()).or_insert(picture.digest), &picture.digest);
@@ -320,8 +321,8 @@ pub(crate) mod tests {
             seen.len()
         );
         for choice in Wallpaper::ALL {
-            let picture = appearance::preview_wallpaper(&paths, &revision, Some(choice)).unwrap();
-            assert_eq!(picture.digest, seen[choice.background_filename()]);
+            let file = fs::read(store.wallpaper_path(choice)).unwrap();
+            assert!(file == files[choice.background_filename()], "{choice:?}");
         }
     }
 

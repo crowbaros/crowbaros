@@ -286,8 +286,7 @@ colors. A plain wallpaper has them already, so it is dimmed but never tinted.
 
 A `PlainWallpaper` is drawn at the size of the display and stores no pixels. It
 takes the colors of whichever theme is applied. While `keep` is on, it holds the
-two colors it had. `Ground::pixels` renders one with ordered dither for programs
-that need an image, and no step in it is wider than the dither.
+two colors it had.
 
 A [`Source`](src/wallpaper/setup.rs) reads and writes the IDs of
 [`wallpaper list`](../crowbar-actions/README.md#wallpapers). A picture of another

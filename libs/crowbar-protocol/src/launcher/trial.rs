@@ -101,35 +101,20 @@ pub struct TrialApplied<Appearance, Report> {
     pub applications: Report,
 }
 
-/// The owner may reuse its current picture when editing other settings.
+/// The owner may reuse its current picture when only the colors change.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EditReady {
     #[serde(deserialize_with = "Option::deserialize")]
     pub wallpaper_revision: Option<String>,
 }
 
-/// Unsaved preferences, valid only on the desktop revision the editor reviewed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct EditSettings {
-    pub base_revision: u64,
-    pub reduced_motion: bool,
-}
-
-/// A path-free desktop edit. A new wallpaper record immediately follows this line. `reduced_motion`
-/// is set when `active` holds unsaved preferences. Without it the edit is a theme alone, shown with
-/// the saved preferences.
+/// A path-free theme that is still being edited, shown with the saved preferences. A new wallpaper
+/// record immediately follows this line.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(bound(deserialize = "Active: Deserialize<'de>"), deny_unknown_fields)]
 pub struct EditPreview<Active> {
     pub base_revision: u64,
     pub active: Active,
-    #[serde(
-        default,
-        deserialize_with = "deserialize_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub reduced_motion: Option<bool>,
     pub keep_wallpaper: bool,
     pub wallpaper_bytes: u32,
 }
@@ -141,6 +126,4 @@ pub struct TrialPalette<Active> {
     pub sequence: u64,
     #[serde(deserialize_with = "Option::deserialize")]
     pub active: Option<Active>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub edit: Option<EditSettings>,
 }

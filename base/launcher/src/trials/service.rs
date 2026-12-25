@@ -237,7 +237,6 @@ impl Trials {
                 TrialPalette {
                     sequence: state.sequence,
                     active: state.session.visible().map(|shown| shown.choice.active()),
-                    edit: state.session.visible().and_then(|shown| shown.choice.settings()),
                 }
             };
             if sent != Some(palette.sequence) {
@@ -648,7 +647,6 @@ mod tests {
         let edit = EditPreview {
             base_revision: saved.revision(),
             active: saved.active_without_path(),
-            reduced_motion: Some(false),
             keep_wallpaper: true,
             wallpaper_bytes: 0,
         };

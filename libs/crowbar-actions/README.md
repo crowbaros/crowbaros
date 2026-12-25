@@ -2883,10 +2883,10 @@ the Agent asks before resetting or deleting one.
 ### Desktop previews
 
 [LivePreview](src/appearance/trials/live.rs) owns a connected preview
-for a Settings or Theme Studio window. Each edit supersedes any work
+for a Theme Studio window. Each edit supersedes any work
 still pending. A worker checks the picture and sends the resolved
 palette and any new pixels to the launcher. A matching digest lets
-edits reuse the same pixels as a thumbnail arrives. No source path
+edits of the colors reuse the same pixels. No source path
 travels with them. The window can still edit locally when a preview
 ends or the launcher is unavailable. Save and Apply use the ordinary
 checked writers and never commit the overlay.
@@ -2956,12 +2956,10 @@ the person has not seen. `undo` takes one too.
 
 `load_for_edit` returns the active theme and an `AppearanceRevision`.
 `preview_background` gets a bounded thumbnail of a theme's background with
-its digest. `preview_wallpaper` reads the saved image for a revision or a
-named built-in wallpaper. Both run on a worker and leave the account
-untouched.
+its digest. Both run on a worker and leave the account untouched.
 
 Viewer and Files call `set_personal_wallpaper` with normalized pixels and
-the revision they showed. Settings reads a file once with
+the revision they showed. `crowbar wallpaper pin` reads a file once with
 `PersonalPicture::read` and passes it to `apply`. A newer wallpaper or
 theme is a conflict. A change to another setting is not.
 
