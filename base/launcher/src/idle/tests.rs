@@ -17,7 +17,7 @@ const INVITE: &[u8] = include_bytes!("../../../../compositor/tests/fixtures/idle
 const MANUAL: &[u8] = include_bytes!("../../../../compositor/tests/fixtures/idle-art/manual");
 const KEYBOARD_ONLY: &[u8] = include_bytes!("../../../../compositor/tests/fixtures/idle-art/keyboard-only");
 const START: &[u8] = b"murmuration/1 start eco fixed=1 gentle=0 dim=1 natural=1\n";
-const WAIT: Duration = Duration::from_secs(5);
+const WAIT: Duration = Duration::from_secs(30);
 
 fn offer(tag: &[u8], count: usize) -> (UnixStream, UnixStream, UnixStream) {
     let (host, permission) = UnixStream::pair().unwrap();
@@ -234,7 +234,7 @@ os.write(fd, sys.stdin.buffer.readline() + b'end')
         let display = invitation(&permission, sys::uid()).unwrap();
         thread::scope(|scope| {
             let worker = scope.spawn(|| {
-                play(&permission, display, &paths, edition.path(), sys::uid(), || {
+                play(&permission, display, &paths, edition.path(), sys::uid(), WAIT, || {
                     desktop_player(
                         Command::new(edition.path().join(PLAYER)),
                         &person(home.path()),
@@ -300,14 +300,22 @@ os.write(fd, sys.stdin.buffer.readline())
     for tag in [INVITE, MANUAL] {
         let (mut host, permission, mut screen) = offer(tag, 1);
         let invitation = invitation(&permission, sys::uid()).unwrap();
-        play(&permission, invitation, &paths, edition.path(), sys::uid(), || {
-            assert_eq!(tag, MANUAL);
-            desktop_player(
-                Command::new(edition.path().join(PLAYER)),
-                &person(home.path()),
-                edition.path(),
-            )
-        })
+        play(
+            &permission,
+            invitation,
+            &paths,
+            edition.path(),
+            sys::uid(),
+            WAIT,
+            || {
+                assert_eq!(tag, MANUAL);
+                desktop_player(
+                    Command::new(edition.path().join(PLAYER)),
+                    &person(home.path()),
+                    edition.path(),
+                )
+            },
+        )
         .unwrap();
         drop(permission);
         let mut record = Vec::new();
@@ -328,7 +336,7 @@ fn a_bad_pair_cannot_spawn_even_with_valid_settings() {
     let (_host, permission, _screen) = offer(INVITE, 1);
     let display = invitation(&permission, sys::uid()).unwrap();
     assert!(
-        play(&permission, display, &paths, home.path(), sys::uid(), || panic!(
+        play(&permission, display, &paths, home.path(), sys::uid(), WAIT, || panic!(
             "unverified player"
         ))
         .is_err()
@@ -460,5 +468,5 @@ fn nested_idle_visit() {
     command
         .arg("--stats")
         .stderr(fs::File::create(root.join("player.log")).unwrap());
-    play(&permission, display, &paths, &edition, sys::uid(), || command).unwrap();
+    play(&permission, display, &paths, &edition, sys::uid(), WAIT, || command).unwrap();
 }

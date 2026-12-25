@@ -67,7 +67,9 @@ impl Host {
                     continue;
                 };
                 let edition = Path::new(EDITION);
-                if let Err(error) = play(&permission, visit, &paths, edition, 0, || player(&person)) {
+                if let Err(error) = play(&permission, visit, &paths, edition, 0, GREETING_TIMEOUT, || {
+                    player(&person)
+                }) {
                     eprintln!("crowbar-launcher: idle playback failed: {error}");
                 }
             }
@@ -84,6 +86,7 @@ fn play(
     paths: &IdleArtPaths,
     edition: &Path,
     owner: u32,
+    timeout: Duration,
     command: impl FnOnce() -> Command,
 ) -> io::Result<()> {
     let Invitation { display, manual } = invitation;
@@ -108,7 +111,7 @@ fn play(
             }
             Some(start(&settings, Path::new("/sys/class/power_supply")))
         },
-        GREETING_TIMEOUT,
+        timeout,
     )
 }
 
