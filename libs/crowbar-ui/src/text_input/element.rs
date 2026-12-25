@@ -5,7 +5,7 @@ use crate::TEXT_LABEL;
 use gpui::{
     App, Bounds, Context, CursorStyle, Element, ElementId, ElementInputHandler, Entity, GlobalElementId, Hsla,
     IntoElement, LayoutId, MouseButton, PaintQuad, Pixels, Render, Role, ShapedLine, SharedString, Style, TextRun,
-    UnderlineStyle, Window, div, fill, point, prelude::*, px, relative, rgb, rgba, size,
+    TruncateFrom, UnderlineStyle, Window, div, fill, point, prelude::*, px, relative, rgb, rgba, size,
 };
 
 struct TextElement {
@@ -107,6 +107,14 @@ impl Element for TextElement {
         };
 
         let font_size = style.font_size.to_pixels(window.rem_size());
+        let (display_text, runs) = if is_empty {
+            let mut wrapper = window.text_system().line_wrapper(style.font(), font_size);
+            let room = bounds.size.width - px(4.);
+            let (text, runs) = wrapper.truncate_line(display_text, room, "…", &runs, TruncateFrom::End);
+            (text, runs.into_owned())
+        } else {
+            (display_text, runs)
+        };
         let line = window.text_system().shape_line(display_text, font_size, &runs, None);
 
         let cursor_pos = if is_empty {
@@ -349,5 +357,25 @@ fn the_caret_clears_the_placeholder_and_typing_starts_at_the_caret(cx: &mut gpui
         assert!(empty.line_origin.x >= caret.right() + px(2.));
         input.update(cx, |field, cx| field.set_text("Model", cx));
         assert_eq!(layout(window, cx).line_origin, caret.origin);
+    });
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn a_placeholder_too_long_for_its_field_ends_in_an_ellipsis(cx: &mut gpui::TestAppContext) {
+    let (input, cx) = cx.add_window_view(|_, cx| TextInput::new("Search light favorites", 64, cx));
+    cx.update(|window, cx| {
+        let mut field = TextElement { input: input.clone() };
+        let mut shown = |width: f32, window: &mut Window, cx: &mut App| {
+            let bounds = Bounds::new(point(px(0.), px(0.)), size(px(width), px(20.)));
+            let line = field.prepaint(None, None, bounds, &mut (), window, cx).line.unwrap();
+            assert!(line.width() <= px(width));
+            line.text.to_string()
+        };
+        assert_eq!(shown(400., window, cx), "Search light favorites");
+        let short = shown(100., window, cx);
+        assert!(short.starts_with("Search") && short.ends_with('…'), "{short}");
+        input.update(cx, |field, cx| field.set_text("ember", cx));
+        assert_eq!(shown(400., window, cx), "ember");
     });
 }

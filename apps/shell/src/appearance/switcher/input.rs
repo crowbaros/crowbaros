@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 
-use super::{Choice, Filter, Operation, SwitcherControl as Control, ThemeSwitcher};
+use super::{Choice, Filter, Operation, SwitcherControl as Control, ThemeSwitcher, browse::TONES};
 use crate::model::Popover;
+use crowbar_theme::Appearance;
 use gpui::{Context, Focusable, KeyDownEvent, ScrollEvent, Window, px};
 
 enum Step {
@@ -26,6 +27,54 @@ impl Step {
 }
 
 impl ThemeSwitcher {
+    fn choose_filter(&mut self, filter: Filter, w: &mut Window, cx: &mut Context<Self>) {
+        self.browser.filter = filter;
+        self.narrow(w, cx);
+    }
+
+    fn choose_tone(&mut self, tone: Option<Appearance>, w: &mut Window, cx: &mut Context<Self>) {
+        self.browser.tone = tone;
+        self.narrow(w, cx);
+    }
+
+    fn next_tone(&self, step: Step) -> Option<Appearance> {
+        let current = TONES.iter().position(|&tone| tone == self.browser.tone).unwrap_or(0);
+        step.index(current, TONES.len()).and_then(|index| TONES[index])
+    }
+
+    pub(super) fn tone_focused(&self, w: &Window) -> bool {
+        TONES.iter().any(|&tone| {
+            self.controls
+                .get(&Control::Tone(tone))
+                .is_some_and(|handle| handle.is_focused(w))
+        })
+    }
+
+    fn clear_search(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.input.update(cx, crowbar_ui::TextInput::clear);
+        self.browser.query.clear();
+        self.narrow(w, cx);
+    }
+
+    fn show_all(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.browser.tone = None;
+        self.browser.filter = Filter::All;
+        self.clear_search(w, cx);
+    }
+
+    pub(super) fn offers_more(&self) -> bool {
+        self.browser.cursor.is_none() && !self.browser.themes.is_empty() && !self.browser.loading_marks()
+    }
+
+    fn widen(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.browser.hides_matches() {
+            self.browser.tone = None;
+            self.choose_filter(Filter::All, w, cx);
+        } else {
+            self.show_all(w, cx);
+        }
+    }
+
     fn step(&mut self, step: Step, w: &mut Window, cx: &mut Context<Self>) {
         let Some(index) = self.browser.index() else { return };
         let choice = if self.browser.wallpapers && !self.backgrounds().is_empty() {
@@ -76,6 +125,16 @@ impl ThemeSwitcher {
             self.initial_focus = false;
             self.step(step, w, cx);
         }
+    }
+
+    fn arrow_key(&mut self, step: Step, w: &mut Window, cx: &mut Context<Self>) {
+        if !self.tone_focused(w) {
+            return self.step(step, w, cx);
+        }
+        self.browser.tone = self.next_tone(step);
+        self.show_scope(cx);
+        w.focus(&self.controls.handle(Control::Tone(self.browser.tone), cx), cx);
+        cx.notify();
     }
 
     fn keep(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -160,17 +219,15 @@ impl ThemeSwitcher {
                 let next = matches!(control, Control::NextTheme | Control::NextBackground);
                 self.step(if next { Step::Next } else { Step::Previous }, w, cx);
             }
-            Control::Filter(filter) => self.filter(filter, w, cx),
-            Control::Clear | Control::ShowAll => {
-                self.input.update(cx, crowbar_ui::TextInput::clear);
-                self.filter(Filter::All, w, cx);
-            }
+            Control::Filter(filter) => self.choose_filter(filter, w, cx),
+            Control::Tone(tone) => self.choose_tone(tone, w, cx),
+            Control::Clear if self.browser.query.is_empty() => self.show_all(w, cx),
+            Control::Clear => self.clear_search(w, cx),
+            Control::ShowAll => self.widen(w, cx),
             Control::Favorite => {
-                if let Some(hint) = self.favorite_target(w)
-                    && let Some(favorite) = hint.favorite
-                {
-                    self.browser
-                        .operate(Operation::Favorite(hint.id.clone(), !favorite), w, cx);
+                if let Some((index, favorite)) = self.favorite_target(w, cx) {
+                    let id = self.browser.themes[index].id.clone();
+                    self.browser.operate(Operation::Favorite(id, !favorite), w, cx);
                 }
             }
             Control::Follow => {
@@ -280,7 +337,11 @@ impl ThemeSwitcher {
                 "3" => self.activate(Control::Filter(Filter::Recent), w, cx),
                 "d" => self.activate(Control::Favorite, w, cx),
                 "e" => self.activate(Control::Customize, w, cx),
-                "l" => self.activate(Control::Clear, w, cx),
+                "l" if !self.browser.busy => {
+                    self.close_menu(w, cx);
+                    self.show_all(w, cx);
+                }
+                "t" => self.activate(Control::Tone(self.next_tone(Step::Next)), w, cx),
                 _ => return,
             }
         } else {
@@ -299,14 +360,16 @@ impl ThemeSwitcher {
                     cx.notify();
                 }
                 "left" | "right" | "home" | "end" if typing || mods.shift => return,
-                "left" => self.step(Step::Previous, w, cx),
-                "right" => self.step(Step::Next, w, cx),
-                "home" => self.step(Step::First, w, cx),
-                "end" => self.step(Step::Last, w, cx),
+                "left" => self.arrow_key(Step::Previous, w, cx),
+                "right" => self.arrow_key(Step::Next, w, cx),
+                "home" => self.arrow_key(Step::First, w, cx),
+                "end" => self.arrow_key(Step::Last, w, cx),
                 "enter" if !event.is_held && typing => {
                     if let Some(choice) = self.browser.cursor.clone() {
                         self.focus_cursor(w, cx);
                         self.select(choice, w, cx);
+                    } else if self.offers_more() {
+                        self.widen(w, cx);
                     }
                 }
                 _ if !typing && k.key != "space" => {

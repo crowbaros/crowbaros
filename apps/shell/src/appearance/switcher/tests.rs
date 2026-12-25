@@ -191,7 +191,7 @@ fn neither_focus_nor_a_matching_filename_marks_an_unverified_selection(cx: &mut 
         let selected = report
             .controls
             .iter()
-            .filter(|c| c.role == gpui::Role::RadioButton && c.toggled == Some(gpui::Toggled::True))
+            .filter(|c| c.role == gpui::Role::RadioButton && c.toggled == Some(gpui::Toggled::True) && c.name != "All")
             .collect::<Vec<_>>();
         assert_eq!(selected.len(), usize::from(verified), "{selected:?}");
         assert!(selected.iter().all(|c| c.name.starts_with("Theme:")));
