@@ -157,7 +157,14 @@ fn real_opencode_gives_a_child_its_parents_full_access_and_keeps_its_sessions() 
     assert!(heard[0].to_string().contains("The draft"), "{heard:?}");
     assert_eq!(fs::read_to_string(work.join("draft.txt")).unwrap(), "changed\n");
     assert_eq!(fs::read_to_string(work.join("made")).unwrap(), "ran\n");
-    assert!(!heard[3].to_string().contains("delegate"), "{heard:?}");
+    let offered = heard[3].as_array().unwrap();
+    for (tool, given) in [
+        ("crowbar_delegate", true),
+        ("crowbar_task_result", true),
+        ("crowbar_launch_thread", false),
+    ] {
+        assert_eq!(offered.contains(&json!(tool)), given, "{tool}: {offered:?}");
+    }
     wait_within(PATIENCE, "the parent to get the result", || {
         resume(&mut person, &parent)["turns"][1]["state"] == "done"
     });
