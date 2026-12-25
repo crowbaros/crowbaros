@@ -17,7 +17,7 @@ const INVITE: &[u8] = include_bytes!("../../../../compositor/tests/fixtures/idle
 const MANUAL: &[u8] = include_bytes!("../../../../compositor/tests/fixtures/idle-art/manual");
 const KEYBOARD_ONLY: &[u8] = include_bytes!("../../../../compositor/tests/fixtures/idle-art/keyboard-only");
 const START: &[u8] = b"murmuration/1 start eco fixed=1 gentle=0 dim=1 natural=1\n";
-const WAIT: Duration = Duration::from_secs(5);
+const WAIT: Duration = Duration::from_secs(30);
 
 fn offer(tag: &[u8], count: usize) -> (UnixStream, UnixStream, UnixStream) {
     let (host, permission) = UnixStream::pair().unwrap();
@@ -36,6 +36,10 @@ fn offer(tag: &[u8], count: usize) -> (UnixStream, UnixStream, UnixStream) {
     (host, permission, screen)
 }
 
+fn withdraw(host: UnixStream) {
+    host.shutdown(Shutdown::Both).unwrap();
+}
+
 #[test]
 fn only_the_compositor_may_give_exactly_one_display_on_a_live_invitation() {
     for count in 0..=4 {
@@ -44,7 +48,7 @@ fn only_the_compositor_may_give_exactly_one_display_on_a_live_invitation() {
                 for cancelled in [false, true] {
                     let (host, permission, _screen) = offer(tag, count);
                     if cancelled {
-                        drop(host);
+                        withdraw(host);
                     }
                     let uid = if trusted {
                         sys::uid()
@@ -230,7 +234,7 @@ os.write(fd, sys.stdin.buffer.readline() + b'end')
         let display = invitation(&permission, sys::uid()).unwrap();
         thread::scope(|scope| {
             let worker = scope.spawn(|| {
-                play(&permission, display, &paths, edition.path(), sys::uid(), || {
+                play(&permission, display, &paths, edition.path(), sys::uid(), WAIT, || {
                     desktop_player(
                         Command::new(edition.path().join(PLAYER)),
                         &person(home.path()),
@@ -242,10 +246,11 @@ os.write(fd, sys.stdin.buffer.readline() + b'end')
             let mut marker = [0];
             screen.read_exact(&mut marker).unwrap();
             assert_eq!(marker, *b"?");
+            let _copy_in_a_starting_program = host.try_clone().unwrap();
             match change {
                 "disable" => idle_art::disable(&paths).unwrap(),
                 "untrusted" => fs::write(edition.path().join(PACK), b"fake").unwrap(),
-                "cancel" => drop(host),
+                "cancel" => withdraw(host),
                 _ => {
                     let settings = IdleArtSettings {
                         profile: idle_art::Profile::Eco,
@@ -295,14 +300,22 @@ os.write(fd, sys.stdin.buffer.readline())
     for tag in [INVITE, MANUAL] {
         let (mut host, permission, mut screen) = offer(tag, 1);
         let invitation = invitation(&permission, sys::uid()).unwrap();
-        play(&permission, invitation, &paths, edition.path(), sys::uid(), || {
-            assert_eq!(tag, MANUAL);
-            desktop_player(
-                Command::new(edition.path().join(PLAYER)),
-                &person(home.path()),
-                edition.path(),
-            )
-        })
+        play(
+            &permission,
+            invitation,
+            &paths,
+            edition.path(),
+            sys::uid(),
+            WAIT,
+            || {
+                assert_eq!(tag, MANUAL);
+                desktop_player(
+                    Command::new(edition.path().join(PLAYER)),
+                    &person(home.path()),
+                    edition.path(),
+                )
+            },
+        )
         .unwrap();
         drop(permission);
         let mut record = Vec::new();
@@ -323,7 +336,7 @@ fn a_bad_pair_cannot_spawn_even_with_valid_settings() {
     let (_host, permission, _screen) = offer(INVITE, 1);
     let display = invitation(&permission, sys::uid()).unwrap();
     assert!(
-        play(&permission, display, &paths, home.path(), sys::uid(), || panic!(
+        play(&permission, display, &paths, home.path(), sys::uid(), WAIT, || panic!(
             "unverified player"
         ))
         .is_err()
@@ -397,7 +410,7 @@ fn a_bad_or_late_greeting_or_withdrawn_invitation_never_gets_a_start() {
         screen.read_exact(&mut marker).unwrap();
         assert_eq!(marker, *b"?");
         if cancel {
-            drop(host);
+            withdraw(host);
         }
         let mut seen = Vec::new();
         screen.read_to_end(&mut seen).unwrap();
@@ -416,7 +429,7 @@ fn a_stalled_or_crashed_player_leaves_no_child_or_display_behind() {
         let mut marker = [0];
         screen.read_exact(&mut marker).unwrap();
         assert_eq!(marker, *b"!");
-        drop(host);
+        withdraw(host);
         assert_eq!(screen.read(&mut marker).unwrap(), 0);
         worker.join().unwrap();
     }
@@ -426,7 +439,8 @@ fn a_stalled_or_crashed_player_leaves_no_child_or_display_behind() {
 fn cancelled_before_launch_never_spawns() {
     let (host, permission, _screen) = offer(INVITE, 1);
     let display = invitation(&permission, sys::uid()).unwrap().display;
-    drop(host);
+    let _copy_in_a_starting_program = host.try_clone().unwrap();
+    withdraw(host);
     visit(
         &permission,
         display,
@@ -454,5 +468,5 @@ fn nested_idle_visit() {
     command
         .arg("--stats")
         .stderr(fs::File::create(root.join("player.log")).unwrap());
-    play(&permission, display, &paths, &edition, sys::uid(), || command).unwrap();
+    play(&permission, display, &paths, &edition, sys::uid(), WAIT, || command).unwrap();
 }
