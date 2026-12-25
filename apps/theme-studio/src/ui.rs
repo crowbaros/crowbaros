@@ -29,6 +29,7 @@ use crowbar_theme::{
     editing::{ColorFormat, Role as Ink, Vision},
     extract::Study,
     style::StyleSettings,
+    typography::TextSize,
 };
 use crowbar_ui::{ColorPick, FocusPool, Icon, UiPalette, WindowControlFocus, scroll};
 use gpui::{actions, prelude::*, *};
@@ -44,6 +45,8 @@ use preview::{Preview, Scene};
 use session::{Burst, Session};
 use std::path::PathBuf;
 use work::{Job, Listing, Outcome, Proceed, Question, Saved};
+
+const CRAMPED: (f32, f32) = (340., 240.);
 
 actions!(
     studio,
@@ -194,6 +197,7 @@ enum Page {
 struct Studio {
     paths: AppearancePaths,
     palette: UiPalette,
+    chosen: UiPalette,
     style: StyleSettings,
     active: Option<String>,
     applied: Option<String>,
@@ -214,6 +218,7 @@ struct Studio {
     error: bool,
     busy: bool,
     loading: bool,
+    locked: bool,
     plain_start: bool,
     wants_sidebar: bool,
     drawer: bool,
@@ -236,7 +241,7 @@ impl Studio {
         w.set_window_title("Theme Studio");
         let (active, palette) = crowbar_ui::watch_component_theme(cx, |s: &mut Self, active, palette, cx| {
             s.style = active.visuals;
-            s.palette = palette;
+            s.chosen = palette;
             s.reload(cx);
             cx.notify();
         });
@@ -330,6 +335,7 @@ impl Studio {
             error: false,
             busy: false,
             loading: false,
+            locked: false,
             plain_start: initial.is_none(),
             wants_sidebar: true,
             drawer: false,
@@ -346,6 +352,7 @@ impl Studio {
             controls: FocusPool::new(),
             style: active.visuals,
             active: None,
+            chosen: palette,
             palette,
             paths,
             _watches: watches,
@@ -384,6 +391,10 @@ impl Studio {
         !self.busy && self.question.is_none() && self.session.as_ref().is_some_and(|session| !session.loading)
     }
 
+    fn takes_edits(&self) -> bool {
+        !self.locked && self.question.is_none() && self.session.as_ref().is_some_and(|session| !session.loading)
+    }
+
     fn quiet(&mut self) {
         if !self.busy {
             self.message.clear();
@@ -412,6 +423,11 @@ impl Studio {
         } else {
             self.controls.handle(key, cx).focus(w, cx);
         }
+        cx.on_next_frame(w, |s, w, cx| {
+            if !s.focus.contains_focused(w, cx) {
+                s.focus.focus(w, cx);
+            }
+        });
     }
 
     fn clear_search(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -420,6 +436,7 @@ impl Studio {
     }
 
     fn select_name(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.shows_preview = false;
         self.name.update(cx, |field, cx| {
             field.focus(w, cx);
             field.select_all(w, cx);
@@ -451,8 +468,8 @@ impl Studio {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(session) = &mut self.session
-            && !session.loading
+        if self.takes_edits()
+            && let Some(session) = &mut self.session
             && session.edit(burst, change)
         {
             self.follow_edit(w, cx);
@@ -639,6 +656,7 @@ impl Studio {
         let paths = self.paths.clone();
         let current = self.theme().cloned();
         let saving = matches!(job, Job::Save { .. });
+        self.locked = matches!(job, Job::AddPictures(_) | Job::PictureColors);
         self.busy = true;
         self.say(job.status());
         cx.notify();
@@ -650,6 +668,7 @@ impl Studio {
             let (result, listing) = task.await;
             let _ = this.update_in(cx, |s, w, cx| {
                 s.busy = false;
+                s.locked = false;
                 s.message.clear();
                 let focus = w.focused(cx);
                 let result = match result {
@@ -886,7 +905,8 @@ impl Studio {
     fn leave_page(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let back = match self.page.take() {
             None => return,
-            Some(Page::Import(_)) => Key::Import,
+            Some(Page::Import(_)) if self.layout.roomy() => Key::Import,
+            Some(Page::Import(_)) => Key::New,
             Some(Page::Export(_) | Page::Versions(_)) => Key::More,
             Some(Page::Generation(page)) if page.joins => Key::Add,
             Some(Page::Generation(_)) => Key::New,
@@ -895,6 +915,7 @@ impl Studio {
                 Key::Add
             }
         };
+        self.shows_preview &= back != Key::Add;
         self.focus_on(back, w, cx);
         cx.notify();
     }
@@ -1433,6 +1454,7 @@ impl Studio {
     fn question_card(&mut self, w: &Window, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let question = self.question.as_ref()?;
         let p = self.palette;
+        let low = self.layout.low();
         let (title, detail) = (question.title.clone(), question.detail.clone());
         let look = if question.harmless {
             controls::Look::Primary
@@ -1445,23 +1467,16 @@ impl Studio {
             .id("question")
             .role(Role::AlertDialog)
             .aria_label(title.clone())
-            .w(px(self.layout.width - 24.).min(p.grow(440.)))
-            .max_h(px((self.layout.height - 16.).max(1.)))
-            .p(px(if self.layout.low() { 12. } else { 20. }))
+            .w(px(self.layout.width - if low { 8. } else { 24. }).min(p.grow(440.)))
+            .max_h(px((self.layout.height - if low { 4. } else { 16. }).max(1.)))
+            .p(px(if low { 8. } else { 20. }))
             .rounded(px(12.))
             .bg(rgb(p.surface_elevated))
             .border_1()
             .border_color(rgb(p.line))
             .flex()
             .flex_col()
-            .gap(px(8.))
-            .child(
-                div()
-                    .text_size(p.interface.px(16.))
-                    .line_height(p.interface.line(22.))
-                    .font_weight(p.interface.emphasis())
-                    .child(title),
-            )
+            .gap(px(if low { 4. } else { 8. }))
             .child(
                 div()
                     .id("question-scroll")
@@ -1469,15 +1484,24 @@ impl Studio {
                     .min_h_0()
                     .overflow_y_scroll()
                     .track_scroll(&self.page_scroll)
+                    .child(
+                        div()
+                            .pb(px(if low { 4. } else { 8. }))
+                            .text_size(p.interface.px(if low { 14. } else { 16. }))
+                            .line_height(p.interface.line(if low { 18. } else { 22. }))
+                            .font_weight(p.interface.emphasis())
+                            .child(title),
+                    )
                     .child(controls::status("question-detail", p, detail).text_color(rgb(p.muted))),
             )
             .child(
                 div()
                     .flex()
                     .flex_none()
+                    .flex_wrap()
                     .justify_end()
-                    .gap(px(8.))
-                    .mt(px(if self.layout.low() { 0. } else { 8. }))
+                    .gap(px(if low { 4. } else { 8. }))
+                    .mt(px(if low { 0. } else { 8. }))
                     .child(keep.draw(&mut self.controls, p, w, cx))
                     .child(confirm.draw(&mut self.controls, p, w, cx)),
             );
@@ -1490,8 +1514,8 @@ impl Studio {
                 .bg(rgba((p.canvas << 8) | 0xb8))
                 .flex()
                 .justify_center()
-                .when(self.layout.low(), Styled::items_center)
-                .when(!self.layout.low(), |d| d.items_start().pt(relative(0.16)))
+                .when(low, Styled::items_center)
+                .when(!low, |d| d.items_start().pt(relative(0.16)))
                 .child(card),
         )
     }
@@ -1575,6 +1599,11 @@ impl Studio {
 impl Render for Studio {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let size = w.viewport_size();
+        self.palette = if size.width < px(CRAMPED.0) || size.height < px(CRAMPED.1) {
+            self.chosen.cramped(TextSize::DEFAULT)
+        } else {
+            self.chosen
+        };
         let p = self.palette;
         self.layout = Layout::new(size.width.into(), size.height.into(), p.text_size(), self.wants_sidebar);
         if self.layout.docked {

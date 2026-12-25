@@ -63,6 +63,10 @@ impl Layout {
         self.width < self.text.grow(designed)
     }
 
+    pub(super) fn roomy(&self) -> bool {
+        !self.narrower_than(860.)
+    }
+
     pub(super) fn compact(&self) -> bool {
         self.narrower_than(520.)
     }

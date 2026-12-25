@@ -128,6 +128,7 @@ pub(super) fn fetch(
 
 pub(super) fn body(s: &mut Studio, w: &Window, cx: &mut Context<Studio>) -> Div {
     let p = s.palette;
+    let narrow = s.layout.compact();
     let Some(Page::Import(page)) = &s.page else {
         return div();
     };
@@ -168,6 +169,7 @@ pub(super) fn body(s: &mut Studio, w: &Window, cx: &mut Context<Studio>) -> Div 
                     div()
                         .flex()
                         .gap(px(12.))
+                        .when(narrow, |d| d.flex_col().gap_0().pb(px(4.)))
                         .child(div().flex_none().w(p.grow(132.)).child(name))
                         .child(div().flex_1().min_w_0().text_color(rgb(p.muted)).child(file))
                 })))

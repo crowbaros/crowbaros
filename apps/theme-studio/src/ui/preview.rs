@@ -288,7 +288,7 @@ fn pair_name(pair: &Measurement) -> String {
 fn contrast(s: &mut Studio, w: &Window, cx: &mut Context<Studio>) -> Option<Div> {
     let p = s.palette;
     let session = s.session.as_ref().filter(|session| !session.loading)?;
-    let row = div().flex().flex_none().items_center().gap(px(10.)).h(p.grow(40.));
+    let row = div().flex().flex_none().items_center().gap(px(10.)).min_h(p.grow(40.));
     let Some(failing) = session.failing() else {
         return s.picker.open.is_some().then_some(row);
     };

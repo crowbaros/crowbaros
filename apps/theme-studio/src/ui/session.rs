@@ -2,7 +2,7 @@
 
 use crowbar_actions::{
     ActionError,
-    appearance::library::{ImportReport, Imported, WorkingTheme},
+    appearance::library::{ImportReport, Imported, Picture, WorkingTheme},
 };
 use crowbar_theme::editing::{Measurement, Role, measurements};
 use crowbar_ui::DraftGuard;
@@ -47,13 +47,19 @@ pub(super) struct Session {
     failing: OnceCell<Option<Failing>>,
 }
 
-fn tiles(theme: &WorkingTheme) -> Result<Tiles, ActionError> {
+fn tiles(theme: &WorkingTheme, known: Option<&Step>) -> Result<Tiles, ActionError> {
+    let drawn = |digest: [u8; 32]| {
+        let known = known?;
+        let same = |item: &Picture| item.preview().digest == digest;
+        known.tiles.get(known.theme.pictures().iter().position(same)?).cloned()
+    };
     theme
         .pictures()
         .iter()
         .map(|item| {
             let picture = item.preview();
-            crowbar_ui::render_image_from_rgba(picture.width, picture.height, picture.rgba.clone())
+            drawn(picture.digest)
+                .or_else(|| crowbar_ui::render_image_from_rgba(picture.width, picture.height, picture.rgba.clone()))
         })
         .collect::<Option<_>>()
         .ok_or_else(|| ActionError::internal("Could not show this picture."))
@@ -77,7 +83,7 @@ fn same(a: &WorkingTheme, b: &WorkingTheme) -> bool {
 
 impl Session {
     pub(super) fn prepare(theme: WorkingTheme) -> Result<Self, ActionError> {
-        let tiles = tiles(&theme)?;
+        let tiles = tiles(&theme, None)?;
         Ok(Self::with(theme, tiles))
     }
 
@@ -172,7 +178,7 @@ impl Session {
 
     pub(super) fn show(&mut self, theme: WorkingTheme) -> Result<bool, ActionError> {
         let before = self.step();
-        self.tiles = tiles(&theme)?;
+        self.tiles = tiles(&theme, Some(&before))?;
         self.theme = theme;
         Ok(self.record(before, None))
     }
@@ -255,7 +261,7 @@ impl Session {
     }
 
     pub(super) fn finish_save(&mut self, theme: WorkingTheme, revision: u64) -> Result<(), ActionError> {
-        let tiles = tiles(&theme)?;
+        let tiles = tiles(&theme, Some(&self.step()))?;
         self.saved = Step {
             theme: theme.clone(),
             tiles: tiles.clone(),

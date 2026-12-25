@@ -28,7 +28,7 @@ pub(super) fn with_menu(s: &mut Studio, key: Key, control: Control, w: &Window, 
 pub(super) fn name_field(s: &Studio, w: &Window, cx: &mut Context<Studio>) -> Div {
     let p = s.palette;
     let focused = s.name.read(cx).focus_handle(cx).is_focused(w);
-    let enabled = s.ready() && s.page.is_none();
+    let enabled = s.takes_edits() && s.page.is_none();
     div()
         .flex_1()
         .min_w(px(48.))
@@ -67,7 +67,7 @@ fn page_title(s: &Studio) -> &'static str {
 
 fn leading(s: &mut Studio, w: &Window, cx: &mut Context<Studio>) -> Div {
     let p = s.palette;
-    let roomy = !s.layout.narrower_than(860.);
+    let roomy = s.layout.roomy();
     let row = div().flex().flex_none().items_center().gap(px(2.));
     if s.page.is_some() {
         let back = Control::leading(Key::Back, Icon::ArrowLeft, "Back", Action::Back).shortcut("Esc");
@@ -198,7 +198,8 @@ pub(super) fn bar(s: &mut Studio, w: &mut Window, cx: &mut Context<Studio>) -> i
     let leading = leading(s, w, cx);
     let docked = s.layout.docked && s.page.is_none();
     let leading = leading.when(docked, |d| d.w(px(s.layout.sidebar - 24.)));
-    let trailing = trailing(s, w, cx);
+    let tiny = s.layout.narrower_than(260.);
+    let trailing = trailing(s, w, cx).when(tiny, |d| d.mr(px(-10.)));
     let message = (!s.error && !s.message.is_empty() && !s.layout.narrower_than(560.)).then(|| s.message.clone());
     let content = div()
         .flex_1()

@@ -422,3 +422,30 @@ fn a_blank_theme_with_nothing_in_it_leaves_without_a_question(cx: &mut TestAppCo
     keys(cx, "ctrl-q");
     assert!(cx.read(|cx| cx.windows().is_empty()));
 }
+
+#[gpui::test]
+fn what_is_typed_while_a_save_runs_is_kept_as_the_next_edit(cx: &mut TestAppContext) {
+    let desk = Desk::new();
+    let picture = desk.picture("sea.png", [20, 90, 160]);
+    let (studio, cx) = desk.open(cx);
+    keys(cx, "ctrl-n");
+    typed(cx, "Bay");
+    keys(cx, "ctrl-shift-o");
+    pick(cx, Some(&picture));
+    let tile = read(&studio, cx, |s| s.session.as_ref().unwrap().tiles[0].clone());
+    keys(cx, "ctrl-s");
+    cx.update(|w, cx| {
+        studio.update(cx, |s, cx| {
+            s.name.update(cx, |field, cx| field.focus(w, cx));
+        });
+    });
+    keys(cx, "end s ctrl-s x");
+    assert_eq!(desk.store.get_theme("bay").unwrap().name, "Bays");
+    read(&studio, cx, |s| {
+        assert_eq!(s.theme().unwrap().name, "Baysx");
+        assert!(s.dirty() && !s.superseded());
+        assert!(std::sync::Arc::ptr_eq(&s.session.as_ref().unwrap().tiles[0], &tile));
+    });
+    keys(cx, "ctrl-s");
+    assert_eq!(desk.store.get_theme("bay").unwrap().name, "Baysx");
+}

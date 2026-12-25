@@ -15,7 +15,7 @@ fn every_control_stays_inside_the_window_at_every_size_and_text_size(cx: &mut Te
     for text in [TextSize::DEFAULT, TextSize::STOPS[7]] {
         cx.update(|_, cx| {
             studio.update(cx, |s, cx| {
-                s.palette = s.palette.with_text_size(text);
+                s.chosen = s.chosen.with_text_size(text);
                 cx.notify();
             });
         });
@@ -121,4 +121,47 @@ fn a_window_too_low_to_edit_offers_the_full_screen_and_keeps_the_theme(cx: &mut 
     read(&studio, cx, |s| assert_eq!(s.theme().unwrap().name, "Bay"));
     keys(cx, "ctrl-s");
     assert!(desk.store.get_theme("bay").is_some());
+}
+
+#[gpui::test]
+fn a_question_shows_both_answers_in_the_smallest_window_at_the_largest_text(cx: &mut TestAppContext) {
+    let desk = Desk::new();
+    let (studio, cx) = desk.open(cx);
+    cx.update(|_, cx| {
+        studio.update(cx, |s, cx| {
+            s.chosen = s.chosen.with_text_size(TextSize::STOPS[7]);
+            cx.notify();
+        });
+    });
+    keys(cx, "ctrl-3 ctrl-q");
+    for (width, height) in [(360., 480.), (320., 260.), (213., 240.), (213., 133.)] {
+        resize(cx, width, height);
+        let shown = tree(cx);
+        let scale = cx.update(|w, _| f64::from(w.scale_factor()));
+        for name in ["Keep editing", "Discard & close"] {
+            let bounds = shown.assert_visible(Role::Button, name).bounds.unwrap();
+            let inside = bounds.x0 >= 0.
+                && bounds.y0 >= 0.
+                && bounds.x1 <= f64::from(width) * scale
+                && bounds.y1 <= f64::from(height) * scale;
+            assert!(inside, "{name} at {width} x {height}: {bounds:?}");
+        }
+    }
+}
+
+#[gpui::test]
+fn leaving_a_page_in_a_narrow_window_keeps_the_keyboard(cx: &mut TestAppContext) {
+    let desk = Desk::new();
+    let (studio, cx) = desk.open(cx);
+    cx.executor().allow_parking();
+    resize(cx, 560., 640.);
+    click(cx, Role::Tab, "Preview");
+    for open in ["ctrl-p", "ctrl-shift-w"] {
+        keys(cx, open);
+        read(&studio, cx, |s| assert!(s.page.is_some(), "{open}"));
+        keys(cx, "escape");
+        cx.update(|w, cx| assert!(studio.read(cx).focus.contains_focused(w, cx), "{open}"));
+    }
+    keys(cx, "ctrl-n");
+    read(&studio, cx, |s| assert!(s.theme().unwrap().id().is_none()));
 }
