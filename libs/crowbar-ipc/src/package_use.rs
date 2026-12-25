@@ -23,7 +23,8 @@
 //! bytes of one of them only, and add a number of 32 bits to get the other's:
 //! `xdg-open` is `kde-open` and `0x2000d`. So a constant of eight bytes in an
 //! instruction is a use of every name whose first eight bytes are that near to
-//! it. A name of seven letters has the zero that ends it in C as its eighth.
+//! it. A name of five to seven letters is filled up with zeros, as in a buffer
+//! of eight bytes.
 //!
 //! All this finds many a name that only starts the same or is there by chance.
 //! It misses a name that is nowhere in a file as such:
@@ -396,7 +397,7 @@ fn as_a_constant(name: &str) -> Option<u64> {
     let mut bytes = [0; size_of::<u64>()];
     let len = name.len().min(bytes.len());
     bytes[..len].copy_from_slice(&name.as_bytes()[..len]);
-    (len + 1 >= bytes.len()).then(|| u64::from_le_bytes(bytes))
+    (len > size_of::<u32>()).then(|| u64::from_le_bytes(bytes))
 }
 
 fn leads_to(link: &Path) -> io::Result<Option<PathBuf>> {
@@ -635,7 +636,7 @@ mod tests {
 
         #[test]
         fn a_name_is_found_exactly_when_32_bits_added_to_a_constant_in_an_instruction_make_it(
-            name in "[!-~&&[^/]]{7,12}",
+            name in "[!-~&&[^/]]{5,12}",
             added in prop_oneof![
                 any::<i32>().prop_map(i64::from),
                 (-2..=2_i64, prop::bool::ANY).prop_map(|(more, less)| (if less { -1 << 31 } else { 1 << 31 }) + more),
@@ -683,6 +684,7 @@ mod tests {
         let all = packages(&[
             ("facl", &["/usr/bin/getfacl"]),
             ("gio", &["/usr/bin/gio-open"]),
+            ("libcap", &["/usr/bin/setcap"]),
             ("other", &["/usr/bin/xdg-user-dir"]),
             ("xdg", &["/usr/bin/xdg-open"]),
         ]);
@@ -690,10 +692,12 @@ mod tests {
         let by_rustc_1_101_0_compared =
             b"\x48\xb9kde-open\x48\x8d\x91\xfc\x04\x0a\0\xb0\x01\x48\x39\x17\x74\x12\x48\x8d\x91\x0d\0\x02\0\x48\x39\x17";
         let by_gcc = b"\x48\xb8setfacl\0\x48\x8d\x74\x24\x10\x48\x8d\x7c\x24\x08\x48\x89\x44\x24\x08\x48\x83\xe8\x0c";
-        let written: [(&[u8], &[&str]); 3] = [
+        let in_a_buffer_of_eight_bytes = b"\x48\xb8getcap\0\0\x48\x83\xc0\x0c";
+        let written: [(&[u8], &[&str]); 4] = [
             (by_rustc_1_101_0_owned, &["gio", "xdg"]),
             (by_rustc_1_101_0_compared, &["gio", "xdg"]),
             (by_gcc, &["facl"]),
+            (in_a_buffer_of_eight_bytes, &["libcap"]),
         ];
         for (code, used) in written {
             let mut search = UseSearch::new(&all);
