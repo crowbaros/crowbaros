@@ -43,15 +43,7 @@ fn next(rx: &async_channel::Receiver<ActiveTheme>) -> ActiveTheme {
 }
 
 fn event(stream: &mut UnixStream, sequence: u64, active: Option<ActiveTheme>) {
-    write_json_line(
-        stream,
-        &Reply::Accepted(TrialPalette {
-            sequence,
-            active,
-            edit: None,
-        }),
-    )
-    .unwrap();
+    write_json_line(stream, &Reply::Accepted(TrialPalette { sequence, active })).unwrap();
 }
 
 #[test]
@@ -372,47 +364,4 @@ fn an_unreadable_trial_cannot_replace_the_verified_palette() {
     event(&mut stream, 2, Some(preview));
     let safe = next(&rx);
     assert_eq!(safe, fx.store.load_active());
-}
-
-#[test]
-fn a_live_edit_shows_its_own_preferences_only_on_the_reviewed_revision() {
-    use crowbar_protocol::launcher::EditSettings;
-    use crowbar_theme::typography::{FontEdits, FontName};
-    let fx = TempStore::new("editing-settings");
-    fx.store.apply_theme("nullkeel-light", None).unwrap();
-    let original = fx.store.display_appearance().unwrap();
-    let path = fx.root.join("launcher");
-    let listener = UnixListener::bind(&path).unwrap();
-    let (_theme, rx) = UserTheme::prepare_with_socket(Ok(ThemeWatcher::new(fx.store.clone()).unwrap()), Some(path));
-    let mut socket = connect(&listener);
-    let mut edited = active(&builtin::warm_paper());
-    FontEdits {
-        interface: FontName::new("Geist").ok(),
-        ..Default::default()
-    }
-    .apply(&mut edited.typography);
-    let edit = |socket: &mut UnixStream, sequence, base_revision| {
-        write_json_line(
-            socket,
-            &Reply::Accepted(TrialPalette {
-                active: Some(edited.clone()),
-                sequence,
-                edit: Some(EditSettings {
-                    base_revision,
-                    reduced_motion: true,
-                }),
-            }),
-        )
-        .unwrap();
-    };
-    edit(&mut socket, 1, original.revision());
-    assert_eq!(next(&rx), edited);
-    assert_eq!(fx.store.display_appearance().unwrap(), original);
-    fx.store.apply_theme("nord", None).unwrap();
-    let saved = fx.store.load_active();
-    assert_eq!(next(&rx), saved);
-    edit(&mut socket, 2, original.revision() + 1);
-    assert_eq!(next(&rx), edited);
-    drop(socket);
-    assert_eq!(next(&rx), saved);
 }

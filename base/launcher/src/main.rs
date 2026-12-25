@@ -58,7 +58,6 @@ use crowbar_protocol::launcher::{
     MAX_SHELL_REQUEST_BYTES, PersonRequest, PickedFiles, Reply, Request, ResetRefusal, SHELL_SOCKET, SavedDockPins,
     SavedDrawerPlace, SavedPreferences, ScreenshotSaved, person_socket,
 };
-use crowbar_theme::icons::AppIcons;
 use serde_json::Value;
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
@@ -415,10 +414,7 @@ fn dispatch(
             person_state::save_dock_pins(person, &pins)
         }
         Request::LauncherEntries {} => Ok(entries::reply(
-            &entries::Places::for_person(
-                person,
-                writes.trials.current().and_then(|trial| trial.choice.app_icons()),
-            ),
+            &entries::Places::for_person(person),
             &app::app_path(person),
         )),
         Request::InspectViewer { presentation } => run_viewer_request(&presentation, person),
@@ -788,8 +784,7 @@ impl ShellServer {
         }
         if let Request::DesktopFont { family } = parsed {
             drop(reader);
-            let trial = self.writes.trials.current();
-            match person_state::desktop_font(&self.person, &family, trial) {
+            match person_state::desktop_font(&self.person, &family) {
                 Ok(found) => {
                     let header = FontFiles {
                         bytes: found.iter().flatten().map(|file| file.len() as u64).collect(),
@@ -882,7 +877,7 @@ impl ShellServer {
                 return;
             }
             drop(reader);
-            let places = entries::Places::for_person(&self.person, Some(AppIcons::Own));
+            let places = entries::Places::without_pack(&self.person);
             drop(spawn_bounded(
                 &self.entries_watch,
                 connection,

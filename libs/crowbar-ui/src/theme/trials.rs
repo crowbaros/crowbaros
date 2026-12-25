@@ -4,7 +4,7 @@ use crowbar_ipc::{
     line::{read_buffered_bounded_bytes, write_json_line},
     peer::{current_euid, peer_uid},
 };
-use crowbar_protocol::launcher::{EditSettings, MAX_TRIAL_PALETTE_BYTES, PersonRequest, Reply, TrialPalette};
+use crowbar_protocol::launcher::{MAX_TRIAL_PALETTE_BYTES, PersonRequest, Reply, TrialPalette};
 use crowbar_theme::{ActiveTheme, ThemeStore, store::SavedAppearance};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
@@ -48,20 +48,10 @@ impl Palette {
         self.saved = saved.active;
     }
 
-    fn preview(&self) -> Option<&ActiveTheme> {
-        let trial = self.trial.as_ref()?;
-        let stale = |edit: &EditSettings| edit.base_revision != self.revision;
-        if trial.edit.as_ref().is_some_and(stale) {
-            return None;
-        }
-        trial.active.as_ref()
-    }
-
     fn publish(&mut self) -> bool {
-        let mut next = self.preview().unwrap_or(&self.saved).clone();
-        if self.trial.as_ref().is_some_and(|trial| trial.edit.is_none()) {
-            next.follow_saved(&self.saved);
-        }
+        let trial = self.trial.as_ref().and_then(|trial| trial.active.as_ref());
+        let mut next = trial.unwrap_or(&self.saved).clone();
+        next.follow_saved(&self.saved);
         next.wallpaper.clone_from(&self.displayed.wallpaper);
         if next == self.displayed {
             return !self.tx.is_closed();
@@ -96,12 +86,8 @@ impl Shared {
         if palette.trial == change {
             return !palette.tx.is_closed();
         }
-        let continuing = change
-            .as_ref()
-            .and_then(|event| event.edit.as_ref())
-            .is_some_and(|edit| edit.base_revision == palette.revision && palette.trial.is_some());
         palette.trial = change;
-        if !continuing && let Ok(saved) = store.display_appearance() {
+        if let Ok(saved) = store.display_appearance() {
             palette.observe(Saved::resolve(store, Some(&saved)));
         }
         palette.publish()
@@ -160,10 +146,10 @@ impl Shared {
 }
 
 fn valid(change: &TrialPalette<ActiveTheme>) -> bool {
-    match &change.active {
-        Some(active) => change.sequence != 0 && active.valid_preview(),
-        None => change.edit.is_none(),
-    }
+    change
+        .active
+        .as_ref()
+        .is_none_or(|active| change.sequence != 0 && active.valid_preview())
 }
 
 fn wait(stop: &UnixStream, socket: Option<&UnixStream>, delay: Option<Duration>) -> io::Result<bool> {

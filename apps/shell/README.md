@@ -184,7 +184,7 @@ exercise the choices and verify which prompts reach the harness.
   With an [icon pack](../studio-settings/README.md#icons) chosen, other apps wear
   its icons in the launcher, dock and window switcher, and the browser and
   terminal give up the symbols CrowbarOS draws for them. The launcher service
-  finds and draws the pack's icons, also while a choice is only on trial.
+  finds and draws the pack's icons.
 - [Cursor family and size](../studio-settings/README.md#cursors) apply
   independently of icons. The shell sends the effective pair in
   [`set_frame_style`](../../compositor/tests/fixtures/shell-control/README.md#window-frames)
@@ -202,7 +202,7 @@ exercise the choices and verify which prompts reach the harness.
   share a single narrow column, both use 10px text to fit the bar.
   The shell's account cannot read the person's fonts, so the launcher
   service [hands it the files](../../base/launcher/README.md#what-it-serves-the-shell)
-  of the two fonts in use, saved or on trial. It asks for them again when a
+  of the two fonts in use. It asks for them again when a
   font is added, changed or removed, so nothing needs a new session. While a
   font is read, is missing or fails a [check](../../libs/crowbar-ui/README.md),
   the bundled one is drawn. A font change alone sends no frame command to

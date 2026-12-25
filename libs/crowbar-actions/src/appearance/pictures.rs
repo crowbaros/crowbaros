@@ -172,10 +172,6 @@ pub(super) fn encode(
 }
 
 impl PersonalPicture {
-    pub fn preview(&self) -> Result<BackgroundPreview, ActionError> {
-        BackgroundPreview::stored(&self.0)
-    }
-
     pub fn read(path: &Path) -> Result<Self, ActionError> {
         if !path.is_absolute() {
             return Err(ActionError::invalid_input("Choose an absolute local image path."));

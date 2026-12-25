@@ -26,7 +26,6 @@ use crowbar_ipc::line::write_json_line;
 use crowbar_protocol::launcher::{
     Done, ICON_EDGE, LauncherEntries, MAX_ENTRIES_REPLY_BYTES, PersonEntry, Reply, WireIcon,
 };
-use crowbar_theme::icons::AppIcons;
 use icon_cache::{DRAW_BUDGET, LATE, Lookup};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -100,18 +99,24 @@ pub(super) struct Places {
 
 impl Places {
     /// Base's folders, as the shell's catalog reads them, for this person,
-    /// with the icons on trial for the apps that are not CrowbarOS's, or the
-    /// ones the person saved.
-    pub(super) fn for_person(person: &Account, trial: Option<AppIcons>) -> Self {
-        let saved = || read_appearance(&theme_store(&person.dir), person.uid).ok();
-        let icons = trial.or_else(|| saved().map(|saved| saved.preferences().icons.apps));
-        let pack = icons.and_then(|icons| icons.pack());
+    /// with the icon pack the person saved for the apps that are not
+    /// CrowbarOS's.
+    pub(super) fn for_person(person: &Account) -> Self {
+        let saved = read_appearance(&theme_store(&person.dir), person.uid).ok();
+        let pack = saved.and_then(|saved| saved.preferences().icons.apps.pack());
+        let mut places = Self::without_pack(person);
+        places.icons = places.icons.with_pack(pack);
+        places
+    }
+
+    /// Base's folders for this person, without those of an icon pack.
+    pub(super) fn without_pack(person: &Account) -> Self {
         Self {
             home: person.dir.clone(),
             uid: person.uid,
             system_uid: 0,
             system_applications: vec!["/usr/local/share/applications".into(), "/usr/share/applications".into()],
-            icons: IconFolders::for_person(person.dir.clone()).with_pack(pack),
+            icons: IconFolders::for_person(person.dir.clone()),
             draw_budget: DRAW_BUDGET,
             late: &LATE,
             lstat,

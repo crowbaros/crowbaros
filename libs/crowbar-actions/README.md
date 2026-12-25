@@ -2870,10 +2870,10 @@ the Agent asks before resetting or deleting one.
 ### Desktop previews
 
 [LivePreview](src/appearance/trials/live.rs) owns a connected preview
-for a Settings or Theme Studio window. Each edit supersedes any work
+for a Theme Studio window. Each edit supersedes any work
 still pending. A worker checks the picture and sends the resolved
 palette and any new pixels to the launcher. A matching digest lets
-edits reuse the same pixels as a thumbnail arrives. No source path
+edits of the colors reuse the same pixels. No source path
 travels with them. The window can still edit locally when a preview
 ends or the launcher is unavailable. Save and Apply use the ordinary
 checked writers and never commit the overlay.

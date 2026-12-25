@@ -374,11 +374,11 @@ the trial and opens the theme in Theme Studio.
 
 **Live edits.** Theme Studio sends an in-memory
 [edit](../../libs/crowbar-actions/src/appearance/trials/live.rs) on
-the person's existing preview connection: a palette, preferences and
-optional wallpaper pixels, with no path. One worker per editor prepares
+the person's existing preview connection: a palette and optional
+wallpaper pixels, with no path. One worker per editor prepares
 the latest request. Replacing an edit interrupts a pending transfer. The
 same connected editor can reuse its last wallpaper by revision. The
-launcher, shell and native apps check the base revision. A pinned wallpaper
+launcher checks the base revision before it shows an edit. A pinned wallpaper
 stays in place while a theme is edited. An edit receipt cannot publish a
 revision. The normal Save or Apply action does, under the writer lock.
 Expiry and disconnection leave the editor's unsaved work available.

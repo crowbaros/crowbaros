@@ -2,7 +2,7 @@ use super::icon_cache::{DRAWN, Known, PROBES};
 use super::*;
 use crate::sys;
 use crowbar_actions::apps::{MAX_ICON_SOURCE_EDGE, MAX_SVG_ICON_BYTES};
-use crowbar_theme::icons::PackName;
+use crowbar_theme::icons::{AppIcons, PackName};
 use serde_json::json;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
@@ -256,16 +256,12 @@ fn an_icon_comes_from_the_chosen_pack_and_from_the_app_where_the_pack_lacks_it()
 }
 
 #[test]
-fn icons_on_trial_stand_in_for_the_saved_choice() {
+fn the_saved_icon_pack_is_looked_in_and_its_folders_are_not_watched() {
     let home = Fixture::new();
-    let pack = |name: &str| {
-        home.write(
-            &format!("home/.local/share/icons/{name}/index.theme"),
-            "[Icon Theme]\nName=Pack\nDirectories=apps\n[apps]\nSize=48\nContext=Applications\n",
-        );
-        AppIcons::Pack(PackName::new(name).unwrap())
-    };
-    let (saved, tried) = (pack("saved"), pack("tried"));
+    home.write(
+        "home/.local/share/icons/pack/index.theme",
+        "[Icon Theme]\nName=Pack\nDirectories=apps\n[apps]\nSize=48\nContext=Applications\n",
+    );
     let person = Account {
         name: "alex".into(),
         uid: sys::uid(),
@@ -274,20 +270,11 @@ fn icons_on_trial_stand_in_for_the_saved_choice() {
         shell: "/bin/bash".into(),
     };
     let mut lock = theme_store(&person.dir).lock_appearance().unwrap();
-    lock.save_preferences(|preferences| preferences.icons.apps = saved)
+    lock.save_preferences(|preferences| preferences.icons.apps = AppIcons::Pack(PackName::new("pack").unwrap()))
         .unwrap();
-    for (trial, shown) in [
-        (None, Some("saved")),
-        (Some(tried), Some("tried")),
-        (Some(AppIcons::Own), None),
-    ] {
-        let searched = Places::for_person(&person, trial).icons.searched();
-        let folder = shown.map(|name| home.home().join(format!(".local/share/icons/{name}/apps")));
-        for name in ["saved", "tried"] {
-            let place = home.home().join(format!(".local/share/icons/{name}/apps"));
-            assert_eq!(searched.contains(&place), folder.as_ref() == Some(&place), "{trial:?}");
-        }
-    }
+    let folder = home.home().join(".local/share/icons/pack/apps");
+    assert!(Places::for_person(&person).icons.searched().contains(&folder));
+    assert!(!Places::without_pack(&person).icons.searched().contains(&folder));
 }
 
 #[test]

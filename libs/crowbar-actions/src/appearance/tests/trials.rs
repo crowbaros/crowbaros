@@ -159,30 +159,23 @@ fn a_trial_repairs_unreadable_controls_without_touching_the_theme() {
 fn an_edit_on_trial_can_only_be_seen() {
     let fx = Fixture::new();
     let saved = fx.revision();
-    let edit = |reduced_motion| EditPreview {
+    let edit = || EditPreview {
         base_revision: saved.choice().revision(),
         active: saved.choice().active_without_path(),
-        reduced_motion,
         keep_wallpaper: true,
         wallpaper_bytes: 0,
     };
-    let preferences = ThemeTrial::stage_edit(&fx.paths, edit(Some(false)), None).unwrap();
-    let design = ThemeTrial::stage_edit(&fx.paths, edit(None), None).unwrap();
-    for trial in [&preferences, &design] {
-        assert!(trial.is_edit() && trial.theme().is_none());
-        assert!(trial.applies_to(saved.choice()));
-        let error = trial
-            .apply(&fx.paths, false, || panic!("an edit is never saved"))
-            .unwrap_err();
-        assert_eq!(error.message, "Save the theme before applying it.");
-    }
-    assert!(!preferences.settings().unwrap().reduced_motion);
-    assert_eq!(design.settings(), None);
+    let design = ThemeTrial::stage_edit(&fx.paths, edit(), None).unwrap();
+    assert!(design.is_edit() && design.theme().is_none());
+    assert!(design.applies_to(saved.choice()));
+    let error = design
+        .apply(&fx.paths, false, || panic!("an edit is never saved"))
+        .unwrap_err();
+    assert_eq!(error.message, "Save the theme before applying it.");
     apply(&fx.paths, &motion(false)).unwrap();
-    assert!(!preferences.applies_to(fx.revision().choice()));
     assert!(design.applies_to(fx.revision().choice()));
-    assert!(ThemeTrial::stage_edit(&fx.paths, edit(None), None).is_err());
-    let mut invalid = edit(None);
+    assert!(ThemeTrial::stage_edit(&fx.paths, edit(), None).is_err());
+    let mut invalid = edit();
     invalid.base_revision = 1;
     invalid.wallpaper_bytes = 9;
     assert!(ThemeTrial::stage_edit(&fx.paths, invalid, None).is_err());
