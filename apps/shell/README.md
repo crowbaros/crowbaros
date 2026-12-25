@@ -370,8 +370,8 @@ exercise the choices and verify which prompts reach the harness.
   the last rows offer it: **Install Spotify**, with **Not installed** and what
   the app is below. Typed by its whole name, it comes first unless a word of
   another title starts with what you typed. Typed by a whole word of its name,
-  such as `chrome`, it comes before titles that only have those letters in
-  order.
+  such as `chrome`, it comes after real matches and before titles that only
+  have those letters in order.
   Enter opens the app's page in Software, where you decide. The launcher
   installs nothing itself. Up to three such rows show, from two letters on,
   and only for a match in an app's name or its search words. They stay out of
@@ -407,7 +407,8 @@ exercise the choices and verify which prompts reach the harness.
   Agent** still opens that thread.
 - A new title can reorder results. The highlight follows a matching
   thread, project or project action. If the selected item disappears or
-  an idle thread or project no longer matches, the highlight clears.
+  an idle thread or project no longer matches, the highlight clears and the
+  footer says why.
   Use the arrows to choose another result. Editing the search selects
   the best match again.
 - Use `:` for Settings pages. For example, `:resolution` finds Displays

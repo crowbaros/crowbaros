@@ -3,7 +3,7 @@
 use super::items::{Domain, ItemKind, LauncherItem, Status};
 use crowbar_protocol::launcher::{LauncherUsage, usage_token};
 use icu_normalizer::DecomposingNormalizerBorrowed;
-use std::{collections::HashMap, ops::Range};
+use std::{cmp::Reverse, collections::HashMap, ops::Range};
 
 const EXACT: usize = 700;
 const PREFIX: usize = 600;
@@ -158,6 +158,7 @@ pub(super) fn ranked(items: &[LauncherItem], query: &Query<'_>, usage: &Launcher
             title_ranges(item, &mut spans);
             let thread_order = matches!(item.kind, ItemKind::Thread { .. }).then_some(index);
             matches.push((
+                fit,
                 score,
                 &item.folded,
                 (thread_order, &item.id),
@@ -168,17 +169,15 @@ pub(super) fn ranked(items: &[LauncherItem], query: &Query<'_>, usage: &Launcher
             ));
         }
     }
-    matches.sort_unstable_by_key(|(score, name, tie, _)| (std::cmp::Reverse(*score), *name, *tie));
-    offers.sort_unstable_by_key(|(rank, name, id, _)| (std::cmp::Reverse(*rank), *name, *id));
+    offers.sort_unstable_by_key(|(rank, name, id, _)| (Reverse(*rank), *name, *id));
     offers.truncate(OFFERS);
-    let is_answered = matches.first().is_some_and(|(score, ..)| *score >= ALIAS_PREFIX);
     let gives_way_to = offers.first().map_or(Fit::Weak, |(rank, ..)| rank.0);
+    let is_typed = gives_way_to >= Fit::Part || best < Some(gives_way_to);
+    let real = if is_typed { gives_way_to } else { Fit::Weak };
+    matches.sort_unstable_by_key(|(fit, score, name, tie, _)| (*fit < real, Reverse(*score), *name, *tie));
+    let is_answered = matches.first().is_some_and(|(_, score, ..)| *score >= ALIAS_PREFIX);
     let fallback = ask.filter(|_| !is_answered && gives_way_to == Fit::Weak);
-    let (offers_first, offers_last) = if best < Some(gives_way_to) {
-        (offers, Vec::new())
-    } else {
-        (Vec::new(), offers)
-    };
+    let below = matches.split_off(matches.partition_point(|(fit, ..)| *fit >= real));
     waiting
         .into_iter()
         .chain(active)
@@ -187,9 +186,9 @@ pub(super) fn ranked(items: &[LauncherItem], query: &Query<'_>, usage: &Launcher
             index,
             spans: Vec::new(),
         })
-        .chain(offers_first.into_iter().map(|(_, _, _, hit)| hit))
-        .chain(matches.into_iter().map(|(_, _, _, hit)| hit))
-        .chain(offers_last.into_iter().map(|(_, _, _, hit)| hit))
+        .chain(matches.into_iter().map(|(.., hit)| hit))
+        .chain(offers.into_iter().map(|(.., hit)| hit))
+        .chain(below.into_iter().map(|(.., hit)| hit))
         .collect()
 }
 

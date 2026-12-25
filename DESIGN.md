@@ -267,24 +267,30 @@ or an app where it has none. Two letters of its name or of its search words
 bring it up, never its description. Leave it out of Home. When its name has a
 word that starts with what was typed, **Ask Agent** does not come before it.
 
-Enter opens the app that was typed, so put the offers first when nothing there
-is a better match, by what was typed of a name:
+Enter opens the app that was typed, so move the offers up by what was typed of
+a name:
 
-- its whole name: first, unless a word of another title starts with what was
-  typed. A search word, a part of a word, letters found in order and earlier
-  choices do not count.
-- one or more whole words of it: before titles that only have the letters in
-  order, however close together. A word, a part of a word, a search word and a
-  result chosen lately for the same text stay above it.
-- the start of a word of it: before weak matches alone, such as letters
-  scattered through a long title or a word in a description.
+- its whole name: under the titles with a word that starts with what was typed,
+  and above everything else. A search word, a part of a word, letters found in
+  order and earlier choices do not hold it back.
+- one or more whole words of it: under the titles with a word or a part of a
+  word that matches, a match by a search word and a result chosen lately for the
+  same text. Titles that only have the letters in order come below the offers,
+  however close together the letters are.
+- the start of a word of it: first when there are only weak matches, such as
+  letters scattered through a long title or a word in a description, and
+  otherwise last.
 
-The results may change before a key is pressed. The selection goes with an
-offer that moves. When its app is installed meanwhile, select the app, or
+The results may change while the person looks at them. An offer that comes never
+takes the selection from the row that was there, **Ask Agent** included, whether
+or not a key was pressed. The selection goes with a row that moves once the
+person has moved it, or once it is not on the first row, and always with an
+offer. If such a row is gone, or an offer would take the place of the row that
+was selected, select nothing and say **Results changed**, or what happened where
+that is known. Until then the first row is selected, whichever result it is.
+When the app of the selected offer is installed meanwhile, select the app, or
 nothing and say **App installed** if the person had moved the selection or the
-app is not among the results. An offer that comes never takes the selection
-from the row that was there. If that row is gone, select nothing and say
-**Results changed**.
+app is not among the results.
 
 Use palette swatches for installed themes, a quiet **Theme** label
 and separate **Active** and **Favorite** cues. Enter or Tab on

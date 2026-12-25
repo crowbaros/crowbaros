@@ -159,7 +159,7 @@ fn an_offer_by_name_comes_before_matches_too_weak_to_answer_and_after_any_other(
 
     known.apps.push(app_entry("slackware.desktop", "Slackware News"));
     learn(&model, known, &mut win);
-    assert_eq!(search(&mut win, "slack"), ["Slackware News", long, "Install Slack"]);
+    assert_eq!(search(&mut win, "slack"), ["Slackware News", "Install Slack", long]);
 }
 
 #[gpui::test]
@@ -357,6 +357,90 @@ fn the_start_of_an_apps_name_leaves_the_order_of_what_is_there(cx: &mut TestAppC
     }
 }
 
+#[gpui::test]
+fn a_whole_word_of_an_apps_name_puts_real_matches_then_the_offers_then_scattered_letters(cx: &mut TestAppContext) {
+    use proptest::{collection::vec, prelude::*, test_runner::TestRunner};
+
+    let named = |id: &str, title: &str, words: &str| {
+        let mut app = app_entry(id, title);
+        app.name = title.into();
+        let mut item = LauncherItem::desktop(app);
+        item.aliases = words.into();
+        item
+    };
+    let titles = |items: &[LauncherItem], typed: &str, usage: &LauncherUsage| -> Vec<String> {
+        let hits = ranked(items, &Query::parse(typed), usage, 100);
+        hits.iter().map(|hit| items[hit.index].title.clone()).collect()
+    };
+    let mut items = shipped_items(cx);
+    items.push(named("other.desktop", "Check launcher updates", ""));
+    assert_eq!(
+        titles(&items, "claude", &LauncherUsage::default()),
+        [
+            "Harnesses",
+            "Install Claude Code",
+            "Install Claude Desktop",
+            "Check launcher updates"
+        ]
+    );
+    items.pop();
+
+    let names = shipped_offers().into_iter().map(|offer| offer.title.to_lowercase());
+    let words: Vec<_> = names
+        .flat_map(|name| name.split(' ').map(str::to_owned).collect::<Vec<_>>())
+        .filter(|word| word.chars().count() > 1)
+        .collect();
+    assert!(words.len() > 26);
+    let items = RefCell::new(items);
+    let strategy = (
+        proptest::sample::select(words),
+        vec("[a-z ]{0,3}", 40),
+        vec(0..3usize, 0..4),
+        any::<bool>(),
+    );
+    TestRunner::default()
+        .run(&strategy, |(typed, fillers, real, is_chosen)| {
+            let letters = typed.chars().zip(&fillers);
+            let scattered: String = letters.flat_map(|(c, filler)| filler.chars().chain([c])).collect();
+            prop_assume!(!scattered.contains(&typed));
+            let mut items = items.borrow_mut();
+            let before = items.len();
+            items.push(named("scattered.desktop", &scattered, ""));
+            for (n, kind) in real.iter().enumerate() {
+                let (title, words) = [
+                    (format!("{typed} {n}"), ""),
+                    ("_".to_owned(), typed.as_str()),
+                    (format!("_ x{typed}"), ""),
+                ][*kind]
+                    .clone();
+                items.push(named(&format!("real-{n}.desktop"), &title, words));
+            }
+            let mut usage = LauncherUsage::default();
+            if is_chosen {
+                usage.record("scattered.desktop", Some(&typed), 100).unwrap();
+            }
+            let hits = ranked(&items, &Query::parse(&typed), &usage, 100);
+            let ids: Vec<_> = hits.iter().map(|hit| items[hit.index].id.clone()).collect();
+            items.truncate(before);
+            let is_offer = |id: &String| id.starts_with("crowbaros:offer/");
+            let first = ids.iter().position(is_offer).unwrap();
+            let last = ids.iter().rposition(is_offer).unwrap();
+            let is_whole_name = ids[first] == format!("crowbaros:offer/{typed}");
+            for (n, kind) in real.iter().enumerate() {
+                let at = ids.iter().position(|id| *id == format!("real-{n}.desktop")).unwrap();
+                prop_assert_eq!(at < first, *kind == 0 || !is_whole_name, "{} {:?}", kind, ids);
+            }
+            let at = ids.iter().position(|id| id == "scattered.desktop").unwrap();
+            if is_chosen && !is_whole_name {
+                prop_assert!(at < first, "{:?}", ids);
+            } else {
+                prop_assert!(at > last, "{:?}", ids);
+            }
+            Ok(())
+        })
+        .unwrap();
+}
+
 fn selected(win: &mut VisualTestContext) -> Option<String> {
     win.update(|w, cx| {
         let view = w.root::<Launcher>().unwrap().unwrap().read(cx);
@@ -378,7 +462,7 @@ fn an_offer_that_moves_keeps_the_selection_it_had_before_a_key_was_pressed(cx: &
     assert_eq!(search(&mut win, "slack"), ["Install Slack", "Split lab checks"]);
     known.apps.push(app_entry("slackware.desktop", "Slackware News"));
     learn(&model, known, &mut win);
-    assert_eq!(rows(&mut win).last().unwrap(), "Install Slack");
+    assert_eq!(rows(&mut win)[..2], ["Slackware News", "Install Slack"]);
     assert_eq!(selected(&mut win).unwrap(), "Install Slack");
 }
 
@@ -408,47 +492,133 @@ fn an_offer_that_goes_gives_enter_to_its_own_app_alone(cx: &mut TestAppContext) 
     }
 }
 
-#[gpui::test]
-fn an_offer_that_comes_leaves_enter_to_the_row_that_was_there(cx: &mut TestAppContext) {
-    let (model, _, mut win) = opened(cx);
-    for (typed, there) in [("codex", "Harnesses"), ("spotify", "Ask Agent")] {
-        let mut known = catalog(Vec::new());
-        known.software.offers.push(offer("Codex", "Coding agent", ""));
-        let before = Catalog {
-            software: Software::default(),
-            ..known.clone()
-        };
-        learn(&model, before, &mut win);
-        assert!(search(&mut win, typed)[0].starts_with(there));
-        for _ in 0..2 {
-            learn(&model, known.clone(), &mut win);
-            assert!(rows(&mut win).iter().any(|row| row.starts_with("Install")));
-            let selected = selected(&mut win).unwrap();
-            assert!(selected.starts_with(there), "{typed}: {selected}");
-            known.software.offers[0].line.push('.');
-        }
-        assert!(search(&mut win, typed)[0].starts_with("Install"));
+fn press(win: &mut VisualTestContext, keys: &str) {
+    if !keys.is_empty() {
+        win.simulate_keystrokes(keys);
     }
 }
 
 #[gpui::test]
-fn an_offer_takes_no_enter_from_a_window_that_closed(cx: &mut TestAppContext) {
-    let (model, handle, mut win) = opened(cx);
-    windows::install(&model, &mut win.cx);
-    let mut known = catalog(Vec::new());
-    known.software.offers.push(offer("Work notes", "Notes", ""));
-    learn(&model, known, &mut win);
-    assert_eq!(search(&mut win, "work notes")[0], "Work notes");
-    win.cx
-        .update(|cx| handle_events(&model, vec![Event::Snapshot(Default::default())], cx));
-    win.run_until_parked();
-    assert_eq!(rows(&mut win), ["Install Work notes"]);
-    assert_eq!(selected(&mut win), None);
-    assert!(says(&mut win, "Results changed"));
-    win.simulate_keystrokes("enter");
-    assert!(!handle.read_with(&win, |view, _| view.busy).unwrap());
-    win.simulate_keystrokes("down");
-    assert_eq!(selected(&mut win).unwrap(), "Install Work notes");
+fn an_offer_that_comes_leaves_enter_to_the_row_that_was_there(cx: &mut TestAppContext) {
+    for keys in ["", "down up"] {
+        let (model, _, mut win) = opened(cx);
+        for (typed, there) in [("codex", "Harnesses"), ("spotify", "Ask Agent")] {
+            let mut known = catalog(Vec::new());
+            known.software.offers.push(offer("Codex", "Coding agent", ""));
+            let before = Catalog {
+                software: Software::default(),
+                ..known.clone()
+            };
+            learn(&model, before, &mut win);
+            assert!(search(&mut win, typed)[0].starts_with(there));
+            press(&mut win, keys);
+            for _ in 0..2 {
+                learn(&model, known.clone(), &mut win);
+                assert!(rows(&mut win).iter().any(|row| row.starts_with("Install")));
+                let selected = selected(&mut win).unwrap();
+                assert!(selected.starts_with(there), "{typed} {keys}: {selected}");
+                known.software.offers[0].line.push('.');
+            }
+            assert!(search(&mut win, typed)[0].starts_with("Install"));
+        }
+    }
+}
+
+#[gpui::test]
+fn ask_agent_keeps_a_selection_that_was_moved_to_it_when_an_app_comes(cx: &mut TestAppContext) {
+    for (keys, there) in [("", "Spotify"), ("down up", "Ask Agent")] {
+        let (model, _, mut win) = opened(cx);
+        let mut known = catalog(Vec::new());
+        known.software.offers.clear();
+        learn(&model, known.clone(), &mut win);
+        assert!(asks(&search(&mut win, "spotify")));
+        press(&mut win, keys);
+        known.apps.push(app_entry("spotify.desktop", "Spotify"));
+        learn(&model, known, &mut win);
+        assert_eq!(rows(&mut win).last().unwrap(), "Spotify");
+        assert!(selected(&mut win).unwrap().starts_with(there), "{keys}");
+    }
+}
+
+#[gpui::test]
+fn a_row_an_offer_moved_down_keeps_the_selection_through_later_changes(cx: &mut TestAppContext) {
+    let (first, second) = ("Split lab checks", "Stale lab clocks kept");
+    let there = [app_entry("first.desktop", first), app_entry("second.desktop", second)];
+    let slack = offer("Slack", "Team chat", "");
+    let before = catalog(there.to_vec());
+    let mut offered = before.clone();
+    offered.software.offers.push(slack);
+    let mut above = offered.clone();
+    above.apps.push(app_entry("slackware.desktop", "Slackware News"));
+    let mut neither = before.clone();
+    neither.apps.remove(0);
+    let mut gone = offered.clone();
+    gone.apps.remove(0);
+
+    for (then, all, kept, reason) in [
+        (&before, vec![first, second], Some(first), None),
+        (
+            &above,
+            vec!["Slackware News", "Install Slack", first, second],
+            Some(first),
+            None,
+        ),
+        (&neither, vec![second], None, Some("App removed")),
+        (&gone, vec!["Install Slack", second], None, Some("App removed")),
+    ] {
+        let (model, _, mut win) = opened(cx);
+        learn(&model, before.clone(), &mut win);
+        assert_eq!(search(&mut win, "slack"), [first, second]);
+        learn(&model, offered.clone(), &mut win);
+        assert_eq!(rows(&mut win), ["Install Slack", first, second]);
+        assert_eq!(selected(&mut win).unwrap(), first);
+        learn(&model, then.clone(), &mut win);
+        assert_eq!(rows(&mut win), all);
+        assert_eq!(selected(&mut win).as_deref(), kept, "{all:?}");
+        if let Some(reason) = reason {
+            assert!(says(&mut win, reason), "{all:?}");
+        }
+    }
+}
+
+#[gpui::test]
+fn only_an_untouched_first_row_passes_enter_on_when_its_window_closes_and_never_to_an_offer(cx: &mut TestAppContext) {
+    let there = vec![app_entry("notes.desktop", "Old work notes")];
+    for (keys, apps, comes_later) in [
+        ("", Vec::new(), false),
+        ("down up", Vec::new(), false),
+        ("", there.clone(), true),
+        ("down up", there, false),
+    ] {
+        let (model, handle, mut win) = opened(cx);
+        windows::install(&model, &mut win.cx);
+        let mut known = catalog(apps.clone());
+        if comes_later {
+            learn(&model, known.clone(), &mut win);
+            assert_eq!(search(&mut win, "work notes")[0], "Work notes");
+        }
+        known.software.offers.push(offer("Work notes", "Notes", ""));
+        learn(&model, known, &mut win);
+        if !comes_later {
+            assert_eq!(search(&mut win, "work notes")[0], "Work notes");
+        }
+        press(&mut win, keys);
+        win.cx
+            .update(|cx| handle_events(&model, vec![Event::Snapshot(Default::default())], cx));
+        win.run_until_parked();
+        let left = rows(&mut win);
+        assert_eq!(left.len(), 1 + apps.len(), "{left:?}");
+        if keys.is_empty() && !apps.is_empty() {
+            assert_eq!(selected(&mut win).unwrap(), left[0]);
+            continue;
+        }
+        assert_eq!(selected(&mut win), None, "{keys}: {left:?}");
+        assert!(says(&mut win, "Results changed"), "{keys}: {left:?}");
+        win.simulate_keystrokes("enter");
+        assert!(!handle.read_with(&win, |view, _| view.busy).unwrap());
+        win.simulate_keystrokes("down");
+        assert_eq!(selected(&mut win).unwrap(), left[0]);
+    }
 }
 
 fn opens_software(cx: &mut TestAppContext, link: &str, run: impl FnOnce(&mut VisualTestContext)) {

@@ -483,7 +483,9 @@ impl Launcher {
             _ => (None, self.lost_selection()),
         };
         let offer = current.and_then(LauncherItem::offered).cloned();
-        let follows = self.navigated || self.menu.is_some() || self.busy || missing.is_some();
+        let asked = current.is_some_and(|item| matches!(item.kind, ItemKind::Ask { .. }));
+        let is_moved = self.navigated || self.selected != 0;
+        let follows = is_moved || self.menu.is_some() || self.busy || missing.is_some();
         let selected = match &self.selection_change {
             Some(SelectionChange::Lost { id, .. }) => Some(id.clone()),
             _ => current.map(|item| item.id.clone()),
@@ -495,17 +497,17 @@ impl Launcher {
             }
         }
         self.rank(cx);
-        let slips = !follows && self.selected_item().is_some_and(|item| item.offered().is_some());
-        if slips
-            && offered_ask
+        let follows = follows || self.selected_item().is_some_and(|item| item.offered().is_some());
+        if follows
+            && asked
+            && self.ask_fallback().is_none()
             && let Some(index) = self.items.iter().position(|i| matches!(i.kind, ItemKind::Ask { .. }))
         {
             let spans = Vec::new();
             self.matches.insert(0, Hit { index, spans });
             self.ask_sends = self.ask_fallback() == Some(true);
         }
-        let selected = selected.filter(|_| follows || slips);
-        let missing = missing.or(slips.then_some("Results changed"));
+        let selected = selected.filter(|_| follows);
         let place_of = |is_it: &dyn Fn(&LauncherItem) -> bool| {
             let mut items = self.matches.iter().map(|hit| &self.items[hit.index]);
             items.position(is_it)
@@ -523,7 +525,7 @@ impl Launcher {
         self.ask_sends = sending_was_offered && self.ask_sends && !hide_ask;
         if let Some(index) = new_index {
             self.selected = index.saturating_sub(usize::from(hide_ask));
-        } else if let Some((id, reason)) = selected.zip(missing) {
+        } else if let Some(id) = selected {
             let entry = self.items.iter().position(|item| item.id == id);
             if let Some(index) = entry
                 && let Some(previous) = thread
@@ -532,7 +534,8 @@ impl Launcher {
             {
                 self.follow_thread(index);
             } else {
-                let reason = if entry.is_some() { "No longer matches" } else { reason };
+                let gone = missing.unwrap_or("Results changed");
+                let reason = if entry.is_some() { "No longer matches" } else { gone };
                 self.selection_change = Some(SelectionChange::Lost { id, reason });
             }
         }
