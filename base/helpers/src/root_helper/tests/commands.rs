@@ -354,6 +354,7 @@ case "$*" in
   "-Suy xbps")
     if [ -e not-carried ]; then echo "ERROR: Package 'xbps' not found in repository pool." >&2; exit 2; fi
     if [ -e unwritable ]; then echo "ERROR: xbps-2.0_1: failed to unpack" >&2; exit 1; fi
+    if [ -e no-archive ]; then echo "ERROR: xbps-2.0_1: No such file or directory" >&2; exit 2; fi
     if [ "$(cat xbps)" = 2.0_1 ]; then echo "Package 'xbps' is up to date." >&2; exit 0; fi
     echo 2.0_1 > needs-xbps
     if [ -e held ]; then echo "xbps-2.0_1: on hold"; exit 0; fi
@@ -443,12 +444,17 @@ fn an_update_installs_everything_whether_or_not_xbps_itself_has_an_update() {
 
 #[test]
 fn an_update_stops_with_xbpss_words_when_its_own_update_fails() {
-    let update = StandInUpdate::new("1.0_1", Some("unwritable"));
-    let (code, message) = update.run().0.unwrap_err();
-    assert_eq!(code, RootErrorCode::IoError);
-    assert!(message.ends_with("ERROR: xbps-2.0_1: failed to unpack"), "{message}");
-    assert_eq!(update.read("asked"), "-Suy xbps");
-    assert_eq!(update.installed(), ["1.0_1"; 3]);
+    for (state, said) in [
+        ("unwritable", "ERROR: xbps-2.0_1: failed to unpack"),
+        ("no-archive", "ERROR: xbps-2.0_1: No such file or directory"),
+    ] {
+        let update = StandInUpdate::new("1.0_1", Some(state));
+        let (code, message) = update.run().0.unwrap_err();
+        assert_eq!(code, RootErrorCode::IoError);
+        assert!(message.ends_with(said), "{message}");
+        assert_eq!(update.read("asked"), "-Suy xbps");
+        assert_eq!(update.installed(), ["1.0_1"; 3]);
+    }
 }
 
 #[test]

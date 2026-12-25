@@ -28,7 +28,7 @@ const CORE_PART_CLEAR_DEADLINE: Duration = Duration::from_secs(5);
 /// The `PATH` an explicit root command runs with.
 const ROOT_COMMAND_ENV_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 /// How `xbps-install` exits when no repository it can read has a package it was
-/// given by name.
+/// given by name, or when a repository's archive is missing.
 const XBPS_FOUND_NO_PACKAGE: i32 = 2;
 /// What follows XBPS's own refusal to update anything before a held `xbps`.
 const XBPS_ON_HOLD: &str = "\nXBPS has an update and was on hold when this update was asked for, so nothing was updated. If it still is, release it with `sudo xbps-pkgdb -m unhold xbps`, then update again.";
@@ -363,7 +363,7 @@ fn run_command(
     if xbps_waits_for_its_release(act, detail) {
         message.push_str(XBPS_ON_HOLD);
     }
-    if no_repository_has_xbps(act, args, status) {
+    if no_repository_has_xbps(act, args, status, detail) {
         return Ok(Ok(()));
     }
     if !status.success() {
@@ -376,10 +376,11 @@ fn run_command(
     })
 }
 
-fn no_repository_has_xbps(act: &ResolvedAct, args: &[String], status: ExitStatus) -> bool {
+fn no_repository_has_xbps(act: &ResolvedAct, args: &[String], status: ExitStatus, detail: &str) -> bool {
     matches!(act, ResolvedAct::Software(SoftwareAct::Update { .. }))
         && args.last().is_some_and(|package| package == "xbps")
         && status.code() == Some(XBPS_FOUND_NO_PACKAGE)
+        && detail.contains("not found in repository pool")
 }
 
 fn xbps_waits_for_its_release(act: &ResolvedAct, detail: &str) -> bool {
