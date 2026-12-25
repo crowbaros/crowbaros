@@ -39,6 +39,7 @@ fn listed_icons(heading: &str) -> BTreeSet<String> {
 
 #[test]
 fn every_shipped_app_has_what_the_catalog_shows_of_it() {
+    let mut names_nothing_it_keeps = Vec::new();
     for app in shipped() {
         let entry = &app.found.entry;
         let name = &app.found.name;
@@ -51,10 +52,14 @@ fn every_shipped_app_has_what_the_catalog_shows_of_it() {
                 .contains(&entry.app.name.to_lowercase()),
             "{name}'s `description` repeats its name"
         );
-        if let Some(removal) = &entry.download().remove {
-            assert_eq!(removal.keeps.is_empty(), removal.holds.is_none(), "{name}");
+        let removal = entry.download().remove.as_ref();
+        let keeps = removal.is_some_and(|removal| !removal.keeps.is_empty());
+        assert_eq!(keeps, removal.is_some_and(|removal| removal.holds.is_some()), "{name}");
+        if !keeps {
+            names_nothing_it_keeps.push(name.clone());
         }
     }
+    assert_eq!(names_nothing_it_keeps, ["ghostty"]);
 }
 
 #[test]

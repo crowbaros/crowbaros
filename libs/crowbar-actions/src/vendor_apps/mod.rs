@@ -89,6 +89,8 @@ pub struct VendorAppSummary {
     pub format: Option<String>,
     pub updates_itself: Option<bool>,
     pub needs_root: bool,
+    /// `shipped` or `person`, `missing` for an installed app with no recipe,
+    /// or `refused` for one whose recipe cannot be used.
     pub source: String,
     pub replaces_shipped: bool,
     pub recipe_path: Option<String>,
@@ -125,9 +127,13 @@ pub struct VendorAppDetails {
     pub format: Option<String>,
     pub updates_itself: Option<bool>,
     pub needs_root: bool,
+    /// `shipped` or `person`, `missing` for an installed app with no recipe,
+    /// or `refused` for one whose recipe cannot be used.
     pub source: String,
     pub replaces_shipped: bool,
     pub recipe_path: Option<String>,
+    /// Why the recipe at `recipe_path` cannot be used.
+    pub recipe_error: Option<String>,
     pub toml: Option<String>,
     pub origin: Option<String>,
     /// The ID of its launcher entry, which it has or gets on install.

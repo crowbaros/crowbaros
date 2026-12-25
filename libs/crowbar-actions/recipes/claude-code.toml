@@ -45,6 +45,10 @@ aarch64-musl = "platforms.linux-arm64-musl.checksum"
 run = ["claude", "install", "{version}"]
 creates = [".local/bin/claude", ".local/share/claude", ".local/state/claude", ".cache/claude"]
 
+[remove]
+keeps = [".claude", ".claude.json"]
+holds = "settings, sign-in and past sessions"
+
 # Anthropic signs each manifest with PGP. It is not checked yet.
 [signature]
 pgp = "{version}/manifest.zst.json.sig"

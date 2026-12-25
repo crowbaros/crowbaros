@@ -310,6 +310,40 @@ fn vendor(name: &str, title: &str, installed: bool) -> VendorAppSummary {
     }
 }
 
+fn details() -> VendorAppDetails {
+    VendorAppDetails {
+        name: "draw".into(),
+        title: "Fine Draw".into(),
+        description: "Drawing tool".into(),
+        group: None,
+        maker: None,
+        about: None,
+        notes: vec![],
+        homepage: None,
+        format: Some("Archive".into()),
+        updates_itself: Some(false),
+        needs_root: false,
+        source: "shipped".into(),
+        replaces_shipped: false,
+        recipe_path: None,
+        recipe_error: None,
+        toml: None,
+        origin: Some("https://example.org/download?key=private-origin".into()),
+        entry: None,
+        installed: true,
+        version: Some("1".into()),
+        version_error: None,
+        installed_path: None,
+        links: BTreeMap::new(),
+        creates: vec![],
+        root_packages: vec![],
+        root_install: vec![],
+        root_remove: vec![],
+        keeps: vec![],
+        holds: None,
+    }
+}
+
 #[gpui::test]
 fn a_vendor_warning_with_an_origin_is_neither_a_public_url_nor_an_operation_failure(cx: &mut TestAppContext) {
     let (view, win) = window(cx);
@@ -371,39 +405,14 @@ fn vendor_actions_follow_the_app_and_the_update_decision(cx: &mut TestAppContext
     assert!(filtered.find(Role::Button, "Update Fine Draw").is_none());
     filtered.assert_visible(Role::Button, "Install Sketch It");
     show(&view, win, Page::VendorDetails("draw".into()), |flow| {
-        flow.vendor_details = Some(VendorAppDetails {
-            name: "draw".into(),
-            title: "Fine Draw".into(),
-            description: "Drawing tool".into(),
-            group: None,
-            maker: None,
-            about: None,
-            notes: vec![],
-            homepage: None,
-            format: Some("Archive".into()),
-            updates_itself: Some(false),
-            needs_root: false,
-            source: "shipped".into(),
-            replaces_shipped: false,
-            recipe_path: None,
-            toml: None,
-            origin: Some("https://example.org/download?key=private-origin".into()),
-            entry: None,
-            installed: true,
-            version: Some("1".into()),
-            version_error: None,
-            installed_path: None,
-            links: BTreeMap::new(),
-            creates: vec![],
-            root_packages: vec![],
-            root_install: vec![],
-            root_remove: vec![],
-            keeps: vec![],
-            holds: None,
-        });
+        flow.vendor_details = Some(details());
     });
     let details = assert_window_tree(win);
     details.assert_visible(Role::Heading, "Fine Draw");
+    details.assert_visible(
+        Role::Label,
+        "Recipe draw   ·   Format Archive   ·   Source CrowbarOS recipe",
+    );
     details.assert_visible(Role::Label, "2 available · 1 installed");
     for name in ["Vendor apps", "Reinstall", "Update", "Remove"] {
         details.assert_visible(Role::Button, name);
@@ -458,4 +467,80 @@ fn vendor_actions_follow_the_app_and_the_update_decision(cx: &mut TestAppContext
     let done = assert_window_tree(win);
     done.assert_visible(Role::Heading, "Update vendor apps — output");
     done.assert_visible(Role::Button, "Vendor apps");
+}
+
+#[gpui::test]
+fn an_app_from_another_recipe_never_passes_for_one_that_is_shipped(cx: &mut TestAppContext) {
+    let (view, win) = window(cx);
+    let from = |name: &str, source: &str, installed: bool| VendorAppSummary {
+        source: source.into(),
+        ..vendor(name, "Google Chrome", installed)
+    };
+    show(&view, win, Page::VendorApps, |flow| {
+        flow.vendor_apps = vec![
+            from("google-chrome", "shipped", false),
+            from("fast-web", "person", false),
+            from("google.chrome", "refused", true),
+        ];
+    });
+    for width in [940., 440.] {
+        win.simulate_resize(size(px(width), px(660.)));
+        win.run_until_parked();
+        let tree = assert_window_tree(win);
+        for name in [
+            "Install Google Chrome",
+            "Details for Google Chrome",
+            "Install Google Chrome (fast-web)",
+            "Details for Google Chrome (fast-web)",
+            "Remove Google Chrome (google.chrome)…",
+        ] {
+            assert!(!tree.assert_visible(Role::Button, name).disabled);
+        }
+        for row in [
+            "Google Chrome · Drawing tool · Shipped · Available",
+            "Google Chrome (fast-web) · Drawing tool · Custom · Available",
+            "Google Chrome (google.chrome) · Drawing tool · Recipe refused · Installed 1",
+        ] {
+            tree.assert_visible(Role::Group, row);
+        }
+    }
+    for page in [
+        Page::VendorDetails("fast-web".into()),
+        Page::VendorExecuting(VendorOperation::Install("fast-web".into())),
+    ] {
+        let heading = match &page {
+            Page::VendorDetails(_) => "Google Chrome (fast-web)",
+            _ => "Install Google Chrome (fast-web)",
+        };
+        show(&view, win, page, |_| {});
+        assert_window_tree(win).assert_visible(Role::Heading, heading);
+    }
+}
+
+#[gpui::test]
+fn a_refused_recipe_is_explained_and_leaves_only_removal(cx: &mut TestAppContext) {
+    let (view, win) = window(cx);
+    show(&view, win, Page::VendorDetails("codex".into()), |flow| {
+        flow.vendor_details = Some(VendorAppDetails {
+            name: "codex".into(),
+            title: "Codex".into(),
+            source: "refused".into(),
+            recipe_path: Some("/recipes/codex.toml".into()),
+            recipe_error: Some("the recipe /recipes/codex.toml is refused: unknown variant `tarbal`".into()),
+            format: None,
+            updates_itself: None,
+            ..details()
+        });
+    });
+    let tree = assert_window_tree(win);
+    tree.assert_visible(
+        Role::Alert,
+        "Until its recipe is corrected, this app can only be removed: \
+         the recipe /recipes/codex.toml is refused: unknown variant `tarbal`",
+    );
+    tree.assert_visible(Role::Label, "Recipe codex   ·   Source Recipe refused");
+    tree.assert_visible(Role::Button, "Remove");
+    for name in ["Reinstall", "Update"] {
+        assert!(tree.find(Role::Button, name).is_none());
+    }
 }

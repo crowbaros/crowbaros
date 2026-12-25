@@ -7,8 +7,9 @@
 # `agy`. Google's own installer then runs `agy install`, which only adds
 # ~/.local/bin to PATH in the shell's profiles; Base puts it on PATH
 # already, so this recipe names no install step. `agy` updates itself in
-# place. Its settings and sign-in are its own, under the home, and removing
-# it leaves them.
+# place. Its settings and conversations are in ~/.gemini/antigravity-cli,
+# which removing it leaves. The rest of ~/.gemini is for Google's other
+# tools too. A sign-in is in the keyring, or in that folder without one.
 description = "Google's coding agent for the terminal"
 format = "tarball"
 updates_itself = true
@@ -35,3 +36,7 @@ source = "manifests"
 
 [links]
 agy = "antigravity"
+
+[remove]
+keeps = [".gemini/antigravity-cli"]
+holds = "settings and past conversations"

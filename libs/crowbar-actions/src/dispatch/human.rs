@@ -27,7 +27,7 @@ use crate::text::printable;
 use crate::theme::ValidationReport;
 use crate::vendor_apps::{
     VendorAppCheckResult, VendorAppCheckStatus, VendorAppDetails, VendorAppInstallResult, VendorAppList,
-    VendorAppRemoveResult, VendorAppSaveResult, VendorAppUpdateResult, recipe,
+    VendorAppRemoveResult, VendorAppSaveResult, VendorAppUpdateResult, recipe::Entry,
 };
 use crate::windows::placement::{AppRule, Placement, PlacementReport};
 use crate::windows::{
@@ -980,6 +980,9 @@ fn format_vendor_app_show(details: &VendorAppDetails) -> String {
     }
     if let Some(path) = &details.recipe_path {
         lines.push(format!("recipe: {}", printable(path)));
+    }
+    if let Some(error) = &details.recipe_error {
+        lines.push(format!("recipe-error: {}", printable(error)));
     }
     if !details.root_packages.is_empty() {
         lines.push(format!("root-packages: {}", details.root_packages.join(", ")));

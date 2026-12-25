@@ -53,6 +53,14 @@ fn group_or_null_schema() -> Value {
     json!({ "type": ["string", "null"], "enum": names })
 }
 
+fn source_schema() -> Value {
+    json!({
+        "type": "string",
+        "enum": ["shipped", "person", "missing", "refused"],
+        "description": "Whose recipe it is. For an installed app, 'missing' when it has none and 'refused' when its recipe_path cannot be used."
+    })
+}
+
 fn vendor_app_summary_schema() -> Value {
     json!({
         "type": "object",
@@ -65,7 +73,7 @@ fn vendor_app_summary_schema() -> Value {
             "format": { "type": ["string", "null"], "enum": ["tarball", "appimage", "binary", "deb", null] },
             "updates_itself": { "type": ["boolean", "null"] },
             "needs_root": { "type": "boolean" },
-            "source": { "type": "string", "enum": ["shipped", "person", "missing"] },
+            "source": source_schema(),
             "replaces_shipped": { "type": "boolean" },
             "recipe_path": { "type": ["string", "null"] },
             "origin": { "type": ["string", "null"] },
@@ -111,9 +119,10 @@ fn vendor_app_details_schema() -> Value {
             "format": { "type": ["string", "null"], "enum": ["tarball", "appimage", "binary", "deb", null] },
             "updates_itself": { "type": ["boolean", "null"] },
             "needs_root": { "type": "boolean" },
-            "source": { "type": "string", "enum": ["shipped", "person", "missing"] },
+            "source": source_schema(),
             "replaces_shipped": { "type": "boolean" },
             "recipe_path": { "type": ["string", "null"] },
+            "recipe_error": { "type": ["string", "null"], "description": "Why the recipe at recipe_path is refused. Correct that file; do not write a new one over it." },
             "toml": { "type": ["string", "null"] },
             "origin": { "type": ["string", "null"] },
             "entry": { "type": ["string", "null"] },
@@ -144,6 +153,7 @@ fn vendor_app_details_schema() -> Value {
             "source",
             "replaces_shipped",
             "recipe_path",
+            "recipe_error",
             "toml",
             "origin",
             "entry",
@@ -388,7 +398,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
             summary: "Show one vendor app's recipe, version, and root acts.".to_string(),
-            description: "Show full details for one vendor app or recipe by name, including what people are told about it, its recipe TOML, origin, format, installed version, links, install-step paths, any root acts, and what removing it leaves in home (keeps, holds). Useful before installing or when inspecting an existing shipped recipe (such as claude-code or codex) as a template for vendor-apps save. Runs as the person with no root and no ask.".to_string(),
+            description: "Show full details for one vendor app or recipe by name, including what people are told about it, its recipe TOML, origin, format, installed version, links, install-step paths, any root acts, and what its recipe says removing it leaves in home (keeps, holds). Empty keeps means none is recorded, not that nothing stays. Useful before installing or when inspecting an existing shipped recipe (such as claude-code or codex) as a template for vendor-apps save. Runs as the person with no root and no ask.".to_string(),
             mutates: false,
             needs_root: false,
             input_schema: json!({

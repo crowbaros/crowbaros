@@ -343,18 +343,20 @@ fn removing_the_app_takes_the_appimage_its_entry_and_icons_and_keeps_its_data() 
     let person = Person::new();
     person.stand_in.publish(appimage("0.1.13"), None);
     person.ok(&["vendor-apps", "install", "t3-code"]);
-    for data in [".t3/userdata/state.sqlite", ".config/T3 Code/Preferences"] {
+    for data in [".t3/userdata/state.sqlite", ".config/t3code-v2/Preferences"] {
         std::fs::create_dir_all(person.at(data).parent().unwrap()).unwrap();
         std::fs::write(person.at(data), "the person's").unwrap();
     }
     let out = person.ok(&["vendor-apps", "remove", "t3-code"]);
     assert!(out.contains("Removed its launcher entry and icons, 3 files."), "{out}");
-    assert!(
-        out.contains("t3-code's own settings and data in your home are kept."),
-        "{out}"
-    );
+    for kept in [".t3", ".config/t3code-v2"] {
+        assert!(
+            out.contains(&format!("t3-code keeps its own settings and data in ~/{kept}, ")),
+            "{out}"
+        );
+    }
     assert_eq!(person.files_in_local(), Vec::<String>::new());
-    for data in [".t3/userdata/state.sqlite", ".config/T3 Code/Preferences"] {
+    for data in [".t3/userdata/state.sqlite", ".config/t3code-v2/Preferences"] {
         assert_eq!(std::fs::read_to_string(person.at(data)).unwrap(), "the person's");
     }
     assert!(person.ok(&["vendor-apps", "list"]).contains("t3-code  available"));

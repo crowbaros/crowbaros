@@ -194,13 +194,15 @@ conventions:
      - `vendor-apps list` (`mutates: false`, `needs_root: false`) — lists
        every known vendor-app recipe (shipped in `/usr/share/crowbaros/recipes`
        and the person's own in `~/.config/crowbaros/recipes`, plus any
-       installed app whose recipe is missing), with its name for people, group,
+       installed app whose recipe is missing or refused), with its name for people, group,
        maker, launcher entry, installed status and reported version
        (`crowbar vendor-apps list`).
      - `vendor-apps show` (`mutates: false`, `needs_root: false`) — shows one
        vendor app's recipe details, what people are told about it, TOML source,
-       installed version, any `[root]` acts, and what removing it leaves in the
-       home (`crowbar vendor-apps show <name>`).
+       installed version, any `[root]` acts, and what its recipe says removing
+       it leaves in the home (`crowbar vendor-apps show <name>`). An installed
+       app whose recipe is refused is shown from its install record, with
+       `source` `refused` and the reason in `recipe_error`.
      - `vendor-apps save` (`mutates: true`, `needs_root: false`) — validates
        and atomically writes a person's recipe to
        `~/.config/crowbaros/recipes/<name>.toml` from a typed `recipe` object

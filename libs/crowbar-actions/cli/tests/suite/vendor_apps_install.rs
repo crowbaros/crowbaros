@@ -1546,10 +1546,12 @@ fn removing_claude_code_deletes_what_its_step_made_and_keeps_its_settings_and_si
             "{out}"
         );
     }
-    assert!(
-        out.contains("claude-code's own settings and data in your home are kept."),
-        "{out}"
-    );
+    for kept in [".claude", ".claude.json"] {
+        assert!(
+            out.contains(&format!("claude-code keeps its own settings and data in ~/{kept}, ")),
+            "{out}"
+        );
+    }
     assert_eq!(person.files_in_local(), Vec::<String>::new());
     assert!(!person.home().join(".cache/claude").exists());
     assert_eq!(

@@ -72,6 +72,7 @@ fn recipe_details(recipe: &str) -> VendorAppDetails {
         source: "shipped".into(),
         replaces_shipped: false,
         recipe_path: Some(format!("/usr/share/crowbaros/recipes/{recipe}.toml")),
+        recipe_error: None,
         toml: Some(toml),
         origin: Some(shipped.origin_summary()),
         entry: None,
@@ -1262,6 +1263,25 @@ fn an_install_requires_the_recipe_that_supplied_the_download_address() {
     state.apply_install_details(id, Ok(details));
     assert!(state.confirm.is_none());
     assert!(state.refusal_error.as_deref().unwrap().contains("recipe"));
+}
+
+#[test]
+fn a_refused_recipe_stops_the_install_and_says_why() {
+    let (backend, mut state) = missing_antigravity();
+    let id = ANTIGRAVITY_INSTANCE_ID;
+    let recipe = state.request_install(id).unwrap();
+    let mut details = backend.vendor_app(&recipe).unwrap();
+    details.toml = None;
+    details.source = "refused".into();
+    details.recipe_error = Some("the recipe is refused: unknown variant `tarbal`".into());
+    state.apply_install_details(id, Ok(details));
+    assert!(state.confirm.is_none());
+    let said = state.refusal_error.as_deref().unwrap();
+    assert!(
+        said.ends_with(": the recipe is refused: unknown variant `tarbal`"),
+        "{said}"
+    );
+    assert!(!said.contains("missing"), "{said}");
 }
 
 #[test]

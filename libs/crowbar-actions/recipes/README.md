@@ -88,7 +88,7 @@ crowbar vendor-apps save --json --input -    # validate and write a custom recip
   runs from its own copy of itself in `~/.codex`. A step that fails, or does
   not end within 30 seconds, is said, and the app is removed all the same.
   What the app keeps in the home of its own, such as `~/.codex`, `~/.claude`
-  and `~/.claude.json`, or `~/.t3` and `~/.config/T3 Code`, stays. Then the
+  and `~/.claude.json`, or `~/.t3` and `~/.config/t3code-v2`, stays. Then the
   command names each process still running whose program is in the app's
   folder or in a path `remove.keeps` lists, with `kill` and the process ids
   to stop them, and each of those paths with its size and `rm -r` to delete

@@ -7,7 +7,7 @@ use crate::store::Record;
 use crate::{checksum, journal, origin};
 use crowbar_actions::error::ActionError;
 use crowbar_actions::vendor_apps::catalog::{self, CatalogApp};
-use crowbar_actions::vendor_apps::recipe::{App, Entry, Found, Recipe};
+use crowbar_actions::vendor_apps::recipe::{App, Entry, Found, Recipe, RecipeFile};
 use crowbar_actions::vendor_apps::{
     CheckedRelease, VendorAppDetails, VendorAppList, VendorAppSaveArgs, VendorAppSaveResult, VendorAppSummary,
 };
@@ -50,30 +50,37 @@ pub(crate) fn list_apps(cx: &Context, out: &mut Output<'_>) -> Result<VendorAppL
                     version_error,
                 }
             }
-            (None, Some(rec)) => VendorAppSummary {
-                name: name.clone(),
-                title: App::named_for(&name).name,
-                description: String::new(),
-                group: None,
-                maker: None,
-                format: None,
-                updates_itself: None,
-                needs_root: !rec.root_remove.is_empty(),
-                source: "missing".to_string(),
-                replaces_shipped: false,
-                recipe_path: None,
-                origin: Some(rec.origin.clone()),
-                entry: launcher_entry(&name, None, record),
-                installed: true,
-                version,
-                version_error,
-            },
+            (None, Some(rec)) => {
+                let file = cx.places.file(&name);
+                VendorAppSummary {
+                    name: name.clone(),
+                    title: App::named_for(&name).name,
+                    description: String::new(),
+                    group: None,
+                    maker: None,
+                    format: None,
+                    updates_itself: None,
+                    needs_root: !rec.root_remove.is_empty(),
+                    source: source_with_no_recipe(file.as_ref()),
+                    replaces_shipped: file.as_ref().is_some_and(|f| f.replaces.is_some()),
+                    recipe_path: file.map(|f| f.path.display().to_string()),
+                    origin: Some(rec.origin.clone()),
+                    entry: launcher_entry(&name, None, record),
+                    installed: true,
+                    version,
+                    version_error,
+                }
+            }
             (None, None) => continue,
         };
         apps.push(summary);
     }
 
     Ok(VendorAppList { apps, warnings })
+}
+
+fn source_with_no_recipe(file: Option<&RecipeFile>) -> String {
+    if file.is_some() { "refused" } else { "missing" }.to_string()
 }
 
 fn launcher_entry(name: &str, recipe: Option<&Recipe>, record: Option<&Record>) -> Option<String> {
@@ -85,14 +92,16 @@ fn launcher_entry(name: &str, recipe: Option<&Recipe>, record: Option<&Record>) 
 }
 
 /// Shows one vendor app's recipe, installed status, version, and root acts.
+/// An installed app whose recipe is refused is shown from its record, with
+/// the reason, so that it can still be removed.
 pub(crate) fn show_app(cx: &Context, name: &str, out: &mut Output<'_>) -> Result<VendorAppDetails, ActionError> {
     refuse_systems_root()?;
     crowbar_actions::vendor_apps::recipe::check_name(name).map_err(ActionError::invalid_input)?;
     let _lock = journal::lock(&cx.home, out).map_err(ActionError::io)?;
     let record = cx.home.record(name).map_err(ActionError::io)?;
-    let found = match cx.places.find(name) {
-        Err(_) if record.is_some() => None,
-        found => found.map_err(ActionError::invalid_input)?,
+    let (found, recipe_error) = match cx.places.find(name) {
+        Err(why) if record.is_some() => (None, Some(why)),
+        found => (found.map_err(ActionError::invalid_input)?, None),
     };
     if found.is_none() && record.is_none() {
         return Err(missing_recipe_error(cx, name));
@@ -110,12 +119,9 @@ pub(crate) fn show_app(cx: &Context, name: &str, out: &mut Output<'_>) -> Result
             };
             let (root_packages, root_install, root_remove) = match &recipe.root {
                 Some(r) => (r.packages.clone(), r.install.clone(), r.remove.clone()),
-                None => (
-                    Vec::new(),
-                    Vec::new(),
-                    record.as_ref().map_or_default(|r| r.root_remove.clone()),
-                ),
+                None => Default::default(),
             };
+            let root_remove = record.as_ref().map_or(root_remove, |r| r.root_remove.clone());
             let links = recipe.links_for(cx.arch);
             let creates = recipe.install.as_ref().map_or_default(|s| s.creates.clone());
             Ok(VendorAppDetails {
@@ -129,10 +135,11 @@ pub(crate) fn show_app(cx: &Context, name: &str, out: &mut Output<'_>) -> Result
                 homepage: app.homepage,
                 format: Some(recipe.format.as_str().to_string()),
                 updates_itself: Some(recipe.updates_itself),
-                needs_root: recipe.needs_root() || !root_remove.is_empty(),
+                needs_root: !(root_packages.is_empty() && root_install.is_empty() && root_remove.is_empty()),
                 source: if f.mine { "person" } else { "shipped" }.to_string(),
                 replaces_shipped: f.replaces.is_some(),
                 recipe_path: Some(f.path.display().to_string()),
+                recipe_error: None,
                 entry: launcher_entry(name, Some(recipe), record.as_ref()),
                 keeps: removal.map_or_default(|r| r.keeps.clone()),
                 holds: removal.and_then(|r| r.holds.clone()),
@@ -149,36 +156,40 @@ pub(crate) fn show_app(cx: &Context, name: &str, out: &mut Output<'_>) -> Result
                 root_remove,
             })
         }
-        (None, Some(rec)) => Ok(VendorAppDetails {
-            name: name.to_string(),
-            title: App::named_for(name).name,
-            description: String::new(),
-            group: None,
-            maker: None,
-            about: None,
-            notes: Vec::new(),
-            homepage: None,
-            format: None,
-            updates_itself: None,
-            needs_root: !rec.root_remove.is_empty(),
-            source: "missing".to_string(),
-            replaces_shipped: false,
-            recipe_path: None,
-            toml: None,
-            origin: Some(rec.origin.clone()),
-            entry: launcher_entry(name, None, Some(&rec)),
-            keeps: rec.removal.as_ref().map_or_default(|r| r.keeps.clone()),
-            holds: rec.removal.as_ref().and_then(|r| r.holds.clone()),
-            installed: true,
-            version,
-            version_error,
-            installed_path,
-            links: rec.links,
-            creates: rec.creates,
-            root_packages: Vec::new(),
-            root_install: Vec::new(),
-            root_remove: rec.root_remove,
-        }),
+        (None, Some(rec)) => {
+            let file = cx.places.file(name);
+            Ok(VendorAppDetails {
+                name: name.to_string(),
+                title: App::named_for(name).name,
+                description: String::new(),
+                group: None,
+                maker: None,
+                about: None,
+                notes: Vec::new(),
+                homepage: None,
+                format: None,
+                updates_itself: None,
+                needs_root: !rec.root_remove.is_empty(),
+                source: source_with_no_recipe(file.as_ref()),
+                replaces_shipped: file.as_ref().is_some_and(|f| f.replaces.is_some()),
+                recipe_path: file.map(|f| f.path.display().to_string()),
+                recipe_error,
+                toml: None,
+                origin: Some(rec.origin.clone()),
+                entry: launcher_entry(name, None, Some(&rec)),
+                keeps: rec.removal.as_ref().map_or_default(|r| r.keeps.clone()),
+                holds: rec.removal.as_ref().and_then(|r| r.holds.clone()),
+                installed: true,
+                version,
+                version_error,
+                installed_path,
+                links: rec.links,
+                creates: rec.creates,
+                root_packages: Vec::new(),
+                root_install: Vec::new(),
+                root_remove: rec.root_remove,
+            })
+        }
         (None, None) => Err(missing_recipe_error(cx, name)),
     }
 }

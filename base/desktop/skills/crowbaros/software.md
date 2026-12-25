@@ -12,6 +12,8 @@ Inspect a recipe with `crowbar vendor-apps show <name>` and install with
 `crowbar vendor-apps install <name>`. Personal recipes belong under
 `~/.config/crowbaros/recipes/`. Use `crowbar describe vendor-apps` for
 recipe actions and `crowbar describe vendor-apps save` for every recipe key.
+When `source` is `refused`, the app's recipe file is there and has a fault:
+`recipe_error` from `show` says which. Correct that file at `recipe_path`.
 
 When you write a recipe:
 

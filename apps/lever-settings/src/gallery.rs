@@ -870,6 +870,7 @@ pub(crate) fn sample_vendor_app(recipe: &str) -> VendorAppDetails {
             "{}/{recipe}.toml",
             crowbar_actions::vendor_apps::recipe::SHIPPED_RECIPES_DIR
         )),
+        recipe_error: None,
         toml: Some(include_str!("../../../libs/crowbar-actions/recipes/claude-code.toml").into()),
         origin: Some("https://downloads.claude.ai/claude-code-releases".into()),
         entry: None,

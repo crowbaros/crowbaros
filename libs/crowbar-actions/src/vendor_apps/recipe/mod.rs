@@ -11,7 +11,7 @@ mod tests;
 mod validate;
 
 pub use app::{App, Group};
-pub use discovery::{Found, Places, SHIPPED_RECIPES_DIR};
+pub use discovery::{Found, Places, RecipeFile, SHIPPED_RECIPES_DIR};
 pub use entry::{Entry, EntryInput, Source};
 pub use model::with_version;
 pub use model::{

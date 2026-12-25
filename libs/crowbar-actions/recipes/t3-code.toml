@@ -22,3 +22,7 @@ source = "github-digest"
 
 [desktop]
 entry = "t3code.desktop"
+
+[remove]
+keeps = [".t3", ".config/t3code-v2"]
+holds = "settings, sign-in and threads"

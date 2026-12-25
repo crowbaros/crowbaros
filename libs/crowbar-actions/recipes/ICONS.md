@@ -6,15 +6,16 @@ owners. They are here to identify each app. They do not say that its owner has
 anything to do with CrowbarOS, or approves of it.
 
 An icon goes in only with a row below: where it comes from, at one commit, and
-a licence that lets this repository pass it on. The vendor's own rules on its
-logo count too. An app whose vendor does not allow it has no icon here, and
-says why. Each file is kept byte for byte as its source has it. The licences
+the licence of that source, which lets this repository pass the file on. That
+licence gives no right to the trademark. The table does not say that a vendor's
+own rules on its logo were checked. An app whose vendor is known not to allow
+it has no icon here, and its row says why. Each file is kept byte for byte as its source has it. The licences
 are in [`icons.LICENSE`](icons.LICENSE) and
 [`ghostty.LICENSE`](ghostty.LICENSE).
 
 ## Icons
 
-| Icon | Source | Commit | Licence |
+| Icon | Source | Commit | Source's licence |
 | --- | --- | --- | --- |
 | `antigravity-cli.svg` | [lobehub/lobe-icons](https://github.com/lobehub/lobe-icons), `packages/static-svg/icons/antigravity-color.svg` | `c71762f85b4eb965f369de91a1063cd5cebbd623` | MIT |
 | `claude-code.svg` | [homarr-labs/dashboard-icons](https://github.com/homarr-labs/dashboard-icons), `svg/claude-ai.svg` | `a3b1928ca23eb004d33577c7473474aeb0d58bef` | Apache-2.0 |

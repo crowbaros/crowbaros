@@ -53,6 +53,16 @@ impl Found {
     }
 }
 
+/// The file that gives an app's recipe, read or not.
+pub struct RecipeFile {
+    /// Where it is.
+    pub path: PathBuf,
+    /// Whether it is the person's own, from their folder.
+    pub mine: bool,
+    /// The shipped recipe a person's takes the place of.
+    pub replaces: Option<PathBuf>,
+}
+
 /// Where the command looks for recipes: the person's folder first, then
 /// CrowbarOS's.
 pub struct Places {
@@ -71,21 +81,30 @@ impl Places {
         Places { person, shipped }
     }
 
+    /// The file `find` reads for this name, or None when neither folder has
+    /// one. It says nothing of whether the recipe in it can be used.
+    pub fn file(&self, name: &str) -> Option<RecipeFile> {
+        let file = format!("{name}.toml");
+        let person = self.person.join(&file);
+        let shipped = self.shipped.join(&file);
+        // Use symlink_metadata so a broken user symlink errors instead of falling back to shipped.
+        let mine = std::fs::symlink_metadata(&person).is_ok();
+        let ships = shipped.is_file();
+        let (path, replaces) = match (mine, ships) {
+            (true, ships) => (person, ships.then_some(shipped)),
+            (false, true) => (shipped, None),
+            (false, false) => return None,
+        };
+        Some(RecipeFile { path, mine, replaces })
+    }
+
     /// The recipe of this name, or None when neither folder has one. A
     /// person's recipe that cannot be read, or that asks for more than one
     /// of their own may, is an error, never passed over.
     pub fn find(&self, name: &str) -> Result<Option<Found>, String> {
         check_name(name)?;
-        let file = format!("{name}.toml");
-        let person = self.person.join(&file);
-        let shipped = self.shipped.join(&file);
-        // Use symlink_metadata so a broken user symlink errors instead of falling back to shipped.
-        let theirs = std::fs::symlink_metadata(&person).is_ok();
-        let (path, mine, replaces) = match (theirs, shipped.is_file()) {
-            (true, true) => (person, true, Some(shipped)),
-            (true, false) => (person, true, None),
-            (false, true) => (shipped, false, None),
-            (false, false) => return Ok(None),
+        let Some(RecipeFile { path, mine, replaces }) = self.file(name) else {
+            return Ok(None);
         };
         let toml =
             std::fs::read_to_string(&path).map_err(|e| format!("cannot read the recipe {}: {e}", path.display()))?;

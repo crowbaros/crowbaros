@@ -781,6 +781,16 @@ argv = ["/usr/bin/true"]
         assert_eq!(app["version"], "rooted 1.0.0");
         assert_eq!(app["needs_root"], true);
     }
+
+    let packages = recipe.replace(
+        "[[root.remove]]\nargv = [\"/usr/bin/true\"]",
+        "[root]\npackages = [\"libfoo\"]",
+    );
+    fs::write(own.join("rooted.toml"), packages).unwrap();
+    let shown = ok(&missing_sock, &["vendor-apps", "show", "rooted", "--json"]);
+    assert_eq!(shown["root_packages"], json!(["libfoo"]));
+    assert_eq!(shown["root_remove"], json!([{ "argv": ["/usr/bin/true"], "cwd": "/" }]));
+
     let reply = RootReply::Ok {
         result: json!({ "exit_code": 0 }),
     };
@@ -794,6 +804,109 @@ argv = ["/usr/bin/true"]
     let _ = fs::remove_file(&sock);
     assert_eq!(removed["root_acts_ran"], 1);
     assert!(!home.join(".local/bin/rooted").exists());
+}
+
+#[test]
+fn an_installed_app_whose_recipe_is_refused_says_why_and_one_with_none_says_missing() {
+    let dir = TempDir::new("refused-recipe");
+    let (home, shipped) = (dir.0.join("home"), dir.0.join("shipped"));
+    let sock = dir.0.join("no-root-helper.sock");
+    let own = home.join(".config/crowbaros/recipes");
+    fs::create_dir_all(&own).unwrap();
+    fs::create_dir_all(&shipped).unwrap();
+    let server = StandIn::new();
+    let asset = format!("tool-{ARCH}.tar.gz");
+    server.publish_github(
+        "example/tool",
+        "v1.0.0",
+        &asset,
+        tarball("tool", b"#!/bin/sh\necho 'tool 1.0.0'\n"),
+    );
+    let recipe = format!(
+        r#"description = "A tool"
+format = "tarball"
+updates_itself = false
+version = ["tool", "--version"]
+
+[origin]
+github = "example/tool"
+api = "{}"
+
+[assets]
+{ARCH} = "{asset}"
+
+[checksum]
+source = "github-digest"
+
+[links]
+tool = "bin/tool"
+"#,
+        server.base()
+    );
+    let run = |args: &[&str]| {
+        let out = run_crowbar(&home, &shipped, &sock, None, args, None);
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{args:?}: {said}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let answers = || {
+        let list: Value = serde_json::from_str(&run(&["vendor-apps", "list", "--json"])).unwrap();
+        let show: Value = serde_json::from_str(&run(&["vendor-apps", "show", "tool", "--json"])).unwrap();
+        (list, show)
+    };
+    fs::write(shipped.join("tool.toml"), &recipe).unwrap();
+    run(&["vendor-apps", "install", "tool"]);
+    let (_, show) = answers();
+    assert_eq!(show["source"], "shipped");
+    assert_eq!(show["recipe_error"], Value::Null);
+
+    let path = own.join("tool.toml");
+    let spoil = |from: &str, to: &str| fs::write(&path, recipe.replace(from, to)).unwrap();
+    let long = format!("description = \"{}\"", "a".repeat(81));
+    for (from, to, why) in [
+        ("\"tarball\"", "\"tarbal\"", "unknown variant `tarbal`"),
+        ("description = \"A tool\"", long.as_str(), "`description`"),
+        (
+            "[links]",
+            "[[root.remove]]\nargv = [\"/usr/bin/true\"]\n\n[links]",
+            "runs no other command as root",
+        ),
+        ("", "", "cannot read the recipe"),
+    ] {
+        if from.is_empty() {
+            fs::remove_file(&path).unwrap();
+            std::os::unix::fs::symlink(dir.0.join("gone.toml"), &path).unwrap();
+        } else {
+            spoil(from, to);
+        }
+        let (list, show) = answers();
+        assert!(list["warnings"][0].as_str().unwrap().contains(why), "{list}");
+        for app in [&list["apps"][0], &show] {
+            assert_eq!(app["installed"], true);
+            assert_eq!(app["version"], "tool 1.0.0");
+            assert_eq!(app["source"], "refused");
+            assert_eq!(app["replaces_shipped"], true);
+            assert_eq!(app["recipe_path"], path.display().to_string());
+        }
+        assert!(show["recipe_error"].as_str().unwrap().contains(why), "{show}");
+        assert_eq!(show["toml"], Value::Null);
+        let page = run(&["vendor-apps", "show", "tool"]);
+        assert!(
+            page.lines()
+                .any(|line| line.starts_with("recipe-error: ") && line.contains(why)),
+            "{page}"
+        );
+    }
+
+    fs::remove_file(&path).unwrap();
+    fs::remove_file(shipped.join("tool.toml")).unwrap();
+    let (list, show) = answers();
+    for app in [&list["apps"][0], &show] {
+        assert_eq!(app["source"], "missing");
+        assert_eq!(app["recipe_path"], Value::Null);
+    }
+    assert_eq!(show["recipe_error"], Value::Null);
+    run(&["vendor-apps", "remove", "tool"]);
 }
 
 #[test]
