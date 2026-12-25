@@ -236,6 +236,21 @@ pub(in super::super) struct AssignmentCheck {
     pub(in super::super) targets: Option<(CheckedFolder, BTreeSet<String>)>,
 }
 
+pub(in super::super) struct StartCheck {
+    pub(in super::super) task: String,
+    pub(in super::super) parent: String,
+    pub(in super::super) folders: FolderRules,
+    pub(in super::super) targets: Option<(CheckedFolder, BTreeSet<String>)>,
+}
+
+pub(in super::super) struct RecoveryCheck {
+    pub(in super::super) client: SendClient,
+    pub(in super::super) request: Box<crowbar_protocol::lever::RecoverTasks>,
+    pub(in super::super) parent: Box<crate::store::ThreadMeta>,
+    pub(in super::super) folders: FolderRules,
+    pub(in super::super) models_read: bool,
+}
+
 pub(in super::super) enum ProjectCheck {
     Destination {
         client: SendClient,
@@ -304,12 +319,9 @@ pub(in super::super) enum ProjectCheck {
         request: Box<crowbar_protocol::lever::AskSide>,
         folders: FolderRules,
     },
-    Recover {
-        request: Box<crowbar_protocol::lever::RecoverTasks>,
-        parent: Box<crate::store::ThreadMeta>,
-        folders: FolderRules,
-    },
+    Recover(RecoveryCheck),
     Assign(AssignmentCheck),
+    StartTask(StartCheck),
     Steer {
         client: SendClient,
         turn: u64,
@@ -415,8 +427,9 @@ impl ProjectCheck {
             | Self::Image(check)
             | Self::ImagePrompt { folders: check, .. } => check.thread(),
             Self::Targets { thread, .. } => thread.as_deref(),
-            Self::Recover { request, .. } => Some(&request.thread),
+            Self::Recover(check) => Some(&check.request.thread),
             Self::Assign(check) => Some(&check.request.thread),
+            Self::StartTask(check) => Some(&check.parent),
             Self::Prompt { child, .. } => Some(child),
             Self::Discussion { call, .. } => Some(&call.scope.sender.thread),
             Self::Steer { request, .. } => request.thread.as_deref(),
@@ -441,8 +454,9 @@ impl ProjectCheck {
             Self::Launch { folders, .. }
             | Self::LaunchPrompt { folders, .. }
             | Self::Side { folders, .. }
-            | Self::Recover { folders, .. }
+            | Self::Recover(RecoveryCheck { folders, .. })
             | Self::Assign(AssignmentCheck { folders, .. })
+            | Self::StartTask(StartCheck { folders, .. })
             | Self::Prompt { folders, .. }
             | Self::Discussion { folders, .. }
             | Self::Steer { folders, .. }
@@ -928,6 +942,13 @@ impl Service {
         })
     }
 
+    pub(in super::super) fn checking_task_start(&self, task: &str) -> bool {
+        self.instances
+            .projects
+            .iter()
+            .any(|job| matches!(&job.request, Some((_, ProjectCheck::StartTask(check))) if check.task == task))
+    }
+
     pub(in super::super) fn has_pending_assign(&self, thread: &str, turn: u64, key: &str) -> bool {
         self.instances.projects.iter().any(|job| {
             matches!(
@@ -1118,7 +1139,7 @@ impl Service {
                 pending.request = None;
                 continue;
             }
-            if let Some((Some(peer), ProjectCheck::Recover { request, .. })) = &pending.request
+            if let Some((Some(peer), ProjectCheck::Recover(RecoveryCheck { request, .. }))) = &pending.request
                 && thread.is_none_or(|id| id == request.thread)
                 && group.is_none_or(|id| id == request.group)
             {
@@ -1219,6 +1240,7 @@ impl Service {
     pub(in crate::service) fn expire_pending_project_checks_for_test(&mut self) {
         for job in &mut self.instances.projects {
             job.deadline = Instant::now();
+            job.result = mpsc::channel().1;
         }
     }
 
@@ -1249,8 +1271,9 @@ impl Service {
     ) -> Option<impl FnOnce() -> Vec<CheckedInstance> + Send + 'static> {
         let mut ids = BTreeSet::new();
         match check {
-            ProjectCheck::Assign(assignment) => ids.clone_from(&assignment.targets.as_ref()?.1),
-            ProjectCheck::Recover { request, parent, .. } => {
+            ProjectCheck::Assign(AssignmentCheck { targets, .. })
+            | ProjectCheck::StartTask(StartCheck { targets, .. }) => ids.clone_from(&targets.as_ref()?.1),
+            ProjectCheck::Recover(RecoveryCheck { request, parent, .. }) => {
                 ids.insert(parent.session_instance.clone()?);
                 ids.extend(self.recorded().recovery_instances(request).ok()?);
             }
@@ -1453,11 +1476,15 @@ impl Service {
                 folders: FolderRules { cwd, .. },
                 ..
             }
-            | ProjectCheck::Recover {
+            | ProjectCheck::Recover(RecoveryCheck {
                 folders: FolderRules { cwd, .. },
                 ..
-            }
+            })
             | ProjectCheck::Assign(AssignmentCheck {
+                folders: FolderRules { cwd, .. },
+                ..
+            })
+            | ProjectCheck::StartTask(StartCheck {
                 folders: FolderRules { cwd, .. },
                 ..
             })
@@ -1561,8 +1588,9 @@ impl Service {
             ProjectCheck::Launch { .. }
                 | ProjectCheck::LaunchPrompt { .. }
                 | ProjectCheck::Side { .. }
-                | ProjectCheck::Recover { .. }
+                | ProjectCheck::Recover(_)
                 | ProjectCheck::Assign(_)
+                | ProjectCheck::StartTask(_)
                 | ProjectCheck::Prompt { .. }
                 | ProjectCheck::Discussion { .. }
                 | ProjectCheck::Steer { .. }

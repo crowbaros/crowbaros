@@ -214,6 +214,7 @@ impl Keyring for LockedKeyring {
 #[derive(Debug, Default)]
 pub struct MemoryKeyring {
     inner: Mutex<MemoryKeyringState>,
+    gate: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -274,6 +275,7 @@ impl MemoryKeyring {
                 fail_next: None,
                 entries: BTreeMap::new(),
             }),
+            gate: Mutex::default(),
         })
     }
 
@@ -283,6 +285,11 @@ impl MemoryKeyring {
 
     pub fn fail_next(&self, err: KeyringError) {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner).fail_next = Some(err);
+    }
+
+    /// Has the next read of a harness's variables wait for `gate`.
+    pub fn delay_next_read(&self, gate: std::sync::mpsc::Receiver<()>) {
+        *self.gate.lock().unwrap_or_else(PoisonError::into_inner) = Some(gate);
     }
 
     /// Pre-populates an entry even while the fake keyring is locked (simulates
@@ -353,6 +360,10 @@ impl Keyring for MemoryKeyring {
     }
 
     fn read_env(&self, instance_id: &str, names: &[String]) -> Result<Vec<(String, SecretValue)>, KeyringError> {
+        let gate = self.gate.lock().unwrap_or_else(PoisonError::into_inner).take();
+        if let Some(gate) = gate {
+            let _ = gate.recv_timeout(std::time::Duration::from_secs(10));
+        }
         let mut state = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(err) = state.fail_next.take() {
             return Err(err);

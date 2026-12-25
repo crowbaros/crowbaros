@@ -515,7 +515,7 @@ pub(super) fn agent_event_of_event(event: WireEvent) -> Option<AgentEvent> {
             turn,
             request: share_request_from_wire(request),
         }),
-        WireEvent::Task { thread, task } => Some(AgentEvent::Task { thread, task }),
+        WireEvent::Task { thread, task } => Some(AgentEvent::Task { thread, task: *task }),
         WireEvent::Subagent { thread, turn, subagent } => Some(AgentEvent::Subagent {
             thread,
             turn,

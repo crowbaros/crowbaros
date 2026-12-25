@@ -179,6 +179,32 @@ wire_word! {
     }
 }
 
+wire_word! {
+    /// What only the person can do to let a task start whose prerequisites
+    /// have succeeded: the `needs` of a task.
+    StartNeed {
+        /// Write to the parent, which confirms its access or lifts a Stop.
+        Message => "message",
+        /// Finish or cancel the parent's move to another harness.
+        Move => "move",
+        /// Unlock the keyring that holds the harness's sign-in.
+        Unlock => "unlock",
+    }
+}
+
+impl StartNeed {
+    /// What to tell the person beside the parent thread. None for a word this
+    /// build does not know.
+    pub fn sentence(&self) -> Option<&'static str> {
+        match self {
+            Self::Message => Some("Write to this thread to go on."),
+            Self::Move => Some("Finish moving this thread to go on."),
+            Self::Unlock => Some("Unlock the keyring to go on."),
+            Self::Other(_) => None,
+        }
+    }
+}
+
 impl TaskReport {
     pub fn is_group(&self) -> bool {
         *self == Self::Group

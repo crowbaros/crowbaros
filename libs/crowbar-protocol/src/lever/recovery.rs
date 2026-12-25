@@ -66,7 +66,9 @@ impl RecoveryAction {
             return None;
         }
         let allowed = match self {
-            Self::ReturnResults {} => tasks.iter().all(|t| t.ended.is_some() && !t.state.is_active()),
+            Self::ReturnResults {} => tasks
+                .iter()
+                .all(|t| t.waits_to_start() || t.ended.is_some() && !t.state.is_active()),
             _ => tasks.iter().any(|t| self.selects(t)),
         };
         allowed.then(|| RecoverTasks {
@@ -182,6 +184,8 @@ mod proofs {
             at: None,
             seq: None,
             overlaps: Vec::new(),
+            after: Vec::new(),
+            needs: None,
         };
         let id = if same { "a" } else { "b" };
         let unsent = eligible && matches!(recovery, Some(RecoveryState::Unsent));

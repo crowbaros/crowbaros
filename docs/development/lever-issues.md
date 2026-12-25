@@ -481,13 +481,19 @@ continue.
 
 [#1063](https://github.com/crowbaros/crowbaros/issues/1063) · **Needs** [C3](lever-plan.md#the-first-council), [L14](#l14-resume-interrupted-assignments-deliberately), [L07](#l07-give-a-read-only-research-task-outside-a-project) · [Q13](lever-plan.md#q7-to-q13-who-can-take-a-task), [Q24](lever-plan.md#q22-to-q29-tasks-groups-and-ownership), [Q25](lever-plan.md#q22-to-q29-tasks-groups-and-ownership), [Q27](lever-plan.md#q22-to-q29-tasks-groups-and-ownership), [Q48](lever-plan.md#q45-to-q52-limits-trust-and-recovery), [Q49](lever-plan.md#q45-to-q52-limits-trust-and-recovery)
 
-Let a parent arrange tasks in sequence alongside independent ones.
-Lever starts eligible work without keeping the parent Model active. Support
-waiting for a chosen set of tasks or continuing as results arrive.
+Let a parent arrange tasks in sequence alongside independent ones, whatever
+their briefs ask for. Lever starts eligible work without keeping the parent
+Model active. Support waiting for a chosen set of tasks or continuing as
+results arrive.
+
+An assignment can [start after others](../../lever/README.md#starting-after-other-tasks)
+of its request and gets their results. A parent waits for a chosen set with one
+report for the group, or with a task that comes after the set.
 
 - Complete two prerequisite tasks in either order and across restart. Show
   partial results and whether the parent is waiting. Start the dependent task
-  once after both succeed. Keep the council’s one ordered report.
+  once after both succeed. A parent that asked for one ordered report still
+  gets one.
 - Reject a cycle before launch. Explain which failed or stopped prerequisite
   holds a task. An unrelated branch must still finish.
 

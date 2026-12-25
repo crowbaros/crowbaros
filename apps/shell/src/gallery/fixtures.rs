@@ -1026,6 +1026,8 @@ pub(super) fn timeline_thread() -> ResumedThread {
             at: None,
             seq: None,
             overlaps: Vec::new(),
+            after: Vec::new(),
+            needs: None,
         },
         TaskSummary {
             access: DelegateAccess::Parent,
@@ -1070,6 +1072,8 @@ pub(super) fn timeline_thread() -> ResumedThread {
             at: None,
             seq: None,
             overlaps: Vec::new(),
+            after: Vec::new(),
+            needs: None,
         },
     ];
 

@@ -105,6 +105,10 @@ pub struct Assignment {
     pub done_when: Option<String>,
     #[serde(default, deserialize_with = "condition", skip_serializing_if = "Option::is_none")]
     pub stop_when: Option<String>,
+    /// Assignments of this request that must succeed first, counted from 1 in
+    /// the order given. Each is listed before this one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub after: Vec<u32>,
 }
 
 /// What became of a [`DelegateRequest`], with one entry for each assignment in
@@ -139,6 +143,16 @@ pub enum DelegateOutcome {
         /// Files this child may share with another thread that works now.
         #[serde(default)]
         overlaps: Vec<super::TaskOverlap>,
+    },
+    /// Starts once the tasks named here have succeeded.
+    Waits {
+        after: Vec<String>,
+        access: DelegateAccess,
+        mode: String,
+        /// Why the delegate gets less access than its parent although nobody
+        /// asked for that.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        why: Option<String>,
     },
     Refused {
         refusal: String,
@@ -1342,7 +1356,7 @@ pub enum Event {
     },
     Task {
         thread: String,
-        task: TaskSummary,
+        task: Box<TaskSummary>,
     },
     Subagent {
         thread: String,

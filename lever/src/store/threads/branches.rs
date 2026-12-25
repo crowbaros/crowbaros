@@ -361,7 +361,7 @@ impl Store {
     pub(super) fn hold_results_for(&self, task: &str) -> Result<Vec<String>, String> {
         self.conn
             .prepare_cached(
-                "UPDATE task_groups SET delivery='held',on_hold=1
+                "UPDATE task_groups SET delivery='held',on_hold=1,needs_decision=1
                  WHERE within_task=?1 AND delivery IN ('collecting','ready','held') RETURNING id",
             )
             .and_then(|mut q| q.query_map([task], |row| row.get(0))?.collect())

@@ -111,9 +111,10 @@ impl Service {
             self.next_discussion_wait(),
             self.next_authorized_prompt(),
             self.next_start_again(),
+            self.next_task_start(),
             self.next_steer_check(),
             self.next_catalog_search(),
-            self.next_copy_models(),
+            self.next_model_reads(),
             self.next_change_wait(),
             self.next_launch_check(),
             self.next_compaction_wait(),
@@ -327,13 +328,10 @@ impl Service {
                     outcome.reply = outcome.reply.map(|reply| reply.for_draft(Some(request.draft_key)));
                     outcome
                 }
-                ProjectCheck::Recover {
-                    request,
-                    parent,
-                    folders,
-                } => {
-                    let mut outcome = self.launch_recovery(&request, &parent, &folders, &result, log);
-                    outcome.reply = outcome.reply.map(|reply| reply.for_request(request.group));
+                ProjectCheck::Recover(check) => {
+                    let group = check.request.group.clone();
+                    let mut outcome = self.launch_recovery(check, &result, log);
+                    outcome.reply = outcome.reply.map(|reply| reply.for_request(group));
                     outcome
                 }
                 ProjectCheck::Assign(check) => {
@@ -349,6 +347,10 @@ impl Service {
                     } else {
                         self.launch_group(peer, check, DelegateRequester::Person, &result, log)
                     }
+                }
+                ProjectCheck::StartTask(check) => {
+                    effects.broadcasts.extend(self.checked_task_start(check, &result, log));
+                    continue;
                 }
                 ProjectCheck::Steer {
                     client,
@@ -460,7 +462,7 @@ impl Service {
             effects.push_outcome(peer_id, outcome);
         }
         self.advance_catalog_searches(log, &mut effects.replies);
-        self.advance_copy_models(log, &mut effects.replies);
+        self.advance_model_reads(log, &mut effects.replies);
         self.advance_launches(log, &mut effects.replies);
         effects.extend(self.advance_steers(std::time::Instant::now(), log));
         effects.broadcasts.extend(self.resume_authorized_prompts(log));
@@ -511,6 +513,10 @@ impl Service {
         effects.broadcasts.extend(self.reap_stale_and_idle_harnesses(log));
         effects.broadcasts.extend(self.keep_sides_within_parents(log));
         effects.broadcasts.extend(self.finish_tasks(log));
+        self.start_background_readers(log);
+        effects
+            .broadcasts
+            .extend(self.advance_waiting_tasks(std::time::Instant::now(), log));
         let had_delegate_drains = !delegate_drains.is_empty();
         for (thread_id, queued_id, person_retry, folders, result) in delegate_drains {
             self.drain_queue(
@@ -533,6 +539,7 @@ impl Service {
         let previous = effects.broadcasts.len();
         let mut changes = self.recorded().recovery_changes(log);
         changes.extend(self.recorded().mode_changes(log));
+        changes.extend(self.recorded().wait_changes(log));
         for change in changes {
             if !effects.broadcasts[..previous]
                 .iter()

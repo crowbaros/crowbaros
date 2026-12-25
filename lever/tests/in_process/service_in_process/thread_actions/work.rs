@@ -10,6 +10,7 @@ mod branches;
 mod groups;
 mod held;
 mod messages;
+mod order;
 mod orders;
 mod overlaps;
 mod starts;

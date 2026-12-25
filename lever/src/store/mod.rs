@@ -16,7 +16,10 @@ mod threads;
 mod turns;
 mod waits;
 
-pub(crate) use threads::{Admission, AssignmentAnswer, BranchLimits, Full, NextStart, NoteFilter, PlacesTaken};
+pub(crate) use threads::{
+    Admission, AssignmentAnswer, BranchLimits, Full, NextStart, NoteFilter, PlacesTaken, PrerequisiteResult,
+    WaitingTask,
+};
 
 #[cfg(test)]
 mod tests;

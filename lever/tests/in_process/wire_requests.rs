@@ -528,6 +528,7 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
                 files: vec!["src/a.rs".into()],
                 done_when: None,
                 stop_when: None,
+                after: Vec::new(),
             }],
         }),
         ClientRequest::DelegateTargets {

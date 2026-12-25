@@ -1,6 +1,7 @@
 use super::super::thread_access::has_full_access;
-use super::Service;
+use super::{Service, evidence_json};
 use crate::handoff::{DelegateGuide, GivesWork};
+use crate::store::{PrerequisiteResult, TaskFiles};
 use crowbar_protocol::lever::{
     AccessMode, DelegateAccess, HarnessKind, Review, TaskSummary, full_mode_name, mode_can_write,
 };
@@ -49,6 +50,21 @@ fn ordinary_access(kind: HarnessKind, mode: &str, parent: Option<&str>) -> Strin
     text
 }
 
+#[derive(serde::Serialize)]
+struct Before {
+    task: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    purpose: Option<String>,
+    instance: String,
+    model: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    answer: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    truncated: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    files: Option<TaskFiles>,
+}
+
 impl Service {
     fn gives_work(&self, child: &str, task: &TaskSummary) -> GivesWork {
         let known = |instance| self.callers_unknown(Some(child), instance).is_none();
@@ -61,6 +77,35 @@ impl Service {
         } else {
             GivesWork::NoCaller
         }
+    }
+
+    fn work_before(&self, task: &str) -> Result<Option<String>, String> {
+        let record = self.recorded();
+        let mut work = Vec::new();
+        for PrerequisiteResult {
+            task,
+            answer,
+            truncated,
+        } in record.prerequisite_results(task)?
+        {
+            let files = match task.child.as_ref().filter(|_| !task.access.limited()) {
+                Some(child) => Some(record.task_files(&child.thread, child.turn)?),
+                None => None,
+            };
+            work.push(Before {
+                task: task.id,
+                purpose: task.purpose,
+                instance: task.instance,
+                model: task.model,
+                answer,
+                truncated,
+                files,
+            });
+        }
+        if work.is_empty() {
+            return Ok(None);
+        }
+        evidence_json(&work).map(Some)
     }
 
     pub(in crate::service) fn delegate_guide(&self, child: &str, turn: u64) -> Result<Option<String>, String> {
@@ -87,6 +132,7 @@ impl Service {
         } else {
             record.task_files(child, turn)?.expected
         };
+        let after = self.work_before(&task.id)?;
         Ok(Some(
             DelegateGuide {
                 parent: &parent,
@@ -96,6 +142,7 @@ impl Service {
                 acts: !limited,
                 messages: record.exchanges_messages(&task.group)?,
                 gives_work: self.gives_work(child, &task),
+                after: after.as_deref(),
             }
             .text(),
         ))

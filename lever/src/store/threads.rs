@@ -6,6 +6,7 @@ mod discussion;
 mod forks;
 mod instructions;
 mod launches;
+mod order;
 mod projects;
 mod recovery;
 mod retries;
@@ -15,6 +16,7 @@ mod sides;
 
 pub(super) use branches::waiting_for_delegates;
 pub(crate) use branches::{Admission, AssignmentAnswer, BranchLimits, Full, PlacesTaken};
+pub(crate) use order::{PrerequisiteResult, WaitingTask};
 pub(crate) use projects::NoteFilter;
 pub(crate) use retries::NextStart;
 
@@ -25,7 +27,7 @@ use crate::settings::OPENCODE_INSTANCE_ID;
 use crate::sys;
 use crowbar_protocol::lever::{
     AccessMode, ActState, DelegateAccess, HarnessKind, NotePlace, SubagentState, TaskChild, TaskHistory, TaskParent,
-    TaskState, TaskSummary, ThreadState, TurnOrigin, TurnState,
+    TaskPrerequisite, TaskState, TaskSummary, ThreadState, TurnOrigin, TurnState,
 };
 use returns::Arrival;
 use rusqlite::{OptionalExtension, params, params_from_iter, types::Value as SqlValue};
@@ -200,7 +202,7 @@ const TASK_COLUMNS: &str = "g.id,g.parent_turn,t.id,t.position,t.state,t.instanc
                          WHERE a.thread_id=t.child_thread AND a.turn_number=t.child_turn
                            AND c.assignment_start IN ('resume','send-again')), t.created_at),
                     t.ended_at,
-                    CASE WHEN t.state='refused' THEN substr(t.error,1,512)
+                    CASE WHEN t.state='refused' OR t.state='failed' AND t.child_thread IS NULL THEN substr(t.error,1,512)
                          WHEN t.state='failed' THEN (SELECT substr(ct.error,1,512) FROM turns ct
                                WHERE ct.thread_id=t.child_thread AND ct.turn_number=t.child_turn AND ct.state='failed')
                     END,g.purpose,t.purpose,t.limited_to,
@@ -230,17 +232,8 @@ const TASK_COLUMNS: &str = "g.id,g.parent_turn,t.id,t.position,t.state,t.instanc
                     END AS progress_turn,
                     (SELECT d.prompt_may_have_been_sent FROM task_dispatch d WHERE d.task=t.id)
                         AS prompt_may_have_been_sent,
-                    t.ended_at IS NULL AND EXISTS (
-                        SELECT 1 FROM turns c WHERE c.assignment_start IN ('resume','send-again')
-                          AND c.thread_id=t.child_thread AND c.turn_number=t.child_turn) AS resumed,
-                    CASE WHEN t.state='interrupted' AND t.stop_scope IS NULL THEN EXISTS (
-                        SELECT 1 FROM turns c JOIN threads h ON h.id=c.thread_id
-                        WHERE c.thread_id=t.child_thread AND c.turn_number=t.child_turn
-                          AND c.state='interrupted' AND c.origin='assignment' AND c.mode=t.access AND t.limited_to<>'parent'
-                          AND NOT h.archived AND NOT h.waits_stopped
-                          AND NOT EXISTS (SELECT 1 FROM turns later WHERE later.thread_id=h.id AND later.turn_number>c.turn_number)
-                          AND NOT EXISTS (SELECT 1 FROM steers s WHERE s.thread_id=h.id AND s.turn_number=c.turn_number))
-                    ELSE 0 END AS eligible_for_recovery,
+                    t.ended_at IS NULL AND t.decided AS resumed,
+                    EXISTS (SELECT 1 FROM resumable_tasks r WHERE r.task=t.id) AS eligible_for_recovery,
                     CASE WHEN t.position=0 THEN (
                         SELECT json_object('revision',d.revision,'limited',json(CASE WHEN d.limited THEN 'true' ELSE 'false' END),
                             'messages',(SELECT json_group_array(json(m.entry) ORDER BY m.number)
@@ -291,7 +284,15 @@ const TASK_COLUMNS: &str = "g.id,g.parent_turn,t.id,t.position,t.state,t.instanc
                     EXISTS (SELECT 1 FROM turns ct WHERE ct.thread_id=t.child_thread AND ct.turn_number=t.child_turn
                         AND ct.error_is_ours) AS error_is_ours,
                     coalesce((SELECT c.mode FROM threads c WHERE c.id=t.child_thread),t.access) AS mode,
-                    t.why";
+                    t.why,
+                    CASE WHEN EXISTS (SELECT 1 FROM waiting_tasks w WHERE w.task=t.id) THEN (
+                        SELECT json_group_array(json_object('task',p.id,'position',p.position,'purpose',p.purpose,
+                            'state',p.state) ORDER BY p.position)
+                        FROM task_prerequisites d JOIN tasks p ON p.id=d.prerequisite WHERE d.task=t.id)
+                    END AS waited_for,
+                    CASE WHEN t.state='starting' THEN
+                        (SELECT n.need FROM start_needs n WHERE n.task=t.id)
+                    END AS needs";
 
 pub(in crate::store::threads) const CHILD_MODE: &str =
     "coalesce((SELECT mode FROM main.threads WHERE id=child_thread),'') AS child_mode";
@@ -362,8 +363,12 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
     let recovery = recovery::summary(r, independent, arrival)?;
     let retry = retries::summary(r, ended.is_none())?;
     let maybe_sent: Option<bool> = r.get("prompt_may_have_been_sent")?;
+    let after: Vec<TaskPrerequisite> = r
+        .get::<_, Option<String>>("waited_for")?
+        .map_or(Ok(Vec::new()), |saved| from_json(r, "waited_for", &saved))?;
     let error = match state {
         TaskState::Refused => r.get(13)?,
+        TaskState::Failed if !after.is_empty() => r.get(13)?,
         TaskState::Failed if child.is_some() => {
             let reason: Option<String> = r.get(13)?;
             let failure = r
@@ -397,15 +402,7 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
         changes: None,
         discussion: r
             .get::<_, Option<String>>("discussion")?
-            .map(|data| {
-                serde_json::from_str(&data).map_err(|error| {
-                    rusqlite::Error::FromSqlConversionFailure(
-                        r.as_ref().column_index("discussion").unwrap_or_default(),
-                        rusqlite::types::Type::Text,
-                        Box::new(error),
-                    )
-                })
-            })
+            .map(|data| from_json(r, "discussion", &data))
             .transpose()?,
         recovery,
         retry,
@@ -439,6 +436,15 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
             let column = r.as_ref().column_index("overlaps").unwrap_or_default();
             rusqlite::Error::FromSqlConversionFailure(column, rusqlite::types::Type::Text, Box::new(error))
         })?,
+        after,
+        needs: r.get::<_, Option<String>>("needs")?.map(Into::into),
+    })
+}
+
+fn from_json<T: serde::de::DeserializeOwned>(row: &rusqlite::Row<'_>, name: &str, text: &str) -> rusqlite::Result<T> {
+    serde_json::from_str(text).map_err(|error| {
+        let column = row.as_ref().column_index(name).unwrap_or_default();
+        rusqlite::Error::FromSqlConversionFailure(column, rusqlite::types::Type::Text, Box::new(error))
     })
 }
 
@@ -668,6 +674,7 @@ impl Store {
             }
             givers.extend(row.get::<_, Option<String>>(3).map_err(failed)?);
         }
+        self.stop_waiting()?;
         self.stop_unanswered(&givers)?;
         Ok(promoted)
     }

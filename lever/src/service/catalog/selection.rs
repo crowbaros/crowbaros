@@ -127,7 +127,7 @@ impl CatalogChoice {
             )));
         }
         if let Some(probe) = &self.waiting {
-            service.start_catalog_harnesses(peer, log);
+            service.start_catalog_harnesses(|reader| reader.lookup() == Some(peer), log);
             if service
                 .catalog
                 .instance(&self.instance)

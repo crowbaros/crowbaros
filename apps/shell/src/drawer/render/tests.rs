@@ -24,6 +24,7 @@ mod generated_image;
 mod live_rows;
 mod nested;
 mod notes;
+mod order;
 mod placement;
 mod secrets;
 mod side;
@@ -4837,6 +4838,18 @@ fn a_task_distinguishes_waiting_work_from_a_refusal_and_a_deleted_child() {
     task.state = TaskState::Stopped;
     task.group_stopped = true;
     assert_eq!(task_status(&task, false, true), "Stopped");
+    task.group_stopped = false;
+    assert_eq!(task_status(&task, false, true), "Child unavailable");
+    task.after = serde_json::from_value(serde_json::json!([{"task":"first","position":0,"state":"failed"}])).unwrap();
+    for (state, online, says) in [
+        (TaskState::Stopped, true, "Stopped"),
+        (TaskState::Failed, true, "Not started"),
+        (TaskState::Starting, true, "Waiting to start"),
+        (TaskState::Starting, false, "Offline"),
+    ] {
+        task.state = state;
+        assert_eq!(task_status(&task, false, online), says);
+    }
 }
 
 #[test]

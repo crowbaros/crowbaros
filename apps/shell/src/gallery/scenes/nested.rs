@@ -95,6 +95,8 @@ impl Given {
             at: None,
             seq: None,
             overlaps: Vec::new(),
+            after: Vec::new(),
+            needs: None,
         }
     }
 }

@@ -1,8 +1,11 @@
+use super::super::SendClient;
+use super::super::catalog::{CatalogChoice, ModelReads};
+use super::super::instances::RecoveryCheck;
 use super::super::thread_access;
 use super::super::turns::{TurnDispatch, WorkingTurn};
 use super::{
-    CheckedFolder, DelegateUse, FolderFingerprint, FolderRules, ProjectCheck, ProjectResult, RequestOutcome, Service,
-    ThreadMeta, factory, refused, storage,
+    CheckedFolder, DelegateUse, FolderFingerprint, ProjectCheck, ProjectResult, RequestOutcome, Service, ThreadMeta,
+    factory, refused, storage,
 };
 use crate::store::{RecoveryPlan, RecoveryTurn};
 use crowbar_protocol::lever::RecoverTasks;
@@ -13,19 +16,37 @@ pub(in crate::service) struct CheckedRecovery {
     pub(in crate::service) catalog: Option<FolderFingerprint>,
 }
 
+pub(in crate::service) enum NoRecovery {
+    Unread(ModelReads),
+    Refused(RequestOutcome),
+}
+
+impl From<RequestOutcome> for NoRecovery {
+    fn from(outcome: RequestOutcome) -> Self {
+        Self::Refused(outcome)
+    }
+}
+
 impl Service {
-    pub(in crate::service) fn handle_recover_tasks(&mut self, peer: u64, request: RecoverTasks) -> RequestOutcome {
+    pub(in crate::service) fn check_recovery(
+        &mut self,
+        client: SendClient,
+        request: RecoverTasks,
+        models_read: bool,
+    ) -> RequestOutcome {
         let parent = match self.recovery_parent(&request.thread) {
             Ok(parent) => parent,
             Err(outcome) => return outcome,
         };
         self.check_project_folders(
-            peer,
-            ProjectCheck::Recover {
+            client.peer_id,
+            ProjectCheck::Recover(RecoveryCheck {
+                client,
                 request: Box::new(request),
                 folders: self.folder_rules(parent.cwd.clone()),
                 parent: Box::new(parent),
-            },
+                models_read,
+            }),
         )
     }
 
@@ -260,31 +281,57 @@ impl Service {
 
     pub(in crate::service) fn plan_recovery(
         &self,
-        request: &RecoverTasks,
-        expected: &ThreadMeta,
-        folders: &FolderRules,
+        check: &RecoveryCheck,
         result: &ProjectResult,
         folder: &CheckedFolder,
-    ) -> Result<CheckedRecovery, RequestOutcome> {
-        let (parent, ready) = self.recovery_parent_status(&request.thread, expected, result)?;
+    ) -> Result<CheckedRecovery, NoRecovery> {
+        let request = check.request.as_ref();
+        let (parent, ready) = self.recovery_parent_status(&request.thread, &check.parent, result)?;
         if !ready {
-            return Err(refused("The parent changed. Check the assignments again."));
+            return Err(refused("The parent changed. Check the assignments again.").into());
         }
         let limits = self.delegate_limits(
             &request.thread,
             &parent,
             &folder.cwd,
             DelegateUse::Assignment,
-            folders,
+            &check.folders,
             result.matches(),
         )?;
         let directory = self.delegate_directory(Some(&request.thread), &parent.cwd, result)?;
         let plan = self.recorded().recovery_plan(request, folder).map_err(storage)?
             .ok_or_else(|| refused("This choice is no longer available. Check the group, its folder and any work that may already have been sent."))?;
         self.require_places(&request.thread, plan.turns.len())?;
-        let mut names = Vec::new();
         for saved in &plan.turns {
             self.check_recovery_child(saved, result)?;
+        }
+        let unread: Vec<_> = plan
+            .turns
+            .iter()
+            .filter(|saved| {
+                !check.models_read
+                    && self.delegate_permission(&saved.instance, Some(&limits)).is_ok()
+                    && self.unread_offer(&saved.instance, directory, &saved.model).is_some()
+            })
+            .map(|saved| {
+                CatalogChoice::new(
+                    &saved.instance,
+                    &parent.cwd,
+                    Some(&saved.model),
+                    Some(&saved.effort),
+                    None,
+                )
+            })
+            .collect();
+        if !unread.is_empty() {
+            return Err(NoRecovery::Unread(ModelReads::new(
+                &parent.cwd,
+                directory.folders,
+                unread,
+            )));
+        }
+        let mut names = Vec::new();
+        for saved in &plan.turns {
             let choice = (saved.instance.as_str(), saved.model.as_str(), saved.effort.as_str());
             names.push(self.limited_choice(choice, Some(saved.access), directory, &limits)?);
         }

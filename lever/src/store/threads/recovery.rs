@@ -243,10 +243,14 @@ impl Store {
             {
                 return Err(changed.into());
             }
+            if plan.turns.is_empty() {
+                self.close_waiting(&request.group, now)?;
+            }
             let updated = self
                 .conn
                 .execute(
-                    "UPDATE task_groups SET on_hold=CASE WHEN ?3=0 THEN 0 ELSE on_hold END,delivery=CASE
+                    "UPDATE task_groups SET on_hold=CASE WHEN ?3=0 THEN 0 ELSE on_hold END,
+                        needs_decision=CASE WHEN ?3=0 THEN 0 ELSE needs_decision END,delivery=CASE
                         WHEN ?3=0 THEN 'ready'
                         WHEN ?3<(SELECT count(*) FROM tasks WHERE group_id=?1 AND state='interrupted') THEN 'held'
                         ELSE 'collecting' END
@@ -274,7 +278,7 @@ impl Store {
                 let updated = self
                     .conn
                     .execute(
-                        "UPDATE tasks SET child_turn=?4,state='working',ended_at=NULL,error=NULL,
+                        "UPDATE tasks SET child_turn=?4,state='working',ended_at=NULL,error=NULL,decided=1,
                         starts=1,start_failure=NULL,last_start_failed=0,
                         return_turn=NULL,read_turn=NULL,notice_turn=NULL,replaced_turn=NULL,
                         progress_turn=CASE WHEN ?5='send-again' THEN (

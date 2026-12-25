@@ -1,0 +1,427 @@
+use super::{
+    CheckedFolder, DelegatePlan, FinishedTask, Store, TASK_COLUMNS, TaskReturn, assignment_prompt, from_json,
+    task_summary,
+};
+use crowbar_protocol::lever::{Assignment, StartNeed, TaskPrerequisite, TaskState, TaskSummary};
+use rusqlite::{OptionalExtension, params};
+use std::borrow::Cow;
+use std::collections::BTreeMap;
+
+const STANDING: &str = "CASE WHEN p.state='done' THEN 'met'
+    WHEN p.state IN ('starting','working') OR p.state='interrupted'
+         AND EXISTS (SELECT 1 FROM resumable_tasks r WHERE r.task=p.id) THEN 'pending'
+    ELSE 'lost' END";
+
+const WAITING: &str = "t.ended_at IS NULL AND t.state='starting' AND t.id IN (SELECT task FROM waiting_tasks)";
+
+const PREREQUISITE_ANSWER_BYTES: usize = 16 * 1024;
+
+pub(crate) struct WaitingTask {
+    pub parent: String,
+    pub task: TaskSummary,
+    pub assignment: Assignment,
+    pub allowed: bool,
+    pub folder: CheckedFolder,
+}
+
+impl WaitingTask {
+    pub(crate) fn prompt(&self) -> Cow<'_, str> {
+        assignment_prompt(&self.assignment, None)
+    }
+}
+
+pub(crate) struct PrerequisiteResult {
+    pub task: TaskSummary,
+    pub answer: Option<String>,
+    pub truncated: bool,
+}
+
+type Ended = Vec<(String, Option<TaskReturn>)>;
+
+struct LostPrerequisite {
+    task: String,
+    prerequisite: TaskPrerequisite,
+    never_started: bool,
+}
+
+impl LostPrerequisite {
+    fn reason(&self) -> String {
+        let outcome = match self.prerequisite.state {
+            TaskState::Stopped => "was stopped",
+            TaskState::Interrupted => "was interrupted and can’t be resumed",
+            TaskState::Refused => "didn’t start",
+            _ if self.never_started => "didn’t start",
+            _ => "failed",
+        };
+        format!("This task waited for {}, which {outcome}.", self.prerequisite.name())
+    }
+}
+
+impl Store {
+    pub(super) fn save_waiting(
+        &self,
+        task: &str,
+        choice: &Assignment,
+        allowed: bool,
+        earlier: &[Option<String>],
+    ) -> Result<(), String> {
+        let failed = |e| format!("could not save what the task waits for: {e}");
+        let assignment = serde_json::to_string(choice).map_err(|e| e.to_string())?;
+        self.conn
+            .execute(
+                "INSERT INTO waiting_tasks (task,assignment,allowed) VALUES (?1,?2,?3)",
+                params![task, assignment, allowed],
+            )
+            .map_err(failed)?;
+        if choice.after.is_empty() {
+            return Err("A task without an order cannot wait.".into());
+        }
+        for position in &choice.after {
+            let prerequisite = (*position as usize)
+                .checked_sub(1)
+                .and_then(|index| earlier.get(index))
+                .and_then(Option::as_ref)
+                .ok_or("A task can only wait for earlier tasks of its group that can start.")?;
+            self.conn
+                .execute(
+                    "INSERT OR IGNORE INTO task_prerequisites (task,prerequisite) VALUES (?1,?2)",
+                    params![task, prerequisite],
+                )
+                .map_err(failed)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn any_waiting(&self) -> Result<bool, String> {
+        self.conn
+            .prepare_cached("SELECT 1 FROM tasks WHERE ended_at IS NULL AND state='starting' LIMIT 1")
+            .and_then(|mut query| query.exists([]))
+            .map_err(|e| format!("could not look for tasks that wait: {e}"))
+    }
+
+    pub(crate) fn due_tasks(&self) -> Result<Vec<WaitingTask>, String> {
+        self.due(None, false)
+    }
+
+    pub(crate) fn tasks_ready_under_a_stop(&self) -> Result<Vec<WaitingTask>, String> {
+        self.due(None, true)
+    }
+
+    pub(crate) fn due_task(&self, task: &str) -> Result<Option<WaitingTask>, String> {
+        self.due(Some(task), false).map(|mut tasks| tasks.pop())
+    }
+
+    fn due(&self, task: Option<&str>, stopped: bool) -> Result<Vec<WaitingTask>, String> {
+        let failed = |e| format!("could not read the tasks that can start: {e}");
+        self.conn
+            .prepare_cached(&format!(
+                "SELECT g.parent_thread,{TASK_COLUMNS},g.folder_id,w.assignment,w.allowed
+                 FROM tasks t JOIN task_groups g ON g.id=t.group_id JOIN waiting_tasks w ON w.task=t.id
+                 JOIN threads parent ON parent.id=g.parent_thread
+                 WHERE {WAITING} AND (?1 IS NULL OR t.id=?1)
+                   AND g.delivery IN ('collecting','held') AND NOT parent.archived AND parent.waits_stopped=?2
+                   AND NOT EXISTS (SELECT 1 FROM task_prerequisites d JOIN tasks p ON p.id=d.prerequisite
+                                   WHERE d.task=t.id AND {STANDING}<>'met')
+                 ORDER BY g.seq,t.position"
+            ))
+            .map_err(failed)?
+            .query_map(params![task, stopped], |row| {
+                Ok(WaitingTask {
+                    parent: row.get(0)?,
+                    task: task_summary(row)?,
+                    assignment: from_json(row, "assignment", &row.get::<_, String>("assignment")?)?,
+                    allowed: row.get("allowed")?,
+                    folder: CheckedFolder {
+                        cwd: row.get("work_folder")?,
+                        identity: row.get("folder_id")?,
+                    },
+                })
+            })
+            .map_err(failed)?
+            .collect::<Result<_, _>>()
+            .map_err(failed)
+    }
+
+    fn lost_prerequisites(&self) -> Result<Vec<LostPrerequisite>, String> {
+        let failed = |e| format!("could not check what the tasks wait for: {e}");
+        let mut lost = self
+            .conn
+            .prepare_cached(&format!(
+                "SELECT t.id,p.id,p.position,p.purpose,p.state,p.id IN (SELECT task FROM waiting_tasks)
+                 FROM tasks t JOIN task_groups g ON g.id=t.group_id
+                 JOIN task_prerequisites d ON d.task=t.id JOIN tasks p ON p.id=d.prerequisite
+                 WHERE {WAITING} AND {STANDING}='lost' ORDER BY g.seq,t.position,p.position"
+            ))
+            .map_err(failed)?
+            .query_map([], |row| {
+                Ok(LostPrerequisite {
+                    task: row.get(0)?,
+                    prerequisite: TaskPrerequisite {
+                        task: row.get(1)?,
+                        position: row.get::<_, i64>(2)? as u64,
+                        purpose: row.get(3)?,
+                        state: TaskState::from(row.get::<_, String>(4)?),
+                    },
+                    never_started: row.get(5)?,
+                })
+            })
+            .map_err(failed)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(failed)?;
+        lost.dedup_by(|next, first| next.task == first.task);
+        Ok(lost)
+    }
+
+    pub(crate) fn end_held_out(&self, now: i64) -> Result<Vec<FinishedTask>, String> {
+        if self.lost_prerequisites()?.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.all_or_none("end the tasks that can no longer start", || {
+            let mut ended = Vec::new();
+            self.end_dependents(&mut ended, now)?;
+            self.ended_tasks(ended)
+        })
+    }
+
+    pub(crate) fn not_started(&self, task: &str, reason: &str, now: i64) -> Result<Vec<FinishedTask>, String> {
+        self.end_unstarted(task, Some(reason), now)
+    }
+
+    pub(crate) fn cancel_waiting(&self, task: &str, now: i64) -> Result<Vec<FinishedTask>, String> {
+        self.end_unstarted(task, None, now)
+    }
+
+    fn end_unstarted(&self, task: &str, reason: Option<&str>, now: i64) -> Result<Vec<FinishedTask>, String> {
+        self.all_or_none("end a task that has not started", || {
+            let mut ended = Vec::new();
+            if self.end_one(task, reason, &mut ended, now)? {
+                self.end_dependents(&mut ended, now)?;
+            }
+            self.ended_tasks(ended)
+        })
+    }
+
+    fn end_dependents(&self, ended: &mut Ended, now: i64) -> Result<(), String> {
+        loop {
+            let lost = self.lost_prerequisites()?;
+            if lost.is_empty() {
+                return Ok(());
+            }
+            for one in lost {
+                if !self.end_one(&one.task, Some(&one.reason()), ended, now)? {
+                    return Err("A waiting task could not be ended.".into());
+                }
+            }
+        }
+    }
+
+    fn end_one(&self, task: &str, reason: Option<&str>, ended: &mut Ended, now: i64) -> Result<bool, String> {
+        let (state, scope) = if reason.is_some() {
+            ("failed", None)
+        } else {
+            ("stopped", Some("task"))
+        };
+        let group: Option<String> = self
+            .conn
+            .query_row(
+                &format!(
+                    "UPDATE tasks AS t SET state=?2,stop_scope=?3,error=?4,ended_at=?5
+                     WHERE t.id=?1 AND {WAITING} RETURNING group_id"
+                ),
+                params![task, state, scope, reason, now],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| format!("could not end the waiting task: {e}"))?;
+        let Some(group) = group else { return Ok(false) };
+        if reason.is_none() {
+            self.stopped_by_parent(&group)?;
+        }
+        let (parent, summary) = self.assigned_task(task)?;
+        ended.push((task.to_owned(), self.finish_group(&parent, &summary)?));
+        Ok(true)
+    }
+
+    fn ended_tasks(&self, ended: Ended) -> Result<Vec<FinishedTask>, String> {
+        ended
+            .into_iter()
+            .map(|(task, ready)| {
+                Ok(FinishedTask {
+                    assignment: self.assigned_task(&task)?,
+                    ready,
+                    held: Vec::new(),
+                })
+            })
+            .collect()
+    }
+
+    fn assigned_task(&self, task: &str) -> Result<(String, TaskSummary), String> {
+        self.conn
+            .query_row(
+                &format!(
+                    "SELECT g.parent_thread,{TASK_COLUMNS} FROM tasks t JOIN task_groups g ON g.id=t.group_id WHERE t.id=?1"
+                ),
+                [task],
+                |row| Ok((row.get(0)?, task_summary(row)?)),
+            )
+            .map_err(|e| format!("could not read the task: {e}"))
+    }
+
+    pub(super) fn stop_waiting(&self) -> Result<(), String> {
+        self.conn
+            .execute(
+                &format!(
+                    "UPDATE tasks AS t SET state='stopped',stop_scope=COALESCE(stop_scope,'thread'),ended_at=unixepoch()
+                     WHERE {WAITING} AND group_id IN (SELECT id FROM task_groups WHERE delivery='suppressed')"
+                ),
+                [],
+            )
+            .map(drop)
+            .map_err(|e| format!("could not stop the waiting tasks: {e}"))
+    }
+
+    pub(super) fn close_waiting(&self, group: &str, now: i64) -> Result<(), String> {
+        self.conn
+            .execute(
+                &format!(
+                    "UPDATE tasks AS t SET state='failed',error='The group was closed before this task started.',ended_at=?2
+                     WHERE {WAITING} AND group_id=?1"
+                ),
+                params![group, now],
+            )
+            .map(drop)
+            .map_err(|e| format!("could not end the group's waiting tasks: {e}"))
+    }
+
+    pub(crate) fn begin_waiting(
+        &self,
+        task: &str,
+        plan: &DelegatePlan,
+        now: i64,
+    ) -> Result<Option<(String, TaskSummary)>, String> {
+        self.all_or_none("start the waiting task", || {
+            let Some(waiting) = self.due_task(task)? else {
+                return Ok(None);
+            };
+            let choice = &waiting.assignment;
+            if plan.access() != waiting.task.access || plan.mode() != waiting.task.mode {
+                return Err("A waiting task starts only with the access it was given.".into());
+            }
+            let (child, turn) = self
+                .begin_child(
+                    &waiting.parent,
+                    &waiting.folder.cwd,
+                    choice,
+                    &waiting.prompt(),
+                    plan,
+                    now,
+                )?
+                .ok_or("A waiting task needs a child to start.")?;
+            let started = self
+                .conn
+                .execute(
+                    &format!(
+                        "UPDATE tasks AS t SET state='working',child_thread=?2,child_turn=?3,created_at=?4
+                         WHERE t.id=?1 AND {WAITING}"
+                    ),
+                    params![task, child, turn, now],
+                )
+                .and_then(|started| {
+                    self.conn.execute("DELETE FROM waiting_tasks WHERE task=?1", [task])?;
+                    Ok(started)
+                })
+                .map_err(|e| format!("could not start the waiting task: {e}"))?;
+            if started != 1 {
+                return Err("The task no longer waits.".into());
+            }
+            self.save_own_mode(&waiting.parent, task, choice, plan)?;
+            self.assigned_task(task).map(Some)
+        })
+    }
+
+    pub(crate) fn prerequisite_results(&self, task: &str) -> Result<Vec<PrerequisiteResult>, String> {
+        let failed = |e| format!("could not read what the task waited for: {e}");
+        self.conn
+            .prepare(&format!(
+                "SELECT g.parent_thread,{TASK_COLUMNS},substr(CAST(c.answer AS BLOB),1,?2) AS answer_start
+                 FROM task_prerequisites d JOIN tasks t ON t.id=d.prerequisite JOIN task_groups g ON g.id=t.group_id
+                 LEFT JOIN turns c ON c.thread_id=t.child_thread AND c.turn_number=t.child_turn
+                 WHERE d.task=?1 ORDER BY t.position"
+            ))
+            .map_err(failed)?
+            .query_map(params![task, PREREQUISITE_ANSWER_BYTES as i64 + 1], |row| {
+                let answer: Option<Vec<u8>> = row.get("answer_start")?;
+                Ok(PrerequisiteResult {
+                    task: task_summary(row)?,
+                    truncated: answer
+                        .as_ref()
+                        .is_some_and(|text| text.len() > PREREQUISITE_ANSWER_BYTES),
+                    answer: answer.map(|mut text| {
+                        text.truncate(PREREQUISITE_ANSWER_BYTES);
+                        text.utf8_chunks().next().map_or("", |chunk| chunk.valid()).to_owned()
+                    }),
+                })
+            })
+            .map_err(failed)?
+            .collect::<Result<_, _>>()
+            .map_err(failed)
+    }
+
+    pub(crate) fn set_start_needs(&self, needs: &BTreeMap<String, StartNeed>) -> Result<(), String> {
+        let failed = |e| format!("could not note what the starts need: {e}");
+        let noted: BTreeMap<String, StartNeed> = self
+            .conn
+            .prepare_cached("SELECT task,need FROM start_needs")
+            .and_then(|mut query| {
+                query
+                    .query_map([], |row| Ok((row.get(0)?, row.get::<_, String>(1)?.into())))?
+                    .collect()
+            })
+            .map_err(failed)?;
+        if noted == *needs {
+            return Ok(());
+        }
+        self.all_or_none("note what the starts need", || {
+            self.conn.execute("DELETE FROM start_needs", []).map_err(failed)?;
+            for (task, need) in needs {
+                self.conn
+                    .execute("INSERT INTO start_needs VALUES (?1,?2)", params![task, need.as_str()])
+                    .map_err(failed)?;
+            }
+            for task in noted.keys().chain(needs.keys()) {
+                if noted.get(task) != needs.get(task) {
+                    self.conn
+                        .execute("INSERT OR IGNORE INTO changed_waits VALUES (?1)", [task])
+                        .map_err(failed)?;
+                }
+            }
+            Ok(())
+        })
+    }
+
+    pub(crate) fn take_changed_waits(&self) -> Result<Vec<(String, TaskSummary)>, String> {
+        let failed = |e| format!("could not read the waiting tasks that changed: {e}");
+        let changed = self
+            .conn
+            .prepare_cached("SELECT 1 FROM changed_waits LIMIT 1")
+            .and_then(|mut query| query.exists([]))
+            .map_err(failed)?;
+        if !changed {
+            return Ok(Vec::new());
+        }
+        let tasks = self
+            .conn
+            .prepare_cached(&format!(
+                "SELECT g.parent_thread,{TASK_COLUMNS} FROM changed_waits c
+                 CROSS JOIN tasks t ON t.id=c.id JOIN task_groups g ON g.id=t.group_id ORDER BY g.seq,t.position"
+            ))
+            .and_then(|mut query| {
+                query
+                    .query_map([], |row| Ok((row.get(0)?, task_summary(row)?)))?
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .map_err(failed)?;
+        self.conn.execute("DELETE FROM changed_waits", []).map_err(failed)?;
+        self.with_changes(tasks)
+    }
+}

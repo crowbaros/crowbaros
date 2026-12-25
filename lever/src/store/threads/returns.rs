@@ -1,4 +1,4 @@
-use super::{NewNotice, NoteRecord, Store, TASK_COLUMNS, TaskReturn, UntoldTask, task_summary};
+use super::{NewNotice, NoteRecord, RunningTasks, Store, TASK_COLUMNS, TaskReturn, UntoldTask, task_summary};
 use crate::sys;
 use crowbar_protocol::lever::NotePlace;
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ValueRef};
@@ -62,16 +62,22 @@ impl Store {
             .map_err(failed)
     }
 
-    pub(crate) fn tasks_still_running(&self, parent: &str, group: Option<&str>) -> Result<usize, String> {
+    pub(crate) fn tasks_still_running(&self, parent: &str, group: Option<&str>) -> Result<RunningTasks, String> {
         self.conn
             .query_row(
-                "SELECT count(*) FROM task_groups g JOIN tasks t ON t.group_id=g.id
+                "SELECT count(*) FILTER (WHERE t.id NOT IN (SELECT task FROM waiting_tasks)),
+                        count(*) FILTER (WHERE t.id IN (SELECT task FROM waiting_tasks))
+                 FROM task_groups g JOIN tasks t ON t.group_id=g.id
                  WHERE g.parent_thread=?1 AND (?2 IS NULL OR g.id=?2) AND t.ended_at IS NULL
                    AND t.id IN (SELECT task FROM task_arrivals WHERE task=t.id AND arrival<>'never')",
                 params![parent, group],
-                |row| row.get::<_, i64>(0),
+                |row| {
+                    Ok(RunningTasks {
+                        working: row.get::<_, i64>(0)? as usize,
+                        waiting: row.get::<_, i64>(1)? as usize,
+                    })
+                },
             )
-            .map(|count| count as usize)
             .map_err(|e| format!("could not count running tasks: {e}"))
     }
 

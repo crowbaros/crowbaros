@@ -720,11 +720,21 @@ class Changes(unittest.TestCase):
             self.assertIn(f"- name: {step}\n        if: startsWith(matrix.suite, '{legs}')\n"
                           "        env:\n          SUITE: ${{ matrix.suite }}\n", job)
         self.assertIn('RUST_TEST_THREADS: "8"', job)
-        cargo = 'cargo() { printf "%s\\n" "$*"; }\n'
+        cargo = """cargo() {
+          if [[ "$1" == metadata ]]; then printf '%s' "$METADATA"; else printf '%s\\n' "$*"; fi
+        }
+        """
+        documented = ['crowbar-agent', 'crowbar-fs', 'crowbar-lever', 'crowbar-lever-ui']
+        packages = [{'name': name, 'targets': [{'name': name, 'kind': ['bin'], 'doctest': False}]}
+                    for name in ['crowbar-launcher', 'crowbar-portal', 'xtask']]
+        packages += [{'name': name, 'targets': [{'name': name, 'kind': ['lib'], 'doctest': True},
+                                                {'name': 'suite', 'kind': ['test'], 'doctest': False}]}
+                     for name in documented]
+        metadata = json.dumps({'packages': packages})
 
         def ran(step, affected):
             result = subprocess.run(['bash', '-eo', 'pipefail', '-c', cargo + step_script(step)], cwd=REPO_ROOT,
-                                    env=dict(os.environ, AFFECTED=affected), check=True, text=True,
+                                    env=dict(os.environ, AFFECTED=affected, METADATA=metadata), check=True, text=True,
                                     capture_output=True)
             return result.stdout.splitlines()
 
@@ -762,12 +772,18 @@ class Changes(unittest.TestCase):
             ('crowbar-agent crowbar-lever', ['crowbar-agent']),
             ('crowbar-lever-ui', ['crowbar-lever-ui']),
             ('crowbar-fs crowbar-lever xtask', ['crowbar-fs']),
+            ('crowbar-launcher', ['crowbar-launcher']),
+            ('crowbar-launcher crowbar-portal xtask', ['crowbar-launcher', 'crowbar-portal']),
+            ('crowbar-agent crowbar-fs crowbar-launcher', ['crowbar-agent', 'crowbar-fs', 'crowbar-launcher']),
         ]:
             with self.subTest(affected=affected):
-                args = ''.join(f' -p {package}' for package in tested)
-                self.assertEqual(ran('Test', affected), [
-                    f'nextest run --profile ci --locked --all-features{args} --test-threads 8',
-                    f'test --locked --all-features{args} --doc'] if tested else [])
+                expected = []
+                if tested:
+                    args = ''.join(f' -p {package}' for package in tested)
+                    expected.append(f'nextest run --profile ci --locked --all-features{args} --test-threads 8')
+                if args := ''.join(f' -p {package}' for package in tested if package in documented):
+                    expected.append(f'test --locked --all-features{args} --doc')
+                self.assertEqual(ran('Test', affected), expected)
 
     def test_the_interface_legs_together_test_every_target_of_what_changed(self):
         job = WORKFLOW.read_text().split('  shell:\n', 1)[1].split('  compositor:\n', 1)[0]
@@ -1714,7 +1730,16 @@ class SuiteTimes(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             summary = Path(tmp) / 'summary'
             env = dict(os.environ, GITHUB_STEP_SUMMARY=str(summary), EVENT='pull_request', AFFECTED='crowbar-fs')
-            script = 'cargo() { [[ $1 == nextest ]] || { cat; return 101; }; }\n' + step_script('Test')
+            env['METADATA'] = json.dumps({'packages': [{'name': 'crowbar-fs', 'targets': [{'doctest': True}]}]})
+            cargo = """cargo() {
+              case $1 in
+                nextest) ;;
+                metadata) printf '%s' "$METADATA" ;;
+                *) cat; return 101 ;;
+              esac
+            }
+            """
+            script = cargo + step_script('Test')
             result = subprocess.run(['bash', '-e', '-c', script], cwd=REPO_ROOT, env=env, input=log,
                                     text=True, capture_output=True)
             self.assertEqual(result.returncode, 101, result.stderr)

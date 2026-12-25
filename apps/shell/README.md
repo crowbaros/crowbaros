@@ -43,7 +43,7 @@ cargo run --release --locked --features gallery -- --drawer-gallery thread \
 
 Its scenes are `thread`, `thread-more`, `generated-image`, `generated-image-missing`, `viewed-image`, `viewed-images`, `viewed-image-removed`, `viewed-image-full`, `viewed-image-side`, `viewed-images-subagent`, `video`, `video-no-still`, `video-long-name`, `video-failed`, `follow-up`, `follow-up-taken`, `follow-up-runs-on`, `follow-up-list`, `quotes-one`, `quotes-mixed`, `quotes-many`, `quotes-all`, `quotes-clear`, `quotes-undo`, `quote-edit`, `quote-edit-words`, `quote-edit-pictures`, `quote-comment`, `quote-structure`, `quotes-sent`, `quotes-sent-details`, `request`, `request-act`, `request-warning`, `request-question`, `request-question-multi`, `request-plan`, `request-thread`, `request-thread-chosen`, `request-thread-read`, `request-note`, `request-note-long`, `share`, `share-menu`, `share-clipboard-menu`, `share-both`, `share-use`, `share-use-menu`, `mark-using`, `list`, `project-list`, `project-activity`, `list-menu`, `list-menu-copy`, `list-rename`, `list-delete`, `list-guidance`, `list-guidance-all`, `list-guidance-off`, `empty`, `first-run`, `first-run-signed-out`, `first-run-no-harness`, `commands`,
 `models`, `picker`, `picker-instances`, `picker-claude`, `picker-move`, `thread-moved`, `thread-instance-off`, `thread-instance-removed`, `thread-no-harness`, `trouble`, `subagents`, `subagents-open`, `subagent-work`, `subagent-work-open`, `subagent-work-folded`, `subagent-prompt`, `subagent-prompt-whole`, `failed`, `failed-ask`, `failed-queued`, `failed-sign-in`, `signed-out`, `offline`, `project`, `project-name`, `project-folder`, `project-clone`, `project-clone-parent`, `notes`, `notes-empty`, `note-changed`, `draft-folder`, `draft-writers`, `draft-unchecked`, `draft-copying`, `draft-copy-failed`, `draft-copy`, `folder-picker`, `folder-picker-plain`, `project-actions`, `action-review`, `action-running`, `action-failed`, `action-notice`, `delete`, `long`,
-`delegates`, `delegates-done`, `delegates-failed`, `delegates-retrying`, `delegates-retry-spent`, the [assignment recovery scenes](#assignment-recovery-scenes),
+`delegates`, `delegates-done`, `delegates-failed`, `delegates-retrying`, `delegates-retry-spent`, `delegates-waiting`, the [assignment recovery scenes](#assignment-recovery-scenes),
 `delegate-child`, `delegate-brief`, `delegate-brief-whole`, `delegate-child-retrying`, `delegate-question`,
 `delegate-finding`, `delegate-stale`, `delegate-proof`, `delegate-recheck`,
 `delegate-unknown`, `delegates-editing`, `delegate-editing`, `delegates-nested`, `delegates-nested-list`, `delegate-waiting`, `delegate-grandchild`, `delegate-ask`, `delegate-ask-group`, `delegate-picker`, `delegate-empty`, `timeline`, `timeline-expanded`, `live-reasoning`, `live-command-tail`, `live-compaction`, `waits`, `waits-list`, `waits-folded`, and `waits-many`.
@@ -141,6 +141,8 @@ that the confirmation wraps without hiding **Cancel**.
 | `delegates-saved` | All answers are saved. Return them to the parent. |
 | `delegates-return-interrupted` | The report has its own parent turn. It cannot be sent twice. |
 | `delegates-stopped` | A saved answer remains available. No continuation or report is offered. |
+| `delegates-waiting-held` | A task waits for an interrupted one. Resume that one, or close the group. The note says that closing it ends the task that waits. |
+| `delegates-waiting-message` | Two results are on hold and the last task is ready. Its row and the note say that writing to the thread releases both. |
 
 Compare the labels with [the terminal](../../lever/README.md#recover-tasks).
 The gallery uses fixed records. The [scripted socket checks](../../lever/tests/suite/codex/groups/recovery.rs)
@@ -1470,6 +1472,12 @@ exercise the choices and verify which prompts reach the harness.
   Lever can’t account for, or one that another thread changed too. The row
   shows two of these lines and says how many more there are. They update after the
   task ends, as Lever learns more.
+  A task that [comes after others](../../lever/README.md#starting-after-other-tasks)
+  shows a clock in place of its time. The line below says what it waits for,
+  such as **Waits for “Check the API”**, or **Ready to start** once they have all succeeded.
+  When only you can let it go on, the line also says how, such as **Write to this thread to go on.**
+  It has no thread to open until it starts. If it can never start, the row says
+  **Not started** and gives the reason.
   When an assignment fails to start before its prompt is sent and
   [Lever starts it again](../../lever/README.md#tasks), its row says
   **Trying again** in muted text. The line below names the next attempt,
@@ -1507,7 +1515,9 @@ exercise the choices and verify which prompts reach the harness.
   its last progress when available. Deleting the child removes its link
   and progress. The warning stays with the outcome. Once the group has no
   active members, **Report and close group** sends the saved answers and
-  partial progress to the parent without repeating work. If the parent
+  partial progress to the parent without repeating work. Tasks that still wait
+  to start don't prevent this. The note beside the button says that closing the
+  group ends them. If the parent
   already claimed the report, open the indicated turn to see how far it got.
 - The child shows the Agent’s brief, the Model, effort, access and
   a separate conversation. The access is the thread’s mode, or a limit such as **Read-only commands**. Type a follow-up or answer a question there.

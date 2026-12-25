@@ -69,6 +69,8 @@ assigned turns, a busy parent that reads nothing, an optional queued correction,
 and repeated Stop and restart. It includes manual records that never
 start a reply. Claiming the reply and saving its turn form one step, as
 in [the SQLite transaction](../../../../src/store/threads/delegates.rs).
+A task that waits to start is one more unfinished member of the group here,
+so the model needs no state for it.
 A restart can occur on either side of it. This model covers automatic
 transitions. The [scripted checks](../../../suite/codex/groups/recovery.rs)
 exercise the person's explicit recovery decisions against Lever itself.
