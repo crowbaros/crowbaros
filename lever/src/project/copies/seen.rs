@@ -1,8 +1,8 @@
 use super::super::entries::{Ignores, changed, vanished};
+use super::rules::{Found, Within, find};
 use super::stage::DIRECTORY;
-use super::{File, Path, PathBuf, Progress, Result, below};
-use rustix::fs::{AtFlags, Dir, FileType, Mode, Stat, openat, statat};
-use rustix::io::Errno;
+use super::{File, Path, PathBuf, Progress, Result};
+use rustix::fs::{AtFlags, Dir, Mode, Stat, openat, statat};
 use std::ffi::OsStr;
 use std::fs::Metadata;
 use std::os::unix::ffi::OsStrExt;
@@ -39,21 +39,27 @@ impl From<&Stat> for Stamp {
 
 pub(super) struct Seen {
     stamp: Stamp,
-    only_tracked: Option<bool>,
+    listed: Option<Listed>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Listed {
+    pub(super) within: Within,
+    pub(super) again: bool,
 }
 
 impl Seen {
     pub(super) fn file(meta: &Metadata) -> Self {
         Self {
             stamp: meta.into(),
-            only_tracked: None,
+            listed: None,
         }
     }
 
-    pub(super) fn folder(meta: &Metadata, only_tracked: bool) -> Self {
+    pub(super) fn folder(meta: &Metadata, listed: Listed) -> Self {
         Self {
             stamp: meta.into(),
-            only_tracked: Some(only_tracked),
+            listed: Some(listed),
         }
     }
 }
@@ -67,11 +73,11 @@ pub(super) fn confirm(root: &File, progress: &Progress<'_>) -> Result<()> {
             path
         };
         let now = Stamp::from(&statat(root, name, AtFlags::SYMLINK_NOFOLLOW).map_err(vanished)?);
-        if now == seen.stamp {
+        if now == seen.stamp && !seen.listed.is_some_and(|listed| listed.again) {
             continue;
         }
-        let same_files = match seen.only_tracked {
-            Some(only_tracked) if now.place == seen.stamp.place => !gained(root, path, only_tracked, progress)?,
+        let same_files = match seen.listed {
+            Some(listed) if now.place == seen.stamp.place => !gained(root, path, listed.within, progress)?,
             _ => false,
         };
         if !same_files {
@@ -81,7 +87,7 @@ pub(super) fn confirm(root: &File, progress: &Progress<'_>) -> Result<()> {
     Ok(())
 }
 
-fn gained(root: &File, folder: &Path, only_tracked: bool, progress: &Progress<'_>) -> Result<bool> {
+fn gained(root: &File, folder: &Path, within: Within, progress: &Progress<'_>) -> Result<bool> {
     let mut ignores = Ignores::default();
     if let Some(rules) = &progress.info_exclude {
         ignores.add(Path::new(""), rules)?;
@@ -96,7 +102,7 @@ fn gained(root: &File, folder: &Path, only_tracked: bool, progress: &Progress<'_
     }
     for _ in 0..LISTINGS {
         let before = Stamp::from(&dir.metadata()?);
-        if gives_more(&dir, folder, &ignores, only_tracked, progress)? {
+        if gives_more(&dir, folder, &ignores, within, progress)? {
             return Ok(true);
         }
         if Stamp::from(&dir.metadata()?) == before {
@@ -106,33 +112,19 @@ fn gained(root: &File, folder: &Path, only_tracked: bool, progress: &Progress<'_
     Ok(true)
 }
 
-fn gives_more(
-    dir: &File,
-    folder: &Path,
-    ignores: &Ignores,
-    only_tracked: bool,
-    progress: &Progress<'_>,
-) -> Result<bool> {
+fn gives_more(dir: &File, folder: &Path, ignores: &Ignores, within: Within, progress: &Progress<'_>) -> Result<bool> {
     for entry in Dir::read_from(dir)? {
         progress.check()?;
         let entry = entry?;
         let name = OsStr::from_bytes(entry.file_name().to_bytes());
         let path = folder.join(name);
-        if name == "."
-            || name == ".."
-            || progress.seen.contains_key(&path)
-            || progress.excluded.values().any(|paths| paths.contains(&path))
-        {
+        if name == "." || name == ".." || progress.seen.contains_key(&path) {
             continue;
         }
-        let kind = match statat(dir, name, AtFlags::SYMLINK_NOFOLLOW) {
-            Ok(stat) => FileType::from_raw_mode(stat.st_mode),
-            Err(Errno::NOENT) => continue,
-            Err(error) => return Err(error.into()),
-        };
-        if below(&progress.tracked, &path, kind)
-            || !only_tracked && progress.reason(&path).is_none() && !ignores.matched(&path, kind == FileType::Directory)
-        {
+        if matches!(
+            find(progress, ignores, dir, &path, within)?,
+            Found::Folder(..) | Found::File(..)
+        ) {
             return Ok(true);
         }
     }

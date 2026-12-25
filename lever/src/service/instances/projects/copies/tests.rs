@@ -84,9 +84,30 @@ impl Desk {
         let source = dir.join("Book");
         fs::create_dir_all(&source).unwrap();
         fs::write(source.join("text"), "original").unwrap();
+        fs::create_dir(dir.join("state")).unwrap();
+        let pid = std::process::id();
+        let mut desk = Self {
+            log: Log::open(dir.join("lever.log")).unwrap(),
+            person: crate::channel::PeerProcess {
+                pid,
+                start_time: crate::sys::start_time(pid),
+            },
+            project: String::new(),
+            service: Self::service(&dir),
+            dir,
+            source,
+        };
+        let opened = desk.ask(&json!({"op":"open-project","path":desk.source}));
+        desk.project = opened["project"].as_str().unwrap().to_owned();
+        desk.sql(&format!(
+            "INSERT INTO threads(id,title,cwd,created_at,updated_at) VALUES ('{PARENT}','Parent','/work/Notes',1,1)"
+        ));
+        desk
+    }
+
+    fn service(dir: &Path) -> Service {
         let state = dir.join("state");
-        fs::create_dir(&state).unwrap();
-        let service = Service::new(
+        Service::new(
             Store::open(&state.join("lever.sqlite"), wire::unix_now()).unwrap(),
             Some(HarnessConfig {
                 id: "fake".into(),
@@ -105,25 +126,19 @@ impl Desk {
             Duration::from_secs(1),
             Duration::from_secs(1),
             Duration::from_secs(1),
-        );
-        let pid = std::process::id();
-        let mut desk = Self {
-            log: Log::open(dir.join("lever.log")).unwrap(),
-            person: crate::channel::PeerProcess {
-                pid,
-                start_time: crate::sys::start_time(pid),
-            },
-            project: String::new(),
-            dir,
-            source,
-            service,
-        };
-        let opened = desk.ask(&json!({"op":"open-project","path":desk.source}));
-        desk.project = opened["project"].as_str().unwrap().to_owned();
-        desk.sql(&format!(
-            "INSERT INTO threads(id,title,cwd,created_at,updated_at) VALUES ('{PARENT}','Parent','/work/Notes',1,1)"
-        ));
-        desk
+        )
+    }
+
+    fn restart(&mut self) {
+        self.service.instances.copies.clear();
+        self.service = Self::service(&self.dir);
+        self.service.clear_unfinished_copies(&mut self.log);
+    }
+
+    fn create(&mut self, key: &str) -> Value {
+        let mut request = serde_json::to_value(self.request(key)).unwrap();
+        request["op"] = json!("create-project-copy");
+        self.ask(&request)
     }
 
     fn ask(&mut self, request: &Value) -> Value {
@@ -333,6 +348,7 @@ fn three_copies_for_one_request_and_one_of_the_persons_are_made_at_once_and_each
                 before: None,
             },
             &pending,
+            true,
         );
         assert!(listed.unwrap().copies.is_empty());
     }
@@ -674,10 +690,7 @@ fn a_restart_removes_unfinished_and_unstarted_copies_and_keeps_every_other_folde
     fs::remove_dir_all(at(&gone)).unwrap();
     let mut own = Vec::new();
     for key in ["own", "own-unpublished"] {
-        let request = serde_json::to_value(desk.request(key)).unwrap();
-        let mut request = request.as_object().unwrap().clone();
-        request.insert("op".into(), "create-project-copy".into());
-        let made = desk.ask(&Value::Object(request));
+        let made = desk.create(key);
         own.push(serde_json::from_value::<ProjectCopy>(made["copy"].clone()).unwrap());
     }
     fs::rename(at(&own[1]), staged(&own[1])).unwrap();
@@ -686,7 +699,7 @@ fn a_restart_removes_unfinished_and_unstarted_copies_and_keeps_every_other_folde
     for folder in [
         outside.clone(),
         copies.join(".copying-c-half/pages"),
-        copies.join(".removing-c-half/pages"),
+        copies.join(".removing-c-gone/pages"),
         copies.join(".preparing-c-unknown"),
         copies.join("c-unknown"),
         copies.join("copying-c-mine"),
@@ -720,4 +733,112 @@ fn a_restart_removes_unfinished_and_unstarted_copies_and_keeps_every_other_folde
     desk.service.clear_unfinished_copies(&mut desk.log);
     std::thread::sleep(Duration::from_millis(20));
     assert_eq!(desk.folders(), kept);
+}
+
+#[test]
+fn a_failed_copy_that_was_recorded_is_never_taken_for_a_whole_one_wherever_lever_stops() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Stop {
+        Recorded,
+        SetAside,
+        Forgotten,
+        HalfRemoved,
+        Never,
+    }
+    for repository in [false, true] {
+        for stop in [
+            Stop::Recorded,
+            Stop::SetAside,
+            Stop::Forgotten,
+            Stop::HalfRemoved,
+            Stop::Never,
+        ] {
+            let mut desk = Desk::new();
+            for n in 0..20 {
+                fs::write(desk.source.join(format!("page-{n}")), "page").unwrap();
+            }
+            if repository {
+                git(&desk.source, &["init", "-q", "-b", "main"]);
+                git(&desk.source, &["add", "."]);
+                git(&desk.source, &["commit", "-q", "-m", "first"]);
+            }
+            let away = desk.dir.join("away");
+            let request = desk.request("work");
+            assert_eq!(desk.order(1, request, false, None), None);
+            until("the copy is complete", || {
+                desk.folders().iter().any(|name| name.starts_with(".preparing-"))
+            });
+            fs::rename(&desk.source, &away).unwrap();
+            let mut ended = Ended::new();
+            until("the copy is recorded", || {
+                desk.advance(&mut ended);
+                !desk.rows().is_empty() || !ended.is_empty()
+            });
+            let saved = desk.job("work").and_then(|job| job.saved.clone());
+            let copy = saved.expect("a copy that is not finished");
+            let worker = desk.service.instances.copies[0].worker.as_ref().unwrap();
+            let failed = worker.steps.recv_timeout(LIMIT);
+            assert!(matches!(failed, Ok(Step::Finished(Err(_)))), "{stop:?}");
+            assert_eq!(desk.folders(), [format!(".preparing-{}", copy.id)].into());
+            if stop == Stop::Never {
+                desk.service.discard_unpublished_copy(&copy, &mut desk.log);
+                until("the folder goes", || desk.folders().is_empty());
+            } else if stop != Stop::Recorded {
+                let folder = copies::set_aside(&copy).unwrap();
+                assert!(folder.is_some());
+                let left = desk.copies().join(format!(".removing-{}", copy.id));
+                assert_eq!(files(&left, false).len(), 21);
+                if stop != Stop::SetAside {
+                    desk.service.record().forget_unpublished_copy(&copy.id).unwrap();
+                }
+                if stop == Stop::HalfRemoved {
+                    for n in 0..10 {
+                        fs::remove_file(left.join(format!("page-{n}"))).unwrap();
+                    }
+                }
+            }
+            desk.restart();
+            fs::rename(&away, &desk.source).unwrap();
+            let again = desk.create("work");
+            assert_eq!(again["reply"], "project-copy", "{stop:?}: {again}");
+            let again: ProjectCopy = serde_json::from_value(again["copy"].clone()).unwrap();
+            assert_eq!(files(at(&again), false), files(&desk.source, false), "{stop:?}");
+            assert_eq!(again.id == copy.id, stop == Stop::Recorded);
+            desk.holds_only(&[&again]);
+        }
+    }
+}
+
+#[test]
+fn listed_projects_show_a_whole_page_of_copies_whatever_delegates_are_given() {
+    let mut desk = Desk::new();
+    let mut own = Vec::new();
+    let mut held = Vec::new();
+    for n in 0..18 {
+        if [2, 3, 18].contains(&n) {
+            held.push(desk.made(&format!("task-{n}")));
+        }
+        let made = desk.create(&format!("own-{n}"));
+        own.push(made["copy"]["id"].clone());
+    }
+    held.push(desk.made("task-last"));
+    own.reverse();
+    let shown = |copies: &Value| -> Vec<Value> {
+        let copies = copies.as_array().unwrap().iter();
+        copies.map(|copy| copy["id"].clone()).collect()
+    };
+    let project = desk.ask(&json!({"op":"list-projects"}))["projects"][0].clone();
+    assert_eq!(shown(&project["copies"]), own[..16]);
+    assert_eq!(project["copies_before"], own[15]);
+    for copy in &held {
+        desk.service.remove_unstarted_copy(copy, &mut desk.log);
+    }
+    let rest = desk.ask(&json!({"op":"project-copies","project":desk.project,"before":project["copies_before"]}));
+    let rest: Vec<_> = rest["copies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["copy"]["id"].clone())
+        .collect();
+    assert_eq!(rest, own[16..]);
 }

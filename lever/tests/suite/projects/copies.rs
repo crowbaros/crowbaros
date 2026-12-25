@@ -153,6 +153,48 @@ fn retrying_a_recorded_copy_publishes_only_its_original_staging_folder() {
 }
 
 #[test]
+fn a_copy_that_was_being_removed_when_lever_was_killed_is_made_anew_or_whole() {
+    const PAGES: usize = 1500;
+    let dir = TempDir::new();
+    let source = dir.0.join("Book");
+    let away = dir.0.join("Away");
+    fs::create_dir(&source).unwrap();
+    for n in 0..PAGES {
+        fs::write(source.join(n.to_string()), "page").unwrap();
+    }
+    let copies = dir.0.join("state/copies");
+    let entries = |path: &Path| fs::read_dir(path).map_or(0, Iterator::count);
+    let staged = |prefix: &str| {
+        let found = fs::read_dir(&copies).ok()?.flatten().map(|entry| entry.path());
+        found
+            .into_iter()
+            .find(|path| path.file_name().unwrap().to_string_lossy().starts_with(prefix))
+    };
+    for round in 0..4 {
+        let mut lever = RunningLever::start(&dir.0, my_uid(), my_uid());
+        assert_eq!(lever.state.join("copies"), copies);
+        let mut peer = handshake(&lever.person);
+        let project = open(&mut peer, &source);
+        let request = json!({"op":"create-project-copy","project":project,"key":round.to_string()});
+        write_frame(&mut peer, &request).unwrap();
+        let end = Instant::now() + Duration::from_secs(20);
+        while staged(".preparing-").is_none() {
+            assert!(Instant::now() < end, "no copy was prepared");
+        }
+        fs::rename(&source, &away).unwrap();
+        let end = Instant::now() + Duration::from_secs(1);
+        while Instant::now() < end && staged(".").is_some_and(|path| entries(&path) >= PAGES) {}
+        lever.kill_and_wait();
+        fs::rename(&away, &source).unwrap();
+        let restarted = RunningLever::start(&dir.0, my_uid(), my_uid());
+        let mut peer = handshake(&restarted.person);
+        let copy = create(&mut peer, &request);
+        assert_eq!(copy["files"], PAGES);
+        assert_eq!(entries(working(&copy)), PAGES);
+    }
+}
+
+#[test]
 fn current_git_work_preserves_the_index_edits_deletions_and_untracked_files() {
     let dir = TempDir::new();
     let source = dir.0.join("Book");
@@ -313,7 +355,15 @@ fn missing_or_replaced_roots_and_working_folders_are_reported_without_recreating
     fs::remove_file(&source).unwrap();
     fs::rename(&away, &source).unwrap();
     fs::rename(path, &away).unwrap();
-    assert_eq!(ask_lever(&mut peer, request.clone())["code"], "project-error");
+    let refused = ask_lever(&mut peer, request.clone());
+    assert_eq!(refused["code"], "project-error");
+    assert_eq!(
+        refused["message"],
+        format!(
+            "The files of this copy are gone. Put them back in {}, or use a new key to make another copy.",
+            path.display()
+        )
+    );
     assert!(!path.exists());
     fs::create_dir(path).unwrap();
     fs::write(path.join("other"), "replacement").unwrap();

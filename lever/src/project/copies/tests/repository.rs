@@ -4,6 +4,7 @@ use proptest::prelude::*;
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
 
 const SETTINGS: &[&str] = &[".claude/settings.json", ".claude/settings.local.json"];
@@ -394,6 +395,21 @@ fn message(result: Result<ProjectCopy>) -> String {
     result.unwrap_err().message().to_owned()
 }
 
+fn allow_running(path: &Path, allowed: bool) {
+    let mode = if allowed { 0o755 } else { 0o644 };
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+}
+
+fn pipe(path: &Path) {
+    rustix::fs::mkfifoat(rustix::fs::CWD, path, rustix::fs::Mode::RUSR).unwrap();
+}
+
+fn becomes_a_file(root: &Path, name: &str) {
+    let outside = root.parent().unwrap();
+    fs::rename(root.join(name), outside.join("before")).unwrap();
+    put(root, name, "now a file");
+}
+
 fn large(root: &Path, name: &str, size: u64) {
     File::create(root.join(name)).unwrap().set_len(size).unwrap();
 }
@@ -576,9 +592,13 @@ fn an_edit_to_a_committed_file_with_a_sensitive_name_stays_out_and_is_named() {
         "secrets/tests.rs",
         "secrets/linked",
         "secrets/shared",
+        "mode.key",
+        "secrets/staged-mode",
+        "secrets/run",
     ] {
         put(source, name, "committed\n");
     }
+    allow_running(&source.join("secrets/run"), true);
     let head = fixture.commit("first");
     put(source, "edited.key", "private");
     put(source, "staged.key", "private");
@@ -590,6 +610,10 @@ fn an_edit_to_a_committed_file_with_a_sensitive_name_stays_out_and_is_named() {
     put(source, "other/secrets/new", "private");
     put(source, "added.key", "private");
     git(source, &["add", "added.key", "other"]);
+    allow_running(&source.join("mode.key"), true);
+    allow_running(&source.join("secrets/staged-mode"), true);
+    git(source, &["add", "secrets/staged-mode"]);
+    allow_running(&source.join("secrets/staged-mode"), false);
     fs::remove_file(source.join("deleted.pem")).unwrap();
     fs::remove_file(source.join("secrets/linked")).unwrap();
     put(&fixture.root, "outside", "private");
@@ -599,8 +623,21 @@ fn an_edit_to_a_committed_file_with_a_sensitive_name_stays_out_and_is_named() {
     assert_eq!(copy.git.as_ref().unwrap().base_revision.as_ref(), Some(&head));
     assert_eq!(
         named(&copy, CopyExclusion::SensitiveEdit),
-        ["edited.key", "secrets/tests.rs", "staged.key"]
+        [
+            "edited.key",
+            "mode.key",
+            "secrets/staged-mode",
+            "secrets/tests.rs",
+            "staged.key"
+        ]
     );
+    let modes = git(
+        at(&copy),
+        &["ls-files", "--stage", "mode.key", "secrets/staged-mode", "secrets/run"],
+    );
+    let modes: Vec<_> = modes.lines().map(|line| &line[..6]).collect();
+    assert_eq!(modes, ["100644", "100755", "100644"]);
+    assert_eq!(git(at(&copy), &["diff", "--name-only", "--diff-filter=MT"]), "");
     assert_eq!(
         named(&copy, CopyExclusion::Sensitive),
         ["added.key", "other/secrets", "secrets/deep"]
@@ -613,8 +650,11 @@ fn an_edit_to_a_committed_file_with_a_sensitive_name_stays_out_and_is_named() {
         [
             ".env",
             "edited.key",
+            "mode.key",
             "page",
             "same.pem",
+            "secrets/run",
+            "secrets/staged-mode",
             "secrets/tests.rs",
             "staged.key"
         ]
@@ -629,8 +669,166 @@ fn an_edit_to_a_committed_file_with_a_sensitive_name_stays_out_and_is_named() {
         .unwrap();
     assert_eq!(
         edits.line(),
-        "3 edits to committed files with sensitive names (edited.key, secrets/tests.rs, staged.key)"
+        "5 edits to committed files with sensitive names (edited.key, mode.key, secrets/staged-mode, secrets/tests.rs, staged.key)"
     );
+}
+
+#[test]
+fn a_committed_file_too_large_for_a_copy_is_named_and_can_be_left_out() {
+    let fixture = Fixture::repository();
+    let source = &fixture.source;
+    for (name, size, shown) in [
+        ("build/film", MAX_BLOB as u64 + 1, "64.1"),
+        ("dist/film", 2 * MAX_BLOB as u64 + 1, "128.1"),
+    ] {
+        fs::create_dir_all(source.join(name).parent().unwrap()).unwrap();
+        large(source, name, size);
+        git(source, &["config", "core.compression", "0"]);
+        fixture.commit(name);
+        let mut asked = request();
+        let said = message(fixture.made(&asked, folder(source)));
+        assert_eq!(
+            said,
+            format!(
+                "{name} is {shown} MiB. A copy can have committed files of up to 64 MiB. Work in the project’s folder, or ask the Agent for a copy without this file."
+            )
+        );
+        fixture.empty();
+        asked.exclude = vec![name.into()];
+        let copy = fixture.made(&asked, folder(source)).unwrap();
+        assert_eq!(named(&copy, CopyExclusion::Requested), [name]);
+        fs::rename(at(&copy), fixture.root.join(format!("made-{shown}"))).unwrap();
+        fs::remove_file(source.join(name)).unwrap();
+        git(
+            source,
+            &["commit", "-q", "-a", "--amend", "--allow-empty", "-m", "without"],
+        );
+    }
+}
+
+#[test]
+fn a_copy_shows_no_mode_changes_when_the_project_ignores_them() {
+    let fixture = Fixture::repository();
+    let source = &fixture.source;
+    for name in ["run", "plain", "server.key"] {
+        put(source, name, name);
+    }
+    allow_running(&source.join("run"), true);
+    fixture.commit("first");
+    let turn = || {
+        allow_running(&source.join("run"), false);
+        allow_running(&source.join("plain"), true);
+        allow_running(&source.join("server.key"), true);
+    };
+    turn();
+    put(source, "new", "new");
+    allow_running(&source.join("new"), true);
+    for (ignored, shown) in [("true", " M plain\n M run\n?? new"), ("false", "?? new")] {
+        git(source, &["config", "core.fileMode", ignored]);
+        for from in [CopySource::from(folder(source)), delegate(source)] {
+            let is_delegate = from.task.is_some();
+            let copy = fixture.made(&request(), from).unwrap();
+            let status = String::from_utf8(git_as(at(&copy), None, &["status", "--porcelain"])).unwrap();
+            assert_eq!(status.trim_end(), shown);
+            let runs = |name: &str| at(&copy).join(name).metadata().unwrap().permissions().mode() & 0o100 != 0;
+            assert_eq!(["run", "plain", "new"].map(runs), [false, true, true]);
+            assert_eq!(
+                named(&copy, CopyExclusion::SensitiveEdit).len(),
+                usize::from(ignored == "true")
+            );
+            if is_delegate {
+                assert_eq!(changed_in(at(&copy), None), BTreeMap::new());
+                let changed = git(at(&copy), &["diff", "--name-only", "HEAD", "lever-start"]);
+                assert_eq!(changed, if ignored == "true" { "new\nplain\nrun" } else { "new" });
+                git(at(&copy), &["add", "-A"]);
+                git(at(&copy), &["commit", "-q", "-m", "by the child"]);
+                assert_eq!(git(at(&copy), &["diff", "--name-only", "lever-start", "HEAD"]), "");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_committed_link_or_submodule_brings_nothing_of_a_folder_that_the_copy_leaves_out() {
+    let fixture = Fixture::repository();
+    let source = &fixture.source;
+    let first = fixture.commit("first");
+    put(source, ".gitignore", "out/\n");
+    fs::create_dir(source.join("build")).unwrap();
+    fs::create_dir(source.join("out")).unwrap();
+    symlink("../page", source.join("build/link")).unwrap();
+    symlink("../page", source.join("out/link")).unwrap();
+    let module = format!("160000,{first},build/module");
+    git(source, &["add", "-f", ".gitignore", "build/link", "out/link"]);
+    git(source, &["update-index", "--add", "--cacheinfo", &module]);
+    git(source, &["commit", "-q", "-m", "links"]);
+    fs::remove_file(source.join("out/link")).unwrap();
+    put(source, "out/link", "now a file");
+    for n in 0..500 {
+        put(source, format!("build/{n}"), "built");
+    }
+    let asked = request();
+    let mut progress = Progress::new(&asked, None, &fixture.cancel, Instant::now() + TIME_LIMIT);
+    let root = open_folder(source).unwrap();
+    let from = CopySource::from(folder(source));
+    let stage = stage::Stage::new(&fixture.state, "c-one").unwrap();
+    git::prepare(&root, &from, &[], &stage.directory, "c-one", &mut progress).unwrap();
+    assert!(progress.entries < 50, "{}", progress.entries);
+    drop(stage);
+    let copy = fixture.given();
+    let names: Vec<_> = files(at(&copy)).into_keys().collect();
+    assert_eq!(names, [Path::new(".gitignore"), Path::new("page")]);
+    for name in ["build", "out"] {
+        assert!(!at(&copy).join(name).exists());
+    }
+    assert_eq!(named(&copy, CopyExclusion::Link), ["build/link", "out/link"]);
+    assert_eq!(named(&copy, CopyExclusion::Generated), ["build"]);
+    assert_eq!(named(&copy, CopyExclusion::Ignored), ["out"]);
+    let listed = git(at(&copy), &["ls-tree", "-r", "--name-only", "lever-start"]);
+    assert_eq!(listed, ".gitignore\npage");
+    assert_eq!(git(at(&copy), &["ls-files"]), listed);
+}
+
+#[test]
+fn a_copy_can_be_made_from_a_copy_whose_ignore_rules_are_as_long_as_they_can_be() {
+    const LIMIT: usize = 64 * 1024;
+    let marks = "# Too large to compare: start\n# Too large to compare: end\n".len();
+    for (length, fits) in [(LIMIT - marks, true), (LIMIT - marks + 1, false), (LIMIT, false)] {
+        let fixture = Fixture::repository();
+        let source = &fixture.source;
+        fixture.commit("first");
+        let mut rules = format!("#{}\n", "-".repeat(98)).repeat(LIMIT / 100 + 1);
+        rules.truncate(length - 1);
+        rules.push('\n');
+        put(source, ".git/info/exclude", &rules);
+        large(source, "film", MAX_BLOB as u64 + 1);
+        let copy = fixture.given();
+        let kept = fs::read_to_string(at(&copy).join(".git/info/exclude")).unwrap();
+        assert!(kept.starts_with(&rules) && kept.len() <= LIMIT);
+        assert_eq!(kept.len() > rules.len(), fits);
+        let again = CopySource {
+            managed: Some(copy.working.clone()),
+            ..delegate(source)
+        };
+        let again = fixture.made(&request(), again).unwrap();
+        assert_eq!(files(at(&again)), files(at(&copy)));
+        assert_eq!(named(&again, CopyExclusion::Uncompared), ["film"]);
+    }
+}
+
+#[test]
+fn only_a_copy_of_current_files_that_kept_changing_suggests_a_commit() {
+    let fixture = Fixture::repository();
+    let from = folder(&fixture.source);
+    let said = |start| kept_changing(&from, &start).message().to_owned();
+    assert!(said(CopyStart::Current).ends_with("when that work ends, or start the copy from a commit."));
+    for start in [
+        CopyStart::Revision("HEAD".into()),
+        CopyStart::Branch("main".into()),
+        CopyStart::RemoteDefault,
+    ] {
+        assert!(said(start).ends_with("when that work ends."));
+    }
 }
 
 #[test]
@@ -818,7 +1016,7 @@ fn a_copy_is_read_only_from_the_project_or_a_published_copy_and_keeps_where_the_
 #[test]
 fn a_change_after_a_file_was_read_is_noticed_and_one_that_never_mattered_is_not() {
     type Change = fn(&Path);
-    let changes: [(&str, bool, Change); 14] = [
+    let changes: [(&str, bool, Change); 22] = [
         ("edit", true, |root| put(root, "sub/page", "edited!!")),
         ("rewrite", true, |root| put(root, "sub/page", "original")),
         ("replace", true, |root| {
@@ -842,16 +1040,46 @@ fn a_change_after_a_file_was_read_is_noticed_and_one_that_never_mattered_is_not(
             put(root, "sub/passing", "new");
             fs::remove_file(root.join("sub/passing")).unwrap();
         }),
+        ("a link is a file", true, |root| becomes_a_file(root, "sub/alias")),
+        ("a hard link is a file", true, |root| becomes_a_file(root, "sub/shared")),
+        ("the other hard link is gone", true, |root| {
+            fs::remove_file(root.parent().unwrap().join("other")).unwrap();
+        }),
+        ("a special file is a file", true, |root| {
+            becomes_a_file(root, "sub/pipe");
+        }),
+        ("a bare repository is a file", true, |root| {
+            becomes_a_file(root, "sub/bare");
+        }),
+        ("a bare repository is a folder", true, |root| {
+            fs::remove_file(root.join("sub/bare/HEAD")).unwrap();
+        }),
+        ("an ignored folder is a file", true, |root| {
+            becomes_a_file(root, "sub/foo");
+        }),
+        ("another link", false, |root| {
+            symlink("elsewhere", root.join("sub/next")).unwrap();
+            fs::rename(root.join("sub/next"), root.join("sub/alias")).unwrap();
+        }),
     ];
     for (name, matters, change) in changes {
         let fixture = Fixture::repository();
         let source = &fixture.source;
         put(source, "sub/page", "original");
         put(source, "gone.log", "tracked");
-        put(source, ".gitignore", "*.log\n");
+        put(source, ".gitignore", "*.log\nfoo/\n");
         put(source, ".git/info/exclude", "*.tmp\n");
         fixture.commit("first");
         put(source, "target/out", "built");
+        put(source, "sub/foo/out", "built");
+        symlink("page", source.join("sub/alias")).unwrap();
+        put(&fixture.root, "other", "shared");
+        fs::hard_link(fixture.root.join("other"), source.join("sub/shared")).unwrap();
+        pipe(&source.join("sub/pipe"));
+        put(source, "sub/bare/HEAD", "ref: refs/heads/main\n");
+        for name in ["objects", "refs"] {
+            fs::create_dir(source.join("sub/bare").join(name)).unwrap();
+        }
         fs::remove_file(source.join("gone.log")).unwrap();
         let asked = request();
         let mut progress = Progress::new(&asked, None, &fixture.cancel, Instant::now() + TIME_LIMIT);
@@ -867,7 +1095,18 @@ fn a_change_after_a_file_was_read_is_noticed_and_one_that_never_mattered_is_not(
     }
 }
 
-fn copy_while_it_changes(repository: bool, stop_after: usize) -> (Result<ProjectCopy>, usize, String) {
+const TURN: &str = "part-0/turn";
+
+fn names_in(folder: &Path) -> impl Iterator<Item = String> {
+    let found = fs::read_dir(folder).into_iter().flatten().flatten();
+    found.filter_map(|entry| entry.file_name().into_string().ok())
+}
+
+fn copy_while_it_changes(
+    repository: bool,
+    max_tries: usize,
+    once: Option<(usize, usize)>,
+) -> (Result<ProjectCopy>, usize, String) {
     let fixture = if repository {
         Fixture::repository()
     } else {
@@ -877,15 +1116,32 @@ fn copy_while_it_changes(repository: bool, stop_after: usize) -> (Result<Project
     for n in 0..200 {
         put(source, format!("part-{}/{n}", n % 5), "page");
     }
+    put(source, ".gitignore", "turn/\n");
+    put(&fixture.root, "linked", "linked");
     let change = |n: usize| {
-        for name in ["page", "part-4/199"] {
-            put(&fixture.root, "next", n.to_string());
-            fs::rename(fixture.root.join("next"), source.join(name)).unwrap();
+        let next = fixture.root.join("next");
+        for name in ["page", TURN, "part-4/199"] {
+            match n % 8 {
+                1 if name == TURN => symlink("page", &next).unwrap(),
+                3 if name == TURN => fs::hard_link(fixture.root.join("linked"), &next).unwrap(),
+                5 if name == TURN => pipe(&next),
+                7 if name == TURN => fs::create_dir(&next).unwrap(),
+                _ => fs::write(&next, n.to_string()).unwrap(),
+            }
+            if name == TURN && n > 0 {
+                fs::rename(source.join(name), fixture.root.join(format!("turn-{}", (n - 1) % 8))).unwrap();
+            }
+            fs::rename(&next, source.join(name)).unwrap();
         }
     };
     change(0);
     if repository {
         fixture.commit("first");
+    }
+    let mut n = 0;
+    if let Some((kind, _)) = once {
+        n = kind;
+        change(n);
     }
     let copies = fixture.state.join("copies");
     let done = AtomicBool::new(false);
@@ -896,13 +1152,21 @@ fn copy_while_it_changes(repository: bool, stop_after: usize) -> (Result<Project
             done.store(true, Ordering::Relaxed);
             result
         });
-        let mut n = 0;
         while !done.load(Ordering::Relaxed) {
-            if let Ok(found) = fs::read_dir(&copies) {
-                let names = found.filter_map(|entry| entry.unwrap().file_name().into_string().ok());
-                tries.extend(names.filter(|name| name.starts_with('.')));
+            let mut parts = 0;
+            for name in names_in(&copies) {
+                if let Some((_, id)) = name.strip_prefix('.').and_then(|name| name.split_once('-')) {
+                    tries.insert(id.to_owned());
+                    parts = names_in(&copies.join(&name))
+                        .filter(|name| name.starts_with("part-"))
+                        .count();
+                }
             }
-            if tries.len() < stop_after {
+            let changes = match once {
+                Some((kind, after)) => n == kind && parts >= after,
+                None => (1..max_tries).contains(&tries.len()),
+            };
+            if changes {
                 n += 1;
                 change(n);
             }
@@ -918,7 +1182,14 @@ fn copy_while_it_changes(repository: bool, stop_after: usize) -> (Result<Project
         };
         let (first, last) = (number("page"), number("part-4/199"));
         assert!(first == last || first == last + 1, "{first} and {last}");
-        assert_eq!(files(at(copy)).len(), 201);
+        let turn = fs::read_to_string(at(copy).join(TURN)).ok();
+        let turn = turn.map(|text| text.parse::<usize>().unwrap());
+        let turned = |n: usize| (n % 2 == 0).then_some(n);
+        assert!(
+            turn == turned(first) || first != last && (turn.is_none() || turn == turned(last)),
+            "{first}, {turn:?} and {last}"
+        );
+        assert_eq!(files(at(copy)).len(), 202 + usize::from(turn.is_some()));
     } else {
         assert_eq!(fs::read_dir(copies).unwrap().count(), 0);
     }
@@ -928,12 +1199,22 @@ fn copy_while_it_changes(repository: bool, stop_after: usize) -> (Result<Project
 #[test]
 fn a_source_that_changes_is_copied_as_it_was_at_one_moment_or_refused_after_three_tries() {
     assert!((0..50).any(|_| {
-        let (result, tries, _) = copy_while_it_changes(true, 2);
+        let (result, tries, _) = copy_while_it_changes(true, 2, None);
         tries > 1 && result.is_ok()
     }));
+    for (kind, parts) in [1, 3, 5, 7]
+        .into_iter()
+        .flat_map(|kind| (1..=5).map(move |parts| (kind, parts)))
+    {
+        for repository in [false, true] {
+            copy_while_it_changes(repository, usize::MAX, Some((kind, parts)))
+                .0
+                .unwrap();
+        }
+    }
     for (repository, end) in [(true, ", or start the copy from a commit."), (false, ".")] {
         let refused = (0..50).find_map(|_| {
-            let (result, tries, source) = copy_while_it_changes(repository, usize::MAX);
+            let (result, tries, source) = copy_while_it_changes(repository, usize::MAX, None);
             Some((result.err()?, tries, source))
         });
         let (error, tries, source) = refused.unwrap();

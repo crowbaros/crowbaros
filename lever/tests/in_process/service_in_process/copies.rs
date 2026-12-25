@@ -224,6 +224,14 @@ fn wait_for_copy_step(svc: &Service) {
     assert_ne!(worker[0].revents & (libc::POLLIN | libc::POLLHUP), 0);
 }
 
+fn wait_for_folders(copies: &std::path::Path, count: usize) {
+    let end = Instant::now() + LIMIT;
+    while fs::read_dir(copies).unwrap().count() != count {
+        assert!(Instant::now() < end, "a removed copy is still there");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
 #[test]
 fn an_accepted_cancellation_wins_over_a_preparation_error_waiting_for_the_loop() {
     let state = TempDir::new();
@@ -268,7 +276,7 @@ fn failed_publication_releases_the_saved_key_and_preserves_the_occupied_destinat
     assert_eq!(request(&mut svc, &mut log, 2, &cancel).unwrap()["code"], "refused");
     assert_eq!(project_reply(&mut svc, &mut log, 1)["code"], "project-error");
     assert_eq!(recorded(), 0);
-    assert_eq!(fs::read_dir(&copies).unwrap().count(), 1);
+    wait_for_folders(&copies, 1);
     assert_eq!(fs::read(&occupied).unwrap(), b"other");
     assert!(request(&mut svc, &mut log, 1, &start).is_none());
     let reply = project_reply(&mut svc, &mut log, 1);
@@ -354,10 +362,7 @@ fn stop_cancel_and_disconnect_before_publication_leave_no_copy_launch_or_prompt(
         assert_eq!(rows(), (0, 0, 0));
         assert_eq!(handle.spawns(), 0);
         assert_eq!(fs::read(root.0.join("text")).unwrap(), b"original");
-        assert_eq!(
-            fs::read_dir(&folder).unwrap().count(),
-            usize::from(action == "occupied")
-        );
+        wait_for_folders(&folder, usize::from(action == "occupied"));
         if action == "occupied" {
             assert_eq!(fs::read(folder.join(id)).unwrap(), b"other");
         }

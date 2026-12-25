@@ -110,8 +110,11 @@ fn hide(repository: &Repository, files: &[&Path]) -> Result<()> {
         rules.push('\n');
     }
     let (start, end) = OWN_RULES;
-    rules.push_str(start);
     let room = (IGNORE_BYTES as usize).saturating_sub(end.len());
+    if rules.len() + start.len() > room {
+        return Ok(());
+    }
+    rules.push_str(start);
     for rule in files.iter().filter_map(|path| rule(path)).take(MAX_RULES) {
         if rules.len() + rule.len() <= room {
             rules.push_str(&rule);
@@ -133,8 +136,11 @@ pub(super) fn save(
         return Err(super::failure("Missing Git working folder."));
     };
     let mut start = Index::new()?;
+    let ignores_modes = progress.ignores_modes;
     let mut add = |file: &Written, id: Oid| {
-        let mode = if file.executable { 0o100755 } else { 0o100644 };
+        let indexed = || index.get_path(&file.path, 0).is_some_and(|item| item.mode == 0o100755);
+        let executable = if ignores_modes { indexed() } else { file.executable };
+        let mode = if executable { 0o100755 } else { 0o100644 };
         start.add(&entry(&file.path, id, mode))
     };
     let mut written = std::mem::take(&mut progress.written);

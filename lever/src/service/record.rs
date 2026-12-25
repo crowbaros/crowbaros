@@ -331,8 +331,13 @@ impl<'a> Recorded<'a> {
         self.store.earlier_launch(project, id)
     }
 
-    pub(super) fn project_copies(&self, query: &ProjectCopies, pending: &[&str]) -> Result<CopyPage, ProjectError> {
-        self.store.project_copies(query, pending)
+    pub(super) fn project_copies(
+        &self,
+        query: &ProjectCopies,
+        pending: &[&str],
+        with_held_for_tasks: bool,
+    ) -> Result<CopyPage, ProjectError> {
+        self.store.project_copies(query, pending, with_held_for_tasks)
     }
 
     pub(super) fn unstarted_copies(&self) -> Result<Vec<ProjectCopy>, ProjectError> {

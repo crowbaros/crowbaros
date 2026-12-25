@@ -379,9 +379,17 @@ impl GitSource {
         read(&self.common.join("info/attributes"), IGNORE_BYTES).ok().flatten()
     }
 
-    pub(super) fn line_endings(&self) -> Vec<(&'static str, String)> {
+    fn config(&self) -> String {
         let config = read(&self.common.join("config"), IGNORE_BYTES);
-        let config = config.ok().flatten().unwrap_or_default();
+        config.ok().flatten().unwrap_or_default()
+    }
+
+    pub(super) fn ignores_modes(&self) -> bool {
+        core_setting(&self.config(), "filemode").is_some_and(|value| Config::parse_bool(value).is_ok_and(|kept| !kept))
+    }
+
+    pub(super) fn line_endings(&self) -> Vec<(&'static str, String)> {
+        let config = self.config();
         let known = |name: &str, value: String| match (name, value.as_str()) {
             ("autocrlf", "input") | ("eol", "lf" | "crlf" | "native") => Some(value),
             ("autocrlf", _) => Some(Config::parse_bool(value).ok()?.to_string()),

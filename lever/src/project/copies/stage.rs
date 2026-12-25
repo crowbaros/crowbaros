@@ -1,13 +1,12 @@
 use super::{CopyFolder, File, Path, ProjectCopy, ProjectError, Result, failure, identity, open_folder, verify};
 use crate::sys;
-use crowbar_protocol::lever::{DirectoryIdentity, same_folder};
+use crowbar_protocol::lever::same_folder;
 use rustix::fs::{Dir, Mode, OFlags, RenameFlags, mkdirat, openat, renameat_with};
 use rustix::io::Errno;
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
 use std::fs;
 use std::io::ErrorKind;
 use std::os::fd::AsRawFd;
-use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 
@@ -55,6 +54,7 @@ fn copies_folder(path: &Path) -> Result<Option<File>> {
 
 pub(super) struct Stage {
     parent: File,
+    id: String,
     name: String,
     pub(super) directory: File,
     pub(super) working: CopyFolder,
@@ -86,6 +86,7 @@ impl Stage {
         };
         Ok(Self {
             parent,
+            id: id.to_owned(),
             name,
             directory,
             working,
@@ -98,13 +99,17 @@ impl Stage {
         let parent = open_folder(path.parent().ok_or_else(|| failure("Missing copy folder."))?)?;
         private(&parent)?;
         let name = format!("{PREPARED}{}", copy.id);
-        let directory = File::from(openat(&parent, name.as_str(), DIRECTORY, Mode::empty())?);
+        let directory = match openat(&parent, name.as_str(), DIRECTORY, Mode::empty()) {
+            Err(Errno::NOENT) => return Err(gone(path)),
+            opened => File::from(opened?),
+        };
         private(&directory)?;
         if !same_folder(&copy.working.identity, &identity(&directory)?) {
             return Err(failure("The prepared copy was replaced. Check the project's copies."));
         }
         Ok(Self {
             parent,
+            id: copy.id.clone(),
             name,
             directory,
             working: copy.working.clone(),
@@ -116,12 +121,16 @@ impl Stage {
         Path::new(&self.working.path).with_file_name(&self.name)
     }
 
-    pub(super) fn prepared(&mut self, id: &str) -> Result<()> {
-        let name = format!("{PREPARED}{id}");
+    pub(super) fn prepared(&mut self) -> Result<()> {
+        let name = format!("{PREPARED}{}", self.id);
         rename_within(&self.parent, &self.name, &name)?;
         self.name = name;
         self.parent.sync_all()?;
         Ok(())
+    }
+
+    pub(super) fn recorded(&mut self) {
+        self.discard_on_failure = false;
     }
 
     pub(super) fn publish(&mut self) -> Result<()> {
@@ -146,7 +155,6 @@ impl Stage {
                 ProjectError::from(err)
             }
         })?;
-        self.discard_on_failure = false;
         let _ = self.parent.sync_all();
         Ok(())
     }
@@ -154,28 +162,54 @@ impl Stage {
 
 impl Drop for Stage {
     fn drop(&mut self) {
-        if self.discard_on_failure {
-            let path = pinned(&self.parent).join(&self.name);
-            if DirectoryIdentity::at(&path).is_ok_and(|found| found.0 == self.working.identity) {
-                let _ = fs::remove_dir_all(path);
-            }
+        if self.discard_on_failure
+            && let Ok(Some(folder)) = Leftover::set_aside(&self.parent, &self.name, &self.id, &self.working.identity)
+        {
+            let _ = folder.remove();
         }
     }
 }
 
+fn gone(path: &Path) -> ProjectError {
+    failure(&format!(
+        "The files of this copy are gone. Put them back in {}, or use a new key to make another copy.",
+        path.display()
+    ))
+}
+
 pub(crate) struct Leftover {
     parent: File,
-    name: OsString,
+    id: String,
     directory: File,
 }
 
 impl Leftover {
+    fn set_aside(parent: &File, name: &str, id: &str, expected: &str) -> Result<Option<Self>> {
+        let Some(directory) = folder_in(parent, OsStr::new(name))? else {
+            return Ok(None);
+        };
+        if !same_folder(expected, &identity(&directory)?) {
+            return Err(failure("The copy was replaced. Its folder is kept."));
+        }
+        rename_within(parent, name, &format!("{REMOVING}{id}"))?;
+        Ok(Some(Self {
+            parent: parent.try_clone()?,
+            id: id.to_owned(),
+            directory,
+        }))
+    }
+
+    pub(crate) fn id(&self) -> &str {
+        &self.id
+    }
+
     pub(crate) fn remove(self) -> Result<()> {
-        let path = pinned(&self.parent).join(&self.name);
-        if DirectoryIdentity::at(&path)?.0 != identity(&self.directory)? {
+        let name = format!("{REMOVING}{}", self.id);
+        let found = folder_in(&self.parent, OsStr::new(&name))?.ok_or_else(|| failure("Missing copy folder."))?;
+        if identity(&found)? != identity(&self.directory)? {
             return Err(failure("A folder left in Lever's copies was replaced. It is kept."));
         }
-        Ok(fs::remove_dir_all(path)?)
+        Ok(fs::remove_dir_all(pinned(&self.parent).join(name))?)
     }
 }
 
@@ -185,45 +219,38 @@ pub(crate) fn set_aside(copy: &ProjectCopy) -> Result<Option<Leftover>> {
     let Some(parent) = copies_folder(parent)? else {
         return Ok(None);
     };
-    for name in [copy.id.clone(), format!("{PREPARED}{}", copy.id)] {
-        let Some(directory) = folder_in(&parent, OsStr::new(&name))? else {
-            continue;
-        };
-        if !same_folder(&copy.working.identity, &identity(&directory)?) {
-            return Err(failure("The copy was replaced. Its folder is kept."));
-        }
-        let leaving = format!("{REMOVING}{}", copy.id);
-        rename_within(&parent, &name, &leaving)?;
-        return Ok(Some(Leftover {
-            parent,
-            name: leaving.into(),
-            directory,
-        }));
+    let take = |name: &str| Leftover::set_aside(&parent, name, &copy.id, &copy.working.identity);
+    match take(&format!("{PREPARED}{}", copy.id)) {
+        Ok(None) => take(&copy.id),
+        staged => staged,
     }
-    Ok(None)
 }
 
 pub(crate) fn leftovers(copies: &Path) -> Result<Vec<Leftover>> {
     let Some(parent) = copies_folder(copies)? else {
         return Ok(Vec::new());
     };
-    let mut found = Vec::new();
+    let mut names = Vec::new();
     for entry in Dir::read_from(&parent)? {
-        let entry = entry?;
-        let name = OsStr::from_bytes(entry.file_name().to_bytes());
-        if ![COPYING, REMOVING]
-            .iter()
-            .any(|left| name.as_bytes().starts_with(left.as_bytes()))
-        {
+        names.extend(entry?.file_name().to_str().ok().map(str::to_owned));
+    }
+    let mut found = Vec::new();
+    for name in &names {
+        let unfinished = name.strip_prefix(COPYING);
+        let Some(id) = unfinished.or_else(|| name.strip_prefix(REMOVING)) else {
+            continue;
+        };
+        let Some(directory) = folder_in(&parent, OsStr::new(name))? else {
+            continue;
+        };
+        if unfinished.is_some() && rename_within(&parent, name, &format!("{REMOVING}{id}")).is_err() {
             continue;
         }
-        if let Some(directory) = folder_in(&parent, name)? {
-            found.push(Leftover {
-                parent: parent.try_clone()?,
-                name: name.to_owned(),
-                directory,
-            });
-        }
+        found.push(Leftover {
+            parent: parent.try_clone()?,
+            id: id.to_owned(),
+            directory,
+        });
     }
     Ok(found)
 }

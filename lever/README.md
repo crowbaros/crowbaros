@@ -6298,7 +6298,8 @@ changes its tree. The copy then starts at a new filtered commit and both
 revisions are reported. Before the first commit the revisions are null. No source hooks, remotes, filters or shared object store are
 installed. A clean start writes the bytes in the commit. Choose current
 work to keep local line endings, working-tree encodings or other
-checkout conversions.
+checkout conversions. When the repository's own `core.fileMode` is `false`,
+the copy's is too, so Git shows no change of an executable bit in either.
 
 ```json
 {
@@ -6336,7 +6337,8 @@ paths such as `build`, `target` and `node_modules`. What is committed comes
 along whatever its name. A generated name leaves out only files that Git
 doesn't track. A committed file with a sensitive name, or in a folder with
 one, comes as it was committed. An edit to it stays out of the working
-file, the index and every Git object of the copy, staged or not. The reason
+file, the index and every Git object of the copy, staged or not. So does a
+change of its executable bit, unless `core.fileMode` is `false`. The reason
 `sensitive-edit` names up to 16 such files. Local `.gitignore` files and Git's
 `info/exclude` filter untracked work. A symbolic link, hard link or separate
 mount at `.gitignore` blocks a current copy. Use a regular local file
@@ -6389,11 +6391,15 @@ An `ok` accepts cancellation and the original request gets `cancelled`.
 Disconnecting the creator also cancels preparation. Once Lever has
 recorded the copy for publication, cancellation returns `refused`.
 Check the list or retry the original request to learn the outcome.
+If publication fails after that, Lever forgets the record and removes the
+folder, and the key can be used again. This also holds when Lever ends
+during the removal: its next start finishes it.
 If Lever stopped after recording a copy but before publishing it, the
 list can show the working folder as unavailable. Repeat the request to
 finish publication. Lever checks the original staging folder, source
 and Git branch and keeps any edits. A replacement or an occupied
-destination blocks recovery. Lever never overwrites another folder. It
+destination blocks recovery. If the copy's folder is gone, the refusal names
+where it was. Put it back there, or use a new key for another copy. Lever never overwrites another folder. It
 never deletes a published copy by itself either, except a copy made for a
 delegate that no task took.
 
@@ -6416,11 +6422,15 @@ the last one, and at the revision and the index. If any of them changed,
 it starts over, up to three times. It does the same when Git packs the
 repository's objects while they are read. After that the request fails and names
 the folder that kept changing. New files that the copy would leave out
-anyway, and `git status` refreshing the index, are no change. While Git
+anyway, and `git status` refreshing the index, are no change. Something the
+copy left out, such as a link, is a change once it is a file that the copy
+would take. While Git
 holds the index lock, Lever waits up to two seconds. The worker checks a two-minute
 deadline, 150,000 entry visits across the tree, index and files, 64
 directory levels, 1 GiB per file and 4 GiB across working files and Git
-blobs. Each Git blob must fit in 64 MiB. If preparation fails, reduce
+blobs. Each committed or staged file must fit in 64 MiB, since Lever holds it
+in memory while it copies it. A larger one refuses the copy with its name and
+size. Leave it out with `exclude`. If preparation fails, reduce
 the scope or choose another starting point. A disk without room for the
 copy says so and Lever removes what it had copied. If Lever itself ends while
 it copies, its next start removes that folder. No operation falls back to
@@ -8096,8 +8106,9 @@ Lever stores its state in `--state` (mode `0700`, owned by the person):
 
 - `copies/<copy-id>` holds each [project copy](#create-project-copy-project-copies-cancel-project-copy).
   `copies/.copying-<copy-id>` is one that Lever is still making and
-  `copies/.removing-<copy-id>` one that it is removing. Lever's next start
-  removes both. `copies/.preparing-<copy-id>` is complete and waits to be
+  `copies/.removing-<copy-id>` one that it is removing. A folder gets that
+  name before anything in it is deleted, and its record goes before its files
+  do. Lever's next start removes both. `copies/.preparing-<copy-id>` is complete and waits to be
   published. Lever keeps it, unless it was made for a delegate and no task
   took it. Such a copy is removed under either name.
   The `projects`, `project_folders` and `project_copies` tables in

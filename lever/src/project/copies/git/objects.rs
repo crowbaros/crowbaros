@@ -1,6 +1,6 @@
 use super::super::{MAX_BYTES, open_folder};
 use super::source::{GitSource, object_at};
-use super::{File, MAX_BLOB, Progress, Result, failure, pinned};
+use super::{File, Progress, Result, failure, pinned};
 use crate::project::entries::changed;
 use git2::{ErrorClass, ErrorCode, ObjectType, Odb, Oid, Repository};
 use std::collections::BTreeSet;
@@ -93,7 +93,7 @@ impl Objects {
     pub(super) fn pin(&self, id: Oid) -> Result<Option<LooseObject>> {
         let name = id.to_string();
         let (prefix, leaf) = name.split_at(2);
-        let Some(file) = object_at(&self.source.join(prefix).join(leaf), 2 * MAX_BLOB as u64)? else {
+        let Some(file) = object_at(&self.source.join(prefix).join(leaf), MAX_BYTES)? else {
             return Ok(None);
         };
         let dir = self.view.join(prefix);

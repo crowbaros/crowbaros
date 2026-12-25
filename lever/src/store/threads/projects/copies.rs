@@ -752,7 +752,12 @@ impl Store {
         Ok(())
     }
 
-    pub(crate) fn project_copies(&self, query: &ProjectCopies, pending: &[&str]) -> Result<CopyPage, ProjectError> {
+    pub(crate) fn project_copies(
+        &self,
+        query: &ProjectCopies,
+        pending: &[&str],
+        with_held_for_tasks: bool,
+    ) -> Result<CopyPage, ProjectError> {
         let pending = encode(&pending)?;
         if !self.conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM projects WHERE id=?1)",
@@ -786,9 +791,17 @@ impl Store {
         let mut statement = self.conn.prepare(
             "SELECT details FROM project_copies WHERE project=?1 AND sequence BETWEEN ?2 AND ?3
              AND request_key NOT IN (SELECT value FROM json_each(?5))
+             AND (?6 OR json_extract(setup,'$.task') IS NULL)
              ORDER BY sequence DESC LIMIT ?4",
         )?;
-        let mut rows = statement.query(params![query.project, lower, upper, PAGE_SIZE as i64 + 1, pending])?;
+        let mut rows = statement.query(params![
+            query.project,
+            lower,
+            upper,
+            PAGE_SIZE as i64 + 1,
+            pending,
+            with_held_for_tasks
+        ])?;
         let mut copies = Vec::new();
         while let Some(row) = rows.next()? {
             copies.push(read_copy(&row.get::<_, String>(0)?)?);

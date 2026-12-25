@@ -1,5 +1,6 @@
 mod files;
 mod git;
+mod rules;
 mod seen;
 mod settings;
 mod stage;
@@ -347,11 +348,12 @@ pub(crate) fn create(
         tries += 1;
         match prepare(&source, &state, &mut progress) {
             Err(ProjectError::SourceChanged(_)) if tries < TRIES => {}
-            Err(ProjectError::SourceChanged(_)) => return Err(kept_changing(source.read())),
+            Err(ProjectError::SourceChanged(_)) => return Err(kept_changing(source.read(), &request.start)),
             prepared => break prepared?,
         }
     };
     save(Box::new(copy))?;
+    stage.recorded();
     check(cancel, deadline)?;
     source.verify()?;
     stage.publish()
@@ -367,8 +369,8 @@ fn check(cancel: &AtomicBool, deadline: Instant) -> Result<()> {
     Ok(())
 }
 
-fn kept_changing(folder: &CopyFolder) -> ProjectError {
-    let commit = if Path::new(&folder.path).join(".git").exists() {
+fn kept_changing(folder: &CopyFolder, start: &CopyStart) -> ProjectError {
+    let commit = if *start == CopyStart::Current && Path::new(&folder.path).join(".git").exists() {
         ", or start the copy from a commit"
     } else {
         ""
@@ -398,7 +400,7 @@ fn prepare(source: &CopySource, state: &Path, progress: &mut Progress<'_>) -> Re
     rustix::fs::syncfs(&stage.directory)?;
     progress.check()?;
     source.verify()?;
-    stage.prepared(&id)?;
+    stage.prepared()?;
     let copy = ProjectCopy {
         id,
         project: request.project.clone(),
@@ -461,6 +463,7 @@ struct Progress<'a> {
     info_exclude: Option<String>,
     ignores: Ignores,
     has_own_git: bool,
+    ignores_modes: bool,
 }
 
 impl<'a> Progress<'a> {
@@ -489,6 +492,7 @@ impl<'a> Progress<'a> {
             info_exclude: None,
             ignores: Ignores::default(),
             has_own_git: false,
+            ignores_modes: false,
         }
     }
 

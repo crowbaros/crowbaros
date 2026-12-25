@@ -171,9 +171,7 @@ impl PendingCopy {
                     tx.send(Step::Prepared(copy, permit))
                         .map_err(|_| ProjectError::Cancelled)?;
                     signal.write_all(&[1]).map_err(|_| ProjectError::Cancelled)?;
-                    answer
-                        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-                        .unwrap_or(Err(ProjectError::Cancelled))
+                    answer.recv().unwrap_or(Err(ProjectError::Cancelled))
                 });
                 let _ = tx.send(Step::Finished(result));
                 drop(signal);
@@ -432,9 +430,8 @@ impl Service {
             Ok(Step::Finished(result)) => {
                 if result.is_err()
                     && let Some(copy) = job.saved.take()
-                    && let Err(error) = self.record().forget_unpublished_copy(&copy.id)
                 {
-                    store_failed(log, error.message());
+                    self.discard_unpublished_copy(&copy, log);
                 }
                 result
             }
@@ -459,6 +456,20 @@ impl Service {
             replies.push(CopyCompletion::RetryLaunch(peer_id));
         }
         false
+    }
+
+    fn discard_unpublished_copy(&mut self, copy: &ProjectCopy, log: &mut Log) {
+        let folder = copies::set_aside(copy).unwrap_or_else(|error| {
+            let _ = log.write(
+                Event::Error,
+                &format!("the folder of an unfinished project copy is kept: {}", error.message()),
+            );
+            None
+        });
+        match self.record().forget_unpublished_copy(&copy.id) {
+            Ok(()) => remove_leftovers(folder.into_iter().collect()),
+            Err(error) => store_failed(log, error.message()),
+        }
     }
 
     pub(in crate::service) fn remove_unstarted_copy(&mut self, copy: &ProjectCopy, log: &mut Log) {
@@ -499,7 +510,14 @@ impl Service {
             .and_then(|copies| copies::leftovers(&copies))
             .and_then(|left| record.unstarted_copies().map(|copies| (left, copies)));
         match found {
-            Ok((left, copies)) => {
+            Ok((mut left, copies)) => {
+                left.retain(|folder| {
+                    let forgotten = self.record().forget_unpublished_copy(folder.id());
+                    if let Err(error) = &forgotten {
+                        store_failed(log, error.message());
+                    }
+                    forgotten.is_ok()
+                });
                 remove_leftovers(left);
                 for copy in copies {
                     self.remove_unstarted_copy(&copy, log);

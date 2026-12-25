@@ -85,6 +85,17 @@ impl Indexed {
     }
 }
 
+fn too_large(path: &Path, size: usize) -> ProjectError {
+    let tenths = (size as u64 * 10).div_ceil(1024 * 1024);
+    failure(&format!(
+        "{} is {}.{} MiB. A copy can have committed files of up to {} MiB. Work in the project’s folder, or ask the Agent for a copy without this file.",
+        path.display(),
+        tenths / 10,
+        tenths % 10,
+        MAX_BLOB / (1024 * 1024)
+    ))
+}
+
 fn check_object((size, kind): (usize, ObjectType), expected: ObjectType) -> Result<u64> {
     let limit = if expected == ObjectType::Blob {
         MAX_BLOB
@@ -93,7 +104,7 @@ fn check_object((size, kind): (usize, ObjectType), expected: ObjectType) -> Resu
     };
     if size > limit || kind != expected {
         return Err(failure(
-            "This project needs a Git object of an unexpected type or size. Git files must fit in 64 MiB.",
+            "This project needs a Git object of an unexpected type or size.",
         ));
     }
     Ok(size as u64)
@@ -159,7 +170,11 @@ impl<'a> Snapshot<'a> {
         }
         if output.is_some() || !self.to.exists(id) {
             let _file = self.source.pin(id)?;
-            let size = check_object(self.source.found(self.from.read_header(id))?, ObjectType::Blob)?;
+            let header = self.source.found(self.from.read_header(id))?;
+            if header.0 > MAX_BLOB && header.1 == ObjectType::Blob {
+                return Err(too_large(path, header.0));
+            }
+            let size = check_object(header, ObjectType::Blob)?;
             progress.charge(size)?;
             let object = self.source.found(self.from.read(id))?;
             if object.len() as u64 != size || self.to.write(ObjectType::Blob, object.data())? != id {
@@ -283,11 +298,11 @@ impl<'a> Snapshot<'a> {
             }
             match (sensitive, committed.get(path)) {
                 (Some(_), Some(saved)) => {
-                    if saved.id != item.id {
-                        progress.skip(path, CopyExclusion::SensitiveEdit);
-                    }
                     let (id, executable) = (saved.id, saved.executable);
                     let mode = if executable { 0o100755 } else { 0o100644 };
+                    if (item.id, item.mode) != (id, mode) {
+                        progress.skip(path, CopyExclusion::SensitiveEdit);
+                    }
                     self.index.add(&entry(path, id, mode))?;
                     progress.committed.insert(path.to_owned(), Committed { id, executable });
                 }
@@ -297,7 +312,9 @@ impl<'a> Snapshot<'a> {
                     continue;
                 }
                 _ => {
-                    self.file(progress, path, item.id, item.mode, None)?;
+                    if !self.file(progress, path, item.id, item.mode, None)? {
+                        continue;
+                    }
                 }
             }
             progress
@@ -404,6 +421,10 @@ pub(super) fn prepare(
         .mkdir(false)
         .mkpath(false);
     let repository = Repository::init_opts(pinned(dest), &options)?;
+    progress.ignores_modes = git.ignores_modes();
+    if progress.ignores_modes {
+        repository.config()?.set_bool("core.filemode", false)?;
+    }
     if progress.task.is_some() {
         start::keep_rules(&repository, &git, &request.start)?;
     }

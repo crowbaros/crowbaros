@@ -57,14 +57,25 @@ impl Fixture {
         source: impl Into<CopySource>,
         save: impl FnOnce(Box<ProjectCopy>) -> Result<()>,
     ) -> Result<()> {
-        create(
+        let mut recorded = None;
+        let result = create(
             request,
             source,
             &self.state,
             &self.cancel,
             Instant::now() + TIME_LIMIT,
-            save,
-        )
+            |copy| {
+                save(copy.clone())?;
+                recorded = Some(copy);
+                Ok(())
+            },
+        );
+        if let (Err(_), Some(copy)) = (&result, recorded)
+            && let Ok(Some(folder)) = set_aside(&copy)
+        {
+            folder.remove().unwrap();
+        }
+        result
     }
 
     fn empty(&self) {

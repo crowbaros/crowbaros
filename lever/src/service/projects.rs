@@ -112,7 +112,7 @@ impl Service {
         let pending = self.pending_copy_keys(&request.project);
         let record = self.recorded();
         let page = record
-            .project_copies(&request, &pending)
+            .project_copies(&request, &pending, true)
             .and_then(|page| record.copy_uses(&page).map(|uses| (page, uses)));
         match page {
             Ok((page, uses)) => self.check_folders(peer, FolderJob::InspectCopies(page, uses)),

@@ -1,9 +1,10 @@
-use super::super::entries::{READ_FILE, changed, git_metadata, open_entry, unchanged, vanished};
-use super::seen::Seen;
+use super::super::entries::{READ_FILE, changed, git_metadata, open_entry, unchanged};
+use super::rules::{Found, Within, find};
+use super::seen::{Listed, Seen};
 use super::stage::{DIRECTORY, PRIVATE};
-use super::{CopyExclusion, File, MAX_BLOB, Path, Progress, Result, below, failure};
+use super::{CopyExclusion, File, MAX_BLOB, Path, Progress, Result, failure};
 use git2::{Odb, Oid};
-use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, ioctl_ficlone, mkdirat, openat, statat};
+use rustix::fs::{Dir, Mode, OFlags, ioctl_ficlone, mkdirat, openat};
 use rustix::io::Errno;
 use std::ffi::OsStr;
 use std::fs::Metadata;
@@ -50,6 +51,10 @@ fn copy_chunks(progress: &Progress<'_>, mut source: impl Read, mut dest: impl Wr
     Ok(())
 }
 
+fn is_executable(meta: &Metadata) -> bool {
+    meta.mode() & 0o100 != 0
+}
+
 pub(super) fn copy_file(
     progress: &mut Progress<'_>,
     path: &Path,
@@ -59,7 +64,7 @@ pub(super) fn copy_file(
     name: &OsStr,
 ) -> Result<()> {
     progress.charge(before.len())?;
-    let executable = before.mode() & 0o100 != 0;
+    let executable = is_executable(before);
     let dest = new_file(dir, name, executable)?;
     if let Err(error) = ioctl_ficlone(&dest, &source) {
         if !matches!(
@@ -142,6 +147,11 @@ struct Walk<'w, 'p> {
 impl Walk<'_, '_> {
     fn folder(&mut self, source: &File, dest: &File, relative: &Path, hidden: Option<CopyExclusion>) -> Result<()> {
         let before = source.metadata()?;
+        let within = Within {
+            device: before.dev(),
+            hidden,
+        };
+        let mut again = false;
         let previous = self.progress.ignores.stack.len();
         self.progress.ignores.read(source, relative)?;
         for entry in Dir::read_from(source)? {
@@ -152,38 +162,18 @@ impl Walk<'_, '_> {
             }
             let path = relative.join(name);
             self.progress.visit(&path)?;
-            if let Some(why) = self.progress.left_out(&path) {
-                self.progress.skip(&path, why);
-                continue;
-            }
-            let stat = statat(source, name, AtFlags::SYMLINK_NOFOLLOW).map_err(vanished)?;
-            let kind = FileType::from_raw_mode(stat.st_mode);
-            let hidden = self.hidden(&path, kind, hidden);
-            let committed = hidden == Some(CopyExclusion::Sensitive);
-            let kept = if committed {
-                below(&self.progress.committed, &path, kind)
-            } else {
-                below(&self.progress.tracked, &path, kind)
-            };
-            if let (Some(why), false) = (hidden, kept) {
-                self.progress.skip(&path, why);
-                continue;
-            }
-            if before.dev() != stat.st_dev {
-                self.progress.skip(&path, CopyExclusion::Special);
-                continue;
-            }
-            match kind {
-                FileType::Directory => {
-                    let (child, _) = open_entry(source, name, DIRECTORY, &stat)?;
-                    if git_metadata(&child)? {
-                        self.progress.skip(&path, CopyExclusion::GitMetadata);
-                        continue;
-                    }
+            match find(self.progress, &self.progress.ignores, source, &path, within)? {
+                Found::Gone => return Err(changed()),
+                Found::Named(why) => self.progress.skip(&path, why),
+                Found::Unusable(why) => {
+                    again = true;
+                    self.progress.skip(&path, why);
+                }
+                Found::Folder(child, hidden) => {
                     let target = new_folder(dest, name)?;
                     self.folder(&child, &target, &path, hidden)?;
                 }
-                FileType::RegularFile if stat.st_nlink == 1 => {
+                Found::File(stat, committed) => {
                     let (file, meta) = open_entry(source, name, READ_FILE, &stat)?;
                     self.progress.seen.insert(path.clone(), Seen::file(&meta));
                     if committed {
@@ -192,27 +182,13 @@ impl Walk<'_, '_> {
                         copy_file(self.progress, &path, file, &meta, dest, name)?;
                     }
                 }
-                FileType::RegularFile if stat.st_nlink == 0 => return Err(changed()),
-                FileType::Symlink | FileType::RegularFile => self.progress.skip(&path, CopyExclusion::Link),
-                _ => self.progress.skip(&path, CopyExclusion::Special),
             }
         }
         self.progress.ignores.stack.truncate(previous);
         self.progress
             .seen
-            .insert(relative.to_owned(), Seen::folder(&before, hidden.is_some()));
+            .insert(relative.to_owned(), Seen::folder(&before, Listed { within, again }));
         Ok(())
-    }
-
-    fn hidden(&self, path: &Path, kind: FileType, parent: Option<CopyExclusion>) -> Option<CopyExclusion> {
-        let named = self.progress.reason(path);
-        if [parent, named].contains(&Some(CopyExclusion::Sensitive)) {
-            return Some(CopyExclusion::Sensitive);
-        }
-        parent.or(named).or_else(|| {
-            let ignored = self.progress.ignores.matched(path, kind == FileType::Directory);
-            ignored.then_some(CopyExclusion::Ignored)
-        })
     }
 
     fn committed(&mut self, path: &Path, file: &File, meta: &Metadata, dest: &File) -> Result<()> {
@@ -221,7 +197,8 @@ impl Walk<'_, '_> {
         };
         let (id, executable) = (item.id, item.executable);
         let blob = objects.read(id)?;
-        if self.progress.unedited(path, meta) != Some(id) && !same_text(file, meta, blob.data())? {
+        let same_mode = self.progress.ignores_modes || executable == is_executable(meta);
+        if !same_mode || self.progress.unedited(path, meta) != Some(id) && !same_text(file, meta, blob.data())? {
             self.progress.skip(path, CopyExclusion::SensitiveEdit);
         }
         write_file(self.progress, path, dest, executable, (id, blob.data()))
