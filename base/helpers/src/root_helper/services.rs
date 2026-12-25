@@ -3,11 +3,12 @@ use super::acts::ServiceAct;
 use crowbar_ipc::root_helper::{RootErrorCode, SERVICE_DIR, SERVICE_SOURCE_DIR};
 use serde_json::Value;
 use std::fs;
+use std::io;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-const WITHIN: Duration = Duration::from_secs(10);
+const WITHIN: Duration = Duration::from_secs(15);
 const POLL: Duration = Duration::from_millis(50);
 
 pub(super) struct Services {
@@ -15,6 +16,12 @@ pub(super) struct Services {
     pub(super) source: PathBuf,
     pub(super) owner: u32,
     pub(super) within: Duration,
+}
+
+type FolderId = (u64, u64);
+
+fn folder_id(at: PathBuf) -> Option<FolderId> {
+    fs::metadata(at).ok().map(|about| (about.dev(), about.ino()))
 }
 
 impl Services {
@@ -78,6 +85,26 @@ impl Services {
             .is_ok()
     }
 
+    pub(super) fn supervised_folders(&self, name: &str) -> Vec<Option<FolderId>> {
+        let command = format!("runsv\0{name}\0");
+        let is_its_supervisor = |process: &PathBuf| {
+            fs::metadata(process).is_ok_and(|about| about.uid() == self.owner)
+                && fs::read(process.join("cmdline")).is_ok_and(|said| said == command.as_bytes())
+        };
+        let processes = fs::read_dir("/proc").into_iter().flatten().flatten();
+        (processes.map(|process| process.path()))
+            .filter(is_its_supervisor)
+            .map(|process| folder_id(process.join("cwd")))
+            .collect()
+    }
+
+    fn is_up(&self, name: &str) -> bool {
+        let linked = folder_id(self.on.join(name));
+        self.is_linked(name)
+            && self.is_taken_up(name)
+            && self.supervised_folders(name).iter().all(|folder| *folder == linked)
+    }
+
     fn comes_to(&self, is_so: impl Fn() -> bool) -> bool {
         let until = Instant::now() + self.within;
         while !is_so() {
@@ -89,17 +116,30 @@ impl Services {
         true
     }
 
-    pub(super) fn turn_on(&self, name: &str, start: impl FnOnce() -> Result<Value, Failure>) -> Result<Value, Failure> {
-        let invalid = |message| (RootErrorCode::InvalidInput, message);
-        self.can_turn_on(name).map_err(invalid)?;
-        if !self.is_linked(name) {
-            symlink(self.source.join(name), self.on.join(name))
-                .map_err(|e| (RootErrorCode::IoError, format!("'{name}' was not turned on: {e}")))?;
+    fn let_go(&self, name: &str) -> io::Result<bool> {
+        if self.is_linked(name) {
+            fs::remove_file(self.on.join(name))?;
         }
+        Ok(self.comes_to(|| self.supervised_folders(name).is_empty()))
+    }
+
+    pub(super) fn turn_on(&self, name: &str, start: impl FnOnce() -> Result<Value, Failure>) -> Result<Value, Failure> {
+        self.can_turn_on(name)
+            .map_err(|message| (RootErrorCode::InvalidInput, message))?;
+        let seconds = self.within.as_secs();
+        let is_off = |why: String| (RootErrorCode::IoError, format!("'{name}' was not turned on: {why}"));
         let is_on = |why: String| format!("'{name}' starts with the machine, and did not start now: {why}");
-        if !self.comes_to(|| self.is_taken_up(name)) {
-            let why = format!("runit did not take it up within {} seconds.", self.within.as_secs());
-            return Err((RootErrorCode::IoError, is_on(why)));
+        if !self.is_up(name) {
+            if !self.let_go(name).map_err(|e| is_off(e.to_string()))? {
+                return Err(is_off(format!(
+                    "runit did not let its earlier run go within {seconds} seconds. Try again later, or after a restart."
+                )));
+            }
+            symlink(self.source.join(name), self.on.join(name)).map_err(|e| is_off(e.to_string()))?;
+            if !self.comes_to(|| self.is_taken_up(name)) {
+                let why = format!("runit did not take it up within {seconds} seconds.");
+                return Err((RootErrorCode::IoError, is_on(why)));
+            }
         }
         start().map_err(|(code, why)| (code, is_on(why)))
     }
@@ -112,18 +152,18 @@ impl Services {
     ) -> Result<Value, Failure> {
         self.check(ServiceAct::Disable, name)
             .map_err(|message| (RootErrorCode::InvalidInput, message))?;
-        let stopped = if self.is_taken_up(name) {
-            stop()?
-        } else {
-            was_not_running()?
-        };
-        fs::remove_file(self.on.join(name)).map_err(|e| {
-            (
-                RootErrorCode::IoError,
-                format!("'{name}' stopped, and still starts with the machine: {e}"),
-            )
-        })?;
-        self.comes_to(|| !self.is_taken_up(name));
+        let failed = |why: String| (RootErrorCode::IoError, why);
+        let is_reached = self.is_taken_up(name);
+        let stopped = if is_reached { stop()? } else { was_not_running()? };
+        let is_let_go = self
+            .let_go(name)
+            .map_err(|e| failed(format!("'{name}' stopped, and still starts with the machine: {e}")))?;
+        if !is_let_go && !is_reached {
+            return Err(failed(format!(
+                "'{name}' no longer starts with the machine, and may still run: runit did not let it go within {} seconds.",
+                self.within.as_secs()
+            )));
+        }
         Ok(stopped)
     }
 }

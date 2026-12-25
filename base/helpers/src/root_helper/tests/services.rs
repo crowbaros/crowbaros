@@ -5,16 +5,23 @@ use super::{FakeBackend, PERSON_UID, exchange_pair, exchange_stream, person_cred
 use crowbar_ipc::root_helper::{RootAct, RootErrorCode, RootReply, RootRequest};
 use serde_json::{Value, json};
 use std::cell::Cell;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::{self, JoinHandle};
 use std::time::Duration;
 use tempfile::TempDir;
 
+const LONG: Duration = Duration::from_secs(30);
+const SHORT: Duration = Duration::from_millis(200);
+
 struct Machine {
-    _dir: TempDir,
+    dir: TempDir,
     services: Services,
 }
 
@@ -25,20 +32,49 @@ impl Machine {
             on: dir.path().join("service"),
             source: dir.path().join("sv"),
             owner: fs::metadata(dir.path()).unwrap().uid(),
-            within: Duration::from_millis(200),
+            within: SHORT,
         };
         for folder in [&services.on, &services.source] {
             fs::create_dir(folder).unwrap();
         }
-        Self { _dir: dir, services }
+        Self { dir, services }
     }
 
     fn installs(&self, name: &str) -> PathBuf {
         let source = self.services.source.join(name);
-        fs::create_dir_all(source.join("supervise")).unwrap();
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir_all(self.supervise(name)).unwrap();
+        symlink(self.supervise(name), source.join("supervise")).unwrap();
+        fs::write(source.join(name), RUNSV).unwrap();
         fs::write(source.join("run"), "#!/bin/sh\n").unwrap();
         fs::set_permissions(source.join("run"), fs::Permissions::from_mode(0o755)).unwrap();
         source
+    }
+
+    fn supervise(&self, name: &str) -> PathBuf {
+        self.dir.path().join(format!("supervise.{name}"))
+    }
+
+    fn package_goes(&self, name: &str) {
+        let gone = tempfile::tempdir_in(self.dir.path()).unwrap().keep();
+        fs::rename(self.services.source.join(name), gone.join(name)).unwrap();
+    }
+
+    fn supervisor_lingers(&self, name: &str) {
+        fs::write(self.supervise(name).join("lingers"), "").unwrap();
+    }
+
+    fn supervisor_can_go(&self, name: &str) {
+        fs::remove_file(self.supervise(name).join("lingers")).unwrap();
+    }
+
+    fn is_run_from_where_its_link_leads(&self, name: &str) -> bool {
+        let linked = fs::metadata(self.link(name)).unwrap();
+        let folders = self.services.supervised_folders(name);
+        !folders.is_empty()
+            && folders
+                .iter()
+                .all(|folder| *folder == Some((linked.dev(), linked.ino())))
     }
 
     fn link(&self, name: &str) -> PathBuf {
@@ -47,6 +83,83 @@ impl Machine {
 
     fn target(&self, name: &str) -> Option<PathBuf> {
         fs::read_link(self.link(name)).ok()
+    }
+}
+
+const RUNSV: &str = r#"supervise=$(readlink supervise)
+exec 9> "$supervise/lock"
+flock -n 9 || exit 111
+[ -p "$supervise/ok" ] || mkfifo "$supervise/ok"
+exec 8<> "$supervise/ok"
+trap 'is_told=yes' TERM
+while [ -z "$is_told" ] || [ -e "$supervise/lingers" ]; do sleep 0.02; done
+"#;
+
+struct Runit {
+    ends: Arc<AtomicBool>,
+    looks: Option<JoinHandle<()>>,
+}
+
+impl Runit {
+    fn looks_at(folder: &Path) -> Self {
+        let ends = Arc::new(AtomicBool::new(false));
+        let (folder, told) = (folder.to_path_buf(), ends.clone());
+        let looks = Some(thread::spawn(move || supervise(&folder, &told)));
+        thread::sleep(SHORT);
+        Self { ends, looks }
+    }
+}
+
+impl Drop for Runit {
+    fn drop(&mut self) {
+        self.ends.store(true, Ordering::SeqCst);
+        self.looks.take().unwrap().join().unwrap();
+    }
+}
+
+fn supervise(services: &Path, ends: &AtomicBool) {
+    let changed = || {
+        fs::metadata(services)
+            .map(|about| (about.mtime(), about.mtime_nsec()))
+            .ok()
+    };
+    let mut known: HashMap<(u64, u64), Child> = HashMap::new();
+    let mut leaving: Vec<Child> = Vec::new();
+    let mut seen = None;
+    while !ends.load(Ordering::SeqCst) {
+        thread::sleep(Duration::from_millis(10));
+        leaving.retain_mut(|runsv| runsv.try_wait().unwrap().is_none());
+        let before = known.len();
+        known.retain(|_, runsv| runsv.try_wait().unwrap().is_none());
+        let now = changed();
+        if now == seen && known.len() == before {
+            continue;
+        }
+        seen = now;
+        thread::sleep(Duration::from_millis(10));
+        let mut there = HashSet::new();
+        for link in fs::read_dir(services).unwrap().flatten() {
+            let Ok(folder) = fs::metadata(link.path()) else {
+                continue;
+            };
+            let folder = (folder.dev(), folder.ino());
+            there.insert(folder);
+            known.entry(folder).or_insert_with(|| {
+                let mut runsv = Command::new("/bin/sh");
+                runsv.arg0("runsv").arg(link.file_name()).current_dir(link.path());
+                runsv.spawn().unwrap()
+            });
+        }
+        let gone: Vec<_> = known.extract_if(|folder, _| !there.contains(folder)).collect();
+        for (_, runsv) in gone {
+            let term = format!("kill -TERM {}", runsv.id());
+            assert!(Command::new("/bin/sh").args(["-c", &term]).status().unwrap().success());
+            leaving.push(runsv);
+        }
+    }
+    for mut runsv in known.into_values().chain(leaving) {
+        runsv.kill().unwrap();
+        runsv.wait().unwrap();
     }
 }
 
@@ -173,32 +286,100 @@ fn a_service_is_turned_off_once_it_stopped_and_one_that_does_not_stop_stays_on()
     assert_eq!(machine.target("tor"), None, "nothing ran it, or its package is gone");
 }
 
+fn only_here(name: &str) -> String {
+    format!("{name}-{}", std::process::id())
+}
+
+fn yes() -> Result<Value, (RootErrorCode, String)> {
+    Ok(json!(1))
+}
+
 #[test]
-fn turning_a_service_off_waits_until_its_supervisor_is_gone_so_that_the_next_is_not_taken_for_it() {
-    let machine = Machine::new();
-    let source = machine.installs("tor");
-    symlink(&source, machine.link("tor")).unwrap();
-    let supervisor = is_supervised(&source);
-    let services = Services {
-        within: Duration::from_secs(20),
-        on: machine.services.on.clone(),
-        source: machine.services.source.clone(),
-        ..machine.services
+fn a_link_that_a_removed_package_left_is_made_again_so_that_runit_takes_the_package_up_that_came_back() {
+    let mut machine = Machine::new();
+    machine.services.within = LONG;
+    let name = &only_here("came-back");
+    symlink(machine.services.source.join(name), machine.link(name)).unwrap();
+    let _runit = Runit::looks_at(&machine.services.on);
+    machine.installs(name);
+    let turns_on = || {
+        machine.services.turn_on(name, || {
+            assert!(machine.is_run_from_where_its_link_leads(name));
+            yes()
+        })
     };
-    let link = machine.link("tor");
-    let let_go = AtomicBool::new(false);
-    std::thread::scope(|scope| {
-        scope.spawn(|| {
-            while link.is_symlink() {
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            std::thread::sleep(Duration::from_millis(100));
-            let_go.store(true, Ordering::SeqCst);
-            drop(supervisor);
-        });
-        services.turn_off("tor", || Ok(json!(1)), never).unwrap();
-        assert!(let_go.load(Ordering::SeqCst));
-    });
+    assert_eq!(turns_on(), yes(), "after a restart, when the link led nowhere");
+
+    let link = || fs::symlink_metadata(machine.link(name)).unwrap().ino();
+    let before = link();
+    assert_eq!(turns_on(), yes());
+    assert_eq!(link(), before, "one that is up is left as it is");
+
+    machine.package_goes(name);
+    machine.installs(name);
+    assert!(!machine.is_run_from_where_its_link_leads(name));
+    assert_eq!(turns_on(), yes(), "at once, when the earlier one still ran");
+}
+
+#[test]
+fn a_service_is_off_when_only_its_supervisor_lingers_and_is_not_turned_on_again_before_that_is_gone() {
+    let mut machine = Machine::new();
+    let name = &only_here("lingers");
+    machine.installs(name);
+    let _runit = Runit::looks_at(&machine.services.on);
+    machine.services.within = LONG;
+    machine.services.turn_on(name, yes).unwrap();
+
+    machine.supervisor_lingers(name);
+    machine.services.within = SHORT;
+    assert_eq!(
+        machine.services.turn_off(name, yes, never),
+        yes(),
+        "sv said that it stopped"
+    );
+    assert_eq!(machine.target(name), None);
+    for _ in 0..2 {
+        let (_, why) = machine.services.turn_on(name, never).unwrap_err();
+        assert!(
+            why.contains("was not turned on") && why.contains("earlier run"),
+            "{why}"
+        );
+        assert_eq!(machine.target(name), None);
+    }
+
+    machine.supervisor_can_go(name);
+    machine.services.within = LONG;
+    machine.services.turn_on(name, yes).unwrap();
+    machine.services.turn_off(name, yes, never).unwrap();
+    assert_eq!(
+        machine.services.supervised_folders(name),
+        [],
+        "it is let go before the act ends"
+    );
+}
+
+#[test]
+fn a_service_whose_package_is_gone_is_off_only_once_what_ran_of_it_has_ended() {
+    let mut machine = Machine::new();
+    let name = &only_here("gone");
+    let _runit = Runit::looks_at(&machine.services.on);
+    for lingers in [false, true] {
+        machine.installs(name);
+        machine.services.within = LONG;
+        machine.services.turn_on(name, yes).unwrap();
+        machine.package_goes(name);
+        if lingers {
+            machine.supervisor_lingers(name);
+            machine.services.within = SHORT;
+        }
+        let off = machine.services.turn_off(name, never, yes);
+        assert_eq!(machine.target(name), None);
+        assert_eq!(machine.services.supervised_folders(name).is_empty(), !lingers);
+        match off {
+            Ok(_) => assert!(!lingers),
+            Err((_, why)) => assert!(lingers && why.contains("may still run"), "{why}"),
+        }
+    }
 }
 
 #[test]
