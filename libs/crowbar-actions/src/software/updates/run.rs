@@ -359,9 +359,14 @@ impl Update<'_> {
                 Box::new(NoApps)
             }
         };
+        let waiting = ReadyUpdates::read(self.machine.jobs).apps;
         failed.extend(planned.missed().iter().map(|missed| {
             let why = missed.message.as_deref().unwrap_or("Its update cannot be used.");
-            app_not_updated(&missed.name, &missed.label, why)
+            let version = waiting
+                .iter()
+                .find(|app| app.name == missed.name)
+                .and_then(|app| app.version.clone());
+            app_not_updated(&missed.name, &missed.label, version, why)
         }));
         for failed in &failed {
             self.tell
@@ -766,7 +771,9 @@ impl Update<'_> {
                 }
                 Err(why) => {
                     self.tell.say(OutputStream::Stderr, &format!("{}: {why}\n", app.name));
-                    ended.failed.push(app_not_updated(&app.name, &app.label, &why));
+                    ended
+                        .failed
+                        .push(app_not_updated(&app.name, &app.label, app.from.clone(), &why));
                 }
             }
         }
@@ -808,13 +815,15 @@ fn not_updated(kind: FailedKind, name: &str, message: &str) -> NotUpdated {
         kind,
         name: name.to_string(),
         label: None,
+        version: None,
         message: message.to_string(),
     }
 }
 
-fn app_not_updated(name: &str, label: &str, message: &str) -> NotUpdated {
+fn app_not_updated(name: &str, label: &str, version: Option<String>, message: &str) -> NotUpdated {
     NotUpdated {
         label: Some(label.to_string()),
+        version,
         ..not_updated(FailedKind::App, name, message)
     }
 }

@@ -9,7 +9,7 @@
 //! would on any desktop. On the shell's socket it takes requests only from the
 //! shell's user ID: launching apps, read-only preferences and bounded
 //! wallpaper pixels from the saved appearance, the person's launcher entries with
-//! drawn icons, and quick controls (audio, Wi-Fi, Bluetooth,
+//! drawn icons, how many updates are ready, and quick controls (audio, Wi-Fi, Bluetooth,
 //! backlight, themes, power). On a second socket inside the person's private
 //! runtime directory (`/run/user/<uid>/crowbar-launcher/socket`), it takes
 //! requests only from the person's account. It launches apps with optional
@@ -42,6 +42,7 @@ mod sys;
 mod terminal;
 mod time_format;
 mod trials;
+mod updates;
 
 use bus_group::BusGroup;
 use crowbar_actions::git::{CloneField, GitCloneArgs, GitEnvironment};
@@ -353,6 +354,7 @@ fn dispatch(
         Request::ChangeSpelling { edit } => spelling::change(person, edit).map(|()| done()),
         Request::WatchLauncherEntries {} => Err("A launcher entries watch needs a connection".into()),
         Request::WatchTimeFormat {} => Err("A time format watch needs a connection".into()),
+        Request::WatchUpdates {} => Err("An updates watch needs a connection".into()),
         Request::WatchAppearance {} => Err("An appearance watch needs a connection".into()),
         Request::Appearance {} => Ok(Reply::Accepted(person_state::snapshot(
             &person.dir,
@@ -716,6 +718,7 @@ struct ShellServer {
     spelling_watch: Arc<InFlight>,
     time_format_watch: Arc<InFlight>,
     entries_watch: Arc<InFlight>,
+    updates_watch: Arc<InFlight>,
     writes: Arc<WriteLocks>,
     in_flight: Arc<InFlight>,
 }
@@ -854,6 +857,22 @@ impl ShellServer {
                 "time-format-watch",
                 move |stream| {
                     time_format::serve(&person, stream);
+                },
+            ));
+            return;
+        }
+        if let Request::WatchUpdates {} = parsed {
+            if !reader.buffer().is_empty() {
+                return;
+            }
+            drop(reader);
+            let person = self.person.clone();
+            drop(spawn_bounded(
+                &self.updates_watch,
+                connection,
+                "updates-watch",
+                move |stream| {
+                    updates::serve(&person, stream);
                 },
             ));
             return;
@@ -1070,6 +1089,7 @@ fn run(args: &[String]) -> Result<(), String> {
         spelling_watch: InFlight::new(1),
         time_format_watch: InFlight::new(1),
         entries_watch: InFlight::new(1),
+        updates_watch: InFlight::new(1),
         writes,
         in_flight: InFlight::new(MAX_IN_FLIGHT),
     });
@@ -2147,6 +2167,7 @@ mod tests {
             spelling_watch: InFlight::new(1),
             time_format_watch: InFlight::new(1),
             entries_watch: InFlight::new(1),
+            updates_watch: InFlight::new(1),
             writes: Arc::new(WriteLocks::default()),
             in_flight: InFlight::new(MAX_IN_FLIGHT),
         };
@@ -3441,6 +3462,7 @@ mod tests {
             spelling_watch: InFlight::new(1),
             time_format_watch: InFlight::new(1),
             entries_watch: InFlight::new(1),
+            updates_watch: InFlight::new(1),
             writes: Arc::new(WriteLocks::default()),
             in_flight: InFlight::new(MAX_IN_FLIGHT),
         };
@@ -3507,6 +3529,7 @@ esac
             spelling_watch: InFlight::new(1),
             time_format_watch: InFlight::new(1),
             entries_watch: InFlight::new(1),
+            updates_watch: InFlight::new(1),
             writes: Arc::new(WriteLocks::default()),
             in_flight: InFlight::new(MAX_IN_FLIGHT),
         };
@@ -3616,6 +3639,7 @@ esac
             spelling_watch: InFlight::new(1),
             time_format_watch: InFlight::new(1),
             entries_watch: InFlight::new(1),
+            updates_watch: InFlight::new(1),
             writes: Arc::new(WriteLocks::default()),
             in_flight: InFlight::new(limit),
         })
@@ -3673,6 +3697,73 @@ esac
             Duration::from_secs(2),
         );
         assert_eq!(next(&mut connect()), said(TimeFormat::TwentyFourHour));
+        accept.join().unwrap();
+    }
+
+    #[test]
+    fn the_shell_hears_how_many_updates_are_ready_and_nothing_of_what_they_are() {
+        use crowbar_protocol::launcher::MAX_UPDATES_REPLY_BYTES;
+        let home = Home::new();
+        let backlight = TempDir::new().unwrap();
+        let socket = backlight.path().join("shell.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let server = test_shell_server(&home, &backlight, 1);
+        let accept = accept_shell_connections(Arc::clone(&server), listener, 3, FakeRunner::new);
+        let connect = || {
+            wait_until(
+                || {
+                    server.in_flight.active.load(Ordering::Acquire) == 0
+                        && server.updates_watch.active.load(Ordering::Acquire) == 0
+                },
+                Duration::from_secs(20),
+            );
+            let mut stream = UnixStream::connect(&socket).unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+            line::write_json_line(&mut stream, &Request::WatchUpdates {}).unwrap();
+            io::BufReader::new(stream)
+        };
+        let next = |reader: &mut io::BufReader<UnixStream>| {
+            let line = line::read_buffered_bounded_bytes(reader, MAX_UPDATES_REPLY_BYTES, false).unwrap();
+            serde_json::from_slice::<Value>(&line).unwrap()
+        };
+        let said = |ready: u32| json!({"ok":true,"ready":ready});
+        let folder = home.path().join(".local/state/crowbaros/software");
+        let file = folder.join("ready.json");
+        let keep = |ready: &Value| crowbar_fs::write_private_atomic(&file, ready.to_string().as_bytes()).unwrap();
+        let package = json!({"name":"mesa","action":"update","from":"1_1","to":"2_1","download":1,"size":1});
+        let app = json!({"name":"zoom","label":"Zoom","status":"available","release":"v2"});
+        let kept = |packages: Value, apps: Value| json!({"checked_at":1,"complete_at":1,"settled_at":0,"packages":packages,"apps":apps});
+
+        let mut events = connect();
+        assert_eq!(next(&mut events), said(0));
+        assert!(!folder.exists());
+        std::fs::create_dir_all(&folder).unwrap();
+        keep(&kept(json!([package]), json!([])));
+        assert_eq!(next(&mut events), said(1));
+        keep(&kept(json!([]), json!([app])));
+        keep(&kept(json!([package, package]), json!([app])));
+        assert_eq!(next(&mut events), said(3));
+        keep(&json!("broken"));
+        assert_eq!(next(&mut events), said(0));
+        keep(&kept(json!([]), json!([app])));
+        assert_eq!(next(&mut events), said(1));
+        drop(events);
+        assert_eq!(next(&mut connect()), said(1));
+
+        let aside = home.path().join("aside");
+        crate::sys::tests::mkfifo(&aside);
+        std::fs::rename(&aside, &file).unwrap();
+        let mut events = connect();
+        assert_eq!(next(&mut events), said(0));
+        let one_app = kept(json!([]), json!([app]));
+        keep(&one_app);
+        assert_eq!(next(&mut events), said(1));
+        std::fs::write(&aside, format!("{one_app}{}", " ".repeat(9 << 20))).unwrap();
+        std::fs::rename(&aside, &file).unwrap();
+        assert_eq!(next(&mut events), said(0));
+        keep(&one_app);
+        assert_eq!(next(&mut events), said(1));
+        drop(events);
         accept.join().unwrap();
     }
 
@@ -4071,6 +4162,7 @@ esac
             spelling_watch: InFlight::new(1),
             time_format_watch: InFlight::new(1),
             entries_watch: InFlight::new(1),
+            updates_watch: InFlight::new(1),
             writes: Arc::clone(&writes),
             in_flight: InFlight::new(MAX_IN_FLIGHT),
         });

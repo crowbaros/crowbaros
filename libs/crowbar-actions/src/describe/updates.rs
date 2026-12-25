@@ -111,6 +111,7 @@ fn result_schema() -> Value {
                         "kind": { "type": "string", "enum": ["app", "system", "unchecked_void", "unchecked_vendors"] },
                         "name": { "type": "string" },
                         "label": label_schema(),
+                        "version": { "type": "string", "description": "The version an app was left at, where that is known." },
                         "message": { "type": "string" }
                     },
                     "required": ["kind", "name", "message"]

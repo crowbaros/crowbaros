@@ -177,6 +177,7 @@ impl<'a> Screen<'a> {
 fn ready() -> ReadyUpdates {
     ReadyUpdates {
         checked_at: 1_798_211_000,
+        complete_at: 0,
         settled_at: 0,
         packages: vec![PendingPackage {
             name: "mesa".into(),
@@ -218,6 +219,103 @@ fn what_is_ready_is_listed_apps_first_under_one_button(cx: &mut TestAppContext) 
     asking.assert_visible(Role::Status, "Waiting for your yes…");
     asking.assert_visible(Role::Button, "Cancel");
     assert!(asking.find(Role::Button, "Update everything").is_none());
+}
+
+#[gpui::test]
+fn updates_found_after_a_result_are_listed_once_it_has_nothing_left_to_tell(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let done = || result(UpdateOutcome::Updated);
+    let kernel = || UpdateResult {
+        restart: vec![RestartReason::Kernel],
+        ..done()
+    };
+    let reopen = || UpdateResult {
+        reopen: vec!["Zoom".into()],
+        ..done()
+    };
+    let failed_app = || UpdateResult {
+        failed: vec![NotUpdated {
+            kind: FailedKind::App,
+            name: "zoom".into(),
+            label: Some("Zoom".into()),
+            version: None,
+            message: "The file does not match.".into(),
+        }],
+        ..done()
+    };
+    let no_snapshot = || UpdateResult {
+        no_snapshot: Some(NoSnapshot {
+            reason: NoSnapshotReason::Failed,
+            message: "No snapshot.".into(),
+            free: None,
+            needed: None,
+        }),
+        ..result(UpdateOutcome::NoSnapshot)
+    };
+    for (what, last, found_later, of_another_boot, listed) in [
+        ("older look", done(), false, false, false),
+        ("nothing to tell", done(), true, false, true),
+        ("restart", kernel(), true, false, false),
+        ("restarted since", kernel(), true, true, true),
+        ("reopen", reopen(), true, false, false),
+        ("reopened since", reopen(), true, true, true),
+        ("failed app", failed_app(), true, false, false),
+        ("failed app before", failed_app(), true, true, false),
+        ("failed", result(UpdateOutcome::Failed), true, false, false),
+        ("no snapshot", no_snapshot(), true, true, false),
+    ] {
+        let finished_at = last.finished_at;
+        let mut last = job(Some(last));
+        if of_another_boot {
+            last.boot = "before".into();
+        }
+        let ready = ReadyUpdates {
+            checked_at: if found_later { finished_at + 1 } else { finished_at - 1 },
+            ..ready()
+        };
+        let mut page = Screen::open(cx);
+        let write = |file: &str, bytes: Vec<u8>| std::fs::write(page.folder.path().join(file), bytes).unwrap();
+        write("update.json", serde_json::to_vec(&last).unwrap());
+        write("ready.json", serde_json::to_vec(&ready).unwrap());
+        page.set(|app, cx| {
+            app.open(cx);
+            assert_eq!(app.said, None);
+            assert_eq!(app.title() == "Updates", listed, "{what}");
+            assert_eq!(app.report.job.as_ref().unwrap().seen, listed, "{what}");
+        });
+        let tree = assert_window_tree(page.win);
+        assert_eq!(tree.find(Role::Heading, "Updates").is_some(), listed, "{what}");
+        let lists_mesa = tree.find(Role::Group, "mesa · 26.2.8_1 → 26.2.8_2").is_some();
+        assert_eq!(lists_mesa, listed, "{what}");
+    }
+}
+
+#[gpui::test]
+fn updates_found_after_an_update_without_a_result_do_not_take_its_restart_offer_away(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    for (called_off, title) in [(true, "Updates"), (false, "The update stopped partway")] {
+        let mut last = job(None);
+        last.can_stop = called_off;
+        last.update = Some(UpdateNotes {
+            restart: vec![RestartReason::Kernel],
+            ..UpdateNotes::default()
+        });
+        let ready = ReadyUpdates {
+            checked_at: last.started_at + 1,
+            ..ready()
+        };
+        let mut page = Screen::open(cx);
+        let write = |file: &str, bytes: Vec<u8>| std::fs::write(page.folder.path().join(file), bytes).unwrap();
+        write("update.json", serde_json::to_vec(&last).unwrap());
+        write("ready.json", serde_json::to_vec(&ready).unwrap());
+        page.set(|app, cx| {
+            app.open(cx);
+            assert!(!app.report.job.as_ref().unwrap().seen, "{title}");
+        });
+        let tree = assert_window_tree(page.win);
+        tree.assert_visible(Role::Heading, title);
+        tree.assert_visible(Role::Heading, "Restart to finish");
+    }
 }
 
 #[gpui::test]
@@ -314,12 +412,14 @@ fn a_result_puts_the_restart_first_then_what_failed_and_the_way_back(cx: &mut Te
             kind: FailedKind::System,
             name: "Void packages".into(),
             label: None,
+            version: None,
             message: "/usr/bin/xbps-install (exit status: 2): ERROR: private-command-output".into(),
         },
         NotUpdated {
             kind: FailedKind::App,
             name: "ghostty".into(),
             label: Some("Ghostty (ghostty)".into()),
+            version: None,
             message: "cannot fetch https://example.org/private-address".into(),
         },
     ];
@@ -476,6 +576,7 @@ fn an_update_that_changed_nothing_is_said_in_words(cx: &mut TestAppContext) {
         kind: FailedKind::App,
         name: "zoom".into(),
         label: None,
+        version: None,
         message: "The vendor hung up.".into(),
     };
     for (outcome, failed, says) in [
@@ -584,6 +685,7 @@ fn what_could_not_be_looked_up_is_no_app_and_is_tried_with_everything(cx: &mut T
             kind,
             name: "any name".into(),
             label: None,
+            version: None,
             message: message.into(),
         }];
         page.shows(JobState::Finished, job(Some(done)));
@@ -601,6 +703,7 @@ fn trying_one_app_again_keeps_the_restart_and_the_other_failures(cx: &mut TestAp
         kind: FailedKind::App,
         name: name.into(),
         label: Some(format!("The {name} app")),
+        version: None,
         message: "The vendor hung up.".into(),
     };
     let jobs = Jobs::at(page.folder.path().to_path_buf());

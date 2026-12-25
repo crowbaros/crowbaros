@@ -46,11 +46,14 @@ pub(crate) fn home_crowbar_config_dir() -> Result<PathBuf, ActionError> {
 }
 
 pub(crate) fn home_settings(place: &str) -> Result<PathBuf, ActionError> {
+    visible(home_dir()?.join(place))
+}
+
+pub(crate) fn home_dir() -> Result<PathBuf, ActionError> {
     std::env::var_os("HOME")
-        .filter(|home| Path::new(home).is_absolute())
-        .map(|home| Path::new(&home).join(place))
+        .map(PathBuf::from)
+        .filter(|home| home.is_absolute())
         .ok_or_else(|| ActionError::unavailable("Cannot find your home directory."))
-        .and_then(visible)
 }
 
 /// `settings`, the folder or file a program keeps in the person's settings, or

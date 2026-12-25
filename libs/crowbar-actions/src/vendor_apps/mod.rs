@@ -18,8 +18,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
 
-/// The link that opens Packages on Vendor apps, which a notification of
-/// vendor-app updates opens and Packages' launcher entry passes on.
+/// The link that opens Packages on Vendor apps, which Packages' launcher entry
+/// passes on.
 pub const PACKAGES_VENDOR_APPS_LINK: &str = "crowbar-packages://vendor-apps";
 
 /// Empty arguments object for `vendor-apps list`.

@@ -78,8 +78,8 @@ crowbar vendor-apps save --json --input -    # validate and write a custom recip
   release's metadata and published checksums and nothing installed. It says
   whether a newer release is available, the app is up to date, or the lookup
   failed, and names the app's own processes running now where a release is
-  available. Base's [vendor-app update check](../../../base/README.md#vendor-app-updates)
-  runs it every 6 hours and offers what it finds in one notification.
+  available. Base's [update check](../../../base/README.md#the-update-check)
+  runs it every 6 hours, and an icon in the bar says when something waits.
 - **Remove.** The app's folder and its links go, with what its vendor's
   install step made, and its launcher entry and icons. A recipe's
   `remove.before` runs first, as the person (after any `[[root.remove]]`

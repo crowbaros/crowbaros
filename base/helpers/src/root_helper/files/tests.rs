@@ -96,6 +96,10 @@ impl Machine {
     }
 }
 
+fn wait_for_a_later_millisecond() {
+    std::thread::sleep(std::time::Duration::from_millis(2));
+}
+
 fn file(text: &str) -> Option<SystemCopyFile> {
     with_mode("0644", text)
 }
@@ -846,6 +850,7 @@ fn records_are_bounded_and_one_that_is_unfinished_is_never_dropped() {
     assert_eq!(machine.state_of(&kept.record).0, AppliedState::Partial);
     let mut first = None;
     for number in 0..=MAX_RECORDS {
+        wait_for_a_later_millisecond();
         let changed = machine.change(&[to(
             "/etc/two",
             file(&format!("{number}\n")),

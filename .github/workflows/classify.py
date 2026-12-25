@@ -121,7 +121,7 @@ TEST_READ_PREFIXES = {
     b"apps/lever-settings/packaging/": ("crowbar-actions",),
     b"apps/monitor/packaging/": ("crowbar-actions",),
     b"apps/shell/assets/": ("crowbar-theme",),
-    b"apps/software/packaging/": ("crowbar-actions", "crowbar-vendor-updates"),
+    b"apps/software/packaging/": ("crowbar-actions",),
     b"apps/studio-settings/packaging/": ("crowbar-actions",),
     b"apps/theme-studio/packaging/": ("crowbar-actions",),
     b"apps/transfer/packaging/": ("crowbar-actions",),

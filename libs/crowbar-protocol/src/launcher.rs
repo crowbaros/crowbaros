@@ -38,6 +38,7 @@ pub use usage::{LauncherUsage, UsageEntry, usage_token};
 
 pub const VIEWER_DESKTOP: &str = "/usr/share/applications/com.crowbaros.Viewer.desktop";
 pub const FILES_DESKTOP: &str = "/usr/share/applications/com.crowbaros.Files.desktop";
+pub const SOFTWARE_DESKTOP: &str = "/usr/share/applications/com.crowbaros.Software.desktop";
 pub const STUDIO_SETTINGS_DESKTOP: &str = "/usr/share/applications/com.crowbaros.StudioSettings.desktop";
 pub const LEVER_SETTINGS_DESKTOP: &str = "/usr/share/applications/com.crowbaros.LeverSettings.desktop";
 pub const THEME_STUDIO_DESKTOP: &str = "/usr/share/applications/com.crowbaros.ThemeStudio.desktop";
@@ -311,6 +312,16 @@ pub struct TimeFormatSnapshot {
 
 pub const MAX_TIME_FORMAT_REPLY_BYTES: usize = 1024;
 
+/// How many updates are ready, sent on connection and after each change. What they are stays in
+/// the person's account.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdatesSnapshot {
+    pub ready: u32,
+}
+
+/// The longest line of [`Request::WatchUpdates`], newline included.
+pub const MAX_UPDATES_REPLY_BYTES: usize = 128;
+
 /// A 64 KiB settings file plus the reply envelope and newline.
 pub const MAX_SPELLING_REPLY_BYTES: usize = 64 * 1024 + 64;
 
@@ -434,6 +445,8 @@ pub enum Request {
     },
     /// Receive a [`TimeFormatSnapshot`] on connection and after each change.
     WatchTimeFormat {},
+    /// Receive an [`UpdatesSnapshot`] on connection and after each change.
+    WatchUpdates {},
     /// The saved revision, current trial if any and catalog. Replies with [`AppearanceSnapshot`].
     Appearance {},
     /// One JSON reply with [`WallpaperPixels`], followed on success by the binary wallpaper record.
@@ -1368,7 +1381,7 @@ mod tests {
     use serde_json::json;
     use std::collections::BTreeSet;
 
-    const REQUEST_VARIANTS: usize = 60;
+    const REQUEST_VARIANTS: usize = 61;
 
     fn variant(request: &Request) -> usize {
         match request {
@@ -1432,6 +1445,7 @@ mod tests {
             Request::OpenBrowser { .. } => 52,
             Request::WatchTimeFormat {} => 53,
             Request::WatchLauncherEntries {} => 59,
+            Request::WatchUpdates {} => 60,
         }
     }
 
@@ -1536,6 +1550,7 @@ mod tests {
             (Request::WatchAppearance {}, json!({"op": "watch_appearance"})),
             (Request::WatchSpelling {}, json!({"op": "watch_spelling"})),
             (Request::WatchTimeFormat {}, json!({"op": "watch_time_format"})),
+            (Request::WatchUpdates {}, json!({"op": "watch_updates"})),
             (
                 Request::CloneRepository {
                     args: GitCloneArgs {
@@ -2404,6 +2419,18 @@ mod tests {
     }
 
     #[test]
+    fn how_many_updates_are_ready_travels_to_the_shell_alone_and_says_nothing_else() {
+        let watch = json!({"op":"watch_updates"});
+        assert!(serde_json::from_value::<PersonRequest>(watch).is_err());
+        let line = serde_json::to_vec(&Reply::Accepted(UpdatesSnapshot { ready: u32::MAX })).unwrap();
+        assert!(line.len() < MAX_UPDATES_REPLY_BYTES);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&line).unwrap(),
+            json!({"ok":true,"ready":u32::MAX})
+        );
+    }
+
+    #[test]
     fn zero_arg_requests_use_struct_variants_and_reject_extra_fields() {
         for op in [
             "cycle_background",
@@ -2413,6 +2440,7 @@ mod tests {
             "watch_appearance",
             "watch_spelling",
             "watch_time_format",
+            "watch_updates",
             "input_preferences",
             "power_preferences",
             "drawer_place",

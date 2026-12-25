@@ -61,6 +61,7 @@ pub(crate) enum Event {
     ProjectActionStopFailed(u64, String),
     CheckProjectActions,
     FontsChanged,
+    UpdatesReady(u32),
     /// The launcher's entries and icons, read again.
     Apps(crate::catalog::Catalog),
     /// Launching the Agent's sign-in desktop entry through Base's launcher service.
@@ -204,6 +205,12 @@ impl From<crate::unlock::Answer> for Event {
 impl From<crate::catalog::Catalog> for Event {
     fn from(catalog: crate::catalog::Catalog) -> Self {
         Event::Apps(catalog)
+    }
+}
+
+impl From<crate::launcher_client::updates::Ready> for Event {
+    fn from(updates: crate::launcher_client::updates::Ready) -> Self {
+        Event::UpdatesReady(updates.0)
     }
 }
 
