@@ -759,6 +759,7 @@ fn a_try_that_ended_because_files_changed_is_named_when_the_time_ends_in_a_later
 fn a_copy_tells_how_the_givers_folder_was_right_before_the_try_that_worked_began_to_read() {
     let fixture = Fixture::repository();
     let source = &fixture.source;
+    put(source, ".gitignore", "*.log\n");
     for n in 0..200 {
         put(source, format!("part/{n}"), "page");
     }
@@ -768,7 +769,7 @@ fn a_copy_tells_how_the_givers_folder_was_right_before_the_try_that_worked_began
         assert!(!format!("{observation:?}").contains("folder: None"), "{observation:?}");
         observation
     };
-    let made = |changed: &OnceLock<ProjectError>, save: &mut dyn FnMut()| {
+    let made = |changed: &OnceLock<ProjectError>| {
         let read = create(
             &request(),
             delegate(source),
@@ -776,35 +777,36 @@ fn a_copy_tells_how_the_givers_folder_was_right_before_the_try_that_worked_began
             &fixture.cancel,
             Instant::now() + TIME_LIMIT,
             changed,
-            |_| {
-                save();
-                Ok(())
-            },
+            |_| Ok(()),
         );
         let mut read = read.unwrap().unwrap();
         read.at = 0;
         read
     };
-    let before = now();
-    let read = made(&OnceLock::new(), &mut || put(source, "late", "after the first read"));
-    assert_eq!(read, before);
-    assert_ne!(read, now());
-
-    let tried_again = (0..200).any(|round| {
+    let during = |change: &dyn Fn()| {
         let changed = OnceLock::new();
         let copies = fixture.state.join("copies");
         let begun = names(&copies);
         let read = std::thread::scope(|scope| {
-            let making = scope.spawn(|| made(&changed, &mut || {}));
+            let making = scope.spawn(|| made(&changed));
             let copied = || {
                 let mut names = names(&copies).into_iter().filter(|name| !begun.contains(name));
                 names.any(|name| copies.join(name).join("page").exists())
             };
             while !copied() && !making.is_finished() {}
-            put(source, "page", format!("round {round}"));
+            change();
             making.join().unwrap()
         });
-        let again = changed.get().is_some();
+        (read, changed.get().is_some())
+    };
+    made(&OnceLock::new());
+    for round in 0..5 {
+        let before = now();
+        let (read, again) = during(&|| put(source, format!("{round}.log"), "not copied"));
+        assert!(!again && read == before && read != now(), "round {round}");
+    }
+    let tried_again = (0..200).any(|round| {
+        let (read, again) = during(&|| put(source, "page", format!("round {round}")));
         assert!(!again || read == now(), "round {round}");
         again
     });
