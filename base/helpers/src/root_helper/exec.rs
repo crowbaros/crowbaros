@@ -8,12 +8,13 @@ use crowbar_ipc::root_helper::{
 };
 use crowbar_ipc::time_zone::ZONEINFO_DIR;
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 use std::fs::OpenOptions;
 use std::io::{self, Read};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::process::{Command, ExitStatus, Stdio};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 const MAX_STDERR_TAIL_BYTES: usize = 4096;
@@ -38,6 +39,10 @@ const XBPS_ON_HOLD: &str = "\nXBPS has an update and was on hold when this updat
 /// restarts, powers off, or sleeps partway through one, and no other act runs
 /// between two acts of a batch the person said yes to as one.
 static ACT_LOCK: Mutex<()> = Mutex::new(());
+
+pub(super) fn hold_acts() -> MutexGuard<'static, ()> {
+    ACT_LOCK.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// Incrementally decodes UTF-8 byte chunks without splitting multi-byte
 /// characters across arbitrary pipe read boundaries.
@@ -629,8 +634,9 @@ pub(super) fn run_approved_plan(
     caller_closed: &dyn Fn() -> bool,
     backend: &dyn Backend,
     emit: &mut dyn FnMut(RootReply),
+    take_turn: &mut dyn FnMut() -> Option<BTreeSet<String>>,
 ) -> (RootReply, String, String) {
-    let _running = ACT_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut running = Some(hold_acts());
     // Emit Running once ACT_LOCK is held so Lever retires the pending ask before execution.
     emit(RootReply::Running);
     // Re-check caller_closed after acquiring ACT_LOCK so an act stopped while waiting never runs.
@@ -653,7 +659,13 @@ pub(super) fn run_approved_plan(
     let emit_output: &mut dyn FnMut(OutputStream, &str) = &mut emit_output;
     match plan {
         ResolvedPlan::Update(plan) => {
-            let (reply, outcome) = plan.run(caller_closed, backend, emit);
+            let mut take_turn = || {
+                running = None;
+                let keep = take_turn()?;
+                running = Some(hold_acts());
+                Some(keep)
+            };
+            let (reply, outcome) = plan.run(caller_closed, backend, emit, &mut take_turn);
             (reply, op, outcome)
         }
         ResolvedPlan::Files(act) => match backend.files().run(&act).and_then(|changed| result_value(&changed)) {

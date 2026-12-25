@@ -8,7 +8,7 @@
 //! it waits at each step, who it takes the peer to be, and what it tells its
 //! own caller when a step fails.
 
-use super::{PROTOCOL_VERSION, RootReply, RootRequest};
+use super::{PROTOCOL_VERSION, RootReply, RootRequest, UpdateTurn};
 use crate::frames::{FrameError, FramedStream};
 use crate::secret::Secret;
 use std::io;
@@ -69,6 +69,11 @@ impl Exchange {
     /// frame is made.
     pub fn answer_password(&mut self, frame: &Secret, deadline: Instant) -> Result<(), FrameError> {
         self.framed.write_secret_frame_before(frame.as_bytes(), deadline)
+    }
+
+    /// Answers [`RootReply::YourTurn`] before `deadline`.
+    pub fn answer_turn(&mut self, turn: &UpdateTurn, deadline: Instant) -> Result<(), FrameError> {
+        self.framed.write_frame_before(turn, deadline)
     }
 }
 
@@ -305,6 +310,32 @@ mod tests {
             helper_side.read_frame_bytes_before(soon()),
             Err(FrameError::Closed)
         ));
+    }
+
+    #[test]
+    fn a_turn_is_answered_with_what_stays_and_nothing_else() {
+        let (ours, mut helper) = pair();
+        states_version(&mut helper, PROTOCOL_VERSION);
+        write_frame(&mut helper, &json!({ "reply": "your_turn" })).unwrap();
+        let mut exchange = Exchange::begin(ours, &install(), soon()).unwrap();
+        assert_eq!(exchange.next_reply().unwrap(), RootReply::YourTurn);
+        let turn = UpdateTurn::GoOn {
+            keep: vec!["nss".into()],
+        };
+        exchange.answer_turn(&turn, soon()).unwrap();
+        for _ in ["version", "request"] {
+            read_frame_bytes(&mut helper, MAX_REQUEST_FRAME).unwrap();
+        }
+        let answer = read_frame_bytes(&mut helper, MAX_REQUEST_FRAME).unwrap();
+        assert_eq!(answer, br#"{"op":"go_on","keep":["nss"]}"#);
+        assert_eq!(serde_json::from_slice::<UpdateTurn>(&answer).unwrap(), turn);
+        for other in [
+            json!({ "op": "go_on" }),
+            json!({ "op": "go_on", "keep": [], "remove": ["nss"] }),
+            json!({ "op": "stop", "keep": [] }),
+        ] {
+            assert!(serde_json::from_value::<UpdateTurn>(other).is_err());
+        }
     }
 
     #[test]

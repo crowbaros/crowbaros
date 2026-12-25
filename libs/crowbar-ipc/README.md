@@ -69,6 +69,11 @@ both, [the layers](../../docs/architecture.md)).
 - **`login`**: Whether a peer came from a login, a text console or SSH, by
   the kernel's login user ID (`peer_login_uid`, `login_uid_from`,
   `NO_LOGIN_UID`), which the root helper reads to tell an act off the desktop.
+- **`package_use`**: Whether a program XBPS knows nothing of uses a Void package.
+  `PackageFiles` holds a package's files and the names of its programs and
+  libraries, and `UseSearch` finds those names in other files. The root helper
+  searches the system's files with it and the vendor-app installer the apps', so
+  both decide alike which packages an update may remove.
 - **`peer`**: Safe `SO_PEERCRED` (`peer_cred`, `peer_uid`), `SO_PEERPIDFD`
   (`peer_pidfd`), and `current_euid` identity lookups.
 - **`process`**: When a process started, in clock ticks since boot, read
@@ -81,7 +86,7 @@ both, [the layers](../../docs/architecture.md)).
 - **`root_helper`**: Strongly typed version-1 framed wire contract for Base's
   root helper (`/run/crowbar-root-helper/socket`): `RootRequest`
   (`status`, `act`, `batch`), `RootAct` (`action`, `command`), `CallerIdentity`,
-  `RootErrorCode`, and `RootReply` (`status`, `running`, `output`, `step`, `ok`, `error`); and
+  `RootErrorCode`, and `RootReply` (`status`, `running`, `output`, `step`, `your_turn`, `ok`, `error`); and
   the root helper's frames to Fulcrum, `FulcrumAskRequest` (`ask`, marked
   `caller` `person` or `thread` with the thread's ID, and `cancel`) and
   `FulcrumAskReply`. It holds the argument rules both ends check: package
@@ -102,7 +107,8 @@ both, [the layers](../../docs/architecture.md)).
   `SnapshotInventory`, `SnapshotChange`, `ServiceActResult`, `CoreCopy`,
   `PowerActResult`, `SoftwareResult`, `SoftwareUpdateResult`, `TimeZoneChange`,
   `AppliedChanges`, `AppliedRecords`, `UpdateAnswer`). For an update of everything
-  it holds what a caller may ask for (`UpdateRequest`) and the label its snapshot
+  it holds what a caller may ask for (`UpdateRequest`), its answer to
+  `your_turn` (`UpdateTurn`) and the label its snapshot
   has (`update_snapshot_label`, `is_update_snapshot_label`), and
   `STORAGE_TOP`, where the snapshot helper mounts the whole of the person's
   storage, which Studio Settings leaves out of the volumes it lists. A caller's

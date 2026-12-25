@@ -50,6 +50,7 @@
 //! does.
 
 mod acts;
+mod clean_up;
 mod exec;
 mod files;
 mod fulcrum;
@@ -68,25 +69,27 @@ use crate::root_password;
 use crate::snapshots;
 use crate::sys;
 use acts::{ResolvedAct, SoftwareAct};
+use clean_up::{CleanUp, Leftovers, Tools};
 use crowbar_ipc::cgroup::{
     CgroupCaller, DEFAULT_LEVER_CGROUP_DIR, DEFAULT_LEVER_CGROUP_PATH, THREADS_DIR_NAME, caller_for_peer_under,
     cgroup_path_from_dir,
 };
 use crowbar_ipc::peer::peer_cred;
 use crowbar_ipc::root_helper::{
-    AskAct, CORES_DIR, CallerIdentity, DEFAULT_FULCRUM_ASK_SOCKET, DEFAULT_SOCKET_PATH, MAX_BATCH_ACTS, OutputStream,
-    RestartReason, RootErrorCode, SERVICE_DIR, SnapshotInventory, core_program, is_valid_service_name,
+    AskAct, CORES_DIR, CallerIdentity, CleanedUp, DEFAULT_FULCRUM_ASK_SOCKET, DEFAULT_SOCKET_PATH, MAX_BATCH_ACTS,
+    OutputStream, RestartReason, RootErrorCode, SERVICE_DIR, SnapshotInventory, core_program, is_valid_service_name,
 };
 use crowbar_ipc::time_zone;
 use files::Files;
 use fulcrum::{AskOutcome, ask_fulcrum_on_socket};
 use serde::Serialize;
 use serde_json::Value;
+use std::collections::BTreeSet;
 use std::io;
 use std::ops::Deref;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
@@ -268,6 +271,8 @@ trait Backend: Send + Sync {
         then_removes: &[String],
         made: &mut dyn FnMut(&str),
     ) -> Result<snapshots::Pruned, Failure>;
+    fn leftovers(&self, keep: &BTreeSet<String>, asked: Option<&Leftovers>) -> Leftovers;
+    fn clear_leftovers(&self, goes: &Leftovers, on_output: &mut dyn FnMut(OutputStream, &str)) -> CleanedUp;
     fn restart_reasons(&self) -> Vec<RestartReason>;
     fn unix_now(&self) -> u64;
     /// Records an audit event.
@@ -286,6 +291,68 @@ struct SystemBackend {
     fulcrum_socket: PathBuf,
     yolo: Arc<YoloRecord>,
     files: Files,
+}
+
+struct SystemTools {
+    root: PathBuf,
+}
+
+fn printed(program: &str, output: io::Result<Output>) -> Result<String, String> {
+    let output = output.map_err(|e| format!("{program} did not start: {e}"))?;
+    if output.status.success() {
+        return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
+    }
+    let said = String::from_utf8_lossy(&output.stderr);
+    Err(format!("{program} ({}): {}", output.status, said.trim()))
+}
+
+impl SystemTools {
+    fn in_root(&self, mut command: Command, args: &[&str]) -> io::Result<Output> {
+        command
+            .arg("-r")
+            .arg(&self.root)
+            .args(args)
+            .env("LC_ALL", "C")
+            .stdin(Stdio::null())
+            .output()
+    }
+}
+
+impl Tools for SystemTools {
+    fn query(&self, args: &[&str]) -> Result<String, String> {
+        printed("xbps-query", self.in_root(Command::new("/usr/bin/xbps-query"), args))
+    }
+
+    fn would_remove(&self, packages: &[&str]) -> Result<String, String> {
+        let args = [&["-n", "--"], packages].concat();
+        printed("xbps-remove", self.in_root(Command::new("/usr/bin/xbps-remove"), &args))
+    }
+
+    fn run(
+        &self,
+        program: &str,
+        args: Vec<String>,
+        on_output: &mut dyn FnMut(OutputStream, &str),
+    ) -> Result<(), String> {
+        let act = ResolvedAct::Command {
+            program: program.into(),
+            args,
+            cwd: "/".into(),
+        };
+        exec::run_root_act(&act, &|| false, on_output)
+            .map(drop)
+            .map_err(|(_, message)| message)
+    }
+}
+
+impl SystemBackend {
+    fn clean_up<T>(&self, act: impl FnOnce(CleanUp<'_>) -> T) -> T {
+        let root = Path::new("/");
+        act(CleanUp {
+            root,
+            tools: &SystemTools { root: root.into() },
+        })
+    }
 }
 
 fn xbps_query(args: &[&str]) -> Option<String> {
@@ -416,6 +483,14 @@ impl Backend for SystemBackend {
         made: &mut dyn FnMut(&str),
     ) -> Result<snapshots::Pruned, Failure> {
         snapshots::make_for_update(label, then_removes, made)
+    }
+
+    fn leftovers(&self, keep: &BTreeSet<String>, asked: Option<&Leftovers>) -> Leftovers {
+        self.clean_up(|clean_up| clean_up.leftovers(keep, asked))
+    }
+
+    fn clear_leftovers(&self, goes: &Leftovers, on_output: &mut dyn FnMut(OutputStream, &str)) -> CleanedUp {
+        self.clean_up(|clean_up| clean_up.clear(goes, on_output))
     }
 
     fn restart_reasons(&self) -> Vec<RestartReason> {

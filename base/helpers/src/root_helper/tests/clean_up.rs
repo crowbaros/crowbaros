@@ -1,0 +1,623 @@
+use super::super::SystemTools;
+use super::super::clean_up::{CleanUp, Leftovers, Tools};
+use crowbar_ipc::package_use::split_package;
+use crowbar_ipc::root_helper::OutputStream;
+use proptest::prelude::*;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Mutex;
+use tempfile::TempDir;
+
+#[derive(Clone, Default)]
+struct Package {
+    version: String,
+    is_chosen: bool,
+    files: Vec<String>,
+    alternatives: Vec<String>,
+    needs: Vec<String>,
+}
+
+pub(in crate::root_helper) struct StandIn {
+    root: TempDir,
+    packages: Mutex<BTreeMap<String, Package>>,
+    refuses_to_remove: bool,
+    ran: Mutex<Vec<String>>,
+}
+
+const BYTES: u64 = 1000;
+
+impl StandIn {
+    pub(super) fn new() -> Self {
+        let system = Self {
+            root: tempfile::tempdir().unwrap(),
+            packages: Mutex::default(),
+            refuses_to_remove: false,
+            ran: Mutex::default(),
+        };
+        for folder in ["var/service", "usr/local/bin", "etc/sv", "var/cache/xbps", "boot"] {
+            fs::create_dir_all(system.at(folder)).unwrap();
+        }
+        fs::set_permissions(system.at("var/cache/xbps"), fs::Permissions::from_mode(0o755)).unwrap();
+        system.kernel("6.18.70_1");
+        system.runs("6.18.70_1");
+        system.boots("6.18.70_1");
+        system
+    }
+
+    pub(super) fn clean_up(&self) -> CleanUp<'_> {
+        CleanUp {
+            root: self.root.path(),
+            tools: self,
+        }
+    }
+
+    pub(super) fn at(&self, path: &str) -> PathBuf {
+        self.root.path().join(path.trim_start_matches('/'))
+    }
+
+    pub(super) fn write(&self, path: &str, text: &str) {
+        let path = self.at(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+
+    pub(super) fn kernel(&self, version: &str) {
+        for file in [
+            "boot/vmlinuz-VERSION",
+            "boot/initramfs-VERSION.img",
+            "usr/lib/modules/VERSION/a/b.ko",
+        ] {
+            self.write(&file.replace("VERSION", version), "0123456789");
+        }
+    }
+
+    pub(super) fn runs(&self, version: &str) {
+        self.write("proc/sys/kernel/osrelease", &format!("{version}\n"));
+    }
+
+    pub(super) fn boots(&self, version: &str) {
+        self.write(
+            "boot/grub/crowbar-system.cfg",
+            &format!(
+                "linux $crowbar_path/boot/vmlinuz-{version} rw\ninitrd $crowbar_path/boot/initramfs-{version}.img\n"
+            ),
+        );
+    }
+
+    fn package(&self, name: &str, version: &str, files: &[&str], needs: &[&str], is_chosen: bool) {
+        let package = Package {
+            version: version.into(),
+            is_chosen,
+            files: files.iter().map(ToString::to_string).collect(),
+            alternatives: Vec::new(),
+            needs: needs.iter().map(ToString::to_string).collect(),
+        };
+        self.packages.lock().unwrap().insert(name.into(), package);
+    }
+
+    pub(super) fn unneeded(&self, name: &str, files: &[&str]) {
+        self.package(name, "1.0_1", files, &[], false);
+    }
+
+    fn not_needed(&self) -> BTreeSet<String> {
+        let packages = self.packages.lock().unwrap();
+        let mut needed: Vec<&String> = packages
+            .iter()
+            .filter(|(_, package)| package.is_chosen)
+            .map(|(name, _)| name)
+            .collect();
+        let mut stay = BTreeSet::new();
+        while let Some(name) = needed.pop() {
+            if stay.insert(name.clone()) {
+                needed.extend(packages.get(name).map_or(&[][..], |package| &package.needs));
+            }
+        }
+        packages.keys().filter(|name| !stay.contains(*name)).cloned().collect()
+    }
+
+    fn identifiers(&self, are: impl Fn(&str, &Package) -> bool) -> String {
+        let packages = self.packages.lock().unwrap();
+        packages
+            .iter()
+            .filter(|(name, package)| are(name, package))
+            .map(|(name, package)| format!("{name}-{}\n", package.version))
+            .collect()
+    }
+
+    pub(super) fn installed(&self) -> BTreeSet<String> {
+        self.packages.lock().unwrap().keys().cloned().collect()
+    }
+
+    pub(super) fn ran(&self) -> Vec<String> {
+        self.ran.lock().unwrap().clone()
+    }
+
+    fn leftovers(&self, keep: &[&str]) -> Leftovers {
+        self.clean_up().leftovers(&named(keep), None)
+    }
+
+    fn clears(&self, goes: &Leftovers) -> crowbar_ipc::root_helper::CleanedUp {
+        self.clean_up().clear(goes, &mut |_, _| {})
+    }
+}
+
+impl Tools for StandIn {
+    fn query(&self, args: &[&str]) -> Result<String, String> {
+        let not_needed = self.not_needed();
+        let package = |name: &str| self.packages.lock().unwrap().get(name).cloned().unwrap();
+        Ok(match args {
+            ["-O"] => self.identifiers(|name, _| not_needed.contains(name)),
+            ["-l"] => self
+                .identifiers(|_, _| true)
+                .lines()
+                .map(|identifier| format!("ii {identifier}   Something\n"))
+                .collect(),
+            ["-f", name] => package(name).files.join("\n"),
+            ["-p", "alternatives", name] => package(name).alternatives.join("\n"),
+            ["-X", name] => self.identifiers(|_, package| package.needs.iter().any(|need| need == name)),
+            ["-o", "/boot/vmlinuz-*"] => self
+                .packages
+                .lock()
+                .unwrap()
+                .iter()
+                .flat_map(|(name, package)| {
+                    let images = package.files.iter().filter(|file| file.starts_with("/boot/vmlinuz-"));
+                    images.map(move |file| format!("{name}-{}: {file} (regular file)\n", package.version))
+                })
+                .collect(),
+            _ => panic!("no such query: {args:?}"),
+        })
+    }
+
+    fn would_remove(&self, packages: &[&str]) -> Result<String, String> {
+        let all = self.packages.lock().unwrap();
+        for (name, package) in all.iter().filter(|(name, _)| !packages.contains(&name.as_str())) {
+            if let Some(broken) = package.needs.iter().find(|need| packages.contains(&need.as_str())) {
+                return Err(format!("{broken} in transaction breaks installed pkg `{name}'"));
+            }
+        }
+        Ok(packages
+            .iter()
+            .map(|name| {
+                format!(
+                    "{name}-{} remove noarch https://example.org {BYTES} 7\n",
+                    all[*name].version
+                )
+            })
+            .collect())
+    }
+
+    fn run(
+        &self,
+        program: &str,
+        args: Vec<String>,
+        on_output: &mut dyn FnMut(OutputStream, &str),
+    ) -> Result<(), String> {
+        self.ran.lock().unwrap().push(format!("{program} {}", args.join(" ")));
+        on_output(OutputStream::Stdout, &format!("{program} runs\n"));
+        match (program, args.as_slice()) {
+            ("/usr/bin/xbps-remove", [yes, end, names @ ..]) => {
+                assert_eq!((yes.as_str(), end.as_str()), ("-y", "--"));
+                if self.refuses_to_remove {
+                    return Err("xbps-remove (exit status: 19)".into());
+                }
+                let mut packages = self.packages.lock().unwrap();
+                packages.retain(|name, _| !names.contains(name));
+            }
+            ("/usr/bin/vkpurge", [rm, versions @ ..]) => {
+                assert_eq!(rm, "rm");
+                let owned = self.query(&["-o", "/boot/vmlinuz-*"]).unwrap();
+                let running = fs::read_to_string(self.at("proc/sys/kernel/osrelease")).unwrap();
+                for version in versions {
+                    if version != running.trim() && !owned.contains(&format!("/boot/vmlinuz-{version} ")) {
+                        fs::remove_file(self.at(&format!("boot/vmlinuz-{version}"))).unwrap();
+                        fs::remove_file(self.at(&format!("boot/initramfs-{version}.img"))).unwrap();
+                    }
+                }
+            }
+            _ => panic!("no such command: {program} {args:?}"),
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn named(names: &[&str]) -> BTreeSet<String> {
+    names.iter().map(ToString::to_string).collect()
+}
+
+fn packages_in(leftovers: &Leftovers) -> BTreeSet<String> {
+    leftovers.packages.iter().map(|package| package.name.clone()).collect()
+}
+
+#[test]
+fn a_library_only_a_crowbaros_program_needs_stays_with_what_it_needs_and_an_unused_one_goes() {
+    let system = StandIn::new();
+    system.package("base", "1_1", &["/usr/bin/base"], &["libneeded"], true);
+    system.unneeded("libneeded", &["/usr/lib/libneeded.so.1"]);
+    system.package("libused", "2_1", &["/usr/lib/libused.so.1"], &["libdeep"], false);
+    system.unneeded("libdeep", &["/usr/lib/libdeep.so.1"]);
+    system.package(
+        "libunused",
+        "1.0_1",
+        &["/usr/lib/libunused.so.1", "/etc/libunused.conf"],
+        &["libbelow"],
+        false,
+    );
+    system.unneeded("libbelow", &["/usr/lib/libbelow.so.1"]);
+    system.unneeded("awk", &["/usr/bin/a-real-awk"]);
+    system.packages.lock().unwrap().get_mut("awk").unwrap().alternatives = vec![
+        "alternatives:".into(),
+        "  awk:".into(),
+        "  \tawk:/usr/bin/a-real-awk".into(),
+    ];
+    system.write("usr/local/bin/crowbar", "\u{7f}ELF libused.so.1 libc.so.6");
+    system.write("etc/sv/crowbar/run", "#!/bin/sh\nawk '{ print }'\n");
+    system.write("etc/ld.so.cache", "libunused.so.1 libbelow.so.1 libused.so.1");
+    system.write("etc/libunused.conf", "for libunused.so.1");
+
+    let goes = system.leftovers(&[]);
+    assert_eq!(packages_in(&goes), named(&["libbelow", "libunused"]));
+    assert!(goes.problems.is_empty());
+    let cleaned = system.clears(&goes);
+    assert_eq!(cleaned.packages, ["libbelow", "libunused"]);
+    assert_eq!(cleaned.bytes, 2 * BYTES);
+    assert!(cleaned.problems.is_empty());
+    assert_eq!(system.ran(), ["/usr/bin/xbps-remove -y -- libbelow libunused"]);
+    assert_eq!(
+        system.installed(),
+        named(&["awk", "base", "libdeep", "libneeded", "libused"])
+    );
+
+    fs::remove_file(system.at("usr/local/bin/crowbar")).unwrap();
+    assert_eq!(packages_in(&system.leftovers(&[])), named(&["libdeep", "libused"]));
+}
+
+#[test]
+fn a_package_whose_service_is_on_stays_until_it_is_off() {
+    let system = StandIn::new();
+    system.unneeded("daemon", &["/etc/sv/daemond/run", "/usr/share/doc/daemon"]);
+    system.write("etc/sv/daemond/run", "exec daemon");
+    symlink("/etc/sv/daemond", system.at("var/service/daemond")).unwrap();
+    assert!(system.leftovers(&[]).packages.is_empty());
+    fs::remove_file(system.at("var/service/daemond")).unwrap();
+    assert_eq!(packages_in(&system.leftovers(&[])), named(&["daemon"]));
+}
+
+#[test]
+fn a_name_to_keep_stays_and_one_that_is_not_there_does_nothing() {
+    let system = StandIn::new();
+    system.unneeded("nss", &["/usr/lib/libnss3.so"]);
+    system.unneeded("gtk", &["/usr/lib/libgtk.so"]);
+    assert_eq!(packages_in(&system.leftovers(&["nss", "nothing"])), named(&["gtk"]));
+}
+
+type Spoil<'a> = &'a dyn Fn(&StandIn);
+
+#[test]
+fn what_cannot_be_told_keeps_every_package_and_says_so() {
+    let is_root = crowbar_ipc::peer::current_euid() == 0;
+    let closed = |path: &'static str, mode| {
+        move |system: &StandIn| {
+            fs::set_permissions(system.at(path), fs::Permissions::from_mode(mode)).unwrap();
+        }
+    };
+    let gone = |path: &'static str| move |system: &StandIn| fs::remove_file(system.at(path)).unwrap();
+    let no_services = |system: &StandIn| fs::remove_dir(system.at("var/service")).unwrap();
+    let cases: [(Spoil<'_>, &str, &[&str]); 4] = [
+        (&no_services, "/var/service", &["6.18.60_1"]),
+        (&closed("usr/local", 0), "/usr/local", &["6.18.60_1"]),
+        (&gone("proc/sys/kernel/osrelease"), "no kernel and no package", &[]),
+        (&gone("boot/grub/crowbar-system.cfg"), "", &[]),
+    ];
+    for (spoil, why, kernels) in cases {
+        if why == "/usr/local" && is_root {
+            continue;
+        }
+        let system = StandIn::new();
+        system.unneeded("nss", &["/usr/lib/libnss3.so"]);
+        system.package("linux6.18", "6.18.60_1", &[], &[], false);
+        system.kernel("6.18.60_1");
+        system.kernel("6.18.61_1");
+        spoil(&system);
+        let goes = system.leftovers(&[]);
+        assert_eq!(goes.kernels, kernels, "{why}");
+        if why.is_empty() {
+            assert_eq!(packages_in(&goes), named(&["nss"]));
+            continue;
+        }
+        assert!(goes.packages.is_empty(), "{why}");
+        assert_eq!(goes.problems.len(), 1);
+        assert!(goes.problems[0].contains(why), "{:?}", goes.problems);
+        assert_eq!(system.clears(&goes).problems, goes.problems);
+        closed("usr/local", 0o755)(&system);
+    }
+}
+
+fn kernel_package(system: &StandIn, name: &str, version: &str, is_chosen: bool) {
+    system.package(name, version, &[&format!("/boot/vmlinuz-{version}")], &[], is_chosen);
+}
+
+#[test]
+fn a_kernel_goes_with_its_package_and_one_that_stays_keeps_its_own() {
+    let system = StandIn::new();
+    for version in ["6.12.30_1", "6.18.60_1", "6.18.69_1", "6.19.1_1"] {
+        system.kernel(version);
+    }
+    kernel_package(&system, "linux6.12", "6.12.30_1", false);
+    kernel_package(&system, "linux6.18", "6.18.70_1", false);
+    kernel_package(&system, "linux6.19", "6.19.1_1", true);
+    system.package("linux6.18-headers", "6.18.70_1", &["/usr/src/x"], &[], false);
+
+    let goes = system.leftovers(&[]);
+    assert_eq!(goes.kernels, ["6.12.30_1", "6.18.60_1"]);
+    assert_eq!(packages_in(&goes), named(&["linux6.12"]));
+    let cleaned = system.clears(&goes);
+    assert_eq!(cleaned.kernels, ["6.12.30_1", "6.18.60_1"]);
+    assert_eq!(cleaned.bytes, 6 * 10, "a kernel and its package count once");
+    assert_eq!(
+        system.ran(),
+        [
+            "/usr/bin/xbps-remove -y -- linux6.12",
+            "/usr/bin/vkpurge rm 6.12.30_1 6.18.60_1"
+        ]
+    );
+    for stays in ["6.18.69_1", "6.18.70_1", "6.19.1_1"] {
+        assert!(system.at(&format!("boot/vmlinuz-{stays}")).exists(), "{stays}");
+    }
+
+    let system = StandIn::new();
+    system.kernel("6.12.30_1");
+    system.kernel("6.18.69_1");
+    kernel_package(&system, "linux6.12", "6.12.30_1", false);
+    let asked = system.leftovers(&[]);
+    system.kernel("6.12.31_1");
+    kernel_package(&system, "linux6.12", "6.12.31_1", false);
+    let goes = system.clean_up().leftovers(&BTreeSet::new(), Some(&asked));
+    let cleaned = system.clears(&goes);
+    assert_eq!(cleaned.packages, ["linux6.12"]);
+    assert_eq!(cleaned.kernels, ["6.12.30_1"]);
+    assert_eq!(cleaned.bytes, 3 * 10, "what the package leaves behind held nothing yet");
+    assert!(system.at("boot/vmlinuz-6.12.31_1").exists(), "no ask showed it");
+
+    let system = StandIn::new();
+    system.kernel("6.12.30_1");
+    system.kernel("6.18.69_1");
+    kernel_package(&system, "linux6.12", "6.12.30_1", true);
+    assert_eq!(system.leftovers(&[]), Leftovers::default());
+}
+
+#[test]
+fn what_does_not_go_is_a_problem_and_the_rest_still_goes() {
+    let mut system = StandIn::new();
+    system.refuses_to_remove = true;
+    system.unneeded("nss", &["/usr/lib/libnss3.so"]);
+    system.kernel("6.18.60_1");
+    system.kernel("6.18.69_1");
+    let mut goes = system.leftovers(&[]);
+    goes.kernels.push("6.18.70_1".into());
+    let cleaned = system.clears(&goes);
+    assert!(cleaned.packages.is_empty());
+    assert_eq!(cleaned.kernels, ["6.18.60_1"]);
+    assert_eq!(cleaned.problems, ["xbps-remove (exit status: 19)"]);
+    assert!(
+        system.at("boot/vmlinuz-6.18.70_1").exists(),
+        "the running kernel stays whatever is asked"
+    );
+}
+
+#[test]
+fn every_download_goes_and_nothing_else_in_the_folder_or_beyond_a_link() {
+    let system = StandIn::new();
+    for (name, text) in [
+        ("tree-2_1.x86_64.xbps", "1234"),
+        ("tree-2_1.x86_64.xbps.sig2", "12"),
+        ("mesa-2_1.x86_64.xbps.part", "1"),
+        ("notes.txt", "mine"),
+    ] {
+        system.write(&format!("var/cache/xbps/{name}"), text);
+    }
+    system.write("precious.xbps", "kept");
+    symlink(system.at("precious.xbps"), system.at("var/cache/xbps/link.xbps")).unwrap();
+    fs::create_dir(system.at("var/cache/xbps/folder.xbps")).unwrap();
+    let cleaned = system.clears(&Leftovers::default());
+    assert_eq!((cleaned.downloads, cleaned.bytes), (3, 7));
+    assert!(cleaned.problems.is_empty());
+    let mut left: Vec<_> = fs::read_dir(system.at("var/cache/xbps"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    left.sort();
+    assert_eq!(left, ["folder.xbps", "link.xbps", "notes.txt"]);
+    assert!(system.at("precious.xbps").exists());
+
+    system.write("var/cache/xbps/tree-3_1.x86_64.xbps", "1234");
+    fs::set_permissions(system.at("var/cache/xbps"), fs::Permissions::from_mode(0o777)).unwrap();
+    let cleaned = system.clears(&Leftovers::default());
+    assert_eq!(cleaned.downloads, 0);
+    assert!(
+        cleaned.problems[0].contains("root alone writes to"),
+        "{:?}",
+        cleaned.problems
+    );
+
+    fs::remove_dir_all(system.at("var/cache")).unwrap();
+    assert_eq!(system.clears(&Leftovers::default()), Default::default());
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(96))]
+
+    #[test]
+    fn a_package_goes_only_when_nothing_that_stays_uses_it_and_a_second_look_only_takes_away(
+        needs in prop::collection::btree_map(
+            "[a-h]",
+            (any::<bool>(), prop::collection::vec("[a-h]", 0..3)),
+            1..8,
+        ),
+        programs in prop::collection::vec("[a-h]", 0..3),
+        keep in prop::collection::btree_set("[a-h]", 0..3),
+        keep_more in prop::collection::btree_set("[a-h]", 0..3),
+        arrives in prop::option::of("[a-h]"),
+    ) {
+        let system = StandIn::new();
+        for (name, (is_chosen, needs)) in &needs {
+            let needs: Vec<&str> = needs.iter().map(String::as_str).collect();
+            system.package(name, "1_1", &[&format!("/usr/lib/lib{name}.so.1")], &needs, *is_chosen);
+        }
+        for (index, uses) in programs.iter().enumerate() {
+            system.write(&format!("usr/local/bin/{index}"), &format!("lib{uses}.so.1"));
+        }
+        let first = system.clean_up().leftovers(&keep, None);
+        prop_assert!(first.problems.is_empty());
+        let goes = packages_in(&first);
+        for name in &goes {
+            prop_assert!(!keep.contains(name) && !programs.contains(name) && !needs[name].0);
+        }
+        for (name, (_, needs)) in needs.iter().filter(|(name, _)| !goes.contains(*name)) {
+            prop_assert!(needs.iter().all(|need| !goes.contains(need)), "{name} needs what goes");
+        }
+        let stays_for_a_reason = |name: &String| {
+            keep.contains(name) || programs.contains(name) || needs[name].0
+        };
+        let mut reasons: BTreeSet<String> = needs.keys().filter(|name| stays_for_a_reason(name)).cloned().collect();
+        while let Some(more) = needs
+            .iter()
+            .filter(|(name, _)| reasons.contains(*name))
+            .flat_map(|(_, (_, needs))| needs)
+            .find(|need| needs.contains_key(*need) && !reasons.contains(*need))
+        {
+            reasons.insert(more.clone());
+        }
+        prop_assert!(needs.keys().all(|name| goes.contains(name) != reasons.contains(name)));
+
+        if let Some(name) = arrives {
+            system.package(&name, "2_1", &[&format!("/usr/lib/lib{name}.so.2")], &[], false);
+        }
+        let keep: BTreeSet<String> = keep.union(&keep_more).cloned().collect();
+        let second = system.clean_up().leftovers(&keep, Some(&first));
+        let still_goes = packages_in(&second);
+        prop_assert!(still_goes.is_subset(&goes));
+        prop_assert!(still_goes.is_disjoint(&keep));
+        let cleaned = system.clears(&second);
+        prop_assert!(cleaned.problems.is_empty(), "{:?}", cleaned.problems);
+        prop_assert_eq!(cleaned.packages.into_iter().collect::<BTreeSet<_>>(), still_goes);
+    }
+}
+
+fn runs(program: &str, args: &[&str]) {
+    let output = Command::new(program).args(args).output().unwrap();
+    assert!(
+        output.status.success(),
+        "{program} {args:?}: {}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn xbps_itself_agrees_on_what_goes() {
+    let is_root = crowbar_ipc::peer::current_euid() == 0;
+    if !Path::new("/usr/bin/xbps-create").exists() || !is_root {
+        return;
+    }
+    let system = StandIn::new();
+    let (root, repo) = (system.root.path().to_str().unwrap(), tempfile::tempdir().unwrap());
+    let built = |name: &str, file: &str, more: &[&str]| {
+        let tree = repo.path().join(name);
+        let path = tree.join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, vec![b'-'; 5000]).unwrap();
+        let identifier = format!("{name}-1.0_1");
+        let output = Command::new("/usr/bin/xbps-create")
+            .current_dir(repo.path())
+            .args(["-A", "noarch", "-n", &identifier, "-s", "test"])
+            .args(more)
+            .arg(&tree)
+            .status();
+        assert!(output.unwrap().success());
+        repo.path()
+            .join(format!("{identifier}.noarch.xbps"))
+            .to_str()
+            .unwrap()
+            .to_string()
+    };
+    let archives = [
+        built("base", "usr/bin/base", &["-D", "libneeded>=0"]),
+        built("libneeded", "usr/lib/libneeded.so.1", &[]),
+        built("libused", "usr/lib/libused.so.1", &["-D", "libdeep>=0"]),
+        built("libdeep", "usr/lib/libdeep.so.1", &[]),
+        built("libunused", "usr/lib/libunused.so.1", &["-D", "libbelow>=0"]),
+        built("libbelow", "usr/lib/libbelow.so.1", &[]),
+        built(
+            "tool",
+            "usr/bin/tool-real",
+            &["--alternatives", "tool:tool:/usr/bin/tool-real"],
+        ),
+        built("linux6.12", "boot/vmlinuz-6.12.30_1", &["--preserve"]),
+    ];
+    let archives: Vec<&str> = archives.iter().map(String::as_str).collect();
+    runs("/usr/bin/xbps-rindex", &[&["-a"][..], &archives].concat());
+    let names = ["base", "libused", "libunused", "tool", "linux6.12"];
+    let repo_path = repo.path().to_str().unwrap();
+    runs(
+        "/usr/bin/xbps-install",
+        &[&["-r", root, "-i", "-R", repo_path, "-y"][..], &names].concat(),
+    );
+    runs(
+        "/usr/bin/xbps-pkgdb",
+        &[&["-r", root, "-m", "auto"][..], &names[1..]].concat(),
+    );
+    system.write("usr/local/bin/crowbar", "libused.so.1");
+    system.write("usr/local/bin/script", "#!/bin/sh\nexec tool\n");
+    system.write("etc/ld.so.cache", "libunused.so.1 libbelow.so.1");
+
+    let tools = SystemTools { root: root.into() };
+    let clean_up = CleanUp {
+        root: system.root.path(),
+        tools: &tools,
+    };
+    let goes = clean_up.leftovers(&BTreeSet::new(), None);
+    assert_eq!(goes.problems, [""; 0]);
+    let told: Vec<_> = goes
+        .packages
+        .iter()
+        .map(|package| (package.name.as_str(), package.version.as_str(), package.bytes))
+        .collect();
+    assert_eq!(
+        told,
+        [
+            ("libbelow", "1.0_1", 5000),
+            ("libunused", "1.0_1", 5000),
+            ("linux6.12", "1.0_1", 5000)
+        ]
+    );
+    let removed = tools.would_remove(&["libused", "libdeep"]);
+    assert!(removed.is_ok(), "{removed:?}");
+    assert!(
+        tools
+            .would_remove(&["libneeded"])
+            .unwrap_err()
+            .contains("breaks installed")
+    );
+    let names: Vec<&str> = told.iter().map(|(name, ..)| *name).collect();
+    runs(
+        "/usr/bin/xbps-remove",
+        &[&["-r", root, "-y", "--"][..], &names].concat(),
+    );
+    let there = tools.query(&["-l"]).unwrap();
+    let there: BTreeSet<&str> = there
+        .lines()
+        .filter_map(|line| Some(split_package(line.split_whitespace().nth(1)?)?.0))
+        .collect();
+    assert_eq!(
+        there,
+        BTreeSet::from(["base", "libdeep", "libneeded", "libused", "tool"])
+    );
+    assert!(
+        system.at("boot/vmlinuz-6.12.30_1").exists(),
+        "a kernel outlives its package"
+    );
+}

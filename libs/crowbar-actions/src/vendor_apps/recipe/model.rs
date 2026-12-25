@@ -421,6 +421,11 @@ impl RootSteps {
 }
 
 impl Recipe {
+    /// The Void packages the app needs. An update never removes one of them.
+    pub fn void_packages(&self) -> &[String] {
+        self.root.as_ref().map_or(&[], |root| &root.packages)
+    }
+
     /// Whether installing the app gives it a launcher entry.
     pub fn has_launcher_entry(&self) -> bool {
         self.format == Format::Appimage || self.desktop.is_some()

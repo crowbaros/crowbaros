@@ -1,12 +1,14 @@
 use super::super::acts::{ResolvedAct, SoftwareAct};
+use super::super::exec::hold_acts;
 use super::super::fulcrum::AskOutcome;
 use super::super::session::serve_connection;
+use super::clean_up::{StandIn, named};
 use super::{FakeBackend, NOW, PERSON_UID, exchange_pair, patience, person_cred};
 use crowbar_ipc::frames::{FrameError, FramedStream};
 use crowbar_ipc::root_helper::{
-    ActRow, ActWords, AppPackages, AskAct, BatchWords, MAX_REPLY_FRAME, OutputStream, PROTOCOL_VERSION, RestartReason,
-    RootAct, RootErrorCode, RootReply, RootRequest, UpdateAnswer, UpdatePart, UpdateRequest, UpdateStep,
-    UpdateStepState, update_snapshot_label,
+    ActRow, ActWords, AppPackages, AskAct, BatchWords, CleanUpRequest, CleanedUp, MAX_REPLY_FRAME, OutputStream,
+    PROTOCOL_VERSION, RestartReason, RootAct, RootErrorCode, RootReply, RootRequest, UpdateAnswer, UpdatePart,
+    UpdateRequest, UpdateStep, UpdateStepState, update_snapshot_label,
 };
 use serde_json::{Value, json};
 use std::os::unix::net::UnixStream;
@@ -32,6 +34,7 @@ fn everything(apps: &[&str]) -> UpdateRequest {
                 packages: vec![format!("lib{name}")],
             })
             .collect(),
+        clean_up: None,
     }
 }
 
@@ -79,6 +82,69 @@ fn frames_of(
     });
     serve_connection(server_stream, person_cred(), PERSON_UID, backend);
     client.join().unwrap()
+}
+
+fn frames_with_a_turn(
+    backend: &FakeBackend,
+    keep: &[&str],
+    turn: impl FnOnce(FramedStream) -> Option<FramedStream> + Send,
+) -> Vec<RootReply> {
+    let request = UpdateRequest {
+        clean_up: Some(CleanUpRequest {
+            keep: named(keep).into_iter().collect(),
+        }),
+        ..everything(&[])
+    };
+    let request = RootRequest::Act {
+        act: RootAct::software_update_everything(&request),
+        thread_id: None,
+    };
+    let (client, server) = UnixStream::pair().unwrap();
+    std::thread::scope(|scope| {
+        let client = scope.spawn(move || {
+            let mut client = FramedStream::from_stream(client, MAX_REPLY_FRAME);
+            client.handshake_before(PROTOCOL_VERSION, patience()).unwrap();
+            client.write_frame_before(&request, patience()).unwrap();
+            let (mut frames, mut turn) = (Vec::new(), Some(turn));
+            loop {
+                let frame: RootReply = client.read_frame_before(patience()).unwrap();
+                let ends = matches!(&frame, RootReply::Ok { .. } | RootReply::Error { .. });
+                let is_a_turn = frame == RootReply::YourTurn;
+                frames.push(frame);
+                if is_a_turn {
+                    let turn = turn.take().expect("one turn");
+                    match turn(client) {
+                        Some(back) => client = back,
+                        None => return frames,
+                    }
+                }
+                if ends {
+                    return frames;
+                }
+            }
+        });
+        serve_connection(server, person_cred(), PERSON_UID, backend);
+        client.join().unwrap()
+    })
+}
+
+fn goes_on(mut client: FramedStream, keep: &[&str]) -> FramedStream {
+    client
+        .write_frame_before(&json!({ "op": "go_on", "keep": keep }), patience())
+        .unwrap();
+    client
+}
+
+fn aged() -> StandIn {
+    let system = StandIn::new();
+    for version in ["6.18.60_1", "6.18.61_1", "6.18.69_1"] {
+        system.kernel(version);
+    }
+    for name in ["libone", "libtwo", "nss"] {
+        system.unneeded(name, &[&format!("/usr/lib/{name}.so")]);
+    }
+    system.write("var/cache/xbps/mesa-2_1.x86_64.xbps", "1234");
+    system
 }
 
 fn answer(frames: &[RootReply]) -> UpdateAnswer {
@@ -347,6 +413,126 @@ fn a_caller_gone_before_the_snapshot_begins_leaves_none_made_and_none_removed() 
 }
 
 #[test]
+fn an_update_cleans_up_once_the_apps_are_in_place_and_removes_no_more_than_it_asked_for() {
+    let mut backend = person();
+    backend.system = Some(aged());
+    let system = backend.system.as_ref().unwrap();
+    let frames = frames_with_a_turn(&backend, &["nss"], |client| {
+        assert_eq!(system.ran(), [""; 0], "nothing goes before the caller's turn is over");
+        system.unneeded("libnew", &["/usr/lib/libnew.so"]);
+        system.kernel("6.18.62_1");
+        let another = person();
+        let install = super::install_request("tree", None);
+        let reply = exchange_pair(person_cred(), PERSON_UID, &another, install).unwrap();
+        assert_eq!(reply, RootReply::Running, "another act may run in the caller's turn");
+        Some(goes_on(client, &["libtwo", "no-such-package"]))
+    });
+    let AskAct::Batch(asked) = &backend.asked_acts.lock().unwrap()[0] else {
+        panic!("an update is asked for as its parts");
+    };
+    assert_eq!(
+        asked.acts.last().unwrap(),
+        &ActWords {
+            title: "Clean up".into(),
+            sentence: Some("Runs only when the software above was updated.".into()),
+            rows: vec![
+                ActRow::machine("Old kernels", "6.18.60_1 6.18.61_1"),
+                ActRow::machine("Unused packages", "libone libtwo"),
+                ActRow::words("Downloads", "Every package file in /var/cache/xbps"),
+            ],
+        }
+    );
+    let after_the_system = frames
+        .iter()
+        .skip_while(|frame| **frame != step(UpdateStep::System, UpdateStepState::Done, None, None))
+        .filter(|frame| !matches!(frame, RootReply::Output { .. }));
+    assert_eq!(
+        after_the_system.take(4).cloned().collect::<Vec<_>>(),
+        [
+            step(UpdateStep::System, UpdateStepState::Done, None, None),
+            RootReply::YourTurn,
+            step(UpdateStep::CleanUp, UpdateStepState::Begins, None, None),
+            step(UpdateStep::CleanUp, UpdateStepState::Done, None, None),
+        ]
+    );
+    let cleaned = answer(&frames).clean_up.unwrap();
+    assert_eq!(cleaned.kernels, ["6.18.60_1", "6.18.61_1"]);
+    assert_eq!(cleaned.packages, ["libone"]);
+    assert_eq!(cleaned.downloads, 1);
+    assert!(cleaned.problems.is_empty());
+    assert_eq!(system.installed(), named(&["libnew", "libtwo", "nss"]));
+    assert!(system.at("boot/vmlinuz-6.18.62_1").exists());
+    assert_eq!(backend.events()[0].outcome, "ok");
+}
+
+type Turn = fn(FramedStream) -> Option<FramedStream>;
+
+#[test]
+fn nothing_is_cleaned_up_unless_the_caller_goes_on() {
+    let garbled: [(&str, Turn); 4] = [
+        ("it goes", |_| None),
+        ("it asks for something else", |mut client| {
+            client
+                .write_frame_before(&json!({ "op": "go_on", "keep": [], "remove": ["nss"] }), patience())
+                .unwrap();
+            Some(client)
+        }),
+        ("it names what is no package", |client| Some(goes_on(client, &["-R"]))),
+        ("it goes once it said so", |client| {
+            let running = hold_acts();
+            drop(goes_on(client, &[]));
+            drop(running);
+            None
+        }),
+    ];
+    for (why, turn) in garbled {
+        let mut backend = person();
+        backend.system = Some(aged());
+        let frames = frames_with_a_turn(&backend, &[], turn);
+        if let Some(RootReply::Ok { .. }) = frames.last() {
+            assert_eq!(answer(&frames).clean_up, None, "{why}");
+        }
+        let system = backend.system.as_ref().unwrap();
+        assert_eq!(system.ran(), [""; 0], "{why}");
+        assert!(system.at("var/cache/xbps/mesa-2_1.x86_64.xbps").exists(), "{why}");
+        assert_eq!(backend.events()[0].outcome, "ok", "{why}");
+    }
+}
+
+#[test]
+fn an_update_whose_system_part_failed_cleans_up_nothing_and_gives_no_turn() {
+    let mut backend = person();
+    backend.system = Some(aged());
+    backend.fail_on_act = Some(0);
+    let frames = frames_with_a_turn(&backend, &[], |_| panic!("no turn"));
+    assert_eq!(answer(&frames).clean_up, None);
+    assert_eq!(backend.system.as_ref().unwrap().ran(), [""; 0]);
+}
+
+#[test]
+fn a_clean_up_that_removes_nothing_says_why() {
+    let mut backend = person();
+    let system = StandIn::new();
+    std::fs::remove_file(system.at("proc/sys/kernel/osrelease")).unwrap();
+    backend.system = Some(system);
+    let frames = frames_with_a_turn(&backend, &[], |client| Some(goes_on(client, &[])));
+    let cleaned = answer(&frames).clean_up.unwrap();
+    let [why] = cleaned.problems.as_slice() else {
+        panic!("one reason: {:?}", cleaned.problems);
+    };
+    assert!(why.starts_with("Which kernels are old could not be told"), "{why}");
+    assert_eq!(
+        cleaned,
+        CleanedUp {
+            problems: vec![why.clone()],
+            ..CleanedUp::default()
+        }
+    );
+    assert!(frames.contains(&step(UpdateStep::CleanUp, UpdateStepState::Failed, None, Some(why))));
+    assert_eq!(backend.events()[0].outcome, "ok:clean_up_problems=1");
+}
+
+#[test]
 fn a_repeated_moment_takes_the_next_free_second() {
     let mut backend = person();
     backend.update_snapshots = Ok(vec![update_snapshot_label(NOW), update_snapshot_label(NOW + 1)]);
@@ -392,6 +578,9 @@ fn what_an_update_may_not_ask_for_is_refused_before_any_ask() {
         json!({"snapshot": true, "system": true, "apps": [{"name": "x", "packages": ["nss"], "argv": ["true"]}]}),
         json!({"snapshot": true, "system": true, "apps": [{"name": "x", "packages": ["--yes"]}]}),
         json!({"snapshot": true, "system": true, "apps": [{"name": "Sign in again", "packages": ["nss"]}]}),
+        json!({"snapshot": true, "system": true, "apps": [], "clean_up": {"keep": [], "remove": ["nss"]}}),
+        json!({"snapshot": true, "system": true, "apps": [], "clean_up": {"keep": ["--yes"]}}),
+        json!({"snapshot": true, "system": false, "apps": [{"name": "x", "packages": ["nss"]}], "clean_up": {"keep": []}}),
     ] {
         let (code, message) = refused(RootRequest::Act {
             act: act(args.clone()),

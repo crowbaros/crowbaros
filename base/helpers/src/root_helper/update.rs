@@ -1,17 +1,20 @@
-//! `software update-everything`: a snapshot, Void's packages, and the Void
-//! packages vendor apps need, behind one ask.
+//! `software update-everything`: a snapshot, Void's packages, the Void
+//! packages vendor apps need, and a clean-up, behind one ask.
 //!
 //! The caller says which parts there are and names packages. Every act is
-//! one the root helper makes, and it alone picks the snapshots that go.
+//! one the root helper makes, and it alone picks the snapshots, kernels and
+//! packages that go.
 
 use super::acts::{ResolvedAct, against_the_system};
+use super::clean_up::Leftovers;
 use super::{Backend, Failure, result_value};
 use crate::snapshots;
 use crowbar_ipc::root_helper::{
-    ActRow, ActWords, AppPackagesPart, AskAct, BatchWords, OutputStream, RootAct, RootErrorCode, RootReply,
+    ActRow, ActWords, AppPackagesPart, AskAct, BatchWords, CleanedUp, OutputStream, RootAct, RootErrorCode, RootReply,
     UpdateAnswer, UpdatePart, UpdateRequest, UpdateStep, UpdateStepState, update_snapshot_label,
 };
 use serde_json::Value;
+use std::collections::BTreeSet;
 
 const FREE_SECONDS_TRIED: u64 = 60;
 const SNAPSHOT_SENTENCE: &str =
@@ -23,6 +26,13 @@ pub(super) struct UpdatePlan {
     snapshot: Option<UpdateSnapshot>,
     system: Option<ResolvedAct>,
     apps: Vec<(String, ResolvedAct)>,
+    clean_up: Option<CleanUpPlan>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CleanUpPlan {
+    keep: BTreeSet<String>,
+    goes: Leftovers,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -83,6 +93,11 @@ impl UpdatePlan {
                 .into_iter()
                 .map(|app| Ok((app.name, resolve(&RootAct::software_install(&app.packages, None))?)))
                 .collect::<Result<_, Failure>>()?,
+            clean_up: request.clean_up.map(|clean_up| {
+                let keep = clean_up.keep.into_iter().collect();
+                let goes = backend.leftovers(&keep, None);
+                CleanUpPlan { keep, goes }
+            }),
         })
     }
 
@@ -98,6 +113,7 @@ impl UpdatePlan {
             .map(UpdateSnapshot::words)
             .chain(self.system.iter().map(ResolvedAct::words))
             .chain(apps)
+            .chain(self.clean_up.iter().map(|clean_up| clean_up.goes.words()))
             .collect();
         if self.snapshot.is_none()
             && let Some(first) = acts.first_mut()
@@ -119,6 +135,7 @@ impl UpdatePlan {
         caller_closed: &dyn Fn() -> bool,
         backend: &dyn Backend,
         emit: &mut dyn FnMut(RootReply),
+        take_turn: &mut dyn FnMut() -> Option<BTreeSet<String>>,
     ) -> (RootReply, String) {
         let mut answer = UpdateAnswer::default();
         if let Some(snapshot) = &self.snapshot {
@@ -182,12 +199,36 @@ impl UpdatePlan {
                 message,
             });
         }
+        if answer.system.as_ref().is_some_and(|system| system.ok)
+            && let Some(clean_up) = &self.clean_up
+            && let Some(keep) = take_turn()
+            && !caller_closed()
+        {
+            answer.clean_up = Some(clean_up.run(&keep, backend, emit));
+        }
         answer.restart = backend.restart_reasons();
         let outcome = outcome(&answer);
         match result_value(&answer) {
             Ok(result) => (RootReply::Ok { result }, outcome),
             Err((code, message)) => (RootReply::Error { code, message }, format!("error:{}", code.as_str())),
         }
+    }
+}
+
+impl CleanUpPlan {
+    fn run(&self, keep: &BTreeSet<String>, backend: &dyn Backend, emit: &mut dyn FnMut(RootReply)) -> CleanedUp {
+        emit(step(UpdateStep::CleanUp, UpdateStepState::Begins));
+        let goes = backend.leftovers(&self.keep.union(keep).cloned().collect(), Some(&self.goes));
+        let cleaned = backend.clear_leftovers(&goes, &mut |stream, text| {
+            emit(RootReply::Output {
+                stream,
+                text: text.to_string(),
+            });
+        });
+        let nothing_went = cleaned.kernels.is_empty() && cleaned.packages.is_empty() && cleaned.downloads == 0;
+        let failure = nothing_went.then(|| cleaned.problems.first()).flatten();
+        emit(ended(UpdateStep::CleanUp, None, failure.map(String::as_str)));
+        cleaned
     }
 }
 
@@ -200,7 +241,11 @@ fn outcome(answer: &UpdateAnswer) -> String {
     } else {
         String::new()
     };
-    format!("ok{system}{apps}")
+    let left = match &answer.clean_up {
+        Some(cleaned) if !cleaned.problems.is_empty() => format!(":clean_up_problems={}", cleaned.problems.len()),
+        _ => String::new(),
+    };
+    format!("ok{system}{apps}{left}")
 }
 
 fn run_part(

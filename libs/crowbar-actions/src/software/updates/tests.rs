@@ -5,13 +5,15 @@ use crate::error::ErrorKind;
 use crate::job::{OnProgress, Progress, StepName, StepState};
 use crate::vendor_apps::*;
 use crowbar_ipc::frames::FramedStream;
+use crowbar_ipc::package_use::PackageFiles;
 use crowbar_ipc::root_helper::{
-    AppPackages, AppPackagesPart, MAX_REQUEST_FRAME, PROTOCOL_VERSION, RootAct, RootErrorCode, RootReply, RootRequest,
-    Snapshot, SnapshotInventory, UpdateAnswer, UpdatePart, UpdateRequest, UpdateStep, UpdateStepState,
+    AppPackages, AppPackagesPart, CleanUpRequest, MAX_REQUEST_FRAME, PROTOCOL_VERSION, RootAct, RootErrorCode,
+    RootReply, RootRequest, Snapshot, SnapshotInventory, UpdateAnswer, UpdatePart, UpdateRequest, UpdateStep,
+    UpdateStepState,
 };
 use proptest::prelude::*;
 use serde_json::{Value, json};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixListener;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -75,6 +77,8 @@ struct Vendors {
     unreadable: bool,
     up_to_date: bool,
     download: u64,
+    uses: Vec<&'static str>,
+    apps_unreadable: bool,
     did: Arc<Mutex<Vec<String>>>,
 }
 
@@ -213,6 +217,21 @@ impl PlannedUpdates for Plan {
             },
         })
     }
+    fn uses(&self, packages: &BTreeMap<String, PackageFiles>) -> Result<BTreeSet<String>, ActionError> {
+        let vendors = &self.vendors;
+        if vendors.apps_unreadable {
+            return Err(ActionError::io("zoom: its record is broken"));
+        }
+        let named: Vec<&str> = packages.keys().map(String::as_str).collect();
+        if !named.is_empty() {
+            vendors.did.lock().unwrap().push(format!("uses {}", named.join(" ")));
+        }
+        Ok(named
+            .iter()
+            .filter(|name| vendors.uses.contains(name))
+            .map(ToString::to_string)
+            .collect())
+    }
 }
 
 enum Says {
@@ -220,6 +239,7 @@ enum Says {
     WaitFor(fn(&Job<UpdateResult>) -> bool),
     WaitForThe(&'static str),
     PutsAFolderInTheWay,
+    YourTurn,
     HangUp,
 }
 
@@ -229,6 +249,8 @@ struct Rig {
     vendors: Vendors,
     pending: Result<Vec<PendingPackage>, ActionError>,
     installed: Mutex<VecDeque<HashMap<String, String>>>,
+    unneeded: Mutex<VecDeque<Result<Vec<&'static str>, ActionError>>>,
+    gone_on: Mutex<Vec<Value>>,
     free: u64,
     inventory: Option<RootReply>,
     says: Vec<Says>,
@@ -307,6 +329,8 @@ impl Rig {
                 versions(&[("mesa", "1_1"), ("nano", "9_1")]),
                 versions(&[("mesa", "2_1"), ("nano", "9_1"), ("libnew", "1_1")]),
             ])),
+            unneeded: Mutex::default(),
+            gone_on: Mutex::default(),
             free: PLENTY,
             inventory: Some(inventory(2, None)),
             says,
@@ -341,6 +365,11 @@ impl Rig {
                     }
                     Ok(next)
                 },
+                unneeded: &|| {
+                    let next = rig.unneeded.lock().unwrap().pop_front().unwrap_or(Ok(Vec::new()))?;
+                    let files = |name: &str| PackageFiles::parse(&format!("/usr/lib/{name}.so"), "");
+                    Ok(next.into_iter().map(|name| (name.to_string(), files(name))).collect())
+                },
                 free: &|| Some(rig.free),
             };
             let report = machine.update(without_snapshot, None, &mut |_, _| {});
@@ -358,6 +387,7 @@ impl Rig {
             vendor_apps: &self.vendors,
             pending: &|| Ok(Vec::new()),
             installed: &|| Ok(HashMap::new()),
+            unneeded: &|| Ok(BTreeMap::new()),
             free: &|| None,
         };
         drop(machine.begin(self.jobs.hold().unwrap(), false).unwrap());
@@ -405,6 +435,11 @@ impl Rig {
                             assert!(Instant::now() < soon, "{act} has not begun before the next word");
                             std::thread::sleep(Duration::from_millis(2));
                         }
+                    }
+                    Says::YourTurn => {
+                        framed.write_frame_before(&RootReply::YourTurn, soon).unwrap();
+                        let went = framed.read_frame_before(soon).unwrap();
+                        self.gone_on.lock().unwrap().push(went);
                     }
                     Says::WaitFor(is_so) => {
                         while !UpdateReport::read(&self.jobs).unwrap().job.as_ref().is_some_and(is_so) {
@@ -613,6 +648,7 @@ fn an_update_is_one_ask_for_packages_and_apps_and_says_what_changed() {
         package("nano", Some("9_1"), "9_2"),
     ]);
     were_ready(&rig.jobs, &["gone"], &["spotify", "late", "settled"]);
+    cleans_up(&mut rig);
     let (report, asked) = rig.update(false);
     let report = report.unwrap();
     assert_eq!(report.state, JobState::Finished);
@@ -625,6 +661,7 @@ fn an_update_is_one_ask_for_packages_and_apps_and_says_what_changed() {
                 name: "spotify".into(),
                 packages: vec!["nss".into()],
             }],
+            clean_up: Some(CleanUpRequest::default()),
         }
     );
     let result = report.result().unwrap();
@@ -896,7 +933,7 @@ fn apps_alone_need_no_ask_no_snapshot_and_no_root_helper() {
     assert!(asked.is_empty());
     assert_eq!(rig.did(), ["fetch zoom", "put zoom"]);
     assert_eq!(report.result().unwrap().updated[0].name, "zoom");
-    for skipped in [StepName::Ask, StepName::Snapshot, StepName::System] {
+    for skipped in [StepName::Ask, StepName::Snapshot, StepName::System, StepName::CleanUp] {
         assert!(rig.states().contains(&(skipped, StepState::Skipped)));
     }
 }
@@ -949,6 +986,160 @@ fn a_part_that_fails_is_named_and_the_others_go_on() {
     assert!(!rig.did().contains(&"put needy".to_string()));
     assert!(!rig.did().contains(&"put broken".to_string()));
     assert!(ReadyUpdates::read(&rig.jobs).packages.is_empty());
+}
+
+fn cleaned() -> CleanedUp {
+    CleanedUp {
+        kernels: vec!["6.18.60_1".into()],
+        packages: vec!["libmid".into()],
+        downloads: 3,
+        bytes: 1_100_000_000,
+        problems: Vec::new(),
+    }
+}
+
+fn takes_a_turn() -> [Says; 3] {
+    [
+        Says::YourTurn,
+        step(UpdateStep::CleanUp, UpdateStepState::Begins),
+        Says::WaitFor(|job| job.step(StepName::CleanUp).unwrap().state == StepState::Running),
+    ]
+}
+
+fn cleans_up(rig: &mut Rig) {
+    rig.says.pop();
+    rig.says.extend(takes_a_turn());
+    rig.says.extend([
+        step(UpdateStep::CleanUp, UpdateStepState::Done),
+        answers(UpdateAnswer {
+            clean_up: Some(cleaned()),
+            ..went_well()
+        }),
+    ]);
+}
+
+#[test]
+fn what_an_app_uses_is_looked_up_before_the_ask_and_again_once_its_new_release_is_in_place() {
+    let mut rig = Rig::new();
+    rig.vendors.apps = vec![("zoom", Goes::Well, vec![])];
+    rig.vendors.uses = vec!["nss", "libnew"];
+    rig.unneeded = Mutex::new(VecDeque::from([
+        Ok(vec!["libmid", "nss"]),
+        Ok(vec!["libmid", "libnew"]),
+    ]));
+    cleans_up(&mut rig);
+    let (report, asked) = rig.update(false);
+    let report = report.unwrap();
+    assert_eq!(the_update_asked(&asked).clean_up.unwrap().keep, ["nss"]);
+    assert_eq!(
+        *rig.gone_on.lock().unwrap(),
+        [json!({ "op": "go_on", "keep": ["libnew", "nss"] })]
+    );
+    assert_eq!(
+        rig.did(),
+        ["uses libmid nss", "fetch zoom", "put zoom", "uses libmid libnew"]
+    );
+    let result = report.result().unwrap();
+    assert_eq!(result.cleaned, Some(cleaned()));
+    assert_eq!(result.updated[0].name, "zoom");
+    assert!(rig.states().iter().all(|(_, state)| *state == StepState::Done));
+    let log = rig.jobs.log(JobKind::Update);
+    assert!(log.contains("Removed packages nothing used: libmid"), "{log}");
+    assert!(log.contains("free their space once that snapshot goes"), "{log}");
+}
+
+#[test]
+fn what_cannot_be_looked_up_keeps_every_package() {
+    let broken = || ActionError::unavailable("xbps-query failed");
+    for (apps_unreadable, second, keep) in [
+        (true, Ok(vec!["libmid"]), "libmid nss"),
+        (false, Err(broken()), "libmid nss"),
+    ] {
+        let mut rig = Rig::new();
+        rig.vendors.apps_unreadable = apps_unreadable;
+        rig.unneeded = Mutex::new(VecDeque::from([Ok(vec!["libmid", "nss"]), second]));
+        cleans_up(&mut rig);
+        rig.update(false).0.unwrap();
+        let keep: Vec<&str> = keep.split(' ').collect();
+        assert_eq!(*rig.gone_on.lock().unwrap(), [json!({ "op": "go_on", "keep": keep })]);
+        assert!(rig.jobs.log(JobKind::Update).contains("could not be told"));
+    }
+
+    let mut rig = Rig::new();
+    rig.unneeded = Mutex::new(VecDeque::from([Err(broken())]));
+    let (report, asked) = rig.update(false);
+    assert_eq!(report.unwrap().result().unwrap().cleaned, None);
+    assert_eq!(the_update_asked(&asked).clean_up, None);
+    assert!(rig.states().contains(&(StepName::CleanUp, StepState::Skipped)));
+
+    let mut rig = Rig::new();
+    rig.vendors.unreadable = true;
+    rig.unneeded = Mutex::new(VecDeque::from([Ok(vec!["nss"])]));
+    let (_, asked) = rig.update(false);
+    assert_eq!(the_update_asked(&asked).clean_up.unwrap().keep, ["nss"]);
+}
+
+#[test]
+fn an_app_whose_packages_failed_is_not_put_in_place_in_the_turn_either() {
+    let mut rig = Rig::new();
+    rig.vendors.apps = vec![("needy", Goes::Well, vec!["gone"]), ("zoom", Goes::Well, vec![])];
+    let last = rig.says.pop().unwrap();
+    rig.says.push(Says::Word(RootReply::Step {
+        step: UpdateStep::App,
+        state: UpdateStepState::Failed,
+        app: Some("needy".into()),
+        label: None,
+        message: Some("no such package".into()),
+    }));
+    rig.says.push(last);
+    cleans_up(&mut rig);
+    let (report, _) = rig.update(false);
+    let report = report.unwrap();
+    let failed = &report.result().unwrap().failed;
+    assert_eq!(failed.len(), 1);
+    assert_eq!(
+        failed[0].message,
+        "The Void packages it needs were not installed. no such package"
+    );
+    assert_eq!(rig.did().iter().filter(|did| did.starts_with("put")).count(), 1);
+}
+
+#[test]
+fn a_root_helper_that_goes_away_in_the_clean_up_leaves_what_was_updated_in_the_result() {
+    let mut rig = Rig::new();
+    rig.vendors.apps = vec![("zoom", Goes::Well, vec![])];
+    rig.says.pop();
+    rig.says.extend(takes_a_turn());
+    rig.says.push(Says::HangUp);
+    let (report, _) = rig.update(false);
+    let report = report.unwrap();
+    let result = report.result().unwrap();
+    assert_eq!(result.outcome, UpdateOutcome::Updated);
+    assert_eq!(result.updated[0].name, "zoom");
+    assert!(result.failed.is_empty());
+    let cleaned = result.cleaned.as_ref().unwrap();
+    assert!(cleaned.problems[0].contains("is not known"), "{cleaned:?}");
+    assert!(rig.states().contains(&(StepName::CleanUp, StepState::Failed)));
+}
+
+#[test]
+fn what_went_is_said_in_words() {
+    let words = |kernels: usize, packages: usize, downloads| {
+        cleaned_words(&CleanedUp {
+            kernels: vec![String::new(); kernels],
+            packages: vec![String::new(); packages],
+            downloads,
+            ..CleanedUp::default()
+        })
+    };
+    for (kernels, packages, downloads, said) in [
+        (1, 6, 9, "an old kernel, 6 packages nothing used and old downloads"),
+        (2, 1, 0, "2 old kernels and a package nothing used"),
+        (0, 0, 1, "old downloads"),
+    ] {
+        assert_eq!(words(kernels, packages, downloads).as_deref(), Some(said));
+    }
+    assert_eq!(words(0, 0, 0), None);
 }
 
 #[test]

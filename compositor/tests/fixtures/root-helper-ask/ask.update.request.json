@@ -55,6 +55,27 @@
             "machine": true
           }
         ]
+      },
+      {
+        "title": "Clean up",
+        "sentence": "Runs only when the software above was updated.",
+        "rows": [
+          {
+            "label": "Old kernels",
+            "value": "6.18.60_1",
+            "machine": true
+          },
+          {
+            "label": "Unused packages",
+            "value": "libmid",
+            "machine": true
+          },
+          {
+            "label": "Downloads",
+            "value": "Every package file in /var/cache/xbps",
+            "machine": false
+          }
+        ]
       }
     ]
   }

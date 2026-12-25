@@ -1280,6 +1280,14 @@ is one act for the person's button and the Agent:
 4. **Apps.** Each app's release goes in place, as the person. An app whose
    download or packages failed is left as it was and named in `failed`. An app
    whose recipe runs a command as root is left out and named too.
+5. **Clean up.** Once Void's packages are updated and the apps are in place, the
+   root helper removes [old kernels, unused packages and
+   downloads](../../base/helpers/README.md#what-an-update-cleans-up). It
+   does not read the person's home. So this side looks up which of the
+   packages XBPS calls unneeded an installed app uses, before the ask and again
+   now that the new releases are there, and has those kept. If an app cannot be
+   read, every such package stays. `cleaned` in the result says what went, how
+   much it held and what could not be removed.
 
 When only vendor apps have updates and none needs a Void package, there is no
 ask and no snapshot: an app is in the home, which no snapshot holds.

@@ -53,9 +53,9 @@ pub use system_copy::{
 };
 pub use unseen::{misleads, unseen};
 pub use update::{
-    AppPackages, AppPackagesPart, MAX_UPDATE_APPS, RestartReason, UPDATE_LABEL_REFUSED, UPDATE_SNAPSHOTS_KEPT,
-    UpdateAnswer, UpdatePart, UpdateRequest, UpdateStep, UpdateStepState, is_update_snapshot_label, is_valid_app_name,
-    update_snapshot_label, update_snapshot_time,
+    AppPackages, AppPackagesPart, CleanUpRequest, CleanedUp, MAX_KEPT_PACKAGES, MAX_UPDATE_APPS, RestartReason,
+    UPDATE_LABEL_REFUSED, UPDATE_SNAPSHOTS_KEPT, UpdateAnswer, UpdatePart, UpdateRequest, UpdateStep, UpdateStepState,
+    UpdateTurn, is_update_snapshot_label, is_valid_app_name, update_snapshot_label, update_snapshot_time,
 };
 
 use crate::frames;
@@ -397,6 +397,10 @@ pub enum RootReply {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         message: Option<String>,
     },
+    /// The caller puts the apps' own files in place now, and answers with one
+    /// [`UpdateTurn`] so that the clean-up begins: sent once, for an update
+    /// that asked for a clean-up and whose system part went well.
+    YourTurn,
     Ok {
         result: Value,
     },
@@ -742,6 +746,7 @@ mod tests {
                 label: None,
                 message: Some("No such package.".into()),
             },
+            RootReply::YourTurn,
             RootReply::Ok {
                 result: json!({"snapshots": [], "pending": null}),
             },
@@ -1115,6 +1120,15 @@ mod tests {
                         ActRow::machine("For", "spotify"),
                         ActRow::machine("Packages", "nss"),
                         ActRow::machine("Command", "/usr/bin/xbps-install -y -- nss"),
+                    ],
+                },
+                ActWords {
+                    title: "Clean up".into(),
+                    sentence: Some("Runs only when the software above was updated.".into()),
+                    rows: vec![
+                        ActRow::machine("Old kernels", "6.18.60_1"),
+                        ActRow::machine("Unused packages", "libmid"),
+                        ActRow::words("Downloads", "Every package file in /var/cache/xbps"),
                     ],
                 },
             ],

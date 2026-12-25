@@ -5,8 +5,9 @@ use super::{
 };
 use crate::error::ActionError;
 use crate::root_helper;
+use crowbar_ipc::package_use::{PackageFiles, read_packages};
 use crowbar_ipc::root_helper::{OutputStream, RootAct, is_valid_xbps_package_name};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -176,6 +177,18 @@ pub fn installed_versions() -> Result<HashMap<String, String>, ActionError> {
     let list = String::from_utf8(out.stdout)
         .map_err(|_| ActionError::corrupt_state(format!("{query} returned invalid text.")))?;
     parse_installed(&list)
+}
+
+/// The packages that were installed only for others and that no package needs
+/// now, each with its files. XBPS knows nothing of the programs it did not
+/// install, so one of these may still be in use.
+pub fn unneeded_packages() -> Result<BTreeMap<String, PackageFiles>, ActionError> {
+    let query = |args: &[&str]| run_xbps_ok(Path::new(XBPS_QUERY_NAME), args);
+    let names: Vec<String> = query(&["-O"])?
+        .lines()
+        .map(|id| split_pkgver(id).map(|(name, _)| name.to_string()))
+        .collect::<Result<_, _>>()?;
+    read_packages(&names, &query)
 }
 
 /// Parses `xbps-query -Rs` / `-MRs` output, joining each match with the local

@@ -14,11 +14,12 @@ use crowbar_ipc::peer::PeerCred;
 #[cfg(test)]
 use crowbar_ipc::peer::peer_cred;
 use crowbar_ipc::root_helper::{
-    AskAct, AskRefusal, CallerIdentity, FulcrumAskRequest, MAX_PASSWORD_FRAME, MAX_REQUEST_FRAME, PROTOCOL_VERSION,
-    RootAct, RootAction, RootErrorCode, RootReply, RootRequest, password_from_frame,
+    AskAct, AskRefusal, CallerIdentity, CleanUpRequest, FulcrumAskRequest, MAX_PASSWORD_FRAME, MAX_REQUEST_FRAME,
+    PROTOCOL_VERSION, RootAct, RootAction, RootErrorCode, RootReply, RootRequest, UpdateTurn, password_from_frame,
 };
 use serde_json::Value;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeSet;
 use std::io;
 #[cfg(test)]
 use std::os::unix::net::UnixListener;
@@ -71,6 +72,8 @@ fn attribute_caller(
     }
 }
 
+const TURN_TIMEOUT: Duration = Duration::from_secs(2 * 60 * 60);
+
 /// What the root helper knows of a caller beyond who it is, and how it takes
 /// the person's password from it off the desktop.
 struct CallerLink<'a> {
@@ -84,6 +87,7 @@ struct CallerLink<'a> {
     /// Sends the caller [`RootReply::Password`] for this exact act, saying
     /// whether the last password was wrong, and takes its answer.
     take_password: &'a mut dyn FnMut(&str, bool) -> Taken,
+    take_turn: &'a mut dyn FnMut() -> Option<BTreeSet<String>>,
 }
 
 /// Answers a read-only query that takes no arguments, with no ask.
@@ -369,7 +373,7 @@ fn execute_plan_behind_ask(
             word: PasswordWord::Right,
             ..
         }) => {
-            let (reply, op, outcome) = run_approved_plan(plan, op, caller_closed, backend, emit);
+            let (reply, op, outcome) = run_approved_plan(plan, op, caller_closed, backend, emit, link.take_turn);
             // Record password auth and wrong-try count in the audit outcome even when the act fails.
             let outcome = match taking {
                 Some(taking) if outcome == "ok" => taking.outcome(true),
@@ -605,9 +609,9 @@ pub(super) fn serve_connection(stream: UnixStream, cred: PeerCred, expected_uid:
 
     let caller_closed = || probe_stream.as_ref().is_some_and(FramedStream::is_peer_closed);
     let framed = RefCell::new(framed);
-    let mut client_broken = false;
+    let client_broken = Cell::new(false);
     let mut emit = |frame: RootReply| {
-        if client_broken || matches!(&frame, RootReply::Output { text, .. } if text.is_empty()) {
+        if client_broken.get() || matches!(&frame, RootReply::Output { text, .. } if text.is_empty()) {
             return;
         }
         if framed
@@ -616,7 +620,7 @@ pub(super) fn serve_connection(stream: UnixStream, cred: PeerCred, expected_uid:
             .is_err()
         {
             // Latch write failures so a stalled caller neither corrupts stream framing nor stalls XBPS per chunk.
-            client_broken = true;
+            client_broken.set(true);
         }
     };
     let account = backend.person_account();
@@ -638,10 +642,24 @@ pub(super) fn serve_connection(stream: UnixStream, cred: PeerCred, expected_uid:
             Err(_) => Taken::Gone,
         }
     };
+    let mut take_turn = || {
+        if client_broken.get() {
+            return None;
+        }
+        let mut framed = framed.borrow_mut();
+        framed
+            .write_frame_before(&RootReply::YourTurn, Instant::now() + REPLY_TIMEOUT)
+            .ok()?;
+        let UpdateTurn::GoOn { keep } = framed.read_frame_before(Instant::now() + TURN_TIMEOUT).ok()?;
+        let keep = CleanUpRequest { keep };
+        keep.check().ok()?;
+        Some(keep.keep.into_iter().collect())
+    };
     let mut link = CallerLink {
         off_desktop,
         persons_own: matches!(cgroup, CgroupCaller::Other),
         take_password: &mut take_password,
+        take_turn: &mut take_turn,
     };
     let (reply, op, outcome) = handle_request(request, caller.clone(), &caller_closed, backend, &mut emit, &mut link);
     backend.record(AuditEvent {
@@ -651,7 +669,7 @@ pub(super) fn serve_connection(stream: UnixStream, cred: PeerCred, expected_uid:
         op,
         outcome,
     });
-    if !client_broken {
+    if !client_broken.get() {
         let _ = framed
             .borrow_mut()
             .write_frame_before(&reply, Instant::now() + REPLY_TIMEOUT);

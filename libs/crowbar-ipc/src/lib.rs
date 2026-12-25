@@ -9,6 +9,8 @@
 //!   and the one JSON line in and one out that the sockets of Base's unlock
 //!   helper and launcher share.
 //! - [`login`]: whether a peer came from a login, a text console or SSH.
+//! - [`package_use`]: whether a program XBPS knows nothing of uses a Void
+//!   package, which Base's root helper and the vendor-app installer both ask.
 //! - [`peer`]: safe `SO_PEERCRED` and `SO_PEERPIDFD` peer lookups.
 //! - [`process`]: when a process started, from `/proc/<pid>/stat`, to tell it
 //!   from a later one with the same ID.
@@ -41,6 +43,7 @@ pub mod cgroup;
 pub mod frames;
 pub mod line;
 pub mod login;
+pub mod package_use;
 #[expect(unsafe_code, reason = "peer identity ioctls/sockopts and geteuid use libc")]
 pub mod peer;
 pub mod process;

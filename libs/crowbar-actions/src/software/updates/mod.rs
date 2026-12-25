@@ -4,8 +4,9 @@
 //!
 //! An update looks at Void's packages and the vendors' releases, asks once,
 //! and has the root helper take a snapshot, update Void's packages and install
-//! what the apps need. The apps' own files go in place here, as the person. It
-//! runs as a [`job`](crate::job), so any program can follow it and closing the
+//! what the apps need. The apps' own files go in place here, as the person.
+//! Then the root helper removes what the update left behind, but for the
+//! packages this side finds an app to use. It runs as a [`job`](crate::job), so any program can follow it and closing the
 //! one that began it changes nothing.
 
 mod ready;
@@ -26,7 +27,7 @@ use crate::root_helper;
 use crate::snapshots::{self, SnapshotInventory, update_snapshot_time};
 use crate::vendor_apps::catalog::Machine;
 use crate::vendor_apps::{VendorAppCheckItem, VendorAppCheckStatus, VendorAppUpdateItem, VendorAppsPort};
-pub use crowbar_ipc::root_helper::RestartReason;
+pub use crowbar_ipc::root_helper::{CleanedUp, RestartReason};
 use crowbar_ipc::root_helper::{OutputStream, UPDATE_SNAPSHOTS_KEPT};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -225,6 +226,33 @@ pub struct UpdateResult {
     pub reopen: Vec<String>,
     /// Why the machine should restart, or nothing when it need not.
     pub restart: Vec<RestartReason>,
+    /// The old kernels, unused packages and downloads that went, when the
+    /// update came as far as that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cleaned: Option<CleanedUp>,
+}
+
+/// What people read of what a clean-up removed, such as "an old kernel, 6
+/// packages nothing used and old downloads", or `None` when nothing went.
+pub fn cleaned_words(cleaned: &CleanedUp) -> Option<String> {
+    let kernels = match cleaned.kernels.len() {
+        0 => None,
+        1 => Some("an old kernel".to_string()),
+        count => Some(format!("{count} old kernels")),
+    };
+    let packages = match cleaned.packages.len() {
+        0 => None,
+        1 => Some("a package nothing used".to_string()),
+        count => Some(format!("{count} packages nothing used")),
+    };
+    let downloads = (cleaned.downloads > 0).then(|| "old downloads".to_string());
+    let all: Vec<String> = [kernels, packages, downloads].into_iter().flatten().collect();
+    let (last, before) = all.split_last()?;
+    Some(if before.is_empty() {
+        last.clone()
+    } else {
+        format!("{} and {last}", before.join(", "))
+    })
 }
 
 impl UpdateResult {
@@ -388,6 +416,7 @@ pub fn update_everything(
         vendor_apps,
         pending: &super::pending_updates,
         installed: &super::installed_versions,
+        unneeded: &super::unneeded_packages,
         free: &free_on_the_system,
     };
     machine

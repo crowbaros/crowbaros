@@ -47,8 +47,10 @@ impl Machine {
         };
         machine.program(
             "xbps-query",
-            "case \"$1\" in\n  -l) cat \"$(dirname \"$0\")/installed\" ;;\n  *) exit 2 ;;\nesac",
+            "at=$(dirname \"$0\")\ncase \"$1\" in\n  -l) cat \"$at/installed\" ;;\n  -O) cat \"$at/unneeded\" ;;\n  \
+             -f) echo \"/usr/lib/$2.so.2\" ;;\n  -p) ;;\n  *) exit 2 ;;\nesac",
         );
+        fs::write(machine.dir.0.join("bin/unneeded"), "").unwrap();
         machine.program(
             "xbps-install",
             "[ \"$*\" = \"-M -u -n\" ] || exit 9\ngrep -q mesa-1_1 \"$(dirname \"$0\")/installed\" && echo 'mesa-2_1 update x86_64 https://repo.example.org 4000 1000'\ntrue",
@@ -88,7 +90,11 @@ impl Machine {
     }
 
     fn publish(&self, name: &str, version: &str) {
-        let script = format!("#!/bin/sh\necho '{name} {version}'\n");
+        self.publish_using(name, version, "");
+    }
+
+    fn publish_using(&self, name: &str, version: &str, uses: &str) {
+        let script = format!("#!/bin/sh\n: {uses}\necho '{name} {version}'\n");
         self.vendor.publish_github(
             &format!("example/{name}"),
             &format!("v{version}"),
@@ -302,7 +308,10 @@ fn a_whole_update_names_the_apps_that_fail_and_brings_the_rest_up_to_date() {
     };
     assert_eq!(
         *args,
-        json!({"snapshot": true, "system": true, "apps": [{"name": "needy", "packages": ["nss"]}]})
+        json!({
+            "snapshot": true, "system": true, "clean_up": {"keep": []},
+            "apps": [{"name": "needy", "packages": ["nss"]}]
+        })
     );
     let result = &report["job"]["result"];
     let names = |list: &Value| -> Vec<String> {
@@ -408,6 +417,77 @@ fn vendors_that_are_slow_to_answer_are_waited_for_side_by_side() {
     assert_eq!(report["job"]["result"]["updated"][0]["name"], "good");
     assert_eq!(report["job"]["result"]["failed"].as_array().unwrap().len(), 2);
     assert!(began.elapsed() < Duration::from_secs(30), "{:?}", began.elapsed());
+}
+
+#[test]
+fn an_update_cleans_up_all_but_what_the_apps_use_before_and_after_it() {
+    let machine = Machine::new();
+    machine.recipe("good", "");
+    machine.publish_using("good", "1.0", "libold.so.2");
+    assert!(machine.run(&["vendor-apps", "install", "good"]).status.success());
+    machine.publish_using("good", "2.0", "libnew.so.2");
+    fs::write(
+        machine.dir.0.join("bin/unneeded"),
+        "libold-1_1\nlibnew-1_1\nlibgone-1_1\n",
+    )
+    .unwrap();
+    let (tell, turns) = channel();
+    let tell = std::sync::Mutex::new(tell);
+    let asked = machine.root_helper(move |framed| {
+        says(framed, &made_a_snapshot());
+        says(
+            framed,
+            &[
+                step(UpdateStep::System, UpdateStepState::Done, None),
+                RootReply::YourTurn,
+            ],
+        );
+        let turn: Value = framed
+            .read_frame_before(Instant::now() + Duration::from_secs(20))
+            .unwrap();
+        tell.lock().unwrap().send(turn).unwrap();
+        let clean_up = json!({
+            "kernels": ["6.18.60_1"], "packages": ["libgone"], "downloads": 2, "bytes": 430_000_000,
+            "problems": ["Kernel 6.18.61_1 was not removed."]
+        });
+        let result = json!({
+            "snapshot": LABEL, "removed_snapshots": [], "system": {"ok": true}, "apps": [],
+            "clean_up": clean_up, "restart": []
+        });
+        says(
+            framed,
+            &[
+                step(UpdateStep::CleanUp, UpdateStepState::Begins, None),
+                step(UpdateStep::CleanUp, UpdateStepState::Done, None),
+                RootReply::Ok { result },
+            ],
+        );
+    });
+    let report = machine.json(&["software", "update-everything", "--json"]);
+    let asked: Vec<RootRequest> = asked.try_iter().collect();
+    let Some(RootRequest::Act {
+        act: RootAct::Action { args, .. },
+        ..
+    }) = asked.last()
+    else {
+        panic!("the update is one act: {asked:?}");
+    };
+    assert_eq!(args["clean_up"], json!({ "keep": ["libold"] }));
+    assert_eq!(
+        turns.recv().unwrap(),
+        json!({ "op": "go_on", "keep": ["libnew", "libold"] })
+    );
+    assert_eq!(machine.version("good"), "good 2.0");
+    assert_eq!(report["job"]["result"]["cleaned"]["packages"], json!(["libgone"]));
+    let told = String::from_utf8(machine.run(&["software", "progress"]).stdout).unwrap();
+    assert!(
+        told.contains("Cleaned up 430.0 MB: an old kernel, a package nothing used and old downloads."),
+        "{told}"
+    );
+    assert!(
+        told.contains("Not cleaned up: Kernel 6.18.61_1 was not removed."),
+        "{told}"
+    );
 }
 
 struct JobOf {
