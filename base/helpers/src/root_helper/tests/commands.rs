@@ -150,7 +150,7 @@ fn an_act_past_its_deadline_is_ended_with_its_process_group() {
     assert_eq!(service.deadline(), Some(SERVICE_ACT_DEADLINE));
     assert!(service.leads_own_group());
     for other in [
-        ResolvedAct::Software(SoftwareAct::Update),
+        ResolvedAct::Software(SoftwareAct::Update { xbps_on_hold: false }),
         ResolvedAct::Power(PowerAct::Sleep),
     ] {
         assert_eq!(other.deadline(), None, "{other:?}");
@@ -349,11 +349,13 @@ fn a_service_act_runs_sv_on_the_services_own_directory() {
 
 const STAND_IN_XBPS: &str = r#"cd "${0%/*}" || exit 1
 echo "$*" >> asked
+if [ -e mirror-down ]; then echo "ERROR: [reposync] failed to fetch the index" >&2; fi
 case "$*" in
   "-Suy xbps")
-    if [ -e mirror-down ]; then echo "ERROR: [reposync] failed to fetch the index" >&2; exit 0; fi
     if [ -e unwritable ]; then echo "ERROR: xbps-2.0_1: failed to unpack" >&2; exit 1; fi
     if [ "$(cat xbps)" = 2.0_1 ]; then echo "Package 'xbps' is up to date." >&2; exit 0; fi
+    echo 2.0_1 > needs-xbps
+    if [ -e held ]; then echo "xbps-2.0_1: on hold"; exit 0; fi
     echo 2.0_1 > xbps
     echo "xbps-2.0_1: updated successfully." ;;
   -Suy)
@@ -361,6 +363,7 @@ case "$*" in
       echo "ERROR: The 'xbps' package must be updated, please run \`xbps-install -u xbps\`" >&2
       exit 16
     fi
+    echo 2.0_1 > needs-xbps
     echo 2.0_1 > tool
     echo "tool-2.0_1: updated successfully." ;;
   *) exit 2 ;;
@@ -369,19 +372,33 @@ esac
 
 struct StandInUpdate {
     dir: tempfile::TempDir,
+    xbps_on_hold: bool,
 }
 
 impl StandInUpdate {
-    fn with_xbps_at(version: &str) -> Self {
+    fn new(xbps: &str, state: Option<&str>) -> Self {
         let dir = tempfile::tempdir().unwrap();
-        for (name, text) in [("xbps-install", STAND_IN_XBPS), ("xbps", version), ("tool", "1.0_1")] {
+        for (name, text) in [
+            ("xbps-install", STAND_IN_XBPS),
+            ("xbps", xbps),
+            ("needs-xbps", "1.0_1"),
+            ("tool", "1.0_1"),
+        ] {
             std::fs::write(dir.path().join(name), text).unwrap();
         }
-        Self { dir }
+        if let Some(state) = state {
+            std::fs::write(dir.path().join(state), "").unwrap();
+        }
+        Self {
+            dir,
+            xbps_on_hold: state == Some("held"),
+        }
     }
 
     fn run(&self) -> (Result<serde_json::Value, (RootErrorCode, String)>, String) {
-        let act = ResolvedAct::Software(SoftwareAct::Update);
+        let act = ResolvedAct::Software(SoftwareAct::Update {
+            xbps_on_hold: self.xbps_on_hold,
+        });
         let commands: Vec<_> = act
             .commands()
             .into_iter()
@@ -402,6 +419,10 @@ impl StandInUpdate {
             .trim()
             .to_string()
     }
+
+    fn installed(&self) -> [String; 3] {
+        ["xbps", "needs-xbps", "tool"].map(|name| self.read(name))
+    }
 }
 
 #[test]
@@ -410,30 +431,49 @@ fn an_update_installs_everything_whether_or_not_xbps_itself_has_an_update() {
         ("1.0_1", "xbps-2.0_1: updated successfully."),
         ("2.0_1", "Package 'xbps' is up to date."),
     ] {
-        let update = StandInUpdate::with_xbps_at(version);
+        let update = StandInUpdate::new(version, None);
         let (ran, out) = update.run();
         assert_eq!(ran.unwrap(), serde_json::json!({ "action": "update", "exit_code": 0 }));
         assert_eq!(out, format!("{xbps_said}\ntool-2.0_1: updated successfully.\n"));
-        assert_eq!(
-            (update.read("xbps").as_str(), update.read("tool").as_str()),
-            ("2.0_1", "2.0_1")
-        );
+        assert_eq!(update.installed(), ["2.0_1"; 3]);
         assert_eq!(update.read("asked"), "-Suy xbps\n-Suy");
     }
 }
 
 #[test]
 fn an_update_stops_with_xbpss_words_when_its_own_update_fails() {
-    for (fault, words) in [
-        ("mirror-down", "ERROR: [reposync] failed to fetch the index"),
-        ("unwritable", "ERROR: xbps-2.0_1: failed to unpack"),
-    ] {
-        let update = StandInUpdate::with_xbps_at("1.0_1");
-        std::fs::write(update.dir.path().join(fault), "").unwrap();
+    let update = StandInUpdate::new("1.0_1", Some("unwritable"));
+    let (code, message) = update.run().0.unwrap_err();
+    assert_eq!(code, RootErrorCode::IoError);
+    assert!(message.ends_with("ERROR: xbps-2.0_1: failed to unpack"), "{message}");
+    assert_eq!(update.read("asked"), "-Suy xbps");
+    assert_eq!(update.installed(), ["1.0_1"; 3]);
+}
+
+#[test]
+fn an_unreachable_repository_fails_an_update_only_after_the_others_updates_are_in() {
+    for version in ["1.0_1", "2.0_1"] {
+        let update = StandInUpdate::new(version, Some("mirror-down"));
         let (code, message) = update.run().0.unwrap_err();
         assert_eq!(code, RootErrorCode::IoError);
-        assert!(message.ends_with(words), "{message}");
-        assert_eq!(update.read("asked"), "-Suy xbps");
-        assert_eq!(update.read("tool"), "1.0_1");
+        assert!(
+            message.ends_with("ERROR: [reposync] failed to fetch the index"),
+            "{message}"
+        );
+        assert_eq!(update.installed(), ["2.0_1"; 3]);
     }
+}
+
+#[test]
+fn an_update_changes_nothing_while_a_held_xbps_has_one_and_says_how_to_release_it() {
+    let update = StandInUpdate::new("1.0_1", Some("held"));
+    let (code, message) = update.run().0.unwrap_err();
+    assert_eq!(code, RootErrorCode::IoError);
+    assert!(message.contains("The 'xbps' package must be updated"), "{message}");
+    assert!(message.contains("`sudo xbps-pkgdb -m unhold xbps`"), "{message}");
+    assert_eq!(update.installed(), ["1.0_1"; 3]);
+
+    let current = StandInUpdate::new("2.0_1", Some("held"));
+    current.run().0.unwrap();
+    assert_eq!(current.installed(), ["2.0_1"; 3]);
 }

@@ -105,10 +105,6 @@ fn each_operation_builds_its_dry_run_command() {
         ("/usr/bin/xbps-install", vec!["-M", "-u", "-n"])
     );
     assert_eq!(
-        DryRun::UpdatesInRoot("/var/tmp/root").command(false).unwrap(),
-        ("/usr/bin/xbps-install", vec!["-M", "-u", "-n", "-r", "/var/tmp/root"])
-    );
-    assert_eq!(
         DryRun::Remove("test-thing").command(false).unwrap(),
         ("/usr/bin/xbps-remove", vec!["-R", "-n", "--", "test-thing"])
     );
@@ -124,11 +120,7 @@ fn only_an_install_changes_with_a_missing_index_and_then_fetches_it_in_memory() 
         DryRun::Install("libc++").command(true).unwrap(),
         ("/usr/bin/xbps-install", vec!["-M", "-n", "--", "libc++"])
     );
-    for dry_run in [
-        DryRun::Remove("test-thing"),
-        DryRun::Updates,
-        DryRun::UpdatesInRoot("/var/tmp/root"),
-    ] {
+    for dry_run in [DryRun::Remove("test-thing"), DryRun::Updates] {
         assert_eq!(dry_run.command(true), dry_run.command(false));
         assert!(!dry_run.reads_indexes_from_disk());
     }
@@ -207,7 +199,6 @@ fn only_an_update_of_xbps_itself_holds_the_others_back() {
             "libxbps-2_1 update noarch repo 1 1\nxbps-triggers-2_1 update noarch repo 1 1",
             false,
         ),
-        ("xbps-2_1 hold noarch repo 1 1\ntool-2_1 update noarch repo 1 1", false),
         (
             "libxbps-2_1 update noarch repo 1 1\nxbps-2_1 update noarch repo 1 1",
             true,
@@ -217,8 +208,49 @@ fn only_an_update_of_xbps_itself_holds_the_others_back() {
             true,
         ),
     ] {
-        assert_eq!(holds_updates_back(rows), held_back, "{rows:?}");
+        assert_eq!(holds_updates_back(rows).unwrap(), held_back, "{rows:?}");
     }
+}
+
+#[test]
+fn an_update_of_xbps_on_hold_is_refused_with_how_to_release_it() {
+    let refused = holds_updates_back("base-2_1 update noarch repo 1 1\nxbps-2_1 hold noarch repo 1 1").unwrap_err();
+    assert_eq!(refused.kind, ErrorKind::Unavailable);
+    assert!(
+        refused.message.contains("`sudo xbps-pkgdb -m unhold xbps`"),
+        "{}",
+        refused.message
+    );
+}
+
+#[test]
+fn a_shown_packages_lists_are_read_and_its_other_lines_passed_over() {
+    let shown = "architecture: noarch\nconf_files:\n\t/etc/tool.conf\nprovides:\n\tcmd:tool-2_1\npkgver: tool-2_1\n\tstray\nrun_depends:\n\tlib>=1_1\n\tother<3_1\nshort_desc: run_depends:\n";
+    assert_eq!(
+        parse_package_lists(shown),
+        BTreeMap::from([
+            ("provides", vec!["cmd:tool-2_1"]),
+            ("run_depends", vec!["lib>=1_1", "other<3_1"]),
+        ])
+    );
+}
+
+#[test]
+fn the_packages_a_dry_run_changes_leave_out_what_it_holds_or_only_configures() {
+    let rows = "[*] Updating repository `https://example.org/x86_64-repodata' ...\na-2_1 update noarch repo 1 1\nb-1_1 install noarch repo 1 1\nc-1_1 remove noarch repo 1 1\nd-2_1 hold noarch repo 1 1\ne-1_1 configure noarch repo 1 1\n";
+    assert_eq!(
+        changed_packages(rows),
+        BTreeMap::from([("a", Some("a-2_1")), ("b", Some("b-1_1")), ("c", None)])
+    );
+}
+
+#[test]
+fn a_package_updated_and_then_removed_is_shown_as_it_is_installed_now() {
+    let installed = InstalledSizes::from([("tool".to_owned(), ("tool-1_1".to_owned(), 10))]);
+    let joined = join_update_dry_runs("tool-2_1 update noarch repo 12 5", "tool-2_1 remove noarch repo 10 5");
+    let plan = summarize_dry_run(&joined, &installed).unwrap();
+    assert_eq!(plan.rows, ["remove   tool-1_1"]);
+    assert_eq!((plan.download, plan.disk_change), (0, -10));
 }
 
 #[test]
@@ -255,8 +287,14 @@ proptest! {
         }
         let mut expected = rest.clone();
         for (name, action) in &first {
-            if rest.get(name) != Some(&"remove") {
-                expected.insert(name.clone(), action);
+            match (*action, rest.get(name)) {
+                ("install", Some(&"remove")) => {
+                    expected.remove(name);
+                }
+                (_, Some(&"remove")) => (),
+                _ => {
+                    expected.insert(name.clone(), action);
+                }
             }
         }
         prop_assert_eq!(seen, expected);

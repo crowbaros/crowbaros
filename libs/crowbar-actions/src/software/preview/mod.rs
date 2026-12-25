@@ -11,16 +11,17 @@
 //!
 //! While [`XBPS_PACKAGE`] itself has an update, XBPS lists that update and
 //! what is tied to it, and holds every other one back. What it holds back is
-//! asked for in a second dry run, [`DryRun::UpdatesInRoot`], against a root
-//! whose package database has no `xbps` in it, and
-//! [`join_update_dry_runs`] puts the two together.
+//! asked for in a second dry run, in an [`UpdateRoot`]: a folder whose
+//! package database says what the system's own will say once that first
+//! update is made. [`join_update_dry_runs`] puts the two together.
 
 #[cfg(test)]
 mod tests;
 
+use super::DEFAULT_XBPS_QUERY;
 use super::xbps::split_package_identifier;
 use crate::error::ActionError;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 /// Void's program that installs and updates packages.
 pub const XBPS_INSTALL: &str = "/usr/bin/xbps-install";
@@ -38,9 +39,21 @@ pub const PACKAGE_DATABASE: &str = "/var/db/xbps/pkgdb-0.38.plist";
 /// else ([`holds_updates_back`]).
 pub const XBPS_PACKAGE: &str = "xbps";
 
-/// The folders XBPS reads its settings and repositories from, under the root
-/// it works on.
-pub const XBPS_CONFIG_FOLDERS: [&str; 2] = ["/etc/xbps.d", "/usr/share/xbps.d"];
+/// The folders XBPS reads its settings, its repositories, and the
+/// repositories' keys from, under the root it works on.
+pub const XBPS_SETTINGS_FOLDERS: [&str; 3] = ["/etc/xbps.d", "/usr/share/xbps.d", "/var/db/xbps/keys"];
+
+/// The lists in a package's entry, in a repository and in the package
+/// database alike, that XBPS resolves a transaction by.
+pub const PACKAGE_LISTS: [&str; 7] = [
+    "conflicts",
+    "provides",
+    "replaces",
+    "reverts",
+    "run_depends",
+    "shlib-provides",
+    "shlib-requires",
+];
 
 /// The preview's rule for a package name: it starts with an ASCII letter or
 /// digit and holds only ASCII letters, digits, and `._+-`, so it cannot be
@@ -72,11 +85,6 @@ pub enum DryRun<'a> {
     Remove(&'a str),
     /// Updating every installed package.
     Updates,
-    /// Updating every package in the package database of the root at this
-    /// path. The root needs only [`PACKAGE_DATABASE`] and
-    /// [`XBPS_CONFIG_FOLDERS`]. XBPS refuses an update larger than the space
-    /// left where the root is, so it belongs on the system's own disk.
-    UpdatesInRoot(&'a str),
 }
 
 impl<'a> DryRun<'a> {
@@ -110,32 +118,105 @@ impl<'a> DryRun<'a> {
             Self::Install(name) => (XBPS_INSTALL, vec!["-n", "--", name]),
             Self::Remove(name) => (XBPS_REMOVE, vec!["-R", "-n", "--", name]),
             Self::Updates => (XBPS_INSTALL, vec!["-M", "-u", "-n"]),
-            Self::UpdatesInRoot(root) => (XBPS_INSTALL, vec!["-M", "-u", "-n", "-r", root]),
         })
     }
 }
 
-fn row_package_and_action(row: &str) -> Option<(&str, &str)> {
+/// A folder in which XBPS resolves the rest of an update without touching
+/// the system.
+///
+/// It needs [`PACKAGE_DATABASE`] and [`XBPS_SETTINGS_FOLDERS`]. XBPS refuses
+/// an update larger than the space left where the root is, so it belongs on
+/// the system's own disk. [`fetch_indexes`](Self::fetch_indexes) runs first:
+/// the other two read what it fetched.
+#[derive(Clone, Copy, Debug)]
+pub struct UpdateRoot<'a>(pub &'a str);
+
+impl<'a> UpdateRoot<'a> {
+    /// Fetches the repository indexes into the root.
+    pub fn fetch_indexes(self) -> (&'static str, Vec<&'a str>) {
+        (XBPS_INSTALL, vec!["-S", "-r", self.0])
+    }
+
+    /// Shows the package `id` as its repository has it, for
+    /// [`parse_package_lists`].
+    pub fn show(self, id: &'a str) -> (&'static str, Vec<&'a str>) {
+        (DEFAULT_XBPS_QUERY, vec!["-r", self.0, "-R", "-S", "--", id])
+    }
+
+    /// The dry run of updating every package in the root's database.
+    pub fn updates(self) -> (&'static str, Vec<&'a str>) {
+        (XBPS_INSTALL, vec!["-u", "-n", "-r", self.0])
+    }
+}
+
+/// The [`PACKAGE_LISTS`] in what [`UpdateRoot::show`] printed.
+pub fn parse_package_lists(shown: &str) -> BTreeMap<&'static str, Vec<&str>> {
+    let mut lists = BTreeMap::<_, Vec<_>>::new();
+    let mut within = None;
+    for line in shown.lines() {
+        match (line.strip_prefix('\t'), within) {
+            (Some(item), Some(list)) => lists.entry(list).or_default().push(item),
+            (Some(_), None) => (),
+            (None, _) => {
+                within = PACKAGE_LISTS
+                    .into_iter()
+                    .find(|list| line.strip_suffix(':') == Some(*list));
+            }
+        }
+    }
+    lists
+}
+
+fn row_change(row: &str) -> Option<(&str, &str, &str)> {
     let mut columns = row.split_whitespace();
-    let (name, _) = split_preview_package_identifier(columns.next()?).ok()?;
-    Some((name, columns.next()?))
+    let id = columns.next()?;
+    let (name, _) = split_preview_package_identifier(id).ok()?;
+    Some((name, id, columns.next()?))
+}
+
+fn row_package_and_action(row: &str) -> Option<(&str, &str)> {
+    row_change(row).map(|(name, _, action)| (name, action))
+}
+
+/// Each package a dry run's rows change, by name, with the identifier it has
+/// afterwards, or `None` once it is removed.
+pub fn changed_packages(rows: &str) -> BTreeMap<&str, Option<&str>> {
+    rows.lines()
+        .filter_map(row_change)
+        .filter_map(|(name, id, action)| match action {
+            "remove" => Some((name, None)),
+            "hold" | "configure" => None,
+            _ => Some((name, Some(id))),
+        })
+        .collect()
 }
 
 /// Whether the rows of [`DryRun::Updates`] are only the update of
 /// [`XBPS_PACKAGE`] and what is tied to it, with every other update held
 /// back until that one is made.
-pub fn holds_updates_back(updates: &str) -> bool {
-    updates
+///
+/// It is an error when [`XBPS_PACKAGE`] is on hold, since XBPS then refuses
+/// every other update until the person releases it.
+pub fn holds_updates_back(updates: &str) -> Result<bool, ActionError> {
+    match updates
         .lines()
         .filter_map(row_package_and_action)
-        .any(|(name, action)| name == XBPS_PACKAGE && action != "hold")
+        .find(|(name, _)| *name == XBPS_PACKAGE)
+    {
+        Some((_, "hold")) => Err(ActionError::unavailable(
+            "XBPS is on hold and has an update, so nothing else can be updated. Release it with `sudo xbps-pkgdb -m unhold xbps`, then try again.",
+        )),
+        found => Ok(found.is_some()),
+    }
 }
 
 /// The rows of a whole update: those of `xbps_first`, the update of
-/// [`XBPS_PACKAGE`], then those of `rest`, the dry run without that package.
+/// [`XBPS_PACKAGE`], then those of `rest`, the dry run once that is made.
 ///
-/// A package in both is changed by the first and keeps that row, unless the
-/// rest removes it.
+/// A package in both keeps its first row, unless the rest removes it. One the
+/// first installs and the rest removes has no row, since the update leaves it
+/// as absent as it was.
 pub fn join_update_dry_runs(xbps_first: &str, rest: &str) -> String {
     let actions = |text| -> HashMap<_, _> { str::lines(text).filter_map(row_package_and_action).collect() };
     let (first_actions, rest_actions) = (actions(xbps_first), actions(rest));
@@ -144,7 +225,11 @@ pub fn join_update_dry_runs(xbps_first: &str, rest: &str) -> String {
         .lines()
         .filter(|row| row_package_and_action(row).is_none_or(|(name, _)| !removed_after(name)));
     let kept_rest = rest.lines().filter(|row| {
-        row_package_and_action(row).is_none_or(|(name, _)| !first_actions.contains_key(name) || removed_after(name))
+        row_package_and_action(row).is_none_or(|(name, _)| {
+            first_actions
+                .get(name)
+                .is_none_or(|first| *first != "install" && removed_after(name))
+        })
     });
     kept_first.chain(kept_rest).collect::<Vec<_>>().join("\n")
 }
@@ -209,7 +294,12 @@ pub fn summarize_dry_run(text: &str, installed: &InstalledSizes) -> Result<Trans
                 plan.download += remote_bytes;
                 label = format!("{action}   {old_id} → {id}");
             }
-            "remove" => plan.disk_change -= i128::from(size),
+            "remove" => {
+                plan.disk_change -= i128::from(size);
+                if let Some((old_id, _)) = installed.get(name) {
+                    label = format!("{action}   {old_id}");
+                }
+            }
             "configure" | "hold" => (),
             other => {
                 return Err(ActionError::corrupt_state(format!(

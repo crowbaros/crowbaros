@@ -27,6 +27,8 @@ pub(super) const CORE_COPY_DEADLINE: Duration = Duration::from_secs(120);
 const CORE_PART_CLEAR_DEADLINE: Duration = Duration::from_secs(5);
 /// The `PATH` an explicit root command runs with.
 const ROOT_COMMAND_ENV_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+/// What follows XBPS's own refusal to update anything before a held `xbps`.
+const XBPS_ON_HOLD: &str = "\nXBPS is on hold and has an update, so nothing was updated. Release it with `sudo xbps-pkgdb -m unhold xbps`, then update again.";
 
 /// Held for the whole of one confirmed act or batch, so two callers' package
 /// transactions never meet on XBPS's package database lock, the machine never
@@ -148,8 +150,10 @@ pub(super) fn run_root_act(
     run_root_act_within(act, &act.commands(), caller_gone, on_output, act.deadline())
 }
 
-/// [`run_root_act`] with the act's `commands` run in order until one fails,
-/// ending a command's process group once it has run for `deadline`.
+/// [`run_root_act`] with the act's `commands` run in order until one exits
+/// with a failure, ending a command's process group once it has run for
+/// `deadline`. An error XBPS printed while exiting with success, such as an
+/// unreachable repository, lets the rest run and then fails the act.
 pub(super) fn run_root_act_within(
     act: &ResolvedAct,
     commands: &[(String, Vec<String>)],
@@ -160,11 +164,15 @@ pub(super) fn run_root_act_within(
     if commands.is_empty() {
         return Err((RootErrorCode::Internal, "This act runs no command.".into()));
     }
+    let mut said = Ok(());
     for (program, args) in commands {
-        run_command(act, program, args, caller_gone, on_output, deadline)?;
+        let printed = run_command(act, program, args, caller_gone, on_output, deadline)?;
+        said = printed.and(said);
     }
-    ran_result(act)
+    said.and_then(|()| ran_result(act))
 }
+
+type Failure = (RootErrorCode, String);
 
 fn run_command(
     act: &ResolvedAct,
@@ -173,7 +181,7 @@ fn run_command(
     caller_gone: &dyn Fn() -> bool,
     on_output: &mut dyn FnMut(OutputStream, &str),
     deadline: Option<Duration>,
-) -> Result<(), (RootErrorCode, String)> {
+) -> Result<Result<(), Failure>, Failure> {
     let explicit = matches!(act, ResolvedAct::Command { .. });
     // sv and explicit commands may report failure reasons on stdout alone, which JSON callers otherwise miss.
     let says_why_on_stdout = matches!(act, ResolvedAct::Command { .. } | ResolvedAct::Service { .. });
@@ -343,15 +351,27 @@ fn run_command(
     let detail = failure_detail(act, detail, &last_stdout_line);
     // Only treat XBPS stderr markers as failures; explicit commands and sv report status via exit code.
     let stderr_failed = stderr_failed && !matches!(act, ResolvedAct::Command { .. } | ResolvedAct::Service { .. });
-    if !status.success() || stderr_failed {
-        let message = if detail.is_empty() {
-            format!("{program} exited with {status}")
-        } else {
-            format!("{program} ({status}): {detail}")
-        };
+    let mut message = if detail.is_empty() {
+        format!("{program} exited with {status}")
+    } else {
+        format!("{program} ({status}): {detail}")
+    };
+    if xbps_waits_for_its_release(act, detail) {
+        message.push_str(XBPS_ON_HOLD);
+    }
+    if !status.success() {
         return Err((RootErrorCode::IoError, message));
     }
-    Ok(())
+    Ok(if stderr_failed {
+        Err((RootErrorCode::IoError, message))
+    } else {
+        Ok(())
+    })
+}
+
+fn xbps_waits_for_its_release(act: &ResolvedAct, detail: &str) -> bool {
+    matches!(act, ResolvedAct::Software(SoftwareAct::Update { xbps_on_hold: true }))
+        && detail.contains("The 'xbps' package must be updated")
 }
 
 /// What the root helper answers for an act whose commands ran and exited
@@ -368,7 +388,7 @@ pub(super) fn ran_result(act: &ResolvedAct) -> Result<Value, (RootErrorCode, Str
             packages: packages.clone(),
             exit_code: 0,
         }),
-        ResolvedAct::Software(SoftwareAct::Update) => result_value(&SoftwareUpdateResult {
+        ResolvedAct::Software(SoftwareAct::Update { .. }) => result_value(&SoftwareUpdateResult {
             action: RootAction::SoftwareUpdate.act().into(),
             exit_code: 0,
         }),

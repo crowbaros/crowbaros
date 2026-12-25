@@ -40,9 +40,11 @@ Repository search and package details run through `crowbar-actions`
 (`software search` and `software show`), and the update preview uses
 `xbps-install -Mun` so reading current indexes needs no privileges.
 While XBPS itself has an update, that command lists only XBPS and what is tied
-to it. The preview then runs it again on a copy of the package database without
-`xbps`, in a temporary folder under `/var/tmp`, and shows both lists as one. It
-names every package the update will change.
+to it. The preview then asks XBPS for the rest in a temporary folder under
+`/var/tmp`, whose package database says what the system's own will say once
+XBPS is updated, and shows both lists as one. It names every package the update
+will change. With XBPS on hold and an update for it, XBPS updates nothing else,
+so the preview says how to release it.
 Execution runs through `crowbar-root-helper`, which executes `xbps-install -y`
 (or `-Sy`), `xbps-remove -Ry`, or `xbps-install -Suy xbps` followed by
 `xbps-install -Suy` as root only after Fulcrum confirms the exact act bytes. Recursive removal includes newly unused

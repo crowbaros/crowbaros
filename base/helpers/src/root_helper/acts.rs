@@ -69,7 +69,7 @@ pub(super) struct CoreAct {
 pub(super) enum SoftwareAct {
     Install { packages: Vec<String>, sync: bool },
     Remove { packages: Vec<String> },
-    Update,
+    Update { xbps_on_hold: bool },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -107,7 +107,9 @@ impl SnapshotAct {
 
 impl ResolvedAct {
     /// Exact executable path and argv of each command spawned as root on yes,
-    /// in order, each only once the one before it succeeded. None for a
+    /// in order, each only once the one before it exited with success. An
+    /// update leaves XBPS's own out while XBPS is on hold: that command would
+    /// leave XBPS as it is and still update what depends on it. None for a
     /// snapshot or time zone change, which the root helper makes itself, or a
     /// core's copy, which the person's account makes.
     pub(super) fn commands(&self) -> Vec<(String, Vec<String>)> {
@@ -127,12 +129,15 @@ impl ResolvedAct {
                 args.extend(packages.iter().cloned());
                 ("/usr/bin/xbps-remove", args)
             }
-            Self::Software(SoftwareAct::Update) => {
+            Self::Software(SoftwareAct::Update { xbps_on_hold: false }) => {
                 let install = "/usr/bin/xbps-install".to_string();
                 return vec![
                     (install.clone(), vec!["-Suy".into(), "xbps".into()]),
                     (install, vec!["-Suy".into()]),
                 ];
+            }
+            Self::Software(SoftwareAct::Update { xbps_on_hold: true }) => {
+                ("/usr/bin/xbps-install", vec!["-Suy".into()])
             }
             Self::Power(act) => (act.program(), Vec::new()),
             // sv waits up to 7s for the service to reach its target state and exits nonzero otherwise.
@@ -160,7 +165,7 @@ impl ResolvedAct {
         match self {
             Self::Software(SoftwareAct::Install { .. }) => "act:software.install",
             Self::Software(SoftwareAct::Remove { .. }) => "act:software.remove",
-            Self::Software(SoftwareAct::Update) => "act:software.update",
+            Self::Software(SoftwareAct::Update { .. }) => "act:software.update",
             Self::Power(PowerAct::Restart) => "act:power.restart",
             Self::Power(PowerAct::Off) => "act:power.off",
             Self::Power(PowerAct::Sleep) => "act:power.sleep",
@@ -212,7 +217,7 @@ impl ResolvedAct {
                 None,
                 commands_after(vec![ActRow::machine("Packages", packages.join(" "))]),
             ),
-            Self::Software(SoftwareAct::Update) => act("Update all software", None, commands_after(Vec::new())),
+            Self::Software(SoftwareAct::Update { .. }) => act("Update all software", None, commands_after(Vec::new())),
             Self::Power(PowerAct::Restart) => act(
                 "Restart the machine",
                 Some("The machine restarts now, and apps close without saving."),
@@ -330,7 +335,7 @@ impl ResolvedAct {
                         "Action 'software update' takes no arguments.".into(),
                     ));
                 }
-                Ok(Self::Software(SoftwareAct::Update))
+                Ok(Self::Software(SoftwareAct::Update { xbps_on_hold: false }))
             }
             Some(RootAction::Power(power)) => {
                 if !no_arguments(args) {
@@ -532,8 +537,8 @@ fn parse_core_name(args: &Value) -> Result<(String, String), (RootErrorCode, Str
 
 /// What the system says of an act before its ask: a service act on a
 /// service Base does not have, or a core Base does not have, is refused,
-/// and a core is given its size and where the person's copy goes, which the
-/// ask shows.
+/// a core is given its size and where the person's copy goes, which the
+/// ask shows, and an update learns whether XBPS is on hold.
 pub(super) fn against_the_system(
     act: ResolvedAct,
     backend: &dyn Backend,
@@ -561,6 +566,9 @@ pub(super) fn against_the_system(
             RootErrorCode::InvalidInput,
             format!("No time zone named '{zone}' is in {ZONEINFO_DIR}."),
         )),
+        ResolvedAct::Software(SoftwareAct::Update { .. }) => Ok(ResolvedAct::Software(SoftwareAct::Update {
+            xbps_on_hold: backend.xbps_on_hold(),
+        })),
         act => Ok(act),
     }
 }
