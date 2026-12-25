@@ -2514,7 +2514,7 @@ with Escape.
 
 A copy is made before you send. Keep typing meanwhile, open other threads or
 press **Cancel copy**. When it is ready the line says what it leaves out,
-such as a file with a sensitive name, and where the copy is. In a short drawer,
+such as an uncommitted file with a sensitive name, and where the copy is. In a short drawer,
 point to the line to see where. Then send. Setup
 actions don't run in such a copy. The line names them so that you can run them
 from the project's menu, which starts with this copy.

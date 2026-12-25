@@ -58,6 +58,14 @@ fn copy_leaves_out(copy: &ProjectCopy) -> String {
     left_out(&copy.left_out().collect::<Vec<_>>())
 }
 
+fn what_a_copy_takes(plain_folder: bool) -> &'static str {
+    if plain_folder {
+        "Edits in a copy leave the project’s folder as it is. A copy leaves out files with sensitive names and generated files. You see which before you send."
+    } else {
+        "Edits in a copy leave the project’s folder as it is. A copy has the committed files. It leaves out edits to those with sensitive names, and other files that have such names or are generated. You see which before you send."
+    }
+}
+
 fn new_copies(git: Option<&GitStarts>, more: Option<&FocusHandle>) -> Vec<Choice> {
     let current = Choice::new(
         "copy-new:current",
@@ -294,9 +302,18 @@ impl AgentSurface {
                 cx,
             )));
         }
-        list = list.child(fresh.child(div().px(px(8.)).pt(px(4.)).child(
-            "Edits in a copy leave the project’s folder as it is. A copy leaves out files with sensitive names and generated files. You see which before you send.",
-        )));
+        let kept = what_a_copy_takes(picker.folder.as_ref().is_some_and(|folder| folder.git.is_none()));
+        list = list.child(
+            fresh.child(
+                div()
+                    .id("copy-new-note")
+                    .role(Role::Label)
+                    .aria_label(kept)
+                    .px(px(8.))
+                    .pt(px(4.))
+                    .child(kept),
+            ),
+        );
         let saved: Vec<_> = picker
             .copies
             .iter()

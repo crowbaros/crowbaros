@@ -270,6 +270,12 @@ fn the_picker_offers_git_starts_only_for_git_and_keeps_the_focused_row_in_view(c
         }
         assert!(has(
             win,
+            Role::Label,
+            "Edits in a copy leave the project’s folder as it is. A copy leaves out files with sensitive names and \
+             generated files. You see which before you send."
+        ));
+        assert!(has(
+            win,
             Role::Button,
             "Current work, /state/copies/c-used, Everything was copied., “Draw the map” works here."
         ));
@@ -279,6 +285,13 @@ fn the_picker_offers_git_starts_only_for_git_and_keeps_the_focused_row_in_view(c
             &json!({"git":{"branch":"main","committed":true,"branches":["edition","main"],"remote_default":"origin/main"}}),
         );
         assert!(control_bounds(&view, win, "copy-new:branch:main").is_none());
+        assert!(has(
+            win,
+            Role::Label,
+            "Edits in a copy leave the project’s folder as it is. A copy has the committed files. It leaves out edits \
+             to those with sensitive names, and other files that have such names or are generated. You see which \
+             before you send."
+        ));
         let area = view.read_with(win, |v, _| v.project_review_scroll().bounds());
         assert!(area.right() <= px(width), "{area:?}");
         for name in [
