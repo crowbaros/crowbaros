@@ -71,7 +71,7 @@ pub(super) fn serve_fleet(
         Some(fulcrum),
         dir.join("tool.sock"),
         DEFAULT_IDLE_TIMEOUT,
-        DEFAULT_STOP_TIMEOUT,
+        LIMIT,
         DEFAULT_WAKE_QUIET,
         DEFAULT_DISCOVERY_DEBOUNCE,
     );

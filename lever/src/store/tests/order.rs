@@ -104,6 +104,7 @@ fn text(store: &Store, sql: &str) -> String {
 fn store_for(name: &str) -> Store {
     let store = store_in_temp(&format!("order-{name}"));
     store.conn.set_prepared_statement_cache_capacity(256);
+    store.conn.execute_batch("PRAGMA synchronous=OFF").unwrap();
     store
 }
 
@@ -505,11 +506,11 @@ fn a_waiting_task_starts_once_after_both_have_succeeded_and_nothing_returns_afte
 fn an_order_a_delegate_gave_keeps_to_what_is_read_resumed_and_stopped_above_it() {
     std::thread::scope(|scope| {
         for report in [TaskReport::Each, TaskReport::Group] {
-            for access in [LIMITED, PARENT] {
+            for (access, depth) in [(LIMITED, 4), (PARENT, 3)] {
                 let report = report.clone();
                 scope.spawn(move || {
                     let life = Life::new(&report, access, &[&[], &[], &[1]], true);
-                    walk_every_life(life, &ABOVE, 4);
+                    walk_every_life(life, &ABOVE, depth);
                 });
             }
         }

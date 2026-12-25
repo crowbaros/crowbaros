@@ -47,7 +47,7 @@ Its guide says that it can't give work on.
 
 | Program | Versions | Passed on each |
 | --- | --- | --- |
-| Codex | 0.177.0, 0.180.0 | 25 of 25 tests |
+| Codex | 0.177.0, 0.180.0 | 26 of 26 tests |
 | OpenCode | 2.4.5, 2.6.7 | 6 of 6 |
 | Claude Code | 2.1.354 | 8 of 8 |
 

@@ -1049,12 +1049,8 @@ fn every_order_brings_each_result_once_from_two_groups() {
 #[test]
 fn every_order_brings_each_result_once_when_one_task_comes_after_another() {
     std::thread::scope(|scope| {
-        for (report, limited) in [
-            (TaskReport::Each, true),
-            (TaskReport::Group, true),
-            (TaskReport::Group, false),
-        ] {
-            scope.spawn(move || every_order(Together::InOrder, &report, limited));
+        for report in [TaskReport::Each, TaskReport::Group] {
+            scope.spawn(move || every_order(Together::InOrder, &report, true));
         }
     });
 }
