@@ -105,6 +105,17 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
          BEGIN
              INSERT OR IGNORE INTO delegates_to_check VALUES (NEW.id);
          END;
+         CREATE TEMP TABLE waiting_shares (thread_id TEXT, turn_number INTEGER, PRIMARY KEY(thread_id,turn_number)) WITHOUT ROWID;
+         CREATE TEMP VIEW tasks_asking AS
+         SELECT t.id AS task FROM main.tasks t WHERE t.ended_at IS NULL AND EXISTS (
+             SELECT 1 FROM (
+                 SELECT turn_number FROM main.requests WHERE thread_id=t.child_thread AND state='waiting'
+                 UNION ALL
+                 SELECT turn_number FROM waiting_shares WHERE thread_id=t.child_thread
+             ) q WHERE q.turn_number>=t.child_turn AND NOT EXISTS (
+                 SELECT 1 FROM main.turns later WHERE later.thread_id=t.child_thread
+                   AND later.turn_number>t.child_turn AND later.turn_number<=q.turn_number
+                   AND later.origin IS NOT 'harness'));
          CREATE TEMP VIEW undispatched_attempts AS
          SELECT c.thread_id,c.turn_number,c.mode,c.assignment_start,c.state FROM main.turns c
          WHERE c.state IN ('interrupted','failed','stopped') AND c.origin='assignment'

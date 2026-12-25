@@ -64,9 +64,17 @@ pub(crate) struct SideLink {
     /// The mode of the session a parent still has while it waits to move.
     pub before_move: Option<String>,
     pub parent_archived: bool,
+    pub parent_session: Option<String>,
+    pub parent_plans: bool,
     pub same_folder: bool,
     pub archived: bool,
     pub delegate: bool,
+}
+
+pub(crate) struct AttachedDelegate {
+    pub child: String,
+    pub parent: String,
+    pub given_in: Option<u64>,
 }
 
 pub(crate) struct PriorMessage {
@@ -358,6 +366,8 @@ pub(crate) struct TaskResult {
     #[serde(flatten)]
     pub task: TaskSummary,
     pub untrusted_evidence: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub files: Option<TaskFiles>,
     #[serde(skip_serializing_if = "Option::is_none")]

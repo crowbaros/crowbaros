@@ -658,14 +658,21 @@ pub(crate) fn discussion_tool_definitions() -> Vec<Value> {
     ]
 }
 
+const UNREAD_TARGET: &str = "A target with status catalog-unknown can take work once list_harnesses has read its Models: call it with that instance, then ask again.";
+const UNREAD_TARGET_OF_A_READER: &str = "A target with status catalog-unknown can’t take work, because Lever hasn’t read its Models and this session can’t ask it to. Choose another target or report what remains.";
+
 pub(crate) fn limited_tool_definitions(names: &[&str]) -> Vec<Value> {
     let mut tools = discussion_tool_definitions();
-    tools.extend(task_tool_definitions());
+    tools.extend(task_tools(UNREAD_TARGET_OF_A_READER));
     tools.retain(|tool| tool["name"].as_str().is_some_and(|name| names.contains(&name)));
     tools
 }
 
 pub(crate) fn task_tool_definitions() -> Vec<Value> {
+    task_tools(UNREAD_TARGET)
+}
+
+fn task_tools(unread_target: &str) -> Vec<Value> {
     let name = json!({"type":"string","minLength":1});
     let purpose = json!({"type":"string","minLength":1,"maxLength":crowbar_protocol::lever::MAX_TASK_PURPOSE_CHARS,
         "description":"Short public label for the drawer. Name the work. Keep private context in the brief."});
@@ -674,7 +681,7 @@ pub(crate) fn task_tool_definitions() -> Vec<Value> {
     vec![
         json!({
             "name": TOOL_DELEGATE_TARGETS,
-            "description":"List who can take a task from this thread, in this folder. The access, mode and allows of a target are what a delegate there gets when you leave access out. why says when that is less than you have. read_only is what the target offers when you ask for less, with its own Models. messages says whether it can exchange messages. Use the exact instance, Model and effort. A target with status catalog-unknown can take work once list_harnesses has read its Models: call it with that instance, then ask again. If targets is empty, give the person only the message. capacity.available counts what can start now, within this thread’s own places and those of the originating thread above it. It reserves nothing. Ask before replacing a target the person chose. When a choice of your own fails, another available target can take the work within the same access, privacy and cost limits.",
+            "description":format!("List who can take a task from this thread, in this folder. The access, mode and allows of a target are what a delegate there gets when you leave access out. why says when that is less than you have. read_only is what the target offers when you ask for less, with its own Models. messages says whether it can exchange messages. Use the exact instance, Model and effort. {unread_target} If targets is empty, give the person only the message. capacity.available counts what can start now, within this thread’s own places and those of the originating thread above it. It reserves nothing. Ask before replacing a target the person chose. When a choice of your own fails, another available target can take the work within the same access, privacy and cost limits."),
             "inputSchema":{"type":"object","properties":{"instance":name},"additionalProperties":false},
             "annotations":read
         }),
@@ -2089,6 +2096,19 @@ mod tests {
                 Some("five".into())
             ]
         );
+    }
+
+    #[test]
+    fn a_read_only_session_is_told_only_of_tools_it_has() {
+        let tools = [tool_definitions(), json!(task_tool_definitions())];
+        let every = tools.iter().filter_map(Value::as_array).flatten();
+        let known: Vec<_> = every.map(|tool| tool["name"].as_str().unwrap()).collect();
+        for offered in [LIMITED_TASK_TOOLS, &[TOOL_TASK_RESULT, TOOL_CANCEL_TASK]] {
+            let told = json!(limited_tool_definitions(offered)).to_string();
+            for tool in known.iter().filter(|tool| tool.contains('_')) {
+                assert!(!told.contains(*tool) || offered.contains(tool), "{tool}");
+            }
+        }
     }
 
     #[test]

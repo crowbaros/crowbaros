@@ -126,6 +126,7 @@ fn read_result(row: &rusqlite::Row<'_>, offset: u32) -> rusqlite::Result<TaskRes
     Ok(TaskResult {
         task,
         untrusted_evidence: true,
+        note: None,
         files: None,
         conditions: (done_when.is_some() || stop_when.is_some()).then_some(TaskConditions { done_when, stop_when }),
         prompt_sent: row.get("prompt_sent")?,

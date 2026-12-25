@@ -6,8 +6,18 @@ use std::collections::{BTreeSet, HashSet};
 
 const MOST_LEVELS: usize = 16;
 
-const RESULTS_CAN_RETURN: &str =
-    "EXISTS (SELECT 1 FROM task_groups o WHERE o.within_task=t.id AND o.delivery IN ('collecting','ready','held'))";
+const UNREAD: &str = "m.group_id=o.id AND m.state<>'refused' AND m.return_turn IS NULL AND m.read_turn IS NULL";
+
+const ON_HOLD: &str = "EXISTS (SELECT 1 FROM task_groups o CROSS JOIN tasks m ON m.group_id=o.id
+    CROSS JOIN task_arrivals a ON a.task=m.id
+    WHERE o.within_task=t.id AND o.delivery='held' AND a.arrival='on-hold' AND m.read_turn IS NULL AND m.state<>'refused')";
+
+fn results_can_return() -> String {
+    format!(
+        "EXISTS (SELECT 1 FROM task_groups o WHERE o.within_task=t.id AND (o.delivery IN ('collecting','ready')
+            OR o.delivery='held' AND EXISTS (SELECT 1 FROM tasks m WHERE {UNREAD})))"
+    )
+}
 
 const OPEN_TASK: &str = "t.child_thread=?1 AND t.ended_at IS NULL AND ?2>=t.child_turn
     AND NOT EXISTS (SELECT 1 FROM turns l WHERE l.thread_id=?1 AND l.turn_number>t.child_turn
@@ -21,10 +31,11 @@ const WORK_BELOW: &str = "WITH RECURSIVE below(id,depth) AS (
 )";
 
 pub(in crate::store) fn waiting_for_delegates() -> String {
+    let results_can_return = results_can_return();
     format!(
         "SELECT t.id AS task FROM tasks t JOIN turns c ON c.thread_id=t.child_thread AND c.turn_number=t.child_turn
          WHERE t.ended_at IS NULL AND t.stop_scope IS NULL AND c.state IN ('done','failed') AND c.ended_at IS NOT NULL
-           AND {RESULTS_CAN_RETURN} AND NOT {UNSETTLED_ASSIGNMENT_WORK}"
+           AND {results_can_return} AND NOT {UNSETTLED_ASSIGNMENT_WORK}"
     )
 }
 
@@ -74,6 +85,7 @@ pub(crate) struct BelowTask {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AssignmentAnswer {
     MoreToCome,
+    OnHold,
     Final,
 }
 
@@ -325,12 +337,13 @@ impl Store {
         if tasks.is_empty() {
             return Ok(());
         }
+        let results_can_return = results_can_return();
         self.conn
             .execute(
                 &format!(
                     "UPDATE tasks AS t SET stop_scope='task'
                      WHERE t.id IN (SELECT value FROM json_each(?1)) AND t.ended_at IS NULL AND t.stop_scope IS NULL
-                       AND NOT {RESULTS_CAN_RETURN} AND EXISTS (SELECT 1 FROM turns c
+                       AND NOT {results_can_return} AND EXISTS (SELECT 1 FROM turns c
                          WHERE c.thread_id=t.child_thread AND c.turn_number=t.child_turn AND c.state<>'working')"
                 ),
                 [serde_json::json!(tasks).to_string()],
@@ -404,19 +417,58 @@ impl Store {
         };
         self.conn
             .query_row(
-                "SELECT EXISTS (SELECT 1 FROM task_groups WHERE within_task=?1
-                    AND (delivery IN ('collecting','held') OR delivery='ready' AND id<>?2))",
+                "SELECT max(o.delivery<>'held' OR a.arrival<>'on-hold'),max(o.delivery='held' AND a.arrival='on-hold')
+                 FROM task_groups o CROSS JOIN tasks m ON m.group_id=o.id CROSS JOIN task_arrivals a ON a.task=m.id
+                 WHERE o.within_task=?1 AND a.arrival IN ('next','later','on-hold') AND m.state<>'refused'
+                   AND (o.delivery='ready' OR m.read_turn IS NULL) AND NOT (o.id=?2 AND a.arrival='next')",
                 [&task, group],
-                |row| row.get(0),
+                |row| Ok((row.get::<_, Option<bool>>(0)?, row.get::<_, Option<bool>>(1)?)),
             )
-            .map(|more| {
-                Some(if more {
+            .map(|(comes, held)| {
+                Some(if comes == Some(true) {
                     AssignmentAnswer::MoreToCome
+                } else if held == Some(true) {
+                    AssignmentAnswer::OnHold
                 } else {
                     AssignmentAnswer::Final
                 })
             })
             .map_err(failed)
+    }
+
+    pub(crate) fn answer_on_hold(&self, thread: &str) -> Result<bool, String> {
+        self.conn
+            .prepare_cached(&format!(
+                "SELECT EXISTS (SELECT 1 FROM tasks t WHERE t.child_thread=?1 AND t.ended_at IS NULL
+                    AND {ON_HOLD})"
+            ))
+            .and_then(|mut q| q.query_row([thread], |row| row.get(0)))
+            .map_err(failed)
+    }
+
+    pub(crate) fn answers_on_hold(&self) -> Result<HashSet<String>, String> {
+        self.conn
+            .prepare_cached(&format!(
+                "SELECT t.child_thread FROM tasks t WHERE t.ended_at IS NULL
+                   AND {ON_HOLD}
+                   AND EXISTS (SELECT 1 FROM tasks_waiting_for_delegates w WHERE w.task=t.id)"
+            ))
+            .and_then(|mut q| q.query_map([], |row| row.get(0))?.collect())
+            .map_err(failed)
+    }
+
+    pub(crate) fn set_waiting_shares(&self, shares: &BTreeSet<(String, u64)>) -> Result<(), String> {
+        let shares = serde_json::to_string(shares).map_err(|e| e.to_string())?;
+        self.conn
+            .execute("DELETE FROM waiting_shares", [])
+            .and_then(|_| {
+                self.conn.execute(
+                    "INSERT INTO waiting_shares SELECT value->>0,value->>1 FROM json_each(?1)",
+                    [shares],
+                )
+            })
+            .map(drop)
+            .map_err(|e| format!("could not note the shares that wait: {e}"))
     }
 
     pub(crate) fn went_on_after(&self, assigned: &TaskChild) -> Result<bool, String> {

@@ -143,7 +143,7 @@ fn starting(
     let unavailable = unavailable.join("\n");
     let unavailable = match requester {
         DelegateRequester::Person => unavailable.as_str(),
-        DelegateRequester::Agent => told_to_agent(&unavailable),
+        DelegateRequester::Agent { models_unread } => told_to_agent(&unavailable, models_unread),
     };
     Err(refused(&format!("{denials}\n{unavailable}")))
 }
@@ -158,7 +158,7 @@ impl Service {
         let giving = self.giving(&request.thread, parent)?;
         let chosen = match requester {
             DelegateRequester::Person => Vec::new(),
-            DelegateRequester::Agent => self.chosen_targets(request)?,
+            DelegateRequester::Agent { .. } => self.chosen_targets(request)?,
         };
         let proposed = request
             .assignments
@@ -258,7 +258,12 @@ impl Service {
                     Some((child, _)) => {
                         let link = self.child_link(child)?;
                         let needed = (choice.access == Some(DelegateAccess::Parent)).then_some(mode.as_str());
-                        let mode = continued_mode(&link.own_mode, self.held_mode(&link)?, needed).map_err(denied)?;
+                        let mode = continued_mode(
+                            &link.own_mode,
+                            self.held_mode(&link, &self.troubles_above(&link))?,
+                            needed,
+                        )
+                        .map_err(denied)?;
                         if forbidden.contains(&mode) {
                             return Err(denied(FORBIDS_CHILD));
                         }

@@ -9,7 +9,7 @@ const LAST: &str = "Lever Settings allow 3 levels of delegates and this thread i
 const ONLY_READS: &str = "This read-only session can’t give work to other threads.";
 
 impl Working {
-    fn passes_on(&mut self, giver: &str, key: &str, assignment: &Value) -> Value {
+    pub(super) fn passes_on(&mut self, giver: &str, key: &str, assignment: &Value) -> Value {
         self.calls_tool(giver, "delegate", request(key, std::slice::from_ref(assignment)))
     }
 
@@ -35,7 +35,7 @@ impl Working {
         self.prompt_in(child, turn).expect("a prompt")
     }
 
-    fn chain(&mut self, instances: &[&str]) -> Vec<String> {
+    pub(super) fn chain(&mut self, instances: &[&str]) -> Vec<String> {
         let mut chain = vec![self.parent.clone()];
         for (level, instance) in instances.iter().enumerate() {
             let giver = chain[level].clone();
@@ -88,14 +88,14 @@ impl Working {
         )
     }
 
-    fn row_of(&mut self, parent: &str, child: &str) -> Value {
+    pub(super) fn row_of(&mut self, parent: &str, child: &str) -> Value {
         let tasks = person(&mut self.pair, &json!({"op":"tasks","thread":parent}));
         let rows = tasks["tasks"].as_array().unwrap_or_else(|| panic!("{tasks}"));
         let row = rows.iter().find(|row| row["child"]["thread"] == child);
         row.unwrap_or_else(|| panic!("{tasks}")).clone()
     }
 
-    fn limits(&mut self, levels: u8, active: u8) {
+    pub(super) fn limits(&mut self, levels: u8, active: u8) {
         let snapshot = by_person(&mut self.pair, &json!({"op":"instances"}));
         let now = snapshot["delegation"].as_object().cloned().unwrap_or_default();
         let set = json!({"op":"set-delegation","expected":now,"delegation":{"levels":levels,"active":active}});
@@ -103,7 +103,7 @@ impl Working {
         assert_eq!(reply["reply"], "ok", "{reply}");
     }
 
-    fn stops(&mut self, thread: &str, turn: u64) {
+    pub(super) fn stops(&mut self, thread: &str, turn: u64) {
         self.pair.harness.push_event(HarnessEvent::PromptFinished {
             thread_id: thread.into(),
             turn,
@@ -112,14 +112,14 @@ impl Working {
         self.rows_until(|working| working.turn_state(thread, turn) != "working");
     }
 
-    fn told_to_stop(&self, session: &str) -> bool {
+    pub(super) fn told_to_stop(&self, session: &str) -> bool {
         let calls = self.pair.harness.calls();
         calls
             .iter()
             .any(|call| matches!(call, RecordedCall::CancelSession { session_id } if session_id == session))
     }
 
-    fn tool_names(&mut self, thread: &str) -> Vec<String> {
+    pub(super) fn tool_names(&mut self, thread: &str) -> Vec<String> {
         self.turn_to(thread);
         let pair = &mut self.pair;
         let list = json!({"op":"mcp-list-tools","auth":pair.auth});
@@ -136,7 +136,7 @@ impl Working {
     }
 }
 
-fn task_rows(events: impl IntoIterator<Item = crowbar_lever::service::Broadcast>) -> Vec<Value> {
+pub(super) fn task_rows(events: impl IntoIterator<Item = crowbar_lever::service::Broadcast>) -> Vec<Value> {
     let events = events.into_iter().map(|event| event.message);
     events
         .filter(|event| event["event"] == "task")
@@ -144,7 +144,7 @@ fn task_rows(events: impl IntoIterator<Item = crowbar_lever::service::Broadcast>
         .collect()
 }
 
-fn changes(rows: &[Value], child: &str) -> Vec<(u64, Value, bool)> {
+pub(super) fn changes(rows: &[Value], child: &str) -> Vec<(u64, Value, bool)> {
     let mut seen: Vec<(u64, Value, bool)> = Vec::new();
     for row in rows.iter().filter(|row| row["child"]["thread"] == child) {
         let next = (
@@ -633,17 +633,17 @@ fn stopping_a_task_stops_all_it_gave_and_leaves_the_persons_own_message() {
 }
 
 impl Working {
-    fn follows_up(&mut self, thread: &str, turn: u64) {
+    pub(super) fn follows_up(&mut self, thread: &str, turn: u64) {
         let follow = json!({"op":"send","thread":thread,"text":"And chapter two?"});
         assert_eq!(person(&mut self.pair, &follow)["reply"], "sent");
         assert!(self.prompt_in(thread, turn).is_some());
     }
 
-    fn cancels(&mut self, parent: &str, child: &str) {
+    pub(super) fn cancels(&mut self, parent: &str, child: &str) {
         self.cancels_the("task", parent, child);
     }
 
-    fn cancels_the(&mut self, scope: &str, parent: &str, child: &str) {
+    pub(super) fn cancels_the(&mut self, scope: &str, parent: &str, child: &str) {
         let column = if scope == "group" { "group_id" } else { "id" };
         let id = self.text(&format!("SELECT {column} FROM tasks WHERE child_thread=?1"), child);
         let stopped = self.calls_tool(parent, "cancel_task", json!({scope:id}));

@@ -43,13 +43,15 @@ pub(super) struct DelegateCheck<'a> {
 pub(super) const NO_ELIGIBLE_HARNESS: &str =
     "No harness can take this task right now. Check Lever Settings, choose another harness or try again later.";
 
-pub(super) const MODELS_UNREAD: &str =
+const MODELS_UNREAD: &str =
     "Lever hasn’t read the Models for this folder. Call list_harnesses with the instance you want, then ask again.";
 
+const MODELS_UNREAD_BY_A_READER: &str = "Lever hasn’t read the Models for this folder, and this session can’t ask it to. Choose another target or report what remains.";
+
 /// What the Agent is told instead of why no harness can take its work.
-fn told_to_agent(reasons: &str) -> &'static str {
+fn told_to_agent(reasons: &str, models_unread: &'static str) -> &'static str {
     if reasons.contains(DelegateStatus::CatalogUnknown.label()) {
-        MODELS_UNREAD
+        models_unread
     } else {
         NO_ELIGIBLE_HARNESS
     }
@@ -57,14 +59,14 @@ fn told_to_agent(reasons: &str) -> &'static str {
 
 pub(super) enum DelegateRequester {
     Person,
-    Agent,
+    Agent { models_unread: &'static str },
 }
 
 impl DelegateRequester {
     fn unavailable(&self, reason: &str) -> RequestOutcome {
         match self {
             Self::Person => refused(reason),
-            Self::Agent => refused(told_to_agent(reason)),
+            Self::Agent { models_unread } => refused(told_to_agent(reason, models_unread)),
         }
     }
 }
@@ -113,6 +115,8 @@ const ANSWERS_THE_ASSIGNMENT: &str =
 
 const LEAVES_THE_ASSIGNMENT_OPEN: &str =
     " The task your parent gave you stays open until the rest has come back. Only your last answer goes to the parent.";
+
+pub(super) const ANSWER_ON_HOLD: &str = " Your answer to the parent that gave you this task waits for the person until you have read every interrupted result with task_result.";
 
 const USE_THE_RESULTS: &str = "Use the evidence for what remains of the request and give one answer, following the person’s latest instructions. \
      Cite the assigned turns you rely on. Name disagreement, missing answers and truncated excerpts that affect it.";
@@ -991,6 +995,7 @@ impl Service {
         let answers = match record.answer_from(&target.group)? {
             Some(AssignmentAnswer::Final) => ANSWERS_THE_ASSIGNMENT,
             Some(AssignmentAnswer::MoreToCome) => LEAVES_THE_ASSIGNMENT_OPEN,
+            Some(AssignmentAnswer::OnHold) => ANSWER_ON_HOLD,
             None => "",
         };
         let data = evidence_json(&results)?;
@@ -1163,6 +1168,20 @@ impl Service {
             return Err(refused(&self.cannot_delegate(thread)));
         }
         self.task_owner(thread)
+    }
+
+    pub(super) fn models_unread(&self, thread: &str) -> &'static str {
+        if self.restricted_bridge(thread) {
+            MODELS_UNREAD_BY_A_READER
+        } else {
+            MODELS_UNREAD
+        }
+    }
+
+    pub(super) fn agent_of(&self, thread: &str) -> DelegateRequester {
+        DelegateRequester::Agent {
+            models_unread: self.models_unread(thread),
+        }
     }
 
     fn task_owner(&self, thread: &str) -> Result<ThreadMeta, RequestOutcome> {

@@ -513,6 +513,17 @@ pub struct Store {
 }
 
 impl Store {
+    #[cfg(feature = "test-support")]
+    pub(crate) fn count_queries_for_test(&self) -> usize {
+        use rusqlite::trace::TraceEventCodes;
+        thread_local! {
+            static SEEN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        }
+        let count = |_: rusqlite::trace::TraceEvent<'_>| SEEN.set(SEEN.get() + 1);
+        self.conn.trace_v2(TraceEventCodes::SQLITE_TRACE_PROFILE, Some(count));
+        SEEN.take()
+    }
+
     pub(crate) fn catalogs(&self) -> catalogs::Catalogs<'_> {
         catalogs::Catalogs(&self.conn)
     }

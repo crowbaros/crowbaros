@@ -1142,6 +1142,17 @@ impl<'a> Recorded<'a> {
         self.store.has_given_work(thread)
     }
 
+    pub(super) fn answer_on_hold(&self, thread: &str) -> Result<bool, String> {
+        self.store.answer_on_hold(thread)
+    }
+
+    pub(super) fn answers_on_hold(&self) -> HashSet<String> {
+        if !self.turns.any_open_task() {
+            return HashSet::new();
+        }
+        self.store.answers_on_hold().unwrap_or_default()
+    }
+
     pub(super) fn answer_from(&self, group: &str) -> Result<Option<AssignmentAnswer>, String> {
         self.store.answer_from(group)
     }
@@ -1214,6 +1225,10 @@ impl<'a> Recorded<'a> {
 
     pub(super) fn delegate_link(&self, thread: &str) -> Result<Option<SideLink>, String> {
         self.store.delegate_link(thread)
+    }
+
+    pub(super) fn delegate_links_of(&self, children: &[&str]) -> Result<Vec<SideLink>, String> {
+        self.store.delegate_links_of(children)
     }
 
     pub(super) fn ordinary_session_id(
@@ -1638,6 +1653,7 @@ impl<'a> Recorded<'a> {
             None => self.store.list_threads()?,
         };
         let collecting = self.store.groups_collecting(None)?;
+        let on_hold = self.answers_on_hold();
         for thread in &mut threads {
             if let Some(parent) = &mut thread.parent
                 && collecting.contains(&parent.group)
@@ -1646,9 +1662,9 @@ impl<'a> Recorded<'a> {
             }
             let has_working_turn = self.turns.has_working_turn(&thread.id);
             let works_beside_a_turn = self.turns.has_work_beside_a_turn(&thread.id);
-            let has_waiting_request = self.waiting_on_person(&thread.id);
+            let waits = self.waiting_on_person(&thread.id) || on_hold.contains(&thread.id);
             self.journal
-                .overlay_thread_summary(thread, has_working_turn, works_beside_a_turn, has_waiting_request);
+                .overlay_thread_summary(thread, has_working_turn, works_beside_a_turn, waits);
         }
         Ok(threads)
     }
@@ -1985,6 +2001,12 @@ impl<'a> Recorder<'a> {
                 && let WireEvent::Task { thread, task } = event.as_ref()
             {
                 self.turns.row_told(thread, task);
+            }
+        }
+        if let Some(shares) = self.turns.changed_shares() {
+            match self.store.set_waiting_shares(&shares) {
+                Ok(()) => self.turns.shares_told(shares),
+                Err(err) => store_failed(log, &err),
             }
         }
         let mut events = Vec::new();
@@ -3618,6 +3640,7 @@ impl<'a> Recorder<'a> {
                     thread_id: request.thread_id.to_string(),
                     message: request_event(request.thread_id, request.turn_number, &record),
                 };
+                self.turns.check_row_of(request.thread_id);
                 self.turns.hold_request(
                     record.id.clone(),
                     Waiting {
@@ -3670,12 +3693,11 @@ impl<'a> Recorder<'a> {
             }
         };
         self.mark_readable(&thread_id, turn, &mut record);
-        let mut events = vec![Broadcast {
-            thread_id: thread_id.clone(),
+        self.turns.check_row_of(&thread_id);
+        vec![Broadcast {
             message: request_event(&thread_id, turn, &record),
-        }];
-        events.extend(self.child_task_activity(&thread_id, log));
-        events
+            thread_id,
+        }]
     }
 
     pub(super) fn image_act(&mut self, record: ImageRecord) -> Vec<Broadcast> {

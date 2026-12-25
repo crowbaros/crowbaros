@@ -3218,7 +3218,9 @@ the reports of work that child gave to others on hold. A child that had ended it
 turn and waited for its delegates keeps its task open through a restart. The
 person decides from the bottom up. Return the results in the child, and once it
 has answered, its own parent offers the same.
-A quiet command remains active. A pending request sets `waiting` to true and updates the parent.
+A quiet command remains active. A request or share card that waits for the person sets
+`waiting` to true on the task and on every task above it, and each parent gets the
+update. So does [interrupted work on hold](#passing-work-on) under the task.
 Elapsed time alone never marks a task interrupted.
 
 A child's `list` entry and `resumed` reply carry the same `parent` link.
@@ -3946,19 +3948,30 @@ has ended and it is idle. A child made independent no longer counts, and its own
 delegates count under it. Lever counts when it saves the work, so of two requests for the last
 place only the first gets it, and the other is refused with the numbers. Lowering
 a limit stops nothing. New work waits for the count to fall below it. Follow-ups
-and recovery need a place too, whatever the level.
+and recovery need a place too, whatever the level. A result that comes back needs
+none. It wakes the child that waits for it even when other work has taken every place,
+so a count can pass its limit until that turn ends. Until then new work and messages
+to idle children are refused.
 
 - **Access.** A delegate never has more than any thread above it. If one of them
   gets less, Lever stops the work below that no longer fits and lowers what is
-  idle. A thread that can only read gives work that can only read, and no more
-  than its own limit. On Codex and OpenCode its session has the task tools when a
-  level is left. Claude Code and Antigravity can't offer them in a read-only
-  session, and the delegate there is told so.
+  idle. While one of them is archived, gone, in another folder or in a mode Lever
+  can't compare, a delegate below takes no message and no other mode. Restore that
+  thread or make the delegate independent. A thread that can only read gives work
+  that can only read, and no more than its own limit. On Codex and OpenCode its
+  session has the task tools when a level is left. Claude Code and Antigravity
+  can't offer them in a read-only session, and the delegate there is told so.
 - **The answer.** The child can keep working or end its turn to wait. Its task
   stays open, and each result wakes it as it would any parent. The person's queued
   messages go first. The report says when no more is to come, and the answer to it
   goes to the parent. A follow-up by the person can read the same results, but
   doesn't answer the task, so the report still comes.
+- **Interrupted work below.** It waits for the person, and so does the child's answer
+  until the turn that answers the task has read each interrupted result with
+  `task_result`. After that the answer goes to the parent once nothing else is due.
+  What the person brings back later reaches the child and doesn't change its task.
+  The notice, the report and the `note` in `task_result` say when the answer waits. A child
+  whose turn has ended then shows **Waiting for you** in the thread list too.
 - **Questions.** A request waits in the thread that asked. Each row above it says
   **Waiting for you**. The [card](#the-agents-task-tools) for giving work shows in
   the thread that gives it, at every level where the setting asks for one.
@@ -4120,6 +4133,8 @@ gets these fields, in reports, handoffs and `task_result`:
   message with a [delegation target](#send) and for what the person approved
   in place of either. It stays true when the parent gives the same target
   again after a failure. It is absent on a task from before Lever recorded this.
+- `note` in a `task_result` says when the answer to this task, or the reader's own
+  answer, waits for the person because work below it was interrupted.
 - `partial` on a task that failed after its prompt was sent has up to 4,096
   UTF-8 bytes of the unfinished reply, or a preview of the last act when
   there is no reply. It is the child's own text and untrusted.
@@ -4714,7 +4729,8 @@ this folder yet. Asking who can take work starts no harness, so it stays that
 way until the Agent calls [`list_harnesses`](#list_harnesses) with that instance
 or the person runs `crowbar-agent models --harness ID` in the folder. The Agent
 reads this in the target's `detail`, or in the refusal when it gave the work
-anyway.
+anyway. A delegate that can only read has no `list_harnesses`, so it is told to choose
+another target or report what remains.
 
 With an available target and a parent thread, `capacity` gives the
 current `limit` and `active` count of this parent. `branch` has the same for
@@ -5233,7 +5249,8 @@ Reply:
 - `working`: `true` while a turn, a subagent or a command that Lever moved to
   the background is running on this thread.
 - `waiting`: `true` while a request of this thread (or one of its subagents)
-  waits for the person.
+  waits for the person, or while a delegate that has ended its turn can't answer until
+  the person decides about [interrupted work below it](#passing-work-on).
 - `pending` on the surface socket lists the requests waiting for a person,
   including Share cards. Each entry has a short `title` and a `link` for
   [`open-request`](#open-request). The title is the first line, up to 80
@@ -6815,8 +6832,9 @@ A `sent` reply means Lever has saved the turn. If it cannot save the turn,
 it sends no prompt and tries to remove the snapshots made for that
 attempt. A queued message keeps its saved attachments for the next
 attempt. If the harness fails to start, the same turn ends as `failed`.
-A message to an attached child takes one of its parent's three places. Lever
-refuses it while three others of that parent work.
+A message to an attached child that is idle needs a place. Lever refuses it while
+three others of its parent work, or while the [limit for the whole
+branch](#passing-work-on) is reached. A child that already works has its place.
 A first message in a project copy that names a `delegate` can come before
 Lever has read that harness's Models there. Lever then reads them, which can
 take up to 24 seconds, and answers after that.
@@ -7538,9 +7556,9 @@ does not offer), `invalid-request`, `storage-error`.
 
 #### `watch`
 
-Says which threads are working and which wait for the person, and subscribes
-this connection to `activity` events, which say it again each time either
-changes. The shell's mark reads it.
+Says which threads are working and which wait for the person, as `waiting` in
+[`list`](#list) does, and subscribes this connection to `activity` events, which
+say it again each time either changes. The shell's mark reads it.
 
 Request:
 

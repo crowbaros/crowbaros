@@ -1,7 +1,7 @@
 use super::Store;
 use crate::excerpts;
 use crate::harness::{ForkTurn, LIMITED_ACCESS, NativeFork, STARTING_MODE, kept_access};
-use crate::store::{CheckedFolder, HandoffKind, PriorMessage, SideLink, SideStart};
+use crate::store::{AttachedDelegate, CheckedFolder, HandoffKind, PriorMessage, SideLink, SideStart};
 use crowbar_protocol::lever::{AccessMode, SideContext, SideOrigin, SideSource};
 use rusqlite::{OptionalExtension, Row, params};
 use std::path::Path;
@@ -28,6 +28,9 @@ fn failed(e: rusqlite::Error) -> String {
 }
 
 const BEFORE_MOVE: &str = "CASE WHEN p.session_instance IS NOT NULL AND p.harness_instance IS NOT p.session_instance THEN p.pre_move_mode END";
+
+const PLANS: &str = "planning_session IS NOT NULL
+    AND planning_session=coalesce(nullif(harness_session_id,''),planning_session)";
 
 impl Store {
     pub(crate) fn side_origin(&self, child: &str) -> Result<Option<SideOrigin>, String> {
@@ -87,7 +90,8 @@ impl Store {
             .prepare_cached(&format!(
                 "SELECT c.id,g.parent_thread,t.instance,coalesce(c.mode,'{STARTING_MODE}'),t.chosen,
                         CASE WHEN p.id IS NOT NULL THEN coalesce(p.mode,'{STARTING_MODE}') END,
-                        coalesce(p.archived,0),coalesce(p.cwd=c.cwd,0),c.archived,{BEFORE_MOVE}
+                        coalesce(p.archived,0),coalesce(p.cwd=c.cwd,0),c.archived,{BEFORE_MOVE},
+                        nullif(p.session_instance,''),coalesce((SELECT {PLANS} FROM threads WHERE id=p.id),0)
                  FROM task_groups g JOIN tasks t ON t.group_id=g.id JOIN threads c ON c.id=t.child_thread
                  LEFT JOIN threads p ON p.id=g.parent_thread
                  WHERE t.limited_to='parent' AND {which}
@@ -110,6 +114,8 @@ impl Store {
                         parent_archived: r.get(6)?,
                         same_folder: r.get(7)?,
                         archived: r.get(8)?,
+                        parent_session: r.get(10)?,
+                        parent_plans: r.get(11)?,
                         delegate: true,
                     })
                 })?
@@ -118,14 +124,31 @@ impl Store {
             .map_err(|e| format!("could not check the children at work: {e}"))
     }
 
-    pub(crate) fn attached_delegates(&self) -> Result<Vec<String>, String> {
+    pub(crate) fn delegate_links_of(&self, children: &[&str]) -> Result<Vec<SideLink>, String> {
+        let children = serde_json::to_string(children).map_err(|e| e.to_string())?;
+        self.delegate_links("t.child_thread IN (SELECT value FROM json_each(?1))", [children])
+    }
+
+    pub(crate) fn attached_delegates(&self) -> Result<Vec<AttachedDelegate>, String> {
         self.conn
             .prepare(
-                "SELECT c.id FROM threads c WHERE NOT c.archived
-                   AND EXISTS (SELECT 1 FROM tasks WHERE child_thread=c.id)
-                   AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=c.id)",
+                "SELECT t.child_thread,g.parent_thread,CASE WHEN t.ended_at IS NULL THEN g.parent_turn END
+                 FROM tasks t JOIN task_groups g ON g.id=t.group_id
+                 WHERE t.child_thread IS NOT NULL
+                   AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=t.child_thread)
+                   AND NOT EXISTS (SELECT 1 FROM tasks later
+                       WHERE later.child_thread=t.child_thread AND later.child_turn>t.child_turn)",
             )
-            .and_then(|mut q| q.query_map([], |row| row.get(0))?.collect())
+            .and_then(|mut q| {
+                q.query_map([], |row| {
+                    Ok(AttachedDelegate {
+                        child: row.get(0)?,
+                        parent: row.get(1)?,
+                        given_in: row.get::<_, Option<i64>>(2)?.map(|turn| turn as u64),
+                    })
+                })?
+                .collect()
+            })
             .map_err(failed)
     }
 
@@ -137,7 +160,8 @@ impl Store {
         self.conn
             .prepare_cached(&format!(
                 "SELECT s.child,s.parent,s.instance,s.independent,s.read_only,coalesce(c.mode,'{STARTING_MODE}'),
-                        s.chosen,CASE WHEN p.id IS NOT NULL THEN coalesce(p.mode,'{STARTING_MODE}') END,coalesce(p.archived,0),coalesce(p.cwd=c.cwd,0),c.archived,{BEFORE_MOVE}
+                        s.chosen,CASE WHEN p.id IS NOT NULL THEN coalesce(p.mode,'{STARTING_MODE}') END,coalesce(p.archived,0),coalesce(p.cwd=c.cwd,0),c.archived,{BEFORE_MOVE},
+                        nullif(p.session_instance,''),coalesce((SELECT {PLANS} FROM threads WHERE id=p.id),0)
                  FROM thread_sides s JOIN threads c ON c.id=s.child LEFT JOIN threads p ON p.id=s.parent WHERE {which}"
             ))
             .and_then(|mut q| {
@@ -156,6 +180,8 @@ impl Store {
                         same_folder: r.get(9)?,
                         archived: r.get(10)?,
                         before_move: r.get(11)?,
+                        parent_session: r.get(12)?,
+                        parent_plans: r.get(13)?,
                         delegate: false,
                     })
                 })?
@@ -252,11 +278,7 @@ impl Store {
 
     pub(crate) fn planning(&self, thread: &str) -> Result<bool, String> {
         self.conn
-            .prepare_cached(
-                "SELECT planning_session IS NOT NULL
-                        AND planning_session=coalesce(nullif(harness_session_id,''),planning_session)
-                 FROM threads WHERE id=?1",
-            )
+            .prepare_cached(&format!("SELECT {PLANS} FROM threads WHERE id=?1"))
             .and_then(|mut q| q.query_row([thread], |r| r.get(0)))
             .optional()
             .map(Option::unwrap_or_default)

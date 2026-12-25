@@ -896,9 +896,8 @@ impl Service {
         for (side, parent) in service.store.attached_sides().unwrap_or_default() {
             service.turns.remember_side(&side, Some(&parent));
         }
-        for child in service.store.attached_delegates().unwrap_or_default() {
-            let assignment = service.store.task_for_child(&child).ok().flatten();
-            service.turns.remember_parent(&child, assignment.as_ref());
+        for delegate in service.store.attached_delegates().unwrap_or_default() {
+            service.turns.remember_delegate(delegate);
         }
         service
     }
@@ -2042,7 +2041,8 @@ impl Service {
     /// and each thread the Agent can no longer read.
     fn activity_changed(&mut self) -> Vec<wire::Broadcast> {
         let mut broadcasts = self.end_lost_reads();
-        broadcasts.extend(self.turns.activity_changed());
+        let on_hold = self.recorded().answers_on_hold();
+        broadcasts.extend(self.turns.activity_changed(on_hold));
         broadcasts
     }
 

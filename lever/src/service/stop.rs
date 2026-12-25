@@ -245,21 +245,30 @@ impl Service {
 
     pub(super) fn keep_sides_within_parents(&mut self, log: &mut Log) -> Vec<Broadcast> {
         let mut broadcasts = Vec::new();
-        let mut lowered = false;
+        let mut changed = false;
+        let mut judged = super::sides::Judged::default();
         for mut link in self.links_to_keep() {
-            if lowered {
+            if changed {
                 match self.recorded().held_link(&link.side) {
                     Ok(Some(now)) => link = now,
                     _ => continue,
                 }
             }
-            if self.over_parent(&link, &self.modes_in_use(&link.side)) {
+            let above = self.troubles_from(&link.parent, &mut judged);
+            let stops = self.over_parent(&link, &self.modes_in_use(&link.side), &above);
+            if stops {
                 broadcasts.extend(self.stop_side_over_parent(&link, log));
             }
+            let mut new_mode = false;
             if !link.archived {
-                let (changed, events) = self.keep_idle_side(&link, log);
-                lowered |= changed;
+                let (kept, events) = self.keep_idle_side(&link, &above, log);
+                new_mode = kept;
                 broadcasts.extend(events);
+            }
+            if stops || new_mode {
+                changed = true;
+            } else {
+                judged.remember(link);
             }
         }
         broadcasts.extend(self.take_deferred_broadcasts());

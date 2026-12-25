@@ -19,8 +19,8 @@ use super::{HarnessKey, Service};
 use crate::harness::{Failure, task_failure};
 use crate::log::Log;
 use crate::store::{
-    CommitThreadMove, HandoffKind, NewThreadMove, QueuedRecord, RequestRecord, RetiredSession, Speaker, SubagentRecord,
-    ThreadMeta, ThreadPlace,
+    AttachedDelegate, CommitThreadMove, HandoffKind, NewThreadMove, QueuedRecord, RequestRecord, RetiredSession,
+    Speaker, SubagentRecord, ThreadMeta, ThreadPlace,
 };
 use crowbar_protocol::lever::{
     ActState, ChangeSummary, CompactionState, DelegateAccess, ErrorCode, Event as WireEvent, FailureCause, HarnessKind,
@@ -1314,17 +1314,27 @@ impl TurnTracker {
 
     pub(super) fn remember_parent(&mut self, child: &str, assignment: Option<&(String, TaskSummary)>) {
         if let Some((parent, task)) = assignment.filter(|(_, task)| !task.independent) {
-            self.task_parents.insert(
-                child.to_owned(),
-                (parent.clone(), task.state.is_active().then_some(task.turn)),
-            );
+            self.remember_delegate(AttachedDelegate {
+                child: child.to_owned(),
+                parent: parent.clone(),
+                given_in: task.state.is_active().then_some(task.turn),
+            });
         } else {
             self.task_parents.remove(child);
         }
     }
 
+    pub(super) fn remember_delegate(&mut self, delegate: AttachedDelegate) {
+        self.task_parents
+            .insert(delegate.child, (delegate.parent, delegate.given_in));
+    }
+
     pub(super) fn attached_task_parent(&self, child: &str) -> Option<&str> {
         self.task_parents.get(child).map(|(parent, _)| parent.as_str())
+    }
+
+    pub(super) fn any_open_task(&self) -> bool {
+        self.task_parents.values().any(|(_, given)| given.is_some())
     }
 
     pub(super) fn has_open_task(&self, child: &str) -> bool {
@@ -1574,9 +1584,9 @@ impl TurnTracker {
     }
 
     /// Threads working (in their own turn, in a subagent or in a command that
-    /// moved to the background), and threads with a request that waits, each
-    /// sorted.
-    pub(super) fn current_activity(&self) -> (Vec<String>, Vec<String>) {
+    /// moved to the background), and threads that wait for the person: with a
+    /// request, or in `on_hold`. Each is sorted.
+    pub(super) fn current_activity(&self, on_hold: HashSet<String>) -> (Vec<String>, Vec<String>) {
         let mut working: Vec<String> = self.threads_at_work().cloned().collect();
         working.sort();
         working.dedup();
@@ -1585,6 +1595,7 @@ impl TurnTracker {
             .values()
             .map(|w| w.thread_id.clone())
             .chain(self.shares.waiting_shares().map(|w| w.thread_id.clone()))
+            .chain(on_hold)
             .collect();
         waiting.sort();
         waiting.dedup();
@@ -1593,8 +1604,8 @@ impl TurnTracker {
 
     /// An `activity` event for peers that watch, when what is working or
     /// waiting changed since it was last said.
-    pub(super) fn activity_changed(&mut self) -> Option<Broadcast> {
-        let now = self.current_activity();
+    pub(super) fn activity_changed(&mut self, on_hold: HashSet<String>) -> Option<Broadcast> {
+        let now = self.current_activity(on_hold);
         if now == self.activity {
             return None;
         }
@@ -1868,12 +1879,14 @@ impl Service {
                 || self.recorded().waits_for_delegates(child)
         };
         let mut links = self.recorded().sides_to_keep().unwrap_or_default();
-        links.extend(
-            self.turns
-                .attached_task_children()
-                .filter(|child| live(child))
-                .filter_map(|child| self.recorded().delegate_link(child).ok().flatten()),
-        );
+        let children: Vec<_> = self
+            .turns
+            .attached_task_children()
+            .filter(|child| live(child))
+            .collect();
+        if !children.is_empty() {
+            links.extend(self.recorded().delegate_links_of(&children).unwrap_or_default());
+        }
         let resting = self.recorded().take_delegates_to_keep().unwrap_or_default();
         links.extend(resting.into_iter().filter(|link| !live(&link.side)));
         links.sort_by_cached_key(|link| self.turns.levels_above(&link.side));

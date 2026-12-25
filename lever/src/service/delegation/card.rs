@@ -1,6 +1,6 @@
 use super::super::proposed::{Given, Proposed};
 use super::super::thread_access::acts_freely;
-use super::{DelegateRequester, Service, ThreadMeta};
+use super::{Service, ThreadMeta};
 use crate::store::DelegateGroup;
 use crowbar_protocol::lever::{Assignment, DelegationWhen, TurnDelegate, full_mode_name, mode_description};
 use std::fmt::Write as _;
@@ -48,7 +48,7 @@ impl Service {
         parent: ThreadMeta,
         request: DelegateGroup,
     ) -> Result<Proposal, super::RequestOutcome> {
-        let members = self.propose(&DelegateRequester::Agent, &parent, &request)?;
+        let members = self.propose(&self.agent_of(&request.thread), &parent, &request)?;
         Ok(Proposal {
             work: self.describe_work(&parent, &request, &members),
             freely: self.parent_acts_freely(&request.thread, &parent),

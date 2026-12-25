@@ -1,13 +1,11 @@
 use super::super::decode::MainCaller;
-use super::super::delegation::{
-    DelegateRequester, MODELS_UNREAD, NO_ELIGIBLE_HARNESS, Proposal, TargetsQuery, takes_work,
-};
+use super::super::delegation::{ANSWER_ON_HOLD, NO_ELIGIBLE_HARNESS, Proposal, TargetsQuery, takes_work};
 use super::super::instances::ProjectCheck;
 use super::super::wire::ReplyFrame;
 use super::{Approval, McpCall, RequestOutcome, Service, WireReply, error_outcome, mcp, mcp_result};
 use crate::log::Log;
 use crate::store::{CheckedFolder, DelegateGroup, GroupStop, TaskEvidence, TaskResult, TaskResultPage, TaskStop};
-use crowbar_protocol::lever::{DelegateOutcome, DelegateReceipt, DelegateStatus, ErrorCode, TaskState};
+use crowbar_protocol::lever::{DelegateOutcome, DelegateStatus, ErrorCode, TaskState, TaskSummary};
 use serde::Serialize;
 
 #[derive(serde::Deserialize)]
@@ -32,6 +30,11 @@ pub(super) enum TaskTool {
 }
 
 const CHANGED_SINCE: &str = "The access or the work changed after the person allowed it. Give it again.";
+
+const ITS_ANSWER_ON_HOLD: &str =
+    " The answer to this task waits for the person, because work given under it was interrupted.";
+
+const NOT_THIS_TURN: &str = " Your answer to the parent still waits for the person, because this turn doesn’t answer the task and interrupted work under it is on hold.";
 
 const ACCESS_UNCONFIRMED: &str = "Lever can’t confirm this thread’s access, so no harness can take a task. Check its mode with the person or do the work here.";
 
@@ -63,7 +66,6 @@ pub(in super::super) fn task_reply(mut outcome: RequestOutcome) -> RequestOutcom
             return mcp_result(false, message.into(), None);
         }
         match reply.as_reply() {
-            Some(WireReply::Delegated(receipt)) => tool_json(&WireReply::Delegated(receipt_for_agent(receipt))),
             Some(value) => tool_json(value),
             None => mcp_result(false, "Could not read the reply.".into(), None),
         }
@@ -72,20 +74,24 @@ pub(in super::super) fn task_reply(mut outcome: RequestOutcome) -> RequestOutcom
     outcome
 }
 
-fn receipt_for_agent(receipt: &DelegateReceipt) -> DelegateReceipt {
-    let mut receipt = receipt.clone();
-    for member in &mut receipt.tasks {
-        if let DelegateOutcome::Refused { refusal } = &mut member.outcome
-            && refusal == DelegateStatus::CatalogUnknown.label()
-        {
-            MODELS_UNREAD.clone_into(refusal);
-        }
-    }
-    receipt
-}
-
 impl Service {
-    pub(in super::super) fn targets_reply(mut outcome: RequestOutcome) -> RequestOutcome {
+    pub(in super::super) fn receipt_reply(&self, mut outcome: RequestOutcome) -> RequestOutcome {
+        if let Some(WireReply::Delegated(receipt)) = outcome.reply.as_ref().and_then(ReplyFrame::as_reply) {
+            let mut receipt = receipt.clone();
+            for member in &mut receipt.tasks {
+                if let DelegateOutcome::Refused { refusal } = &mut member.outcome
+                    && refusal == DelegateStatus::CatalogUnknown.label()
+                {
+                    self.models_unread(&receipt.thread).clone_into(refusal);
+                }
+            }
+            outcome.reply = Some(WireReply::Delegated(receipt).into());
+        }
+        task_reply(outcome)
+    }
+
+    pub(in super::super) fn targets_reply(&self, thread: &str, mut outcome: RequestOutcome) -> RequestOutcome {
+        let models_unread = self.models_unread(thread);
         let Some(mut choices @ WireReply::DelegateTargets { .. }) =
             outcome.reply.as_ref().and_then(ReplyFrame::as_reply).cloned()
         else {
@@ -101,13 +107,13 @@ impl Service {
                 .chain(limited.map(|limited| (limited.status, &mut limited.detail)))
                 .filter(|(status, _)| *status == unread)
             {
-                *detail = Some(MODELS_UNREAD.to_owned());
+                *detail = Some(models_unread.to_owned());
             }
         }
         outcome.subscribe = None;
         outcome.reply = Some(if !targets.iter().any(takes_work) {
             let unavailable = if targets.iter().any(|target| target.status == unread) {
-                MODELS_UNREAD
+                models_unread
             } else {
                 NO_ELIGIBLE_HARNESS
             };
@@ -191,7 +197,7 @@ impl Service {
             }
             _ => match serde_json::from_value(args).map_err(|_| bad_request("Give one task ID or one group ID."))? {
                 Cancel::Group(group) => {
-                    TaskTool::StopGroup(self.plan_group_stop(thread, &group, DelegateRequester::Agent)?)
+                    TaskTool::StopGroup(self.plan_group_stop(thread, &group, self.agent_of(thread))?)
                 }
                 Cancel::Task(task) => {
                     let result = self.lookup_task_result(thread, &TaskResultPage { task, offset: 0 })?;
@@ -283,11 +289,40 @@ impl Service {
             Ok(now) => result.task.return_pending = now.task.return_pending,
             Err(outcome) => return task_reply(outcome),
         }
+        result.note = match self.note_on_answers(thread, turn, &result.task) {
+            Ok(note) => note,
+            Err(err) => {
+                crate::service::wire::store_failed(log, &err);
+                None
+            }
+        };
         RequestOutcome {
             reply: Some(tool_json(&result)),
             subscribe: None,
             broadcasts: Vec::new(),
         }
+    }
+
+    fn note_on_answers(&self, thread: &str, turn: u64, task: &TaskSummary) -> Result<Option<String>, String> {
+        let record = self.recorded();
+        let child = task.child.as_ref().filter(|_| task.ended.is_none());
+        let mut note = String::new();
+        if child.is_some_and(|child| record.answer_on_hold(&child.thread) == Ok(true)) {
+            note.push_str(ITS_ANSWER_ON_HOLD);
+        }
+        note.push_str(self.own_answer_on_hold(thread, turn)?);
+        Ok(Some(note.trim_start().to_owned()).filter(|note| !note.is_empty()))
+    }
+
+    pub(in super::super) fn own_answer_on_hold(&self, thread: &str, turn: u64) -> Result<&'static str, String> {
+        let record = self.recorded();
+        Ok(if !record.answer_on_hold(thread)? {
+            ""
+        } else if record.is_assigned_turn(thread, turn)? {
+            ANSWER_ON_HOLD
+        } else {
+            NOT_THIS_TURN
+        })
     }
 
     pub(super) fn run_task_tool(
@@ -298,7 +333,7 @@ impl Service {
         tool: TaskTool,
         log: &mut Log,
     ) -> RequestOutcome {
-        task_reply(match tool {
+        let outcome = match tool {
             TaskTool::Targets { instance } => {
                 let outcome = self.handle_targets(
                     peer,
@@ -312,7 +347,7 @@ impl Service {
                     },
                     Some(caller),
                 );
-                return Self::targets_reply(outcome);
+                return self.targets_reply(thread, outcome);
             }
             TaskTool::Give(proposal) => {
                 let Proposal {
@@ -335,6 +370,7 @@ impl Service {
                     cwd,
                 },
             ),
-        })
+        };
+        self.receipt_reply(outcome)
     }
 }

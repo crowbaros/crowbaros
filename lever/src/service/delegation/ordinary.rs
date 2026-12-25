@@ -108,7 +108,7 @@ impl Service {
                 .as_deref()
                 .is_some_and(|effort| harness.session_effort(session).is_none_or(|now| now.current != effort))
             || assigned == active.turn && harness.planning() == Some(true)
-            || self.over_parent(&link, std::slice::from_ref(&active.mode))
+            || self.over_parent(&link, std::slice::from_ref(&active.mode), &self.troubles_above(&link))
             || active
                 .desired_model
                 .as_deref()

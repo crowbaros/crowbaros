@@ -247,11 +247,7 @@ const TASK_COLUMNS: &str = "g.id,g.parent_turn,t.id,t.position,t.state,t.instanc
                                         FROM task_messages m WHERE m.group_id=d.group_id))
                         FROM task_discussions d WHERE d.group_id=g.id
                     ) END AS discussion,
-                    t.ended_at IS NULL AND EXISTS (SELECT 1 FROM requests q WHERE q.thread_id=t.child_thread
-                      AND q.turn_number>=t.child_turn AND q.state='waiting' AND NOT EXISTS (
-                        SELECT 1 FROM turns later WHERE later.thread_id=t.child_thread
-                          AND later.turn_number>t.child_turn AND later.turn_number<=q.turn_number
-                          AND later.origin IS NOT 'harness')) AS waiting_for_person,
+                    EXISTS (SELECT 1 FROM tasks_asking a WHERE a.task=t.id) AS waiting_for_person,
                     CASE WHEN t.ended_at IS NULL AND EXISTS (SELECT 1 FROM task_groups o WHERE o.within_task=t.id) THEN (
                         WITH RECURSIVE below(id) AS (
                             SELECT t.id
@@ -265,14 +261,10 @@ const TASK_COLUMNS: &str = "g.id,g.parent_turn,t.id,t.position,t.state,t.instanc
                             'awaited',EXISTS (SELECT 1 FROM tasks_waiting_for_delegates a WHERE a.task=t.id),
                             'waiting',EXISTS (SELECT 1 FROM below w CROSS JOIN task_groups o ON o.within_task=w.id
                                            CROSS JOIN tasks b ON b.group_id=o.id CROSS JOIN task_arrivals a ON a.task=b.id
-                                         WHERE o.delivery='held' AND a.arrival='on-hold')
-                                   OR EXISTS (SELECT 1 FROM below w CROSS JOIN tasks b ON b.id=w.id
-                                           CROSS JOIN requests q ON q.thread_id=b.child_thread
-                                         WHERE b.id<>t.id AND b.ended_at IS NULL AND q.state='waiting'
-                                           AND q.turn_number>=b.child_turn AND NOT EXISTS (
-                                             SELECT 1 FROM turns later WHERE later.thread_id=b.child_thread
-                                               AND later.turn_number>b.child_turn AND later.turn_number<=q.turn_number
-                                               AND later.origin IS NOT 'harness')))
+                                         WHERE o.delivery='held' AND a.arrival='on-hold' AND b.read_turn IS NULL
+                                           AND b.state<>'refused')
+                                   OR EXISTS (SELECT 1 FROM below w CROSS JOIN tasks_asking a ON a.task=w.id
+                                         WHERE w.id<>t.id))
                     ) END AS below,
                     CASE WHEN t.state='failed' THEN EXISTS (
                         SELECT 1 FROM turns ct WHERE ct.thread_id=t.child_thread AND ct.turn_number=t.child_turn

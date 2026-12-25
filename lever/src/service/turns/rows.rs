@@ -32,11 +32,24 @@ pub(super) struct RowsTold {
     open: HashMap<String, ToldRow>,
     files: HashMap<String, ToldFiles>,
     to_check: BTreeSet<String>,
+    shares: BTreeSet<(String, u64)>,
 }
 
 impl TurnTracker {
     pub(in crate::service) fn check_row_of(&mut self, child: &str) {
         self.rows.to_check.insert(child.to_owned());
+    }
+
+    pub(in crate::service) fn changed_shares(&self) -> Option<BTreeSet<(String, u64)>> {
+        let waiting = self.shares.waiting_shares().filter(|share| !share.resolving);
+        let now = waiting.map(|share| (share.thread_id.clone(), share.turn)).collect();
+        (now != self.rows.shares).then_some(now)
+    }
+
+    pub(in crate::service) fn shares_told(&mut self, now: BTreeSet<(String, u64)>) {
+        let changed = now.symmetric_difference(&self.rows.shares);
+        self.rows.to_check.extend(changed.map(|(thread, _)| thread.clone()));
+        self.rows.shares = now;
     }
 
     pub(in crate::service) fn next_row_to_check(&mut self) -> Option<String> {

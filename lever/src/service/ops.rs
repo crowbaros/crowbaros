@@ -2117,7 +2117,10 @@ impl Service {
                     return error_outcome(ErrorCode::Refused, message);
                 }
                 if request.delegate.is_some() || request.resolved_delegate.is_some() {
-                    return error_outcome(ErrorCode::Refused, "A read-only child cannot delegate another task.");
+                    return error_outcome(
+                        ErrorCode::Refused,
+                        "You can’t choose a delegate in a message to a child that can only read. Send the message without one.",
+                    );
                 }
                 if !request.images.is_empty()
                     || !request.documents.is_empty()
@@ -2226,7 +2229,7 @@ impl Service {
     }
 
     pub(super) fn handle_watch(&self) -> RequestOutcome {
-        let (working, waiting) = self.turns.current_activity();
+        let (working, waiting) = self.turns.current_activity(self.recorded().answers_on_hold());
         RequestOutcome {
             reply: Some(WireReply::Activity { working, waiting }.into()),
             subscribe: Some(ACTIVITY.to_string()),
@@ -2824,7 +2827,7 @@ impl Service {
                 .recorded()
                 .held_link(tid)
                 .map_err(|err| error_outcome(ErrorCode::StorageError, &err))?
-            && let Some(mode) = self.keep_side_mode(&link)?
+            && let Some(mode) = self.keep_side_mode(&link, &self.troubles_above(&link))?
         {
             meta.mode = mode;
         }

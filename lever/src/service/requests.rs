@@ -361,12 +361,7 @@ impl Service {
             .record()
             .request_waits(&request, super::turns::RequestTarget::Harness(handle), log)
         {
-            Ok(event) => {
-                effects.broadcasts.push(event);
-                effects
-                    .broadcasts
-                    .extend(self.record().child_task_activity(thread_id, log));
-            }
+            Ok(event) => effects.broadcasts.push(event),
             Err(_) => {
                 if let Some(harness) = self.thread_harness_mut(thread_id) {
                     harness.answer_permission(handle, None);

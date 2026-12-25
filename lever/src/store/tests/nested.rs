@@ -574,6 +574,8 @@ enum Step {
     Crash,
     Halt,
     Ends(usize),
+    Breaks(usize),
+    Closes(usize),
     Read(usize),
     FollowUp,
     Harness,
@@ -586,7 +588,8 @@ struct Order {
     task: String,
     given: Vec<String>,
     reported: Vec<String>,
-    ended: Option<String>,
+    closed: BTreeSet<String>,
+    ended: Option<(String, u64)>,
     expected: Option<&'static str>,
     returned: usize,
 }
@@ -613,6 +616,7 @@ impl Order {
             task,
             given,
             reported: Vec::new(),
+            closed: BTreeSet::new(),
             ended: None,
             expected: None,
             returned: 0,
@@ -626,8 +630,14 @@ impl Order {
         match step {
             Step::End | Step::Crash => works,
             Step::Halt => works && self.ended.is_none() && self.answers_task(),
-            Step::Ends(1) => !ended(1) && ended(0),
-            Step::Ends(n) => !ended(n),
+            Step::Ends(1) | Step::Breaks(1) => !ended(1) && ended(0),
+            Step::Ends(n) | Step::Breaks(n) => !ended(n),
+            Step::Closes(n) => {
+                !works
+                    && tree
+                        .offered("m", &self.given[n], &RecoveryAction::ReturnResults {})
+                        .is_some()
+            }
             Step::Read(n) => works && ended(n),
             Step::FollowUp | Step::Harness => !works,
             Step::Deliver => !works,
@@ -653,6 +663,11 @@ impl Order {
                 tree.end_turn("m", &TurnState::Stopped);
             }
             Step::Ends(n) => tree.end_turn(NAMES[n], &TurnState::Done),
+            Step::Breaks(n) => tree.end_turn(NAMES[n], &TurnState::Interrupted),
+            Step::Closes(n) => {
+                close_group(tree, "m", &self.given[n]).unwrap();
+                self.closed.insert(tree.group_of(&self.given[n]));
+            }
             Step::Read(n) => {
                 tree.store
                     .result_read("m", &self.given[n], tree.last_turn("m"), true)
@@ -666,16 +681,17 @@ impl Order {
             }
             Step::Deliver => {
                 if let Some((_, tasks)) = tree.deliver("m") {
-                    assert_eq!(self.ended, None, "{tasks:?} came after the task ended");
+                    let late = self.ended.is_some() && !self.closed.contains(&tree.group_of(&tasks[0]));
+                    assert!(!late, "{tasks:?} came after the task ended");
                     self.reported.extend(tasks);
                 }
             }
             Step::Stop(n) => {
                 let group = tree.group_of(&self.given[n]);
-                let others = self.given.iter().any(|other| {
-                    tree.group_of(other) != group
-                        && matches!(tree.delivery(other).as_str(), "collecting" | "ready" | "held")
-                });
+                let others = self
+                    .given
+                    .iter()
+                    .any(|other| tree.group_of(other) != group && self.due(other));
                 let assigned = tree.child(&self.task).turn;
                 let answering = tree.works("m") && tree.last_turn("m") == assigned;
                 if self.ended.is_none() && self.expected.is_none() && !others && !answering {
@@ -686,6 +702,15 @@ impl Order {
             }
         }
         self.settle();
+    }
+
+    fn due(&self, given: &str) -> bool {
+        let read = "SELECT CAST(read_turn IS NOT NULL OR return_turn IS NOT NULL AS TEXT) FROM tasks WHERE id=?1";
+        match self.tree.delivery(given).as_str() {
+            "collecting" | "ready" => true,
+            "held" => self.tree.text(read, given) == "0",
+            _ => false,
+        }
     }
 
     fn answers_task(&self) -> bool {
@@ -713,11 +738,18 @@ impl Order {
             self.tree.settle();
         }
         let state = self.tree.state(&self.task);
+        let turn = self.tree.child(&self.task).turn;
         if let Some(ended) = &self.ended {
-            assert_eq!(&state, ended);
+            assert_eq!(&(state, turn), ended);
         } else if state != "working" {
-            self.ended = Some(state.clone());
             self.check_ending(&state);
+            self.ended = Some((state, turn));
+        } else if !self.tree.works("m") && self.given.iter().any(|given| self.tree.state(given) == "interrupted") {
+            let on_hold = self.given.iter().any(|given| {
+                self.due(given) && self.tree.delivery(given) == "held" && self.tree.arrival(given) == "on-hold"
+            });
+            assert_eq!(self.tree.summary(&self.task).waiting, on_hold);
+            assert_eq!(self.tree.store.answers_on_hold().unwrap().contains("m"), on_hold);
         }
     }
 
@@ -797,11 +829,15 @@ impl Order {
                 self.returned += 1;
                 self.tree.end_turn("top", &TurnState::Done);
             }
-            if !self.tree.works("m") {
-                break;
+            if self.tree.works("m") {
+                continue;
+            }
+            match (0..2).find(|n| self.may(Step::Closes(*n))) {
+                Some(n) => self.take(Step::Closes(n)),
+                None => break,
             }
         }
-        let ended = self.ended.as_deref();
+        let ended = self.ended.as_ref().map(|(state, _)| state.as_str());
         assert!(ended.is_some(), "the task never ended");
         assert_eq!(self.returned, usize::from(ended != Some("interrupted")));
         let once: BTreeSet<_> = self.reported.iter().collect();
@@ -810,12 +846,16 @@ impl Order {
 }
 
 fn every_order(together: bool, report: &TaskReport) {
-    const STEPS: [Step; 12] = [
+    const STEPS: [Step; 16] = [
         Step::End,
         Step::Crash,
         Step::Halt,
         Step::Ends(0),
         Step::Ends(1),
+        Step::Breaks(0),
+        Step::Breaks(1),
+        Step::Closes(0),
+        Step::Closes(1),
         Step::Read(0),
         Step::Read(1),
         Step::FollowUp,
@@ -836,8 +876,14 @@ fn every_order(together: bool, report: &TaskReport) {
             if !shapes.insert(run.shape()) {
                 return;
             }
+            let broken = |step: &Step| matches!(step, Step::Breaks(_) | Step::Closes(_));
+            let aside = |step: &Step| matches!(step, Step::Crash | Step::Halt | Step::Harness);
             if order.len() < 5 {
                 for step in STEPS.into_iter().filter(|step| run.may(*step)) {
+                    let far = order.len() == 4 || order.iter().chain([&step]).any(aside);
+                    if far && order.iter().chain([&step]).any(broken) {
+                        continue;
+                    }
                     let mut next: Vec<Step> = order.clone();
                     next.push(step);
                     pending.push_back(next);

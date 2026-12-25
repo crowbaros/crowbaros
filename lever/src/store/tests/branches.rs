@@ -182,6 +182,10 @@ impl Tree {
         )
     }
 
+    pub(super) fn arrival(&self, task: &str) -> String {
+        self.text("SELECT arrival FROM task_arrivals WHERE task=?1", task)
+    }
+
     pub(super) fn child(&self, task: &str) -> TaskChild {
         self.store
             .conn

@@ -2578,7 +2578,9 @@ from what [Lever supports today](../lever/README.md#delegate).
   still come back. The turn that brings one becomes the assigned turn, and the
   answer of the last such turn goes to the parent. Only the assigned turn takes a
   result for the assignment, since the answer of any other turn stays in the
-  child. A target the person chose
+  child. An interrupted result keeps the task open until the assigned turn has read
+  it. A result that comes back starts its turn whatever the limits on delegates,
+  so it is never stuck behind new work. A target the person chose
   [stands until the outcome was reported or read](../lever/README.md#delegate)
   and the person wrote since. Each turn records whether the person wrote its
   message, set where the message arrives. Never infer that from a missing origin

@@ -352,7 +352,7 @@ impl WriteBehindJournal {
         thread: &mut ThreadSummary,
         has_working_turn: bool,
         works_beside_a_turn: bool,
-        has_waiting_request: bool,
+        waits: bool,
     ) {
         // Turns are 1-based, so `thread.turns` is the newest turn; overlay its unsaved ending.
         if let Some(state) = self.turn_ending(&thread.id, thread.turns) {
@@ -371,7 +371,7 @@ impl WriteBehindJournal {
                 }
             }
         }
-        thread.waiting = has_waiting_request;
+        thread.waiting = waits;
     }
 
     /// Overlays unsaved endings onto a full `ThreadRecord` for `resume`.
