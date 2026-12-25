@@ -129,7 +129,8 @@ preparations. An [independent launch](../../lever/README.md#launch-thread)
 from either socket or the Crowbar bridge can use the project folder,
 prepare a separate copy or continue in an available managed copy.
 Lever checks both the source and working folder, and keeps the copy
-when a thread is deleted. A draft and a fork in the
+when a thread is deleted. A thread can also [give work in a
+copy](../../lever/README.md#where-a-delegate-works). A draft and a fork in the
 [drawer](../../apps/shell/README.md#where-a-draft-works) and
 [`crowbar-agent launch`](../../lever/client/README.md#using-it) offer the
 same choice of the project folder, a new copy or an available one. Before

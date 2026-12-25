@@ -458,11 +458,11 @@ gets no more access than its parent. A thread's shares and root allowance
 stay with that thread.
 
 A parent can hand any part of its work to a child. The brief says what the
-work is. The child gets the parent's own access in the same folder, so it
-can read, edit, build, test and open windows of its own without the parent
-doing it for the child. Nothing the child reads can change that access. If
-the parent gets less access, the child loses it too. Some harnesses can't be
-held to another's access. A child there can only read. The parent can also
+work is. The child gets the parent's own access, in the same folder or in its
+own copy of the project, so it can read, edit, build, test and open windows of
+its own without the parent doing it for the child. Nothing the child reads can
+change that access. If the parent gets less access, the child loses it too. Some
+harnesses can't be held to another's access. A child there can only read. The parent can also
 ask for a child that only reads. The person and the parent can see what each
 child can do before the work is given, and why when it is less.
 
@@ -485,7 +485,8 @@ for a fresh start.
 Threads can share a folder and work on separate parts of a project. When
 edits are likely to overlap or the person wants to try alternatives,
 each child starts with its own copy of the current work. The person can
-see and change that choice. They can try each version before choosing
+see and change that choice. What a child did in a copy stays there until the
+parent or the person brings it over. They can try each version before choosing
 what to keep or combine.
 
 Before undoing a change, a turn, a task, a group or a thread, the person

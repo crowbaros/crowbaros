@@ -46,7 +46,7 @@ Its scenes are `thread`, `thread-more`, `generated-image`, `generated-image-miss
 `delegates`, `delegates-done`, `delegates-failed`, `delegates-retrying`, `delegates-retry-spent`, `delegates-waiting`, the [assignment recovery scenes](#assignment-recovery-scenes),
 `delegate-child`, `delegate-brief`, `delegate-brief-whole`, `delegate-child-retrying`, `delegate-question`,
 `delegate-finding`, `delegate-stale`, `delegate-proof`, `delegate-recheck`,
-`delegate-unknown`, `delegates-editing`, `delegate-editing`, `delegates-nested`, `delegates-nested-list`, `delegate-waiting`, `delegate-order`, `delegate-order-held`, `delegate-grandchild`, `delegate-ask`, `delegate-ask-group`, `delegate-picker`, `delegate-empty`, `timeline`, `timeline-expanded`, `live-reasoning`, `live-command-tail`, `live-compaction`, `waits`, `waits-list`, `waits-folded`, and `waits-many`.
+`delegate-unknown`, `delegates-editing`, `delegate-editing`, `delegate-copies`, `delegate-copies-done`, `delegate-copy-refused`, `delegate-copy-child`, `delegate-copy-stale`, `delegate-copy-recheck`, `delegate-copy-ask`, `delegates-nested`, `delegates-nested-list`, `delegate-waiting`, `delegate-order`, `delegate-order-held`, `delegate-grandchild`, `delegate-ask`, `delegate-ask-group`, `delegate-picker`, `delegate-empty`, `timeline`, `timeline-expanded`, `live-reasoning`, `live-command-tail`, `live-compaction`, `waits`, `waits-list`, `waits-folded`, and `waits-many`.
 
 The [gallery walkthrough](../../docs/development/lever-workflows-2026-12-15.md)
 shows the Model picker, a pending move, tasks and their evidence.
@@ -878,10 +878,9 @@ exercise the choices and verify which prompts reach the harness.
   from it to the first delegate. Each choice shows its effort and the
   [access a delegate would have](../../lever/README.md#access-of-a-delegate),
   such as **Full access**. Where that is less than this thread has, the
-  choice says why, as in **Read-only commands · Can’t match Ask first** or
-  **Files only · In a project copy**. A draft that will start in a separate
-  copy shows the choices for that copy, even before the copy exists. The heading shows
-  free places when known. A choice whose access changes stays unavailable
+  choice says why, as in **Read-only commands · Can’t match Ask first**. The
+  choices are the same for a draft that will start in a separate copy. The heading
+  shows free places when known. A choice whose access changes stays unavailable
   under the pointer or keyboard highlight. Select the new choice to use it.
   If the access changes between the choice and the message, Lever refuses
   the message and keeps your draft.
@@ -1467,9 +1466,11 @@ exercise the choices and verify which prompts reach the harness.
 - When an Agent [gives work to other threads](../../lever/README.md#delegate)
   and has to ask first, the request is titled **Give this work to another
   thread?** or **Give this work to 2 threads?**. For each thread it shows the
-  harness, Model, effort, folder, access and why that is less, then the
-  whole brief. It scrolls inside the request, which takes up to half the
-  room above the message box. A note says that a Model can receive the
+  harness, Model, effort, [folder or copy](../../lever/README.md#where-a-delegate-works),
+  access and why that is less, then the whole brief. **Allow in separate copies**
+  or **Allow in the project folder** can stand between **Allow once** and
+  **Decline**, to change where the threads work. The text scrolls inside the
+  request, which takes up to half the room above the message box. A note says that a Model can receive the
   brief and the files it reads.
 - A [task](../../lever/README.md#tasks) the Agent gave out
   appears on the parent turn under the group's purpose and ID. **Stop group**
@@ -1493,6 +1494,9 @@ exercise the choices and verify which prompts reach the harness.
   purpose or **Task 2** when it has none, optional **Waiting for you** badge, **Can edit** or
   **Read only**, live activity or settled excerpt,
   optional `Draft` / `May be stale` indicators, and elapsed time or completion time.
+  Before **Can edit** the row says where the thread works: **Project folder**,
+  **Parent’s copy** or **Own copy**. Its tooltip has the path, the branch and why
+  Lever chose a copy. For a thread that only reads, the tooltip says what it reads.
   In a narrow drawer the access shows as its icon alone, and beside **Waiting for
   you** it can give way entirely. The row’s spoken name
   gives it in a sentence, such as **Has its parent’s access: Ask first.** It
@@ -1514,7 +1518,9 @@ exercise the choices and verify which prompts reach the harness.
   files.** names what its harness reported. A warning names a file that
   Lever can’t account for, or one that another thread changed too. The row
   shows two of these lines and says how many more there are. They update after the
-  task ends, as Lever learns more.
+  task ends, as Lever learns more. If the thread has its own copy and every known
+  change is in it, the row adds **Its changes are in its own copy, not in the
+  project.** A copy that can’t be made leaves a refused row with the reason.
   A task that [comes after others](../../lever/README.md#starting-after-other-tasks)
   shows a clock in place of its time. The line below says what it waits for,
   such as **Waits for “Check the API”**, or **Ready to start** once they have all succeeded.
@@ -1563,7 +1569,11 @@ exercise the choices and verify which prompts reach the harness.
   group ends them. If the parent
   already claimed the report, open the indicated turn to see how far it got.
 - The child shows the Agent’s brief, the Model, effort, access and
-  a separate conversation. The access is the thread’s mode, or a limit such as **Read-only commands**. Type a follow-up or answer a question there.
+  a separate conversation. The access is the thread’s mode, or a limit such as **Read-only commands**.
+  A child in a copy has the copy icon in its header, with **Own copy** or
+  **Parent’s copy** where there is room. The tooltip adds the path, the project
+  it came from, the branch, what an own copy was made from and what was left out.
+  Type a follow-up or answer a question there.
   It can reference paths. Its assignment fixes the Model and access.
   Attachments, Shares and permission changes stay with the parent.
   **Back** (`review-back`) returns to the parent. At 760 pixels wide the
@@ -1592,7 +1602,9 @@ exercise the choices and verify which prompts reach the harness.
   comparison, **Try again** asks for it. A thread with its parent’s access
   that changed files in its folder has none, since its own edits would make its answer look
   stale. Its row lists the files instead. An independent one has none either,
-  since no parent is left to check it against. Choose the revision to copy
+  since no parent is left to check it against. For a thread with its own copy the
+  comparison looks at the project, which the copy doesn’t follow, and says for
+  example **The project changed since this copy was made**. Choose the revision to copy
   it, or a turn to inspect its work. When the assigned turn has an
   answer and its comparison shows a change, the parent marks the open
   assignment and its group’s return. Switching
@@ -1611,8 +1623,9 @@ exercise the choices and verify which prompts reach the harness.
   change. If neither turn has an answer, the draft asks the thread to
   check the assignment. The person can add
   text quotes and choose what to send. **Clear** removes an unedited
-  suggestion, even after reading more of the answer. A restart keeps the
-  draft tied to its assignment. If the thread has a different assignment
+  suggestion, even after reading more of the answer. For a thread with its own
+  copy, the draft names the project’s folder and asks it to read there and change
+  nothing. A restart keeps the draft tied to its assignment. If the thread has a different assignment
   when the person returns, the draft stays visible and cannot be sent to it.
   If another message reaches the thread first, the draft stays ready to retry. An accepted
   [recheck](../../lever/README.md#recheck) gets its own turn and leaves

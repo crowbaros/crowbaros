@@ -1186,9 +1186,24 @@ class Desktop(BuildFixture):
         self.assertIn('It can give part of its work to others within the limits', ' '.join(delegation.split()))
         less_access = next(part for part in council.split('\n\n') if 'shows less `access`' in part)
         less_access = ' '.join(less_access.split())
-        self.assertIn('If `parent_mode` is `full-access` or `unrestricted` and the `why` names a project copy, pass', less_access)
-        self.assertIn('Otherwise leave `access` out', less_access)
+        self.assertIn('Leave `access` out', less_access)
         self.assertNotIn('ask about it again', less_access)
+        for told in (delegation, council):
+            told = ' '.join(told.split())
+            for phrase in (
+                '"workspace":{"type":"copy"',
+                '`compare_with`',
+                '`git merge-base main HEAD`',
+                '`git -C SOURCE merge-base main $(git rev-list --max-parents=0 HEAD)`',
+                '`copies`',
+                'stay on disk',
+            ):
+                self.assertIn(phrase, told)
+            self.assertNotIn('Delegates share this folder', told)
+        self.assertIn("Don't put that reviewer in this folder unless the person agrees.", ' '.join(council.split()))
+        for line in ('read-tree lever-start', 'add -A', 'diff --cached lever-start'):
+            self.assertIn(f'git -C COPY_PATH {line}\n', delegation)
+        self.assertIn('Never delete a file here only because a copy lacks it.', ' '.join(delegation.split()))
         for told in (delegation, council):
             unread = next(part for part in told.split('\n\n') if '`catalog-unknown`' in part)
             self.assertIn('`list_harnesses`', unread)

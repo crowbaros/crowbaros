@@ -70,8 +70,8 @@ default.
 ## What works today
 
 A harness owns its native subagents. When a parent delegates through
-Lever, each delegate gets a fresh child thread with its own session in the
-same folder. It has the [parent's access](../../lever/README.md#access-of-a-delegate),
+Lever, each delegate gets a fresh child thread with its own session, in the
+same folder or in a copy of the project. It has the [parent's access](../../lever/README.md#access-of-a-delegate),
 or can only read when Lever can't match the two harnesses or the parent
 asked for less. The brief says what the work is. A task names the
 turn that asked and the turn that answered. A later message in the
@@ -119,6 +119,11 @@ can pass one check without passing the other. The person can also
   delegate changed, which it shares with another thread and which nobody
   accounts for. A brief that says to leave the project alone is an
   instruction. Lever reports a change and holds nothing back.
+- **[Work in a copy][L32].** An assignment can ask for [its own copy of the
+  project](../../lever/README.md#where-a-delegate-works), uncommitted work
+  included. Lever chooses one when edits are likely to meet, and the person
+  can change the choice. The work stays in the copy until the parent or the
+  person brings it over.
 - **[Discuss an assignment][L17].** A parent can turn on
   [task messages](../../lever/README.md#task-messages) for a group. The
   drawer and terminal show direct messages, group replies and ordinary
@@ -193,9 +198,9 @@ that follows. Keep ordinary threads and native helpers
 usable throughout the next stages. Offer skills, tools and native helpers
 wherever their effects fit the assignment and its independence.
 
-1. **Implement and test.** Allow [coordinated edits][L31] without mandatory
-   locks or [choose a copy][L32]. Preserve intervening work and a recovery
-   point. The parent checks the [combined result][L35].
+1. **Implement and test.** [Coordinated edits][L31] and [copies][L32] work
+   today. Preserve intervening work and a recovery point. The parent checks
+   the [combined result][L35].
 2. **Collaborate.** Let a child [ask the parent][L17] for routine decisions.
    Keep questions for the person and protected asks with their origin.
    Apply [branch limits][L18] and [group Stop][L13].
@@ -236,7 +241,7 @@ goal is complete.
 | [4. Teams and roles](lever-issues.md#4-teams-and-roles) | The council skill works with explicit choices. Saved roles, teams and project members remain. | Q29–36 |
 | [5. Managing activity](lever-issues.md#5-managing-activity) | The mark and Stop cover the machine. A parent can [check capacity][L46] before delegating. Direct navigation, Activity, budgets and Pause remain. | Q37, Q41, Q45–46, Q52 |
 | [6. Working alongside the Agent](lever-issues.md#6-working-alongside-the-agent) | Ordinary threads can use windows and get a [completion rule for visible work][L50]. [L48] is complete with [checks of action discovery in a large catalog](lever-action-discovery-2026-12-15.md). A delegate has its own workspace. Visits and live previews remain. | Q14–15, Q19, Q40–41 |
-| [7. Room to experiment](lever-issues.md#7-room-to-experiment) | Delegates can read and edit the parent’s folder with [warnings about overlaps][L31]. Copies for a delegate, competing versions, integration and selective undo remain. | Q6, Q8, Q17, Q50, Q53–61 |
+| [7. Room to experiment](lever-issues.md#7-room-to-experiment) | Delegates can read and edit the parent’s folder with [warnings about overlaps][L31], or work in [their own copies][L32]. Comparing versions, integration and selective undo remain. | Q6, Q8, Q17, Q50, Q53–61 |
 | [8. Working across machines](lever-issues.md#8-working-across-machines) | Delegation is local. A single assignment across paired machines comes before a distributed group. | Q20, Q32 |
 
 ## Merged work
@@ -308,7 +313,7 @@ Keep these numbers stable when updating status.
 | Decision | What the person can expect | Status and evidence |
 | --- | --- | --- |
 | **Q7** | Prefer a harness’s own helpers when they fit the task. Use Lever when work needs another harness or its own thread. | **Partial** · The [delegation guide](../../base/desktop/skills/crowbaros/delegation.md) guides the choice. An independent opinion comes from a fresh thread. [C2] [L07] |
-| **Q8** | Offer shared work in the parent’s folder and work in separate writable copies. Respect the person’s choice within policy. | **Partial** · A child works in the parent’s folder. The person can [start a thread in a separate copy](../../apps/shell/README.md#where-a-draft-works). Separate copies for a child remain. Q55 covers how to choose a place to edit. [L31] [L32] [L33] |
+| **Q8** | Offer shared work in the parent’s folder and work in separate writable copies. Respect the person’s choice within policy. | **In use** · A child works in the parent’s folder or in [its own copy](../../lever/README.md#where-a-delegate-works), as the parent asks. The person can change that on the card, with `--copy` or by telling the Agent, and can [start a thread in a separate copy](../../apps/shell/README.md#where-a-draft-works). Q55 covers how to choose a place to edit. [L31] [L32] [L33] |
 | **Q9** | Allow nesting for eligible work. Start with configurable limits of three levels and eight active delegated threads per originating thread. Native helpers stay with their harness. | **In use** · A parent can have three active attached delegates across all groups. [Lever Settings](../../apps/lever-settings/README.md#pages-and-live-sync) hold the levels and the number at once. A task that waits for others counts from the request on. A delegate that can only read can give work on Codex and OpenCode. [C3] [L18] |
 | **Q10** | Allow automatic selection among eligible instances and Models. Default **Allow delegation** on for enabled instances. Honor an explicit instance, Model and effort. | **Partial** · Discovery respects the settings. A council asks for missing choices. More adapters need separate proof for giving work and for a delegate limited to reading. [B1] [B2] [L01] [L02] [L03] [L04] [L05] |
 | **Q11** | Start fresh with the brief, applicable instructions, skills and project context. Let collaborators start fresh, take selected material or inherit permitted history. Start fresh for an independent opinion. | **Partial** · An assignment takes a brief with optional conditions and selected text. A group that exchanges messages can receive earlier eligible conversation on request. Shares stay with their owner. [B6] [L07] [L17] [L47] |
@@ -319,10 +324,10 @@ Keep these numbers stable when updating status.
 
 | Decision | What the person can expect | Status and evidence |
 | --- | --- | --- |
-| **Q14** | Give a child the processes, windows, workspace, input, waits and copies an ordinary thread can use within the assignment’s permissions. | **Partial** · A delegate has its own workspace, windows, input and waits, as any thread with its access does. Writable copies remain. [B6] [L28] [L32] |
+| **Q14** | Give a child the processes, windows, workspace, input, waits and copies an ordinary thread can use within the assignment’s permissions. | **In use** · A delegate has its own workspace, windows, input and waits, as any thread with its access does, and can have its own copy of the project. [B6] [L28] [L32] |
 | **Q15** | Ask Fulcrum for a live preview only while visible. Visit the workspace, step in or bring a window over. The person’s input takes priority. | **Planned** · First visit an existing workspace. Handle hidden and revoked previews separately. [L29] [L30] |
 | **Q16** | Let collaborators send direct messages across harnesses and share a discussion visible to the parent and the person. | **In use** · The bridge supports direct and group messages in any group that asks for them. The [scripted check](../../lab/void/README.md#review-task-messages) covers both clients and the return to the parent. [L17] |
-| **Q17** | Use declared work and observed file activity to warn about overlapping edits. Explain uncertainty and offer a separate copy. | **Partial** · Lever [names shared files and says when nobody accounts for a change](../../lever/README.md#overlapping-edits). It leaves ordinary filesystem operations alone and promises no isolation in a shared folder. A new draft [names who works in its folder and offers a separate copy](../../apps/shell/README.md#where-a-draft-works). Offering one for assigned work remains. [L31] [L33] |
+| **Q17** | Use declared work and observed file activity to warn about overlapping edits. Explain uncertainty and offer a separate copy. | **In use** · Lever [names shared files and says when nobody accounts for a change](../../lever/README.md#overlapping-edits). It leaves ordinary filesystem operations alone and promises no isolation in a shared folder. A new draft [names who works in its folder and offers a separate copy](../../apps/shell/README.md#where-a-draft-works). An assignment whose named files are likely to meet other work [gets one](../../lever/README.md#where-a-delegate-works) unless somebody chose. [L31] [L33] |
 | **Q18** | A result links to findings, decisions, files, tests, captures, open questions and recommendations where available. The parent weighs the evidence. | **In use** · A finding links to the assigned turn and the parent’s work. Inspect recorded edits, test commands and permitted captures alongside the revision when available. The bridge [checks each answer page](lever-result-pages-2026-12-15.md) against the assignment. [B3] [C1] [L12] [L43] |
 | **Q19** | Let the person redirect or stop work at any level, visit it or make an attached branch independent. Keep emergency Stop available. | **Partial** · Child, group, parent and global Stop follow the new ownership after promotion, at every level. Visits remain. [B5] [C5] [L09] [L13] [L18] [L29] |
 | **Q20** | Keep the record and policy on each thread’s own machine. Hand work across paired machines and let the person answer remote requests. | **Planned** · Start with a single remote task. Prove ownership on reconnect before distributing a group. [L40] [L41] |
@@ -383,9 +388,9 @@ Keep these numbers stable when updating status.
 
 | Decision | What the person can expect | Status and evidence |
 | --- | --- | --- |
-| **Q53** | Support copies of Git projects and ordinary folders. Use worktrees or filesystem copies, including copy-on-write where available. Hide the mechanics. | **Partial** · The [person's copy operations](../../lever/README.md#create-project-copy-project-copies-cancel-project-copy) prepare and list both kinds, and a new thread, a fork or a terminal launch can [work in one](../../lever/README.md#launch-thread). Attaching one to an assignment remains. [L32] |
-| **Q54** | Start a copy from current work, including intended uncommitted edits. Allow a clean revision, branch or earlier point. Respect exclusions for sensitive and generated content. | **Partial** · Lever [preserves staged and unstaged changes and reports exclusions](lever-project-copies-recheck-2026-12-16.md). The person sees them before the first message. An earlier recovery point waits for [#1579](https://github.com/crowbaros/crowbaros/issues/1579). Check what the child receives when assignments can use copies. [L32] |
-| **Q55** | Share the folder for reading and unrelated edits. Separate likely overlaps and competing implementations. Try system changes in a system copy. | **Partial** · For a thread the person starts, the drawer and terminal show the choice, and a copy that cannot be made sends nothing. The parent’s choice for an assignment and the person’s override remain. Refuse a required copy that cannot be made. Never silently edit the original. [L31] [L32] [L33] [L39] |
+| **Q53** | Support copies of Git projects and ordinary folders. Use worktrees or filesystem copies, including copy-on-write where available. Hide the mechanics. | **In use** · The [person's copy operations](../../lever/README.md#create-project-copy-project-copies-cancel-project-copy) prepare and list both kinds, and a new thread, a fork or a terminal launch can [work in one](../../lever/README.md#launch-thread). An assignment can [have one of its own](../../lever/README.md#where-a-delegate-works), from a Git project or an ordinary folder. [L32] |
+| **Q54** | Start a copy from current work, including intended uncommitted edits. Allow a clean revision, branch or earlier point. Respect exclusions for sensitive and generated content. | **Partial** · Lever [preserves staged and unstaged changes and reports exclusions](lever-project-copies-recheck-2026-12-16.md). The person sees them before the first message. A delegate’s copy starts the same ways. Its receipt names what was left out, and the child is told. An earlier recovery point waits for [#1579](https://github.com/crowbaros/crowbaros/issues/1579). [L32] |
+| **Q55** | Share the folder for reading and unrelated edits. Separate likely overlaps and competing implementations. Try system changes in a system copy. | **Partial** · The drawer and terminal show the choice for a thread the person starts and for each assignment. The parent chooses, the person can change it, and [Lever chooses a copy](../../lever/README.md#where-a-delegate-works) for a likely overlap. A copy that cannot be made sends nothing and never falls back to the original. System copies remain. [L31] [L32] [L33] [L39] |
 | **Q56** | Try alternatives in separate workspaces. Keep one, combine selected changes, ask for another iteration or discard all. | **Planned** · Leave the original intact and the alternatives available until the person decides. [L34] [L35] |
 | **Q57** | Let the parent resolve routine conflicts within its authority. Integrate only reversible, verified work with a recovery point and no unresolved conflicts. | **Planned** · Check the combined result. Escalate conflicts and protected acts. Always wait for the person’s selection when they requested alternatives. [L35] |
 | **Q58** | Reverse only the work attributable to the selection. Preserve intervening edits by the person and other threads. | **Planned** · When contributions cannot be separated, show the conflict before making changes. [L36] |

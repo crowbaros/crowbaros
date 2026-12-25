@@ -2626,8 +2626,8 @@ from what [Lever supports today](../lever/README.md#delegate).
   can't compare any other pair of modes, and never gives a mode that the
   harness's policy forbids. Such a delegate gets a restricted session that can
   only read, or a refusal where the harness has none. Two generic ACP programs don't share modes, so
-  there only the same instance counts as the same harness. For now a delegate
-  of a parent in a managed project copy can only read too. An assignment that
+  there only the same instance counts as the same harness. Where the parent or the
+  delegate works, in a folder or a copy, makes no difference. An assignment that
   says it needs the parent's access is refused instead of getting less. A
   restricted session is the floor. It fits under every mode Lever knows, and
   nothing fits under one it doesn't. Rules in a harness's own settings limit
@@ -2640,6 +2640,38 @@ from what [Lever supports today](../lever/README.md#delegate).
   the access and the work it showed and nothing else. The person's choice of
   when the Agent may delegate still applies. Tell the delegate its own limits
   with the brief, so that it doesn't take a blocked network for a broken one.
+- **A copy is ready before the task exists.** A delegate shares the parent's
+  folder or works in [its own copy](../lever/README.md#where-a-delegate-works)
+  of the project. [One rule](../lever/src/service/delegation/place.rs) decides
+  which, once and before the person sees a card. Later checks ask only whether
+  that place is still possible. The card comes first, then a check of the
+  folder, the copies, a second check of folders, limits and settings, and one
+  transaction that saves the task and gives the child its copy. Before that
+  transaction there is no task, child or brief, so a failure, a Stop or a
+  restart leaves only copies to remove. A task that waits for others has its place
+  decided with its request, and takes the other steps when it is due. [One
+  entry](../lever/src/service/instances/projects/preparing.rs) for each request
+  holds its copies and its places until then, and one way of giving it up
+  answers the caller and hands the copies over for removal. The child's folder
+  comes from the copy it was given. No path leads from a chosen copy to the
+  shared folder: one that can't be made or verified refuses its assignment.
+- **A copy lifts no limit and adds none.** It keeps edits apart. It is no
+  boundary, so with Full access a child can still reach the original. The
+  original project folder stays the source of a copy at any depth, and a copy
+  lists every folder the work was given in on its way. The limits of all of them
+  hold in the copy, by path where a folder is gone. The settings files that can
+  limit a harness come from the parent's folder as it is now, whatever commit
+  the copy starts from. Each adapter names those files beside its other facts.
+  Where Lever can't show that a limit holds in the copy, or that the harness
+  follows nothing new there, it [refuses the
+  copy](../lever/README.md#what-refuses-a-copy). Codex gets the project's trust
+  with the session. Never write it to the person's settings.
+- **What was done in a copy stays there.** Say so wherever a task shows what
+  changed. Lever brings nothing over and never calls work integrated, because it
+  can't know. It keeps every copy a task was given. Compare the files a child
+  changed within its copy, and overlaps by full path, so two copies never
+  collide. Evidence compares the folder the work was given in, seen right before
+  the copy was read, since that is what moves on.
 - **An order is part of the assignment.** A task can come after others of the
   same request, which are listed before it, so [no order](../lever/README.md#starting-after-other-tasks)
   runs in a circle. The person approves the order with the work. Lever saves the
@@ -2657,8 +2689,8 @@ from what [Lever supports today](../lever/README.md#delegate).
   task, so it ends once the turn that answers has read that result. Under a child
   whose own task ended early, nothing starts before the person decides about that
   task or about the group.
-- **An overlap is a warning, with its evidence.** Threads that work together
-  share a folder with no lock. [One
+- **An overlap is a warning, with its evidence.** Threads that share a folder or a
+  copy have no lock. [One
   module](../lever/src/store/turns/overlap.rs) finds the files that a delegate
   with its parent's access and a related thread both touched while both
   worked. Related threads are the whole branch, up to the originating thread and
