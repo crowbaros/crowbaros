@@ -460,6 +460,31 @@ fn a_thread_that_can_only_read_is_offered_no_copies() {
 }
 
 #[test]
+fn copies_are_offered_only_where_a_listed_target_could_change_files() {
+    for (mode, writers) in [
+        ("plan", [].as_slice()),
+        ("ask-first", ["claude", "fake"].as_slice()),
+        (
+            FULL,
+            ["acp", "antigravity", "claude", "codex", "fake", "opencode"].as_slice(),
+        ),
+    ] {
+        let mut pair = fleet(HarnessKind::ClaudeCode, mode);
+        let ids = CHILDREN.iter().map(|(id, ..)| Some(*id));
+        for asked in ids.chain([Some("fake"), None]) {
+            let mut query = json!({"op":"delegate-targets","thread":pair.caller});
+            if let Some(id) = asked {
+                query["instance"] = id.into();
+            }
+            let listed = by_person(&mut pair, &query);
+            assert_eq!(listed["reply"], "delegate-targets", "{listed}");
+            let offered = asked.map_or(!writers.is_empty(), |id| writers.contains(&id));
+            assert_eq!(listed.get("copies").is_some(), offered, "{mode} {asked:?} {listed}");
+        }
+    }
+}
+
+#[test]
 fn a_copy_lever_chose_that_cannot_be_made_is_refused_with_the_way_to_share_the_folder() {
     let mut pair = self::project(FULL);
     fs::write(pair._dir.0.join("rules.json"), "{}").unwrap();

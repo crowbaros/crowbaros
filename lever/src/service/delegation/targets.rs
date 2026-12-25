@@ -249,7 +249,7 @@ impl Service {
             .map(|inst| self.delegate_target(inst, directory, limits, giving))
             .collect();
         let copies = match (query.thread, parent, giving) {
-            (Some(thread), Some(parent), Some(giving)) => match self.copy_offer(thread, parent, giving) {
+            (Some(thread), Some(parent), Some(giving)) => match self.copy_offer(thread, parent, giving, &targets) {
                 Ok(copies) => copies,
                 Err(outcome) => return outcome,
             },

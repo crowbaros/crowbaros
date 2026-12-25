@@ -8,7 +8,7 @@ use super::refusal::Refusal;
 use super::{ProjectError, Service, ThreadMeta, storage};
 use crate::project::ThreadAtWork;
 use crate::store::DelegateGroup;
-use crowbar_protocol::lever::{Assignment, CopyOffer, LaunchCopy, mode_can_write};
+use crowbar_protocol::lever::{Assignment, CopyOffer, DelegateAccess, DelegateTarget, LaunchCopy, mode_can_write};
 
 const IN_COPIES: &str = "Allow in separate copies";
 const IN_THE_PROJECT: &str = "Allow in the project folder";
@@ -17,6 +17,10 @@ const IN_THIS_COPY: &str = "Allow in the shared copy";
 pub(in crate::service) struct Elsewhere {
     pub(in crate::service) label: &'static str,
     pub(in crate::service) members: Vec<Proposed>,
+}
+
+fn could_change_files(target: &DelegateTarget) -> bool {
+    target.access == Some(DelegateAccess::Parent) && target.mode.as_deref().is_some_and(mode_can_write)
 }
 
 impl Service {
@@ -137,8 +141,9 @@ impl Service {
         thread: &str,
         parent: &ThreadMeta,
         giving: &Giving<'_>,
+        targets: &[DelegateTarget],
     ) -> Result<Option<CopyOffer>, RequestOutcome> {
-        if giving.limited.is_some() || !mode_can_write(&giving.mode) {
+        if !targets.iter().any(could_change_files) {
             return Ok(None);
         }
         match self.copied_folder(thread, parent, &giving.mode) {

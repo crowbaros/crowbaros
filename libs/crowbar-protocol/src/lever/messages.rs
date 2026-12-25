@@ -956,8 +956,8 @@ pub enum Reply {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         capacity: Option<DelegateCapacity>,
         /// Whether a delegate from this thread can have its own project copy.
-        /// Absent for a thread that has not started, and where no delegate
-        /// could change files.
+        /// Absent for a thread that has not started, and where no listed
+        /// target could change files.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         copies: Option<CopyOffer>,
         targets: Vec<DelegateTarget>,

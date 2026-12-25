@@ -4941,7 +4941,7 @@ reserves no place. Lever checks again on assignment.
 the project. When `available` is false, `why` gives the reason. `source` is the
 original project folder when the parent works in a copy itself. Lever reads this
 from its record, so making a copy can still fail. `copies` is absent without a
-thread and where no delegate could change files.
+thread and where no listed target could change files.
 
 Both sockets show when the Agent may delegate. A harness excluded by
 **Allow delegation** reports `delegation-off`. If Lever cannot read the
