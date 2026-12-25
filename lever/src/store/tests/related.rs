@@ -195,6 +195,138 @@ fn an_edit_by_anyone_the_child_gave_work_to_leaves_its_answer_without_a_folder_t
     tree.close();
 }
 
+#[test]
+fn what_a_thread_changes_after_a_result_is_its_own_at_every_level_below() {
+    for below in [&["one", "two"][..], &["one", "two", "three"]] {
+        for read in [true, false] {
+            let tree = Tree::new("related-after-result");
+            let mut giver = "top";
+            let mut given = Vec::new();
+            for child in below {
+                given.push((giver, *child, tree.give_files(giver, child, &[])));
+                giver = child;
+            }
+            tree.edits(giver, FILE);
+            tree.edits("top", "/tmp/early.md");
+            for (parent, child, task) in given.iter().rev() {
+                tree.end(child, &TurnState::Done);
+                assert_eq!(tree.state(task), "done", "{child}");
+                tree.compares(child, &["shared.md", "early.md"]);
+                if read || *parent != "top" {
+                    let got = tree.store.result_read(parent, task, 1, true).unwrap();
+                    assert!(got.is_some(), "{parent} {child}");
+                }
+            }
+            if !read {
+                tree.end_turn("top", &TurnState::Done);
+                let (turn, _) = tree.deliver("top").unwrap();
+                tree.store
+                    .conn
+                    .execute(
+                        "UPDATE turns SET created_at=20 WHERE thread_id='top' AND turn_number=?1",
+                        [turn as i64],
+                    )
+                    .unwrap();
+            }
+            assert_eq!(tree.edits("top", FILE), [], "{below:?} {read}");
+            tree.end_turn("top", &TurnState::Done);
+            tree.compares("top", &["shared.md", "early.md"]);
+            for (_, child, task) in &given {
+                assert!(
+                    tree.warnings(task).is_empty(),
+                    "{child} {read}: {:?}",
+                    tree.warnings(task)
+                );
+                assert!(
+                    tree.store.shared_counts(child, 1, 9).unwrap().is_empty(),
+                    "{child} {read}"
+                );
+            }
+            assert!(tree.store.shared_counts("top", 1, 9).unwrap().is_empty(), "{read}");
+            let (_, _, last) = given.last().unwrap();
+            assert_eq!(tree.unattributed(last), serde_json::json!([]), "{read}");
+            tree.close();
+        }
+    }
+}
+
+#[test]
+fn a_result_covers_only_the_work_given_for_it_that_had_ended() {
+    let tree = Tree::new("related-not-in-result");
+    let one = tree.give("top", &["one"]).remove(0);
+    tree.end("one", &TurnState::Done);
+    assert!(tree.store.result_read("top", &one, 1, true).unwrap().is_some());
+    tree.follow_up("one");
+    let below = tree.give("one", &["below"]).remove(0);
+    tree.edits("below", FILE);
+    tree.end("below", &TurnState::Done);
+    assert_eq!(tree.edits("top", FILE), [("below".to_owned(), 1)]);
+    assert_eq!(tree.warnings(&below), ["shared.md also edited by “Top”."]);
+    tree.close();
+
+    let tree = Tree::new("related-still-at-work");
+    let one = tree.give("top", &["one"]).remove(0);
+    let below = tree.give("one", &["below"]).remove(0);
+    tree.end("one", &TurnState::Interrupted);
+    assert_eq!(tree.state(&one), "interrupted");
+    assert!(tree.store.result_read("top", &one, 1, true).unwrap().is_some());
+    tree.edits("below", FILE);
+    assert_eq!(tree.edits("top", FILE), [("below".to_owned(), 1)]);
+    tree.edits("below", "/tmp/late.md");
+    tree.store.finish_turn("below", 1, &TurnState::Done, None, 25).unwrap();
+    assert_eq!(tree.edits("top", "/tmp/late.md"), [("below".to_owned(), 1)]);
+    assert_eq!(
+        tree.warnings(&below),
+        ["late.md and 1 other file also edited by “Top”."]
+    );
+    tree.close();
+}
+
+#[test]
+fn what_an_independent_thread_does_later_is_no_work_of_its_former_parent() {
+    for during in [None, Some("below"), Some("last")] {
+        let tree = Tree::new("related-independent");
+        tree.give("top", &["m"]);
+        let below = tree.give("m", &["below"]).remove(0);
+        tree.give("below", &["last"]);
+        let edited = || tree.store.edited_its_folder_since("m", 1).unwrap();
+        if let Some(thread) = during {
+            tree.edits(thread, FILE);
+        }
+        for thread in ["last", "below", "m"] {
+            tree.end(thread, &TurnState::Done);
+        }
+        assert_eq!(edited(), during.is_some(), "{during:?}");
+        assert!(!tree.store.promote("below", &below).unwrap().is_empty());
+        assert_eq!(edited(), during.is_some(), "{during:?} once independent");
+        tree.follow_up("below");
+        tree.edits("below", FILE);
+        tree.give("below", &["later"]);
+        tree.edits("later", FILE);
+        tree.follow_up("last");
+        tree.edits("last", FILE);
+        assert_eq!(edited(), during.is_some(), "{during:?} after its own work");
+        tree.follow_up("m");
+        tree.edits("m", FILE);
+        assert!(edited());
+        tree.close();
+    }
+
+    let tree = Tree::new("related-independent-goes-on");
+    tree.give("top", &["m"]);
+    let below = tree.give("m", &["below"]).remove(0);
+    tree.end("below", &TurnState::Done);
+    assert!(!tree.store.promote("below", &below).unwrap().is_empty());
+    let edited = || tree.store.edited_its_folder_since("m", 1).unwrap();
+    tree.store
+        .create_turn("below", "", None, Some(TurnOrigin::Harness), 22)
+        .unwrap();
+    assert!(!edited());
+    tree.edits("below", FILE);
+    assert!(edited(), "what goes on from the assignment is part of it");
+    tree.close();
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
     Works,
