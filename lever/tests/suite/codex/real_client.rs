@@ -5,8 +5,11 @@
 use super::windows::{self, Desk};
 use super::*;
 use crate::common::wait_within;
+use rustix::net::{self, AddressFamily, SocketType};
 use std::fs;
 use std::io::{BufRead, BufReader};
+use std::net::{Ipv4Addr, SocketAddrV4};
+use std::os::fd::OwnedFd;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
@@ -15,12 +18,26 @@ pub(super) const PATIENCE: Duration = Duration::from_secs(30);
 pub(super) const PLAIN_CALLS: &str = "gpt-5.5";
 const CODE_MODE: &str = "gpt-6.2-astra";
 
-pub(super) struct Model(Child);
+pub(super) struct Model {
+    server: Child,
+    port: String,
+}
+
+impl Model {
+    fn lose(self) -> OwnedFd {
+        let address = SocketAddrV4::new(Ipv4Addr::LOCALHOST, self.port.parse().unwrap());
+        drop(self);
+        let closed = net::socket(AddressFamily::INET, SocketType::STREAM, None).unwrap();
+        net::sockopt::set_socket_reuseaddr(&closed, true).unwrap();
+        net::bind(&closed, &address).unwrap();
+        closed
+    }
+}
 
 impl Drop for Model {
     fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        let _ = self.server.kill();
+        let _ = self.server.wait();
     }
 }
 
@@ -32,19 +49,23 @@ pub(super) fn start_script(name: &str, args: &[&str]) -> (Model, String) {
     let stub = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/suite/codex")
         .join(name);
-    let mut server = Model(
-        Command::new("/usr/bin/python3")
-            .arg(stub)
-            .args(args)
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap(),
-    );
-    let mut port = String::new();
-    BufReader::new(server.0.stdout.take().unwrap())
-        .read_line(&mut port)
+    let server = Command::new("/usr/bin/python3")
+        .arg(stub)
+        .args(args)
+        .stdout(Stdio::piped())
+        .spawn()
         .unwrap();
-    (server, port.trim().to_owned())
+    let mut model = Model {
+        server,
+        port: String::new(),
+    };
+    let mut line = String::new();
+    BufReader::new(model.server.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    line.trim().clone_into(&mut model.port);
+    let port = model.port.clone();
+    (model, port)
 }
 
 /// An instance named `real` whose Model makes `calls`. It has a home of
@@ -878,7 +899,7 @@ fn real_codex_that_cannot_reach_its_model_ends_the_turn_with_the_cause() {
     let lever = start_with_instances(&dir.0, vec![instance]);
     let mut peer = handshake(&lever.person);
     ready(&mut peer, &dir.0);
-    drop(model);
+    let _closed = model.lose();
     let sent = call(
         &mut peer,
         json!({"op":"send","cwd":dir.0,"instance":"real","model":PLAIN_CALLS,"text":"Look around"}),
@@ -907,7 +928,7 @@ fn real_codex_that_loses_its_model_ends_the_turn_though_a_command_keeps_printing
     );
     assert_eq!(sent["reply"], "sent", "{sent}");
     read_until(&mut peer, |event| event["event"] == "act-output");
-    drop(model);
+    let _closed = model.lose();
     let events = turn_events(&mut peer, sent["thread"].as_str().unwrap(), 1);
     let failed = events.last().unwrap();
     assert_eq!(failed["event"], "failed", "{events:?}");
@@ -941,7 +962,7 @@ fn real_codex_with_a_helper(then: &[Value], comes_back: bool) {
         let turn = resume(&mut watcher, thread)["turns"][0].clone();
         turn["subagents"][0]["state"] == "working" && turn["acts"].as_array().is_some_and(|acts| acts.len() > 1)
     });
-    drop(model);
+    let _closed = model.lose();
     let mut helper = Value::Null;
     wait_within(PATIENCE, "the helper to end", || {
         helper = resume(&mut watcher, thread)["turns"][0]["subagents"][0].clone();
