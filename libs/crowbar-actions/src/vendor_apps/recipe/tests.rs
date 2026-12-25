@@ -1280,6 +1280,185 @@ fn a_web_app_is_a_page_and_what_people_see_of_it_and_nothing_else() {
     }
 }
 
+const TAILSCALE: &str = include_str!("../../../recipes/tailscale.toml");
+const EVERY_VOID_KEY: &str = r#"description = "A web browser"
+[void]
+packages = ["firefox", "firefox-i18n-de"]
+entry = "firefox.desktop"
+services = ["one", "two"]
+[[void.setup]]
+argv = ["/usr/bin/firefox", "--for={person}"]
+cwd = "/var"
+[[void.setup]]
+argv = ["second"]
+[[void.undo]]
+argv = ["/usr/bin/firefox", "--not-for", "{person}"]
+[remove]
+keeps = [".mozilla"]
+work = [".config/firefox"]
+holds = "bookmarks"
+"#;
+
+#[test]
+fn an_app_of_void_s_packages_is_its_packages_and_their_setup_and_nothing_of_a_download() {
+    let entry = Entry::parse("tailscale", TAILSCALE).unwrap();
+    assert_eq!(entry.source.kind(), AppKind::Void);
+    assert_eq!((entry.download(), entry.web()), (None, None));
+    let void = entry.void().unwrap();
+    assert_eq!(
+        (void.package(), entry.void_packages()),
+        ("tailscale", &["tailscale".to_string()][..])
+    );
+    assert_eq!(void.services, ["tailscaled"]);
+    assert_eq!(
+        void.setup[0].for_person("alex").argv,
+        ["/usr/bin/tailscale", "set", "--operator=alex"]
+    );
+    let every = Entry::parse("firefox", EVERY_VOID_KEY).unwrap();
+    assert_eq!(every.removal().unwrap().keeps, [".mozilla"]);
+    assert_eq!(every.void().unwrap().undo[0].for_person("alex").argv[2], "alex");
+
+    let many = |name: &str, count: usize| {
+        let names: Vec<String> = (0..count).map(|n| format!("\"{name}{n}\"")).collect();
+        format!("[{}]", names.join(", "))
+    };
+    let command = "[[void.setup]]\nargv = [\"/usr/bin/tailscale\", \"set\", \"--operator={person}\"]\n";
+    for (from, to, why) in [
+        (
+            "[app]",
+            "format = \"deb\"\n[app]",
+            "`[void]` is for an app in Void's packages, which has no `format`",
+        ),
+        ("[void]", "[root]\npackages = [\"a\"]\n[void]", "which has no `root`"),
+        ("[void]", "[web]\naddress = \"https://a.example/\"\n[void]", "not both"),
+        (
+            "[void]",
+            "[remove]\nbefore = [\"tailscale\"]\n[void]",
+            "`remove.before` is for a download",
+        ),
+        ("[void]", "[remove]\nkeeps = [\".ssh\"]\n[void]", "`remove.keeps`"),
+        ("group =", "maker = \"Tailscale\"\ngroup =", "`app.maker`"),
+        ("[\"tailscale\"]", "[]", "names no package"),
+        ("[\"tailscale\"]", "[\"--repository\"]", "is not a Void package's name"),
+        (
+            "[\"tailscale\"]",
+            "[\"tailscale\", \"tailscale\"]",
+            "names `tailscale` twice",
+        ),
+        ("[\"tailscale\"]", &many("p", 17), "more than 16"),
+        ("[\"tailscaled\"]", "[\"../sshd\"]", "is not a service's name"),
+        ("[\"tailscaled\"]", "[\"dbus\"]", "which Base keeps up"),
+        ("[\"tailscaled\"]", &many("s", 5), "more than 4"),
+        (
+            "services =",
+            "entry = \"../tailscale.desktop\"\nservices =",
+            "`void.entry`",
+        ),
+        ("services =", "colour = \"red\"\nservices =", "unknown field `colour`"),
+        ("{person}", "{version}", "`void.setup[0]`"),
+        ("/usr/bin/tailscale\"", "/usr/bin/{person}\"", "`argv[0]`"),
+        ("--operator", "--\u{200b}operator", "drawn as nothing"),
+        (command, &command.repeat(5), "`void.setup` has more than 4"),
+        (
+            command,
+            &command.replace("setup", "undo").repeat(5),
+            "`void.undo` has more than 4",
+        ),
+    ] {
+        assert!(TAILSCALE.contains(from), "{from}");
+        let error = Entry::parse("tailscale", &TAILSCALE.replacen(from, to, 1)).unwrap_err();
+        assert!(error.contains(why), "{to}: {error}");
+    }
+}
+
+#[test]
+fn a_next_step_names_programs_of_the_app_and_a_site_by_its_https_address() {
+    for (from, to, why) in [
+        ("label = \"Sign in\"", "label = \"\"", "`next.label`"),
+        ("One step left.", "One\u{202e}step", "`next.says`"),
+        (
+            "done = [\"tailscale\", \"status\"]",
+            "done = []",
+            "`next.done` names no program",
+        ),
+        ("run = [\"tailscale\"", "run = [\"/bin/sh\"", "`next.run`"),
+        ("\"up\"", "\"u\\np\"", "no control character"),
+        ("https://login", "http://login", "`next.link`"),
+        ("tailscale.com/\"\n", "tailscale.com/a\"\n", "must end in `/`"),
+        ("label =", "icon = \"a\"\nlabel =", "unknown field `icon`"),
+        ("link = \"https://login.tailscale.com/\"\n", "", "missing field `link`"),
+    ] {
+        let (head, next) = TAILSCALE.split_once("[next]").unwrap();
+        assert!(next.contains(from), "{from}");
+        let error = Entry::parse("tailscale", &format!("{head}[next]{}", next.replacen(from, to, 1))).unwrap_err();
+        assert!(error.contains(why), "{to}: {error}");
+    }
+    let (_, next) = TAILSCALE.split_once("[next]").unwrap();
+    let error = Entry::parse("linear", &format!("{LINEAR}\n[next]{next}")).unwrap_err();
+    assert!(error.contains("a web app has none"), "{error}");
+    let next = format!("[next]{}", next.replace("[\"tailscale\"", "[\"codex\""));
+    let codex = Entry::parse("codex", &format!("{CODEX}\n{next}")).unwrap();
+    assert_eq!(codex.next.as_ref().unwrap().run, ["codex", "up"]);
+    let error = Entry::parse("codex", &format!("{CODEX}\n{}", next.replace("codex", "other"))).unwrap_err();
+    assert!(error.contains("not one of the programs in `links`"), "{error}");
+}
+
+#[test]
+fn the_address_a_step_goes_on_at_is_found_wherever_its_program_prints_it_and_only_whole() {
+    let next = Entry::parse("tailscale", TAILSCALE).unwrap().next.unwrap();
+    let link = "https://login.tailscale.com/a/0123456789abc";
+    let plain = format!("\nTo authenticate, visit:\n\n\t{link}\n\n");
+    let json = format!("{{\n\t\"AuthURL\": \"{link}\",\n\t\"BackendState\": \"NeedsLogin\"\n}}\n");
+    for said in [
+        plain,
+        json,
+        format!("go to <{link}> now"),
+        format!("`{link}`"),
+        format!("see:{link}\u{7}"),
+    ] {
+        assert_eq!(next.address_in(&said, false).as_deref(), Some(link), "{said}");
+    }
+    let cut = format!("\t{link}");
+    assert_eq!(next.address_in(&cut, false), None, "more of it may come");
+    assert_eq!(next.address_in(&cut, true).as_deref(), Some(link));
+    for said in [
+        "https://login.tailscale.example/a/1 ",
+        "https://login.tailscale.com.example/ ",
+        "http://login.tailscale.com/a/1 ",
+        "https://login.tailscale.com/a/$HOME ",
+        "https://login.tailscale.com/../a ",
+        "",
+    ] {
+        assert_eq!(next.address_in(said, true), None, "{said}");
+    }
+    let second = format!("https://login.tailscale.com/%zz {link} ");
+    assert_eq!(next.address_in(&second, false).as_deref(), Some(link));
+}
+
+#[test]
+fn a_recipe_of_the_person_s_own_is_no_app_of_void_s_and_names_no_next_step() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let places = Places {
+        person: dir.path().join("person"),
+        shipped: dir.path().join("shipped"),
+    };
+    let (_, next) = TAILSCALE.split_once("[next]").unwrap();
+    let next = next.replace("[\"tailscale\"", "[\"codex\"");
+    for (name, text, why) in [
+        ("tailscale", TAILSCALE.to_string(), "crowbar software install tailscale"),
+        ("codex", format!("{CODEX}\n[next]{next}"), "names a next step"),
+    ] {
+        for folder in [&places.shipped, &places.person] {
+            std::fs::create_dir_all(folder).unwrap();
+            assert!(folder == &places.shipped || places.find(name).unwrap().is_some());
+            std::fs::write(folder.join(format!("{name}.toml")), &text).unwrap();
+        }
+        let error = places.find(name).err().unwrap();
+        assert!(error.contains(why), "{error}");
+        assert!(places.list_all().1.contains(&error));
+    }
+}
+
 fn app() -> impl Strategy<Value = App> {
     let line = "[!-~é“](.{0,20}[!-~é”])?".prop_filter("nothing unseen", |text| {
         !text.chars().any(crowbar_ipc::root_helper::misleads) && text.trim() == text
@@ -1334,12 +1513,13 @@ proptest! {
         app in prop::option::of(app()),
         file in "[a-z0-9][a-z0-9._-]{0,63}",
         text in prop::sample::select(vec![
-            ANTIGRAVITY_CLI, CLAUDE_CODE, CODEX, CURSOR, GOOGLE_CHROME, OLLAMA, SLACK, SPOTIFY, T3_CODE, ZED, LINEAR,
+            ANTIGRAVITY_CLI, CLAUDE_CODE, CODEX, CURSOR, GOOGLE_CHROME, OLLAMA, SLACK, SPOTIFY, T3_CODE, ZED, LINEAR, TAILSCALE,
+            EVERY_VOID_KEY,
         ]),
     ) {
         let mut entry = Entry::parse(&file, text).unwrap();
         entry.app = app.unwrap_or_else(|| App::named_for(&file));
-        if entry.web().is_some() {
+        if entry.download().is_none() {
             entry.app.maker = None;
         }
         prop_assert_eq!(Entry::parse("another", &entry.to_toml()).unwrap(), entry);

@@ -755,12 +755,13 @@ Four accounts run the desktop. Nothing in the desktop runs as root to start an a
   `status`) with no ask.
   Software, power (`power restart`, `power off`, `power sleep`), snapshot
   (`snapshots create`, `snapshots restore`), and service (`services start`,
-  `services stop`, `services restart`) acts, `diagnostics core`, which
+  `services stop`, `services restart`, `services enable`, `services disable`) acts,
+  `diagnostics core`, which
   copies a core to the person, `system-copy apply` and `system-copy undo`, which
   change files under `/etc`, and a thread's explicit commands, run only on
   the person's yes at Fulcrum's ask, as `time-zone set` does for a thread.
-  The person's own `time-zone set` on the desktop needs none. Its `services stop`
-  and `services restart` refuse a service Base keeps up: the desktop's own and
+  The person's own `time-zone set` on the desktop needs none. Its `services stop`,
+  `services restart` and `services disable` refuse a service Base keeps up: the desktop's own and
   what they stand on, listed in
   [its README](helpers/README.md#the-services-base-keeps-up). The person's own
   act from a text console or over SSH, as the caller's login user ID shows,
@@ -1409,9 +1410,10 @@ base/crowbar_dev.py list                   # list programs, projects, and syncab
   and `apply --all`. An apply turns on a listed service only the first time a
   machine is offered it. `/var/lib/crowbaros/offered-services` records the
   offers, and the image starts it with every service it enables. To turn a
-  service off for good, remove its link in `/etc/runit/runsvdir/default` or put
-  a `down` file in its `/etc/sv` folder. An apply leaves both as they are and
-  names each service whose link is gone. Link it again to turn it back on.
+  service off for good, run `crowbar services disable <name>`, which removes its
+  link in `/etc/runit/runsvdir/default`, or put a `down` file in its `/etc/sv`
+  folder. An apply leaves both as they are and
+  names each service whose link is gone. `crowbar services enable <name>` turns it back on.
 
   On a machine without the record, an apply takes every listed service but
   `chronyd` that is missing as turned off, so it never opens SSH or a serial
@@ -1447,6 +1449,7 @@ lists services through them. Lever reads the same report for a thread's wait
 on a service (`--services-report`). Runit's supervision directories and control
 FIFOs retain their original permissions; this service accepts no requests
 and cannot be used to start, stop, or signal a service. A service is started,
-stopped, or restarted only through `crowbar services start|stop|restart`,
+stopped, restarted, or turned on or off only through
+`crowbar services start|stop|restart|enable|disable`,
 which go to the root helper behind Fulcrum's ask. The person's
 `socklog` group membership separately permits reading the existing system logs.

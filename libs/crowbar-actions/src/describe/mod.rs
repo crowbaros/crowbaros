@@ -93,6 +93,8 @@ pub enum ActionId {
     ServicesStart,
     ServicesStop,
     ServicesRestart,
+    ServicesEnable,
+    ServicesDisable,
     VendorAppsList,
     VendorAppsShow,
     VendorAppsSave,
@@ -102,6 +104,7 @@ pub enum ActionId {
     VendorAppsCheck,
     VendorAppsDiscard,
     VendorAppsAddWebsite,
+    VendorAppsNext,
     DiagnosticsCore,
     ThemeValidate,
     AppearanceSync,
@@ -210,7 +213,7 @@ pub enum ActionId {
 
 impl ActionId {
     /// Number of actions in [`ActionId`]; kept equal to the highest [`Self::index`] + 1.
-    pub const COUNT: usize = 147;
+    pub const COUNT: usize = 150;
 
     /// Every action offered by this crate, in canonical display order.
     pub const ALL: &'static [Self] = &[
@@ -361,6 +364,9 @@ impl ActionId {
         Self::ThemeMarketplace,
         Self::VendorAppsDiscard,
         Self::VendorAppsAddWebsite,
+        Self::VendorAppsNext,
+        Self::ServicesEnable,
+        Self::ServicesDisable,
     ];
 
     /// Exhaustive 0-based index for compile-time coverage checks against [`Self::ALL`].
@@ -513,6 +519,9 @@ impl ActionId {
             Self::ThemeMarketplace => 144,
             Self::VendorAppsDiscard => 145,
             Self::VendorAppsAddWebsite => 146,
+            Self::VendorAppsNext => 147,
+            Self::ServicesEnable => 148,
+            Self::ServicesDisable => 149,
         }
     }
 
@@ -614,7 +623,9 @@ impl ActionId {
             | Self::ServicesShow
             | Self::ServicesStart
             | Self::ServicesStop
-            | Self::ServicesRestart => "services",
+            | Self::ServicesRestart
+            | Self::ServicesEnable
+            | Self::ServicesDisable => "services",
             Self::VendorAppsList
             | Self::VendorAppsShow
             | Self::VendorAppsSave
@@ -623,7 +634,8 @@ impl ActionId {
             | Self::VendorAppsUpdate
             | Self::VendorAppsCheck
             | Self::VendorAppsDiscard
-            | Self::VendorAppsAddWebsite => "vendor-apps",
+            | Self::VendorAppsAddWebsite
+            | Self::VendorAppsNext => "vendor-apps",
             Self::DiagnosticsCore => "diagnostics",
             Self::ThemeValidate
             | Self::ThemeList
@@ -735,6 +747,9 @@ impl ActionId {
             Self::RecordResume => "resume",
             Self::RecordDiscard | Self::SystemCopyDiscard | Self::VendorAppsDiscard => "discard",
             Self::VendorAppsAddWebsite => "add-website",
+            Self::VendorAppsNext => "next",
+            Self::ServicesEnable => "enable",
+            Self::ServicesDisable => "disable",
             Self::SystemCopyRun => "run",
             Self::SystemCopyChanges => "changes",
             Self::SystemCopyApplied => "applied",
@@ -929,6 +944,8 @@ pub fn descriptor_for(id: ActionId) -> ActionDescriptor {
         ActionId::ServicesStart => system::describe(id, system::Action::ServicesStart),
         ActionId::ServicesStop => system::describe(id, system::Action::ServicesStop),
         ActionId::ServicesRestart => system::describe(id, system::Action::ServicesRestart),
+        ActionId::ServicesEnable => system::describe(id, system::Action::ServicesEnable),
+        ActionId::ServicesDisable => system::describe(id, system::Action::ServicesDisable),
         ActionId::VendorAppsList => vendor_apps::describe(id, vendor_apps::Action::List),
         ActionId::VendorAppsShow => vendor_apps::describe(id, vendor_apps::Action::Show),
         ActionId::VendorAppsSave => vendor_apps::describe(id, vendor_apps::Action::Save),
@@ -938,6 +955,7 @@ pub fn descriptor_for(id: ActionId) -> ActionDescriptor {
         ActionId::VendorAppsCheck => vendor_apps::describe(id, vendor_apps::Action::Check),
         ActionId::VendorAppsDiscard => vendor_apps::describe(id, vendor_apps::Action::Discard),
         ActionId::VendorAppsAddWebsite => vendor_apps::describe(id, vendor_apps::Action::AddWebsite),
+        ActionId::VendorAppsNext => vendor_apps::describe(id, vendor_apps::Action::Next),
         ActionId::DiagnosticsCore => system::describe(id, system::Action::DiagnosticsCore),
         ActionId::ThemeValidate => theme::validate(id),
         ActionId::AppearanceSync => settings::describe(id, settings::Action::AppearanceSync),

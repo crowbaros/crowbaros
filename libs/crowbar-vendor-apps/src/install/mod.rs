@@ -4,11 +4,14 @@
 mod apply;
 mod claims;
 mod keeps;
+mod left_behind;
 mod lifecycle;
+mod next_step;
 mod packages;
 mod planned;
 mod query;
 mod side_by_side;
+mod void_app;
 mod web;
 
 use std::path::{Path, PathBuf};
@@ -27,15 +30,17 @@ use crowbar_actions::job::StepName;
 use crowbar_actions::root_helper;
 use crowbar_actions::software::{XBPS_INSTALL_NAME, installed_versions};
 use crowbar_actions::vendor_apps;
-use crowbar_actions::vendor_apps::recipe::{App, Format, Found, Places, Recipe, Removal, Start};
+use crowbar_actions::vendor_apps::catalog;
+use crowbar_actions::vendor_apps::recipe::{App, AppKind, Entry, Format, Found, Places, Recipe, Removal, Start};
 
 pub(crate) use apply::install_app;
 pub(crate) use keeps::in_use;
 pub(crate) use lifecycle::{check_apps, remove_app, update_apps};
+pub(crate) use next_step::next;
 pub(crate) use packages::in_use as packages_in_use;
 pub(crate) use packages::settle_all as settle_packages;
 pub(crate) use planned::plan_updates;
-pub(crate) use query::{discard_recipe, is_installed, list_apps, save_recipe, show_app, size, told_by_recipe};
+pub(crate) use query::{discard_recipe, is_installed, kind, list_apps, save_recipe, show_app, size, told_by_recipe};
 pub(crate) use web::{add_website, known};
 
 pub(crate) struct Context {
@@ -72,7 +77,13 @@ impl Context {
 pub(super) struct Other {
     pub(super) name: String,
     pub(super) record: Record,
-    pub(super) recipe: Option<Recipe>,
+    pub(super) entry: Option<Entry>,
+}
+
+impl Other {
+    pub(super) fn packages(&self) -> &[String] {
+        self.entry.as_ref().map_or(&[], Entry::void_packages)
+    }
 }
 
 pub(super) fn other_apps(cx: &Context, app: &str) -> Result<Vec<Other>, String> {
@@ -80,12 +91,24 @@ pub(super) fn other_apps(cx: &Context, app: &str) -> Result<Vec<Other>, String> 
     let with_recipe = |(name, record): (String, Record)| {
         let found = cx.places.find(&name)?;
         Ok(Other {
-            recipe: found.and_then(|found| found.entry.download().cloned()),
+            entry: found.map(|found| found.entry),
             name,
             record,
         })
     };
-    installed.map(with_recipe).collect()
+    let mut others: Vec<Other> = installed.map(with_recipe).collect::<Result<_, String>>()?;
+    others.extend(void_apps(cx).filter(|found| found.name != app).map(|found| Other {
+        name: found.name,
+        record: Record::default(),
+        entry: Some(found.entry),
+    }));
+    Ok(others)
+}
+
+pub(super) fn void_apps(cx: &Context) -> impl Iterator<Item = Found> {
+    let (apps, _) = catalog::read(&cx.places, &cx.home.machine());
+    let is_one = |app: &catalog::CatalogApp| app.present && app.found.entry.source.kind() == AppKind::Void;
+    apps.into_iter().filter(is_one).map(|app| app.found)
 }
 
 fn carried_by_void(name: &str) -> String {
@@ -169,11 +192,11 @@ fn installed_program(cx: &Context, name: &str, record: &Record, program: &str) -
 /// today, which may know better where the person's own work can be. A recipe
 /// that says nothing of it names nothing the app keeps. The record speaks for
 /// it only where there is no recipe.
-pub(super) fn removal_now(recorded: Option<&Removal>, recipe: Option<&Recipe>) -> Option<Removal> {
-    let Some(recipe) = recipe else {
+pub(super) fn removal_now(recorded: Option<&Removal>, entry: Option<&Entry>) -> Option<Removal> {
+    let Some(entry) = entry else {
         return recorded.cloned();
     };
-    let today = recipe.remove.clone();
+    let today = entry.removal().cloned();
     match recorded {
         Some(recorded) => Some(Removal {
             before: recorded.before.clone(),
@@ -183,11 +206,29 @@ pub(super) fn removal_now(recorded: Option<&Removal>, recipe: Option<&Recipe>) -
     }
 }
 
-/// The program a record's step before removal names, where the installed
-/// app keeps it: a link's target only as a plain path inside the app's
+#[derive(Clone, Copy)]
+pub(super) enum StepOf<'a> {
+    Download(&'a Record),
+    Package,
+}
+
+/// The command `argv` names of an installed app's own, where the app keeps the
+/// program.
+pub(super) fn step_command(cx: &Context, name: &str, of: StepOf<'_>, argv: &[String]) -> Result<Command, String> {
+    let (program, args) = argv.split_first().ok_or("it names no program")?;
+    let path = match of {
+        StepOf::Download(record) => own_program(cx, name, record, program)?,
+        StepOf::Package => cx.home.machine().program(program),
+    };
+    let mut command = Command::new(path);
+    command.args(args);
+    Ok(command)
+}
+
+/// The program an app's own step names, where the installed app keeps it: a link's target only as a plain path inside the app's
 /// folder, and a program in `~/.local/bin` only where that folder is not a
 /// link to storage elsewhere.
-fn removal_program(cx: &Context, name: &str, record: &Record, program: &str) -> Result<PathBuf, String> {
+fn own_program(cx: &Context, name: &str, record: &Record, program: &str) -> Result<PathBuf, String> {
     crowbar_actions::vendor_apps::recipe::check_name(program)?;
     let plain = |path: &Path| path.components().all(|c| matches!(c, std::path::Component::Normal(_)));
     if let Some(target) = record.links.get(program) {
@@ -215,7 +256,10 @@ const BEFORE_REMOVAL_TIMEOUT: Duration = Duration::from_secs(30);
 /// the person, with no input, and says how it went. A step that fails or
 /// runs out of time is said, and the removal goes on.
 pub(super) fn run_before_removal(cx: &Context, name: &str, record: &Record, out: &Output<'_>) {
-    let Some((program, args)) = record.removal.as_ref().and_then(|removal| removal.before.split_first()) else {
+    let Some(before) = (record.removal.as_ref())
+        .map(|removal| &removal.before)
+        .filter(|before| !before.is_empty())
+    else {
         return;
     };
     let shown = crate::leftovers::printable(
@@ -224,8 +268,8 @@ pub(super) fn run_before_removal(cx: &Context, name: &str, record: &Record, out:
             .as_ref()
             .map_or_default(|removal| removal.before.join(" ")),
     );
-    let path = match removal_program(cx, name, record, program) {
-        Ok(path) => path,
+    let mut command = match step_command(cx, name, StepOf::Download(record), before) {
+        Ok(command) => command,
         Err(why) => {
             out.err_line(&format!(
                 "crowbar vendor-apps: {name}'s step before removal, {shown}, is not run: {}",
@@ -235,7 +279,7 @@ pub(super) fn run_before_removal(cx: &Context, name: &str, record: &Record, out:
         }
     };
     out.out_line(&format!("Running {name}'s own step before removal: {shown}"));
-    let ran = crate::exec::output_within(Command::new(&path).args(args), BEFORE_REMOVAL_TIMEOUT);
+    let ran = crate::exec::output_within(&mut command, BEFORE_REMOVAL_TIMEOUT);
     let failed = match ran {
         Ok(Some(output)) if output.status.success() => return,
         Ok(Some(output)) => {
@@ -327,15 +371,25 @@ fn run_unmet_root_acts(
     let acts = recipe
         .install_root_acts(tag, |name| !missing.iter().any(|package| package == name))
         .map_err(ActionError::invalid_input)?;
-    let ask =
-        |on_the_yes: &dyn Fn()| run_root_acts(root_helper_socket, "root", &acts, StepName::Install, on_the_yes, out);
+    noting_packages(cx, &found.name, of, &missing, out, |on_the_yes| {
+        run_root_acts(root_helper_socket, "root", &acts, StepName::Install, on_the_yes, out)
+    })
+}
+
+fn noting_packages(
+    cx: &Context,
+    name: &str,
+    of: For,
+    missing: &[String],
+    out: &Output<'_>,
+    ask: impl FnOnce(&dyn Fn()) -> Result<usize, ActionError>,
+) -> Result<AsRoot, ActionError> {
     if missing.is_empty() {
         return ask(&|| {}).map(|acts| AsRoot {
             acts,
             packages: Vec::new(),
         });
     }
-    let name = &found.name;
     let stay = |why: &dyn std::fmt::Display| {
         out.err_line(&format!(
             "crowbar vendor-apps: The Void packages installed now stay when {} is removed: {why}",
@@ -346,9 +400,9 @@ fn run_unmet_root_acts(
     let can_note = noted.is_ok();
     let noted = noted.unwrap_or_default().remove(name).unwrap_or_default();
     let noted: Vec<String> = missing.iter().filter(|name| noted.contains(*name)).cloned().collect();
-    out.packages(&missing, &noted);
+    out.packages(missing, &noted);
     let ran = ask(&|| {
-        if can_note && let Err(e) = packages::note(cx, name, of, &missing) {
+        if can_note && let Err(e) = packages::note(cx, name, of, missing) {
             stay(&e);
         }
     });

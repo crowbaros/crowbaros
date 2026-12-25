@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Base's runit services as OS actions (`services list`, `services show`,
-//! `services start`, `services stop`, `services restart`).
+//! `services start`, `services stop`, `services restart`, `services enable`,
+//! `services disable`).
 //!
 //! `list` and `show` read what Base publishes for Monitor: root's
 //! `crowbar-monitor-status` service writes `sv status` of every enabled
@@ -10,9 +11,11 @@
 //! as stale.
 //!
 //! `start`, `stop`, and `restart` go to Base's root helper, which runs `sv`
-//! only on the person's yes at Fulcrum's ask. For a service Base keeps up
-//! ([`crowbar_ipc::root_helper::KEPT_UP_SERVICES`]), `stop` and `restart` are
-//! refused with the reason before anything is sent, and the root helper
+//! only on the person's yes at Fulcrum's ask. `enable` turns on a service that
+//! is in `/etc/sv`, now and each time the machine starts, and `disable` turns
+//! it off again, the same way. For a service Base keeps up
+//! ([`crowbar_ipc::root_helper::KEPT_UP_SERVICES`]), `stop`, `restart` and
+//! `disable` are refused with the reason before anything is sent, and the root helper
 //! refuses them again on its own; `start` may bring one that is down back.
 
 use crate::error::ActionError;
@@ -55,7 +58,8 @@ pub fn report_path() -> PathBuf {
 #[serde(deny_unknown_fields)]
 pub struct ServicesListArgs {}
 
-/// Arguments for `services show`, `start`, `stop`, and `restart`.
+/// Arguments for `services show`, `start`, `stop`, `restart`, `enable`, and
+/// `disable`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ServiceNameArgs {
@@ -105,8 +109,9 @@ pub struct Service {
     pub paused: bool,
     /// Whether runit has been told to bring it up or down and it has not yet.
     pub want: Option<String>,
-    /// When Base keeps it up, what it is: `services stop` and `services
-    /// restart` refuse it, and `services start` may bring it back.
+    /// When Base keeps it up, what it is: `services stop`, `services restart`
+    /// and `services disable` refuse it, and `services start` may bring it
+    /// back.
     pub kept_up: Option<String>,
     /// For an unknown state, what runit said.
     pub detail: Option<String>,
@@ -166,8 +171,8 @@ pub fn refusal(act: ServiceAct, name: &str) -> Option<String> {
     service_act_refusal(act.name(), name)
 }
 
-/// Starts, stops, or restarts `name` through Base's root helper, behind
-/// Fulcrum's ask.
+/// Starts, stops, restarts, turns on, or turns off `name` through Base's root
+/// helper, behind Fulcrum's ask.
 pub fn run_act(act: ServiceAct, name: &str) -> Result<ServiceActResult, ActionError> {
     run_act_at(&root_helper::default_socket_path(), act, name, |_, _| {})
 }
@@ -196,14 +201,13 @@ pub fn run_act_at(
 /// Whether `name` is one runit may have in `/var/service` and `services list`
 /// may show: 1 to 255 bytes, no `/` or control character, and not starting
 /// with a dot, which runit passes over. Reading compares names and runs
-/// nothing, so it takes every service Base reports; start, stop, and restart
-/// take only names [`can_change`] allows.
+/// nothing, so it takes every service Base reports; the acts on one take only
+/// names [`can_change`] allows.
 pub fn is_listable_name(name: &str) -> bool {
     (1..=255).contains(&name.len()) && !name.starts_with('.') && !name.chars().any(|c| c == '/' || c.is_control())
 }
 
-/// Whether `start`, `stop`, and `restart` take `name` at all: the root
-/// helper's own rule, [`is_valid_service_name`].
+/// Whether an act on a service takes `name` at all: the root helper's own rule, [`is_valid_service_name`].
 pub fn can_change(name: &str) -> bool {
     is_valid_service_name(name)
 }

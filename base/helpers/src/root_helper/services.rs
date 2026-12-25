@@ -1,0 +1,124 @@
+use super::Failure;
+use super::acts::ServiceAct;
+use crowbar_ipc::root_helper::{RootErrorCode, SERVICE_DIR, SERVICE_SOURCE_DIR};
+use serde_json::Value;
+use std::fs;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+const TAKEN_UP_WITHIN: Duration = Duration::from_secs(10);
+const TAKEN_UP_POLL: Duration = Duration::from_millis(50);
+
+pub(super) struct Services {
+    pub(super) on: PathBuf,
+    pub(super) source: PathBuf,
+    pub(super) owner: u32,
+    pub(super) taken_up_within: Duration,
+}
+
+impl Services {
+    pub(super) fn of_the_system() -> Self {
+        Self {
+            on: SERVICE_DIR.into(),
+            source: SERVICE_SOURCE_DIR.into(),
+            owner: 0,
+            taken_up_within: TAKEN_UP_WITHIN,
+        }
+    }
+
+    pub(super) fn check(&self, verb: ServiceAct, name: &str) -> Result<(), String> {
+        match verb {
+            ServiceAct::Enable => self.can_turn_on(name),
+            ServiceAct::Disable if !self.is_linked(name) => {
+                Err(format!("No service named '{name}' is turned on in {SERVICE_DIR}."))
+            }
+            ServiceAct::Start | ServiceAct::Stop | ServiceAct::Restart if !self.on.join(name).is_dir() => {
+                Err(format!("No service named '{name}' is enabled in {SERVICE_DIR}."))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn can_turn_on(&self, name: &str) -> Result<(), String> {
+        let source = self.source.join(name);
+        let is_a_folder = fs::symlink_metadata(&source).is_ok_and(|about| about.is_dir() && about.uid() == self.owner);
+        let can_run = fs::metadata(source.join("run"))
+            .is_ok_and(|about| about.is_file() && about.uid() == self.owner && about.permissions().mode() & 0o111 != 0);
+        if !is_a_folder || !can_run {
+            return Err(format!("No service named '{name}' is in {SERVICE_SOURCE_DIR}."));
+        }
+        if source.join("down").exists() {
+            return Err(format!(
+                "{SERVICE_SOURCE_DIR}/{name}/down keeps '{name}' from starting with the machine. Remove that file first."
+            ));
+        }
+        let is_free = fs::symlink_metadata(self.on.join(name)).is_err();
+        if is_free || self.is_linked(name) {
+            return Ok(());
+        }
+        Err(format!(
+            "{SERVICE_DIR}/{name} is there already and is no link to {SERVICE_SOURCE_DIR}/{name}, so it is left as it is."
+        ))
+    }
+
+    fn is_linked(&self, name: &str) -> bool {
+        let source = self.source.join(name);
+        fs::read_link(self.on.join(name)).is_ok_and(|to| {
+            let same = |to: PathBuf| fs::canonicalize(to).ok().zip(fs::canonicalize(&source).ok());
+            to == source || same(self.on.join(to)).is_some_and(|(to, source)| to == source)
+        })
+    }
+
+    fn is_taken_up(&self, name: &str) -> bool {
+        fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(self.on.join(name).join(Path::new("supervise/ok")))
+            .is_ok()
+    }
+
+    pub(super) fn turn_on(&self, name: &str, start: impl FnOnce() -> Result<Value, Failure>) -> Result<Value, Failure> {
+        let invalid = |message| (RootErrorCode::InvalidInput, message);
+        self.can_turn_on(name).map_err(invalid)?;
+        if !self.is_linked(name) {
+            symlink(self.source.join(name), self.on.join(name))
+                .map_err(|e| (RootErrorCode::IoError, format!("'{name}' was not turned on: {e}")))?;
+        }
+        let is_on = |why: String| format!("'{name}' starts with the machine, and did not start now: {why}");
+        let until = Instant::now() + self.taken_up_within;
+        while !self.is_taken_up(name) {
+            if Instant::now() >= until {
+                let why = format!(
+                    "runit did not take it up within {} seconds.",
+                    self.taken_up_within.as_secs()
+                );
+                return Err((RootErrorCode::IoError, is_on(why)));
+            }
+            std::thread::sleep(TAKEN_UP_POLL);
+        }
+        start().map_err(|(code, why)| (code, is_on(why)))
+    }
+
+    pub(super) fn turn_off(
+        &self,
+        name: &str,
+        stop: impl FnOnce() -> Result<Value, Failure>,
+        was_not_running: impl FnOnce() -> Result<Value, Failure>,
+    ) -> Result<Value, Failure> {
+        self.check(ServiceAct::Disable, name)
+            .map_err(|message| (RootErrorCode::InvalidInput, message))?;
+        let stopped = if self.is_taken_up(name) {
+            stop()?
+        } else {
+            was_not_running()?
+        };
+        fs::remove_file(self.on.join(name)).map_err(|e| {
+            (
+                RootErrorCode::IoError,
+                format!("'{name}' stopped, and still starts with the machine: {e}"),
+            )
+        })?;
+        Ok(stopped)
+    }
+}

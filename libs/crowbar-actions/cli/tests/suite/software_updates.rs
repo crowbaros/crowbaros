@@ -48,7 +48,7 @@ impl Machine {
         machine.program(
             "xbps-query",
             "at=$(dirname \"$0\")\ncase \"$1\" in\n  -l) cat \"$at/installed\" ;;\n  -O) cat \"$at/unneeded\" ;;\n  \
-             -f) [ $2 = metapackage ] && exit 2; echo \"/usr/lib/$2.so.2\" ;;\n  -p) ;;\n  \
+             -f) [ $2 = metapackage ] && exit 2; cat \"$at/files-$2\" 2> /dev/null || echo \"/usr/lib/$2.so.2\" ;;\n  -p) ;;\n  \
              -L) echo '9 https://repo.example.org (RSA signed)' ;;\n  \
              -X) cat \"$at/needs-$2\" 2> /dev/null; true ;;\n  *) exit 2 ;;\nesac",
         );
@@ -132,6 +132,7 @@ impl Machine {
             .env("CROWBAR_TEST_XBPS_INSTALL", self.dir.0.join("bin/xbps-install"))
             .env("CROWBAR_XBPS_QUERY", self.dir.0.join("bin/xbps-query"))
             .env("CROWBAR_TEST_BASE_PACKAGES", self.dir.0.join("base-packages"))
+            .env("CROWBAR_TEST_SYSTEM", self.dir.0.join("system"))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -160,6 +161,13 @@ impl Machine {
     }
 
     pub(super) fn root_helper(&self, answer: impl Fn(&mut FramedStream) + Send + 'static) -> Receiver<RootRequest> {
+        self.root_helper_told(move |_, framed| answer(framed))
+    }
+
+    pub(super) fn root_helper_told(
+        &self,
+        answer: impl Fn(&RootRequest, &mut FramedStream) + Send + 'static,
+    ) -> Receiver<RootRequest> {
         let _ = fs::remove_file(&self.socket);
         let listener = UnixListener::bind(&self.socket).unwrap();
         let (tell, told) = channel();
@@ -171,14 +179,14 @@ impl Machine {
                 framed.handshake_before(PROTOCOL_VERSION, soon).unwrap();
                 let request: RootRequest = framed.read_frame_before(soon).unwrap();
                 let asks_for_snapshots = matches!(&request, RootRequest::Act { act: RootAct::Action { thing, .. }, .. } if thing == "snapshots");
-                if tell.send(request).is_err() {
+                if tell.send(request.clone()).is_err() {
                     return;
                 }
                 if asks_for_snapshots {
                     let list = lists.lock().unwrap().pop_front();
                     says(&mut framed, &[list.unwrap_or_else(|| snapshots(&[]))]);
                 } else {
-                    answer(&mut framed);
+                    answer(&request, &mut framed);
                 }
             }
         });

@@ -49,6 +49,19 @@ one action, such as `save` for every recipe key.
 When `source` is `refused`, the app's recipe file is there and has a fault:
 `recipe_error` from `show` says which. Correct that file at `recipe_path`.
 
+Some apps come from Void's packages and need setup, such as Tailscale. The list
+marks them with `kind` `void`. Install and remove them with `vendor-apps`, never
+with `software`: one ask then covers the packages, their services and their setup,
+and a removal undoes it. Where the list says `setup_unfinished`, `vendor-apps
+install` does what is left. When the result has a `next`, tell the person what it
+says and run `crowbar vendor-apps next <name> --begin` for the `link` where they go
+on. Open it for them or give it to them. The sign-in is theirs: never do it, and never open
+the link in a browser of your own. `crowbar vendor-apps next <name>` says when it is done.
+
+For any other package with a service, `crowbar services enable <name>` turns it on,
+now and each time the machine starts. Do so only when the person asked for the
+service to run. `crowbar services disable <name>` turns it off again.
+
 A website can be an app too, with its own window and launcher entry. The list
 marks those it has with `kind` `web`: install and remove them like any other. For
 another site use `crowbar vendor-apps add-website <address>`, when the person

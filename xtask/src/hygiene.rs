@@ -654,8 +654,8 @@ const PROGRAMS_NAMED_AS_THEY_RUN: &[(&str, &str, &str)] = &[
     ),
     (
         "libs/crowbar-vendor-apps/src/install/mod.rs",
-        "run_before_removal",
-        "the installed app a record's step before removal names",
+        "step_command",
+        "the installed app that a step of its record or of its recipe names",
     ),
     (
         "libs/crowbar-vendor-apps/src/step.rs",

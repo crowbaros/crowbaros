@@ -5,10 +5,11 @@
 //! then. So a program written and closed a moment ago can still be busy,
 //! for as long as that other start takes: it is tried again, for a while.
 
+use std::io::Read;
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rustix::process::{Pid, Signal};
 
@@ -67,6 +68,73 @@ pub(crate) fn output_within(command: &mut Command, timeout: Duration) -> std::io
     }
 }
 
+/// Runs `command` as [`output_within`] does, and hands what it said so far on
+/// each of its outputs to `find`, with whether that is all of it, until one
+/// answers. The command ends then, or at the end of `timeout`, or once it has
+/// said more than `most` bytes. Without an answer it gives what was said.
+pub(crate) fn read_until<T>(
+    command: &mut Command,
+    timeout: Duration,
+    most: usize,
+    find: impl Fn(&str, bool) -> Option<T>,
+) -> std::io::Result<Result<T, String>> {
+    command
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = spawn(command)?;
+    let outputs: Vec<Box<dyn Read + Send>> = [
+        child.stdout.take().map(|out| Box::new(out) as Box<dyn Read + Send>),
+        child.stderr.take().map(|err| Box::new(err) as Box<dyn Read + Send>),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let mut said = vec![Vec::new(); outputs.len()];
+    let (send, receive) = mpsc::channel();
+    for (which, mut output) in outputs.into_iter().enumerate() {
+        let send = send.clone();
+        std::thread::spawn(move || {
+            let mut chunk = [0; 4096];
+            while let Ok(read @ 1..) = output.read(&mut chunk) {
+                if send.send((which, Some(chunk[..read].to_vec()))).is_err() {
+                    return;
+                }
+            }
+            let _ = send.send((which, None));
+        });
+    }
+    drop(send);
+    let until = Instant::now() + timeout;
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    let answer = loop {
+        let left = until.saturating_duration_since(Instant::now());
+        match receive.recv_timeout(left) {
+            Ok((which, Some(chunk))) => {
+                let room = most.saturating_sub(said.iter().map(Vec::len).sum());
+                let is_full = chunk.len() > room;
+                said[which].extend_from_slice(&chunk[..chunk.len().min(room)]);
+                let found = find(&text(&said[which]), false);
+                if found.is_some() || is_full {
+                    break found;
+                }
+            }
+            Ok((which, None)) => {
+                let found = find(&text(&said[which]), true);
+                if found.is_some() {
+                    break found;
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => break said.iter().find_map(|said| find(&text(said), true)),
+            Err(mpsc::RecvTimeoutError::Disconnected) => break None,
+        }
+    };
+    kill_group(child.id() as i32);
+    child.wait()?;
+    Ok(answer.ok_or_else(|| said.iter().map(|said| text(said)).collect::<Vec<_>>().join("\n")))
+}
+
 fn process(id: i32) -> Option<Pid> {
     (id > 0).then(|| Pid::from_raw(id)).flatten()
 }
@@ -89,7 +157,6 @@ pub(crate) fn kill(pid: i32) {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
-    use std::time::Instant;
     use tempfile::TempDir;
 
     #[test]
@@ -116,6 +183,58 @@ mod tests {
         .unwrap();
         assert!(child.wait().unwrap().success());
         assert!(file.is_none());
+    }
+
+    fn said_by(script: &str, within: Duration, most: usize) -> Result<String, String> {
+        let find = |said: &str, all: bool| {
+            let (_, rest) = said.split_once("go:")?;
+            let end = rest.find('\n').or_else(|| all.then_some(rest.len()))?;
+            Some(rest[..end].to_string())
+        };
+        read_until(Command::new("/bin/sh").args(["-c", script]), within, most, find).unwrap()
+    }
+
+    #[test]
+    fn what_a_program_says_is_read_as_it_comes_and_the_program_ends_once_it_said_it() {
+        let ended = tempfile::NamedTempFile::new().unwrap();
+        let goes_on = format!("; echo $$ > {}; sleep 300", ended.path().display());
+        let long = Duration::from_secs(60);
+        let began = Instant::now();
+        for script in [
+            "echo go:here",
+            "echo go:here >&2",
+            "echo one >&2; printf go:he; sleep 0.1; echo re",
+        ] {
+            assert_eq!(
+                said_by(&format!("{script}{goes_on}"), long, 1000),
+                Ok("here".into()),
+                "{script}"
+            );
+        }
+        assert!(began.elapsed() < long);
+        assert_eq!(said_by("printf go:here", long, 1000), Ok("here".into()), "all of it");
+        let slow = Duration::from_millis(300);
+        assert_eq!(said_by("printf go:here; sleep 300", slow, 1000), Ok("here".into()));
+        assert_eq!(
+            said_by("echo no >&2; exec sleep 300", slow, 1000).unwrap_err().trim(),
+            "no"
+        );
+        assert_eq!(
+            said_by("echo out; echo err >&2; exit 1", long, 1000),
+            Err("out\n\nerr\n".into())
+        );
+    }
+
+    #[test]
+    fn a_program_that_says_too_much_is_ended_and_what_was_cut_is_no_answer() {
+        let long = Duration::from_secs(60);
+        assert_eq!(
+            said_by("yes no | head -c 90; echo go:here; sleep 300", long, 200),
+            Ok("here".into())
+        );
+        let cut = said_by("yes no | head -c 90; echo go:here; sleep 300", long, 95);
+        assert_eq!(cut.unwrap_err().len(), 96);
+        assert!(said_by("yes", long, 64 << 10).is_err());
     }
 
     #[test]

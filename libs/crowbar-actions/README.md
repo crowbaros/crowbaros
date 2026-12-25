@@ -217,7 +217,9 @@ conventions:
        installed app whose recipe is missing or refused), with its name for people, group,
        maker, launcher entry, installed status and reported version
        (`crowbar vendor-apps list`). The JSON answer leaves out what
-       an app has none of, and for forty-five apps is under 24,000 bytes, which every harness gives its Model whole when an action
+       an app has none of, what is false and where a shipped recipe's file is, all of
+       which `vendor-apps show` gives. For sixty apps, none of them installed, it is under
+       24,000 bytes, which every harness gives its Model whole when an action
        succeeds. A test holds it there.
      - `vendor-apps show` (`mutates: false`, `needs_root: false`) — shows one
        vendor app's recipe details, what people are told about it, TOML source,
@@ -225,7 +227,9 @@ conventions:
        what its recipe says removing it leaves in the home, with sizes for an
        installed app, and which Void
        packages an install adds or a removal takes (`crowbar vendor-apps show
-       <name> [--release]`). `trash_error` and `removes_packages_error` say why
+       <name> [--release]`). For a [Void app](recipes/README.md#a-void-app) `setup` has
+       its services, those that are off, those a removal turns off, whether the setup is
+       unfinished and what needs the app. `next` is the step an install leaves to the person. `trash_error` and `removes_packages_error` say why
        it is not known what may go, and `trash_waits_for` names what has to be
        closed before its data can go to the Trash. With `release` it also looks up the latest release
        and its size, which reads the network. An installed
@@ -252,14 +256,21 @@ conventions:
        those still needed to Base's root helper behind one Fulcrum ask
        before modifying anything in home, and runs nothing on a
        `no`. With `revision`, a recipe that changed since the caller read it is
-       refused.
+       refused. For a Void app it has root install the packages, turn on the services
+       and run the setup commands behind one ask, or what is left of that. `next`
+       in the answer is the step left to the person.
+     - `vendor-apps next` (`mutates: true`, `needs_root: false`) — says whether
+       [that step](recipes/README.md#the-step-after-the-install) is done, and with
+       `begin` begins it and answers with the address it goes on at
+       (`crowbar vendor-apps next <name> [--begin]`).
      - `vendor-apps remove` (`mutates: true`, `needs_root: false`) — removes
        an installed vendor app's files, links, install-step paths, and launcher
        entries while keeping its own settings/data, or moving them to the Trash
        with `trash` (`crowbar vendor-apps remove <name> [--trash]`). Recorded
        `root_remove` commands and the removal of the Void packages
        [installed for it alone](recipes/README.md#packages-installed-for-an-app)
-       go behind one Fulcrum ask first, and nothing is removed on a `no`.
+       go behind one Fulcrum ask first, and nothing is removed on a `no`. A Void app's
+       services are turned off and its packages removed in the same way.
      - `vendor-apps update` (`mutates: true`, `needs_root: false`) — updates
        installed vendor apps that do not update themselves (all, or named ones).
      - `vendor-apps check` (`mutates: false`, `needs_root: false`) — looks up
@@ -279,6 +290,11 @@ conventions:
        through Base's root helper behind Fulcrum's ask
        (`crowbar services <start|stop|restart> <name>`). Stopping or
        restarting a service Base keeps up is refused before any ask.
+     - `services enable` and `services disable` (`mutates: true`,
+       `needs_root: true`) — turn a service in `/etc/sv` on, now and each time
+       the machine starts, or off, in the same way
+       (`crowbar services <enable|disable> <name>`). Turning off a service Base
+       keeps up is refused before any ask.
    - `diagnostics core` (`mutates: true`, `needs_root: true`) — copies one
      core dump from `/var/log/crowbar-cores`, where Base keeps them for root
      alone, to `~/.cache/crowbaros/cores/<name>`, through Base's root helper
@@ -355,8 +371,9 @@ conventions:
      `software_progress`, `windows_list`, `workspaces_show`, `windows_move`,
      `windows_focus`, `windows_close`, `windows_minimize`,
      `windows_unminimize`, `services_list`, `services_show`,
-     `services_start`, `services_stop`, `services_restart`, `vendor_apps_list`,
-     `vendor_apps_show`, `vendor_apps_save`, `vendor_apps_discard`, `vendor_apps_add_website`, `vendor_apps_install`,
+     `services_start`, `services_stop`, `services_restart`, `services_enable`,
+     `services_disable`, `vendor_apps_list`,
+     `vendor_apps_show`, `vendor_apps_save`, `vendor_apps_discard`, `vendor_apps_add_website`, `vendor_apps_next`, `vendor_apps_install`,
      `vendor_apps_remove`, `vendor_apps_update`; OpenCode prefixes
      the server name as `crowbar_appearance_get`, `crowbar_apps_start`,
      `crowbar_software_install`, `crowbar_vendor_apps_install`, and so on).
@@ -1248,18 +1265,22 @@ seconds.
 `services start`, `services stop`, and `services restart` send
 `{"name": "<service>"}` to Base's root helper, which shows the exact act,
 `sv` command included, at Fulcrum's ask and runs it only on a yes. `sv`'s
-output streams back as it comes. These three take a service name of 1 to 64
+output streams back as it comes. `services enable` and `services disable` go the
+same way. The first links `/var/service/<name>` to `/etc/sv/<name>` and starts the
+service, and the second stops it and removes the link. A package that brings a service
+leaves it off, so this is how one is kept on. These five take a service name of 1 to 64
 letters, digits, dots, hyphens, underscores, or `@`, starting with any of them
 but a dot or a hyphen; a name that is not enabled is `invalid-input` at the
 root helper, before any ask. `services list` and `services show` compare names
 and run nothing, so they take every service Base reports: any name of 1 to 255
 bytes with no `/` or control character, not starting with a dot. Monitor lists
-one whose name the three refuse, with no button.
+one whose name the five refuse, with no button. It turns none on or off.
 
 Base keeps the desktop's services and what they stand on up
 (`crowbar_ipc::root_helper::KEPT_UP_SERVICES`, listed in
 [the root helper's README](../../base/helpers/README.md#the-services-base-keeps-up)).
-Each may be started, and `services stop` and `services restart` refuse it.
+Each may be started, and `services stop`, `services restart` and
+`services disable` refuse it.
 The library refuses that `permission-denied`, with what the service is,
 before it connects, and the root helper refuses it again on its own, which
 covers Lever's calls straight to the root helper. `services list` marks each in
@@ -1437,6 +1458,7 @@ The steps of each request, in order:
 | Request | Steps | It can be stopped until |
 | --- | --- | --- |
 | `Install`, `Update` of a vendor app | `look`, `download`, `ask`, `install` | the yes, or `install` when nothing needs one |
+| `Install` of a Void app | `look`, `ask`, `download`, `install`, `set_up` | the yes |
 | `InstallPackages` | `look`, `ask`, `download`, `install` | the yes |
 | `AddWebsite` | `look`, `install` | `install` |
 | `Remove`, `RemovePackages` | `ask`, `remove` | the yes, or `remove` when nothing needs one |
@@ -1454,7 +1476,8 @@ app's removal, and an install that adds none, whose packages an earlier one had
 noted or whose note cannot be read. The job then reads `cancelled`, though the first step is still finished.
 
 A step with nothing to do is `skipped`. `AppResult` says whether it is `done`,
-was `refused` at the ask or `failed`, with the error. When it ends, the list of
+was `refused` at the ask or `failed`, with the error. After an install, `next` is the
+step left to the person, where the recipe has one. When it ends, the list of
 [updates that wait](#updating-everything) drops what it brought up to date or
 removed, and an app the last update of everything failed to update leaves that
 update's failures.
@@ -1854,7 +1877,7 @@ and replays it when the desktop starts.
 
 Vendor app recipes
 are in two crates. This one holds what makes a vendor app an action, in
-`src/vendor_apps/`: the nine actions' arguments and answers, the recipe model
+`src/vendor_apps/`: the ten actions' arguments and answers, the recipe model
 and its checks (`recipe/`), the catalog (`catalog/`), and `VendorAppsPort`, the
 port the actions are carried out through. `catalog::read` gives every app the
 recipes describe and whether it is installed. It reads files alone, runs nothing
@@ -1870,7 +1893,7 @@ and no archive reader. Base installs the recipes and their icons in
 format/origin/checksum rules, `[root]` schema, and crash-recovery guarantees.
 
 - **Dispatch reaches the engine through a port.** `DispatchContext` carries
-  `vendor_apps: &dyn VendorAppsPort` for the nine `vendor-apps` arms.
+  `vendor_apps: &dyn VendorAppsPort` for the ten `vendor-apps` arms.
   The command supplies `crowbar_vendor_apps::Engine` here and in the
   separate `theme_packages` port for reading theme archives and downloads.
 - **`crowbar vendor-apps` is the one command at a terminal.** The person

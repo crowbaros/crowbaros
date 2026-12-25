@@ -38,6 +38,21 @@ const ADDED_PACKAGES: &str = ".packages.json";
 
 pub(crate) type AddedPackages = BTreeMap<String, BTreeSet<String>>;
 
+const SET_UP: &str = ".set-up.json";
+
+/// What installing an app of Void's packages did besides, by the app's name.
+pub(crate) type SetUpApps = BTreeMap<String, SetUp>;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct SetUp {
+    /// The services it turned on.
+    #[serde(default)]
+    pub(crate) services: BTreeSet<String>,
+    /// Whether its recipe's setup commands ran.
+    #[serde(default)]
+    pub(crate) commands_ran: bool,
+}
+
 /// The app's folder, as it is made in a staging folder before it is put in
 /// place.
 pub(crate) const STAGED: &str = "app";
@@ -53,8 +68,17 @@ fn read_added_packages(apps: &beneath::Dir) -> Result<AddedPackages, String> {
     }
 }
 
+fn write_or_remove(alone: &beneath::Dir, file: &str, kept: &impl Serialize, is_empty: bool) -> Result<(), String> {
+    if is_empty {
+        return alone.remove_file(file.as_ref()).map(|_| ());
+    }
+    let text = serde_json::to_string_pretty(kept).map_err(|e| e.to_string())? + "\n";
+    alone.write(file.as_ref(), text.as_bytes(), 0o644)
+}
+
 pub(crate) struct Home {
     home: PathBuf,
+    system: PathBuf,
 }
 
 impl Home {
@@ -63,14 +87,26 @@ impl Home {
             .map(PathBuf::from)
             .filter(|home| home.is_absolute())
             .ok_or_else(|| ActionError::unavailable("HOME is not set to a folder's full path"))?;
-        let home = Home { home };
+        let Machine { home, system } = Machine::of(home);
+        let home = Home { home, system };
         crowbar_actions::visible_settings(crowbar_fs::person_config_dir(&home.home))?;
         Ok(home)
     }
 
     #[cfg(test)]
     pub(crate) fn at(home: &Path) -> Home {
-        Home { home: home.into() }
+        Home {
+            home: home.into(),
+            system: "/".into(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn on_system(&self, system: &Path) -> Home {
+        Home {
+            home: self.home.clone(),
+            system: system.into(),
+        }
     }
 
     /// The home itself.
@@ -81,6 +117,7 @@ impl Home {
     pub(crate) fn machine(&self) -> Machine {
         Machine {
             home: self.home.clone(),
+            system: self.system.clone(),
         }
     }
 
@@ -239,6 +276,31 @@ impl Home {
         read_added_packages(apps).map_err(|e| format!("cannot read {file}: {e}"))
     }
 
+    pub(crate) fn set_up(&self) -> Result<SetUpApps, String> {
+        match beneath::dir(&self.home, Path::new(APPS_FOLDER), false)? {
+            Some(apps) => self.set_up_in(&apps),
+            None => Ok(SetUpApps::new()),
+        }
+    }
+
+    fn set_up_in(&self, apps: &beneath::Dir) -> Result<SetUpApps, String> {
+        let unread = |e: String| format!("cannot read {}: {e}", self.show(&self.apps().join(SET_UP)));
+        let file = apps.open_to_read(SET_UP.as_ref()).map_err(unread)?;
+        file.map_or_else(|| Ok(SetUpApps::new()), |file| beneath::read_json(file).map_err(unread))
+    }
+
+    pub(crate) fn change_set_up(&self, change: impl FnOnce(&mut SetUpApps)) -> Result<(), String> {
+        let alone = self.apps_alone()?;
+        let before = self.set_up_in(&alone)?;
+        let mut apps = before.clone();
+        change(&mut apps);
+        apps.retain(|_, app| *app != SetUp::default());
+        if apps == before {
+            return Ok(());
+        }
+        write_or_remove(&alone, SET_UP, &apps, apps.is_empty())
+    }
+
     pub(crate) fn apps_alone(&self) -> Result<beneath::Dir, String> {
         let apps = self.apps_dir()?;
         apps.hold()?;
@@ -257,12 +319,7 @@ impl Home {
         if added == before {
             return Ok(answer);
         }
-        if added.is_empty() {
-            alone.remove_file(ADDED_PACKAGES.as_ref())?;
-            return Ok(answer);
-        }
-        let text = serde_json::to_string_pretty(&added).map_err(|e| e.to_string())? + "\n";
-        alone.write(ADDED_PACKAGES.as_ref(), text.as_bytes(), 0o644)?;
+        write_or_remove(&alone, ADDED_PACKAGES, &added, added.is_empty())?;
         Ok(answer)
     }
 

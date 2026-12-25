@@ -1,0 +1,24 @@
+description = "Reach your own machines from anywhere"
+
+[app]
+name = "Tailscale"
+group = "services"
+about = "Connects your machines over a private network, so you can reach them wherever you are."
+notes = ["Removing it keeps this machine's sign-in. To end that too, sign out first with tailscale logout."]
+words = ["vpn", "network", "remote", "wireguard"]
+homepage = "https://tailscale.com/"
+plate = true
+
+[void]
+packages = ["tailscale"]
+services = ["tailscaled"]
+
+[[void.setup]]
+argv = ["/usr/bin/tailscale", "set", "--operator={person}"]
+
+[next]
+label = "Sign in"
+says = "One step left. Sign in to add this machine to your network."
+done = ["tailscale", "status"]
+run = ["tailscale", "up"]
+link = "https://login.tailscale.com/"

@@ -15,7 +15,7 @@
 //! For system-changing acts (`software install`, `software remove`,
 //! `software update`, `power restart`, `power off`, `power sleep`,
 //! `snapshots create`, `snapshots restore`, `services start`, `services stop`,
-//! `services restart`, `diagnostics core`, `time-zone set`, an explicit root command of
+//! `services restart`, `services enable`, `services disable`, `diagnostics core`, `time-zone set`, an explicit root command of
 //! `argv` and a working directory, and ordered lists of them, and `system-copy
 //! apply`, `system-copy undo` and `software update-everything`, each by
 //! itself), the helper
@@ -57,6 +57,7 @@ mod fulcrum;
 mod installed;
 mod plan;
 mod quote;
+mod services;
 mod session;
 #[cfg(test)]
 mod tests;
@@ -69,7 +70,7 @@ use crate::restart;
 use crate::root_password;
 use crate::snapshots;
 use crate::sys;
-use acts::{ResolvedAct, SoftwareAct};
+use acts::{ResolvedAct, ServiceAct, SoftwareAct};
 use clean_up::{CleanUp, Leftovers, Tools};
 use crowbar_ipc::cgroup::{
     CgroupCaller, DEFAULT_LEVER_CGROUP_DIR, DEFAULT_LEVER_CGROUP_PATH, THREADS_DIR_NAME, caller_for_peer_under,
@@ -78,7 +79,7 @@ use crowbar_ipc::cgroup::{
 use crowbar_ipc::peer::peer_cred;
 use crowbar_ipc::root_helper::{
     AskAct, CORES_DIR, CallerIdentity, CleanedUp, DEFAULT_FULCRUM_ASK_SOCKET, DEFAULT_SOCKET_PATH, MAX_BATCH_ACTS,
-    OutputStream, RestartReason, RootErrorCode, SERVICE_DIR, SnapshotInventory, core_program, is_valid_service_name,
+    OutputStream, RestartReason, RootErrorCode, SnapshotInventory, core_program,
 };
 use crowbar_ipc::time_zone;
 use files::Files;
@@ -86,6 +87,7 @@ use fulcrum::{AskOutcome, ask_fulcrum_on_socket};
 use installed::Installed;
 use serde::Serialize;
 use serde_json::Value;
+use services::Services;
 use std::collections::BTreeSet;
 use std::io;
 use std::ops::Deref;
@@ -242,8 +244,9 @@ trait Backend: Send + Sync {
     /// Whether the person has put the `xbps` package on hold.
     fn xbps_on_hold(&self) -> bool;
     fn installed(&self) -> Installed;
-    /// Whether a service named `name` is enabled in [`SERVICE_DIR`].
-    fn service_exists(&self, name: &str) -> bool;
+    /// Why `verb` cannot be carried out on the service named `name` as the
+    /// services are now.
+    fn check_service(&self, verb: ServiceAct, name: &str) -> Result<(), String>;
     /// The size of the core named `name` in [`CORES_DIR`], or `None` when
     /// there is no such core.
     fn core_bytes(&self, name: &str) -> Option<u64>;
@@ -294,6 +297,7 @@ struct SystemBackend {
     fulcrum_socket: PathBuf,
     yolo: Arc<YoloRecord>,
     files: Files,
+    services: Services,
 }
 
 struct SystemTools {
@@ -426,8 +430,8 @@ impl Backend for SystemBackend {
         Installed::read(&SystemTools { root: "/".into() }).unwrap_or_default()
     }
 
-    fn service_exists(&self, name: &str) -> bool {
-        is_valid_service_name(name) && Path::new(SERVICE_DIR).join(name).is_dir()
+    fn check_service(&self, verb: ServiceAct, name: &str) -> Result<(), String> {
+        self.services.check(verb, name)
     }
 
     fn core_bytes(&self, name: &str) -> Option<u64> {
@@ -465,6 +469,20 @@ impl Backend for SystemBackend {
                 sys::run_as_alone(command, &self.person)
             }),
             ResolvedAct::TimeZone(zone) => exec::set_time_zone(zone, Path::new(time_zone::LOCALTIME)),
+            ResolvedAct::Service {
+                verb: ServiceAct::Enable,
+                name,
+            } => self
+                .services
+                .turn_on(name, || exec::run_root_act(act, caller_gone, on_output)),
+            ResolvedAct::Service {
+                verb: ServiceAct::Disable,
+                name,
+            } => self.services.turn_off(
+                name,
+                || exec::run_root_act(act, caller_gone, on_output),
+                || exec::ran_result(act),
+            ),
             ResolvedAct::Software(software) => {
                 let ran = exec::run_root_act(act, caller_gone, on_output);
                 let held_fails = matches!(software, SoftwareAct::Update { .. });
@@ -600,6 +618,7 @@ pub(crate) fn main(args: &[String]) -> Result<(), String> {
         fulcrum_socket: cfg.fulcrum_socket.clone(),
         yolo,
         files,
+        services: Services::of_the_system(),
     });
     let active = Arc::new(AtomicUsize::new(0));
     println!(

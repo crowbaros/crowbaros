@@ -4,7 +4,9 @@ use std::path::Path;
 use crowbar_ipc::root_helper::{MAX_BATCH_ACTS, MAX_PACKAGES_PER_ACT, is_valid_app_name, is_valid_xbps_package_name};
 
 use super::app::check_line;
-use super::model::{ARCHITECTURES, Checksum, Field, Format, MUSL, Recipe, RootSteps, Start, check_root_command};
+use super::model::{
+    ARCHITECTURES, Checksum, Field, Format, MUSL, Recipe, Removal, RootSteps, Start, check_root_command,
+};
 
 const MAX_HOLDS: usize = 120;
 
@@ -276,46 +278,8 @@ impl Recipe {
             }
         }
         if let Some(removal) = &self.remove {
-            if removal.before.is_empty() && removal.keeps.is_empty() {
-                return Err("`[remove]` names neither `before` nor `keeps`".into());
-            }
-            if let Some(holds) = &removal.holds {
-                if removal.keeps.is_empty() {
-                    return Err(
-                        "`remove.holds` says what is in the paths `remove.keeps` names, and it names none".into(),
-                    );
-                }
-                check_line("remove.holds", holds, MAX_HOLDS)?;
-            }
-            if let Some(program) = removal.before.first() {
-                check_name(program).map_err(|e| format!("`remove.before`: {e}"))?;
-            }
             let creates = self.install.as_ref().map_or(&[][..], |step| &step.creates[..]);
-            let within = |inner: &str, outer: &str| inner == outer || inner.starts_with(&format!("{outer}/"));
-            let overlaps = |path: &str, others: &[String]| {
-                let other = others.iter().find(|other| within(path, other) || within(other, path));
-                other.cloned()
-            };
-            for path in &removal.work {
-                check_work(path)?;
-            }
-            for path in &removal.keeps {
-                check_keeps(path)?;
-                if let Some(work) = overlaps(path, &removal.work) {
-                    return Err(format!(
-                        "`remove.keeps` names {path}, which overlaps {work} in `remove.work`, where the person's own work can be: name only what the app keeps beside it"
-                    ));
-                }
-            }
-            for (key, paths) in [("keeps", &removal.keeps), ("work", &removal.work)] {
-                for path in paths {
-                    if let Some(made) = overlaps(path, creates) {
-                        return Err(format!(
-                            "`remove.{key}` names {path}, which overlaps {made} in `install.creates`, which removing the app deletes"
-                        ));
-                    }
-                }
-            }
+            removal.check(creates)?;
         }
         if let Some(root) = &self.root {
             check_root_steps(root)?;
@@ -367,6 +331,49 @@ impl Recipe {
             )),
             _ => Ok(()),
         }
+    }
+}
+
+impl Removal {
+    pub(super) fn check(&self, creates: &[String]) -> Result<(), String> {
+        if self.before.is_empty() && self.keeps.is_empty() {
+            return Err("`[remove]` names neither `before` nor `keeps`".into());
+        }
+        if let Some(holds) = &self.holds {
+            if self.keeps.is_empty() {
+                return Err("`remove.holds` says what is in the paths `remove.keeps` names, and it names none".into());
+            }
+            check_line("remove.holds", holds, MAX_HOLDS)?;
+        }
+        if let Some(program) = self.before.first() {
+            check_name(program).map_err(|e| format!("`remove.before`: {e}"))?;
+        }
+        let within = |inner: &str, outer: &str| inner == outer || inner.starts_with(&format!("{outer}/"));
+        let overlaps = |path: &str, others: &[String]| {
+            let other = others.iter().find(|other| within(path, other) || within(other, path));
+            other.cloned()
+        };
+        for path in &self.work {
+            check_work(path)?;
+        }
+        for path in &self.keeps {
+            check_keeps(path)?;
+            if let Some(work) = overlaps(path, &self.work) {
+                return Err(format!(
+                    "`remove.keeps` names {path}, which overlaps {work} in `remove.work`, where the person's own work can be: name only what the app keeps beside it"
+                ));
+            }
+        }
+        for (key, paths) in [("keeps", &self.keeps), ("work", &self.work)] {
+            for path in paths {
+                if let Some(made) = overlaps(path, creates) {
+                    return Err(format!(
+                        "`remove.{key}` names {path}, which overlaps {made} in `install.creates`, which removing the app deletes"
+                    ));
+                }
+            }
+        }
+        Ok(())
     }
 }
 

@@ -38,6 +38,7 @@ are in [`icons.LICENSE`](icons.LICENSE) and
 | `ollama.svg` | [homarr-labs/dashboard-icons](https://github.com/homarr-labs/dashboard-icons), `svg/ollama.svg` | `a3b1928ca23eb004d33577c7473474aeb0d58bef` | Apache-2.0 |
 | `slack.svg` | [homarr-labs/dashboard-icons](https://github.com/homarr-labs/dashboard-icons), `svg/slack.svg` | `a3b1928ca23eb004d33577c7473474aeb0d58bef` | Apache-2.0 |
 | `spotify.svg` | [homarr-labs/dashboard-icons](https://github.com/homarr-labs/dashboard-icons), `svg/spotify.svg` | `a3b1928ca23eb004d33577c7473474aeb0d58bef` | Apache-2.0 |
+| `tailscale.svg` | [homarr-labs/dashboard-icons](https://github.com/homarr-labs/dashboard-icons), `svg/tailscale.svg` | `a3b1928ca23eb004d33577c7473474aeb0d58bef` | Apache-2.0 |
 | `zed.svg` | [simple-icons/simple-icons](https://github.com/simple-icons/simple-icons), `icons/zedindustries.svg` | `8bfa5320cbdd23ae5160ec5bb74e8464d1f48480` | CC0-1.0 |
 | `zen.svg` | [homarr-labs/dashboard-icons](https://github.com/homarr-labs/dashboard-icons), `svg/zen-browser-dark.svg` | `a3b1928ca23eb004d33577c7473474aeb0d58bef` | Apache-2.0 |
 

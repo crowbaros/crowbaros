@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use super::entry::{Entry, MAX_RECIPE_BYTES};
+use super::entry::{AppKind, Entry, MAX_RECIPE_BYTES};
 use super::model::Recipe;
 use super::validate::check_name;
 
@@ -30,10 +30,23 @@ pub struct Found {
 
 impl Found {
     /// Refuses what only a recipe CrowbarOS ships may ask for. A recipe of
-    /// the person's own may add Void packages, and runs no command as root.
+    /// the person's own may add Void packages, and runs no command as root. It
+    /// is no app of Void's packages alone, and names no next step.
     pub fn allowed(&self) -> Result<(), String> {
+        if !self.mine {
+            return Ok(());
+        }
+        if let Some(void) = self.entry.void() {
+            return Err(format!(
+                "Void's packages need no recipe of your own. Install them with `crowbar software install {}`",
+                void.packages.join(" ")
+            ));
+        }
+        if self.entry.next.is_some() {
+            return Err("only a recipe that comes with CrowbarOS names a next step (`[next]`)".into());
+        }
         match self.entry.download().and_then(|recipe| recipe.root.as_ref()) {
-            Some(root) if self.mine && !(root.install.is_empty() && root.remove.is_empty()) => Err(
+            Some(root) if !(root.install.is_empty() && root.remove.is_empty()) => Err(
                 "a recipe of your own may add Void packages (`root.packages`), and runs no other command as root"
                     .into(),
             ),
@@ -44,9 +57,13 @@ impl Found {
     /// The recipe of an app that is downloaded from its maker, or why there is
     /// none.
     pub fn download(&self) -> Result<&Recipe, String> {
-        self.entry
-            .download()
-            .ok_or_else(|| format!("{} is a web app, which has no release to download", self.name))
+        self.entry.download().ok_or_else(|| {
+            let is = match self.entry.source.kind() {
+                AppKind::Void => "comes from Void's repositories",
+                AppKind::Download | AppKind::Web => "is a web app",
+            };
+            format!("{} {is}, and has no release of a maker's to download", self.name)
+        })
     }
 
     /// What the command says about where the recipe came from.

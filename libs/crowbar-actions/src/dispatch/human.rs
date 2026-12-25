@@ -21,7 +21,7 @@ use crate::input::Input;
 use crate::network::{LinkState, NetworkSnapshot, WifiState};
 use crate::packs::{FontsReport, IconPacksReport, PackChange};
 use crate::power::{self, Power, PowerActResult};
-use crate::services::{self, Service, ServiceActResult, ServiceList};
+use crate::services::{self, Service, ServiceAct, ServiceActResult, ServiceList};
 use crate::snapshots::{SnapshotChange, SnapshotInventory};
 use crate::software::{SoftwarePackage, SoftwareResult, SoftwareSearchResult};
 use crate::sound::SoundSnapshot;
@@ -29,7 +29,7 @@ use crate::text::{printable, size as size_of};
 use crate::theme::ValidationReport;
 use crate::vendor_apps::{
     VendorAppCheckResult, VendorAppCheckStatus, VendorAppDetails, VendorAppDiscardResult, VendorAppInstallResult,
-    VendorAppList, VendorAppRemoveResult, VendorAppSaveResult, VendorAppUpdateResult,
+    VendorAppList, VendorAppNextResult, VendorAppRemoveResult, VendorAppSaveResult, VendorAppUpdateResult,
     recipe::{Entry, paragraphs},
 };
 use crate::windows::placement::{AppRule, Placement, PlacementReport};
@@ -784,19 +784,32 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
                     ),
                 ];
                 if let Some(what) = &s.kept_up {
-                    lines.push(format!("kept up: {what}; services stop and services restart refuse it"));
+                    lines.push(format!(
+                        "kept up: {what}; services stop, services restart and services disable refuse it"
+                    ));
                 }
                 lines.join("\n")
             }
             Err(_) => serde_json::to_string_pretty(output).unwrap_or_default(),
         },
-        ActionId::ServicesStart | ActionId::ServicesStop | ActionId::ServicesRestart => {
-            match serde_json::from_value::<ServiceActResult>(output.clone()) {
-                Ok(res) if res.action == "start" => format!("Started {}.", res.service),
-                Ok(res) if res.action == "stop" => format!("Stopped {}.", res.service),
-                Ok(res) if res.action == "restart" => format!("Restarted {}.", res.service),
-                _ => serde_json::to_string_pretty(output).unwrap_or_default(),
-            }
+        ActionId::ServicesStart
+        | ActionId::ServicesStop
+        | ActionId::ServicesRestart
+        | ActionId::ServicesEnable
+        | ActionId::ServicesDisable => {
+            let did = |res: &ServiceActResult| {
+                Some(match ServiceAct::named(&res.action)? {
+                    ServiceAct::Start => format!("Started {}.", res.service),
+                    ServiceAct::Stop => format!("Stopped {}.", res.service),
+                    ServiceAct::Restart => format!("Restarted {}.", res.service),
+                    ServiceAct::Enable => format!("Turned on {}. It starts with the machine.", res.service),
+                    ServiceAct::Disable => format!("Turned off {}. It no longer starts with the machine.", res.service),
+                })
+            };
+            let res = serde_json::from_value::<ServiceActResult>(output.clone()).ok();
+            res.as_ref()
+                .and_then(did)
+                .unwrap_or_else(|| serde_json::to_string_pretty(output).unwrap_or_default())
         }
         ActionId::DiagnosticsCore => match serde_json::from_value::<CoreCopy>(output.clone()) {
             Ok(copy) => format!(
@@ -854,15 +867,37 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
         },
         ActionId::VendorAppsInstall | ActionId::VendorAppsAddWebsite => {
             match serde_json::from_value::<VendorAppInstallResult>(output.clone()) {
-                Ok(res) => match res.version.as_ref().or(res.release.as_ref()) {
-                    Some(which) => format!("Installed {} ({}).", printable(&res.name), printable(which)),
-                    None => format!("Installed {}.", printable(&res.name)),
-                },
+                Ok(res) => {
+                    let mut said = match res.version.as_ref().or(res.release.as_ref()) {
+                        Some(which) => format!("Installed {} ({}).", printable(&res.name), printable(which)),
+                        None => format!("Installed {}.", printable(&res.name)),
+                    };
+                    if let Some(next) = &res.next {
+                        let name = printable(&res.name);
+                        let _ = write!(
+                            said,
+                            "\n{} Run `crowbar vendor-apps next {name} --begin`.",
+                            printable(&next.says)
+                        );
+                    }
+                    said
+                }
                 Err(_) => serde_json::to_string_pretty(output).unwrap_or_default(),
             }
         }
         ActionId::VendorAppsRemove => match serde_json::from_value::<VendorAppRemoveResult>(output.clone()) {
             Ok(res) => format!("Removed {}.", printable(&res.name)),
+            Err(_) => serde_json::to_string_pretty(output).unwrap_or_default(),
+        },
+        ActionId::VendorAppsNext => match serde_json::from_value::<VendorAppNextResult>(output.clone()) {
+            Ok(VendorAppNextResult { name, done: true, .. }) => {
+                format!("{} has nothing left to do.", printable(&name))
+            }
+            Ok(VendorAppNextResult { link: Some(link), .. }) => format!("Go on at {}", printable(&link)),
+            Ok(VendorAppNextResult { name, .. }) => format!(
+                "{0} has one step left. Run `crowbar vendor-apps next {0} --begin`.",
+                printable(&name)
+            ),
             Err(_) => serde_json::to_string_pretty(output).unwrap_or_default(),
         },
         ActionId::VendorAppsDiscard => match serde_json::from_value::<VendorAppDiscardResult>(output.clone()) {
@@ -916,6 +951,9 @@ fn format_vendor_app_check(res: &VendorAppCheckResult) -> String {
                 (VendorAppCheckStatus::UpdatesItself, _) => format!("{name} updates itself."),
                 (VendorAppCheckStatus::NothingToUpdate, _) => {
                     format!("{name} is a website, so there is nothing to update.")
+                }
+                (VendorAppCheckStatus::WithSystem, _) => {
+                    format!("{name} comes from Void's packages, so it updates with the system.")
                 }
                 (VendorAppCheckStatus::Unreachable, _) => format!(
                     "{name}: its vendor could not be reached: {}",
@@ -978,7 +1016,9 @@ fn format_vendor_app_list(list: &VendorAppList) -> String {
             .apps
             .iter()
             .map(|app| {
-                let state = if app.installed {
+                let state = if app.setup_unfinished {
+                    "setup unfinished".to_string()
+                } else if app.installed {
                     match (&app.version, &app.version_error) {
                         (Some(v), _) => format!("installed ({})", printable(v)),
                         (None, Some(err)) => format!("installed (no version: {})", printable(err)),
@@ -1073,6 +1113,24 @@ fn format_vendor_app_show(details: &VendorAppDetails) -> String {
     }
     for process in &details.running {
         lines.push(format!("running: {}  {}", process.pid, printable(&process.command)));
+    }
+    if let Some(setup) = &details.setup {
+        if setup.unfinished {
+            lines.push("setup: unfinished".to_string());
+        }
+        for (key, names) in [
+            ("services", &setup.services),
+            ("services-off", &setup.services_off),
+            ("turns-off", &setup.turns_off),
+            ("needed-by", &setup.needed_by),
+        ] {
+            if !names.is_empty() {
+                lines.push(format!("{key}: {}", names.join(", ")));
+            }
+        }
+    }
+    if let Some(next) = &details.next {
+        lines.push(format!("next: {}. {}", printable(&next.label), printable(&next.says)));
     }
     if let Some(path) = &details.recipe_path {
         lines.push(format!("recipe: {}", printable(path)));

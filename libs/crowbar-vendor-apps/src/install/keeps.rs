@@ -6,7 +6,7 @@ use crate::store::Record;
 use crate::{InUse, leftovers, trash};
 use crowbar_actions::error::ActionError;
 use crowbar_actions::vendor_apps::catalog::INSTALL_RECORD;
-use crowbar_actions::vendor_apps::recipe::{Recipe, Removal, check_creates, check_keeps, check_work};
+use crowbar_actions::vendor_apps::recipe::{Entry, Removal, check_creates, check_keeps, check_work};
 use crowbar_actions::vendor_apps::{VendorAppProcess, WHOSE_IS_UNKNOWN};
 
 #[derive(Default)]
@@ -25,9 +25,9 @@ fn meets_any(path: &str, others: &[String]) -> bool {
 }
 
 pub(super) fn of_others(cx: &Context, app: &str) -> Result<OthersPaths, String> {
-    let used_by = |Other { name, record, recipe }| {
+    let used_by = |Other { name, record, entry }| {
         check_record(cx, &name, record.removal.as_ref(), &record.creates)?;
-        let removals = [record.removal, recipe.and_then(|recipe| recipe.remove)];
+        let removals = [record.removal, entry.and_then(|entry| entry.removal().cloned())];
         let of_removal = |removal: Removal| removal.keeps.into_iter().chain(removal.work);
         let paths = removals.into_iter().flatten().flat_map(of_removal);
         Ok((name, paths.chain(record.creates).collect()))
@@ -49,21 +49,21 @@ fn check_record(cx: &Context, name: &str, removal: Option<&Removal>, creates: &[
 
 pub(super) fn removal_of(cx: &Context, name: &str, record: &Record) -> Result<Removal, String> {
     let found = cx.places.find(name)?;
-    let recipe = found.as_ref().and_then(|found| found.entry.download());
-    let recipe = recipe.filter(|_| record.web.is_none());
-    let removal = removal_now(record.removal.as_ref(), recipe).unwrap_or_default();
+    let entry = found.as_ref().map(|found| &found.entry);
+    let entry = entry.filter(|_| record.web.is_none());
+    let removal = removal_now(record.removal.as_ref(), entry).unwrap_or_default();
     check_record(cx, name, Some(&removal), &[]).map(|()| removal)
 }
 
-pub(super) fn running_now(cx: &Context, name: &str, recipe: Option<&Recipe>, record: &Record) -> Vec<VendorAppProcess> {
-    let removal = removal_now(record.removal.as_ref(), recipe);
+pub(super) fn running_now(cx: &Context, name: &str, entry: Option<&Entry>, record: &Record) -> Vec<VendorAppProcess> {
+    let removal = removal_now(record.removal.as_ref(), entry);
     running_beside(cx, name, removal.as_ref().map_or(&[][..], |removal| &removal.keeps[..]))
 }
 
 fn running_beside(cx: &Context, name: &str, keeps: &[String]) -> Vec<VendorAppProcess> {
     let folder = cx.home.app(name);
     let real = leftovers::resolved(&folder);
-    let (folders, _) = own_folders(cx, [folder, real], keeps);
+    let (folders, _) = own_folders(cx, &[folder, real], keeps);
     leftovers::running_from(&folders)
 }
 
@@ -73,7 +73,7 @@ fn running_beside(cx: &Context, name: &str, keeps: &[String]) -> Vec<VendorAppPr
 /// app's. Also gives those kept paths, each once.
 pub(super) fn own_folders<'k>(
     cx: &Context,
-    app_folders: [PathBuf; 2],
+    app_folders: &[PathBuf],
     keeps: impl IntoIterator<Item = &'k String>,
 ) -> (Vec<PathBuf>, Vec<&'k String>) {
     let mut named: Vec<&String> = Vec::new();
@@ -164,7 +164,7 @@ fn offered<'r>(
     let app = cx.home.app(name);
     let real = leftovers::resolved(&app);
     let stays = |path: &str| meets_any(path, &removal.work) || !others.using(path).is_empty();
-    own_folders(cx, [app, real], removal.keeps.iter().filter(|path| !stays(path)))
+    own_folders(cx, &[app, real], removal.keeps.iter().filter(|path| !stays(path)))
 }
 
 #[cfg(test)]

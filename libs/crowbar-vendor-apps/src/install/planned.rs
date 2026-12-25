@@ -7,7 +7,7 @@ use super::apply::{Checked, Fetched, Preflight, fetch_checked, preflight_install
 use super::claims::For;
 use super::lifecycle::{Lookup, Missed, Newer, look_up, put};
 use super::side_by_side::side_by_side;
-use super::{AsRoot, Context, label, packages, refuse_systems_root, unmet_packages};
+use super::{AsRoot, Context, label, packages, refuse_systems_root, unmet_packages, void_apps};
 use crate::format::appimage::AppImage;
 use crate::output::Output;
 use crate::store::{AppImageVersion, Record};
@@ -195,6 +195,7 @@ fn in_use(cx: &Context, unneeded: &BTreeMap<String, PackageFiles>) -> Result<BTr
     journal::refuse_while_any_kept(&cx.home).map_err(ActionError::io)?;
     let mut search = UseSearch::new(unneeded);
     let mut used = packages::noted_or_claimed(cx).map_err(ActionError::io)?;
+    used.extend(void_apps(cx).flat_map(|found| found.entry.void_packages().to_vec()));
     for (name, record) in cx.home.installed().map_err(ActionError::io)? {
         let unread = |e: String| ActionError::io(format!("{name}: {e}"));
         let found = cx.places.find(&name).map_err(unread)?;
@@ -395,6 +396,19 @@ mod tests {
         assert!(apps.in_use().unwrap_err().starts_with("site: "));
         fs::remove_file(&recipe).unwrap();
         assert_eq!(apps.in_use().unwrap(), [""; 0]);
+    }
+
+    #[test]
+    fn a_package_that_is_an_app_or_that_one_names_is_in_use_while_the_app_is_there() {
+        let mut apps = Apps::new();
+        apps.cx.home = apps.cx.home.on_system(&apps.cx.home.join(Path::new("system")));
+        let recipe = "description = \"An app\"\n[void]\npackages = [\"tool\", \"named\"]\n";
+        fs::write(apps.cx.places.shipped.join("app.toml"), recipe).unwrap();
+        assert_eq!(apps.in_use().unwrap(), [""; 0]);
+        let database = apps.cx.home.join(Path::new("system/var/db/xbps"));
+        fs::create_dir_all(&database).unwrap();
+        fs::write(database.join(".tool-files.plist"), "").unwrap();
+        assert_eq!(apps.in_use().unwrap(), ["named", "tool"]);
     }
 
     #[test]

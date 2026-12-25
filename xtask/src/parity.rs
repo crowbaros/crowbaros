@@ -965,6 +965,7 @@ const COVERED_SURFACES: &[ParityRule] = &[
             "VendorAppsCheck",
             "VendorAppsDiscard",
             "VendorAppsAddWebsite",
+            "VendorAppsNext",
         ],
         required_calls: &[
             (
@@ -991,6 +992,8 @@ const COVERED_SURFACES: &[ParityRule] = &[
             "ServicesStart",
             "ServicesStop",
             "ServicesRestart",
+            "ServicesEnable",
+            "ServicesDisable",
         ],
         required_calls: &[(
             "apps/monitor/src/services.rs",

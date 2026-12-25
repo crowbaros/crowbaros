@@ -97,6 +97,8 @@ fn recipe_details(recipe: &str) -> VendorAppDetails {
         trash_waits_for: Vec::new(),
         work: vec![],
         holds: None,
+        setup: None,
+        next: None,
         latest: None,
         latest_error: None,
     }

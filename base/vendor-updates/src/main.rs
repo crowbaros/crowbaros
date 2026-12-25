@@ -44,7 +44,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map(PathBuf::from)
         .filter(|home| home.is_absolute())
         .ok_or("HOME is not set to a folder's full path")?;
-    let machine = Machine { home };
+    let machine = Machine::of(home);
     let jobs = Jobs::for_user()?;
     let mut watcher = InstalledWatcher::new(jobs.clone(), machine.clone())?;
     let mut service = Service {

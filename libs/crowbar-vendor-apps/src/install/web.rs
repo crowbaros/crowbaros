@@ -106,7 +106,7 @@ fn put_in_place(
         asset: None,
         sha256: None,
         sha512: None,
-        installed_path: cx.home.app(name).display().to_string(),
+        installed_path: Some(cx.home.app(name).display().to_string()),
         version: None,
         links: Vec::new(),
         desktop_entries: vec![
@@ -117,6 +117,7 @@ fn put_in_place(
                 .to_string(),
         ],
         root_acts_ran: 0,
+        next: None,
     })
 }
 
@@ -176,6 +177,7 @@ pub(crate) fn add_website(
             name: title,
             ..App::named_for(&name)
         }),
+        next: None,
         source: Source::Web(web.clone()),
     };
     let entry = input.named(&name).map_err(ActionError::invalid_input)?;

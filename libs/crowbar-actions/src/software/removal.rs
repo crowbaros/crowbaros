@@ -8,6 +8,7 @@ mod tests;
 use super::xbps::{answer_of, split_pkgver};
 use super::{XBPS_QUERY_NAME, is_valid_xbps_package_name};
 use crate::error::ActionError;
+use crowbar_ipc::package_use::PackageFiles;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::process::Command;
@@ -51,6 +52,14 @@ fn parse_needed_by(text: &str) -> Result<Vec<String>, ActionError> {
     text.split_whitespace()
         .map(|id| split_pkgver(id).map(|(name, _)| name.to_string()))
         .collect()
+}
+
+/// The path of every file an installed package has: `xbps-query -f`.
+pub fn files_of(package: &str) -> Result<Vec<PathBuf>, ActionError> {
+    let mut command = Command::new(XBPS_QUERY_NAME);
+    command.args(["-f", package]).env("LC_ALL", "C");
+    let listed = answer_of(command, &format!("{XBPS_QUERY_NAME} -f"))?;
+    Ok(PackageFiles::parse(&listed, "").paths().map(PathBuf::from).collect())
 }
 
 /// The most of `candidates` that can be removed together: none that `stays`

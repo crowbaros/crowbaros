@@ -116,7 +116,8 @@ The decisions settled here:
      act (`software install`, `software remove`, `software update`,
      `power restart`, `power off`, `power sleep`, `snapshots create`,
      `snapshots restore`, `services start`, `services stop`,
-     `services restart`, `diagnostics core`, `software update-everything`, an
+     `services restart`, `services enable`, `services disable`,
+     `diagnostics core`, `software update-everything`, an
      explicit command, or a batch of those that may be in one), the
      helper words the exact act: a title that names it, the
      sentence that says what it does, and rows of label and value, such as
@@ -202,6 +203,19 @@ The decisions settled here:
      once it has run for 30 seconds: no act as root waits behind one that
      hangs. A process `check` began in a group of its own may run on. The answer is
      `{"action":"stop","service":"<service>","exit_code":0}`.
+   - **Turning a service on or off:** `services enable` and `services disable`
+     take the same argument. `enable` needs a folder of root's in `/etc/sv` with
+     a `run` that root owns and can run, and no `down` file, which would keep the
+     service from starting with the machine. In a list it may also name a service
+     that an earlier `software install` of the same list brings, and is then held
+     to that when its turn comes. The helper links `/var/service/<service>` to
+     `/etc/sv/<service>`, waits up to 10 seconds for runit to take the service up,
+     and runs `sv start`. A link that is there already is left, and anything else
+     in its place is refused. If the service does not start, it stays on, and the
+     error says so. `disable` runs `sv stop` and then removes the link, so a service
+     that does not stop stays on. One that nothing runs, such as a link its package
+     left behind, only loses the link. The ask shows the link that is made or
+     removed and the command. The answer is that of the other acts.
 
 3. **Off the desktop: the person's password.** The person's own act at a
    text console or over SSH, or with Fulcrum away, takes their password on the
@@ -631,8 +645,8 @@ since are named on the card and in the answer, and stay as they are.
 ### The services Base keeps up
 
 Base needs these up for the desktop to work, so the root helper refuses
-`services stop` and `services restart` for them, from the person or a thread,
-alone or in a batch. `services start` may bring one that is down back. The refusal is
+`services stop`, `services restart` and `services disable` for them, from the person
+or a thread, alone or in a batch. `services start` may bring one that is down back. The refusal is
 `permission-denied`, says what the service is, and comes before any ask; the
 audit line reads `refused:kept_up`. The list is
 `crowbar_ipc::root_helper::KEPT_UP_SERVICES`, which `crowbar` and Monitor read

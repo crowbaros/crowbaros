@@ -216,6 +216,19 @@ pub struct AppResult {
     pub outcome: AppOutcome,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<ActionError>,
+    /// The step an install leaves to the person.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<NextStep>,
+}
+
+/// The step left to the person once an app is installed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NextStep {
+    /// What its button says, such as `Sign in`.
+    pub label: String,
+    /// One line that says what is left and why.
+    pub says: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

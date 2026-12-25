@@ -108,6 +108,14 @@ launcher entry of its own and opens in the person's browser, with their
 sign-ins. Removing it takes the entry and the icon. What the site keeps stays in
 the browser.
 
+**An app from Void's packages can come ready to use.** The catalog has the few that
+need more than their package. One yes installs Tailscale, turns its service on and
+lets the person manage it without root, and the page that follows leads to the
+sign-in, which is theirs to do. Removing it turns the service off again. A package or
+service that was there before stays. The Agent does the same through the same
+action. Only CrowbarOS says which setup runs as root: a recipe the Agent or the
+person writes cannot.
+
 ## Applications and the Command Launcher
 
 **Applications** in the dock and the bar shows every installed app in one

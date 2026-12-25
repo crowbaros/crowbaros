@@ -5,13 +5,13 @@ use crate::snapshots::Change;
 use crowbar_ipc::root_helper::{
     ARG_LABEL, ARG_NAME, ARG_PACKAGES, ARG_SYNC, ARG_ZONE, ActRow, ActWords, CORES_DIR, CORES_IN_HOME,
     MAX_COMMAND_ARG_BYTES, MAX_COMMAND_ARGS, MAX_PACKAGES_PER_ACT, RootAct, RootAction, RootErrorCode, SERVICE_DIR,
-    SnapshotChange, UPDATE_LABEL_REFUSED, core_program, is_update_snapshot_label, is_valid_service_name,
-    is_valid_snapshot_label, is_valid_xbps_package_name, service_act_refusal,
+    SERVICE_SOURCE_DIR, SnapshotChange, UPDATE_LABEL_REFUSED, core_program, is_update_snapshot_label,
+    is_valid_service_name, is_valid_snapshot_label, is_valid_xbps_package_name, service_act_refusal,
 };
 pub(super) use crowbar_ipc::root_helper::{PowerAct, ServiceAct};
 use crowbar_ipc::time_zone::{ZONEINFO_DIR, is_valid_zone_name};
 use serde_json::Value;
-use std::cell::OnceCell;
+use std::cell::{Cell, OnceCell};
 use std::path::Path;
 use std::time::Duration;
 
@@ -37,7 +37,7 @@ pub(super) enum ResolvedAct {
     Software(SoftwareAct),
     Power(PowerAct),
     Snapshots(SnapshotAct),
-    /// A runit service in [`SERVICE_DIR`] started, stopped, or restarted.
+    /// A runit service started, stopped, restarted, turned on, or turned off.
     Service {
         verb: ServiceAct,
         name: String,
@@ -196,7 +196,14 @@ impl ResolvedAct {
             }
             Self::Power(act) => (act.program(), Vec::new()),
             // sv waits up to 7s for the service to reach its target state and exits nonzero otherwise.
-            Self::Service { verb, name } => ("/usr/bin/sv", vec![verb.name().into(), format!("{SERVICE_DIR}/{name}")]),
+            Self::Service { verb, name } => {
+                let does = match verb {
+                    ServiceAct::Start | ServiceAct::Enable => ServiceAct::Start,
+                    ServiceAct::Stop | ServiceAct::Disable => ServiceAct::Stop,
+                    ServiceAct::Restart => ServiceAct::Restart,
+                };
+                ("/usr/bin/sv", vec![does.name().into(), format!("{SERVICE_DIR}/{name}")])
+            }
             Self::Snapshots(_) | Self::Core(_) | Self::TimeZone(_) => return Vec::new(),
         };
         vec![(program.to_string(), args)]
@@ -230,6 +237,8 @@ impl ResolvedAct {
                 ServiceAct::Start => "act:services.start",
                 ServiceAct::Stop => "act:services.stop",
                 ServiceAct::Restart => "act:services.restart",
+                ServiceAct::Enable => "act:services.enable",
+                ServiceAct::Disable => "act:services.disable",
             },
             Self::Command { .. } => "act:command",
             Self::Core(_) => "act:diagnostics.core",
@@ -303,13 +312,28 @@ impl ResolvedAct {
                     ServiceAct::Start => "Start a service",
                     ServiceAct::Stop => "Stop a service",
                     ServiceAct::Restart => "Restart a service",
+                    ServiceAct::Enable => "Turn on a service",
+                    ServiceAct::Disable => "Turn off a service",
                 },
                 Some(match verb {
                     ServiceAct::Start => "runit starts the service.",
                     ServiceAct::Stop => "The service stops until it is started again or the machine restarts.",
                     ServiceAct::Restart => "The service stops and starts again.",
+                    ServiceAct::Enable => "The service starts now and each time the machine starts.",
+                    ServiceAct::Disable => "The service stops now and no longer starts with the machine.",
                 }),
-                commands_after(vec![ActRow::machine("Service", name.clone())]),
+                {
+                    let mut rows = vec![ActRow::machine("Service", name.clone())];
+                    match verb {
+                        ServiceAct::Enable => rows.push(ActRow::machine(
+                            "Links",
+                            format!("{SERVICE_DIR}/{name} -> {SERVICE_SOURCE_DIR}/{name}"),
+                        )),
+                        ServiceAct::Disable => rows.push(ActRow::machine("Removes", format!("{SERVICE_DIR}/{name}"))),
+                        ServiceAct::Start | ServiceAct::Stop | ServiceAct::Restart => {}
+                    }
+                    commands_after(rows)
+                },
             ),
             Self::Core(core) => act(
                 "Copy a core dump",
@@ -599,6 +623,7 @@ pub(super) struct Resolver<'a> {
     backend: &'a dyn Backend,
     needs_index: OnceCell<bool>,
     installed: OnceCell<Installed>,
+    installs_software: Cell<bool>,
 }
 
 impl<'a> Resolver<'a> {
@@ -607,18 +632,23 @@ impl<'a> Resolver<'a> {
             backend,
             needs_index: OnceCell::new(),
             installed: OnceCell::new(),
+            installs_software: Cell::new(false),
         }
     }
 
     pub(super) fn resolve(&self, act: &RootAct) -> Result<ResolvedAct, (RootErrorCode, String)> {
         let needs_index = || *self.needs_index.get_or_init(|| self.backend.needs_xbps_index());
         let act = ResolvedAct::resolve(act, &needs_index)?;
-        against_the_system(act, self.backend, &self.installed)
+        if matches!(act, ResolvedAct::Software(SoftwareAct::Install { .. })) {
+            self.installs_software.set(true);
+        }
+        against_the_system(act, self.backend, &self.installed, self.installs_software.get())
     }
 }
 
-/// What the system says of an act before its ask: a service act on a
-/// service Base does not have, or a core Base does not have, is refused,
+/// What the system says of an act before its ask: an act on a service that is
+/// not there for it, or a core Base does not have, is refused, but a service
+/// may be turned on that an earlier act of the same request installs;
 /// a core is given its size and where the person's copy goes, which the
 /// ask shows, an install learns which packages are there already, and an
 /// update learns whether XBPS is on hold.
@@ -626,12 +656,17 @@ fn against_the_system(
     act: ResolvedAct,
     backend: &dyn Backend,
     installed: &OnceCell<Installed>,
+    after_an_install: bool,
 ) -> Result<ResolvedAct, (RootErrorCode, String)> {
     match act {
-        ResolvedAct::Service { name, .. } if !backend.service_exists(&name) => Err((
-            RootErrorCode::InvalidInput,
-            format!("No service named '{name}' is enabled in {SERVICE_DIR}."),
-        )),
+        ResolvedAct::Service { verb, name } => {
+            if !(verb == ServiceAct::Enable && after_an_install) {
+                backend
+                    .check_service(verb, &name)
+                    .map_err(|message| (RootErrorCode::InvalidInput, message))?;
+            }
+            Ok(ResolvedAct::Service { verb, name })
+        }
         ResolvedAct::Core(core) => {
             let bytes = backend.core_bytes(&core.name).ok_or_else(|| {
                 (

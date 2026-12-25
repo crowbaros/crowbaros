@@ -1,16 +1,17 @@
-use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
 use super::apply::{
     Checked, Fetched, Preflight, classify_install_error, fetch_checked, preflight_install, put_in_place,
 };
 use super::claims::{self, For};
-use super::keeps::{self, for_the_trash, own_folders, removal_of, running_now};
+use super::keeps::{for_the_trash, removal_of, running_now};
+use super::left_behind::{refuse_while_used, say_what_is_left};
 use super::query::as_installed;
 use super::side_by_side::side_by_side;
 use super::{
     AsRoot, Context, check_home, check_root_acts, label, packages, refuse_systems_root, reported_version,
-    run_before_removal, run_root_acts, run_unmet_root_acts,
+    run_before_removal, run_root_acts, run_unmet_root_acts, void_app,
 };
 use crate::origin::{Asset, Release};
 use crate::output::Output;
@@ -19,12 +20,11 @@ use crate::{checksum, journal, launcher, leftovers, origin, trash, version};
 use crowbar_actions::error::ActionError;
 use crowbar_actions::job::StepName;
 use crowbar_actions::software::installed_versions;
-use crowbar_actions::text::size;
-use crowbar_actions::vendor_apps::recipe::{Format, Found, WebApp, check_keeps, check_work};
+use crowbar_actions::vendor_apps::recipe::{Format, Found};
 use crowbar_actions::vendor_apps::{
-    LOST_A_PACKAGE, OWN_STILL_RUN, PutInPlace, ROOT_PART_IS_DONE, RUNS_ITS_OLD_VERSION, VendorAppCheckItem,
-    VendorAppCheckResult, VendorAppCheckStatus, VendorAppKept, VendorAppProcess, VendorAppRemoveResult,
-    VendorAppUpdateItem, VendorAppUpdateResult, VendorAppsRemoveArgs,
+    PutInPlace, ROOT_PART_IS_DONE, RUNS_ITS_OLD_VERSION, VendorAppCheckItem, VendorAppCheckResult,
+    VendorAppCheckStatus, VendorAppProcess, VendorAppRemoveResult, VendorAppUpdateItem, VendorAppUpdateResult,
+    VendorAppsRemoveArgs,
 };
 use crowbar_ipc::process::start_time;
 use crowbar_ipc::root_helper::{MAX_PACKAGES_PER_ACT, RootAct};
@@ -39,7 +39,7 @@ pub(crate) fn update_apps(
     refuse_systems_root()?;
     // Acquire and drop the lock first to finish any interrupted recovery before listing installed apps.
     drop(journal::lock(&cx.home, out).map_err(ActionError::io)?);
-    let installed = chosen(cx.home.installed().map_err(ActionError::io)?, names)?;
+    let (installed, with_system) = chosen(cx, cx.home.installed().map_err(ActionError::io)?, names)?;
     let mut failed = Vec::new();
     let mut first_error: Option<ActionError> = None;
     let mut results = Vec::new();
@@ -63,11 +63,20 @@ pub(crate) fn update_apps(
             }
         }
     }
+    results.extend(with_system.iter().map(|name| VendorAppUpdateItem {
+        name: name.clone(),
+        status: "with_system".to_string(),
+        release: None,
+        version: None,
+        message: Some(updates_with_the_system(name)),
+        root_acts_ran: 0,
+    }));
     if failed.is_empty() {
         return Ok(VendorAppUpdateResult { results });
     }
-    for item in results.iter().filter(|item| item.status == "nothing_to_update") {
-        out.out_line(&nothing_to_update(&item.name));
+    let was_left = |item: &&VendorAppUpdateItem| matches!(item.status.as_str(), "nothing_to_update" | "with_system");
+    for message in results.iter().filter(was_left).filter_map(|item| item.message.as_ref()) {
+        out.out_line(message);
     }
     if failed.len() == 1
         && let Some(err) = first_error
@@ -96,11 +105,11 @@ pub(crate) fn check_apps(
     out: &Output<'_>,
 ) -> Result<VendorAppCheckResult, ActionError> {
     refuse_systems_root()?;
-    let installed = {
+    let (installed, with_system) = {
         let _lock = journal::lock(&cx.home, out).map_err(ActionError::io)?;
-        chosen(cx.home.installed().map_err(ActionError::io)?, names)?
+        chosen(cx, cx.home.installed().map_err(ActionError::io)?, names)?
     };
-    let results = side_by_side(installed.iter().collect(), |(name, record)| {
+    let mut results = side_by_side(installed.iter().collect(), |(name, record)| {
         let item = |status, release, version, message| VendorAppCheckItem {
             name: name.clone(),
             label: label(cx, name),
@@ -130,7 +139,7 @@ pub(crate) fn check_apps(
                 message,
             }) => item(VendorAppCheckStatus::UpToDate, Some(release), version, Some(message)),
             Ok(Lookup::Newer(newer)) => VendorAppCheckItem {
-                running: running_now(cx, &newer.found.name, newer.found.entry.download(), record),
+                running: running_now(cx, &newer.found.name, Some(&newer.found.entry), record),
                 download: newer.asset_size(),
                 ..item(
                     VendorAppCheckStatus::Available,
@@ -143,24 +152,43 @@ pub(crate) fn check_apps(
             Err(Missed::Unusable(err)) => item(VendorAppCheckStatus::Failed, None, None, Some(err.message)),
         }
     });
+    results.extend(with_system.iter().map(|name| VendorAppCheckItem {
+        name: name.clone(),
+        label: label(cx, name),
+        status: VendorAppCheckStatus::WithSystem,
+        release: None,
+        version: None,
+        message: Some(updates_with_the_system(name)),
+        running: Vec::new(),
+        download: None,
+    }));
     Ok(VendorAppCheckResult { results })
 }
 
-/// The records of the installed apps that have releases, or the named ones', each of which must be installed.
-fn chosen(mut installed: BTreeMap<String, Record>, names: &[String]) -> Result<BTreeMap<String, Record>, ActionError> {
+/// The records of the installed apps that have releases, or the named ones',
+/// and those named that are Void's packages. Each named one must be installed.
+fn chosen(
+    cx: &Context,
+    mut installed: BTreeMap<String, Record>,
+    names: &[String],
+) -> Result<(BTreeMap<String, Record>, BTreeSet<String>), ActionError> {
     if names.is_empty() {
         installed.retain(|_, record| record.web.is_none());
-        return Ok(installed);
+        return Ok((installed, BTreeSet::new()));
     }
-    let mut chosen = BTreeMap::new();
+    let (mut chosen, mut with_system) = (BTreeMap::new(), BTreeSet::new());
     for name in names {
         crowbar_actions::vendor_apps::recipe::check_name(name).map_err(ActionError::invalid_input)?;
+        if !installed.contains_key(name) && void_app::installed(cx, name).is_some() {
+            with_system.insert(name.clone());
+            continue;
+        }
         let record = installed
             .remove(name)
             .ok_or_else(|| ActionError::invalid_input(format!("{name} is not installed")))?;
         chosen.insert(name.clone(), record);
     }
-    Ok(chosen)
+    Ok((chosen, with_system))
 }
 
 /// Why looking up an installed app's latest release found nothing to compare.
@@ -308,6 +336,10 @@ fn nothing_to_update(name: &str) -> String {
     format!("{name} is a website, so there is nothing to update.")
 }
 
+fn updates_with_the_system(name: &str) -> String {
+    format!("{name} comes from Void's packages, so it updates with the system.")
+}
+
 fn update_one(
     cx: &Context,
     root_helper_socket: &Path,
@@ -413,7 +445,7 @@ pub(super) fn put(
     fetched: &Fetched,
     out: &Output<'_>,
 ) -> Result<PutInPlace, ActionError> {
-    let ran: Vec<(VendorAppProcess, Option<u64>)> = running_now(cx, &found.name, found.entry.download(), record)
+    let ran: Vec<(VendorAppProcess, Option<u64>)> = running_now(cx, &found.name, Some(&found.entry), record)
         .into_iter()
         .map(|process| {
             let began = start_time(process.pid);
@@ -486,21 +518,6 @@ fn recorded(cx: &Context, name: &str) -> Result<Record, ActionError> {
         .ok_or_else(|| ActionError::invalid_input(format!("{name} is not installed")))
 }
 
-fn refuse_while_used(cx: &Context, name: &str, folders: &[PathBuf], out: &Output<'_>) -> Result<(), ActionError> {
-    let using = leftovers::using(folders);
-    if using.is_empty() {
-        return Ok(());
-    }
-    out.err_line(&format!("These run from {name}'s folders or have a file open there:"));
-    for process in &using {
-        out.err_line(&format!("  {}  {}", process.pid, process.command));
-    }
-    Err(ActionError::conflict(format!(
-        "Close {} first, so nothing writes to its folder.",
-        label(cx, name)
-    )))
-}
-
 /// Typed `vendor-apps remove`: has root run any recorded `root_remove`
 /// commands and remove the Void packages installed for this app that nothing
 /// else needs, behind one Fulcrum ask, before removing files in home (on a
@@ -518,6 +535,12 @@ pub(crate) fn remove_app(
     refuse_systems_root()?;
     let name = args.name.as_str();
     crowbar_actions::vendor_apps::recipe::check_name(name).map_err(ActionError::invalid_input)?;
+    if cx.home.record(name).map_err(ActionError::io)?.is_none()
+        && let Some(found) = void_app::installed(cx, name)
+        && let Some(app) = found.entry.void()
+    {
+        return void_app::remove(cx, root_helper_socket, &found, app, args, out);
+    }
     let folder = cx.home.app(name);
     let lock = journal::lock(&cx.home, out).map_err(ActionError::io)?;
     let expected = recorded(cx, name)?;
@@ -625,18 +648,7 @@ pub(crate) fn remove_app(
             taken.kept_for_an_install.join(", ")
         ));
     }
-    match packages::forget(cx, name, going) {
-        Ok(lacking) => {
-            for (other, packages) in lacking {
-                out.err_line(&format!(
-                    "crowbar vendor-apps: {0} needs {1}{LOST_A_PACKAGE} {name}. Install {0} again to have it back.",
-                    label(cx, &other),
-                    packages.join(", ")
-                ));
-            }
-        }
-        Err(e) => out.err_line(&format!("crowbar vendor-apps: {e}")),
-    }
+    packages::forget_and_say(cx, name, going, out);
     let trashed = match &to_trash {
         Some(to_trash) => trash::move_all(&cx.home, &to_trash.paths, &to_trash.trash).map_err(|e| {
             ActionError::io(format!(
@@ -653,10 +665,10 @@ pub(crate) fn remove_app(
         Some(_) => remove_own_web_recipe(cx, name, out),
         None => None,
     };
-    let left = say_what_is_left(cx, name, &record, kept_error, [folder.clone(), real_folder], out);
+    let left = say_what_is_left(cx, name, &record, kept_error, &[folder.clone(), real_folder], out);
     Ok(VendorAppRemoveResult {
         name: name.to_string(),
-        removed_path: folder.display().to_string(),
+        removed_path: Some(folder.display().to_string()),
         removed_links,
         removed_creates,
         removed_desktop_files,
@@ -668,6 +680,7 @@ pub(crate) fn remove_app(
         holds: left.holds,
         work: left.work,
         removed_packages: packages,
+        turned_off: Vec::new(),
         trashed: trashed.iter().map(|path| path.display().to_string()).collect(),
     })
 }
@@ -683,120 +696,4 @@ fn remove_own_web_recipe(cx: &Context, name: &str, out: &Output<'_>) -> Option<S
     }
     out.out_line(&format!("Removed your recipe {}.", cx.home.show(&found.path)));
     Some(found.path.display().to_string())
-}
-
-/// What removing an app left in the home and running.
-struct Left {
-    still_running: Vec<VendorAppProcess>,
-    kept: Vec<VendorAppKept>,
-    kept_error: Option<String>,
-    holds: Option<String>,
-    work: Vec<String>,
-}
-
-/// Says which of the app's own processes still run, from its folder or
-/// from what it keeps, and what it keeps, with each one's size, what they can
-/// hold, and how to stop or delete them. What another app uses too is said to
-/// stay for it. Where the person's own work can be is named apart, with
-/// no such command. While a recipe or a record that says whose a kept path is
-/// cannot be read, no kept path counts as the app's own: what runs from one is
-/// not named, and none is given a command. Nothing is stopped or deleted.
-fn say_what_is_left(
-    cx: &Context,
-    name: &str,
-    record: &Record,
-    kept_error: Option<String>,
-    app_folders: [PathBuf; 2],
-    out: &Output<'_>,
-) -> Left {
-    let keeps: &[String] = record.removal.as_ref().map_or(&[], |removal| &removal.keeps);
-    let others = keeps::of_others(cx, name);
-    let app = label(cx, name);
-    let kept_error = kept_error
-        .or_else(|| others.as_ref().err().cloned())
-        .map(|e| format!("{}: {e}", keeps::whose_is_unknown(&app)));
-    let used_by = |path: &str| others.as_ref().map_or_default(|others| others.using(path));
-    let is_its_alone = |path: &str| kept_error.is_none() && used_by(path).is_empty();
-    let own = keeps.iter().filter(|path| is_its_alone(path));
-    let (folders, _) = own_folders(cx, app_folders.clone(), own);
-    let (_, named) = own_folders(cx, app_folders, keeps);
-    for path in keeps {
-        if let Err(e) = check_keeps(path) {
-            out.err_line(&format!(
-                "crowbar vendor-apps: {name}'s record is not followed here, and the path is left: {e}"
-            ));
-        }
-    }
-    let kept: Vec<VendorAppKept> = named
-        .iter()
-        .filter_map(|path| {
-            leftovers::size(&cx.home.root().join(path)).map(|bytes| VendorAppKept {
-                path: (*path).clone(),
-                bytes,
-                used_by: used_by(path),
-            })
-        })
-        .collect();
-    let holds = record.removal.as_ref().and_then(|removal| removal.holds.clone());
-    let holds = holds.filter(|_| !kept.is_empty());
-    let still_running = leftovers::running_from(&folders);
-    if !still_running.is_empty() {
-        out.out_line(&format!("{name}{OWN_STILL_RUN}"));
-        for process in &still_running {
-            out.out_line(&format!("  {}  {}", process.pid, process.command));
-        }
-        let pids: Vec<String> = still_running.iter().map(|p| p.pid.to_string()).collect();
-        out.out_line(&format!("To stop them: kill {}", pids.join(" ")));
-    }
-    if let Some(address) = &record.web {
-        let host = WebApp {
-            address: address.clone(),
-        }
-        .host();
-        out.out_line(&format!("Your browser keeps {host}'s data and your sign-in there."));
-    } else if named.is_empty() {
-        out.out_line(&format!("{name}'s own settings and data in your home are kept."));
-    } else if !kept.is_empty() {
-        out.out_line(&format!("{name}'s own settings and data in your home are kept:"));
-        let mut delete = String::new();
-        for k in &kept {
-            out.out_line(&format!("  ~/{}  {}", k.path, size(k.bytes)));
-            if is_its_alone(&k.path) {
-                delete.push_str(" ~/");
-                delete.push_str(&leftovers::quoted(&k.path));
-            }
-        }
-        if let Some(holds) = &holds {
-            out.out_line(&format!("They can hold {}.", leftovers::printable(holds)));
-        }
-        for k in kept.iter().filter(|k| !k.used_by.is_empty()) {
-            let users: Vec<String> = k.used_by.iter().map(|other| label(cx, other)).collect();
-            out.out_line(&format!("~/{} stays: {} uses it too.", k.path, users.join(" and ")));
-        }
-        if let Some(e) = &kept_error {
-            out.err_line(&format!("crowbar vendor-apps: {e}"));
-        }
-        if !delete.is_empty() {
-            out.out_line(&format!("To delete them: rm -r{delete}"));
-        }
-    }
-    let work: Vec<String> = record.removal.as_ref().map_or_default(|removal| {
-        let holds_any = |path: &&String| {
-            check_work(path).is_ok()
-                && std::fs::read_dir(cx.home.root().join(path)).is_ok_and(|mut files| files.next().is_some())
-        };
-        removal.work.iter().filter(holds_any).cloned().collect()
-    });
-    for path in &work {
-        out.out_line(&format!(
-            "Your own work can be in ~/{path}. It stays, and is not the app's to delete."
-        ));
-    }
-    Left {
-        still_running,
-        kept_error: kept_error.filter(|_| !kept.is_empty()),
-        kept,
-        holds,
-        work,
-    }
 }

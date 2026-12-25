@@ -1,6 +1,6 @@
 use super::{ActionDescriptor, ActionId, empty_input_schema};
 use crate::software::{MAX_QUERY_CHARS, MAX_SEARCH_LIMIT};
-use crowbar_ipc::root_helper::{CORES_DIR, CORES_IN_HOME, PowerAct};
+use crowbar_ipc::root_helper::{CORES_DIR, CORES_IN_HOME, PowerAct, SERVICE_SOURCE_DIR, ServiceAct};
 use serde_json::{Value, json};
 
 #[derive(PartialEq, Eq)]
@@ -21,6 +21,8 @@ pub(super) enum Action {
     ServicesStart,
     ServicesStop,
     ServicesRestart,
+    ServicesEnable,
+    ServicesDisable,
     DiagnosticsCore,
 }
 
@@ -31,7 +33,7 @@ fn kept_up_note() -> String {
         .map(|(name, _)| *name)
         .collect();
     format!(
-        "Base keeps these up, and refuses to stop or restart them, with the reason, before any ask: {}.",
+        "Base keeps these up, and refuses to stop, restart or turn them off, with the reason, before any ask: {}.",
         names.join(", ")
     )
 }
@@ -71,6 +73,19 @@ fn service_name_input_schema(description: &str) -> Value {
     })
 }
 
+fn service_act_output_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "action": { "type": "string", "enum": ServiceAct::ALL.map(ServiceAct::name) },
+            "service": { "type": "string" },
+            "exit_code": { "type": "integer" }
+        },
+        "required": ["action", "service", "exit_code"],
+        "additionalProperties": false
+    })
+}
+
 fn service_schema() -> Value {
     json!({
         "type": "object",
@@ -95,7 +110,7 @@ fn service_schema() -> Value {
             },
             "kept_up": {
                 "type": ["string", "null"],
-                "description": "When Base keeps it up, what it is: services stop and services restart refuse it, and services start may bring it back."
+                "description": "When Base keeps it up, what it is: services stop, services restart and services disable refuse it, and services start may bring it back."
             },
             "detail": { "type": ["string", "null"], "description": "For an unknown state, what runit said." }
         },
@@ -510,16 +525,37 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
                 mutates: true,
                 needs_root: true,
                 input_schema: service_name_input_schema("The service's name, as services list gives it."),
-                output_schema: json!({
-                    "type": "object",
-                    "properties": {
-                        "action": { "type": "string", "enum": ["start", "stop", "restart"] },
-                        "service": { "type": "string" },
-                        "exit_code": { "type": "integer" }
-                    },
-                    "required": ["action", "service", "exit_code"],
-                    "additionalProperties": false
-                }),
+                output_schema: service_act_output_schema(),
+            }
+        }
+        Action::ServicesEnable | Action::ServicesDisable => {
+            let (summary, description, name) = if action == Action::ServicesEnable {
+                (
+                    "Turn a service on, now and each time the machine starts.",
+                    format!(
+                        "Turn on a runit service that a package put in {SERVICE_SOURCE_DIR}: it starts now, and each time the machine starts, via Base's root helper behind Fulcrum's ask. Use it for a service of a package software install added. An app of vendor-apps turns on its own. One that is on already is left on and started. If it does not start, it stays on and the error says why: read it with services show, and turn it off with services disable if the person wants it gone."
+                    ),
+                    "The service's name, its folder in /etc/sv. A package often names it for its program: sshd, tailscaled.",
+                )
+            } else {
+                (
+                    "Turn a service off, now and for each start of the machine, unless Base keeps it up.",
+                    format!(
+                        "Stop a runit service and keep it from starting with the machine, via Base's root helper behind Fulcrum's ask. Its package stays installed. A service that does not stop stays on. To stop one only until the next start use services stop. {}",
+                        kept_up_note()
+                    ),
+                    "The service's name, as services list gives it.",
+                )
+            };
+            ActionDescriptor {
+                thing: id.thing().to_string(),
+                act: id.act().to_string(),
+                summary: summary.to_string(),
+                description,
+                mutates: true,
+                needs_root: true,
+                input_schema: service_name_input_schema(name),
+                output_schema: service_act_output_schema(),
             }
         }
         Action::DiagnosticsCore => ActionDescriptor {

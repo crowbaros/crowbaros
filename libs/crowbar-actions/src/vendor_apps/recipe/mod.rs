@@ -5,10 +5,12 @@ mod app;
 mod discovery;
 mod entry;
 mod model;
+mod next;
 mod render;
 #[cfg(test)]
 mod tests;
 mod validate;
+mod void;
 mod web;
 
 pub use app::{App, Group, check_app_name, paragraphs};
@@ -20,5 +22,7 @@ pub use model::{
     Checksum, Desktop, Field, Format, InstallStep, Origin, Recipe, Removal, RootCommand, RootSteps, Start, StartAction,
     makes_program,
 };
+pub use next::Next;
 pub use validate::{MAX_VERSION_ENV, check_creates, check_keeps, check_name, check_version_env, check_work};
+pub use void::{PERSON, VoidApp};
 pub use web::WebApp;

@@ -8,12 +8,13 @@ mod fulcrum_contract;
 mod password;
 mod requests;
 mod results;
+mod services;
 mod time_zone;
 mod update;
 mod words;
 mod yolo;
 
-use super::acts::ResolvedAct;
+use super::acts::{ResolvedAct, ServiceAct};
 use super::clean_up::Leftovers;
 use super::files::Files;
 use super::fulcrum::{AskOutcome, ask_fulcrum_on_socket};
@@ -73,6 +74,8 @@ pub(super) struct FakeBackend {
     pub(super) thread_acts: AtomicUsize,
     /// The services enabled in the stand-in's `/var/service`.
     pub(super) services: Vec<&'static str>,
+    /// The services there that are not turned on.
+    pub(super) services_off: Vec<&'static str>,
     /// Whether the caller came from a login: off the desktop.
     pub(super) logged_in: bool,
     /// The person's password hash, as `/etc/shadow` would hold it.
@@ -126,6 +129,7 @@ impl FakeBackend {
                 .map(|(name, _)| *name)
                 .chain(["crowbar-pipewire", "sshd", "dhcpcd"])
                 .collect(),
+            services_off: vec!["tor"],
             logged_in: false,
             stored_hash: crate::crypt::hash(TEST_PASSWORD).unwrap(),
             password_pauses: AtomicUsize::new(0),
@@ -204,8 +208,13 @@ impl Backend for FakeBackend {
         self.installed.clone()
     }
 
-    fn service_exists(&self, name: &str) -> bool {
-        self.services.contains(&name)
+    fn check_service(&self, verb: ServiceAct, name: &str) -> Result<(), String> {
+        let there = match verb {
+            ServiceAct::Enable => &self.services_off,
+            _ => &self.services,
+        };
+        let is_there = there.contains(&name);
+        is_there.then_some(()).ok_or_else(|| format!("no service {name}"))
     }
 
     fn core_bytes(&self, name: &str) -> Option<u64> {

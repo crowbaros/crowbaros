@@ -4,7 +4,7 @@ use std::sync::Arc;
 use super::claims::{self, For, Held};
 use super::{
     AsRoot, Context, START_FILE, check_home, check_root_acts, kept_appimage, kept_program, label, packages,
-    refuse_systems_root, reported_version, run_unmet_root_acts, web, write_start,
+    refuse_systems_root, reported_version, run_unmet_root_acts, void_app, web, write_start,
 };
 use crate::format::appimage::{self, AppImage};
 use crate::format::unpacked;
@@ -14,7 +14,7 @@ use crate::output::Output;
 use crate::store::{AppImageRecord, AppImageVersion, Lock, Record, STAGED};
 use crate::{RecipeRevision, checksum, desktop_entry, digest, fetch, format, launcher, step, version};
 use crowbar_actions::error::ActionError;
-use crowbar_actions::job::StepName;
+use crowbar_actions::job::{NextStep, StepName};
 use crowbar_actions::software::installed_versions;
 use crowbar_actions::vendor_apps::recipe::{Format, Found, with_version};
 use crowbar_actions::vendor_apps::{VendorAppInstallResult, VendorAppsInstallArgs};
@@ -44,6 +44,9 @@ pub(crate) fn install_app(
     }
     if let Some(web) = found.entry.web().cloned() {
         return web::install(cx, found, &web, out);
+    }
+    if let Some(app) = found.entry.void() {
+        return void_app::install(cx, root_helper_socket, &found, app, out);
     }
     let recipe = found.download().map_err(ActionError::invalid_input)?;
     recipe.check_supported().map_err(ActionError::invalid_input)?;
@@ -523,11 +526,12 @@ pub(super) fn put_in_place(
         asset: Some(asset.name.clone()),
         sha256: Some(got.sha256),
         sha512: Some(got.sha512),
-        installed_path: installed_folder.display().to_string(),
+        installed_path: Some(installed_folder.display().to_string()),
         version: reported,
         links: linked.iter().map(|p| p.display().to_string()).collect(),
         desktop_entries,
         root_acts_ran: as_root.acts,
+        next: found.entry.next.as_ref().map(NextStep::from),
     })
 }
 

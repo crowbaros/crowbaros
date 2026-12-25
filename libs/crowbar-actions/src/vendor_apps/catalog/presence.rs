@@ -1,6 +1,8 @@
 use std::path::PathBuf;
 use std::time::UNIX_EPOCH;
 
+use crowbar_ipc::root_helper::SERVICE_DIR;
+
 use crate::vendor_apps::recipe::{Entry, Source};
 
 /// The folder in the home that holds one folder for each app it installed.
@@ -9,14 +11,52 @@ pub const APPS_FOLDER: &str = ".local/share/crowbaros/apps";
 /// a folder without one is an install that did not finish.
 pub const INSTALL_RECORD: &str = ".crowbar-install.json";
 
+const XBPS_DATABASE: &str = "/var/db/xbps";
+const PROGRAMS: &str = "/usr/bin";
+#[cfg(feature = "test-support")]
+const ENV_TEST_SYSTEM: &str = "CROWBAR_TEST_SYSTEM";
+
 /// Where this machine keeps what says that an app is installed.
 #[derive(Clone, Debug)]
 pub struct Machine {
     /// The person's home.
     pub home: PathBuf,
+    /// The folder the system is in: `/`.
+    pub system: PathBuf,
 }
 
 impl Machine {
+    /// This machine, for the person whose home it is.
+    pub fn of(home: PathBuf) -> Self {
+        #[cfg(feature = "test-support")]
+        if let Some(system) = std::env::var_os(ENV_TEST_SYSTEM) {
+            let system = system.into();
+            return Self { home, system };
+        }
+        let system = "/".into();
+        Self { home, system }
+    }
+
+    /// The file at `path`, a full path, on this machine's system.
+    pub fn at(&self, path: &str) -> PathBuf {
+        self.system.join(path.trim_start_matches('/'))
+    }
+
+    /// Whether XBPS has this package installed, by the file it keeps of each.
+    pub fn has_package(&self, name: &str) -> bool {
+        self.at(XBPS_DATABASE).join(format!(".{name}-files.plist")).is_file()
+    }
+
+    /// Whether this service is on: started with the machine.
+    pub fn service_is_on(&self, name: &str) -> bool {
+        self.at(SERVICE_DIR).join(name).is_dir()
+    }
+
+    /// Where a package's program of this name is.
+    pub fn program(&self, name: &str) -> PathBuf {
+        self.at(PROGRAMS).join(name)
+    }
+
     /// The record of a downloaded app's install.
     pub fn install_record(&self, name: &str) -> PathBuf {
         self.home.join(APPS_FOLDER).join(name).join(INSTALL_RECORD)
@@ -33,9 +73,11 @@ impl Machine {
     }
 }
 
-/// Whether the app is installed, by looking for one file.
+/// Whether the app is installed, by looking for one file: the record of its
+/// install, or the one XBPS keeps of the package that is the app.
 pub fn is_present(name: &str, entry: &Entry, machine: &Machine) -> bool {
     match &entry.source {
         Source::Download(_) | Source::Web(_) => machine.install_record(name).is_file(),
+        Source::Void(void) => machine.has_package(void.package()),
     }
 }

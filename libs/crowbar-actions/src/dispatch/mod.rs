@@ -65,7 +65,8 @@ use crate::time_zone::{self, ClockStatusArgs, TimeZoneGetArgs, TimeZoneListArgs,
 use crate::transfer::{self, TransferDevicesArgs, TransferSendArgs, TransferSetArgs, TransferStatusArgs};
 use crate::vendor_apps::{
     VendorAppSaveArgs, VendorAppsAddWebsiteArgs, VendorAppsCheckArgs, VendorAppsDiscardArgs, VendorAppsInstallArgs,
-    VendorAppsListArgs, VendorAppsPort, VendorAppsRemoveArgs, VendorAppsShowArgs, VendorAppsUpdateArgs,
+    VendorAppsListArgs, VendorAppsNextArgs, VendorAppsPort, VendorAppsRemoveArgs, VendorAppsShowArgs,
+    VendorAppsUpdateArgs,
 };
 use crate::viewer::{
     self, CompareArgs, FrameArgs, InfoArgs, JumpArgs, OpenArgs, PageArgs, Presentation, Read, TextArgs,
@@ -1142,10 +1143,16 @@ pub fn run_json_streaming_in(
             let result = diagnostics::core_at(ctx.root_helper_socket, &parsed.name, on_output)?;
             serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
         }
-        ActionId::ServicesStart | ActionId::ServicesStop | ActionId::ServicesRestart => {
+        ActionId::ServicesStart
+        | ActionId::ServicesStop
+        | ActionId::ServicesRestart
+        | ActionId::ServicesEnable
+        | ActionId::ServicesDisable => {
             let act = match id {
                 ActionId::ServicesStart => ServiceAct::Start,
                 ActionId::ServicesStop => ServiceAct::Stop,
+                ActionId::ServicesEnable => ServiceAct::Enable,
+                ActionId::ServicesDisable => ServiceAct::Disable,
                 _ => ServiceAct::Restart,
             };
             let parsed: ServiceNameArgs = serde_json::from_value(args).map_err(|e| {
@@ -1233,6 +1240,12 @@ pub fn run_json_streaming_in(
                 ActionError::invalid_input(format!("Invalid arguments for vendor-apps add-website: {e}"))
             })?;
             let result = ctx.vendor_apps.add_website(&parsed, &text_alone(on_output))?;
+            serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
+        }
+        ActionId::VendorAppsNext => {
+            let parsed: VendorAppsNextArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for vendor-apps next: {e}")))?;
+            let result = ctx.vendor_apps.next(&parsed)?;
             serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
         }
         ActionId::VendorAppsRemove => {

@@ -17,9 +17,7 @@ fn shipped() -> Vec<CatalogApp> {
         person: empty.path().join("person"),
         shipped: recipes(),
     };
-    let machine = Machine {
-        home: empty.path().into(),
-    };
+    let machine = Machine::of(empty.path().into());
     let (apps, warnings) = read(&places, &machine);
     assert_eq!(warnings, [""; 0]);
     assert!(apps.len() >= 26);

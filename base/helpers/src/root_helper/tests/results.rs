@@ -39,6 +39,14 @@ fn a_service_act_answers_with_its_word_the_service_and_svs_exit_code() {
             ServiceAct::Restart,
             r#"{"action":"restart","service":"sshd","exit_code":0}"#,
         ),
+        (
+            ServiceAct::Enable,
+            r#"{"action":"enable","service":"sshd","exit_code":0}"#,
+        ),
+        (
+            ServiceAct::Disable,
+            r#"{"action":"disable","service":"sshd","exit_code":0}"#,
+        ),
     ] {
         let act = ResolvedAct::Service {
             verb,

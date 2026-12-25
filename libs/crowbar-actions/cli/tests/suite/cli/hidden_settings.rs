@@ -160,6 +160,7 @@ fn settings_actions() -> Vec<(ActionId, Value)> {
                 ActionId::VendorAppsShow
                 | ActionId::VendorAppsInstall
                 | ActionId::VendorAppsRemove
+                | ActionId::VendorAppsNext
                 | ActionId::VendorAppsDiscard => {
                     json!({"name": "example"})
                 }

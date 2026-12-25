@@ -43,9 +43,7 @@ impl Rig {
         let up = home.path().join("up");
         let service = Service {
             jobs: Jobs::of(home.path()),
-            machine: Machine {
-                home: home.path().into(),
-            },
+            machine: Machine::of(home.path().into()),
             installed: mesa_as_it_was,
             uptime: Box::new(move || fs::read_to_string(&up).unwrap().trim().parse().unwrap()),
             plan: Plan::default(),
