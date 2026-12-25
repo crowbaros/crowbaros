@@ -16,6 +16,8 @@ pub(crate) use crowbar_protocol::lever::{
     answer_label, mode_name,
 };
 
+use std::collections::HashMap;
+
 mod events;
 mod formatting;
 mod mark;
@@ -45,6 +47,36 @@ pub(crate) fn attached_to(thread: &ThreadSummary) -> Option<&str> {
                 .filter(|side| !side.independent)
                 .map(|side| side.thread.as_str())
         })
+}
+
+pub(crate) struct Attachments<'a>(HashMap<&'a str, &'a ThreadSummary>);
+
+impl<'a> Attachments<'a> {
+    pub(crate) fn of(threads: &'a [ThreadSummary]) -> Self {
+        Self(
+            threads
+                .iter()
+                .filter(|thread| !thread.archived)
+                .map(|thread| (thread.thread.as_str(), thread))
+                .collect(),
+        )
+    }
+
+    fn owners(&self, thread: &'a ThreadSummary) -> impl Iterator<Item = &'a str> {
+        std::iter::successors(attached_to(thread), |id| attached_to(self.0.get(id)?)).take(self.0.len() + 1)
+    }
+
+    pub(crate) fn above(&self, thread: &'a ThreadSummary) -> impl Iterator<Item = &'a ThreadSummary> {
+        self.owners(thread).filter_map(|id| self.0.get(id).copied())
+    }
+
+    pub(crate) fn originating(&self, thread: &'a ThreadSummary) -> &'a ThreadSummary {
+        self.above(thread).last().unwrap_or(thread)
+    }
+
+    pub(crate) fn is_under(&self, thread: &'a ThreadSummary, owner: &str) -> bool {
+        self.owners(thread).any(|id| id == owner)
+    }
 }
 
 #[cfg(test)]

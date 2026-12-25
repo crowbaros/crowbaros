@@ -96,10 +96,15 @@ impl Service {
     }
 
     fn note_start_needs(&mut self, due: &[WaitingTask]) -> Result<(), String> {
-        let stopped = self.recorded().tasks_ready_under_a_stop()?;
-        let mut needs: BTreeMap<_, _> = stopped
-            .into_iter()
-            .map(|waiting| (waiting.task.id, StartNeed::Message))
+        let record = self.recorded();
+        let held_back = |tasks: Vec<WaitingTask>, need: StartNeed| {
+            tasks.into_iter().map(move |waiting| (waiting.task.id, need.clone()))
+        };
+        let mut needs: BTreeMap<_, _> = held_back(record.tasks_ready_under_a_stop()?, StartNeed::Message)
+            .chain(held_back(
+                record.tasks_ready_under_broken_off_work()?,
+                StartNeed::Decision,
+            ))
             .collect();
         for waiting in due {
             if let Some(need) = self.start_need(waiting)? {
@@ -135,7 +140,7 @@ impl Service {
         };
         if record.group_stop_pending(group)
             || meta.has_pending_move()
-            || self.session_change_pending(parent)
+            || self.giver_changes(parent)
             || self.turn_starting(parent)
             || !live_session(self, parent, &meta)
             || self.access_unconfirmed(parent, &meta)?
@@ -154,11 +159,15 @@ impl Service {
     }
 
     fn access_unconfirmed(&self, parent: &str, meta: &ThreadMeta) -> Result<bool, String> {
-        let confirms = self
+        let kind = self
             .resolve_session_instance(meta)
             .and_then(|id| self.instance_config(&id))
-            .is_some_and(|instance| instance.enabled && instance.kind.configured_access());
-        Ok(confirms && sides::known(&meta.mode) && !self.recorded().source_access(parent, &meta.cwd)?)
+            .filter(|instance| instance.enabled && sides::known(&meta.mode))
+            .map(|instance| instance.kind);
+        Ok(match kind {
+            Some(kind) => !self.access_confirmed(parent, kind, &meta.cwd)?,
+            None => false,
+        })
     }
 
     fn instance_locked(&self, id: &str) -> bool {
@@ -248,7 +257,7 @@ impl Service {
         if !self.project_settings_current(check.folders.revision) {
             return Err(NoStart::LookAgain);
         }
-        let parent = self.delegate_parent(&waiting.parent)?;
+        let parent = self.task_owner(&waiting.parent)?;
         let folder = result
             .folder()
             .filter(|folder| {

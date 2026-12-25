@@ -22,6 +22,7 @@ mod follow_ups;
 mod forks;
 mod generated_image;
 mod live_rows;
+mod nested;
 mod notes;
 mod order;
 mod placement;
@@ -5607,6 +5608,26 @@ fn a_child_offers_its_own_request_and_says_what_it_can_do_once_independent(cx: &
         });
         win.run_until_parked();
         assert!(says(win, shown), "{access}");
+        let gave_work = "The threads it gave work to go with it.";
+        assert!(!says(win, gave_work), "{access}");
+        for (independent, told) in [(true, false), (false, true)] {
+            model.update(win, |m, cx| {
+                m.agent.handle_event(
+                    parse_agent_event(&json!({"event":"threads","threads":[
+                        {"thread":"parent","title":"Review the work"},
+                        {"thread":"child","title":"Check the sum",
+                         "parent":{"access":access,"thread":"parent","turn":1,"group":"check","task":"test"}},
+                        {"thread":"below","title":"Count the pears",
+                         "parent":{"access":access,"thread":"child","turn":1,"group":"count","task":"pears",
+                                   "independent":independent}}
+                    ]}))
+                    .unwrap(),
+                );
+                cx.notify();
+            });
+            win.run_until_parked();
+            assert_eq!(says(win, gave_work), told, "{access} independent: {independent}");
+        }
     }
 }
 
@@ -11639,6 +11660,8 @@ fn reference_files_stays_by_the_composer_while_delegates_arrive(cx: &mut gpui::T
                     limit: 3,
                     active: 1,
                     available: 2,
+                    branch: None,
+                    depth: None,
                 }),
                 key: m.agent.state().delegate_targets_key(),
                 targets: vec![DelegateTarget {

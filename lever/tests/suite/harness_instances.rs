@@ -1507,14 +1507,25 @@ fn only_the_person_can_change_delegation_and_the_choice_outlasts_a_restart() {
         json!({"when":"always"}),
         json!({"unknown":true}),
         json!({"disabled":["bad id"]}),
+        json!({"levels":0}),
+        json!({"levels":6}),
+        json!({"active":0}),
+        json!({"active":17}),
     ] {
         let reply = ask_lever(&mut p, json!({"op":"set-delegation","expected":ask,"delegation":bad}));
         assert_eq!(reply["code"], "invalid-request", "{reply}");
     }
+    let change = |expected: &Value, next: &Value| json!({"op":"set-delegation","expected":expected,"delegation":next});
+    let deeper = json!({"when":"ask-before-delegating","disabled":["alpha"],"levels":5,"active":1});
+    assert_eq!(ask_lever(&mut p, change(&ask, &deeper))["reply"], "ok");
+    assert_eq!(ask_lever(&mut p, json!({"op":"instances"}))["delegation"], deeper);
     lever.signal(libc::SIGTERM);
     assert_eq!(lever.wait().code(), Some(0));
     let mut lever = start();
     let mut p = handshake(&lever.person);
+    assert_eq!(ask_lever(&mut p, json!({"op":"instances"}))["delegation"], deeper);
+    let defaults = json!({"when":"ask-before-delegating","disabled":["alpha"],"levels":3,"active":8});
+    assert_eq!(ask_lever(&mut p, change(&deeper, &defaults))["reply"], "ok");
     assert_eq!(ask_lever(&mut p, json!({"op":"instances"}))["delegation"], ask);
     let removed = ask_lever(&mut p, json!({"op":"remove-instance","id":"alpha"}));
     assert_eq!(removed["reply"], "ok", "{removed}");

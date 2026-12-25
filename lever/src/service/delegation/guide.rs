@@ -1,8 +1,10 @@
 use super::super::thread_access::has_full_access;
 use super::{Service, evidence_json};
-use crate::handoff::DelegateGuide;
+use crate::handoff::{DelegateGuide, GivesWork};
 use crate::store::{PrerequisiteResult, TaskFiles};
-use crowbar_protocol::lever::{AccessMode, DelegateAccess, HarnessKind, Review, full_mode_name, mode_can_write};
+use crowbar_protocol::lever::{
+    AccessMode, DelegateAccess, HarnessKind, Review, TaskSummary, full_mode_name, mode_can_write,
+};
 
 const FULL: &str = "You have the parent’s access: files, commands, network and the tools this harness has.";
 const NO_CHANGES: &str = " You can’t change files.";
@@ -64,6 +66,19 @@ struct Before {
 }
 
 impl Service {
+    fn gives_work(&self, child: &str, task: &TaskSummary) -> GivesWork {
+        let known = |instance| self.callers_unknown(Some(child), instance).is_none();
+        if !self.may_have_delegates(child) {
+            GivesWork::ReadOnly
+        } else if !self.may_delegate(child) {
+            GivesWork::LastLevel(self.branch_limits().levels)
+        } else if task.access.limited() || self.instance_config(&task.instance).is_some_and(known) {
+            GivesWork::Yes
+        } else {
+            GivesWork::NoCaller
+        }
+    }
+
     fn work_before(&self, task: &str) -> Result<Option<String>, String> {
         let record = self.recorded();
         let mut work = Vec::new();
@@ -74,7 +89,7 @@ impl Service {
         } in record.prerequisite_results(task)?
         {
             let files = match task.child.as_ref().filter(|_| !task.access.limited()) {
-                Some(child) => Some(record.task_files(&child.thread, child.turn)?),
+                Some(child) => Some(record.files_of_whole_task(&task.id, child)?),
                 None => None,
             };
             work.push(Before {
@@ -126,6 +141,7 @@ impl Service {
                 writes: !limited && mode_can_write(&task.mode),
                 acts: !limited,
                 messages: record.exchanges_messages(&task.group)?,
+                gives_work: self.gives_work(child, &task),
                 after: after.as_deref(),
             }
             .text(),

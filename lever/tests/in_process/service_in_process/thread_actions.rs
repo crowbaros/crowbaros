@@ -2130,14 +2130,20 @@ fn restart_leaves_completed_assignments_alone_and_refuses_active_ones() {
     let mut pair = Pair::new("full-access");
     bridge_reviews::saved_answer(&pair._dir, &pair.db, &pair.target, "Reviewed.");
     pair.db
-        .execute("UPDATE tasks SET state='working', ended_at=NULL", [])
+        .execute_batch(
+            "UPDATE turns SET state='working',ended_at=NULL WHERE thread_id='child' AND turn_number=1;
+             UPDATE tasks SET state='working',ended_at=NULL;",
+        )
         .unwrap();
     let refused = pair.response(&pair.send("restart"));
     assert_eq!(refused["ok"], false, "{refused}");
     assert!(refused["text"].as_str().unwrap().contains("attached tasks"));
     assert!(pair.harness.take_calls().is_empty());
     pair.db
-        .execute("UPDATE tasks SET state='done', ended_at=2", [])
+        .execute_batch(
+            "UPDATE turns SET state='done',ended_at=2 WHERE thread_id='child' AND turn_number=1;
+             UPDATE tasks SET state='done',ended_at=2;",
+        )
         .unwrap();
     assert!(pair.begin(&pair.send("restart")).is_none());
     pair.wait_for(|c| matches!(c, RecordedCall::CancelSession{session_id} if session_id=="chapter"));

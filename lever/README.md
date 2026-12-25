@@ -524,6 +524,9 @@ Harness instances are never passed on Lever's command line.
   tasks. Turning it off puts its ID in `delegation.disabled`, where it
   stays even if the instance is removed and added again. Ordinary threads
   and native subagents are unaffected. The default settings omit `delegation`.
+  `delegation.levels` (1 to 5, 3 by default) and `delegation.active` (1 to 16, 8
+  by default) [limit a branch](#passing-work-on). Each is left out at its
+  default. Other values are refused.
   The [list of targets](#delegate-targets) shows these choices. It starts no work.
 - **Project limits.** A folder and its subfolders can be limited to named
   harness instances. Every matching limit applies, including a folder entered
@@ -2869,7 +2872,7 @@ Reply:
 - `{"op":"remove-instance-secret","instance":"...","name":"..."}` (person socket only) deletes `name` from the keyring and removes it from `sensitive_env`, replying `{"reply":"instance","instance":{...}}` and broadcasting `instances`. Refused with `locked` while the keyring is locked.
 - `{"op":"set-new-thread","new_thread":{...}}` updates `new_thread` in `lever.json`, replying `{"reply":"new-thread","new_thread":{...}}` and broadcasting `instances`.
 - `{"op":"set-last-pick","last_pick":{...}}` persists the person's last picked `{instance, model, effort}` in SQLite, replying `{"reply":"last-pick","last_pick":{...}}`.
-- `{"op":"set-delegation","expected":{},"delegation":{"when":"ask-before-delegating","disabled":["work"]}}` replaces the delegation choices on the person socket. Both fields are objects. Send the current choices as `expected`, using `{}` for the defaults. A stale choice or pending file edit gives `refused`. Only a configured instance can have its switch changed. A thread cannot change these choices. Success gives `{"reply":"ok"}` and broadcasts `instances`.
+- `{"op":"set-delegation","expected":{},"delegation":{"when":"ask-before-delegating","disabled":["work"]}}` replaces the delegation choices on the person socket. Both fields are objects. `levels` and `active` go beside `when`, and leaving one out sets its default. Send the current choices as `expected`, using `{}` for the defaults. A stale choice or pending file edit gives `refused`. Only a configured instance can have its switch changed. A thread cannot change these choices. Success gives `{"reply":"ok"}` and broadcasts `instances`.
 - `{"op":"set-project-delegation","expected":[],"projects":[{"folder":"/work","allowed":["work"]}]}` replaces the project limits. Send the current `project_delegation` list as `expected`, using `[]` when absent. Only the person can change limits. The same stale edit and reply rules as `set-delegation` apply. New folders must exist. Each ID must name a configured instance. If the harness list or project limits change while Lever checks a new folder, check the latest settings and choose again.
 - `{"op":"set-title-model","titles":{"instance":"...","model":"..."}}` sets which harness instance and Model write a thread's title, in `lever.json`, replying `{"reply":"title-model","titles":{...}}` and broadcasting `instances`. A Model is named only with its instance, and `{}` goes back to the thread's own harness. Only the person socket takes it.
 
@@ -3000,10 +3003,11 @@ Then select it for image generation.
 
 Lever writes the first applicable version of `lever.json` in this list.
 
-1. Use version 4 with one or more `project_capabilities` entries.
-2. Use version 3 with Providers or a non-default global Capability choice.
-3. Use version 2 with project delegation limits.
-4. Use version 1 otherwise.
+1. Use version 5 with a changed limit on delegates.
+2. Use version 4 with one or more `project_capabilities` entries.
+3. Use version 3 with Providers or a non-default global Capability choice.
+4. Use version 2 with project delegation limits.
+5. Use version 1 otherwise.
 
 Lever rejects a version mismatch and keeps the last good settings. Removing
 the last entry for a version restores the version for the remaining settings.
@@ -3147,6 +3151,7 @@ person can let the task start:
 | `message` | A message to the parent | **Write to this thread to go on.** |
 | `move` | Finishing or cancelling the parent's [move](#moving-a-parent) | **Finish moving this thread to go on.** |
 | `unlock` | Unlocking the keyring that holds the harness's sign-in | **Unlock the keyring to go on.** |
+| `decision` | [Resuming](#recover-tasks) the parent's own task, which ended early, or interrupted work in the group. If neither can go on, only closing the group is left, which ends the task | **Decide about this thread’s unfinished task or this group to go on.** |
 
 A `task` event follows when it changes. A client shows a word it doesn't know as
 **Ready to start** alone.
@@ -3197,6 +3202,27 @@ the same value in `parent.activity`. It is `working`, `waiting-for-person`
 or `waiting-for-results`. Lever omits the status for a task whose
 automatic return Stop suppressed, even after the parent resumes work.
 
+A child that [gave work to others](#passing-work-on) keeps its task `working`
+until their results are back. The summary then has `delegates`. `working` counts
+the tasks under this one that are at work, at every level. `starting` counts those
+that [wait for others](#starting-after-other-tasks) and is left out when there are
+none. `awaited` is true once the child has ended its turn and waits for their
+results:
+
+```json
+{"delegates":{"working":2,"starting":1,"awaited":true}}
+```
+
+Both clients say **2 delegates working**, or **Waiting for 2 delegates** once the
+child has ended its turn. When only tasks that wait are left, they say **1 task
+waits to start** or **Waiting for 1 task to start**.
+
+Each result that comes back starts a turn in the child, and `child.turn` moves on
+to it. It never moves back. The answer of the last such turn is the one that goes
+to the parent. `waiting` is also true while a thread under the child waits for
+the person, or while a task under it [`needs`](#tasks) them to start. `changes` and `overlaps` are those of the child itself, over all these
+turns. What its delegates changed is on their own rows in the child.
+
 A task takes its outcome from the assigned child turn. Lever waits for
 the child's requests, native subagents and any turn the harness began
 while they worked. It saves their endings and the outcome before telling
@@ -3214,8 +3240,14 @@ If the assigned turn has no ending, its child is gone or related work
 was still in progress, the task is `interrupted`. Lever holds any unsent
 automatic return. It sends no prompt during recovery. The same hold
 applies when Lever observes the loss of a working child's harness, unless
-the assignment can [start again](#starting-an-assignment-again).
-A quiet command remains active. A pending request sets `waiting` to true and updates the parent.
+the assignment can [start again](#starting-an-assignment-again). It also puts
+the reports of work that child gave to others on hold. A child that had ended its
+turn and waited for its delegates keeps its task open through a restart. The
+person decides from the bottom up. Return the results in the child, and once it
+has answered, its own parent offers the same.
+A quiet command remains active. A request or share card that waits for the person sets
+`waiting` to true on the task and on every task above it, and each parent gets the
+update. So does [interrupted work on hold](#passing-work-on) under the task.
 Elapsed time alone never marks a task interrupted.
 
 A child's `list` entry and `resumed` reply carry the same `parent` link.
@@ -3338,7 +3370,9 @@ on hold while others work, only that result shows `held`. The next task to end
 releases it. In a group with interrupted work, a task that
 [comes after others](#starting-after-other-tasks) shows `held` too when nothing
 else is left to end, because Lever starts and ends it by itself and that
-releases no report. After a restart that is so for every such task. Both clients
+releases no report. After a restart that is so for every such task, and for a child
+that [waited for its own delegates](#passing-work-on) and answers then. A choice made
+before the restart no longer counts. Both clients
 say where the reports stand once for the whole group when its tasks agree, and
 beside each task when they differ. A completed answer stays on its assigned
 turn. If a helper or a later turn started by the harness was interrupted, the
@@ -3458,7 +3492,8 @@ cannot tell Lever that a repeat went unsent.
 
 In a group that reports together, the report stays on hold while any
 interruption remains unresolved. In one that reports each result, only the
-interrupted task's own report waits.
+interrupted task's own report waits. The same holds in a group that a child gave
+for its task once [it has read](#passing-work-on) every interrupted result in it.
 After the last continuation, the group is `resumed` and follows the usual
 [return order](#what-a-report-holds). A released report is `returning` until claimed.
 For a `claimed` or `return-interrupted` report, or a result the parent
@@ -3616,7 +3651,9 @@ can still return once, subject to the same delivery checks. A Stop on the
 former parent suppresses outstanding returns to it, but cannot stop the
 promoted thread. The former parent can still read the assigned result.
 It cannot cancel the task. The child no longer counts toward the limit
-of three active children. A Stop already saved for the task still stands.
+of three active children. The threads it gave work to go with it, and it becomes
+the originating thread of [its own branch](#passing-work-on). A Stop already
+saved for the task still stands.
 
 Promotion starts no turn and grants no access. The child keeps its folder,
 harness, Model and effort. A child with its parent's access keeps the access it
@@ -3667,9 +3704,10 @@ those observations with it. Lever verifies the task and folder again before
 returning a comparison. If the child or parent is archived, being deleted
 or missing, the reply omits `evidence`. It also does so for a child with its
 parent's access once that child is [independent](#promote), since no parent is
-left to check it against, or once its own turns have changed files in its
-folder, since its edits would make its answer look stale. A file it changed
-outside that folder makes no difference.
+left to check it against, or once it or a thread it gave work to has changed
+files in its folder, since those edits would make its answer look stale. A file
+changed outside that folder makes no difference. Nor does what a thread made
+independent does after the assignment it was given.
 
 `checked` and the outer `revision` refer to the latest comparison.
 `folder_changed` and `settings_changed` on each source compare its record
@@ -3700,11 +3738,12 @@ The surface socket accepts
 `{"op":"recheck","thread":"t-abcdef012345","task":"task-id","text":"Does the
 retry limit survive a restart?"}`. Lever verifies the child, task and parent
 before it accepts the message. The request takes text only, and a `request` ID
-as [`send`](#send) does. If the child is busy, Lever refuses it so the person
+as [`send`](#send) does. If the child is busy or its task is still open, as while
+it waits for its delegates, Lever refuses it so the person
 can retry. An accepted recheck starts its own turn with a new observation. The
 assigned answer and the group’s return stay intact. A child with its parent's
-access can be rechecked while it is attached and has changed no files in its
-folder. Lever checks the folder and access as it did for the brief.
+access can be rechecked while it is attached and neither it nor a thread it gave
+work to has changed files in its folder. Lever checks the folder and access as it did for the brief.
 
 #### `delegate`
 
@@ -3782,9 +3821,11 @@ started, or a `refusal` with the reason if it never did. Reusing the key for a r
 in any field or in its order gives `invalid-request`.
 
 **Limits.** A parent can have three attached children at work, across all its
-groups. A child with a running or queued follow-up counts once. A task that
+groups. A child with a running or queued follow-up counts once. So does one that
+waits for its own delegates. A task that
 [waits for others](#starting-after-other-tasks) counts too, from the request
-until it ends. Its child takes the same place. The folder
+until it ends. Its child takes the same place.
+[A whole branch](#passing-work-on) has a limit too. The folder
 needs no Git repository or registered project. Use its real path without
 symbolic links. The whole message to a child, with conditions, context and
 formatting, must fit in 64 KiB. A child gets no parent history, desktop shares
@@ -3806,7 +3847,8 @@ when
 - `after` names its own position, a later one or one that isn't in the request
 - `after` comes with `messages`, or in an assignment with `continue_child`
 - `messages` is on and a delegate can't exchange them
-- too few places are free
+- too few places are free, for this parent or in the branch
+- the thread is at the last level of delegates
 - nothing is left to start
 
 Otherwise it records a refusal for one assignment and starts the others when
@@ -3871,6 +3913,7 @@ is right or complete. A brief should say what to do if it isn't.
 | Failed, was stopped or never started | Ends at once as `failed`. `error` names that task |
 | Was interrupted, and the person can [resume it or send it again](#recover-tasks) | Waits for that decision |
 | Was interrupted for good, such as a child with its parent's access | Ends at once as `failed` |
+| Was interrupted, and the turn that answers [the child's own task](#passing-work-on) read that result | Ends at once as `failed`, so that the answer doesn't wait for it |
 
 Such a failure ends only what comes after it. The others go on and report. No
 prompt was sent, so `prompt_sent` is false and the parent can give the work
@@ -3879,7 +3922,8 @@ give both in one request.
 
 **What it gets.** The brief stays as approved. The child's instructions also
 hold up to 16 KiB of each answer from the tasks it waited for, and the files
-that a child with its parent's access changed. They are quoted as untrusted
+that a child with its parent's access changed, together with those of the delegates
+under it. They are quoted as untrusted
 evidence. `truncated` marks an answer that was cut. A missing one means that its
 thread was deleted. For more than that, have the first task write a file and
 name it in the next brief. The parent still gets each result as usual.
@@ -3889,7 +3933,7 @@ effort in the receipt, never with others. More access in the parent since then
 adds nothing. The task ends as `failed`, with the reason, when by then
 
 - the parent has less access than the work was given, a mode Lever doesn't know
-  or a harness that is off
+  or a harness that is off, or the parent itself has more than a thread above it
 - work like this would now need the person's approval, and nobody gave it
 - the parent's folder is another one, even at the same path
 - the harness is off or signed out, or its policy forbids the access
@@ -3916,6 +3960,12 @@ the task [`needs`](#tasks) that:
 - Lever ended before it could save all of a Stop of the parent. Nothing starts
   until the person writes to it.
 - The harness's sign-in is locked with the keyring.
+- The parent is a child whose own task ended early, because its harness stopped or
+  Lever restarted. The tasks it gave start once the person resumes that task. A
+  child with its parent's access can't be resumed. The person can still send
+  interrupted work in the group again. The group's other tasks then start as usual:
+  at once when nothing else in it is interrupted, otherwise when that work has
+  ended. Closing the group ends them.
 
 The check of the folder, the reading of the Models and that of the efforts are
 each tried up to three times. The first begins at once. The others follow 2 and
@@ -3923,8 +3973,17 @@ then 8 seconds after one that brought nothing. Then the task ends with the
 reason. A harness that starts and never answers has no time limit. Stop the group
 to end that.
 
-**Stop.** Stop on the parent, a [group Stop](#stop-group), Stop all and archiving
-stop a waiting task at once wherever they cancel the report of its group. The
+**Under a delegate.** A child can put the work it gives in order at every level
+where it [can give work](#passing-work-on). A child that can only read gives reading
+in order. The level counts when the work is given, not when it starts. A task
+starts even if every place in the branch is taken, since it has had its own from
+the request on. A task that waits for a child that gave work to others starts once
+that child's whole task is done. A child [made independent](#promote) keeps the
+tasks that wait under it, and they count under it from then on.
+
+**Stop.** Stop on the parent or on any thread above it, a [group Stop](#stop-group),
+Stop all and archiving stop a waiting task at once wherever they cancel the report
+of its group. The
 parent's `cancel_task` with its ID stops that task and ends those after it. Its
 outcome still returns. In a request to a parent that is already stopped, the tasks
 that wait are stopped too, since no report would follow. The parent keeps its
@@ -3938,7 +3997,9 @@ ends the tasks that still wait in it.
 The [checks of an order](tests/in_process/service_in_process/thread_actions/work/order.rs)
 use a harness in the test. The [ordered groups](tests/suite/codex/groups/order.rs)
 run Lever and a scripted Codex app server as programs, also over a restart. One
-of them runs the real Codex CLI.
+of them runs the real Codex CLI. The [branches](tests/suite/codex/nested.rs) do
+the same for an order that a delegate gave, and [real programs](../docs/development/lever-nested-delegates-2026-12-25.md#an-order-under-a-delegate)
+have run one too.
 
 #### Access of a delegate
 
@@ -3977,9 +4038,10 @@ An assignment can ask for less with `access`. Lever then opens a
 | `commands` | Also run commands offline that change nothing, for example to inspect a Git diff. Codex offers this. |
 | `commands-with-scratch` | Also write private temporary files under `$TMPDIR`, for example for test output. Claude Code offers this where its command sandbox works. |
 
-A read-only delegate gets no shares, project notes or root allowance, and none
-of Lever's tools but [task messages](#task-messages) when its group exchanges
-them. A harness can still send the brief and what it reads to its Model
+A read-only delegate gets no shares, project notes or root allowance. Of
+Lever's tools it gets [task messages](#task-messages) when its group exchanges
+them and, on Codex and OpenCode, the [task tools](#the-agents-task-tools) to
+[pass work on](#passing-work-on). A harness can still send the brief and what it reads to its Model
 provider. The read-only choice follows the child through follow-ups, restarts
 and [promotion](#promote). If the harness can no longer open it, the message
 stays unsent.
@@ -4015,22 +4077,90 @@ What follows is about a delegate with its parent's access:
 
 For every delegate:
 
-- **No further delegation.** The child can't give tasks, launch, message, stop
+- **Passing work on.** The child can [give part of its work to
+  others](#passing-work-on). It can't launch an independent thread, message, stop
   or read other threads, change its project's settings or run the project's
   actions. Lever refuses those tools and the same requests from a terminal in
   the thread. The exception is [task messages](#task-messages) in a group that
   exchanges them. The harness's
-  own helpers run inside the child's session and access.
-- **Stop.** Stop on the parent, on the child and Super+Escape end the work.
+  own helpers run inside the child's session and access. They can't give work.
+- **Stop.** Stop on the parent, on the child and Super+Escape end the work, and
+  with it all work the child gave to others. Siblings keep working.
   Files already changed stay as they are.
 - **Independence.** After [promotion](#promote) a child with its parent's access
   keeps the access it has, and the parent's no longer limits it. If Lever
   can't compare its mode with its parent's any more, or no mode keeps to both
   when they [differ in when they ask the person](#set-mode), the child
   asks first from then on. A Codex child then also only reads, until the person
-  picks another mode. A read-only child stays read-only. A thread that began as a child still can't
-  give work to other threads, message, stop or read them, change its project's
-  settings or run the project's actions.
+  picks another mode. A read-only child stays read-only. A thread that began as
+  a child can give work to others and still can't launch an independent thread,
+  message, stop or read others, change its project's settings or run the
+  project's actions.
+
+##### Passing work on
+
+A child gives work with the same tools and requests as any parent. The person
+can do it for a child too, with `crowbar-agent delegate CHILD TURN`. A result
+returns to the thread that gave the work, never further up by itself.
+
+The **originating thread** is the first one upward that is no attached child. Its
+delegates are at level 1, theirs at level 2. Two limits hold together, and the
+smaller room decides:
+
+| Limit | Counted | Where it is set |
+| --- | --- | --- |
+| Three children at work | Under each parent | Fixed |
+| `active`, 8 by default | Under the originating thread, at every level | [Lever Settings](../apps/lever-settings/README.md#pages-and-live-sync) |
+
+`levels`, 3 by default, says how deep a branch can go. At the last level a thread
+can still read and cancel work it gave before. With 1, no delegate gives work to
+others. A child counts once however many tasks and turns it has. It counts while
+it works, has a queued message or waits for its delegates, and not once its task
+has ended and it is idle. A task that [waits to start](#starting-after-other-tasks)
+counts like a child at work, in both limits. A child made independent no longer counts, and its own
+delegates count under it. Lever counts when it saves the work, so of two requests for the last
+place only the first gets it, and the other is refused with the numbers. Lowering
+a limit stops nothing. New work waits for the count to fall below it. Follow-ups
+and resumed work need a place too, whatever the level. Returning a held group starts
+nothing, so it needs none and frees the places of its tasks that wait. A result that
+comes back needs none either. It wakes the child that waits for it even when other
+work has taken every place, so a count can pass its limit until that turn ends. Until
+then new work and messages to idle children are refused.
+
+- **Access.** A delegate never has more than any thread above it. If one of them
+  gets less, Lever stops the work below that no longer fits and lowers what is
+  idle. While one of them is archived, gone, in another folder or in a mode Lever
+  can't compare, a delegate below takes no message and no other mode. Restore that
+  thread or make the delegate independent. A thread that can only read gives work
+  that can only read, and no more than its own limit. On Codex and OpenCode its
+  session has the task tools when a level is left. Claude Code and Antigravity
+  can't offer them in a read-only session, and the delegate there is told so.
+- **The answer.** The child can keep working or end its turn to wait. Its task
+  stays open, and each result wakes it as it would any parent. The person's queued
+  messages go first. The report says when no more is to come, and the answer to it
+  goes to the parent. A follow-up by the person can read the same results, but
+  doesn't answer the task, so the report still comes.
+- **Interrupted work below.** It waits for the person, and so does the child's answer
+  until the turn that answers the task has read each interrupted result with
+  `task_result`. In a group that reports together, reading them also releases the
+  other results. They come in one report when the last one ends. A task that
+  [waits for the interrupted one](#starting-after-other-tasks) ends without
+  starting then, and so does all that comes after it. After a restart the
+  finished results wait as well and have to be read too. Once nothing else is due, the
+  answer goes to the parent. What the person brings back later reaches the child and
+  doesn't change its task. The notice, the report and the `note` in `task_result` say
+  when the answer waits and name the tasks to read. A child whose turn has ended then
+  shows **Waiting for you** in the thread list too.
+- **Questions.** A request waits in the thread that asked. Each row above it says
+  **Waiting for you**. The [card](#the-agents-task-tools) for giving work shows in
+  the thread that gives it, at every level where the setting asks for one.
+- **Stop.** Stopping a task stops everything given under it. When the parent's
+  Agent cancels it, a follow-up the person sent to the child goes on, keeps the
+  work it gave and hears of it. If the person stops the last work a child waits
+  for, its task ends as `stopped`, because the answer it has is unfinished.
+- **Loops.** Only a child's own parent can give it more work, and a thread can't
+  give any to itself or to one above it. An [order](#starting-after-other-tasks) stays
+  within one request.
 
 ##### Files that changed
 
@@ -4064,8 +4194,8 @@ when an edit in a late report was made, so the file stays `unattributed`.
 ##### Overlapping edits
 
 Lever compares a child that has its parent's access with the threads that work
-beside it: its parent, the parent's Side threads and its other children with
-that access. It warns when their turns ran at the same time and touch the same
+beside it: every thread of its [branch](#passing-work-on) with that access, above,
+below and to the side, and their Side threads. It warns when their turns ran at the same time and touch the same
 file. The warning is on the child's row in the drawer, in the terminal and in
 the results the parent gets. It never stops, delays or undoes an edit. Stop is beside it.
 
@@ -4104,6 +4234,12 @@ repository. `reported` still holds there.
 - An edit the parent made before the child began, or in the turn that got its
   results, is no overlap. An edit later in the turn that gave the task is one,
   even if the child has ended.
+- A result covers the work given below it. What a delegate of the child did for
+  it is no overlap with the thread that got the result. What that delegate did in
+  a later follow-up is.
+- A file the child was given and gave on to its own delegate gets no warning
+  between the two. One comes when the delegate changes a file it wasn't given, or
+  the child changes one it gave away.
 - A child made [independent](#promote) is still compared while its assigned turn
   runs, since it works in the same folder.
 - Two names for one file, through a link, count as two files.
@@ -4178,6 +4314,8 @@ gets these fields, in reports, handoffs and `task_result`:
   message with a [delegation target](#send) and for what the person approved
   in place of either. It stays true when the parent gives the same target
   again after a failure. It is absent on a task from before Lever recorded this.
+- `note` in a `task_result` says when the answer to this task, or the reader's own
+  answer, waits for the person because work below it was interrupted.
 - `partial` on a task that failed after its prompt was sent has up to 4,096
   UTF-8 bytes of the unfinished reply, or a preview of the last act when
   there is no reply. It is the child's own text and untrusted.
@@ -4349,6 +4487,12 @@ the same session. Deleting the child removes its private home.
 If Codex cannot verify the requested access or needs more
 than one page to list its tool servers, Lever withholds the message.
 
+A read-only Codex or OpenCode child with the task or message tools opens
+Lever's `crowbar` tool server and nothing else. Lever checks the exact list of
+tools before the brief goes out. The list stays with the session, so a changed
+limit applies to new children. Codex can't open such a child when the
+instance's own configuration has a server named `crowbar`.
+
 Lever gives every child with a task a title without a Model call and leaves the
 person's last pick alone.
 
@@ -4404,7 +4548,9 @@ moved to another folder, gets no notice there and holds back no other.
 working parent gets the notice, and the reports of other tasks in a group
 that reports each result go on and say that the person decides. Those tasks
 keep **Return pending** until their results arrive. A result on hold is not
-pending, even when the next one to end will bring it along.
+pending, even when the next one to end will bring it along. When a child gave
+the group for its own task and has read what was interrupted, a report of the
+whole group goes on too.
 
 A restart holds what has not arrived. Lever starts no turn for it, and the
 next turn the person starts gets the notice. A task that
@@ -4412,7 +4558,10 @@ next turn the person starts gets the notice. A task that
 itself. That wakes no parent either, and its result joins those on hold until the
 person resumes interrupted work, returns the results or writes. Without a
 restart, a result on hold in a group with interrupted work goes with the next
-one to end, but not with that of a task that waited for others. [Stop](#stop) and
+one to end, but not with that of a task that waited for others. The same holds at
+every level: a child that answers after a restart wakes no parent before the person
+decides there too. When a child's own task ends early, the results it asked for
+wait for the person in the same way, also those of work resumed before that. [Stop](#stop) and
 [Stop group](#stop-group) cancel what has not arrived.
 [Codex and Claude Code as the parent](../docs/development/lever-result-notices-2026-12-24.md)
 show how each one takes a notice.
@@ -4492,8 +4641,9 @@ and [checks with reused and independent children](../docs/development/lever-hand
 A main OpenCode, Codex, Claude Code or Antigravity session can give work to
 other threads while it works.
 Lever offers four task tools and two [message tools](#task-messages)
-on eligible parent threads. Native subagents and children with a task
-cannot use the four. The authenticated
+on eligible parent threads, and on delegates that have [a level
+left](#passing-work-on). Native subagents cannot use the four. At the last level a thread keeps
+`task_result` and `cancel_task` for work it has given. The authenticated
 harness, session and active turn must agree with the thread record.
 Lever checks them again after a confirmation or folder check. The
 caller cannot name a different parent or choose a turn.
@@ -4541,7 +4691,8 @@ project or ask the person for another thread. See the [caller checks](../docs/de
    the explanation. Ask before replacing a harness, Model or effort the
    person chose.
 
-   With an available choice the bridge includes `"capacity":{"limit":3,"active":1,"available":2}`
+   With an available choice the bridge includes the same
+   [`capacity`](#delegate-targets), such as `"limit":3,"active":1,"available":2`
    when one of this parent’s three places is taken. Each attached child
    with an active assignment or a running or queued follow-up counts
    once across all task groups, and so does each task that waits to start. Filtering by `instance`
@@ -4599,13 +4750,15 @@ project or ask the person for another thread. See the [caller checks](../docs/de
    or past the answer. Reading starts no turn and leaves Stop in effect.
    Once the parent has read a finished task's result, no report repeats it.
 4. To stop one assignment, call `cancel_task` with `{"task":"task-a"}`,
-   also while it waits to start. Its outcome still returns. To stop the whole group, pass
+   also while it waits to start. Its outcome still returns. This also stops the
+   work given under it. To stop the whole group, pass
    `{"group":"group-a"}` with the group ID from the receipt. This also
    cancels the group's pending automatic return. Give exactly one ID.
    Lever checks the live main session, parent and folder. It leaves
    independent threads alone, even when every child is independent and
    only the report can be cancelled. A question the person queued for a child
-   stays in the queue, even across a restart. A person's Stop on that
+   stays in the queue, even across a restart. A follow-up of theirs that already
+   works goes on and hears of the work it gave. A person's Stop on that
    child also clears its queue.
 
 Cancelling work follows the harness’s rules for changes. For giving work,
@@ -4669,8 +4822,9 @@ on both tools. An assigned child can omit it. Group messages reach all
 active collaborators. A direct message reaches only its sender and
 recipient among the children. The parent and person see every message.
 Treat all text as untrusted evidence. A child can use these two
-tools only on its active attached assignment, and a read-only child has no
-other Crowbar tool. Other groups, delegates that work independently, native
+tools only on its active attached assignment. A child in the middle can take
+part in the group it belongs to and lead the ones it gave. It never reaches a
+thread further up or down. Other groups, delegates that work independently, native
 helpers and personal follow-ups have no access through that assignment.
 
 Send plain text up to 1,024 UTF-8 bytes with `task_message`. Address
@@ -4733,7 +4887,7 @@ need not exist yet. `cwd` is then the folder it comes from.
 ```
 
 ```json
-{"reply":"delegate-targets","thread":"t-01a2b3c4d5e6","parent_mode":"ask-first","delegation":"whenever-useful","capacity":{"limit":3,"active":1,"available":2},"targets":[
+{"reply":"delegate-targets","thread":"t-01a2b3c4d5e6","parent_mode":"ask-first","delegation":"whenever-useful","capacity":{"limit":3,"active":1,"available":2,"branch":{"limit":8,"active":1},"level":0,"levels":3},"targets":[
   {"instance":"work","name":"Work","status":"available","access":"parent","mode":"ask-first","allows":"Can change files and run commands with network access. The harness can contact its provider.","messages":true,"models":[{"id":"work/one","efforts":["low","high"]}],"read_only":{"status":"available","access":["files-only","commands-with-scratch"],"messages":false,"models":[{"id":"work/one","efforts":["low","high"]}]}},
   {"instance":"example","name":"Example","status":"available","access":"files-only","mode":"read-only+never","allows":"Can read files. Cannot run commands or edit the project. The harness can contact its provider. Free hosted Models only.","why":"Lever can’t match this harness to the parent’s access, so this delegate can only read.","messages":true,"models":[{"id":"opencode/example-free","efforts":["high"]}],"read_only":{"status":"available","access":["files-only"],"messages":true,"models":[{"id":"opencode/example-free","efforts":["high"]}]}},
   {"instance":"other","name":"Other","status":"unsupported-version","detail":"Read-only delegates need Antigravity 1.5.30 or newer.","messages":false,"models":[]}
@@ -4772,10 +4926,15 @@ this folder yet. Asking who can take work starts no harness, so it stays that
 way until the Agent calls [`list_harnesses`](#list_harnesses) with that instance
 or the person runs `crowbar-agent models --harness ID` in the folder. The Agent
 reads this in the target's `detail`, or in the refusal when it gave the work
-anyway.
+anyway. A delegate that can only read has no `list_harnesses`, so it is told to choose
+another target or report what remains.
 
 With an available target and a parent thread, `capacity` gives the
-current limit, active count and available places when known. The list
+current `limit` and `active` count of this parent. `branch` has the same for
+[all delegates](#passing-work-on) under the originating thread. Both counts include
+tasks that [wait to start](#starting-after-other-tasks). `level` is 0 for
+an originating thread, and `levels` is the setting. `available` is what can start
+now: the smaller room of the two, or 0 at the last level. The list
 reserves no place. Lever checks again on assignment.
 
 Both sockets show when the Agent may delegate. A harness excluded by
@@ -5288,7 +5447,9 @@ Reply:
 - `working`: `true` while a turn, a subagent or a command that Lever moved to
   the background is running on this thread.
 - `waiting`: `true` while a request of this thread (or one of its subagents)
-  waits for the person.
+  waits for the person, while a delegate that has ended its turn can't answer until
+  the person decides about [interrupted work below it](#passing-work-on), or while a
+  task this thread gave [`needs`](#tasks) the person to start.
 - `pending` on the surface socket lists the requests waiting for a person,
   including Share cards. Each entry has a short `title` and a `link` for
   [`open-request`](#open-request). The title is the first line, up to 80
@@ -6870,8 +7031,9 @@ A `sent` reply means Lever has saved the turn. If it cannot save the turn,
 it sends no prompt and tries to remove the snapshots made for that
 attempt. A queued message keeps its saved attachments for the next
 attempt. If the harness fails to start, the same turn ends as `failed`.
-A message to an attached child takes one of its parent's three places. Lever
-refuses it while three others of that parent work.
+A message to an attached child that is idle needs a place. Lever refuses it while
+three others of its parent work, or while the [limit for the whole
+branch](#passing-work-on) is reached. A child that already works has its place.
 A first message in a project copy that names a `delegate` can come before
 Lever has read that harness's Models there. Lever then reads them, which can
 take up to 24 seconds, and answers after that.
@@ -7390,8 +7552,10 @@ the same request.
 Lever replies `{"reply":"ok"}` when it accepts Stop. It records the Stop
 and suppresses the group's return together. This also closes [recovery](#recover-tasks)
 when every assignment has ended and the report is still on hold. Lever
-withdraws pending starts, stops tasks that [wait to start](#starting-after-other-tasks) and asks unfinished attached work to stop, including
-native helpers and turns the harness started to finish the assignment.
+withdraws pending starts, stops tasks that [wait to start](#starting-after-other-tasks)
+and asks unfinished attached work to stop, including native helpers, turns the
+harness started to finish the assignment and all work
+[given under it](#passing-work-on).
 **Stopping group** changes to **Group stopped**
 as the work ends. The parent, sibling groups, independent threads and
 later turns on completed assignments keep going.
@@ -7439,7 +7603,9 @@ just one child, use its thread ID. The other children can finish.
 branch, including after a restart.
 
 With a `turn`, Stop reaches active attached tasks assigned on that turn, even if
-the parent has moved on. Stopping the current turn suppresses all
+the parent has moved on. It also reaches a child whose task from that turn ended
+early while work given under it goes on or [waits to start](#starting-after-other-tasks).
+That child and all attached work under it stop. Stopping the current turn suppresses all
 pending returns to the parent. A delayed Stop for an older turn can
 still withdraw its requests, stop its native subagents, suppress
 its own returns and stop the tasks that wait to start in those groups. It leaves the parent's newer turns, returns, queued
@@ -7593,9 +7759,9 @@ does not offer), `invalid-request`, `storage-error`.
 
 #### `watch`
 
-Says which threads are working and which wait for the person, and subscribes
-this connection to `activity` events, which say it again each time either
-changes. The shell's mark reads it.
+Says which threads are working and which wait for the person, as `waiting` in
+[`list`](#list) does, and subscribes this connection to `activity` events, which
+say it again each time either changes. The shell's mark reads it.
 
 Request:
 

@@ -31,6 +31,7 @@ fn encode(value: &impl serde::Serialize) -> Result<String, ProjectError> {
 
 struct DelegateCopy {
     parent: String,
+    owner: Option<String>,
     cwd: String,
     folder_id: String,
     independent: bool,
@@ -466,7 +467,7 @@ impl Store {
             .optional()?)
     }
 
-    fn copy_id_in_path(&self, cwd: &str) -> Result<Option<(String, bool)>, ProjectError> {
+    pub(in crate::store::threads) fn copy_id_in_path(&self, cwd: &str) -> Result<Option<(String, bool)>, ProjectError> {
         let copies = self.copies_directory()?;
         let Ok(relative) = Path::new(cwd).strip_prefix(&copies) else {
             return Ok(None);
@@ -525,10 +526,10 @@ impl Store {
         let Some((id, exact_root)) = self.copy_id_in_path(&cwd)? else {
             return Ok(None);
         };
-        let copy = if !independent && let Some(owned) = self.thread_copy(&parent)? {
-            owned
-        } else {
-            self.copy_by_id(&id)?
+        let owner = self.copy_owner(thread)?;
+        let copy = match owner.as_deref().filter(|_| !independent) {
+            Some(owner) => self.thread_copy(owner)?.ok_or_else(copy_mismatch)?,
+            None => self.copy_by_id(&id)?,
         };
         let Some(folder_id) = folder_id else {
             return Err(copy_mismatch());
@@ -545,6 +546,7 @@ impl Store {
         }
         Ok(Some(DelegateCopy {
             parent,
+            owner,
             cwd,
             folder_id,
             independent,
@@ -624,15 +626,15 @@ impl Store {
                     .iter()
                     .any(|folder| delegate.copy.working.is(&folder.path, &folder.identity))
             };
-            let owner_ok = if let Some(owned) =
-                self.owned_copy_folder_matches(&delegate.parent, Some(&delegate.copy.id), folders)?
-            {
-                self.check_direct_folder(folders.iter().skip(1))?;
-                owned
-            } else {
-                self.check_direct_folder(folders)?;
-                delegate.independent || self.direct_parent_matches(&delegate.parent, &delegate.cwd, folders)?
-            };
+            let owner = delegate.owner.as_deref().unwrap_or(&delegate.parent);
+            let owner_ok =
+                if let Some(owned) = self.owned_copy_folder_matches(owner, Some(&delegate.copy.id), folders)? {
+                    self.check_direct_folder(folders.iter().skip(1))?;
+                    owned
+                } else {
+                    self.check_direct_folder(folders)?;
+                    delegate.independent || self.direct_parent_matches(&delegate.parent, &delegate.cwd, folders)?
+                };
             return Ok(Some(working_ok && owner_ok));
         }
         self.check_direct_folder(folders)?;

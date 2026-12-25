@@ -169,10 +169,11 @@ impl AcpLimited {
         let read = self.probe.as_ref().map_or("read", |probe| probe.read_tool);
         let kind = if name == read {
             "read"
-        } else if self.target.collaborate
-            && crate::mcp::DISCUSSION_TOOLS
-                .iter()
-                .any(|tool| crowbar_protocol::lever::prefixed_tool_name(tool) == name)
+        } else if self
+            .target
+            .tools()
+            .iter()
+            .any(|tool| crowbar_protocol::lever::prefixed_tool_name(tool) == name)
         {
             "other"
         } else {

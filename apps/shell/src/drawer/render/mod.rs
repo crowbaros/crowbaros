@@ -211,19 +211,16 @@ impl AgentSurface {
     }
 
     fn restore_task_focus(&mut self, state: &agent::AgentState, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(saved) = self.scroll.task_focus.as_mut() else {
+        super::focus::TaskFocus::keep_way_back(&mut self.scroll.task_focus, state);
+        let Some(saved) = self.scroll.task_focus.last_mut() else {
             return;
         };
-        if state.thread() == Some(&saved.child) && saved.pending {
-            return;
-        }
         if state.thread() != Some(&saved.parent) || state.list_view() {
-            self.scroll.task_focus = None;
             return;
         }
         if !state.loading() && std::mem::take(&mut saved.pending) && self.focus.is_focused(window) {
             cx.on_next_frame(window, |this, w, cx| {
-                let Some(saved) = &this.scroll.task_focus else {
+                let Some(saved) = this.scroll.task_focus.last() else {
                     return;
                 };
                 let state = this.model.read(cx).agent.state();

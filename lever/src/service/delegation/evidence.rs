@@ -9,8 +9,7 @@ const GONE: &str = "This assignment is no longer available.";
 const BUSY: &str = "Wait for this thread to finish, then send the recheck again.";
 const INDEPENDENT: &str =
     "This thread is independent, so there is no parent to check it against. Send it a message instead.";
-const CHANGED_FILES: &str =
-    "This thread changed files itself, so its answer can’t be compared with the folder. Send it a message instead.";
+const CHANGED_FILES: &str = "This thread, or one it gave work to, changed files, so its answer can’t be compared with the folder. Send it a message instead.";
 
 fn reply(thread: String, evidence: Option<DelegateEvidence>) -> RequestOutcome {
     RequestOutcome {
@@ -86,16 +85,19 @@ impl Service {
         reader: Option<&ReadOnlyLink>,
     ) -> Result<(), RequestOutcome> {
         let record = self.recorded();
-        let current = match reader {
-            Some(source) => {
-                source.task.as_deref() == Some(expected) && record.delegate_available(&source.thread, thread)
+        let task = match reader {
+            Some(source) if record.delegate_available(&source.thread, thread) => {
+                record.task_for_child(thread).map_err(storage)?.map(|(_, task)| task)
             }
-            None => self.evidence_target(thread)?.0.id == expected,
+            Some(_) => None,
+            None => Some(self.evidence_target(thread)?.0),
         };
-        if !current {
-            return Err(refused(GONE));
-        }
-        if self.thread_busy(thread) || record.holds_work(thread) || record.task_pending(thread) {
+        let task = task.filter(|task| task.id == expected).ok_or_else(|| refused(GONE))?;
+        if task.state.is_active()
+            || self.thread_busy(thread)
+            || record.holds_work(thread)
+            || record.task_pending(thread)
+        {
             return Err(super::error_outcome(ErrorCode::Working, BUSY));
         }
         Ok(())

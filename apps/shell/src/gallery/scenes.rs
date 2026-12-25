@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MIT
+mod nested;
+
 use super::fixtures::*;
 use super::{Scene, Then, videos, viewed};
 use crate::{
@@ -14,7 +16,10 @@ use crate::{
 };
 
 pub(super) fn scene(name: &str) -> Scene {
-    if let Some(scene) = super::notes::scene(name).or_else(|| super::folders::scene(name)) {
+    if let Some(scene) = super::notes::scene(name)
+        .or_else(|| super::folders::scene(name))
+        .or_else(|| nested::scene(name))
+    {
         return scene;
     }
     let action = |action: ThreadAction| Then::Intent(AgentIntent::Action(action));
@@ -121,6 +126,8 @@ pub(super) fn scene(name: &str) -> Scene {
                             limit: 3,
                             active: 1,
                             available: 2,
+                            branch: None,
+                            depth: None,
                         }),
                     })),
                 ],
@@ -2401,6 +2408,7 @@ fn delegates(name: &str) -> Scene {
             recovery: recovery.map(|state| TaskRecovery { revision: 1, state }),
             retry,
             waiting: row.waiting,
+            delegates: None,
             group_stopped: name == "delegates-stopped",
             return_pending: false,
             report: Default::default(),
@@ -2814,6 +2822,7 @@ fn waiting_delegates(name: &str) -> Scene {
             recovery,
             retry: None,
             waiting: false,
+            delegates: None,
             group_stopped: false,
             return_pending: false,
             report: if writes {

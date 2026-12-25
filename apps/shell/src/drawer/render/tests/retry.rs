@@ -82,7 +82,13 @@ impl<'a> Drawer<'a> {
             .any(|(_, node)| node.role() == Role::Button && node.label() == Some(name))
     }
 
-    fn click(&mut self, control: &str) {
+    pub(super) fn opens(&mut self, thread: &str) -> bool {
+        self.commands
+            .try_iter()
+            .any(|command| matches!(command, AgentCommand::Select { thread: Some(id) } if id == thread))
+    }
+
+    pub(super) fn click(&mut self, control: &str) {
         click_drawer_control(&self.view, self.win, control);
     }
 

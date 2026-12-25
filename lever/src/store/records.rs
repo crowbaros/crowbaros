@@ -65,9 +65,17 @@ pub(crate) struct SideLink {
     /// The mode of the session a parent still has while it waits to move.
     pub before_move: Option<String>,
     pub parent_archived: bool,
+    pub parent_session: Option<String>,
+    pub parent_plans: bool,
     pub same_folder: bool,
     pub archived: bool,
     pub delegate: bool,
+}
+
+pub(crate) struct AttachedDelegate {
+    pub child: String,
+    pub parent: String,
+    pub given_in: Option<u64>,
 }
 
 pub(crate) struct PriorMessage {
@@ -214,6 +222,7 @@ pub(crate) enum DelegatePlan {
         access: DelegateAccess,
         continuation_key: Option<String>,
         session_id: Option<String>,
+        carries_tools: bool,
         why: Option<&'static str>,
     },
     Parent {
@@ -227,6 +236,7 @@ pub(crate) enum DelegatePlan {
     Waits {
         access: DelegateAccess,
         mode: String,
+        carries_tools: bool,
         allowed: bool,
         why: Option<&'static str>,
     },
@@ -249,6 +259,13 @@ impl DelegatePlan {
             Self::Parent { mode, .. } | Self::Waits { mode, .. } => mode.clone(),
             Self::Limited { .. } => LIMITED_ACCESS.id(),
             Self::Refused { .. } => String::new(),
+        }
+    }
+
+    pub(crate) fn carries_tools(&self) -> bool {
+        match self {
+            Self::Limited { carries_tools, .. } | Self::Waits { carries_tools, .. } => *carries_tools,
+            Self::Parent { .. } | Self::Refused { .. } => false,
         }
     }
 
@@ -288,6 +305,35 @@ pub(crate) struct NewNotice<'a> {
 pub(crate) struct FinishedTask {
     pub assignment: (String, TaskSummary),
     pub ready: Option<TaskReturn>,
+    pub held: Vec<String>,
+}
+
+pub(crate) enum TaskEnding {
+    Finished(Box<FinishedTask>),
+    Awaits,
+    NotAssigned,
+}
+
+#[cfg(test)]
+impl TaskEnding {
+    pub(crate) fn finished(self) -> Option<FinishedTask> {
+        match self {
+            Self::Finished(finished) => Some(*finished),
+            Self::Awaits | Self::NotAssigned => None,
+        }
+    }
+}
+
+pub(crate) struct DelegateThread {
+    pub parent: TaskParent,
+    pub instance: String,
+    pub can_delegate: bool,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct TaskStop {
+    pub child: TaskChild,
+    pub below: Vec<TaskChild>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -295,6 +341,7 @@ pub(crate) struct GroupStop {
     pub parent: String,
     pub group: String,
     pub children: Vec<TaskChild>,
+    pub attached: Vec<String>,
     pub by_person: bool,
 }
 
@@ -320,7 +367,7 @@ pub(crate) struct RecoveryTurn {
     pub session_empty: bool,
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) struct TaskReturn {
     pub tasks: Vec<String>,
     pub recovered: bool,
@@ -352,6 +399,8 @@ pub(crate) struct TaskResult {
     #[serde(flatten)]
     pub task: TaskSummary,
     pub untrusted_evidence: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub files: Option<TaskFiles>,
     #[serde(skip_serializing_if = "Option::is_none")]

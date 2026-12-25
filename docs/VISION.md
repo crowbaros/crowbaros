@@ -432,7 +432,8 @@ it can do so safely.
 The person sees the work where they asked for it. They can follow a child
 beside the parent when there is room, talk to it, visit its workspace, or
 make it an independent thread. Stop on the parent reaches all the work
-still attached to it. Stopping one child leaves its siblings working.
+still attached to it. Stopping one child leaves its siblings working. It also
+stops what that child gave to others.
 The person can see what needs them across all threads without opening each.
 
 The person can change the parent's harness or Model while the children
@@ -440,8 +441,9 @@ work, where the new choice can keep the same limits. The parent picks up
 the assignments, progress, results and decisions still waiting. Changing
 who is doing the work never grants more access to a child.
 
-In Lever Settings the person decides which harnesses may take tasks and
-when the Agent may delegate. The default is whenever useful. They can
+In Lever Settings the person decides which harnesses may take tasks, when
+the Agent may delegate, how many levels deep delegates can go and how many
+can work at once. By default the Agent may delegate whenever useful. They can
 require a question first or limit delegation to work they ask for. A child
 gets no more access than its parent. A thread's shares and root allowance
 stay with that thread.
@@ -453,8 +455,12 @@ doing it for the child. Nothing the child reads can change that access. If
 the parent gets less access, the child loses it too. Some harnesses can't be
 held to another's access. A child there can only read. The parent can also
 ask for a child that only reads. The person and the parent can see what each
-child can do before the work is given, and why when it is less. For now a
-child can't pass work on or start another thread.
+child can do before the work is given, and why when it is less.
+
+A child can give part of its work to other threads, within the limits the
+person sets in Lever Settings: how many levels deep and how many at once.
+Each gets no more access than the thread that gave it the work, and its
+result returns there. A child can't start an independent thread.
 
 When a brief says to leave the project alone, that is an instruction. Lever
 tells the person and the parent which files changed and which child changed

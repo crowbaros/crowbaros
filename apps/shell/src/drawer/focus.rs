@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 use super::AgentSurface;
-use crate::agent::types::ThreadSummary;
-use crate::agent::{PendingAskKind, PendingAskSnapshot};
+use crate::agent::types::{Attachments, ThreadSummary};
+use crate::agent::{AgentState, PendingAskKind, PendingAskSnapshot};
 use gpui::{prelude::*, *};
 use std::{
     cell::{Cell, RefCell},
@@ -69,6 +69,39 @@ pub(super) struct TaskFocus {
     pub(super) pending: bool,
 }
 
+impl TaskFocus {
+    pub(super) fn keep_way_back(saved: &mut Vec<Self>, state: &AgentState) {
+        let Some(front) = state.thread().filter(|_| !saved.is_empty()) else {
+            saved.clear();
+            return;
+        };
+        let threads = state.threads();
+        let attachments = Attachments::of(threads);
+        let leads_to = |child: &str, below: &str| {
+            child == below
+                || threads
+                    .iter()
+                    .find(|thread| thread.thread == below)
+                    .is_some_and(|thread| attachments.is_under(thread, child))
+        };
+        let mut below = front.to_owned();
+        let mut kept: Vec<_> = std::mem::take(saved)
+            .into_iter()
+            .rev()
+            .filter(|level| {
+                let resting = level.parent == front && !state.list_view();
+                let keep = resting || level.pending && leads_to(&level.child, &below);
+                if keep {
+                    below.clone_from(&level.parent);
+                }
+                keep
+            })
+            .collect();
+        kept.reverse();
+        *saved = kept;
+    }
+}
+
 pub(super) struct ClosingNotice {
     pub(super) thread: String,
     pub(super) revision: String,
@@ -92,13 +125,14 @@ pub(super) struct ListedWork {
 impl ListedWork {
     pub(super) fn current(threads: &[ThreadSummary], owner: Option<&str>) -> Self {
         let mut work = Self::default();
+        let attachments = Attachments::of(threads);
         for thread in threads
             .iter()
             .filter(|thread| !thread.archived && (thread.working || thread.waiting || thread.queued))
         {
             if let Some(id) = owner
                 && id != thread.thread
-                && crate::agent::types::attached_to(thread) != Some(id)
+                && !attachments.is_under(thread, id)
             {
                 continue;
             }

@@ -146,6 +146,7 @@ pub struct LaunchSession {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LimitedSession {
     pub collaborate: bool,
+    pub delegates: bool,
     pub access: Option<crowbar_protocol::lever::DelegateAccess>,
     pub cwd: String,
     pub model: String,
@@ -153,8 +154,20 @@ pub struct LimitedSession {
 }
 
 impl LimitedSession {
+    pub(crate) fn tools(&self) -> &'static [&'static str] {
+        match (self.delegates, self.collaborate) {
+            (true, _) => crate::mcp::LIMITED_TASK_TOOLS,
+            (false, true) => crate::mcp::DISCUSSION_TOOLS,
+            (false, false) => &[],
+        }
+    }
+
+    pub(crate) fn has_tools(&self) -> bool {
+        !self.tools().is_empty()
+    }
+
     pub(crate) fn accepts_servers(&self, servers: &[McpServerSpec]) -> bool {
-        if !self.collaborate {
+        if !self.has_tools() {
             return servers.is_empty();
         }
         let [server] = servers else { return false };

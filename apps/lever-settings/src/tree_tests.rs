@@ -68,7 +68,7 @@ fn settings_headings_name_the_page_before_its_sections(cx: &mut TestAppContext) 
     for (scene, headings) in [
         ("harnesses", &["Harnesses"][..]),
         ("add-step-3", &["Add harness"][..]),
-        ("threads", &["Threads", "New threads", "Delegation", "Titles"][..]),
+        ("threads", &["Threads", "New threads", "Titles", "Delegation"][..]),
         ("general", &["General", "Window and drawer", "Lever"][..]),
     ] {
         let (_, window) = open(scene, cx);
@@ -2391,6 +2391,60 @@ fn a_wizard_variable_is_neither_dropped_nor_saved_until_added(cx: &mut TestAppCo
         assert!(!created.config.env.contains_key("EXAMPLE_NAME"));
         assert!(!created.installed);
     });
+}
+
+#[gpui::test]
+fn the_limits_on_delegates_are_chosen_from_a_list_and_say_what_they_do(cx: &mut TestAppContext) {
+    cx.update(crate::bind_settings_keys);
+    let (view, window) = open("threads", cx);
+    let reach = |window: &mut VisualTestContext, name: &str| {
+        for _ in 0..40 {
+            window.simulate_keystrokes("tab");
+            if focus_name(window) == name {
+                return;
+            }
+        }
+        panic!("{name} is out of reach of Tab");
+    };
+    let limits = |window: &mut VisualTestContext| {
+        view.read_with(window, |v, _| {
+            let delegation = &v.state.snapshot().delegation;
+            (delegation.levels, delegation.active)
+        })
+    };
+    let says = |window: &mut VisualTestContext, text: &str| {
+        assert_window_tree(window)
+            .controls
+            .iter()
+            .any(|control| control.name.contains(text))
+    };
+    assert_eq!(limits(window), (3, 8));
+    reach(window, "Levels of delegates");
+    window.simulate_keystrokes("enter");
+    click(window, Role::ListBoxOption, "1 level");
+    assert_eq!(limits(window), (1, 8));
+    assert!(says(window, "Saved delegation settings."));
+    reach(window, "Delegates at once");
+    window.simulate_keystrokes("enter");
+    for choice in ["1", "8", "16"] {
+        let tree = assert_window_tree(window);
+        assert!(!tree.find(Role::ListBoxOption, choice).unwrap().hidden, "{choice}");
+    }
+    click(window, Role::ListBoxOption, "16");
+    assert_eq!(limits(window), (1, 16));
+    window.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            let mut snapshot = v.state.snapshot().clone();
+            snapshot.settings_error = Some("Invalid settings".into());
+            v.state.apply_snapshot(snapshot);
+            cx.notify();
+        });
+    });
+    window.run_until_parked();
+    let tree = assert_window_tree(window);
+    for name in ["Levels of delegates", "Delegates at once"] {
+        assert!(tree.find(Role::ComboBox, name).unwrap().disabled, "{name}");
+    }
 }
 
 #[gpui::test]

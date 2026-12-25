@@ -12,7 +12,9 @@ pub(super) fn task() -> DelegateGroup {
 
 pub(super) fn launch(store: &Store, request: &DelegateGroup, child: &str) -> String {
     let plan = limited(child, DelegateAccess::Commands);
-    let (_, tasks) = store.begin_group(request, &folder(), &[plan], true, 12).unwrap();
+    let (_, tasks) = store
+        .begin_group(request, &folder(), &[plan], admission(true, 12))
+        .unwrap();
     tasks[0].id.clone()
 }
 
@@ -25,6 +27,7 @@ fn folder() -> CheckedFolder {
 
 pub(super) fn limited(child: &str, access: DelegateAccess) -> DelegatePlan {
     DelegatePlan::Limited {
+        carries_tools: false,
         why: None,
         access,
         child: child.into(),
@@ -84,7 +87,9 @@ fn what_a_child_is_limited_to_decides_its_session_its_parents_hold_and_whether_i
                 ordinary("child", "read-only+never")
             };
             let request = task();
-            let (_, tasks) = store.begin_group(&request, &folder(), &[plan], true, 12).unwrap();
+            let (_, tasks) = store
+                .begin_group(&request, &folder(), &[plan], admission(true, 12))
+                .unwrap();
             store
                 .conn
                 .execute("UPDATE tasks SET limited_to=?1", [access.id()])
@@ -115,7 +120,9 @@ fn an_unknown_saved_limit_opens_no_session() {
     begin_thread(&store, "parent", "Check");
     let request = task();
     let plan = limited("child", DelegateAccess::FilesOnly);
-    store.begin_group(&request, &folder(), &[plan], true, 12).unwrap();
+    store
+        .begin_group(&request, &folder(), &[plan], admission(true, 12))
+        .unwrap();
     let change = "UPDATE tasks SET limited_to='a-later-word'";
     assert!(store.conn.execute(change, []).is_err());
     store
@@ -137,7 +144,9 @@ fn a_group_with_both_accesses_keeps_each_ones_own_after_every_start() {
         ordinary("ordinary", "full-access"),
         limited("limited", DelegateAccess::FilesOnly),
     ];
-    store.begin_group(&request, &folder(), &plans, true, 12).unwrap();
+    store
+        .begin_group(&request, &folder(), &plans, admission(true, 12))
+        .unwrap();
     let check = |store: &Store| {
         check_session(store, "ordinary", DelegateAccess::Parent, false, false);
         check_session(store, "limited", DelegateAccess::FilesOnly, false, false);
@@ -170,7 +179,9 @@ fn a_target_that_stands_with_two_accesses_keeps_the_lower_one() {
             let mut request = task();
             request.key = child.into();
             let plan = limited(child, DelegateAccess::Commands);
-            store.begin_group(&request, &folder(), &[plan], true, 12).unwrap();
+            store
+                .begin_group(&request, &folder(), &[plan], admission(true, 12))
+                .unwrap();
             store.finish_turn(child, 1, &TurnState::Failed, None, 13).unwrap();
             store.finish_task(child, 1, 13).unwrap();
             store
@@ -197,7 +208,9 @@ fn a_refused_member_keeps_the_access_it_asked_for() {
             reason: "Not here.".into(),
         });
     }
-    let (receipt, tasks) = store.begin_group(&request, &folder(), &plans, true, 12).unwrap();
+    let (receipt, tasks) = store
+        .begin_group(&request, &folder(), &plans, admission(true, 12))
+        .unwrap();
     let access: Vec<_> = tasks.iter().map(|task| task.access).collect();
     assert_eq!(
         access,
@@ -228,7 +241,9 @@ fn a_key_repeats_a_request_only_when_every_option_is_the_same() {
         limited("one", DelegateAccess::Commands),
         limited("two", DelegateAccess::Commands),
     ];
-    store.begin_group(&group(), &folder(), &plans, true, 12).unwrap();
+    store
+        .begin_group(&group(), &folder(), &plans, admission(true, 12))
+        .unwrap();
     let same = |group: &DelegateGroup| store.prior_group(group).unwrap().unwrap().1;
     assert!(same(&group()));
     fn some() -> Option<String> {

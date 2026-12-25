@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MIT
 use super::{AgentEffect, AgentState, FocusTarget};
+use crate::agent::Turn;
 use crate::agent::types::{ActState, AgentCommand, AgentEvent, ResumedThread};
 use crowbar_protocol::lever::{
     DelegateEvidence, EvidenceSource, EvidenceTurn, OverlapEvidence, RecoverTasks, RecoveryAction, TaskSummary,
 };
+use std::ops::Range;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -15,16 +17,6 @@ pub(crate) enum RecheckState {
 }
 
 impl RecheckState {
-    pub(super) fn for_task(state: &AgentState, task: &str) -> Self {
-        if state.task_parent().is_none_or(|link| link.task != task) {
-            Self::Unavailable
-        } else if state.working() || state.can_stop() {
-            Self::Busy
-        } else {
-            Self::Ready
-        }
-    }
-
     pub(crate) fn blocker(self) -> Option<&'static str> {
         match self {
             Self::Ready => None,
@@ -113,6 +105,20 @@ pub(super) struct OpenChild {
 }
 
 impl OpenChild {
+    pub(super) fn recheck(&self, state: &AgentState, task: &str) -> RecheckState {
+        let open = self
+            .evidence
+            .as_ref()
+            .is_some_and(|evidence| evidence.task == task && evidence.outcome.is_active());
+        if state.task_parent().is_none_or(|link| link.task != task) {
+            RecheckState::Unavailable
+        } else if open || state.working() || state.can_stop() {
+            RecheckState::Busy
+        } else {
+            RecheckState::Ready
+        }
+    }
+
     pub(super) fn can_recover(&self, state: &AgentState, request: &RecoverTasks) -> bool {
         if !state.connected()
             || state.is_busy()
@@ -252,7 +258,7 @@ impl OpenChild {
             }
             _ => return false,
         };
-        if parent.is_some_and(|p| &p.thread != expected || p.parent.is_some() || p.side.is_some()) {
+        if parent.is_some_and(|p| &p.thread != expected || p.side.as_ref().is_some_and(|side| !side.independent)) {
             return false;
         }
         self.waiting = None;
@@ -388,6 +394,7 @@ pub(super) fn may_have_evidence(parent: Option<&AgentState>, state: &AgentState)
             || !link.independent
                 && !task_in_front(parent, state).is_some_and(reported_a_change)
                 && !edited_since_assigned(state)
+                && !gave_work_that_changed_files(state)
     })
 }
 
@@ -403,11 +410,81 @@ fn reported_a_change(task: &TaskSummary) -> bool {
             .any(|overlap| overlap.evidence == OverlapEvidence::Reported && in_folder(&overlap.files, overlap.count))
 }
 
-fn edited_since_assigned(state: &AgentState) -> bool {
+fn turns_since_assigned(state: &AgentState) -> &[Turn] {
     let turns = state.turns();
     let assigned = turns.iter().rposition(|turn| state.is_assignment(turn)).unwrap_or(0);
+    &turns[assigned..]
+}
+
+fn gave_work_that_changed_files(state: &AgentState) -> bool {
+    turns_since_assigned(state)
+        .iter()
+        .flat_map(|turn| &turn.tasks)
+        .any(reported_a_change)
+}
+
+pub(super) fn waits_for_delegates(parent: Option<&AgentState>, state: &AgentState) -> bool {
+    task_in_front(parent, state)
+        .is_some_and(|task| task.state.is_active() && task.delegates.is_some_and(|delegates| delegates.awaited))
+}
+
+fn answering_turn(
+    parent: Option<&AgentState>,
+    state: &AgentState,
+    evidence: Option<&DelegateEvidence>,
+    within: &Range<u64>,
+) -> Option<u64> {
+    let link = state.task_parent()?;
+    let parent = parent.filter(|parent| parent.thread() == Some(&link.thread));
+    parent
+        .into_iter()
+        .flat_map(AgentState::tasks)
+        .filter_map(|task| task.child.as_ref())
+        .filter(|child| state.thread() == Some(&child.thread))
+        .map(|child| child.turn)
+        .chain(evidence.map(|evidence| evidence.assigned.turn))
+        .filter(|turn| within.contains(turn))
+        .max()
+}
+
+pub(super) fn answer_name(
+    parent: Option<&AgentState>,
+    state: &AgentState,
+    evidence: Option<&DelegateEvidence>,
+    turn: &Turn,
+) -> &'static str {
+    let evidence = evidence.filter(|evidence| state.task_parent().is_some_and(|link| link.task == evidence.task));
+    let assigned = |turn: &&Turn| state.is_assignment(turn);
+    let (before, after) = state
+        .turns()
+        .split_at(state.turns().partition_point(|t| t.turn <= turn.turn));
+    let from = before.iter().rfind(assigned).map_or(0, |turn| turn.turn);
+    let next = after.iter().position(|turn| assigned(&turn)).unwrap_or(after.len());
+    let unsure =
+        after[..next].iter().any(|turn| turn.from_task) || turn.tasks.iter().any(|task| task.state.is_active());
+    let within = from..after.get(next).map_or(u64::MAX, |turn| turn.turn);
+    match answering_turn(parent, state, evidence, &within) {
+        Some(answers) if answers == turn.turn => {
+            let awaited = assignment(parent, state, turn.turn).is_some() && waits_for_delegates(parent, state);
+            let open = task_in_front(parent, state).is_none()
+                && !state.working()
+                && evidence.is_some_and(|e| e.assigned.turn == turn.turn && e.outcome.is_active());
+            if open || awaited {
+                "Answer so far"
+            } else {
+                "Task answer"
+            }
+        }
+        Some(_) if state.is_assignment(turn) => "Earlier answer",
+        None if state.is_assignment(turn) && !unsure => "Task answer",
+        _ if state.is_assignment(turn) || turn.from_task => "Answer",
+        _ => "Follow-up",
+    }
+}
+
+fn edited_since_assigned(state: &AgentState) -> bool {
     let folder = state.cwd().map(Path::new);
-    turns[assigned..]
+    turns_since_assigned(state)
         .iter()
         .flat_map(|turn| &turn.acts)
         .any(|act| act.state == ActState::Done && act.may_have_edited(folder))

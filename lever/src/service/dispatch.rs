@@ -135,6 +135,7 @@ impl Service {
         }
         outcome.broadcasts.extend(self.drain_queues(&[], log));
         outcome.broadcasts.extend(self.send_held_prompts(log));
+        self.tell_threads_above(&mut outcome.broadcasts, log);
         self.refresh_idle_timers();
         outcome.broadcasts.extend(self.activity_changed());
         outcome

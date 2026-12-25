@@ -388,7 +388,10 @@ fn targets_count_each_child_with_follow_ups_once_when_the_folder_check_returns()
     let reply = project_reply(&mut svc, &mut log, 2);
     assert_eq!(reply["ok"], true, "{reply}");
     let choices: serde_json::Value = serde_json::from_str(reply["text"].as_str().unwrap()).unwrap();
-    assert_eq!(choices["capacity"], json!({"limit":3,"active":2,"available":1}));
+    assert_eq!(
+        choices["capacity"],
+        json!({"limit":3,"active":2,"available":1,"branch":{"limit":8,"active":2},"level":0,"levels":3})
+    );
     assert_eq!(choices["targets"][0]["status"], "project-restricted");
     assert_eq!(choices["targets"][1]["status"], "available");
     assert_eq!(handle.spawns(), spawns);

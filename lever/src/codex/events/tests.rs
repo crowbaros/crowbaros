@@ -670,6 +670,7 @@ fn a_read_only_codex_that_exits_at_once_says_why_even_when_the_write_fails_first
         effort: "high".into(),
         access: Some(crowbar_protocol::lever::DelegateAccess::Commands),
         collaborate: false,
+        delegates: false,
     }));
     codex.process.queue_line(&initialize());
     assert!(!codex.on_writable());
@@ -698,6 +699,7 @@ fn a_helper_beside_an_unused_fork_ends_only_a_read_only_session() {
                 effort: "high".into(),
                 access: Some(crowbar_protocol::lever::DelegateAccess::Commands),
                 collaborate: false,
+                delegates: false,
             })
         });
         codex.request_fork_discard("fork-1".into(), "unused".into(), AfterDiscard::Reopen);
@@ -1106,6 +1108,7 @@ fn pre_fork_reply_access_violation_awaits_fork_reply_then_checks_and_archives() 
     let mut codex = test_codex("cat >/dev/null", None);
     codex.protocol.limited = Some(review::Limited::new(crate::harness::LimitedSession {
         collaborate: false,
+        delegates: false,
         access: Some(crowbar_protocol::lever::DelegateAccess::Commands),
         cwd: "/tmp".into(),
         model: "fixture".into(),
@@ -1355,6 +1358,7 @@ fn resolve_fork_discard_preserves_original_discard_deadline() {
 
     codex.protocol.limited = Some(review::Limited::new(crate::harness::LimitedSession {
         collaborate: false,
+        delegates: false,
         access: Some(crowbar_protocol::lever::DelegateAccess::Commands),
         cwd: "/tmp".into(),
         model: "fixture".into(),
@@ -2024,6 +2028,7 @@ fn a_held_session_lists_its_tools_again_only_for_its_own_bridge_and_fails_when_n
         let mut codex = test_codex("cat >/dev/null", None);
         codex.protocol.limited = Some(review::Limited::new(crate::harness::LimitedSession {
             collaborate: true,
+            delegates: false,
             access: Some(crowbar_protocol::lever::DelegateAccess::Commands),
             cwd: "/tmp".into(),
             model: "fixture".into(),
@@ -2082,7 +2087,7 @@ fn a_held_session_lists_its_tools_again_only_for_its_own_bridge_and_fails_when_n
     assert!(codex.has_pending_events());
     assert!(matches!(
         codex.on_readable().as_slice(),
-        [Event::SessionFailed { turn: 1, failure: crate::harness::Failure { message, .. }, .. }] if message == crate::harness::task_failure::DISCUSSION
+        [Event::SessionFailed { turn: 1, failure: crate::harness::Failure { message, .. }, .. }] if message == crate::harness::task_failure::TASK_TOOLS
     ));
     assert_eq!(codex.next_timeout(), None);
     finish_departing(Box::new(codex).stop());

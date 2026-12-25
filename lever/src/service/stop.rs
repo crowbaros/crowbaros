@@ -8,7 +8,7 @@ use super::wire::{
     Broadcast, RequestOutcome, ThreadChange, error_outcome, error_reply, ok_reply, store_failed, thread_updated,
 };
 use crate::log::Log;
-use crate::store::GroupStop;
+use crate::store::{GroupStop, TaskStop};
 use crowbar_protocol::lever::{ErrorCode, StoppedAll, TaskChild};
 
 const STOP_UNSAVED: &str = "Lever asked the work to stop but could not save the Stop. It will try again.";
@@ -68,10 +68,19 @@ impl Service {
     }
 
     fn stop_assignment(&mut self, child: &TaskChild, by_person: bool, log: &mut Log) -> Vec<Broadcast> {
-        let continuation = self.hold_assignment_continuation(&child.thread, child.turn);
         if by_person {
+            self.hold_assignment_continuation(&child.thread, child.turn);
             return self.stop_attached(std::slice::from_ref(&child.thread), log);
         }
+        let went_on = self.recorded().went_on_after(child).unwrap_or_else(|err| {
+            store_failed(log, &err);
+            false
+        });
+        let continuation = if went_on {
+            None
+        } else {
+            self.hold_assignment_continuation(&child.thread, child.turn)
+        };
         let mut broadcasts = Vec::new();
         for turn in std::iter::once(child.turn).chain(continuation) {
             self.cancel_image_gen_for_thread(&child.thread, Some(turn), log);
@@ -81,10 +90,13 @@ impl Service {
         broadcasts
     }
 
-    pub(super) fn cancel_delegate(&mut self, child: TaskChild, log: &mut Log) -> RequestOutcome {
-        let mut broadcasts = self.save_stop(PendingStop::Delegate(child.clone()), log);
-        broadcasts.extend(self.stop_assignment(&child, false, log));
-        let reply = if self.recorded().work_stop_pending(&child.thread) {
+    pub(super) fn cancel_delegate(&mut self, stop: TaskStop, log: &mut Log) -> RequestOutcome {
+        let mut broadcasts = self.save_stop(PendingStop::Delegate(stop.clone()), log);
+        let mut stopped = std::iter::once(&stop.child).chain(&stop.below);
+        for child in stopped.clone() {
+            broadcasts.extend(self.stop_assignment(child, false, log));
+        }
+        let reply = if stopped.any(|child| self.recorded().work_stop_pending(&child.thread)) {
             error_reply(ErrorCode::StorageError, STOP_UNSAVED)
         } else {
             ok_reply()
@@ -106,12 +118,10 @@ impl Service {
         for child in &stop.children {
             broadcasts.extend(self.stop_assignment(child, stop.by_person, log));
         }
+        broadcasts.extend(self.stop_attached(&stop.attached, log));
         let record = self.recorded();
-        let reply = if record.group_stop_pending(&stop.group)
-            || stop
-                .children
-                .iter()
-                .any(|child| record.work_stop_pending(&child.thread))
+        let mut threads = stop.children.iter().map(|child| &child.thread).chain(&stop.attached);
+        let reply = if record.group_stop_pending(&stop.group) || threads.any(|thread| record.work_stop_pending(thread))
         {
             error_reply(ErrorCode::StorageError, STOP_UNSAVED)
         } else {
@@ -220,7 +230,7 @@ impl Service {
             if matches!(self.recorded().read_only_thread(&child), Ok(None)) {
                 continue;
             }
-            if self.has_work_to_stop(&child) {
+            if self.has_work_to_stop(&child) || self.recorded().waits_for_delegates(&child) {
                 events.extend(self.handle_stop(&child, None, log).broadcasts);
             }
         }
@@ -235,14 +245,30 @@ impl Service {
 
     pub(super) fn keep_sides_within_parents(&mut self, log: &mut Log) -> Vec<Broadcast> {
         let mut broadcasts = Vec::new();
-        let mut links = self.recorded().sides_to_keep().unwrap_or_default();
-        links.extend(self.children_to_keep());
-        for link in links {
-            if self.over_parent(&link, &self.modes_in_use(&link.side)) {
+        let mut changed = false;
+        let mut judged = super::sides::Judged::default();
+        for mut link in self.links_to_keep() {
+            if changed {
+                match self.recorded().held_link(&link.side) {
+                    Ok(Some(now)) => link = now,
+                    _ => continue,
+                }
+            }
+            let above = self.troubles_from(&link.parent, &mut judged);
+            let stops = self.over_parent(&link, &self.modes_in_use(&link.side), &above);
+            if stops {
                 broadcasts.extend(self.stop_side_over_parent(&link, log));
             }
+            let mut new_mode = false;
             if !link.archived {
-                broadcasts.extend(self.keep_idle_side(&link, log));
+                let (kept, events) = self.keep_idle_side(&link, &above, log);
+                new_mode = kept;
+                broadcasts.extend(events);
+            }
+            if stops || new_mode {
+                changed = true;
+            } else {
+                judged.remember(link);
             }
         }
         broadcasts.extend(self.take_deferred_broadcasts());
@@ -261,7 +287,7 @@ impl Service {
             broadcasts.extend(undelivered);
         }
         let works = self.has_work_to_stop(side);
-        if works && !self.recorded().stop_stands(side) {
+        if (works || self.recorded().waits_for_delegates(side)) && !self.recorded().is_stopping(side) {
             let why = if link.delegate {
                 "Stopped because a child can’t have more access than its parent or work in another folder. Check what it changed. The parent can give the rest again."
             } else {
@@ -353,7 +379,7 @@ impl Service {
                 updates.push(thread_updated(&group.parent, ThreadChange::default()));
                 self.record().stop_group(group)
             }
-            PendingStop::Delegate(child) => self.record().cancel_task(child).map(|()| Vec::new()),
+            PendingStop::Delegate(stop) => self.record().cancel_task(stop).map(|()| Vec::new()),
             PendingStop::AllQueues => self.recorded().queued_threads().map(|threads| {
                 threads
                     .into_iter()

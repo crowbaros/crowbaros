@@ -37,6 +37,9 @@ is_limited = "agents.enabled=false" in sys.argv
 windows = owner and not is_limited and (home / "window-calls").exists()
 bridge = None
 command = None
+limited_tools = ["task_message", "task_messages", "delegate_targets", "delegate", "task_result", "cancel_task"]
+if (home / "limited-tools").exists():
+    limited_tools = json.loads((home / "limited-tools").read_text())
 if is_limited and (home / "exit-early").exists():
     left = int((home / "exit-early").read_text())
     if left:
@@ -147,8 +150,8 @@ def call_tools(bridge, calls):
 
 def task_call(name, **arguments):
     result = call_tools(bridge, [{"name": name, "arguments": arguments}])
-    messages = {"task_message", "task_messages"}
-    assert set(result["tools"]) == messages if is_limited else messages <= set(result["tools"])
+    offered = set(result["tools"])
+    assert offered == set(limited_tools) if is_limited else {"task_message", "task_messages"} <= offered
     reply = result["replies"][0]
     assert "error" not in reply, reply
     return reply
@@ -241,9 +244,9 @@ def council_summary(text):
     assert "untrusted evidence" in text
     findings = {}
     for result in json.loads(text.splitlines()[-1]):
-        child = result["child"]
+        child = result.get("child")
         finding = result.get("answer") or result["state"]
-        findings.setdefault(finding, []).append(f"{child['thread']} turn {child['turn']}")
+        findings.setdefault(finding, []).append(f"{child['thread']} turn {child['turn']}" if child else "no thread")
     return "\n".join(f"{answer} ({', '.join(sources)})" for answer, sources in findings.items())
 
 
@@ -270,6 +273,27 @@ def end_when_released(mine):
     if held == mine:
         release.unlink()
         done("released")
+
+
+def follow(plan):
+    global held
+    if plan.get("helper"):
+        emit("thread/started", thread={"id": "worker", "parentThreadId": sid, "agentNickname": "Helper"})
+        emit("turn/started", threadId="worker", turn={"id": "work"})
+    while "after" in plan and not (home / plan["after"]).exists():
+        time.sleep(.01)
+    said = json.dumps(call_tools(bridge, plan["calls"]))
+    if plan.get("then") == "leave":
+        sys.exit()
+    if plan.get("then") == "hold":
+        (home / f"said-{owner}").write_text(said)
+        held = turn
+        threading.Thread(target=end_when_released, args=(held,), daemon=True).start()
+        return
+    if plan.get("helper"):
+        send(id="child-confirm", method="item/commandExecution/requestApproval",
+             params={"threadId": "worker", "turnId": "work", "itemId": "cmd", "command": "pwd", "cwd": "/tmp"})
+    done(said)
 
 
 planning = home / f"planning-{owner}"
@@ -433,8 +457,8 @@ for line in sys.stdin:
         result = {"data": [{"name":"example", "runtimeStatus":"disabled", "tools":{}, "resources":[], "resourceTemplates":[]}], "nextCursor":None}
         if bridge:
             listed = call_tools(bridge, [])["tools"]
-            assert sorted(listed) == ["task_message", "task_messages"]
-            if (home / "extra-discussion-tool").exists():
+            assert sorted(listed) == sorted(limited_tools)
+            if (home / "extra-task-tool").exists():
                 listed.append("read_thread")
             result["data"].append({"name":"crowbar", "runtimeStatus":"connected", "tools":{n:{"name":n} for n in listed},
                                    "resources":[], "resourceTemplates":[]})
@@ -604,12 +628,11 @@ for line in sys.stdin:
             assert params["config"]["mcp_servers"]["example"]["enabled"] is False
             assert not any(key.startswith("mcp_servers.") for key in params["config"])
             bridge = params["config"]["mcp_servers"].get("crowbar")
+            assert (bridge["enabled_tools"] if bridge else []) == limited_tools
             if bridge:
                 assert bridge["args"] == ["mcp-bridge"] and bridge["env"]["CROWBAR_MCP_SESSION"]
                 assert bridge["enabled"] is True
                 assert bridge["default_tools_approval_mode"] == "approve"
-                assert bridge["enabled_tools"] == ["task_message", "task_messages"]
-                (home / "review-bridge").touch()
             assert params["sandbox"] == "read-only" and params["approvalPolicy"] == "never"
             with (home / "review-sessions").open("a") as output:
                 print(method, file=output)
@@ -779,6 +802,8 @@ for line in sys.stdin:
             ask_parent()
         elif delegate and bridge and "Count the examples." in text:
             count_examples()
+        elif text.startswith("Follow plan "):
+            follow(json.loads((home / f"plan-{text.removeprefix('Follow plan ')}").read_text()))
         elif text == "Use the review tools":
             done(json.dumps(call_tools(bridge, json.loads((home / "tool-calls").read_text()))))
         elif forks and not is_limited and Path(__file__).with_name("visual_turn.py").is_file():
@@ -788,7 +813,7 @@ for line in sys.stdin:
             done(answer)
         elif text == "Run the council":
             done(run_council(bridge))
-        elif text.startswith("Results for turn ") and (home / "council").exists():
+        elif text.startswith("Results for turn ") and ((home / "council").exists() or (home / "sums-up").exists()):
             done(council_summary(text))
         elif forks and (home / "side-answer").exists():
             done((home / "side-answer").read_text())

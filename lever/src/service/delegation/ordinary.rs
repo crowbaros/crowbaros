@@ -5,7 +5,7 @@ use super::super::wire::RequestOutcome;
 use super::super::{sides, thread_access};
 use super::{Service, ThreadMeta, refused, storage};
 use crate::store::TaskEvidence;
-use crowbar_protocol::lever::HarnessInstanceConfig;
+use crowbar_protocol::lever::{DelegateAccess, HarnessInstanceConfig};
 
 pub(super) const CHANGED: &str =
     "The parent, its access or the folder changed before the work could start. Nothing was sent.";
@@ -14,6 +14,7 @@ pub(super) struct Giving<'a> {
     pub(super) instance: &'a HarnessInstanceConfig,
     pub(super) mode: String,
     pub(super) in_copy: bool,
+    pub(super) limited: Option<DelegateAccess>,
 }
 
 impl Giving<'_> {
@@ -22,6 +23,7 @@ impl Giving<'_> {
             kind: self.instance.kind,
             mode: &self.mode,
             in_copy: self.in_copy,
+            limited: self.limited,
         }
     }
 }
@@ -30,10 +32,10 @@ impl Service {
     pub(super) fn giving(&self, thread: &str, parent: &ThreadMeta) -> Result<Giving<'_>, RequestOutcome> {
         let record = self.recorded();
         if record.being_deleted(thread)
-            || record.stop_pending(Some(thread))
             || record.archived(thread).map_err(storage)?
             || parent.has_pending_move()
-            || self.session_change_pending(thread)
+            || self.giver_changes(thread)
+            || !self.stands_under_parents(thread).map_err(storage)?
         {
             return Err(refused(CHANGED));
         }
@@ -44,7 +46,9 @@ impl Service {
             .ok_or_else(|| refused(UNCONFIRMED))?;
         if !sides::known(&parent.mode)
             || !thread_access::live_session(self, thread, parent)
-            || instance.kind.configured_access() && !record.source_access(thread, &parent.cwd).map_err(storage)?
+            || !self
+                .access_confirmed(thread, instance.kind, &parent.cwd)
+                .map_err(storage)?
         {
             return Err(refused(UNCONFIRMED));
         }
@@ -52,7 +56,13 @@ impl Service {
             instance,
             mode: self.access_now(thread, &parent.mode),
             in_copy: record.in_managed_copy(Some(thread), &parent.cwd).map_err(storage)?,
+            limited: self.own_limit(thread, &instance.id)?,
         })
+    }
+
+    pub(super) fn own_limit(&self, thread: &str, instance: &str) -> Result<Option<DelegateAccess>, RequestOutcome> {
+        let session = self.recorded().limited_session(thread, instance).map_err(storage)?;
+        Ok(session.map(|session| session.access.unwrap_or(DelegateAccess::FilesOnly)))
     }
 
     /// Checks an ordinary delegate's live session against its parent right
@@ -97,7 +107,7 @@ impl Service {
                 .as_deref()
                 .is_some_and(|effort| harness.session_effort(session).is_none_or(|now| now.current != effort))
             || assigned == active.turn && harness.planning() == Some(true)
-            || self.over_parent(&link, std::slice::from_ref(&active.mode))
+            || self.over_parent(&link, std::slice::from_ref(&active.mode), &self.troubles_above(&link))
             || active
                 .desired_model
                 .as_deref()

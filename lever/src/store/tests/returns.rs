@@ -7,6 +7,7 @@ fn give(store: &Store, child: &str) -> String {
     let mut request = task();
     request.key = child.into();
     let plan = DelegatePlan::Limited {
+        carries_tools: false,
         why: None,
         session_id: None,
         access: DelegateAccess::FilesOnly,
@@ -18,13 +19,15 @@ fn give(store: &Store, child: &str) -> String {
         cwd: "/tmp".into(),
         identity: "folder".into(),
     };
-    let (_, tasks) = store.begin_group(&request, &folder, &[plan], true, 12).unwrap();
+    let (_, tasks) = store
+        .begin_group(&request, &folder, &[plan], admission(true, 12))
+        .unwrap();
     tasks[0].id.clone()
 }
 
 fn finish(store: &Store, child: &str) {
     store.finish_turn(child, 1, &TurnState::Done, None, 13).unwrap();
-    let ended = store.finish_task(child, 1, 13).unwrap().unwrap();
+    let ended = store.finish_task(child, 1, 13).unwrap().finished().unwrap();
     if child == "reported" {
         let mut ready = ended.ready.unwrap();
         ready.tasks.push(ended.assignment.1.id);
@@ -79,6 +82,7 @@ fn give_both(store: &Store, report: &TaskReport) -> [String; 2] {
     request.report = report.clone();
     request.assignments.extend(task().assignments);
     let plans = ["chosen", "other"].map(|child| DelegatePlan::Limited {
+        carries_tools: false,
         why: None,
         session_id: None,
         access: DelegateAccess::FilesOnly,
@@ -90,13 +94,15 @@ fn give_both(store: &Store, report: &TaskReport) -> [String; 2] {
         cwd: "/tmp".into(),
         identity: "folder".into(),
     };
-    let (_, tasks) = store.begin_group(&request, &folder, &plans, true, 12).unwrap();
+    let (_, tasks) = store
+        .begin_group(&request, &folder, &plans, admission(true, 12))
+        .unwrap();
     [tasks[0].id.clone(), tasks[1].id.clone()]
 }
 
 fn end(store: &Store, child: &str, state: &TurnState) -> Option<TaskReturn> {
     store.finish_turn(child, 1, state, None, 13).unwrap();
-    let ended = store.finish_task(child, 1, 13).unwrap().unwrap();
+    let ended = store.finish_task(child, 1, 13).unwrap().finished().unwrap();
     ended.ready.map(|mut ready| {
         ready.tasks.push(ended.assignment.1.id);
         ready
@@ -152,7 +158,7 @@ fn a_target_the_person_chose_stands_while_its_group_still_reports() {
         in_parent("choice-read", |store| {
             let [chosen, _] = give_both(store, &choice);
             end(store, "chosen", &TurnState::Failed);
-            store.result_read("parent", &chosen, 1, true).unwrap();
+            store.result_read("parent", &chosen, 1, true, 30).unwrap();
             let next = begins(store, None);
             assert!(stands(store, 1) && stands(store, next));
             let turn = report(store, &end(store, "other", &TurnState::Done).unwrap());
@@ -165,7 +171,7 @@ fn a_target_the_person_chose_stands_while_its_group_still_reports() {
             end(store, "other", &TurnState::Done);
             let turn = begins(store, None);
             for task in &both {
-                store.result_read("parent", task, turn, true).unwrap();
+                store.result_read("parent", task, turn, true, 30).unwrap();
             }
             assert!(stands(store, turn) && !stands(store, begins(store, None)), "{choice:?}");
         });
@@ -256,11 +262,11 @@ fn a_target_the_person_chose_stands_until_the_parent_was_told_and_the_person_wro
 
 fn hears_later(store: &Store, way: &str, [chosen, other]: [&str; 2], others: bool, turn: u64) {
     if way.contains("its result again") || way == "read again later" {
-        store.result_read("parent", chosen, turn, true).unwrap();
+        store.result_read("parent", chosen, turn, true, 30).unwrap();
     } else if way.contains("a notice later") {
         store.heard_of("parent", turn, &[chosen]).unwrap();
     } else if others && way.contains("another result again") {
-        store.result_read("parent", other, turn, true).unwrap();
+        store.result_read("parent", other, turn, true, 30).unwrap();
     }
 }
 
@@ -279,6 +285,7 @@ fn hears(store: &Store, way: &str, [chosen, other]: [&str; 2], others: bool, end
         parent: "parent".into(),
         group: group.clone(),
         children: vec![child.clone()],
+        attached: Vec::new(),
         by_person,
     };
     let stopped = |done: bool| {
@@ -314,10 +321,10 @@ fn hears(store: &Store, way: &str, [chosen, other]: [&str; 2], others: bool, end
     match way {
         "notice" | "handoff" => store.heard_of("parent", turn, &[chosen]).unwrap(),
         _ if way.starts_with("read") => {
-            store.result_read("parent", chosen, turn, true).unwrap();
+            store.result_read("parent", chosen, turn, true, 30).unwrap();
             if others && way.contains("another result again") {
                 end(store, "other", &TurnState::Done);
-                store.result_read("parent", other, turn, true).unwrap();
+                store.result_read("parent", other, turn, true, 30).unwrap();
             }
         }
         _ if way.starts_with("approved") => {
@@ -327,6 +334,7 @@ fn hears(store: &Store, way: &str, [chosen, other]: [&str; 2], others: bool, end
             let named = way != "approved without naming it";
             request.replaces = named.then(|| chosen.into()).into_iter().collect();
             let plan = |child: &str| DelegatePlan::Limited {
+                carries_tools: false,
                 why: None,
                 session_id: None,
                 access: DelegateAccess::FilesOnly,
@@ -338,7 +346,7 @@ fn hears(store: &Store, way: &str, [chosen, other]: [&str; 2], others: bool, end
                 cwd: "/tmp".into(),
                 identity: "folder".into(),
             };
-            let give = |child: &str| store.begin_group(&request, &folder, &[plan(child)], false, 18);
+            let give = |child: &str| store.begin_group(&request, &folder, &[plan(child)], admission(false, 18));
             assert!(give("parent").is_err());
             let settled = "SELECT count(*) FROM tasks WHERE replaced_turn IS NOT NULL";
             let settled = || store.conn.query_row(settled, [], |row| row.get::<_, i64>(0)).unwrap();
@@ -346,10 +354,10 @@ fn hears(store: &Store, way: &str, [chosen, other]: [&str; 2], others: bool, end
             give("replacement").unwrap();
             assert_eq!(settled(), i64::from(named));
             if way.contains("both read") {
-                store.result_read("parent", chosen, turn, true).unwrap();
+                store.result_read("parent", chosen, turn, true, 30).unwrap();
                 if others {
                     end(store, "other", &TurnState::Done);
-                    store.result_read("parent", other, turn, true).unwrap();
+                    store.result_read("parent", other, turn, true, 30).unwrap();
                 }
             }
         }
@@ -390,7 +398,7 @@ fn a_choice_that_ended_stays_ended_whichever_result_the_parent_reads_again() {
             for task in &both {
                 let turn = begins(store, None);
                 assert!(!stands(store, turn), "replaced: {replaced}");
-                store.result_read("parent", task, turn, true).unwrap();
+                store.result_read("parent", task, turn, true, 30).unwrap();
                 assert!(!stands(store, turn), "replaced: {replaced}");
             }
         });
@@ -420,6 +428,7 @@ fn an_interrupted_task_keeps_its_choice_and_only_its_own_report_waits_for_the_pe
 
 struct Standing {
     report: &'static str,
+    within: bool,
     delivery: &'static str,
     on_hold: bool,
     revision: i64,
@@ -438,10 +447,11 @@ impl Standing {
             for delivery in ["collecting", "ready", "held", "suppressed", "delivered", "manual"] {
                 for state in ["working", "done", "interrupted", "refused"] {
                     for other in ["working", "done", "read", "reported"] {
-                        for bits in 0..128_u8 {
+                        for bits in 0..=u8::MAX {
                             let on = |bit: u8| bits & (1 << bit) != 0;
                             let standing = Self {
                                 report,
+                                within: on(7),
                                 delivery,
                                 state,
                                 other,
@@ -493,7 +503,7 @@ impl Standing {
     }
 
     fn each_reports_alone(&self) -> bool {
-        self.report == "each" || self.returned.is_none() && self.other != "reported"
+        self.report == "each" || self.within || self.returned.is_none() && self.other != "reported"
     }
 
     fn finished_read(&self) -> bool {
@@ -510,8 +520,14 @@ impl Standing {
         store
             .conn
             .execute(
-                "UPDATE task_groups SET report=?1,delivery=?2,on_hold=?3,return_turn=?4",
-                params![self.report, self.delivery, self.on_hold, turn],
+                "UPDATE task_groups SET report=?1,delivery=?2,on_hold=?3,return_turn=?4,within_task=?5",
+                params![
+                    self.report,
+                    self.delivery,
+                    self.on_hold,
+                    turn,
+                    self.within.then_some(&tasks[1])
+                ],
             )
             .unwrap();
         store
@@ -588,11 +604,12 @@ fn check_readers(store: &Store, every: &[Standing]) {
     store.conn.execute_batch("BEGIN").unwrap();
     for standing in every {
         standing.save(store, &tasks);
-        let shown = store.group_tasks("parent", &group).unwrap().remove(0);
+        let [shown, beside] = store.group_tasks("parent", &group).unwrap().try_into().unwrap();
         let state = shown.recovery.map(|recovery| recovery.state);
         let said = format!(
-            "{} {} on_hold={} revision={} {} read={:?} told={:?} returned={:?} {} other={}: {state:?}",
+            "{} within={} {} on_hold={} revision={} {} read={:?} told={:?} returned={:?} {} other={}: {state:?}",
             standing.report,
+            standing.within,
             standing.delivery,
             standing.on_hold,
             standing.revision,
@@ -620,6 +637,11 @@ fn check_readers(store: &Store, every: &[Standing]) {
         let told = state == Some(RecoveryState::ReturnInterrupted { turn: 3 });
         assert!(!interrupted || told, "{said}");
         assert!(!told || interrupted || !open && standing.arrived().is_none(), "{said}");
+        if standing.report == "group" && standing.delivery == "held" && standing.other == "done" {
+            let heard = standing.state != "interrupted" || standing.read.or(standing.returned).is_some();
+            let released = standing.within && !standing.on_hold && ended && heard;
+            assert_eq!(beside.return_pending, released, "{said}");
+        }
         let held = state.is_some_and(RecoveryState::held);
         assert!(!held || !next && standing.arrived().is_none(), "{said}");
 

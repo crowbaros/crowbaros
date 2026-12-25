@@ -1548,6 +1548,7 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
 
     let sent_ops = Arc::new(Mutex::new(BTreeSet::<String>::new()));
     let ops_ref = sent_ops.clone();
+    let delegates = blocks.iter().find(|block| block["delegates"].is_object()).unwrap()["delegates"].clone();
     let reply_status = find_reply("status");
     let reply_home = find_reply("agent-home");
     let resolve = blocks.iter().find(|v| v["op"] == "agent-home").unwrap().clone();
@@ -1782,6 +1783,15 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
                             "parent":{"thread":receipt["thread"],"turn":receipt["turn"],"access":"parent","mode":"ask-first",
                             "group":receipt["group"],"task":source["task"]}}),
                     );
+                    assert_eq!(read_framed(&mut stream)["op"], "list");
+                    let row = |thread: &str, parent: &Value| {
+                        json!({"thread":thread,"title":"","parent":{"thread":parent,"turn":1,"access":"parent",
+                            "group":"group-b","task":thread}})
+                    };
+                    write_framed(
+                        &mut stream,
+                        &json!({"reply":"list","threads":[row("t-below", &source["child"])]}),
+                    );
                     let confirmed = read_framed(&mut stream);
                     assert_eq!(confirmed, promotion);
                     ops_ref.lock().unwrap().insert("promote".into());
@@ -1813,7 +1823,16 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
                 }
                 (29, "tasks") => {
                     assert_eq!(req, json!({"op":"tasks","thread":"t-01a2b3c4d5e6"}));
-                    write_framed(&mut stream, &reply_tasks);
+                    let mut page = reply_tasks.clone();
+                    let mut waits = ev_task["task"].clone();
+                    waits["id"] = json!("task-c");
+                    waits["group"] = json!("group-c");
+                    waits["state"] = json!("working");
+                    waits["ended"] = json!(null);
+                    waits["child"] = json!({"thread":"t-abcdef012350","turn":1});
+                    waits["delegates"] = delegates.clone();
+                    page["tasks"].as_array_mut().unwrap().push(waits);
+                    write_framed(&mut stream, &page);
                 }
                 (28, "delegate-targets") => {
                     assert_eq!(req, json!({"op":"delegate-targets","thread":"t-01a2b3c4d5e6"}));
@@ -2036,6 +2055,7 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
         "t-01a2b3c4d5e6 · Ask first\n\
          Delegation · Whenever useful\n\
          2 of 3 places free\n\
+         1 of 8 places taken under t-01a2b3c4d5e6 · level 0 of 3\n\
          work  Work · Ask first · the parent’s access\n  \
          Can change files and run commands with network access. The harness can contact its provider.\n  \
          work/one  low, high\n  \
@@ -2065,6 +2085,14 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
     ] {
         assert!(tasks.out.contains(part), "{tasks:?}");
     }
+    let waits = tasks.out.split("group-c").nth(1).unwrap();
+    assert!(
+        waits.contains(
+            "t-abcdef012350 turn 1 · Files only · Waiting for 2 delegates\n    crowbar-agent tasks t-abcdef012350\n"
+        ),
+        "{tasks:?}"
+    );
+    assert_eq!(tasks.out.matches("    crowbar-agent tasks ").count(), 1, "{tasks:?}");
     let given = lab.run(
         &[
             "delegate",
@@ -2127,7 +2155,10 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
             .contains("task-a from t-01a2b3c4d5e6 · turn 1 · group-a · Ask first\nThis thread will keep the access")
             && independent
                 .err
-                .contains("In that case it asks first, and a Codex thread only reads"),
+                .contains("In that case it asks first, and a Codex thread only reads")
+            && independent
+                .err
+                .contains("once. The threads it gave work to go with it."),
         "{independent:?}"
     );
     assert!(

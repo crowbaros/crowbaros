@@ -594,8 +594,19 @@ impl Service {
     }
 
     pub(super) fn free_for_thread_message(&self, thread_id: &str) -> bool {
-        !self.machine_turns_stopped(thread_id)
-            && !self.thread_busy(thread_id)
+        !self.machine_turns_stopped(thread_id) && self.at_rest(thread_id)
+    }
+
+    pub(super) fn results_stopped(&self, thread: &str) -> bool {
+        self.later.stopped.contains(thread) || self.recorded().stop_holds_results(thread)
+    }
+
+    pub(super) fn free_for_results(&self, thread: &str) -> bool {
+        !self.results_stopped(thread) && self.at_rest(thread) && !self.recorded().has_work_beside_a_turn(thread)
+    }
+
+    fn at_rest(&self, thread_id: &str) -> bool {
+        !self.thread_busy(thread_id)
             && !self.recorded().holds_a_message_back(thread_id)
             && !self.loading_history(thread_id)
             && !self.captures.has_work_for_thread(thread_id)

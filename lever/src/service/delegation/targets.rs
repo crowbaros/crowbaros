@@ -1,5 +1,5 @@
 use super::super::decode::MainCaller;
-use super::super::delegate_access::{FORBIDS_READING, NO_LIMITED_SESSION, give, opened, same_harness};
+use super::super::delegate_access::{FORBIDS_READING, NO_LIMITED_SESSION, exceeds_giver, give, opened, same_harness};
 use super::super::instances::{ProjectCheck, ProjectResult};
 use super::super::proposed::Given;
 use super::super::sides;
@@ -178,6 +178,7 @@ impl Service {
                     instance,
                     mode: mode.clone(),
                     in_copy,
+                    limited: None,
                 });
             return Ok((giving, mode));
         };
@@ -200,22 +201,27 @@ impl Service {
             self.results_fit(tid, parent).map_err(storage)?
         } else {
             let source = record.source_access(tid, &parent.cwd).map_err(storage)?;
-            !parent.has_pending_move()
-                && !self.session_change_pending(tid)
+            self.stands_under_parents(tid).map_err(storage)?
+                && !parent.has_pending_move()
+                && !self.giver_changes(tid)
                 && !record.archived(tid).map_err(storage)?
                 && instance.is_some_and(|instance| {
                     !instance.kind.configured_access() || parent_mode.is_some() || session == id && source
                 })
         };
-        let giving = instance.filter(|_| confirmed).map(|instance| Giving {
-            instance,
-            mode: if mode == parent.mode {
-                self.access_now(tid, mode)
-            } else {
-                mode.to_owned()
-            },
-            in_copy,
-        });
+        let giving = match instance.filter(|_| confirmed) {
+            Some(instance) => Some(Giving {
+                limited: self.own_limit(tid, &instance.id)?,
+                instance,
+                mode: if mode == parent.mode {
+                    self.access_now(tid, mode)
+                } else {
+                    mode.to_owned()
+                },
+                in_copy,
+            }),
+            None => None,
+        };
         Ok((giving, mode.to_owned()))
     }
 
@@ -322,9 +328,11 @@ impl Service {
             return target;
         };
         let cwd = directory.cwd.unwrap_or_default();
-        let read_only = self.read_only_target(inst, directory, limits);
+        let giver = giving.giver();
+        let mut read_only = self.read_only_target(inst, directory, limits);
+        read_only.access.retain(|access| !exceeds_giver(&giver, *access));
         let given = give(
-            Some(&giving.giver()),
+            Some(&giver),
             same_harness(giving.instance, inst),
             inst.kind,
             None,
@@ -339,6 +347,11 @@ impl Service {
                     target.mode = Some(mode);
                     target.messages = self.callers_unknown(None, inst).is_none();
                 }
+            }
+            Err(reason) if read_only.status == DelegateStatus::Available && read_only.access.is_empty() => {
+                target.status = DelegateStatus::IncompatibleAccess;
+                target.detail = Some(reason);
+                return target;
             }
             other => {
                 target.status = read_only.status;

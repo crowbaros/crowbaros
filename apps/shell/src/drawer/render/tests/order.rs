@@ -55,6 +55,11 @@ fn a_task_that_waits_says_for_what_and_has_no_thread_to_open_until_it_starts(cx:
             "Ready to start. Finish moving this thread to go on.",
         ),
         ("done", Some("unlock"), "Ready to start. Unlock the keyring to go on."),
+        (
+            "done",
+            Some("decision"),
+            "Ready to start. Decide about this thread’s unfinished task or this group to go on.",
+        ),
         ("done", None, "Ready to start"),
     ] {
         let mut waiting = summary("starting", before);

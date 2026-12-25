@@ -158,6 +158,7 @@ mod proofs {
             recovery: recovery.map(|state| TaskRecovery { revision: 1, state }),
             retry: None,
             waiting: false,
+            delegates: None,
             independent,
             id: "a".into(),
             group: String::new(),

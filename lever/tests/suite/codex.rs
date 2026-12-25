@@ -4,6 +4,7 @@ mod forks;
 mod groups;
 mod instances;
 mod launch;
+mod nested;
 mod opencode;
 mod promotion;
 mod real_claude;
@@ -1827,6 +1828,7 @@ fn target_discovery_explains_why_a_delegate_cannot_give_work() {
     let (lever, mut peer, parent) = delegate_parent(&dir.0);
     let mut watcher = handshake(&lever.person);
     resume(&mut watcher, &parent);
+    nested::one_level(&dir.0, &mut peer, &[]);
     let receipt = call(&mut peer, limited_task(&parent, "first", "Check"));
     assert_eq!(task_ended(&mut watcher, &receipt)["state"], "done");
     let response = call(
@@ -1838,7 +1840,7 @@ fn target_discovery_explains_why_a_delegate_cannot_give_work() {
         response["message"]
             .as_str()
             .unwrap()
-            .starts_with("A child can’t give work"),
+            .starts_with("This read-only session can’t give work"),
         "{response}"
     );
 }

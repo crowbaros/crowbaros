@@ -279,6 +279,7 @@ fn a_side_saved_with_read_only_access_keeps_it_across_restarts_until_the_person_
     let (mut lever, mut drawer, parent) = setup(&dir.0);
     std::fs::write(dir.0.join("record-parent"), "").unwrap();
     std::fs::write(dir.0.join("distinct-start-id"), "").unwrap();
+    std::fs::write(dir.0.join("limited-tools"), "[]").unwrap();
     let child = ask(&mut drawer, &parent, 1, "Why?");
     assert_eq!(text_of(&turn_events(&mut drawer, &child, 1)), "answered");
     drop(drawer);
