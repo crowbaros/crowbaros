@@ -54,7 +54,7 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 | Time format | `lab/void/desktop_check.py --only time-format` | `time-format-*.png`: the bar and the lock screen in 12-hour and 24-hour, on the full display and at 640 × 400 with the timer running |
 | Command Launcher | `lab/void/desktop_check.py --only launcher` | `launcher-entries-*.png`, Applications with an app installed and removed while it is open, Home, search, math, Settings, window actions, shell tools, power confirmation, display scale and text size |
 | App color scheme and file picker | `lab/void/desktop_check.py --only portal` | `portal-*.png`, app colors after Save and returned path |
-| Packages and playback from Files | `lab/void/desktop_check.py --only default-apps` | `packages-*.png`, `files-audio.png`, `files-video.png`, payload and Viewer positions in `results.json` |
+| [Software](../../apps/software/README.md), and playback from Files | `lab/void/desktop_check.py --only default-apps` | `software-*.png`, `files-audio.png`, `files-video.png`, payload and Viewer positions in `results.json` |
 | [App launch performance](#measure-launch-performance) | `lab/void/launch_timing.py --only editor,viewer` | First frame for each launch, median and range in `launch-timing.json` |
 | [Shell launcher opening](#measure-launch-performance) | `lab/void/launch_timing.py --only launcher` | Idle and stalled service timings in `launch-timing.json` |
 | [Typing, clicks and scrolling](#measure-interaction-performance) | `lab/void/interaction_timing.py` | Editor captures and input, sample and movement times in `interaction-timing.json` |
@@ -1386,10 +1386,11 @@ service/kernel diagnostics, screenshots, and the failed disk in that run's
 directory. The desktop's accounts and services are described in
 [Base's README](../../base/README.md#the-desktops-accounts).
 
-`desktop_check.py --only default-apps` unlocks the desktop and exercises Packages
-and playback from Files. Packages searches a local XBPS repository with a
-single fixture, previews an install, update and removal, and confirms each
-through Fulcrum. The check reads the installed version and payload after each
+`desktop_check.py --only default-apps` unlocks the desktop and exercises Software
+and playback from Files. Software searches a local XBPS repository with a
+single fixture, installs it from the search, brings it up to date from
+**Updates** and removes it from its page, all from the keyboard, and each is
+confirmed through Fulcrum. The check reads the installed version and payload after each
 transaction and restores the guest's repository configuration. Files opens
 a WAV and a WebM by double-click. The check starts playback with Space,
 reads the file title, status and advancing position from Viewer's MPRIS

@@ -1,7 +1,7 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use super::claims::{self, Claim, For, Held};
-use super::{Context, Other, other_apps};
+use super::{Context, Other, label, other_apps};
 use crate::beneath::Dir;
 use crate::journal;
 use crate::store::AddedPackages;
@@ -94,6 +94,26 @@ fn others(
             .map(|claim| (claim.app, claim.packages)),
     );
     Ok(others)
+}
+
+/// The Void packages the installed apps need, each with those apps as they
+/// are named to people. A record that cannot be read hides none that its app's
+/// recipe names or that was installed for it.
+pub(crate) fn in_use(cx: &Context) -> BTreeMap<String, Vec<String>> {
+    let mut added = cx.home.added_packages().unwrap_or_default();
+    let mut in_use: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for app in cx.home.installed_names() {
+        let record = cx.home.record(&app).ok().flatten();
+        let recipe = cx.places.find(&app).ok().flatten();
+        let root = recipe.and_then(|found| found.entry.download()?.root.clone());
+        let mut named = added.remove(&app).unwrap_or_default();
+        named.extend(record.map_or_default(|record| record.packages));
+        named.extend(root.map_or_default(|root| root.packages));
+        for package in named {
+            in_use.entry(package).or_default().push(label(cx, &app));
+        }
+    }
+    in_use
 }
 
 #[derive(Default)]
@@ -205,7 +225,6 @@ pub(super) fn forget_if_removed(cx: &Context, app: &str) -> Result<(), String> {
 mod tests {
     use super::*;
     use proptest::prelude::*;
-    use std::collections::BTreeMap;
 
     fn some(most: usize) -> impl Strategy<Value = BTreeSet<String>> {
         prop::collection::btree_set("p[0-9]", 0..most)

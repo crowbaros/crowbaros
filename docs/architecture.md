@@ -1074,7 +1074,7 @@ that takes no other program's word for who is asking.
   stays the thread's ([`compositor/src/activation.rs`](../compositor/src/activation.rs)).
   A window the person opens from one of the thread's windows on their own
   workspace, moments after their own key or button there, comes to them too.
-  Studio Settings and Lever Settings hand a second start to the running copy
+  Studio Settings, Lever Settings and Software hand a second start to the running copy
   over their control sockets, and GPUI cannot present a token there. The second
   process finds the running window by its app ID and presents the token for it
   with `activate_window` on `crowbar_windows_v1`.
@@ -1616,7 +1616,7 @@ CrowbarOS organizes its Rust crates into two Cargo workspaces:
   Layer 2 (domain — headless, no UI crates)
     libs/crowbar-transfer (base/transfer only)
     libs/crowbar-markup ──► crowbar-theme
-    libs/crowbar-spelling  libs/crowbar-vendor-apps (Packages, Lever Settings, the crowbar command)
+    libs/crowbar-spelling  libs/crowbar-vendor-apps (Software, Lever Settings, the crowbar command)
                              │
                              ▼
     libs/crowbar-theme     libs/crowbar-actions (also ──► crowbar-spelling, fulcrum-wire)
@@ -3294,8 +3294,8 @@ record.
 - **Some outside programs are driven by reading what they print.** XBPS's
   tools, `wpctl`, `pw-mon`, and `sv status` have no interface but their
   text, so one module reads each. `crowbar_actions::software` holds XBPS's
-  programs and paths, builds the two queries of the installed packages and
-  the dry runs, and holds the readers of what its tools print (its error
+  programs and paths, asks for the installed packages, builds the dry runs,
+  and holds the readers of what its tools print (its error
   markers and inventory row split included).
   `crowbar_actions::wpctl` holds every command line of `wpctl` and the
   readers of a volume and of its status, with the volume's ceiling a
@@ -3320,10 +3320,12 @@ record.
   value holds that connection for as long as either lasts.
   `crowbar_actions::dbus_props::watch` tells an open page that a service's
   objects changed. The launcher keeps the shell's own switch and its own
-  transport, and Studio Settings keeps its own for Wi-Fi. XBPS's package database is XML, and Packages
+  transport, and Studio Settings keeps its own for Wi-Fi. XBPS's package database is XML, and Software
   reads it as such
-  ([`apps/software/src/transactions.rs`](../apps/software/src/transactions.rs))
-  for the installed sizes a preview needs. `crowbar-actions` reads the same
+  ([`apps/software/src/calls/database.rs`](../apps/software/src/calls/database.rs))
+  for what each installed package takes, needs and stands in for. From that it
+  says why a package is there, and offers to remove none that CrowbarOS, an app
+  or another package needs. `crowbar-actions` reads the same
   database to look past an update of XBPS itself. It cuts entries out as lines of
   text, since XBPS writes one key or value to a line, and refuses a file
   written otherwise, so it links no XML reader. The cost: a change in what one of
@@ -3417,8 +3419,8 @@ person's decision at the pull request ([`AGENTS.md`](../AGENTS.md#checks)).
   Lever's store watcher ([`watcher.rs`](../lever/src/watcher.rs)) each run
   on it with their own events: the first through `DirWatcher::keeping`,
   which follows one directory and keeps the watch it has until a better one
-  is placed, or for the folders of launcher entries and their icons through
-  `DirWatcher::replacing`, and the second through `DirWatcher::replacing` with
+  is placed, or for the folders of launcher entries and their icons and for
+  the catalog's through `DirWatcher::replacing`, and the second through `DirWatcher::replacing` with
   `crowbar_fs::dir_watcher::Target` directly, which follows
   several and places every watch again when one must move. The parts of its
   loop are private to `crowbar-fs`, so no other crate can build another.
@@ -3480,7 +3482,7 @@ person's decision at the pull request ([`AGENTS.md`](../AGENTS.md#checks)).
   The actions and desktop clients use the local socket. This keeps the
   TLS identity, transfer settings and network listeners in one process.
 - **Only the programs that install may depend on `crowbar-vendor-apps`.**
-  These are the `crowbar` command, Packages and Lever Settings. The shell,
+  These are the `crowbar` command, Software and Lever Settings. The shell,
   launcher, root helper and Lever cannot link the installer. The installer
   is a library. `crowbar vendor-apps` installs vendor apps at a terminal.
   The resolved graph check restricts the installer's three archive crates
@@ -3589,7 +3591,7 @@ check decides it that way.
   tests in any other way fails the test
   ([`xtask/src/manifests.rs`](../xtask/src/manifests.rs)).
 - **The feature is off by default.** `crowbar-compositor`, `crowbar-lever`,
-  Calculator, Monitor, Packages and Theme Studio each enable it for tests
+  Calculator, Monitor, Software and Theme Studio each enable it for tests
   by taking themselves as a dev-dependency. The layer rules let a crate
   depend on itself only that way. The four apps enable GPUI's test support
   and the [window tree checks](../libs/crowbar-ui/README.md#window-tree-checks)

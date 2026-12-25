@@ -18,7 +18,6 @@ const ICON_FOLDER: &str = "hicolor/256x256/apps";
 const NAMED_FOR_A_WEBSITE: &str = "website-";
 const MOST_AT_ONE_HOST: usize = 99;
 const LONGEST_HOST: usize = 53;
-const LONGEST_SHOWN_HOST: usize = 69;
 
 pub(super) fn install(
     cx: &Context,
@@ -172,7 +171,7 @@ pub(crate) fn add_website(
     refuse_known(cx, app_at(cx, &web.address))?;
     let name = free_name(cx, &web.host())?;
     let input = EntryInput {
-        description: description(&web.host()),
+        description: web.description(),
         app: Some(App {
             name: title,
             ..App::named_for(&name)
@@ -196,10 +195,6 @@ pub(crate) fn add_website(
         replaces: None,
     };
     put_in_place(cx, &found, &web, icon, own_recipe, &lock, out)
-}
-
-fn description(host: &str) -> String {
-    format!("Website at {}", website::end_of_host(host, LONGEST_SHOWN_HOST))
 }
 
 fn free_name(cx: &Context, host: &str) -> Result<String, ActionError> {

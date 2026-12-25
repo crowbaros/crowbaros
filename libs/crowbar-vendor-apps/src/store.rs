@@ -22,6 +22,12 @@ use crate::output::Output;
 /// `apps/.backup-<name>`, until the new one's record is written.
 pub(crate) const BACKUP: &str = ".backup-";
 
+/// The paths from the home of a person's recipe and of the icon beside it.
+pub(crate) fn recipe_files(name: &str) -> [String; 3] {
+    let folder = recipes_folder();
+    ["toml", "svg", "png"].map(|extension| format!("{}/{name}.{extension}", folder.display()))
+}
+
 fn recipes_folder() -> PathBuf {
     Path::new(crowbar_fs::PERSON_CONFIG_DIR).join("recipes")
 }
@@ -376,6 +382,16 @@ impl Home {
             }
         }
         Ok(apps)
+    }
+
+    /// The name of each installed app, whether or not its record can be read.
+    pub(crate) fn installed_names(&self) -> Vec<String> {
+        let entries = fs::read_dir(self.apps()).into_iter().flatten().flatten();
+        let names = entries.filter_map(|entry| entry.file_name().into_string().ok());
+        let is_installed = |name: &String| !name.starts_with('.') && self.app(name).join(INSTALL_RECORD).is_file();
+        let mut names: Vec<String> = names.filter(is_installed).collect();
+        names.sort();
+        names
     }
 
     /// The record of this app, or None when it is not installed.

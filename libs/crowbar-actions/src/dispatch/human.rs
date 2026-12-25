@@ -866,7 +866,7 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
             Err(_) => serde_json::to_string_pretty(output).unwrap_or_default(),
         },
         ActionId::VendorAppsDiscard => match serde_json::from_value::<VendorAppDiscardResult>(output.clone()) {
-            Ok(res) => format!("Removed your recipe {}.", printable(&res.path)),
+            Ok(res) => format!("Moved your recipe {} to the Trash.", printable(&res.path)),
             Err(_) => serde_json::to_string_pretty(output).unwrap_or_default(),
         },
         ActionId::VendorAppsUpdate => match serde_json::from_value::<VendorAppUpdateResult>(output.clone()) {
@@ -1070,6 +1070,9 @@ fn format_vendor_app_show(details: &VendorAppDetails) -> String {
         lines.push(format!("installed: {ver}"));
     } else {
         lines.push("installed: no".to_string());
+    }
+    for process in &details.running {
+        lines.push(format!("running: {}  {}", process.pid, printable(&process.command)));
     }
     if let Some(path) = &details.recipe_path {
         lines.push(format!("recipe: {}", printable(path)));

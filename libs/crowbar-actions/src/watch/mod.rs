@@ -7,6 +7,7 @@
 //! the deepest existing ancestor and promotes the watch as directories appear.
 
 mod entries;
+mod files;
 mod inotify;
 #[cfg(test)]
 mod sequences;
@@ -15,6 +16,8 @@ mod settings;
 mod tests;
 
 pub use entries::LauncherEntriesWatcher;
+pub use files::FileWatcher;
+pub(crate) use files::{Stamp, stamp};
 pub use inotify::DirFileWatcher;
 pub use settings::{
     AppearanceSnapshot, AppearanceWatchHandle, AppearanceWatcher, DefaultAppsWatcher, IdleArtSnapshot, IdleArtWatcher,

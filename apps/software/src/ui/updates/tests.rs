@@ -1,14 +1,15 @@
 use super::*;
-use crate::Packages;
-use crate::workflow::Page;
-use crate::workflow::tree_tests::window;
+use crate::ui::Software;
+use crate::ui::tests::window;
 use crowbar_actions::job::{Job, JobRequest, NewJob, PastUpdate, UpdateNotes, Writer};
 use crowbar_actions::snapshots::Snapshot;
 use crowbar_actions::software::PendingPackage;
-use crowbar_actions::software::updates::{CleanedUp, RestartReason, UpdatedKind};
-use crowbar_actions::vendor_apps::{VendorAppCheckItem, VendorAppCheckStatus};
+use crowbar_actions::software::links::SOFTWARE_UPDATES_LINK;
+use crowbar_actions::software::updates::{CleanedUp, NotUpdated, RestartReason, Updated, UpdatedKind};
+use crowbar_actions::vendor_apps::{VendorAppCheckItem, VendorAppCheckStatus, VendorAppUpdateItem};
+use crowbar_protocol::settings::ControlRequest;
 use crowbar_ui::{assert_window_omits, assert_window_tree};
-use crowbaros_software::transactions::VendorOperation;
+use crowbaros_software::model::act::Route;
 use gpui::{Entity, TestAppContext, VisualTestContext, size};
 
 const LABEL: &str = "update-20261225-150500";
@@ -114,7 +115,7 @@ fn result(outcome: UpdateOutcome) -> UpdateResult {
 }
 
 struct Screen<'a> {
-    app: Entity<Packages>,
+    app: Entity<Software>,
     page: Entity<Updates>,
     win: &'a mut VisualTestContext,
     folder: tempfile::TempDir,
@@ -126,9 +127,9 @@ impl<'a> Screen<'a> {
         let folder = tempfile::tempdir().unwrap();
         let page = win.update(|_, cx| {
             app.update(cx, |app, cx| {
-                app.workflow.page = Page::Updates;
+                app.route = Route::Updates;
                 cx.notify();
-                app.workflow.updates.clone()
+                app.updates.clone()
             })
         });
         let jobs = Jobs::at(folder.path().to_path_buf());
@@ -150,10 +151,10 @@ impl<'a> Screen<'a> {
         self.win.run_until_parked();
     }
 
-    fn turn_to(&mut self, to: Page) {
+    fn turn_to(&mut self, to: Route) {
         self.win.update(|_, cx| {
             self.app.update(cx, |app, cx| {
-                app.workflow.page = to;
+                app.route = to;
                 cx.notify();
             });
         });
@@ -211,9 +212,9 @@ fn what_is_ready_is_listed_apps_first_under_one_button(cx: &mut TestAppContext) 
     let state = tree
         .controls
         .iter()
-        .find(|c| c.role == Role::Status && c.name.starts_with("2 ready · 50.0 MB to download · Checked"));
+        .find(|c| c.role == Role::Status && c.name.starts_with("2 ready · 50 MB to download · Checked"));
     assert!(state.is_some());
-    tree.assert_visible(Role::Group, "Ghostty · 1.3 → v1.4");
+    tree.assert_visible(Role::Group, "Ghostty · 1.3 → 1.4");
     tree.assert_visible(Role::Group, "mesa · 26.2.8_1 → 26.2.8_2");
     page.click("Update everything");
     assert!(page.did("started"));
@@ -293,6 +294,35 @@ fn updates_found_after_a_result_are_listed_once_it_has_nothing_left_to_tell(cx: 
 }
 
 #[gpui::test]
+fn the_bar_s_icon_leads_to_what_was_found_though_the_window_still_shows_an_older_result(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let last = result(UpdateOutcome::Updated);
+    let finished_at = last.finished_at;
+    let mut page = Screen::open(cx);
+    let folder = page.folder.path().to_path_buf();
+    std::fs::write(
+        folder.join("update.json"),
+        serde_json::to_vec(&job(Some(last))).unwrap(),
+    )
+    .unwrap();
+    page.set(Updates::open);
+    assert_window_tree(page.win).assert_visible(Role::Heading, "Nothing was updated");
+    let ready = ReadyUpdates {
+        checked_at: finished_at + 1,
+        ..ready()
+    };
+    std::fs::write(folder.join("ready.json"), serde_json::to_vec(&ready).unwrap()).unwrap();
+    let link = ControlRequest::Navigate {
+        target: Some(SOFTWARE_UPDATES_LINK.into()),
+    };
+    page.app.update_in(page.win, |app, w, cx| app.navigate(link, w, cx));
+    page.win.run_until_parked();
+    let tree = assert_window_tree(page.win);
+    tree.assert_visible(Role::Heading, "Updates");
+    tree.assert_visible(Role::Group, "mesa · 26.2.8_1 → 26.2.8_2");
+}
+
+#[gpui::test]
 fn updates_found_after_an_update_without_a_result_do_not_take_its_restart_offer_away(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     for (called_off, title) in [(true, "Updates"), (false, "The update stopped partway")] {
@@ -367,7 +397,7 @@ fn an_update_under_way_says_each_step_and_keeps_raw_output_private(cx: &mut Test
     let tree = assert_window_tree(page.win);
     tree.assert_visible(Role::Heading, "Updating");
     tree.assert_visible(Role::Group, "Took a snapshot");
-    tree.assert_visible(Role::Status, "Downloading · 407.0 MB of 758.0 MB · mesa");
+    tree.assert_visible(Role::Status, "Downloading · 407 of 758 MB · mesa");
     tree.assert_visible(Role::ProgressIndicator, "Downloading");
     tree.assert_visible(Role::Group, "Updating the system");
     tree.assert_visible(Role::Group, "Updating apps · Not needed");
@@ -482,7 +512,7 @@ fn a_result_puts_the_restart_first_then_what_failed_and_the_way_back(cx: &mut Te
     tree.assert_visible(Role::Button, "Try Ghostty (ghostty) again");
     tree.assert_visible(
         Role::Group,
-        "Not every system package was updated · Some are still at their old version. What XBPS said is under Details.",
+        "Not every system package was updated · Some are still at their old version. What the system said is under Details. Try again in a while.",
     );
     tree.assert_visible(
         Role::Group,
@@ -680,9 +710,9 @@ fn was_seen(jobs: &Jobs) -> bool {
 #[gpui::test]
 fn closing_the_window_leaves_a_result_it_shows_and_no_other(cx: &mut TestAppContext) {
     for (told, on, leaves) in [
-        (true, Page::Updates, true),
-        (false, Page::Updates, false),
-        (true, Page::Installed, false),
+        (true, Route::Updates, true),
+        (false, Route::Updates, false),
+        (true, Route::Installed, false),
     ] {
         let mut page = Screen::open(cx);
         page.turn_to(on);
@@ -708,7 +738,7 @@ fn a_result_that_was_never_drawn_is_not_left_by_closing_the_window(cx: &mut Test
     let jobs = Jobs::at(page.folder.path().to_path_buf());
     finished(&jobs);
     page.win.update(|_, cx| {
-        let unseen = cx.new(Updates::new);
+        let unseen = cx.new(|cx| Updates::new(Calls::IDLE, None, cx));
         unseen.update(cx, |app, cx| {
             app.jobs = Some(jobs.clone());
             app.read_again(cx);
@@ -730,7 +760,7 @@ fn what_could_not_be_looked_up_is_no_app_and_is_tried_with_everything(cx: &mut T
         (
             FailedKind::UncheckedVoid,
             "/usr/bin/xbps-install (exit status: 2): ERROR: private-command-output",
-            "The system's packages were not checked · XBPS could not look for updates, so none was installed. What it said is under Details.",
+            "The system's packages were not checked · None was updated. What the system said is under Details. Try again in a while.",
             "Try the system again",
         ),
     ] {
@@ -774,7 +804,7 @@ fn trying_one_app_again_keeps_the_restart_and_the_other_failures(cx: &mut TestAp
     page.set(|app, _| app.report = report);
     let heard = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
     let alone = page.win.update(|w, cx| {
-        let alone = cx.new(Updates::new);
+        let alone = cx.new(|cx| Updates::new(Calls::IDLE, None, cx));
         let heard = heard.clone();
         cx.subscribe(&alone, move |_, event: &UpdatesEvent, _| {
             heard.borrow_mut().push(event.clone());
@@ -791,25 +821,17 @@ fn trying_one_app_again_keeps_the_restart_and_the_other_failures(cx: &mut TestAp
     assert_eq!(*heard.borrow(), [UpdatesEvent::UpdateApp("ghostty".into())]);
     assert!(!UpdateReport::read(&jobs).unwrap().job.unwrap().seen);
     drop(alone);
-    let title = "Update The ghostty app";
-    page.turn_to(Page::VendorExecuting(VendorOperation::Update("ghostty".into())));
-    assert_window_tree(page.win).assert_visible(Role::Heading, title);
-
-    page.set(|app, cx| {
-        let went = VendorAppUpdateItem {
-            name: "ghostty".into(),
-            status: "updated".into(),
-            release: Some("v1.4".into()),
-            version: Some("1.4".into()),
-            message: None,
-            root_acts_ran: 0,
-        };
-        app.apps_updated_since(vec![went], cx);
-    });
-    let done = Page::VendorFinished(VendorOperation::Update("ghostty".into()));
-    page.turn_to(done);
-    assert_window_tree(page.win).assert_visible(Role::Heading, &format!("{title} — output"));
-    page.turn_to(Page::Updates);
+    let went = VendorAppUpdateItem {
+        name: "ghostty".into(),
+        status: "updated".into(),
+        release: Some("v1.4".into()),
+        version: Some("1.4".into()),
+        message: None,
+        root_acts_ran: 0,
+    };
+    let id = UpdateReport::read(&jobs).unwrap().job.unwrap().id;
+    updates::updated_since(&jobs, Some(&id), &went).unwrap();
+    page.set(Updates::read_again);
     let tree = assert_window_tree(page.win);
     tree.assert_visible(Role::Button, "Restart now");
     tree.assert_visible(Role::Button, "Try The zoom app again");
@@ -826,6 +848,7 @@ fn far_down(page: &mut Screen<'_>) {
                 ..one.clone()
             })
             .collect();
+        app.every_package = true;
         app.snapshots = vec![LABEL.into()];
         app.scroll.scroll_to_bottom();
     });
@@ -1049,7 +1072,10 @@ fn the_quiet_state_lists_each_snapshot_with_what_its_update_changed(cx: &mut Tes
     });
     page.shows(JobState::Finished, last);
     page.set(|app, _| {
-        app.ready.checked_at = 1_798_211_000;
+        app.ready = ReadyUpdates {
+            checked_at: 1_798_211_000,
+            ..ReadyUpdates::default()
+        };
         app.snapshots = vec![
             LABEL.into(),
             "update-20261217-091200".into(),
@@ -1077,6 +1103,57 @@ fn the_quiet_state_lists_each_snapshot_with_what_its_update_changed(cx: &mut Tes
 }
 
 #[gpui::test]
+fn the_second_click_on_update_everything_does_not_call_it_off(cx: &mut TestAppContext) {
+    let mut page = Screen::open(cx);
+    page.set(|app, _| app.ready = ready());
+    let press = |page: &mut Screen<'_>, name: &str, click_count| {
+        let scale = page.win.update(|w, _| w.scale_factor());
+        let tree = assert_window_tree(page.win);
+        let position = tree.assert_visible(Role::Button, name).center_logical(scale).unwrap();
+        let (modifiers, button) = (gpui::Modifiers::none(), gpui::MouseButton::Left);
+        page.win.simulate_mouse_move(position, None, modifiers);
+        page.win.simulate_event(gpui::MouseDownEvent {
+            position,
+            modifiers,
+            button,
+            click_count,
+            first_mouse: false,
+        });
+        page.win.simulate_event(gpui::MouseUpEvent {
+            position,
+            modifiers,
+            button,
+            click_count,
+        });
+        page.win.run_until_parked();
+    };
+    let too_late = |page: &mut Screen<'_>| {
+        let tree = assert_window_tree(page.win);
+        tree.find(Role::Alert, "It had already begun.").is_some()
+    };
+    press(&mut page, "Update everything", 1);
+    press(&mut page, "Cancel", 2);
+    assert!(!too_late(&mut page));
+    press(&mut page, "Cancel", 1);
+    assert!(too_late(&mut page));
+}
+
+#[gpui::test]
+fn an_update_has_the_icon_of_its_own_app_whatever_another_is_called(cx: &mut TestAppContext) {
+    let mut page = Screen::open(cx);
+    let mut own = crowbaros_software::sample::own_recipe();
+    own.name = "Zed".into();
+    page.set(|app, _| app.apps.insert(0, own));
+    page.win.update(|_, cx| {
+        let known = |name: &str| page.page.read(cx).known(name).map(|app| app.id.name().to_owned());
+        assert_eq!(known("Zed").as_deref(), Some("zed"));
+        assert_eq!(known("Zed (localsend)").as_deref(), Some("localsend"));
+        assert_eq!(known("localsend").as_deref(), Some("localsend"));
+        assert_eq!(known("Nobody"), None);
+    });
+}
+
+#[gpui::test]
 fn the_page_works_from_the_keyboard_and_fits_the_narrowest_window(cx: &mut TestAppContext) {
     let mut page = Screen::open(cx);
     page.set(|app, _| app.ready = ready());
@@ -1089,14 +1166,13 @@ fn the_page_works_from_the_keyboard_and_fits_the_narrowest_window(cx: &mut TestA
         focused.extend(tree.controls.iter().find(|c| c.focused).map(|c| c.name.clone()));
         page.win.simulate_keystrokes("tab");
     }
-    for name in ["Installed", "Update everything", "Check again"] {
+    for name in ["Update everything", "Check again"] {
         assert!(focused.iter().any(|focused| focused == name), "{name}: {focused:?}");
     }
-    let button = assert_window_tree(page.win)
-        .assert_visible(Role::Button, "Update everything")
-        .bounds;
-    let button = button.unwrap();
-    assert!(button.x0 + button.width() <= 440., "{button:?}");
+    let tree = assert_window_tree(page.win);
+    let [button, whole] = [(Role::Button, "Update everything"), (Role::Main, "Updates")]
+        .map(|(role, name)| tree.assert_visible(role, name).bounds.unwrap());
+    assert!(whole.x0 < button.x0 && button.x1 < whole.x1, "{button:?} {whole:?}");
 }
 
 #[gpui::test]
@@ -1133,4 +1209,70 @@ async fn an_update_already_under_way_is_followed_to_its_end(cx: &mut TestAppCont
         std::thread::sleep(Duration::from_millis(10));
     }
     panic!("the page never heard of the end");
+}
+
+#[test]
+fn every_system_package_is_shown_once_and_its_bytes_are_counted_once() {
+    let names = [
+        "linux6.18",
+        "nvidia",
+        "linux-firmware",
+        "nvidia390",
+        "mesa",
+        "acl",
+        "openssh",
+        "zlib",
+    ];
+    for chosen in 0..1_u32 << names.len() {
+        let packages: Vec<PendingPackage> = names
+            .iter()
+            .enumerate()
+            .filter(|(at, _)| chosen >> at & 1 == 1)
+            .map(|(at, name)| PendingPackage {
+                name: name.to_string(),
+                download: 1 << at,
+                ..ready().packages[0].clone()
+            })
+            .collect();
+        let mut shown = Vec::new();
+        for part in system_parts(&packages) {
+            match part {
+                SystemPart::Package { under, package, .. } => {
+                    let restarts = ["linux6.18", "nvidia", "nvidia390"].contains(&package.name.as_str());
+                    assert_eq!(under.ends_with(" · Needs a restart"), restarts, "{under}");
+                    shown.push(package);
+                }
+                SystemPart::Rest { title, packages, .. } => {
+                    assert!(title.starts_with(&packages.len().to_string()), "{title}");
+                    shown.extend(packages);
+                }
+            }
+        }
+        assert_eq!(shown.len(), packages.len());
+        let bytes = |packages: Vec<&PendingPackage>| packages.iter().map(|package| package.download).sum::<u64>();
+        assert_eq!(bytes(shown), bytes(packages.iter().collect()));
+    }
+}
+
+#[gpui::test]
+fn the_other_system_packages_are_folded_and_an_app_leads_to_its_page(cx: &mut TestAppContext) {
+    let mut page = Screen::open(cx);
+    page.set(|app, _| app.ready = crowbaros_software::sample::updates::ready(1_798_211_000));
+    let tree = assert_window_tree(page.win);
+    tree.assert_visible(Role::Group, "Linux kernel · 6.18.70 → 6.18.71 · Needs a restart");
+    tree.assert_visible(
+        Role::Group,
+        "22 more system packages · mesa, pipewire, openssh and 19 others",
+    );
+    tree.assert_visible(Role::Group, "Google Chrome · Running now. Reopen it afterwards.");
+    let one = "mesa · 26.2.8_1 → 26.2.8_2";
+    assert!(tree.find(Role::Group, one).is_none());
+    page.click("Show the 22 more system packages");
+    let open = assert_window_tree(page.win);
+    open.assert_visible(Role::Group, one);
+    let toggle = open.assert_visible(Role::Button, "Hide the 22 more system packages");
+    assert_eq!(toggle.expanded, Some(true));
+    open.assert_visible(Role::Link, "Signal").click(page.win);
+    page.win.run_until_parked();
+    assert_window_tree(page.win).assert_visible(Role::Heading, "Signal");
 }

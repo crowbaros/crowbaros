@@ -5,7 +5,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use super::apply::{Checked, Fetched, Preflight, fetch_checked, preflight_install};
 use super::claims::For;
-use super::lifecycle::{Lookup, Missed, Newer, look_up, put_if_unchanged, running_now};
+use super::lifecycle::{Lookup, Missed, Newer, look_up, put};
 use super::side_by_side::side_by_side;
 use super::{AsRoot, Context, label, packages, refuse_systems_root, unmet_packages};
 use crate::format::appimage::AppImage;
@@ -15,11 +15,8 @@ use crate::{journal, version};
 use crowbar_actions::error::ActionError;
 use crowbar_actions::job::OnProgress;
 use crowbar_actions::software::installed_versions;
-use crowbar_actions::vendor_apps::{
-    PlannedApp, PlannedUpdates, PutInPlace, VendorAppCheckItem, VendorAppCheckStatus, VendorAppProcess,
-};
+use crowbar_actions::vendor_apps::{PlannedApp, PlannedUpdates, PutInPlace, VendorAppCheckItem, VendorAppCheckStatus};
 use crowbar_ipc::package_use::{PackageFiles, UseSearch};
-use crowbar_ipc::process::start_time;
 
 const RUNS_A_COMMAND_AS_ROOT: &str = "Its recipe runs a command as root. Update it by itself.";
 
@@ -172,31 +169,17 @@ impl PlannedUpdates for Planned {
 
     fn put(&self, app: usize, on: OnProgress<'_>) -> Result<PutInPlace, ActionError> {
         let ready = &self.ready[app];
-        let found = &ready.newer.found;
-        let ran: Vec<(VendorAppProcess, Option<u64>)> = running_now(&self.cx, found, &ready.record)
-            .into_iter()
-            .map(|process| {
-                let began = start_time(process.pid);
-                (process, began)
-            })
-            .collect();
         let fetched = self.fetched().remove(&app);
         let fetched = fetched.ok_or_else(|| ActionError::internal("It was not downloaded."))?;
-        let item = put_if_unchanged(
+        put(
             &self.cx,
-            found,
+            &ready.newer.found,
             &ready.newer.release,
             &ready.record,
             &AsRoot::default(),
             &fetched,
             &Output::Reported(on),
-        )?;
-        let still_running = ran
-            .into_iter()
-            .filter(|(process, began)| began.is_some() && start_time(process.pid) == *began)
-            .map(|(process, _)| process)
-            .collect();
-        Ok(PutInPlace { item, still_running })
+        )
     }
 
     fn uses(&self, packages: &BTreeMap<String, PackageFiles>) -> Result<BTreeSet<String>, ActionError> {

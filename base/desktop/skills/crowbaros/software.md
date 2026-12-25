@@ -1,4 +1,4 @@
-# Packages and vendor apps
+# Software: Void packages and vendor apps
 
 Search Void's repositories with `crowbar software search <query>` or
 `xbps-query -Rs <name>`. The first also finds a package by the name of an app
@@ -9,7 +9,8 @@ before an install or removal say what the package is from its `description`. Its
 `other_apps` come and go with it: say so too. Use `crowbar software install <pkg>`
 or `crowbar software remove <pkg>` for changes, always with the package's `name`,
 since packages can share an app's name, as `firefox` and `firefox-esr` do.
-A removal takes the named packages alone. These actions go through
+A removal takes the named packages alone. The person does the same in the
+Software app. These actions go through
 the root helper. Fulcrum presents any required ask on the desktop.
 
 To bring the machine up to date, use `crowbar software update-everything`. It
@@ -40,7 +41,8 @@ with `used_by` stays, since those apps use it too. With a `trash_error` it is
 not known what may go: do not offer the move or delete the paths another way.
 The move is refused
 while the app runs, so ask them to close it. `crowbar vendor-apps discard <name>`
-removes a recipe you or the person saved, once the app is not installed.
+moves a recipe you or the person saved to the Trash, once the app is not
+installed.
 Personal recipes belong under
 `~/.config/crowbaros/recipes/`. Use `crowbar describe vendor-apps <act>` for
 one action, such as `save` for every recipe key.

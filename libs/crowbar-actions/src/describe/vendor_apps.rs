@@ -1,4 +1,4 @@
-use super::updates::vendor_check_item_schema;
+use super::updates::{processes_schema, vendor_check_item_schema};
 use super::{ActionDescriptor, ActionId, empty_input_schema};
 use crate::vendor_apps::recipe::Group;
 use serde_json::{Value, json};
@@ -138,7 +138,7 @@ fn vendor_app_details_schema() -> Value {
             "source": source_schema(),
             "replaces_shipped": { "type": "boolean" },
             "recipe_path": { "type": ["string", "null"] },
-            "recipe_error": { "type": ["string", "null"], "description": "Why the recipe at recipe_path is refused. Correct that file; do not write a new one over it." },
+            "recipe_error": { "type": ["string", "null"], "description": "Why the recipe at recipe_path cannot be used. Correct a mistake in that file; do not write a new one over it." },
             "toml": { "type": ["string", "null"] },
             "origin": { "type": ["string", "null"] },
             "address": { "type": "string", "description": "The page a web app opens at. Only a web app has one." },
@@ -146,6 +146,7 @@ fn vendor_app_details_schema() -> Value {
             "installed": { "type": "boolean" },
             "version": { "type": ["string", "null"] },
             "version_error": { "type": ["string", "null"] },
+            "running": processes_schema("An installed app's own processes running now, which an update would replace the program of."),
             "installed_path": { "type": ["string", "null"] },
             "links": { "type": "object", "additionalProperties": { "type": "string" } },
             "creates": { "type": "array", "items": { "type": "string" } },
@@ -153,10 +154,12 @@ fn vendor_app_details_schema() -> Value {
             "root_install": { "type": "array", "items": root_command_schema() },
             "root_remove": { "type": "array", "items": root_command_schema() },
             "missing_packages": { "type": "array", "items": { "type": "string" }, "description": "The root_packages that are not installed, which an install adds." },
+            "missing_packages_bytes": { "type": ["integer", "null"], "minimum": 0, "description": "The room those take once installed, with what they need. Given with release true, where Void's index says it." },
             "removes_packages": { "type": "array", "items": { "type": "string" }, "description": "The Void packages removing the app takes too: installed for it, and needed by nothing else." },
             "removes_packages_error": { "type": ["string", "null"], "description": "Why it is not known which packages go, so none does." },
             "keeps": { "type": "array", "items": keeps_schema() },
             "trash_error": { "type": ["string", "null"], "description": "Why remove with trash is refused, such as a recipe that cannot be read. Do not offer it, and do not delete the paths another way." },
+            "trash_waits_for": processes_schema("What must be closed before remove with trash, which is refused until then."),
             "work": { "type": "array", "items": { "type": "string" }, "description": "Folders where the person's own work can be, such as git worktrees. Never offer to delete them with the app." },
             "holds": { "type": ["string", "null"] },
             "latest": latest_schema(),
@@ -192,6 +195,7 @@ fn vendor_app_details_schema() -> Value {
             "root_install",
             "root_remove",
             "missing_packages",
+            "missing_packages_bytes",
             "removes_packages",
             "removes_packages_error",
             "keeps",
@@ -489,7 +493,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
             summary: "Create or update a person's vendor-app recipe.".to_string(),
-            description: format!("Validate and save a vendor-app recipe in ~/{}/recipes/<name>.toml so vendor-apps install, update, remove, and Packages can manage the app. Pass either a structured 'recipe' object (matching the schema below) or raw 'toml' text, never both. Set check_release=true to verify the upstream release, asset for this machine, and its checksum (a SHA-256, or the SHA-512 a release manifest gives) against the vendor's origin before saving. A person's recipe takes precedence over a shipped recipe of the same name. Runs as the person with no root and no ask.", crowbar_fs::PERSON_CONFIG_DIR),
+            description: format!("Validate and save a vendor-app recipe in ~/{}/recipes/<name>.toml so vendor-apps install, update, remove, and Software can manage the app. Pass either a structured 'recipe' object (matching the schema below) or raw 'toml' text, never both. Set check_release=true to verify the upstream release, asset for this machine, and its checksum (a SHA-256, or the SHA-512 a release manifest gives) against the vendor's origin before saving. A person's recipe takes precedence over a shipped recipe of the same name. Runs as the person with no root and no ask.", crowbar_fs::PERSON_CONFIG_DIR),
             mutates: true,
             needs_root: false,
             input_schema: vendor_app_save_input_schema(),
@@ -590,19 +594,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
                     "removed_desktop_files": { "type": "integer", "minimum": 0 },
                     "removed_recipe": { "type": ["string", "null"], "description": "The person's own recipe of a web app, which went with it." },
                     "root_acts_ran": { "type": "integer", "minimum": 0 },
-                    "still_running": {
-                        "type": "array",
-                        "description": "The app's own processes still running, from its folder or what it alone keeps. With a kept_error, from its folder only. Nothing stops them.",
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "pid": { "type": "integer", "minimum": 1 },
-                                "command": { "type": "string" }
-                            },
-                            "required": ["pid", "command"],
-                            "additionalProperties": false
-                        }
-                    },
+                    "still_running": processes_schema("The app's own processes still running, from its folder or what it alone keeps. With a kept_error, from its folder only. Nothing stops them."),
                     "kept": {
                         "type": "array",
                         "description": "What the app keeps of its own in the home, left there, with its size.",
@@ -708,8 +700,8 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
         Action::Discard => ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
-            summary: "Remove a recipe of the person's own that is not installed.".to_string(),
-            description: format!("Remove a recipe saved in ~/{}/recipes and its icon, for an app that is not installed. A shipped recipe it took the place of is used again. A recipe CrowbarOS ships and one of an installed app are refused. Runs as the person with no root and no ask.", crowbar_fs::PERSON_CONFIG_DIR),
+            summary: "Move a recipe of the person's own that is not installed to the Trash.".to_string(),
+            description: format!("Move a recipe saved in ~/{}/recipes and its icon to the Trash, for an app that is not installed. A shipped recipe it took the place of is used again. A recipe CrowbarOS ships and one of an installed app are refused. Runs as the person with no root and no ask.", crowbar_fs::PERSON_CONFIG_DIR),
             mutates: true,
             needs_root: false,
             input_schema: json!({

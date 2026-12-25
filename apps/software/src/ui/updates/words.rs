@@ -1,18 +1,22 @@
 // SPDX-License-Identifier: MIT
 
-use crate::diagnostic;
 use chrono::{DateTime, Local};
 use crowbar_actions::job::{Step, StepName, StepState};
+use crowbar_actions::software::PendingPackage;
 use crowbar_actions::software::updates::{
     CleanedUp, FailedKind, NoSnapshot, NoSnapshotReason, NotUpdated, RestartReason, UpdateOutcome, UpdateResult,
     UpdateSource, UpdatesFound, cleaned_words, listed,
 };
+use crowbar_actions::text::size as file_size;
 use crowbar_actions::time_format::clock;
-use crowbar_actions::vendor_apps::VendorAppCheckStatus;
-use crowbar_ui::file_size;
+use crowbar_actions::vendor_apps::{VendorAppCheckItem, VendorAppCheckStatus};
+use crowbar_ui::Icon;
+use crowbaros_software::model::failure::{of_the_system, why as diagnostic};
+use crowbaros_software::model::job::stage;
+use crowbaros_software::model::version::version_in;
 use std::time::{Duration, UNIX_EPOCH};
 
-const LOG_SHOWN: usize = 16_384;
+const NAMED_ALONE: usize = 3;
 pub(super) const SNAPSHOT_FIRST: &str =
     "A snapshot of your system is taken first, so you can go back if something breaks. The last 3 are kept.";
 pub(super) const APPS_ALONE: &str = "These apps are in your home folder, which no snapshot holds. One is taken first only when an app needs a system package.";
@@ -88,31 +92,134 @@ pub(super) fn from_to(from: Option<&str>, to: Option<&str>) -> String {
     }
 }
 
+pub(super) fn app_words(app: &VendorAppCheckItem) -> String {
+    if app.running.is_empty() {
+        from_to(
+            app.version.as_deref().map(version_in),
+            app.release.as_deref().map(version_in),
+        )
+    } else {
+        "Running now. Reopen it afterwards.".into()
+    }
+}
+
+pub(super) fn up_to_date_words(last: Option<u64>, cx: &gpui::App) -> String {
+    let more = "An icon in the bar tells you when there is more.";
+    match last {
+        Some(at) => format!("Last updated {}. {more}", day_and_time(at, cx)),
+        None => more.into(),
+    }
+}
+
+pub(super) enum SystemPart<'a> {
+    Package {
+        icon: Icon,
+        title: Option<&'static str>,
+        under: String,
+        package: &'a PendingPackage,
+    },
+    Rest {
+        title: String,
+        under: String,
+        packages: Vec<&'a PendingPackage>,
+    },
+}
+
+fn needs_a_restart(package: &PendingPackage) -> Option<(&'static str, Icon)> {
+    let is_version = |rest: &str| !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit() || c == '.');
+    let name = package.name.as_str();
+    if name.strip_prefix("linux").is_some_and(is_version) {
+        Some(("Linux kernel", Icon::Settings))
+    } else if name == "nvidia" || name.strip_prefix("nvidia").is_some_and(is_version) {
+        Some(("NVIDIA graphics driver", Icon::Display))
+    } else {
+        None
+    }
+}
+
+fn without_revisions(package: &PendingPackage) -> String {
+    let plain = |version: &Option<String>| {
+        let version = version.as_deref()?;
+        Some(
+            version
+                .rsplit_once('_')
+                .map_or(version, |(version, _)| version)
+                .to_owned(),
+        )
+    };
+    let (from, to) = (plain(&package.from), plain(&package.to));
+    if from == to {
+        from_to(package.from.as_deref(), package.to.as_deref())
+    } else {
+        from_to(from.as_deref(), to.as_deref())
+    }
+}
+
+pub(super) fn system_parts(packages: &[PendingPackage]) -> Vec<SystemPart<'_>> {
+    let mut parts = Vec::new();
+    let mut rest = Vec::new();
+    for package in packages {
+        match needs_a_restart(package).filter(|_| package.to.is_some()) {
+            Some((title, icon)) => parts.push(SystemPart::Package {
+                icon,
+                title: Some(title),
+                under: format!("{} · Needs a restart", without_revisions(package)),
+                package,
+            }),
+            None => rest.push(package),
+        }
+    }
+    if rest.len() <= NAMED_ALONE {
+        parts.extend(rest.into_iter().map(|package| SystemPart::Package {
+            icon: Icon::Package,
+            title: None,
+            under: from_to(package.from.as_deref(), package.to.as_deref()),
+            package,
+        }));
+        return parts;
+    }
+    let more = if parts.is_empty() { "" } else { "more " };
+    let names: Vec<&str> = rest
+        .iter()
+        .take(NAMED_ALONE)
+        .map(|package| package.name.as_str())
+        .collect();
+    let others = match rest.len() - NAMED_ALONE {
+        1 => "1 other".to_owned(),
+        others => format!("{others} others"),
+    };
+    parts.push(SystemPart::Rest {
+        title: format!("{} {more}system packages", rest.len()),
+        under: format!("{} and {others}", names.join(", ")),
+        packages: rest,
+    });
+    parts
+}
+
 pub(super) fn step_words(step: StepName, state: StepState) -> &'static str {
     let done = state == StepState::Done;
     match step {
         StepName::Snapshot if done => "Took a snapshot",
-        StepName::Snapshot => "Taking a snapshot",
         StepName::Download if done => "Downloaded",
-        StepName::Download => "Downloading",
         StepName::System if done => "Updated the system",
-        StepName::System => "Updating the system",
         StepName::Apps if done => "Updated apps",
-        StepName::Apps => "Updating apps",
         StepName::CleanUp if done => "Cleaned up",
-        StepName::CleanUp => "Cleaning up",
-        StepName::Look => "Looking for updates",
-        StepName::Ask => "Waiting for your yes",
-        StepName::Install => "Installing",
-        StepName::SetUp => "Setting up",
-        StepName::Remove => "Removing",
+        _ => stage(step),
+    }
+}
+
+fn size_of_size(done: u64, total: u64) -> String {
+    let (done, total) = (file_size(done), file_size(total));
+    match (done.split_once(' '), total.split_once(' ')) {
+        (Some((so_far, unit)), Some((_, whole))) if unit == whole => format!("{so_far} of {total}"),
+        _ => format!("{done} of {total}"),
     }
 }
 
 pub(super) fn how_far(step: &Step, cx: &gpui::App) -> String {
     let amount = |done: u64, total: u64| match (step.step, step.state) {
         (StepName::Download, StepState::Done) => file_size(total),
-        (StepName::Download, _) => format!("{} of {}", file_size(done), file_size(total)),
+        (StepName::Download, _) => size_of_size(done, total),
         (_, StepState::Done) => format!("{total}"),
         _ => format!("{done} of {total}"),
     };
@@ -157,7 +264,7 @@ fn sentence(words: &str) -> String {
 
 pub(super) fn not_updated_words(failed: &NotUpdated) -> (String, String, String) {
     let name = failed.shown();
-    let raw = failed.message.starts_with('/');
+    let of_the_system = of_the_system(&failed.message);
     let said = |fallback| diagnostic(&failed.message, fallback);
     let out_of_reach = "It could not be reached. The version you have still works.";
     let (title, again, why) = match failed.kind {
@@ -169,20 +276,18 @@ pub(super) fn not_updated_words(failed: &NotUpdated) -> (String, String, String)
         FailedKind::System => (
             "Not every system package was updated".into(),
             "Try the system again".into(),
-            if raw {
-                "Some are still at their old version. What XBPS said is under Details.".into()
-            } else {
-                said(out_of_reach)
-            },
+            of_the_system.map_or_else(
+                || said(out_of_reach),
+                |why| format!("Some are still at their old version. {why}"),
+            ),
         ),
         FailedKind::UncheckedVoid => (
             "The system's packages were not checked".into(),
             "Try the system again".into(),
-            if raw {
-                "XBPS could not look for updates, so none was installed. What it said is under Details.".into()
-            } else {
-                said("Void could not be reached, so none was updated.")
-            },
+            of_the_system.map_or_else(
+                || said("Void could not be reached, so none was updated."),
+                |why| format!("None was updated. {why}"),
+            ),
         ),
         FailedKind::UncheckedVendors => (
             "Vendor apps were not checked".into(),
@@ -233,16 +338,4 @@ pub(super) fn not_looked_up(found: &UpdatesFound) -> Vec<String> {
         })
         .map(|app| app.label.clone());
     sides.chain(apps).collect()
-}
-
-pub(super) fn shown_log(log: &str) -> String {
-    let plain: String = log
-        .chars()
-        .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
-        .collect();
-    let mut from = plain.len().saturating_sub(LOG_SHOWN);
-    while !plain.is_char_boundary(from) {
-        from += 1;
-    }
-    plain[from..].to_string()
 }

@@ -13,9 +13,9 @@ use crate::{
 };
 use crowbar_ui::{
     ButtonLabel, Icon,
-    compact::{focus_ring, signal},
+    compact::{TextTab, text_tab, text_tabs},
 };
-use gpui::{Context, Div, FocusHandle, FontWeight, KeyDownEvent, Role, Stateful, Window, div, prelude::*, px, rgb};
+use gpui::{Context, Div, FocusHandle, FontWeight, KeyDownEvent, Role, Stateful, Window, div, prelude::*, px};
 
 const HEIGHT: f32 = 44.;
 const COMPACT_HEIGHT: f32 = 30.;
@@ -91,59 +91,24 @@ impl Tabs {
         let Tools { palette: p, window, cx } = *tools;
         let selected = self.current == tab;
         let focus = self.focus[tab as usize].clone().tab_stop(selected);
-        let focused = focus.is_focused(window);
-        div()
-            .id(tab.id())
-            .role(Role::Tab)
-            .aria_label(tab.label())
-            .aria_selected(selected)
-            .track_focus(&focus)
-            .map(|d| crate::scroll::target(d, focused && !stays_in_view(window)))
-            .relative()
-            .h_full()
-            .flex()
-            .items_center()
-            .cursor_pointer()
-            .text_size(p.interface.px(if compact { 13. } else { 14. }))
-            .font_weight(if selected {
-                FontWeight::BOLD
-            } else {
-                p.interface.emphasis()
-            })
-            .text_color(rgb(if selected { p.text } else { p.muted }))
-            .when(!selected, |d| d.hover(move |s| s.text_color(rgb(p.text))))
-            .child(
-                div()
-                    .px_1()
-                    .rounded(px(5.))
-                    .when(focused && window.last_input_was_keyboard(), |d| focus_ring(d, p))
-                    .child(tab.label()),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .bottom(px(-1.))
-                    .left_1()
-                    .right_1()
-                    .h(px(2.))
-                    .rounded_full()
-                    .when(selected, |d| d.bg(rgb(signal(p)))),
-            )
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.pages.wallpapers.appearance.open_tab(tab, window, cx);
-            }))
+        let shown = TextTab {
+            id: tab.id().into(),
+            label: tab.label().into(),
+            selected,
+            focus: &focus,
+        };
+        let open = cx.listener(move |this: &mut Settings, _, window, cx| {
+            this.pages.wallpapers.appearance.open_tab(tab, window, cx);
+        });
+        text_tab(shown, compact, p, window, open)
+            .map(|d| crate::scroll::target(d, focus.is_focused(window) && !stays_in_view(window)))
     }
 
     pub(super) fn list(&self, tools: &Tools<'_, '_>) -> Stateful<Div> {
         let compact = compact(tools.palette, tools.window);
-        div()
-            .id("appearance-tabs")
-            .role(Role::TabList)
-            .aria_label("Appearance")
+        text_tabs("appearance-tabs", "Appearance", compact)
             .ml(px(-4.))
             .h_full()
-            .flex()
-            .gap(px(if compact { 10. } else { 18. }))
             .on_key_down(tools.cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.modifiers.modified() {
                     return;

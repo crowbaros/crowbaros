@@ -8,16 +8,20 @@ publish = false
 
 [features]
 default = ["ui"]
-ui = ["dep:async-channel", "dep:chrono", "dep:gpui", "dep:gpui_platform", "dep:gpui-component", "dep:gpui-kit-assets", "dep:crowbar-ui"]
-test-support = ["gpui?/test-support", "crowbar-ui?/test-support"]
+ui = ["dep:async-channel", "dep:chrono", "dep:crowbar-protocol", "dep:gpui", "dep:gpui_platform", "dep:gpui-component", "dep:gpui-kit-assets", "dep:crowbar-ui"]
+sample = ["dep:serde_json"]
+gallery = ["ui", "sample"]
+test-support = ["sample", "gpui?/test-support", "crowbar-ui?/test-support"]
 
 [dependencies]
 async-channel = { workspace = true, optional = true }
 chrono = { workspace = true, optional = true }
-crowbar-actions = { path = "../../libs/crowbar-actions" }
+crowbar-actions = { path = "../../libs/crowbar-actions", features = ["icons"] }
+crowbar-protocol = { path = "../../libs/crowbar-protocol", optional = true }
 crowbar-vendor-apps = { path = "../../libs/crowbar-vendor-apps" }
 roxmltree = "0.21"
 rustix = { workspace = true, features = ["process"] }
+serde_json = { workspace = true, optional = true }
 gpui = { workspace = true, optional = true }
 gpui_platform = { workspace = true, optional = true }
 gpui-component = { workspace = true, optional = true }
@@ -26,8 +30,7 @@ crowbar-ui = { path = "../../libs/crowbar-ui", features = ["gpui-component"], op
 
 [dev-dependencies]
 crowbaros-software = { path = ".", default-features = false, features = ["test-support"] }
-crowbar-ipc = { path = "../../libs/crowbar-ipc" }
-serde_json = { workspace = true }
+proptest = { workspace = true }
 tempfile = { workspace = true }
 
 [[bin]]

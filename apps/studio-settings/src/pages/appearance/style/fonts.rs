@@ -7,7 +7,6 @@ use super::{
     parts::{LABEL_LEAD, Measures, note, reveal},
 };
 use crate::{
-    layout,
     pages::{
         choices::activate,
         common::{fresh_click, tab_focus},
@@ -388,7 +387,7 @@ impl Picker {
                     })
                     .child(title.clone()),
             )
-            .child(layout::disclosure(p, self.open));
+            .child(crowbar_ui::compact::disclosure(p, self.open));
         let trigger = activate(trigger, page.editable, cx, move |this, window, cx| {
             let current = role.of(this.pages.wallpapers.appearance.state.preferences().typography);
             let style = controls(this);
@@ -502,7 +501,12 @@ impl Picker {
                         .track_scroll(&self.scroll)
                         .size_full(),
                 )
-                .child(scroll::bar_named("font-scroll", &self.scroll.0.borrow().base_handle, p))
+                .child(scroll::bar_named(
+                    "font-scroll",
+                    &self.scroll.0.borrow().base_handle,
+                    p,
+                    window,
+                ))
                 .into_any_element()
         };
         let offers = self.offers();

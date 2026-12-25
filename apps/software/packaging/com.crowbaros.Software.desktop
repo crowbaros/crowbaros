@@ -1,10 +1,10 @@
 [Desktop Entry]
 Type=Application
-Name=Packages
-Comment=Find, install, update, and remove Void packages
+Name=Software
+Comment=Find, install, update and remove apps
 Exec=crowbaros-software %u
 Icon=com.crowbaros.Software
 Terminal=false
 Categories=System;PackageManager;
-Keywords=software;xbps;dependencies;
+Keywords=packages;apps;install;update;remove;uninstall;xbps;
 StartupWMClass=com.crowbaros.Software

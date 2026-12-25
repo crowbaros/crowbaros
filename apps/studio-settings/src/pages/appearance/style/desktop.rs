@@ -5,7 +5,7 @@ use super::{
     parts::{Choose, Group, Item, Measures, reveal, row, section},
     sample,
 };
-use crate::{layout, pages::common::tab_focus};
+use crate::pages::common::tab_focus;
 use crowbar_theme::style::{Border, Corners, Density, Size, Style, StyleEdits, StyleField, StyleSettings};
 use crowbar_ui::ButtonLabel;
 use gpui::{Context, Div, FocusHandle, Window, div, prelude::*, px};
@@ -187,7 +187,7 @@ impl Controls {
                 .ml(px(-10.))
                 .gap(px(6.))
                 .bg(gpui::transparent_black())
-                .child(layout::disclosure(tools.palette, self.expanded)),
+                .child(crowbar_ui::compact::disclosure(tools.palette, self.expanded)),
         )
     }
 }

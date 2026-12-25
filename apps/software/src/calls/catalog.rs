@@ -1,0 +1,379 @@
+// SPDX-License-Identifier: MIT
+
+use super::{Said, in_words};
+use crate::model::failure::said;
+use crate::model::item::{AppItem, From, IconRef, ItemId, Mine, Picture, State, Symbol};
+use crate::model::shelf::{InstalledApp, Reading};
+use crowbar_actions::apps::personal_application_dir;
+use crowbar_actions::vendor_apps::catalog::CatalogApp;
+use crowbar_actions::vendor_apps::recipe::Source;
+use crowbar_actions::vendor_apps::{VendorAppList, VendorAppSummary};
+use crowbar_vendor_apps::{Catalog, RecipeRevision};
+
+pub(super) fn read() -> Reading {
+    let catalog = crowbar_vendor_apps::catalog().unwrap_or_else(|error| Catalog {
+        warnings: vec![error.message],
+        ..Catalog::default()
+    });
+    let is_there = |entry: &String| personal_application_dir().is_some_and(|folder| folder.join(entry).is_file());
+    of(&catalog, &is_there)
+}
+
+fn of(catalog: &Catalog, is_there: &dyn Fn(&String) -> bool) -> Reading {
+    let with_no_recipe = catalog.with_no_recipe.iter().map(with_no_recipe);
+    let mut apps: Vec<AppItem> = catalog.apps.iter().map(item).chain(with_no_recipe).collect();
+    for app in &mut apps {
+        app.opens = app.opens.take().filter(is_there);
+        let has_no_entry = app.opens.is_none();
+        app.icon
+            .picture
+            .take_if(|picture| has_no_entry && matches!(picture, Picture::Entry(_)));
+    }
+    apps.sort_by_cached_key(|app| (app.name.to_lowercase(), app.id.clone()));
+    Reading::Catalog {
+        apps,
+        warnings: catalog.warnings.iter().map(|warning| about_a_recipe(warning)).collect(),
+    }
+}
+
+pub(super) fn is_a_web_app(entry: &str, catalog: &Reading) -> bool {
+    let Reading::Catalog { apps, .. } = catalog else {
+        return false;
+    };
+    apps.iter()
+        .any(|app| app.is_web() && app.opens.as_deref() == Some(entry))
+}
+
+fn item(known: &CatalogApp) -> AppItem {
+    let found = &known.found;
+    let app = &found.entry.app;
+    let (has_an_entry, line, from) = match &found.entry.source {
+        Source::Download(recipe) => (
+            recipe.has_launcher_entry(),
+            found.entry.description.clone(),
+            match &app.maker {
+                Some(maker) if !found.mine => From::Maker(maker.clone()),
+                _ => From::Place(place(&recipe.origin_summary())),
+            },
+        ),
+        Source::Web(web) if found.mine => (true, web.description(), From::Web(shown(&web.address))),
+        Source::Web(web) => (true, found.entry.description.clone(), From::Web(web.host())),
+    };
+    let opens = (has_an_entry && known.present).then(|| format!("{}.desktop", found.name));
+    let file = known.icon_file().map(|path| Picture::File { path, plate: app.plate });
+    AppItem {
+        id: ItemId::App(found.name.clone()),
+        name: app.name.clone(),
+        line,
+        icon: IconRef {
+            picture: file.or_else(|| opens.clone().map(Picture::Entry)),
+            symbol: symbol(&from),
+        },
+        from,
+        group: app.group,
+        words: app.words.clone(),
+        mine: if found.mine {
+            Mine::Own {
+                replaces_shipped: found.replaces.is_some(),
+            }
+        } else {
+            Mine::No
+        },
+        state: if known.present {
+            State::Installed
+        } else {
+            State::NotInstalled
+        },
+        needed_by: Vec::new(),
+        version: None,
+        bytes: None,
+        opens,
+        revision: Some(RecipeRevision::of(&found.toml).to_string()),
+        packages: match &found.entry.source {
+            Source::Download(_) | Source::Web(_) => Vec::new(),
+        },
+    }
+}
+
+fn with_no_recipe(app: &VendorAppSummary) -> AppItem {
+    let is_refused = app.recipe_path.is_some();
+    let from = match &app.address {
+        Some(address) => From::Web(shown(address)),
+        None => From::Place(place(app.origin.as_deref().unwrap_or_default())),
+    };
+    AppItem {
+        id: ItemId::App(app.name.clone()),
+        name: app.title.clone(),
+        line: if is_refused {
+            "Its recipe can't be used"
+        } else {
+            "Its recipe is gone"
+        }
+        .into(),
+        icon: IconRef {
+            picture: app.entry.clone().map(Picture::Entry),
+            symbol: symbol(&from),
+        },
+        from,
+        group: None,
+        words: Vec::new(),
+        mine: Mine::No,
+        state: State::Installed,
+        needed_by: Vec::new(),
+        version: None,
+        bytes: None,
+        opens: app.entry.clone(),
+        revision: None,
+        packages: Vec::new(),
+    }
+}
+
+const fn symbol(from: &From) -> Symbol {
+    match from {
+        From::Web(_) => Symbol::Website,
+        From::Maker(_) | From::Place(_) | From::Void => Symbol::App,
+    }
+}
+
+fn shown(address: &str) -> String {
+    let rest = address.strip_prefix("https://").unwrap_or(address);
+    rest.strip_suffix('/').unwrap_or(rest).to_owned()
+}
+
+fn place(origin: &str) -> String {
+    match origin.strip_prefix("github:") {
+        Some(repo) => format!("github.com/{repo}"),
+        None => {
+            let rest = origin.split_once("://").map_or(origin, |(_, rest)| rest);
+            rest.split(['/', ' ']).next().unwrap_or(rest).to_owned()
+        }
+    }
+}
+
+fn about_a_recipe(warning: &str) -> String {
+    let which = warning.split(": ").next().unwrap_or(warning);
+    let mut words = said(warning, which);
+    if let Some(first) = words.get(..1).map(str::to_uppercase) {
+        words.replace_range(..1, &first);
+    }
+    words
+}
+
+pub(super) fn installed() -> Said<Vec<InstalledApp>> {
+    let list = crowbar_vendor_apps::list().map_err(|error| in_words(&error, "The installed apps can't be read."))?;
+    Ok(measured(list))
+}
+
+fn measured(list: VendorAppList) -> Vec<InstalledApp> {
+    let installed = list.apps.into_iter().filter(|app| app.installed);
+    installed
+        .map(|app| InstalledApp {
+            bytes: crowbar_vendor_apps::size(&app.name),
+            name: app.name,
+            version: app.version,
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::page::Details;
+    use crate::model::remove::question;
+    use crate::model::shelf::{Loaded, Shelf};
+    use crate::sample;
+    use crowbar_actions::vendor_apps::VendorAppKeeps;
+    use crowbar_actions::vendor_apps::recipe::{Entry, Found};
+    use std::path::PathBuf;
+
+    const RECIPE: &str = r#"
+description = "Google's web browser"
+format = "appimage"
+updates_itself = false
+
+[app]
+name = "Google Chrome"
+
+[origin]
+github = "example/fast-web"
+
+[assets]
+x86_64 = "fast-web.AppImage"
+
+[checksum]
+source = "github-digest"
+
+[links]
+fast-web = "fast-web.AppImage"
+"#;
+
+    fn known(name: &str, mine: bool, present: bool) -> CatalogApp {
+        CatalogApp {
+            found: Found {
+                name: name.into(),
+                path: PathBuf::from("/nowhere").join(format!("{name}.toml")),
+                toml: RECIPE.into(),
+                entry: Entry::parse(name, RECIPE).unwrap(),
+                mine,
+                replaces: None,
+            },
+            present,
+        }
+    }
+
+    fn apps(reading: Reading) -> Vec<AppItem> {
+        let Reading::Catalog { apps, .. } = reading else {
+            panic!("the catalog is read");
+        };
+        apps
+    }
+
+    #[test]
+    fn an_own_recipe_is_told_from_a_shipped_one_of_the_same_name_wherever_it_is_named() {
+        let catalog = Catalog {
+            apps: vec![known("fast-web", true, false), known("google-chrome", false, false)],
+            ..Catalog::default()
+        };
+        let [own, shipped] = &apps(of(&catalog, &|_| true))[..] else {
+            panic!("there are two");
+        };
+        assert_eq!((own.name.as_str(), own.tag()), ("Google Chrome", Some("Your recipe")));
+        assert_eq!(own.label(), "Google Chrome (fast-web)");
+        assert_eq!(own.spoken(), "Google Chrome, Google's web browser, Your recipe");
+        assert_eq!((shipped.tag(), shipped.label()), (None, "Google Chrome".into()));
+        assert_eq!(own.from, From::Place("github.com/example/fast-web".into()));
+    }
+
+    #[test]
+    fn only_a_shipped_recipe_is_believed_about_its_maker() {
+        let made = |mine| {
+            let toml = RECIPE.replace(
+                "name = \"Google Chrome\"",
+                "name = \"Google Chrome\"\nmaker = \"Google\"",
+            );
+            let mut app = known("fast-web", mine, true);
+            app.found.entry = Entry::parse("fast-web", &toml).unwrap();
+            item(&app)
+        };
+        let words = |mine| crate::model::installed::line(&made(mine));
+        assert_eq!(words(false), "From Google");
+        assert_eq!(words(true), "From github.com/example/fast-web");
+    }
+
+    fn website(name: &str, mine: bool, present: bool) -> CatalogApp {
+        let toml = "description = \"Notes, docs and team projects\"\n[app]\nname = \"Notion\"\n[web]\naddress = \"https://app.notion.com/x/\"\n";
+        let mut app = known(name, mine, present);
+        app.found.entry = Entry::parse(name, toml).unwrap();
+        app
+    }
+
+    #[test]
+    fn a_website_says_its_own_address_unless_crowbar_ships_it() {
+        let shipped = item(&website("notion", false, false));
+        assert_eq!(shipped.line, "Notes, docs and team projects");
+        assert_eq!(shipped.from, From::Web("app.notion.com".into()));
+        assert_eq!(shipped.spoken(), "Notion, Notes, docs and team projects, Web app");
+        let own = item(&website("notes", true, false));
+        assert_eq!(own.from, From::Web("app.notion.com/x".into()));
+        assert_eq!(own.spoken(), "Notion, Website at app.notion.com, Web app");
+        assert_eq!(own.label(), "Notion (notes)");
+        let mut replacing = website("notion", true, false);
+        replacing.found.replaces = Some("/usr/share/notion.toml".into());
+        assert_eq!(item(&replacing).tag(), Some("Your recipe, in place of CrowbarOS's"));
+    }
+
+    #[test]
+    fn an_app_whose_recipe_is_for_the_other_kind_is_asked_about_as_what_is_installed() {
+        let asked = |kind, address: Option<&str>| {
+            let summary = serde_json::json!({
+                "name": "localsend", "title": "LocalSend", "description": "", "kind": kind, "needs_root": false,
+                "source": "refused", "replaces_shipped": false, "recipe_path": "/nowhere/localsend.toml",
+                "origin": "github:example/localsend", "address": address, "installed": true,
+            });
+            let catalog = Catalog {
+                with_no_recipe: vec![serde_json::from_value(summary).unwrap()],
+                ..Catalog::default()
+            };
+            let item = apps(of(&catalog, &|_| true)).remove(0);
+            let Some(Details::App(mut app)) = sample::details(&sample::own_recipe().id) else {
+                panic!("LocalSend is a download");
+            };
+            app.keeps = vec![VendorAppKeeps {
+                path: ".config/localsend".into(),
+                bytes: Some(5_000),
+                used_by: Vec::new(),
+            }];
+            app.removes_packages = vec!["libnotify".into()];
+            question(&item, &Loaded::Ready(Details::App(app)), true, &Shelf::default())
+        };
+        let download = asked("download", None);
+        assert_eq!((download.says, download.offer.unwrap().is_ticked), (None, true));
+        assert_eq!(download.notes, ["Also removes libnotify."]);
+        let website = asked("web", Some("https://localsend.org/"));
+        assert!(website.says.unwrap().contains("Your browser keeps"));
+        assert_eq!((website.offer, website.notes), (None, Vec::new()));
+    }
+
+    #[test]
+    fn a_website_has_the_symbol_of_one_until_a_picture_of_its_own_can_be_drawn() {
+        let icon = |present, is_there: bool| {
+            let catalog = Catalog {
+                apps: vec![website("notion", false, present)],
+                ..Catalog::default()
+            };
+            apps(of(&catalog, &|_| is_there)).remove(0).icon
+        };
+        let picture = Some(Picture::Entry("notion.desktop".into()));
+        assert_eq!(icon(false, true), IconRef::symbol(Symbol::Website));
+        assert_eq!(icon(true, false), IconRef::symbol(Symbol::Website));
+        let symbol = Symbol::Website;
+        assert_eq!(icon(true, true), IconRef { picture, symbol });
+    }
+
+    #[test]
+    fn a_web_app_is_told_by_its_launcher_entry() {
+        let catalog = Catalog {
+            apps: vec![known("fast-web", false, true), website("notion", false, true)],
+            ..Catalog::default()
+        };
+        let read = of(&catalog, &|_| true);
+        let told = ["notion.desktop", "fast-web.desktop", "other.desktop"].map(|entry| is_a_web_app(entry, &read));
+        assert_eq!(told, [true, false, false]);
+    }
+
+    #[test]
+    fn an_app_opens_by_its_launcher_entry_only_while_that_is_there() {
+        let catalog = Catalog {
+            apps: vec![known("fast-web", false, true)],
+            ..Catalog::default()
+        };
+        let there = &apps(of(&catalog, &|_| true))[0];
+        assert_eq!(there.opens.as_deref(), Some("fast-web.desktop"));
+        assert_eq!(
+            there.icon,
+            IconRef {
+                picture: Some(Picture::Entry("fast-web.desktop".into())),
+                symbol: Symbol::App,
+            }
+        );
+        let gone = &apps(of(&catalog, &|_| false))[0];
+        assert_eq!((&gone.opens, &gone.icon), (&None, &IconRef::symbol(Symbol::App)));
+        assert!(gone.is_installed());
+    }
+
+    #[test]
+    fn a_refused_recipe_is_named_and_no_address_is_shown() {
+        for (warning, words) in [
+            (
+                "the recipe /home/alex/x.toml is refused: TOML parse error at line 1\n  |\n1 | x",
+                "The recipe /home/alex/x.toml is refused: TOML parse error at line 1",
+            ),
+            (
+                "the recipe /home/alex/x.toml is refused: https://example.org/a is no host",
+                "The recipe /home/alex/x.toml is refused",
+            ),
+        ] {
+            assert_eq!(about_a_recipe(warning), words);
+        }
+    }
+}

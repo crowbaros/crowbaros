@@ -30,10 +30,12 @@ use crowbar_actions::vendor_apps;
 use crowbar_actions::vendor_apps::recipe::{App, Format, Found, Places, Recipe, Removal, Start};
 
 pub(crate) use apply::install_app;
+pub(crate) use keeps::in_use;
 pub(crate) use lifecycle::{check_apps, remove_app, update_apps};
+pub(crate) use packages::in_use as packages_in_use;
 pub(crate) use packages::settle_all as settle_packages;
 pub(crate) use planned::plan_updates;
-pub(crate) use query::{discard_recipe, is_installed, list_apps, save_recipe, show_app};
+pub(crate) use query::{discard_recipe, is_installed, list_apps, save_recipe, show_app, size, told_by_recipe};
 pub(crate) use web::{add_website, known};
 
 pub(crate) struct Context {

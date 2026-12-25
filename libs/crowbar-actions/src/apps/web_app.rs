@@ -46,6 +46,22 @@ fn own_thread() -> Result<Option<String>, ActionError> {
     thread_of(thread_id_from_env(), &cgroup).map_err(unknown)
 }
 
+fn persons_browser(apps: &FolderApps, path: &OsStr, locale: &str, runs: impl Fn(&str) -> bool) -> Option<String> {
+    let default = apps.browser(path, locale).ok();
+    let chosen = browser_for_web_apps(false, default.as_ref().map(|entry| entry.id.as_str()), runs)?;
+    let program = chosen.get_program().to_string_lossy().into_owned();
+    let entry = apps.installed(&format!("{program}.desktop"), path, locale);
+    Some(entry.map_or(program, |entry| entry.name))
+}
+
+/// The name of the browser that [`open_web_app`] opens the person's web apps
+/// in now, or `None` when none that can is installed.
+pub fn web_app_browser() -> Result<Option<String>, ActionError> {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let apps = FolderApps::for_user()?;
+    Ok(persons_browser(&apps, &path, &current_locale(), is_executable))
+}
+
 /// Opens the web app at `address` in a window of its own, in place of this
 /// process: in the person's default browser when that is built on Chromium,
 /// and otherwise in Chromium, or in the next such browser that is installed. For
@@ -88,6 +104,7 @@ mod tests {
     use super::*;
     use crate::vendor_apps::recipe::Places;
     use proptest::prelude::*;
+    use std::fs;
 
     const THREAD_PROFILE: &str = include_str!("../../../../base/desktop/thread-profile.sh");
 
@@ -123,6 +140,39 @@ mod tests {
         separated.retain(|browser| has_a_profile_for_threads(browser));
         assert_eq!(programs(true), separated);
         assert_eq!(separated.len(), kept.len(), "{kept:?}");
+    }
+
+    #[test]
+    fn the_browser_of_web_apps_is_named_as_its_launcher_entry_names_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let system = dir.path().join("applications");
+        fs::create_dir_all(&system).unwrap();
+        let mime = "MimeType=text/html;x-scheme-handler/http;x-scheme-handler/https;";
+        for (id, name) in [
+            ("chromium", "Chromium"),
+            ("brave-browser", "Brave"),
+            ("firefox", "Firefox"),
+        ] {
+            let entry = format!("[Desktop Entry]\nType=Application\nName={name}\nExec=/bin/sh\n{mime}\n");
+            fs::write(system.join(format!("{id}.desktop")), entry).unwrap();
+        }
+        let named = |default: &str, there: &[&str]| {
+            let mimeapps = dir.path().join("mimeapps.list");
+            let handler = format!("[Default Applications]\nx-scheme-handler/https={default}.desktop\n");
+            fs::write(&mimeapps, handler).unwrap();
+            let apps = FolderApps {
+                home: dir.path().join("home"),
+                uid: crowbar_ipc::peer::current_euid(),
+                system_applications: vec![system.clone()],
+                system_mimeapps: mimeapps,
+            };
+            persons_browser(&apps, OsStr::new("/bin"), "C", |program| there.contains(&program))
+        };
+        let all = ["chromium", "brave-browser", "firefox"];
+        assert_eq!(named("brave-browser", &all).as_deref(), Some("Brave"));
+        assert_eq!(named("firefox", &all).as_deref(), Some("Chromium"));
+        assert_eq!(named("firefox", &["google-chrome"]).as_deref(), Some("google-chrome"));
+        assert_eq!(named("firefox", &["firefox"]), None);
     }
 
     proptest! {

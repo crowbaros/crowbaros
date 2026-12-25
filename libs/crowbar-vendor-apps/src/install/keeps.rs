@@ -3,10 +3,11 @@ use std::path::{Path, PathBuf};
 
 use super::{Context, Other, label, other_apps, removal_now};
 use crate::store::Record;
-use crate::{leftovers, trash};
+use crate::{InUse, leftovers, trash};
 use crowbar_actions::error::ActionError;
 use crowbar_actions::vendor_apps::catalog::INSTALL_RECORD;
-use crowbar_actions::vendor_apps::recipe::{Removal, check_creates, check_keeps, check_work};
+use crowbar_actions::vendor_apps::recipe::{Recipe, Removal, check_creates, check_keeps, check_work};
+use crowbar_actions::vendor_apps::{VendorAppProcess, WHOSE_IS_UNKNOWN};
 
 #[derive(Default)]
 pub(super) struct OthersPaths(BTreeMap<String, Vec<String>>);
@@ -49,8 +50,21 @@ fn check_record(cx: &Context, name: &str, removal: Option<&Removal>, creates: &[
 pub(super) fn removal_of(cx: &Context, name: &str, record: &Record) -> Result<Removal, String> {
     let found = cx.places.find(name)?;
     let recipe = found.as_ref().and_then(|found| found.entry.download());
+    let recipe = recipe.filter(|_| record.web.is_none());
     let removal = removal_now(record.removal.as_ref(), recipe).unwrap_or_default();
     check_record(cx, name, Some(&removal), &[]).map(|()| removal)
+}
+
+pub(super) fn running_now(cx: &Context, name: &str, recipe: Option<&Recipe>, record: &Record) -> Vec<VendorAppProcess> {
+    let removal = removal_now(record.removal.as_ref(), recipe);
+    running_beside(cx, name, removal.as_ref().map_or(&[][..], |removal| &removal.keeps[..]))
+}
+
+fn running_beside(cx: &Context, name: &str, keeps: &[String]) -> Vec<VendorAppProcess> {
+    let folder = cx.home.app(name);
+    let real = leftovers::resolved(&folder);
+    let (folders, _) = own_folders(cx, [folder, real], keeps);
+    leftovers::running_from(&folders)
 }
 
 /// Where the app's own programs may run from: its folders, and each path it
@@ -110,6 +124,26 @@ pub(super) fn for_the_trash(
     })
 }
 
+impl ForTheTrash {
+    pub(super) fn waits_for(&self) -> Vec<VendorAppProcess> {
+        if self.removal.before.is_empty() {
+            leftovers::using(&self.folders)
+        } else {
+            Vec::new()
+        }
+    }
+}
+
+pub(crate) fn in_use(cx: &Context, name: &str) -> Result<InUse, ActionError> {
+    let record = cx.home.record(name).map_err(ActionError::io)?;
+    let record = record.ok_or_else(|| ActionError::invalid_input(format!("{name} is not installed")))?;
+    let ready = for_the_trash(cx, name, &record, &Ok(()))?;
+    Ok(InUse {
+        running: running_beside(cx, name, &ready.removal.keeps),
+        trash_waits_for: ready.waits_for(),
+    })
+}
+
 fn nothing_goes(cx: &Context, name: &str, why: &str) -> ActionError {
     ActionError::corrupt_state(format!(
         "{}, so nothing goes to the Trash: {why}",
@@ -118,7 +152,7 @@ fn nothing_goes(cx: &Context, name: &str, why: &str) -> ActionError {
 }
 
 pub(super) fn whose_is_unknown(app: &str) -> String {
-    format!("Whether what {app} keeps is its alone is not known")
+    format!("Whether what {app} {WHOSE_IS_UNKNOWN}")
 }
 
 fn offered<'r>(

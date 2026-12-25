@@ -221,21 +221,24 @@ conventions:
        succeeds. A test holds it there.
      - `vendor-apps show` (`mutates: false`, `needs_root: false`) — shows one
        vendor app's recipe details, what people are told about it, TOML source,
-       installed version, any `[root]` acts, and what its recipe says removing
-       it leaves in the home, with sizes for an installed app, and which Void
+       installed version, its own processes running now, any `[root]` acts,
+       what its recipe says removing it leaves in the home, with sizes for an
+       installed app, and which Void
        packages an install adds or a removal takes (`crowbar vendor-apps show
        <name> [--release]`). `trash_error` and `removes_packages_error` say why
-       it is not known what may go. With `release` it also looks up the latest release
+       it is not known what may go, and `trash_waits_for` names what has to be
+       closed before its data can go to the Trash. With `release` it also looks up the latest release
        and its size, which reads the network. An installed
-       app whose recipe is refused is shown from its install record, with
+       app whose recipe is refused, or is for a website where a download is
+       installed or the other way round, is shown from its install record, with
        `source` `refused` and the reason in `recipe_error`.
      - `vendor-apps save` (`mutates: true`, `needs_root: false`) — validates
        and atomically writes a person's recipe to
        `~/.config/crowbaros/recipes/<name>.toml` from a typed `recipe` object
        or raw `toml`, with optional `check_release = true` to verify the live
        upstream release, asset, and checksum before saving.
-     - `vendor-apps discard` (`mutates: true`, `needs_root: false`) — removes
-       a person's own recipe and its icon, for an app that is not installed
+     - `vendor-apps discard` (`mutates: true`, `needs_root: false`) — moves
+       a person's own recipe and its icon to the Trash, for an app that is not installed
        (`crowbar vendor-apps discard <name>`).
      - `vendor-apps add-website` (`mutates: true`, `needs_root: false`) — installs
        a website that has no recipe as a [web app](recipes/README.md#a-web-app)
@@ -451,7 +454,8 @@ conventions:
 5. **How a program with a setting on screen learns that it changed.**
    `crowbar_actions::watch` provides an event-driven Linux `inotify` watcher
    (`DirFileWatcher`, `AppearanceWatcher`, `DefaultAppsWatcher`,
-   `InputWatcher`, `LauncherEntriesWatcher`, and `PowerWatcher`)
+   `InputWatcher`, `LauncherEntriesWatcher`, `PowerWatcher`, and `FileWatcher`
+   for one file such as XBPS's package database)
    with automatic ancestor directory promotion (for fresh accounts whose config
    folder does not exist yet) and a fixed 60 ms coalescing window from the first
    event. Appearance uses the [theme store's watcher](../crowbar-theme/README.md#change-notifications)
@@ -1068,6 +1072,11 @@ iwd joins no network by itself until you join one or turn the radio off and
 on.
 `network forget` also takes a saved network that is out of range.
 
+A program that only has to know whether the network can be used asks
+`has_a_way_out`, which asks the kernel for a route and sends nothing, and
+follows it with `WayOutWatcher`. A gateway that leads nowhere counts as a way
+out.
+
 ### The passphrase
 
 A saved network or an open one needs no passphrase. Another `psk` network
@@ -1358,13 +1367,13 @@ when the last look began that both Void and the vendors answered, from which
 Base's [update check](../../base/README.md#the-update-check) counts its 6 hours.
 `UpdatesWatcher` follows how many updates wait.
 
-Two parties take out what no longer waits. An update of everything, and Packages
+Two parties take out what no longer waits. An update of everything, and Software
 when it updates one app, take out what they brought up to date as they end, and
 `settled_at` then drops a look that was under way. For every other program,
 `InstalledWatcher` hears when an update may have been made, and
 `updates::leave_what_waits`, which Base's update check calls, takes out each
 package that is no longer at its `from` and each app installed again or removed
-since the look. For an app that Packages updates, either may come first, so the
+since the look. For an app that Software updates, either may come first, so the
 app's old version is kept with it in `failed`.
 
 ### Jobs
@@ -1406,7 +1415,7 @@ home.
   says that the job had begun, with its snapshot: the root helper finishes the
   step under way and starts no other.
 - A yes can come so late that the job ends before it notes it. `updates::cancel`,
-  which Packages uses, and a thread's call that runs out of time then look for a
+  which Software uses, and a thread's call that runs out of time then look for a
   snapshot made since the update began. If there is one, they say that the
   update had begun, and its state becomes `interrupted`. For an update without
   a snapshot nothing is looked for, and a job that ends another way in that
@@ -1467,7 +1476,7 @@ of the caller as the person, with no root and no ask:
   XBPS's `installed` / `ii` state counts as installed, never `half-removed`,
   `unpacked`, `broken`, or `not-installed`). Through `crowbar` and `--json` /
   Lever, `limit` accepts `1..=500`. Without one, the answer has the first 200
-  matches, or as many of them as fit in 45,000 bytes of JSON. Packages passes
+  matches, or as many of them as fit in 45,000 bytes of JSON. Software passes
   `limit: None` in-process to browse all matches. Queries over 256 characters, queries
   containing control characters, or `limit: 0` fail `invalid-input` (exit `2`)
   before invoking `xbps-query`; a search with no matches succeeds with
@@ -1891,10 +1900,11 @@ format/origin/checksum rules, `[root]` schema, and crash-recovery guarantees.
   nothing left to send there is no ask. On a `no`
   nothing runs, nothing is put in place and the download is deleted. Expanded `root.remove` commands are
   recorded in `.crowbar-install.json` and run behind one ask before removal.
-- **Software parity.** Packages (`apps/software`) lists, inspects, installs,
-  checks, updates, and removes vendor apps in its own process through
-  `crowbar_vendor_apps`, with the answers' types from
-  `crowbar_actions::vendor_apps`.
+- **Software parity.** Software (`apps/software`) lists and inspects vendor
+  apps in its own process through `crowbar_vendor_apps`, with the answers' types
+  from `crowbar_actions::vendor_apps`. It installs, updates and removes them as
+  jobs. `vendor_apps::catalog::CatalogWatcher` tells it of a recipe saved and of
+  an app installed or removed elsewhere.
 
 - **Web apps.** `apps::check_address` says which address may be written to a
   launcher entry, by the parser that reads what a person types, and `apps::site`
@@ -1904,7 +1914,8 @@ format/origin/checksum rules, `[root]` schema, and crash-recovery guarantees.
   no icon of its own names `apps::WEBSITE_ICON`, for which the shell and Studio
   Settings draw their symbol for a website. The entry
   runs `crowbar web-app <address>`, a plain command like `crowbar quote` and no
-  action, which becomes the browser through `apps::open_web_app`. Five browsers
+  action, which becomes the browser through `apps::open_web_app`.
+  `apps::web_app_browser` names that browser for Software. Five browsers
   built on Chromium are known by the program and launcher entry they share a name
   with: Chromium, Google Chrome, Brave, Microsoft Edge and Vivaldi. An unknown one
   as the default means Chromium. For a thread Vivaldi is left out: only the other

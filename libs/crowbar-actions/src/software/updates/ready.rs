@@ -9,6 +9,7 @@ use crate::vendor_apps::{VendorAppCheckItem, VendorAppCheckStatus};
 use rustix::time::{ClockId, clock_gettime};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::path::PathBuf;
 
 pub(super) const FILE: &str = "ready.json";
 const LOCK: &str = "ready.lock";
@@ -35,9 +36,14 @@ pub struct ReadyUpdates {
 }
 
 impl ReadyUpdates {
+    /// The file in `jobs` that keeps them.
+    pub fn file(jobs: &Jobs) -> PathBuf {
+        jobs.folder().join(FILE)
+    }
+
     /// The updates kept in `jobs`, or none when nothing readable is kept.
     pub fn read(jobs: &Jobs) -> Self {
-        kept(&jobs.folder().join(FILE)).ok().flatten().unwrap_or_default()
+        kept(&Self::file(jobs)).ok().flatten().unwrap_or_default()
     }
 
     /// Whether to look again before trusting this: the last look is more than
@@ -139,5 +145,5 @@ fn change(jobs: &Jobs, change: impl FnOnce(&mut ReadyUpdates)) -> Result<(), Act
         .map_err(|e| ActionError::io(format!("Cannot keep the updates that are ready: {e}")))?;
     let mut ready = ReadyUpdates::read(jobs);
     change(&mut ready);
-    keep(&jobs.folder().join(FILE), &ready)
+    keep(&ReadyUpdates::file(jobs), &ready)
 }

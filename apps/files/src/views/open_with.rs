@@ -73,9 +73,9 @@ impl OpenWith {
     fn nothing_opens_them(&self, found: &FileApps) -> &'static str {
         match (self.files.len(), found.others.is_empty()) {
             (1, false) => {
-                "No installed app opens this type of file. Choose from the other apps, or find one in Packages."
+                "No installed app opens this type of file. Choose from the other apps, or find one in Software."
             }
-            (1, true) => "No installed app opens this type of file. Find one in Packages.",
+            (1, true) => "No installed app opens this type of file. Find one in Software.",
             (_, false) => {
                 "No installed app opens all of these files. Choose from the other apps, or open fewer files at once."
             }

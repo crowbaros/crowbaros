@@ -10,12 +10,12 @@
 mod tests;
 
 use super::{
-    DryRun, PACKAGE_DATABASE, PACKAGE_LISTS, UpdateRoot, XBPS_SETTINGS_FOLDERS, changed_packages, holds_updates_back,
-    join_update_dry_runs, parse_package_lists, split_preview_package_identifier,
+    PACKAGE_DATABASE, PACKAGE_LISTS, UpdateRoot, XBPS_SETTINGS_FOLDERS, changed_packages, holds_updates_back,
+    join_update_dry_runs, parse_package_lists, split_row_identifier, update_everything,
 };
 use crate::error::ActionError;
 use crate::software::xbps::{installed_versions, needs_index};
-use crate::software::{DEFAULT_XBPS_QUERY, XBPS_INSTALL, has_xbps_stderr_error};
+use crate::software::{DEFAULT_XBPS_QUERY, XBPS_INSTALL, has_xbps_stderr_error, validate_packages};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
@@ -54,7 +54,10 @@ pub fn pending_updates() -> Result<Vec<PendingPackage>, ActionError> {
     pending_from(&rows, &installed_versions()?)
 }
 
-pub(in crate::software) fn pending_install(packages: &[String]) -> Result<Vec<PendingPackage>, ActionError> {
+/// Asks XBPS what installing `packages` would change, themselves among it.
+/// Nothing is changed, and no root is needed.
+pub fn pending_install(packages: &[String]) -> Result<Vec<PendingPackage>, ActionError> {
+    validate_packages(packages, "software install")?;
     let mut args = if needs_index()? {
         vec!["-M", "-n", "--"]
     } else {
@@ -94,7 +97,10 @@ fn output((program, args): (&str, Vec<&str>)) -> Result<String, ActionError> {
     String::from_utf8(out.stdout).map_err(|_| ActionError::corrupt_state(format!("{program} returned invalid text.")))
 }
 
-fn pending_from(rows: &str, installed: &HashMap<String, String>) -> Result<Vec<PendingPackage>, ActionError> {
+pub(super) fn pending_from(
+    rows: &str,
+    installed: &HashMap<String, String>,
+) -> Result<Vec<PendingPackage>, ActionError> {
     let unreadable = |row: &str| ActionError::corrupt_state(format!("Unexpected XBPS transaction row: {row}"));
     let mut pending = Vec::new();
     for row in rows
@@ -105,7 +111,7 @@ fn pending_from(rows: &str, installed: &HashMap<String, String>) -> Result<Vec<P
         let [id, action, _arch, repository, size, archive] = columns.as_slice() else {
             return Err(unreadable(row));
         };
-        let (name, version) = split_preview_package_identifier(id)?;
+        let (name, version) = split_row_identifier(id)?;
         let number = |text: &str| text.parse::<u64>().map_err(|_| unreadable(row));
         let (size, archive) = (number(size)?, number(archive)?);
         let removed = match *action {
@@ -132,7 +138,7 @@ fn update_rows(
     root_parent: &Path,
     run: impl Fn((&str, Vec<&str>)) -> Result<String, ActionError>,
 ) -> Result<String, ActionError> {
-    let first = run(DryRun::Updates.command(false)?)?;
+    let first = run(update_everything())?;
     if !holds_updates_back(&first)? {
         return Ok(first);
     }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use crate::date_time::time_at;
-use crate::layout::{self, Layout};
+use crate::layout::Layout;
 use crate::pages::choices::{activate, control, stacked};
 use crate::pages::common::{reveal_group, tab_focus};
 use crate::{Settings, scroll, theme::Palette};
@@ -192,7 +192,7 @@ impl Picker {
                     .child(div().font_weight(p.interface.emphasis()).child(LABEL))
                     .child(div().min_w_0().truncate().text_color(rgb(p.muted)).child(value)),
             )
-            .child(layout::disclosure(p, self.open));
+            .child(crowbar_ui::compact::disclosure(p, self.open));
         let trigger = activate(trigger, enabled, cx, |this, window, cx| {
             let page = &mut this.pages.date_time;
             if !page.picker.close(window, cx) {
@@ -249,6 +249,7 @@ impl Picker {
                     "time-zone-scroll",
                     &self.scroll.0.borrow().base_handle,
                     p,
+                    window,
                 ))
                 .into_any_element()
         };

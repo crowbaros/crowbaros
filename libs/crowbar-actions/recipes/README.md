@@ -29,7 +29,7 @@ crowbar vendor-apps check [codex]            # say which of them have a newer re
 crowbar vendor-apps remove codex [--trash]   # remove the app, and with --trash move what it keeps to the Trash
 crowbar vendor-apps save --json --input -    # validate and write a custom recipe to ~/.config/crowbaros/recipes/
 crowbar vendor-apps add-website calendar.google.com   # install any website as an app
-crowbar vendor-apps discard localsend        # remove a custom recipe of an app that is not installed, with its icon
+crowbar vendor-apps discard localsend        # move a custom recipe of an app that is not installed to the Trash, with its icon
 ```
 
 ## What it does
@@ -79,7 +79,8 @@ crowbar vendor-apps discard localsend        # remove a custom recipe of an app 
   the app reports. Where they differ, the release is installed as above. An
   app that updates itself is left to, and the command says so. An app
   removed, or installed again, by another run while its release was looked
-  up is left as it then is.
+  up is left as it then is. An app that was running, and still runs the
+  version before, is said to.
 - **Check.** The same lookup and comparison as Update, for each installed
   app that does not update itself, with nothing downloaded beyond the
   release's metadata and published checksums and nothing installed. It says
@@ -525,6 +526,10 @@ address = "https://discord.com/app"
 - **Removing it** takes the entry, the icon and the record, and a recipe of the
   person's own with its icon, which holds nothing else. The browser keeps the
   site's data and sign-in, and the command says so.
+- **A recipe that changes** changes nothing that is installed. The app is shown
+  at the address it opens until it is installed again. Where a download's recipe
+  becomes a website's, or the other way round, the app is shown and removed as
+  what is installed, and its recipe stays.
 
 ### Adding any website
 
@@ -1055,7 +1060,8 @@ Nor does one while an app that was cut short in an install cannot be put back. A
 app that is in place, and has only old files that cannot be deleted, holds nothing back.
 A package that was there before the app is in no line, so it stays. `show` gives
 `missing_packages`, what an install adds, `removes_packages`, what a removal takes,
-and `removes_packages_error`, why that is not known.
+and `removes_packages_error`, why that is not known. With `release` true it also gives
+`missing_packages_bytes`, the room those an install adds take.
 
 When `.packages.json` is broken or a link, it is left as it is. An install that adds
 packages still goes on. It says before the ask that they stay when the app is

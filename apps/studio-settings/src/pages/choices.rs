@@ -297,7 +297,7 @@ impl<'a> Rows<'a> {
             .aria_expanded(open)
             .when_some(field.description, gpui::StatefulInteractiveElement::aria_description)
             .child(pair)
-            .child(layout::disclosure(p, open));
+            .child(crowbar_ui::compact::disclosure(p, open));
         let top: Rc<Cell<Pixels>> = list.map_or_default(|item| item.top.clone());
         let position = top.clone();
         let trigger = activate(main, enabled, cx, move |this, w, cx| {

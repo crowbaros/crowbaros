@@ -199,7 +199,7 @@ def theme_studio_check(session, appearance):
 
 
 def packages_check(session, theme):
-    """The ordinary Packages window loads the guest's XBPS database."""
+    """The ordinary Software window loads the guest's XBPS database."""
     app_class = 'com.crowbaros.Software'
     logfile = f'/tmp/packages-{theme}.log'
     expected = int(session.python(
@@ -207,13 +207,13 @@ def packages_check(session, theme):
     session.check('the guest has installed packages', expected > 0)
     session.capture(f'packages-{theme}-before')
     session.as_app('env CROWBAR_PACKAGES_CHECK=1 crowbaros-software', logfile)
-    session.wait(f'Packages opens in {theme}',
+    session.wait(f'Software opens in {theme}',
                  lambda: session.snapshot()['active'].get('class') == app_class)
-    session.wait('Packages loads the installed inventory',
+    session.wait('Software loads the installed inventory',
                  lambda: f'PACKAGES loaded={expected}' in session.run('cat ' + logfile).splitlines())
     session.capture(f'packages-{theme}-installed')
     session.key('ctrl', 'q')
-    session.wait('Packages closes',
+    session.wait('Software closes',
                  lambda: all(c['class'] != app_class for c in session.snapshot()['clients']))
 
 
