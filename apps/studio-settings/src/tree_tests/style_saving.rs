@@ -14,7 +14,10 @@ use crowbar_theme::{
 };
 use crowbar_ui::assert_window_tree;
 use gpui::{Entity, Keystroke, Role, TestAppContext, Toggled, VisualTestContext};
-use std::sync::{Arc, atomic::Ordering};
+use std::{
+    sync::{Arc, atomic::Ordering},
+    time::Duration,
+};
 
 const NOT_UNDONE: &str = "The desktop changed a moment ago, so nothing was undone.";
 
@@ -217,6 +220,7 @@ fn a_pack_that_arrives_while_a_choice_is_refused_takes_nothing_from_the_reason(c
     keypress(cx, "enter");
     let gate = shop.unpacks.as_ref().unwrap();
     until(cx, "the unpacking", |cx| {
+        cx.executor().advance_clock(Duration::from_millis(100));
         gate.waiting.load(Ordering::Acquire) == 1 && says_progress(cx, "Unpacking Tela")
     });
     focused(cx, Role::Button, "Cancel Tela");
