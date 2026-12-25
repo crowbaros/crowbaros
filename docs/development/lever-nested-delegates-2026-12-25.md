@@ -21,10 +21,15 @@ added a line to a file, then tried to give the rest of the work on with
 
 The two upper delegates each took their delegate's result in a second turn, and
 that turn's answer went to the thread above. The parent woke once. The last
-delegate was not offered `delegate`. Codex ran both with plain tool calls and
-through code mode. Claude Code lists Lever's tools only when its Model
-searches for them, so its Model searched: `delegate` was found at the first two
-levels and not at the third, and `launch_thread` at none.
+delegate's own try started nothing.
+
+The first two delegates were offered `delegate` and the third was not. None was
+offered `launch_thread`. OpenCode's Model sees that in its list of tools, and
+Codex's in code mode. Claude Code lists Lever's tools only when its Model
+searches for them, so its Model searched for both. At the third level Claude
+Code answered that no tool matched. Codex also ran with plain tool calls. It
+lists no Lever tools in advance there, so that run shows only that the last
+call started nothing.
 
 ## A delegate that only reads
 
@@ -55,7 +60,14 @@ that has given work, and has two delegates ask at once for the last place.
 
 No hosted Model decided by itself to give work on. No branch mixed real
 programs of different harnesses: the tests that mix them use scripted ones.
-Antigravity did not run. The
-[pictures](assets/lever-nested-delegates-2026-12-25/) come from the drawer's
-and Lever Settings' sample scenes on a headless Fulcrum with software drawing.
-I did not open them in a guest or on real hardware.
+Antigravity did not run.
+
+The [pictures](assets/lever-nested-delegates-2026-12-25/) come from the
+drawer's and Lever Settings' sample scenes on a headless Fulcrum with software
+drawing. I did not open them in a guest or on real hardware. Lever Settings
+opens in a window too short for the whole **Threads** page:
+[as opened](assets/lever-nested-delegates-2026-12-25/settings-as-opened.jpg),
+it cuts off at **Levels of delegates**, and **Delegates at once** needs
+scrolling. The [other picture](assets/lever-nested-delegates-2026-12-25/settings.jpg)
+is the same build with the window maximized on a 984 by 914 display. A window
+that tall also has more space between its rows.
