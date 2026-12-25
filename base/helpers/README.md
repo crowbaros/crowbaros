@@ -99,6 +99,9 @@ The decisions settled here:
        `internal`).
      - `{"reply":"step","step":"...","state":"..."}` — where a
        [whole update](#a-whole-update) is. No other act sends it.
+     - `{"reply":"your_turn"}` — the caller of a whole update puts the apps in
+       place, and answers with `{"op":"go_on","keep":[...]}`. No other act
+       sends it.
      - `{"reply":"password","act":"...","account":"...","wrong":false}` —
        the person's own act takes their password (see "Off the desktop"
        below): `act` is the exact act in the words an ask would show, as
@@ -373,20 +376,22 @@ The decisions settled here:
 
 ### A whole update
 
-`software update-everything` takes a snapshot, updates Void's packages and
-installs the Void packages vendor apps need, behind one ask
+`software update-everything` takes a snapshot, updates Void's packages,
+installs the Void packages vendor apps need and cleans up, behind one ask
 (`root_helper/update.rs`). It is asked for by itself and refused in a list.
 
 ```json
 {"thing":"software","act":"update-everything","args":
-  {"snapshot":true,"system":true,"apps":[{"name":"spotify","packages":["nss"]}]}}
+  {"snapshot":true,"system":true,"apps":[{"name":"spotify","packages":["nss"]}],
+   "clean_up":{"keep":["gtk+3"]}}}
 ```
 
 **What the caller may say.** Which parts there are, and the names of apps and
 Void packages. A field that carries a command, or any other the helper does not
 know, is `invalid-input` before any ask, and so is a request for neither the system
 nor an app, one for more than 28 apps, an app named twice, one with no packages or more than 64,
-or a name that is no app's or no package's. The helper makes every act itself,
+or a name that is no app's or no package's. So is a `clean_up` without
+`system`, or one with more than 512 names to keep. The helper makes every act itself,
 and the ask's title from them: **Update everything** when Void's packages are
 updated, and **Install packages for apps** when they are not.
 
@@ -400,20 +405,28 @@ updated, and **Install packages for apps** when they are not.
 3. **Void's packages**, as `software update` does it, with the boot menu
    settled after.
 4. **Each app's packages**, one `software install` for each app.
+5. **The caller's turn**, when a `clean_up` was asked for and part 3 went well.
+   The helper lets go of the act lock, sends `your_turn` and waits up to two
+   hours for `go_on`. A caller that goes or says anything else gets no clean-up.
+6. **[The clean-up](#what-an-update-cleans-up)**, with the act lock held again.
 
 A part of 3 or 4 that fails is named in the answer, and the next still runs.
+After a failed part 3 there is no clean-up: the old kernel and the downloads are
+what the next try needs.
 Before each part the helper looks whether its caller is still there. If it
 went, the part under way finishes and no later one begins.
 
 As a part begins and ends, the caller hears
-`{"reply":"step","step":"snapshot"|"system"|"app","state":"begins"|"done"|"failed"}`,
+`{"reply":"step","step":"snapshot"|"system"|"app"|"clean_up","state":"begins"|"done"|"failed"}`,
 with the `app`, the snapshot's `label`, or a `message` where there is one. The
 label comes as soon as the snapshot is on the disk, so a caller that writes it
 down knows the way back after a power cut. No other act sends a step. The answer:
 
 ```json
 {"snapshot":"update-20261225-150500","removed_snapshots":["update-20261209-184800"],
- "system":{"ok":true},"apps":[{"name":"spotify","ok":false,"message":"..."}],"restart":["kernel"]}
+ "system":{"ok":true},"apps":[{"name":"spotify","ok":false,"message":"..."}],
+ "clean_up":{"kernels":["6.18.60_1"],"packages":["libmid"],"downloads":28,"bytes":1181116006,"problems":[]},
+ "restart":["kernel"]}
 ```
 
 **An update's snapshots.** Their labels are `update-YYYYMMDD-HHMMSS`, in UTC, and
@@ -427,6 +440,47 @@ the boot menu's kernel is not the running one; `graphics_driver`, when the
 loaded NVIDIA module is not of the installed driver; and `core_library`, when
 the C library running programs hold was replaced. It is empty when the menu's
 kernel is not ready, since a restart would then lose the display.
+
+### What an update cleans up
+
+The helper works this out twice (`root_helper/clean_up.rs`): when the request
+comes, for the ask, and again after `go_on`. The second time it looks only at
+what the ask showed, so a clean-up removes that or less.
+
+**An unused package** goes when all of these hold:
+
+1. XBPS says that it was installed only as a dependency and that nothing
+   installed needs it (`xbps-query -O`).
+2. No file under `/usr/local` or `/etc` names one of its programs or libraries,
+   but for its own files and `/etc/ld.so.cache`, which names every installed
+   library. A program also goes by its alternatives' names, as Void's `awk` is
+   a link to `gawk`. A link counts by the path it holds.
+3. No service of its own is on in `/var/service`.
+4. The caller did not name it in `keep`, in the request or in `go_on`.
+5. Its version is not that of a kernel that stays. Removing a kernel's package
+   leaves the kernel, but deletes its initramfs and its NVIDIA modules.
+6. Every package that needs it goes too.
+
+`crowbar_ipc::package_use` has the names and the search, which vendor apps are
+searched with as well. A name found by chance keeps its package, and small tools
+with short names mostly stay for that reason. When any of this cannot be read,
+no package goes. `xbps-remove -y -- <names>` removes these packages and no
+others, and XBPS refuses the list when it would break an installed package.
+
+**An old kernel** is one in `/boot` older than the running one, but for the
+newest of those and the one the boot menu names (`boot_kernel::kernels`). When
+the running kernel or the menu cannot be read, or the menu's kernel is not
+ready, none is old. A kernel that an installed package holds stays with it.
+Each goes with Void's `vkpurge rm`, which runs the kernel hooks. The packages go
+first, and the boot menu is settled at the end.
+
+**Downloads** are the package files in `/var/cache/xbps`, the installed
+packages' too: going back uses snapshots, not archives. The helper removes them
+itself, only from a folder that root alone writes to, and follows no link.
+
+`bytes` is how much all of it held. Files a snapshot still holds free their
+space once that snapshot goes. What cannot be removed is in `problems` and
+stops nothing else.
 
 ### Changed files
 

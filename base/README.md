@@ -259,6 +259,17 @@ to keep one image.
   - The module is asked for only while NVIDIA's driver is installed: DKMS
     holds it, its source is in `/usr/src`, or the kernel the machine boots
     has it.
+- **An update of everything removes old kernels.** It keeps the running
+  kernel, the one before it, the one the boot menu names and any newer one. So
+  a machine holds two kernels after a restart, and three between an update and
+  its restart. `software update` and `xbps-install` remove none.
+- **A package CrowbarOS needs has to be found.** An update of everything also
+  removes [packages nothing uses](helpers/README.md#what-an-update-cleans-up).
+  It never removes one that `config.json` lists, since the build installs
+  those by name. A package that came only as another's dependency stays while a
+  file in `/usr/local` or `/etc` names one of its programs or libraries. So a
+  package a CrowbarOS program needs and no file names, such as a font, a
+  plugin or a Python module, has to be in `config.json`.
 - **The compiler stays in the image.** DKMS, the kernel headers, and GCC are
   installed with the driver, so the image is larger by them. They are what a
   kernel update needs to build the module again.

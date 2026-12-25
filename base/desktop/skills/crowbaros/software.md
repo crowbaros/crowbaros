@@ -7,6 +7,7 @@ the root helper. Fulcrum presents any required ask on the desktop.
 
 To bring the machine up to date, use `crowbar software update-everything`. It
 updates Void packages and vendor apps after a snapshot, behind one ask.
+It then removes old kernels, packages nothing uses and downloaded package files.
 `crowbar software check` lists what waits and installs nothing. When only
 vendor apps have updates and none needs a Void package, there is no ask and no
 snapshot, and the apps are updated at once. Otherwise the update answers once
