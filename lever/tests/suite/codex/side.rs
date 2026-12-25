@@ -149,6 +149,38 @@ fn a_native_side_has_its_parents_access_its_own_session_and_no_delivery() {
     assert_eq!(resume(&mut drawer, &parent)["turns"], before["turns"]);
 }
 
+#[test]
+fn a_side_tells_its_parent_only_from_a_process_in_its_own_control_group() {
+    for placed in [false, true] {
+        let dir = TempDir::new();
+        std::fs::write(dir.0.join("with-forks"), "").unwrap();
+        let fulcrum = manager_with_groups(&dir.0);
+        let lever = start_with_manager(&dir.0, &fulcrum.socket, Vec::new());
+        let mut drawer = handshake(&lever.surface);
+        let (parent, turn) = send(&mut drawer, None, "Write the plan");
+        assert_eq!(text_of(&turn_events(&mut drawer, &parent, turn)), "answered");
+        let tell = json!({"name":"send_thread","arguments":{"thread_id":parent,"message":"Wait for the dates."}});
+        std::fs::write(dir.0.join("tool-calls"), json!([tell, tell]).to_string()).unwrap();
+        std::fs::write(dir.0.join("bridge-apart"), "").unwrap();
+        let side = ask(&mut drawer, &parent, 1, "Use the review tools");
+        crate::common::wait_until("the bridge to start", || dir.0.join("bridge-up").exists());
+        if placed {
+            real_client::place_in_group(&thread_groups(&dir.0), &side);
+        }
+        std::fs::write(dir.0.join("placed"), "").unwrap();
+        let replies = tool_results(&mut drawer, &side, 1)["replies"].clone();
+        if placed {
+            assert_eq!(replies[0]["delivered"], "started", "{replies}");
+            assert_eq!(replies[1]["delivered"], "already", "{replies}");
+        } else {
+            let refused = "The caller, destination or permissions changed. Check the thread and try again.";
+            assert_eq!(replies, json!([{"error":refused},{"error":refused}]));
+        }
+        let turns = resume(&mut drawer, &parent)["turns"].clone();
+        assert_eq!(turns.as_array().unwrap().len(), 1 + usize::from(placed), "{turns}");
+    }
+}
+
 fn command(dir: &Path, thread: &str) -> u32 {
     let path = dir.join(format!("command-{thread}"));
     crate::common::wait_until("a running command", || path.exists());

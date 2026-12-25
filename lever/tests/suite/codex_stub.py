@@ -88,8 +88,14 @@ def emit(method, **params):
 
 @contextmanager
 def tool_server(bridge):
+    apart = (home / "bridge-apart").exists()
     proc = subprocess.Popen([bridge["command"], *bridge["args"]], env={**os.environ, **bridge["env"]},
-                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+                            process_group=0 if apart else None)
+    if apart:
+        (home / "bridge-up").touch()
+        while not (home / "placed").exists():
+            time.sleep(.01)
 
     def rpc(method, params):
         print(json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}), file=proc.stdin, flush=True)

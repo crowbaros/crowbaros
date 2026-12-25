@@ -275,7 +275,7 @@ fn real_codex_shares_a_message_with_the_parent_whatever_its_access() {
     }
 }
 
-fn place_in_group(groups: &Path, thread: &str) {
+pub(super) fn place_in_group(groups: &Path, thread: &str) {
     let mut group = Vec::new();
     let mut found: Vec<u32> = fs::read_dir("/proc")
         .unwrap()
@@ -314,16 +314,7 @@ fn a_side_does_what_the_person_asks(model: &str, mode: &str) {
         {"name":"send_thread","side":true,"arguments":{"message":"Wait for the dates."}}
     ]);
     let (_model, instance) = real_codex(&dir.0, model, &calls);
-    let fulcrum = crate::common::fake_fulcrum::FakeFulcrum::start(&dir.0, vec![]);
-    let groups = dir.0.join("no-cgroups");
-    fs::create_dir(&groups).unwrap();
-    fs::write(groups.join("cgroup.procs"), "").unwrap();
-    {
-        let mut state = fulcrum.state.lock().unwrap();
-        state.manager_version = 3;
-        state.thread_allowances = Some(true);
-        state.simulated_cgroups = Some(groups.clone());
-    }
+    let fulcrum = manager_with_groups(&dir.0);
     let lever = start_with_manager(&dir.0, &fulcrum.socket, vec![instance]);
     let mut person = handshake(&lever.person);
     ready(&mut person, &dir.0);
@@ -348,7 +339,7 @@ fn a_side_does_what_the_person_asks(model: &str, mode: &str) {
     assert_eq!(side["reply"], "sent", "{side}");
     let side = side["thread"].as_str().unwrap();
     wait_within(PATIENCE, "the command to run", || dir.0.join("made-in-side").exists());
-    place_in_group(&groups, side);
+    place_in_group(&thread_groups(&dir.0), side);
     fs::write(dir.0.join("placed"), "").unwrap();
     let mut answered = Vec::new();
     wait_within(PATIENCE, "the Side turn to end", || {
