@@ -448,3 +448,41 @@ pub(super) fn prepare(
         compared: compared.map(|(commit, _)| commit),
     }))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_file_older_than_the_index_with_the_same_size_and_times_is_unedited() {
+        let path = std::env::temp_dir().join(format!("lever-index-{}", crate::sys::random_hex(8)));
+        std::fs::write(&path, "text").unwrap();
+        let meta = path.metadata().unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let id = Oid::from_str("0123456789012345678901234567890123456789").unwrap();
+        let (seconds, nanoseconds) = (meta.mtime(), meta.mtime_nsec());
+        let mut item = entry(Path::new("page"), id, 0o100644);
+        item.mtime = IndexTime::new(seconds as i32, nanoseconds as u32);
+        item.ctime = IndexTime::new(meta.ctime() as i32, meta.ctime_nsec() as u32);
+        item.file_size = 4;
+        item.ino = meta.ino() as u32;
+        let later = Some((seconds + 1, 0));
+        assert_eq!(Indexed::new(&item, later).unedited(&meta), Some(id));
+        for written in [None, Some((seconds, nanoseconds)), Some((seconds - 1, nanoseconds))] {
+            assert_eq!(Indexed::new(&item, written).unedited(&meta), None);
+        }
+        let changes: [fn(&mut IndexEntry); 5] = [
+            |item| item.mtime = IndexTime::new(1, 0),
+            |item| item.ctime = IndexTime::new(1, 0),
+            |item| item.file_size = 5,
+            |item| item.file_size = 0,
+            |item| item.ino = item.ino.wrapping_add(1),
+        ];
+        for change in changes {
+            let mut other = entry(Path::new("page"), id, 0o100644);
+            (other.mtime, other.ctime, other.file_size, other.ino) = (item.mtime, item.ctime, item.file_size, item.ino);
+            change(&mut other);
+            assert_eq!(Indexed::new(&other, later).unedited(&meta), None);
+        }
+    }
+}

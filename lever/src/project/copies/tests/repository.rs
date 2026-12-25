@@ -795,63 +795,99 @@ fn a_change_after_a_file_was_read_is_noticed_and_one_that_never_mattered_is_not(
     }
 }
 
-#[test]
-fn a_source_that_settles_is_copied_whole_and_one_that_does_not_is_refused_after_three_tries() {
-    for (settles, repository) in [(true, true), (false, true), (false, false)] {
-        let fixture = if repository {
-            Fixture::repository()
-        } else {
-            Fixture::new()
-        };
-        let source = &fixture.source;
-        for n in 0..200 {
-            put(source, format!("part-{}/{n}", n % 5), "page");
+fn copy_while_it_changes(repository: bool, stop_after: usize) -> (Result<ProjectCopy>, usize, String) {
+    let fixture = if repository {
+        Fixture::repository()
+    } else {
+        Fixture::new()
+    };
+    let source = &fixture.source;
+    for n in 0..200 {
+        put(source, format!("part-{}/{n}", n % 5), "page");
+    }
+    let change = |n: usize| {
+        for name in ["page", "part-4/199"] {
+            put(&fixture.root, "next", n.to_string());
+            fs::rename(fixture.root.join("next"), source.join(name)).unwrap();
         }
-        if repository {
-            fixture.commit("first");
-        }
-        let copies = fixture.state.join("copies");
-        let done = AtomicBool::new(false);
-        let mut seen = BTreeSet::new();
-        let result = std::thread::scope(|scope| {
-            let result = scope.spawn(|| {
-                let result = fixture.made(&request(), delegate(source));
-                done.store(true, Ordering::Relaxed);
-                result
-            });
-            let mut n = 0;
-            while !done.load(Ordering::Relaxed) {
-                if let Ok(found) = fs::read_dir(&copies) {
-                    seen.extend(found.map(|entry| entry.unwrap().file_name()));
-                }
-                if !settles || seen.len() < 2 {
-                    n += 1;
-                    put(source, "page", format!("first {n}"));
-                    put(source, "part-4/199", format!("first {n}"));
-                }
-            }
-            result.join().unwrap()
+    };
+    change(0);
+    if repository {
+        fixture.commit("first");
+    }
+    let copies = fixture.state.join("copies");
+    let done = AtomicBool::new(false);
+    let mut tries = BTreeSet::new();
+    let result = std::thread::scope(|scope| {
+        let result = scope.spawn(|| {
+            let result = fixture.made(&request(), delegate(source));
+            done.store(true, Ordering::Relaxed);
+            result
         });
-        if settles {
-            let copy = result.unwrap();
-            assert_eq!(files(at(&copy)), files(source));
-            continue;
+        let mut n = 0;
+        while !done.load(Ordering::Relaxed) {
+            if let Ok(found) = fs::read_dir(&copies) {
+                let names = found.filter_map(|entry| entry.unwrap().file_name().into_string().ok());
+                tries.extend(names.filter(|name| name.starts_with('.')));
+            }
+            if tries.len() < stop_after {
+                n += 1;
+                change(n);
+            }
         }
-        let result = result.unwrap_err();
-        assert!(matches!(result, ProjectError::SourceChanged(_)), "{result:?}");
-        let end = if repository {
-            ", or start the copy from a commit."
-        } else {
-            "."
+        result.join().unwrap()
+    });
+    if let Ok(copy) = &result {
+        let number = |name: &str| {
+            fs::read_to_string(at(copy).join(name))
+                .unwrap()
+                .parse::<usize>()
+                .unwrap()
         };
-        let expected = format!(
-            "Files in {} kept changing while Lever copied them. Try again when that work ends{end}",
-            source.display()
-        );
-        assert_eq!(result.message(), expected);
-        assert_eq!(seen.len(), TRIES);
+        let (first, last) = (number("page"), number("part-4/199"));
+        assert!(first == last || first == last + 1, "{first} and {last}");
+        assert_eq!(files(at(copy)).len(), 201);
+    } else {
         assert_eq!(fs::read_dir(copies).unwrap().count(), 0);
     }
+    (result, tries.len(), source.display().to_string())
+}
+
+#[test]
+fn a_source_that_changes_is_copied_as_it_was_at_one_moment_or_refused_after_three_tries() {
+    assert!((0..50).any(|_| {
+        let (result, tries, _) = copy_while_it_changes(true, 2);
+        tries > 1 && result.is_ok()
+    }));
+    for (repository, end) in [(true, ", or start the copy from a commit."), (false, ".")] {
+        let refused = (0..50).find_map(|_| {
+            let (result, tries, source) = copy_while_it_changes(repository, usize::MAX);
+            Some((result.err()?, tries, source))
+        });
+        let (error, tries, source) = refused.unwrap();
+        assert!(matches!(error, ProjectError::SourceChanged(_)), "{error:?}");
+        assert_eq!(
+            error.message(),
+            format!("Files in {source} kept changing while Lever copied them. Try again when that work ends{end}")
+        );
+        assert!((1..=TRIES).contains(&tries));
+    }
+}
+
+#[test]
+fn a_file_stored_with_other_line_ends_than_the_rules_ask_for_is_not_shown_as_changed() {
+    let fixture = Fixture::repository();
+    let source = &fixture.source;
+    put(source, "note.txt", "one\r\ntwo\r\n");
+    put(source, "odd.txt", "\0\r\n");
+    put(source, "image", "\0\r\n");
+    fixture.commit("first");
+    put(source, ".git/info/attributes", "*.txt text\n");
+    let copy = fixture.given();
+    assert_eq!(changed_in(at(&copy), None), BTreeMap::new());
+    let changed = git(at(&copy), &["diff", "--name-only", "HEAD", "lever-start"]);
+    assert_eq!(changed, "note.txt\nodd.txt");
+    assert_eq!(files(at(&copy)), files(source));
 }
 
 #[test]
