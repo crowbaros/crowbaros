@@ -297,6 +297,10 @@ impl IdentityCheck {
         self.pressed.take().filter(|pressed| Some(*pressed) == button)
     }
 
+    pub(crate) fn timer(&self) -> Option<TimerId> {
+        self.timer
+    }
+
     pub(crate) fn replace_timer(&mut self, timer: Option<TimerId>) -> Option<TimerId> {
         std::mem::replace(&mut self.timer, timer)
     }

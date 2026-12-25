@@ -1,5 +1,6 @@
 use std::{
     path::PathBuf,
+    sync::mpsc,
     thread,
     time::{Duration, Instant},
 };
@@ -85,6 +86,20 @@ impl Desk {
             assert!(Instant::now() < deadline, "{what}: {:?}", self.check());
             thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    fn in_the_turn_after(&self, wait: Duration, act: impl FnOnce()) {
+        thread::scope(|scope| {
+            let (begun, begins) = mpsc::channel();
+            scope.spawn(move || {
+                self.compositor.with(move |_| {
+                    begun.send(()).unwrap();
+                    thread::sleep(wait);
+                });
+            });
+            begins.recv().unwrap();
+            act();
+        });
     }
 
     fn enter(&self, password: &str) {
@@ -457,6 +472,57 @@ fn typing_keeps_the_card_of_a_check_that_was_left_for_ten_seconds_at_most() {
         thread::sleep(Duration::from_millis(200));
     }
     assert!(left.elapsed() >= Duration::from_secs(10), "{:?}", left.elapsed());
+}
+
+#[test]
+fn a_check_that_comes_in_the_turn_a_left_card_closes_shows_and_is_answered() {
+    let desk = Desk::start();
+    let mut next = desk.authority();
+    next.send(AGAIN);
+    assert!(next.frame().unwrap().contains("no password is being checked"));
+    drop(desk.ask_for_a_check());
+    desk.wait_until("the card does not say that the app left", |_| desk.says(LEFT));
+    desk.in_the_turn_after(Duration::from_millis(3200), || next.send(CHECK));
+    wait_for_check(&desk.compositor);
+    assert!(!desk.says(LEFT));
+    desk.enter("crowbar");
+    assert_eq!(next.frame().unwrap(), password("crowbar"));
+}
+
+#[test]
+fn a_key_in_the_turn_a_left_card_closes_keeps_it_three_more_seconds() {
+    let desk = Desk::start();
+    let mut app = desk.app_with_the_keyboard();
+    drop(desk.ask_for_a_check());
+    desk.wait_until("the card does not say that the app left", |_| desk.says(LEFT));
+    desk.in_the_turn_after(Duration::from_millis(3200), || {
+        desk.compositor.key(KEY_BACKSPACE, true);
+    });
+    let typed = Instant::now();
+    desk.compositor.key(KEY_BACKSPACE, false);
+    press(&desk.compositor, KEY_A);
+    assert_eq!(keys_heard(&mut app), [0; 0]);
+    desk.wait_until("the card stays when no more is typed", |check| check.is_none());
+    assert!(typed.elapsed() >= Duration::from_secs(3), "{:?}", typed.elapsed());
+}
+
+#[test]
+fn backspace_pressed_again_in_the_turn_it_would_repeat_erases_once() {
+    let desk = Desk::start();
+    let _authority = desk.ask_for_a_check();
+    let mut shell = Control::connect(&desk.compositor);
+    shell.send(r#"{"op":"configure_input","repeat_delay":1000}"#);
+    shell.frame().unwrap();
+    type_text(&desk.compositor, "crowbar");
+    desk.compositor.key(KEY_BACKSPACE, true);
+    desk.in_the_turn_after(Duration::from_millis(1200), || {
+        desk.compositor.with(|state| {
+            state.handle_key(KEY_BACKSPACE, false, 1);
+            state.handle_key(KEY_BACKSPACE, true, 2);
+        });
+    });
+    assert_eq!(desk.check().unwrap().dots, 5);
+    desk.compositor.key(KEY_BACKSPACE, false);
 }
 
 #[test]

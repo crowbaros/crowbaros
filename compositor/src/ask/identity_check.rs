@@ -149,11 +149,21 @@ impl State {
         }
     }
 
-    pub(crate) fn identity_check_repeats(&mut self) {
+    fn identity_check_timer_ran_out(&mut self) -> bool {
+        let Some(timer) = self.identity_check().and_then(IdentityCheck::timer) else {
+            return false;
+        };
+        if self.timer_is_set(timer) {
+            return false;
+        }
         if let Some(check) = self.identity_check_mut() {
             check.replace_timer(None);
         }
-        if !self.identity_check_shows() || !self.key_withheld(KEY_BACKSPACE) {
+        true
+    }
+
+    pub(crate) fn identity_check_repeats(&mut self) {
+        if !self.identity_check_timer_ran_out() || !self.identity_check_shows() || !self.key_withheld(KEY_BACKSPACE) {
             return;
         }
         self.erase_from_identity_check(IdentityCheck::erase_character);
@@ -176,10 +186,7 @@ impl State {
     }
 
     pub(crate) fn identity_check_left_long_enough(&mut self) {
-        if let Some(check) = self.identity_check_mut() {
-            check.replace_timer(None);
-        }
-        if self.identity_check_shows() {
+        if self.identity_check_timer_ran_out() && self.identity_check_shows() {
             self.end_identity_check("closed");
         }
     }
