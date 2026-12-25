@@ -325,7 +325,7 @@ jobs:
         run: python3 .github/workflows/test_harnesses.py Alone
 
       - name: Lint
-        if: matrix.suite == 'Crates'
+        if: matrix.suite == 'Lint'
         env:
           AFFECTED: ${{ steps.selection.outputs.packages }}
         run: |
@@ -341,6 +341,16 @@ jobs:
         run: |
           .github/workflows/apt_install.sh ffmpeg
 
+      - name: Install nextest
+        if: matrix.suite == 'Crates'
+        run: |
+          archive="$RUNNER_TEMP/nextest.tar.gz"
+          curl -fsSL --retry 3 https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.154/cargo-nextest-0.9.154-x86_64-unknown-linux-gnu.tar.gz -o "$archive"
+          echo "4168dffaa1d41dd9490c7027e4f59fe654d0a139cebcc96bf418d42c7c4b0e31  $archive" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/bin"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/bin" cargo-nextest
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
       - name: Test
         if: matrix.suite == 'Crates'
         env:
@@ -353,7 +363,9 @@ jobs:
           done
           if (( ${#args[@]} )); then
             set -o pipefail
-            cargo test --locked --all-features "${args[@]}" 2>&1 | python3 -u .github/workflows/suite_times.py "Rust"
+            cargo nextest run --locked --all-features "${args[@]}" --test-threads 8 \
+              --no-fail-fast --status-level fail --final-status-level slow
+            cargo test --locked --all-features "${args[@]}" --doc 2>&1 | python3 -u .github/workflows/suite_times.py "Documentation"
           fi
 
       - name: Test Lever
@@ -389,14 +401,14 @@ jobs:
           cargo test --locked --all-features -p crowbar-lever --test suite -- --ignored --test-threads=1 real_codex < /dev/null 2>&1 | python3 -u .github/workflows/suite_times.py "Codex $version"
 
       - name: Prepare the Rust cache
-        if: matrix.suite == 'Crates' && github.event_name != 'pull_request' && steps.selection.outputs.save == 'true'
+        if: matrix.suite == 'Lint' && github.event_name != 'pull_request' && steps.selection.outputs.save == 'true'
         run: |
           python3 .github/workflows/prune_builds.py rust
           git rev-parse HEAD > target/.ci-built-sha
           echo "$GITHUB_WORKSPACE/.github/workflows/cache" >> "$GITHUB_PATH"
 
       - name: Save Cargo cache
-        if: matrix.suite == 'Crates' && github.event_name != 'pull_request' && steps.selection.outputs.save == 'true'
+        if: matrix.suite == 'Lint' && github.event_name != 'pull_request' && steps.selection.outputs.save == 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
