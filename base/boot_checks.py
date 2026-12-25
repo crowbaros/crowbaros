@@ -848,7 +848,9 @@ PORTAL_IN_GUEST = (
 
 PORTAL_APPEARANCE_SETTINGS = "org.freedesktop.appearance"
 PORTAL_GTK_SETTINGS = "org.gnome.desktop.interface"
-PORTAL_GTK_TEXT_SCALING = "text-scaling-factor"
+PORTAL_GTK_KEYS = ["font-name", "monospace-font-name", "text-scaling-factor"]
+PORTAL_KEYS_IN_REPLY = ("grep -v ' variant ' | grep -o 'string \"[^\"]*\"' | cut -d'\"' -f2 "
+                        "| grep -v '^org' | sort -u | tr '\\n' ' '")
 
 
 def changes(schemes):
@@ -862,9 +864,10 @@ def portal_follows_the_appearance(out):
     they saved, dark and then light, comes back to what was saved before,
     tells apps of each change once, and serves no settings but ours, so
     GTK's backend, which would report GNOME's, is not asked: of GTK's own
-    settings it gives the text scaling factor alone, which follows the
-    person's text size; and whether our backend runs as the person, given
-    their session bus, as their bus starts it in the apps' environment."""
+    settings it gives the text scaling factor and the two fonts alone, which
+    follow the person's text size and fonts; and whether our backend runs as
+    the person, given their session bus, as their bus starts it in the apps'
+    environment."""
     lines = labelled(out)
     initial, dark, light, restored = (only(lines, label) for label in ("initial", "dark", "light", "restored"))
     had = only(lines, "had")
@@ -876,7 +879,7 @@ def portal_follows_the_appearance(out):
             and restored == initial and (had == "1" or initial == DARK)
             and signals == changes([initial, dark, light, restored])
             and namespaces == [PORTAL_APPEARANCE_SETTINGS, PORTAL_GTK_SETTINGS]
-            and gtk_keys == [PORTAL_GTK_TEXT_SCALING]
+            and gtk_keys == PORTAL_GTK_KEYS
             and backend == [str(image.PERSON_UID), BUS_ADDRESS]
             and only(lines, "desktop") == DESKTOP_NAMES)
 
@@ -2711,8 +2714,7 @@ CHECKS = [
      f"echo \"namespaces $(dbus-send --session --print-reply {PORTAL} org.freedesktop.portal.Settings.ReadAll "
      "array:string: | grep -o 'string \"org[^\"]*\"' | cut -d'\"' -f2 | sort -u | tr '\\n' ' ')\"; "
      f"echo \"gtk-keys $(dbus-send --session --print-reply {PORTAL} org.freedesktop.portal.Settings.ReadAll "
-     f"array:string:{PORTAL_GTK_SETTINGS} | grep -o 'string \"[^\"]*\"' | cut -d'\"' -f2 "
-     "| grep -v '^org' | sort -u | tr '\\n' ' ')\"; "
+     f"array:string:{PORTAL_GTK_SETTINGS} | {PORTAL_KEYS_IN_REPLY})\"; "
      f"echo \"backend $(proc {PORTAL_BACKEND})\"; "
      "echo \"desktop $(tr '\\0' '\\n' < "
      "\"/proc/$(pgrep -u \"$(id -u)\" -x -f /usr/libexec/xdg-desktop-portal | head -n 1)/environ\" "
