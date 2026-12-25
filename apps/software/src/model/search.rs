@@ -42,22 +42,26 @@ impl Results<'_> {
 /// listed.
 pub fn search<'a>(shelf: &'a Shelf, query: &str, shown: usize) -> Results<'a> {
     let query = Query::new(query);
-    let stands_for: HashMap<&str, &ItemId> = shelf
-        .apps()
-        .flat_map(|app| app.stands_for().map(move |package| (package, &app.id)))
-        .collect();
+    let mut stands_for: HashMap<&str, Vec<&ItemId>> = HashMap::new();
+    for app in shelf.apps() {
+        for package in app.stands_for() {
+            stands_for.entry(package).or_default().push(&app.id);
+        }
+    }
     let mut by_package: HashMap<&ItemId, Rank> = HashMap::new();
     let mut packages: Vec<Placed<'_>> = Vec::new();
     for row in shelf.void.ready().into_iter().flatten() {
         let Some(rank) = query.rank(row.lowered(), &[]) else {
             continue;
         };
-        if let Some(app) = stands_for.get(row.name.as_str()) {
+        if let Some(apps) = stands_for.get(row.name.as_str()) {
             let rank = rank.max(Rank::SearchWord);
-            by_package
-                .entry(app)
-                .and_modify(|best| *best = rank.min(*best))
-                .or_insert(rank);
+            for app in apps {
+                by_package
+                    .entry(app)
+                    .and_modify(|best| *best = rank.min(*best))
+                    .or_insert(rank);
+            }
         } else {
             let is_part = rank != Rank::WholeName && is_part_of_another(&row.name);
             packages.push((is_part, rank, row));

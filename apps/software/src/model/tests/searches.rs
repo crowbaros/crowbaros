@@ -142,10 +142,11 @@ proptest! {
             }
         }
         for row in shelf.void.ready().unwrap() {
-            let its_app = shelf.apps().find(|app| app.stands_for().any(|package| package == row.name));
-            let is_found = match its_app {
-                Some(app) => whole.apps.iter().any(|found| found.id == app.id),
-                None => whole.packages.iter().any(|hit| hit.row == row),
+            let its_apps: Vec<_> = shelf.apps().filter(|app| app.stands_for().any(|package| package == row.name)).collect();
+            let is_found = if its_apps.is_empty() {
+                whole.packages.iter().any(|hit| hit.row == row)
+            } else {
+                its_apps.iter().all(|app| whole.apps.contains(app))
             };
             let matches = is_in_the_name(&query, &row.name) || row.line.contains(&query);
             prop_assert!(!matches || is_found, "{:?} is not found by {:?}", row, query);
