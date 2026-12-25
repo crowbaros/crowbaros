@@ -39,9 +39,10 @@ impl State {
 
     pub(in crate::ask) fn draw_identity_check(&mut self, place: Option<CheckPlace>) {
         let serial = self.asks.next_serial();
-        let Some(check) = self.asks.identity_check() else {
+        let Some(check) = self.asks.identity_check_mut() else {
             return;
         };
+        let kept = check.take_shadow(place);
         let (words, tone, look) = (check.words().clone(), check.tone(), check.look());
         let ready = check.may_continue();
         let palette = look::palette(tone);
@@ -68,11 +69,13 @@ impl State {
                     rect.height,
                 )
             };
+            let shadow = kept.unwrap_or_else(|| draw_shadow(layout.size, place.scale_120));
             CheckCard {
                 rect_local: local,
                 continue_desktop: on_desktop(layout.foot.yes.rect),
                 cancel_desktop: on_desktop(layout.foot.no.rect),
-                image: draw(fonts, &layout, palette, look, ready, place.scale_120),
+                image: draw(fonts, &layout, palette, look, ready, place.scale_120, &shadow),
+                shadow,
                 serial,
                 #[cfg(any(test, feature = "test-support"))]
                 texts: layout
@@ -253,6 +256,20 @@ fn cut(says: &str) -> String {
     kept
 }
 
+fn to_pixels(logical: i32, scale_120: u32) -> i32 {
+    ((i64::from(logical) * i64::from(scale_120) + 60) / 120) as i32
+}
+
+fn draw_shadow(card: (i32, i32), scale_120: u32) -> Image {
+    let px = |logical: i32| to_pixels(logical, scale_120);
+    shadow(
+        (px(card.0).max(1), px(card.1).max(1)),
+        px(look::SHADOW),
+        px(look::SHADOW_DROP),
+        px(look::CARD_RADIUS),
+    )
+}
+
 fn draw(
     fonts: &mut TrustedFonts,
     layout: &Layout,
@@ -260,8 +277,9 @@ fn draw(
     look: CheckLook,
     ready: bool,
     scale_120: u32,
+    shadow: &Image,
 ) -> Image {
-    let px = |logical: i32| -> i32 { ((i64::from(logical) * i64::from(scale_120) + 60) / 120) as i32 };
+    let px = |logical: i32| to_pixels(logical, scale_120);
     let on_card = |rect: Rect| Rect::new(px(rect.x), px(rect.y), px(rect.width), px(rect.height));
     let card = Rect::new(0, 0, px(layout.size.0).max(1), px(layout.size.1).max(1));
     let edge = px(1).max(1);
@@ -297,7 +315,7 @@ fn draw(
     draw_texts(fonts, &mut image, &layout.foot.yes.texts, &px, card, colours);
 
     let margin = px(look::SHADOW);
-    let mut framed = shadow((card.width, card.height), margin, px(look::SHADOW_DROP), radius);
+    let mut framed = shadow.clone();
     framed.draw(&image, (margin, margin));
     framed
 }

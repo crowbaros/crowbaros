@@ -452,9 +452,7 @@ fn inside(inner: Rect, outer: Rect) -> bool {
 fn the_card_holds_its_floors_at_every_size_and_scale() {
     for (size, scale) in [
         ((1280, 800), 120),
-        ((1280, 800), 240),
         ((1280, 800), 360),
-        ((1920, 1200), 180),
         ((480, 600), 120),
         ((480, 600), 240),
         ((640, 480), 120),

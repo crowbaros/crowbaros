@@ -107,6 +107,7 @@ pub(crate) struct CheckCard {
     pub(crate) rect_local: Rect,
     pub(crate) continue_desktop: Rect,
     pub(crate) cancel_desktop: Rect,
+    pub(crate) shadow: Image,
     pub(crate) image: Image,
     pub(crate) serial: u64,
     #[cfg(any(test, feature = "test-support"))]
@@ -276,6 +277,10 @@ impl IdentityCheck {
         self.place = place;
         self.card = card;
         self.drawn = Some(self.look);
+    }
+
+    pub(crate) fn take_shadow(&mut self, place: Option<CheckPlace>) -> Option<Image> {
+        self.card.take().filter(|_| self.place == place).map(|card| card.shadow)
     }
 
     pub(crate) fn card(&self) -> Option<&CheckCard> {
