@@ -191,10 +191,7 @@ fn a_web_app_of_the_catalog_is_installed_opens_in_the_browser_of_that_moment_and
         let looked = person.json(&["vendor-apps", act, "figma"]);
         assert_eq!(looked["results"][0]["status"], "nothing_to_update", "{looked}");
         let said = String::from_utf8(person.crowbar(&["vendor-apps", act, "figma"]).stdout).unwrap();
-        assert!(
-            said.contains("figma is a website, so there is nothing to update."),
-            "{said}"
-        );
+        assert_eq!(said, "figma is a website, so there is nothing to update.\n");
     }
     person.json(&["vendor-apps", "install", "figma"]);
 
@@ -480,6 +477,40 @@ fn a_thread_opens_a_web_app_only_in_a_browser_that_gives_it_a_profile_of_its_own
     person.browser("microsoft-edge");
     assert_eq!(opened_by(None).as_deref(), Some("vivaldi-stable"));
     assert_eq!(opened_by(Some("t-1")).as_deref(), Some("microsoft-edge"));
+}
+
+#[test]
+fn a_web_app_opens_for_the_thread_whose_control_group_it_is_in_and_never_for_a_caller_that_cannot_be_told() {
+    let person = Person::new("web-group");
+    person.browser("chromium");
+    let script = "#!/bin/sh\nprintf '%s' \"${CROWBAR_THREAD_ID-the person}\" > \"$HOME/opened\"\n";
+    fs::write(person.home(".local/bin/chromium"), script).unwrap();
+    let group = person.dir.0.join("cgroup");
+    let thread = "0::/crowbar-lever/threads/t-1\n";
+    for (lines, named, opened_for) in [
+        ("0::/person\n", None, Ok("the person")),
+        ("0::/person\n", Some("t-1"), Ok("t-1")),
+        (thread, None, Ok("t-1")),
+        (thread, Some("t-2"), Ok("t-1")),
+        ("0::/crowbar-lever/lever\n", Some("t-2"), Ok("t-2")),
+        ("0::/crowbar-lever/lever\n", None, Err("which thread")),
+        ("0::/crowbar-lever/made-by-a-thread\n", Some("t-2"), Err("which thread")),
+        ("0::/person\n", Some("not a name"), Err("which thread")),
+        ("0::/crowbar-bus\n", None, Err("session bus started")),
+    ] {
+        fs::write(&group, lines).unwrap();
+        let mut command = person.command(&["web-app", "https://example.org/"]);
+        command.env("CROWBAR_TEST_CGROUP", &group);
+        command.envs(named.map(|thread| ("CROWBAR_THREAD_ID", thread)));
+        let out = command.output().unwrap();
+        let said = String::from_utf8(out.stderr).unwrap();
+        let opened = fs::read_to_string(person.home("opened")).ok();
+        if opened.is_some() {
+            fs::remove_file(person.home("opened")).unwrap();
+        }
+        assert_eq!(opened.as_deref(), opened_for.ok(), "{lines} {named:?}: {said}");
+        assert!(opened_for.err().is_none_or(|why| said.contains(why)), "{said}");
+    }
 }
 
 #[test]

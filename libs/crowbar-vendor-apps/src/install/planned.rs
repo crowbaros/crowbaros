@@ -293,6 +293,7 @@ mod tests {
 
         fn install(&self, name: &str, files: &[(&str, &[u8])], change: impl FnOnce(&mut Record)) {
             let app = self.cx.home.app(name);
+            fs::create_dir_all(&app).unwrap();
             for (path, bytes) in files {
                 let path = app.join(path);
                 fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -389,6 +390,26 @@ mod tests {
         assert_eq!(apps.in_use().unwrap(), [""; 0]);
         fs::write(apps.cx.home.app("app").join(INSTALL_RECORD), "{").unwrap();
         assert!(apps.in_use().unwrap_err().contains("cannot read"));
+    }
+
+    #[test]
+    fn a_web_app_uses_no_package_and_one_whose_recipe_is_refused_leaves_that_unknown() {
+        let apps = Apps::new();
+        let recipe = apps.cx.places.shipped.join("site.toml");
+        fs::write(
+            &recipe,
+            "description = \"A site\"\n[web]\naddress = \"https://site.example/\"\n",
+        )
+        .unwrap();
+        apps.install("site", &[], |record| {
+            *record = Record {
+                web: Some("https://site.example/".into()),
+                ..Record::default()
+            };
+        });
+        assert_eq!(apps.in_use().unwrap(), [""; 0]);
+        fs::write(&recipe, "web = [").unwrap();
+        assert!(apps.in_use().unwrap_err().starts_with("site: "));
     }
 
     #[test]

@@ -992,7 +992,9 @@ that takes no other program's word for who is asking.
   dock finds the entry whichever browser it is. Nothing of a web app runs outside
   the browser, and CrowbarOS keeps none of its data. In a thread it opens only in
   a browser that gives the thread a profile of its own, so a thread never has the
-  person's sign-ins through one.
+  person's sign-ins through one. The caller's own control group says whose it is
+  ([below](#which-thread-is-asking)), and a caller that a bus started, or whose
+  thread cannot be told, is refused.
 - **Reading a website for its name and icon reaches the public internet alone.**
   An address can come from a page the Agent read, so it must not lead this
   machine to something on the person's own network. Each request, after each

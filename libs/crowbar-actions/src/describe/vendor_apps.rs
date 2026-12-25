@@ -554,7 +554,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
                 "properties": {
                     "address": { "type": "string", "description": "The page it opens at, such as 'calendar.google.com'." },
                     "name": { "type": "string", "maxLength": 40, "description": "What to call it. Leave out to use the site's own name." },
-                    "icon": { "type": "string", "description": "Full path of a PNG or SVG file. Leave out to use the site's own icon." }
+                    "icon": { "type": "string", "description": "Full path of a PNG or SVG file. Never give an SVG that came from a website: drawing it has no time limit. Leave out to use the site's own icon." }
                 },
                 "required": ["address"],
                 "additionalProperties": false

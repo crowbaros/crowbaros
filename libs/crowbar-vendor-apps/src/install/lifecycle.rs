@@ -320,7 +320,6 @@ fn update_one(
     let (found, machine, release, reported) = match look_up(cx, name, record)? {
         Lookup::NothingToUpdate => {
             let msg = nothing_to_update(name);
-            out.out_line(&msg);
             return Ok(VendorAppUpdateItem {
                 name: name.to_string(),
                 status: "nothing_to_update".to_string(),

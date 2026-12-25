@@ -2,7 +2,8 @@
 
 use super::{FolderApps, check_address, current_locale, is_executable};
 use crate::error::ActionError;
-use crate::root_helper::thread_id_from_env;
+use crate::root_helper::{UnknownCaller, own_cgroup, thread_id_from_env, thread_of};
+use crowbar_ipc::root_helper::ENV_THREAD_ID;
 use std::ffi::OsStr;
 use std::os::unix::process::CommandExt;
 use std::process::Command;
@@ -32,21 +33,40 @@ fn browser_for_web_apps(is_thread: bool, default: Option<&str>, runs: impl Fn(&s
     (chosen < installed.len()).then(|| installed.swap_remove(chosen))
 }
 
+fn own_thread() -> Result<Option<String>, ActionError> {
+    let unknown = |why: UnknownCaller| {
+        ActionError::permission_denied(match why {
+            UnknownCaller::Unreadable => "Could not tell which thread opens this web app.",
+            UnknownCaller::StartedByBus => {
+                "The session bus started this program, so it can't open a web app. Open it from the launcher."
+            }
+        })
+    };
+    let cgroup = own_cgroup().map_err(|_| unknown(UnknownCaller::Unreadable))?;
+    thread_of(thread_id_from_env(), &cgroup).map_err(unknown)
+}
+
 /// Opens the web app at `address` in a window of its own, in place of this
 /// process: in the person's default browser when that is built on Chromium,
 /// and otherwise in Chromium, or in the next such browser that is installed. For
 /// a thread it takes only a browser that gives the thread a profile of its own,
-/// never one with the person's sign-ins. It returns only when it cannot.
+/// never one with the person's sign-ins, and it opens none for a program that
+/// may be a thread's and cannot be told from one. It returns only when it
+/// cannot.
 pub fn open_web_app(address: &str) -> ActionError {
     if let Err(refused) = check_address(address) {
         return ActionError::invalid_input(refused);
     }
+    let thread = match own_thread() {
+        Ok(thread) => thread,
+        Err(refused) => return refused,
+    };
     let path = std::env::var_os("PATH").unwrap_or_default();
     let default = match FolderApps::for_user() {
         Ok(apps) => apps.browser(&path, &current_locale()).ok(),
         Err(unseen) => return unseen,
     };
-    let is_thread = thread_id_from_env().is_some();
+    let is_thread = thread.is_some();
     let default = default.as_ref().map(|entry| entry.id.as_str());
     let Some(mut browser) = browser_for_web_apps(is_thread, default, is_executable) else {
         return ActionError::unavailable(if is_thread {
@@ -55,6 +75,9 @@ pub fn open_web_app(address: &str) -> ActionError {
             "No browser that opens web apps is installed. Install Chromium from Software."
         });
     };
+    if let Some(thread) = thread {
+        browser.env(ENV_THREAD_ID, thread);
+    }
     let failed = browser.arg(format!("--app={address}")).exec();
     let name = browser.get_program().display();
     ActionError::unavailable(format!("{name} could not be started: {failed}"))

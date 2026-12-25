@@ -256,6 +256,103 @@ fn a_website_is_added_as_a_job_with_no_ask() {
     assert!(again.error.unwrap().message.contains("is this website already"));
 }
 
+fn web_app(machine: &Machine, name: &str) {
+    let shipped = |extension: &str| machine.dir.0.join(format!("shipped/{name}.{extension}"));
+    let recipe = format!("description = \"A site\"\n\n[web]\naddress = \"https://{name}.example/\"\n");
+    fs::write(shipped("toml"), recipe).unwrap();
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8"/></svg>"#;
+    fs::write(shipped("svg"), svg).unwrap();
+    let out = machine.run(&["vendor-apps", "install", name]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+}
+
+#[test]
+fn a_web_app_goes_with_the_trash_or_without_whatever_is_not_known_of_another_app_and_holds_none_back() {
+    let machine = Machine::new();
+    with_data(&machine);
+    let show = |name: &str| machine.json(&["vendor-apps", "show", name, "--json"]);
+    for (name, arguments) in [("plain", &["--json"][..]), ("trashed", &["--trash", "--json"])] {
+        web_app(&machine, name);
+        for why in ["trash_error", "removes_packages_error"] {
+            assert_eq!(show("tool")[why], Value::Null);
+        }
+        cannot_be_put_back(&machine, "tool");
+        let file = refuse(&machine, "tool");
+        let shown = show(name);
+        for (key, nothing) in [
+            ("trash_error", Value::Null),
+            ("removes_packages_error", Value::Null),
+            ("missing_packages", json!([])),
+            ("removes_packages", json!([])),
+            ("keeps", json!([])),
+        ] {
+            assert_eq!(shown[key], nothing, "{key}");
+        }
+        let out = machine.run(&[&["vendor-apps", "remove", name][..], arguments].concat());
+        let said = String::from_utf8(out.stderr).unwrap();
+        assert!(out.status.success() && !said.contains("not known"), "{said}");
+        let removed: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(removed["kept_error"], Value::Null);
+        for key in ["kept", "trashed", "removed_packages"] {
+            assert_eq!(removed[key], json!([]), "{key}");
+        }
+        assert!(!app_file(&machine, name).exists());
+
+        machine.recipe("tool", KEEPS);
+        assert!(PathBuf::from(file).exists());
+        fs::rename(
+            home(&machine, ".local/bin/in-the-way"),
+            home(&machine, ".local/bin").join(name),
+        )
+        .unwrap();
+        assert_eq!(show("tool")["installed"], true);
+    }
+}
+
+#[test]
+fn a_web_app_whose_recipe_is_refused_leaves_what_another_app_shares_unknown_and_its_recipe_is_discarded() {
+    let machine = Machine::new();
+    with_data(&machine);
+    web_app(&machine, "site");
+    let file = refuse(&machine, "site");
+    let shown = machine.json(&["vendor-apps", "show", "tool", "--json"]);
+    assert!(
+        shown["trash_error"].as_str().is_some_and(|why| why.contains(&file)),
+        "{shown}"
+    );
+    machine.json(&["vendor-apps", "remove", "site", "--json"]);
+    let shown = machine.json(&["vendor-apps", "show", "tool", "--json"]);
+    assert_eq!(shown["trash_error"], Value::Null);
+
+    let icon = machine.dir.0.join("shipped/site.svg");
+    let name = "website-notes.example.org";
+    let own = |extension: &str| home(&machine, ".config/crowbaros/recipes").join(format!("{name}.{extension}"));
+    let add = |trash: bool| {
+        let icon = icon.to_str().unwrap();
+        let args = [
+            "vendor-apps",
+            "add-website",
+            "notes.example.org",
+            "--name",
+            "Notes",
+            "--icon",
+            icon,
+        ];
+        assert_eq!(machine.json(&[&args[..], &["--json"]].concat())["name"], name);
+        if !trash {
+            fs::write(own("toml"), "web = [").unwrap();
+        }
+        let trash = if trash { &["--trash"][..] } else { &[] };
+        machine.json(&[&["vendor-apps", "remove", name, "--json"], trash].concat())
+    };
+    assert_eq!(add(true)["removed_recipe"], json!(own("toml")));
+    assert!(!own("toml").exists() && !own("png").exists());
+    assert_eq!(add(false)["removed_recipe"], Value::Null);
+    assert!(own("toml").exists());
+    machine.json(&["vendor-apps", "discard", name, "--json"]);
+    assert!(!own("toml").exists() && !own("png").exists());
+}
+
 #[test]
 fn a_dead_network_a_wrong_file_a_no_and_a_cancel_leave_no_package_and_nothing_of_the_app() {
     for cause in ["dead", "wrong", "no", "cancel"] {
@@ -2021,6 +2118,7 @@ fn an_update_of_everything_cleans_up_no_package_that_an_app_has_noted_or_an_inst
         )
         .unwrap();
         let (mut waits, _ask) = held_at_its_ask_as(&machine, "other", "[\"held\", \"more\"]");
+        web_app(&machine, "site");
 
         let (tell, turns) = channel();
         let (go, may_go) = channel::<()>();

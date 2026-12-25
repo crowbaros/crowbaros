@@ -1892,7 +1892,10 @@ format/origin/checksum rules, `[root]` schema, and crash-recovery guarantees.
   as the default means Chromium. For a thread Vivaldi is left out: only the other
   four have a start script that gives a thread a profile of its own, and a test
   holds that list to
-  [`thread-profile.sh`](../../base/desktop/thread-profile.sh).
+  [`thread-profile.sh`](../../base/desktop/thread-profile.sh). Its control group
+  says which thread it is, and the browser is started with that thread's ID. A
+  program that the session bus started, or whose thread cannot be told, opens
+  none.
 
 ## Parity rules (extending for new pages and apps)
 
