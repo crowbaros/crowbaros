@@ -202,7 +202,7 @@ impl Listing {
         let shown = saved.as_ref().and_then(|desktop| {
             themes
                 .iter()
-                .find(|entry| !entry.hidden && desktop.is_theme(&entry.theme) && desktop.shows_edition(&entry.theme))
+                .find(|entry| !entry.hidden && library::is_applied(paths, desktop, &entry.theme))
         });
         Self {
             applied: shown.map(|entry| entry.theme.id.clone()),

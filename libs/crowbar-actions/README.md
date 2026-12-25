@@ -2710,7 +2710,8 @@ succeeds and the desktop refuses, the theme stays saved and the error says
 why. `returned_to` goes back to an earlier copy and keeps the version saved
 last, so an editor can undo past a save. `restudy`, `choose_accent` and
 `use_picture_colors` change the palette as `--study`, a role color and
-`--image` do. [The store](../crowbar-theme/README.md#the-theme-library)
+`--image` do. `is_applied` compares a theme with the desktop down to the
+pixels of its wallpaper. [The store](../crowbar-theme/README.md#the-theme-library)
 describes the files.
 
 A save stages and verifies any new pixels and the complete record before

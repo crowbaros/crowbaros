@@ -146,3 +146,43 @@ fn an_update_keeps_unsaved_edits_and_a_changed_package_needs_another_look(cx: &m
     assert_eq!(desk.store.get_theme("mine").unwrap().colors, edited);
     desk.untouched();
 }
+
+#[gpui::test]
+fn an_update_that_changes_only_a_picture_can_be_applied(cx: &mut TestAppContext) {
+    let desk = Desk::new();
+    let file = package(&desk);
+    let art = file.parent().unwrap().join("wallpapers");
+    fs::create_dir(&art).unwrap();
+    let paint = |color| {
+        image::RgbImage::from_pixel(12, 8, image::Rgb(color))
+            .save(art.join("sea.png"))
+            .unwrap();
+    };
+    paint([80, 140, 192]);
+    let mut source: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    source["wallpapers"] = serde_json::json!({"sea":{"file":"sea.png"}});
+    source["variants"]["dark"]["wallpapers"] = serde_json::json!(["sea"]);
+    fs::write(&file, serde_json::to_vec(&source).unwrap()).unwrap();
+    let (studio, cx) = desk.open(cx);
+    review(cx, &file);
+    keys(cx, "tab enter");
+    keys(cx, "ctrl-shift-a");
+    tree(cx).assert_visible(Role::Button, "Applied");
+    let shown = || {
+        desk.store
+            .display_appearance()
+            .unwrap()
+            .wallpaper_bytes(&desk.store)
+            .unwrap()
+    };
+    let before = shown();
+    paint([199, 180, 72]);
+    update(cx, &file);
+    says(cx, "Changed wallpapers/sea.png");
+    click(cx, Role::Button, "Accept update");
+    assert_eq!(shown(), before);
+    read(&studio, cx, |s| assert!(!s.is_applied()));
+    click(cx, Role::Button, "Apply");
+    assert_ne!(shown(), before);
+    tree(cx).assert_visible(Role::Button, "Applied");
+}

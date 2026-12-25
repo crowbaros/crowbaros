@@ -79,7 +79,7 @@ pub(super) enum Picture {
     Personal(PersonalPicture),
 }
 
-fn draws_its_picture(store: &ThemeStore, saved: &SavedAppearance, theme: &Theme) -> bool {
+pub(super) fn draws_its_picture(store: &ThemeStore, saved: &SavedAppearance, theme: &Theme) -> bool {
     saved.wallpaper_info().is_none()
         && saved.shows_edition(theme)
         && saved

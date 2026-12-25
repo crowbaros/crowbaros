@@ -2,6 +2,7 @@
 //! Opens, edits and saves the themes of the library, whoever made them.
 
 mod actions;
+mod applied;
 mod artwork;
 #[cfg(any(test, feature = "test-support"))]
 pub mod artwork_fixture;
@@ -16,6 +17,7 @@ pub use actions::{
     GenerateArgs, ThemeCreateArgs, ThemeDetails, ThemeEditArgs, ThemeIdArgs, ThemeReceipt, ThemeVersionArgs, create,
     delete, edit, reset, restore, show,
 };
+pub use applied::is_applied;
 pub use artwork::{ArtworkGeneration, ArtworkOffer, ArtworkResult, ThemeArtworkArgs, artwork_offer, generate_picture};
 pub use colors::{ColorChange, ContrastReport, FailingPair, RoleColor, RoleColors};
 pub use crowbar_theme::store::{LibraryTheme, ThemeOrigin};
