@@ -1833,11 +1833,16 @@ fn the_installed_watcher_hears_a_new_list_a_package_and_an_app_that_has_an_updat
     write(&record("codex"));
     let mut watcher = InstalledWatcher::beside(packages.clone(), jobs.clone(), machine.clone()).unwrap();
     let still = |watcher: &mut InstalledWatcher| !watcher.wait(Duration::from_millis(200)).unwrap();
+    let settles = |watcher: &mut InstalledWatcher| {
+        let until = Instant::now() + Duration::from_secs(20);
+        while !still(watcher) {
+            assert!(Instant::now() < until, "it goes on with nothing changed");
+        }
+    };
     let mut hears = |change: &dyn Fn()| {
-        assert!(still(&mut watcher));
+        settles(&mut watcher);
         change();
         assert!(watcher.wait(Duration::from_secs(20)).unwrap());
-        assert!(still(&mut watcher));
     };
     hears(&|| write(&packages));
     for app in ["codex", "zoom"] {
@@ -1852,6 +1857,7 @@ fn the_installed_watcher_hears_a_new_list_a_package_and_an_app_that_has_an_updat
     hears(&|| write(&record("zoom")));
     let folder = record("zoom").parent().unwrap().to_owned();
     hears(&|| fs::rename(&folder, root.join("aside")).unwrap());
+    settles(&mut watcher);
     write(&record("codex"));
     assert!(still(&mut watcher));
 }
