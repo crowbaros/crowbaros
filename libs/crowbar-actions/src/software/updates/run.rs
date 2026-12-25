@@ -549,6 +549,7 @@ impl Update<'_> {
                 turned_away,
                 fetches,
                 unneeded,
+                restart: Vec::new(),
                 ended: None,
             };
             let answer = if needs_root {
@@ -573,6 +574,7 @@ impl Update<'_> {
                         problems: lost.message.into_iter().collect(),
                         ..CleanedUp::default()
                     }),
+                    restart: std::mem::take(&mut apps.restart),
                     ..UpdateAnswer::default()
                 },
                 Err(ended) => {
@@ -642,7 +644,8 @@ impl Update<'_> {
         }
         let mut told = Told::default();
         let answered = root_helper::run_update(self.machine.root_helper_socket, request, |reply| {
-            if reply == RootReply::YourTurn {
+            if let RootReply::YourTurn { restart } = reply {
+                apps.restart = restart;
                 self.begin_downloads(go);
                 apps.ended = Some(self.put_apps(apps, on_output));
                 let keep = match self.unneeded(apps.planned) {
@@ -904,6 +907,7 @@ struct Apps<'a> {
     turned_away: HashMap<usize, String>,
     fetches: Receiver<Fetched>,
     unneeded: Unneeded,
+    restart: Vec<RestartReason>,
     ended: Option<(Ended, Vec<String>)>,
 }
 

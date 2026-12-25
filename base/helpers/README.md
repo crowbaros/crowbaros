@@ -99,9 +99,9 @@ The decisions settled here:
        `internal`).
      - `{"reply":"step","step":"...","state":"..."}` — where a
        [whole update](#a-whole-update) is. No other act sends it.
-     - `{"reply":"your_turn"}` — the caller of a whole update puts the apps in
-       place, and answers with `{"op":"go_on","keep":[...]}`. No other act
-       sends it.
+     - `{"reply":"your_turn","restart":[...]}` — the caller of a whole update
+       puts the apps in place, and answers with `{"op":"go_on","keep":[...]}`.
+       No other act sends it.
      - `{"reply":"password","act":"...","account":"...","wrong":false}` —
        the person's own act takes their password (see "Off the desktop"
        below): `act` is the exact act in the words an ask would show, as
@@ -408,6 +408,8 @@ updated, and **Install packages for apps** when they are not.
 5. **The caller's turn**, when a `clean_up` was asked for and part 3 went well.
    The helper lets go of the act lock, sends `your_turn` and waits up to two
    hours for `go_on`. A caller that goes or says anything else gets no clean-up.
+   `your_turn` already has the reasons to restart, for a caller that never hears
+   the answer.
 6. **[The clean-up](#what-an-update-cleans-up)**, with the act lock held again.
 
 A part of 3 or 4 that fails is named in the answer, and the next still runs.
@@ -468,15 +470,20 @@ no package goes. `xbps-remove -y -- <names>` removes these packages and no
 others, and XBPS refuses the list when it would break an installed package.
 
 **An old kernel** is one in `/boot` older than the running one, but for the
-newest of those and the one the boot menu names (`boot_kernel::kernels`). When
-the running kernel or the menu cannot be read, or the menu's kernel is not
-ready, none is old. A kernel that an installed package holds stays with it.
-Each goes with Void's `vkpurge rm`, which runs the kernel hooks. The packages go
-first, and the boot menu is settled at the end.
+newest of those that can boot the desktop and the one the boot menu names
+(`boot_kernel::kernels`). A kernel the menu held back, since its initramfs or
+NVIDIA's module is missing, is no way back. When none of them can boot, the
+newest stays. When the running kernel or the menu cannot be read, or the menu's
+kernel is not ready, none is old. A kernel that an installed package holds stays
+with it. Each goes with Void's `vkpurge rm`, which runs the kernel hooks. The
+packages go first, and the boot menu is settled at the end.
 
 **Downloads** are the package files in `/var/cache/xbps`, the installed
 packages' too: going back uses snapshots, not archives. The helper removes them
-itself, only from a folder that root alone writes to, and follows no link.
+itself, only from a folder that root alone writes to, and follows no link. It
+holds XBPS's own lock, `/var/db/xbps/lock`, while it does. When XBPS is at work
+for something else, such as a command in a terminal, the downloads stay, since
+that may still need them.
 
 `bytes` is how much all of it held. Files a snapshot still holds free their
 space once that snapshot goes. What cannot be removed is in `problems` and

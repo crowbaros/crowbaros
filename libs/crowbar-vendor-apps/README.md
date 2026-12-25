@@ -69,7 +69,7 @@ installed app uses, so that they stay: those its recipe names, and those whose
 programs or libraries are named in a file of the app's folder, in what its
 install step made or inside its AppImage. An AppImage in DwarFS cannot be read.
 For a recipe CrowbarOS ships, the packages it names are the answer. For a
-person's own, every package with a library stays. An app whose record, recipe
+person's own, every package stays. An app whose record, recipe
 or files cannot be read is an error, and the caller then keeps every package.
 
 The crate is a library alone: it has no program of its own.

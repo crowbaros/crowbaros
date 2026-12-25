@@ -439,7 +439,7 @@ fn an_update_cleans_up_all_but_what_the_apps_use_before_and_after_it() {
             framed,
             &[
                 step(UpdateStep::System, UpdateStepState::Done, None),
-                RootReply::YourTurn,
+                RootReply::YourTurn { restart: Vec::new() },
             ],
         );
         let turn: Value = framed

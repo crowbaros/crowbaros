@@ -303,7 +303,12 @@ pub(crate) fn kernels(root: &Path) -> io::Result<Kernels> {
     let running = fs::read_to_string(root.join("proc/sys/kernel/osrelease"))?;
     let running = running.trim();
     let old = match boots(root)? {
-        Some((menus, lacks)) if lacks.is_empty() => old_among(&there, running, &menus),
+        Some((menus, menus_lacks)) if menus_lacks.is_empty() => {
+            let nvidia = nvidia_installed(root, &menus)?;
+            old_among(&there, running, &menus, &|version| {
+                Ok(lacks(root, version, nvidia)?.is_empty())
+            })?
+        }
         _ => Vec::new(),
     };
     let stay = there
@@ -314,9 +319,14 @@ pub(crate) fn kernels(root: &Path) -> io::Result<Kernels> {
     Ok(Kernels { old, stay })
 }
 
-fn old_among(there: &[String], running: &str, menus: &str) -> Vec<String> {
+fn old_among(
+    there: &[String],
+    running: &str,
+    menus: &str,
+    can_boot: &dyn Fn(&str) -> io::Result<bool>,
+) -> io::Result<Vec<String>> {
     let Some(running) = kernel_version(running) else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     let mut older: Vec<_> = there
         .iter()
@@ -324,12 +334,19 @@ fn old_among(there: &[String], running: &str, menus: &str) -> Vec<String> {
         .filter(|(parsed, _)| *parsed < running)
         .collect();
     older.sort();
-    older.pop();
-    older
+    let mut falls_back_to = older.last().map(|(_, version)| *version);
+    for (_, version) in older.iter().rev() {
+        if can_boot(version)? {
+            falls_back_to = Some(version);
+            break;
+        }
+    }
+    Ok(older
         .into_iter()
-        .map(|(_, version)| version.clone())
-        .filter(|version| version != menus)
-        .collect()
+        .map(|(_, version)| version)
+        .filter(|version| *version != menus && Some(*version) != falls_back_to)
+        .cloned()
+        .collect())
 }
 
 /// A Void kernel version, `6.18.10_1`, as its release's numbers and its
@@ -727,6 +744,26 @@ mod tests {
     }
 
     #[test]
+    fn a_kernel_held_back_does_not_take_the_place_of_the_last_one_that_can_boot() {
+        let root = Root::with_menu()
+            .nvidia()
+            .kernel("6.18.7_1", &NVIDIA_MODULES)
+            .kernel("6.18.8_1", &NVIDIA_MODULES)
+            .kernel("6.18.9_1", &NVIDIA_MODULES)
+            .kernel("6.18.10_1", &[]);
+        assert!(matches!(root.settle(), Settled::Held { .. }));
+        let root = root.kernel("6.18.11_1", &NVIDIA_MODULES);
+        assert!(matches!(root.settle(), Settled::Moved { .. }));
+        let root = running(root, "6.18.11_1");
+        assert_eq!(old(&root), ["6.18.7_1", "6.18.8_1", "6.18.10_1"]);
+
+        for version in ["6.18.7_1", "6.18.8_1", "6.18.9_1"] {
+            fs::remove_file(root.path(&format!("boot/initramfs-{version}.img"))).unwrap();
+        }
+        assert_eq!(old(&root), ["6.18.7_1", "6.18.8_1", "6.18.9_1"]);
+    }
+
+    #[test]
     fn no_kernel_is_old_while_what_the_machine_starts_with_is_not_known() {
         let full = || {
             let root = Root::with_menu()
@@ -757,11 +794,12 @@ mod tests {
 
     proptest! {
         #[test]
-        fn the_running_kernel_the_menus_the_one_before_and_every_newer_one_are_never_old(
+        fn the_running_kernel_the_menus_the_newest_before_that_can_boot_and_every_newer_one_are_never_old(
             there in prop::collection::btree_set((6..8_u8, 0..4_u8, prop::option::of(0..12_u8), 1..3_u8), 1..9),
             odd in prop::collection::vec("[0-9a-z.-]{1,9}", 0..3),
             running in any::<prop::sample::Index>(),
             menus in any::<prop::sample::Index>(),
+            can_boot in prop::collection::vec(any::<bool>(), 9),
         ) {
             let name = |(major, minor, patch, revision): &(u8, u8, Option<u8>, u8)| match patch {
                 Some(patch) => format!("{major}.{minor}.{patch}_{revision}"),
@@ -773,11 +811,13 @@ mod tests {
             let mut all: Vec<String> = in_order.iter().rev().chain(&odd).cloned().collect();
             all.rotate_left(1);
 
-            let old: BTreeSet<String> = old_among(&all, &in_order[running], &menus).into_iter().collect();
-            let expected: BTreeSet<String> = in_order[..running.saturating_sub(1)]
-                .iter()
-                .filter(|version| **version != menus)
-                .cloned()
+            let boots = |version: &str| Ok(can_boot[in_order.iter().position(|there| there == version).unwrap()]);
+            let old = old_among(&all, &in_order[running], &menus, &boots).unwrap();
+            let old: BTreeSet<String> = old.into_iter().collect();
+            let falls_back_to = (0..running).rev().find(|index| can_boot[*index]).or(running.checked_sub(1));
+            let expected: BTreeSet<String> = (0..running)
+                .filter(|index| Some(*index) != falls_back_to && in_order[*index] != menus)
+                .map(|index| in_order[index].clone())
                 .collect();
             prop_assert_eq!(old, expected);
         }

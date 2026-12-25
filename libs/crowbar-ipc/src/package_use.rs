@@ -78,11 +78,6 @@ impl PackageFiles {
             .next()
             .is_some_and(|path| path.starts_with(&folder))
     }
-
-    /// Whether the package holds a library.
-    pub fn has_library(&self) -> bool {
-        self.paths.iter().any(|path| is_a_library(path))
-    }
 }
 
 fn is_a_program(path: &str) -> bool {
@@ -302,8 +297,6 @@ mod tests {
         assert_eq!(gawk.names, named(&["awk", "fork.so", "gawk", "libz.so.1", "nawk"]));
         assert!(gawk.holds("/usr/lib/libz.so.1") && gawk.holds("/etc/profile.d/gawk.sh"));
         assert!(!gawk.holds("/usr/lib/libz.so.1.4"));
-        assert!(gawk.has_library());
-        assert!(!package(&["/usr/bin/gawk", "/usr/share/a.so"]).has_library());
         assert!(gawk.holds_beneath("/etc/profile.d") && gawk.holds_beneath("/etc/profile.d/"));
         assert!(!gawk.holds_beneath("/etc/profile"));
     }

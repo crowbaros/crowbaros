@@ -316,9 +316,9 @@ fn call_streaming_with(
                 RootReply::Output { .. } | RootReply::Running | RootReply::Step { .. } => {
                     on_reply(reply);
                 }
-                RootReply::YourTurn => {
-                    let Some(turn) = on_reply(reply) else {
-                        return Ok(RootReply::YourTurn);
+                RootReply::YourTurn { .. } => {
+                    let Some(turn) = on_reply(reply.clone()) else {
+                        return Ok(reply);
                     };
                     let _ = exchange.answer_turn(&turn, Instant::now() + TURN_SEND_TIMEOUT);
                 }
@@ -845,7 +845,8 @@ mod tests {
             let mut framed = FramedStream::from_stream(stream, MAX_REQUEST_FRAME);
             framed.handshake_before(PROTOCOL_VERSION, deadline).unwrap();
             let _request: RootRequest = framed.read_frame_before(deadline).unwrap();
-            framed.write_frame_before(&RootReply::YourTurn, deadline).unwrap();
+            let offered = RootReply::YourTurn { restart: Vec::new() };
+            framed.write_frame_before(&offered, deadline).unwrap();
             framed.read_frame_bytes_before(deadline).is_err()
         });
         let error = run_acts_streaming_with_thread(&sock, &[RootAct::software_update()], None, |_, _| {}).unwrap_err();

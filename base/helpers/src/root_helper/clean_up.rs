@@ -9,14 +9,15 @@ use crate::sys;
 use crowbar_ipc::package_use::{PackageFiles, UseSearch, read_packages, split_package};
 use crowbar_ipc::root_helper::{ActRow, ActWords, CleanedUp, OutputStream, SERVICE_DIR};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
+use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 
 const FOLDERS_OF_OTHER_PROGRAMS: [&str; 2] = ["/usr/local", "/etc"];
 const CACHE_OF_EVERY_INSTALLED_LIBRARY: &str = "/etc/ld.so.cache";
 const DOWNLOADS: &str = "var/cache/xbps";
+const LOCK_OF_XBPS: &str = "var/db/xbps/lock";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct UnusedPackage {
@@ -206,8 +207,13 @@ impl CleanUp<'_> {
             problems: goes.problems.clone(),
             ..CleanedUp::default()
         };
+        let kernels: Vec<(&String, u64)> = goes
+            .kernels
+            .iter()
+            .map(|version| (version, self.held_by_kernel(version)))
+            .collect();
         self.clear_packages(goes, &mut done, on_output);
-        self.clear_kernels(&goes.kernels, &mut done, on_output);
+        self.clear_kernels(kernels, &mut done, on_output);
         self.clear_downloads(&mut done);
         if !done.packages.is_empty() || !done.kernels.is_empty() {
             let settled = boot_kernel::after_packages(self.root, false, &mut |text| {
@@ -248,28 +254,31 @@ impl CleanUp<'_> {
         }
     }
 
-    fn clear_kernels(&self, goes: &[String], done: &mut CleanedUp, on_output: &mut dyn FnMut(OutputStream, &str)) {
+    fn held_by_kernel(&self, version: &str) -> u64 {
+        kernel_files(version)
+            .iter()
+            .map(|path| held(&self.root.join(path)))
+            .sum()
+    }
+
+    fn clear_kernels(
+        &self,
+        mut goes: Vec<(&String, u64)>,
+        done: &mut CleanedUp,
+        on_output: &mut dyn FnMut(OutputStream, &str),
+    ) {
         let old = boot_kernel::kernels(self.root).map_or_default(|kernels| kernels.old);
-        let goes: Vec<&String> = goes.iter().filter(|version| old.contains(version)).collect();
+        goes.retain(|(version, _)| old.contains(version));
         if goes.is_empty() {
             return;
         }
-        let bytes: Vec<u64> = goes
-            .iter()
-            .map(|version| {
-                kernel_files(version)
-                    .iter()
-                    .map(|path| held(&self.root.join(path)))
-                    .sum()
-            })
-            .collect();
         let args = std::iter::once("rm".to_string())
-            .chain(goes.iter().map(ToString::to_string))
+            .chain(goes.iter().map(|(version, _)| (*version).clone()))
             .collect();
         if let Err(why) = self.tools.run("/usr/bin/vkpurge", args, on_output) {
             done.problems.push(why);
         }
-        for (version, bytes) in goes.into_iter().zip(bytes) {
+        for (version, bytes) in goes {
             if self.has_kernel(version) {
                 done.problems.push(format!("Kernel {version} was not removed."));
             } else {
@@ -283,9 +292,28 @@ impl CleanUp<'_> {
         self.root.join(format!("boot/vmlinuz-{version}")).exists()
     }
 
+    fn lock_xbps(&self) -> io::Result<File> {
+        let failed = |why: String| io::Error::other(format!("/{LOCK_OF_XBPS}: {why}"));
+        let lock = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o644)
+            .open(self.root.join(LOCK_OF_XBPS))
+            .map_err(|e| failed(e.to_string()))?;
+        match lock.try_lock() {
+            Ok(()) => Ok(lock),
+            Err(TryLockError::WouldBlock) => Err(io::Error::other(
+                "XBPS is at work for something else, which may need them",
+            )),
+            Err(TryLockError::Error(e)) => Err(failed(e.to_string())),
+        }
+    }
+
     fn clear_downloads(&self, done: &mut CleanedUp) {
         let folder = self.root.join(DOWNLOADS);
         let cleared = roots_own_folder(&folder).and_then(|()| {
+            let _alone = self.lock_xbps()?;
             for entry in fs::read_dir(&folder)? {
                 let path = entry?.path();
                 let meta = fs::symlink_metadata(&path)?;

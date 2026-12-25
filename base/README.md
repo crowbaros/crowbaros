@@ -260,9 +260,9 @@ to keep one image.
     holds it, its source is in `/usr/src`, or the kernel the machine boots
     has it.
 - **An update of everything removes old kernels.** It keeps the running
-  kernel, the one before it, the one the boot menu names and any newer one. So
-  a machine holds two kernels after a restart, and three between an update and
-  its restart. `software update` and `xbps-install` remove none.
+  kernel, the newest one before it that can boot, the one the boot menu names and
+  any newer one. So a machine holds two kernels after a restart, and three between
+  an update and its restart. `software update` and `xbps-install` remove none.
 - **A package CrowbarOS needs has to be found.** An update of everything also
   removes [packages nothing uses](helpers/README.md#what-an-update-cleans-up).
   It never removes one that `config.json` lists, since the build installs

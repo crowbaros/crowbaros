@@ -3,8 +3,8 @@ use super::plan::ResolvedPlan;
 use super::{Backend, Failure, result_value};
 use crate::sys;
 use crowbar_ipc::root_helper::{
-    CoreCopy, OutputStream, PowerActResult, RootAction, RootErrorCode, RootReply, ServiceActResult, SoftwareResult,
-    SoftwareUpdateResult, TimeZoneChange,
+    CoreCopy, OutputStream, PowerActResult, RestartReason, RootAction, RootErrorCode, RootReply, ServiceActResult,
+    SoftwareResult, SoftwareUpdateResult, TimeZoneChange,
 };
 use crowbar_ipc::time_zone::ZONEINFO_DIR;
 use serde_json::{Value, json};
@@ -634,7 +634,7 @@ pub(super) fn run_approved_plan(
     caller_closed: &dyn Fn() -> bool,
     backend: &dyn Backend,
     emit: &mut dyn FnMut(RootReply),
-    take_turn: &mut dyn FnMut() -> Option<BTreeSet<String>>,
+    take_turn: &mut dyn FnMut(Vec<RestartReason>) -> Option<BTreeSet<String>>,
 ) -> (RootReply, String, String) {
     let mut running = Some(hold_acts());
     // Emit Running once ACT_LOCK is held so Lever retires the pending ask before execution.
@@ -659,9 +659,9 @@ pub(super) fn run_approved_plan(
     let emit_output: &mut dyn FnMut(OutputStream, &str) = &mut emit_output;
     match plan {
         ResolvedPlan::Update(plan) => {
-            let mut take_turn = || {
+            let mut take_turn = |restart| {
                 running = None;
-                let keep = take_turn()?;
+                let keep = take_turn(restart)?;
                 running = Some(hold_acts());
                 Some(keep)
             };

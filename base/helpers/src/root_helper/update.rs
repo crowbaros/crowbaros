@@ -10,8 +10,9 @@ use super::clean_up::Leftovers;
 use super::{Backend, Failure, result_value};
 use crate::snapshots;
 use crowbar_ipc::root_helper::{
-    ActRow, ActWords, AppPackagesPart, AskAct, BatchWords, CleanedUp, OutputStream, RootAct, RootErrorCode, RootReply,
-    UpdateAnswer, UpdatePart, UpdateRequest, UpdateStep, UpdateStepState, update_snapshot_label,
+    ActRow, ActWords, AppPackagesPart, AskAct, BatchWords, CleanedUp, OutputStream, RestartReason, RootAct,
+    RootErrorCode, RootReply, UpdateAnswer, UpdatePart, UpdateRequest, UpdateStep, UpdateStepState,
+    update_snapshot_label,
 };
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -135,7 +136,7 @@ impl UpdatePlan {
         caller_closed: &dyn Fn() -> bool,
         backend: &dyn Backend,
         emit: &mut dyn FnMut(RootReply),
-        take_turn: &mut dyn FnMut() -> Option<BTreeSet<String>>,
+        take_turn: &mut dyn FnMut(Vec<RestartReason>) -> Option<BTreeSet<String>>,
     ) -> (RootReply, String) {
         let mut answer = UpdateAnswer::default();
         if let Some(snapshot) = &self.snapshot {
@@ -201,7 +202,7 @@ impl UpdatePlan {
         }
         if answer.system.as_ref().is_some_and(|system| system.ok)
             && let Some(clean_up) = &self.clean_up
-            && let Some(keep) = take_turn()
+            && let Some(keep) = take_turn(backend.restart_reasons())
             && !caller_closed()
         {
             answer.clean_up = Some(clean_up.run(&keep, backend, emit));

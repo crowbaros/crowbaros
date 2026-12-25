@@ -15,7 +15,8 @@ use crowbar_ipc::peer::PeerCred;
 use crowbar_ipc::peer::peer_cred;
 use crowbar_ipc::root_helper::{
     AskAct, AskRefusal, CallerIdentity, CleanUpRequest, FulcrumAskRequest, MAX_PASSWORD_FRAME, MAX_REQUEST_FRAME,
-    PROTOCOL_VERSION, RootAct, RootAction, RootErrorCode, RootReply, RootRequest, UpdateTurn, password_from_frame,
+    PROTOCOL_VERSION, RestartReason, RootAct, RootAction, RootErrorCode, RootReply, RootRequest, UpdateTurn,
+    password_from_frame,
 };
 use serde_json::Value;
 use std::cell::{Cell, RefCell};
@@ -87,7 +88,7 @@ struct CallerLink<'a> {
     /// Sends the caller [`RootReply::Password`] for this exact act, saying
     /// whether the last password was wrong, and takes its answer.
     take_password: &'a mut dyn FnMut(&str, bool) -> Taken,
-    take_turn: &'a mut dyn FnMut() -> Option<BTreeSet<String>>,
+    take_turn: &'a mut dyn FnMut(Vec<RestartReason>) -> Option<BTreeSet<String>>,
 }
 
 /// Answers a read-only query that takes no arguments, with no ask.
@@ -642,13 +643,13 @@ pub(super) fn serve_connection(stream: UnixStream, cred: PeerCred, expected_uid:
             Err(_) => Taken::Gone,
         }
     };
-    let mut take_turn = || {
+    let mut take_turn = |restart| {
         if client_broken.get() {
             return None;
         }
         let mut framed = framed.borrow_mut();
         framed
-            .write_frame_before(&RootReply::YourTurn, Instant::now() + REPLY_TIMEOUT)
+            .write_frame_before(&RootReply::YourTurn { restart }, Instant::now() + REPLY_TIMEOUT)
             .ok()?;
         let UpdateTurn::GoOn { keep } = framed.read_frame_before(Instant::now() + TURN_TIMEOUT).ok()?;
         let keep = CleanUpRequest { keep };

@@ -1,5 +1,6 @@
 use super::super::SystemTools;
 use super::super::clean_up::{CleanUp, Leftovers, Tools};
+use super::wait_until;
 use crowbar_ipc::package_use::split_package;
 use crowbar_ipc::root_helper::OutputStream;
 use proptest::prelude::*;
@@ -37,7 +38,14 @@ impl StandIn {
             refuses_to_remove: false,
             ran: Mutex::default(),
         };
-        for folder in ["var/service", "usr/local/bin", "etc/sv", "var/cache/xbps", "boot"] {
+        for folder in [
+            "var/service",
+            "usr/local/bin",
+            "etc/sv",
+            "var/cache/xbps",
+            "var/db/xbps",
+            "boot",
+        ] {
             fs::create_dir_all(system.at(folder)).unwrap();
         }
         fs::set_permissions(system.at("var/cache/xbps"), fs::Permissions::from_mode(0o755)).unwrap();
@@ -205,6 +213,12 @@ impl Tools for StandIn {
                     return Err("xbps-remove (exit status: 19)".into());
                 }
                 let mut packages = self.packages.lock().unwrap();
+                for package in names.iter().filter_map(|name| packages.get(name)) {
+                    let initramfs = self.at(&format!("boot/initramfs-{}.img", package.version));
+                    if package.files.iter().any(|file| file.starts_with("/boot/vmlinuz-")) && initramfs.exists() {
+                        fs::remove_file(initramfs).unwrap();
+                    }
+                }
                 packages.retain(|name, _| !names.contains(name));
             }
             ("/usr/bin/vkpurge", [rm, versions @ ..]) => {
@@ -214,7 +228,10 @@ impl Tools for StandIn {
                 for version in versions {
                     if version != running.trim() && !owned.contains(&format!("/boot/vmlinuz-{version} ")) {
                         fs::remove_file(self.at(&format!("boot/vmlinuz-{version}"))).unwrap();
-                        fs::remove_file(self.at(&format!("boot/initramfs-{version}.img"))).unwrap();
+                        let initramfs = self.at(&format!("boot/initramfs-{version}.img"));
+                        if initramfs.exists() {
+                            fs::remove_file(initramfs).unwrap();
+                        }
                     }
                 }
             }
@@ -292,6 +309,25 @@ fn a_name_to_keep_stays_and_one_that_is_not_there_does_nothing() {
     system.unneeded("nss", &["/usr/lib/libnss3.so"]);
     system.unneeded("gtk", &["/usr/lib/libgtk.so"]);
     assert_eq!(packages_in(&system.leftovers(&["nss", "nothing"])), named(&["gtk"]));
+}
+
+#[test]
+fn downloads_stay_while_xbps_is_at_work() {
+    let system = StandIn::new();
+    system.write("var/cache/xbps/mesa-2_1.x86_64.xbps", "1234");
+    system.write("var/db/xbps/lock", "");
+    let at_work = fs::File::open(system.at("var/db/xbps/lock")).unwrap();
+    at_work.lock().unwrap();
+    let cleaned = system.clears(&Leftovers::default());
+    assert_eq!((cleaned.downloads, cleaned.bytes), (0, 0));
+    assert!(system.at("var/cache/xbps/mesa-2_1.x86_64.xbps").exists());
+    let [why] = cleaned.problems.as_slice() else {
+        panic!("one reason: {:?}", cleaned.problems);
+    };
+    assert!(why.contains("XBPS is at work"), "{why}");
+
+    drop(at_work);
+    wait_until(|| system.clears(&Leftovers::default()).downloads == 1);
 }
 
 type Spoil<'a> = &'a dyn Fn(&StandIn);

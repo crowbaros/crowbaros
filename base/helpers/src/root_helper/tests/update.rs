@@ -109,7 +109,7 @@ fn frames_with_a_turn(
             loop {
                 let frame: RootReply = client.read_frame_before(patience()).unwrap();
                 let ends = matches!(&frame, RootReply::Ok { .. } | RootReply::Error { .. });
-                let is_a_turn = frame == RootReply::YourTurn;
+                let is_a_turn = matches!(&frame, RootReply::YourTurn { .. });
                 frames.push(frame);
                 if is_a_turn {
                     let turn = turn.take().expect("one turn");
@@ -415,6 +415,7 @@ fn a_caller_gone_before_the_snapshot_begins_leaves_none_made_and_none_removed() 
 #[test]
 fn an_update_cleans_up_once_the_apps_are_in_place_and_removes_no_more_than_it_asked_for() {
     let mut backend = person();
+    backend.restart = vec![RestartReason::Kernel];
     backend.system = Some(aged());
     let system = backend.system.as_ref().unwrap();
     let frames = frames_with_a_turn(&backend, &["nss"], |client| {
@@ -450,7 +451,9 @@ fn an_update_cleans_up_once_the_apps_are_in_place_and_removes_no_more_than_it_as
         after_the_system.take(4).cloned().collect::<Vec<_>>(),
         [
             step(UpdateStep::System, UpdateStepState::Done, None, None),
-            RootReply::YourTurn,
+            RootReply::YourTurn {
+                restart: vec![RestartReason::Kernel]
+            },
             step(UpdateStep::CleanUp, UpdateStepState::Begins, None, None),
             step(UpdateStep::CleanUp, UpdateStepState::Done, None, None),
         ]

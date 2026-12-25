@@ -437,7 +437,10 @@ impl Rig {
                         }
                     }
                     Says::YourTurn => {
-                        framed.write_frame_before(&RootReply::YourTurn, soon).unwrap();
+                        let offered = RootReply::YourTurn {
+                            restart: vec![RestartReason::Kernel],
+                        };
+                        framed.write_frame_before(&offered, soon).unwrap();
                         let went = framed.read_frame_before(soon).unwrap();
                         self.gone_on.lock().unwrap().push(went);
                     }
@@ -1041,6 +1044,7 @@ fn what_an_app_uses_is_looked_up_before_the_ask_and_again_once_its_new_release_i
     );
     let result = report.result().unwrap();
     assert_eq!(result.cleaned, Some(cleaned()));
+    assert!(result.restart.is_empty(), "the end of the update has the last word");
     assert_eq!(result.updated[0].name, "zoom");
     assert!(rig.states().iter().all(|(_, state)| *state == StepState::Done));
     let log = rig.jobs.log(JobKind::Update);
@@ -1119,6 +1123,7 @@ fn a_root_helper_that_goes_away_in_the_clean_up_leaves_what_was_updated_in_the_r
     assert!(result.failed.is_empty());
     let cleaned = result.cleaned.as_ref().unwrap();
     assert!(cleaned.problems[0].contains("is not known"), "{cleaned:?}");
+    assert_eq!(result.restart, [RestartReason::Kernel]);
     assert!(rig.states().contains(&(StepName::CleanUp, StepState::Failed)));
 }
 

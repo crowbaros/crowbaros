@@ -400,7 +400,11 @@ pub enum RootReply {
     /// The caller puts the apps' own files in place now, and answers with one
     /// [`UpdateTurn`] so that the clean-up begins: sent once, for an update
     /// that asked for a clean-up and whose system part went well.
-    YourTurn,
+    YourTurn {
+        /// Why the machine has to restart as things are now, for a caller that
+        /// never hears how the update ended.
+        restart: Vec<RestartReason>,
+    },
     Ok {
         result: Value,
     },
@@ -746,7 +750,9 @@ mod tests {
                 label: None,
                 message: Some("No such package.".into()),
             },
-            RootReply::YourTurn,
+            RootReply::YourTurn {
+                restart: vec![RestartReason::Kernel],
+            },
             RootReply::Ok {
                 result: json!({"snapshots": [], "pending": null}),
             },

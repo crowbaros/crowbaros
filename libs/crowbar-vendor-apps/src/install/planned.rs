@@ -255,10 +255,7 @@ fn in_use(cx: &Context, packages: &BTreeMap<String, PackageFiles>) -> Result<BTr
             AppImageVersion::Entry(_) => AppImage::open(&cx.home.app(&name).join(&image.file))
                 .and_then(|image| image.search(&mut search))
                 .map_err(unread)?,
-            AppImageVersion::Release(_) if found.mine => {
-                let with_a_library = packages.iter().filter(|(_, files)| files.has_library());
-                used.extend(with_a_library.map(|(package, _)| package.clone()));
-            }
+            AppImageVersion::Release(_) if found.mine => used.extend(packages.keys().cloned()),
             AppImageVersion::Release(_) => {}
         }
     }
@@ -385,7 +382,7 @@ mod tests {
         apps.install("app", &[("app.AppImage", b"DWARFS")], is_one(release()));
         assert_eq!(apps.in_use().unwrap(), [""; 0]);
         fs::write(apps.cx.places.person.join("app.toml"), &dwarfs).unwrap();
-        assert_eq!(apps.in_use().unwrap(), ["gtk", "named", "nss"]);
+        assert_eq!(apps.in_use().unwrap(), ["gtk", "named", "nss", "tool"]);
     }
 
     #[test]
