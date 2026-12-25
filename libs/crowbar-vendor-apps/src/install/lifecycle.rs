@@ -61,8 +61,12 @@ pub(crate) fn update_apps(
         }
     }
     if failed.is_empty() {
-        Ok(VendorAppUpdateResult { results })
-    } else if failed.len() == 1
+        return Ok(VendorAppUpdateResult { results });
+    }
+    for item in results.iter().filter(|item| item.status == "nothing_to_update") {
+        out.out_line(&nothing_to_update(&item.name));
+    }
+    if failed.len() == 1
         && let Some(err) = first_error
     {
         Err(err)

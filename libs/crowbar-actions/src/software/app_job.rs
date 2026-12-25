@@ -225,6 +225,11 @@ impl Machine<'_> {
                 if item.status == "skipped" {
                     return Err(ActionError::conflict(item.message.unwrap_or_default()));
                 }
+                if item.status == "nothing_to_update"
+                    && let Some(message) = &item.message
+                {
+                    tell.writer.log(&format!("{message}\n"));
+                }
                 return Ok(Went::Updated(item));
             }
             JobRequest::Remove { name, trash } => {

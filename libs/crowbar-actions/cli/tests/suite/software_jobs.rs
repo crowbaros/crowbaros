@@ -310,6 +310,25 @@ fn a_web_app_goes_with_the_trash_or_without_whatever_is_not_known_of_another_app
 }
 
 #[test]
+fn a_web_app_that_has_nothing_to_update_is_told_of_beside_one_that_fails_and_in_a_job() {
+    let machine = Machine::new();
+    with_data(&machine);
+    web_app(&machine, "site");
+    let told = "site is a website, so there is nothing to update.\n";
+    let update = JobRequest::Update { name: "site".into() };
+    let result = finish(&machine, start(&machine, &update));
+    assert_eq!((result.outcome, result.error), (AppOutcome::Done, None));
+    assert_eq!(jobs(&machine).log(JobKind::App), told);
+
+    let file = refuse(&machine, "tool");
+    let out = machine.run(&["vendor-apps", "update", "site", "tool"]);
+    assert!(!out.status.success());
+    assert_eq!(String::from_utf8(out.stdout).unwrap(), told);
+    let said = String::from_utf8(out.stderr).unwrap();
+    assert!(said.contains(&file), "{said}");
+}
+
+#[test]
 fn a_web_app_whose_recipe_is_refused_leaves_what_another_app_shares_unknown_and_its_recipe_is_discarded() {
     let machine = Machine::new();
     with_data(&machine);

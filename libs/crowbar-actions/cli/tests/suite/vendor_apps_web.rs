@@ -22,6 +22,7 @@ impl Person {
         fs::create_dir_all(dir.0.join("home/.local/bin")).unwrap();
         fs::create_dir_all(dir.0.join("home/.config")).unwrap();
         fs::create_dir_all(dir.0.join("empty")).unwrap();
+        fs::write(dir.0.join("cgroup"), "0::/person\n").unwrap();
         Self { dir }
     }
 
@@ -41,6 +42,7 @@ impl Person {
             .env("HOME", self.home(""))
             .env("PATH", self.home(".local/bin"))
             .env("XDG_DATA_DIRS", self.dir.0.join("empty"))
+            .env("CROWBAR_TEST_CGROUP", self.dir.0.join("cgroup"))
             .env(
                 "CROWBAR_INSTALL_SHIPPED_RECIPES",
                 Path::new(env!("CARGO_MANIFEST_DIR")).join("../recipes"),
@@ -500,7 +502,6 @@ fn a_web_app_opens_for_the_thread_whose_control_group_it_is_in_and_never_for_a_c
     ] {
         fs::write(&group, lines).unwrap();
         let mut command = person.command(&["web-app", "https://example.org/"]);
-        command.env("CROWBAR_TEST_CGROUP", &group);
         command.envs(named.map(|thread| ("CROWBAR_THREAD_ID", thread)));
         let out = command.output().unwrap();
         let said = String::from_utf8(out.stderr).unwrap();
