@@ -3,6 +3,7 @@
 //! a stand-in root helper. Nothing of the machine is read or changed.
 
 use super::software_updates::{Machine, says};
+use super::vendor_apps_install::Daemon;
 use crowbar_actions::job::{AppOutcome, AppResult, Job, JobKind, JobRequest, JobState, Jobs, StepName, StepState};
 use crowbar_actions::software::app_job;
 use crowbar_actions::vendor_apps::VendorAppsPort;
@@ -1167,6 +1168,54 @@ fn a_removal_that_does_not_know_what_the_app_alone_uses_gives_no_command_to_dele
 }
 
 #[test]
+fn a_removal_names_no_program_to_stop_in_a_path_that_may_not_be_the_app_s_alone() {
+    for refused in [None, Some("other"), Some("tool")] {
+        for as_json in [false, true] {
+            let machine = Machine::new();
+            machine.recipe("tool", "\n[remove]\nkeeps = [\".tool\", \".shared\"]\n");
+            machine.recipe("other", "\n[remove]\nkeeps = [\".shared\"]\n");
+            for name in ["tool", "other"] {
+                machine.publish(name, "1.0");
+                assert!(machine.run(&["vendor-apps", "install", name]).status.success());
+            }
+            let _shared = Daemon::start_under(&home(&machine, ".shared"));
+            let kept = Daemon::start_under(&home(&machine, ".tool"));
+            let in_the_app = Daemon::start_under(&app_file(&machine, "tool"));
+            let file = refused.map(|name| refuse(&machine, name));
+            let mut own = vec![in_the_app.pid];
+            if refused.is_none() {
+                own.push(kept.pid);
+            }
+            own.sort_unstable();
+
+            if as_json {
+                let removed = machine.json(&["vendor-apps", "remove", "tool", "--json"]);
+                let running = removed["still_running"].as_array().unwrap();
+                let running: Vec<u64> = running.iter().map(|one| one["pid"].as_u64().unwrap()).collect();
+                assert_eq!(
+                    running,
+                    own.iter().map(|pid| u64::from(*pid)).collect::<Vec<_>>(),
+                    "{removed}"
+                );
+                assert_eq!(removed["kept_error"].is_string(), refused.is_some(), "{removed}");
+            } else {
+                let out = machine.run(&["vendor-apps", "remove", "tool"]);
+                assert!(out.status.success(), "{out:?}");
+                let said = String::from_utf8(out.stdout).unwrap();
+                let pids: Vec<String> = own.iter().map(u32::to_string).collect();
+                assert!(
+                    said.contains(&format!("To stop them: kill {}\n", pids.join(" "))),
+                    "{said}"
+                );
+                assert!(!said.contains(".shared/packages"), "{said}");
+                let warned = String::from_utf8(out.stderr).unwrap();
+                assert!(file.is_none_or(|file| warned.contains(&file)), "{warned}");
+            }
+        }
+    }
+}
+
+#[test]
 fn a_path_of_a_record_that_no_recipe_may_name_lets_nothing_go_to_the_trash() {
     let edits = [
         (
@@ -1247,7 +1296,9 @@ fn a_job_names_the_thread_whose_control_group_it_is_in_whatever_the_environment_
     for (lines, named, expected) in [
         (thread, None, Some("t-0123456789ab")),
         (thread, Some("t-another"), Some("t-0123456789ab")),
+        (thread, Some("not a name"), Some("t-0123456789ab")),
         ("0::/person\n", Some("t-another"), Some("t-another")),
+        ("0::/person\n", Some("not a name"), None),
         ("0::/person\n", None, None),
     ] {
         fs::write(&group, lines).unwrap();

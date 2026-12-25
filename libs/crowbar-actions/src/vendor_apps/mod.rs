@@ -273,7 +273,9 @@ pub struct VendorAppRemoveResult {
     pub removed_desktop_files: usize,
     pub root_acts_ran: usize,
     /// The app's own processes still running once it is removed: each one
-    /// whose program is in the app's folder or in what the app keeps.
+    /// whose program is in the app's folder or in what the app keeps, but for
+    /// a kept path another app uses too. While `kept_error` is set, only the
+    /// app's folder counts.
     pub still_running: Vec<VendorAppProcess>,
     /// What the app keeps of its own in the home, and left there.
     pub kept: Vec<VendorAppKept>,

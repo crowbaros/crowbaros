@@ -619,8 +619,9 @@ struct Left {
 /// from what it keeps, and what it keeps, with each one's size, what they can
 /// hold, and how to stop or delete them. What another app uses too is said to
 /// stay for it. Where the person's own work can be is named apart, with
-/// no such command, and nothing is given one while a recipe or a record that
-/// could say otherwise cannot be read. Nothing is stopped or deleted.
+/// no such command. While a recipe or a record that says whose a kept path is
+/// cannot be read, no kept path counts as the app's own: what runs from one is
+/// not named, and none is given a command. Nothing is stopped or deleted.
 fn say_what_is_left(
     cx: &Context,
     name: &str,
@@ -636,7 +637,8 @@ fn say_what_is_left(
         .or_else(|| others.as_ref().err().cloned())
         .map(|e| format!("{}: {e}", keeps::whose_is_unknown(&app)));
     let used_by = |path: &str| others.as_ref().map_or_default(|others| others.using(path));
-    let own = keeps.iter().filter(|path| used_by(path).is_empty());
+    let is_its_alone = |path: &str| kept_error.is_none() && used_by(path).is_empty();
+    let own = keeps.iter().filter(|path| is_its_alone(path));
     let (folders, _) = own_folders(cx, app_folders.clone(), own);
     let (_, named) = own_folders(cx, app_folders, keeps);
     for path in keeps {
@@ -674,7 +676,7 @@ fn say_what_is_left(
         let mut delete = String::new();
         for k in &kept {
             out.out_line(&format!("  ~/{}  {}", k.path, size(k.bytes)));
-            if k.used_by.is_empty() {
+            if is_its_alone(&k.path) {
                 delete.push_str(" ~/");
                 delete.push_str(&leftovers::quoted(&k.path));
             }
@@ -686,10 +688,11 @@ fn say_what_is_left(
             let users: Vec<String> = k.used_by.iter().map(|other| label(cx, other)).collect();
             out.out_line(&format!("~/{} stays: {} uses it too.", k.path, users.join(" and ")));
         }
-        match &kept_error {
-            Some(e) => out.err_line(&format!("crowbar vendor-apps: {e}")),
-            None if !delete.is_empty() => out.out_line(&format!("To delete them: rm -r{delete}")),
-            None => {}
+        if let Some(e) = &kept_error {
+            out.err_line(&format!("crowbar vendor-apps: {e}"));
+        }
+        if !delete.is_empty() {
+            out.out_line(&format!("To delete them: rm -r{delete}"));
         }
     }
     let work: Vec<String> = record.removal.as_ref().map_or_default(|removal| {

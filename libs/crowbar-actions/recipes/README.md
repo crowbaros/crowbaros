@@ -100,9 +100,13 @@ crowbar vendor-apps discard localsend        # remove a custom recipe of an app 
   from `remove.holds`, and one `rm -r` that deletes them, but for those another
   installed app uses too, which it says. When this app's recipe or another
   installed app's cannot be read, or a record names a path that no recipe may,
-  there is no such command, and `kept_error` in `--json` gives the reason. Where such a path is itself a link, what it points at is not the app's, and nothing that runs from
-  there is named. It stops and deletes none of them itself, and `--json` gives
-  them as `still_running`, `kept` and `holds`. A folder `remove.work` lists
+  nobody can say which of those paths are the app's alone. Then there is no
+  `rm -r`, only a process that runs from the app's folder is named, and
+  `kept_error` in `--json` gives the reason. Where such a path is itself a
+  link, what it points at is not the app's, and nothing that runs from there is
+  named. Nor is what runs from a path another installed app uses too. It stops
+  and deletes none of them itself, and `--json` gives them as `still_running`,
+  `kept` and `holds`. A folder `remove.work` lists
   stays too. Where it holds anything, the command says that the person's own
   work can be in it, and gives no command to delete it. `--json` gives it as
   `work`.

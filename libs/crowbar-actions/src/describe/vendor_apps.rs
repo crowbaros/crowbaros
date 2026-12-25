@@ -578,7 +578,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
                     "root_acts_ran": { "type": "integer", "minimum": 0 },
                     "still_running": {
                         "type": "array",
-                        "description": "The app's own processes still running, from its folder or what it keeps. Nothing stops them.",
+                        "description": "The app's own processes still running, from its folder or what it alone keeps. With a kept_error, from its folder only. Nothing stops them.",
                         "items": {
                             "type": "object",
                             "properties": {
