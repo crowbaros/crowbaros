@@ -99,6 +99,11 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
             Event::Recorder(event) => record::heard(model, event, cx),
             Event::WindowBounds(bounds) => record::window_moved(model, bounds, cx),
             Event::DevicesChanged => launcher::refresh_entries(model, cx),
+            Event::UpdatesReady(ready) => {
+                model.update(cx, |m, _| m.updates_ready = ready);
+                launcher::refresh_entries(model, cx);
+                refresh = true;
+            }
             Event::FontsChanged => crowbar_ui::FontBook::look_again(cx),
             Event::YoloSwitch(on) => {
                 let m = model.read(cx);
@@ -875,7 +880,8 @@ fn run() -> anyhow::Result<()> {
         launcher::preload(model.clone(), cx);
 
         let (client, tx) = (model.read(cx).launcher_client.clone(), model.read(cx).tx.carrying());
-        catalog::follow(client, tx, cx);
+        catalog::follow(client.clone(), tx, cx);
+        launcher_client::updates::follow(client, model.read(cx).tx.carrying(), cx);
 
         let events_model = model.clone();
         cx.spawn(async move |cx| {

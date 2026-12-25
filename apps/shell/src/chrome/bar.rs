@@ -417,6 +417,28 @@ fn agent_button(m: &Model, fit: Layout, p: Palette) -> Stateful<Div> {
     })
 }
 
+fn updates_ready(ready: u32) -> String {
+    format!("Updates, {ready} ready")
+}
+
+fn updates_button(ready: u32, p: Palette) -> Stateful<Div> {
+    let tip: SharedString = match ready {
+        1 => "1 update ready".into(),
+        _ => format!("{ready} updates ready").into(),
+    };
+    button("updates", "Updates", TOOL, p.surface, None, p)
+        .aria_label(updates_ready(ready))
+        .child(p.icon(Icon::Refresh, p.muted, 13.5))
+        .tooltip(move |_, cx| {
+            let label = tip.clone();
+            cx.new(|_| agent_workspaces::ChipTip { label, palette: p }).into()
+        })
+}
+
+fn open_updates(m: &Model) {
+    m.launcher_client.launch_updates(m.compositor.clone(), m.tx.carrying());
+}
+
 fn status(item: Stateful<Div>, width: f32, compact: bool, p: Palette) -> Stateful<Div> {
     item.flex_none()
         .w(px(width))
@@ -491,6 +513,12 @@ impl Bar {
                             .on_click(cx.listener(|this, _, _, cx| drawer::stop_all_from_mark(&this.model, cx))),
                     )
                 })
+            })
+            .when(fit.updates, |d| {
+                d.child(
+                    updates_button(m.updates_ready, p)
+                        .on_click(cx.listener(|this, _, _, cx| open_updates(this.model.read(cx)))),
+                )
             })
             .when(fit.group != Group::All, |d| {
                 d.child(

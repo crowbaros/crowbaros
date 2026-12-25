@@ -18,6 +18,7 @@ pub(in crate::launcher) enum Command {
     Characters,
     AgentActivity(u64),
     QuickThemes,
+    Updates,
     Yolo(bool),
     Wifi(bool),
     Bluetooth(bool),
@@ -94,6 +95,7 @@ impl Command {
                 Icon::PanelRight,
             ),
             Self::QuickThemes => ("quick-themes", "Quick Themes", "theme switcher", Icon::Palette),
+            Self::Updates => ("updates", "Updates", "update upgrade software packages", Icon::Refresh),
             Self::Yolo(on) => (
                 "yolo",
                 if on { "Turn Off YOLO Mode" } else { "YOLO Mode" },
@@ -214,6 +216,7 @@ impl Command {
             Self::Screenshot => phrase == "shot",
             Self::Record(_) => matches!(phrase, "record" | "recording" | "record screen" | "stop recording"),
             Self::Lock => matches!(phrase, "lock" | "lock screen"),
+            Self::Updates => matches!(phrase, "update" | "updates" | "upgrade"),
             Self::Screensaver => matches!(
                 phrase,
                 "screensaver"
@@ -340,6 +343,10 @@ pub(super) fn provide(model: &Model, items: &mut Vec<LauncherItem>) {
         Command::Clipboard.item("Choose a recent copy to paste"),
         Command::Characters.item("Insert emoji, symbols and other characters"),
         Command::QuickThemes.item("Open the theme switcher"),
+        Command::Updates.item(match model.updates_ready {
+            0 => "Open Updates in Software".to_owned(),
+            ready => format!("{ready} ready"),
+        }),
         Command::Yolo(yolo).item(if yolo {
             "Active · Turn off immediately"
         } else {

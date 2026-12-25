@@ -4,12 +4,13 @@ use super::super::PendingPackage;
 use super::{UpdateSource, UpdatesFound};
 use crate::error::ActionError;
 use crate::job::{Jobs, keep, kept, lock_in, now};
+use crate::vendor_apps::catalog::Machine;
 use crate::vendor_apps::{VendorAppCheckItem, VendorAppCheckStatus};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
 
-const FILE: &str = "ready.json";
+pub(super) const FILE: &str = "ready.json";
 const LOCK: &str = "ready.lock";
 const LOOK_AGAIN_AFTER: u64 = 10 * 60;
 
@@ -18,6 +19,8 @@ const LOOK_AGAIN_AFTER: u64 = 10 * 60;
 pub struct ReadyUpdates {
     /// When the last look began, in Unix seconds.
     pub checked_at: u64,
+    /// When the last look began that Void and the vendors answered.
+    pub complete_at: u64,
     /// When an update last ended. A look that began before it says nothing of
     /// what the update left.
     pub settled_at: u64,
@@ -64,6 +67,9 @@ impl ReadyUpdates {
             return;
         }
         self.checked_at = found.checked_at;
+        if found.out_of_reach().is_none() {
+            self.complete_at = found.checked_at;
+        }
         if let Some(packages) = &found.packages {
             self.packages.clone_from(packages);
         }
@@ -94,14 +100,36 @@ impl ReadyUpdates {
     ) -> Result<(), ActionError> {
         change(jobs, |ready| {
             if let Some(installed) = installed {
-                ready
-                    .packages
-                    .retain(|package| installed.get(&package.name) == package.from.as_ref());
+                ready.packages.retain(|package| is_at_its_from(package, installed));
             }
             ready.apps.retain(|app| !put_in_place.contains(&app.name));
             ready.settled_at = ended_at;
         })
     }
+
+    pub(super) fn leave_what_waits(
+        jobs: &Jobs,
+        installed: &HashMap<String, String>,
+        machine: &Machine,
+        now: u64,
+    ) -> Result<(), ActionError> {
+        let waits = |ready: &Self| {
+            let mut left = ready.clone();
+            left.packages.retain(|package| is_at_its_from(package, installed));
+            left.apps
+                .retain(|app| !machine.was_changed_between(&app.name, ready.checked_at, now));
+            left
+        };
+        let ready = Self::read(jobs);
+        if waits(&ready) == ready {
+            return Ok(());
+        }
+        change(jobs, |ready| *ready = waits(ready))
+    }
+}
+
+fn is_at_its_from(package: &PendingPackage, installed: &HashMap<String, String>) -> bool {
+    installed.get(&package.name) == package.from.as_ref()
 }
 
 fn change(jobs: &Jobs, change: impl FnOnce(&mut ReadyUpdates)) -> Result<(), ActionError> {

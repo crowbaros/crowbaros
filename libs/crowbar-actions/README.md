@@ -1318,7 +1318,13 @@ Before that a Stop, or 150 s in all, calls it off and takes the ask back.
 or an update, less what an update brought up to date. A side or an app that a look
 did not reach keeps what it had. A look that began before an update ended
 says nothing of what the update left, so it is dropped. A time in the file that
-is yet to come, from a clock that was wrong, counts as none.
+is yet to come, from a clock that was wrong, counts as none. `complete_at` is
+when the last look began that both Void and the vendors answered, from which
+Base's [update check](../../base/README.md#the-update-check) counts its 6 hours.
+`UpdatesWatcher` follows how many updates wait. `InstalledWatcher` hears when
+one may have been made by another program, and `updates::leave_what_waits` then
+takes out each package that is no longer at its `from` and each app installed
+again or removed since the look.
 
 ### Jobs
 

@@ -177,6 +177,7 @@ impl<'a> Screen<'a> {
 fn ready() -> ReadyUpdates {
     ReadyUpdates {
         checked_at: 1_798_211_000,
+        complete_at: 0,
         settled_at: 0,
         packages: vec![PendingPackage {
             name: "mesa".into(),

@@ -50,9 +50,8 @@ publication. Theme packages supply no vendor recipe or program to run.
   install in their own process, through `list`, `show`, `install`,
   `install_at`, `update_at`, and `remove_at`, and Packages checks for
   updates through `check`.
-- Base's [vendor-app update check](../../base/README.md#vendor-app-updates)
-  runs the `crowbar` command's `vendor-apps check`, and does not link this
-  crate.
+- Base's [update check](../../base/README.md#the-update-check) runs the
+  `crowbar` command's `software check`, and does not link this crate.
 
 `VendorAppsPort::plan_updates` is for an [update of everything](../crowbar-actions/README.md#updating-everything),
 which asks once for all apps. It looks up every installed app, four at a time as

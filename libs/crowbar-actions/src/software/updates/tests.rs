@@ -12,6 +12,7 @@ use crowbar_ipc::root_helper::{
 use proptest::prelude::*;
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixListener;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -1172,6 +1173,11 @@ fn a_check_keeps_what_it_found_and_a_side_out_of_reach_keeps_what_it_had() {
     assert!(ready.packages.is_empty());
     assert_eq!(ready.apps[0].name, "zoom");
 
+    vendors.checked = vec![item("codex", VendorAppCheckStatus::UpToDate)];
+    let whole = check_with(&jobs, &vendors, &|| Ok(Vec::new())).unwrap();
+    assert_eq!(ReadyUpdates::read(&jobs).complete_at, whole.checked_at);
+
+    vendors.checked = vec![item("zoom", VendorAppCheckStatus::Unreachable)];
     let nobody = check_with(&jobs, &vendors, &|| Err(ActionError::unavailable("no network")));
     assert_eq!(nobody.unwrap_err().kind, ErrorKind::Unavailable);
 }
@@ -1195,6 +1201,74 @@ fn an_odd_lock_of_what_is_ready_is_named_and_stops_no_update() {
             .contains("Move it elsewhere, then try again.")
     );
     assert_eq!(std::fs::read_to_string(&own).unwrap(), "the person's own");
+}
+
+#[test]
+fn a_look_is_whole_when_void_and_a_vendor_answered() {
+    use VendorAppCheckStatus::{Available, Failed, Unreachable, UpToDate, UpdatesItself};
+    let void_missed = [UpdateProblem {
+        source: UpdateSource::Void,
+        message: "503".into(),
+    }];
+    for (statuses, problems, whole) in [
+        (&[][..], &[][..], true),
+        (&[UpdatesItself, Failed], &[], true),
+        (&[Unreachable, UpToDate], &[], true),
+        (&[Available], &void_missed, false),
+        (&[Unreachable, UpdatesItself], &[], false),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let jobs = Jobs::at(dir.path().join("software"));
+        let look = |checked_at, statuses: &[VendorAppCheckStatus], problems: &[UpdateProblem]| UpdatesFound {
+            checked_at,
+            packages: None,
+            apps: statuses.iter().map(|status| item("zoom", *status)).collect(),
+            problems: problems.to_vec(),
+        };
+        ReadyUpdates::found(&jobs, &look(10, &[], &[])).unwrap();
+        let next = look(20, statuses, problems);
+        assert_eq!(next.out_of_reach().is_none(), whole, "{statuses:?}");
+        ReadyUpdates::found(&jobs, &next).unwrap();
+        let ready = ReadyUpdates::read(&jobs);
+        assert_eq!((ready.checked_at, ready.complete_at), (20, if whole { 20 } else { 10 }));
+    }
+}
+
+#[test]
+fn an_app_waits_until_it_is_installed_again_or_removed() {
+    use crate::vendor_apps::catalog::Machine;
+    use std::time::UNIX_EPOCH;
+
+    let dir = tempfile::tempdir().unwrap();
+    let jobs = Jobs::at(dir.path().join("software"));
+    let machine = Machine {
+        home: dir.path().join("home"),
+    };
+    let app = item("zoom", VendorAppCheckStatus::Available);
+    let looked = UpdatesFound {
+        checked_at: 1000,
+        packages: Some(Vec::new()),
+        apps: vec![app],
+        problems: Vec::new(),
+    };
+    let record = machine.install_record("zoom");
+    std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+    ReadyUpdates::found(&jobs, &looked).unwrap();
+    let waits_at = |now| {
+        ReadyUpdates::leave_what_waits(&jobs, &HashMap::new(), &machine, now).unwrap();
+        let waits = !ReadyUpdates::read(&jobs).apps.is_empty();
+        ReadyUpdates::found(&jobs, &looked).unwrap();
+        waits
+    };
+    assert!(waits_at(2000));
+    std::fs::write(&record, "{}").unwrap();
+    for (written, waits) in [(900, true), (1000, true), (1001, false), (2000, false), (2001, true)] {
+        let written_at = UNIX_EPOCH + Duration::from_secs(written);
+        std::fs::File::open(&record).unwrap().set_modified(written_at).unwrap();
+        assert_eq!(waits_at(2000), waits, "{written}");
+    }
+    std::fs::rename(record.parent().unwrap(), dir.path().join("elsewhere")).unwrap();
+    assert!(!waits_at(2000));
 }
 
 #[test]
@@ -1293,6 +1367,49 @@ fn a_report_is_written_as_its_schema_says() {
     assert_eq!(written["job"]["result"]["updated"][0]["kind"], "package");
 }
 
+#[test]
+fn the_installed_watcher_hears_a_new_list_a_package_and_an_app_that_has_an_update() {
+    use crate::vendor_apps::catalog::Machine;
+    use std::fs;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let jobs = Jobs::at(root.join("software"));
+    let machine = Machine {
+        home: root.join("home"),
+    };
+    let packages = root.join("xbps/pkgdb.plist");
+    let record = |app: &str| machine.install_record(app);
+    let write = |path: &std::path::Path| {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        crowbar_fs::write_private_atomic(path, b"{}").unwrap();
+    };
+    write(&packages);
+    write(&record("zoom"));
+    write(&record("codex"));
+    let mut watcher = InstalledWatcher::beside(packages.clone(), jobs.clone(), machine.clone()).unwrap();
+    let still = |watcher: &mut InstalledWatcher| !watcher.wait(Duration::from_millis(200)).unwrap();
+    let mut hears = |change: &dyn Fn()| {
+        assert!(still(&mut watcher));
+        change();
+        assert!(watcher.wait(Duration::from_secs(20)).unwrap());
+        while watcher.wait(Duration::from_millis(200)).unwrap() {}
+    };
+    hears(&|| write(&packages));
+    hears(&|| {
+        let app = json!({"name": "zoom", "label": "Zoom", "status": "available"});
+        let ready =
+            json!({"checked_at": 1, "complete_at": 1, "settled_at": 0, "packages": [], "apps": [app]}).to_string();
+        fs::create_dir_all(jobs.folder()).unwrap();
+        crowbar_fs::write_private_atomic(&jobs.folder().join("ready.json"), ready.as_bytes()).unwrap();
+    });
+    hears(&|| write(&record("zoom")));
+    let folder = record("zoom").parent().unwrap().to_owned();
+    hears(&|| fs::rename(&folder, root.join("aside")).unwrap());
+    write(&record("codex"));
+    assert!(still(&mut watcher));
+}
+
 fn some_packages() -> impl Strategy<Value = Vec<PendingPackage>> {
     prop::collection::btree_set("[a-d]", 0..4).prop_map(|names| {
         names
@@ -1323,6 +1440,34 @@ proptest! {
         let split: Vec<&str> = said.split(", ").flat_map(|part| part.split(" and ")).filter(|part| !part.is_empty()).collect();
         prop_assert_eq!(&split, &parts);
         prop_assert_eq!(said.matches(" and ").count(), usize::from(parts.len() > 1));
+    }
+
+    #[test]
+    fn what_waits_is_each_package_still_at_its_from_and_an_unchanged_list_is_not_written(
+        packages in some_packages(),
+        moved_on in prop::collection::btree_set("[a-d]", 0..4),
+        gone in prop::collection::btree_set("[a-d]", 0..2),
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let jobs = Jobs::at(dir.path().join("software"));
+        let mut packages = packages;
+        packages.push(package("new", None, "1_1"));
+        let looked = UpdatesFound { checked_at: 10, packages: Some(packages.clone()), apps: Vec::new(), problems: Vec::new() };
+        ReadyUpdates::found(&jobs, &looked).unwrap();
+        let installed: HashMap<String, String> = packages.iter().filter(|package| !gone.contains(&package.name)).filter_map(|package| {
+            let from = package.from.clone()?;
+            Some((package.name.clone(), if moved_on.contains(&package.name) { "3_1".into() } else { from }))
+        }).collect();
+        let file = jobs.folder().join("ready.json");
+        let written = || std::fs::metadata(&file).unwrap().ino();
+        let before = written();
+        let machine = crate::vendor_apps::catalog::Machine { home: dir.path().into() };
+        ReadyUpdates::leave_what_waits(&jobs, &installed, &machine, 20).unwrap();
+        packages.retain(|package| !moved_on.contains(&package.name) && !gone.contains(&package.name));
+        let left = ReadyUpdates::read(&jobs);
+        prop_assert_eq!(&left.packages, &packages);
+        prop_assert_eq!((left.checked_at, left.settled_at), (10, 0));
+        prop_assert_eq!(written() == before, Some(packages) == looked.packages);
     }
 
     #[test]

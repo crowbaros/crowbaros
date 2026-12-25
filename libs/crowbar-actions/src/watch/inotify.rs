@@ -26,20 +26,15 @@ impl AsFd for DirFileWatcher {
 }
 
 impl DirFileWatcher {
-    pub(super) fn for_files(files: &[PathBuf]) -> io::Result<Self> {
-        let mut targets = Vec::new();
-        for file in files {
-            let Some((dir, name)) = file.parent().zip(file.file_name().and_then(|name| name.to_str())) else {
-                return Err(io::Error::other("No settings file to watch."));
-            };
-            targets.push(Target {
-                dir: dir.to_owned(),
-                filenames: vec![name.to_owned()],
-            });
-        }
-        let (watcher, unplaced) = DirWatcher::replacing(targets, TARGET_MASK)?;
+    pub(crate) fn for_files(files: &[PathBuf]) -> io::Result<Self> {
+        let (watcher, unplaced) = DirWatcher::replacing(each(files)?, TARGET_MASK)?;
         report(&unplaced);
         Ok(Self { watcher })
+    }
+
+    pub(crate) fn follow_files(&mut self, files: &[PathBuf]) -> io::Result<()> {
+        report(&self.watcher.replace_targets(each(files)?));
+        Ok(())
     }
 
     pub(super) fn for_folders(folders: &[PathBuf]) -> io::Result<Self> {
@@ -75,6 +70,22 @@ impl ChangeSource for DirFileWatcher {
     fn drain_changed(&mut self) -> io::Result<bool> {
         Ok(self.drain_changed())
     }
+}
+
+fn each(files: &[PathBuf]) -> io::Result<Vec<Target>> {
+    files
+        .iter()
+        .map(|file| {
+            let (dir, name) = file
+                .parent()
+                .zip(file.file_name().and_then(|name| name.to_str()))
+                .ok_or_else(|| io::Error::other("No file to watch."))?;
+            Ok(Target {
+                dir: dir.to_owned(),
+                filenames: vec![name.to_owned()],
+            })
+        })
+        .collect()
 }
 
 fn whole(folders: &[PathBuf]) -> Vec<Target> {

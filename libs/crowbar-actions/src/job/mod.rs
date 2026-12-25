@@ -357,6 +357,11 @@ impl Jobs {
         Ok(Self::at(crate::settings_store::visible(state.join(FOLDER))?))
     }
 
+    /// Those of the person whose home is `home`. No environment variable is read.
+    pub fn of(home: &Path) -> Self {
+        Self::at(crowbar_fs::person_state_dir(home).join(FOLDER))
+    }
+
     /// The jobs whose files are in `folder`.
     pub fn at(folder: PathBuf) -> Self {
         Self { folder }

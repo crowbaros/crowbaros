@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::time::UNIX_EPOCH;
 
 use crate::vendor_apps::recipe::{Entry, Source};
 
@@ -15,9 +16,26 @@ pub struct Machine {
     pub home: PathBuf,
 }
 
+impl Machine {
+    /// The record of a downloaded app's install.
+    pub fn install_record(&self, name: &str) -> PathBuf {
+        self.home.join(APPS_FOLDER).join(name).join(INSTALL_RECORD)
+    }
+
+    pub(crate) fn was_changed_between(&self, name: &str, since: u64, now: u64) -> bool {
+        let record = self.install_record(name);
+        match record.metadata().and_then(|about| about.modified()) {
+            Ok(written) => written
+                .duration_since(UNIX_EPOCH)
+                .is_ok_and(|written| (since + 1..=now).contains(&written.as_secs())),
+            Err(_) => record.parent().is_none_or(|folder| !folder.exists()),
+        }
+    }
+}
+
 /// Whether the app is installed, by looking for one file.
 pub fn is_present(name: &str, entry: &Entry, machine: &Machine) -> bool {
     match &entry.source {
-        Source::Download(_) => machine.home.join(APPS_FOLDER).join(name).join(INSTALL_RECORD).is_file(),
+        Source::Download(_) => machine.install_record(name).is_file(),
     }
 }

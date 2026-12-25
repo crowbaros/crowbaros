@@ -1,0 +1,218 @@
+// SPDX-License-Identifier: MIT
+
+use super::*;
+use crate::plan::{FIRST_RETRY, INTERVAL};
+use serde_json::{Value, json};
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+
+const START: u64 = 1_000_000_000;
+
+struct Rig {
+    home: tempfile::TempDir,
+    service: Service,
+}
+
+fn mesa_as_it_was() -> Result<HashMap<String, String>, ActionError> {
+    Ok(HashMap::from([("mesa".into(), "1_1".into())]))
+}
+
+fn mesa_updated() -> Result<HashMap<String, String>, ActionError> {
+    Ok(HashMap::from([("mesa".into(), "2_1".into())]))
+}
+
+fn routes(gateway: &str) -> Routes {
+    Routes::from([("eth0".to_string(), gateway.to_string())])
+}
+
+fn mesa() -> Value {
+    json!({"name": "mesa", "action": "update", "from": "1_1", "to": "2_1", "download": 1, "size": 1})
+}
+
+fn zoom() -> Value {
+    json!({"name": "zoom", "label": "Zoom", "status": "available", "release": "v2"})
+}
+
+impl Rig {
+    fn new() -> Self {
+        let home = tempfile::tempdir().unwrap();
+        let service = Service {
+            jobs: Jobs::of(home.path()),
+            machine: Machine {
+                home: home.path().into(),
+            },
+            installed: mesa_as_it_was,
+            plan: Plan::default(),
+            changed: true,
+        };
+        fs::create_dir_all(service.jobs.folder()).unwrap();
+        let rig = Self { home, service };
+        rig.the_command("exit 9");
+        rig
+    }
+
+    fn the_command(&self, does: &str) {
+        let asked = self.home.path().join("asked");
+        let script = format!("#!/bin/sh\necho \"$*\" >> '{}'\n{does}\n", asked.display());
+        let next = self.home.path().join("crowbar.next");
+        fs::write(&next, script).unwrap();
+        fs::set_permissions(&next, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::rename(next, self.crowbar()).unwrap();
+    }
+
+    fn a_look_finds(&self, checked_at: u64, packages: &Value, apps: &Value, problems: &Value) {
+        let found = json!({"checked_at": checked_at, "packages": packages, "apps": apps, "problems": problems});
+        let complete_at = if *problems == json!([]) { checked_at } else { 0 };
+        self.keep(checked_at, complete_at, packages, apps, ".next");
+        let ready = self.service.jobs.folder().join("ready.json");
+        self.the_command(&format!("cp '{0}.next' '{0}'\necho '{found}'", ready.display()));
+    }
+
+    fn keep(&self, checked_at: u64, complete_at: u64, packages: &Value, apps: &Value, suffix: &str) {
+        let packages = if packages.is_null() { &json!([]) } else { packages };
+        let ready = json!({
+            "checked_at": checked_at, "complete_at": complete_at, "settled_at": 0,
+            "packages": packages, "apps": apps,
+        });
+        let file = self.service.jobs.folder().join(format!("ready.json{suffix}"));
+        fs::write(file, ready.to_string()).unwrap();
+    }
+
+    fn crowbar(&self) -> PathBuf {
+        self.home.path().join("crowbar")
+    }
+
+    fn look(&mut self, now: u64) {
+        self.look_on("1", now);
+    }
+
+    fn look_on(&mut self, gateway: &str, now: u64) {
+        self.service.look(&self.crowbar(), now, routes(gateway));
+    }
+
+    fn asked(&self) -> Vec<String> {
+        fs::read_to_string(self.home.path().join("asked"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
+    fn ready(&self) -> usize {
+        ReadyUpdates::read(&self.service.jobs).count()
+    }
+}
+
+#[test]
+fn a_check_looks_at_void_and_the_vendors_every_six_hours_and_installs_nothing() {
+    let mut rig = Rig::new();
+    rig.a_look_finds(START, &json!([mesa()]), &json!([]), &json!([]));
+    rig.look(START);
+    assert_eq!(rig.ready(), 1);
+    for later in [1, INTERVAL - 1] {
+        rig.look(START + later);
+    }
+    assert_eq!(rig.asked(), ["software check --json"]);
+    rig.look(START + INTERVAL);
+    assert_eq!(rig.asked(), ["software check --json"; 2]);
+}
+
+#[test]
+fn a_look_somebody_else_took_puts_the_next_check_off() {
+    let mut rig = Rig::new();
+    rig.keep(START, START, &json!([mesa()]), &json!([]), "");
+    rig.look(START + INTERVAL - 1);
+    assert_eq!(rig.asked(), [""; 0]);
+    rig.keep(START + 60, START, &json!([mesa()]), &json!([]), "");
+    rig.look(START + INTERVAL);
+    assert_eq!(rig.asked().len(), 1);
+}
+
+#[test]
+fn a_check_that_did_not_reach_both_sides_is_made_again() {
+    let unreachable = json!([{"name": "zoom", "label": "Zoom", "status": "unreachable", "message": "offline"}]);
+    let no_void = json!([{"source": "void", "message": "503"}]);
+    for (packages, apps, problems) in [
+        (json!(null), json!([zoom()]), no_void),
+        (json!([]), unreachable, json!([])),
+    ] {
+        let mut rig = Rig::new();
+        rig.a_look_finds(START, &packages, &apps, &problems);
+        rig.look(START);
+        rig.look(START + FIRST_RETRY - 1);
+        assert_eq!(rig.asked().len(), 1);
+        rig.look(START + FIRST_RETRY);
+        assert_eq!(rig.asked().len(), 2);
+        rig.look_on("2", START + FIRST_RETRY + 1);
+        assert_eq!(rig.asked().len(), 3);
+    }
+}
+
+#[test]
+fn a_check_that_fails_shows_nothing_new_and_keeps_what_was_ready() {
+    let mut rig = Rig::new();
+    rig.keep(START, START, &json!([mesa()]), &json!([]), "");
+    let now = START + INTERVAL;
+    for fails in ["echo 'no network' >&2; exit 4", "echo 'not json'"] {
+        rig.the_command(fails);
+        rig.service.plan = Plan::default();
+        rig.look(now);
+        assert_eq!(rig.ready(), 1);
+        rig.look(now + FIRST_RETRY);
+    }
+    assert_eq!(rig.asked().len(), 4);
+    let error = check(Path::new("/nonexistent/crowbar")).unwrap_err();
+    assert!(error.contains("could not start"), "{error}");
+}
+
+#[test]
+fn an_update_by_any_program_is_taken_out_with_no_other_check() {
+    let mut rig = Rig::new();
+    let looked = now() - 3600;
+    let record = rig.service.machine.install_record("zoom");
+    fs::create_dir_all(record.parent().unwrap()).unwrap();
+    fs::write(&record, "{}").unwrap();
+    let long_ago = UNIX_EPOCH + Duration::from_secs(looked - 3600);
+    let installed_at = |at| fs::File::open(&record).unwrap().set_modified(at).unwrap();
+    installed_at(long_ago);
+    rig.keep(looked, looked, &json!([mesa()]), &json!([zoom()]), "");
+    let look = |rig: &mut Rig| {
+        rig.service.changed = true;
+        rig.look(now());
+        rig.ready()
+    };
+    assert_eq!(look(&mut rig), 2);
+    rig.service.installed = mesa_updated;
+    assert_eq!(look(&mut rig), 1);
+    installed_at(SystemTime::now() + Duration::from_secs(9 * 3600));
+    assert_eq!(look(&mut rig), 1);
+    installed_at(SystemTime::now());
+    assert_eq!(look(&mut rig), 0);
+    assert_eq!(rig.asked(), [""; 0]);
+}
+
+#[test]
+fn the_service_waits_while_an_update_of_everything_runs() {
+    use crowbar_actions::job::{JobKind, JobRequest, NewJob, StepName};
+    let mut rig = Rig::new();
+    let update = NewJob {
+        request: JobRequest::UpdateEverything {
+            without_snapshot: false,
+        },
+        title: "Update everything".into(),
+        steps: vec![StepName::Look],
+        update: None,
+    };
+    let running = rig
+        .service
+        .jobs
+        .hold()
+        .unwrap()
+        .begin::<Value>(JobKind::Update, update)
+        .unwrap();
+    rig.look(START);
+    assert_eq!(rig.asked(), [""; 0]);
+    drop(running);
+    rig.look(START);
+    assert_eq!(rig.asked().len(), 1);
+}

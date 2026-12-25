@@ -1818,13 +1818,10 @@ name = "crowbar-vendor-updates"
 version = "0.1.0"
 dependencies = [
  "crowbar-actions",
- "crowbar-fs",
  "crowbar-protocol",
  "proptest",
- "serde",
  "serde_json",
  "tempfile",
- "zbus 5.19.0",
 ]
 
 [[package]]

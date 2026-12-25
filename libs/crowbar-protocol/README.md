@@ -77,6 +77,10 @@ links none of what is here (`xtask` checks it,
   [`Reply<TimeFormatSnapshot>`](../../base/launcher/README.md#time-format)
   lines, each with the person's whole choice.
 
+  On the shell's socket, `watch_updates` returns a stream of
+  [`Reply<UpdatesSnapshot>`](../../base/launcher/README.md#updates) lines, at
+  most `MAX_UPDATES_REPLY_BYTES` each, with how many updates are ready.
+
   On the shell's socket, `watch_launcher_entries` returns a stream of
   [`Reply<Done>`](../../base/launcher/README.md#what-it-serves-the-shell)
   lines, at most `MAX_ENTRIES_CHANGED_BYTES` each. Each says that

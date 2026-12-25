@@ -3,10 +3,10 @@
 PROGRAM=/usr/local/bin/crowbar
 NAME=crowbar-check-tool
 SERVICE=crowbar-vendor-updates
-LOG=/var/log/$SERVICE/current
+SHELL_LOG=/var/log/crowbar-shell/current
 u=$(getent passwd 1003 | cut -d: -f1)
 h=$(getent passwd 1003 | cut -d: -f6)
-STATE="$h/.local/state/crowbaros/vendor-updates.json"
+READY="$h/.local/state/crowbaros/software/ready.json"
 RECIPES="$h/.config/crowbaros/recipes"
 w=$(mktemp -d)
 chmod 755 "$w"
@@ -78,31 +78,34 @@ publish 2.0.0
 echo "check $(person "$PROGRAM" vendor-apps check "$NAME" 2>&1)"
 
 sv stop "$SERVICE" >/dev/null
-rm -f "$STATE"
-offers() { n=$(grep -c "offered updates for $NAME" "$LOG" 2>/dev/null); echo "${n:-0}"; }
-before=$(offers)
-sv start "$SERVICE" >/dev/null
-t=$(($(date +%s) + 30))
-until [ "$(offers)" -gt "$before" ]; do
-  [ "$(date +%s)" -ge "$t" ] && break
-  sleep 0.2
-done
-echo "offered $(($(offers) - before))"
-echo "owner $(stat -c '%u %a' "$STATE" 2>/dev/null)"
-announced() {
-  python3 -c 'import json, sys; print(int(json.load(open(sys.argv[1])).get("announced", {}).get(sys.argv[2]) == ["v2.0.0"]))' \
-    "$STATE" "$NAME" 2>/dev/null || echo 0
+rm -f "$READY"
+cards() { n=$(grep -c "SHELL notification " "$SHELL_LOG" 2>/dev/null); echo "${n:-0}"; }
+ready() {
+  python3 -c 'import json, sys; print(*(a["release"] for a in json.load(open(sys.argv[1]))["apps"] if a["name"] == sys.argv[2]))' \
+    "$READY" "$NAME" 2>/dev/null || echo unreadable
 }
-t=$(($(date +%s) + 10))
-until [ "$(announced)" = 1 ]; do [ "$(date +%s)" -ge "$t" ] && break; sleep 0.2; done
-echo "kept $(announced)"
+waits() {
+  t=$(($(date +%s) + $2))
+  until [ "$(ready)" = "$1" ]; do [ "$(date +%s)" -ge "$t" ] && break; sleep 0.2; done
+  echo "$(ready)"
+}
+before=$(cards)
+sv start "$SERVICE" >/dev/null
+echo "ready $(waits v2.0.0 120)"
+echo "owner $(stat -c '%u %a' "$READY" 2>/dev/null)"
+sleep 2
+echo "cards $(($(cards) - before))"
 echo "fetched $(grep -a -c 'v2.0.0/tool.tar.gz' "$w/requests")"
 echo "run $(person "$h/.local/bin/$NAME" --version 2>&1)"
 echo "process $(pgrep -u "$u" -x -f /usr/local/bin/$SERVICE | wc -l)"
 
+person "$PROGRAM" vendor-apps update "$NAME" >/dev/null 2>&1
+echo "updated $(person "$h/.local/bin/$NAME" --version 2>&1)"
+echo "left [$(waits "" 20)]"
+
 person "$PROGRAM" vendor-apps remove "$NAME" >/dev/null 2>&1
 sv stop "$SERVICE" >/dev/null
-rm -f "$STATE" "$RECIPES/$NAME.toml"
+rm -f "$READY" "$RECIPES/$NAME.toml"
 sv start "$SERVICE" >/dev/null
 kill "$server" 2>/dev/null
 rm -rf "$w"

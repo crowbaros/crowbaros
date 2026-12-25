@@ -52,7 +52,16 @@ pub(super) struct Layout {
     pub agent: f32,
     pub record: f32,
     pub mark_room: MarkRoom,
+    pub updates: bool,
     pub fits: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Holds {
+    pub numbers: usize,
+    pub threads: usize,
+    pub timer: bool,
+    pub updates: bool,
 }
 
 /// What a second sign takes in the recording mark.
@@ -97,11 +106,31 @@ impl Layout {
     }
 
     pub(super) fn fit(m: &Model, width: f32, numbers: usize, threads: usize, timer: bool) -> Self {
-        let full = Self::with(m, width, numbers, threads, timer, Face::Time);
+        let holds = Holds {
+            numbers,
+            threads,
+            timer,
+            updates: false,
+        };
+        let without = Self::fit_around(m, width, holds);
+        if m.updates_ready == 0 {
+            return without;
+        }
+        let with = Self::fit_around(m, width, Holds { updates: true, ..holds });
+        let costs = with.group > without.group || with.record < without.record || with.face != without.face;
+        if costs && without.group != Group::None {
+            without
+        } else {
+            with
+        }
+    }
+
+    fn fit_around(m: &Model, width: f32, holds: Holds) -> Self {
+        let full = Self::with(m, width, holds, Face::Time);
         if m.time_format == TimeFormat::TwentyFourHour {
             return full;
         }
-        let digits = Self::with(m, width, numbers, threads, timer, Face::Digits);
+        let digits = Self::with(m, width, holds, Face::Digits);
         let hides_the_mark = full.record <= 0. && digits.record > 0.;
         let folds_more = full.group > digits.group;
         let overflows = !full.fits && digits.fits;
@@ -112,19 +141,11 @@ impl Layout {
         }
     }
 
-    fn with(m: &Model, width: f32, numbers: usize, threads: usize, timer: bool, small: Face) -> Self {
+    fn with(m: &Model, width: f32, holds: Holds, small: Face) -> Self {
         let sized = |record| {
-            let preferred = Self::measure(
-                m,
-                width,
-                numbers,
-                threads,
-                timer,
-                (width < 600.).then_some(small),
-                record,
-            );
+            let preferred = Self::measure(m, width, holds, (width < 600.).then_some(small), record);
             if width >= 600. && preferred.group != Group::None {
-                let compact = Self::measure(m, width, numbers, threads, timer, Some(small), record);
+                let compact = Self::measure(m, width, holds, Some(small), record);
                 if compact.group < preferred.group || (!preferred.fits && compact.fits) {
                     return compact;
                 }
@@ -156,15 +177,13 @@ impl Layout {
         sized(0.)
     }
 
-    pub(super) fn measure(
-        m: &Model,
-        width: f32,
-        numbers: usize,
-        threads: usize,
-        timer: bool,
-        small: Option<Face>,
-        record: f32,
-    ) -> Self {
+    pub(super) fn measure(m: &Model, width: f32, holds: Holds, small: Option<Face>, record: f32) -> Self {
+        let Holds {
+            numbers,
+            threads,
+            timer,
+            updates,
+        } = holds;
         let narrow = small.is_some();
         let face = small.unwrap_or(Face::Dated);
         let twelve = m.time_format == TimeFormat::TwelveHour;
@@ -239,6 +258,7 @@ impl Layout {
             agent,
             record,
             mark_room: MarkRoom::Whole,
+            updates: false,
             fits: false,
         };
         for group in [Group::None, Group::Workspaces, Group::Tools, Group::All] {
@@ -248,8 +268,13 @@ impl Layout {
                 left += APP + space;
                 right += agent + TOOL + tools_gap;
             }
-            if matches!(group, Group::None | Group::Workspaces) {
+            let shortcuts = matches!(group, Group::None | Group::Workspaces);
+            if shortcuts {
                 right += APP + TOOL + tools_gap * 2.;
+            }
+            let updates = updates && shortcuts;
+            if updates {
+                right += TOOL + tools_gap;
             }
             if timer_left {
                 left += timer + space;
@@ -258,6 +283,7 @@ impl Layout {
             }
             if left + right <= available || group == Group::All {
                 layout.group = group;
+                layout.updates = updates;
                 if left + right > available && timer_left {
                     left -= timer + space;
                     layout.timer = 0.;

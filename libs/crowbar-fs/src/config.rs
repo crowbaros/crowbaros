@@ -120,6 +120,12 @@ pub fn person_config_dir(home: &Path) -> PathBuf {
     home.join(PERSON_CONFIG_DIR)
 }
 
+/// The CrowbarOS state folder of the person whose home directory is `home`:
+/// `<home>/.local/state/crowbaros`. No environment variable is read.
+pub fn person_state_dir(home: &Path) -> PathBuf {
+    home.join(".local/state/crowbaros")
+}
+
 /// Resolve `<xdg_config_dir>/crowbaros/<filename>`.
 pub fn crowbar_config_path(filename: &str) -> io::Result<PathBuf> {
     Ok(crowbar_config_dir()?.join(filename))

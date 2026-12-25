@@ -1341,7 +1341,13 @@ fn assert_the_period_goes_only_when_it_must(m: &Model, width: f32, case: &str) {
     };
     for record in marks {
         let small = Some(Face::Time);
-        let time = Layout::measure(m, width, bar.numbered.len(), bar.threads.len(), timer, small, record);
+        let holds = layout::Holds {
+            numbers: bar.numbered.len(),
+            threads: bar.threads.len(),
+            timer,
+            updates: fit.updates,
+        };
+        let time = Layout::measure(m, width, holds, small, record);
         assert!(
             !time.fits || time.group > fit.group,
             "{case}: {:?} holds the whole time beside a {record} px mark",
@@ -1547,6 +1553,137 @@ fn the_applications_button_says_the_grid_is_open_however_it_opened_or_closed(cx:
         assert_eq!(said(&mut win), Some(false), "switched to the launcher");
         cx.update(|cx| launcher::toggle(model.clone(), cx));
     }
+}
+
+fn updates(model: &Entity<Model>, ready: u32, cx: &mut TestAppContext) {
+    model.update(cx, |m, cx| {
+        m.updates_ready = ready;
+        cx.refresh_windows();
+    });
+}
+
+#[gpui::test]
+fn updates_that_are_ready_are_in_the_bar_or_its_menu_and_put_nothing_else_out(cx: &mut TestAppContext) {
+    use super::{Group, Workspaces, layout::Face};
+    let (model, mut win) = bar(cx);
+    let (mut in_the_bar, mut in_the_menu, mut folded) = (0, 0, 0);
+    for ((workspaces, threads, format), pixels) in [
+        (4, 0, TimeFormat::TwelveHour),
+        (4, 0, TimeFormat::TwentyFourHour),
+        (9, 3, TimeFormat::TwelveHour),
+    ]
+    .into_iter()
+    .flat_map(|crowd| [11, 13, 20].map(|pixels| (crowd, pixels)))
+    {
+        crate::ui::text_sizes::set(&model, pixels, cx);
+        for (is_busy, recording) in [(false, None), (true, None), (true, Some(7_000))] {
+            model.update(cx, |m, cx| {
+                let now = cx.background_executor().now();
+                show_clock(m, format);
+                busy(m, workspaces, threads, now);
+                if !is_busy {
+                    m.timer = crate::quick_timer::QuickTimer::default();
+                    let _ = m.agent.handle_event(AgentEvent::Activity {
+                        working: Vec::new(),
+                        waiting: Vec::new(),
+                    });
+                }
+                heard_recording(m, recording, now);
+            });
+            for width in (200..1300).step_by(7).map(|width| width as f32) {
+                let case = format!("{workspaces} and {threads} at {pixels} px, {is_busy}, {recording:?} at {width}");
+                let fit = |ready, cx: &mut TestAppContext| {
+                    updates(&model, ready, cx);
+                    model.read_with(cx, |m, _| Workspaces::read(m).layout(m, width))
+                };
+                let (without, with) = (fit(0, cx), fit(28, cx));
+                assert!(!without.updates, "{case}");
+                assert_eq!(
+                    (with.fits, with.timer > 0.),
+                    (without.fits, without.timer > 0.),
+                    "{case}"
+                );
+                if with.updates {
+                    in_the_bar += 1;
+                } else {
+                    in_the_menu += 1;
+                    assert_ne!(with.group, Group::None, "{case}");
+                }
+                if with.group > without.group {
+                    folded += 1;
+                    assert!(without.group == Group::None && without.face != Face::Dated, "{case}");
+                    assert_eq!(with.group, Group::Workspaces, "{case}");
+                } else {
+                    assert_eq!(with.record > 0., without.record > 0., "{case}");
+                }
+                if without.group != Group::None {
+                    let gives_up = |fit: super::Layout| (fit.face, fit.record, fit.timer);
+                    assert_eq!(gives_up(with), gives_up(without), "{case}");
+                }
+            }
+            for width in [213., 280., 320., 480., 640., 800., 1280.] {
+                let report = resized(&mut win, width);
+                no_overlaps(&mut win, &report, width);
+                let fit = model.read_with(cx, |m, _| Workspaces::read(m).layout(m, width));
+                let icon = report.find(Role::Button, "Updates, 28 ready");
+                assert_eq!(icon.is_some(), fit.updates, "{width}");
+            }
+        }
+    }
+    assert!(in_the_bar > 0 && in_the_menu > 0 && folded > 0);
+}
+
+#[gpui::test]
+fn the_updates_icon_and_its_menu_row_open_updates_and_go_once_nothing_waits(cx: &mut TestAppContext) {
+    use crowbar_ipc::line::{read_request_line, write_json_line};
+    use crowbar_protocol::launcher::{Done, MAX_SHELL_REQUEST_BYTES, Reply, Request, SOFTWARE_DESKTOP};
+    use std::os::unix::net::UnixListener;
+
+    let (model, mut win) = bar(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("launcher");
+    let listener = UnixListener::bind(&socket).unwrap();
+    model.update(cx, |m, _| m.launcher_client = LauncherClient::with_socket(socket));
+    let opens = |press: &mut dyn FnMut()| {
+        press();
+        let (mut stream, _) = listener.accept().unwrap();
+        let line = read_request_line(&mut stream, MAX_SHELL_REQUEST_BYTES).unwrap();
+        let Request::Launch { desktop, args, .. } = serde_json::from_slice(&line).unwrap() else {
+            panic!("Expected a launch");
+        };
+        assert_eq!(
+            (desktop.as_str(), &args[..]),
+            (SOFTWARE_DESKTOP, &["crowbar-packages://updates".to_owned()][..])
+        );
+        write_json_line(&mut stream, &Reply::Accepted(Done {})).unwrap();
+    };
+    assert!(
+        resized(&mut win, 1280.)
+            .find(Role::Button, "Updates, 0 ready")
+            .is_none()
+    );
+    updates(&model, 1, cx);
+    let report = resized(&mut win, 1280.);
+    assert!(report.find(Role::Button, "Updates, 1 ready").is_some());
+    opens(&mut || press(&mut win, &report, "Updates, "));
+
+    updates(&model, 28, cx);
+    model.update(cx, |m, cx| m.timer.toggle(cx.background_executor().now()));
+    let report = resized(&mut win, 213.);
+    assert!(report.find(Role::Button, "Updates, 28 ready").is_none());
+    let mut menu = open_menu(&model, &mut win, cx, 213.);
+    menu.simulate_keystrokes("end shift-tab shift-tab");
+    focused(&mut menu, "Updates, 28 ready");
+    opens(&mut || menu.simulate_keystrokes("enter"));
+    assert!(model.read_with(cx, |m, _| m.active_popover.is_none()));
+
+    let mut menu = open_menu(&model, &mut win, cx, 213.);
+    updates(&model, 0, cx);
+    menu.run_until_parked();
+    let report = assert_window_tree(&mut menu);
+    assert!(report.controls.iter().all(|c| !c.name.starts_with("Updates")));
+    let report = resized(&mut win, 1280.);
+    assert!(report.controls.iter().all(|c| !c.name.starts_with("Updates")));
 }
 
 fn press(win: &mut VisualTestContext, report: &TreeReport, name: &str) {

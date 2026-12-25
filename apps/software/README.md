@@ -83,7 +83,8 @@ When no snapshot can be made, nothing is updated. The page says why and offers
 **Update without a snapshot** and **Try again**. An update that was cut short
 says so, with the way back when its snapshot was made. While the system waits
 to go back to a snapshot, the page offers that restart in place of an update. The snapshots of the last
-3 updates are listed below the updates. The link `crowbar-packages://updates` opens this page.
+3 updates are listed below the updates. The link `crowbar-packages://updates` opens this page. The
+[updates icon in the bar](../shell/README.md#how-it-behaves-on-the-desktop) and the Command Launcher's **Updates** open it.
 
 ## Vendor apps
 
@@ -110,9 +111,7 @@ with a newer release shows the release and the version installed in its row,
 with an **Update** button, and its details say when the app is running now,
 since updating replaces its program. Packages opens straight on Vendor apps
 when started with the link `crowbar-packages://vendor-apps`, which its launcher
-entry passes on (`Exec=crowbaros-software %u`). That is the link Base's
-[vendor-app update check](../../base/README.md#vendor-app-updates) opens when
-the person clicks its notification.
+entry passes on (`Exec=crowbaros-software %u`).
 
 ## Build and run on Void
 
