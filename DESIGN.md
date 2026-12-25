@@ -327,8 +327,8 @@ Sort names by their letters without accents, so É stands among the E's.
 When apps are installed or removed, keep the selection on its app. When
 the selected app itself is removed, select nothing and say **App removed**
 in the footer until the person chooses again. Its open action list says so
-in the heading and disables every row. The launcher does the same for an
-app it lists.
+in the heading and disables every row. When the app comes back first, as in
+an update, select it again. The launcher does the same for an app it lists.
 
 In the launcher, **Applications →** ends **Recent** and opens the grid.
 

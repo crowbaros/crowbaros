@@ -62,10 +62,10 @@ impl Mode {
     }
 }
 
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Eq, PartialEq)]
 enum SelectionChange {
     ThreadUpdated(usize),
-    Lost(&'static str),
+    Lost { id: String, reason: &'static str },
 }
 
 pub(crate) struct Launcher {
@@ -408,7 +408,7 @@ impl Launcher {
 
     fn lost_selection(&self) -> Option<&'static str> {
         match self.selection_change {
-            Some(SelectionChange::Lost(reason)) => Some(reason),
+            Some(SelectionChange::Lost { reason, .. }) => Some(reason),
             _ => None,
         }
     }
@@ -481,9 +481,12 @@ impl Launcher {
             Some(ItemKind::DesktopAction { .. }) if keeps_app => (None, Some("Action unavailable")),
             _ => (None, self.lost_selection()),
         };
-        let selected = current
-            .filter(|_| self.navigated || self.menu.is_some() || self.busy || missing.is_some())
-            .map(|item| item.id.clone());
+        let selected = match &self.selection_change {
+            Some(SelectionChange::Lost { id, .. }) => Some(id.clone()),
+            _ => current
+                .filter(|_| self.navigated || self.menu.is_some() || self.busy || missing.is_some())
+                .map(|item| item.id.clone()),
+        };
         if let Some(items) = items {
             self.items = items;
             if let Some(menu) = &mut self.menu {
@@ -502,18 +505,17 @@ impl Launcher {
         self.ask_sends = sending_was_offered && self.ask_sends && !hide_ask;
         if let Some(index) = new_index {
             self.selected = index.saturating_sub(usize::from(hide_ask));
-        } else if let Some(reason) = missing {
-            let entry = selected.and_then(|id| self.items.iter().position(|item| item.id == id));
+        } else if let Some((id, reason)) = selected.zip(missing) {
+            let entry = self.items.iter().position(|item| item.id == id);
             if let Some(index) = entry
                 && let Some(previous) = thread
                 && let ItemKind::Thread { status, .. } = self.items[index].kind
                 && (updated || previous.active() || previous != status)
             {
                 self.follow_thread(index);
-            } else if entry.is_some() {
-                self.selection_change = Some(SelectionChange::Lost("No longer matches"));
             } else {
-                self.selection_change = Some(SelectionChange::Lost(reason));
+                let reason = if entry.is_some() { "No longer matches" } else { reason };
+                self.selection_change = Some(SelectionChange::Lost { id, reason });
             }
         }
         if let Some(mut menu) = self.menu.take() {
@@ -876,14 +878,16 @@ fn toggle_mode(model: Entity<Model>, mode: Mode, cx: &mut App) {
             .update(cx, |view, w, cx| view.prepare_open(mode, apps, w, cx))
             .is_ok()
     {
-        model.update(cx, |m, _| {
+        model.update(cx, |m, cx| {
             m.active_popover = Some(ActivePopover::new(window));
+            cx.notify();
         });
         return;
     }
     match open_kept_window(model.clone(), Some(mode), cx) {
-        Ok(w) => model.update(cx, |m, _| {
+        Ok(w) => model.update(cx, |m, cx| {
             m.active_popover = Some(ActivePopover::new(w));
+            cx.notify();
         }),
         Err(e) => log::error!("Opening {}: {e}", mode.log_name()),
     }

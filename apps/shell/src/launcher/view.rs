@@ -323,6 +323,10 @@ impl Launcher {
                     }))
             };
             let heading = menu.heading(self.lost_selection());
+            let back = match self.mode {
+                Mode::Search => "Back to search",
+                Mode::Applications => "Back to applications",
+            };
             return div()
                 .h(px(layout.header))
                 .px(px(layout.inset()))
@@ -333,7 +337,7 @@ impl Launcher {
                     div()
                         .id("launcher-dismiss-menu")
                         .role(Role::Button)
-                        .aria_label("Back to search")
+                        .aria_label(back)
                         .size(px(28.))
                         .flex_none()
                         .flex()
@@ -709,7 +713,6 @@ impl Launcher {
             let selected = menu.selected == index;
             let name = &menu.name;
             let label = match action {
-                Action::Keep | Action::Remove if !enabled => "Unavailable".to_owned(),
                 Action::Scale {
                     output,
                     scale_120,
@@ -723,7 +726,6 @@ impl Launcher {
                 _ => action.label().to_owned(),
             };
             let spoken = match action {
-                Action::Keep | Action::Remove if !enabled => format!("Dock action for {name} unavailable"),
                 Action::Keep => format!("Keep {name} in Dock"),
                 Action::Remove => format!("Remove {name} from Dock"),
                 _ => label.clone(),

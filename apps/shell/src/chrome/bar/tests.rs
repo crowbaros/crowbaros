@@ -1516,6 +1516,39 @@ fn the_applications_button_opens_the_grid_from_the_bar_and_from_its_menu(cx: &mu
     }
 }
 
+#[gpui::test]
+fn the_applications_button_says_the_grid_is_open_however_it_opened_or_closed(cx: &mut TestAppContext) {
+    use crate::launcher::{self, Launcher};
+    let (model, mut win) = bar(cx);
+    resized(&mut win, 1280.);
+    let said = |win: &mut VisualTestContext| {
+        win.run_until_parked();
+        let tree = win.last_a11y_tree_update();
+        crowbar_ui::audit_tree(tree.as_ref())
+            .unwrap()
+            .find(Role::Button, "Applications")
+            .unwrap()
+            .expanded
+    };
+    for _ in 0..2 {
+        assert_eq!(said(&mut win), Some(false));
+        cx.update(|cx| launcher::toggle_applications(model.clone(), cx));
+        assert_eq!(said(&mut win), Some(true), "opened from the dock");
+        let open = model.read_with(cx, |m, _| m.popover::<Launcher>().unwrap());
+        let mut grid = VisualTestContext::from_window(*open, cx);
+        grid.simulate_keystrokes("escape");
+        assert_eq!(said(&mut win), Some(false), "closed by Escape");
+        cx.update(|cx| launcher::toggle(model.clone(), cx));
+        assert_eq!(said(&mut win), Some(false), "the launcher");
+        grid.simulate_input("apps");
+        grid.simulate_keystrokes("enter");
+        assert_eq!(said(&mut win), Some(true), "opened from the launcher's row");
+        cx.update(|cx| launcher::toggle(model.clone(), cx));
+        assert_eq!(said(&mut win), Some(false), "switched to the launcher");
+        cx.update(|cx| launcher::toggle(model.clone(), cx));
+    }
+}
+
 fn press(win: &mut VisualTestContext, report: &TreeReport, name: &str) {
     let scale = win.update(|w, _| w.scale_factor());
     let control = report

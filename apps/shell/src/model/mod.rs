@@ -111,10 +111,11 @@ pub(crate) fn clear_active_popover_if(
     predicate: impl FnOnce(ActivePopover) -> bool,
     cx: &mut App,
 ) {
-    model.update(cx, |m, _| {
+    model.update(cx, |m, cx| {
         if m.active_popover.is_some_and(predicate) {
             m.active_popover = None;
             m.dock_menu_for = None;
+            cx.notify();
         }
     });
 }

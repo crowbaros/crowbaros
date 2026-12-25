@@ -3245,7 +3245,8 @@ person's decision at the pull request ([`AGENTS.md`](../AGENTS.md#checks)).
   Lever's store watcher ([`watcher.rs`](../lever/src/watcher.rs)) each run
   on it with their own events: the first through `DirWatcher::keeping`,
   which follows one directory and keeps the watch it has until a better one
-  is placed, and the second through `DirWatcher::replacing` with
+  is placed, or for the folders of launcher entries and their icons through
+  `DirWatcher::replacing`, and the second through `DirWatcher::replacing` with
   `crowbar_fs::dir_watcher::Target` directly, which follows
   several and places every watch again when one must move. The parts of its
   loop are private to `crowbar-fs`, so no other crate can build another.

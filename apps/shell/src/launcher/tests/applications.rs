@@ -357,6 +357,69 @@ fn enter_never_opens_the_app_that_took_the_place_of_a_removed_one(cx: &mut TestA
 }
 
 #[gpui::test]
+fn an_app_that_comes_back_is_chosen_again_unless_another_was(cx: &mut TestAppContext) {
+    let all = ["Harbor", "Harbor Log", "Harbor Map"].map(entry);
+    let rest = [all[0].clone(), all[2].clone()];
+    for launcher in [false, true] {
+        let next = if launcher { "down" } else { "right" };
+        for then in ["wait", "actions", "choose"] {
+            let (model, handle, mut win) = grid(all.to_vec(), cx);
+            if launcher {
+                cx.update(|cx| toggle(model.clone(), cx));
+                win.simulate_input("harbor");
+            }
+            for _ in 0..all.len() {
+                if selected(&mut win) != "Harbor Log" {
+                    win.simulate_keystrokes(next);
+                }
+            }
+            assert_eq!(selected(&mut win), "Harbor Log");
+            if then == "actions" {
+                win.simulate_keystrokes("tab");
+            }
+            for _ in 0..2 {
+                install(&model, rest.to_vec(), &mut win, cx);
+            }
+            assert!(handle.read_with(cx, |v, _| v.selected_item().is_none()).unwrap());
+            if then == "choose" {
+                win.simulate_keystrokes(next);
+            }
+            install(&model, all.to_vec(), &mut win, cx);
+            let tree = crowbar_ui::assert_window_tree(&mut win);
+            assert!(tree.find(Role::Status, "App removed").is_none());
+            if then == "actions" {
+                assert!(tree.find(Role::Heading, "Harbor Log").is_some());
+                assert!(!tree.find(Role::MenuItem, "Open").unwrap().disabled);
+                win.simulate_keystrokes("escape");
+            }
+            assert_eq!(selected(&mut win) == "Harbor Log", then != "choose");
+            win.simulate_keystrokes("enter");
+            assert!(handle.read_with(cx, |v, _| v.busy).unwrap());
+            cx.update(|cx| crate::model::close_active_popover(&model, cx));
+        }
+    }
+}
+
+#[gpui::test]
+fn an_app_that_starts_closes_only_the_view_it_was_started_from(cx: &mut TestAppContext) {
+    let (model, handle, mut win) = grid(vec![entry("Files"), entry("Signal")], cx);
+    win.simulate_keystrokes("enter");
+    cx.update(|cx| toggle(model.clone(), cx));
+    win.simulate_input("fil");
+    let started = |cx: &mut TestAppContext| {
+        cx.update(|cx| handle_events(&model, vec![Event::Launch(Ok(None))], cx));
+        cx.run_until_parked();
+    };
+    started(cx);
+    assert!(is_open(&model, cx));
+    assert_eq!(handle.read_with(cx, |v, _| v.query.clone()).unwrap(), "fil");
+    win.simulate_keystrokes("enter");
+    assert!(handle.read_with(cx, |v, _| v.busy).unwrap());
+    started(cx);
+    assert!(!is_open(&model, cx));
+}
+
+#[gpui::test]
 fn the_launcher_keeps_its_first_app_when_another_is_installed_and_loses_it_when_it_is_removed(cx: &mut TestAppContext) {
     for typed in ["", "fil"] {
         let (model, handle, mut win) = grid(vec![entry("Files"), entry("Filer")], cx);
@@ -398,10 +461,12 @@ fn an_open_action_list_follows_its_app_and_says_when_it_is_removed(cx: &mut Test
     for name in ["Open", "Open new window", "Start call", "Keep Signal in Dock"] {
         assert!(!disabled(name), "{name}");
     }
+    assert!(tree.find(Role::Button, "Back to applications").is_some());
     assert!(disabled("Start note"));
     install(&model, vec![entry("Files")], &mut win, cx);
     let tree = crowbar_ui::assert_window_tree(&mut win);
     assert!(tree.find(Role::Heading, "App removed").is_some());
+    assert!(tree.find(Role::MenuItem, "Keep Signal in Dock").is_some());
     assert!(
         tree.controls
             .iter()
@@ -414,6 +479,29 @@ fn an_open_action_list_follows_its_app_and_says_when_it_is_removed(cx: &mut Test
     let tree = crowbar_ui::assert_window_tree(&mut win);
     assert_eq!(shown(&mut win), ["Files"]);
     assert!(tree.find(Role::Status, "App removed").is_some());
+}
+
+#[gpui::test]
+fn an_open_action_of_an_app_follows_the_apps_new_name(cx: &mut TestAppContext) {
+    let mut signal = entry("Signal");
+    signal.actions.push(crowbar_actions::apps::DesktopAction {
+        id: "call".into(),
+        name: "Start call".into(),
+        icon_name: String::new(),
+        exec: "signal --call".into(),
+    });
+    let (model, handle, mut win) = grid(vec![entry("Files"), signal.clone()], cx);
+    cx.update(|cx| toggle(model.clone(), cx));
+    win.simulate_input("start call");
+    assert_eq!(selected(&mut win), "Signal › Start call");
+    win.simulate_keystrokes("tab");
+    signal.name = "Signal Desktop".into();
+    install(&model, vec![entry("Files"), signal], &mut win, cx);
+    let tree = crowbar_ui::assert_window_tree(&mut win);
+    assert!(tree.find(Role::Heading, "Signal Desktop › Start call").is_some());
+    assert!(!tree.find(Role::MenuItem, "Run action").unwrap().disabled);
+    win.simulate_keystrokes("enter");
+    assert!(handle.read_with(cx, |v, _| v.busy).unwrap());
 }
 
 #[gpui::test]
@@ -503,16 +591,35 @@ fn the_tiles_fit_between_the_bar_and_dock_at_every_size_and_text_size() {
             text_sizes::set(&model, pixels, &mut win);
             win.simulate_keystrokes("ctrl-a backspace");
             super::compact::fits(&mut win, width, height);
-            for keys in ["", "pagedown", "right down", "tab", "escape"] {
+            for (typed, keys) in [
+                ("", ""),
+                ("", "pagedown"),
+                ("", "right down"),
+                ("", "tab"),
+                ("", "escape"),
+                ("App", ""),
+                ("", "right"),
+                ("", "tab"),
+                ("", "escape"),
+                (" nowhere", ""),
+            ] {
+                win.simulate_input(typed);
                 win.simulate_keystrokes(keys);
                 super::compact::fits(&mut win, width, height);
                 let report = crowbar_ui::assert_window_tree(&mut win);
-                let roles = [Role::Button, Role::ListBoxOption, Role::MenuItem, Role::TextInput];
+                let roles = [
+                    Role::Button,
+                    Role::Heading,
+                    Role::ListBoxOption,
+                    Role::MenuItem,
+                    Role::Status,
+                    Role::TextInput,
+                ];
                 text_sizes::assert_apart(&mut win, &report, &roles);
                 assert_eq!(
                     report.controls.iter().filter(|c| c.selected == Some(true)).count(),
-                    usize::from(keys != "tab"),
-                    "{pixels} px at {width}×{height} after {keys}"
+                    usize::from(keys != "tab" && typed != " nowhere"),
+                    "{pixels} px at {width}×{height} after {typed}{keys}"
                 );
             }
             columns.push((

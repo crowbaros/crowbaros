@@ -505,11 +505,7 @@ fn pin_state_changes_do_not_reverse_an_open_action(cx: &mut gpui::TestAppContext
     win.simulate_keystrokes("enter");
     assert!(model.read_with(cx, |m, _| m.dock.is_pinned("0.desktop")));
     let tree = crowbar_ui::assert_window_tree(&mut win);
-    assert!(
-        tree.find(gpui::Role::MenuItem, "Dock action for App 00 unavailable")
-            .unwrap()
-            .disabled
-    );
+    assert!(tree.find(gpui::Role::MenuItem, "Keep App 00 in Dock").unwrap().disabled);
     win.simulate_keystrokes("escape");
     assert!(handle.read_with(cx, |v, _| !v.busy && v.menu.is_none()).unwrap());
 }

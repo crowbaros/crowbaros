@@ -479,7 +479,8 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                 }
                 if let Some(w) = model.read(cx).popover::<launcher::Launcher>() {
                     match result {
-                        Ok(()) => close_active_popover(model, cx),
+                        Ok(()) if w.read(cx).is_ok_and(|v| v.busy) => close_active_popover(model, cx),
+                        Ok(()) => {}
                         Err(error) => {
                             let _ = w.update(cx, |v, _, cx| {
                                 v.busy = false;

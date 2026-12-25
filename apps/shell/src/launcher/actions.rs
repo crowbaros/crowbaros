@@ -2,7 +2,7 @@
 
 mod execute;
 
-use super::{ItemKind, Launcher, LauncherItem, Mode, Model, SearchLaunch, pinnable};
+use super::{ItemKind, Launcher, LauncherItem, Mode, Model, SearchLaunch, items::Domain, pinnable};
 use crate::{
     agent_workspaces, drawer,
     model::{Popover, close_window, pin_app, unpin_app},
@@ -237,7 +237,7 @@ impl Sheet {
     }
 
     pub(super) fn follow_app(&mut self, selected: Option<&LauncherItem>) {
-        if let Some(item) = selected.filter(|item| item.id == self.id && item.app().is_some()) {
+        if let Some(item) = selected.filter(|item| item.id == self.id && item.kind.domain() == Domain::App) {
             self.kind = item.kind.clone();
             self.rename(&item.title);
         }
@@ -313,7 +313,7 @@ impl Sheet {
             Some(Action::Scale { output, .. }) => format!("Display Scale · {output}"),
             Some(Action::TextSize { .. }) => "Text Size".to_owned(),
             _ => match (&self.kind, lost) {
-                (ItemKind::App(_) | ItemKind::DesktopAction { .. }, Some(reason)) => reason.to_owned(),
+                (kind, Some(reason)) if kind.domain() == Domain::App => reason.to_owned(),
                 _ => self.name.clone(),
             },
         }

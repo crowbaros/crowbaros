@@ -346,7 +346,8 @@ exercise the choices and verify which prompts reach the harness.
   for. Escape clears the text first, then closes the grid. An app installed
   or removed while the grid is open appears or goes, and the selection stays
   on its app. When the selected app is removed, the footer says **App
-  removed** and Enter does nothing until you choose another. Commands, Settings pages, windows and threads stay in the
+  removed** and Enter does nothing until you choose another or the app
+  comes back. Commands, Settings pages, windows and threads stay in the
   launcher. On a short display the names stand beside smaller icons.
 - Tap Super or press Super+Space for the launcher. **Waiting for you**
   opens Agent threads with pending requests or asks. **Recent** shows up
