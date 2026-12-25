@@ -134,7 +134,9 @@ pub(crate) fn activity_mark<V: 'static>(
         wanted.height += line * 2. + px(18.);
     }
     let viewport = window.viewport_size();
-    if (viewport.width - wanted.width).abs() >= px(1.) || (viewport.height - wanted.height).abs() >= px(1.) {
+    let placed = viewport.width > px(0.);
+    let fits = (viewport.width - wanted.width).abs() < px(1.) && (viewport.height - wanted.height).abs() < px(1.);
+    if placed && !fits {
         cx.defer_in(window, move |_, w, _| {
             w.resize(wanted);
             if bar {

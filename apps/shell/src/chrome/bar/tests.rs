@@ -865,6 +865,27 @@ fn the_bar_and_the_strip_it_reserves_follow_the_density_and_hold_every_control(c
 }
 
 #[gpui::test]
+fn a_bar_asks_for_no_size_before_it_knows_how_wide_its_display_is(cx: &mut TestAppContext) {
+    use crowbar_theme::style::Density;
+
+    let (model, mut win) = bar(cx);
+    for (density, height) in [(Density::Spacious, 28.), (Density::Compact, 20.)] {
+        let unplaced = size(px(0.), px(24.));
+        win.simulate_resize(unplaced);
+        model.update(&mut win, |m, cx| {
+            let mut catalog = crate::theme_catalog::fallback(true, None).saved.catalog;
+            catalog.active.visuals.density = density;
+            m.themes = Some(catalog);
+            cx.refresh_windows();
+        });
+        win.run_until_parked();
+        assert_eq!(win.update(|w, _| w.bounds().size), unplaced);
+        resized(&mut win, 1280.);
+        assert_eq!(win.update(|w, _| w.viewport_size()), size(px(1280.), px(height)));
+    }
+}
+
+#[gpui::test]
 fn the_timer_stays_readable_in_every_installed_theme(cx: &mut TestAppContext) {
     use crowbar_theme::{ThemeStore, contrast_ratio};
     use gpui::{Styled, rgb};
