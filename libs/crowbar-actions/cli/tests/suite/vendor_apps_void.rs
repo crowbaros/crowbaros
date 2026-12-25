@@ -279,6 +279,12 @@ fn one_yes_installs_tailscale_turns_its_service_on_and_leads_to_the_sign_in_and_
         json!({"name": "tailscale", "done": true, "link": null})
     );
 
+    assert_eq!(
+        void.json(&["vendor-apps", "install", "tailscale"]).get("next"),
+        None,
+        "no step is left"
+    );
+
     let removed = void.json(&["vendor-apps", "remove", "tailscale"]);
     assert_eq!(
         asked(&told),

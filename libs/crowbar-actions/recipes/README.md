@@ -665,7 +665,8 @@ of one they are given by name.
 | `next.run` | A command that begins the step and prints the address to open. |
 | `next.link` | What that address begins with: a site's `https` address up to a `/`. |
 
-`show` gives `label` and `says` and runs nothing. `vendor-apps next <name>` runs
+`show` gives `label` and `says` and runs nothing. An install ends by running `done`, and
+gives them too when the step is left. `vendor-apps next <name>` runs
 `done`, for up to 5 seconds, as the person. With `--begin`, and the step not done, it
 runs `run` too and reads up to 64 KiB of what it says, for up to 20 seconds. The first
 address that begins with `link`, wherever it stands in the text, is the answer, once it

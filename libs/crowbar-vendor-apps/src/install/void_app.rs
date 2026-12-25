@@ -11,7 +11,7 @@ use crate::output::Output;
 use crate::store::{Record, SetUp};
 use crate::{journal, trash};
 use crowbar_actions::error::ActionError;
-use crowbar_actions::job::{NextStep, StepName};
+use crowbar_actions::job::StepName;
 use crowbar_actions::software::{self, installed_versions};
 use crowbar_actions::vendor_apps::catalog::is_present;
 use crowbar_actions::vendor_apps::recipe::{Found, PERSON, RootCommand, VoidApp};
@@ -192,7 +192,7 @@ pub(super) fn install(
         links: Vec::new(),
         desktop_entries: Vec::new(),
         root_acts_ran: ran,
-        next: found.entry.next.as_ref().map(NextStep::from),
+        next: None,
     })
 }
 
