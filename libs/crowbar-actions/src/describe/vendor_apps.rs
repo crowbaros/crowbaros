@@ -283,7 +283,7 @@ fn vendor_app_save_input_schema() -> Value {
                         "description": "Launcher entry and icon settings for appimage, deb, or tarball.",
                         "properties": {
                             "entry": { "type": "string", "description": "The app's desktop entry: a filename at an AppImage's top or in a deb's usr/share/applications (e.g. 't3code.desktop'), or for a deb or tarball a path in the app's folder (e.g. 'usr/share/spotify/spotify.desktop'). Required for a tarball." },
-                            "app_id": { "type": "string", "description": "Wayland application ID of the app's windows, when its desktop entry's StartupWMClass does not already name it." },
+                            "app_id": { "type": "string", "description": "Wayland application ID of the app's windows, when its desktop entry's StartupWMClass is missing or names another." },
                             "icon_file": { "type": "string", "description": "Square PNG filename beside an AppImage recipe to supply its launcher icon." },
                             "terminal": { "type": "string", "description": "Display name for a DwarFS terminal AppImage without self-updates. Use instead of entry." },
                             "icons": { "type": "string", "description": "For deb or tarball: relative icon path pattern containing {size}." }

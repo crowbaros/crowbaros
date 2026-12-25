@@ -13,6 +13,13 @@ const SPOTIFY: &str = include_str!("../../../recipes/spotify.toml");
 const SLACK: &str = include_str!("../../../recipes/slack.toml");
 const ZED: &str = include_str!("../../../recipes/zed.toml");
 const OLLAMA: &str = include_str!("../../../recipes/ollama.toml");
+const BRAVE: &str = include_str!("../../../recipes/brave-browser.toml");
+const MICROSOFT_EDGE: &str = include_str!("../../../recipes/microsoft-edge.toml");
+const ZEN: &str = include_str!("../../../recipes/zen.toml");
+const OBSIDIAN: &str = include_str!("../../../recipes/obsidian.toml");
+const VSCODE: &str = include_str!("../../../recipes/vscode.toml");
+const CLAUDE_DESKTOP: &str = include_str!("../../../recipes/claude-desktop.toml");
+const CHATGPT: &str = include_str!("../../../recipes/chatgpt.toml");
 
 fn parse(text: &str) -> Result<Recipe, String> {
     Entry::parse("app", text).map(|entry| entry.download().clone())
@@ -805,6 +812,30 @@ fn the_shipped_spotify_slack_zed_and_ollama_recipes_read_and_are_supported() {
     assert!(root.install.is_empty() && root.remove.is_empty());
     for text in [SLACK, ZED, OLLAMA] {
         assert!(!parse(text).unwrap().needs_root());
+    }
+}
+
+#[test]
+fn the_shipped_browsers_editors_and_assistants_take_what_their_vendors_publish_for_each_architecture() {
+    let debs = ("amd64", Some("arm64"));
+    for (text, (x86_64, aarch64)) in [
+        (BRAVE, debs),
+        (MICROSOFT_EDGE, ("amd64", None)),
+        (VSCODE, debs),
+        (CLAUDE_DESKTOP, debs),
+        (CHATGPT, debs),
+        (ZEN, ("zen-x86_64.AppImage", Some("zen-aarch64.AppImage"))),
+        (
+            OBSIDIAN,
+            ("Obsidian-1.16.2.AppImage", Some("Obsidian-1.16.2-arm64.AppImage")),
+        ),
+    ] {
+        let recipe = parse(text).unwrap();
+        recipe.check_supported().unwrap();
+        assert_eq!(recipe.asset_of("x86_64", "v1.16.2").unwrap(), x86_64);
+        assert_eq!(recipe.asset_of("aarch64", "v1.16.2").ok().as_deref(), aarch64);
+        assert!(!recipe.updates_itself && !recipe.needs_root());
+        assert_survives_rendering(text);
     }
 }
 

@@ -207,7 +207,9 @@ conventions:
        and the person's own in `~/.config/crowbaros/recipes`, plus any
        installed app whose recipe is missing or refused), with its name for people, group,
        maker, launcher entry, installed status and reported version
-       (`crowbar vendor-apps list`).
+       (`crowbar vendor-apps list`). The JSON answer for forty apps is under
+       24,000 bytes, which every harness gives its Model whole when an action
+       succeeds. A test holds it there.
      - `vendor-apps show` (`mutates: false`, `needs_root: false`) — shows one
        vendor app's recipe details, what people are told about it, TOML source,
        installed version, any `[root]` acts, and what its recipe says removing

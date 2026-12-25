@@ -52,12 +52,17 @@ When you write a recipe:
 
 ## Browsers and sign-ins
 
-`chromium` and `google-chrome` started in a thread use that thread's own
-profiles, never the person's. A Google Chrome installed before CrowbarOS did
-this uses the person's until it is next updated or installed again: check
-that `readlink ~/.local/bin/google-chrome` ends in `crowbar-start`. To use
-another profile, pass `--user-data-dir=FOLDER` as one argument. A site that needs a sign-in can be signed in
-to by the person in the thread's window, and it lasts as long as the thread.
+In a thread, use `chromium` or `google-chrome`. Started there, they and
+`brave-browser` and `microsoft-edge` use that thread's own profiles, never the
+person's. Any other browser, such as Zen, opens the person's own profile with
+their sign-ins, so start one only when the person asks for that browser.
+`xdg-open` opens a link in the person's default browser, which can be such a
+one: give the link to `chromium` instead. A Google Chrome installed before
+CrowbarOS did this uses the person's until it is next updated or installed
+again: check that `readlink ~/.local/bin/google-chrome` ends in
+`crowbar-start`. To use another profile, pass `--user-data-dir=FOLDER` as one
+argument. A site that needs a sign-in can be signed in to by the person in the
+thread's window, and it lasts as long as the thread.
 For sign-ins that threads share, the person chooses Sign in for the Agent on
 Google Chrome in the launcher, then closes every window it opened. A thread
 gets the saved sign-ins when it first opens Google Chrome, and none saved
