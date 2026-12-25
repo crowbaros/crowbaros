@@ -84,7 +84,7 @@ fn running_beside(cx: &Context, name: &str, record: &Record, keeps: &[String]) -
 
 fn programs_of(cx: &Context, record: &Record) -> Result<Vec<PathBuf>, String> {
     let app = record.void_app();
-    app.map_or_else(|| Ok(Vec::new()), |app| installed::programs(cx, app))
+    app.map_or_else(|| Ok(Vec::new()), |app| installed::programs(cx, &app.packages))
 }
 
 /// Where the app's own programs may run from: its folders, and each path it

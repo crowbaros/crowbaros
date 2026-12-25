@@ -304,10 +304,34 @@ fn missing(item: &AppItem, details: &Loaded<Details>, shelf: &Shelf) -> Option<M
 fn panels(item: &AppItem, details: Option<&Details>, shelf: &Shelf) -> Vec<Panel> {
     let job = shelf.job.as_ref().filter(|job| job.item == item.id);
     let ended = job.and_then(|job| result(job, shelf));
+    let unfinished = unfinished_setup(item, details, shelf);
+    let of_the_setup = match (ended, unfinished) {
+        (Some(ended), Some(Panel { button, .. })) => Some(Panel { button, ..ended }),
+        (ended, unfinished) => ended.or(unfinished),
+    };
     let standing = no_recipe(item, details)
         .or_else(|| own_recipe(item))
         .or_else(|| waiting_update(item));
-    ended.into_iter().chain(standing).collect()
+    of_the_setup.into_iter().chain(standing).collect()
+}
+
+fn unfinished_setup(item: &AppItem, details: Option<&Details>, shelf: &Shelf) -> Option<Panel> {
+    let setup = details?.of_an_app()?.setup.as_ref()?;
+    let can_finish = item.is_installed() && !item.has_no_recipe() && running(&item.id, shelf).is_none();
+    (setup.unfinished && can_finish).then(|| {
+        let label = item.label();
+        Panel {
+            title: format!("{label} isn't fully set up"),
+            words: "Part of its setup is not done. Install it again to finish that.".into(),
+            is_alert: false,
+            button: Some(Button {
+                label: "Install again".into(),
+                name: format!("Install {label} again"),
+                ..install(&item.id, &label, Look::Plain, shelf)
+            }),
+            printed: None,
+        }
+    })
 }
 
 /// What a job that ended has to tell the person, or `None` when the lists and
@@ -319,18 +343,8 @@ pub fn result(job: &JobView, shelf: &Shelf) -> Option<Panel> {
     let item = shelf.item(&job.item);
     let is_there = item.as_ref().map(|item| item.state);
     let it_went = job.doing == Doing::Remove && (is_there == Some(State::NotInstalled) || shelf.is_gone(&job.item));
-    let has_its_package = |item: &&AppItem| item.from == From::Void && item.is_installed();
-    let left = item
-        .as_ref()
-        .filter(|_| job.doing == Doing::Install && ended.how == How::Failed);
-    let left = left.filter(has_its_package).map(|item| {
-        let label = item.label();
-        Button {
-            label: "Install again".into(),
-            name: format!("Install {label} again"),
-            ..install(&item.id, &label, Look::Plain, shelf)
-        }
-    });
+    let has_its_package = |item: &AppItem| item.from == From::Void && item.is_installed();
+    let is_there_all_the_same = job.doing == Doing::Install && item.as_ref().is_some_and(has_its_package);
     let why = ended.why.as_deref();
     let why = why.map(|why| why.strip_prefix(&format!("{is_done}. ")).unwrap_or(why));
     let mut words: Vec<&str> = why.into_iter().collect();
@@ -341,12 +355,13 @@ pub fn result(job: &JobView, shelf: &Shelf) -> Option<Panel> {
     Some(Panel {
         title: match ended.how {
             How::Done => is_done,
-            How::Failed if it_went || left.is_some() => is_done,
+            How::Failed if it_went => is_done,
+            _ if is_there_all_the_same => is_done,
             How::CalledOff | How::Failed | How::CutShort => format!("{} wasn't {done}", job.name),
         },
         words: words.join(" "),
         is_alert: ended.how != How::CalledOff,
-        button: left,
+        button: None,
         printed: ended.printed.clone(),
     })
 }

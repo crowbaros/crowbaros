@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use super::Context;
 use crate::store::Record;
 use crowbar_actions::error::ActionError;
-use crowbar_actions::vendor_apps::recipe::{AppKind, Entry, Found, Source, VoidApp};
+use crowbar_actions::vendor_apps::recipe::{AppKind, Entry, Found, Source};
 
 pub(super) fn now(cx: &Context, name: &str) -> Result<Option<Record>, ActionError> {
     let record = cx.home.record(name).map_err(ActionError::io)?;
@@ -53,14 +53,17 @@ pub(super) fn void_apps(cx: &Context) -> BTreeMap<String, Record> {
     names.filter(has_no_record).filter_map(as_record).collect()
 }
 
-pub(super) fn programs(cx: &Context, app: &VoidApp) -> Result<Vec<PathBuf>, String> {
+pub(super) fn programs<'a>(
+    cx: &Context,
+    packages: impl IntoIterator<Item = &'a String>,
+) -> Result<Vec<PathBuf>, String> {
     let machine = cx.home.machine();
     let is_a_program = |file: &PathBuf| {
         let about = std::fs::metadata(file);
         about.is_ok_and(|about| about.is_file() && about.permissions().mode() & 0o111 != 0)
     };
     let mut programs = Vec::new();
-    for package in app.packages.iter().filter(|package| machine.has_package(package)) {
+    for package in packages.into_iter().filter(|package| machine.has_package(package)) {
         let list = machine.package_list(package);
         let unread = |e: &dyn std::fmt::Display| format!("cannot read {}: {e}", list.display());
         let files = files_in(&std::fs::read_to_string(&list).map_err(|e| unread(&e))?).map_err(|e| unread(&e))?;

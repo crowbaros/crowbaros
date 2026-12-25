@@ -54,6 +54,7 @@ impl Fixture {
             ),
             recipes: self.dir.path().join("recipes"),
             base_apps: self.dir.path().join("base-apps"),
+            system: self.dir.path().join("root"),
             // Long enough that no test but the one about time runs out of it.
             draw_budget: Duration::from_secs(60),
             // Each fixture its own, so one test's late drawings hold up no other's.
@@ -1729,6 +1730,32 @@ fn an_app_is_offered_until_it_is_there_however_it_came() {
         let expected: &[&str] = if is_there { &["lantern"] } else { &["harbor", "lantern"] };
         assert_eq!(offered(&home), expected, "{file}: {text}");
     }
+}
+
+#[test]
+fn a_void_app_is_offered_until_its_own_package_is_installed() {
+    let home = Fixture::new();
+    home.write(
+        "recipes/mesh.toml",
+        "description = \"A private network\"\n[void]\npackages = [\"mesh\", \"more\"]\nservices = [\"meshd\"]\n",
+    );
+    assert_eq!(offered(&home), ["mesh"]);
+    home.write("root/var/db/xbps/.more-files.plist", "");
+    assert_eq!(offered(&home), ["mesh"]);
+    home.write("root/var/db/xbps/.mesh-files.plist", "");
+    assert_eq!(offered(&home), [""; 0]);
+}
+
+#[test]
+fn an_app_installed_as_a_download_is_not_offered_when_its_recipe_is_for_a_void_app_now() {
+    let home = Fixture::new();
+    home.write(
+        "recipes/mesh.toml",
+        "description = \"A private network\"\n[void]\npackages = [\"mesh\"]\n",
+    );
+    assert_eq!(offered(&home), ["mesh"]);
+    home.write(&RECORD.replace("harbor", "mesh"), "{}");
+    assert_eq!(offered(&home), [""; 0]);
 }
 
 #[test]

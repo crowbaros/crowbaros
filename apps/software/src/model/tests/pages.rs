@@ -4,7 +4,7 @@ use super::{SMALL, app, details, labels, package, shelf, told};
 use crate::model::act::{Act, Route};
 use crate::model::item::{AppItem, From, ItemId, Mine, State};
 use crate::model::job::{Ended, How, JobView};
-use crate::model::page::{AppPage, Details, Fact, Head, Look, Missing, page};
+use crate::model::page::{AppPage, Details, Fact, Head, Look, Missing, Panel, page};
 use crate::model::request;
 use crate::model::shelf::{Loaded, Reading, Shelf};
 use crate::sample;
@@ -122,45 +122,96 @@ fn the_page_of_a_void_app_says_nothing_of_a_maker_a_home_folder_or_a_terminal() 
     );
 }
 
-#[test]
-fn a_setup_that_failed_is_told_of_an_installed_app_and_begins_again() {
-    let mut shelf = shelf();
-    let id = app("tailscale");
-    let why = "Batch failed at act 2 of 3: no answer. Tailscale is installed, and its setup is unfinished.";
-    let job = Reading::Job {
-        app: Some(JobView {
-            item: id.clone(),
-            name: "Tailscale".into(),
-            ended: Some(Ended {
-                how: How::Failed,
-                why: Some(why.into()),
-                notes: Vec::new(),
-                printed: None,
-            }),
-            ..sample::installing()
+fn installing_tailscale(ended: Option<(How, Option<&str>)>) -> Reading {
+    let app = JobView {
+        item: app("tailscale"),
+        name: "Tailscale".into(),
+        ended: ended.map(|(how, why)| Ended {
+            how,
+            why: why.map(Into::into),
+            notes: Vec::new(),
+            printed: None,
         }),
-        updating: None,
+        ..sample::installing()
     };
-    shelf.take(job);
-    let panel = |shelf: &Shelf| page_of(shelf, &id).panels.remove(0);
-    let before = panel(&shelf);
-    assert_eq!(
-        (before.title.as_str(), before.button),
-        ("Tailscale wasn't installed", None)
+    Reading::Job {
+        app: Some(app),
+        updating: None,
+    }
+}
+
+#[test]
+fn a_void_app_whose_setup_is_unfinished_is_told_as_installed_and_can_be_finished_however_the_last_job_ended() {
+    const FAILED: &str = "Batch failed at act 2 of 3: no answer. Tailscale is installed, and its setup is unfinished.";
+    const NO: &str = "The answer was no, so nothing was changed.";
+    const CUT_SHORT: &str = "It was cut short before it was done. Try it again.";
+    const LEFT: (&str, &str) = (
+        "Tailscale isn't fully set up",
+        "Part of its setup is not done. Install it again to finish that.",
     );
+    let id = app("tailscale");
+    let mut shelf = shelf();
     let at = shelf.catalog.iter().position(|app| app.id == id).unwrap();
-    shelf.catalog[at].state = State::Installed;
-    let after = panel(&shelf);
-    assert_eq!(
-        (after.title.as_str(), after.words.as_str()),
-        ("Tailscale is installed", why)
-    );
-    let again = after.button.unwrap();
-    assert_eq!(
-        (again.name.as_str(), &again.act),
-        ("Install Tailscale again", &Act::Install(id.clone()))
-    );
-    assert!(request::of(&again.act, &shelf).is_some());
+    let panels = |shelf: &Shelf, installed: bool, unfinished: bool| {
+        let details = told(&id, |app| {
+            app.installed = installed;
+            app.setup.as_mut().unwrap().unfinished = unfinished;
+        });
+        page(&shelf.item(&id).unwrap(), &details, shelf).panels
+    };
+    let words = |panels: &[Panel]| -> Vec<(String, String)> {
+        let of_one = |panel: &Panel| (panel.title.clone(), panel.words.clone());
+        panels.iter().map(of_one).collect()
+    };
+    let said = |title: &str, words: &str| vec![(title.to_owned(), words.to_owned())];
+    for (ended, why) in [
+        (None, None),
+        (Some((How::Done, None)), None),
+        (Some((How::Failed, Some(FAILED))), Some(FAILED)),
+        (Some((How::CalledOff, Some(NO))), Some(NO)),
+        (Some((How::CalledOff, None)), None),
+        (Some((How::CutShort, Some(CUT_SHORT))), Some(CUT_SHORT)),
+    ] {
+        shelf.job = None;
+        if ended.is_some() {
+            shelf.take(installing_tailscale(ended));
+        }
+        shelf.catalog[at].state = State::NotInstalled;
+        let before = panels(&shelf, false, false);
+        assert_eq!(
+            words(&before),
+            why.map_or_else(Vec::new, |why| said("Tailscale wasn't installed", why)),
+            "{ended:?}"
+        );
+        assert!(before.iter().all(|panel| panel.button.is_none()), "{ended:?}");
+
+        shelf.catalog[at].state = State::Installed;
+        let left = panels(&shelf, true, true);
+        let told_now = why.map_or_else(|| said(LEFT.0, LEFT.1), |why| said("Tailscale is installed", why));
+        assert_eq!(words(&left), told_now, "{ended:?}");
+        let again = left[0].button.as_ref().unwrap();
+        assert_eq!(
+            (again.name.as_str(), again.look, &again.act),
+            ("Install Tailscale again", Look::Plain, &Act::Install(id.clone()))
+        );
+        assert!(request::of(&again.act, &shelf).is_some());
+
+        let whole = panels(&shelf, true, false);
+        assert_eq!(
+            words(&whole),
+            why.map_or_else(Vec::new, |why| said("Tailscale is installed", why)),
+            "{ended:?}"
+        );
+        assert!(whole.iter().all(|panel| panel.button.is_none()), "{ended:?}");
+    }
+
+    shelf.take(installing_tailscale(None));
+    assert_eq!(panels(&shelf, true, true), [], "it is being finished");
+    shelf.job = None;
+    shelf.catalog[at].revision = None;
+    let refused = panels(&shelf, true, true);
+    assert_eq!(refused.len(), 1);
+    assert_eq!(refused[0].button, None, "no recipe can finish it");
 }
 
 #[test]

@@ -673,7 +673,8 @@ alone: where CrowbarOS has none of the name any more, what is left are packages 
 others.
 
 **What runs of it** is each process whose program is in one of its packages. While one
-runs, what the app keeps in the home does not go to the Trash.
+runs, what the app keeps in the home does not go to the Trash. A removal names what
+still runs of the packages that went, and nothing of those that stay.
 
 ### The step after the install
 

@@ -971,6 +971,45 @@ fn what_an_app_of_void_s_packages_keeps_goes_to_the_trash_when_asked_and_not_whi
 }
 
 #[test]
+fn only_what_runs_of_a_package_that_goes_is_said_to_still_run_after_a_removal() {
+    let void = Void::new();
+    void.app("player", "packages = [\"player\", \"codecs\"]\n");
+    for package in ["player", "codecs"] {
+        let program = void.system("usr/bin").join(package);
+        fs::copy("/usr/bin/sleep", &program).unwrap();
+        void.package_files(package, &[program.to_str().unwrap()]);
+    }
+    void.has("codecs");
+    let told = void.answers(Answer::Yes);
+    void.json(&["vendor-apps", "install", "player"]);
+    assert_eq!(asked(&told), ["software install player"]);
+    let runs = |package: &str| {
+        Command::new(void.system("usr/bin").join(package))
+            .arg("300")
+            .spawn()
+            .unwrap()
+    };
+    let mut running = [runs("player"), runs("codecs")];
+    let pids = |processes: &Value| -> Vec<u64> {
+        let processes = processes.as_array().unwrap().iter();
+        processes.map(|process| process["pid"].as_u64().unwrap()).collect()
+    };
+    let [player, codecs] = running.each_ref().map(|process| u64::from(process.id()));
+    let shown = pids(&void.show("player")["running"]);
+    let removed = void.json(&["vendor-apps", "remove", "player"]);
+    void.json(&["vendor-apps", "install", "player"]);
+    let refused = void.refused(&["vendor-apps", "remove", "player", "--trash"]);
+    for process in &mut running {
+        process.kill().unwrap();
+        process.wait().unwrap();
+    }
+    assert!(shown.contains(&player) && shown.contains(&codecs), "{shown:?}");
+    assert_eq!(removed["removed_packages"], json!(["player"]));
+    assert_eq!(pids(&removed["still_running"]), [player]);
+    assert!(refused.contains(&codecs.to_string()), "{refused}");
+}
+
+#[test]
 fn an_install_as_a_job_says_which_part_runs_and_ends_with_the_step_left_to_the_person() {
     let void = Void::new();
     void.tailscale();

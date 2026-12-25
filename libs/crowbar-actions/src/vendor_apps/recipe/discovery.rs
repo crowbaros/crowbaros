@@ -106,7 +106,8 @@ impl RecipeFile {
 
     fn text(&self) -> Result<String, String> {
         let unread = |e: String| format!("cannot read the recipe {}: {e}", self.path.display());
-        let bytes = crowbar_fs::read_regular_bounded(&self.path, MAX_RECIPE_BYTES).map_err(|e| unread(e.to_string()))?;
+        let bytes =
+            crowbar_fs::read_regular_bounded(&self.path, MAX_RECIPE_BYTES).map_err(|e| unread(e.to_string()))?;
         String::from_utf8(bytes).map_err(|e| unread(e.to_string()))
     }
 

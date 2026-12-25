@@ -64,9 +64,11 @@ pub(super) fn offers(places: &Places, installed: &Installed) -> Vec<(AppOffer, O
         let is_there = |own| statat(own, format!("{name}.toml"), AtFlags::SYMLINK_NOFOLLOW).is_ok();
         own.as_ref().is_some_and(is_there)
     };
-    catalog::read_shipped(&places.recipes, &machine(places), has_own)
+    let machine = machine(places);
+    let is_in_the_home = |app: &CatalogApp| machine.install_record(&app.found.name).is_file();
+    catalog::read_shipped(&places.recipes, &machine, has_own)
         .into_iter()
-        .filter(|app| !installed.has(app))
+        .filter(|app| !installed.has(app) && !is_in_the_home(app))
         .take(MAX_OFFERS)
         .map(offer)
         .collect()
@@ -130,5 +132,8 @@ fn base_apps(file: &Path) -> Option<BTreeSet<String>> {
 }
 
 fn machine(places: &Places) -> Machine {
-    Machine::of(places.home.clone())
+    Machine {
+        home: places.home.clone(),
+        system: places.system.clone(),
+    }
 }

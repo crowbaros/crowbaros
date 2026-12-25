@@ -393,7 +393,7 @@ pub(super) fn remove(
         Err(needed_by) => return Err(stays(cx, name, &needed_by)),
     };
     let going: Vec<String> = taken.going.iter().cloned().collect();
-    let programs = installed::programs(cx, app).unwrap_or_else(|e| {
+    let programs = installed::programs(cx, &taken.going).unwrap_or_else(|e| {
         out.err_line(&format!("crowbar vendor-apps: What still runs of it is not known: {e}"));
         Vec::new()
     });

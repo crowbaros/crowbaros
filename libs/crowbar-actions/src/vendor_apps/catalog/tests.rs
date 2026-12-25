@@ -13,7 +13,10 @@ fn an_app_is_there_once_its_record_is() {
         person: dir.path().join("person"),
         shipped: recipes(),
     };
-    let machine = Machine::of(dir.path().into());
+    let machine = Machine {
+        home: dir.path().into(),
+        system: dir.path().join("system"),
+    };
     let present = || -> Vec<String> {
         let (apps, _) = read(&places, &machine);
         apps.into_iter()
