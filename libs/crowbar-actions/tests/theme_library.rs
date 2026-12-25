@@ -4,17 +4,17 @@
 use crowbar_actions::{
     ErrorKind,
     appearance::{
-        self, AppearanceChange, AppearancePaths, WallpaperKind,
+        self, AppearanceChange, AppearancePaths, WallpaperChange, WallpaperKind,
         library::{
-            ColorChange, PictureUse, ThemeOrigin, WorkingTheme, delete_theme, open_theme, reset_theme, restore_theme,
-            save_and_apply, save_theme,
+            ColorChange, OnDesktop, PictureUse, ThemeEditArgs, ThemeOrigin, WorkingTheme, delete_theme,
+            edit as edit_theme, open_theme, reset_theme, restore_theme, save_and_apply, save_theme,
         },
     },
 };
 use crowbar_theme::{
-    Appearance, Theme, ThemeStore, builtin,
+    Appearance, Theme, ThemeColors, ThemeStore, builtin,
     color::Rgb,
-    editing::{Link, Role},
+    editing::{Link, Role, look_alike},
     extract::Study,
 };
 use proptest::prelude::*;
@@ -113,7 +113,7 @@ proptest! {
     fn an_open_theme_has_the_colors_it_was_saved_with(
         base in proptest::sample::select(vec![None, Some("nullkeel-light"), Some("nord"), Some("high-contrast-dark")]),
         appearance in proptest::sample::select(Appearance::ALL.to_vec()),
-        study in proptest::sample::select(Study::ALL.to_vec()),
+        study in proptest::option::of(proptest::sample::select(Study::ALL.to_vec())),
         accent in proptest::option::of(0..=0xff_ffff_u32),
         first in edits(),
         second in edits(),
@@ -125,9 +125,13 @@ proptest! {
             home.store().save_custom_theme("Base", colors, appearance, &[]).unwrap();
             theme = home.open("base");
         }
-        theme.appearance = appearance;
-        theme.study = study;
-        theme.accent = accent.map_or(theme.accent, Rgb::from_color);
+        theme.set_tone(appearance);
+        if let Some(study) = study {
+            theme.restudy(study);
+        }
+        if let Some(accent) = accent {
+            theme.choose_accent(Rgb::from_color(accent));
+        }
         for round in [first, second] {
             for (role, rgb) in round {
                 theme.change_color(set(role, rgb)).unwrap();
@@ -139,7 +143,7 @@ proptest! {
             prop_assert!(theme.unchanged());
             prop_assert_eq!(theme.colors(), saved.colors());
             prop_assert_eq!(theme.version(), saved.version());
-            prop_assert_eq!(theme.appearance, appearance);
+            prop_assert_eq!(theme.appearance(), appearance);
         }
         home.untouched();
     }
@@ -149,9 +153,9 @@ proptest! {
 fn a_new_theme_joins_the_library_and_leaves_the_desktop_as_it_is() {
     let home = Home::new();
     let mut design = named("Sail Cloth");
-    design.appearance = Appearance::Light;
-    design.study = Study::Muted;
-    design.accent = design.samples()[2];
+    design.set_tone(Appearance::Light);
+    design.restudy(Study::Muted);
+    design.choose_accent(design.samples()[2]);
     assert_eq!((design.id(), design.version(), design.unchanged()), (None, None, false));
     let saved = home.save(&design);
     assert_eq!(saved.id(), Some("sail-cloth"));
@@ -181,13 +185,16 @@ fn a_theme_keeps_its_id_through_renames_and_only_its_opened_version_can_be_saved
     first.name = "sea glass".into();
     assert_eq!(home.refuse(&first), ErrorKind::Conflict);
     first.name = "Port".into();
-    first.study = Study::Vivid;
+    first.restudy(Study::Vivid);
     let saved = home.save(&first);
     assert_eq!(saved.id(), Some("harbor"));
     assert_ne!(saved.version(), second.version());
-    second.study = Study::Monochrome;
+    second.restudy(Study::Monochrome);
     assert_eq!(home.refuse(&second), ErrorKind::Conflict);
-    assert_eq!((second.name.as_str(), second.study), ("Harbor", Study::Monochrome));
+    assert_eq!(
+        (second.name.as_str(), second.mood()),
+        ("Harbor", Some(Study::Monochrome))
+    );
     assert_eq!(home.refuse(&named("PORT")), ErrorKind::Conflict);
     assert_eq!(home.refuse(&named("Harbor")), ErrorKind::Conflict);
     let reopened = home.open("harbor");
@@ -251,7 +258,7 @@ fn a_shipped_theme_is_edited_in_place_reset_deleted_and_restored() {
 fn deleting_a_theme_the_desktop_shows_moves_it_to_nullkeel_and_undo_returns_the_look_alone() {
     let home = Home::new();
     let mut theme = named("Jetty");
-    theme.appearance = Appearance::Light;
+    theme.set_tone(Appearance::Light);
     let saved = home.save(&theme);
     apply(&home, "jetty");
     let deleted = delete_theme(&home.paths, "jetty", &saved.version().unwrap()).unwrap();
@@ -267,7 +274,7 @@ fn deleting_a_theme_the_desktop_shows_moves_it_to_nullkeel_and_undo_returns_the_
     assert_eq!((undone.theme_id.as_str(), undone.theme_changed), ("jetty", false));
     assert_ne!(fs::read_to_string(&palette).unwrap(), nullkeel);
     let mut late = saved;
-    late.study = Study::Vivid;
+    late.restudy(Study::Vivid);
     assert_eq!(home.refuse(&late), ErrorKind::Conflict);
 }
 
@@ -370,19 +377,19 @@ fn a_saved_theme_keeps_the_chosen_colors_and_pictures_after_their_files_move() {
     let second = home.picture("Sun.bmp", [231, 176, 109], [0, 0, 0]);
     let mut theme = named("Harbor");
     home.add(&mut theme, &source, PictureUse::Study);
-    assert_eq!(theme.accent.rgb(), 0x14b0c8);
-    assert_eq!(theme.samples()[1].rgb(), 0x1144ec);
-    theme.accent = theme.samples()[1];
-    theme.study = Study::Vivid;
-    theme.appearance = Appearance::Light;
+    assert_eq!(theme.accent_sample().rgb(), 0x1144ec);
+    assert_eq!(theme.samples()[1].rgb(), 0x14b0c8);
+    theme.choose_accent(theme.samples()[1]);
+    theme.restudy(Study::Vivid);
+    theme.set_tone(Appearance::Light);
     home.add(&mut theme, &second, PictureUse::Add);
     assert_eq!(theme.selected(), Some(1));
-    assert_eq!(theme.accent.rgb(), 0x1144ec);
+    assert_eq!(theme.accent_sample().rgb(), 0x14b0c8);
     home.save(&theme);
     fs::remove_file(&source).unwrap();
     fs::remove_file(&second).unwrap();
     let mut reopened = home.open("harbor");
-    assert_eq!(reopened.colors(), Study::Vivid.palette(0x1144ec, Appearance::Light));
+    assert_eq!(reopened.colors(), Study::Vivid.palette(0x14b0c8, Appearance::Light));
     let listed = |theme: &WorkingTheme| theme.pictures().iter().map(|p| p.name().to_owned()).collect::<Vec<_>>();
     assert_eq!(listed(&reopened), ["sun.bmp", "sea-glass.bmp"]);
     assert_eq!(reopened.pictures()[1].preview(), theme.pictures()[0].preview());
@@ -429,9 +436,9 @@ fn unsupported_linked_and_changed_pictures_leave_the_library_and_the_working_the
     image(&path, [23, 47, 235], [0, 0, 0]);
     let error = save_theme(&home.paths, &saved).unwrap_err();
     assert_eq!(error.message, "A picture changed. Choose it again before saving.");
-    assert_eq!(saved.accent.rgb(), 0x15a658);
+    assert_eq!(saved.accent_sample().rgb(), 0x172feb);
     let kept = home.open("noon");
-    assert_eq!(kept.accent.rgb(), theme.colors().accent);
+    assert_eq!(kept.accent_sample().rgb(), theme.colors().accent);
     assert_eq!(kept.pictures()[0].preview(), theme.pictures()[0].preview());
 }
 
@@ -453,9 +460,9 @@ fn a_copy_keeps_the_colors_credit_and_pictures_it_was_made_from() {
     copy.name = "Estuary".into();
     assert_eq!(home.refuse(&copy), ErrorKind::Conflict);
     copy.name = "Night Port".into();
-    copy.appearance = Appearance::Light;
-    assert_ne!(copy.colors(), colors);
-    copy.appearance = Appearance::Dark;
+    let mut other = copy.clone();
+    other.set_tone(Appearance::Light);
+    assert_ne!(other.colors(), colors);
     assert_eq!(copy.colors(), colors);
     assert_eq!(home.store().get_theme("estuary"), Some(theme.clone()));
     assert_eq!(appearance::get(&home.paths).unwrap(), before);
@@ -486,7 +493,7 @@ fn an_open_theme_keeps_its_pictures_for_a_copy_after_it_changed_elsewhere() {
     home.add(&mut other, &file, PictureUse::Study);
     home.save(&other);
     fs::remove_file(file).unwrap();
-    working.study = Study::Muted;
+    working.restudy(Study::Muted);
     assert_eq!(home.refuse(&working), ErrorKind::Conflict);
     let copy = home.save(&working.duplicate());
     assert_eq!(copy.id(), Some("gale-copy"));
@@ -526,7 +533,7 @@ fn a_counterpart_is_a_new_readable_theme_in_the_opposite_tone() {
     home.add(&mut theme, &file, PictureUse::Add);
     let partner = theme.counterpart();
     assert_eq!((partner.id(), partner.name.as_str()), (None, "Nord Light"));
-    assert_eq!(partner.appearance, Appearance::Light);
+    assert_eq!(partner.appearance(), Appearance::Light);
     assert_eq!(partner.pictures().len(), theme.pictures().len());
     let saved = home.save(&partner);
     let listed: Theme = home.store().get_theme(saved.id().unwrap()).unwrap();
@@ -560,4 +567,442 @@ fn relinked_roles_and_returned_pictures_show_whether_anything_is_left_to_save() 
     assert_eq!(saved.pictures()[0].name(), "cove-2.bmp");
     assert!(!saved.unchanged());
     assert!(home.open("cove").unchanged());
+}
+
+#[test]
+fn a_new_picture_never_passes_for_the_one_the_desktop_shows() {
+    let home = Home::new();
+    let shown = home.picture("a.bmp", [230, 150, 48], [99, 40, 0]);
+    let other = home.picture("b.bmp", [20, 90, 160], [4, 12, 40]);
+    let changed = || appearance::get(&home.paths).unwrap().theme_changed;
+    let mut cove = named("Cove");
+    home.add(&mut cove, &shown, PictureUse::Study);
+    let mut cove = home.save(&cove);
+    apply(&home, "cove");
+    home.add(&mut cove, &other, PictureUse::Add);
+    cove.remove(0).unwrap();
+    cove = home.save(&cove);
+    image(&shown, [8, 200, 90], [0, 70, 30]);
+    home.add(&mut cove, &shown, PictureUse::Add);
+    let index = cove
+        .pictures()
+        .iter()
+        .position(|picture| picture.name() == "b.bmp")
+        .unwrap();
+    cove.remove(index).unwrap();
+    cove = home.save(&cove);
+    assert_eq!(cove.pictures()[0].name(), "a-2.bmp");
+    assert!(changed());
+    apply(&home, "cove");
+    assert!(!changed());
+
+    apply(&home, "nord");
+    cove = home.open("cove");
+    cove.remove(0).unwrap();
+    cove = home.save(&cove);
+    let again = home.dir.path().join("a-2.bmp");
+    image(&again, [120, 10, 200], [40, 0, 70]);
+    home.add(&mut cove, &again, PictureUse::Add);
+    home.save(&cove);
+    appearance::undo(&home.paths, None).unwrap();
+    assert_eq!(appearance::get(&home.paths).unwrap().theme_id, "cove");
+    assert!(changed());
+}
+
+#[test]
+fn going_back_past_a_save_brings_every_picture_back_and_saves_over_the_latest_version() {
+    let home = Home::new();
+    let file = home.picture("sea.bmp", [230, 150, 48], [99, 40, 0]);
+    let mut theme = named("Bay");
+    home.add(&mut theme, &file, PictureUse::Study);
+    let first = home.save(&theme);
+    let mut second = first.clone();
+    second.remove(0).unwrap();
+    second = home.save(&second);
+    image(&file, [20, 90, 160], [4, 12, 40]);
+    home.add(&mut second, &file, PictureUse::Add);
+    second.name = "Cove".into();
+    second = home.save(&second);
+    assert_ne!(second.pictures()[0].name(), first.pictures()[0].name());
+    let back = second.returned_to(&first);
+    assert!(!back.unchanged());
+    assert_eq!(back.version(), second.version());
+    let saved = home.save(&back);
+    assert_eq!((saved.id(), saved.name.as_str()), (Some("bay"), "Bay"));
+    assert_eq!(home.open("bay").pictures()[0].preview(), first.pictures()[0].preview());
+}
+
+#[test]
+fn a_study_gives_the_same_palette_in_an_open_theme_and_from_the_command() {
+    let home = Home::new();
+    for (index, study) in Study::ALL.into_iter().enumerate() {
+        for changed in [false, true] {
+            let mut saved = named(&format!("Fjord {index} {changed}"));
+            saved.restudy(Study::Vivid);
+            let id = home.save(&saved).id().unwrap().to_owned();
+            let mut open = home.open(&id);
+            assert_eq!(open.mood(), None);
+            if changed {
+                open.change_color(set(Role::Accent, 0xcc7722)).unwrap();
+                open.change_color(set(Role::Ansi4, 0x3377cc)).unwrap();
+                home.save(&open);
+            }
+            open = home.open(&id);
+            let mut working = open.clone();
+            working.restudy(study);
+            assert_eq!(working.mood(), Some(study));
+            assert_ne!(working.colors(), open.colors(), "{study:?}");
+            let args: ThemeEditArgs = serde_json::from_value(serde_json::json!({
+                "id": id, "expected_version": open.version(), "study": study
+            }))
+            .unwrap();
+            edit_theme(&home.paths, &args).unwrap();
+            assert_eq!(home.open(&id).colors(), working.colors(), "{study:?}");
+        }
+    }
+}
+
+#[test]
+fn every_shipped_theme_reads_well_in_every_tone_and_mood_and_offers_accents_that_differ() {
+    let dir = tempfile::tempdir().unwrap();
+    let system = Path::new(env!("CARGO_MANIFEST_DIR")).join("../crowbar-theme");
+    let library = AppearancePaths::in_dir(dir.path().join("config"), system)
+        .theme_store()
+        .library();
+    assert!(library.len() > 40);
+    for entry in library {
+        for tone in Appearance::ALL {
+            for study in Study::ALL {
+                let mut open = WorkingTheme::colors_of(&entry.theme);
+                open.set_tone(tone);
+                open.restudy(study);
+                let report = open.contrast();
+                assert_eq!(report.failing, 0, "{} {tone:?} {study:?} {report:?}", entry.theme.id);
+                let accents = open.accents();
+                for (index, (sample, shown)) in accents.iter().enumerate() {
+                    let mut trial = open.clone();
+                    trial.choose_accent(*sample);
+                    assert_eq!(trial.colors().accent, shown.rgb(), "{}", entry.theme.id);
+                    let others = &accents[..index];
+                    assert!(!others.iter().any(|(_, other)| look_alike(other.rgb(), shown.rgb())));
+                }
+                let present = open.colors().accent;
+                assert!(
+                    accents.iter().any(|(_, shown)| shown.rgb() == present),
+                    "{}",
+                    entry.theme.id
+                );
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Fresh {
+    Mood(Study),
+    Tone,
+    Accent(u32),
+    Picture,
+}
+
+fn fresh() -> impl Strategy<Value = Fresh> {
+    prop_oneof![
+        proptest::sample::select(Study::ALL.to_vec()).prop_map(Fresh::Mood),
+        Just(Fresh::Tone),
+        (0..=0xff_ffff_u32).prop_map(Fresh::Accent),
+        Just(Fresh::Picture),
+    ]
+}
+
+fn random_palette(inks: [u32; 32], tone: Appearance) -> ThemeColors {
+    let mut colors = Study::Natural.palette(inks[0], tone);
+    let [
+        canvas,
+        surface,
+        elevated,
+        text,
+        muted,
+        line,
+        accent,
+        on_accent,
+        focus,
+        danger,
+        warning,
+        success,
+        ansi @ ..,
+    ] = inks;
+    (colors.canvas, colors.surface, colors.surface_elevated) = (canvas, surface, elevated);
+    (colors.text, colors.muted, colors.line) = (text, muted, line);
+    (colors.accent, colors.on_accent, colors.focus) = (accent, on_accent, focus);
+    (colors.danger, colors.warning, colors.success) = (danger, warning, success);
+    colors.ansi.copy_from_slice(&ansi[..16]);
+    colors
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(48))]
+
+    #[test]
+    fn a_mood_tone_accent_or_picture_replaces_the_whole_palette_in_an_open_theme_and_from_the_command(
+        shipped in proptest::option::weighted(0.7, any::<proptest::sample::Index>()),
+        inks in proptest::array::uniform32(0..=0xff_ffff_u32),
+        tone in proptest::sample::select(Appearance::ALL.to_vec()),
+        saved in edits(),
+        unsaved in edits(),
+        repaired in any::<bool>(),
+        act in fresh(),
+    ) {
+        let home = Home::new();
+        let (tone, colors) = match shipped {
+            Some(index) => {
+                let theme = index.get(&builtin::builtin_themes()).clone();
+                (theme.appearance, theme.colors)
+            }
+            None => (tone, random_palette(inks, tone)),
+        };
+        home.store().save_custom_theme("Bay", colors, tone, &[]).unwrap();
+        let mut theme = home.open("bay");
+        let picture = home.picture("sea.bmp", [20, 90, 160], [4, 12, 40]);
+        home.add(&mut theme, &picture, PictureUse::Add);
+        let edit = |theme: &mut WorkingTheme, edits: Vec<(Role, u32)>| {
+            for (role, rgb) in edits {
+                theme.change_color(set(role, rgb)).unwrap();
+            }
+        };
+        edit(&mut theme, saved);
+        home.save(&theme);
+        theme = home.open("bay");
+        edit(&mut theme, unsaved);
+        if repaired {
+            let _ = theme.change_color(ColorChange::Correct {});
+        }
+        let before = theme.clone();
+        let accent = theme.accent_sample().rgb();
+        let mut args = serde_json::json!({});
+        let expected = match act {
+            Fresh::Mood(study) => {
+                theme.restudy(study);
+                args["study"] = serde_json::json!(study);
+                study.palette(accent, tone)
+            }
+            Fresh::Tone => {
+                theme.set_tone(tone.opposite());
+                args["appearance"] = serde_json::json!(tone.opposite());
+                Study::Natural.palette(accent, tone.opposite())
+            }
+            Fresh::Accent(accent) => {
+                theme.choose_accent(Rgb::from_color(accent));
+                args["accent"] = serde_json::json!(Rgb::from_color(accent));
+                Study::Natural.palette(accent, tone)
+            }
+            Fresh::Picture => {
+                theme.use_picture_colors().unwrap();
+                args["image"] = serde_json::json!(home.picture("same.bmp", [20, 90, 160], [4, 12, 40]));
+                Study::Natural.palette(theme.samples()[0].rgb(), tone)
+            }
+        };
+        prop_assert_eq!(theme.colors(), expected.clone());
+        prop_assert!(Role::ALL.iter().all(|&role| theme.link(role) == Link::Linked));
+        prop_assert_eq!(theme.contrast().failing, 0);
+        prop_assert_eq!(theme.returned_to(&before).colors(), before.colors());
+
+        let opened = home.save(&before);
+        args["id"] = "bay".into();
+        args["expected_version"] = opened.version().into();
+        let args: ThemeEditArgs = serde_json::from_value(args).unwrap();
+        edit_theme(&home.paths, &args).unwrap();
+        prop_assert_eq!(home.open("bay").colors(), expected);
+    }
+}
+
+#[test]
+fn setting_the_accent_role_keeps_the_rest_of_a_finished_palette() {
+    let home = Home::new();
+    let mut nord = home.open("nord");
+    let before = nord.colors();
+    nord.change_color(set(Role::Accent, 0xcc7722)).unwrap();
+    let after = nord.colors();
+    assert_eq!((nord.mood(), nord.accent_sample().rgb()), (None, 0xcc7722));
+    for role in [Role::Canvas, Role::Surface, Role::Text, Role::Danger, Role::Ansi4] {
+        assert_eq!(role.rgb(&after), role.rgb(&before), "{role}");
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Act {
+    Select(usize),
+    Add,
+    Remove(usize),
+    Color(u32),
+    Save,
+    Reopen,
+    Undo,
+    Elsewhere(usize),
+    Pin,
+    Release,
+    Other,
+    Apply,
+}
+
+fn acts() -> impl Strategy<Value = Vec<Act>> {
+    let act = prop_oneof![
+        3 => (0..3_usize).prop_map(Act::Select),
+        1 => Just(Act::Add),
+        1 => (0..3_usize).prop_map(Act::Remove),
+        1 => (0..=0xff_ffff_u32).prop_map(Act::Color),
+        3 => Just(Act::Save),
+        2 => Just(Act::Reopen),
+        1 => Just(Act::Undo),
+        2 => (0..3_usize).prop_map(Act::Elsewhere),
+        1 => Just(Act::Pin),
+        1 => Just(Act::Release),
+        1 => Just(Act::Other),
+        2 => Just(Act::Apply),
+    ];
+    proptest::collection::vec(act, 1..12)
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(32))]
+
+    #[test]
+    fn a_theme_counts_as_applied_exactly_when_applying_it_would_change_nothing(acts in acts()) {
+        let home = Home::new();
+        let mut theme = named("Bay");
+        for (name, color) in [("a.bmp", 40), ("b.bmp", 120)] {
+            home.add(&mut theme, &home.picture(name, [color; 3], [color, 0, 0]), PictureUse::Add);
+        }
+        theme = home.save(&theme);
+        let mut steps = Vec::new();
+        let mut added = 0;
+        let choose = |wallpaper| {
+            appearance::apply(&home.paths, &AppearanceChange { wallpaper: Some(wallpaper), ..Default::default() })
+        };
+        let applied = |theme: &WorkingTheme| {
+            let store = home.store();
+            let desktop = store.display_appearance().unwrap();
+            OnDesktop::read(&home.paths, &desktop, &store.library()).is_some_and(|shown| shown.shows(theme))
+        };
+        let seen = || {
+            let store = home.store();
+            let desktop = store.display_appearance().unwrap();
+            let entry = store.library_theme("bay").unwrap().theme;
+            let pixels = desktop.wallpaper_bytes(&store).unwrap();
+            (desktop, pixels, entry.version())
+        };
+        for act in [Act::Apply].into_iter().chain(acts).chain([Act::Apply]) {
+            let before = theme.clone();
+            match act {
+                Act::Select(index) => {
+                    let _ = theme.select(index);
+                }
+                Act::Add => {
+                    added += 1;
+                    let file = home.picture(&format!("new{added}.bmp"), [added, 90, 200], [0, added, 9]);
+                    home.add(&mut theme, &file, PictureUse::Add);
+                }
+                Act::Remove(index) => {
+                    let _ = theme.remove(index);
+                }
+                Act::Color(rgb) => theme.change_color(set(Role::Danger, rgb)).unwrap(),
+                Act::Save => theme = home.save(&theme),
+                Act::Reopen => theme = home.open("bay"),
+                Act::Undo => {
+                    if let Some(step) = steps.pop() {
+                        theme = theme.returned_to(&step);
+                    }
+                    continue;
+                }
+                Act::Elsewhere(index) => {
+                    let listed = home.store().get_theme("bay").unwrap().backgrounds;
+                    if let Some(name) = listed.get(index) {
+                        let _ = choose(WallpaperChange::Background(name.clone()));
+                    }
+                }
+                Act::Pin => {
+                    let (revision, _) = appearance::load_for_edit(&home.paths).unwrap();
+                    appearance::set_personal_wallpaper(&home.paths, &revision, 1, 1, &[7; 4]).unwrap();
+                }
+                Act::Release => {
+                    let _ = choose(WallpaperChange::Follow);
+                }
+                Act::Other => {
+                    apply(&home, "nord");
+                }
+                Act::Apply => {
+                    let (says, was) = (applied(&theme), seen());
+                    let chosen = theme.wallpaper().map(str::to_owned);
+                    let (saved, result) = save_and_apply(&home.paths, &theme, None).unwrap();
+                    result.unwrap();
+                    prop_assert_eq!(says, was == seen(), "{:?}", chosen);
+                    prop_assert!(applied(&saved));
+                    let desktop = home.store().display_appearance().unwrap();
+                    prop_assert!(desktop.wallpaper_pinned() || desktop.background() == chosen.as_deref());
+                    theme = saved;
+                }
+            }
+            if !before.same_as(&theme) {
+                steps.push(before);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_theme_that_lost_the_wallpaper_remembered_under_a_pinned_picture_is_not_applied_yet() {
+    let home = Home::new();
+    let mut theme = named("Bay");
+    for (name, color) in [("a.bmp", 40), ("b.bmp", 120)] {
+        home.add(
+            &mut theme,
+            &home.picture(name, [color; 3], [color, 0, 0]),
+            PictureUse::Add,
+        );
+    }
+    home.save(&theme);
+    apply(&home, "bay");
+    let (revision, _) = appearance::load_for_edit(&home.paths).unwrap();
+    appearance::set_personal_wallpaper(&home.paths, &revision, 1, 1, &[7; 4]).unwrap();
+    let applied = |theme: &WorkingTheme| {
+        let store = home.store();
+        let desktop = store.display_appearance().unwrap();
+        OnDesktop::read(&home.paths, &desktop, &store.library()).is_some_and(|shown| shown.shows(theme))
+    };
+    theme = home.open("bay");
+    assert_eq!(theme.wallpaper(), Some("b.bmp"));
+    assert!(applied(&theme));
+    theme.remove(0).unwrap();
+    theme = home.save(&theme);
+    assert!(!applied(&theme));
+    let (saved, result) = save_and_apply(&home.paths, &theme, None).unwrap();
+    result.unwrap();
+    assert!(applied(&saved));
+    let desktop = home.store().display_appearance().unwrap();
+    assert!(desktop.wallpaper_pinned());
+    assert_eq!(desktop.background(), Some("a.bmp"));
+}
+
+#[test]
+fn a_wallpaper_gives_its_colors_and_stays_where_it_is() {
+    let home = Home::new();
+    let mut theme = named("Gale");
+    assert_eq!(theme.use_picture_colors().unwrap_err().message, "Add a picture first.");
+    for (name, a, b) in [
+        ("dune.bmp", [230, 150, 48], [99, 40, 0]),
+        ("sea.bmp", [20, 90, 160], [4, 12, 40]),
+    ] {
+        let file = home.picture(name, a, b);
+        home.add(&mut theme, &file, PictureUse::Add);
+    }
+    home.save(&theme);
+    let mut theme = home.open("gale");
+    let before = theme.colors();
+    theme.select(1).unwrap();
+    assert_eq!(theme.pictures()[1].name(), "dune.bmp");
+    theme.use_picture_colors().unwrap();
+    assert_eq!(theme.samples()[0], Rgb::from_rgb(230, 150, 48));
+    assert_eq!(theme.accent_sample(), theme.samples()[0]);
+    assert_ne!(theme.colors(), before);
+    assert_eq!(theme.selected(), Some(1));
+    assert_eq!(theme.pictures().len(), 2);
 }

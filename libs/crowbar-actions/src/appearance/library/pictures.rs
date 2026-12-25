@@ -3,13 +3,20 @@
 use super::WorkingTheme;
 use crate::{
     ActionError,
-    appearance::{AppearancePaths, BackgroundPreview, pictures::PictureFile},
+    appearance::{
+        AppearancePaths, BackgroundPreview,
+        pictures::PictureFile,
+        selection::usual_background,
+        thumbnails::{ThumbnailRequest, ThumbnailSize, Thumbnails},
+    },
 };
 use crowbar_fs::FileTarget;
 use crowbar_theme::{
+    ThemeStore,
     artwork::{self, Recipe},
     color::Rgb,
     extract, images,
+    store::SavedAppearance,
 };
 use sha2::{Digest, Sha256};
 use std::{fs::File, path::Path, sync::Arc};
@@ -77,6 +84,10 @@ impl Picture {
         &self.preview
     }
 
+    pub(super) fn digest(&self) -> [u8; 32] {
+        self.preview.digest
+    }
+
     pub fn recipe(&self) -> Option<Recipe> {
         match &self.source {
             Source::Generated(recipe) => Some(*recipe),
@@ -84,7 +95,7 @@ impl Picture {
         }
     }
 
-    pub(super) fn from_theme(path: &Path, name: String) -> Result<Self, ActionError> {
+    pub(super) fn from_theme(thumbnails: &Thumbnails, path: &Path, name: String) -> Result<Self, ActionError> {
         let unreadable = || {
             ActionError::corrupt_state(format!(
                 "The wallpaper {name} cannot be read. Restore or remove its file, then open the theme again."
@@ -95,7 +106,22 @@ impl Picture {
         };
         let file = PictureFile::open(root, Path::new(file)).map_err(|_| unreadable())?;
         let bytes = file.read().map_err(|_| unreadable())?;
-        let (preview, recipe) = BackgroundPreview::background(path, bytes).map_err(|_| unreadable())?;
+        let (preview, recipe) = if artwork::is_recipe(path) {
+            BackgroundPreview::background(path, bytes).map_err(|_| unreadable())?
+        } else {
+            let request = ThumbnailRequest {
+                file: path.to_owned(),
+                size: ThumbnailSize::Standard,
+            };
+            let small = thumbnails.get(&request).map_err(|_| unreadable())?;
+            let preview = BackgroundPreview {
+                width: small.width,
+                height: small.height,
+                rgba: small.rgba,
+                digest: Sha256::digest(&bytes).into(),
+            };
+            (preview, None)
+        };
         Ok(Self {
             source: Source::File { file, recipe },
             name,
@@ -113,6 +139,22 @@ impl Picture {
             preview: Arc::new(preview),
             samples: Vec::new(),
         })
+    }
+
+    /// The same picture, read from now on from the copy in the library.
+    pub(super) fn kept_at(self, path: &Path) -> Self {
+        let recipe = self.recipe();
+        let copy = path
+            .parent()
+            .zip(path.file_name())
+            .and_then(|(root, name)| PictureFile::open(root, Path::new(name)).ok());
+        match copy {
+            Some(file) => Self {
+                source: Source::File { file, recipe },
+                ..self
+            },
+            None => self,
+        }
     }
 
     /// Read a local picture with its dominant colors.
@@ -151,6 +193,21 @@ impl Picture {
         Ok(picture)
     }
 
+    /// Decode the picture again at a size that covers this many pixels. This blocks, so call it on a worker.
+    pub fn sharp(&self, width: u32, height: u32) -> Result<BackgroundPreview, ActionError> {
+        if self.recipe().is_some() {
+            return Ok(self.preview().clone());
+        }
+        let pixels =
+            images::cover(&self.verified_bytes()?, width, height, |_| ()).map_err(ActionError::invalid_input)?;
+        Ok(BackgroundPreview {
+            width: pixels.width(),
+            height: pixels.height(),
+            rgba: pixels.into_raw(),
+            digest: self.preview.digest,
+        })
+    }
+
     fn colors(&self) -> Result<Vec<Rgb>, ActionError> {
         if !self.samples.is_empty() {
             return Ok(self.samples.clone());
@@ -183,6 +240,14 @@ fn changed() -> ActionError {
     ActionError::conflict("A picture changed. Choose it again before saving.")
 }
 
+/// Backgrounds this theme had when the desktop showed it. Another picture under one of these names
+/// would pass for the one the desktop has.
+pub(super) fn shown_names(store: &ThemeStore, id: &str) -> Vec<String> {
+    store
+        .display_appearance()
+        .map_or_else(|_| Vec::new(), |saved| saved.shown_backgrounds(id))
+}
+
 fn full() -> ActionError {
     ActionError::invalid_input("A theme holds at most 16 wallpapers.")
 }
@@ -203,9 +268,21 @@ impl WorkingTheme {
         &self.pictures
     }
 
-    /// The picture that will be the theme's first wallpaper.
+    /// The picture that applying this theme shows, unless the person pinned one of their own.
     pub fn selected(&self) -> Option<usize> {
         (!self.pictures.is_empty()).then_some(self.selected)
+    }
+
+    /// Select the picture this desktop has with the theme, unless another one was chosen here.
+    pub fn follow_wallpaper(&mut self, desktop: &SavedAppearance) {
+        let Some(theme) = &self.saved else { return };
+        let usual = usual_background(desktop, theme);
+        if !self.chose_wallpaper()
+            && let Some(index) = self.pictures.iter().position(|picture| Some(picture.name()) == usual)
+        {
+            self.selected = index;
+        }
+        self.kept = usual.map(str::to_owned);
     }
 
     pub fn select(&mut self, index: usize) -> Result<(), ActionError> {
@@ -213,17 +290,23 @@ impl WorkingTheme {
             return Err(ActionError::invalid_input("Choose a picture in this theme."));
         }
         self.selected = index;
-        self.chosen = true;
         Ok(())
     }
 
+    /// Take a picture out. If it was the selected one, the one the desktop has with this theme is
+    /// selected again, or the next one if that is gone too.
     pub fn remove(&mut self, index: usize) -> Result<(), ActionError> {
         if index >= self.pictures.len() {
             return Err(ActionError::invalid_input("Choose a picture in this theme."));
         }
+        let selected = self.selected == index;
         self.pictures.remove(index);
         if self.selected > index || self.selected == self.pictures.len() {
             self.selected = self.selected.saturating_sub(1);
+        }
+        let shown = |picture: &Picture| Some(picture.name()) == self.kept.as_deref();
+        if selected && let Some(shown) = self.pictures.iter().position(shown) {
+            self.selected = shown;
         }
         Ok(())
     }
@@ -274,10 +357,20 @@ impl WorkingTheme {
         let replace = (usage == PictureUse::Study).then(|| self.selected()).flatten();
         self.add_picture(paths, picture, replace)?;
         if usage == PictureUse::Study {
-            self.start = None;
-            self.accent = samples[0];
+            self.choose_accent(samples[0]);
             self.samples = samples;
         }
+        Ok(())
+    }
+
+    /// Grow a new palette from the selected picture's colors. The wallpapers stay as they are.
+    pub fn use_picture_colors(&mut self) -> Result<(), ActionError> {
+        let picture = self
+            .selected()
+            .and_then(|index| self.pictures.get(index))
+            .ok_or_else(|| ActionError::invalid_input("Add a picture first."))?;
+        self.samples = picture.colors()?;
+        self.choose_accent(self.samples[0]);
         Ok(())
     }
 
@@ -292,7 +385,7 @@ impl WorkingTheme {
             .pictures
             .iter()
             .enumerate()
-            .any(|(index, other)| Some(index) != replace && other.preview.digest == picture.preview.digest)
+            .any(|(index, other)| Some(index) != replace && other.digest() == picture.digest())
         {
             return Err(ActionError::invalid_input("This picture is already in the theme."));
         }
@@ -308,17 +401,14 @@ impl WorkingTheme {
         if replace.is_none() && self.pictures.len() >= PICTURE_LIMIT {
             return Err(full());
         }
-        let known = self.saved.iter().flat_map(|theme| &theme.backgrounds).cloned();
-        let taken: Vec<_> = self
-            .pictures
-            .iter()
-            .map(|other| other.name.clone())
-            .chain(known)
-            .collect();
-        picture.name = paths
-            .theme_store()
+        let store = paths.theme_store();
+        let mut taken = self.id().map_or_else(Vec::new, |id| shown_names(&store, id));
+        taken.extend(self.names.iter().cloned());
+        taken.extend(self.pictures.iter().map(|other| other.name.clone()));
+        picture.name = store
             .background_name(Path::new(&picture.name), self.id(), &taken)
             .map_err(ActionError::invalid_input)?;
+        self.names.insert(picture.name.clone());
         let index = replace.unwrap_or(self.pictures.len());
         if index == self.pictures.len() {
             self.pictures.push(picture);

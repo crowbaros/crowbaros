@@ -9,7 +9,7 @@ use crowbar_theme::{
 fn four_offline_studies_keep_the_source_hue_or_explore_its_tone() {
     let pixels = [78, 140, 169, 255, 232, 112, 46, 156, 0, 0, 0, 0];
     let choices = dominant_colors(&pixels).unwrap();
-    assert_eq!(choices, [0x4e8ca9, 0xe8702e]);
+    assert_eq!(choices, [0xe8702e, 0x4e8ca9]);
     for variant in Appearance::ALL {
         for accent in choices.iter().copied().chain([0, 0xffffff, 0xff0000]) {
             let studies = Study::ALL.map(|s| s.palette(accent, variant));

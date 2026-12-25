@@ -88,7 +88,7 @@ limit can affect how later lines are understood.
 
 One text size scales the tabs, the tools and the document text together.
 Set it in Quick Settings, or in Studio Settings under
-[Appearance → Customize → Typography](../studio-settings/README.md#typography).
+[Appearance → Style & Text](../studio-settings/README.md#typography).
 Family and weight are still chosen for each font there: the interface font
 draws tabs and tools, and the monospace font draws the document. The open
 editor follows each change. The file stays the same.

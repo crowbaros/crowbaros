@@ -1,218 +1,323 @@
 // SPDX-License-Identifier: MIT
 
-use super::{AppearanceState, PREVIEW_ENDED};
+use super::{
+    AppLook, AppearanceState, Loaded, PICTURE_REFUSED, PictureFile, Step, Unreadable, Written,
+    look::Look,
+    queue::{Choice, ChosenWallpaper, Queue, Reason, Sending, edits},
+};
 use crowbar_actions::{
-    ActionError,
-    appearance::{PersonalPicture, WallpaperChange, WallpaperOrigin},
-};
-use crowbar_theme::{
-    Theme,
-    store::{LibraryTheme, ThemeOrigin},
-    wallpaper::Status,
+    ActionError, ErrorKind,
+    appearance::{AppearancePreferences, PersonalPicture},
 };
 
-pub(super) const CHOICE_GONE: &str = "That theme or wallpaper is no longer available. Choose again.";
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(in super::super) enum Picture<'a> {
-    Saved,
-    Builtin,
-    Personal(&'a PersonalPicture),
-    Theme(&'a Theme, &'a str),
-}
-
-pub(in super::super) fn origin(entry: &LibraryTheme) -> &'static str {
-    match (entry.origin, entry.modified) {
-        (ThemeOrigin::Shipped, false) => "Shipped",
-        (ThemeOrigin::Shipped, true) => "Shipped, edited",
-        (ThemeOrigin::Installed, false) => "Installed",
-        (ThemeOrigin::Installed, true) => "Installed, edited",
-        (ThemeOrigin::Personal, _) => "Personal",
-    }
-}
+const MOVED: &str = "The wallpaper was not applied. The desktop changed a moment ago, so choose it again.";
+const NOT_UNDONE: &str = "The desktop changed a moment ago, so nothing was undone.";
+const LEFT_BEHIND: &str = "The wallpaper you chose next was not applied.";
 
 impl AppearanceState {
-    fn entry(&self, id: &str) -> Option<&LibraryTheme> {
-        self.library.iter().find(|entry| entry.theme.id == id)
-    }
-
-    pub(in super::super) fn entry_on_show(&self) -> Option<&LibraryTheme> {
-        self.entry(self.pending.theme.as_deref().unwrap_or(self.saved().theme_id()))
-    }
-
-    pub(in super::super) fn theme(&self) -> Option<&Theme> {
-        self.entry_on_show().map(|entry| &entry.theme)
-    }
-
-    pub(super) fn pending_theme(&self) -> Option<&Theme> {
-        self.theme().filter(|_| self.pending.theme.is_some())
-    }
-
-    pub(in super::super) fn edited_since_applied(&self) -> bool {
-        self.saved().revision() != 0
-            && self
-                .entry(self.saved().theme_id())
-                .is_some_and(|entry| !self.saved().shows_edition(&entry.theme))
-    }
-
-    pub(in super::super) fn picture(&self) -> Picture<'_> {
-        let own = match &self.pending.wallpaper {
-            Some(WallpaperChange::Personal(picture)) => return Picture::Personal(picture),
-            None if self.pending.theme.is_none() || self.saved().wallpaper_pinned() => return Picture::Saved,
-            Some(WallpaperChange::Background(name)) => Some(name.as_str()),
-            _ => None,
+    pub(super) fn trim(&mut self) {
+        let looks = self.promised();
+        let Some(before) = looks.last() else { return };
+        let choice = &self.queue.choice;
+        let chosen = |id: &String| !self.entry(id).is_some_and(|entry| before.shows(entry.theme()));
+        let theme = choice.theme.clone().filter(chosen);
+        let shown = match &choice.wallpaper {
+            Some(ChosenWallpaper::Follow) => !before.pinned(),
+            _ if theme.is_some() => false,
+            Some(ChosenWallpaper::Background(name)) => before.background() == Some(name),
+            Some(ChosenWallpaper::Own(..)) | None => false,
         };
-        let Some(theme) = self.theme() else {
-            return Picture::Saved;
+        let wallpaper = choice.wallpaper.clone().filter(|_| !shown);
+        let mut wanted = before.preferences;
+        choice.preferences.apply(&mut wanted);
+        let preferences = edits(&before.preferences, &wanted);
+        self.queue.choice = Choice {
+            theme,
+            wallpaper,
+            preferences,
         };
-        own.or(self.background_for(theme))
-            .map_or(Picture::Builtin, |name| Picture::Theme(theme, name))
     }
 
-    pub(in super::super) fn background_for<'a>(&self, theme: &'a Theme) -> Option<&'a str> {
-        self.saved()
-            .background_for(theme)
-            .or_else(|| theme.backgrounds.first().map(String::as_str))
+    fn choose(&mut self, act: impl FnOnce(&mut Choice)) {
+        self.clear_error();
+        act(&mut self.queue.choice);
+        self.trim();
     }
 
-    pub(in super::super) fn selected_background(&self) -> Option<&str> {
-        match self.picture() {
-            Picture::Theme(_, name) => Some(name),
-            Picture::Saved => self.latest()?.selected_background(),
-            Picture::Builtin | Picture::Personal(_) => None,
-        }
-    }
-
-    pub(in super::super) fn wallpaper_status(&self) -> Status {
-        let saved = self.saved().wallpaper_status();
-        Status {
-            origin: match self.picture() {
-                Picture::Saved => saved.origin,
-                Picture::Builtin => None,
-                Picture::Personal(_) => Some(WallpaperOrigin::Personal),
-                Picture::Theme(..) => Some(WallpaperOrigin::Bundled),
-            },
-            ..saved
-        }
-    }
-
-    pub(in super::super) fn pinned(&self) -> bool {
-        self.wallpaper_status().pinned()
-    }
-
-    pub(in super::super) fn choose_theme(&mut self, index: usize) -> bool {
-        let Some(theme) = self
-            .library
-            .get(index)
-            .map(|entry| &entry.theme)
-            .filter(|_| self.editable())
-        else {
-            return false;
-        };
-        let applied = self.saved().revision() != 0 && self.saved().shows_edition(theme);
-        let wanted = (!applied).then(|| theme.id.clone());
-        if self.pending.theme == wanted {
+    pub(in super::super) fn choose_theme(&mut self, id: &str) -> bool {
+        let entry = self.entry(id).filter(|entry| !entry.listed.hidden);
+        if !self.editable() || entry.is_none_or(|entry| self.look().shows(entry.theme())) {
             return false;
         }
-        self.pending.theme = wanted;
-        if matches!(self.pending.wallpaper, Some(WallpaperChange::Background(_))) {
-            self.pending.wallpaper = self.saved().wallpaper_pinned().then_some(WallpaperChange::Follow);
-        }
-        self.changed();
+        let pinned = self.promised().last().is_some_and(Look::pinned);
+        let another = self.look().theme() != id;
+        self.choose(|choice| {
+            choice.theme = Some(id.to_owned());
+            if another && !matches!(choice.wallpaper, None | Some(ChosenWallpaper::Own(..))) {
+                choice.wallpaper = pinned.then_some(ChosenWallpaper::Follow);
+            }
+        });
         true
     }
 
-    pub(in super::super) fn choose_background(&mut self, index: usize) -> bool {
+    pub(in super::super) fn choose_background(&mut self, theme: &str, name: &str) -> bool {
+        let look = self.look();
+        let shown = look.theme() == theme && look.background() == Some(name);
+        (!shown || self.opening_picture()) && self.choose_wallpaper(theme, ChosenWallpaper::Background(name.to_owned()))
+    }
+
+    pub(in super::super) fn follow_theme(&mut self, theme: &str) -> bool {
+        (self.pinned() || self.opening_picture()) && self.choose_wallpaper(theme, ChosenWallpaper::Follow)
+    }
+
+    fn choose_wallpaper(&mut self, theme: &str, wallpaper: ChosenWallpaper) -> bool {
         if !self.editable() {
             return false;
         }
-        if self.pinned() {
-            self.status = "Unpin your picture to choose a theme wallpaper.".into();
+        if self.look().theme() != theme {
+            self.clear_error();
+            self.refuse(MOVED);
             return false;
         }
-        let Some(name) = self.theme().and_then(|theme| theme.backgrounds.get(index)).cloned() else {
-            return false;
-        };
-        self.pending.wallpaper = Some(WallpaperChange::Background(name));
-        self.settle();
-        self.changed();
+        self.queue.opening = None;
+        self.choose(|choice| choice.wallpaper = Some(wallpaper));
         true
     }
 
-    pub(in super::super) fn picked(&mut self, result: Option<Result<PersonalPicture, ActionError>>) {
-        self.busy = false;
-        self.status.clear();
+    pub(in super::super) fn edit(&mut self, change: impl FnOnce(&mut AppearancePreferences)) {
+        let mut wanted = self.preferences();
+        change(&mut wanted);
+        let before = self.promised().last().map_or_default(|look| look.preferences);
+        self.choose(|choice| choice.preferences = edits(&before, &wanted));
+    }
+
+    pub(crate) fn open_picture(&mut self) -> u64 {
+        self.clear_error();
+        self.opened += 1;
+        self.queue.opening = Some(self.opened);
+        self.opened
+    }
+
+    pub(in super::super) fn opening_picture(&self) -> bool {
+        self.queue.opening.is_some()
+    }
+
+    pub(in super::super) fn picture_opened(
+        &mut self,
+        opening: u64,
+        read: Result<(PersonalPicture, PictureFile), ActionError>,
+    ) {
+        if self.queue.opening != Some(opening) {
+            return;
+        }
+        self.queue.opening = None;
+        match read {
+            Ok(_) if self.unreadable.is_some() => self.refuse(PICTURE_REFUSED),
+            Ok((picture, file)) => {
+                self.queue.choice.wallpaper = Some(ChosenWallpaper::Own(picture, file));
+            }
+            Err(error) => self.refuse(&error.message),
+        }
+    }
+
+    pub(in super::super) fn reload(&mut self) -> bool {
+        !self.loading && !self.sending() && {
+            self.loading = true;
+            true
+        }
+    }
+
+    pub(in super::super) fn sending(&self) -> bool {
+        self.queue.sending.is_some()
+    }
+
+    pub(in super::super) fn picture_sent(&self) -> Option<&PictureFile> {
+        match &self.queue.sending {
+            Some(Sending::Choice(choice)) => choice.picture(),
+            _ => None,
+        }
+    }
+
+    pub(in super::super) fn offers_undo(&self) -> bool {
+        self.editable() && (self.queue.unsaved() || self.saved().can_undo())
+    }
+
+    pub(in super::super) fn undo(&mut self) -> bool {
+        if !self.offers_undo() {
+            return false;
+        }
+        self.clear_error();
+        if self.queue.waiting() {
+            self.queue.choice = Choice::default();
+            self.queue.opening = None;
+        } else {
+            self.queue.undo ^= true;
+        }
+        true
+    }
+
+    pub(in super::super) fn next(&mut self) -> Option<Step> {
+        if self.sending() || !self.editable() {
+            return None;
+        }
+        let shown = self.saved().wallpaper_status();
+        let (sending, step) = if std::mem::take(&mut self.queue.undo) && self.saved().can_undo() {
+            (Sending::Undo, Step::Undo(shown.revision))
+        } else if self.queue.choice.is_empty() {
+            return None;
+        } else {
+            let choice = std::mem::take(&mut self.queue.choice);
+            let step = Step::Apply(choice.change(shown), shown);
+            (Sending::Choice(choice), step)
+        };
+        self.queue.sending = Some(sending);
+        Some(step)
+    }
+
+    pub(in super::super) fn reset(&mut self) -> Option<Step> {
+        if self.sending() || !self.unreadable.as_ref().is_some_and(|problem| problem.resets) {
+            return None;
+        }
+        self.clear_error();
+        self.queue = Queue {
+            sending: Some(Sending::Reset),
+            ..Queue::default()
+        };
+        Some(Step::Reset)
+    }
+
+    pub(in super::super) fn finish(&mut self, result: Result<Written, ActionError>) {
+        let promised = self.promised().last().map(|look| look.theme().to_owned());
+        let Some(sent) = self.queue.sending.take() else { return };
         match result {
-            Some(Ok(picture)) => {
-                let editing = self.has_unsaved_edits();
-                self.pending.wallpaper = Some(WallpaperChange::Personal(picture));
-                self.changed();
-                if self.interrupted {
-                    self.preview_paused = true;
-                    if editing {
-                        self.status = PREVIEW_ENDED.into();
-                    }
+            Ok(written) => {
+                let before = self.latest.as_ref().map(AppLook::of);
+                let expected = self.saved().revision() + u64::from(written.changed);
+                let alone = sent == Sending::Reset || written.desktop.revision.choice().revision() == expected;
+                let nothing_to_undo = !written.changed && std::mem::take(&mut self.queue.undo);
+                self.latest = Some(written.desktop);
+                self.unreadable = None;
+                self.note_apps(before, written.apps);
+                if let Some(warning) = written.warning {
+                    self.tell(&warning);
+                }
+                if nothing_to_undo && !alone {
+                    self.refuse(NOT_UNDONE);
+                }
+                if !alone {
+                    self.leave_behind_the_unseen();
+                }
+                self.trim();
+            }
+            Err(error) => {
+                self.queue.undo = false;
+                let refusal = self.refusal(&sent, &error);
+                self.refuse(&refusal);
+                let now = self.promised().last().map(|look| look.theme().to_owned());
+                if now != promised && self.queue.choice.drop_wallpaper_of_theme() {
+                    self.refuse(LEFT_BEHIND);
+                }
+                if error.kind == ErrorKind::Conflict {
+                    self.leave_behind_the_unseen();
+                } else {
+                    self.trim();
                 }
             }
-            Some(Err(error)) => self.error = Some(error.message),
-            None => {}
         }
     }
 
-    pub(in super::super) fn unpin(&mut self) {
-        self.pending.wallpaper = Some(WallpaperChange::Follow);
-        self.settle();
-        self.changed();
-    }
-
-    pub(super) fn settle(&mut self) {
-        let mut gone = false;
-        self.pending.preferences = super::edits(self.saved().preferences(), &self.preferences());
-        if self.pending.theme.is_some() {
-            let theme = self.theme();
-            gone = theme.is_none();
-            if theme.is_none_or(|theme| self.saved().revision() != 0 && self.saved().shows_edition(theme)) {
-                self.pending.theme = None;
+    pub(in super::super) fn observe(&mut self, read: Loaded) {
+        self.loading = false;
+        self.library = read.library;
+        self.favorites = read.favorites;
+        match read.latest {
+            Ok(latest) => {
+                let revision = latest.revision.choice().revision();
+                let seen = self.latest.is_none() || self.saved().revision() == revision;
+                self.latest = Some(latest);
+                self.unreadable = None;
+                self.forget_reopened();
+                if !seen {
+                    self.leave_behind_the_unseen();
+                }
+                self.trim();
+            }
+            Err(error) => {
+                if self.queue.waiting() {
+                    self.refuse(PICTURE_REFUSED);
+                }
+                self.queue = Queue::default();
+                self.unreadable = Some(Unreadable {
+                    resets: error.kind == ErrorKind::CorruptState,
+                    message: error.message,
+                });
             }
         }
-        let listed = |name: &String| self.theme().is_some_and(|theme| theme.backgrounds.contains(name));
-        let settled = match &self.pending.wallpaper {
-            Some(WallpaperChange::Background(name)) if !listed(name) => {
-                gone = true;
-                true
+    }
+
+    fn leave_behind_the_unseen(&mut self) {
+        if self.queue.choice.drop_wallpaper() | self.queue.opening.take().is_some() {
+            self.refuse(MOVED);
+        }
+    }
+
+    fn refusal(&self, sent: &Sending, error: &ActionError) -> String {
+        match sent {
+            Sending::Undo if error.kind == ErrorKind::Conflict => NOT_UNDONE.into(),
+            Sending::Undo => format!("Nothing was undone. {}", error.message),
+            Sending::Reset => format!("The appearance was not reset. {}", error.message),
+            Sending::Choice(choice) => format!("{} not applied. {}", self.named(choice), error.message),
+        }
+    }
+
+    fn tell(&mut self, message: &str) {
+        let told = self.error.get_or_insert_default();
+        if !told.contains(message) {
+            if !told.is_empty() {
+                told.push(' ');
             }
-            Some(WallpaperChange::Background(name)) => {
-                self.pending.theme.is_none()
-                    && self.latest().and_then(|latest| latest.selected_background()) == Some(name)
-            }
-            Some(WallpaperChange::Follow) => !self.saved().wallpaper_pinned(),
-            _ => false,
-        };
-        if settled {
-            self.pending.wallpaper = None;
-        }
-        if gone {
-            self.error = Some(CHOICE_GONE.into());
+            told.push_str(message);
         }
     }
 
-    pub(in super::super) fn name_of(&self, theme: &Theme) -> String {
-        let twin = |entry: &LibraryTheme| entry.theme.name == theme.name && entry.theme.id != theme.id;
-        match self.entry(&theme.id).filter(|_| self.library.iter().any(twin)) {
-            Some(entry) => format!("{} ({} · {})", theme.name, origin(entry), theme.id),
-            None => theme.name.clone(),
+    pub(in super::super) fn refuse(&mut self, message: &str) {
+        if std::mem::take(&mut self.queue.closing) {
+            self.reason = Reason::CallsBack;
+        } else if self.reason == Reason::Read {
+            self.reason = Reason::Unread;
+        }
+        self.tell(message);
+    }
+
+    pub(in super::super) fn clear_error(&mut self) {
+        self.error = None;
+        self.reason = Reason::Read;
+    }
+
+    pub(in super::super) fn drawn(&mut self) {
+        if self.reason == Reason::Unread {
+            self.reason = Reason::Read;
         }
     }
 
-    pub(in super::super) fn saved_name(&self) -> String {
-        self.entry(self.saved().theme_id()).map_or_else(
-            || self.saved().theme_name().to_owned(),
-            |entry| self.name_of(&entry.theme),
-        )
+    pub(crate) fn calls_back(&mut self) -> bool {
+        let called = self.reason == Reason::CallsBack;
+        if called {
+            self.reason = Reason::Read;
+        }
+        called
     }
 
-    pub(in super::super) fn title(&self) -> String {
-        self.theme()
-            .map_or_else(|| self.saved_name(), |theme| self.name_of(theme))
+    pub(in super::super) fn close_once_saved(&mut self) -> bool {
+        if self.reason != Reason::Read {
+            self.reason = Reason::CallsBack;
+            return true;
+        }
+        self.queue.closing = self.queue.unsaved();
+        self.queue.closing
+    }
+
+    pub(in super::super) fn closes(&self) -> bool {
+        self.queue.closing && !self.queue.unsaved()
     }
 }

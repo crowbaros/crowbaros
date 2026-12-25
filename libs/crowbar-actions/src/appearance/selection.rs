@@ -79,12 +79,19 @@ pub(super) enum Picture {
     Personal(PersonalPicture),
 }
 
-fn draws_its_picture(store: &ThemeStore, saved: &SavedAppearance, theme: &Theme) -> bool {
+pub(super) fn draws_its_picture(store: &ThemeStore, saved: &SavedAppearance, theme: &Theme) -> bool {
     saved.wallpaper_info().is_none()
         && saved.shows_edition(theme)
         && saved
             .background()
             .is_none_or(|name| store.shipped_backgrounds(theme).iter().any(|shipped| shipped == name))
+}
+
+/// The background a theme is shown with unless another is chosen: the one the person last had with
+/// it, or its first.
+pub(super) fn usual_background<'a>(saved: &SavedAppearance, theme: &'a Theme) -> Option<&'a str> {
+    let first = || theme.backgrounds.first().map(String::as_str);
+    saved.background_for(theme).or_else(first)
 }
 
 /// What a change will show, prepared from the saved desktop before the writer is taken.
@@ -212,7 +219,7 @@ fn own_picture(
                     .ok_or_else(|| ActionError::invalid_input("This theme has no backgrounds."))?,
             )
         }
-        _ => shown.or(first),
+        _ => usual_background(saved, theme),
     };
     name.map_or(Ok(Picture::Builtin), |name| {
         Background::stage(store, theme, name).map(Picture::Background)

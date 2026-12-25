@@ -292,15 +292,17 @@ pub struct ColorPlane {
 impl ColorPlane {
     /// Sample both endpoints of each axis and mark passing pixels next to an in-gamut failure.
     pub fn render(width: u16, height: u16, hue: f64, targets: &ContrastTargets) -> Self {
-        Self::sample(width, height, hue, targets, false)
+        Self::sample(width, height, hue, targets, None)
     }
 
     /// Trace the second gamut interval and its contrast crossings even where it narrows to less than a pixel.
-    pub fn for_display(width: u16, height: u16, hue: f64, targets: &ContrastTargets) -> Self {
-        Self::sample(width, height, hue, targets, true)
+    /// The width spans chroma from zero to `reach`.
+    pub fn for_display(width: u16, height: u16, hue: f64, targets: &ContrastTargets, reach: f64) -> Self {
+        Self::sample(width, height, hue, targets, Some(reach))
     }
 
-    fn sample(width: u16, height: u16, hue: f64, targets: &ContrastTargets, trace: bool) -> Self {
+    fn sample(width: u16, height: u16, hue: f64, targets: &ContrastTargets, trace: Option<f64>) -> Self {
+        let reach = trace.unwrap_or(MAX_CHROMA);
         let width = usize::from(width);
         let height = usize::from(height);
         let len = width * height;
@@ -322,7 +324,7 @@ impl ColorPlane {
                 (rgb, targets.check(rgb, &mut tints))
             };
             for x in 0..width {
-                let chroma = MAX_CHROMA * x as f64 / width.saturating_sub(1).max(1) as f64;
+                let chroma = reach * x as f64 / width.saturating_sub(1).max(1) as f64;
                 let fits = gamut.contains(chroma);
                 let (color, passes) = if fits {
                     sample(chroma)
@@ -351,8 +353,8 @@ impl ColorPlane {
                     }
                 }
             }
-            if trace {
-                let current = gamut.second_interval_center(width).map(|x| y * width + x);
+            if trace.is_some() {
+                let current = gamut.second_interval_center(width, reach).map(|x| y * width + x);
                 if let Some(i) = current {
                     plane.in_gamut[i] = true;
                     if let Some(above) = previous {

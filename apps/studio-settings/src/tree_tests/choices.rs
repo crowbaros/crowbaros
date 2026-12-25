@@ -752,7 +752,7 @@ fn compact_input_and_power_explain_saved_choices_when_offline(cx: &mut TestAppCo
 }
 
 #[gpui::test]
-fn returning_from_navigation_or_a_close_prompt_leaves_the_choices_ready_to_open(cx: &mut TestAppContext) {
+fn returning_from_navigation_leaves_the_choices_ready_to_open(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (paths, backends) = fake_backends(&dir);
     let bridge = backends.settings_bridge.clone();
@@ -761,7 +761,6 @@ fn returning_from_navigation_or_a_close_prompt_leaves_the_choices_ready_to_open(
     cx.update(crate::bind_settings_keys);
     let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
     resize(cx, 980., 720.);
-    click_control(cx, Role::RadioButton, "Theme: Nullkeel Light");
     for (page, field) in [
         ("Input", "Keyboard layout: English (US)"),
         ("Power", "Screen lock: 5 minutes"),
@@ -769,7 +768,7 @@ fn returning_from_navigation_or_a_close_prompt_leaves_the_choices_ready_to_open(
         resize(cx, 980., 720.);
         click_control(cx, Role::Tab, page);
         resize(cx, 213., 133.);
-        for key in ["ctrl-l", "ctrl-q"] {
+        for _ in 0..2 {
             keypress(cx, "tab");
             keypress(cx, "tab");
             focused(cx, Role::Button, field);
@@ -778,21 +777,13 @@ fn returning_from_navigation_or_a_close_prompt_leaves_the_choices_ready_to_open(
             keypress(cx, "enter");
             focused(cx, Role::RadioButton, field);
             keypress(cx, "end");
-            keypress(cx, key);
-            if key == "ctrl-l" {
-                focused(cx, Role::Tab, page);
-            } else {
-                focused(cx, Role::Button, "Keep editing");
-            }
+            keypress(cx, "ctrl-l");
+            focused(cx, Role::Tab, page);
             keypress(cx, "escape");
             focused(cx, Role::Button, &format!("Settings pages: {page}"));
             let tree = assert_window_tree(cx);
-            assert_eq!(
-                tree.find(Role::Button, field).unwrap().expanded,
-                Some(false),
-                "{page} after {key}"
-            );
-            assert_eq!(cx.debug_bounds(name), Some(original), "{page} after {key}");
+            assert_eq!(tree.find(Role::Button, field).unwrap().expanded, Some(false), "{page}");
+            assert_eq!(cx.debug_bounds(name), Some(original), "{page}");
             keypress(cx, "tab");
             keypress(cx, "tab");
             focused(cx, Role::Button, field);

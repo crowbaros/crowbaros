@@ -133,7 +133,10 @@ pub fn search_field(
         .border_color(rgb(if focused { p.focus } else { p.line }))
         .when(focused, gpui::Styled::border_dashed)
         .cursor_text()
-        .on_mouse_down(MouseButton::Left, move |_, w, cx| w.focus(&focus, cx))
+        .on_mouse_down(MouseButton::Left, move |_, w, cx| {
+            w.focus(&focus, cx);
+            w.prevent_default();
+        })
         .child(div().flex_1().min_w_0().flex().child(input.clone()))
         .when_some(clear, |row, button| {
             row.child(

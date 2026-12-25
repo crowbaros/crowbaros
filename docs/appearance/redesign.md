@@ -229,6 +229,16 @@ and removals, **Phases 2, 3, 4, 5, and 7** can proceed in parallel.
     palette-rendered cards while artwork loads, smooth virtualized scroll, and
     non-blocking apply.
 
+- **As delivered**:
+  - The strip holds as many wallpapers as fit and **Show all** opens the
+    rest. A picture of the person's own comes first in it, and choosing one
+    of the theme's releases it.
+  - **Generate wallpaper** and **All wallpapers** appear once the Wallpapers
+    page of Phase 4 exists. Until then **Choose image…** stands in their place.
+  - A damaged saved appearance is reset from the page itself.
+  - Ten quick choices write the first and the last. The window never shows an
+    older one over a newer one.
+
 #### Phase 3 · Studio Settings → Appearance (Style & Text tab) & Fonts/Icons
 - **Outcome**: All desktop-wide visual choices live in one clean, live-previewed
   tab with zero per-theme locks, real system font discovery, one-click curated
@@ -274,6 +284,19 @@ and removals, **Phases 2, 3, 4, 5, and 7** can proceed in parallel.
     modal page), and contrast notices that appear only when pairs fail.
   - Support opening directly on a requested theme or image (for Appearance's
     **Customize** and Wallpapers' **Create theme from wallpaper →**).
+
+- **As delivered**:
+  - Theme Studio opens on the theme the desktop shows. There is no start page.
+  - Unsaved work stays with its theme when a person opens another one. Only
+    closing the window asks, and it names every theme with unsaved work.
+  - Undo covers the name, wallpapers, palette and colors, and reaches past a
+    save. **Revert** is a step of its own that can be undone.
+  - A finished theme has no mood until a person chooses one. A mood, a tone,
+    an accent or a picture's colors replaces the whole palette.
+  - The desktop changes only through **Apply** or while **Preview on desktop**
+    is on.
+  - **Import** is a page with one tab for each source, so the marketplace of
+    Phase 6 can be another tab. It installs a theme folder too.
 
 #### Phase 6 · Omarchy Theme Marketplace import
 - **Outcome**: Importing an Omarchy theme works effortlessly whether the person

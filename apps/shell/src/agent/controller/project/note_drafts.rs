@@ -244,6 +244,12 @@ impl NoteDrafts {
         })
     }
 
+    pub(super) fn forgets(&self, id: &str) -> bool {
+        self.unsaved
+            .iter()
+            .any(|unsaved| unsaved.place == Place::Forgotten && unsaved.edit.corrects(id))
+    }
+
     fn in_flight(&self) -> impl Iterator<Item = &String> {
         self.unsaved.iter().filter_map(|unsaved| {
             let card = unsaved.asked.as_ref().map(|link| &link.request);
@@ -1125,6 +1131,20 @@ mod tests {
             Undo,
         ];
         let moved = [Open, Reply, Edit(0), Source, Save, Disconnect(1), Reply];
+        let forgotten_from_an_old_list = [
+            Open,
+            Reply,
+            Forget(0),
+            Reply,
+            Forget(0),
+            Reply,
+            Reply,
+            Undo,
+            Filter(true),
+            Reply,
+            Reply,
+            Forget(0),
+        ];
         for steps in [
             &same_note[..],
             &refused,
@@ -1135,6 +1155,7 @@ mod tests {
             &undone_unheard,
             &forgotten_twice,
             &moved,
+            &forgotten_from_an_old_list,
         ] {
             World::run(steps.iter().copied());
         }
@@ -1155,6 +1176,28 @@ mod tests {
         assert_eq!(offers(&mut world, &[Filter(false), Reply]), forgotten);
         assert_eq!(offers(&mut world, &[Undo, Reply, Reply]), None);
         assert_eq!(world.lever.len(), 3);
+    }
+
+    #[test]
+    fn a_note_being_forgotten_stays_out_of_a_list_read_before_it_was_gone() {
+        use Step::*;
+        let mut world = World::new();
+        for step in [Open, Reply, Filter(false), Forget(0)] {
+            world.take(step);
+        }
+        let shown = |world: &World| {
+            let panel = world.panel.as_ref().unwrap();
+            let ids: Vec<_> = panel.notes().iter().map(|note| note.id.clone()).collect();
+            (ids, panel.found.as_ref().unwrap().total)
+        };
+        let without_it = (vec!["n-1".to_owned(), "n-0".to_owned()], 2);
+        assert_eq!(shown(&world), without_it);
+        world.take(Reply);
+        assert!(world.has("n-2"), "Lever has not forgotten it yet");
+        assert_eq!(shown(&world), without_it);
+        world.take(Fail);
+        world.take(Reply);
+        assert_eq!(shown(&world).0, ["n-2", "n-1", "n-0"]);
     }
 
     #[test]

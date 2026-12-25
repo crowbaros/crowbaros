@@ -48,13 +48,7 @@ Aim for five images per original family. Include a signature composition,
 landscape, abstraction, minimal study and restrained branded artwork.
 Offer a solid color too. Judge each under a working window, behind the
 dock and on wide and narrow crops. Keep high-detail regions away from
-busy controls. [Generate](../../apps/theme-studio/README.md#generate-a-wallpaper)
-offers gradients, geometry, contours, landscapes, grain, waves and patterns.
-Show all seven with the same controls and colors in a wide window. A
-narrow window keeps the preview visible as the person moves through
-the controls. A check marks the chosen style and a dashed outline marks
-keyboard focus. Changing the seed, composition, contrast or complexity
-requests a fresh preview. A finished picture costs no idle frames.
+busy controls.
 
 ## Independent choices
 
@@ -103,26 +97,26 @@ fallback until installation. Check glyph coverage and line metrics.
 
 ## Color and accessibility
 
-Group the editor by backgrounds and surfaces, text, interactions, structure,
-status, terminal and syntax. Include HEX, RGB, HSL, OKLCH, an eyedropper
+Group the editor by surfaces, text, accent and focus, status, terminal and
+syntax. Include HEX, RGB, HSL, OKLCH, an eyedropper
 within permitted content and automatic tonal ramps. Preserve a color set by
 hand while recomputing linked hover, pressed, focus, selection, foreground
 and ANSI roles. Preview the affected controls together.
 
 [Theme Studio's color editor](../../apps/theme-studio/README.md#edit-colors)
-groups the roles by purpose. The swatch and value show the author's
-choice. Underlined examples show where the selected ink or fill appears.
-A row can show both a check for selection and a dashed ring for keyboard
-focus. The tone strip takes one Tab stop. Arrows move between swatches
-without committing a color. In a short, narrow window, group the role and
-format above the field, with one line for feedback. Keep the complete
-error available to assistive technology.
+shows every role with its swatch and value, and opens the picker right below
+the role a person chooses, never on another page. The swatch and value show
+the author's choice. Opening a role shows a preview scene that uses it. All
+roles together take one Tab stop, and so do the shades. Arrows move between
+them without changing a color. A valid value shows as it is typed, and one
+burst of typing, one drag or one held key is one step to undo.
 
 The [eyedropper](../../apps/theme-studio/README.md#sample-a-color)
-stays inside the selected picture or the open theme's palette. Give it a
+stays inside the selected picture or the open theme's palette. It takes the
+preview's place, so the color being edited stays in view. Give it a
 two-color target, a sample chip and a hex value. The color vision
-control changes the working example and measurements. Leave the editor
-controls, swatches and saved colors alone.
+control changes the preview and the picker's contrast line. Leave the
+editor's controls, swatches and saved colors alone.
 
 Test normal and muted text on every intended surface and labels on filled
 controls at 4.5:1 or better. Require 3:1 for focus indicators and meaningful
@@ -134,14 +128,14 @@ at 3:1 against the tinted background. GPUI component inputs share the
 selection tint. Editor uses the focus color for the active line number,
 which needs 4.5:1 against its line.
 
-Show failing pairs, their measured ratios, color vision simulations and a
-one-step repair preview. Allow private low-contrast experiments with a
-warning and reachable Cancel. Never weaken reduced motion or recovery. If a canonical swatch fails in a particular role, retain the source
+Say nothing while every pair passes. Otherwise name the worst pair with its
+measured and needed ratio and how many more fail, and offer a repair in one
+step that can be undone. Allow private low-contrast experiments. Never weaken reduced motion or recovery. If a canonical swatch fails in a particular role, retain the source
 and use a documented accessible role mapping before shipping.
 
-Keep the author's swatches in Theme Studio. Use the readable mapping in
-the working preview and mark it **Contrast adjusted**. Keep that warning
-with the way back when the preview title scrolls out of view. For a High
+Keep the author's colors in Theme Studio, in the swatches and in the preview,
+so that a change is always seen where it was made. The desktop uses the
+readable mapping, and the contrast notice says when the two differ. For a High
 Contrast theme use distinct focus ink, a stronger frame and an outline in
 place of a shadow. A check, switch position or filled shape marks the choice
 when focus moves away. Around a screenshot selection, pair the edge with
@@ -149,13 +143,12 @@ a contrasting stroke so a matching picture cannot erase the boundary.
 
 ## Review a release
 
-Open **Review scenes** in Theme Studio or run
-`crowbaros-theme-studio --review-themes` for the same embedded palettes
-without a window. The [review guide](../../apps/theme-studio/README.md#review-scenes)
+Run `crowbaros-theme-studio --review-themes` to measure the embedded
+palettes without a window. The [review guide](../../apps/theme-studio/README.md#review-scenes)
 explains the measured pairs, static fallbacks and requested captures.
 
-Use the same synthetic documents, terminal output, notifications and Agent
-thread in Theme Studio and the repeatable review suite. Exercise each variant
+Use synthetic documents, terminal output, notifications and Agent threads
+in Theme Studio's preview and in the repeatable review suite. Exercise each variant
 with light and dark content, active and inactive windows, hover, disabled,
 selected, keyboard focus, errors and long labels. Include every default app,
 the bar, dock, launcher, all 16 ANSI colors and representative code.

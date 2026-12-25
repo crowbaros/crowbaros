@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 
 use super::{
-    ColorPlan, ColorPlane, ContrastTargets, MAX_CHROMA, Role, SrgbGamut, Vision, formats::Hue, max_srgb_chroma,
-    measurements, oklch_to_rgb, rgb_to_oklch,
+    ColorPlan, ColorPlane, ContrastTargets, MAX_CHROMA, Role, SrgbGamut, Vision, chroma_reach, formats::Hue,
+    max_srgb_chroma, measurements, oklch_to_rgb, rgb_to_oklch,
 };
 use crate::{builtin, color::Rgb, contrast_ratio, from_rgb};
 use proptest::prelude::*;
@@ -19,6 +19,7 @@ proptest! {
         prop_assert!(!result.gamut_mapped);
         let cursor = SrgbGamut::new(l, h).clamp(c);
         prop_assert_eq!(oklch_to_rgb(l, cursor, h).rgb, rgb);
+        prop_assert!(c <= chroma_reach(h) && chroma_reach(h) <= MAX_CHROMA);
     }
 
     #[test]
@@ -130,7 +131,7 @@ fn contrast_follows_the_blue_interval_as_it_narrows_or_widens_between_rows() {
         (264.084, 401, 101, 77, 158..=159, 152..=152),
         (264.068, 720, 320, 246, 284..=284, 280..=281),
     ] {
-        let plane = ColorPlane::for_display(width, height, hue, &targets);
+        let plane = ColorPlane::for_display(width, height, hue, &targets, MAX_CHROMA);
         let above = row * usize::from(width);
         let below = above + usize::from(width);
         for x in failing {

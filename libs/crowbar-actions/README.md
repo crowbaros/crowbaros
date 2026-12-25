@@ -2259,6 +2259,65 @@ Naming a background with `wallpaper set BACKGROUND`,
 a pin. Choosing a theme alone and opening a preview without a background
 keep it.
 
+### Small pictures
+
+[`appearance::thumbnails`](src/appearance/thumbnails.rs) gives a gallery a
+small picture of any wallpaper file: one a theme lists, a personal image, a
+wallpaper recipe or the saved desktop's pixels. It knows nothing of GPUI.
+
+```rust
+let (queue, mut arrivals) = paths.thumbnails().queue(|picture| {
+    let picture = picture.ok()?;
+    crowbar_ui::render_image_from_rgba(picture.width, picture.height, picture.rgba)
+});
+queue.show(missing_on_screen.chain(missing_just_below));
+while let Some((request, image)) = arrivals.next().await { /* keep it and redraw */ }
+```
+
+- `ThemeStore::resolve_background_path` finds the file of a theme's
+  wallpaper, and `AppearanceRevision::wallpaper_file` that of the saved
+  desktop. Find them on a worker.
+- `ThumbnailSize::for_width` picks between two sizes from the card's width in
+  physical pixels: `Standard` covers 384 × 216 and `Dense` covers 768 × 432.
+  A picture keeps its shape, so crop it to the card. A small source never
+  grows, and no edge exceeds twice the card's width.
+- `queue.show` takes the pictures the view still lacks, the most urgent
+  first. It replaces the list before it: what scrolled away is dropped
+  unless a worker already began it, and then its result is dropped.
+- The first argument of the closure is an error for a file that is no picture.
+  Remember that too, or the view asks again. After the library changes, forget
+  the view's pictures and call `queue.restart`.
+- `Thumbnails::get` does the same for one picture on the calling worker.
+
+A queue uses up to eight threads and leaves a core free. All queues of a
+program share 256 MiB for decoded pixels and 128 MiB for the files they
+came from. The [decoder's limits](../crowbar-theme/src/images.rs) are those of
+the desktop: 64 MiB and 40 megapixels.
+
+Pictures are kept in `$XDG_CACHE_HOME/crowbaros/thumbnails`, or
+`~/.cache/crowbaros/thumbnails`, with mode 0700 and files of mode 0600. The
+folder holds up to 128 MiB. A new picture pushes out those used longest ago.
+Deleting the folder is safe. Paths built with `in_dir` keep nothing until
+`with_cache_dir` names a folder.
+
+The name of an entry is a SHA-256 over the source's path, inode, length and
+change time, with the size asked for, so finding one opens the source and
+reads none of it. The change time cannot be set by a program, which catches a
+file replaced by another of the same length and date. A picture changed within
+the last 20 ms is not kept, because a second change could carry the same time.
+
+An entry is a checksum and a PNG. It is read back only if the checksum matches
+its name and content and the header fits the size asked for. Anything else is
+made again. Programs share the folder without a lock, since an entry appears
+whole by a rename. A folder that cannot be written costs only the time to make
+the picture again.
+
+To measure every shipped wallpaper, made and then kept:
+
+```sh
+cargo test --release -p crowbar-actions --lib -- --ignored --nocapture measure_every
+```
+
 ## Make and edit themes
 
 Every theme is edited the same way and in its place, including the ones
@@ -2292,7 +2351,7 @@ crowbar theme create "Sea Glass Night" --counterpart sea-glass
 - Both take `--appearance dark|light`,
   `--study natural|muted|vivid|monochrome` and `--accent '#rrggbb'`. A
   study or accent, even the one the theme has, or the other tone derives a
-  new palette and [replaces most colors](#colors-that-stay). A supplied
+  new palette and [replaces every color](#colors-that-stay). A supplied
   accent wins over a picture's. The same choices give the same palette
   offline.
 - Both also take [exact role colors](#inspect-and-edit-the-palette).
@@ -2341,8 +2400,10 @@ report, including `on-accent`, `elevated` and `ansi0` through `ansi15`.
 Repeat it for up to all 36 roles, in any order. They are saved together
 or not at all. An unknown or repeated role or a bad color refuses the
 whole edit and names that role. `--relink ROLE` lets a custom color follow
-its source again and refuses a role that has none. `--correct` repairs the
-pairs it can and keeps every passing pair.
+its source again and refuses a role that has none. `--correct` repairs every
+pair below target and changes only the colors it has to. A surface that no
+text could be read on keeps its hue and gets darker in a dark theme or
+lighter in a light one.
 
 #### Colors that stay
 
@@ -2357,11 +2418,10 @@ pairs it can and keeps every passing pair.
 | `ansi7`, `ansi15` | `text` |
 
 The other 15 roles, such as `canvas`, `text`, `accent` and `danger`, have
-no source. A new study, accent or tone replaces them, even if you set them
-by hand. A custom color of a role with a source stays under a new study or
-accent, and a new tone drops it. Colors given in the same edit apply last
-and always hold. To keep a palette and change its accent, set the role with
-`--color accent=#rrggbb` instead of `--accent`.
+no source. A new study, accent or tone replaces the whole palette, custom
+colors included, so that everything in it fits and can be read. Colors given
+in the same edit apply last and always hold. To keep a palette and change its
+accent, set the role with `--color accent=#rrggbb` instead of `--accent`.
 
 A study without an accent grows from the accent the theme has now. Going
 from `muted` back to `natural` keeps the softer accent unless you also pass
@@ -2377,7 +2437,7 @@ An edit takes `colors` or `color`.
 In `contrast`, `pairs` lists each pair below target by its `foreground`
 and `background` roles, with the `ratio`, rounded down, and the `minimum`.
 `selected` marks a pair measured over a selected row. `failing` counts the
-pairs and `remaining` counts those that `correct` would leave.
+pairs and `remaining` those that `correct` would leave, which is none.
 
 A saved theme holds only its colors. One that equals its source, such as
 an `ansi1` with the same color as `danger`, reads as linked when the theme
@@ -2549,8 +2609,9 @@ theme and the wallpapers they added, and returns the original's entry.
 `theme delete` removes a personal theme for good. A shipped or installed
 one is hidden until `theme restore`, and its edits are discarded. The
 reply has the `id`, whether it is `hidden`, and `desktop_theme`. If the
-desktop shows the deleted theme it moves to Nullkeel in the same tone,
-and `desktop_theme` names it. The reply then has the
+desktop shows the deleted theme it moves to Nullkeel in the same tone, or
+to another theme of that tone if Nullkeel is deleted too, and
+`desktop_theme` names it. The reply then has the
 [`applications`](#retrying-application-settings) report, with `warnings` if
 an app's settings could not be updated. Otherwise `desktop_theme` is null.
 
@@ -2648,8 +2709,22 @@ returns it as saved, and `save_and_apply` also puts it on the desktop in
 one step for the person. If the theme was saved elsewhere since it was
 opened, saving is a conflict and the open copy keeps the edits. If saving
 succeeds and the desktop refuses, the theme stays saved and the error says
-why. [The store](../crowbar-theme/README.md#the-theme-library) describes
-the files.
+why. `returned_to` goes back to an earlier copy and keeps the version saved
+last and the names its pictures got, so an editor can undo past a save.
+`restudy`, `set_tone`, `choose_accent` and `use_picture_colors` replace the
+palette as `--study`, `--appearance`, `--accent` and `--image` do.
+
+`open_theme` selects the wallpaper the desktop has with the theme, or its
+first, and `follow_wallpaper` keeps an open one in step. `save_and_apply`
+shows the selected one, and a save puts it first if it is another one than
+the desktop has. So a wallpaper the person picked in Settings stays, and does
+not reorder the theme. An editor calls `follow_wallpaper` on the earlier
+copies it keeps too, so that undoing another edit does not bring back a
+wallpaper the desktop merely had before. A pinned picture always stays.
+`OnDesktop::shows` is the one test of whether a theme is applied: true exactly
+when `save_and_apply` would change nothing, down to the pixels of the
+wallpaper and the one remembered under a pinned picture. [The store](../crowbar-theme/README.md#the-theme-library)
+describes the files.
 
 A save stages and verifies any new pixels and the complete record before
 one rename publishes it. An error before that leaves the previous desktop

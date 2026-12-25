@@ -49,7 +49,8 @@ The [desktop scene](src/desktop.rs) draws a supplied wallpaper and palette
 behind two sample windows, a bar and a dock. The front window shows the
 design's text on its canvas, even when variants share a wallpaper. Studio
 Settings, Theme Studio and the shell's switcher scale the same 16∶9 scene to the available
-space without reading any window content. For installed themes, `artwork_title` turns simple filenames
+space without reading any window content. `desktop_scene_over` takes a picture
+the app prepared, such as one that is still fading in. For installed themes, `artwork_title` turns simple filenames
 like `blue-vent.webp` into **Blue Vent**. Keep personal filenames intact.
 
 ## Window tree checks
@@ -81,7 +82,7 @@ accessibility bus and Lever’s bridge.
 | [Viewer](../../apps/viewer/src/tree_tests.rs) | Empty window and open error, shortcuts, PDF pages, outline, search, page text and scroll bar, Fill & Sign, image tools, markup, comparison, media previews and chapters, the [right-click menu](../../apps/viewer/src/tree_tests/menu.rs), and [Trim](../../apps/viewer/src/trim/tests/window.rs) with its kept length, save progress, questions and errors |
 | [Theme Studio](../../apps/theme-studio/src/ui/tests.rs) | Library sections, empty drafts, study and accent selection, name errors, Save theme and discard, including a narrow window |
 | [Transfer](../../apps/transfer/src/tests.rs) | Send, incoming review, simultaneous transfers, receipts, failure and offline states, Settings and [Browser Drop](../../apps/transfer/src/browser/tests.rs) with a private link |
-| [Studio Settings](../../apps/studio-settings/src/tree_tests.rs) | All twelve page tabs, appearance changes and discard, device and display controls, Wi-Fi prompts with the passphrase masked and revealed, application defaults and snapshots |
+| [Studio Settings](../../apps/studio-settings/src/tree_tests.rs) | All twelve page tabs, appearance changes and Undo, device and display controls, Wi-Fi prompts with the passphrase masked and revealed, application defaults and snapshots |
 | [Lever Settings](../../apps/lever-settings/src/tree_tests.rs) | Page and harness tabs, Add harness, installation and discard prompts, masked environment values and Provider keys, locked Providers and disconnected states |
 
 ## Settings navigation

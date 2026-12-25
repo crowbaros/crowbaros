@@ -84,7 +84,7 @@ bound the cost of extra displays and failed draws.
 | `crowbar-theme` | Own the library, the saved desktop, preference types, file names, theme validation, readable display colors and config renderers. Keep GPUI and Wayland out |
 | `crowbar-actions` | Implement each named change, coordinate conflicts, trials, recovery and app integration. Provide typed queries and notifications |
 | `crowbar-ui` | Map a resolved snapshot to native controls, typography and component themes. Subscribe once per client and redraw affected surfaces |
-| Studio Settings, Theme Studio, Viewer and other apps | Hold unsaved choices in memory, call actions, display results and errors. No competing writers |
+| Studio Settings, Theme Studio, Viewer and other apps | Call actions, display results and errors, and hold in memory what is not saved yet. No competing writers |
 | Launcher service | Serve the shell on behalf of the person's account. Send bounded metadata and decoded pixels with no personal paths. Coordinate desktop trials through the same actions |
 | Shell | Draw and inspect shell surfaces, including the Agent drawer. Ask the launcher service for personal state. Forward validated frame and cursor choices to Fulcrum |
 | Fulcrum | Own frame rendering, system cursors, effects support and the recovery gesture. Choose a fixed system palette for each ask from the canvas tone. Keep the mark, input and confirm gesture outside theme control |
@@ -96,7 +96,9 @@ No separate appearance daemon runs. Share typed messages within the
 root workspace through `crowbar-protocol`. Keep the shell away from personal
 paths, including font and icon locations. Use bounded, validated asset
 transfers where those processes need artwork. Run decoding, rendering of
-thumbnails, filesystem work and downloads off the event loops.
+thumbnails, filesystem work and downloads off the event loops. Galleries in
+the person's apps take their pictures from one
+[thumbnail cache](../../libs/crowbar-actions/README.md#small-pictures).
 
 ## Which value wins
 
@@ -208,8 +210,14 @@ independently.
 
 Studio Settings subscribes to the desktop and the library before it loads
 its gallery. A single pending snapshot carries the latest update. A person
-browsing other themes keeps their keyboard focus when something else
-changes.
+browsing other themes keeps the keyboard on the same theme when something else
+changes, even if themes come or go. A choice there is one [change](#storage-and-first-save), written in
+the background as soon as it is made. The window shows it at once, sends one
+write at a time and keeps only the newest choice waiting behind it. A refused
+write returns the window to the saved desktop and keeps the choices that do not
+depend on it. A change of the wallpaper, also together with a theme, names the
+revision it was chosen on, so it never replaces a wallpaper the person has not
+seen. A theme or a preference alone merges with what another program saved.
 
 The [shell](../../apps/shell/src/theme_catalog.rs) subscribes to
 `watch_appearance` on the existing launcher socket. Each notification
@@ -320,14 +328,13 @@ dismissal closes the connection. A wallpaper of the applied theme can be
 previewed and kept without applying its palette again. **Customize** ends
 the trial and opens the theme in Theme Studio.
 
-**Live edits.** Studio Settings and Theme Studio send an in-memory
+**Live edits.** Theme Studio sends an in-memory
 [edit](../../libs/crowbar-actions/src/appearance/trials/live.rs) on
 the person's existing preview connection: a palette, preferences and
 optional wallpaper pixels, with no path. One worker per editor prepares
 the latest request. Replacing an edit interrupts a pending transfer. The
 same connected editor can reuse its last wallpaper by revision. The
-launcher, shell and native apps check the base revision. A preview of
-unsaved preferences from Settings ends with the next save. A pinned picture
+launcher, shell and native apps check the base revision. A pinned picture
 stays in place while a theme is edited. An edit receipt cannot publish a
 revision. The normal Save or Apply action does, under the writer lock.
 Expiry and disconnection leave the editor's unsaved work available.
@@ -406,44 +413,56 @@ share these operations in [`appearance::library`](../../libs/crowbar-actions/src
 
 | Operation | Result |
 | --- | --- |
-| Open | A working copy in memory with its colors, pictures and version. Nothing is written |
+| Open | A working copy in memory with its colors, pictures and version. Nothing is written. Its pictures come from the [thumbnail cache](../../libs/crowbar-actions/README.md#small-pictures) |
 | Save | A new theme under a free ID, or the edit of an opened one at the version that was read |
 | Save and apply | The same save, then one desktop revision. If the desktop refuses, the theme stays saved |
+| Go back | An earlier state of the open copy over the version saved last, so Undo reaches past a save |
 | Duplicate, counterpart | An unsaved copy, or the same hues in the opposite tone |
 | Reset | Removes the edit of a shipped or installed theme and uncovers the original |
 | Delete | Removes a personal theme. Hides a shipped or installed one and removes its edit |
 | Restore | Lists a hidden theme again |
 
 Deleting the applied theme moves the desktop to embedded Nullkeel in the
-same tone in one revision. Undo brings back the look and not the theme.
+same tone in one revision. If the person deleted that one or hid it before,
+the next embedded theme in the tone takes its place, so the library always
+lists what the desktop shows. Undo brings back the look and not the theme.
 
 [Color studies](../../libs/crowbar-theme/src/extract.rs) use up to eight
-deterministic samples. The study, tone and chosen accent generate the
-palette locally. A copy starts from its source's own colors. A picture
-chosen for its colors replaces that starting point. Adding a wallpaper
-leaves the colors alone.
+deterministic samples of a picture. A vivid color ranks above a duller one
+that covers more, and shades of one hue count once. The study, tone and
+chosen accent generate the palette locally. An opened theme and a copy start
+from their own colors and no study. A study, Natural included, the other
+tone, an accent or a picture's colors replaces the whole palette, colors set
+by hand and repairs included, in Theme Studio and from the command alike.
+Every pair of the new one passes. Adding a wallpaper leaves the colors alone.
 
 The [color plan](../../libs/crowbar-theme/src/editing/plan.rs) holds the
 colors chosen by hand over that palette. The rest follow their source, such
-as Keyword following Focus. A saved theme holds only its colors. When it is
-opened again, a color that is not what its source would give counts as
-chosen by hand, so a new accent leaves it alone. Relinking lets it follow
-its source again.
+as Keyword following Focus. A new palette starts with an empty plan. A saved
+theme holds only its colors. When it is opened again, a color that is not
+what its source would give counts as chosen by hand, so setting its source
+leaves it alone. Relinking lets it follow its source again.
 
 [Measurements](../../libs/crowbar-theme/src/editing/contrast.rs) use
 the author's colors, including selection after compositing. The three
 simulations use the [Machado, Oliveira and Fernandes matrices](https://www.inf.ufrgs.br/~oliveira/pubs_files/CVD_Simulation/CVD_Simulation.html)
 at full severity in linear RGB and convert the result to sRGB. The preview
 and numbers are illustrations. They cannot predict an individual's vision.
-Correction must reduce the set of failing pairs without adding one. A
-partial correction reports the remaining count.
+A correction repairs every failing pair. It moves inks first. Only when no
+ink can be read on all three surfaces does it move a surface, which keeps
+its hue and gets darker in a dark theme or lighter in a light one.
 
 A picture passes the same [reader](../../libs/crowbar-actions/src/appearance/library/pictures.rs)
 wherever it comes from. It checks identity, size and format, decodes with
 the desktop wallpaper limits and records a SHA-256 digest. The working copy
 keeps an open handle, a thumbnail and the digest. Saving checks the bytes
 against that digest, so a file replaced at the same path cannot change what
-the person saw.
+the person saw. After a save the handle is the library's copy.
+
+A picture gets a filename that the theme has not used while it was open and
+that the desktop, the desktop before it and the last background chosen for
+this theme do not name either. A theme is compared with the desktop by its
+colors and that filename, so a new picture always shows as a change.
 
 A [wallpaper recipe](theme-spec.md#wallpaper-recipes) captures six colors
 of the theme and stands in for a picture. Later palette edits leave the
@@ -480,7 +499,7 @@ configuration, caps the response body and checks for cancellation while
 waiting. Each request has 30 seconds and the import has two minutes.
 Fetched pictures use temporary file handles with no public path.
 Closing the import cancels the worker and discards any late result.
-The editor waits for a visual edit before starting desktop preview.
+The desktop shows it only when the person turns on **Preview on desktop**.
 
 All readers share file limits, public label and RGB validation and
 tone inference. Only the GitHub reader starts a process or uses the
@@ -513,8 +532,8 @@ For the person, the [artwork action](../../libs/crowbar-actions/src/appearance/l
 asks Lever for `capability-status` on the person's socket. It checks
 the peer UID and gives the handshake and check two seconds in total.
 Lever resolves the image generation capability. If it is off, unavailable
-or ambiguous, Theme Studio points to Lever Settings and offers the local
-procedural generator. Checking sends no thread history, prompt or image.
+or ambiguous, Theme Studio says what to change in Lever Settings. Checking
+sends no thread history, prompt or image.
 
 A ready response names the Model and either the Provider and its
 endpoint or the Harness instance. For a personal request, the action

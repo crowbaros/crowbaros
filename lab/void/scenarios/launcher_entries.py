@@ -421,7 +421,7 @@ def launcher_entries(session):
         try:
             _in_theme(session, 'dark')
             portal._open_settings(session)
-            portal._choose(session, 'Light', [[('tab',), ('spc',)], [('tab',), ('tab',), ('spc',)]])
+            portal._choose(session, 'Light')
             portal._close_settings(session)
             session.wait('the shell follows Light', lambda: 'SHELL theme=nullkeel-light' in session.shell_log())
             time.sleep(2)
