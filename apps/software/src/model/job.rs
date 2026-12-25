@@ -3,7 +3,9 @@
 use super::item::ItemId;
 use crowbar_actions::error::{ActionError, ErrorKind};
 use crowbar_actions::job::{AppOutcome, AppResult, Job, JobRequest, JobState, Step, StepName, StepState};
-use crowbar_actions::vendor_apps::{LOST_A_PACKAGE, WHOSE_IS_UNKNOWN};
+use crowbar_actions::vendor_apps::{
+    LOST_A_PACKAGE, OWN_STILL_RUN, ROOT_PART_IS_DONE, RUNS_ITS_OLD_VERSION, WHOSE_IS_UNKNOWN,
+};
 
 /// The job for one app or package, as a page and the sidebar show it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -71,6 +73,8 @@ impl Doing {
 const NOT_DONE: &str = "It could not be done.";
 const OUT_OF_REACH: &str = "The download could not be reached. Try again in a while.";
 const NOT_TO_THE_TRASH: &str = "Its settings and data can't go to the Trash. It isn't known whether another app uses them too. Remove it without moving them.";
+const PARTLY_GONE: &str = "Some of what it needs is gone already.";
+pub const OPEN_IT_AGAIN: &str = "Close it and open it again to use the new one.";
 
 /// How a job ended, until the person has moved on from it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -111,6 +115,7 @@ pub fn view(job: &Job<AppResult>, state: JobState, log: &str) -> Option<JobView>
         }),
         (_, None) => Some(How::CalledOff),
     };
+    let notes = notes(item.name(), &job.title, log);
     Some(JobView {
         job: job.id.clone(),
         item,
@@ -122,7 +127,7 @@ pub fn view(job: &Job<AppResult>, state: JobState, log: &str) -> Option<JobView>
         ended: ended.map(|how| Ended {
             how,
             why: why(how, job.result.as_ref()),
-            notes: notes(log),
+            notes,
         }),
     })
 }
@@ -138,11 +143,21 @@ fn why(how: How, result: Option<&AppResult>) -> Option<String> {
 }
 
 fn what_failed(error: &ActionError) -> String {
-    if error.message.contains(WHOSE_IS_UNKNOWN) {
-        return NOT_TO_THE_TRASH.into();
+    let (message, is_partly_gone) = match error.message.strip_suffix(ROOT_PART_IS_DONE) {
+        Some(message) => (message, true),
+        None => (error.message.as_str(), false),
+    };
+    let is_out_of_reach = error.kind == ErrorKind::Unavailable && message.contains("://");
+    let why = if message.contains(WHOSE_IS_UNKNOWN) {
+        NOT_TO_THE_TRASH.into()
+    } else {
+        said(message, if is_out_of_reach { OUT_OF_REACH } else { NOT_DONE })
+    };
+    if is_partly_gone {
+        format!("{PARTLY_GONE} {why}")
+    } else {
+        why
     }
-    let is_out_of_reach = error.kind == ErrorKind::Unavailable && error.message.contains("://");
-    said(&error.message, if is_out_of_reach { OUT_OF_REACH } else { NOT_DONE })
 }
 
 fn subject(request: &JobRequest) -> Option<(ItemId, Doing)> {
@@ -173,8 +188,15 @@ pub const fn stage(step: StepName) -> &'static str {
     }
 }
 
-fn notes(log: &str) -> Vec<String> {
+fn notes(name: &str, title: &str, log: &str) -> Vec<String> {
+    let is_of_it = |line: &str, what: &str| line.strip_suffix(what) == Some(name);
     let note = |line: &str| {
+        if is_of_it(line, OWN_STILL_RUN) {
+            return Some(format!("{title} keeps running until you close it or restart."));
+        }
+        if is_of_it(line, RUNS_ITS_OLD_VERSION) {
+            return Some(format!("{title} is still running its old version. {OPEN_IT_AGAIN}"));
+        }
         let line = line.strip_prefix("crowbar vendor-apps: ")?;
         if line.contains(LOST_A_PACKAGE) {
             Some(line.to_owned())

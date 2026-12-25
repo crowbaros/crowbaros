@@ -17,6 +17,22 @@ fn when_schema(description: &str) -> Value {
     json!({ "type": "integer", "minimum": 0, "description": description })
 }
 
+pub(super) fn processes_schema(description: &str) -> Value {
+    json!({
+        "type": "array",
+        "description": description,
+        "items": {
+            "type": "object",
+            "properties": {
+                "pid": { "type": "integer", "minimum": 1 },
+                "command": { "type": "string" }
+            },
+            "required": ["pid", "command"],
+            "additionalProperties": false
+        }
+    })
+}
+
 pub(super) fn vendor_check_item_schema() -> Value {
     json!({
         "type": "object",
@@ -30,19 +46,7 @@ pub(super) fn vendor_check_item_schema() -> Value {
             "release": { "type": "string" },
             "version": { "type": "string" },
             "message": { "type": "string" },
-            "running": {
-                "type": "array",
-                "description": "For an app with a release available, its own processes running now.",
-                "items": {
-                    "type": "object",
-                    "properties": {
-                        "pid": { "type": "integer", "minimum": 1 },
-                        "command": { "type": "string" }
-                    },
-                    "required": ["pid", "command"],
-                    "additionalProperties": false
-                }
-            },
+            "running": processes_schema("For an app with a release available, its own processes running now."),
             "download": {
                 "type": "integer",
                 "minimum": 0,

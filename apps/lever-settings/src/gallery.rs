@@ -879,6 +879,7 @@ pub(crate) fn sample_vendor_app(recipe: &str) -> VendorAppDetails {
         installed: false,
         version: None,
         version_error: None,
+        running: Vec::new(),
         installed_path: None,
         links: BTreeMap::new(),
         creates: vec![format!("{}/claude", crowbar_actions::apps::PERSONAL_BIN)],

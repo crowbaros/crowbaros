@@ -6,6 +6,7 @@ use crate::model::page::{Panel, page};
 use crate::model::shelf::{Loaded, Reading};
 use crowbar_actions::error::ActionError;
 use crowbar_actions::job::{AppResult, Job, JobState};
+use crowbar_actions::vendor_apps::ROOT_PART_IS_DONE;
 use serde_json::json;
 
 fn job(changes: &serde_json::Value) -> Job<AppResult> {
@@ -65,6 +66,48 @@ fn a_job_that_is_done_tells_only_of_another_app_that_lost_a_package() {
     assert_eq!(told.title, "First is removed");
     assert_eq!(told.words, line.trim_start_matches("crowbar vendor-apps: "));
     assert!(told.is_alert);
+}
+
+#[test]
+fn an_app_that_still_runs_is_named_once_it_is_updated_or_removed_and_no_process_is() {
+    let removed = "Removed ~/.local/share/crowbaros/apps/first.\nfirst's own processes still run:\n  7  first --serve\nTo stop them: kill 7\n";
+    let told = result(&ended("done", None, removed)).unwrap();
+    assert_eq!(
+        (told.title.as_str(), told.words.as_str()),
+        ("First is removed", "First keeps running until you close it or restart.")
+    );
+    let request = json!({"do": "update", "name": "first"});
+    let ended = json!({"finished_at": 2, "outcome": "done"});
+    let done = job(&json!({"request": request, "result": ended}));
+    let old = "first still runs its old version. Close it and open it again to use the new one.\n";
+    let told = result(&view(&done, JobState::Finished, old).unwrap()).unwrap();
+    assert_eq!(
+        (told.title.as_str(), told.words.as_str()),
+        (
+            "First is updated",
+            "First is still running its old version. Close it and open it again to use the new one."
+        )
+    );
+    for of_another in [removed.replace("first's", "second's"), format!("  {old}")] {
+        assert_eq!(result(&view(&done, JobState::Finished, &of_another).unwrap()), None);
+    }
+}
+
+#[test]
+fn a_removal_refused_after_the_yes_says_that_some_of_what_the_app_needs_is_gone() {
+    let words = |message: &str| {
+        let message = format!("{message} {ROOT_PART_IS_DONE}");
+        let error = ActionError::corrupt_state(message);
+        result(&ended("failed", Some(error), "")).unwrap().words
+    };
+    assert_eq!(
+        words(WHOSE),
+        "Some of what it needs is gone already. Its settings and data can't go to the Trash. It isn't known whether another app uses them too. Remove it without moving them."
+    );
+    assert_eq!(
+        words("Close First first, so nothing writes to its folder."),
+        "Some of what it needs is gone already. Close First first, so nothing writes to its folder."
+    );
 }
 
 const WHOSE: &str =

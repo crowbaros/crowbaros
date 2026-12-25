@@ -4,7 +4,7 @@ use super::{MB, catalog, own_recipe};
 use crate::model::item::{AppItem, From, ItemId};
 use crate::model::page::{Details, PackageDetails};
 use crowbar_actions::software::SoftwarePackage;
-use crowbar_actions::vendor_apps::{VendorAppDetails, VendorAppKeeps, VendorAppRelease};
+use crowbar_actions::vendor_apps::{VendorAppDetails, VendorAppKeeps, VendorAppProcess, VendorAppRelease};
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -94,6 +94,7 @@ fn app(item: &AppItem) -> VendorAppDetails {
         installed: item.is_installed(),
         version: None,
         version_error: None,
+        running: Vec::new(),
         installed_path: None,
         links: BTreeMap::new(),
         creates: Vec::new(),
@@ -130,6 +131,10 @@ fn app(item: &AppItem) -> VendorAppDetails {
         }
         "google-chrome" => {
             app.version = Some("158.0.8104.71".into());
+            app.running = vec![VendorAppProcess {
+                pid: 7,
+                command: "google-chrome".into(),
+            }];
             app.holds = Some("bookmarks, history and saved passwords on this machine".into());
             app.keeps = vec![VendorAppKeeps {
                 path: ".config/google-chrome".into(),

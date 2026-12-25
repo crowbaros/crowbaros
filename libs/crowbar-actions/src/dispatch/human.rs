@@ -1071,6 +1071,9 @@ fn format_vendor_app_show(details: &VendorAppDetails) -> String {
     } else {
         lines.push("installed: no".to_string());
     }
+    for process in &details.running {
+        lines.push(format!("running: {}  {}", process.pid, printable(&process.command)));
+    }
     if let Some(path) = &details.recipe_path {
         lines.push(format!("recipe: {}", printable(path)));
     }

@@ -81,6 +81,7 @@ fn recipe_details(recipe: &str) -> VendorAppDetails {
         installed: false,
         version: None,
         version_error: None,
+        running: Vec::new(),
         installed_path: None,
         links: shipped.links,
         creates: shipped.install.map_or_default(|step| step.creates),

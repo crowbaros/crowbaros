@@ -221,8 +221,9 @@ conventions:
        succeeds. A test holds it there.
      - `vendor-apps show` (`mutates: false`, `needs_root: false`) — shows one
        vendor app's recipe details, what people are told about it, TOML source,
-       installed version, any `[root]` acts, and what its recipe says removing
-       it leaves in the home, with sizes for an installed app, and which Void
+       installed version, its own processes running now, any `[root]` acts,
+       what its recipe says removing it leaves in the home, with sizes for an
+       installed app, and which Void
        packages an install adds or a removal takes (`crowbar vendor-apps show
        <name> [--release]`). `trash_error` and `removes_packages_error` say why
        it is not known what may go. With `release` it also looks up the latest release

@@ -79,7 +79,8 @@ crowbar vendor-apps discard localsend        # move a custom recipe of an app th
   the app reports. Where they differ, the release is installed as above. An
   app that updates itself is left to, and the command says so. An app
   removed, or installed again, by another run while its release was looked
-  up is left as it then is.
+  up is left as it then is. An app that was running, and still runs the
+  version before, is said to.
 - **Check.** The same lookup and comparison as Update, for each installed
   app that does not update itself, with nothing downloaded beyond the
   release's metadata and published checksums and nothing installed. It says

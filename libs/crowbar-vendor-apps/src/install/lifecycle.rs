@@ -21,9 +21,11 @@ use crowbar_actions::software::installed_versions;
 use crowbar_actions::text::size;
 use crowbar_actions::vendor_apps::recipe::{Format, Found, WebApp, check_keeps, check_work};
 use crowbar_actions::vendor_apps::{
-    LOST_A_PACKAGE, VendorAppCheckItem, VendorAppCheckResult, VendorAppCheckStatus, VendorAppKept, VendorAppProcess,
-    VendorAppRemoveResult, VendorAppUpdateItem, VendorAppUpdateResult, VendorAppsRemoveArgs,
+    LOST_A_PACKAGE, OWN_STILL_RUN, PutInPlace, ROOT_PART_IS_DONE, RUNS_ITS_OLD_VERSION, VendorAppCheckItem,
+    VendorAppCheckResult, VendorAppCheckStatus, VendorAppKept, VendorAppProcess, VendorAppRemoveResult,
+    VendorAppUpdateItem, VendorAppUpdateResult, VendorAppsRemoveArgs,
 };
+use crowbar_ipc::process::start_time;
 use crowbar_ipc::root_helper::{MAX_PACKAGES_PER_ACT, RootAct};
 
 /// Typed `vendor-apps update`.
@@ -391,7 +393,11 @@ fn update_one(
     };
     let fetched = fetch_checked(cx, &found, &release, checked, &|| false, out)?;
     let as_root = run_unmet_root_acts(cx, root_helper_socket, &found, For::Update, &release.tag, out)?;
-    put_if_unchanged(cx, &found, &release, record, &as_root, &fetched, out).map_err(|e| as_root.naming_what_stays(e))
+    let put = put(cx, &found, &release, record, &as_root, &fetched, out).map_err(|e| as_root.naming_what_stays(e))?;
+    if put.item.status == "updated" && !put.still_running.is_empty() {
+        out.out_line(&format!("{name}{RUNS_ITS_OLD_VERSION}"));
+    }
+    Ok(put.item)
 }
 
 fn skipped(name: &str, release: &Release, message: String, root_acts_ran: usize) -> VendorAppUpdateItem {
@@ -405,7 +411,32 @@ fn skipped(name: &str, release: &Release, message: String, root_acts_ran: usize)
     }
 }
 
-pub(super) fn put_if_unchanged(
+pub(super) fn put(
+    cx: &Context,
+    found: &Found,
+    release: &Release,
+    record: &Record,
+    as_root: &AsRoot,
+    fetched: &Fetched,
+    out: &Output<'_>,
+) -> Result<PutInPlace, ActionError> {
+    let ran: Vec<(VendorAppProcess, Option<u64>)> = running_now(cx, found, record)
+        .into_iter()
+        .map(|process| {
+            let began = start_time(process.pid);
+            (process, began)
+        })
+        .collect();
+    let item = put_if_unchanged(cx, found, release, record, as_root, fetched, out)?;
+    let still_running = ran
+        .into_iter()
+        .filter(|(process, began)| began.is_some() && start_time(process.pid) == *began)
+        .map(|(process, _)| process)
+        .collect();
+    Ok(PutInPlace { item, still_running })
+}
+
+fn put_if_unchanged(
     cx: &Context,
     found: &Found,
     release: &Release,
@@ -558,10 +589,7 @@ pub(crate) fn remove_app(
         };
         Some(ready().map_err(|e: ActionError| match root_acts_ran {
             0 => e,
-            _ => ActionError::new(
-                e.kind,
-                format!("{} What it needed root for is done already.", e.message),
-            ),
+            _ => ActionError::new(e.kind, format!("{} {ROOT_PART_IS_DONE}", e.message)),
         })?)
     } else {
         None
@@ -720,7 +748,7 @@ fn say_what_is_left(
     let holds = holds.filter(|_| !kept.is_empty());
     let still_running = leftovers::running_from(&folders);
     if !still_running.is_empty() {
-        out.out_line(&format!("{name}'s own processes still run:"));
+        out.out_line(&format!("{name}{OWN_STILL_RUN}"));
         for process in &still_running {
             out.out_line(&format!("  {}  {}", process.pid, process.command));
         }

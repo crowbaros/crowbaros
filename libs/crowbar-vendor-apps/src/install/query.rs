@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::lifecycle::running_now;
 use super::{
     Context, check_home, keeps, missing_recipe_error, packages, record_version, refuse_systems_root, removal_now,
     unmet_packages,
@@ -208,6 +209,7 @@ pub(crate) fn show_app(
                 None => (None, None),
             };
             let missing_packages = recipe.map_or_default(|r| unmet_packages(r, out));
+            let running = record.as_ref().map_or_default(|record| running_now(cx, &f, record));
             Ok(VendorAppDetails {
                 name: name.to_string(),
                 title: app.name,
@@ -242,6 +244,7 @@ pub(crate) fn show_app(
                 installed: record.is_some(),
                 version,
                 version_error,
+                running,
                 installed_path,
                 links,
                 creates,
@@ -286,6 +289,7 @@ pub(crate) fn show_app(
                 installed: true,
                 version,
                 version_error,
+                running: Vec::new(),
                 installed_path,
                 links: rec.links,
                 creates: rec.creates,

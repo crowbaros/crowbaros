@@ -28,7 +28,7 @@ use crowbar_actions::vendor_apps::VendorAppCheckItem;
 use crowbar_actions::watch::WatchHandle;
 use crowbar_ui::{ButtonVariant, FocusPool, Icon, UiPalette, action_button, bind_activate, watch_component_theme};
 use crowbaros_software::model::item::{AppItem, ItemId};
-use crowbaros_software::model::job::said as diagnostic;
+use crowbaros_software::model::job::{OPEN_IT_AGAIN, said as diagnostic};
 use gpui::{
     AnyElement, App, Context, Div, EventEmitter, FocusHandle, Role, ScrollHandle, Stateful, Task, Window, div, point,
     prelude::*, px, rgb,
@@ -979,7 +979,7 @@ impl Updates {
                 Some(mark),
                 format!("reopen-{app}"),
                 format!("{app} is still running its old version"),
-                "Close it and open it again to use the new one.".into(),
+                OPEN_IT_AGAIN.into(),
                 None,
             ));
         }

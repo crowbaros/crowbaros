@@ -206,7 +206,10 @@ fn an_update_that_is_ready_is_the_primary_act_of_an_app_and_waits_for_the_rest_o
     assert_eq!(labels(&chrome.head), ["Update", "Open", "Remove…"]);
     let version = chrome.facts.iter().find(|fact| fact.label == "Version").unwrap();
     assert_eq!(version.value, "158.0.8104.71");
-    assert!(version.small.as_ref().unwrap().ends_with(" is ready."), "{version:?}");
+    assert_eq!(
+        version.small.as_deref(),
+        Some("159.0.8154.112 is ready. It is running now. Reopen it afterwards.")
+    );
 
     let mut krita = shelf.item(&package("krita")).unwrap();
     assert_eq!(krita.state, State::Installed);
@@ -216,6 +219,35 @@ fn an_update_that_is_ready_is_the_primary_act_of_an_app_and_waits_for_the_rest_o
     let panel = &krita.panels[0];
     assert_eq!(panel.title, "An update is ready");
     assert_eq!(panel.button.as_ref().unwrap().act, Act::Go(Route::Updates));
+}
+
+#[test]
+fn an_app_is_said_to_run_only_while_it_does_and_an_update_would_replace_it() {
+    let shelf = shelf();
+    let small = |shelf: &Shelf, runs: bool| {
+        let id = app("google-chrome");
+        let details = told(&id, |app| {
+            if !runs {
+                app.running.clear();
+            }
+        });
+        let page = page(&shelf.item(&id).unwrap(), &details, shelf);
+        let version = page.facts.into_iter().find(|fact| fact.label == "Version");
+        version.unwrap().small
+    };
+    assert_eq!(small(&shelf, false).as_deref(), Some("159.0.8154.112 is ready."));
+    let mut no_release = shelf.clone();
+    for ready in &mut no_release.updates.apps {
+        ready.release = None;
+    }
+    assert_eq!(small(&no_release, false), None);
+    assert_eq!(
+        small(&no_release, true).as_deref(),
+        Some("It is running now. Reopen it afterwards.")
+    );
+    let mut up_to_date = shelf;
+    up_to_date.take(Reading::Updates(Default::default()));
+    assert_eq!(small(&up_to_date, true), None);
 }
 
 #[test]

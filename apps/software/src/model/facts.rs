@@ -12,6 +12,7 @@ use crowbar_actions::vendor_apps::recipe::paragraphs;
 
 const A_LITTLE: u64 = 5_000_000;
 const NAMED_AT_MOST: usize = 3;
+const RUNS_NOW: &str = "It is running now. Reopen it afterwards.";
 
 /// What is read of one app or package once its page opens.
 #[derive(Clone, Debug, PartialEq)]
@@ -77,6 +78,9 @@ fn of_an_app(item: &AppItem, app: &VendorAppDetails, shelf: &Shelf) -> Vec<Optio
         (false, latest) => latest.map(|latest| &latest.release),
     };
     let newer = update.and_then(|update| update.release.as_ref());
+    let newer = newer.map(|newer| format!("{} is ready.", version_in(newer)));
+    let runs = update.filter(|_| !app.running.is_empty()).map(|_| RUNS_NOW.to_owned());
+    let of_the_update: Vec<String> = newer.into_iter().chain(runs).collect();
     let download = match update {
         Some(update) => update.download,
         None => latest.and_then(|latest| latest.bytes),
@@ -85,7 +89,7 @@ fn of_an_app(item: &AppItem, app: &VendorAppDetails, shelf: &Shelf) -> Vec<Optio
         Some(origin(item, app)),
         checked_by(app).filter(|_| is_own && !app.installed),
         version.map(|version| Fact {
-            small: newer.map(|newer| format!("{} is ready.", version_in(newer))),
+            small: (!of_the_update.is_empty()).then(|| of_the_update.join(" ")),
             ..fact("Version", version_in(version))
         }),
         download.map(|bytes| fact("Download", size(bytes))),

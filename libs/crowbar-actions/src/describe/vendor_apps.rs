@@ -1,4 +1,4 @@
-use super::updates::vendor_check_item_schema;
+use super::updates::{processes_schema, vendor_check_item_schema};
 use super::{ActionDescriptor, ActionId, empty_input_schema};
 use crate::vendor_apps::recipe::Group;
 use serde_json::{Value, json};
@@ -146,6 +146,7 @@ fn vendor_app_details_schema() -> Value {
             "installed": { "type": "boolean" },
             "version": { "type": ["string", "null"] },
             "version_error": { "type": ["string", "null"] },
+            "running": processes_schema("An installed app's own processes running now, which an update would replace the program of."),
             "installed_path": { "type": ["string", "null"] },
             "links": { "type": "object", "additionalProperties": { "type": "string" } },
             "creates": { "type": "array", "items": { "type": "string" } },
@@ -592,19 +593,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
                     "removed_desktop_files": { "type": "integer", "minimum": 0 },
                     "removed_recipe": { "type": ["string", "null"], "description": "The person's own recipe of a web app, which went with it." },
                     "root_acts_ran": { "type": "integer", "minimum": 0 },
-                    "still_running": {
-                        "type": "array",
-                        "description": "The app's own processes still running, from its folder or what it alone keeps. With a kept_error, from its folder only. Nothing stops them.",
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "pid": { "type": "integer", "minimum": 1 },
-                                "command": { "type": "string" }
-                            },
-                            "required": ["pid", "command"],
-                            "additionalProperties": false
-                        }
-                    },
+                    "still_running": processes_schema("The app's own processes still running, from its folder or what it alone keeps. With a kept_error, from its folder only. Nothing stops them."),
                     "kept": {
                         "type": "array",
                         "description": "What the app keeps of its own in the home, left there, with its size.",

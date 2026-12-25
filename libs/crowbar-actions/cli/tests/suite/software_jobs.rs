@@ -6,7 +6,7 @@ use super::software_updates::{Machine, says};
 use super::vendor_apps_install::Daemon;
 use crowbar_actions::job::{AppOutcome, AppResult, Job, JobKind, JobRequest, JobState, Jobs, StepName, StepState};
 use crowbar_actions::software::app_job;
-use crowbar_actions::vendor_apps::VendorAppsPort;
+use crowbar_actions::vendor_apps::{OWN_STILL_RUN, ROOT_PART_IS_DONE, RUNS_ITS_OLD_VERSION, VendorAppsPort};
 use crowbar_ipc::frames::FramedStream;
 use crowbar_ipc::root_helper::{
     AskRefusal, MAX_REQUEST_FRAME, OutputStream, PROTOCOL_VERSION, RootAct, RootErrorCode, RootReply, RootRequest,
@@ -1485,10 +1485,7 @@ fn a_removal_stopped_after_the_yes_leaves_the_app_and_no_note_of_the_packages_th
     reader.kill().unwrap();
     reader.wait().unwrap();
     let message = result.error.unwrap().message;
-    assert!(
-        message.ends_with("What it needed root for is done already."),
-        "{message}"
-    );
+    assert!(message.ends_with(ROOT_PART_IS_DONE), "{message}");
     assert_eq!(machine.version("tool"), "tool 1.0");
     assert!(home(&machine, ".config/tool/file").exists());
     assert_eq!(added(&machine), Value::Null);
@@ -2075,6 +2072,41 @@ fn a_failed_update_tried_again_as_a_job_leaves_the_list_of_failures_and_what_wai
     assert_eq!(report["job"]["result"]["updated"][0]["name"], "tool");
     let ready = fs::read(home(&machine, ".local/state/crowbaros/software/ready.json")).unwrap();
     assert_eq!(serde_json::from_slice::<Value>(&ready).unwrap()["apps"], json!([]));
+}
+
+#[test]
+fn an_app_that_is_running_is_shown_so_and_its_update_and_removal_say_that_it_still_runs() {
+    let machine = Machine::new();
+    machine.install("tool");
+    let running = || machine.json(&["vendor-apps", "show", "tool", "--json"])["running"].clone();
+    let log = |request: &JobRequest| {
+        let result = finish(&machine, start(&machine, request));
+        assert_eq!(result.outcome, AppOutcome::Done, "{result:?}");
+        jobs(&machine).log(JobKind::App)
+    };
+    let update = JobRequest::Update { name: "tool".into() };
+    let remove = JobRequest::Remove {
+        name: "tool".into(),
+        trash: false,
+    };
+    let says = |log: &str, what: &str| log.lines().any(|line| line.strip_suffix(what) == Some("tool"));
+
+    assert_eq!(running(), Value::Null);
+    machine.publish("tool", "2.0");
+    assert!(!says(&log(&update), RUNS_ITS_OLD_VERSION));
+
+    let daemon = Daemon::start_under(&app_file(&machine, "tool"));
+    assert_eq!(running()[0]["pid"], daemon.pid);
+    machine.publish("tool", "3.0");
+    let updated = log(&update);
+    assert!(says(&updated, RUNS_ITS_OLD_VERSION), "{updated}");
+    assert_eq!(machine.version("tool"), "tool 3.0");
+    drop(daemon);
+
+    let _daemon = Daemon::start_under(&app_file(&machine, "tool"));
+    let removed = log(&remove);
+    assert!(says(&removed, OWN_STILL_RUN), "{removed}");
+    assert!(!app_file(&machine, "tool").exists());
 }
 
 #[test]

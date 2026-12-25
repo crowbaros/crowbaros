@@ -31,7 +31,8 @@ update of everything stands there too. **Cancel** is there while the job can
 still be called off. One runs at a time: until it ends, the other buttons that
 would start one are disabled. A failure is said on the app's page, or above any
 other page until it is dismissed. So is what another app lacks once a removal took
-a package with it.
+a package with it, and an app that still runs once it was updated or removed. The
+page of an app with an update says when it is running now.
 
 **Remove…** asks first. The question names the folders the app keeps, with their
 sizes, and offers to move them to the Trash. The offer is not ticked. It says which

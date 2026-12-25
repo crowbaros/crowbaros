@@ -193,6 +193,10 @@ pub struct VendorAppDetails {
     pub installed: bool,
     pub version: Option<String>,
     pub version_error: Option<String>,
+    /// The processes of an installed app that run now, which an update would
+    /// replace the program of.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub running: Vec<VendorAppProcess>,
     pub installed_path: Option<String>,
     pub links: BTreeMap<String, String>,
     pub creates: Vec<String>,
@@ -343,6 +347,18 @@ pub const LOST_A_PACKAGE: &str = ", which went with";
 /// [`kept_error`](VendorAppRemoveResult::kept_error) say after the app's name
 /// when it is not known whether another app uses what it keeps too.
 pub const WHOSE_IS_UNKNOWN: &str = "keeps is its alone is not known";
+
+/// The line of a removal's output that begins the list of the app's own
+/// processes still running, after the app's name.
+pub const OWN_STILL_RUN: &str = "'s own processes still run:";
+
+/// The line of an update's output that says the app was running and still
+/// runs the version before, after the app's name.
+pub const RUNS_ITS_OLD_VERSION: &str = " still runs its old version. Close it and open it again to use the new one.";
+
+/// What a refused removal's error ends with once root has done its part, such
+/// as removing the Void packages that were installed for the app.
+pub const ROOT_PART_IS_DONE: &str = "What it needed root for is done already.";
 
 /// Result returned by `vendor-apps discard`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
