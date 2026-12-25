@@ -525,6 +525,29 @@ fn a_notice_waits_while_the_desktop_is_locked_or_away() {
 }
 
 #[test]
+fn every_connection_hears_whether_the_desktop_is_locked() {
+    let folder = tempfile::tempdir().unwrap();
+    let scene = Scene {
+        changes: None,
+        turned_away: 0,
+        ..SCENE
+    };
+    let fulcrum = Fulcrum::start(folder.path(), scene);
+    let desktop = crate::capture::Fulcrum::new(fulcrum.socket.clone());
+    assert!(desktop.unlocked());
+    fulcrum.tell(Do::Lock);
+    assert!(comes(|| !desktop.unlocked()));
+    for _ in 0..20 {
+        assert!(!desktop.unlocked());
+    }
+    fulcrum.tell(Do::Unlock);
+    assert!(comes(|| desktop.unlocked()));
+    for _ in 0..20 {
+        assert!(desktop.unlocked());
+    }
+}
+
+#[test]
 fn a_nearly_full_disk_starts_no_recording() {
     let disk = Disk {
         measure: |_| Ok(SOME),
