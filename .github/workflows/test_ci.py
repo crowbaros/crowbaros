@@ -714,7 +714,7 @@ class Changes(unittest.TestCase):
         job = WORKFLOW.read_text().split('  rust:\n', 1)[1].split('  shell:\n', 1)[0]
         self.assertIn('suite: ${{ fromJSON(needs.changes.outputs.rust_legs) }}', job)
         self.assertIn('fail-fast: false', job)
-        for step, leg in [('Lint', 'Crates'), ('Test', 'Crates')]:
+        for step, leg in [('Lint', 'Lint'), ('Install nextest', 'Crates'), ('Test', 'Crates')]:
             self.assertIn(f"- name: {step}\n        if: matrix.suite == '{leg}'\n", job)
         for step, legs in (('Test Lever', 'Lever'), ('Test Lever on real Codex', 'Codex')):
             self.assertIn(f"- name: {step}\n        if: startsWith(matrix.suite, '{legs}')\n"
@@ -765,7 +765,9 @@ class Changes(unittest.TestCase):
         ]:
             with self.subTest(affected=affected):
                 args = ''.join(f' -p {package}' for package in tested)
-                self.assertEqual(ran('Test', affected), [f'test --locked --all-features{args}'] if tested else [])
+                self.assertEqual(ran('Test', affected), [
+                    f'nextest run --profile ci --locked --all-features{args} --test-threads 8',
+                    f'test --locked --all-features{args} --doc'] if tested else [])
 
     def test_the_interface_legs_together_test_every_target_of_what_changed(self):
         job = WORKFLOW.read_text().split('  shell:\n', 1)[1].split('  compositor:\n', 1)[0]
@@ -813,9 +815,20 @@ class Changes(unittest.TestCase):
                 self.assertEqual(selected('Apps', affected, event), apps)
         with self.assertRaises(subprocess.CalledProcessError):
             ran('Test Interface', viewer, suite='Apps')
-        argv = ran('Test Viewer', viewer)
-        self.assertEqual(argv[:4 + len(all_packages)], ['nextest', 'run', '--locked', '--all-features', *all_packages])
-        self.assertEqual(argv[4 + len(all_packages):][:3], ['--bin', viewer, '--no-fail-fast'])
+        self.assertEqual(ran('Test Viewer', viewer), [
+            'nextest', 'run', '--profile', 'ci', '--locked', '--all-features', *all_packages, '--bin', viewer])
+
+    def test_a_test_that_hangs_is_stopped_and_named_long_before_its_job_ends(self):
+        profile = tomllib.loads((REPO_ROOT / '.config/nextest.toml').read_text())['profile']['ci']
+        limit = profile['slow-timeout']
+        seconds = int(limit['period'].removesuffix('s')) * limit['terminate-after']
+        minutes = map(int, re.findall(r'timeout-minutes: (\d+)', WORKFLOW.read_text()))
+        self.assertLess(seconds, 60 * min(minute for minute in minutes if minute >= 15) / 4)
+        self.assertFalse(profile['fail-fast'])
+        runs = re.findall(r'cargo nextest run (.*)', WORKFLOW.read_text())
+        self.assertEqual(len(runs), 2)
+        for run in runs:
+            self.assertTrue(run.startswith('--profile ci '), run)
 
     def test_the_classifier_starts_only_the_interface_legs_with_something_to_do(self):
         gpui = classify.load_workspace_graph(REPO_ROOT)[2]
@@ -1195,7 +1208,7 @@ class Changes(unittest.TestCase):
     def test_the_main_cache_contains_the_lever_only_build_before_recording_its_revision(self):
         job = WORKFLOW.read_text().split('  rust:\n', 1)[1].split('  shell:\n', 1)[0]
         step = 'Prepare the Rust cache'
-        guard = ("if: matrix.suite == 'Crates' && github.event_name != 'pull_request' "
+        guard = ("if: matrix.suite == 'Lint' && github.event_name != 'pull_request' "
                  "&& steps.selection.outputs.save == 'true'")
         for name in (step, 'Save Cargo cache'):
             self.assertIn(f'- name: {name}\n        {guard}\n', job)
@@ -1701,7 +1714,7 @@ class SuiteTimes(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             summary = Path(tmp) / 'summary'
             env = dict(os.environ, GITHUB_STEP_SUMMARY=str(summary), EVENT='pull_request', AFFECTED='crowbar-fs')
-            script = 'cargo() { cat; return 101; }\n' + step_script('Test')
+            script = 'cargo() { [[ $1 == nextest ]] || { cat; return 101; }; }\n' + step_script('Test')
             result = subprocess.run(['bash', '-e', '-c', script], cwd=REPO_ROOT, env=env, input=log,
                                     text=True, capture_output=True)
             self.assertEqual(result.returncode, 101, result.stderr)
@@ -1780,9 +1793,9 @@ class SuiteTimes(unittest.TestCase):
 
     def test_the_rust_legs_name_every_lever_share_once(self):
         self.assertEqual(classify.rust_legs({'rust_packages': ''}), [])
-        self.assertEqual(classify.rust_legs({'rust_packages': 'crowbar-fs xtask'}), ['Crates'])
-        first, *lever, oldest, newest = classify.rust_legs({'rust_packages': 'crowbar-fs crowbar-lever'})
-        self.assertEqual((first, oldest, newest), ('Crates', 'Codex oldest', 'Codex newest'))
+        self.assertEqual(classify.rust_legs({'rust_packages': 'crowbar-fs xtask'}), ['Lint', 'Crates'])
+        lint, first, *lever, oldest, newest = classify.rust_legs({'rust_packages': 'crowbar-fs crowbar-lever'})
+        self.assertEqual((lint, first, oldest, newest), ('Lint', 'Crates', 'Codex oldest', 'Codex newest'))
         shares = [tuple(map(int, lever_tests.SHARE.fullmatch(leg).groups())) for leg in lever]
         self.assertEqual(shares, [(n, len(lever)) for n in range(1, len(lever) + 1)])
 

@@ -423,6 +423,7 @@ fn a_lock_in_the_countdown_lets_go_of_the_camera_before_the_lock_screen_shows() 
             !recorder.fulcrum.seen().heard_to_the_end,
             "it is open behind the lock screen"
         );
+        recorder.fulcrum.tell(Do::Unlock);
     }
     assert!(took.iter().any(|took| *took < LOCK_SCREEN_HELD_WITHIN), "{took:?}");
 }
@@ -516,12 +517,9 @@ fn a_lock_while_the_microphone_is_looked_for_lets_go_of_the_camera_first() {
         wait_for("the session goes on", || recorder.fulcrum.seen().session_ended);
         assert!(!recorder.fulcrum.seen().heard_to_the_end && !is_open(&recorder));
         mirror.drain();
-        start.join().unwrap();
-        assert_eq!(
-            camera(&recorder.status()),
-            Source::Off,
-            "it is on again behind the lock screen"
-        );
+        assert_eq!(refusal(start.join().unwrap()), Refusal::Locked);
+        assert_eq!(recorder.status(), State::Idle);
+        assert!(!is_open(&recorder), "it is on again behind the lock screen");
     });
 }
 
