@@ -7,7 +7,7 @@ Usage: model_stub.py claude CALLS
 Prints its loopback port. A session told to `Make the calls` makes each tool
 call in CALLS, a JSON list of `{"name", "arguments"}`, one per request. Its
 answer is then a JSON list of what each tool said, with the names of the tools
-it was offered last. Every other request is answered with `ready`.
+it was offered last. A tool that finds others says their names. Every other request is answered with `ready`.
 
 For Claude Code it is the address in ANTHROPIC_BASE_URL. OpenCode has the
 address of its provider built in, so for it this is an HTTPS proxy that answers
@@ -37,7 +37,7 @@ CATALOG = {"opencode": {"id": "opencode", "name": "OpenCode", "env": ["OPENCODE_
 def text(content):
     if isinstance(content, str):
         return content
-    return "".join(part.get("text", part["type"]) for part in content or [])
+    return "".join(part.get("text", part.get("tool_name", part["type"])) for part in content or [])
 
 
 def results(messages):

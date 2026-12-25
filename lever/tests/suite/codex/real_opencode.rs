@@ -2,7 +2,7 @@
 //! It answers as OpenCode's own provider, so OpenCode needs no setting that a
 //! person would not have.
 
-use super::real_client::{Model, PATIENCE, heard, ready_when, shares_a_message, start_script};
+use super::real_client::{Model, PATIENCE, heard, ready_when, shares_a_message, start_script, three_levels};
 use super::*;
 use crate::common::wait_within;
 use std::fs;
@@ -115,6 +115,29 @@ fn real_opencode_delegate_that_only_reads_gives_work_on_and_gets_its_result() {
     assert_eq!(heard[1]["tasks"][0]["access"], "files-only", "{heard:?}");
     let report = record["turns"][1]["message"].as_str().unwrap();
     assert!(report.contains("ready"), "{report}");
+}
+
+#[test]
+#[ignore = "needs CROWBAR_OPENCODE, an OpenCode release Lever accepts"]
+fn real_opencode_gives_work_down_three_levels_with_the_access_of_the_first() {
+    let dir = TempDir::new();
+    let work = project(&dir.0);
+    let calls = json!([
+        {"name":"shell","arguments":{"command":"echo ran >> made","description":"Check it"}},
+        {"name":"crowbar_delegate","arguments":{"key":"on","assignments":[
+            {"instance":"real","model":MODEL,"effort":"high","brief":"Make the calls.","access":"parent"}]}}
+    ]);
+    let (_model, instance) = real_opencode(&dir.0, &calls);
+    let lever = start_with_instances(&dir.0, vec![instance]);
+    let mut person = handshake(&lever.person);
+    ready(&mut person, &work);
+    let heard = three_levels(&lever, &mut person, &work, MODEL, "full-access", "Make the calls.");
+    for (level, given) in [(0, true), (1, true), (2, false)] {
+        assert_eq!(heard[level][1]["reply"] == "delegated", given, "{heard:?}");
+        let offered = heard[level][2].as_array().unwrap();
+        assert_eq!(offered.contains(&json!("crowbar_delegate")), given, "{offered:?}");
+    }
+    assert_eq!(fs::read_to_string(work.join("made")).unwrap(), "ran\nran\nran\n");
 }
 
 #[test]

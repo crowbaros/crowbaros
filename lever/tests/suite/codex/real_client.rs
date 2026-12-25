@@ -390,6 +390,63 @@ fn real_codex_in_side_asks_before_it_tells_its_parent_when_the_parent_would_ask(
     a_side_does_what_the_person_asks(CODE_MODE, "workspace-write");
 }
 
+/// Gives `brief` to the instance named `real` under a parent on the same
+/// instance in `mode`. Every delegate gives it on as far as Lever lets it.
+/// Answers with what each of the three heard, from the top down.
+pub(super) fn three_levels(
+    lever: &RunningLever,
+    person: &mut UnixStream,
+    cwd: &Path,
+    model: &str,
+    mode: &str,
+    brief: &str,
+) -> Vec<Vec<Value>> {
+    let sent = call(
+        person,
+        json!({"op":"send","cwd":cwd,"instance":"real","model":model,"mode":mode,"text":"Plan the change"}),
+    );
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    let parent = sent["thread"].as_str().unwrap().to_owned();
+    let events = turn_events(person, &parent, 1);
+    assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
+    let mut watcher = handshake(&lever.person);
+    watcher.set_read_timeout(Some(PATIENCE)).unwrap();
+    resume(&mut watcher, &parent);
+    let receipt = call(
+        person,
+        json!({"op":"delegate","thread":parent,"turn":1,"key":"first","assignments":[
+            {"instance":"real","model":model,"effort":"high","brief":brief,"access":"parent"}]}),
+    );
+    assert_eq!(receipt["reply"], "delegated", "{receipt}");
+    let ended = task_ended(&mut watcher, &receipt);
+    assert_eq!((&ended["state"], &ended["child"]["turn"]), (&json!("done"), &json!(2)));
+    let mut above = parent.clone();
+    let mut heard_by = Vec::new();
+    for turns in [2, 2, 1] {
+        let given = call(person, json!({"op":"tasks","thread":above}))["tasks"].clone();
+        assert_eq!(given.as_array().map(Vec::len), Some(1), "{given}");
+        assert_eq!(
+            (&given[0]["state"], &given[0]["access"]),
+            (&json!("done"), &json!("parent"))
+        );
+        let child = given[0]["child"]["thread"].as_str().unwrap().to_owned();
+        let record = resume(person, &child);
+        assert_eq!(record["mode"], mode, "{record}");
+        assert_eq!(record["turns"].as_array().unwrap().len(), turns, "{record}");
+        if above != parent {
+            let report = resume(person, &above)["turns"][1]["message"].to_string();
+            assert!(report.contains(&child), "{report}");
+        }
+        heard_by.push(heard(person, &child));
+        above = child;
+    }
+    assert_eq!(call(person, json!({"op":"tasks","thread":above}))["tasks"], json!([]));
+    wait_within(PATIENCE, "the parent to get the result", || {
+        resume(person, &parent)["turns"][1]["state"] == "done"
+    });
+    heard_by
+}
+
 /// A folder outside every place a limited session may write, which `/tmp` and
 /// the tests' own folders are not.
 struct Outside(std::path::PathBuf);
@@ -506,6 +563,30 @@ fn real_codex_gives_a_child_its_parents_full_access() {
     }
     assert_eq!(fs::read_to_string(dir.0.join("work/draft.txt")).unwrap(), "changed\n");
     assert_eq!(fs::read_to_string(outside.0.join("made")).unwrap(), "out\n");
+}
+
+#[test]
+#[ignore = "needs CROWBAR_CODEX, a Codex release Lever accepts"]
+fn real_codex_gives_work_down_three_levels_with_the_access_of_the_first() {
+    for model in [PLAIN_CALLS, CODE_MODE] {
+        let dir = TempDir::new();
+        let outside = Outside::new(model);
+        let write = format!("echo ran >> {}/made", outside.0.display());
+        let calls = json!([
+            {"name":"exec_command","native":true,"delegate":true,"arguments":{"cmd":write,"shell":"/bin/bash"}},
+            {"name":"delegate","delegate":true,"arguments":{"key":"on","assignments":[
+                {"instance":"real","model":model,"effort":"high","brief":"Give the rest on.","access":"parent"}]}}
+        ]);
+        let (_model, instance) = real_codex(&dir.0, model, &calls);
+        let lever = start_with_instances(&dir.0, vec![instance]);
+        let mut person = handshake(&lever.person);
+        ready(&mut person, &dir.0);
+        let heard = three_levels(&lever, &mut person, &dir.0, model, "unrestricted", "Give the rest on.");
+        for (level, given) in [(0, true), (1, true), (2, false)] {
+            assert_eq!(heard[level][1]["reply"] == "delegated", given, "{heard:?}");
+        }
+        assert_eq!(fs::read_to_string(outside.0.join("made")).unwrap(), "ran\nran\nran\n");
+    }
 }
 
 #[test]

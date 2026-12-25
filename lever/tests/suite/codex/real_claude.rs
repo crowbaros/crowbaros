@@ -1,7 +1,9 @@
 //! Lever's delegates on the real Claude Code, with a scripted Model on
 //! loopback. The tests of its switches are in `switches/real_client.rs`.
 
-use super::real_client::{Model, PATIENCE, heard, only_loopback, ready_when, shares_a_message, start_script};
+use super::real_client::{
+    Model, PATIENCE, heard, only_loopback, ready_when, shares_a_message, start_script, three_levels,
+};
 use super::real_opencode::{project, watching};
 use super::*;
 use crate::common::wait_within;
@@ -29,6 +31,11 @@ fn ready(peer: &mut UnixStream, cwd: &Path) -> String {
         .map(|model| model["id"].as_str().unwrap())
         .find(|id| id.contains("opus") || id.contains("sonnet"));
     model.unwrap_or_else(|| panic!("{models}")).to_owned()
+}
+
+fn look_for_tools() -> Value {
+    let tools = "select:mcp__crowbar__delegate,mcp__crowbar__launch_thread";
+    json!({"name":"ToolSearch","arguments":{"query":tools,"max_results":5}})
 }
 
 fn a_limited_delegate(tools: &str, calls: &Value) -> Vec<Value> {
@@ -110,7 +117,8 @@ fn real_claude_gives_a_child_its_parents_full_access_and_keeps_its_sessions() {
     let calls = json!([
         {"name":"Read","arguments":{"file_path":draft}},
         {"name":"Edit","arguments":{"file_path":draft,"old_string":"The draft","new_string":"changed"}},
-        {"name":"Bash","arguments":{"command":"echo ran > made && cat made","description":"Check it"}}
+        {"name":"Bash","arguments":{"command":"echo ran > made && cat made","description":"Check it"}},
+        look_for_tools()
     ]);
     let (_model, instance) = real_claude(&dir.0, &calls);
     let mut lever = start_with_instances(&dir.0, vec![instance.clone()]);
@@ -138,9 +146,7 @@ fn real_claude_gives_a_child_its_parents_full_access_and_keeps_its_sessions() {
     assert!(heard[0].to_string().contains("The draft"), "{heard:?}");
     assert_eq!(fs::read_to_string(&draft).unwrap(), "changed\n");
     assert_eq!(fs::read_to_string(work.join("made")).unwrap(), "ran\n");
-    for tool in ["mcp__crowbar__delegate", "mcp__crowbar__launch_thread"] {
-        assert!(!heard[3].to_string().contains(tool), "{heard:?}");
-    }
+    assert_eq!(heard[3], "mcp__crowbar__delegate", "{heard:?}");
     wait_within(PATIENCE, "the parent to get the result", || {
         resume(&mut person, &parent)["turns"][1]["state"] == "done"
     });
@@ -154,6 +160,30 @@ fn real_claude_gives_a_child_its_parents_full_access_and_keeps_its_sessions() {
     assert_eq!(sent["reply"], "sent", "{sent}");
     let events = turn_events(&mut person, &parent, sent["turn"].as_u64().unwrap());
     assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
+}
+
+#[test]
+#[ignore = "needs CROWBAR_CLAUDE, an installed Claude Code"]
+fn real_claude_gives_work_down_three_levels_with_the_access_of_the_first() {
+    let dir = TempDir::new();
+    let work = project(&dir.0);
+    let assignment =
+        json!({"instance":"real","model":"sonnet","effort":"high","brief":"Make the calls.","access":"parent"});
+    let calls = json!([
+        {"name":"Bash","arguments":{"command":"echo ran >> made","description":"Check it"}},
+        look_for_tools(),
+        {"name":"mcp__crowbar__delegate","arguments":{"key":"on","assignments":[assignment]}}
+    ]);
+    let (_model, instance) = real_claude(&dir.0, &calls);
+    let lever = start_with_instances(&dir.0, vec![instance]);
+    let mut person = handshake(&lever.person);
+    ready(&mut person, &work);
+    let heard = three_levels(&lever, &mut person, &work, "sonnet", "full-access", "Make the calls.");
+    for (level, given) in [(0, true), (1, true), (2, false)] {
+        assert_eq!(heard[level][1] == "mcp__crowbar__delegate", given, "{heard:?}");
+        assert_eq!(heard[level][2]["reply"] == "delegated", given, "{heard:?}");
+    }
+    assert_eq!(fs::read_to_string(work.join("made")).unwrap(), "ran\nran\nran\n");
 }
 
 #[test]
