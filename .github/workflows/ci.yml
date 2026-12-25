@@ -363,8 +363,7 @@ jobs:
           done
           if (( ${#args[@]} )); then
             set -o pipefail
-            cargo nextest run --locked --all-features "${args[@]}" --test-threads 8 \
-              --no-fail-fast --status-level fail --final-status-level slow
+            cargo nextest run --profile ci --locked --all-features "${args[@]}" --test-threads 8
             cargo test --locked --all-features "${args[@]}" --doc 2>&1 | python3 -u .github/workflows/suite_times.py "Documentation"
           fi
 
@@ -569,8 +568,7 @@ jobs:
           read -ra packages <<< "$INTERFACE_PACKAGES_ALL"
           args=()
           for p in "${packages[@]}"; do args+=(-p "$p"); done
-          cargo nextest run --locked --all-features "${args[@]}" --bin crowbaros-viewer \
-            --no-fail-fast --status-level fail --final-status-level slow
+          cargo nextest run --profile ci --locked --all-features "${args[@]}" --bin crowbaros-viewer
 
       # Four apps document a build with no GPUI for testing their logic alone; run it so it cannot rot.
       - name: Test the apps that build without GPUI
