@@ -15,11 +15,6 @@ pub(crate) fn content_width(window: &Window, text: TextSize) -> f32 {
     (width - layout.sidebar(text) - 2. * layout.inset(window)).max(1.)
 }
 
-pub(super) fn compact_height(window: &Window) -> f32 {
-    use layout::Layout;
-    Layout::height(window) - Layout::PAGE_BAR
-}
-
 pub(super) struct Hint(pub(super) gpui::SharedString, pub(super) Palette);
 
 impl gpui::Render for Hint {

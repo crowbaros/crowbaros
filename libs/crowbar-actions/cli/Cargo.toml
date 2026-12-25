@@ -25,6 +25,7 @@ serde_json = { workspace = true }
 crowbar-actions = { path = "..", features = ["test-support"] }
 backhand = { workspace = true }
 crowbar-ipc = { path = "../../crowbar-ipc", features = ["test-support"] }
+crowbar-theme = { path = "../../crowbar-theme", features = ["test-support"] }
 flate2 = { workspace = true }
 fulcrum-wire = { path = "../../../compositor/wire" }
 liblzma = { workspace = true }

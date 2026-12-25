@@ -1,3 +1,4 @@
+mod packs;
 mod record;
 mod system_copy;
 mod time_zone;
@@ -16,6 +17,7 @@ use crate::diagnostics::CoreCopy;
 use crate::idle_art::IdleArtState;
 use crate::input::Input;
 use crate::network::{LinkState, NetworkSnapshot, WifiState};
+use crate::packs::{FontsReport, IconPacksReport, PackChange};
 use crate::power::{self, Power, PowerActResult};
 use crate::services::{self, Service, ServiceActResult, ServiceList};
 use crate::snapshots::{SnapshotChange, SnapshotInventory};
@@ -242,6 +244,7 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
                     format!("text-size: {}", app.text_size),
                     format!("icon-treatment: {}", app.icons.treatment),
                     format!("folder-color: {}", app.icons.folder),
+                    format!("app-icons: {}", app.icons.apps),
                     format!("cursor-family: {}", app.cursor.family),
                     format!("cursor-size: {}", app.cursor.size),
                     format!("reduced-motion: {}", app.reduced_motion),
@@ -342,6 +345,16 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
         ),
         ActionId::ThemeArtwork => serde_json::from_value::<ArtworkResult>(output.clone())
             .map_or_else(|_| output.to_string(), |result| result.message()),
+        ActionId::FontsList => serde_json::from_value::<FontsReport>(output.clone())
+            .map_or_else(|_| output.to_string(), |report| packs::fonts(&report)),
+        ActionId::IconPacksList => serde_json::from_value::<IconPacksReport>(output.clone())
+            .map_or_else(|_| output.to_string(), |report| packs::icon_packs(&report)),
+        ActionId::FontsInstall
+        | ActionId::FontsAdd
+        | ActionId::FontsRemove
+        | ActionId::IconPacksInstall
+        | ActionId::IconPacksRemove => serde_json::from_value::<PackChange>(output.clone())
+            .map_or_else(|_| output.to_string(), |change| packs::change(id, &change)),
         ActionId::ThemeDownload => serde_json::from_value::<crate::appearance::install::DownloadReport>(output.clone())
             .map_or_else(
                 |_| output.to_string(),

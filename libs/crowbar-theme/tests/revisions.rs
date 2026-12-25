@@ -96,7 +96,7 @@ fn applying_a_theme_publishes_only_the_committed_record_and_managed_app_settings
     );
     assert_eq!(
         names(&store.appearance_directory()),
-        ["active.json", "foot.sha256", "ghostty.sha256"]
+        ["active.json", "fontconfig.sha256", "foot.sha256", "ghostty.sha256"]
     );
 }
 
@@ -282,7 +282,7 @@ fn corrupt_or_foreign_records_are_preserved_and_display_defaults() {
 }
 
 #[test]
-fn a_record_with_a_field_or_a_font_of_a_later_build_still_shows_its_desktop() {
+fn a_record_with_a_field_or_a_name_this_build_cannot_use_still_shows_its_desktop() {
     let root = tempfile::tempdir().unwrap();
     let store = store(&root);
     store.apply_theme("nullkeel-light", None).unwrap();
@@ -290,16 +290,17 @@ fn a_record_with_a_field_or_a_font_of_a_later_build_still_shows_its_desktop() {
     let mut record: serde_json::Value = serde_json::from_slice(&fs::read(&head).unwrap()).unwrap();
     record["scene"] = "dawn".into();
     let preferences = &mut record["desktop"]["preferences"];
-    preferences["typography"]["interface"] = serde_json::json!({"family": "Atkinson Hyperlegible", "weight": "bold"});
+    preferences["typography"] = serde_json::json!({"interface": {"family": "Inter"}, "monospace": "Fira Code"});
+    preferences["icons"] = serde_json::json!({"treatment": "solid", "apps": "../elsewhere"});
     preferences["cursor"].as_object_mut().unwrap().remove("size");
     fs::write(&head, serde_json::to_vec(&record).unwrap()).unwrap();
     let saved = store.saved_appearance().unwrap().unwrap();
     assert_eq!(saved.theme_id(), "nullkeel-light");
-    let interface = saved.preferences().typography.interface;
-    assert_eq!(
-        (interface.family.name(), format!("{:?}", interface.weight)),
-        ("Manrope", "Bold".into())
-    );
+    let preferences = saved.preferences();
+    assert_eq!(preferences.typography.interface.as_str(), "Manrope");
+    assert_eq!(preferences.typography.monospace.as_str(), "Fira Code");
+    assert_eq!(preferences.icons.apps, Default::default());
+    assert_ne!(preferences.icons, Default::default());
     assert_eq!(saved.preferences().cursor, Default::default());
 }
 

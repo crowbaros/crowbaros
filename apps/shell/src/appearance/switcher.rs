@@ -18,9 +18,9 @@ use super::{
 use crate::{
     launcher_client::LauncherClient,
     model::{ActivePopover, Model, Popover, clear_active_popover_if, close_active_popover},
-    ui::layer,
+    ui::{Edges, layer},
 };
-use crowbar_theme::{Appearance, typography::TextSize};
+use crowbar_theme::Appearance;
 use crowbar_ui::{FocusPool, TextInput, TextInputEvent};
 use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
 
@@ -68,10 +68,10 @@ impl Popover for ThemeSwitcher {
     }
 }
 
-fn compact(w: &Window, text: TextSize) -> bool {
+fn compact(w: &Window, edges: Edges) -> bool {
     let size = w.viewport_size();
     (size.width > px(0.) && size.width < px(600.))
-        || (size.height > px(0.) && size.height < px(view::strip_needs(text)))
+        || (size.height > px(0.) && size.height < px(view::strip_needs(edges)))
 }
 
 impl ThemeSwitcher {
@@ -112,7 +112,7 @@ impl ThemeSwitcher {
     }
 
     fn compact(&self, w: &Window, cx: &App) -> bool {
-        compact(w, self.browser.model.read(cx).palette().text_size())
+        compact(w, self.browser.model.read(cx).palette().into())
     }
 
     fn favorite_target(&self, w: &Window, cx: &App) -> Option<(usize, bool)> {

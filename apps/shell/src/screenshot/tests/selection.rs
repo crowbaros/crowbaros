@@ -623,7 +623,7 @@ fn the_capture_and_crop_edges_survive_matching_picture_colors(cx: &mut TestAppCo
 
 #[test]
 fn compact_capture_names_both_outputs_before_any_pixels_leave_the_picker() {
-    use crowbar_theme::typography::{Font, TextSize, Weight};
+    use crowbar_theme::typography::TextSize;
     use gpui::{Role, TestDispatcher, TextRun};
     let platform = gpui_platform::current_platform(true);
     let mut app = TestAppContext::build_with_text_system(TestDispatcher::new(0), None, platform.text_system());
@@ -632,10 +632,6 @@ fn compact_capture_names_both_outputs_before_any_pixels_leave_the_picker() {
     let text_size = |pixels, app: &mut TestAppContext| {
         model.update(app, |m, cx| {
             let mut catalog = crate::theme_catalog::fallback(true, None).saved.catalog;
-            catalog.active.typography.interface = Font {
-                weight: Weight::Bold,
-                ..Default::default()
-            };
             catalog.active.text_size = TextSize::new(pixels).unwrap();
             m.themes = Some(catalog);
             cx.refresh_windows();
@@ -646,7 +642,7 @@ fn compact_capture_names_both_outputs_before_any_pixels_leave_the_picker() {
     let mut win = show(&model, &mut app);
     for pixels in [11, 13, 20] {
         let face = text_size(pixels, &mut app);
-        assert_eq!((face.weight, face.text_size.px()), (Weight::Bold, pixels));
+        assert_eq!(face.text_size.px(), pixels);
         for width in [213., 209.] {
             let face = crate::ui::display_palette(model.read_with(&app, |m, _| m.palette()), width).interface;
             resize(&mut win, width, 133.);

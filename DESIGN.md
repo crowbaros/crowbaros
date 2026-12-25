@@ -209,11 +209,11 @@ The sidecar's tonal ramps are generated swatch illustrations, not additional app
 
 ## Typography
 
-The default interface face is Manrope. Technical text uses IBM Plex Mono. GPUI loads Regular, Semibold and Bold for both families from the application. Browser samples show the defaults with generic fallbacks.
+The default interface face is Manrope. Technical text uses IBM Plex Mono. GPUI loads Regular, Semibold and Bold for both families from the application. The person can choose any installed font for either. Weight belongs to the role and is no choice of theirs. Browser samples show the defaults with generic fallbacks.
 
 Page headings use the title role, setting names use section, and explanations and status use supporting. Appearance names the current choice in 23px bold type. Theme and wallpaper names use 13px and 12px semibold type. On [About](apps/studio-settings/README.md#about), muted labels sit beside values in technical type. In narrow windows, the values stack below the labels. Long values wrap, and spacing separates the rows. The Studio Settings version and software each have their own row.
 
-Use the person's [interface and monospace choices](apps/studio-settings/README.md#typography) for ordinary text. In a preview, set the family name and example in the face the person can actually see. When a family is missing, name it beside its bundled fallback.
+Use the person's [interface and monospace choices](apps/studio-settings/README.md#typography) for ordinary text. In a list of fonts, set each name in its own face, and in the ordinary face until that font is ready. When a chosen family is missing or cannot be drawn evenly, keep the choice and name the bundled fallback beside it.
 
 Size every role from the person's [text size](GLOSSARY.md#appearance). The sizes above are designed beside 13px body text. At another text size, each role keeps its proportion to the body and rounds to a whole pixel, and a line height given in pixels scales with it. Text size is one choice for every theme and display, from 11px to 20px, and is separate from display scale. It changes type alone. A row, button, field or bar grows only as far as its text needs and never shrinks below its design. Gaps, padding, icons, borders and corners stay with density and display scale. When text still does not fit, truncate it with an ellipsis before it overlaps a control or clips. A surface too small for larger text draws at 13px at most, in rows of its designed height: an Agent drawer under 560px tall, the bar, notification cards, volume and brightness readout and screenshot surfaces of a display under 600px wide, Viewer in a window under 1000px wide, and Theme Studio in a window under 340px wide or 240px tall. Keep the lock screen and Fulcrum's confirmation prompts independent of personal fonts and of text size. Use the supplied outlined logo master for the wordmark.
 
@@ -330,6 +330,8 @@ A window a thread opened wears the Agent's color wherever it goes, and so does a
 
 The titlebar follows the desktop canvas, including a live theme trial. Its built-in symbols and controls switch between light and dark ink. The titlebar colors in the token list describe the default desktop.
 
+The four styles differ at a glance. Crowbar has a 1px border and 8px corners. Sharp has a 2px border and square corners. Soft has 14px corners and a deep shadow without a border. Minimal has 4px corners and neither border nor shadow. Density moves the bar, the dock and the space between things as one: a bar of 20, 24 or 28px, dock icons of 16, 20 or 26px in a reservation of 44, 48 or 54px, and gaps of 2, 4 or 6px. Windows, popovers and cards follow the reservation.
+
 Floating windows can have a 1px or 2px border, rounded top corners and a shadow. With no border, a 2px line under the titlebar shows which window has the keyboard. Snapped and maximized windows keep square corners and no shadow. These choices leave the titlebar controls, client area and resize targets in place.
 
 ![Studio Settings titlebars in One Light, Ember and a neutral palette, from top to bottom](compositor/docs/assets/titlebars.png)
@@ -352,7 +354,7 @@ The arrow and outline stay black and white on every theme. Only the glow takes t
 
 ### Minimized window cues in the bar and dock
 
-The bar, 24px tall beside the default text and taller beside larger text, stays quiet and carries no window taskbar; the dock is the primary surface for restoring minimized windows:
+The bar, 24px tall at the Comfortable density beside the default text and taller beside larger text, stays quiet and carries no window taskbar; the dock is the primary surface for restoring minimized windows:
 
 - **Bar workspace chips** use a filled background for the active workspace, a 3px dot for a workspace with visible windows and a hollow ring when all its windows are minimized. An attention underline can sit on either side of the ring. Keep the numbers together in a compact grid under the current workspace when the row no longer fits. Put any displaced shortcuts in one row below the workspaces.
 - **Bar spacing** separates groups without dividers. Keep the full date and centered clock on roomy desktops. Truncate or omit the window title when space is tight. Let the clock show just the time and move off center to keep the shield, timer, activity and Stop legible. Drop AM and PM from that time only where keeping them would hide the timer or the recording mark, fold more of the bar into its menu or push something off the bar, and keep the full date and time in its accessible name.
@@ -452,8 +454,6 @@ Keep the strip wherever it fits under the bar at the current text size. On a nar
 
 The switcher and Settings share a 16∶9 desktop with two sample windows, a bar and a dock. Settings scales it from 224 to 480px wide where the wallpapers fit beside it, and down to a thumbnail next to the name in a narrow window. Put the name, tone and wallpaper title beside the sample, with **Customize** as the one filled action, level with the end of the sample. Give a long name two lines and show the rest on hover. It opens Theme Studio on that theme. Keep the theme's wallpapers in one row as pictures without captions. Size the sample and the pictures so the row ends at the page's edge and level with the sample. **Show all** at the end of the heading opens the ones that do not fit, below the row. Name each one on hover and for assistive technology. Put **All**, **Dark** and **Light** at the start of the row above the gallery and search at its end. An empty result keeps search in place and offers to widen the filter. Keep **Clear search** inside the field.
 
-Keep [desktop style and density](apps/studio-settings/README.md#desktop-style-and-density) independent of the palette. Show one sample next to the Style and Density rows or above them in a narrow window. Keep the individual controls under **Fine-tune style**. Name the effective sizes. Keep the bar, the dock and the titlebar opaque. Keep the bar and dock inside their existing work area reservations. Show the frame in the sample.
-
 Show artwork behind the sample windows and five palette dots. Keep the name below the scene in a large tile and beside it in a compact one, with the check at its end. In Settings the favorite star stands there too, so every name starts on one line. Widen the tile with the text size so that themes told apart by their last word, such as High Contrast Dark and Light, keep their whole names, and shorten a longer name in the middle. Label the wallpaper with its title or personal filename. Draw the sample on the theme's own colors at once and let the artwork fade in over 160 ms, or appear at once under reduced motion. When the artwork is unavailable, keep the palette sample. Duplicate design names include the source and catalog ID in the accessible label and heading.
 
 Tab stops once in each group. The arrow keys, Home, End, Page Up and Page Down move the focus without changing the choice, and Enter or Space makes it. A choice in Settings applies at once: mark the tile before the write returns, and if it is refused go back and say why. Paging, scrolling and filtering leave the selection alone.
@@ -469,6 +469,14 @@ Open a color's picker below its row and keep the row and the preview in view. La
 Fill an accent dot with the accent it gives in the chosen tone and mood, and leave out a dot that would look like another. Show the theme's name as text that ends in an ellipsis and turns into a field when a person chooses it.
 
 Never ask when a person opens another theme. Keep the unsaved work and mark its row. Prefer a step that Undo takes back to a question. Ask only before work is gone for good, in a card over the dimmed window with the safe choice in focus.
+
+### Style & Text
+
+Put every choice that holds for all themes on one page in this order: Style, Density, Fine-tune, Text, Icons, Cursor, Motion. Beside them, or as a 176px strip above them where the page is narrower than 660px, keep a piece of the desktop in view at its real size with the bar, two windows, the dock and the pointer, so that a choice and its effect are never on different screens. Beside the choices it uses the height it has, up to 720px. Its windows end on a whole row or line and stand at least 12px apart, and the dock drops items before it touches the edge. It stays while the choices scroll. A focused control is never under it, and shows its label above it and 24px of room below. A shortcut to a section puts the section's heading at the top and the focus on the choice in force. On a page with 1040px for the choices, set them in two columns. A label takes a 132px column where there is room and sits above its control otherwise.
+
+Show a choice among a few as a row of options that is one Tab stop. Arrows move the focus and Enter or Space chooses, so that looking changes nothing. Words sit on a quiet track with the chosen one raised from it. Things that look different, such as styles, icons and pointers, are pictures of themselves with the chosen one tinted, ringed and checked. Keep the accent for that ring. Focus is a second ring outside it and never a tint, so the two stay apart where a palette gives them one color. Hide what few people change under **Fine-tune**, and name the value that follows another choice for what it follows: **By style**, **By density**.
+
+Open a long list in place under the control that shows the current choice, with a search field that has the focus and at most nine rows. Show half of the next row where there is more. Choosing leaves it open, so that the next one is a key away, and Escape closes it. Offer what is not installed after what is, under its own heading that names the source, with the size of each, and say below the list how many more there are. Only its **Install** button downloads it. Show how far it is and **Cancel** in the same row, and say what went wrong below the list.
 
 ### Setting rows and switches
 

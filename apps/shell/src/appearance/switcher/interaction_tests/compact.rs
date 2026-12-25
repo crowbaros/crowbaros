@@ -220,7 +220,7 @@ fn compact_keep_is_only_available_on_the_displayed_choice(cx: &mut TestAppContex
 
 #[test]
 fn a_corrected_trial_names_the_warning_and_keeps_cancel_at_every_width() {
-    use crowbar_theme::typography::{Font, TextSize, Weight};
+    use crowbar_theme::typography::TextSize;
     use gpui::{TestDispatcher, TextRun};
     let platform = gpui_platform::current_platform(true);
     let mut cx = TestAppContext::build_with_text_system(TestDispatcher::new(0), None, platform.text_system());
@@ -231,10 +231,6 @@ fn a_corrected_trial_names_the_warning_and_keeps_cancel_at_every_width() {
     for pixels in [11, 13, 20] {
         let face = ui.model.update(&mut cx, |m, _| {
             let active = &mut m.themes.as_mut().unwrap().active;
-            active.typography.interface = Font {
-                weight: Weight::Bold,
-                ..Default::default()
-            };
             active.text_size = TextSize::new(pixels).unwrap();
             m.palette().interface
         });
@@ -589,7 +585,7 @@ fn the_switcher_and_its_menu_grow_their_rows_and_keep_controls_apart_at_every_te
             let p = text_sizes::set(&ui.model, pixels, &mut ui.window);
             let text = p.text_size();
             resize(&mut ui, width, height);
-            let small = ui.window.update(|w, _| super::super::compact(w, text));
+            let small = ui.window.update(|w, _| super::super::compact(w, text.into()));
             let report = assert_window_tree(&mut ui.window);
             text_sizes::assert_apart(&mut ui.window, &report, &roles);
             visible(&mut ui, Role::Dialog, "Quick Theme Switcher", 190., 88.);

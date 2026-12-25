@@ -52,16 +52,17 @@ busy controls.
 
 ## Independent choices
 
-- **Style.** Crowbar uses quiet opaque surfaces and gently rounded controls.
-  Minimal pares back borders. Sharp uses square corners and crisp edges.
-  Soft emphasizes radius and gentle shadows.
+- **Style.** Crowbar has rounded corners and a thin line. Sharp has square
+  corners and a bold line. Soft has wide curves and a deep shadow without a
+  line. Minimal has neither line nor shadow.
   Each offers Compact, Comfortable and Spacious density. Styling never
   changes workspace layout, dock position or auto-hide.
 - **Icons.** Draw a family for native apps, settings, folders, actions,
   and status indicators. Offer Outline, Solid and Duotone. Keep
   silhouettes legible at small sizes and recognizable app identities for
   other software. Use the [shared drawings](../../libs/crowbar-ui/assets/icons/README.md)
-  for functional symbols. Keep [brand marks](../../apps/shell/assets/README.md)
+  for functional symbols. An [icon pack](architecture.md#fonts-and-icon-packs)
+  can dress other apps in the launcher, dock and switcher. Keep [brand marks](../../apps/shell/assets/README.md)
   separate. Distinguish folders from files and muted from active audio by
   shape.
 - **Cursors.** Choose [Outline, Solid or Duotone](../../libs/crowbar-ui/assets/cursors/README.md)
@@ -83,17 +84,12 @@ busy controls.
   question until it ends. Geometry, mark and fonts stay the same in every
   variant.
 
-| Typography preset | Interface | Technical text |
-| --- | --- | --- |
-| Crowbar | Manrope | IBM Plex Mono |
-| Modern | Inter | JetBrains Mono |
-| Industrial | IBM Plex Sans | IBM Plex Mono |
-| Geometric | Space Grotesk | Space Mono |
-| Traditional | Source Sans 3 | Source Code Pro |
-
-Keep the first pair bundled. Preview optional pairs with the person's
-chosen weight and text size. Explain unavailable fonts and use the bundled
-fallback until installation. Check glyph coverage and line metrics.
+**Fonts.** Any installed font can be the interface font or the monospace
+font. Manrope and IBM Plex Mono are bundled and come first. Offer a few
+well-made families with open licenses to install, among them Nerd Fonts for
+terminal programs. Say when a chosen font is missing and use the bundled
+one until it is back. Check glyph coverage and line metrics before drawing
+the interface in a font.
 
 ## Color and accessibility
 

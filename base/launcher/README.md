@@ -420,7 +420,9 @@ revision and both theme catalogs before sending its first line. It sends
 another after a burst of changes or a watch overflow. Each line fits in
 128 bytes and gives the connection's sequence number and the committed
 revision. A catalog edit, trial or lock report can advance the sequence
-alone. An unreadable
+alone. `icon_packs` is a number that changes when an icon pack in the
+person's `~/.local/share/icons` is added, replaced or removed, and tells the
+shell to read `launcher_entries` again. An unreadable
 revision is reported as null. The watch has its own slot, sleeps while
 the desktop is still and ends when the shell disconnects.
 
@@ -455,12 +457,20 @@ through the appearance action. A value that is not one of the eight stops
 is refused. It changes no theme, wallpaper or display, and leaves a theme on
 trial on screen.
 
-GTK 3 apps read text scaling from GSettings, not from the portal, which
-GTK 4 apps and Chromium follow. So whenever the saved text size changes, whoever changed it, and
-when the shell first connects, the launcher runs
-`gsettings set org.gnome.desktop.interface text-scaling-factor` as the
-person on their session bus, with the same factor the
-[portal](../portal/README.md) serves. It runs once for each new size. A
+GTK 3 apps read text scaling and fonts from GSettings, not from the portal, which
+GTK 4 apps and Chromium follow. So whenever the saved text size or a font
+changes, whoever changed it, and when the shell first connects, the launcher
+runs `gsettings set org.gnome.desktop.interface` as the person on their
+session bus for `text-scaling-factor`, `font-name` and
+`monospace-font-name`, with the same values the
+[portal](../portal/README.md) serves. It runs once for each new value. A
+value is given only for what the person chose in Appearance, so one they set
+in GSettings by other means stays. Before the first change of a key the
+launcher keeps what the person had there in
+`~/.config/crowbaros/gtk-settings.json`, and gives it back when the choice
+goes back to the default, also when giving a value failed in between. With
+nothing kept, `gsettings reset` does. A value the person sets there after a choice is theirs: only the next choice in
+Appearance replaces it, and going back to the default leaves it alone. A
 failure is logged and tried again at the next change.
 
 Successful `apply_theme`, `set_background`, `cycle_background`,
@@ -516,6 +526,22 @@ The `appearance` reply also reports `original_family` from the current catalog
 without decoding artwork. An edited theme keeps the field while the picture is
 still the original's.
 
+`desktop_font` gives the shell the files of a font, which are in folders its
+own account cannot read. It takes one family name, and only a font the saved
+appearance or the trial on it uses is answered. The launcher asks `fc-list`
+as the person for the files of that family. It takes at most six, the ones
+nearest to regular, semibold and bold, upright and italic, and at most 64 MiB
+together. Each must be a regular file that begins as a TrueType or
+OpenType font. `fc-scan` reads the very bytes that are sent, and they must hold
+the family asked for. A file is refused if any font in it goes by the name of
+one that CrowbarOS bundles, in any language, since it could stand in for it. The
+JSON line gives the size of each file, and the files follow. The list is empty
+for a font that is not installed, and `unusable` marks one whose files fail a check.
+The shell [checks them again](../../docs/architecture.md#who-a-program-is).
+
+The `fonts` number of `watch_appearance` changes when a font file comes,
+changes or goes in the person's or the system's font folders, and the shell
+then asks again for the fonts it shows.
 
 `launcher_entries` gives the shell the person's launcher entries and the
 icons launcher entries name.
@@ -536,14 +562,21 @@ For each `Icon=` the listed entries name, and then each that the system's
 entries in `/usr/local/share/applications` and `/usr/share/applications`
 name but for hidden ones, it looks for a PNG or an SVG in the person's
 `~/.local/share/icons`, then `/usr/local/share/icons` and `/usr/share/icons`:
+first in the folders of app icons of the
+[icon pack](../../libs/crowbar-actions/README.md#icon-packs) the person chose or
+has on trial, and of the themes that pack inherits; then
 in the hicolor theme's `scalable/apps`, then each of its PNG sizes, from 48
 up to 1024 and then down to 16, then as a file of its own; then in
 `/usr/share/pixmaps`. Or it takes the full path `Icon=` gives, if that is in
 the person's home or one of those icon folders, and nowhere else. A PNG file may
 be at most 1 MiB and 1024 pixels on a side, and an SVG file at most 256 KiB.
 In the system's folders, which only root may change, a symlink is followed
-to a file root owns. In the person's folder and on a full path no symlink is
-followed, and the file must be root's or the person's alone, with one link.
+to a file root owns. On a full path no symlink is followed. In the person's
+folder only one that names another file of the same folder is, as icon packs
+use for the other names of a drawing, and the file must be root's or the person's alone, with one link.
+The folder of an icon pack may itself be a link, since people keep packs
+elsewhere and link them. The launcher reads it as the person, and each file
+in it keeps the bounds above and must be a drawing.
 An SVG is drawn with no fonts and nothing it links to, and a compressed one
 is refused. Each icon comes back drawn into 48 by 48 pixels of straight
 RGBA, base64, by its `Icon=` value, at most 128 of them.

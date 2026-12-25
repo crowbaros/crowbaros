@@ -94,7 +94,12 @@ impl AppearancePage {
         let scale = window.scale_factor();
         let sized = |width: f32| ThumbnailSize::for_width((width * scale) as u32);
         let shown = self.state.picture_file().into_iter();
-        let mut wanted: Vec<_> = shown.map(|file| (file.clone(), sized(header.preview))).collect();
+        let across = if tab_shown {
+            sized(header.preview)
+        } else {
+            ThumbnailSize::Dense
+        };
+        let mut wanted: Vec<_> = shown.map(|file| (file.clone(), across)).collect();
         if tab_shown {
             let strip = self.strip_files().map(|file| (file.clone(), sized(header.tile)));
             wanted.extend(strip);
@@ -102,7 +107,7 @@ impl AppearancePage {
             wanted.extend(self.card_files().map(|file| (file.clone(), card)));
         }
         let before = self.state.picture_before();
-        wanted.extend(before.map(|file| (file.clone(), sized(header.preview))));
+        wanted.extend(before.map(|file| (file.clone(), across)));
         let motion = !self.state.preferences().reduced_motion;
         self.themes.pictures.show(wanted, motion, window);
     }

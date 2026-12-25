@@ -1,82 +1,12 @@
 // SPDX-License-Identifier: MIT
 
-use super::compact::{focused, resize};
+use super::compact::resize;
 use super::tests::{click_control, fake_backends, keypress, notify, palette, search_theme, set};
 use super::typography::{assert_text_size, step_to};
 use crate::Settings;
 use crowbar_actions::appearance::{self, PreferenceEdits, TextSize};
 use crowbar_ui::assert_window_tree;
 use gpui::{Role, TestAppContext, VisualTestContext};
-
-fn hold(cx: &mut VisualTestContext, key: &'static str) {
-    cx.simulate_event(gpui::KeyDownEvent {
-        keystroke: gpui::Keystroke::parse(key).unwrap(),
-        is_held: true,
-        prefer_character_input: false,
-    });
-    cx.run_until_parked();
-}
-
-#[gpui::test]
-fn the_buttons_and_the_keyboard_walk_exactly_the_eight_stops_and_stop_at_both_ends(cx: &mut TestAppContext) {
-    let root = tempfile::tempdir().unwrap();
-    let (paths, backends) = fake_backends(&root);
-    cx.update(crate::bind_settings_keys);
-    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths.clone(), backends, w, cx));
-    resize(cx, 980., 720.);
-    keypress(cx, "ctrl-shift-t");
-    assert_text_size(cx, TextSize::DEFAULT);
-    let [smallest, .., largest] = TextSize::STOPS;
-    let walk = |cx: &mut VisualTestContext, press: &dyn Fn(&mut VisualTestContext, bool)| {
-        step_to(cx, smallest);
-        press(cx, false);
-        assert_text_size(cx, smallest);
-        for size in TextSize::STOPS.into_iter().skip(1) {
-            press(cx, true);
-            assert_text_size(cx, size);
-        }
-        press(cx, true);
-        assert_text_size(cx, largest);
-        for size in TextSize::STOPS.into_iter().rev().skip(1) {
-            press(cx, false);
-            assert_text_size(cx, size);
-        }
-    };
-    walk(cx, &|cx, larger| {
-        let name = if larger {
-            "Increase text size"
-        } else {
-            "Decrease text size"
-        };
-        let tree = assert_window_tree(cx);
-        if !tree.find(Role::Button, name).unwrap().disabled {
-            click_control(cx, Role::Button, name);
-            focused(cx, Role::Button, name);
-        }
-    });
-    for (smaller, larger) in [("left", "right"), ("down", "up")] {
-        click_control(cx, Role::SpinButton, "Text size");
-        walk(cx, &|cx, grow| {
-            let key = if grow { larger } else { smaller };
-            keypress(cx, key);
-            hold(cx, key);
-            focused(cx, Role::SpinButton, "Text size");
-        });
-    }
-    click_control(cx, Role::SpinButton, "Text size");
-    for (key, size) in [
-        ("end", largest),
-        ("end", largest),
-        ("home", smallest),
-        ("home", smallest),
-    ] {
-        keypress(cx, key);
-        hold(cx, key);
-        focused(cx, Role::SpinButton, "Text size");
-        assert_text_size(cx, size);
-    }
-    assert_eq!(appearance::get(&paths).unwrap().text_size, smallest);
-}
 
 #[gpui::test]
 fn each_stop_writes_the_text_size_and_nothing_else(cx: &mut TestAppContext) {
@@ -147,10 +77,10 @@ fn a_text_size_chosen_elsewhere_is_followed_until_the_next_one_here(cx: &mut Tes
         notify(cx, &view);
         appearance::get(&paths).unwrap()
     };
-    super::styles::choose(cx, "Interface weight", "Bold");
+    super::styles::choose(cx, "Density", "Compact");
     let other = elsewhere(cx, 18);
     assert_text_size(cx, other.text_size);
-    super::styles::choose(cx, "Interface weight", "Regular");
+    super::styles::choose(cx, "Density", "Spacious");
     let merged = appearance::get(&paths).unwrap();
     assert_eq!(merged.text_size, other.text_size);
     let next = TextSize::new(15).unwrap();
@@ -189,12 +119,15 @@ const FRAME: [Label; 10] = [
     label(Role::Tab, "Storage", "Storage", 13., 44.),
 ];
 
-const TYPOGRAPHY: [Label; 5] = [
+const STYLE_AND_TEXT: [Label; 8] = [
     label(Role::Tab, "Themes", "Themes", 14., 8.),
     label(Role::Tab, "Style & Text", "Style & Text", 14., 8.),
-    label(Role::Button, "Font pair: Crowbar", "Font pairCrowbar", 13., 44.),
-    label(Role::Button, "Interface family: Manrope", "FamilyManrope", 13., 44.),
-    label(Role::Button, "Interface weight: Regular", "WeightRegular", 13., 44.),
+    label(Role::RadioButton, "Style: Crowbar", "Crowbar", 13., 22.),
+    label(Role::RadioButton, "Density: Comfortable", "Comfortable", 13., 8.),
+    label(Role::Button, "Fine-tune", "Fine-tune", 13., 34.),
+    label(Role::RadioButton, "Text size: 13 px", "13", 11., 0.),
+    label(Role::Button, "Interface font: Manrope", "Manrope", 14., 44.),
+    label(Role::Button, "Monospace font: IBM Plex Mono", "IBM Plex Mono", 14., 44.),
 ];
 
 const DISPLAYS: [Label; 10] = [
@@ -235,7 +168,7 @@ fn heights_of_labels_that_fit_without_overlap(
     let shown: Vec<_> = report
         .controls
         .iter()
-        .filter(|item| !item.hidden)
+        .filter(|item| !item.hidden && item.role != Role::Image)
         .filter_map(|item| Some((item, item.bounds?)))
         .collect();
     let (scale, width, height, face) = cx.update(|window, cx| {
@@ -300,7 +233,7 @@ fn heights_of_labels_that_fit_without_overlap(
             let scrolled = shown.iter().any(|(outer, view)| {
                 outer.id != item.id && (view.y1 - area.y1).abs() <= 1. && view.height() >= 2. * area.height()
             });
-            let cut = scrolled || area.y1 >= height * scale - 1.;
+            let cut = scrolled || area.y0 <= 1. || area.y1 >= height * scale - 1.;
             assert!(
                 area.width() + 1. >= needed_width && (cut || area.height() + 1. >= needed_height),
                 "{place}: {} needs {needed_width}×{needed_height}, has {area:?}",
@@ -331,7 +264,7 @@ fn at_the_smallest_default_and_largest_text_every_label_fits_its_control_and_non
             notify(cx, &view);
             let mut heights = Vec::new();
             for (page, labels) in [
-                ("Appearance", &TYPOGRAPHY[..]),
+                ("Appearance", &STYLE_AND_TEXT[..]),
                 ("Displays", &DISPLAYS[..]),
                 ("Sound", &SOUND[..]),
             ] {
@@ -362,7 +295,7 @@ fn at_the_smallest_default_and_largest_text_every_label_fits_its_control_and_non
             }
         }
         assert!(
-            compared >= FRAME.len() + TYPOGRAPHY.len(),
+            compared >= FRAME.len() + STYLE_AND_TEXT.len(),
             "{compared} in {width}×{height}"
         );
     }

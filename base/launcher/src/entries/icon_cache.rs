@@ -1,6 +1,5 @@
 use super::{Owner, Places};
-use crowbar_actions::apps::{MAX_PNG_ICON_BYTES, MAX_SVG_ICON_BYTES, hicolor_png_sizes};
-use crowbar_fs::{open_regular_beneath_nofollow, open_regular_nonblock};
+use crowbar_actions::apps::{IconFolders, MAX_PNG_ICON_BYTES, MAX_SVG_ICON_BYTES};
 use std::collections::HashMap;
 use std::fs::File;
 use std::hash::{Hash, Hasher};
@@ -156,18 +155,7 @@ fn remember<K: Eq + Hash, V>(memory: &Mutex<Option<HashMap<K, V>>>, key: K, valu
 /// added to or removed from any folder an icon name is looked for in.
 fn folders_version(places: &Places) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    let mut folders: Vec<PathBuf> = Vec::new();
-    for (root, _) in places
-        .icons
-        .themed()
-        .into_iter()
-        .chain([(places.icons.pixmaps.clone(), true)])
-    {
-        folders.push(root.join("hicolor/scalable/apps"));
-        folders.extend(hicolor_png_sizes().map(|size| root.join(format!("hicolor/{size}x{size}/apps"))));
-        folders.push(root);
-    }
-    for folder in folders {
+    for folder in places.icons.searched() {
         folder.hash(&mut hasher);
         match std::fs::symlink_metadata(&folder) {
             Ok(info) => (
@@ -220,8 +208,8 @@ impl<'a> Lookup<'a> {
     /// The icon `Icon=` names, drawn into a square `ICON_EDGE` pixels on a
     /// side, as straight RGBA, from the first file that is there and can be
     /// drawn. In the system's folders, which only root may change, a link is
-    /// followed to a file of root's. Elsewhere no link is followed, and the
-    /// file must be the system's or the person's alone.
+    /// followed to a file of root's. Elsewhere only a link to a file in the same
+    /// folder is followed, and the file must be the system's or the person's alone.
     pub(super) fn icon(&mut self, value: &str) -> Option<Vec<u8>> {
         let named = !value.starts_with('/');
         if named && MISSING.lock().ok()?.get_or_insert_default().get(value) == Some(&self.version) {
@@ -235,12 +223,7 @@ impl<'a> Lookup<'a> {
         for (folder, relative, system) in self.places.icons.candidates(value) {
             #[cfg(test)]
             PROBES.with(|probes| probes.set(probes.get() + 1));
-            let opened = if system {
-                open_regular_nonblock(&folder.join(&relative), None)
-            } else {
-                open_regular_beneath_nofollow(&folder, &relative, None)
-            };
-            let Ok((file, info)) = opened else {
+            let Ok((file, info)) = IconFolders::open(&folder, &relative, system, None) else {
                 continue;
             };
             found = true;

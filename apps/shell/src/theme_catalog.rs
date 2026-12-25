@@ -13,6 +13,7 @@ use crate::launcher_client::watch::{PictureReader, Wake, poll_sockets};
 use crate::launcher_client::{AppearanceStream, LauncherClient};
 use crate::theme::Appearance;
 use crate::wallpaper::{self, RenderedWallpaper};
+use crowbar_protocol::launcher::AppearanceChanged;
 use crowbar_theme::ActiveTheme;
 use std::{
     io,
@@ -55,6 +56,7 @@ impl Watch {
 pub(crate) fn watch(
     launcher: LauncherClient,
     set_frames: impl FnMut(&ActiveTheme) -> anyhow::Result<()> + Send + 'static,
+    hear: impl FnMut(News) + Send + 'static,
 ) -> io::Result<Option<Watch>> {
     if !launcher.is_configured() {
         return Ok(None);
@@ -75,6 +77,10 @@ pub(crate) fn watch(
                 recovery: guard,
                 retry_frame: false,
                 retry_picture: false,
+                installed: Installed {
+                    seen: None,
+                    hear: Box::new(hear),
+                },
             };
             let mut delay = Duration::from_millis(200);
             while let Err(error) = delivery.follow(&launcher, &worker, &mut delay) {
@@ -129,7 +135,7 @@ impl Subscription {
         self.reader.lock().unwrap_or_else(PoisonError::into_inner).buffered()
     }
 
-    fn next(&self, stop: &UnixStream) -> anyhow::Result<Option<crowbar_protocol::launcher::AppearanceChanged>> {
+    fn next(&self, stop: &UnixStream) -> anyhow::Result<Option<AppearanceChanged>> {
         let mut stream = self.reader.lock().unwrap_or_else(PoisonError::into_inner);
         if stream.buffered()
             || matches!(
@@ -157,6 +163,32 @@ struct Delivery {
     recovery: Recovery,
     retry_frame: bool,
     retry_picture: bool,
+    installed: Installed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum News {
+    IconPacks,
+    Fonts,
+}
+
+struct Installed {
+    seen: Option<(u64, u64)>,
+    hear: Box<dyn FnMut(News) + Send>,
+}
+
+impl Installed {
+    fn observe(&mut self, event: &AppearanceChanged) {
+        let Some((icon_packs, fonts)) = self.seen.replace((event.icon_packs, event.fonts)) else {
+            return;
+        };
+        if icon_packs != event.icon_packs {
+            (self.hear)(News::IconPacks);
+        }
+        if fonts != event.fonts {
+            (self.hear)(News::Fonts);
+        }
+    }
 }
 
 impl Delivery {
@@ -204,6 +236,7 @@ impl Delivery {
             if event.sequence <= *sequence {
                 return Ok(());
             }
+            self.installed.observe(&event);
             let first = *sequence == 0;
             *sequence = event.sequence;
             let Some(revision) = event.revision else {
@@ -248,6 +281,7 @@ impl Delivery {
                                 continue 'read;
                             }
                             *sequence = event.sequence;
+                            self.installed.observe(&event);
                             if saved.trial_sequence.is_some() {
                                 self.clear_trial();
                                 return Ok(());

@@ -4,18 +4,18 @@
 use crowbar_theme::{
     ActiveTheme, ThemeStore, builtin,
     cursor::{Cursor, CursorEdits, Family, Size},
-    icons::{FolderColor, IconEdits, IconStyle, Treatment},
+    icons::{AppIcons, FolderColor, IconEdits, IconStyle, PackName, Treatment},
     preferences::{AppearancePreferences, PreferenceEdits},
     style::Style,
-    typography::{Pairing, TextSize},
+    typography::{FontName, TextSize},
 };
 use serde_json::json;
 
 fn chosen() -> AppearancePreferences {
     let edits: PreferenceEdits = serde_json::from_value(json!({
         "visuals": {"style": "soft", "density": "compact"},
-        "typography": {"pairing": "modern"},
-        "icons": {"treatment": "solid", "folder": "rose"},
+        "typography": {"interface": "Inter", "monospace": "JetBrainsMono Nerd Font"},
+        "icons": {"treatment": "solid", "folder": "rose", "apps": "Papirus-Dark"},
         "cursor": {"family": "duotone", "size": 32},
         "text_size": 18,
         "reduced_motion": false,
@@ -30,7 +30,8 @@ fn chosen() -> AppearancePreferences {
 fn an_edit_changes_only_what_it_names_and_refuses_what_it_does_not_know() {
     let choices = chosen();
     assert_eq!(choices.visuals.style, Style::Soft);
-    assert_eq!(choices.typography.pairing(), Some(Pairing::Modern));
+    assert_eq!(choices.typography.interface, FontName::new("Inter").unwrap());
+    assert_eq!(choices.icons.apps.pack(), PackName::new("Papirus-Dark").ok());
     assert_eq!(choices.text_size.px(), 18);
     assert!(!choices.reduced_motion);
     for (edits, expected) in [
@@ -38,6 +39,7 @@ fn an_edit_changes_only_what_it_names_and_refuses_what_it_does_not_know() {
             PreferenceEdits {
                 icons: IconEdits {
                     folder: Some(FolderColor::Teal),
+                    apps: Some(AppIcons::Own),
                     treatment: None,
                 },
                 ..Default::default()
@@ -46,6 +48,7 @@ fn an_edit_changes_only_what_it_names_and_refuses_what_it_does_not_know() {
                 icons: IconStyle {
                     treatment: Treatment::Solid,
                     folder: FolderColor::Teal,
+                    apps: AppIcons::Own,
                 },
                 ..choices
             },
@@ -83,6 +86,9 @@ fn an_edit_changes_only_what_it_names_and_refuses_what_it_does_not_know() {
         json!({"text_size": null}),
         json!({"reduced_motion": null}),
         json!({"typography": {"lock_interface": true}}),
+        json!({"typography": {"interface": null}}),
+        json!({"typography": {"monospace": "Mono\ninclude=/etc/passwd"}}),
+        json!({"icons": {"apps": "../../etc"}}),
         json!({"icons": {"lock": true}}),
         json!({"icons": {"folder": "orange"}}),
         json!({"cursor": {"lock_size": true}}),
@@ -196,4 +202,18 @@ fn defaults_are_left_out_of_what_is_sent() {
     let json = serde_json::to_value(&sized).unwrap();
     assert_eq!(json["text_size"], 16);
     assert_eq!(serde_json::from_value::<ActiveTheme>(json).unwrap(), sized);
+}
+
+#[test]
+fn the_difference_between_two_sets_of_preferences_is_what_turns_one_into_the_other() {
+    let sets = [AppearancePreferences::default(), chosen()];
+    for saved in sets {
+        for wanted in sets {
+            let edits = PreferenceEdits::between(&saved, &wanted);
+            assert_eq!(edits.is_empty(), saved == wanted);
+            let mut next = saved;
+            edits.apply(&mut next);
+            assert_eq!(next, wanted);
+        }
+    }
 }

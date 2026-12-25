@@ -45,13 +45,14 @@ mod trials;
 use bus_group::BusGroup;
 use crowbar_actions::git::{CloneField, GitCloneArgs, GitEnvironment};
 use crowbar_actions::input::INPUT_FILE_NAME;
+use crowbar_actions::packs::FontRefusal;
 use crowbar_actions::power::{POWER_FILE_NAME, PowerAct};
 use crowbar_actions::windows::placement::{self, PlacementCaptureArgs, WINDOWS_FILE_NAME, WindowsPaths};
 use crowbar_fs::capture;
 use crowbar_ipc::line;
 use crowbar_person::account::PERSON_UID;
 use crowbar_protocol::launcher::{
-    ActivationToken, BrightnessReply, Done, GitCloneReply, MAX_LAUNCH_ARG_BYTES, MAX_PERSON_REQUEST_BYTES,
+    ActivationToken, BrightnessReply, Done, FontFiles, GitCloneReply, MAX_LAUNCH_ARG_BYTES, MAX_PERSON_REQUEST_BYTES,
     MAX_SHELL_REQUEST_BYTES, PersonRequest, PickedFiles, Reply, Request, ResetRefusal, SHELL_SOCKET, SavedDockPins,
     SavedDrawerPlace, SavedPreferences, ScreenshotSaved, person_socket,
 };
@@ -187,7 +188,7 @@ impl InFlight {
 #[derive(Default)]
 struct WriteLocks {
     trials: trials::Trials,
-    text_scaling: gtk_text::TextScaling,
+    gtk_text: gtk_text::GtkText,
     theme: Mutex<()>,
     thumbnail: Mutex<()>,
     dock_pins: Mutex<()>,
@@ -357,6 +358,7 @@ fn dispatch(
         )?)
         .to_value()),
         Request::WallpaperPixels { .. } => Err("Wallpaper pixels need a connection".into()),
+        Request::DesktopFont { .. } => Err("The files of a font need a connection".into()),
         Request::InputPreferences {} => Ok(saved_preferences(person_state::preferences(
             &person.dir,
             person.uid,
@@ -408,7 +410,10 @@ fn dispatch(
             person_state::save_dock_pins(person, &pins)
         }
         Request::LauncherEntries {} => Ok(entries::reply(
-            &entries::Places::for_person(person),
+            &entries::Places::for_person(
+                person,
+                writes.trials.current().and_then(|trial| trial.choice.app_icons()),
+            ),
             &app::app_path(person),
         )),
         Request::InspectViewer { presentation } => run_viewer_request(&presentation, person),
@@ -774,6 +779,26 @@ impl ShellServer {
             }
             return;
         }
+        if let Request::DesktopFont { family } = parsed {
+            drop(reader);
+            let trial = self.writes.trials.current();
+            match person_state::desktop_font(&self.person, &family, trial) {
+                Ok(found) => {
+                    let header = FontFiles {
+                        bytes: found.iter().flatten().map(|file| file.len() as u64).collect(),
+                        unusable: found.as_ref().is_err_and(|refusal| *refusal != FontRefusal::Missing),
+                    };
+                    let files = found.unwrap_or_default();
+                    if line::write_json_line(&mut connection, &Reply::Accepted(header)).is_ok() {
+                        let _ = files.iter().try_for_each(|file| connection.write_all(file));
+                    }
+                }
+                Err(error) => {
+                    let _ = line::write_json_line(&mut connection, &refusal(error));
+                }
+            }
+            return;
+        }
         if let Request::CloneRepository { args } = parsed {
             if !reader.buffer().is_empty() {
                 return;
@@ -840,7 +865,8 @@ impl ShellServer {
                 "appearance-watch",
                 move |stream| {
                     let follow = |saved: &crowbar_theme::store::SavedAppearance| {
-                        writes.text_scaling.want(saved.preferences().text_size);
+                        let preferences = saved.preferences();
+                        writes.gtk_text.want(preferences.text_size, preferences.typography);
                     };
                     appearance_watch::serve(&person, stream, &writes.trials, &buffered, &follow);
                     writes.trials.set_locked(true);
@@ -1002,7 +1028,7 @@ fn run(args: &[String]) -> Result<(), String> {
     std::thread::spawn({
         let writes = Arc::clone(&writes);
         let person = person.clone();
-        move || writes.text_scaling.run(&person, &mut SystemRunner)
+        move || writes.gtk_text.run(&person, &mut SystemRunner)
     });
     let person_server = Arc::new(PersonServer {
         person: person.clone(),
@@ -1093,6 +1119,8 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     mod clone;
+    mod fonts;
+    mod gtk_text;
     mod transfer;
     mod usage;
 
@@ -1192,98 +1220,6 @@ mod tests {
                 ..Self::new()
             }
         }
-    }
-
-    #[test]
-    fn gsettings_takes_the_latest_wanted_text_size_once_as_the_person_and_again_after_a_failure() {
-        use crowbar_theme::typography::TextSize;
-
-        let home = tempfile::tempdir().unwrap();
-        let alex = person(home.path());
-        let answer = |success| CommandOutput {
-            success,
-            stdout: Vec::new(),
-            stderr: Vec::new(),
-        };
-        let mut runner = FakeRunner::with_outputs([answer(false), answer(true), answer(true)].into());
-        let scaling = gtk_text::TextScaling::default();
-        let size = |px| TextSize::new(px).unwrap();
-        assert!(!scaling.give(&alex, &mut runner));
-        for (wanted, ran) in [
-            (vec![18], true),
-            (vec![], false),
-            (vec![18], true),
-            (vec![18], false),
-            (vec![11, 20, 13], true),
-            (vec![13], false),
-        ] {
-            for px in &wanted {
-                scaling.want(size(*px));
-            }
-            assert_eq!(scaling.give(&alex, &mut runner), ran, "{wanted:?}");
-            assert!(!scaling.give(&alex, &mut runner), "{wanted:?}");
-        }
-        let ran: Vec<_> = runner
-            .outputs_ran
-            .iter()
-            .map(|command| command.args.join(" "))
-            .collect();
-        let set = "set org.gnome.desktop.interface text-scaling-factor";
-        assert_eq!(
-            ran,
-            [
-                format!("{set} 1.3636363636363635"),
-                format!("{set} 1.3636363636363635"),
-                format!("{set} 1.0")
-            ]
-        );
-        for command in &runner.outputs_ran {
-            assert_eq!(command.program, "/usr/bin/gsettings");
-            let env = |name: &str| {
-                command
-                    .env
-                    .iter()
-                    .find(|(key, _)| key == name)
-                    .and_then(|(_, value)| value.clone())
-            };
-            assert_eq!(env("HOME").as_deref(), home.path().to_str());
-            assert_eq!(env("DBUS_SESSION_BUS_ADDRESS"), Some(session_bus::address(alex.uid)));
-        }
-        assert!(runner.launched.is_empty() && runner.powered.is_empty());
-    }
-
-    #[test]
-    fn gsettings_takes_a_text_size_wanted_while_an_earlier_one_was_being_given() {
-        use crowbar_theme::typography::TextSize;
-
-        let home = tempfile::tempdir().unwrap();
-        let alex = person(home.path());
-        let scaling = Arc::new(gtk_text::TextScaling::default());
-        let during = scaling.clone();
-        let mut calls = 0;
-        let mut runner = FakeRunner::with_handler(move |_| {
-            calls += 1;
-            if calls == 2 {
-                during.want(TextSize::DEFAULT);
-            }
-            CommandOutput {
-                success: true,
-                stdout: Vec::new(),
-                stderr: Vec::new(),
-            }
-        });
-        scaling.want(TextSize::DEFAULT);
-        assert!(scaling.give(&alex, &mut runner));
-        scaling.want(TextSize::new(20).unwrap());
-        assert!(scaling.give(&alex, &mut runner));
-        assert!(scaling.give(&alex, &mut runner));
-        assert!(!scaling.give(&alex, &mut runner));
-        let factors: Vec<_> = runner
-            .outputs_ran
-            .iter()
-            .map(|command| command.args.last().cloned().unwrap_or_default())
-            .collect();
-        assert_eq!(factors, ["1.0", "1.5454545454545454", "1.0"]);
     }
 
     impl CommandRunner for FakeRunner {
@@ -3808,9 +3744,11 @@ esac
             let deadline = std::time::Instant::now() + Duration::from_secs(2);
             loop {
                 let line = line::read_buffered_bounded_bytes(events, MAX_APPEARANCE_EVENT_BYTES, false).unwrap();
-                let notice = serde_json::from_slice::<Value>(&line).unwrap();
+                let mut notice = serde_json::from_slice::<Value>(&line).unwrap();
+                assert!(notice.as_object_mut().unwrap().remove("fonts").unwrap().is_u64());
                 sequence += 1;
-                let at = |revision: u64| json!({"ok": true, "sequence": sequence, "revision": revision});
+                let at =
+                    |revision: u64| json!({"ok": true, "sequence": sequence, "revision": revision, "icon_packs": 0});
                 if expected > 0 && notice == at(expected - 1) {
                     assert!(
                         std::time::Instant::now() < deadline,
@@ -3838,22 +3776,13 @@ esac
         accept.join().unwrap();
         home.save_wallpaper([0x73; 16]);
         expect_revision(&mut events, 2);
-        let mut gsettings = FakeRunner::with_outputs(
-            [CommandOutput {
-                success: true,
-                stdout: Vec::new(),
-                stderr: Vec::new(),
-            }]
-            .into(),
-        );
+        let mut gsettings = FakeRunner::with_handler(|_| ok_out(""));
         let deadline = std::time::Instant::now() + Duration::from_secs(2);
-        while !server.writes.text_scaling.give(&server.person, &mut gsettings) {
+        while !server.writes.gtk_text.give(&server.person, &mut gsettings) {
             assert!(std::time::Instant::now() < deadline, "the watch noted no text size");
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert_eq!(gsettings.outputs_ran.len(), 1);
-        assert_eq!(gsettings.outputs_ran[0].program, "/usr/bin/gsettings");
-        assert_eq!(gsettings.outputs_ran[0].args.last().map(String::as_str), Some("1.0"));
+        assert!(gsettings.outputs_ran.is_empty(), "what nobody chose is not given");
         drop(events);
         wait_until(
             || server.appearance_watch.active.load(Ordering::Acquire) == 0,

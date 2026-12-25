@@ -21,11 +21,13 @@ crowbar-theme = { path = "../../libs/crowbar-theme", features = ["images"] }
 image = { workspace = true, features = ["png"] }
 libc = { workspace = true }
 rustix = { workspace = true, features = ["event", "fs", "net"] }
+serde = { workspace = true }
 serde_json = { workspace = true }
 zbus = { workspace = true, features = ["async-io"] }
 zvariant = { workspace = true }
 
 [dev-dependencies]
+proptest = { workspace = true }
 sha2 = { workspace = true }
 crowbar-theme = { path = "../../libs/crowbar-theme", features = ["test-support"] }
 rustix = { workspace = true, features = ["net", "process"] }

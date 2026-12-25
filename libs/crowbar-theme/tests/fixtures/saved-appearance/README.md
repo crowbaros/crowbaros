@@ -74,8 +74,8 @@ driver.
 2. Studio Settings chooses Harbor. A writer holding the lock refuses the
    first save, Settings returns to the theme on the desktop and says why,
    and a second try saves revision 1. The person then chooses Harbor's
-   second picture, Sharp, Compact density and large dock icons, large Inter
-   with semibold JetBrains Mono, duotone icons with gold folders and the
+   second picture, Sharp, Compact density and a large bar and dock, Source
+   Sans 3 and JetBrains Mono at 15 px, duotone icons with gold folders and the
    Solid cursor at 40 px, and last turns reduced motion off. Each choice is
    saved as it is made. After the theme, the preferences and the motion
    choice, compare Settings, the shell's transferred pixels, the frame

@@ -36,5 +36,6 @@ pub(super) fn project(paths: &AppearancePaths, lock: AppearanceLock, reload: boo
         ghostty,
         gtk3: files.gtk3.into(),
         gtk4: files.gtk4.into(),
+        fontconfig: files.fontconfig.into(),
     }
 }

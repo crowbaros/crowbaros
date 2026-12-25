@@ -456,7 +456,7 @@ impl Render for CalendarPopover {
         }
         let compact = self.compact();
         let margin = if compact { 4. } else { 8. };
-        let bar = bar_strip(p.text_size(), viewport.width.into());
+        let bar = bar_strip(p, viewport.width.into());
         let (top, bottom, gap) = if compact {
             (6., 6., 7.)
         } else if self.short() {
@@ -564,26 +564,16 @@ pub(crate) fn toggle(model: Entity<Model>, cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::{Palette, day_label, month_grid};
-    use crowbar_theme::typography::Weight;
     use gpui::{FontWeight, Styled};
 
     #[test]
-    fn calendar_dates_keep_the_selected_weight_except_for_today() {
+    fn only_today_is_bold_in_the_calendar() {
         let today = chrono::NaiveDate::from_ymd_opt(2026, 11, 25).unwrap();
         let grid = month_grid(2026, 11, today);
-        let mut p = Palette::default();
-        for weight in [Weight::Regular, Weight::Semibold, Weight::Bold] {
-            p.interface.weight = weight;
-            for cell in &grid {
-                let mut label = day_label(cell, p, false, p.muted);
-                let actual = label.text_style().font_weight.unwrap_or(p.interface.weight());
-                let expected = if cell.is_today {
-                    FontWeight::BOLD
-                } else {
-                    p.interface.weight()
-                };
-                assert_eq!(actual, expected, "{cell:?} {weight:?}");
-            }
+        let p = Palette::default();
+        for cell in &grid {
+            let weight = day_label(cell, p, false, p.muted).text_style().font_weight;
+            assert_eq!(weight, cell.is_today.then_some(FontWeight::BOLD), "{cell:?}");
         }
     }
 }

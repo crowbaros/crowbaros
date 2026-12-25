@@ -15,6 +15,8 @@ mod icons;
 mod network;
 mod sound;
 mod storage;
+mod style_lists;
+mod style_saving;
 mod styles;
 mod tabs;
 mod text_size;
@@ -628,7 +630,7 @@ pub(crate) mod tests {
             icons::{FolderColor, IconStyle, Treatment},
             preferences::AppearancePreferences,
             style::{Density, Size, Style, StyleSettings},
-            typography::{Font, Interface, Monospace, TextSize, Typography, Weight},
+            typography::{FontName, TextSize, Typography},
         };
 
         let dir = tempfile::tempdir().unwrap();
@@ -638,6 +640,7 @@ pub(crate) mod tests {
         assert!(store.saved_appearance().unwrap().is_none());
         cx.update(crate::bind_settings_keys);
         cx.update(bind_text_input_keys);
+        super::typography::Shop::default().open(cx);
         let (view, cx) = cx.add_window_view(|window, cx| Settings::new(paths, backends, window, cx));
         cx.simulate_resize(size(px(980.), px(1700.)));
         cx.run_until_parked();
@@ -660,19 +663,20 @@ pub(crate) mod tests {
         cx.simulate_keystrokes("ctrl-shift-i");
         super::styles::choose(cx, "Style", "Sharp");
         super::styles::choose(cx, "Density", "Compact");
-        keypress(cx, "tab");
+        super::styles::reach(cx, "Fine-tune");
         keypress(cx, "enter");
-        super::styles::choose(cx, "Dock icons", "Large");
+        super::styles::choose(cx, "Bar and dock size", "Large");
         keypress(cx, "ctrl-shift-t");
-        super::styles::choose(cx, "Font pair", "Modern");
+        super::typography::choose_font(cx, "Interface font", "Source Sans 3");
+        super::typography::choose_font(cx, "Monospace font", "JetBrains Mono");
+        keypress(cx, "ctrl-shift-i");
         let text_size = TextSize::new(15).unwrap();
         super::typography::step_to(cx, text_size);
-        super::styles::choose(cx, "Monospace weight", "Semibold");
         keypress(cx, "ctrl-shift-o");
-        super::styles::choose(cx, "Icon treatment", "Duotone");
-        super::styles::choose(cx, "Folder color", "Gold");
+        super::styles::choose(cx, "Icon style", "Duotone");
+        super::styles::choose(cx, "Folder tint", "Gold");
         keypress(cx, "ctrl-shift-p");
-        super::styles::choose(cx, "Cursor family", "Solid");
+        super::styles::choose(cx, "Cursor style", "Solid");
         super::styles::choose(cx, "Cursor size", "40 px");
         let mut picture = None;
         for reduced_motion in [true, false] {
@@ -695,23 +699,18 @@ pub(crate) mod tests {
                     visuals: StyleSettings {
                         style: Style::Sharp,
                         density: Density::Compact,
-                        dock_icons: Size::Large,
+                        bar_and_dock: Size::Large,
                         ..Default::default()
                     },
                     typography: Typography {
-                        interface: Font {
-                            family: Interface::Inter,
-                            weight: Weight::Regular,
-                        },
-                        monospace: Font {
-                            family: Monospace::JetBrainsMono,
-                            weight: Weight::Semibold,
-                        },
+                        interface: FontName::new("Source Sans 3").unwrap(),
+                        monospace: FontName::new("JetBrains Mono").unwrap(),
                     },
                     text_size,
                     icons: IconStyle {
                         treatment: Treatment::Duotone,
                         folder: FolderColor::Gold,
+                        ..Default::default()
                     },
                     cursor: Cursor {
                         family: cursor::Family::Solid,

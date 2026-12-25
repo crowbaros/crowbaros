@@ -255,6 +255,20 @@ and removals, **Phases 2, 3, 4, 5, and 7** can proceed in parallel.
   - Keep CrowbarOS's native SVG icon treatments (`Outline`, `Solid`, `Duotone`)
     and Folder tint; add XDG App Icon Pack selection with curated one-click
     packs; simplify Cursors to visual style + `20–48 px` size.
+- **As delivered**:
+  - The shadow, the font pairs and the font weights are gone from the model,
+    the command line and the screen. Density sets the bar and the dock with
+    what they reserve, and **Bar and dock size** sets both apart from it.
+  - A font is any installed family, by name. GTK apps follow it too, through
+    the portal and GSettings.
+  - The curated fonts are Inter, Geist and IBM Plex Sans, and JetBrains Mono,
+    Fira Code, Cascadia Mono, Maple Mono and Iosevka as Nerd Fonts. The icon
+    packs are Papirus, Numix Circle and Tela. All of them can also be listed,
+    installed and removed with `crowbar fonts` and `crowbar icon-packs`.
+  - A variable font shows one weight in CrowbarOS's own apps, which draw no
+    weight axis. The curated families have separate files for each weight.
+  - An icon pack dresses other apps in the launcher, the dock and the window
+    switcher. It is not set as the icon theme of GTK.
 
 #### Phase 4 · First-class Wallpapers page
 - **Outcome**: Wallpapers becomes a dedicated Studio Settings page right under

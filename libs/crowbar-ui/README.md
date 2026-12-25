@@ -31,15 +31,22 @@ it uses the accessibility bus. The [adapter tests](tests/gpui_copy/app_tree.rs)
 exercise both paths with synthetic windows. See the
 [GPUI patch](../../third_party/gpui/patches/README.md#app-tree).
 
-[FontBook](src/typography.rs) checks the optional families on a background
-thread at startup. For Regular, Semibold and Bold it checks the family
-match, line metrics, printable ASCII and `é·…`. A monospace face also
-needs a constant advance. If any matched face fails, controls and their
-emphasized labels use the same bundled family.
+[FontBook](src/typography.rs) looks for the fonts the person chose on a
+background thread, when a program starts and whenever the choice changes,
+so a program never waits for a font it does not show. It checks the family
+match, line metrics, printable ASCII and `é·…`. A monospace face also needs
+a constant advance. A panic in the text engine during these checks counts as a
+failed one. A font installed while the program runs is read from the
+files Fontconfig names, within the bounds of `crowbar_protocol::launcher`.
+Once the person chooses a font, the program follows the font folders and looks again when one changes:
+changed files replace the faces drawn before, and a font that is gone gives way
+until it is back. If a font is missing or fails a check, controls use
+the bundled one, and `FontBook::state` tells which it was.
+The shell sets `FontFiles` to get the files from the launcher service.
 `watch_user_palette` and `watch_component_theme` react to both the
-saved appearance and a completed font scan. Use `UiPalette.interface`
+saved appearance and a completed look. Use `UiPalette.interface`
 for ordinary text and `UiPalette.mono` for paths and code. Each
-`Typeface` supplies its own font, weight and emphasis, and carries the
+`Typeface` supplies its own font and emphasis, and carries the
 person's text size: `px(designed)` is a size designed beside 13 px body
 text at that size, and `line(designed)` a pixel line height.
 `UiPalette::grow(designed)` is a measure that holds text, never smaller

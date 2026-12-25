@@ -108,6 +108,8 @@ for up to 30 seconds and cancel in the same terminal with the trial ID
 from the receipt. `crowbar theme apply ID` puts it on the desktop.
 [`crowbar appearance set`](../README.md#change-settings-together) changes
 the style, fonts, icons, cursor and text size for every theme.
+[`crowbar fonts` and `crowbar icon-packs`](../README.md#fonts) list what is
+installed and add or take away fonts and app icons for the person.
 [`crowbar appearance undo`](../README.md#undo) takes back the last change
 to the desktop.
 

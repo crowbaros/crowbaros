@@ -328,6 +328,14 @@ left with no bar, dock or drawer, because runit restarts only a shell that
 exits. The event loop now ends with the error, so the program does too. `gpui_linux/src/linux/wayland/dispatch.rs` holds the
 check, which `libs/crowbar-ui/tests/gpui_copy/protocol_error.rs` compiles.
 
+### fonts-again: a face given again takes the place of the one before it
+
+`TextSystem::add_fonts` kept every face it was ever given, and drew the first
+one of a family and weight. A font whose files changed while a program ran was
+drawn as it was before until the program started again. A face of the same
+family, style, weight and stretch now replaces the earlier one. The test in
+`libs/crowbar-ui/src/typography/tests.rs` gives a font twice and measures it.
+
 ### named-inputs
 
 The input state in `gpui-base` publishes its disabled flag on the node

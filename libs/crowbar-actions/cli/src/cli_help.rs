@@ -44,23 +44,19 @@ pub(crate) fn action_help(id: ActionId) -> String {
         ActionId::AppearanceSet => format!(
             "Usage: crowbar appearance set [--theme <theme-id>] \\\n\
              \x20                            [--wallpaper <background>] \\\n\
-             \x20                            [--font-pair <crowbar|modern|industrial|geometric|traditional>] \\\n\
-             \x20                            [--interface-family <manrope|inter|ibm-plex-sans|space-grotesk|source-sans-3>] \\\n\
-             \x20                            [--monospace-family <ibm-plex-mono|jetbrains-mono|space-mono|source-code-pro>] \\\n\
-             \x20                            [--interface-weight <regular|semibold|bold>] \\\n\
-             \x20                            [--monospace-weight <regular|semibold|bold>] \\\n\
+             \x20                            [--interface-font <name>] \\\n\
+             \x20                            [--monospace-font <name>] \\\n\
              \x20                            [--text-size <11|12|13|14|15|16|18|20>] \\\n\
              \x20                            [--icon-treatment <outline|solid|duotone>] \\\n\
              \x20                            [--folder-color <accent|blue|teal|gold|rose|violet|neutral>] \\\n\
+             \x20                            [--app-icons <own|pack-id>] \\\n\
              \x20                            [--cursor-family <outline|solid|duotone>] \\\n\
              \x20                            [--cursor-size <20|24|32|40|48>] \\\n\
              \x20                            [--style <crowbar|sharp|soft|minimal>] \\\n\
              \x20                            [--density <compact|comfortable|spacious>] \\\n\
-             \x20                            [--bar-height <inherit|small|medium|large>] \\\n\
-             \x20                            [--dock-icons <inherit|small|medium|large>] \\\n\
-             \x20                            [--frame-border <inherit|none|thin|bold>] \\\n\
              \x20                            [--corners <inherit|square|rounded|soft>] \\\n\
-             \x20                            [--shadow <inherit|none|soft|deep>] \\\n\
+             \x20                            [--frame-border <inherit|none|thin|bold>] \\\n\
+             \x20                            [--bar-and-dock <inherit|small|medium|large>] \\\n\
              \x20                            [--expected-revision <number>] \\\n\
              \x20                            [--reduced-motion <true|false>] \\\n\
              \x20                            [--json] [--input <json|->]\n\n{}\n",
@@ -200,6 +196,25 @@ pub(crate) fn action_help(id: ActionId) -> String {
         ActionId::SpellingAdd | ActionId::SpellingRemove => format!(
             "Usage: crowbar spelling {0} <word> [--json]\n       crowbar spelling {0} --input <json|-> [--json]\n\n{1}",
             id.act(),
+            desc.description
+        ),
+        ActionId::FontsList | ActionId::IconPacksList => format!(
+            "Usage: crowbar {} list [--json] [--input <json|->]\n\n{}\n",
+            id.thing(),
+            desc.description
+        ),
+        ActionId::FontsInstall | ActionId::IconPacksInstall | ActionId::IconPacksRemove => format!(
+            "Usage: crowbar {0} {1} <id> [--json]\n       crowbar {0} {1} --input <json|-> [--json]\n\n{2}\n",
+            id.thing(),
+            id.act(),
+            desc.description
+        ),
+        ActionId::FontsAdd => format!(
+            "Usage: crowbar fonts add <file>... [--json]\n       crowbar fonts add --input <json|-> [--json]\n\n{}\n\nUse absolute paths in JSON input. Command arguments may use relative paths.\n",
+            desc.description
+        ),
+        ActionId::FontsRemove => format!(
+            "Usage: crowbar fonts remove <name|id> [--json]\n       crowbar fonts remove --input <json|-> [--json]\n\n{}\n",
             desc.description
         ),
         ActionId::TimeFormatGet => format!(

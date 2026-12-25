@@ -3,8 +3,9 @@
 use super::{Beside, Card, Place};
 use crate::{
     notifications::MAX_CARDS,
-    ui::{LayerArea, bar_strip},
+    ui::{Edges, LayerArea, bar_strip},
 };
+use crowbar_theme::style::SurfaceStyle;
 use crowbar_ui::Typeface;
 use gpui::{App, Font, Pixels, Size, TextRun, WindowTextSystem, px};
 
@@ -101,6 +102,7 @@ fn line_count(system: &WindowTextSystem, text: &str, size: Pixels, font: Font, w
 pub(super) struct Layout {
     pub display: Size<Pixels>,
     pub face: Typeface,
+    pub style: SurfaceStyle,
     width: f32,
     pub spacing: Spacing,
     pub pad_x: f32,
@@ -116,9 +118,9 @@ pub(super) fn right(agent: Option<Beside>) -> f32 {
 }
 
 impl Layout {
-    pub(super) fn fit(cards: &[Card], display: Size<Pixels>, face: Typeface, cx: &App) -> Self {
+    pub(super) fn fit(cards: &[Card], display: Size<Pixels>, face: Typeface, style: SurfaceStyle, cx: &App) -> Self {
         let system = WindowTextSystem::new(cx.text_system().clone());
-        let area = LayerArea::new(display).below_bar(face.text_size);
+        let area = LayerArea::new(display).between(Edges::new(face.text_size, style));
         let width = area.width_inside(EDGE, WIDTH);
         let pad_x = if width < WIDTH { 8. } else { PAD_X };
         let text_width = px((width - 2. * (pad_x + BORDER)).max(1.));
@@ -160,6 +162,7 @@ impl Layout {
         let mut layout = Self {
             display,
             face,
+            style,
             width,
             rows,
             edge,
@@ -212,7 +215,7 @@ impl Layout {
         (!self.rows.is_empty()).then(|| Place {
             width: self.width,
             height: self.height(),
-            top: bar_strip(self.face.text_size, self.display.width.into()) + self.edge,
+            top: bar_strip(Edges::new(self.face.text_size, self.style), self.display.width.into()) + self.edge,
             right: right(agent),
         })
     }

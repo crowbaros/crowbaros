@@ -8,7 +8,7 @@ use crowbar_theme::{
     preferences::{AppearancePreferences, PreferenceEdits},
     store::{AppearanceLock, DesktopChange, SavedAppearance, WallpaperEdit},
     style::{Density, Style, StyleEdits},
-    typography::{FontEdits, Pairing, TextSize},
+    typography::{FontEdits, FontName, TextSize},
     wallpaper::Origin,
 };
 use proptest::prelude::*;
@@ -49,24 +49,28 @@ fn edits() -> impl Strategy<Value = PreferenceEdits> {
     );
     (
         style,
-        proptest::option::of(prop::sample::select(Pairing::ALL.to_vec())),
+        proptest::option::of(prop::sample::select(vec!["Manrope", "Inter", "Noto Sans CJK JP"])),
         proptest::option::of(prop::sample::select(Treatment::ALL.to_vec())),
         proptest::option::of(prop::sample::select(FolderColor::ALL.to_vec())),
         proptest::option::of(prop::sample::select(TextSize::STOPS.to_vec())),
         proptest::option::of(any::<bool>()),
     )
         .prop_map(
-            |((style, density), pairing, treatment, folder, text_size, reduced_motion)| PreferenceEdits {
+            |((style, density), font, treatment, folder, text_size, reduced_motion)| PreferenceEdits {
                 visuals: StyleEdits {
                     style,
                     density,
                     ..Default::default()
                 },
                 typography: FontEdits {
-                    pairing,
-                    ..Default::default()
+                    interface: font.map(|name| FontName::new(name).unwrap()),
+                    monospace: None,
                 },
-                icons: IconEdits { treatment, folder },
+                icons: IconEdits {
+                    treatment,
+                    folder,
+                    apps: None,
+                },
                 cursor: CursorEdits {
                     family: treatment,
                     size: None,

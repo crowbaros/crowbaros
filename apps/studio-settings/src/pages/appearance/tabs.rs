@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: MIT
 //! The row that stays in view above the page: its two tabs and Undo.
 
-use super::{state::AppearanceState, tools::Tools};
+use super::{
+    state::AppearanceState,
+    tools::{Tools, content_width},
+};
 use crate::{
     Settings,
     layout::Layout,
     pages::common::{fresh_click, tab_focus},
+    theme::Palette,
 };
 use crowbar_ui::{
     ButtonLabel, Icon,
@@ -15,6 +19,7 @@ use gpui::{Context, Div, FocusHandle, FontWeight, KeyDownEvent, Role, Stateful, 
 
 const HEIGHT: f32 = 44.;
 const COMPACT_HEIGHT: f32 = 30.;
+pub(super) const BELOW: f32 = 8.;
 const ROOM_FOR_FIXED_ROW: f32 = 300.;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,6 +54,26 @@ pub(super) struct Tabs {
 
 pub(super) fn stays_in_view(window: &Window) -> bool {
     Layout::height(window) >= ROOM_FOR_FIXED_ROW
+}
+
+fn compact(p: Palette, window: &Window) -> bool {
+    !stays_in_view(window) || content_width(window, p.text_size()) < 336.
+}
+
+fn height(p: Palette, window: &Window) -> f32 {
+    p.grow(if compact(p, window) { COMPACT_HEIGHT } else { HEIGHT }).into()
+}
+
+pub(super) fn kept_in_view(p: Palette, window: &Window) -> f32 {
+    if stays_in_view(window) { height(p, window) } else { 0. }
+}
+
+pub(super) fn scrolled_away(p: Palette, window: &Window) -> f32 {
+    if stays_in_view(window) {
+        0.
+    } else {
+        height(p, window) + BELOW
+    }
 }
 
 impl Tabs {
@@ -116,12 +141,12 @@ impl Tabs {
         let reopen = state
             .apps_to_reopen()
             .filter(|_| tools.width() >= p.text_size().grow(560.));
-        let compact = !stays_in_view(window) || tools.width() < 336.;
+        let compact = compact(p, window);
         div()
             .flex_none()
             .flex()
             .items_center()
-            .h(p.grow(if compact { COMPACT_HEIGHT } else { HEIGHT }))
+            .h(px(height(p, window)))
             .border_b_1()
             .border_color(gpui::rgba((p.text << 8) | 0x1c))
             .child(

@@ -111,7 +111,7 @@ impl Written {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Step {
-    Apply(AppearanceChange, Status),
+    Apply(Box<AppearanceChange>, Status),
     Undo(u64),
     Reset,
 }

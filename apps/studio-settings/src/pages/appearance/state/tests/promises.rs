@@ -4,7 +4,9 @@
 use super::*;
 use crate::pages::appearance::state::{look::Look, queue::ChosenWallpaper};
 use crowbar_actions::appearance::Wallpaper;
-use crowbar_theme::store::SavedAppearance;
+use crowbar_theme::{
+    cursor::CursorEdits, icons::IconEdits, store::SavedAppearance, style::StyleEdits, typography::FontEdits,
+};
 use proptest::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -16,8 +18,7 @@ enum Act {
     Follow,
     Open,
     Opened(bool),
-    Motion,
-    Size(u8),
+    Prefer(PreferenceEdits),
     Undo,
     Draw,
     Close,
@@ -33,13 +34,126 @@ enum Other {
     Theme(usize),
     Next,
     Own,
-    Size(u8),
+    Prefer(PreferenceEdits),
     Undo,
     Damage,
 }
 
-fn size() -> impl Strategy<Value = u8> {
-    proptest::sample::select(vec![11_u8, 13, 16, 20])
+fn preference() -> impl Strategy<Value = PreferenceEdits> {
+    fn one<T: Copy + std::fmt::Debug + 'static>(
+        values: &[T],
+        put: impl Fn(&mut PreferenceEdits, Option<T>) + 'static,
+    ) -> BoxedStrategy<PreferenceEdits> {
+        proptest::sample::select(values.to_vec())
+            .prop_map(move |value| {
+                let mut edits = PreferenceEdits::default();
+                put(&mut edits, Some(value));
+                edits
+            })
+            .boxed()
+    }
+    let fonts = ["Manrope", "IBM Plex Mono", "Geist"].map(|name| FontName::new(name).unwrap());
+    let tela = AppIcons::Pack(PackName::new("crowbaros-tela").unwrap());
+    let sizes = [11, 13, 16, 20].map(|size| TextSize::new(size).unwrap());
+    proptest::strategy::Union::new([
+        one(&[Style::Crowbar, Style::Sharp, Style::Soft], |e, v| {
+            e.visuals = StyleEdits {
+                style: v,
+                ..Default::default()
+            }
+        }),
+        one(&[Density::Compact, Density::Comfortable], |e, v| {
+            e.visuals = StyleEdits {
+                density: v,
+                ..Default::default()
+            }
+        }),
+        one(&[Corners::Inherit, Corners::Square], |e, v| {
+            e.visuals = StyleEdits {
+                corners: v,
+                ..Default::default()
+            }
+        }),
+        one(&[Border::Inherit, Border::Bold], |e, v| {
+            e.visuals = StyleEdits {
+                frame_border: v,
+                ..Default::default()
+            }
+        }),
+        one(&[Size::Inherit, Size::Large], |e, v| {
+            e.visuals = StyleEdits {
+                bar_and_dock: v,
+                ..Default::default()
+            }
+        }),
+        one(&fonts, |e, v| {
+            e.typography = FontEdits {
+                interface: v,
+                ..Default::default()
+            }
+        }),
+        one(&fonts, |e, v| {
+            e.typography = FontEdits {
+                monospace: v,
+                ..Default::default()
+            }
+        }),
+        one(&sizes, |e, v| e.text_size = v),
+        one(&[Treatment::Outline, Treatment::Duotone], |e, v| {
+            e.icons = IconEdits {
+                treatment: v,
+                ..Default::default()
+            }
+        }),
+        one(&[FolderColor::Accent, FolderColor::Gold], |e, v| {
+            e.icons = IconEdits {
+                folder: v,
+                ..Default::default()
+            }
+        }),
+        one(&[AppIcons::Own, tela], |e, v| {
+            e.icons = IconEdits {
+                apps: v,
+                ..Default::default()
+            }
+        }),
+        one(&[Treatment::Outline, Treatment::Solid], |e, v| {
+            e.cursor = CursorEdits {
+                family: v,
+                ..Default::default()
+            }
+        }),
+        one(&[cursor::Size::ALL[0], cursor::Size::ALL[4]], |e, v| {
+            e.cursor = CursorEdits {
+                size: v,
+                ..Default::default()
+            }
+        }),
+        one(&[true, false], |e, v| e.reduced_motion = v),
+    ])
+}
+
+type Fields = BTreeMap<String, serde_json::Value>;
+
+fn fields(preferences: AppearancePreferences) -> Fields {
+    let serde_json::Value::Object(groups) = serde_json::to_value(preferences).unwrap() else {
+        unreachable!()
+    };
+    let fields = groups.into_iter().flat_map(|(group, value)| match value {
+        serde_json::Value::Object(fields) => fields
+            .into_iter()
+            .map(|(name, value)| (format!("{group}.{name}"), value))
+            .collect(),
+        value => vec![(group, value)],
+    });
+    fields.collect()
+}
+
+fn merged(settled: &Fields, shown: &Fields, base: &Fields) -> Fields {
+    let chosen = shown.iter().filter(|(name, value)| settled[*name] != **value);
+    let mut merged = base.clone();
+    merged.extend(chosen.map(|(name, value)| (name.clone(), value.clone())));
+    merged
 }
 
 fn quiet_act() -> impl Strategy<Value = Act> {
@@ -49,8 +163,7 @@ fn quiet_act() -> impl Strategy<Value = Act> {
         1 => Just(Act::Follow),
         2 => Just(Act::Open),
         2 => Just(Act::Opened(true)),
-        1 => Just(Act::Motion),
-        2 => size().prop_map(Act::Size),
+        5 => preference().prop_map(Act::Prefer),
         5 => Just(Act::Undo),
         1 => Just(Act::Close),
         6 => Just(Act::Write),
@@ -63,7 +176,7 @@ fn any_act() -> impl Strategy<Value = Act> {
         4 => (0_usize..THEMES.len()).prop_map(Other::Theme),
         3 => Just(Other::Next),
         2 => Just(Other::Own),
-        2 => size().prop_map(Other::Size),
+        3 => preference().prop_map(Other::Prefer),
         2 => Just(Other::Undo),
         1 => Just(Other::Damage),
     ];
@@ -88,8 +201,7 @@ struct Desk {
     background: Option<String>,
     builtin: Wallpaper,
     own: Option<String>,
-    size: u8,
-    reduced: bool,
+    preferences: AppearancePreferences,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -99,7 +211,7 @@ enum Backdrop {
     Builtin(Wallpaper),
 }
 
-type Face = (String, Backdrop, u8, bool);
+type Face = (String, Backdrop, Fields);
 
 impl Desk {
     fn of(saved: &SavedAppearance, own: &BTreeMap<String, String>) -> Self {
@@ -109,8 +221,7 @@ impl Desk {
             background: saved.background().map(str::to_owned),
             builtin: saved.builtin_wallpaper(),
             own: pinned.map(|info| own[&info.revision].clone()),
-            size: saved.preferences().text_size.px(),
-            reduced: saved.preferences().reduced_motion,
+            preferences: *saved.preferences(),
         }
     }
 
@@ -120,7 +231,7 @@ impl Desk {
             (None, Some(name)) => Backdrop::Theme(name.clone()),
             (None, None) => Backdrop::Builtin(self.builtin),
         };
-        (self.theme.clone(), backdrop, self.size, self.reduced)
+        (self.theme.clone(), backdrop, fields(self.preferences))
     }
 }
 
@@ -192,13 +303,7 @@ fn face_of(look: &Look<'_>, own: &BTreeMap<String, String>) -> Face {
         Picture::Theme(name) => Backdrop::Theme(name.to_owned()),
         Picture::Builtin => Backdrop::Builtin(look.builtin),
     };
-    let preferences = look.preferences;
-    (
-        look.theme().to_owned(),
-        backdrop,
-        preferences.text_size.px(),
-        preferences.reduced_motion,
-    )
+    (look.theme().to_owned(), backdrop, fields(look.preferences))
 }
 
 impl Window {
@@ -268,6 +373,7 @@ impl Window {
             back = Some(std::mem::replace(&mut settled, undone));
         }
         let look = self.state.look();
+        let preferences = look.preferences;
         self.model = Model {
             shown: settled.clone(),
             settled,
@@ -277,7 +383,7 @@ impl Window {
             outdated: false,
         };
         self.model.remember();
-        let (theme, backdrop, size, reduced) = face_of(&look, &self.own);
+        let (theme, backdrop, _) = face_of(&look, &self.own);
         if theme != self.model.settled.theme {
             self.model.dress_as_last_used(&theme);
         }
@@ -287,8 +393,7 @@ impl Window {
             Backdrop::Theme(name) => self.model.dress(&theme, Some(name)),
             Backdrop::Builtin(_) => self.model.dress(&theme, None),
         }
-        self.model.shown.size = size;
-        self.model.shown.reduced = reduced;
+        self.model.shown.preferences = preferences;
     }
 
     fn take_picture(&mut self) -> (PersonalPicture, PictureFile) {
@@ -370,16 +475,10 @@ impl Window {
                 self.model.opening = true;
                 self.chose(true)
             }
-            Act::Motion | Act::Size(_) if !self.state.editable() => Ok(()),
-            Act::Motion => {
-                self.state.edit(|preferences| preferences.reduced_motion ^= true);
-                self.model.shown.reduced ^= true;
-                self.chose(true)
-            }
-            Act::Size(px) => {
-                self.state
-                    .edit(|preferences| preferences.text_size = TextSize::new(px).unwrap());
-                self.model.shown.size = px;
+            Act::Prefer(_) if !self.state.editable() => Ok(()),
+            Act::Prefer(edits) => {
+                self.state.edit(|preferences| edits.apply(preferences));
+                edits.apply(&mut self.model.shown.preferences);
                 self.chose(true)
             }
             Act::Undo => {
@@ -480,25 +579,14 @@ impl Window {
             }
             let now = self.face();
             let base = Desk::of(self.state.saved(), &self.own);
-            let merged =
-                |chosen: bool, mine: &String, saved: &String| if chosen { mine.clone() } else { saved.clone() };
-            prop_assert_eq!(&now.0, &merged(shown.theme != settled.theme, &shown.theme, &base.theme));
-            prop_assert_eq!(
-                now.2,
-                if shown.size != settled.size {
-                    shown.size
-                } else {
-                    base.size
-                }
-            );
-            prop_assert_eq!(
-                now.3,
-                if shown.reduced != settled.reduced {
-                    shown.reduced
-                } else {
-                    base.reduced
-                }
-            );
+            let theme = if shown.theme == settled.theme {
+                &base.theme
+            } else {
+                &shown.theme
+            };
+            prop_assert_eq!(&now.0, theme);
+            let [settled, shown, base] = [&settled, &shown, &base].map(|desk| fields(desk.preferences));
+            prop_assert_eq!(&now.2, &merged(&settled, &shown, &base));
             if matches!(next.wallpaper, Some(ChosenWallpaper::Follow)) {
                 prop_assert!(!self.state.pinned() || self.state.error.as_ref().unwrap().contains("wallpaper"));
             } else if chosen && self.state.queue.choice.wallpaper.is_some() {
@@ -565,8 +653,9 @@ impl Window {
         let now = self.face();
         let base = face_of(self.state.promised().last().unwrap(), &self.own);
         prop_assert!(now.0 == face.0 || now.0 == base.0);
-        prop_assert!(now.2 == face.2 || now.2 == base.2);
-        prop_assert!(now.3 == face.3 || now.3 == base.3);
+        for (name, value) in &now.2 {
+            prop_assert!(*value == face.2[name] || *value == base.2[name], "{name}");
+        }
         self.start_over();
         Ok(())
     }
@@ -598,7 +687,7 @@ impl Window {
         match other {
             Other::Theme(index) => change.theme = Some(THEMES[*index].into()),
             Other::Next => change.wallpaper = Some(WallpaperChange::Next),
-            Other::Size(px) => change.preferences.text_size = TextSize::new(*px),
+            Other::Prefer(edits) => change.preferences = *edits,
             Other::Own => {
                 let (picture, file) = self.take_picture();
                 change.wallpaper = Some(WallpaperChange::Personal(picture));

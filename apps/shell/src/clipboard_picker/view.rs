@@ -4,7 +4,7 @@ use super::{Kind, MAX_ROWS, Operation, Picker, ROW_GAP, ROW_HEIGHT, Row};
 use crate::{
     model::Popover,
     theme::Palette,
-    ui::{Close, LayerArea, Next, Previous, hint},
+    ui::{Close, Edges, LayerArea, Next, Previous, hint},
 };
 use crowbar_theme::typography::TextSize;
 use crowbar_ui::Icon;
@@ -30,8 +30,10 @@ pub(super) struct Layout {
 }
 
 impl Layout {
-    pub(super) fn fit(size: Size<Pixels>, kind: Kind, text: TextSize) -> Self {
-        let area = LayerArea::new(size).below_bar(text);
+    pub(super) fn fit(size: Size<Pixels>, kind: Kind, edges: impl Into<Edges>) -> Self {
+        let edges = edges.into();
+        let text = edges.text;
+        let area = LayerArea::new(size).between(edges);
         let grow = |designed| text.grow(designed);
         let compact = area.height < grow(256.) || area.width < grow(360.);
         let (title, search, row, footer, margin, room) = if compact {
@@ -474,7 +476,7 @@ impl Picker {
 impl Render for Picker {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.model.read(cx).palette();
-        let layout = Layout::fit(w.viewport_size(), self.kind, p.text_size());
+        let layout = Layout::fit(w.viewport_size(), self.kind, p);
         self.input.update(cx, |input, cx| {
             input.set_palette(p.ui);
             if layout.compact != self.layout.compact {

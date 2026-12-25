@@ -17,22 +17,12 @@ fn layer(view: &Entity<Overlay>, cx: &TestAppContext) -> Mark {
 #[test]
 fn the_wide_toolbar_keeps_every_tool_and_the_longest_style_row_in_reach() {
     use crate::{screenshot::editor::EditorLayout, ui::text_sizes};
-    use crowbar_theme::typography::{Font, Weight};
     let platform = gpui_platform::current_platform(true);
     let mut cx = TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, platform.text_system());
     cx.update(crowbar_ui::load_fonts);
     let model = test_model(LauncherClient::default(), &mut cx);
     model.update(&mut cx, |m, _| {
-        let mut catalog = crate::theme_catalog::fallback(true, None).saved.catalog;
-        catalog.active.typography.interface = Font {
-            weight: Weight::Bold,
-            ..Default::default()
-        };
-        catalog.active.typography.monospace = Font {
-            weight: Weight::Bold,
-            ..Default::default()
-        };
-        m.themes = Some(catalog);
+        m.themes = Some(crate::theme_catalog::fallback(true, None).saved.catalog);
     });
     let mut win = show(&model, &mut cx);
     win.simulate_keystrokes("e ctrl-a");

@@ -751,7 +751,7 @@ fn the_mark_covers_the_space_its_bar_keeps_and_nothing_else(cx: &mut TestAppCont
 
 #[gpui::test]
 fn stop_can_be_hit_in_24_pixels_each_way_and_is_drawn_no_larger(cx: &mut TestAppContext) {
-    use crowbar_theme::{style::Size as Height, typography::TextSize};
+    use crowbar_theme::style::Size as Height;
     let (mut small, mut whole, mut low) = (0, 0, 0);
     for (height, floats) in [
         (Height::Large, false),
@@ -776,7 +776,7 @@ fn stop_can_be_hit_in_24_pixels_each_way_and_is_drawn_no_larger(cx: &mut TestApp
                 let (model, sent) = desk(cx);
                 text_sizes::set(&model, pixels, cx);
                 model.update(cx, |m, cx| {
-                    m.themes.as_mut().unwrap().active.visuals.bar_height = height;
+                    m.themes.as_mut().unwrap().active.visuals.bar_and_dock = height;
                     if place == "below" {
                         m.timer.toggle(cx.background_executor().now());
                         let _ = m.agent.handle_event(crate::agent::AgentEvent::Activity {
@@ -818,8 +818,8 @@ fn stop_can_be_hit_in_24_pixels_each_way_and_is_drawn_no_larger(cx: &mut TestApp
                     .and_then(|mut bar| bar.debug_bounds("Recording space"))
                 {
                     low += usize::from(height != Height::Large);
-                    let strip = px(bar_strip(TextSize::new(pixels).unwrap(), width));
-                    assert!((window.height - strip).abs() < slack, "{at}: {window:?}");
+                    let strip = px(bar_strip(model.read_with(cx, |m, _| m.palette()), width));
+                    assert!((window.height - strip.max(px(24.))).abs() < slack, "{at}: {window:?}");
                     assert!(
                         (mark.center().y - space.center().y).abs() < px(0.6),
                         "{at}: {mark:?} {space:?}"

@@ -153,6 +153,38 @@ impl PreferenceEdits {
         *self == Self::default()
     }
 
+    /// What turns the saved preferences into the wanted ones, and nothing else.
+    pub fn between(saved: &AppearancePreferences, wanted: &AppearancePreferences) -> Self {
+        fn change<T: PartialEq>(saved: T, wanted: T) -> Option<T> {
+            (saved != wanted).then_some(wanted)
+        }
+        let (style, next) = (saved.visuals, wanted.visuals);
+        Self {
+            visuals: StyleEdits {
+                style: change(style.style, next.style),
+                density: change(style.density, next.density),
+                corners: change(style.corners, next.corners),
+                frame_border: change(style.frame_border, next.frame_border),
+                bar_and_dock: change(style.bar_and_dock, next.bar_and_dock),
+            },
+            typography: FontEdits {
+                interface: change(saved.typography.interface, wanted.typography.interface),
+                monospace: change(saved.typography.monospace, wanted.typography.monospace),
+            },
+            icons: IconEdits {
+                treatment: change(saved.icons.treatment, wanted.icons.treatment),
+                folder: change(saved.icons.folder, wanted.icons.folder),
+                apps: change(saved.icons.apps, wanted.icons.apps),
+            },
+            cursor: CursorEdits {
+                family: change(saved.cursor.family, wanted.cursor.family),
+                size: change(saved.cursor.size, wanted.cursor.size),
+            },
+            text_size: change(saved.text_size, wanted.text_size),
+            reduced_motion: change(saved.reduced_motion, wanted.reduced_motion),
+        }
+    }
+
     pub fn apply(&self, to: &mut AppearancePreferences) {
         self.visuals.apply(&mut to.visuals);
         self.typography.apply(&mut to.typography);

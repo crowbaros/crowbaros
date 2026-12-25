@@ -32,7 +32,6 @@ pub(super) fn notice<T>(
 
 pub(super) struct Field {
     name: &'static str,
-    caption: &'static str,
     description: Option<&'static str>,
     device_names: bool,
     focus: FocusHandle,
@@ -42,7 +41,6 @@ impl Field {
     pub(super) fn new(name: &'static str, cx: &mut Context<Settings>) -> Self {
         Self {
             name,
-            caption: name,
             description: None,
             device_names: false,
             focus: tab_focus(cx),
@@ -60,11 +58,6 @@ impl Field {
 
     pub(super) fn is_focused(&self, window: &Window) -> bool {
         self.focus.is_focused(window)
-    }
-
-    pub(super) fn caption(mut self, caption: &'static str) -> Self {
-        self.caption = caption;
-        self
     }
 
     pub(super) fn described_by(mut self, description: &'static str) -> Self {
@@ -124,7 +117,6 @@ impl Choices {
         Rows {
             choices: self,
             single_line: false,
-            location: None,
             owner,
             enabled,
             p,
@@ -137,7 +129,6 @@ impl Choices {
 pub(super) struct Rows<'a> {
     choices: &'a Choices,
     single_line: bool,
-    location: Option<(&'a ScrollHandle, &'a FocusHandle)>,
     owner: Owner,
     enabled: bool,
     p: Palette,
@@ -186,11 +177,6 @@ pub(super) fn control(focus: &FocusHandle, p: Palette, w: &Window, enabled: bool
 impl<'a> Rows<'a> {
     pub(super) fn single_line(mut self, single_line: bool) -> Self {
         self.single_line = single_line;
-        self
-    }
-
-    pub(super) fn within(mut self, scroll: &'a ScrollHandle, reader: &'a FocusHandle) -> Self {
-        self.location = Some((scroll, reader));
         self
     }
 
@@ -253,7 +239,7 @@ impl<'a> Rows<'a> {
             .gap(px(8.))
             .when(stacked, |d| d.flex_col().gap(px(1.)))
             .when(!caption_above, |d| {
-                d.child(div().font_weight(p.interface.emphasis()).child(field.caption))
+                d.child(div().font_weight(p.interface.emphasis()).child(field.name))
             })
             .when(!stacked || !open || selected.is_none(), |d| {
                 d.child(text(value).text_color(rgb(p.muted)))
@@ -276,7 +262,7 @@ impl<'a> Rows<'a> {
                     .px(px(9.))
                     .font_weight(p.interface.emphasis())
                     .text_size(p.interface.px(TEXT_LABEL))
-                    .child(field.caption),
+                    .child(field.name),
             )
         });
         if options.iter().all(|(_, chosen)| *chosen) {
@@ -314,16 +300,13 @@ impl<'a> Rows<'a> {
             .child(layout::disclosure(p, open));
         let top: Rc<Cell<Pixels>> = list.map_or_default(|item| item.top.clone());
         let position = top.clone();
-        let location = self.location.map(|(scroll, reader)| (scroll.clone(), reader.clone()));
         let trigger = activate(main, enabled, cx, move |this, w, cx| {
             if open {
                 owner(this).close(w, cx);
             } else {
                 let items: Vec<_> = (0..count).map(|_| cx.focus_handle()).collect();
                 w.focus(&items[selected.unwrap_or(0)], cx);
-                let (scroll, reader) = location
-                    .clone()
-                    .unwrap_or_else(|| (this.navigation.content.clone(), this.navigation.reader.clone()));
+                let (scroll, reader) = (this.navigation.content.clone(), this.navigation.reader.clone());
                 owner(this).0 = Some(List {
                     scroll,
                     original_top: top.get(),

@@ -593,8 +593,8 @@ write the person's files, asks Base's launcher with `set_text_size`, and its
 Quick Settings row and launcher command share the queue that orders its
 other quick changes. Every reader follows the appearance it already watches:
 apps scale each designed size through `crowbar_ui`'s palette, the portal
-serves GTK's `text-scaling-factor`, the launcher gives GSettings the same
-factor for the apps that read it there, and the generated foot settings and
+serves GTK's `text-scaling-factor` and the names of the two fonts, the
+launcher gives GSettings the same factor and the fonts the person chose for the apps that read them there and gives back what was there before, and the generated foot settings and
 a linked Ghostty's carry the font size a new terminal opens at.
 
 Fulcrum owns floating window placement. Its private
@@ -659,7 +659,8 @@ its open subscription. Every other request gets one reply. The shell's
 `wallpaper_pixels` reply starts with a bounded JSON line. On success the
 launcher writes the declared number of bytes from the verified wallpaper
 record and closes the connection. The shell can drop that transfer when
-the appearance subscription reports another change.
+the appearance subscription reports another change. A `desktop_font` reply is a
+bounded JSON line with the size of each file, and then the files.
 
 Transfer uses one JSON line per request and reply, or an acknowledgement
 followed by a stream of events for a subscription. Each line is bounded
@@ -743,6 +744,23 @@ that takes no other program's word for who is asking.
   paths (metadata only for documents, magic-verified bytes for real images).
   The root helper refuses the shell's account, so the shell reaches power
   acts through the launcher service.
+- **A font from the person's home reaches the shell as checked bytes.** The
+  shell's text engine parses font files, and those come from the person's
+  home, so they are untrusted input to it. The shell cannot open them. It asks
+  the launcher service for a family by name with `desktop_font`, and gets
+  only a font that the saved appearance or the trial on it uses. The
+  launcher reads the files as the person, at most 6 and 64 MiB together,
+  regular files that begin as a font does. Fontconfig's `fc-scan` parses the
+  same bytes in a process of its own first. They must hold that family, and no
+  font in them may go by the name of a bundled one in any language. The shell
+  checks the count, the sizes and the first bytes again before it hands them to the text engine. There, off the window's
+  thread, the font must have the family asked for, usable line heights and every character the shell's
+  text needs, and even widths for the monospace font. A panic during
+  that check counts as a failed one. Until a font passes, and whenever it fails, the bundled one is
+  drawn, and Studio Settings says so beside the choice. The lock screen
+  and Fulcrum's asks never use the person's fonts. A font that passes is
+  still drawn by the engine in the shell's process, so a flaw in it is
+  reachable from the person's account.
 - **Command Launcher search stays local.** The shell ranks its catalog in
   memory. A worker reads [bounded history](../base/launcher/README.md#command-launcher-history)
   with `LauncherUsage` on the shell socket. It sends `RecordLauncherUse`
@@ -3007,7 +3025,8 @@ it. Where no check does, a reviewer holds it.
     with `ffmpeg` and `ffprobe` is one module of `crowbar-actions` for each:
     its name and path, its command lines, the names it answers to, and the readers of what it prints. A
     caller runs the program or reaches the bus itself, and takes the rest
-    from that module. The names of the Secret Service on the bus are
+    from that module. Fontconfig's `fc-list` and `fc-scan` are
+    `crowbar_theme::fontconfig`, which also writes its settings. The names of the Secret Service on the bus are
     `crowbar_ipc::secret_service`, which Base and Lever share. The root
     helper, which links no Domain crate, spells
     XBPS's tools, `/usr/bin/sv`, `visudo`, and the keyring daemon itself; the power
@@ -3290,11 +3309,15 @@ person's decision at the pull request ([`AGENTS.md`](../AGENTS.md#checks)).
   a nearby device over HTTPS, pins its certificate and disables proxies and
   redirects. Lever calls configured direct Providers on cancellable workers
   with redirects disabled. Only a worker reads the selected API key.
-- **Public Omarchy imports and the time zone lookup use Base's `curl`.** Only
+- **Public Omarchy imports, the time zone lookup, and fonts and icon packs use Base's `curl`.** Only
   `crowbar-actions` starts it, in its `curl` module, for bounded HTTPS reads:
-  from GitHub's API and raw file host at one revision, and from the
-  [time zone lookup](#where-the-machine-is). The reader clears the
-  environment, disables user configuration and refuses redirects. This lets
+  from GitHub's API and raw file host at one revision, from the
+  [time zone lookup](#where-the-machine-is), and for a font or an
+  [icon pack](appearance/architecture.md#fonts-and-icon-packs) the person asked
+  to install. The reader clears the
+  environment and disables user configuration. It refuses redirects, except
+  for a pack, whose size and digest `crowbar-actions` ships and checks before
+  Base's `tar` or `unzip` opens it. This lets
   Theme Studio preview individual files, and the zone suggestions look a
   network up, without linking an HTTP client, the installer or its archive
   readers.
@@ -3479,7 +3502,7 @@ the programs a crate starts is
   wherever a string spells them as a whole word: `xbps-query`,
   `xbps-install`, `xbps-remove`, and `/var/db/xbps` (`crowbar-actions` and
   `base/helpers`); `curl`, `wpctl`, `pw-mon`, `fjord`, `mimetype`, `net.connman.iwd`, and `org.bluez`
-  (`crowbar-actions`); `ffprobe` (`crowbar-actions`) and `ffmpeg`
+  (`crowbar-actions`); `fc-list` and `fc-scan` (`crowbar-theme`); `ffprobe` (`crowbar-actions`) and `ffmpeg`
   (`crowbar-actions` to read and trim, `base/recorder` to record); `/usr/bin/reboot`, `/usr/bin/poweroff`, and
   `/usr/bin/zzz` (`crowbar-ipc`, through `PowerAct::program`); `/usr/bin/sv`,
   `visudo`, and `/usr/bin/gnome-keyring-daemon` (`base/helpers`); and `org.a11y.Bus`
@@ -3487,7 +3510,8 @@ the programs a crate starts is
 - **Every program a crate starts has an owner.** Every program a crate starts
   by a string or constant is listed with its starters in `started_by`:
   `xbps-query` (`base/helpers`, `crowbar-actions`, `crowbar-vendor-apps`),
-  `curl`, `mimetype`, and `xdg-mime` (`crowbar-actions`),
+  `curl`, `mimetype`, `xdg-mime`, `fc-scan`, `tar`, and `unzip`
+  (`crowbar-actions`), `fc-list` (`crowbar-actions`, `crowbar-ui`),
   `wpctl` (`crowbar-actions`, `base/launcher`), `pw-mon`
   (`apps/studio-settings`), `pdfinfo`, `pdftoppm`, `pdftocairo`, `pdftotext`, `qpdf`,
   `ffmpeg`, `ffprobe`, `vips`, `vipsheader`, `heif-dec`, `heif-convert`, and `djxl`

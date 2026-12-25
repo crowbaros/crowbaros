@@ -12,6 +12,7 @@ fn request<'a>(url: &'a str, accept: &'a str, limit: u64) -> Request<'a> {
         connect_secs: 10,
         total_secs: 30,
         ipv4_only: false,
+        redirects: false,
     }
 }
 
@@ -21,7 +22,7 @@ pub(super) fn get(
     limit: u64,
     check: &dyn Fn() -> Result<(), ActionError>,
 ) -> Result<Vec<u8>, ActionError> {
-    curl::read_https(curl::PROGRAM_PATH, request(url, accept, limit), check).map_err(explain)
+    curl::read_https(curl::PROGRAM_PATH, request(url, accept, limit), |_| check()).map_err(explain)
 }
 
 fn explain(failure: Failure<ActionError>) -> ActionError {

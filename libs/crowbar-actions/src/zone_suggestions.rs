@@ -130,7 +130,7 @@ fn look_up_with(
     cancelled: impl Fn() -> bool,
 ) -> Result<String, ActionError> {
     let failed = |why: &str| ActionError::unavailable(format!("The network's time zone was not found: {why}"));
-    let check = || {
+    let check = |_| {
         let on = get(settings).is_ok_and(|setting| setting.enabled);
         if on && !cancelled() { Ok(()) } else { Err(()) }
     };
@@ -152,6 +152,7 @@ fn lookup_request() -> Request<'static> {
         connect_secs: 10,
         total_secs: 20,
         ipv4_only: true,
+        redirects: false,
     }
 }
 
@@ -282,7 +283,7 @@ mod tests {
             ("head -c 5000 /dev/zero; printf 200", "too long"),
             ("printf '429'; exit 22", "status 429"),
             ("printf 'Europe/Paris302'", "status 302"),
-            ("printf '000'; exit 6", "status 0"),
+            ("printf '000'; exit 6", "could not be reached"),
             ("printf 'Europe/Paris200'; exit 28", "could not be reached"),
             ("exit 6", "could not be reached"),
         ] {

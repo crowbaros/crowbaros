@@ -1,12 +1,8 @@
 // SPDX-License-Identifier: MIT
 
 use super::PictureFile;
-use crowbar_actions::appearance::{
-    AppearanceChange, AppearancePreferences, PersonalPicture, PreferenceEdits, WallpaperChange,
-};
-use crowbar_theme::{
-    cursor::CursorEdits, icons::IconEdits, style::StyleEdits, typography::FontEdits, wallpaper::Status,
-};
+use crowbar_actions::appearance::{AppearanceChange, PersonalPicture, PreferenceEdits, WallpaperChange};
+use crowbar_theme::wallpaper::Status;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum ChosenWallpaper {
@@ -57,46 +53,9 @@ impl Choice {
     }
 }
 
-fn change<T: PartialEq>(from: T, wanted: T) -> Option<T> {
-    (from != wanted).then_some(wanted)
-}
-
-pub(super) fn edits(from: &AppearancePreferences, wanted: &AppearancePreferences) -> PreferenceEdits {
-    let (style, next) = (from.visuals, wanted.visuals);
-    let (fonts, chosen) = (from.typography, wanted.typography);
-    PreferenceEdits {
-        visuals: StyleEdits {
-            style: change(style.style, next.style),
-            density: change(style.density, next.density),
-            bar_height: change(style.bar_height, next.bar_height),
-            dock_icons: change(style.dock_icons, next.dock_icons),
-            frame_border: change(style.frame_border, next.frame_border),
-            corners: change(style.corners, next.corners),
-            shadow: change(style.shadow, next.shadow),
-        },
-        typography: FontEdits {
-            pairing: None,
-            interface_family: change(fonts.interface.family, chosen.interface.family),
-            interface_weight: change(fonts.interface.weight, chosen.interface.weight),
-            monospace_family: change(fonts.monospace.family, chosen.monospace.family),
-            monospace_weight: change(fonts.monospace.weight, chosen.monospace.weight),
-        },
-        icons: IconEdits {
-            treatment: change(from.icons.treatment, wanted.icons.treatment),
-            folder: change(from.icons.folder, wanted.icons.folder),
-        },
-        cursor: CursorEdits {
-            family: change(from.cursor.family, wanted.cursor.family),
-            size: change(from.cursor.size, wanted.cursor.size),
-        },
-        text_size: change(from.text_size, wanted.text_size),
-        reduced_motion: change(from.reduced_motion, wanted.reduced_motion),
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Sending {
-    Choice(Choice),
+    Choice(Box<Choice>),
     Undo,
     Reset,
 }

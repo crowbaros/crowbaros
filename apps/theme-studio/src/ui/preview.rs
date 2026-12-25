@@ -25,6 +25,7 @@ use gpui_component::tooltip::Tooltip;
 use std::sync::Arc;
 
 const SHARP: (u32, u32) = (1600, 900);
+const TITLEBAR: f32 = 28.;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(super) enum Scene {
@@ -220,8 +221,8 @@ impl Stage {
             mono: s.palette.mono,
             room: s.palette.room,
             icons: crowbar_ui::IconPalette {
-                treatment: s.palette.icons.treatment,
                 folder: own.icons.folder,
+                ..s.palette.icons
             },
             ..own
         };
@@ -262,7 +263,7 @@ impl Stage {
             .flex()
             .items_center()
             .gap(px(8. * scale))
-            .h(px(f32::from(self.style.title_height) * scale))
+            .h(px(TITLEBAR * scale))
             .px(px(10. * scale))
             .rounded_t(px(radius.max(0.)))
             .bg(rgb(p.surface))

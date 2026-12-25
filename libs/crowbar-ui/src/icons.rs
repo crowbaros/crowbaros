@@ -151,4 +151,6 @@ impl Icon {
 pub struct IconPalette {
     pub treatment: Treatment,
     pub folder: u32,
+    /// Whether an icon pack draws the apps that are not CrowbarOS's own.
+    pub packed: bool,
 }

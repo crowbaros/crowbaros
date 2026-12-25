@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use crate::ui::bar_strip;
-use crowbar_theme::typography::TextSize;
+use crate::ui::{Edges, bar_strip};
 use gpui::{Pixels, Size, px};
 
 pub(super) struct Layout {
@@ -20,7 +19,9 @@ pub(super) struct Layout {
 }
 
 impl Layout {
-    pub(super) fn fit(viewport: Size<Pixels>, text: TextSize) -> Self {
+    pub(super) fn fit(viewport: Size<Pixels>, edges: impl Into<Edges>) -> Self {
+        let edges = edges.into();
+        let text = edges.text;
         let compact = viewport.width < px(text.grow(350.)) || viewport.height < px(text.grow(256.));
         let (top, side, pad, inset, action, line) = if compact {
             (4., 5., 3., 4., 26., 16.)
@@ -40,7 +41,7 @@ impl Layout {
             slider: action.min(text.grow(28.)),
             line: text.scale(line),
             width: text.grow(344.),
-            bar: bar_strip(text, viewport.width.into()),
+            bar: bar_strip(edges, viewport.width.into()),
         }
     }
 }

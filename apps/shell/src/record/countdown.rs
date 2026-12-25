@@ -85,7 +85,7 @@ pub(super) fn open(model: &Entity<Model>, cx: &mut App) -> Result<()> {
     let p = display_palette(m.palette(), area.display.width.into());
     let camera = m.recording.flow.camera().is_some();
     let card = card_size(area.display, camera, p);
-    let at = place(area, card, px(bar_strip(p.text_size(), area.display.width.into())));
+    let at = place(area, card, px(bar_strip(p, area.display.width.into())));
     let owner = model.clone();
     let mut options = with_margin(
         layer(

@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: MIT
 
-use super::{AppearanceState, Settings, Tools, edit, toggled};
+use super::{
+    AppearanceState, Settings, Tools, edit,
+    parts::{note, reveal},
+    toggled,
+};
 use crate::pages::appearance::tools::{Hint, short_window};
-use crowbar_ui::{compact::focus_ring, toggle_pill};
+use crowbar_ui::{TEXT_LABEL, compact::focus_ring, toggle_pill};
 use gpui::{Context, Div, FocusHandle, Role, Stateful, Window, div, prelude::*, px, rgb};
 
 const DESCRIPTION: &str = "Skip the fade between wallpapers.";
@@ -28,51 +32,42 @@ pub(super) fn switch(focus: &FocusHandle, state: &AppearanceState, tools: &Tools
         .aria_disabled(!state.editable())
         .aria_toggled(toggled(on))
         .track_focus(focus)
-        .map(|d| crate::scroll::target(d, focus.is_focused(window)))
+        .map(|d| reveal(d, focus.is_focused(window), 0.))
         .flex()
         .flex_shrink_0()
         .items_center()
-        .gap_2()
+        .gap(px(16.))
         .min_w_0()
-        .py_2()
-        .px_3()
-        .when(!described, gpui::Styled::py_1)
-        .bg(rgb(p.surface))
+        .mx(px(-8.))
+        .px(px(8.))
+        .py(px(6.))
         .rounded(px(8.))
-        .border_2()
-        .border_color(gpui::transparent_black())
         .when(focus.is_focused(window) && window.last_input_was_keyboard(), |d| {
             focus_ring(d, p)
         })
         .cursor_pointer()
-        .hover(|s| s.bg(rgb(p.surface_elevated)))
+        .hover(|s| s.bg(rgb(p.surface)))
         .child(
             div()
                 .flex_1()
                 .min_w_0()
                 .flex()
                 .flex_col()
-                .gap_1()
+                .gap(px(3.))
                 .child(
                     div()
-                        .text_size(p.interface.px(14.))
+                        .text_size(p.interface.px(TEXT_LABEL))
                         .font_weight(p.interface.emphasis())
                         .child("Reduced motion"),
                 )
-                .when(described, |d| {
-                    d.child(
-                        div()
-                            .text_size(p.interface.px(12.))
-                            .text_color(rgb(p.muted))
-                            .child(DESCRIPTION),
-                    )
-                }),
+                .when(described, |d| d.child(note(DESCRIPTION, p))),
         )
         .child(
             div()
                 .id("reduced-motion-value")
                 .role(Role::Status)
                 .aria_label(format!("Reduced motion: {value}"))
+                .flex_none()
                 .text_size(p.interface.px(12.))
                 .text_color(rgb(p.muted))
                 .child(value),

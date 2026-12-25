@@ -833,23 +833,22 @@ fn the_thread_window_menu_closes_one_window_or_every_one_of_the_threads(cx: &mut
 }
 
 #[gpui::test]
-fn visual_density_and_bar_height_leave_every_control_inside_the_reserved_strip(cx: &mut TestAppContext) {
-    use crate::ui::BAR_HEIGHT;
+fn the_bar_and_the_strip_it_reserves_follow_the_density_and_hold_every_control(cx: &mut TestAppContext) {
     use crowbar_theme::style::{Density, Size};
 
     let (model, mut win) = bar(cx);
     for (density, height, pixels) in [
         (Density::Comfortable, Size::Inherit, 24.),
         (Density::Compact, Size::Inherit, 20.),
-        (Density::Spacious, Size::Inherit, 24.),
+        (Density::Spacious, Size::Inherit, 28.),
         (Density::Spacious, Size::Small, 20.),
-        (Density::Compact, Size::Medium, 22.),
-        (Density::Compact, Size::Large, 24.),
+        (Density::Compact, Size::Medium, 24.),
+        (Density::Compact, Size::Large, 28.),
     ] {
         model.update(&mut win, |m, cx| {
             let mut catalog = crate::theme_catalog::fallback(true, None).saved.catalog;
             catalog.active.visuals.density = density;
-            catalog.active.visuals.bar_height = height;
+            catalog.active.visuals.bar_and_dock = height;
             m.themes = Some(catalog);
             cx.refresh_windows();
         });
@@ -860,8 +859,29 @@ fn visual_density_and_bar_height_leave_every_control_inside_the_reserved_strip(c
             let surface = win.debug_bounds("Desktop bar surface").unwrap();
             assert_eq!(surface.size, size(px(width), px(pixels)));
             assert_eq!(surface.top(), px(0.));
-            assert_eq!(win.update(|w, _| w.viewport_size().height), px(BAR_HEIGHT));
+            assert_eq!(win.update(|w, _| w.viewport_size().height), px(pixels));
         }
+    }
+}
+
+#[gpui::test]
+fn a_bar_asks_for_no_size_before_it_knows_how_wide_its_display_is(cx: &mut TestAppContext) {
+    use crowbar_theme::style::Density;
+
+    let (model, mut win) = bar(cx);
+    for (density, height) in [(Density::Spacious, 28.), (Density::Compact, 20.)] {
+        let unplaced = size(px(0.), px(24.));
+        win.simulate_resize(unplaced);
+        model.update(&mut win, |m, cx| {
+            let mut catalog = crate::theme_catalog::fallback(true, None).saved.catalog;
+            catalog.active.visuals.density = density;
+            m.themes = Some(catalog);
+            cx.refresh_windows();
+        });
+        win.run_until_parked();
+        assert_eq!(win.update(|w, _| w.bounds().size), unplaced);
+        resized(&mut win, 1280.);
+        assert_eq!(win.update(|w, _| w.viewport_size()), size(px(1280.), px(height)));
     }
 }
 
@@ -977,7 +997,7 @@ fn the_timer_paints_solid_fills_on_hover_stacked_pause_and_completion(cx: &mut T
 
 #[gpui::test]
 fn the_countdown_uses_technical_text_and_the_completion_uses_the_interface(cx: &mut TestAppContext) {
-    use crowbar_theme::typography::{TextSize, Weight};
+    use crowbar_theme::typography::TextSize;
     use gpui::{FontWeight, Styled};
 
     let model = test_model(LauncherClient::default(), cx);
@@ -991,35 +1011,28 @@ fn the_countdown_uses_technical_text_and_the_completion_uses_the_interface(cx: &
         });
         let mut p = super::Palette::default();
         p.ui = p.ui.with_text_size(text);
-        p.mono.weight = Weight::Bold;
         let mut timer = super::QuickTimer::default();
         timer.toggle(cx.executor().now());
-        for (phase, family, weight) in [
-            (timer.phase, crowbar_ui::FONT_MONO, FontWeight::BOLD),
-            (super::Phase::Paused, crowbar_ui::FONT_MONO, FontWeight::BOLD),
-            (super::Phase::Finished, crowbar_ui::FONT_UI, FontWeight::SEMIBOLD),
+        for (phase, family) in [
+            (timer.phase, crowbar_ui::FONT_MONO),
+            (super::Phase::Paused, crowbar_ui::FONT_MONO),
+            (super::Phase::Finished, crowbar_ui::FONT_UI),
         ] {
             timer.phase = phase;
             let mut button = super::timer_button(timer, fit, p).unwrap();
             let style = button.text_style();
             assert_eq!(style.font_family.as_deref(), Some(family));
             assert_eq!(style.font_size, Some(px(text.scale(11.5)).into()), "{text:?}");
-            assert_eq!(style.font_weight, Some(weight));
+            assert_eq!(style.font_weight, Some(FontWeight::SEMIBOLD));
         }
     }
 }
 
 fn text_size(model: &Entity<Model>, pixels: u8, cx: &mut TestAppContext) {
-    use crowbar_theme::typography::{FontEdits, TextSize, Weight};
+    use crowbar_theme::typography::TextSize;
 
     let mut update = crate::theme_catalog::fallback(false, None);
     update.saved.catalog.active.text_size = TextSize::new(pixels).unwrap();
-    FontEdits {
-        interface_weight: Some(Weight::Bold),
-        monospace_weight: Some(Weight::Bold),
-        ..Default::default()
-    }
-    .apply(&mut update.saved.catalog.active.typography);
     cx.update(|cx| assert!(crate::apply_appearance(model, update, cx)));
 }
 
@@ -1045,11 +1058,8 @@ fn small_and_large_bundled_text_leave_the_bar_controls_separate() {
 
 #[test]
 fn the_bar_and_its_strip_grow_to_hold_text_at_every_size() {
-    use crate::ui::{BAR_HEIGHT, bar_strip};
-    use crowbar_theme::{
-        style::Density,
-        typography::{FontEdits, TextSize, Weight},
-    };
+    use crate::ui::bar_strip;
+    use crowbar_theme::{style::Density, typography::TextSize};
     use gpui::{Font, TextRun};
 
     let platform = gpui_platform::current_platform(true);
@@ -1060,17 +1070,15 @@ fn the_bar_and_its_strip_grow_to_hold_text_at_every_size() {
     let mut heights = Vec::new();
     for pixels in [11, 13, 20] {
         let text = TextSize::new(pixels).unwrap();
-        for (density, designed) in [(Density::Comfortable, 24.), (Density::Compact, 20.)] {
+        for (density, designed) in [
+            (Density::Comfortable, 24.),
+            (Density::Compact, 20.),
+            (Density::Spacious, 28.),
+        ] {
             let p = model.update(&mut cx, |m, cx| {
                 let mut catalog = crate::theme_catalog::fallback(true, None).saved.catalog;
                 catalog.active.text_size = text;
                 catalog.active.visuals.density = density;
-                FontEdits {
-                    interface_weight: Some(Weight::Bold),
-                    monospace_weight: Some(Weight::Bold),
-                    ..Default::default()
-                }
-                .apply(&mut catalog.active.typography);
                 m.themes = Some(catalog);
                 cx.refresh_windows();
                 m.palette()
@@ -1078,8 +1086,8 @@ fn the_bar_and_its_strip_grow_to_hold_text_at_every_size() {
             let width = 1280.;
             let report = resized(&mut win, width);
             no_overlaps(&mut win, &report, width);
-            assert_eq!(strip(&mut win), bar_strip(text, width), "{pixels}");
-            assert_eq!(strip(&mut win), text.grow(BAR_HEIGHT));
+            assert_eq!(strip(&mut win), bar_strip(p, width), "{pixels}");
+            assert_eq!(strip(&mut win), text.grow(designed), "{pixels} {density:?}");
             let surface = win.debug_bounds("Desktop bar surface").unwrap();
             assert_eq!(
                 surface.size,
