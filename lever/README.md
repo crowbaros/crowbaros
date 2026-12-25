@@ -3292,8 +3292,9 @@ Lever never sends its brief again and offers only its saved results. When the
 record shows that its prompt never left Lever, the task says so and the parent
 can give the work again. While asking for confirmation, the terminal follows
 the parent with [resume](#resume). If the group stops or the choice changes,
-both clients dismiss the warning. Other members show `held`, or `returning`
-when the group reports each result and theirs still comes by itself. A result
+both clients dismiss the warning. A member that was resumed shows `resumed`
+while it works. Other members show `held`, or `returning` when the group reports
+each result and theirs still comes by itself. A result
 that has [arrived](#when-results-return) shows `claimed` or `read`. If the turn
 that reported it was interrupted, it shows `return-interrupted`, also while the
 rest of the group works. When a move to another folder puts a finished result
@@ -3798,11 +3799,15 @@ more access than its parent.
 Full access includes the network, commits and files elsewhere. In Ask first the
 child asks the person, in its own thread. From other modes the harness must be
 the same, because Lever can't compare one harness's modes with another's. Two
-accounts of one harness count as the same. A generic ACP instance counts as the
-same only as itself, and it has no read-only session, so there the assignment
-is refused. Rules in a harness's own settings limit that harness only. A
-delegate on another harness does not follow them, and could read or change what
-they keep from the parent.
+accounts of one harness count as the same, also for a mode that the other
+instance doesn't list. If a policy on this machine forbids an instance the mode,
+the delegate can only read there. If it forbids that too, the assignment is
+refused. The target and the receipt say so. Lever reads the policy with the
+Models. A delegate whose policy has become stricter since then stops before its
+brief is sent. A generic ACP instance counts as the same only as itself, and it
+has no read-only session, so there the assignment is refused. Rules in a
+harness's own settings limit that harness only. A delegate on another harness
+does not follow them, and could read or change what they keep from the parent.
 
 An assignment can ask for less with `access`. Lever then opens a
 [read-only session](#read-only-sessions) with exactly these tools, or refuses:
@@ -4525,16 +4530,17 @@ No message can approve an action, grant access, forward a share or
 settle a request to the person. **Waiting for you** stays on the child
 that asked. [Open that child and return by keyboard](../lab/void/README.md#review-task-messages).
 
-Lever closes messaging and reports too many messages or a reply loop on
-an attempt to exceed 12 messages in a group or four replies in one chain. **Stop
-group** ends unfinished attached work and cancels the pending report.
-Promotion ends that child's access to the discussion. The person can
-reopen the record with `crowbar-agent tasks PARENT` or in the drawer.
-The verified parent can read it again through `task_messages`. The
-automatic report and harness handoff omit the discussion. Deleting a
-child removes messages it sent, received directly or originated.
-The [client checks](../docs/development/lever-task-messages-2026-12-22.md)
-ran task messages on the real Codex and OpenCode CLIs with a scripted Model.
+Lever closes messaging and reports too many messages or a reply loop on an
+attempt to exceed 12 messages in a group or four replies in one chain. Members
+that work can go on exchanging messages while the group's report is on hold for
+an interrupted one. **Stop group** ends unfinished attached work and cancels the
+pending report. Promotion ends that child's access to the discussion. The person
+can reopen the record with `crowbar-agent tasks PARENT` or in the drawer. The
+verified parent can read it again through `task_messages`. The automatic report
+and harness handoff omit the discussion. Deleting a child removes messages it
+sent, received directly or originated. The [client
+checks](../docs/development/lever-task-messages-2026-12-22.md) ran task messages
+on the real Codex and OpenCode CLIs with a scripted Model.
 
 #### `delegate-targets`
 

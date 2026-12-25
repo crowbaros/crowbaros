@@ -1464,6 +1464,10 @@ impl<'a> Recorded<'a> {
         )
     }
 
+    pub(super) fn fork_source(&self, thread: &str) -> Result<Option<String>, String> {
+        self.store.fork_source(thread)
+    }
+
     pub(super) fn is_fork(&self, thread: &str) -> bool {
         self.store.is_fork(thread).unwrap_or(true)
     }

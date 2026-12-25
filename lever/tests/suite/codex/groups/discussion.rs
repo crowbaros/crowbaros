@@ -242,6 +242,75 @@ fn discuss_the_draft([draft, examples]: [&str; 2]) {
 }
 
 #[test]
+fn resumed_members_and_the_parent_talk_while_the_report_waits_for_a_member_that_cannot_resume() {
+    for report in ["each", "group"] {
+        let dir = TempDir::new();
+        let (mut lever, mut peer, parent) = delegate_parent(&dir.0);
+        let hold = dir.0.join("hold-review");
+        std::fs::write(&hold, "").unwrap();
+        let assignment = |brief: &str, purpose: &str, access: &str| json!({"instance":"fixture","model":"fixture","effort":"high","brief":brief,"purpose":purpose,"access":access});
+        let request = json!({"key":"draft","report":report,"messages":true,"assignments":[
+            assignment("wait", "Edits", "parent"),
+            assignment("Check the draft.", "Draft", "commands"),
+            assignment("Count the examples.", "Examples", "commands")
+        ]});
+        let turn = send_calls(
+            &dir.0,
+            &mut peer,
+            &parent,
+            json!([{"name":"delegate","arguments":request}]),
+        );
+        let receipt = tool_results(&mut peer, &parent, turn)["replies"][0].clone();
+        wait_until("every member to work", || {
+            dir.0.join("checking-review").exists()
+                && std::fs::read_to_string(dir.0.join("briefs")).is_ok_and(|briefs| briefs.contains("wait"))
+        });
+
+        let (lever, mut peer) = recovery::restart(&dir.0, &mut lever);
+        let held = recovery::tasks(&mut peer, &parent);
+        let states = |tasks: &Value| {
+            let state = |task: &Value| task["recovery"]["state"].as_str().unwrap().to_owned();
+            tasks.as_array().unwrap().iter().map(state).collect::<Vec<_>>()
+        };
+        assert_eq!(states(&held), ["held", "unsent", "unsent"], "{held}");
+        let resume_both = recovery::decision(&parent, &held[1], json!({"kind":"resume-remaining"}));
+        assert_eq!(call(&mut peer, resume_both)["reply"], "ok");
+        let working = recovery::tasks(&mut peer, &parent);
+        assert_eq!(states(&working), ["held", "resumed", "resumed"], "{report} {working}");
+        expect_delivery(&store(&lever), "held");
+        let listed = recovery::terminal(&dir.0, &lever, &["tasks", &parent], "", true);
+        assert_eq!(listed.matches(" · Resumed").count(), 2, "{listed}");
+        assert_eq!(listed.matches(" · Report on hold").count(), 1, "{listed}");
+
+        let group = receipt["group"].as_str().unwrap();
+        std::fs::write(dir.0.join("discussion-group"), group).unwrap();
+        let (_, turn) = send(&mut peer, Some(&parent), "Answer the draft");
+        std::fs::remove_file(&hold).unwrap();
+        assert_eq!(
+            text_of(&turn_events(&mut peer, &parent, turn)),
+            "The collaborators are checking the draft.",
+            "{report}"
+        );
+        wait_until("the count of the examples", || {
+            recovery::tasks(&mut peer, &parent)[2]["state"] == "done"
+        });
+        let after = recovery::tasks(&mut peer, &parent);
+        assert_eq!(after[2]["recovery"]["state"] == "held", report == "group", "{after}");
+        assert_eq!(
+            after[0]["discussion"]["messages"].as_array().unwrap().len(),
+            4,
+            "{after}"
+        );
+        let stop = json!({"op":"stop-group","thread":parent,"group":group});
+        assert_eq!(call(&mut peer, stop)["reply"], "ok");
+        let read = json!({"name":"task_messages","arguments":{"group":group}});
+        let turn = send_calls(&dir.0, &mut peer, &parent, json!([read]));
+        let page = tool_results(&mut peer, &parent, turn)["replies"][0].clone();
+        assert_eq!((&page["open"], &page["members"]), (&json!(false), &json!([])), "{page}");
+    }
+}
+
+#[test]
 fn collaboration_keeps_the_required_access_when_starting_and_reusing_a_child() {
     let dir = TempDir::new();
     let (_lever, mut peer, parent) = delegate_parent(&dir.0);

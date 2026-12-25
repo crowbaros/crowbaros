@@ -1,4 +1,4 @@
-use crate::harness::Failure;
+use crate::harness::{Failure, GIVEN};
 use crowbar_protocol::lever::{AccessMode, CONFIGURED_ACCESS, Review, WriteScope};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 const SCOPE_CHANGED: &str = "Codex returned different access. Check the folder policy and choose access again.";
+const NO_LONGER_ALLOWED: &str = "Codex’s policy no longer allows the access this work was given. Refresh its Models in Lever Settings, then try again.";
 
 #[derive(Clone, Debug, Default, Deserialize)]
 struct Workspace {
@@ -69,6 +70,26 @@ fn automatic_review(name: &str) -> Option<bool> {
         "auto_review" | "guardian_subagent" => Some(true),
         _ => None,
     }
+}
+
+fn every_mode() -> Vec<AccessMode> {
+    let mut modes = Vec::new();
+    for writes in [WriteScope::ReadOnly, WriteScope::Workspace, WriteScope::Unrestricted] {
+        for review in [Review::Untrusted, Review::OnRequest, Review::Never] {
+            for bits in 0..16 {
+                let mode = AccessMode {
+                    writes,
+                    review,
+                    automatic: bits & 1 != 0,
+                    network: bits & 2 != 0,
+                    exclude_tmp: bits & 4 != 0,
+                    exclude_tmpdir: bits & 8 != 0,
+                };
+                modes.extend(AccessMode::parse(&mode.id()).filter(|parsed| *parsed == mode));
+            }
+        }
+    }
+    modes
 }
 
 impl Requirements {
@@ -235,6 +256,14 @@ impl Access {
         modes
     }
 
+    pub(super) fn forbidden(&self) -> Vec<String> {
+        every_mode()
+            .into_iter()
+            .filter(|mode| !self.requirements.permits(*mode))
+            .map(AccessMode::id)
+            .collect()
+    }
+
     pub(super) fn select(&self, requested: &str, cwd: &str) -> Result<Self, Failure> {
         if !Path::new(cwd).is_absolute() {
             return Err("Choose an absolute working folder for Codex.".into());
@@ -248,6 +277,8 @@ impl Access {
                 return Err(invalid.into());
             }
             AccessMode::parse(id).ok_or(invalid)?
+        } else if let Some(id) = requested.strip_prefix(GIVEN) {
+            AccessMode::parse(id).ok_or(invalid)?
         } else {
             let (baseline, mode) = requested.split_once('/').unwrap_or((requested, requested));
             let previous = AccessMode::parse(mode).ok_or(invalid)?;
@@ -260,6 +291,9 @@ impl Access {
             }
         };
         if !next.requirements.permits(selected) {
+            if requested.starts_with(GIVEN) {
+                return Err(NO_LONGER_ALLOWED.into());
+            }
             if requested.strip_prefix("choose:").is_none()
                 && next.requirements.permits(next.configured)
                 && next.configured.within(selected)
@@ -433,26 +467,6 @@ mod tests {
         assert!(read.select("ask-first", "/").is_err());
     }
 
-    fn every_mode() -> Vec<AccessMode> {
-        let mut modes = Vec::new();
-        for writes in [WriteScope::ReadOnly, WriteScope::Workspace, WriteScope::Unrestricted] {
-            for review in [Review::Untrusted, Review::OnRequest, Review::Never] {
-                for bits in 0..16 {
-                    let mode = AccessMode {
-                        writes,
-                        review,
-                        automatic: bits & 1 != 0,
-                        network: bits & 2 != 0,
-                        exclude_tmp: bits & 4 != 0,
-                        exclude_tmpdir: bits & 8 != 0,
-                    };
-                    modes.extend(AccessMode::parse(&mode.id()).filter(|parsed| *parsed == mode));
-                }
-            }
-        }
-        modes
-    }
-
     #[test]
     fn a_choice_stands_unless_codex_allows_less_by_default_than_when_it_was_made() {
         let modes = every_mode();
@@ -473,6 +487,61 @@ mod tests {
                     assert!(kept.is_none_or(|kept| kept.within(*chosen)));
                 }
             }
+        }
+    }
+
+    fn subsets(values: &[&str]) -> Vec<Option<Vec<String>>> {
+        (0..1 << values.len())
+            .map(|bits: usize| {
+                let kept = values.iter().enumerate().filter(|(at, _)| bits & 1 << at != 0);
+                Some(kept.map(|(_, value)| (*value).to_owned()).collect())
+            })
+            .chain([None])
+            .collect()
+    }
+
+    #[test]
+    fn a_mode_lever_gives_opens_exactly_where_no_requirement_forbids_it() {
+        let modes = every_mode();
+        let mut access = Access::read(&json!({"config":{}})).unwrap();
+        for sandboxes in subsets(&["read-only", "workspace-write", "danger-full-access"]) {
+            for approvals in subsets(&["untrusted", "on-request", "never"]) {
+                for reviewers in subsets(&["user", "guardian_subagent"]) {
+                    access.requirements = Requirements {
+                        allowed_sandbox_modes: sandboxes.clone(),
+                        allowed_approval_policies: approvals.clone(),
+                        allowed_approvals_reviewers: reviewers,
+                        allowed_permission_profiles: None,
+                    };
+                    let forbidden = access.forbidden();
+                    let offered = access.modes();
+                    for mode in &modes {
+                        let id = mode.id();
+                        let given = access.select(&format!("{GIVEN}{id}"), "/work");
+                        let given = given.ok().map(|access| access.selected);
+                        let expected = Some(*mode).filter(|_| !forbidden.contains(&id));
+                        assert_eq!(given, expected, "{:?} {id}", access.requirements);
+                        assert_eq!(
+                            access.select(&format!("choose:{id}"), "/work").is_ok(),
+                            offered.contains(&id),
+                            "{:?} {id}",
+                            access.requirements
+                        );
+                    }
+                    assert_eq!(
+                        access.for_limited("/work").is_ok(),
+                        !forbidden.contains(&crate::harness::LIMITED_ACCESS.id()),
+                        "{:?}",
+                        access.requirements
+                    );
+                }
+            }
+        }
+        for unknown in ["configured", "choose-access", "full-access", "read-only+network", ""] {
+            assert!(
+                access.select(&format!("{GIVEN}{unknown}"), "/work").is_err(),
+                "{unknown}"
+            );
         }
     }
 

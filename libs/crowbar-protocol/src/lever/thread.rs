@@ -242,7 +242,7 @@ impl RecoveryState {
             Self::Unsent => "Prompt not sent".into(),
             Self::Uncertain => "Prompt may have been sent".into(),
             Self::Held => "Report on hold".into(),
-            Self::Resumed => "Group resumed".into(),
+            Self::Resumed => "Resumed".into(),
             Self::Returning => "Waiting to report to the parent".into(),
             Self::Claimed { turn } => format!("Report saved in parent turn {turn}"),
             Self::ReturnInterrupted { turn } => {

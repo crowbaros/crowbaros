@@ -160,6 +160,7 @@ pub(crate) fn parse_initialize_catalog(init: &Value) -> ModelCatalog {
         models,
         default_model,
         modes: CLAUDE_MODES.iter().map(|m| (*m).to_string()).collect(),
+        forbidden: Vec::new(),
     }
 }
 

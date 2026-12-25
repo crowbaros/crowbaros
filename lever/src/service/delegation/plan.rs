@@ -1,4 +1,4 @@
-use super::super::delegate_access::{continued, continued_mode, give, opened, same_harness};
+use super::super::delegate_access::{FORBIDS_CHILD, continued, continued_mode, give, opened, same_harness};
 use super::super::instances::{AssignmentCheck, ProjectResult};
 use super::super::proposed::{Given, Proposed};
 use super::super::wire::{ReplyFrame, RequestOutcome};
@@ -219,12 +219,14 @@ impl Service {
             None => choice.access.or(chosen),
         };
         let offer = self.read_only_offer(inst, &parent.cwd);
+        let forbidden = self.forbidden_modes(&inst.id, &parent.cwd);
         let given = give(
             Some(&giving.giver()),
             same_harness(giving.instance, inst),
             inst.kind,
             asked,
             offer,
+            if earlier.is_some() { &[] } else { forbidden },
         )
         .map_err(|reason| {
             if offer.is_err() && asked != Some(DelegateAccess::Parent) {
@@ -255,7 +257,11 @@ impl Service {
                     Some((child, _)) => {
                         let link = self.child_link(child)?;
                         let needed = (choice.access == Some(DelegateAccess::Parent)).then_some(mode.as_str());
-                        continued_mode(&link.own_mode, self.held_mode(&link)?, needed).map_err(denied)?
+                        let mode = continued_mode(&link.own_mode, self.held_mode(&link)?, needed).map_err(denied)?;
+                        if forbidden.contains(&mode) {
+                            return Err(denied(FORBIDS_CHILD));
+                        }
+                        mode
                     }
                     None => mode,
                 };

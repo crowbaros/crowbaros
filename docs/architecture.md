@@ -2491,10 +2491,11 @@ from what [Lever supports today](../lever/README.md#delegate).
   function](../lever/src/service/delegate_access.rs) of the parent's confirmed
   mode, the two harnesses and the access asked for, and the target list, the
   person's card and the launch all use it. A delegate on the parent's own
-  harness gets the parent's exact mode. On another harness it gets Full access
-  from a parent with Full access. Lever can't compare any other pair of modes,
-  so that delegate gets a restricted session that can only read, or a refusal
-  where the harness has none. Two generic ACP programs don't share modes, so
+  harness gets the parent's exact mode, whether or not that instance lists it.
+  On another harness it gets Full access from a parent with Full access. Lever
+  can't compare any other pair of modes, and never gives a mode that the
+  harness's policy forbids. Such a delegate gets a restricted session that can
+  only read, or a refusal where the harness has none. Two generic ACP programs don't share modes, so
   there only the same instance counts as the same harness. For now a delegate
   of a parent in a managed project copy can only read too. An assignment that
   says it needs the parent's access is refused instead of getting less. A

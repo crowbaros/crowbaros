@@ -9,9 +9,10 @@ mod review;
 mod setup;
 
 use crate::harness::{
-    Departing, EffortOption, EffortSelector, EffortTarget, Failure, GivenInstructions, Harness, HarnessCapabilities,
-    HarnessConfig, HarnessEvent as Event, HarnessLaunchOptions, HarnessSpawnError, LaunchSession, MAX_IMAGES_IN_ACT,
-    ModelCatalog, ModelOption, PromptAttachments, PromptCheck, SessionHistory, Switches, TurnOutcome, ViewedImage,
+    Departing, EffortOption, EffortSelector, EffortTarget, Failure, GIVEN, GivenInstructions, Harness,
+    HarnessCapabilities, HarnessConfig, HarnessEvent as Event, HarnessLaunchOptions, HarnessSpawnError, LaunchSession,
+    MAX_IMAGES_IN_ACT, ModelCatalog, ModelOption, PromptAttachments, PromptCheck, SessionHistory, Switches,
+    TurnOutcome, ViewedImage,
 };
 use crate::harness_process::HarnessProcess;
 use crate::mcp::{self, McpServerSpec};
@@ -373,6 +374,7 @@ impl Protocol {
                 .collect(),
             default_model: self.models.iter().find(|m| m.is_default).map(|m| m.id.clone()),
             modes: self.access.as_ref().map_or_else(Vec::new, Access::modes),
+            forbidden: self.access.as_ref().map_or_else(Vec::new, Access::forbidden),
         }
     }
 
@@ -1275,15 +1277,21 @@ impl Harness for Codex {
     }
     fn set_session_mode(&mut self, tid: &str, turn: Option<u64>, _: &str, mode: &str) {
         let p = &mut self.protocol;
+        let given = format!("{GIVEN}{mode}");
+        let requested = if turn.is_some() && p.requested == given {
+            given
+        } else {
+            format!("choose:{mode}")
+        };
         let selected = p
             .access
             .as_ref()
             .ok_or_else(|| "Codex access is unknown.".into())
-            .and_then(|a| a.select(&format!("choose:{mode}"), &p.cwd));
+            .and_then(|a| a.select(&requested, &p.cwd));
         match selected {
             Ok(a) => {
                 p.mode = a.id();
-                p.requested = format!("choose:{mode}");
+                p.requested = requested;
                 p.access = Some(a);
                 p.events.push(Event::ModeSet {
                     thread_id: tid.into(),

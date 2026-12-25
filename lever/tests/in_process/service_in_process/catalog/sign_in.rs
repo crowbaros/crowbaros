@@ -158,6 +158,7 @@ impl Rig {
                     }],
                     default_model: Some(model.into()),
                     modes: vec!["ask-first".into()],
+                    forbidden: Vec::new(),
                     efforts: Default::default(),
                 }),
             },

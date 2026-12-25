@@ -590,6 +590,28 @@ fn has_unresolved_session_open_tracks_session_creating_opens() {
     finish_departing(Box::new(codex).stop());
 }
 
+#[test]
+fn a_live_session_takes_a_mode_lever_gives_the_turn_and_only_a_listed_one_from_the_person() {
+    let mode = "workspace-write+never";
+    for (requested, turn, taken) in [
+        ("given:workspace-write+never", Some(1), true),
+        ("given:workspace-write+never", None, false),
+        ("choose:workspace-write+never", Some(1), false),
+        ("given:unrestricted", Some(1), false),
+    ] {
+        let mut codex = test_codex("exec sleep 30", None);
+        let access = Access::read(&json!({"config":{}})).unwrap().for_cwd("/tmp");
+        codex.protocol.access = Some(access);
+        codex.prepare_access(requested, None);
+        codex.set_session_mode("t-1", turn, "main", mode);
+        let events = &codex.protocol.events;
+        let set = matches!(events.as_slice(), [Event::ModeSet { .. }]);
+        assert_eq!(set, taken, "{requested} {turn:?} {events:?}");
+        assert_eq!(codex.protocol.mode == mode, taken, "{requested} {turn:?}");
+        assert_eq!(codex.protocol.requested, requested, "{turn:?}");
+    }
+}
+
 fn codex_with_closed_stdin() -> Codex {
     let codex = test_codex("exec 0<&-; exec sleep 30", None);
     let mut pipe = [libc::pollfd {

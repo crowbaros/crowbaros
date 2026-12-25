@@ -33,6 +33,7 @@ fn project_result_event(book: &TempDir, efforts: bool, value: &str) -> HarnessEv
             cwd: cwd.into(),
             result: Ok(ModelCatalog {
                 modes: vec!["ask-first".into(), "plan".into()],
+                forbidden: Vec::new(),
                 ..one_model_catalog(value)
             }),
         }

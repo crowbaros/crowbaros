@@ -861,6 +861,7 @@ fn check_launch_card(workspace: &str, title: &str) {
         afresh: false,
         catalog: Some(ModelCatalog {
             modes: vec!["ask-first".into()],
+            forbidden: Vec::new(),
             ..one_model_catalog("example")
         }),
         current_model: Some("example".into()),

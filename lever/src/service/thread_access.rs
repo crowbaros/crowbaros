@@ -2,12 +2,12 @@ use super::Service;
 use super::decode::MainCaller;
 use super::instances::{ProjectScope, ScopeCheck, ScopeStart, VerifiedScope};
 use super::wire::{ReplyFrame, RequestOutcome, error_outcome, mcp_result, thread_receipt};
-use crate::harness::Harness;
+use crate::harness::{FULL_ACCESS, Harness};
 use crate::project::FolderFingerprint;
 use crate::store::{QueuedFolder, ThreadMeta};
 use crate::wayland::AllowanceCheck;
 use crowbar_protocol::lever::ErrorCode;
-use crowbar_protocol::lever::{AccessMode, HarnessInstanceConfig, HarnessKind, InstanceState, Review, WriteScope};
+use crowbar_protocol::lever::{AccessMode, HarnessInstanceConfig, HarnessKind, InstanceState, WriteScope, same_access};
 use std::task::Poll;
 use std::time::{Duration, Instant};
 
@@ -127,16 +127,11 @@ pub(super) fn writable_turn(service: &Service, thread: &str, turn: u64) -> Optio
 }
 
 pub(super) fn acts_freely(mode: &str) -> bool {
-    matches!(mode, "full-access" | "unrestricted")
+    same_access(mode, FULL_ACCESS)
 }
 
 pub(super) fn has_full_access(kind: HarnessKind, mode: &str) -> bool {
-    if kind.configured_access() {
-        AccessMode::parse(mode)
-            .is_some_and(|mode| mode.writes == WriteScope::Unrestricted && mode.review == Review::Never)
-    } else {
-        mode == "full-access"
-    }
+    acts_freely(mode) && kind.configured_access() == AccessMode::parse(mode).is_some()
 }
 
 pub(super) fn within(mode: &str, current: &str) -> bool {

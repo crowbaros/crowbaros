@@ -26,6 +26,7 @@ pub(crate) mod task_failure;
 /// The mode a thread starts in when the person has chosen none.
 pub const STARTING_MODE: &str = "ask-first";
 pub(crate) const FULL_ACCESS: &str = "full-access";
+pub(crate) const GIVEN: &str = "given:";
 
 /// The person's name for one of Lever's modes.
 pub fn mode_name(lever_id: &str) -> Option<&'static str> {
@@ -482,6 +483,8 @@ pub struct ModelCatalog {
     pub default_model: Option<String>,
     /// Lever's modes the harness offers, in Lever's order.
     pub modes: Vec<String>,
+    /// Lever's modes that a policy on this machine forbids the harness.
+    pub forbidden: Vec<String>,
 }
 
 /// How a prompt turn ended.

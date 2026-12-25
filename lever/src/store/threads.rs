@@ -217,6 +217,9 @@ const TASK_COLUMNS: &str = "g.id,g.parent_turn,t.id,t.position,t.state,t.instanc
                     END AS progress_turn,
                     (SELECT d.prompt_may_have_been_sent FROM task_dispatch d WHERE d.task=t.id)
                         AS prompt_may_have_been_sent,
+                    t.ended_at IS NULL AND EXISTS (
+                        SELECT 1 FROM turns c WHERE c.assignment_start IN ('resume','send-again')
+                          AND c.thread_id=t.child_thread AND c.turn_number=t.child_turn) AS resumed,
                     CASE WHEN t.state='interrupted' AND t.stop_scope IS NULL THEN EXISTS (
                         SELECT 1 FROM turns c JOIN threads h ON h.id=c.thread_id
                         WHERE c.thread_id=t.child_thread AND c.turn_number=t.child_turn

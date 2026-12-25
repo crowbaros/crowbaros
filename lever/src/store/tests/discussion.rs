@@ -326,6 +326,50 @@ fn one_rule_of_membership_holds_for_every_access_but_for_the_mode_of_an_ordinary
 }
 
 #[test]
+fn members_that_work_talk_whatever_the_groups_report_waits_for_until_the_group_is_closed() {
+    for (change, open) in [
+        ("UPDATE task_groups SET delivery='collecting'", true),
+        ("UPDATE task_groups SET delivery='held'", true),
+        ("UPDATE task_groups SET delivery='held',on_hold=1", true),
+        ("UPDATE task_groups SET delivery='suppressed'", false),
+        ("UPDATE task_groups SET delivery='suppressed',stopped=1", false),
+        (
+            "UPDATE task_groups SET delivery='held'; UPDATE threads SET waits_stopped=1 WHERE id='parent'",
+            false,
+        ),
+    ] {
+        for report in ["each", "group"] {
+            let store = group();
+            store
+                .conn
+                .execute_batch(&format!(
+                    "UPDATE tasks SET state='interrupted',ended_at=12 WHERE child_thread='one';
+                     UPDATE turns SET state='interrupted',ended_at=12 WHERE thread_id='one';
+                     UPDATE task_groups SET report='{report}'; {change};"
+                ))
+                .unwrap();
+            let case = format!("{report} {change}");
+            let own = store.discussion(&member("two"), &folder()).unwrap();
+            assert_eq!(own.is_some(), open, "{case}");
+            assert!(store.discussion(&member("one"), &folder()).unwrap().is_none(), "{case}");
+            let seen = page(&store, "parent");
+            assert_eq!(seen.open, open, "{case}");
+            assert!(!seen.members.contains(&member("one").sender), "{case}");
+            if !change.contains("waits_stopped") {
+                for reader in ["two", "parent"] {
+                    assert_eq!(store.waiting_for_message(&member(reader), 0), open, "{case} {reader}");
+                }
+            }
+            for (key, to) in ["three", "parent", "group", "one"].into_iter().enumerate() {
+                let (result, _) = store.post_message(&member("two"), &folder(), &post(key, to)).unwrap();
+                let sent = matches!(result, PostResult::Sent(_));
+                assert_eq!(sent, open && to != "one", "{case} {to}");
+            }
+        }
+    }
+}
+
+#[test]
 fn a_seat_is_the_open_attached_assignment_of_that_very_turn() {
     let store = group();
     let seat = |thread: &str, turn: u64| {

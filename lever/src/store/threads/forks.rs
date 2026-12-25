@@ -221,6 +221,15 @@ fn inherit(conn: &Connection, thread: &str, origin: &ForkOrigin) -> Result<(), P
 }
 
 impl Store {
+    pub(crate) fn fork_source(&self, thread: &str) -> Result<Option<String>, String> {
+        self.conn
+            .query_row("SELECT source FROM thread_forks WHERE thread_id=?1", [thread], |row| {
+                row.get(0)
+            })
+            .optional()
+            .map_err(|e| format!("could not read where the fork came from: {e}"))
+    }
+
     pub(crate) fn is_fork(&self, thread: &str) -> rusqlite::Result<bool> {
         self.conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM thread_forks WHERE thread_id=?1)",

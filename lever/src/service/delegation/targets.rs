@@ -1,5 +1,5 @@
 use super::super::decode::MainCaller;
-use super::super::delegate_access::{NO_LIMITED_SESSION, give, opened, same_harness};
+use super::super::delegate_access::{FORBIDS_READING, NO_LIMITED_SESSION, give, opened, same_harness};
 use super::super::instances::{ProjectCheck, ProjectResult};
 use super::super::proposed::Given;
 use super::super::sides;
@@ -272,10 +272,26 @@ impl Service {
     ) -> Result<DelegateAccess, &'static str> {
         let version = self.instance_status(inst).version;
         let version = version.as_deref();
+        if let Some((_, reason)) = self.read_only_block(inst, version, cwd) {
+            return Err(reason);
+        }
         if factory::limited_efforts(inst, version).is_empty() {
-            return Err(factory::limited_block(inst, version).map_or(NO_LIMITED_SESSION, |(_, reason)| reason));
+            return Err(NO_LIMITED_SESSION);
         }
         Ok(factory::best_limit(inst, version, cwd))
+    }
+
+    fn read_only_block(
+        &self,
+        inst: &HarnessInstanceConfig,
+        version: Option<&str>,
+        cwd: &str,
+    ) -> Option<(DelegateStatus, &'static str)> {
+        factory::limited_block(inst, version).or_else(|| {
+            self.forbidden_modes(&inst.id, cwd)
+                .contains(&LIMITED_ACCESS.id())
+                .then_some((DelegateStatus::UnsupportedSettings, FORBIDS_READING))
+        })
     }
 
     pub(super) fn delegate_target(
@@ -313,6 +329,7 @@ impl Service {
             inst.kind,
             None,
             self.read_only_offer(inst, cwd),
+            self.forbidden_modes(&inst.id, cwd),
         );
         match given {
             Ok(Given::Parent(mode)) => {
@@ -355,8 +372,13 @@ impl Service {
         limits: Option<&[&ProjectDelegation]>,
     ) -> ReadOnlyTarget {
         let instance = self.instance_status(inst);
-        let supported = factory::limited_efforts(inst, instance.version.as_deref());
-        let block = factory::limited_block(inst, instance.version.as_deref());
+        let cwd = directory.cwd.unwrap_or_default();
+        let block = self.read_only_block(inst, instance.version.as_deref(), cwd);
+        let supported = if block.is_some() {
+            &[]
+        } else {
+            factory::limited_efforts(inst, instance.version.as_deref())
+        };
         let (status, models) = match self.offered_models(inst, directory, limits, instance.state, supported) {
             Err(
                 DelegateStatus::NotSignedIn
@@ -373,7 +395,7 @@ impl Service {
             Ok(models) => (block.map_or(DelegateStatus::Unverified, |(status, _)| status), models),
         };
         let available = status == DelegateStatus::Available;
-        let offer = self.read_only_offer(inst, directory.cwd.unwrap_or_default());
+        let offer = self.read_only_offer(inst, cwd);
         ReadOnlyTarget {
             status,
             detail: block

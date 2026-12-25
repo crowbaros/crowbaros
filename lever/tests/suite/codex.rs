@@ -1,6 +1,7 @@
 mod antigravity;
 mod forks;
 mod groups;
+mod instances;
 mod launch;
 mod opencode;
 mod promotion;

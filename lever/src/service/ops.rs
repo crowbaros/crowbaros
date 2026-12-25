@@ -3684,7 +3684,9 @@ impl Service {
                     {
                         access
                     }
-                    Ok(None) if origin.can_choose_access() => format!("choose:{}", target.mode),
+                    Ok(None) if origin.can_choose_access() => self
+                        .carried_access(&target.thread_id, &target.instance_id, &target.cwd, &target.mode)?
+                        .unwrap_or_else(|| format!("choose:{}", target.mode)),
                     Err(err) => return Err(error_outcome(ErrorCode::StorageError, &err)),
                     _ => {
                         return Err(error_outcome(
@@ -4282,7 +4284,7 @@ impl Service {
                     mode,
                     session_id,
                     ..
-                } => match self.access_for_delegate(&request.thread, &choice.instance, mode) {
+                } => match self.access_from(&request.thread, &choice.instance, &parent.cwd, mode) {
                     Ok(access) => (child, name, session_id, mode.clone(), access),
                     Err(outcome) => return outcome,
                 },

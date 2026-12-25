@@ -686,6 +686,11 @@ impl Service {
         }
     }
 
+    pub(super) fn forbidden_modes(&self, instance: &str, cwd: &str) -> &[String] {
+        self.model_catalog(instance, &self.models_dir(instance, Some(cwd)))
+            .map_or(&[], |catalog| &catalog.forbidden)
+    }
+
     /// The working directory whose Models a thread is offered, on the
     /// instance its harness runs.
     pub(super) fn thread_models_dir(&self, thread_id: &str, instance_id: &str) -> String {

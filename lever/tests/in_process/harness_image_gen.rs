@@ -413,6 +413,7 @@ impl Rig {
                 switches: Default::default(),
                 default_model: Some("gemini-4-neon".into()),
                 modes: Vec::new(),
+                forbidden: Vec::new(),
             }),
         });
         self.read_replies();
@@ -489,6 +490,7 @@ fn the_model_acknowledgement_must_belong_to_the_ephemeral_session_before_sending
                 switches: Default::default(),
                 default_model: Some("gemini-4-neon".into()),
                 modes: Vec::new(),
+                forbidden: Vec::new(),
             }),
         });
         assert!(rig.read_replies().is_empty());

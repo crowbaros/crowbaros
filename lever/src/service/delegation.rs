@@ -1158,7 +1158,7 @@ impl Service {
 
 #[cfg(test)]
 mod tests {
-    use crate::service::thread_access::has_full_access;
+    use crate::service::thread_access::{acts_freely, has_full_access};
     use crowbar_protocol::lever::HarnessKind;
 
     #[test]
@@ -1286,6 +1286,7 @@ mod tests {
                     let configured = has_full_access(HarnessKind::Codex, &id);
                     assert_eq!(configured, writes == "unrestricted" && review.is_empty(), "{id}");
                     assert_eq!(has_full_access(HarnessKind::Acp, &id), id == "full-access");
+                    assert_eq!(acts_freely(&id), configured || id == "full-access", "{id}");
                 }
             }
         }

@@ -158,7 +158,10 @@ def instruct(session, items):
 
 def discuss_draft():
     receipt = task_call("delegate", **json.loads((home / "discussion").read_text()))
-    group = receipt["group"]
+    answer_draft(receipt["group"])
+
+
+def answer_draft(group):
     page = task_call("task_messages", group=group, wait_ms=10000)
     question = page["messages"][0]
     assert question["kind"] == "question"
@@ -381,6 +384,8 @@ for line in sys.stdin:
             result["config"]["developer_instructions"] = (home / "own-instructions").read_text()
         if (home / "never-asks").exists():
             result["config"].update({"sandbox_mode": "workspace-write", "approval_policy": "never"})
+        if (home / "configured").exists():
+            result["config"].update(json.loads((home / "configured").read_text()))
         if (home / "configured-tier").exists():
             result["config"]["service_tier"] = (home / "configured-tier").read_text()
         if is_limited:
@@ -393,6 +398,8 @@ for line in sys.stdin:
     elif method == "experimentalFeature/list":
         assert params.get("threadId") in (None, sid) and params["limit"] == 1000
         result = {"data": features(), "nextCursor": None}
+    elif method == "configRequirements/read" and (home / "requirements").exists():
+        result = {"requirements": json.loads((home / "requirements").read_text())}
     elif method == "configRequirements/read" and is_limited:
         result = {"requirements": None}
         if (home / "required-approval").exists():
@@ -565,8 +572,12 @@ for line in sys.stdin:
             (home / f"{sid}.cwd").write_text(cwd)
         configured = params.get("config") or {}
         assert params["runtimeWorkspaceRoots"] == [cwd]
+        workspace = configured.get("sandbox_workspace_write", {})
         sandbox = {"read-only": {"type": "readOnly", "networkAccess": False},
-                   "workspace-write": {"type": "workspaceWrite", "networkAccess": False},
+                   "workspace-write": {"type": "workspaceWrite",
+                                       "networkAccess": workspace.get("network_access", False),
+                                       "excludeSlashTmp": workspace.get("exclude_slash_tmp", False),
+                                       "excludeTmpdirEnvVar": workspace.get("exclude_tmpdir_env_var", False)},
                    "danger-full-access": {"type": "dangerFullAccess"}}[params["sandbox"]]
         if is_limited:
             assert params["config"]["features.brand_new"] is False and "features.shell_tool" not in params["config"]
@@ -737,6 +748,8 @@ for line in sys.stdin:
             done(json.dumps(call_tools(bridge, json.loads((home / "window-calls").read_text()))))
         elif text == "Discuss the draft":
             discuss_draft()
+        elif text == "Answer the draft":
+            answer_draft((home / "discussion-group").read_text())
         elif delegate and bridge and "Check the draft." in text:
             ask_parent()
         elif delegate and bridge and "Count the examples." in text:
