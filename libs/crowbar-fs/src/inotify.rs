@@ -396,7 +396,7 @@ mod tests {
         inotify
             .add_watch(&root, libc::IN_OPEN | libc::IN_CLOSE_NOWRITE)
             .unwrap();
-        for _ in 0..=limit / 2 {
+        for _ in 0..limit {
             drop(fs::File::open(&root).unwrap());
         }
 

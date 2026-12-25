@@ -71,9 +71,10 @@ pub(super) fn move_to_trash(person: &Account, name: &str) -> Result<(), String> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_scripts::write_script;
     use crowbar_protocol::viewer::Still;
     use std::fs;
-    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::os::unix::fs::symlink;
     use tempfile::TempDir;
 
     const NAME: &str = "recording-20261221-120000.mp4";
@@ -105,8 +106,7 @@ mod tests {
         let script = format!(
             "#!/bin/sh\necho \"$@\" > \"$HOME/arguments\"\ncat > \"$HOME/asked\"\ncat <<'REPLY'\n{reply}\nREPLY\n"
         );
-        fs::write(&program, script).unwrap();
-        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        write_script(&program, &script);
     }
 
     #[test]
@@ -177,7 +177,7 @@ mod tests {
         viewer(&person, "nonsense");
         let program = person.dir.join(".local/bin").join(VIEWER_PROGRAM);
         let script = fs::read_to_string(&program).unwrap();
-        fs::write(&program, format!("{script}rm '{}'\n", path.display())).unwrap();
+        write_script(&program, &format!("{script}rm '{}'\n", path.display()));
         assert!(stills(&person, NAME, 1, 240).unwrap().missing);
         assert!(!path.exists());
     }
@@ -194,7 +194,7 @@ mod tests {
             "#!/bin/sh\nprintf '%s\\n' \"$@\" $$ > '{0}.new'; mv '{0}.new' '{0}'; exec sleep 30\n",
             noted.display()
         );
-        fs::write(&program, script).unwrap();
+        write_script(&program, &script);
         let began = Instant::now();
         trim(&person, NAME).unwrap();
         assert!(
