@@ -209,6 +209,7 @@ pub(crate) enum DelegatePlan {
         access: DelegateAccess,
         continuation_key: Option<String>,
         session_id: Option<String>,
+        carries_tools: bool,
         why: Option<&'static str>,
     },
     Parent {

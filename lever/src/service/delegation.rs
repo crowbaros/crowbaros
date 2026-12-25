@@ -1277,6 +1277,7 @@ mod tests {
         }))
         .unwrap();
         let launch = DelegatePlan::Limited {
+            carries_tools: false,
             why: None,
             access: crowbar_protocol::lever::DelegateAccess::FilesOnly,
             session_id: None,

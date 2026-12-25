@@ -252,11 +252,13 @@ fn archiving_then_deleting_the_source_cannot_stop_or_relax_a_promoted_delegate()
     let record = resume(&mut peer, child);
     assert_eq!(record["parent"], source);
     assert_eq!(record["mode"], "read-only+never");
+    let mut beyond_reading = limited_task(child, "nested", "Another review");
+    beyond_reading["assignments"][0]["access"] = json!("parent");
     for change in [
         json!({"op":"send","thread":child,"text":"Unsafe","mode":"unrestricted"}),
         json!({"op":"send","thread":child,"text":"Unsafe","cwd":"/"}),
         json!({"op":"set-mode","thread":child,"mode":"unrestricted"}),
-        limited_task(child, "nested", "Another review"),
+        beyond_reading,
     ] {
         assert_eq!(call(&mut peer, change)["reply"], "error");
     }

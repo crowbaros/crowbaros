@@ -1301,6 +1301,36 @@ fn limited_harness() -> AcpHarness {
 }
 
 #[test]
+fn a_limited_session_may_call_exactly_the_task_tools_it_was_opened_with() {
+    use crate::mcp::{DISCUSSION_TOOLS, LIMITED_TASK_TOOLS};
+    let dialect = crate::opencode::OpenCodeAcpDialect::default();
+    for (collaborate, delegates, may_call) in [
+        (false, false, &[][..]),
+        (true, false, DISCUSSION_TOOLS),
+        (false, true, LIMITED_TASK_TOOLS),
+        (true, true, LIMITED_TASK_TOOLS),
+    ] {
+        let mut harness = limited_harness();
+        let limited = harness.session_modes.limited.as_mut().unwrap();
+        (limited.target.collaborate, limited.target.delegates) = (collaborate, delegates);
+        for (at, tool) in LIMITED_TASK_TOOLS
+            .iter()
+            .chain(&["read_thread", "launch_thread"])
+            .enumerate()
+        {
+            let name = crowbar_protocol::lever::prefixed_tool_name(tool);
+            let call = json!({"sessionUpdate":"tool_call","toolCallId":format!("call-{at}"),"name":name,"title":name,"kind":"other"});
+            assert_eq!(
+                limited.accept_tool(&dialect, &call),
+                may_call.contains(tool),
+                "{collaborate} {delegates} {tool}"
+            );
+        }
+        Box::new(harness).kill_tree(&[]);
+    }
+}
+
+#[test]
 fn stop_treats_a_bound_probe_as_opening_until_the_delegate_prompt_is_dispatched() {
     let mut harness = limited_harness();
     let limited = harness.session_modes.limited.as_mut().unwrap();

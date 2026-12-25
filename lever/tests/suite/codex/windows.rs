@@ -387,7 +387,7 @@ fn a_childs_request_leaves_its_idle_parent_asleep_and_waits_while_a_message_wake
 }
 
 #[test]
-fn a_child_that_only_reads_has_no_windows_or_tools_before_and_after_a_restart() {
+fn a_child_that_only_reads_has_no_windows_and_only_the_task_tools_before_and_after_a_restart() {
     for interrupted in [false, true] {
         let dir = TempDir::new();
         let mut desk = start(&dir.0, &json!([]), &[], Vec::new());
@@ -438,14 +438,21 @@ fn a_child_that_only_reads_has_no_windows_or_tools_before_and_after_a_restart() 
         assert_eq!(record["mode"], "read-only+never", "{record}");
         assert_eq!(record["parent"]["access"], "commands", "{record}");
         assert_eq!(fs::read_to_string(dir.0.join("access")).unwrap(), "readOnly/never");
-        assert!(!dir.0.join("review-bridge").exists());
         let sockets = &desk.fulcrum.state.lock().unwrap().thread_socket_paths;
         assert!(
             sockets.contains_key(&parent) && !sockets.contains_key(child),
             "{sockets:?}"
         );
         let able = call(&mut desk.peer, json!({"op":"guidance","thread":child}))["capabilities"].clone();
-        assert_eq!((&able["tools"], &able["skills"]), (&json!([]), &json!([])), "{able}");
+        let mut tools: Vec<_> = able["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tool| tool.as_str().unwrap())
+            .collect();
+        tools.sort_unstable();
+        assert_eq!(tools, nested::TASK_TOOLS, "{able}");
+        assert_eq!(able["skills"], json!([]), "{able}");
         if interrupted {
             wait_until("the result to return", || {
                 let turns = resume(&mut desk.peer, &parent)["turns"].clone();

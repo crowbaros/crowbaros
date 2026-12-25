@@ -2086,7 +2086,7 @@ fn a_held_session_lists_its_tools_again_only_for_its_own_bridge_and_fails_when_n
     assert!(codex.has_pending_events());
     assert!(matches!(
         codex.on_readable().as_slice(),
-        [Event::SessionFailed { turn: 1, failure: crate::harness::Failure { message, .. }, .. }] if message == crate::harness::task_failure::DISCUSSION
+        [Event::SessionFailed { turn: 1, failure: crate::harness::Failure { message, .. }, .. }] if message == crate::harness::task_failure::TASK_TOOLS
     ));
     assert_eq!(codex.next_timeout(), None);
     finish_departing(Box::new(codex).stop());

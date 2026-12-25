@@ -162,8 +162,12 @@ impl LimitedSession {
         }
     }
 
+    pub(crate) fn has_tools(&self) -> bool {
+        !self.tools().is_empty()
+    }
+
     pub(crate) fn accepts_servers(&self, servers: &[McpServerSpec]) -> bool {
-        if self.tools().is_empty() {
+        if !self.has_tools() {
             return servers.is_empty();
         }
         let [server] = servers else { return false };

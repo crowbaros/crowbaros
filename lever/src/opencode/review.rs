@@ -30,18 +30,16 @@ pub(crate) fn free_model(model: &str) -> bool {
         })
 }
 
-fn permissions(collaborate: bool) -> serde_json::Map<String, Value> {
+fn permissions(tools: &[&str]) -> serde_json::Map<String, Value> {
     let mut permissions = serde_json::Map::from_iter([("*".into(), json!("deny")), ("read".into(), json!("allow"))]);
-    if collaborate {
-        for tool in crate::mcp::DISCUSSION_TOOLS {
-            permissions.insert(crowbar_protocol::lever::prefixed_tool_name(tool), json!("allow"));
-        }
+    for tool in tools {
+        permissions.insert(crowbar_protocol::lever::prefixed_tool_name(tool), json!("allow"));
     }
     permissions
 }
 
-fn settings(collaborate: bool) -> Value {
-    let permission = permissions(collaborate);
+fn settings(tools: &[&str]) -> Value {
+    let permission = permissions(tools);
     json!({
         "permission":permission,
         "agent":{(AGENT):{"mode":"primary","description":DESCRIPTION,"permission":permission}},
@@ -67,7 +65,7 @@ impl Limited {
             .env("OPENCODE_DISABLE_CLAUDE_CODE", "1")
             .env("OPENCODE_CONFIG_PROJECT_DISABLE", "1")
             .env("OPENCODE_DISABLE_PROJECT_CONFIG", "1")
-            .env("OPENCODE_CONFIG_CONTENT", settings(self.target.collaborate).to_string());
+            .env("OPENCODE_CONFIG_CONTENT", settings(self.target.tools()).to_string());
         cmd
     }
 
@@ -82,7 +80,7 @@ impl Limited {
     }
 
     fn prepare(&self, existing: Option<String>, cancel: &UnixStream) -> Option<String> {
-        let rules: Vec<_> = permissions(self.target.collaborate)
+        let rules: Vec<_> = permissions(self.target.tools())
             .into_iter()
             .map(|(action, effect)| json!({"action":action,"resource":"*","effect":effect}))
             .collect();

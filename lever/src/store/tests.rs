@@ -3182,6 +3182,7 @@ fn an_interrupted_group_keeps_its_ordered_receipt_and_never_starts_a_return_on_r
         replaces: Vec::new(),
     };
     let launch = |name: &str| DelegatePlan::Limited {
+        carries_tools: false,
         why: None,
         access: crowbar_protocol::lever::DelegateAccess::FilesOnly,
         session_id: None,

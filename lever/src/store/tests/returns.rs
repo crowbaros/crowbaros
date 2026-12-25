@@ -7,6 +7,7 @@ fn give(store: &Store, child: &str) -> String {
     let mut request = task();
     request.key = child.into();
     let plan = DelegatePlan::Limited {
+        carries_tools: false,
         why: None,
         session_id: None,
         access: DelegateAccess::FilesOnly,
@@ -81,6 +82,7 @@ fn give_both(store: &Store, report: &TaskReport) -> [String; 2] {
     request.report = report.clone();
     request.assignments.extend(task().assignments);
     let plans = ["chosen", "other"].map(|child| DelegatePlan::Limited {
+        carries_tools: false,
         why: None,
         session_id: None,
         access: DelegateAccess::FilesOnly,
@@ -332,6 +334,7 @@ fn hears(store: &Store, way: &str, [chosen, other]: [&str; 2], others: bool, end
             let named = way != "approved without naming it";
             request.replaces = named.then(|| chosen.into()).into_iter().collect();
             let plan = |child: &str| DelegatePlan::Limited {
+                carries_tools: false,
                 why: None,
                 session_id: None,
                 access: DelegateAccess::FilesOnly,

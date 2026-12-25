@@ -36,6 +36,9 @@ is_limited = "agents.enabled=false" in sys.argv
 windows = owner and not is_limited and (home / "window-calls").exists()
 bridge = None
 command = None
+limited_tools = ["task_message", "task_messages", "delegate_targets", "delegate", "task_result", "cancel_task"]
+if (home / "limited-tools").exists():
+    limited_tools = json.loads((home / "limited-tools").read_text())
 if is_limited and (home / "exit-early").exists():
     left = int((home / "exit-early").read_text())
     if left:
@@ -146,8 +149,8 @@ def call_tools(bridge, calls):
 
 def task_call(name, **arguments):
     result = call_tools(bridge, [{"name": name, "arguments": arguments}])
-    messages = {"task_message", "task_messages"}
-    assert set(result["tools"]) == messages if is_limited else messages <= set(result["tools"])
+    offered = set(result["tools"])
+    assert offered == set(limited_tools) if is_limited else {"task_message", "task_messages"} <= offered
     reply = result["replies"][0]
     assert "error" not in reply, reply
     return reply
@@ -420,8 +423,8 @@ for line in sys.stdin:
         result = {"data": [{"name":"example", "runtimeStatus":"disabled", "tools":{}, "resources":[], "resourceTemplates":[]}], "nextCursor":None}
         if bridge:
             listed = call_tools(bridge, [])["tools"]
-            assert sorted(listed) == ["task_message", "task_messages"]
-            if (home / "extra-discussion-tool").exists():
+            assert sorted(listed) == sorted(limited_tools)
+            if (home / "extra-task-tool").exists():
                 listed.append("read_thread")
             result["data"].append({"name":"crowbar", "runtimeStatus":"connected", "tools":{n:{"name":n} for n in listed},
                                    "resources":[], "resourceTemplates":[]})
@@ -591,12 +594,11 @@ for line in sys.stdin:
             assert params["config"]["mcp_servers"]["example"]["enabled"] is False
             assert not any(key.startswith("mcp_servers.") for key in params["config"])
             bridge = params["config"]["mcp_servers"].get("crowbar")
+            assert (bridge["enabled_tools"] if bridge else []) == limited_tools
             if bridge:
                 assert bridge["args"] == ["mcp-bridge"] and bridge["env"]["CROWBAR_MCP_SESSION"]
                 assert bridge["enabled"] is True
                 assert bridge["default_tools_approval_mode"] == "approve"
-                assert bridge["enabled_tools"] == ["task_message", "task_messages"]
-                (home / "review-bridge").touch()
             assert params["sandbox"] == "read-only" and params["approvalPolicy"] == "never"
             with (home / "review-sessions").open("a") as output:
                 print(method, file=output)

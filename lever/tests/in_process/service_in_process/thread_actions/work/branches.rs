@@ -221,7 +221,6 @@ fn a_busy_delegate_far_below_sends_each_change_of_a_row_above_once() {
     assert_eq!(of_middle[0]["delegates"], json!({"working":1}));
 
     let mut working = parent_on(HarnessKind::OpenCode, FULL);
-    readers_can_delegate(&working);
     let mut chain = vec![working.parent.clone()];
     for level in 0..3 {
         let giver = chain[level].clone();
@@ -446,11 +445,12 @@ fn each_level_is_offered_the_tools_it_may_use_and_told_what_it_can_do() {
 fn a_read_only_session_without_the_tools_is_told_and_can_be_given_no_way_around_it() {
     let mut working = parent_on(HarnessKind::OpenCode, FULL);
     let top = working.parent.clone();
-    let (reader, brief) = working.child_of(&top, "read", &asks("codex", "commands"));
+    let (reader, brief) = working.child_of(&top, "read", &asks("claude", "files-only"));
     assert!(
         brief.contains("You can’t give work to other threads from this read-only session."),
         "{brief}"
     );
+    assert!(working.pair.harness.mcp_servers_for(&reader).is_empty());
     for request in [
         json!({"op":"delegate-targets","thread":reader}),
         json!({"op":"delegate","thread":reader,"turn":1,"key":"k","assignments":[assign("fake")]}),
@@ -796,21 +796,9 @@ fn a_report_whose_reader_lever_cannot_place_is_not_sent_unchecked() {
     assert!(!sent, "{calls:?}");
 }
 
-fn readers_can_delegate(working: &Working) {
-    working
-        .pair
-        .db
-        .execute_batch(
-            "CREATE TRIGGER readers_can_delegate AFTER INSERT ON tasks WHEN NEW.limited_to<>'parent' BEGIN
-                 UPDATE tasks SET can_delegate=1 WHERE id=NEW.id; END;",
-        )
-        .unwrap();
-}
-
 #[test]
 fn a_read_only_delegate_with_the_tools_gives_only_reading_and_answers_with_the_results() {
     let mut working = parent_on(HarnessKind::OpenCode, FULL);
-    readers_can_delegate(&working);
     let top = working.parent.clone();
     let (reader, brief) = working.child_of(&top, "read", &asks("codex", "commands"));
     assert!(
@@ -887,9 +875,35 @@ fn a_read_only_delegate_with_the_tools_gives_only_reading_and_answers_with_the_r
 }
 
 #[test]
+fn a_reader_keeps_the_tools_its_session_opened_with_whatever_the_levels_become() {
+    let mut working = parent_on(HarnessKind::OpenCode, FULL);
+    let top = working.parent.clone();
+    let reads = asks("codex", "commands");
+    let (opened_with, _) = working.child_of(&top, "with", &reads);
+    let tools = working.tool_names(&opened_with);
+    assert_eq!(tools.len(), 6);
+    working.limits(1, 8);
+    let (opened_without, brief) = working.child_of(&top, "without", &reads);
+    assert!(
+        brief.contains("You can’t give work to other threads from this read-only session."),
+        "{brief}"
+    );
+    assert_eq!(working.tool_names(&opened_with), tools);
+    refused(
+        &working.passes_on(&opened_with, "late", &reads),
+        "Lever Settings allow 1 level of delegates, so a delegate can’t give work to others.",
+    );
+    working.limits(3, 8);
+    assert!(working.pair.harness.mcp_servers_for(&opened_without).is_empty());
+    let late = json!({"op":"delegate","thread":opened_without,"turn":1,"key":"k","assignments":[reads]});
+    let reply = by_person(&mut working.pair, &late);
+    assert!(reply["message"].as_str().unwrap().starts_with(ONLY_READS), "{reply}");
+    working.child_of(&opened_with, "again", &reads);
+}
+
+#[test]
 fn a_delegate_that_only_reads_files_is_offered_no_harness_that_runs_commands() {
     let mut working = parent_on(HarnessKind::OpenCode, FULL);
-    readers_can_delegate(&working);
     let top = working.parent.clone();
     let (reader, _) = working.child_of(&top, "read", &asks("opencode", "files-only"));
     let more = "This thread can only read, so a delegate can’t have more access than that.";
@@ -904,7 +918,6 @@ fn a_delegate_that_only_reads_files_is_offered_no_harness_that_runs_commands() {
 #[test]
 fn a_reader_that_answers_the_person_hears_of_that_work_and_owes_its_parent_nothing_more() {
     let mut working = parent_on(HarnessKind::OpenCode, FULL);
-    readers_can_delegate(&working);
     let top = working.parent.clone();
     let (reader, _) = working.child_of(&top, "read", &asks("codex", "commands"));
     working.finishes(&reader, 1);
@@ -1024,7 +1037,6 @@ fn a_change_to_any_thread_above_refuses_new_work_and_holds_results() {
 #[test]
 fn a_top_thread_with_access_lever_does_not_know_stops_a_reader_that_waits() {
     let mut working = parent_on(HarnessKind::OpenCode, FULL);
-    readers_can_delegate(&working);
     let top = working.parent.clone();
     let (reader, _) = working.child_of(&top, "read", &asks("codex", "commands"));
     let (below, _) = working.child_of(&reader, "part", &assign("codex"));
@@ -1040,7 +1052,6 @@ fn a_top_thread_with_access_lever_does_not_know_stops_a_reader_that_waits() {
 #[test]
 fn a_reader_at_work_hears_that_a_delegate_of_its_own_has_ended() {
     let mut working = parent_on(HarnessKind::OpenCode, FULL);
-    readers_can_delegate(&working);
     let top = working.parent.clone();
     let (reader, _) = working.child_of(&top, "read", &asks("codex", "commands"));
     let (below, _) = working.child_of(&reader, "part", &assign("codex"));
@@ -1129,7 +1140,6 @@ fn after_a_restart_the_person_brings_saved_results_up_one_level_at_a_time() {
 fn after_a_restart_a_reader_with_an_open_task_still_stops_with_the_threads_above() {
     for answers in [false, true] {
         let mut working = parent_on(HarnessKind::OpenCode, FULL);
-        readers_can_delegate(&working);
         let top = working.parent.clone();
         let (reader, _) = working.child_of(&top, "read", &asks("opencode", "files-only"));
         let (below, _) = working.child_of(&reader, "part", &assign("opencode"));

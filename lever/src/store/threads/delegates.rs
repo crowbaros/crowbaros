@@ -673,11 +673,11 @@ impl Store {
             .count();
         self.all_or_none("record the tasks", || {
             let within = self.open_task(&request.thread, request.turn)?;
+            let taken = self.places_taken(&request.thread)?;
+            let below_last_level = taken.level + 1 < limits.levels;
             if count == 0
                 || plans.len() != request.assignments.len()
-                || !limits
-                    .room(self.places_taken(&request.thread)?)
-                    .is_ok_and(|room| count <= room)
+                || !limits.room(taken).is_ok_and(|room| count <= room)
                 || within.as_ref().is_some_and(|task| task.stopped)
             {
                 return Err("This parent cannot take the requested tasks.".into());
@@ -833,7 +833,7 @@ impl Store {
                                         child_thread,child_turn,ended_at,error,purpose,at,seq,person_chose,limited_to,
                                         why,can_delegate)
                      VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,COALESCE((
-                         SELECT can_delegate FROM tasks WHERE child_thread=?11 ORDER BY child_turn DESC LIMIT 1),0))",
+                         SELECT can_delegate FROM tasks WHERE child_thread=?11 ORDER BY child_turn DESC LIMIT 1),?21))",
                         params![
                             id,
                             group,
@@ -855,6 +855,14 @@ impl Store {
                             person_chose,
                             plan.access().id(),
                             plan.why(),
+                            below_last_level
+                                && matches!(
+                                    plan,
+                                    DelegatePlan::Limited {
+                                        carries_tools: true,
+                                        ..
+                                    }
+                                ),
                         ],
                     )
                     .map_err(|e| format!("could not save the task: {e}"))?;

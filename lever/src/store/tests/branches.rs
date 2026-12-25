@@ -1,6 +1,6 @@
 use super::limits::{limited, ordinary, task};
 use super::*;
-use crate::store::{CheckedFolder, DelegateGroup, GroupStop};
+use crate::store::{CheckedFolder, DelegateGroup, DelegatePlan, GroupStop};
 use crowbar_protocol::lever::{
     DelegateAccess, DelegationSettings, MAX_ACTIVE_DELEGATES, RecoverTasks, RecoveryAction, TaskChild, TaskReport,
     TaskSummary,
@@ -673,6 +673,60 @@ fn a_changed_parent_has_every_attached_level_below_it_checked_again() {
 }
 
 #[test]
+fn a_new_restricted_session_gets_the_tools_when_its_harness_carries_them_and_a_level_is_left() {
+    for levels in 1..=4 {
+        let tree = Tree::new("branch-tools");
+        tree.limits.set(BranchLimits { levels, active: 16 });
+        let mut giver = "top".to_owned();
+        for level in 1..=levels {
+            let kinds = ["ordinary", "without", "with"];
+            let request = tree.request(&giver, kinds.len(), &TaskReport::Each);
+            let children = kinds.map(|kind| format!("{kind}-{level}"));
+            let plans = [0, 1, 2].map(|at| match limited(&children[at], DelegateAccess::Commands) {
+                _ if at == 0 => ordinary(&children[at], "full-access"),
+                DelegatePlan::Limited {
+                    child,
+                    name,
+                    access,
+                    continuation_key,
+                    session_id,
+                    why,
+                    ..
+                } => DelegatePlan::Limited {
+                    child,
+                    name,
+                    access,
+                    continuation_key,
+                    session_id,
+                    why,
+                    carries_tools: at == 2,
+                },
+                plan => plan,
+            });
+            let admission = Admission {
+                limits: tree.limits.get(),
+                ..admission(false, 12)
+            };
+            tree.store.begin_group(&request, &folder(), &plans, admission).unwrap();
+            for (at, child) in children.iter().enumerate() {
+                let session = tree.store.limited_session(child, "work").unwrap();
+                let expected = (at > 0).then_some(at == 2 && level < levels);
+                assert_eq!(
+                    session.map(|session| session.delegates),
+                    expected,
+                    "{child} of {levels}"
+                );
+                if at != 2 {
+                    tree.end(child, &TurnState::Done);
+                }
+            }
+            giver = children[2].clone();
+        }
+        tree.close();
+    }
+}
+
+#[test]
 fn whether_a_restricted_session_can_delegate_stays_with_the_child() {
     let mut tree = Tree::new("branch-can-delegate");
     tree.limited = true;
@@ -697,6 +751,7 @@ fn whether_a_restricted_session_can_delegate_stays_with_the_child() {
     let mut request = tree.request("top", 1, &TaskReport::Each);
     request.assignments[0].continue_child = Some("a".into());
     let plan = crate::store::DelegatePlan::Limited {
+        carries_tools: false,
         why: None,
         access: DelegateAccess::Commands,
         child: "a".into(),

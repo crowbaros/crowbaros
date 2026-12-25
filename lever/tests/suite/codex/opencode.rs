@@ -485,3 +485,29 @@ fn opencode_promotion_keeps_a_queued_message_and_the_private_session_after_sourc
     );
     assert!(!home.exists());
 }
+
+#[test]
+fn opencode_delegate_that_only_reads_gives_work_on_and_answers_with_its_result() {
+    let dir = TempDir::new();
+    let (lever, mut peer, parent) = setup(&dir.0);
+    let mut watcher = handshake(&lever.person);
+    resume(&mut watcher, &parent);
+    let part = json!({"key":"part","assignments":[
+        {"instance":"work","model":MODEL,"effort":"high","brief":"Review fixture"}]});
+    fs::write(dir.0.join("part"), part.to_string()).unwrap();
+    let mut request = request(&parent, "read");
+    request["assignments"][0]["brief"] = json!("Give a part of this on");
+    let receipt = call(&mut peer, request);
+    let ended = task_ended(&mut watcher, &receipt);
+    assert_eq!(ended["state"], "done", "{ended} {}", calls(&dir.0));
+    assert_eq!(ended["child"]["turn"], 2, "{ended}");
+    let reader = receipt["tasks"][0]["child"].as_str().unwrap();
+    let given = call(&mut peer, json!({"op":"tasks","thread":reader}))["tasks"][0].clone();
+    assert_eq!(
+        (&given["access"], &given["state"]),
+        (&json!("files-only"), &json!("done")),
+        "{given}"
+    );
+    let report = resume(&mut peer, reader)["turns"][1]["message"].clone();
+    assert!(report.as_str().unwrap().contains("Reviewed"), "{report}");
+}

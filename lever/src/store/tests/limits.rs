@@ -27,6 +27,7 @@ fn folder() -> CheckedFolder {
 
 pub(super) fn limited(child: &str, access: DelegateAccess) -> DelegatePlan {
     DelegatePlan::Limited {
+        carries_tools: false,
         why: None,
         access,
         child: child.into(),

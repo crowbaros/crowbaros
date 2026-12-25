@@ -862,6 +862,49 @@ fn real_codex_keeps_fast_as_one_setting_through_a_restart_and_a_model_change() {
     }
 }
 
+const BRIDGED: [&str; 6] = [
+    "mcp__crowbar__cancel_task",
+    "mcp__crowbar__delegate",
+    "mcp__crowbar__delegate_targets",
+    "mcp__crowbar__task_message",
+    "mcp__crowbar__task_messages",
+    "mcp__crowbar__task_result",
+];
+
+#[test]
+#[ignore = "needs CROWBAR_CODEX, a Codex release Lever accepts"]
+fn real_codex_delegate_that_only_reads_gives_work_on_and_gets_its_result() {
+    for model in [PLAIN_CALLS, CODE_MODE] {
+        let dir = TempDir::new();
+        let calls = json!([
+            {"name":"delegate_targets","arguments":{"instance":"fixture"}},
+            {"name":"delegate","arguments":{"key":"part","assignments":[
+                {"instance":"fixture","model":"fixture","effort":"high","brief":"Private review"}]}}
+        ]);
+        let (_model, instance) = real_codex(&dir.0, model, &calls);
+        let (lever, mut peer, parent) = delegate_parent_in(&dir.0, vec![instance], &dir.0);
+        ready(&mut peer, &dir.0);
+        let mut watcher = handshake(&lever.person);
+        watcher.set_read_timeout(Some(PATIENCE)).unwrap();
+        resume(&mut watcher, &parent);
+        let mut request = limited_task(&parent, "read", "Check the draft.");
+        request["assignments"][0]["instance"] = json!("real");
+        request["assignments"][0]["model"] = json!(model);
+        let receipt = call(&mut peer, request);
+        assert_eq!(receipt["reply"], "delegated", "{receipt}");
+        let ended = task_ended(&mut watcher, &receipt);
+        let reader = receipt["tasks"][0]["child"].as_str().unwrap();
+        let record = resume(&mut peer, reader);
+        assert_eq!(ended["state"], "done", "{ended} {record}");
+        assert_eq!(ended["child"]["turn"], 2, "{ended} {record}");
+        let heard = heard(&mut peer, reader);
+        assert_eq!(heard[0]["targets"][0]["access"], "commands", "{heard:?}");
+        assert_eq!(heard[1]["tasks"][0]["access"], "commands", "{heard:?}");
+        let report = record["turns"][1]["message"].as_str().unwrap();
+        assert!(report.contains("Independent answer"), "{report}");
+    }
+}
+
 fn a_limited_delegate_can_only_read(model: &str) {
     let dir = TempDir::new();
     let work = dir.0.join("work");
@@ -914,15 +957,18 @@ fn a_limited_delegate_can_only_read(model: &str) {
         .map(|tool| tool.as_str().unwrap())
         .collect();
     tools.sort_unstable();
-    let mut expected = vec!["apply_patch", "exec_command", "view_image", "write_stdin"];
+    let mut expected = vec![
+        "apply_patch",
+        "exec_command",
+        "list_mcp_resource_templates",
+        "list_mcp_resources",
+        "read_mcp_resource",
+        "view_image",
+        "write_stdin",
+    ];
     if model == CODE_MODE {
-        expected.extend([
-            "clock__curr_time",
-            "list_mcp_resource_templates",
-            "list_mcp_resources",
-            "message_user__request_user_input",
-            "read_mcp_resource",
-        ]);
+        expected.extend(BRIDGED);
+        expected.extend(["clock__curr_time", "message_user__request_user_input"]);
     } else {
         expected.push("tool_search");
     }

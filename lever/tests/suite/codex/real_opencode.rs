@@ -10,6 +10,15 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
 const MODEL: &str = "opencode/example-free";
+const OFFERED: [&str; 7] = [
+    "crowbar_cancel_task",
+    "crowbar_delegate",
+    "crowbar_delegate_targets",
+    "crowbar_task_message",
+    "crowbar_task_messages",
+    "crowbar_task_result",
+    "read",
+];
 
 fn real_opencode(dir: &Path, calls: &Value) -> (Model, Value) {
     let program = std::env::var("CROWBAR_OPENCODE").expect("set CROWBAR_OPENCODE to the program");
@@ -55,7 +64,7 @@ pub(super) fn watching(lever: &RunningLever, thread: &str) -> UnixStream {
 
 #[test]
 #[ignore = "needs CROWBAR_OPENCODE, an OpenCode release Lever accepts"]
-fn real_opencode_limited_delegate_has_no_tool_but_read() {
+fn real_opencode_limited_delegate_has_no_tool_but_read_and_the_task_tools() {
     let dir = TempDir::new();
     let work = project(&dir.0);
     let calls = json!([{"name":"read","arguments":{"path":work.join("draft.txt")}}]);
@@ -74,7 +83,38 @@ fn real_opencode_limited_delegate_has_no_tool_but_read() {
     assert_eq!(ended["state"], "done", "{ended} {}", resume(&mut peer, child));
     let heard = heard(&mut peer, child);
     assert!(heard[0].to_string().contains("The draft"), "{heard:?}");
-    assert_eq!(heard[1], json!(["read"]), "{heard:?}");
+    assert_eq!(heard[1], json!(OFFERED), "{heard:?}");
+}
+
+#[test]
+#[ignore = "needs CROWBAR_OPENCODE, an OpenCode release Lever accepts"]
+fn real_opencode_delegate_that_only_reads_gives_work_on_and_gets_its_result() {
+    let dir = TempDir::new();
+    let work = project(&dir.0);
+    let calls = json!([
+        {"name":"crowbar_delegate_targets","arguments":{"instance":"real"}},
+        {"name":"crowbar_delegate","arguments":{"key":"part","assignments":[
+            {"instance":"real","model":MODEL,"effort":"high","brief":"Read the draft."}]}}
+    ]);
+    let (_model, instance) = real_opencode(&dir.0, &calls);
+    let (lever, mut peer, parent) = delegate_parent_in(&dir.0, vec![instance], &work);
+    ready(&mut peer, &work);
+    let mut watcher = watching(&lever, &parent);
+    let mut request = limited_task(&parent, "real", "Make the calls.");
+    request["assignments"][0]["instance"] = json!("real");
+    request["assignments"][0]["model"] = json!(MODEL);
+    request["assignments"][0]["access"] = json!("files-only");
+    let receipt = call(&mut peer, request);
+    assert_eq!(receipt["reply"], "delegated", "{receipt}");
+    let ended = task_ended(&mut watcher, &receipt);
+    let reader = receipt["tasks"][0]["child"].as_str().unwrap();
+    let record = resume(&mut peer, reader);
+    assert_eq!(ended["state"], "done", "{ended} {record}");
+    assert_eq!(ended["child"]["turn"], 2, "{ended} {record}");
+    let heard = heard(&mut peer, reader);
+    assert_eq!(heard[1]["tasks"][0]["access"], "files-only", "{heard:?}");
+    let report = record["turns"][1]["message"].as_str().unwrap();
+    assert!(report.contains("ready"), "{report}");
 }
 
 #[test]
@@ -115,8 +155,7 @@ fn real_opencode_shares_a_message_with_the_parent_whatever_its_access() {
             json!({"instance":"real","model":MODEL,"effort":"high","brief":"Make the calls.","access":access});
         let heard = shares_a_message(&lever, &mut peer, &dir.0, &parent, &assignment);
         if access == "files-only" {
-            let offered = json!(["crowbar_task_message", "crowbar_task_messages", "read"]);
-            assert_eq!(heard[2], offered, "{heard:?}");
+            assert_eq!(heard[2], json!(OFFERED), "{heard:?}");
         }
     }
 }

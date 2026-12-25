@@ -385,6 +385,7 @@ impl Service {
                     return self.continue_limited(planning, choice, inst, child, *access, name);
                 }
                 Ok(DelegatePlan::Limited {
+                    carries_tools: factory::can_collaborate(inst.kind),
                     child: format!("t-{}", crate::sys::random_hex(6)),
                     name,
                     access: *access,
@@ -497,6 +498,7 @@ impl Service {
             .filter(|session| session.access == Some(access))
             .ok_or_else(unavailable)?;
         Ok(DelegatePlan::Limited {
+            carries_tools: factory::can_collaborate(inst.kind),
             child: child.into(),
             name,
             access,
