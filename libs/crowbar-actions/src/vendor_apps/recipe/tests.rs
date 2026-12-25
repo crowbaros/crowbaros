@@ -799,6 +799,25 @@ fn the_shipped_spotify_slack_zed_and_ollama_recipes_read_and_are_supported() {
 }
 
 #[test]
+fn the_version_command_s_variables_are_named_as_variables_and_belong_to_a_command() {
+    let set = "version_env = { OLLAMA_HOST = \"127.0.0.1:1\" }";
+    assert!(OLLAMA.contains(set));
+    for (bad, what) in [
+        ("{ \"A=B\" = \"x\" }", "not an environment variable"),
+        ("{ \"\" = \"x\" }", "not an environment variable"),
+        ("{ \"1A\" = \"x\" }", "not an environment variable"),
+        ("{ A = \"x\\u0000\" }", "one line of text"),
+        ("{ A = \"x\\ny\" }", "one line of text"),
+    ] {
+        let error = parse(&OLLAMA.replace(set, &format!("version_env = {bad}"))).unwrap_err();
+        assert!(error.contains("`version_env") && error.contains(what), "{bad}: {error}");
+    }
+    let image = format!("version_env = {{ A = \"x\" }}\n{T3_CODE}");
+    let error = parse(&image).unwrap_err();
+    assert!(error.contains("this recipe names none"), "{error}");
+}
+
+#[test]
 fn a_host_a_redirect_may_lead_to_is_spelled_out_and_never_a_pattern_or_an_address() {
     let host = "redirects = [\"d3fo0g5hm7lbuv.cloudfront.net\"]";
     assert!(SLACK.contains(host));

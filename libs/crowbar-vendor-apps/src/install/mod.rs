@@ -114,7 +114,7 @@ pub(super) fn reported_version(cx: &Context, name: &str, record: &Record) -> Res
         .ok_or("its record names no version command")?;
     let path = installed_program(cx, name, record, program)
         .ok_or_else(|| format!("its version command names {program}, which it does not link"))?;
-    version::reported(&path, args)
+    version::reported(&path, args, &record.version_env)
 }
 
 /// Where the installed app keeps the program a record's command names: a

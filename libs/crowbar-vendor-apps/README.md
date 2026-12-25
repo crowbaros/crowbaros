@@ -26,7 +26,7 @@ publication. Theme packages supply no vendor recipe or program to run.
 | Module | What it does |
 | --- | --- |
 | `origin/` | Finds the release to take: on GitHub, on a vendor's own site, in a vendor's apt repository, or from a vendor's release manifests |
-| `fetch.rs`, `digest.rs` | Downloads over HTTPS with `ureq`, follows a redirect only on the same host or to one the recipe names, takes the SHA-256 and SHA-512 of what it downloads, and holds them beside the checksum a file must have |
+| `fetch.rs`, `digest.rs` | Downloads over HTTPS with `ureq`, follows a redirect only on the same host or to one the recipe names, gives up on a transfer that stops for a minute, takes the SHA-256 and SHA-512 of what it downloads, and holds them beside the checksum a file must have |
 | `theme.rs` | Reads one tar or tar.gz stream for the theme action with the [package limits](../../docs/appearance/theme-spec.md#installable-packages) |
 | `checksum/` | Finds the checksum the release publishes and compares it |
 | `format/` | Makes the app's folder from the download: a tarball, one bare program, a Debian package's files, or an AppImage kept whole. `unpacked.rs` finds the launcher entry and icons of an unpacked app, and `zstd.rs` is the one zstd reader, which bounds the memory a frame may take |
@@ -36,7 +36,7 @@ publication. Theme packages supply no vendor recipe or program to run.
 | `launcher.rs`, `desktop_entry.rs` | The app's launcher entry and icons |
 | `leftovers.rs` | What an app leaves of its own once removed: the processes still running from its folder or from what it keeps, and the size of what it keeps |
 | `beneath.rs` | File operations that never follow a link out of the folder they are given |
-| `version.rs`, `machine.rs`, `void.rs` | What version an app reports, which libc the machine has, and whether Void carries a name |
+| `version.rs`, `machine.rs`, `void.rs` | What version an app reports, which libc the machine has, whether Void carries a name, and which Void packages are installed, so that only the missing ones raise an ask |
 | `install/` | Install, list, show, save, update, check, and remove, built from the rest |
 
 ## Who calls it

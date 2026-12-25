@@ -854,7 +854,7 @@ impl Packages {
                                             _ => "Shipped",
                                         };
                                         let meta = if row.needs_root {
-                                            format!("{badge} · Root ask")
+                                            format!("{badge} · May ask for root")
                                         } else {
                                             badge.to_string()
                                         };
@@ -1059,17 +1059,7 @@ impl Packages {
                         ));
                     }
                     if details.needs_root {
-                        let mut root_lines =
-                            vec!["Requires root via Base's root helper behind one Fulcrum ask:".to_string()];
-                        if !details.root_packages.is_empty() {
-                            root_lines.push(format!("  Void packages: {}", details.root_packages.join(", ")));
-                        }
-                        for cmd in &details.root_install {
-                            root_lines.push(format!("  Install: {} (in {})", cmd.argv.join(" "), cmd.cwd));
-                        }
-                        for cmd in &details.root_remove {
-                            root_lines.push(format!("  Remove: {} (in {})", cmd.argv.join(" "), cmd.cwd));
-                        }
+                        let root = root_text(&details);
                         body = body.child(
                             div()
                                 .p(px(8.))
@@ -1078,8 +1068,8 @@ impl Packages {
                                 .text_size(p.mono.px(12.))
                                 .id("vendor-root")
                                 .role(Role::Label)
-                                .aria_label(root_lines[0].clone())
-                                .child(root_lines.join("\n")),
+                                .aria_label(root.clone())
+                                .child(root),
                         );
                     }
                     if details.source != "missing" {
@@ -1152,6 +1142,23 @@ impl Packages {
             Page::Installed => unreachable!(),
         }
     }
+}
+
+fn root_text(details: &VendorAppDetails) -> String {
+    let packages = details.root_packages.join(", ");
+    if details.root_install.is_empty() && details.root_remove.is_empty() {
+        return format!("Asks for root once if any of these Void packages are missing:\n  {packages}");
+    }
+    let mut lines = vec!["Requires root via Base's root helper behind one Fulcrum ask:".to_string()];
+    if !packages.is_empty() {
+        lines.push(format!("  Void packages, if missing: {packages}"));
+    }
+    for (when, commands) in [("Install", &details.root_install), ("Remove", &details.root_remove)] {
+        for cmd in commands {
+            lines.push(format!("  {when}: {} (in {})", cmd.argv.join(" "), cmd.cwd));
+        }
+    }
+    lines.join("\n")
 }
 
 /// What a row and the details say of an update available.

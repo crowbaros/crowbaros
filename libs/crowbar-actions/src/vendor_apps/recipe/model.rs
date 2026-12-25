@@ -26,6 +26,10 @@ pub struct Recipe {
     /// from its launcher entry.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub version: Vec<String>,
+    /// Environment variables set for `version`, for an app that would
+    /// otherwise answer for something else, such as a server it finds.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub version_env: BTreeMap<String, String>,
     pub origin: Origin,
     /// The file to take from a release, for each machine: an architecture,
     /// or one with musl's libc, `<arch>-musl`.

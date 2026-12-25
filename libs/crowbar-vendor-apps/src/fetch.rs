@@ -15,6 +15,20 @@ const SMALL_LIMIT: u64 = 16 * 1024 * 1024;
 /// The most a download may take: far more than any app's release.
 pub(crate) const DOWNLOAD_LIMIT: u64 = 2 << 30;
 
+struct Patience {
+    stalled: Duration,
+    whole: Duration,
+}
+
+const FOR_TEXT: Patience = Patience {
+    stalled: Duration::from_secs(60),
+    whole: Duration::from_secs(60 * 30),
+};
+const FOR_DOWNLOAD: Patience = Patience {
+    stalled: Duration::from_secs(60),
+    whole: Duration::from_secs(60 * 60 * 24),
+};
+
 /// Whether the command may fetch from this URL.
 pub(crate) fn check_url(url: &str) -> Result<(), String> {
     if url.starts_with("https://") || is_loopback(url) {
@@ -51,7 +65,6 @@ fn agent(url: &str) -> Result<ureq::Agent, String> {
         .http_status_as_error(false)
         .timeout_connect(Some(Duration::from_secs(30)))
         .timeout_recv_response(Some(Duration::from_secs(60)))
-        .timeout_recv_body(Some(Duration::from_secs(60 * 30)))
         .user_agent(concat!("crowbar-install/", env!("CARGO_PKG_VERSION")))
         .build()
         .new_agent())
@@ -88,12 +101,22 @@ pub(crate) fn theme_archive(url: &str) -> Result<Box<dyn Read>, crowbar_actions:
     Ok(Box::new(response.into_body().into_reader()))
 }
 
-fn follow(url: &str, accept: &str, home: &str, hosts: &[String]) -> Result<ureq::http::Response<ureq::Body>, String> {
+fn follow(
+    url: &str,
+    accept: &str,
+    home: &str,
+    hosts: &[String],
+    patience: &Patience,
+) -> Result<ureq::http::Response<ureq::Body>, String> {
     let client = agent(url)?;
     let mut current = url.to_string();
     for _ in 0..=MAX_REDIRECTS {
         let response = client
             .get(&current)
+            .config()
+            .timeout_per_read(Some(patience.stalled))
+            .timeout_recv_body(Some(patience.whole))
+            .build()
             .header("Accept", accept)
             .call()
             .map_err(|e| format!("cannot fetch {}: {e}", without_query(&current)))?;
@@ -163,7 +186,7 @@ fn check_destination(url: &str, home: &str, hosts: &[String]) -> Result<(), Stri
 /// A small text, such as a release's description or a file of checksums.
 /// Redirects are followed on its own host and to `hosts`.
 pub(crate) fn text(url: &str, accept: &str, hosts: &[String]) -> Result<String, String> {
-    small_text(url, follow(url, accept, own_host(url)?, hosts)?)
+    small_text(url, follow(url, accept, own_host(url)?, hosts, &FOR_TEXT)?)
 }
 
 /// A small text fetched only from under `prefix`: redirects are followed
@@ -175,7 +198,7 @@ pub(crate) fn text_under(url: &str, accept: &str, prefix: &str, hosts: &[String]
     if !is_under_prefix(url, prefix) {
         return Err(format!("{url} leaves the pinned origin {prefix}, so it is refused"));
     }
-    small_text(url, follow(url, accept, prefix, hosts)?)
+    small_text(url, follow(url, accept, prefix, hosts, &FOR_TEXT)?)
 }
 
 fn small_text(url: &str, response: ureq::http::Response<ureq::Body>) -> Result<String, String> {
@@ -303,14 +326,14 @@ fn resolve_redirect(current: &str, location: &str) -> Option<String> {
 /// Downloads `url` into a new file at `to`, and returns its SHA-256 and
 /// its SHA-512. Redirects are followed on its own host and to `hosts`.
 pub(crate) fn download(url: &str, to: &Path, hosts: &[String]) -> Result<Hashes, String> {
-    download_at_most(url, to, hosts, DOWNLOAD_LIMIT)
+    download_at_most(url, to, hosts, DOWNLOAD_LIMIT, &FOR_DOWNLOAD)
 }
 
 /// As `download`, refusing a file larger than `limit`, of which nothing is
 /// kept.
-fn download_at_most(url: &str, to: &Path, hosts: &[String], limit: u64) -> Result<Hashes, String> {
+fn download_at_most(url: &str, to: &Path, hosts: &[String], limit: u64, patience: &Patience) -> Result<Hashes, String> {
     let too_large = || format!("{url} is larger than {limit} bytes, so it is refused");
-    let response = follow(url, "application/octet-stream", own_host(url)?, hosts)?;
+    let response = follow(url, "application/octet-stream", own_host(url)?, hosts, patience)?;
     let said = response
         .headers()
         .get("content-length")
@@ -474,7 +497,7 @@ mod tests {
     fn a_download_gives_both_its_sha256_and_its_sha512() {
         let dir = tempfile::TempDir::new().unwrap();
         let to = dir.path().join("download");
-        let hashes = download_at_most(&serve_once(b"abc".to_vec(), true), &to, &[], 1000).unwrap();
+        let hashes = download_at_most(&serve_once(b"abc".to_vec(), true), &to, &[], 1000, &FOR_DOWNLOAD).unwrap();
         // FIPS 180-4's own examples for "abc".
         assert_eq!(
             hashes.sha256,
@@ -493,13 +516,57 @@ mod tests {
         let dir = tempfile::TempDir::new().unwrap();
         for say_length in [true, false] {
             let to = dir.path().join(format!("download-{say_length}"));
-            let error = download_at_most(&serve_once(vec![7; 5000], say_length), &to, &[], 1000).unwrap_err();
+            let error =
+                download_at_most(&serve_once(vec![7; 5000], say_length), &to, &[], 1000, &FOR_DOWNLOAD).unwrap_err();
             assert!(error.contains("is larger than 1000 bytes"), "{error}");
             assert!(!to.exists());
         }
         let to = dir.path().join("small");
-        download_at_most(&serve_once(vec![7; 500], true), &to, &[], 1000).unwrap();
+        download_at_most(&serve_once(vec![7; 500], true), &to, &[], 1000, &FOR_DOWNLOAD).unwrap();
         assert_eq!(std::fs::read(&to).unwrap().len(), 500);
+    }
+
+    fn serve_slowly(parts: usize, apart: Duration, then_hold: bool) -> String {
+        use std::io::{BufRead, BufReader};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let lines = BufReader::new(stream.try_clone().unwrap()).lines();
+            for _ in lines.map_while(Result::ok).take_while(|line| !line.is_empty()) {}
+            let length = parts + usize::from(then_hold);
+            let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {length}\r\n\r\n");
+            for _ in 0..parts {
+                std::thread::sleep(apart);
+                let _ = stream.write_all(b"x");
+            }
+            if then_hold {
+                let _ = stream.read(&mut [0]);
+            }
+        });
+        format!("http://127.0.0.1:{port}/file")
+    }
+
+    #[test]
+    fn a_slow_download_goes_on_while_data_comes_and_one_that_stops_is_given_up() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let patience = Patience {
+            stalled: Duration::from_secs(2),
+            whole: FOR_DOWNLOAD.whole,
+        };
+        let get = |url: &str, name: &str| download_at_most(url, &dir.path().join(name), &[], 1000, &patience);
+        let start = std::time::Instant::now();
+        get(&serve_slowly(12, Duration::from_millis(250), false), "slow").unwrap();
+        assert!(start.elapsed() > patience.stalled, "{:?}", start.elapsed());
+        assert_eq!(std::fs::read(dir.path().join("slow")).unwrap(), [b'x'; 12]);
+        let error = get(&serve_slowly(1, Duration::ZERO, true), "stopped").unwrap_err();
+        assert!(error.contains("broke off"), "{error}");
+        assert!(!dir.path().join("stopped").exists());
+        let slowest = DOWNLOAD_LIMIT / FOR_DOWNLOAD.whole.as_secs();
+        assert!(
+            slowest < 32 * 1024,
+            "the largest download needs {slowest} bytes a second"
+        );
     }
 
     #[test]

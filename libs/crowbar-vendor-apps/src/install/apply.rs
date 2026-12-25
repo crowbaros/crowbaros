@@ -338,7 +338,7 @@ pub(super) fn put_in_place(
                 Some(target) => staged.join(target),
                 None => cx.home.bin().join(version),
             };
-            let reported = version::reported(&program, &recipe.version[1..])
+            let reported = version::reported(&program, &recipe.version[1..], &recipe.version_env)
                 .map_err(|e| format!("{name}'s install step ran, but {e}, so {name} is not installed"))?;
             if version::number(&reported) != Some(wanted) {
                 return Err(format!(
@@ -361,6 +361,7 @@ pub(super) fn put_in_place(
         sha512: Some(got.sha512.clone()),
         links: links.clone(),
         version: recipe.version.clone(),
+        version_env: recipe.version_env.clone(),
         creates: recipe.install.as_ref().map_or_default(|step| step.creates.clone()),
         appimage,
         desktop: desktop_paths.clone(),

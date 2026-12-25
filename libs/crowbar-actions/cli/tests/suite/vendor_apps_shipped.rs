@@ -317,12 +317,15 @@ fn zed_s_tarball_brings_its_launcher_entry_its_icons_and_its_windows_app_id() {
 }
 
 #[test]
-fn ollama_s_tarball_compressed_with_zstd_is_unpacked_and_its_version_read_past_its_warnings() {
+fn ollama_s_tarball_compressed_with_zstd_is_unpacked_and_its_version_is_its_own_whatever_server_answers() {
     let person = Person::new();
     let publish = |version: &str| {
         let program = format!(
-            "#!/bin/sh\necho 'Warning: could not connect to a running Ollama instance'\n\
-             echo 'Warning: client version is {version}'\n"
+            "#!/bin/sh\nserver=$(cat {} 2>/dev/null)\n[ \"${{OLLAMA_HOST:-}}\" != 127.0.0.1:1 ] || server=\n\
+             [ -n \"$server\" ] || echo 'Warning: could not connect to a running Ollama instance'\n\
+             [ -z \"$server\" ] || echo \"ollama version is $server\"\n\
+             [ \"$server\" = {version} ] || echo 'Warning: client version is {version}'\n",
+            person.root.join("server").display()
         );
         let files = tar(&[
             ("bin/ollama", 0o755, program.as_bytes()),
@@ -339,15 +342,26 @@ fn ollama_s_tarball_compressed_with_zstd_is_unpacked_and_its_version_read_past_i
             &tarball,
         );
     };
+    let server_at = |version: &str| std::fs::write(person.root.join("server"), version).unwrap();
     publish("0.40.26");
     let said = person.ok(&["vendor-apps", "install", "ollama"]);
     assert!(said.contains("Installed ollama (client version is 0.40.26)"), "{said}");
     let library = person.at(".local/share/crowbaros/apps/ollama/lib/ollama/libggml-base.so.1");
     assert_eq!(std::fs::read(library).unwrap(), b"\x7fELF");
-    assert!(person.ok(&["vendor-apps", "update"]).contains("ollama is up to date"));
+    for server in ["0.40.26", "0.41.0"] {
+        server_at(server);
+        assert!(person.ok(&["vendor-apps", "update"]).contains("ollama is up to date"));
+        let said = person.ok(&["vendor-apps", "list"]);
+        assert!(said.contains("client version is 0.40.26"), "{said}");
+    }
     publish("0.41.0");
-    person.ok(&["vendor-apps", "update"]);
-    assert!(person.ok(&["vendor-apps", "list"]).contains("client version is 0.41.0"));
+    let said = person.ok(&["vendor-apps", "check", "ollama"]);
+    assert!(said.contains("v0.41.0 is available"), "{said}");
+    server_at("0.40.26");
+    let said = person.ok(&["vendor-apps", "update"]);
+    assert!(said.contains("Installed ollama"), "{said}");
+    let said = person.ok(&["vendor-apps", "list"]);
+    assert!(said.contains("client version is 0.41.0"), "{said}");
     person.ok(&["vendor-apps", "remove", "ollama"]);
     assert!(person.files_in_local().is_empty());
 }

@@ -57,6 +57,12 @@ impl Recipe {
             (Format::Appimage, true) | (_, false) => {}
             (_, true) => return Err("`version` names no command".into()),
         }
+        if self.version.is_empty() && !self.version_env.is_empty() {
+            return Err("`version_env` is for the command `version` names, and this recipe names none".into());
+        }
+        for (name, value) in &self.version_env {
+            check_variable(name, value)?;
+        }
         let origin = &self.origin;
         let apt_keys = [
             ("suite", &origin.suite),
@@ -348,6 +354,20 @@ impl Recipe {
             _ => Ok(()),
         }
     }
+}
+
+fn check_variable(name: &str, value: &str) -> Result<(), String> {
+    let named = name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if !named {
+        return Err(format!(
+            "`version_env` names {name:?}, which is not an environment variable: use letters, digits and `_`, not starting with a digit"
+        ));
+    }
+    if value.chars().any(char::is_control) {
+        return Err(format!("`version_env.{name}` must be one line of text"));
+    }
+    Ok(())
 }
 
 /// Validates a `[start]` section: its words go into a script and a launcher

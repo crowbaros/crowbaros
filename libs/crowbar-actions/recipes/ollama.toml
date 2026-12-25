@@ -2,6 +2,7 @@ description = "Ollama, which runs language models on this machine"
 format = "tarball"
 updates_itself = false
 version = ["ollama", "--version"]
+version_env = { OLLAMA_HOST = "127.0.0.1:1" }
 
 [origin]
 github = "ollama/ollama"

@@ -150,6 +150,11 @@ fn vendor_app_save_input_schema() -> Value {
                         "items": { "type": "string" },
                         "description": "Command that prints the installed version (e.g. ['codex', '--version']). Omit for appimage."
                     },
+                    "version_env": {
+                        "type": "object",
+                        "description": "Optional environment variables for the version command, when it would otherwise report something other than the installed program, such as a server it finds (e.g. {'OLLAMA_HOST': '127.0.0.1:1'}, where no server answers).",
+                        "additionalProperties": { "type": "string" }
+                    },
                     "origin": {
                         "type": "object",
                         "description": "Exactly one of github ('owner/repo'), url (+ latest or tag), apt (+ suite, component, package), or manifests (a folder of per-machine JSON release manifests, each giving version, url, and sha512 or sha256).",

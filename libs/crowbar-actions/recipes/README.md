@@ -60,7 +60,7 @@ crowbar vendor-apps save --json --input -    # validate and write a custom recip
 - **List.** Every recipe, CrowbarOS's and the person's own, with whether its
   app is installed, and for an installed app the version the app itself
   prints, from the command its recipe names: the first line with a version
-  number in it. An AppImage's is the
+  number in it, without a `Warning: ` before it. An AppImage's is the
   `X-AppImage-Version` its launcher entry gives, read from the AppImage as it
   is now. For a DwarFS terminal the install record gives the release tag.
 - **Update.** For each installed app that does not update itself, it reads
@@ -233,6 +233,7 @@ Every key:
 | `format` | yes | `tarball`: a tar archive compressed with gzip, or with zstd where the file's name ends in `.zst`, unpacked into the app's folder. `appimage`: an AppImage, kept whole at a fixed path and mounted with FUSE. `binary`: one program, plain or compressed with zstd, kept in the app's folder under the file's name without `.zst`: `claude.zst` becomes `claude`. A file whose name ends in `.zst` is decompressed by the command itself. `deb`: a Debian package from an apt repository, whose files, and none of its scripts, are unpacked into the app's folder. |
 | `updates_itself` | yes | `true` when the app keeps itself up to date, so `--update` leaves it. |
 | `version` | but for an AppImage | The command that prints the app's version, as a list. Its first word is one of the programs in `links`, or a program the install step makes in `~/.local/bin`. An AppImage's recipe names none. Its launcher entry or the recorded release tag gives its version. |
+| `version_env` | no | Environment variables for that command, as a table, for an app that would otherwise report something other than the program installed: `{ OLLAMA_HOST = "127.0.0.1:1" }`. |
 | `origin.github` | one of these four | The GitHub repository the releases come from, `owner/name`. |
 | `origin.url` | | A vendor's own site, for an app not released on GitHub. The release's files are paths under it. |
 | `origin.latest` | with `origin.url` | The file on the site, a path under `origin.url`, that holds the latest version and nothing else. What it holds must be a version, `2.1.30` or `2.1.30-beta.1`; anything else, such as a page from a site that is down, is refused. |
@@ -513,6 +514,9 @@ itself in place, in `zed.app/` in the app's folder.
 1.8 GB and takes about 2.8 GB unpacked, most of it libraries for GPUs. The
 recipe installs the program alone, and starts no server. `ollama serve`
 starts one. Removing Ollama leaves its models in `~/.ollama`.
+`ollama --version` gives the version of the server that answers it first, which
+can be another copy or an older one still running. `version_env` points it at
+an address where none answers, so it gives the installed program's own.
 
 ## A Debian package
 
