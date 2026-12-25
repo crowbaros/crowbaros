@@ -120,7 +120,7 @@ pub(super) struct Dress {
 }
 
 impl Dress {
-    fn own(player: Option<AppIcon>) -> Self {
+    pub(super) fn own(player: Option<AppIcon>) -> Self {
         Self {
             pack: None,
             apps: vec![
@@ -182,6 +182,7 @@ pub(super) struct Shelf {
     pub(super) read: bool,
     reading: bool,
     stale: bool,
+    seeking: bool,
 }
 
 struct Reading {
@@ -223,6 +224,14 @@ impl Shelf {
 
     pub(super) fn reading(&self) -> bool {
         self.reading
+    }
+
+    pub(super) fn knows(&self) -> bool {
+        self.read && !self.seeking
+    }
+
+    pub(super) fn place(&self, choice: AppIcons) -> Option<usize> {
+        self.dresses.iter().position(|dress| dress.choice() == choice)
     }
 
     pub(super) fn role(role: FontRole) -> usize {
@@ -272,6 +281,14 @@ fn shelf(this: &mut Settings) -> &mut Shelf {
 }
 
 impl super::Controls {
+    pub(super) fn seek(&mut self, choice: AppIcons, cx: &mut Context<Settings>) {
+        let shelf = &mut self.shelf;
+        if (shelf.read || shelf.reading) && shelf.place(choice).is_none() {
+            shelf.seeking = true;
+            self.read_shelf(cx);
+        }
+    }
+
     pub(super) fn read_shelf(&mut self, cx: &mut Context<Settings>) {
         let shelf = &mut self.shelf;
         if shelf.library.is_none() {
@@ -279,6 +296,7 @@ impl super::Controls {
         }
         let Some(library) = shelf.library.clone() else {
             shelf.read = true;
+            shelf.seeking = false;
             return;
         };
         if std::mem::replace(&mut shelf.reading, true) {
@@ -307,7 +325,8 @@ impl super::Controls {
                     }
                 }
                 let stale = std::mem::take(&mut shelf.stale);
-                style.icons.follow(style.shelf.dresses.len(), cx);
+                shelf.seeking &= stale;
+                style.icons.follow(&style.shelf.dresses, cx);
                 for picker in &mut style.pickers {
                     picker.refresh(&style.shelf, cx);
                 }

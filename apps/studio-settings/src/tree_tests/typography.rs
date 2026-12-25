@@ -196,6 +196,9 @@ impl Library for Shop {
         if let Some(gate) = &self.unpacks {
             gate.wait();
         }
+        if (progress.cancelled)() {
+            return Err(ActionError::unavailable("The install was stopped."));
+        }
         self.installed.lock().unwrap().push(pack.id);
         Ok(())
     }

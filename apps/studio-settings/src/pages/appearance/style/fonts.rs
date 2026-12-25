@@ -8,7 +8,10 @@ use super::{
 };
 use crate::{
     layout,
-    pages::{choices::activate, common::tab_focus},
+    pages::{
+        choices::activate,
+        common::{fresh_click, tab_focus},
+    },
     scroll,
     theme::Palette,
 };
@@ -20,7 +23,7 @@ use crowbar_ui::{
     file_size,
 };
 use gpui::{
-    AnyElement, Context, Div, Entity, FocusHandle, Focusable, KeyDownEvent, Role, ScrollStrategy, Stateful,
+    AnyElement, Context, Div, Entity, FocusHandle, Focusable, KeyDownEvent, Pixels, Role, ScrollStrategy, Stateful,
     Subscription, UniformListScrollHandle, WeakEntity, Window, div, prelude::*, px, relative, rgb, rgba, uniform_list,
 };
 use std::ops::Range;
@@ -45,6 +48,14 @@ impl Entry {
     fn chooses(&self) -> bool {
         *self != Self::Heading
     }
+
+    fn name(&self) -> Option<&str> {
+        match self {
+            Self::Family(family) => Some(family.name.as_str()),
+            Self::Offer(pack) => Some(pack.family),
+            Self::Heading => None,
+        }
+    }
 }
 
 pub(super) struct Picker {
@@ -61,6 +72,7 @@ pub(super) struct Picker {
     found: Vec<Entry>,
     highlight: usize,
     tail: f32,
+    shape: (Pixels, usize),
     _search: Subscription,
 }
 
@@ -127,6 +139,7 @@ impl Picker {
             found: Vec::new(),
             highlight: 0,
             tail: 0.,
+            shape: Default::default(),
             _search: events,
         }
     }
@@ -141,19 +154,22 @@ impl Picker {
 
     pub(super) fn refresh(&mut self, shelf: &Shelf, cx: &mut Context<Settings>) {
         if self.open {
-            let highlighted = self.found.get(self.highlight).cloned();
+            let at = self.highlight;
+            let highlighted = self.found.get(at).and_then(Entry::name).map(str::to_owned);
             self.filter(shelf, None, cx);
-            let name = highlighted.map(|entry| match entry {
-                Entry::Family(family) => family.name.to_string(),
-                Entry::Offer(pack) => pack.family.to_owned(),
-                Entry::Heading => String::new(),
-            });
-            let same = self.found.iter().position(|entry| match entry {
-                Entry::Family(family) => Some(family.name.as_str()) == name.as_deref(),
-                Entry::Offer(pack) => Some(pack.family) == name.as_deref(),
-                Entry::Heading => false,
-            });
-            self.highlight = same.unwrap_or(0);
+            if let Some(name) = highlighted {
+                let same = self.found.iter().position(|entry| entry.name() == Some(&name));
+                self.highlight = same.unwrap_or_else(|| self.nearest(at));
+            }
+        }
+    }
+
+    fn nearest(&self, at: usize) -> usize {
+        let at = at.min(self.found.len().saturating_sub(1));
+        if self.found.get(at).is_none_or(Entry::chooses) {
+            at
+        } else {
+            at.checked_sub(1).unwrap_or(at + 1)
         }
     }
 
@@ -232,8 +248,10 @@ impl Picker {
     }
 
     pub(super) fn prepare(&mut self, p: Palette, sticky: f32, window: &Window, cx: &mut Context<Settings>) {
+        let shape = (p.grow(ROW), Self::rows_that_fit(p, sticky, window));
+        self.place |= std::mem::replace(&mut self.shape, shape) != shape;
         if std::mem::take(&mut self.place) {
-            let rows = Self::rows_that_fit(p, sticky, window);
+            let rows = shape.1;
             let first = self.highlight.saturating_sub((rows - 1) / 2);
             let headless = self.found.get(first + rows - 1) == Some(&Entry::Heading);
             self.tail = match self.found.len().checked_sub(rows) {
@@ -482,7 +500,7 @@ impl Picker {
         };
         let offers = self.offers();
         let quiet = |button: Stateful<Div>, focus: &FocusHandle| {
-            button
+            fresh_click(button)
                 .ml(px(-2.))
                 .bg(gpui::transparent_black())
                 .map(|d| reveal(d, focus.is_focused(window), PANEL_LEAD))
@@ -611,6 +629,9 @@ fn press(
         this.navigation.reveal = true;
         return true;
     }
+    if event.is_held && (key.key == "enter" || in_list && matches!(key.key.as_str(), "space" | "delete")) {
+        return true;
+    }
     match key.key.as_str() {
         "escape" => return controls(this).close_choices(window, cx),
         "enter" => {
@@ -711,14 +732,15 @@ impl Line {
             .border_2()
             .border_color(gpui::transparent_black())
             .text_size(p.interface.px(TEXT_LABEL))
-            .when(self.highlighted && self.in_list, |d| d.border_color(rgb(p.focus)))
-            .when(self.highlighted, |d| {
-                d.aria_active_descendant().bg(rgba(p.selection_bg()))
+            .when(self.highlighted && self.in_list, |d| {
+                d.aria_active_descendant().border_color(rgb(p.focus))
             })
+            .when(self.highlighted, |d| d.bg(rgba(p.selection_bg())))
             .when(!self.highlighted && picks, |d| {
                 d.hover(move |s| s.bg(rgb(p.surface_elevated)))
             })
             .when(picks, Styled::cursor_pointer)
+            .map(fresh_click)
             .on_mouse_down(gpui::MouseButton::Left, |_, window, _| window.prevent_default())
             .on_click(move |_, _, cx| {
                 let _ = settings.update(cx, |this, cx| {

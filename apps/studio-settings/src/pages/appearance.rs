@@ -176,7 +176,7 @@ impl AppearancePage {
     }
 
     fn go_on(&mut self, cx: &mut Context<Settings>) {
-        self.follow_fonts(cx);
+        self.follow_preferences(cx);
         self.send(cx);
         self.catch_up(cx);
         if self.state.closes() {
@@ -184,8 +184,8 @@ impl AppearancePage {
         }
     }
 
-    fn follow_fonts(&mut self, cx: &mut Context<Settings>) {
-        self.style.follow_fonts(self.state.preferences().typography, cx);
+    fn follow_preferences(&mut self, cx: &mut Context<Settings>) {
+        self.style.follow(&self.state.preferences(), cx);
     }
 
     pub(super) fn send(&mut self, cx: &mut Context<Settings>) {
@@ -282,6 +282,12 @@ impl AppearancePage {
 }
 
 impl SettingsPage for AppearancePage {
+    fn on_enter(&mut self, cx: &mut Context<Settings>) {
+        if self.tabs.current == Tab::Style {
+            self.style.enter(cx);
+        }
+    }
+
     fn on_leave(&mut self, cx: &mut Context<Settings>) {
         self.style.hide_choices(cx);
     }
@@ -296,7 +302,7 @@ impl SettingsPage for AppearancePage {
     fn prepare_render(&mut self, palette: Palette, window: &mut Window, _: &FocusHandle, cx: &mut Context<Settings>) {
         self.state.drawn();
         self.prepare_themes(self.tabs.current == Tab::Themes, window, cx);
-        self.follow_fonts(cx);
+        self.follow_preferences(cx);
         self.style.prepare(palette, window, cx);
     }
 

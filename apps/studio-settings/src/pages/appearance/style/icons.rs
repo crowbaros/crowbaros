@@ -3,22 +3,24 @@
 use super::{
     Page, Settings, Tools, edit,
     fonts::{progress_of, source},
-    packs::{self, About, Dress},
+    packs::{self, About, Dress, Shelf},
     parts::{Choose, Group, Item, LABEL_LEAD, Measures, note, reveal, row, section},
 };
+use crate::pages::common::fresh_click;
 use crowbar_actions::packs::{Kind, PACKS, Pack, Packs};
-use crowbar_theme::icons::{FolderColor, Treatment};
+use crowbar_theme::icons::{AppIcons, FolderColor, PackName, Treatment};
 use crowbar_ui::{
     FocusPool, Icon, TEXT_LABEL, action_button,
     compact::{focus_ring, signal},
 };
 use gpui::{Context, Div, FocusHandle, Stateful, Window, div, prelude::*, px, rgb, rgba};
-use std::rc::Rc;
+use std::{collections::HashMap, rc::Rc};
 
 pub(super) struct Controls {
     treatment: Group,
     folder: Group,
     dresses: Group,
+    worn: HashMap<Option<PackName>, FocusHandle>,
     acts: FocusPool<&'static str>,
 }
 
@@ -28,16 +30,37 @@ impl Controls {
         for pack in PACKS.iter().filter(|pack| pack.kind == Kind::Icons) {
             acts.handle(pack.id, cx);
         }
-        Self {
+        let mut controls = Self {
             treatment: Group::new("Icon style", Treatment::ALL.len(), cx),
             folder: Group::new("Folder tint", FolderColor::ALL.len(), cx),
-            dresses: Group::new("App icons", 1, cx),
+            dresses: Group::new("App icons", 0, cx),
+            worn: HashMap::new(),
             acts,
-        }
+        };
+        controls.follow(&[Dress::own(None)], cx);
+        controls
     }
 
-    pub(super) fn follow(&mut self, dresses: usize, cx: &mut Context<Settings>) {
-        self.dresses.resize(dresses, cx);
+    pub(super) fn follow(&mut self, dresses: &[Dress], cx: &mut Context<Settings>) {
+        let handles = dresses.iter().map(|dress| {
+            let handle = self.worn.entry(dress.choice().pack());
+            handle.or_insert_with(|| cx.focus_handle()).clone()
+        });
+        self.dresses.follow(handles.collect());
+    }
+
+    pub(super) fn keep_focus(
+        &self,
+        shelf: &Shelf,
+        chosen: AppIcons,
+        window: &mut Window,
+        cx: &mut Context<Settings>,
+    ) -> bool {
+        let kept = self.worn.values().any(|option| option.is_focused(window));
+        if kept {
+            self.dresses.focus(shelf.place(chosen).unwrap_or(0), window, cx);
+        }
+        kept
     }
 
     pub(super) fn focus(&self, chosen: Treatment, window: &mut Window, cx: &mut Context<Settings>) {
@@ -139,10 +162,8 @@ impl Controls {
         let dresses = &page.shelf.dresses;
         let missing = chosen
             .pack()
-            .filter(|_| page.shelf.read && !dresses.iter().any(|dress| dress.choice() == chosen));
-        let stop = self
-            .dresses
-            .stop(dresses.iter().position(|dress| dress.choice() == chosen), window);
+            .filter(|_| page.shelf.knows() && page.shelf.place(chosen).is_none());
+        let stop = self.dresses.stop(page.shelf.place(chosen), window);
         let rows = dresses.iter().enumerate();
         let choices =
             self.dresses.frame(page.editable, cx).flex().flex_col().children(
@@ -315,6 +336,7 @@ fn act_button(
             let _ = view.update(cx, |this, cx| act(this, cx));
         },
     )
+    .map(fresh_click)
     .map(|button| crate::layout::small(p, button))
     .px(px(9.))
     .bg(rgba((p.text << 8) | if word == "Install" { 0x11 } else { 0 }))

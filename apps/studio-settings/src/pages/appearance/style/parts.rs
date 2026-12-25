@@ -107,8 +107,8 @@ impl Group {
         }
     }
 
-    pub(super) fn resize(&mut self, count: usize, cx: &mut Context<Settings>) {
-        self.focus.resize_with(count.max(1), || cx.focus_handle());
+    pub(super) fn follow(&mut self, focus: Vec<FocusHandle>) {
+        self.focus = focus;
     }
 
     pub(super) fn focused(&self, window: &Window) -> bool {

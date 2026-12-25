@@ -21,7 +21,7 @@ use std::{
 
 const NOT_UNDONE: &str = "The desktop changed a moment ago, so nothing was undone.";
 
-fn open<'a>(
+pub(super) fn open<'a>(
     cx: &'a mut TestAppContext,
     root: &tempfile::TempDir,
     shop: Shop,
@@ -35,7 +35,7 @@ fn open<'a>(
     (paths, shop, view, cx)
 }
 
-fn stocked(ids: &[&'static str]) -> Shop {
+pub(super) fn stocked(ids: &[&'static str]) -> Shop {
     Shop {
         installed: ids.to_vec().into(),
         ..Default::default()
@@ -50,7 +50,7 @@ fn at_once(cx: &mut VisualTestContext, keys: &[&'static str]) {
     });
 }
 
-fn on(cx: &mut VisualTestContext, option: &str) -> bool {
+pub(super) fn on(cx: &mut VisualTestContext, option: &str) -> bool {
     let tree = assert_window_tree(cx);
     tree.find(Role::RadioButton, option).unwrap().toggled == Some(Toggled::True)
 }

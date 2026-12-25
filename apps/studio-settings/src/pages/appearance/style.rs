@@ -19,7 +19,7 @@ use crate::{
     theme::Palette,
 };
 use crowbar_actions::{appearance::AppearancePreferences, fulcrum::FulcrumBridge};
-use crowbar_theme::typography::Typography;
+use crowbar_theme::{icons::AppIcons, typography::Typography};
 use crowbar_ui::{FontBook, FontRole, Icon};
 #[cfg(test)]
 pub(crate) use fonts::ROWS_DRAWN;
@@ -48,6 +48,7 @@ pub(super) struct Controls {
     motion: FocusHandle,
     shelf: Shelf,
     fonts: Typography,
+    apps: AppIcons,
     bridge: Arc<dyn FulcrumBridge>,
     arriving: Option<Section>,
     landing: Option<Section>,
@@ -131,6 +132,7 @@ impl Controls {
             motion: tab_focus(cx),
             shelf: Shelf::new(),
             fonts: Typography::default(),
+            apps: AppIcons::default(),
             bridge,
             arriving: None,
             landing: None,
@@ -180,9 +182,14 @@ impl Controls {
 
     pub(super) fn keep_focus(&self, window: &mut Window, cx: &mut Context<Settings>) -> bool {
         self.pickers.iter().any(|picker| picker.keep_focus(window, cx))
+            || self.icons.keep_focus(&self.shelf, self.apps, window, cx)
     }
 
-    pub(super) fn follow_fonts(&mut self, fonts: Typography, cx: &mut Context<Settings>) {
+    pub(super) fn follow(&mut self, preferences: &AppearancePreferences, cx: &mut Context<Settings>) {
+        let (fonts, apps) = (preferences.typography, preferences.icons.apps);
+        if std::mem::replace(&mut self.apps, apps) != apps {
+            self.seek(apps, cx);
+        }
         if std::mem::replace(&mut self.fonts, fonts) != fonts {
             FontBook::follow(fonts, cx);
             self.ask_for_the_desktop(cx);

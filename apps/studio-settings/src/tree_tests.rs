@@ -15,6 +15,7 @@ mod icons;
 mod network;
 mod sound;
 mod storage;
+mod style_lists;
 mod style_saving;
 mod styles;
 mod tabs;
