@@ -16,7 +16,7 @@ the service tier the request asks for. A helper told to `Keep looking` runs one
 short command after another. `HELPER` in an argument is the helper that the
 first call started. When CALLS is the word "developer", each answer lists the
 text blocks of the developer messages the Model was sent, without Codex's own
-tagged ones.
+tagged ones. With the word "user" it lists those of the user messages.
 """
 import http.server
 import json
@@ -49,15 +49,15 @@ def message(text):
             "content": [{"type": "output_text", "text": text}]}
 
 
-def developer(request):
-    blocks = [block["text"] for item in request["input"] if item.get("role") == "developer"
+def told(request):
+    blocks = [block["text"] for item in request["input"] if item.get("role") == CALLS
               for block in item["content"]]
-    return message(json.dumps([text for text in blocks if not text.lstrip().startswith("<")]))
+    return message(json.dumps([text for text in blocks if CALLS == "user" or not text.lstrip().startswith("<")]))
 
 
 def reply(request):
-    if CALLS == "developer":
-        return developer(request)
+    if CALLS in ("developer", "user"):
+        return told(request)
     if "Which speed?" in json.dumps(request["input"][-1]):
         return message(request.get("service_tier") or "standard")
     if CODE_MODE == bool(request.get("tools")):

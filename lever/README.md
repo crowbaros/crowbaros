@@ -3878,6 +3878,7 @@ It never asks the person at this point. The parent can give the work again.
 - Lever can't confirm the parent's access yet. A Codex parent whose access the
   person changed between turns confirms it in its next turn. Results stay with
   Lever until then too, so nothing wakes that parent before the person writes.
+- the person stopped an earlier turn of the parent and hasn't written to it since
 - the harness's sign-in is locked with the keyring
 - Lever checks the harnesses or reads the harness's Models. It reads them by
   itself when a change of settings made it forget them.
@@ -3890,7 +3891,9 @@ to end that.
 **Stop.** Stop on the parent, a [group Stop](#stop-group), Stop all and archiving
 stop a waiting task at once wherever they cancel the report of its group. The
 parent's `cancel_task` with its ID stops that task and ends those after it. Its
-outcome still returns. The parent keeps its folder while a task waits.
+outcome still returns. In a request to a parent that is already stopped, the tasks
+that wait are stopped too, since no report would follow. The parent keeps its
+folder while a task waits.
 
 **After a restart.** A waiting task isn't interrupted, since nothing of it began.
 It starts or ends as above, without a decision from the person. Its result stays
@@ -3898,7 +3901,9 @@ It starts or ends as above, without a decision from the person. Its result stays
 ends the tasks that still wait in it.
 
 The [checks of an order](tests/in_process/service_in_process/thread_actions/work/order.rs)
-use a harness in the test.
+use a harness in the test. The [ordered groups](tests/suite/codex/groups/order.rs)
+run Lever and a scripted Codex app server as programs, also over a restart. One
+of them runs the real Codex CLI.
 
 #### Access of a delegate
 
