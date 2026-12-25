@@ -7,7 +7,7 @@
 mod groups;
 pub(crate) use groups::{Activity, ActivityTarget, Group, TitleHint, groups, thread_hints};
 
-pub(super) use crate::agent::types::attached_to;
+pub(super) use crate::agent::types::Attachments;
 use crate::agent::{UnsentThreadDraft, types::ThreadSummary};
 use crowbar_protocol::lever::{HarnessInstanceStatus, HarnessKind, InstanceState, ProjectSummary, ThreadState};
 
@@ -453,11 +453,13 @@ pub(crate) fn child_activity<'a>(
     stopping: &std::collections::HashSet<String>,
 ) -> std::collections::HashMap<&'a str, ChildActivity> {
     let mut activity = std::collections::HashMap::new();
+    let attachments = Attachments::of(threads);
     for child in threads.iter().filter(|t| !t.archived) {
-        let Some(parent) = attached_to(child) else {
+        let originating = attachments.originating(child).thread.as_str();
+        if originating == child.thread {
             continue;
-        };
-        let entry = activity.entry(parent).or_insert_with(ChildActivity::default);
+        }
+        let entry = activity.entry(originating).or_insert_with(ChildActivity::default);
         entry.has_side |= child.side.as_ref().is_some_and(|side| !side.independent);
         entry.updated = entry.updated.max(child.updated);
         if stopping.contains(&child.thread) && (child.waiting || child.working) {
@@ -474,6 +476,17 @@ pub(crate) fn child_activity<'a>(
         }
     }
     activity
+}
+
+pub(crate) fn attached_title(attachments: &Attachments<'_>, owner: &str, thread: &ThreadSummary) -> String {
+    let mut titles: Vec<_> = attachments
+        .above(thread)
+        .take_while(|above| above.thread != owner)
+        .map(|above| row_title_or_untitled(&above.title))
+        .collect();
+    titles.reverse();
+    titles.push(row_title_or_untitled(&thread.title));
+    titles.join(" › ")
 }
 
 impl ThreadRow {
@@ -921,6 +934,7 @@ mod tests {
     use super::*;
     use crowbar_actions::time_format::TimeFormat;
     use crowbar_protocol::lever::HarnessInstanceConfig;
+    use std::collections::HashSet;
 
     const NOW: i64 = 1_800_000_000;
 
@@ -1027,14 +1041,19 @@ mod tests {
             child.unread = true;
             child
         };
+        let listed = parent.clone();
+        let child_activity = |children: &[ThreadSummary], drafts: &HashSet<String>, stopping: &HashSet<String>| {
+            let threads = [children, std::slice::from_ref(&listed)].concat();
+            super::child_activity(&threads, drafts, stopping).remove("t-1")
+        };
         let entries = [
             child("one", "working"),
             child("two", "waiting"),
             child("three", "failed"),
         ];
-        let drafts = std::collections::HashSet::from(["one".into()]);
+        let drafts = HashSet::from(["one".into()]);
         let activity = child_activity(&entries, &drafts, &Default::default());
-        let view = row(&parent).with_child_activity(activity.get("t-1"), parent.updated, NOW);
+        let view = row(&parent).with_child_activity(activity.as_ref(), parent.updated, NOW);
         assert_eq!(view.stand, Stand::Waiting);
         assert_eq!(view.child_notes.len(), 4);
         for label in [
@@ -1049,29 +1068,29 @@ mod tests {
         let activity = child_activity(&entries[..1], &drafts, &Default::default());
         assert_eq!(
             row(&parent)
-                .with_child_activity(activity.get("t-1"), parent.updated, NOW)
+                .with_child_activity(activity.as_ref(), parent.updated, NOW)
                 .stand,
             Stand::Working
         );
         let activity = child_activity(&entries[2..], &drafts, &Default::default());
         assert_eq!(
             row(&parent)
-                .with_child_activity(activity.get("t-1"), parent.updated, NOW)
+                .with_child_activity(activity.as_ref(), parent.updated, NOW)
                 .stand,
             Stand::Failed
         );
         parent.queued = true;
-        let view = row(&parent).with_child_activity(activity.get("t-1"), parent.updated, NOW);
+        let view = row(&parent).with_child_activity(activity.as_ref(), parent.updated, NOW);
         assert_eq!(view.stand, Stand::Queued);
         assert!(view.name().contains("1 task failed"));
         parent.working = true;
-        let view = row(&parent).with_child_activity(activity.get("t-1"), parent.updated, NOW);
+        let view = row(&parent).with_child_activity(activity.as_ref(), parent.updated, NOW);
         assert_eq!(view.stand, Stand::Working);
         assert!(view.name().contains("1 task failed"));
         assert_eq!(view.name().to_lowercase().matches("queued").count(), 1);
         for (children, stand) in [(&entries[..1], Stand::Working), (&entries[..2], Stand::Waiting)] {
             let activity = child_activity(children, &drafts, &Default::default());
-            let view = row(&parent).with_child_activity(activity.get("t-1"), parent.updated, NOW);
+            let view = row(&parent).with_child_activity(activity.as_ref(), parent.updated, NOW);
             assert_eq!(view.stand, stand);
             assert!(view.notes.as_deref().unwrap().contains("Queued"), "{}", view.name());
             assert!(view.name().contains("1 subagent"));
@@ -1081,13 +1100,13 @@ mod tests {
         let mut mixed = entries;
         mixed[0].parent.as_mut().unwrap().access = crowbar_protocol::lever::DelegateAccess::Parent;
         let activity = child_activity(&mixed, &drafts, &Default::default());
-        let view = row(&parent).with_child_activity(activity.get("t-1"), parent.updated, NOW);
+        let view = row(&parent).with_child_activity(activity.as_ref(), parent.updated, NOW);
         assert!(view.name().contains("1 task working"));
         assert!(view.name().contains("1 task draft"));
         for entry in &mut mixed {
             entry.parent.as_mut().unwrap().independent = true;
         }
-        assert!(child_activity(&mixed, &drafts, &Default::default()).is_empty());
+        assert!(child_activity(&mixed, &drafts, &Default::default()).is_none());
         assert!(row(&mixed[0]).name().contains("Independent"));
         let mut done = child("four", "done");
         done.updated = NOW - 120;
@@ -1095,7 +1114,7 @@ mod tests {
         let activity = child_activity(&entries, &drafts, &Default::default());
         assert_eq!(
             row(&parent)
-                .with_child_activity(activity.get("t-1"), parent.updated, NOW)
+                .with_child_activity(activity.as_ref(), parent.updated, NOW)
                 .stand,
             Stand::Ago("2m".into())
         );

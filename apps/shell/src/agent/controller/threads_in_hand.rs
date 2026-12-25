@@ -3,7 +3,9 @@ use std::collections::{HashMap, HashSet};
 
 use super::types::{AgentEffect, FocusTarget, ReadingPlace, ThreadAction, UnsentThreadDraft};
 use crate::agent::state::AgentState;
-use crate::agent::types::{AgentCommand, AgentEvent, DISCONNECTED, ErrorCode, FinishedTurn, Mark, ThreadSummary};
+use crate::agent::types::{
+    AgentCommand, AgentEvent, Attachments, DISCONNECTED, ErrorCode, FinishedTurn, Mark, ThreadSummary,
+};
 use crowbar_protocol::lever::RequestLink;
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -272,18 +274,20 @@ impl ThreadsInHand {
             self.stopping.insert(thread.to_owned());
         }
         if turn.is_none() {
-            self.stopping.extend(
-                state
-                    .threads()
-                    .iter()
-                    .filter(|child| {
-                        self.active.contains_key(&child.thread)
-                            && crate::agent::types::attached_to(child) == Some(thread)
-                    })
-                    .map(|child| child.thread.clone()),
-            );
+            self.stop_below(state, thread);
         }
         self.live_revision += 1;
+    }
+
+    pub(super) fn stop_below(&mut self, state: &AgentState, thread: &str) {
+        let attachments = Attachments::of(state.threads());
+        self.stopping.extend(
+            state
+                .threads()
+                .iter()
+                .filter(|child| self.active.contains_key(&child.thread) && attachments.is_under(child, thread))
+                .map(|child| child.thread.clone()),
+        );
     }
 
     pub(super) fn all_stopping(&self) -> bool {

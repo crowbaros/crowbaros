@@ -917,16 +917,17 @@ impl AgentSurface {
                         .child(title),
                 );
             }
+            let attachments = rows::Attachments::of(place.state.threads());
             for child in place
                 .state
                 .threads()
                 .iter()
-                .filter(|child| !child.archived && rows::attached_to(child) == Some(place.id))
+                .filter(|child| !child.archived && attachments.is_under(child, place.id))
             {
                 let control = format!("attached:{}", child.thread);
                 let action = ThreadAction::Open(child.thread.clone());
                 let enter = action.clone();
-                let mut name = rows::row_title_or_untitled(&child.title);
+                let mut name = rows::attached_title(&attachments, place.id, child);
                 if child.side.is_some() {
                     name = format!("Side · {name}");
                 }

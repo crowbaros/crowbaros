@@ -329,14 +329,13 @@ impl AgentSurface {
         let current = kind.current(agent, targets);
         let active: HashSet<_> = kind.targets(&current).iter().collect();
         let threads: HashMap<_, _> = state.threads().iter().map(|row| (row.thread.as_str(), row)).collect();
+        let attachments = rows::Attachments::of(state.threads());
         let mut choices = targets
             .iter()
             .filter(|target| active.contains(target))
             .filter_map(|target| {
                 let thread = threads.get(target.thread())?;
-                let parent = rows::attached_to(thread)
-                    .and_then(|id| threads.get(id).copied())
-                    .filter(|owner| !owner.archived && rows::attached_to(owner).is_none());
+                let parent = attachments.above(thread).last();
                 let project = parent.unwrap_or(thread).project.as_deref().map_or_else(
                     || "No project".to_owned(),
                     |id| {

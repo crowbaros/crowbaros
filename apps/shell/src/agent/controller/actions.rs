@@ -1383,7 +1383,7 @@ impl AgentController {
                 {
                     return false;
                 }
-                let Some(record) = self.in_hand.child.evidence.as_ref() else {
+                let Some(record) = self.in_hand.child.evidence.as_ref().filter(|e| !e.outcome.is_active()) else {
                     return false;
                 };
                 let draft = RecheckDraft {
@@ -2074,11 +2074,12 @@ impl AgentController {
         if members.clone().any(|task| task.group_stopped) || !members.clone().any(TaskSummary::can_stop_group) {
             return;
         }
-        for child in members
-            .filter(|task| task.active_and_attached())
-            .filter_map(|task| task.child.as_ref())
-        {
-            self.in_hand.stop(&self.state, &child.thread, Some(child.turn));
+        for task in members.filter(|task| !task.independent) {
+            let Some(child) = &task.child else { continue };
+            if task.active_and_attached() {
+                self.in_hand.stop(&self.state, &child.thread, Some(child.turn));
+            }
+            self.in_hand.stop_below(&self.state, &child.thread);
         }
         if self
             .in_hand

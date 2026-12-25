@@ -79,7 +79,7 @@ pub(crate) use dock::run_dock;
 use dock::{DOCK_SCENES, dock_apps, dock_options, dock_snapshot};
 pub(crate) use record::run_record;
 
-pub(crate) const SCENES: [&str; 154] = [
+pub(crate) const SCENES: [&str; 158] = [
     "thread",
     "thread-more",
     "generated-image",
@@ -190,6 +190,10 @@ pub(crate) const SCENES: [&str; 154] = [
     "delegate-unknown",
     "delegates-editing",
     "delegate-editing",
+    "delegates-nested",
+    "delegates-nested-list",
+    "delegate-waiting",
+    "delegate-grandchild",
     "subagents",
     "subagents-open",
     "subagent-work",
@@ -1018,6 +1022,29 @@ mod tests {
                 "delegate-editing" => {
                     let parent = state.task_parent().unwrap();
                     assert!(!parent.access.limited());
+                }
+                "delegates-nested" | "delegates-nested-list" => {
+                    let said: Vec<_> = state.turns()[0]
+                        .tasks
+                        .iter()
+                        .map(|task| task.delegates_status().unwrap())
+                        .collect();
+                    assert_eq!(
+                        said,
+                        [
+                            "Waiting for 2 delegates",
+                            "1 delegate working",
+                            "Waiting for 1 delegate"
+                        ]
+                    );
+                    assert_eq!(state.list_view(), name == "delegates-nested-list");
+                }
+                "delegate-waiting" | "delegate-grandchild" => {
+                    let snapshot = controller.render_snapshot();
+                    let parent = snapshot.parent_state.as_ref().unwrap();
+                    assert_eq!(parent.thread(), state.beside_parent(), "{name}");
+                    assert_eq!(parent.task_parent().is_some(), name == "delegate-grandchild");
+                    assert!(state.can_stop(), "{name}");
                 }
                 "delegates" | "delegates-done" | "delegates-failed" => {
                     assert_eq!(state.turns()[1].tasks.len(), 3, "{name}");

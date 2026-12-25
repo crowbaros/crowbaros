@@ -46,7 +46,7 @@ Its scenes are `thread`, `thread-more`, `generated-image`, `generated-image-miss
 `delegates`, `delegates-done`, `delegates-failed`, `delegates-retrying`, `delegates-retry-spent`, the [assignment recovery scenes](#assignment-recovery-scenes),
 `delegate-child`, `delegate-brief`, `delegate-brief-whole`, `delegate-child-retrying`, `delegate-question`,
 `delegate-finding`, `delegate-stale`, `delegate-proof`, `delegate-recheck`,
-`delegate-unknown`, `delegates-editing`, `delegate-editing`, `delegate-ask`, `delegate-ask-group`, `delegate-picker`, `delegate-empty`, `timeline`, `timeline-expanded`, `live-reasoning`, `live-command-tail`, `live-compaction`, `waits`, `waits-list`, `waits-folded`, and `waits-many`.
+`delegate-unknown`, `delegates-editing`, `delegate-editing`, `delegates-nested`, `delegates-nested-list`, `delegate-waiting`, `delegate-grandchild`, `delegate-ask`, `delegate-ask-group`, `delegate-picker`, `delegate-empty`, `timeline`, `timeline-expanded`, `live-reasoning`, `live-command-tail`, `live-compaction`, `waits`, `waits-list`, `waits-folded`, and `waits-many`.
 
 The [gallery walkthrough](../../docs/development/lever-workflows-2026-12-15.md)
 shows the Model picker, a pending move, tasks and their evidence.
@@ -1456,6 +1456,12 @@ exercise the choices and verify which prompts reach the harness.
   its parent has now is named by its own, such as **Access: Ask first.** When a
   child got less than its parent, or less than was chosen for its target, a
   line below gives the reason.
+  When the child gave work to others, the line below says **2 delegates
+  working**, or **Waiting for 2 delegates** once its turn has ended. The badge
+  takes its place while the child or one of them needs you. Open the child to
+  see its own rows. An answer it gave before their results came is labelled
+  **Answer so far**, then **Earlier answer**. **Task answer** is the one that
+  goes back.
   A failure, interruption or refusal can add a reason and next step
   within the same keyboard target. So can the files that changed while a
   thread with its parent’s access worked. **Changed worker/store.rs and 2 other
@@ -1474,7 +1480,8 @@ exercise the choices and verify which prompts reach the harness.
   keep working and open as usual. Clicking a delegated row opens the
   child thread in the right-side pane beside the parent (at 760 pixels
   wide or more) or full-width on narrow screens. **Back** (`review-back`)
-  or Escape returns to the parent. When you open a task by keyboard,
+  or Escape returns to the parent, one level at a time. The pane beside a child
+  shows the thread that gave it the work. When you open a task by keyboard,
   focus returns to its row if still visible. A refusal or deleted child
   has no thread to open.
   A [collaborating group](../../lever/README.md#task-messages) shows
@@ -1486,7 +1493,8 @@ exercise the choices and verify which prompts reach the harness.
   A group with an unfinished answer notes
   how many results are available and links straight to a single available result. **Waiting for
   you** above the parent conversation opens the asking child, even if the task is on an
-  earlier page. Lever brings results back automatically when the parent is free; if the parent
+  earlier page or the question comes from a thread the child gave work to. It then
+  names both, such as **Check the queue limits › Try a slow disk**. Lever brings results back automatically when the parent is free; if the parent
   reuses an idle child, each task still opens at its assigned turn and only the latest task
   shows live activity. The brief and answer are labelled separately from personal follow-ups.
 - When [an assignment is interrupted](../../lever/README.md#recover-tasks),
@@ -1520,7 +1528,7 @@ exercise the choices and verify which prompts reach the harness.
   parent's or keep to both](../../lever/README.md#access-of-a-delegate). In
   that case it asks first, and a Codex thread only reads, until you pick another
   mode. **Open source** returns to the turn that asked. The original task can still return its result once.
-  **Stop thread** reaches this branch. Stopping the former parent leaves
+  The threads it gave work to go with it. **Stop thread** reaches this branch. Stopping the former parent leaves
   the branch running. Super+Escape still stops everything.
 - **Show evidence** opens the [local comparison](../../lever/README.md#task-evidence)
   for the latest assigned turn and describes the thread’s access.

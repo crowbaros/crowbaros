@@ -219,6 +219,7 @@ pub(super) fn task_preview(task: &TaskSummary, child: Option<&ThreadSummary>, on
     }
     let activity = Activity::of(task, child, online);
     match activity {
+        Activity::Working | Activity::Independent if waits_for_delegates(task) => None,
         Activity::Working | Activity::Independent => task
             .activity
             .as_deref()
@@ -249,6 +250,49 @@ pub(super) fn task_preview(task: &TaskSummary, child: Option<&ThreadSummary>, on
             error().or_else(|| (task.state == TaskState::Done).then(|| "Follow-up failed".to_string()))
         }
         Activity::Stopped | Activity::Offline | Activity::Unavailable => error(),
+    }
+}
+
+fn waits_for_delegates(task: &TaskSummary) -> bool {
+    task.state.is_active() && task.delegates.is_some_and(|delegates| delegates.awaited)
+}
+
+fn delegates_line(task: &TaskSummary, activity: Activity) -> Option<String> {
+    task.delegates_status()
+        .filter(|_| matches!(activity, Activity::Working | Activity::Independent))
+}
+
+struct AskingDelegate<'a> {
+    task: &'a str,
+    thread: &'a ThreadSummary,
+    others: usize,
+}
+
+impl<'a> AskingDelegate<'a> {
+    fn of(state: &'a agent::AgentState, parent: &str) -> Vec<Self> {
+        let attachments = rows::Attachments::of(state.threads());
+        let asking: Vec<_> = state
+            .threads()
+            .iter()
+            .filter(|thread| thread.waiting && !thread.archived)
+            .collect();
+        state
+            .threads()
+            .iter()
+            .filter(|child| {
+                !child.archived && child.is_delegate_of(parent) && Some(child.thread.as_str()) != state.thread()
+            })
+            .filter_map(|child| {
+                let mut below = asking
+                    .iter()
+                    .filter(|thread| thread.thread == child.thread || attachments.is_under(thread, &child.thread));
+                Some(Self {
+                    task: &child.parent.as_ref()?.task,
+                    thread: below.next()?,
+                    others: below.count(),
+                })
+            })
+            .collect()
     }
 }
 
@@ -588,14 +632,15 @@ impl AgentSurface {
         if !state.connected() {
             return links;
         }
-        for child in state.threads().iter().filter(|c| c.waiting && !c.archived) {
-            let Some(link) = &child.parent else { continue };
-            if link.independent || Some(link.thread.as_str()) != parent || Some(child.thread.as_str()) == state.thread()
-            {
-                continue;
+        let Some(parent) = parent else { return links };
+        let attachments = rows::Attachments::of(state.threads());
+        for asking in AskingDelegate::of(state, parent) {
+            let title = rows::attached_title(&attachments, parent, asking.thread);
+            let others = (asking.others > 0).then(|| format!("{} more", asking.others));
+            let mut label = format!("Waiting for you · {title}");
+            if let Some(others) = &others {
+                let _ = write!(label, " · {others}");
             }
-            let title = rows::row_title_or_untitled(&child.title);
-            let label = format!("Waiting for you · {title}");
             let text = div()
                 .pl(px(style::column_inset(width) - 1.))
                 .py(px(8.))
@@ -612,18 +657,26 @@ impl AgentSurface {
                         .text_color(rgb(p.warning()))
                         .child("Waiting for you"),
                 )
-                .child(div().min_w_0().text_ellipsis().child(title.clone()));
+                .child(div().min_w_0().text_ellipsis().child(title.clone()))
+                .children(others.map(|others| div().flex_none().text_color(rgb(p.muted)).child(others)));
             links.push(
-                self.task_link(TaskLink::Waiting(&link.task), &child.thread, state, text, p, cx)
-                    .flex_none()
-                    .pr(px(style::column_inset(width) - 4.))
-                    .bg(rgb(style::mix(
-                        p.canvas,
-                        p.warning(),
-                        if p.is_dark() { 0.09 } else { 0.055 },
-                    )))
-                    .tooltip(move |_, cx| cx.new(|_| style::Tip::new(title.clone(), p)).into())
-                    .aria_label(label),
+                self.task_link(
+                    TaskLink::Waiting(asking.task),
+                    &asking.thread.thread,
+                    state,
+                    text,
+                    p,
+                    cx,
+                )
+                .flex_none()
+                .pr(px(style::column_inset(width) - 4.))
+                .bg(rgb(style::mix(
+                    p.canvas,
+                    p.warning(),
+                    if p.is_dark() { 0.09 } else { 0.055 },
+                )))
+                .tooltip(move |_, cx| cx.new(|_| style::Tip::new(title.clone(), p)).into())
+                .aria_label(label),
             );
         }
         links
@@ -727,6 +780,7 @@ impl AgentSurface {
     ) -> Vec<Stateful<Div>> {
         let state = &controller.state;
         let mut links = Vec::new();
+        let attachments = rows::Attachments::of(state.threads());
         for child in state.threads().iter().filter(|c| !c.archived) {
             let Some(parent) = &child.parent else { continue };
             if parent.independent
@@ -736,11 +790,18 @@ impl AgentSurface {
             {
                 continue;
             }
-            let (status, colour) = if !state.connected() && (child.waiting || child.working) {
+            let branch = || {
+                state.threads().iter().filter(|thread| {
+                    !thread.archived && (thread.thread == child.thread || attachments.is_under(thread, &child.thread))
+                })
+            };
+            let waiting = branch().any(|thread| thread.waiting);
+            let working = branch().any(|thread| thread.working);
+            let (status, colour) = if !state.connected() && (waiting || working) {
                 ("Offline", p.muted)
-            } else if child.waiting {
+            } else if waiting {
                 ("Waiting for you", p.warning())
-            } else if child.working {
+            } else if working {
                 ("Working", p.focus)
             } else if child.unread && child.state == ThreadState::Failed {
                 ("Failed", p.danger())
@@ -1152,6 +1213,7 @@ impl AgentSurface {
             warning.is_some() || matches!(activity, Activity::Failed | Activity::Refused | Activity::Interrupted)
         });
         let retry = retry_line(task, child, state.connected());
+        let delegates = delegates_line(task, activity);
         let preview = preview.filter(|text| reason.as_ref() != Some(text));
         let right_text = match activity {
             Activity::Waiting if task.ended.is_some() => String::new(),
@@ -1215,6 +1277,9 @@ impl AgentSurface {
             _ => status,
         };
         let mut label = format!("{title} · {aria_status}");
+        if let Some(delegates) = &delegates {
+            let _ = write!(label, " · {delegates}");
+        }
         for note in &files {
             let _ = write!(label, " · {}", note.text);
         }
@@ -1391,7 +1456,7 @@ impl AgentSurface {
                         .when(is_active, |right| right.child(style::state_dot(activity.colour(p)))),
                 )
             });
-        let body = if [&warning, &why, &reason, &retry, &progress]
+        let body = if [&warning, &delegates, &why, &reason, &retry, &progress]
             .iter()
             .any(|line| line.is_some())
             || !files.is_empty()
@@ -1406,6 +1471,7 @@ impl AgentSurface {
                     .line_height(p.interface.line(18.))
                     .text_color(rgb(p.muted))
                     .children(warning.map(|text| div().text_color(rgb(p.warning())).child(text)))
+                    .children(delegates.map(|text| div().debug_selector(|| "task-delegates".into()).child(text)))
                     .children(why)
                     .children(FileNote::rows(&files, &task.id, p))
                     .children(reason)

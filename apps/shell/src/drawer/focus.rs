@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 use super::AgentSurface;
-use crate::agent::types::ThreadSummary;
+use crate::agent::types::{Attachments, ThreadSummary};
 use crate::agent::{PendingAskKind, PendingAskSnapshot};
 use gpui::{prelude::*, *};
 use std::{
@@ -92,13 +92,14 @@ pub(super) struct ListedWork {
 impl ListedWork {
     pub(super) fn current(threads: &[ThreadSummary], owner: Option<&str>) -> Self {
         let mut work = Self::default();
+        let attachments = Attachments::of(threads);
         for thread in threads
             .iter()
             .filter(|thread| !thread.archived && (thread.working || thread.waiting || thread.queued))
         {
             if let Some(id) = owner
                 && id != thread.thread
-                && crate::agent::types::attached_to(thread) != Some(id)
+                && !attachments.is_under(thread, id)
             {
                 continue;
             }

@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MIT
+mod nested;
+
 use super::fixtures::*;
 use super::{Scene, Then, videos, viewed};
 use crate::{
@@ -14,7 +16,10 @@ use crate::{
 };
 
 pub(super) fn scene(name: &str) -> Scene {
-    if let Some(scene) = super::notes::scene(name).or_else(|| super::folders::scene(name)) {
+    if let Some(scene) = super::notes::scene(name)
+        .or_else(|| super::folders::scene(name))
+        .or_else(|| nested::scene(name))
+    {
         return scene;
     }
     let action = |action: ThreadAction| Then::Intent(AgentIntent::Action(action));

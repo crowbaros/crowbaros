@@ -442,7 +442,7 @@ impl AgentController {
                 .map(|draft| (id.to_owned(), draft.task.clone()))
         });
         if let Some((_, task)) = &recheck
-            && let Some(reason) = child::RecheckState::for_task(&self.state, task).blocker()
+            && let Some(reason) = self.in_hand.child.recheck(&self.state, task).blocker()
         {
             return self.refuse(reason.into(), effects);
         }
