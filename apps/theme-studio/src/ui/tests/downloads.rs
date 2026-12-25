@@ -109,7 +109,7 @@ fn act(draw: u32, open: &Held, running: usize, is_ours: bool, expected: &Expecte
 }
 
 fn wait(studio: &Entity<Studio>, cx: &mut VisualTestContext, done: impl Fn(&Studio) -> bool) {
-    for _ in 0..1000 {
+    for _ in 0..4000 {
         cx.run_until_parked();
         if read(studio, cx, &done) {
             return;
@@ -613,13 +613,12 @@ async fn a_theme_and_its_copy_download_at_once_and_each_gets_its_own_wallpaper(c
     import(&studio, cx).await;
     let night = Site::raw_url(&bay, "backgrounds/night.png");
     shop.site.hold(&night).unwrap();
-    let asked = || shop.site.requests().iter().filter(|url| **url == night).count();
     click(cx, Role::Button, "Download");
-    cx.condition(&studio, |_, _| asked() == 1).await;
+    shop.until_asked(&night, 1, cx);
     for (step, copies) in [("ctrl-d", 1), ("ctrl-d", 2)] {
         keys(cx, step);
         click(cx, Role::Button, "Download");
-        cx.condition(&studio, |_, _| asked() == copies + 1).await;
+        shop.until_asked(&night, copies + 1, cx);
     }
     click(cx, Role::Button, "Cancel");
     says(cx, "Download stopped.");

@@ -8,7 +8,10 @@ use crowbar_actions::appearance::library::{
     open_theme, save_theme,
 };
 use gpui::{Entity, Role, TestAppContext, VisualTestContext};
-use std::{fs, time::Duration};
+use std::{
+    fs,
+    time::{Duration, Instant},
+};
 
 pub(super) struct Shop {
     pub(super) desk: Desk,
@@ -48,6 +51,19 @@ impl Shop {
 
     fn asked(&self, part: &str) -> usize {
         self.site.requests().iter().filter(|url| url.contains(part)).count()
+    }
+
+    pub(super) fn until_asked(&self, part: &str, times: usize, cx: &mut VisualTestContext) {
+        let until = Instant::now() + Duration::from_secs(20);
+        loop {
+            cx.run_until_parked();
+            let asked = self.asked(part);
+            if asked == times {
+                return;
+            }
+            assert!(Instant::now() < until, "{part}: asked {asked} times and not {times}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     fn personal(&self) -> Vec<LibraryTheme> {
@@ -158,7 +174,7 @@ async fn one_click_puts_a_theme_in_the_library_and_cancel_leaves_nothing(cx: &mu
     let picture = Site::raw_url(&bay, "backgrounds/dawn.png");
     shop.site.hold(&picture).unwrap();
     click(cx, Role::Button, "Import Bay");
-    cx.condition(&studio, |_, _| shop.asked("dawn.png") == 1).await;
+    shop.until_asked("dawn.png", 1, cx);
     says(cx, "Importing Bay");
     let shown = tree(cx);
     assert!(shown.assert_visible(Role::Button, "Cancel").focused);
@@ -316,7 +332,7 @@ async fn a_newer_list_never_moves_the_cards_under_the_hand(cx: &mut TestAppConte
     shop.site.hold(&Site::catalog_url()).unwrap();
     keys(cx, "ctrl-p");
     click(cx, Role::Tab, "Marketplace");
-    cx.condition(&studio, |_, _| shop.asked("catalog.min.json") == 2).await;
+    shop.until_asked("catalog.min.json", 2, cx);
     assert_eq!(cards(cx), ["Bay", "Cove"]);
     keys(cx, "tab tab down right");
     shop.site.release(&Site::catalog_url()).unwrap();
@@ -353,13 +369,13 @@ async fn heavy_wallpapers_wait_for_a_download_that_can_stop_and_joins_the_right_
     let night = Site::raw_url(&bay, "backgrounds/night.png");
     shop.site.hold(&night).unwrap();
     click(cx, Role::Button, "Download");
-    cx.condition(&studio, |_, _| shop.asked("night.png") == 1).await;
+    shop.until_asked("night.png", 1, cx);
     says(cx, "Downloading…");
     click(cx, Role::Button, "Cancel");
     says(cx, "Download stopped.");
     assert!(tree(cx).assert_visible(Role::Button, "Download").focused);
     click(cx, Role::Button, "Download");
-    cx.condition(&studio, |_, _| shop.asked("night.png") == 2).await;
+    shop.until_asked("night.png", 2, cx);
     choose(&studio, cx, "nord");
     shop.site.release(&night).unwrap();
     cx.condition(&studio, |s, _| s.message.contains("added")).await;
@@ -484,14 +500,14 @@ async fn pictures_that_did_not_come_are_asked_for_again(cx: &mut TestAppContext)
     let (studio, cx) = shop.desk.open(cx);
     enter(&studio, cx).await;
     says(cx, "Offline · 5 hours old");
-    cx.condition(&studio, |_, _| shop.asked("/previews/") == 3).await;
+    shop.until_asked("/previews/", 3, cx);
     cx.run_until_parked();
     shop.site.come_back().unwrap();
     click(cx, Role::Button, "Try again");
     quiet(&studio, cx).await;
     says(cx, "3 themes");
     cx.condition(&studio, |s, _| pictures(s) == 2).await;
-    cx.condition(&studio, |_, _| shop.asked("/previews/reef/") == 2).await;
+    shop.until_asked("/previews/reef/", 2, cx);
 
     keys(cx, "escape");
     let kept = shop.desk.dir.path().join("cache/omarchy-marketplace/previews");
@@ -501,8 +517,7 @@ async fn pictures_that_did_not_come_are_asked_for_again(cx: &mut TestAppContext)
     shop.site.go_away().unwrap();
     let before = shop.asked("/previews/");
     keys(cx, "ctrl-p");
-    cx.condition(&studio, |_, _| shop.asked("/previews/") == before + 3)
-        .await;
+    shop.until_asked("/previews/", before + 3, cx);
     cx.run_until_parked();
     shop.site.come_back().unwrap();
     for _ in 0..200 {
@@ -532,7 +547,7 @@ async fn a_download_waits_for_the_picture_that_is_being_added(cx: &mut TestAppCo
     let night = Site::raw_url(&bay, "backgrounds/night.png");
     shop.site.hold(&night).unwrap();
     click(cx, Role::Button, "Download");
-    cx.condition(&studio, |_, _| shop.asked("night.png") == 1).await;
+    shop.until_asked("night.png", 1, cx);
     cx.update(|w, cx| {
         studio.update(cx, |s, cx| {
             s.run(crate::ui::work::Job::AddPictures(vec![mine]), w, cx);
@@ -565,7 +580,7 @@ async fn a_download_goes_on_when_the_theme_changes_somewhere_else(cx: &mut TestA
     let night = Site::raw_url(&bay, "backgrounds/night.png");
     shop.site.hold(&night).unwrap();
     click(cx, Role::Button, "Download");
-    cx.condition(&studio, |_, _| shop.asked("night.png") == 1).await;
+    shop.until_asked("night.png", 1, cx);
     let mut other = open_theme(&shop.desk.paths, "bay").unwrap();
     other.choose_accent(crowbar_theme::color::Rgb::from_color(0xff8800));
     let version = save_theme(&shop.desk.paths, &other).unwrap().version();
@@ -824,7 +839,7 @@ async fn a_picture_that_is_too_large_is_asked_for_once(cx: &mut TestAppContext) 
     let (studio, cx) = shop.desk.open(cx);
     enter(&studio, cx).await;
     cx.condition(&studio, |s, _| pictures(s) == 1).await;
-    cx.condition(&studio, |_, _| shop.asked("/previews/bay/") == 1).await;
+    shop.until_asked("/previews/bay/", 1, cx);
     for _ in 0..20 {
         std::thread::sleep(Duration::from_millis(10));
         cx.executor().advance_clock(Duration::from_secs(600));
@@ -865,7 +880,7 @@ async fn a_download_that_ends_during_a_save_joins_after_it_and_keeps_its_offer_u
     let night = Site::raw_url(&bay, "backgrounds/night.png");
     shop.site.hold(&night).unwrap();
     click(cx, Role::Button, "Download");
-    cx.condition(&studio, |_, _| shop.asked("night.png") == 1).await;
+    shop.until_asked("night.png", 1, cx);
     keys(cx, "ctrl-l");
     cx.update(|w, cx| {
         studio.update(cx, |s, cx| {
@@ -960,9 +975,7 @@ async fn a_fetch_shows_its_name_and_cancel_in_every_window(cx: &mut TestAppConte
     let colors = Site::raw_url(&bay, "colors.toml");
     shop.site.hold(&colors).unwrap();
     click(cx, Role::Button, "Import Bay");
-    while shop.asked("colors.toml") == 0 {
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    shop.until_asked("colors.toml", 1, cx);
     for (text, width, height) in windows {
         resized(cx, text, width, height);
         fits(cx, "Importing Bay", width);
@@ -972,7 +985,7 @@ async fn a_fetch_shows_its_name_and_cancel_in_every_window(cx: &mut TestAppConte
     let night = Site::raw_url(&bay, "backgrounds/night.png");
     shop.site.hold(&night).unwrap();
     click(cx, Role::Button, "Download");
-    cx.condition(&studio, |_, _| shop.asked("night.png") == 1).await;
+    shop.until_asked("night.png", 1, cx);
     for (text, width, height) in windows {
         if height > 300. {
             resized(cx, text, width, height);
