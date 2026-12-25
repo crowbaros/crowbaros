@@ -59,6 +59,14 @@ pub(super) fn live(alone: &Dir) -> Result<Vec<Claim>, String> {
     Ok(claims)
 }
 
+pub(super) fn is_being_removed(cx: &Context, app: &str) -> Result<bool, ActionError> {
+    let alone = cx.home.apps_alone().map_err(ActionError::io)?;
+    let under_way = live(&alone).map_err(ActionError::io)?;
+    Ok(under_way
+        .iter()
+        .any(|claim| claim.of == For::Removal && claim.app == app))
+}
+
 pub(super) fn hold(cx: &Context, alone: &Dir, claim: &Claim) -> Result<Held, String> {
     let name = OsString::from(format!("{CLAIM}{}-{}", claim.app, std::process::id()));
     let mut file = alone.create_file(&name)?;

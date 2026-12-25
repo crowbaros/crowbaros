@@ -692,6 +692,63 @@ fn an_app_removed_while_its_own_update_waits_takes_its_packages_and_leaves_no_no
 }
 
 #[test]
+fn an_update_allowed_while_its_app_is_being_removed_leaves_the_app_to_the_removal() {
+    for (updates_everything, is_allowed) in [(true, true), (true, false), (false, true), (false, false)] {
+        let machine = installed_with_what_it_needs("");
+        machine.recipe("needy", "\n[root]\npackages = [\"nss\", \"nspr\", \"more\"]\n");
+        machine.publish("needy", "3.0");
+        let (asked, answer) = answers(&machine);
+        let args: &[&str] = if updates_everything {
+            &["software", "update-everything"]
+        } else {
+            &["vendor-apps", "update", "needy"]
+        };
+        let update = machine.command(args).spawn().unwrap();
+        while !is_an_ask(&asked.recv_timeout(SOON).unwrap()) {}
+        let (asked, answer_removal) = answers(&machine);
+        let removal = machine.command(&["vendor-apps", "remove", "needy"]).spawn().unwrap();
+        let request = act_of(asked.recv_timeout(SOON).unwrap());
+        assert_eq!(
+            request,
+            ("software remove".into(), json!({"packages": ["nspr", "nss"]}))
+        );
+
+        answer
+            .send(vec![RootReply::Running, begins(UpdateStep::App, Some("needy"))])
+            .unwrap();
+        until_noted(&machine, &json!({"needy": ["more", "nspr", "nss"]}));
+        machine.installed(&format!("{WITH_BOTH}ii more-1_1 c\n"));
+        let result = if updates_everything {
+            json!({"snapshot": "s", "removed_snapshots": [], "apps": [{"name": "needy", "ok": true}], "restart": []})
+        } else {
+            json!({"exit_code": 0})
+        };
+        answer.send(vec![RootReply::Ok { result }]).unwrap();
+        let out = update.wait_with_output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let said = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert!(said.contains("needy is being removed, so it is not updated."), "{said}");
+        assert_eq!(machine.version("needy"), "needy 2.0");
+
+        if is_allowed {
+            machine.installed("ii mesa-2_1 Drawing\nii more-1_1 c\n");
+            answer_removal.send(done()).unwrap();
+        } else {
+            answer_removal.send(a_no()).unwrap();
+        }
+        let out = removal.wait_with_output().unwrap();
+        assert_eq!(out.status.success(), is_allowed, "{out:?}");
+        assert_eq!(app_file(&machine, "needy").exists(), !is_allowed);
+        let line = if is_allowed {
+            Value::Null
+        } else {
+            json!({"needy": ["more", "nspr", "nss"]})
+        };
+        assert_eq!(added(&machine), line);
+    }
+}
+
+#[test]
 fn an_update_that_waits_keeps_a_package_for_its_app_only_while_that_app_is_installed() {
     for is_removed in [false, true] {
         let (machine, _asked, _answer) = sharing();

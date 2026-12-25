@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use super::apply::{
     Checked, Fetched, Preflight, classify_install_error, fetch_checked, preflight_install, put_in_place,
 };
-use super::claims::For;
+use super::claims::{self, For};
 use super::keeps::{self, for_the_trash, own_folders, removal_of};
 use super::side_by_side::side_by_side;
 use super::{
@@ -411,6 +411,11 @@ pub(super) fn put_if_unchanged(
             return Ok(skipped(name, release, msg, as_root.acts));
         }
     }
+    if claims::is_being_removed(cx, name)? {
+        let msg = format!("{name} is being removed, so it is not updated.{root_note}");
+        out.out_line(&msg);
+        return Ok(skipped(name, release, msg, as_root.acts));
+    }
     let res = put_in_place(cx, found, release, &lock, as_root, fetched, out).map_err(classify_install_error)?;
     Ok(VendorAppUpdateItem {
         name: res.name,
@@ -463,10 +468,8 @@ pub(crate) fn remove_app(
     let name = args.name.as_str();
     crowbar_actions::vendor_apps::recipe::check_name(name).map_err(ActionError::invalid_input)?;
     let folder = cx.home.app(name);
-    let expected = {
-        let _lock = journal::lock(&cx.home, out).map_err(ActionError::io)?;
-        recorded(cx, name)?
-    };
+    let lock = journal::lock(&cx.home, out).map_err(ActionError::io)?;
+    let expected = recorded(cx, name)?;
     if args.trash {
         let to_trash = for_the_trash(cx, name, &expected)?;
         if to_trash.removal.before.is_empty() {
@@ -483,6 +486,7 @@ pub(crate) fn remove_app(
             packages::Taken::default()
         }
     };
+    drop(lock);
     let going = &taken.going;
     let packages: Vec<String> = going.iter().cloned().collect();
     let mut acts = Vec::with_capacity(expected.root_remove.len() + 1);

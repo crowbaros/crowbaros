@@ -966,11 +966,12 @@ a removal takes is refused before it changes anything, and names the app being
 removed. A removal leaves what an install under way needs. When that install is of
 the app being removed, the removal names the packages that stay for it, and if it
 then fails, they leave the app's line. An update under way needs nothing for an app
-that is being removed or is gone, because that app is then skipped, and it writes
-no line for one. The kernel lets go of the lock with the process, so a claim whose
-process has ended counts for nothing. The root helper may still be removing
-packages for a removal that was cut short. An app installed in that moment is
-told, once it is in place, which of its packages are not installed.
+that is gone, or whose packages a removal is about to take. It skips that app,
+even when its own yes comes first, and writes no line for one that is gone. The
+kernel lets go of the lock with the process, so a claim whose process has ended
+counts for nothing. The root helper may still be removing packages for a removal
+that was cut short. An app installed in that moment is told, once it is in place,
+which of its packages are not installed.
 
 ## Creating recipes with `vendor-apps save`
 
