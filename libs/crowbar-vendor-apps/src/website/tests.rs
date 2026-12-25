@@ -150,6 +150,12 @@ fn a_name_comes_from_the_next_place_that_has_one_a_person_can_read_and_last_from
         ("https://192.168.1.5/", "192.168.1.5"),
         ("https://[fd00::1]/", "[fd00::1]"),
         ("https://nas/", "Nas"),
+        ("https://www.abc.example/", "Abc"),
+        ("https://www.svt.se/", "Svt"),
+        ("https://app.any.do/", "Any"),
+        ("https://www.zdf.de./", "Zdf"),
+        ("https://www.abc.net.au/", "Abc"),
+        ("https://www.gov.uk/", "Gov"),
     ] {
         let site = look_up(&Web::default(), address);
         assert_eq!(site.name, name, "{address}");
@@ -182,12 +188,31 @@ fn nothing_is_taken_from_a_sign_in_page_or_another_owner_s_that_a_site_leads_to(
         assert_eq!(color(site.icon), Some(GREEN), "{other}");
         assert!(!web.asked().contains(&theirs.to_string()));
     }
-    let own = "https://www.google.com/calendar/";
-    let web = Web::of(&[
-        (asked, Served::Moved(own.into())),
-        (own, page("<title>Calendar</title>")),
-    ]);
-    assert_eq!(look_up(&web, asked).name, "Calendar");
+    for (asked, own) in [
+        (asked, "https://www.google.com/calendar/"),
+        ("https://zdf.de/", "https://www.zdf.de/"),
+        ("https://www.ard.de/", "https://ard.de/"),
+        ("https://bbc.co.uk/", "https://www.bbc.co.uk/"),
+        ("https://gov.uk/", "https://www.gov.uk/"),
+    ] {
+        let web = Web::of(&[
+            (asked, Served::Moved(own.into())),
+            (own, page("<title>Its Own</title>")),
+        ]);
+        assert_eq!(look_up(&web, asked).name, "Its Own", "{asked}");
+    }
+    for (asked, other) in [
+        ("https://one.co.uk/", "https://two.co.uk/"),
+        ("https://one.com.au/", "https://www.two.com.au/"),
+        ("https://zdf.de/", "https://notzdf.de/"),
+        ("https://1.2.3.4/", "https://9.2.3.4/"),
+    ] {
+        let web = Web::of(&[
+            (asked, Served::Moved(other.into())),
+            (other, page("<title>Another</title>")),
+        ]);
+        assert_ne!(look_up(&web, asked).name, "Another", "{asked}");
+    }
 }
 
 #[test]
@@ -272,6 +297,15 @@ fn every_web_app_of_the_catalog_opens_at_an_address_as_a_browser_writes_it() {
 }
 
 #[test]
+fn a_title_of_nothing_but_the_start_of_characters_is_read_in_one_pass() {
+    let at = "https://notes.example/";
+    let html = format!("<title>{}", "&".repeat(PAGE_BYTES as usize - 7));
+    let began = std::time::Instant::now();
+    assert_eq!(look_up(&Web::of(&[(at, page(&html))]), at).name, "Notes");
+    assert!(began.elapsed() < Duration::from_secs(5), "{:?}", began.elapsed());
+}
+
+#[test]
 fn only_the_start_of_a_page_is_read_and_a_manifest_that_is_none_is_passed_over() {
     let at = "https://notes.example/";
     let late = format!("{}<title>Late</title>", " ".repeat(PAGE_BYTES as usize + 8));
@@ -299,6 +333,15 @@ fn what_a_person_types_becomes_the_address_a_browser_makes_of_it_or_is_refused_i
         ),
         ("https://nas/files", "https://nas/files"),
         ("192.168.1.5/", "https://192.168.1.5/"),
+        (
+            "archive.example.org/web/2024/https://example.org/",
+            "https://archive.example.org/web/2024/https://example.org/",
+        ),
+        (
+            "example.org/login?next=https://example.org/app",
+            "https://example.org/login?next=https://example.org/app",
+        ),
+        ("example.org:8443/#https://a", "https://example.org:8443/#https://a"),
     ] {
         assert_eq!(address_of(typed).as_deref(), Ok(address), "{typed}");
     }

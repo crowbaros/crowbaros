@@ -250,7 +250,7 @@ fn a_website_is_added_as_a_job_with_no_ask() {
     for step in [StepName::Look, StepName::Install] {
         assert_eq!(state_of(&done, step), StepState::Done);
     }
-    assert!(home(&machine, ".local/share/applications/notes.example.org.desktop").is_file());
+    assert!(home(&machine, ".local/share/applications/website-notes.example.org.desktop").is_file());
     let again = finish(&machine, start(&machine, &request));
     assert_eq!(again.outcome, AppOutcome::Failed);
     assert!(again.error.unwrap().message.contains("is this website already"));

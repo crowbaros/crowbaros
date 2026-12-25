@@ -350,6 +350,8 @@ fn a_launcher_path_is_taken_only_as_a_file_at_its_own_depth() {
         ".local/share/applications/t3-code.desktop",
         ".local/share/icons/t3-code.png",
         ".local/share/icons/hicolor/64x64/apps/t3-code.png",
+        ".config/crowbaros/recipes/website-example.org.toml",
+        ".config/crowbaros/recipes/website-example.org.png",
     ] {
         assert_eq!(taken(path, false), Some(Taken::Launcher), "{path}");
     }
@@ -360,6 +362,9 @@ fn a_launcher_path_is_taken_only_as_a_file_at_its_own_depth() {
         ".local/share/icons/hicolor/64x64",
         ".local/share/icons/hicolor/64x64/apps",
         ".local/share/applications",
+        ".config/crowbaros/recipes",
+        ".config/crowbaros/recipes/more/website-example.org.toml",
+        ".config/crowbaros/settings.toml",
     ] {
         assert_eq!(taken(path, false), None, "{path}");
     }

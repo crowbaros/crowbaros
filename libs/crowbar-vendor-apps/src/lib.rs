@@ -177,7 +177,7 @@ pub enum LookedUp {
 /// network, and an error says in words what is wrong with the address.
 pub fn look_up_site(typed: &str) -> Result<LookedUp, ActionError> {
     let address = website::address_of(typed).map_err(ActionError::invalid_input)?;
-    if let Some(name) = install::known(&Context::from_env()?, &address) {
+    if let Some(name) = install::known(&Context::from_env()?, &address, &Output::Discard)? {
         return Ok(LookedUp::Known { name });
     }
     let site = website::look_up(&website::Online::new(), &address);

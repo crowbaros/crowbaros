@@ -4,7 +4,7 @@ use super::{Context, label, refuse_systems_root};
 use crate::desktop_entry;
 use crate::format::appimage::Icon;
 use crate::journal::{self, Journal};
-use crate::launcher;
+use crate::launcher::{self, Files};
 use crate::output::Output;
 use crate::store::{Lock, Record, STAGED};
 use crate::website::{self, Found as Site, Online};
@@ -15,8 +15,9 @@ use crowbar_actions::vendor_apps::recipe::{App, EntryInput, Found, Source, WebAp
 use crowbar_actions::vendor_apps::{VendorAppInstallResult, VendorAppsAddWebsiteArgs};
 
 const ICON_FOLDER: &str = "hicolor/256x256/apps";
+const NAMED_FOR_A_WEBSITE: &str = "website-";
 const MOST_AT_ONE_HOST: usize = 99;
-const LONGEST_NAME: usize = 60;
+const LONGEST_HOST: usize = 53;
 
 pub(super) fn install(
     cx: &Context,
@@ -30,7 +31,7 @@ pub(super) fn install(
         None => read_site(&web.address, out).icon,
     };
     let lock = journal::lock(&cx.home, out).map_err(ActionError::io)?;
-    put_in_place(cx, &app.found, web, icon, &lock, out)
+    put_in_place(cx, &app.found, web, icon, Vec::new(), &lock, out)
 }
 
 fn read_site(address: &str, out: &Output<'_>) -> Site {
@@ -49,6 +50,7 @@ fn put_in_place(
     found: &Found,
     web: &WebApp,
     icon: Option<Vec<u8>>,
+    own_recipe: Files,
     lock: &Lock,
     out: &Output<'_>,
 ) -> Result<VendorAppInstallResult, ActionError> {
@@ -70,7 +72,9 @@ fn put_in_place(
     });
     let files = launcher::files(&cx.home, name, entry, icon.into_iter().collect());
     let old = replacing.map_or_default(|old| old.desktop);
-    launcher::check_free(&cx.home, &files, &old).map_err(ActionError::conflict)?;
+    for files in [&files, &own_recipe] {
+        launcher::check_free(&cx.home, files, &old).map_err(ActionError::conflict)?;
+    }
     let mut record = Record {
         recipe: found.path.clone(),
         origin: web.address.clone(),
@@ -84,9 +88,11 @@ fn put_in_place(
         let staged = staging.path.join(STAGED);
         std::fs::create_dir(&staged).map_err(|e| format!("cannot make {}: {e}", staged.display()))?;
         journal.swap(&staged)?;
-        for path in record.desktop.iter().chain(&old) {
+        let recipe = own_recipe.iter().map(|(path, _)| path);
+        for path in record.desktop.iter().chain(&old).chain(recipe) {
             journal.take(&path.to_string_lossy())?;
         }
+        launcher::write(&cx.home, &own_recipe)?;
         launcher::write(&cx.home, &files)?;
         journal.commit(&mut record)
     };
@@ -114,14 +120,19 @@ fn put_in_place(
     })
 }
 
-pub(crate) fn known(cx: &Context, address: &str) -> Option<String> {
+pub(crate) fn known(cx: &Context, address: &str, out: &Output<'_>) -> Result<Option<String>, ActionError> {
+    drop(journal::lock_if_free(&cx.home, out).map_err(ActionError::io)?);
+    Ok(app_at(cx, address))
+}
+
+fn app_at(cx: &Context, address: &str) -> Option<String> {
     let (recipes, _) = cx.places.list_all();
     let is_it = |found: &Found| found.entry.web().is_some_and(|web| web.is_at(address));
     recipes.into_iter().find(is_it).map(|found| found.name)
 }
 
-fn refuse_known(cx: &Context, address: &str) -> Result<(), ActionError> {
-    let Some(name) = known(cx, address) else {
+fn refuse_known(cx: &Context, known: Option<String>) -> Result<(), ActionError> {
+    let Some(name) = known else {
         return Ok(());
     };
     let title = label(cx, &name);
@@ -142,7 +153,7 @@ pub(crate) fn add_website(
     let web = WebApp {
         address: website::address_of(&args.address).map_err(ActionError::invalid_input)?,
     };
-    refuse_known(cx, &web.address)?;
+    refuse_known(cx, known(cx, &web.address, out)?)?;
     let title = args.name.as_deref().map(str::trim);
     if let Some(title) = title {
         check_app_name(title).map_err(ActionError::invalid_input)?;
@@ -157,7 +168,7 @@ pub(crate) fn add_website(
         }
     };
     let lock = journal::lock(&cx.home, out).map_err(ActionError::io)?;
-    refuse_known(cx, &web.address)?;
+    refuse_known(cx, app_at(cx, &web.address))?;
     let name = free_name(cx, &web.host())?;
     let input = EntryInput {
         description: description(&web.host()),
@@ -167,22 +178,23 @@ pub(crate) fn add_website(
         }),
         source: Source::Web(web.clone()),
     };
-    let toml = input.named(&name).map_err(ActionError::invalid_input)?.to_toml();
-    let saved = || {
-        cx.home.write_recipe(&name, &toml).map_err(ActionError::io)?;
-        if let Some(icon) = &icon {
-            cx.home.write_recipe_icon(&name, icon).map_err(ActionError::io)?;
-        }
-        let found = cx.places.find(&name).map_err(ActionError::internal)?;
-        found.ok_or_else(|| ActionError::io(format!("The recipe {name} was not saved.")))
+    let entry = input.named(&name).map_err(ActionError::invalid_input)?;
+    let toml = entry.to_toml();
+    let recipes = cx.home.relative(&cx.home.recipes()).unwrap_or_default();
+    let mut own_recipe = vec![(recipes.join(format!("{name}.toml")), toml.clone().into_bytes())];
+    own_recipe.extend(
+        icon.iter()
+            .map(|icon| (recipes.join(format!("{name}.png")), icon.clone())),
+    );
+    let found = Found {
+        path: cx.home.recipes().join(format!("{name}.toml")),
+        name,
+        toml,
+        entry,
+        mine: true,
+        replaces: None,
     };
-    saved()
-        .and_then(|found| put_in_place(cx, &found, &web, icon.clone(), &lock, out))
-        .inspect_err(|_| {
-            if let Err(e) = cx.home.remove_recipe(&name) {
-                out.err_line(&format!("crowbar vendor-apps: {e}"));
-            }
-        })
+    put_in_place(cx, &found, &web, icon, own_recipe, &lock, out)
 }
 
 fn description(host: &str) -> String {
@@ -199,14 +211,15 @@ fn free_name(cx: &Context, host: &str) -> Result<String, ActionError> {
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() || c == '.' { c } else { '-' })
         .collect();
-    let from = plain.len().saturating_sub(LONGEST_NAME);
-    let plain = plain[from..].trim_matches(['.', '-']);
+    let from = plain.len().saturating_sub(LONGEST_HOST);
+    let plain = format!("{NAMED_FOR_A_WEBSITE}{}", plain[from..].trim_matches(['.', '-']));
     let is_free = |name: &String| {
         cx.places.file(name).is_none()
+            && is_nothing(&cx.home.recipes().join(format!("{name}.png")))
             && is_nothing(&cx.home.app(name))
             && is_nothing(&cx.home.applications().join(format!("{name}.desktop")))
     };
-    std::iter::once(plain.to_string())
+    std::iter::once(plain.clone())
         .chain((2..=MOST_AT_ONE_HOST).map(|nth| format!("{plain}-{nth}")))
         .find(is_free)
         .ok_or_else(|| ActionError::conflict(format!("There are too many apps of {host} already.")))
@@ -214,4 +227,50 @@ fn free_name(cx: &Context, host: &str) -> Result<String, ActionError> {
 
 fn is_nothing(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_err()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::Home;
+    use crowbar_actions::job::Progress;
+    use crowbar_actions::vendor_apps::recipe::Places;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use tempfile::TempDir;
+
+    #[test]
+    fn nothing_of_a_website_is_written_before_the_install_is_said_to_begin_and_can_no_longer_be_stopped() {
+        let dir = TempDir::new().unwrap();
+        let picture = dir.path().join("icon.svg");
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8"/></svg>"#;
+        std::fs::write(&picture, svg).unwrap();
+        let home = Home::at(dir.path());
+        let recipes = home.recipes();
+        let cx = Context {
+            places: Places {
+                person: recipes.clone(),
+                shipped: dir.path().join("shipped"),
+            },
+            home,
+            arch: "x86_64",
+            musl: false,
+        };
+        let args = VendorAppsAddWebsiteArgs {
+            address: "notes.example.org".into(),
+            name: Some("Notes".into()),
+            icon: Some(picture),
+        };
+        let began = AtomicBool::new(false);
+        let told = |progress: Progress<'_>| {
+            if matches!(progress, Progress::Step(StepName::Install)) {
+                began.store(true, Ordering::SeqCst);
+                assert!(!recipes.exists() && !cx.home.applications().exists());
+            }
+        };
+        add_website(&cx, &args, &Output::Reported(&told)).unwrap();
+        assert!(began.load(Ordering::SeqCst));
+        for file in ["website-notes.example.org.toml", "website-notes.example.org.png"] {
+            assert!(recipes.join(file).is_file(), "{file}");
+        }
+    }
 }

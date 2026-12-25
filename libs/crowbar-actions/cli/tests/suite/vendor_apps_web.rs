@@ -30,7 +30,12 @@ impl Person {
     }
 
     fn crowbar(&self, args: &[&str]) -> Output {
-        Command::new(CROWBAR)
+        self.command(args).output().unwrap()
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(CROWBAR);
+        command
             .args(args)
             .env_clear()
             .env("HOME", self.home(""))
@@ -39,9 +44,8 @@ impl Person {
             .env(
                 "CROWBAR_INSTALL_SHIPPED_RECIPES",
                 Path::new(env!("CARGO_MANIFEST_DIR")).join("../recipes"),
-            )
-            .output()
-            .unwrap()
+            );
+        command
     }
 
     fn json(&self, args: &[&str]) -> Value {
@@ -204,19 +208,19 @@ fn a_website_is_added_with_its_name_and_icon_and_removing_it_leaves_nothing_of_i
         "--icon",
         &picture,
     ]);
-    assert_eq!(done["name"], "notes.example.org");
+    assert_eq!(done["name"], "website-notes.example.org");
     let address = "https://notes.example.org/my%20notes/?a=%20b&c=%27d%27#%241";
     assert_eq!(done["origin"], address);
-    let app = person.listed("notes.example.org");
+    let app = person.listed("website-notes.example.org");
     assert_eq!(app["title"], "My Notes");
     assert_eq!(app["description"], "Website at notes.example.org");
     assert_eq!(app["source"], "person");
     assert_eq!(app["installed"], true);
-    assert!(person.home(RECIPES).join("notes.example.org.png").is_file());
-    assert!(person.home(ICONS).join("notes.example.org.png").is_file());
+    assert!(person.home(RECIPES).join("website-notes.example.org.png").is_file());
+    assert!(person.home(ICONS).join("website-notes.example.org.png").is_file());
     person.browser("chromium");
     assert_eq!(
-        person.opened("notes.example.org.desktop"),
+        person.opened("website-notes.example.org.desktop"),
         format!("chromium\n--app={address}\n")
     );
     for added in [
@@ -227,13 +231,78 @@ fn a_website_is_added_with_its_name_and_icon_and_removing_it_leaves_nothing_of_i
         fs::remove_file(person.home(added)).unwrap();
     }
 
-    let out = person.crowbar(&["vendor-apps", "remove", "notes.example.org"]);
+    let out = person.crowbar(&["vendor-apps", "remove", "website-notes.example.org"]);
     let said = String::from_utf8(out.stdout).unwrap();
     assert!(
         said.contains("Your browser keeps notes.example.org's data and your sign-in there."),
         "{said}"
     );
     assert_eq!(person.files(), before);
+}
+
+#[test]
+fn an_added_website_never_takes_the_place_of_an_installed_app_whatever_its_host_is_called() {
+    let person = Person::new("web-names");
+    let picture = person.picture();
+    let system = person.dir.0.join("empty/applications");
+    fs::create_dir_all(&system).unwrap();
+    for app in ["chromium", "org.example.editor"] {
+        let entry = format!("[Desktop Entry]\nType=Application\nName=The {app}\nExec=/bin/true\n");
+        fs::write(system.join(format!("{app}.desktop")), entry).unwrap();
+        let address = format!("https://{app}/");
+        let done = person.json(&[
+            "vendor-apps",
+            "add-website",
+            &address,
+            "--name",
+            "Mine",
+            "--icon",
+            &picture,
+        ]);
+        assert_eq!(done["name"], format!("website-{app}"));
+        assert!(!person.home(ICONS).join(format!("{app}.png")).exists());
+        let list = person.json(&["apps", "list"]);
+        let apps = list["apps"].as_array().unwrap();
+        let named = |id: String| apps.iter().find(|listed| listed["id"] == id).unwrap()["name"].clone();
+        assert_eq!(named(format!("{app}.desktop")), format!("The {app}"));
+        assert_eq!(named(format!("website-{app}.desktop")), "Mine");
+    }
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn a_website_whose_adding_was_killed_leaves_no_recipe_and_is_added_the_next_time() {
+    let person = Person::new("web-killed");
+    let picture = person.picture();
+    let args = [
+        "vendor-apps",
+        "add-website",
+        "notes.example.org",
+        "--name",
+        "Notes",
+        "--icon",
+        &picture,
+    ];
+    let before = person.files();
+    let out = person
+        .command(&args)
+        .env("CROWBAR_INSTALL_TEST_STOP_AT", "before-record")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(137));
+    let recipe = person.home(RECIPES).join("website-notes.example.org.toml");
+    assert!(recipe.is_file());
+    person.json(&["vendor-apps", "list"]);
+    assert_eq!(person.files(), before);
+
+    person
+        .command(&args)
+        .env("CROWBAR_INSTALL_TEST_STOP_AT", "before-record")
+        .output()
+        .unwrap();
+    assert!(recipe.is_file());
+    person.json(&args);
+    assert_eq!(person.listed("website-notes.example.org")["installed"], true);
 }
 
 #[test]
@@ -247,9 +316,9 @@ fn an_address_on_a_private_network_is_never_read_and_can_still_be_an_app() {
     assert!(out.status.success(), "{said}");
     assert!(said.contains("private network"), "{said}");
     assert!(listener.accept().is_err());
-    let app = person.listed("127.0.0.1");
+    let app = person.listed("website-127.0.0.1");
     assert_eq!(app["title"], "127.0.0.1");
-    let entry = fs::read_to_string(person.home(ENTRIES).join("127.0.0.1.desktop")).unwrap();
+    let entry = fs::read_to_string(person.home(ENTRIES).join("website-127.0.0.1.desktop")).unwrap();
     assert!(entry.contains("\nIcon=applications-internet\n"), "{entry}");
 }
 
@@ -280,16 +349,16 @@ fn two_apps_of_one_host_are_told_apart_by_their_pages_and_one_page_is_added_once
     };
     assert_eq!(
         run(add("docs.example.org/sheets", "Sheets"))["name"],
-        "docs.example.org"
+        "website-docs.example.org"
     );
     assert_eq!(
         run(add("docs.example.org/slides", "Slides"))["name"],
-        "docs.example.org-2"
+        "website-docs.example.org-2"
     );
     let before = person.files();
     let twice = refused(add("https://docs.example.org/sheets?hl=en#top", "Other"));
     assert!(
-        twice.contains("Sheets (docs.example.org) is this website already"),
+        twice.contains("Sheets (website-docs.example.org) is this website already"),
         "{twice}"
     );
     let shipped = refused(add("discord.com/app", "Chat"));
@@ -316,8 +385,8 @@ fn two_apps_of_one_host_are_told_apart_by_their_pages_and_one_page_is_added_once
     ]);
     assert!(error.contains("can't be the icon"), "{error}");
     assert_eq!(person.files(), before);
-    person.json(&["vendor-apps", "remove", "docs.example.org"]);
-    assert_eq!(person.listed("docs.example.org-2")["installed"], true);
+    person.json(&["vendor-apps", "remove", "website-docs.example.org"]);
+    assert_eq!(person.listed("website-docs.example.org-2")["installed"], true);
 }
 
 #[test]
@@ -351,11 +420,11 @@ fn a_website_that_could_not_be_put_in_place_leaves_no_recipe_and_nothing_of_anot
     fs::remove_file(person.home(".local/share/icons")).unwrap();
 
     fs::create_dir_all(person.home(ENTRIES)).unwrap();
-    fs::write(person.home(ENTRIES).join("notes.example.org.desktop"), "mine").unwrap();
+    fs::write(person.home(ENTRIES).join("website-notes.example.org.desktop"), "mine").unwrap();
     let out = add("notes.example.org");
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    assert_eq!(person.listed("notes.example.org-2")["installed"], true);
-    let mine = fs::read_to_string(person.home(ENTRIES).join("notes.example.org.desktop")).unwrap();
+    assert_eq!(person.listed("website-notes.example.org-2")["installed"], true);
+    let mine = fs::read_to_string(person.home(ENTRIES).join("website-notes.example.org.desktop")).unwrap();
     assert_eq!(mine, "mine");
 }
 

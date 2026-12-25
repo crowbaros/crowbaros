@@ -41,7 +41,7 @@ pub(crate) fn address_of(typed: &str) -> Result<String, String> {
         return Err("Type the website's address.".into());
     }
     let no_website = || format!("“{}” isn't a website's address.", shortened(typed));
-    let has_scheme = typed.contains("://");
+    let has_scheme = typed.split_once("://").is_some_and(|(scheme, _)| is_scheme(scheme));
     let url = if has_scheme {
         Url::parse(typed)
     } else {
@@ -65,6 +65,13 @@ pub(crate) fn address_of(typed: &str) -> Result<String, String> {
         _ => "This address is too long for a web app.".into(),
     })?;
     Ok(address)
+}
+
+fn is_scheme(text: &str) -> bool {
+    text.starts_with(|c: char| c.is_ascii_alphabetic())
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
 }
 
 fn shortened(typed: &str) -> String {
@@ -191,16 +198,22 @@ fn is_its_own(asked: &Url, at: &Url) -> bool {
     let (Some(one), Some(other)) = (asked.host_str(), at.host_str()) else {
         return false;
     };
+    let is_below = |one: &str, other: &str| one.strip_suffix(other).is_some_and(|before| before.ends_with('.'));
     let is_sign_in = other.split('.').next().is_some_and(|label| SIGN_IN.contains(&label));
     let are_named = asked.domain().is_some() && at.domain().is_some();
-    one == other || (are_named && owner(one) == owner(other) && !is_sign_in)
+    let is_one_owner = is_below(one, other) || is_below(other, one) || owner(one) == owner(other);
+    one == other || (are_named && is_one_owner && !is_sign_in)
 }
+
+const UNDER_A_COUNTRY: &[&str] = &[
+    "ac", "co", "com", "edu", "go", "gob", "gov", "gv", "ltd", "mil", "ne", "net", "nhs", "or", "org", "plc", "sch",
+];
 
 fn owner(host: &str) -> &str {
     let host = host.trim_end_matches('.');
     let labels: Vec<&str> = host.split('.').collect();
     let kept = match labels[..] {
-        [.., _, second, last] if last.len() == 2 && second.len() <= 3 => 3,
+        [.., third, second, last] if last.len() == 2 && UNDER_A_COUNTRY.contains(&second) && third != "www" => 3,
         _ => 2,
     };
     let cut: usize = labels.iter().rev().take(kept).map(|label| label.len() + 1).sum();

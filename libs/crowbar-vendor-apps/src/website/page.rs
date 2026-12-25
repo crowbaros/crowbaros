@@ -6,6 +6,7 @@ const MOST_ICONS_READ: usize = 64;
 const DRAWN_EDGE: u32 = 512;
 const TOUCH_ICON_EDGE: u32 = 180;
 const PLAIN_ICON_EDGE: u32 = 32;
+const LONGEST_CHARACTER_NAME: usize = 8;
 const BETWEEN_A_TITLES_PARTS: [&str; 7] = [" | ", " – ", " — ", " - ", " · ", " • ", " » "];
 
 #[derive(Debug, PartialEq, Eq)]
@@ -261,8 +262,8 @@ fn decoded(text: &str) -> String {
     let mut rest = text;
     while let Some((before, after)) = rest.split_once('&') {
         out.push_str(before);
-        let written = after.split_once(';').filter(|(name, _)| name.len() <= 8);
-        match written.and_then(|(name, after)| Some((character(name)?, after))) {
+        let end = after.bytes().take(LONGEST_CHARACTER_NAME + 1).position(|b| b == b';');
+        match end.and_then(|end| Some((character(&after[..end])?, &after[end + 1..]))) {
             Some((character, after)) => {
                 out.push(character);
                 rest = after;

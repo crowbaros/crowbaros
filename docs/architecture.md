@@ -998,8 +998,8 @@ that takes no other program's word for who is asking.
   addresses that were checked. No proxy is used, since one would look the name up
   itself. A site on a private network can still be an app: it is not read, and
   its name comes from its address. No script runs. An icon is drawn into a PNG
-  of our own, and an SVG that reuses parts of itself is not drawn, since a small
-  one can cost more than the machine has.
+  of our own, and an SVG that reuses parts of itself, or has dashes, filters or
+  masks, is not drawn, since a small one can cost more than the machine has.
 
 ### Which thread is asking
 

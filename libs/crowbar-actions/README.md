@@ -1881,7 +1881,10 @@ format/origin/checksum rules, `[root]` schema, and crash-recovery guarantees.
 - **Web apps.** `apps::check_address` says which address may be written to a
   launcher entry, and `apps::site` what a Chromium browser puts of it in the app
   ID of the window. `apps::matches_app_id` compares two of those by their sites, so
-  a web app's window belongs to its entry in any browser and profile. The entry
+  a web app's window belongs to its entry in any browser and profile, and
+  `apps::web_app_host` names the site where only the window is known. An entry with
+  no icon of its own names `apps::WEBSITE_ICON`, for which the shell and Studio
+  Settings draw their symbol for a website. The entry
   runs `crowbar web-app <address>`, a plain command like `crowbar quote` and no
   action, which becomes the browser through `apps::open_web_app`. Five browsers
   built on Chromium are known by the program and launcher entry they share a name

@@ -531,8 +531,12 @@ What the person types is made into an address as a browser would make it:
 address cannot hold is percent-encoded. `http://` is refused.
 
 The recipe is saved among the person's own, named for the host:
-`calendar.google.com`, and `calendar.google.com-2` for a second page there. Its
-description is `Website at calendar.google.com`. A failure leaves no recipe.
+`website-calendar.google.com`, and `website-calendar.google.com-2` for a second
+page there. A person's launcher entry takes the place of the system's of the same
+name, and `website-` keeps an address such as `https://chromium/` from taking the
+place of an installed app. The description is `Website at calendar.google.com`.
+The recipe is written with the app's files, once nothing can stop the install, so
+a failure, or a stop partway, leaves none.
 
 Two addresses with the same host and path are one website, whatever their query
 or fragment: a browser gives their windows the same app ID, so the dock could not
@@ -554,10 +558,15 @@ With `--name` and `--icon`, nothing. Otherwise its page, once:
   Else it comes from the host: `calendar.google.com` is Google Calendar.
 - **The icon** is the largest one the manifest or the page names, one made to be
   cut to a shape last, then `/favicon.ico`. A PNG, an ICO or an SVG is told by its
-  bytes. An SVG of nothing but up to 1,000 plain shapes is drawn, and no other.
+  bytes. An SVG of nothing but up to 1,000 plain shapes is drawn, and no other:
+  one with dashes, filters or masks, or whose outlines and layers would take long
+  to draw, gives way to the next icon. With none that can be used, the entry names
+  `applications-internet`, and CrowbarOS draws its symbol for a website.
   What is kept is a PNG drawn here, 256 pixels a side.
 - **A page that is not its own.** A website often leads to a sign-in page, or to
-  another owner's site. Nothing is taken from such a page.
+  another owner's site. Nothing is taken from such a page. A page is its own when
+  one of the two hosts is below the other, as `www.example.org` is below
+  `example.org`, or both are below one registered name.
 
 ## An AppImage
 

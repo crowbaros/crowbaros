@@ -1,5 +1,10 @@
 // SPDX-License-Identifier: MIT
 
+/// The icon a web app's launcher entry names when it has none of its own.
+/// CrowbarOS ships no picture of that name: whoever draws the entry draws its
+/// own symbol for a website.
+pub const WEBSITE_ICON: &str = "applications-internet";
+
 const MAX_ADDRESS_BYTES: usize = 1024;
 const NEVER_IN_AN_ADDRESS: &[u8] = b"\"`$\\<>|^{}";
 
@@ -74,6 +79,12 @@ fn window_site(app_id: &str) -> Option<&str> {
         && !profile.is_empty()
         && host.contains('.');
     is_web_app.then_some(site)
+}
+
+/// The host of the site a web app's window shows, from its app ID, whichever
+/// browser it opened in. None for any other window's.
+pub fn web_app_host(app_id: &str) -> Option<&str> {
+    window_site(app_id)?.split_once("__").map(|(host, _)| host)
 }
 
 pub(super) fn is_same_web_app(one: &str, other: &str) -> bool {
@@ -173,6 +184,7 @@ mod tests {
             ),
         ] {
             assert_eq!(window_site(app_id), Some(site(address).as_str()), "{address}");
+            assert_eq!(web_app_host(app_id), site(address).split("__").next(), "{address}");
         }
         for app_id in [
             "google-chrome",
@@ -186,7 +198,7 @@ mod tests {
             "t3code-foo__bar-x",
             "",
         ] {
-            assert_eq!(window_site(app_id), None, "{app_id}");
+            assert_eq!(web_app_host(app_id), None, "{app_id}");
         }
         let nearby = web_app_id("https://nas/files");
         assert!(matches_app_id("nas.desktop", &nearby, "chrome-nas__files-Default"));

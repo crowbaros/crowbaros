@@ -135,12 +135,6 @@ impl Home {
         Ok(self.recipes().join(file))
     }
 
-    pub(crate) fn write_recipe_icon(&self, name: &str, png: &[u8]) -> Result<(), String> {
-        crowbar_actions::vendor_apps::recipe::check_name(name)?;
-        let dir = beneath::ensure_dir(&self.home, &recipes_folder())?;
-        dir.write(format!("{name}.png").as_ref(), png, 0o644)
-    }
-
     pub(crate) fn remove_recipe(&self, name: &str) -> Result<(), String> {
         crowbar_actions::vendor_apps::recipe::check_name(name)?;
         let Some(dir) = beneath::dir(&self.home, &recipes_folder(), false)? else {

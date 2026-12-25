@@ -2,7 +2,7 @@
 //! the entry a vendor ships, made to start the app from where the command
 //! keeps it, and named for the icons the command writes beside it.
 
-use crowbar_actions::apps::{MAX_DESKTOP_ENTRY_BYTES, main_group_pairs, web_app_id};
+use crowbar_actions::apps::{MAX_DESKTOP_ENTRY_BYTES, WEBSITE_ICON, main_group_pairs, web_app_id};
 use crowbar_actions::vendor_apps::recipe::{Entry, StartAction, WebApp};
 use std::fmt::Write as _;
 use std::path::Path;
@@ -14,7 +14,6 @@ pub(crate) const MAX_BYTES: usize = MAX_DESKTOP_ENTRY_BYTES as usize;
 /// The group every launcher entry starts with.
 const MAIN: &str = "[Desktop Entry]";
 const CROWBAR: &str = "/usr/local/bin/crowbar";
-const NO_ICON: &str = "applications-internet";
 
 /// The path as one argument of an entry's `Exec` line, or why it cannot be
 /// one safely. A path of plain characters is written as it is, and one with
@@ -44,7 +43,7 @@ pub(crate) fn exec_argument(path: &Path) -> Result<String, String> {
 }
 
 pub(crate) fn of_web_app(name: &str, entry: &Entry, web: &WebApp, has_icon: bool) -> String {
-    let icon = if has_icon { name } else { NO_ICON };
+    let icon = if has_icon { name } else { WEBSITE_ICON };
     let line = |text: &str| text.replace('\\', "\\\\");
     format!(
         "{MAIN}\nType=Application\nName={}\nComment={}\nExec={CROWBAR} web-app \"{}\"\nIcon={icon}\n\
