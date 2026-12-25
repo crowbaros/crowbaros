@@ -80,7 +80,11 @@ fn swatch(p: UiPalette, colors: &ThemeColors) -> Div {
 fn item(s: &mut Studio, row: &Row, stop: bool, w: &Window, cx: &mut Context<Studio>) -> Stateful<Div> {
     let p = s.palette;
     let hidden = s.library.shows_hidden;
-    let open = !hidden && s.session.as_ref().map(RowId::of).as_ref() == Some(&row.id);
+    let shown = match (&s.session, &s.broken) {
+        (Some(session), _) => Some(RowId::of(session)),
+        (None, broken) => broken.clone().map(RowId::Theme),
+    };
+    let open = !hidden && shown.as_ref() == Some(&row.id);
     let active = !hidden && matches!(&row.id, RowId::Theme(id) if s.active.as_ref() == Some(id));
     let focus = s.controls.handle(Key::Row(row.id.clone()), cx).tab_stop(stop);
     let focused = ringed(&focus, w);

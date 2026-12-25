@@ -24,8 +24,8 @@ fn shades(s: &mut Studio, value: u32, w: &Window, cx: &mut Context<Studio>) -> S
         .id("shades")
         .role(Role::Group)
         .aria_label("Lighter and darker")
-        .flex()
-        .w_full();
+        .mx(px(-4.))
+        .flex();
     for (index, shade) in shades.into_iter().enumerate() {
         let focus = s.controls.handle(Key::Shade(index), cx).tab_stop(index == at);
         let focused = ringed(&focus, w);
@@ -169,6 +169,10 @@ pub(in crate::ui) fn view(
         .picker
         .wheel
         .inline(value, targets, p, w, cx.listener(Studio::pick_color));
+    let wheel = div()
+        .id("picker-wheel")
+        .child(wheel)
+        .tooltip(|w, cx| Tooltip::new("The line marks where colors start to pass contrast").build(w, cx));
     let close = Control::icon(Key::ClosePicker, Icon::Close, "Close", Action::ClosePicker)
         .shortcut("Esc")
         .follow();

@@ -133,8 +133,9 @@ measured and needed ratio and how many more fail, and offer a repair in one
 step that can be undone. Allow private low-contrast experiments. Never weaken reduced motion or recovery. If a canonical swatch fails in a particular role, retain the source
 and use a documented accessible role mapping before shipping.
 
-Keep the author's swatches in Theme Studio. Use the readable mapping in
-the preview, as the desktop does. For a High
+Keep the author's colors in Theme Studio, in the swatches and in the preview,
+so that a change is always seen where it was made. The desktop uses the
+readable mapping, and the contrast notice says when the two differ. For a High
 Contrast theme use distinct focus ink, a stronger frame and an outline in
 place of a shadow. A check, switch position or filled shape marks the choice
 when focus moves away. Around a screenshot selection, pair the edge with

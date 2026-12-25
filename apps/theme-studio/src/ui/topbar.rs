@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use super::{
-    Action, Key, Page, Studio,
+    Action, Key, Page, Studio, WorkingTheme,
     controls::{Choice, Control, Look, RADIUS, status, tabs},
     menu,
 };
@@ -27,9 +27,11 @@ pub(super) fn with_menu(s: &mut Studio, key: Key, control: Control, w: &Window, 
 
 pub(super) fn name_field(s: &Studio, w: &Window, cx: &mut Context<Studio>) -> Div {
     let p = s.palette;
-    let focused = s.name.read(cx).focus_handle(cx).is_focused(w);
+    let focus = s.name.read(cx).focus_handle(cx);
+    let focused = focus.is_focused(w);
     let enabled = s.takes_edits() && s.page.is_none();
-    div()
+    let name = s.name.read(cx).value();
+    let frame = div()
         .flex_1()
         .min_w(px(48.))
         .max_w(p.grow(320.))
@@ -38,11 +40,9 @@ pub(super) fn name_field(s: &Studio, w: &Window, cx: &mut Context<Studio>) -> Di
         .items_center()
         .rounded(px(RADIUS))
         .border_2()
-        .border_color(transparent_black())
-        .when(!focused, |d| d.hover(move |d| d.border_color(rgb(p.line))))
-        .when(focused, |d| d.border_color(rgb(p.focus)).bg(rgb(p.canvas)))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .child(
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+    if focused {
+        return frame.border_color(rgb(p.focus)).bg(rgb(p.canvas)).child(
             Input::new(&s.name)
                 .appearance(false)
                 .focus_bordered(false)
@@ -51,7 +51,38 @@ pub(super) fn name_field(s: &Studio, w: &Window, cx: &mut Context<Studio>) -> Di
                 .font_weight(p.interface.emphasis())
                 .aria_label("Theme name")
                 .disabled(!enabled),
-        )
+        );
+    }
+    let shown = if name.is_empty() {
+        "Name this theme".into()
+    } else {
+        name.clone()
+    };
+    let tip = shown.clone();
+    let still = div()
+        .id("theme-name")
+        .role(Role::TextInput)
+        .aria_label("Theme name")
+        .aria_value(name.clone())
+        .aria_disabled(!enabled)
+        .size_full()
+        .px(px(8.))
+        .flex()
+        .items_center()
+        .text_size(p.interface.px(15.))
+        .font_weight(p.interface.emphasis())
+        .when(name.is_empty(), |d| d.text_color(rgb(p.muted)))
+        .child(div().min_w_0().truncate().child(shown))
+        .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+        .when(enabled, |d| {
+            d.track_focus(&focus.tab_stop(true))
+                .cursor_text()
+                .on_mouse_down(MouseButton::Left, cx.listener(|s, _, w, cx| s.select_name(w, cx)))
+        });
+    frame
+        .border_color(transparent_black())
+        .when(enabled, |d| d.hover(move |d| d.border_color(rgb(p.line))))
+        .child(still)
 }
 
 fn page_title(s: &Studio) -> &'static str {
@@ -128,7 +159,14 @@ fn trailing(s: &mut Studio, w: &Window, cx: &mut Context<Studio>) -> Div {
     if s.page.is_some() {
         return row;
     }
-    let Some(session) = &s.session else { return row };
+    let more = Control::icon(Key::More, Icon::More, "Theme actions", Action::Menu(Key::More));
+    let Some(session) = &s.session else {
+        return if s.broken.is_some() {
+            row.child(opener(s, Key::More, true, more, w, cx))
+        } else {
+            row
+        };
+    };
     let tight = s.layout.narrower_than(640.);
     let tiny = s.layout.narrower_than(400.);
     let (dirty, new, stale) = (session.dirty(), session.is_new(), s.superseded());
@@ -140,7 +178,14 @@ fn trailing(s: &mut Studio, w: &Window, cx: &mut Context<Studio>) -> Div {
         )
         .look(Look::Primary)
         .help("Keep your edits as a new theme");
-        return row.child(copy.draw(&mut s.controls, p, w, cx));
+        let discard = if tight {
+            Control::icon(Key::Latest, Icon::Trash, "Discard edits", Action::Latest)
+        } else {
+            Control::text(Key::Latest, "Discard edits", Action::Latest).help("Give up your edits of this theme")
+        };
+        return row
+            .when(dirty, |d| d.child(discard.draw(&mut s.controls, p, w, cx)))
+            .child(copy.draw(&mut s.controls, p, w, cx));
     }
     let applied = s.is_applied();
     let ready = !session.loading;
@@ -189,7 +234,6 @@ fn trailing(s: &mut Studio, w: &Window, cx: &mut Context<Studio>) -> Div {
             .when(tiny, |d| d.px(px(8.)))
     };
     row = row.child(apply);
-    let more = Control::icon(Key::More, Icon::More, "Theme actions", Action::Menu(Key::More));
     row.child(opener(s, Key::More, true, more, w, cx))
 }
 
@@ -200,7 +244,7 @@ pub(super) fn bar(s: &mut Studio, w: &mut Window, cx: &mut Context<Studio>) -> i
     let leading = leading.when(docked, |d| d.w(px(s.layout.sidebar - 24.)));
     let tiny = s.layout.narrower_than(260.);
     let trailing = trailing(s, w, cx).when(tiny, |d| d.mr(px(-10.)));
-    let message = (!s.error && !s.message.is_empty() && !s.layout.narrower_than(560.)).then(|| s.message.clone());
+    let message = (!s.error && !s.message.is_empty()).then(|| s.message.clone());
     let content = div()
         .flex_1()
         .min_w_0()
@@ -223,11 +267,23 @@ pub(super) fn bar(s: &mut Studio, w: &mut Window, cx: &mut Context<Studio>) -> i
             } else if s.session.is_some() {
                 d
             } else {
-                d.child(div().px(px(8.)).truncate().child("Theme Studio"))
+                let broken = s.broken.as_ref().and_then(|id| s.library.entry(id));
+                let title = broken.map_or("Theme Studio", |entry| entry.theme.name.as_str());
+                d.child(
+                    div()
+                        .px(px(10.))
+                        .when(docked, |d| d.ml(px(8.)))
+                        .truncate()
+                        .text_size(p.interface.px(15.))
+                        .font_weight(p.interface.emphasis())
+                        .child(title.to_owned()),
+                )
             }
         })
         .children(message.map(|text| {
+            let tip = text.clone();
             status("message", p, text)
+                .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
                 .flex_1()
                 .truncate()
                 .text_size(p.interface.px(12.))
@@ -276,7 +332,12 @@ pub(super) fn notice(s: &mut Studio, w: &Window, cx: &mut Context<Studio>) -> Op
                 .child(strip),
         );
     }
-    let text = "This theme changed somewhere else. Keep your edits as a copy, or open the theme again.";
+    let id = s.theme().and_then(WorkingTheme::id);
+    let text = if id.is_some_and(|id| s.library.entry(id).is_some()) {
+        "This theme changed somewhere else. Edit a copy to keep your edits, or discard them to open the latest."
+    } else {
+        "This theme was deleted somewhere else. Edit a copy to keep your edits, or discard them."
+    };
     (s.page.is_none() && s.dirty() && s.superseded()).then(|| {
         div()
             .id("notice-strip")

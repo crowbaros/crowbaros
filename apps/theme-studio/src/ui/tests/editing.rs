@@ -114,8 +114,9 @@ fn dragging_the_plane_repaints_the_preview_and_leaves_one_step(cx: &mut TestAppC
     assert_eq!(colors(&studio, cx), before);
     read(&studio, cx, |s| {
         assert!(s.picker.open.is_some() && !s.dirty());
-        assert!(!s.session.as_ref().unwrap().can_step(false));
     });
+    click(cx, Role::Button, "Redo");
+    assert_eq!(colors(&studio, cx).surface_elevated, *seen.last().unwrap());
 }
 
 #[gpui::test]
@@ -325,6 +326,41 @@ fn a_wallpaper_of_another_theme_can_be_found_and_added(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn a_wallpaper_the_theme_refuses_is_not_marked_as_added(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let desk = Desk::new();
+    let many: Vec<_> = (0..15u8)
+        .map(|n| desk.picture(&format!("p{n}.png"), [n * 9, 30, 90]))
+        .collect();
+    desk.save("Full", &many);
+    let two = [("a.png", [200, 1, 1]), ("b.png", [1, 200, 1])].map(|(name, color)| desk.picture(name, color));
+    desk.save("Bay", &two);
+    let (studio, cx) = desk.open(cx);
+    choose(&studio, cx, "full");
+    keys(cx, "ctrl-shift-w");
+    typed(cx, "Bay");
+    click(cx, Role::Button, "Add A");
+    click(cx, Role::Button, "Add B");
+    says(cx, "at most 16 wallpapers");
+    let added = |cx: &mut VisualTestContext, name: &str| {
+        let shown = tree(cx);
+        shown
+            .assert_visible(Role::Button, name)
+            .value
+            .as_ref()
+            .unwrap()
+            .contains("Added")
+    };
+    assert!(added(cx, "Add A") && !added(cx, "Add B"));
+    keys(cx, "escape");
+    click(cx, Role::Button, "Remove");
+    keys(cx, "ctrl-shift-w");
+    typed(cx, "Bay");
+    click(cx, Role::Button, "Add B");
+    assert!(added(cx, "Add B"));
+}
+
+#[gpui::test]
 fn the_eyedropper_takes_a_color_from_the_wallpaper_by_pointer_and_keyboard(cx: &mut TestAppContext) {
     let desk = Desk::new();
     let path = desk.dir.path().join("split.png");
@@ -375,7 +411,7 @@ fn a_failing_pair_is_named_and_one_click_repairs_it(cx: &mut TestAppContext) {
     let (studio, cx) = desk.open(cx);
     assert!(tree(cx).find(Role::Button, "Repair").is_none());
     choose(&studio, cx, "fog");
-    says(cx, "Muted on elevated in a selected row is hard to read");
+    says(cx, "Muted text is hard to read in a selected row");
     click(cx, Role::Button, "Repair");
     let repaired = colors(&studio, cx);
     assert!(measurements(&repaired).iter().all(|pair| pair.contrast.passes()));
@@ -387,30 +423,54 @@ fn a_failing_pair_is_named_and_one_click_repairs_it(cx: &mut TestAppContext) {
     assert_eq!(colors(&studio, cx), hard);
 }
 
+fn fills(cx: &mut VisualTestContext, color: u32) -> bool {
+    cx.run_until_parked();
+    cx.update(|w, _| {
+        let fill = gpui::rgb(color).into();
+        w.painted_quads()
+            .iter()
+            .any(|quad| quad.background.as_solid() == Some(fill) && quad.bounds.size.width.0 > 100.)
+    })
+}
+
 #[gpui::test]
-fn colors_no_repair_can_help_open_for_a_change_by_hand(cx: &mut TestAppContext) {
+fn a_canvas_no_ink_can_be_read_on_shows_in_the_preview_and_a_repair_keeps_its_hue(cx: &mut TestAppContext) {
     let desk = Desk::new();
-    let mut hard = builtin::nullkeel_dark().colors;
-    hard.surface = 0x777777;
-    hard.surface_elevated = 0xffffff;
-    hard.canvas = 0;
-    desk.store
-        .save_custom_theme("Clash", hard.clone(), Appearance::Dark, &[])
-        .unwrap();
     let (studio, cx) = desk.open(cx);
-    choose(&studio, cx, "clash");
-    let before = read(&studio, cx, |s| s.session.as_ref().unwrap().failing().unwrap().count);
+    choose(&studio, cx, "gruvbox-dark");
+    click(cx, Role::Button, "Canvas");
+    keys(cx, "ctrl-a");
+    typed(cx, "7fb0d0");
+    assert!(fills(cx, 0x7fb0d0));
+    says(cx, "The desktop would use Nullkeel Dark instead");
     click(cx, Role::Button, "Repair");
-    let after = read(&studio, cx, |s| {
-        s.session.as_ref().unwrap().failing().map_or(0, |failing| failing.count)
-    });
-    read(&studio, cx, |s| {
-        if after == before {
-            assert!(s.error && s.picker.open.is_some());
-        } else {
-            assert!(s.message.contains("repaired"));
-        }
-    });
+    let gruvbox = builtin::gruvbox_dark().colors;
+    let repaired = colors(&studio, cx);
+    assert!(measurements(&repaired).iter().all(|pair| pair.contrast.passes()));
+    assert_eq!(repaired.surface, gruvbox.surface);
+    let [_, chroma, hue] = crowbar_theme::editing::rgb_to_oklch(repaired.canvas);
+    let [_, _, blue] = crowbar_theme::editing::rgb_to_oklch(0x7fb0d0);
+    assert!(chroma > 0.02 && (hue - blue).abs() < 5., "{:06x}", repaired.canvas);
+    assert!(fills(cx, repaired.canvas));
+}
+
+#[gpui::test]
+fn the_preview_keeps_its_size_while_colors_open_fail_and_pass(cx: &mut TestAppContext) {
+    let desk = Desk::new();
+    let (studio, cx) = desk.open(cx);
+    for (width, height) in [(1440., 900.), (760., 560.), (640., 420.)] {
+        super::resize(cx, width, height);
+        let frame = |cx: &mut VisualTestContext| tree(cx).assert_visible(Role::Group, "Live preview").bounds;
+        let before = frame(cx);
+        press(&studio, cx, Key::Color(Ink::Muted));
+        assert_eq!(frame(cx), before, "{width}");
+        keys(cx, "ctrl-a");
+        typed(cx, "202830");
+        tree(cx).assert_visible(Role::Button, "Repair");
+        assert_eq!(frame(cx), before, "{width}");
+        keys(cx, "ctrl-z escape");
+        assert_eq!(frame(cx), before, "{width}");
+    }
 }
 
 #[gpui::test]

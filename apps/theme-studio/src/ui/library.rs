@@ -66,6 +66,11 @@ impl Library {
         self.themes.iter().find(|entry| entry.theme.id == id)
     }
 
+    pub(super) fn hidden_name(&self, id: &str) -> Option<&str> {
+        let entry = self.hidden.iter().find(|entry| entry.theme.id == id)?;
+        Some(&entry.theme.name)
+    }
+
     fn shows(&self, name: &str, tone: Appearance) -> bool {
         self.tone.is_none_or(|wanted| wanted == tone) && name.to_lowercase().contains(&self.query.trim().to_lowercase())
     }
@@ -74,7 +79,7 @@ impl Library {
         let listed = if self.shows_hidden { &self.hidden } else { &self.themes };
         let made = sessions
             .clone()
-            .filter(|session| !self.shows_hidden && session.is_new())
+            .filter(|session| !self.shows_hidden && (session.is_new() || self.lost(session)))
             .map(|session| Row {
                 id: RowId::of(session),
                 name: session.title(),
@@ -108,6 +113,10 @@ impl Library {
             .get(at + 1)
             .or_else(|| self.themes.get(at.checked_sub(1)?))?;
         Some(next.theme.id.clone())
+    }
+
+    fn lost(&self, session: &Session) -> bool {
+        self.read && session.holds_work() && session.theme.id().is_some_and(|id| self.entry(id).is_none())
     }
 
     pub(super) fn superseded(&self, theme: &WorkingTheme) -> bool {

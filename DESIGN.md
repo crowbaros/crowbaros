@@ -462,7 +462,9 @@ Put the library, the editor and the live preview side by side from about 880px. 
 
 Show a theme in the library as one line: a strip of its canvas, elevated surface, text and accent, its name, and at most a dot for unsaved work, a pencil for an edited original and a check for the desktop. Keep the words for these in the tooltip and the accessible value.
 
-Open a color's picker below its row and keep the row and the preview in view. Keep the space under the preview for a contrast notice while a picker is open, so that the preview holds still during a drag. Say nothing about contrast while every pair passes. Draw the preview with the shared buttons, switches and icons, the person's fonts and style and the colors the desktop would show, and let each scene fill the space it has.
+Open a color's picker below its row and keep the row and the preview in view. Lay a contrast notice over the lower edge of the preview, so that the preview holds still while a person drags. Say nothing about contrast while every pair passes. Draw the preview with the shared buttons, switches and icons, the person's fonts and style and the theme's own colors, even when the desktop would repair them, and say so in the notice. Let each scene fill the space it has: the desktop and the controls over the wallpaper, and code and terminal in windows that end on a whole line.
+
+Fill an accent dot with the accent it gives in the chosen tone and mood, and leave out a dot that would look like another. Show the theme's name as text that ends in an ellipsis and turns into a field when a person chooses it.
 
 Never ask when a person opens another theme. Keep the unsaved work and mark its row. Prefer a step that Undo takes back to a question. Ask only before work is gone for good, in a card over the dimmed window with the safe choice in focus.
 

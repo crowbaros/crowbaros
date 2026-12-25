@@ -44,9 +44,10 @@ fn accents(s: &mut Studio, w: &Window, cx: &mut Context<Studio>) -> Stateful<Div
     let Some(theme) = s.theme() else {
         return div().id("accents");
     };
-    let samples = theme.samples().to_vec();
+    let samples = theme.accents();
     let chosen = theme.accent_sample();
-    let at = samples.iter().position(|&sample| sample == chosen);
+    let shown = theme.colors().accent;
+    let at = samples.iter().position(|&(sample, _)| sample == chosen);
     let count = samples.len();
     let ring = |selected: bool, focused: bool| {
         div()
@@ -68,8 +69,8 @@ fn accents(s: &mut Studio, w: &Window, cx: &mut Context<Studio>) -> Stateful<Div
         .flex_wrap()
         .items_center()
         .gap(px(2.));
-    for (index, sample) in samples.into_iter().enumerate() {
-        let color = sample.rgb();
+    for (index, (sample, given)) in samples.into_iter().enumerate() {
+        let color = given.rgb();
         let selected = at == Some(index);
         let focus = s
             .controls
@@ -95,12 +96,12 @@ fn accents(s: &mut Studio, w: &Window, cx: &mut Context<Studio>) -> Stateful<Div
     let focus = s.controls.handle(Key::CustomAccent, cx);
     let focused = ringed(&focus, w);
     let studio = cx.weak_entity();
-    let own = at.is_none().then(|| chosen.rgb());
+    let own = at.is_none().then_some(shown);
     let custom = ring(own.is_some() || open, focused)
         .id("custom-accent")
         .role(Role::Button)
         .aria_label("Custom accent")
-        .aria_value(hex(chosen.rgb()))
+        .aria_value(hex(shown))
         .aria_expanded(open)
         .track_focus(&focus)
         .flex()

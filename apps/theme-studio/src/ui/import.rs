@@ -126,18 +126,15 @@ pub(super) fn fetch(
     .detach();
 }
 
-pub(super) fn body(s: &mut Studio, w: &Window, cx: &mut Context<Studio>) -> Div {
+pub(super) fn sources(s: &mut Studio, w: &Window, cx: &mut Context<Studio>) -> Option<Stateful<Div>> {
     let p = s.palette;
-    let narrow = s.layout.compact();
     let Some(Page::Import(page)) = &s.page else {
-        return div();
+        return None;
     };
-    let column = div().flex().flex_col().gap(px(20.));
     if page.pending.is_some() {
-        return column.child(status("import-status", p, "Reading colors and wallpapers from GitHub…"));
+        return None;
     }
     let source = page.source;
-    let repository = page.repository.clone();
     let choices = [
         (Source::File, "File", "From a file"),
         (Source::Github, "GitHub", "From GitHub"),
@@ -151,7 +148,21 @@ pub(super) fn body(s: &mut Studio, w: &Window, cx: &mut Context<Studio>) -> Div 
         action: Action::ImportStep(Command::Source(choice)),
     })
     .into();
-    let column = column.child(tabs("Import from", choices, &mut s.controls, p, w, cx));
+    Some(tabs("Import from", choices, &mut s.controls, p, w, cx))
+}
+
+pub(super) fn body(s: &mut Studio, w: &Window, cx: &mut Context<Studio>) -> Div {
+    let p = s.palette;
+    let narrow = s.layout.compact();
+    let Some(Page::Import(page)) = &s.page else {
+        return div();
+    };
+    let column = div().flex().flex_col().gap(px(20.));
+    if page.pending.is_some() {
+        return column.child(status("import-status", p, "Reading colors and wallpapers from GitHub…"));
+    }
+    let source = page.source;
+    let repository = page.repository.clone();
     match source {
         Source::File => {
             let known = [
@@ -164,7 +175,6 @@ pub(super) fn body(s: &mut Studio, w: &Window, cx: &mut Context<Studio>) -> Div 
                 .look(Look::Primary)
                 .follow();
             column
-                .child(heading(p, "Open a theme from this computer"))
                 .child(div().flex().flex_col().gap(px(6.)).children(known.map(|(name, file)| {
                     div()
                         .flex()

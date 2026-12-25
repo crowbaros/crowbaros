@@ -40,6 +40,7 @@ pub(super) struct Workspace {
     pictures: HashMap<PathBuf, Option<Arc<RenderImage>>>,
     queue: ThumbnailQueue<Option<Arc<RenderImage>>>,
     added: BTreeSet<PathBuf>,
+    asked: Option<PathBuf>,
     at: usize,
     read: bool,
     scroll: UniformListScrollHandle,
@@ -142,6 +143,7 @@ pub(super) fn open(s: &mut Studio, w: &mut Window, cx: &mut Context<Studio>) {
         pictures: HashMap::new(),
         queue,
         added: BTreeSet::new(),
+        asked: None,
         at: 0,
         read: false,
         scroll: UniformListScrollHandle::new(),
@@ -157,8 +159,15 @@ pub(super) fn choose(s: &mut Studio, index: usize, w: &mut Window, cx: &mut Cont
     };
     page.at = index;
     let file = entry.file.clone();
-    if page.added.insert(file.clone()) {
+    if !page.added.contains(&file) {
+        page.asked = Some(file.clone());
         s.run(Job::AddPictures(vec![file]), w, cx);
+    }
+}
+
+pub(super) fn answered(s: &mut Studio, added: bool) {
+    if let Some(Page::Gallery(page)) = &mut s.page {
+        page.added.extend(page.asked.take().filter(|_| added));
     }
 }
 

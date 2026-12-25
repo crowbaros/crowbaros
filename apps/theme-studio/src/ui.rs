@@ -28,6 +28,7 @@ use crowbar_theme::{
     color::Rgb,
     editing::{ColorFormat, Role as Ink, Vision},
     extract::Study,
+    store::theme_after,
     style::StyleSettings,
     typography::TextSize,
 };
@@ -44,7 +45,7 @@ use picker::Picker;
 use preview::{Preview, Scene};
 use session::{Burst, Session};
 use std::path::PathBuf;
-use work::{Job, Listing, Outcome, Proceed, Question, Saved};
+use work::{Deleted, Job, Listing, Outcome, Proceed, Question, Saved};
 
 const CRAMPED: (f32, f32) = (340., 240.);
 
@@ -117,6 +118,7 @@ enum Action {
     Follow,
     Sample,
     TakeSample,
+    Latest,
     Undo,
     Redo,
     Revert,
@@ -151,7 +153,10 @@ enum Key {
     Save,
     Apply,
     More,
+    Reset,
+    Delete,
     EditCopy,
+    Latest,
     Dismiss,
     Keep,
     Confirm,
@@ -200,12 +205,16 @@ struct Studio {
     chosen: UiPalette,
     style: StyleSettings,
     active: Option<String>,
+    tone: Appearance,
     applied: Option<String>,
     library: Library,
     session: Option<Session>,
     kept: Vec<Session>,
     made: u32,
     turn: u64,
+    opening: Option<u64>,
+    followed: Option<(String, String)>,
+    broken: Option<String>,
     page: Option<Page>,
     question: Option<Question>,
     menu: Option<Menu>,
@@ -217,7 +226,6 @@ struct Studio {
     message: String,
     error: bool,
     busy: bool,
-    loading: bool,
     locked: bool,
     plain_start: bool,
     wants_sidebar: bool,
@@ -323,6 +331,9 @@ impl Studio {
             kept: Vec::new(),
             made: 0,
             turn: 0,
+            opening: None,
+            followed: None,
+            broken: None,
             page: None,
             question: None,
             menu: None,
@@ -334,7 +345,6 @@ impl Studio {
             message: String::new(),
             error: false,
             busy: false,
-            loading: false,
             locked: false,
             plain_start: initial.is_none(),
             wants_sidebar: true,
@@ -352,6 +362,7 @@ impl Studio {
             controls: FocusPool::new(),
             style: active.visuals,
             active: None,
+            tone: Appearance::Dark,
             chosen: palette,
             palette,
             paths,
@@ -423,6 +434,10 @@ impl Studio {
         } else {
             self.controls.handle(key, cx).focus(w, cx);
         }
+        Self::hold_focus(w, cx);
+    }
+
+    fn hold_focus(w: &mut Window, cx: &mut Context<Self>) {
         cx.on_next_frame(w, |s, w, cx| {
             if !s.focus.contains_focused(w, cx) {
                 s.focus.focus(w, cx);
@@ -490,26 +505,69 @@ impl Studio {
         self.library.refresh(listing.themes);
         self.applied = listing.applied;
         self.active = listing.desktop;
+        self.tone = listing.tone;
+        let gone = |id: &String| self.library.entry(id).is_none();
+        if self.broken.as_ref().is_some_and(gone) {
+            self.broken = None;
+        }
         let rows = sidebar::rows(self);
         self.controls
             .retain(|key| !matches!(key, Key::Row(id) if !rows.iter().any(|row| row.id == *id)));
         cx.notify();
     }
 
+    fn opening(&self) -> bool {
+        self.opening == Some(self.turn)
+    }
+
     fn follow_library(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if !self.loading
-            && !self.busy
-            && !self.dirty()
-            && self.superseded()
-            && let Some(id) = self.theme().and_then(WorkingTheme::id).map(str::to_owned)
-            && self.library.entry(&id).is_some()
-        {
-            self.load(Some(id), w, cx);
+        if self.opening() || self.busy || self.dirty() || !self.superseded() {
+            return;
         }
+        let Some((id, name)) = self
+            .session
+            .as_ref()
+            .and_then(|session| Some((session.theme.id()?.to_owned(), session.title())))
+        else {
+            return;
+        };
+        match self.library.entry(&id).map(|entry| entry.theme.version()) {
+            Some(version) => {
+                let listed = Some((id.clone(), version));
+                if self.followed != listed {
+                    self.followed = listed;
+                    self.load(Some(id), w, cx);
+                }
+            }
+            None if self.page.is_none() && self.question.is_none() => {
+                self.open_instead(&id, format!("“{name}” was deleted somewhere else."), w, cx);
+            }
+            None => (),
+        }
+    }
+
+    fn open_instead(&mut self, lost: &str, reason: String, w: &mut Window, cx: &mut Context<Self>) {
+        let listed = self.library.themes().iter().map(|entry| entry.theme.id.as_str());
+        let next = self
+            .active
+            .as_deref()
+            .into_iter()
+            .chain(listed)
+            .filter(|id| *id != lost)
+            .find_map(|id| self.library.entry(id))
+            .map(|entry| (entry.theme.id.clone(), entry.theme.name.clone()));
+        let Some((id, name)) = next else {
+            self.leave_session(w);
+            self.fail(reason);
+            return;
+        };
+        self.open(Some(id), w, cx);
+        self.fail(format!("{reason} Showing {name} instead."));
     }
 
     fn leave_session(&mut self, w: &mut Window) {
         self.preview.forget(w);
+        self.broken = None;
         self.shows_report = false;
         self.picker.close();
         self.editor_scroll.set_offset(Point::default());
@@ -571,16 +629,23 @@ impl Studio {
     }
 
     fn load(&mut self, id: Option<String>, w: &mut Window, cx: &mut Context<Self>) {
-        self.loading = true;
+        self.opening = Some(self.turn);
         let turn = self.turn;
         let paths = self.paths.clone();
         let first = !self.library.read();
+        let listed = id
+            .as_ref()
+            .and_then(|id| self.library.entry(id))
+            .map(|entry| entry.theme.version());
         let task = cx.background_executor().spawn(async move {
             let listing = first.then(|| Listing::read(&paths));
             let id = id
                 .or_else(|| listing.as_ref()?.desktop.clone())
                 .unwrap_or_else(|| "nullkeel-dark".to_owned());
-            (listing, work::open(&paths, &id), id)
+            let opened = work::open(&paths, &id);
+            let found = opened.as_ref().ok().and_then(|session| session.theme.version());
+            let listing = listing.or_else(|| (found != listed).then(|| Listing::read(&paths)));
+            (listing, opened, id)
         });
         cx.spawn_in(w, async move |this, cx| {
             let (listing, opened, id) = task.await;
@@ -591,7 +656,7 @@ impl Studio {
                 if s.turn != turn {
                     return;
                 }
-                s.loading = false;
+                s.opening = None;
                 let focus = w.focused(cx);
                 let plain = std::mem::take(&mut s.plain_start);
                 match opened {
@@ -606,16 +671,19 @@ impl Studio {
                         s.follow_edit(w, cx);
                         (s.message, s.error) = said;
                     }
+                    Err(_) if s.library.entry(&id).is_none() => {
+                        let reason = match s.library.hidden_name(&id) {
+                            Some(name) => format!("“{name}” is in Hidden themes, where you can restore it."),
+                            None => format!("The theme “{id}” is no longer here."),
+                        };
+                        s.open_instead(&id, reason, w, cx);
+                    }
+                    Err(error) if plain => s.open_instead(&id, error.message, w, cx),
                     Err(error) => {
                         s.leave_session(w);
-                        let other = s.library.themes().iter().find(|entry| entry.theme.id != id);
-                        match other.filter(|_| plain).map(|entry| entry.theme.id.clone()) {
-                            Some(first) => s.open(Some(first), w, cx),
-                            None => {
-                                s.library.cursor = Some(RowId::Theme(id));
-                                s.fail(error.message);
-                            }
-                        }
+                        s.library.cursor = Some(RowId::Theme(id.clone()));
+                        s.broken = Some(id);
+                        s.fail(error.message);
                     }
                 }
                 s.keep_focus(focus.as_ref(), w, cx);
@@ -678,13 +746,19 @@ impl Studio {
                         Err(error)
                     }
                 };
+                gallery::answered(s, result.is_ok());
                 if let Err(error) = result {
-                    s.fail(error.message);
+                    let misnamed = error.kind == crowbar_actions::ErrorKind::InvalidInput;
+                    if s.session.is_none() && s.broken.is_none() && s.page.is_none() {
+                        s.open_instead("", error.message, w, cx);
+                    } else {
+                        s.fail(error.message);
+                    }
                     if let Some(Page::Versions(page)) = &mut s.page {
                         page.failed();
                         s.page_scroll = ScrollHandle::new();
                         s.focus_on(Key::Back, w, cx);
-                    } else if saving && !s.superseded() {
+                    } else if saving && misnamed {
                         s.select_name(w, cx);
                     }
                 }
@@ -715,7 +789,7 @@ impl Studio {
             self.list(listing, cx);
             return Ok(());
         }
-        if let Outcome::Reset(id, _) | Outcome::Deleted(id, _) = &outcome {
+        if let Outcome::Reset(id, _) | Outcome::Deleted(Deleted { id, .. }) = &outcome {
             self.kept.retain(|session| session.theme.id() != Some(id));
             if self.theme().and_then(WorkingTheme::id) == Some(id)
                 && let Some(session) = self.session.take()
@@ -724,7 +798,7 @@ impl Studio {
             }
         }
         let next = match &outcome {
-            Outcome::Deleted(id, _) => self.library.after(id),
+            Outcome::Deleted(done) if !done.moved => self.library.after(&done.id),
             _ => None,
         };
         self.list(listing, cx);
@@ -753,8 +827,9 @@ impl Studio {
                 self.focus_on(Key::More, w, cx);
                 self.say(message);
             }
-            Outcome::Deleted(_, message) => {
+            Outcome::Deleted(done) => {
                 self.show_title(w);
+                let next = next.or_else(|| self.active.clone());
                 match next.filter(|id| self.library.entry(id).is_some()) {
                     Some(id) => {
                         self.open(Some(id), w, cx);
@@ -762,7 +837,8 @@ impl Studio {
                     }
                     None => self.focus.focus(w, cx),
                 }
-                self.say(message);
+                self.say(done.message);
+                self.error = done.warned;
             }
             Outcome::Listed(id, message) => {
                 self.page = None;
@@ -791,6 +867,7 @@ impl Studio {
         };
         session.finish_save(theme, revision)?;
         self.library.cursor = Some(RowId::of(session));
+        self.library.reveal = true;
         let name = session.title();
         let on_desktop = session.theme.id() == self.active.as_deref();
         self.strip_scroll.scroll_to_item(session.theme.selected().unwrap_or(0));
@@ -844,11 +921,9 @@ impl Studio {
             _ if !confirm => (),
             Proceed::Run(job) => self.run(job, w, cx),
             Proceed::Close => w.remove_window(),
+            Proceed::Latest => self.open_latest(w, cx),
             Proceed::Discard => {
-                if let Some(session) = self.session.take() {
-                    session.release(w);
-                }
-                self.leave_session(w);
+                self.drop_session(w);
                 self.open(None, w, cx);
             }
         }
@@ -856,19 +931,40 @@ impl Studio {
     }
 
     fn ask_about_theme(&mut self, reset: bool, w: &mut Window, cx: &mut Context<Self>) {
-        let Some((id, version)) = self.theme().and_then(|theme| theme.id().zip(theme.version())) else {
+        let opened = self
+            .theme()
+            .and_then(|theme| Some((theme.id()?.to_owned(), theme.version()?)));
+        let broken = || {
+            let entry = self.library.entry(self.broken.as_ref()?)?;
+            Some((entry.theme.id.clone(), entry.theme.version()))
+        };
+        let Some((id, version)) = opened.or_else(broken) else {
             return;
         };
-        let Some(entry) = self.library.entry(id) else { return };
-        let active = self.active.as_deref() == Some(id);
+        let Some(entry) = self.library.entry(&id) else { return };
+        let active = self.active.as_ref() == Some(&id);
         let question = if !reset {
-            Question::delete(entry, version, self.dirty(), active)
+            let next = active.then(|| theme_after(self.library.themes(), &id, self.tone).name);
+            Question::delete(entry, version, self.dirty(), next.as_deref())
         } else if entry.modified {
             Question::reset(entry, version, active)
         } else {
             return;
         };
         self.ask(question, w, cx);
+    }
+
+    fn drop_session(&mut self, w: &mut Window) {
+        if let Some(session) = self.session.take() {
+            session.release(w);
+        }
+        self.leave_session(w);
+    }
+
+    fn open_latest(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let id = self.theme().and_then(WorkingTheme::id).map(str::to_owned);
+        self.drop_session(w);
+        self.open(id.filter(|id| self.library.entry(id).is_some()), w, cx);
     }
 
     fn unsaved(&self) -> Vec<String> {
@@ -1031,7 +1127,14 @@ fn menu_items(s: &Studio, opener: &Key) -> Vec<Item> {
             })
             .collect(),
         _ => {
-            let Some(session) = &s.session else { return Vec::new() };
+            let Some(session) = &s.session else {
+                let Some(entry) = s.broken.as_ref().and_then(|id| s.library.entry(id)) else {
+                    return Vec::new();
+                };
+                let reset = Item::new(Icon::Undo, "Reset to original…", "", Action::Reset);
+                let delete = Item::new(Icon::Trash, "Delete…", "", Action::Delete);
+                return entry.modified.then_some(reset).into_iter().chain([delete]).collect();
+            };
             let entry = session.theme.id().and_then(|id| s.library.entry(id));
             let counterpart = match session.theme.appearance {
                 Appearance::Dark => "Create light counterpart",
@@ -1130,6 +1233,10 @@ impl Studio {
             session.end_burst();
         }
         if self.on_library(&action, w, cx) {
+            return;
+        }
+        if self.broken.is_some() && matches!(action, Action::Reset | Action::Delete) {
+            self.ask_about_theme(action == Action::Reset, w, cx);
             return;
         }
         if self.ready() {
@@ -1272,9 +1379,18 @@ impl Studio {
             Action::Save if self.dirty() => self.save(false, w, cx),
             Action::Apply if !self.is_applied() => self.save(true, w, cx),
             Action::Duplicate => {
+                let settles = self.superseded();
                 if let Some(copy) = self.copied(WorkingTheme::duplicate) {
+                    if settles {
+                        self.drop_session(w);
+                    }
                     self.enter_new(copy, w, cx);
                 }
+            }
+            Action::Latest if self.superseded() => {
+                let Some(session) = &self.session else { return };
+                let listed = session.theme.id().is_some_and(|id| self.library.entry(id).is_some());
+                self.ask(Question::latest(&session.title(), listed), w, cx);
             }
             Action::Counterpart => {
                 if let Some(copy) = self.copied(WorkingTheme::counterpart) {
@@ -1323,35 +1439,13 @@ impl Studio {
     }
 
     fn repair(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(session) = &self.session else { return };
-        let Some(before) = session.failing().map(|failing| failing.count) else {
-            return;
-        };
-        let ink = session.failing().map(|failing| failing.worst.ink);
         self.edit(
             None,
             |theme| theme.change_color(ColorChange::Correct {}).unwrap_or_default(),
             w,
             cx,
         );
-        let left = self
-            .session
-            .as_ref()
-            .and_then(Session::failing)
-            .map_or(0, |failing| failing.count);
-        if left == before {
-            self.fail("These colors cannot be repaired automatically. Change one of them by hand.");
-            if let Some(ink) = ink {
-                picker::execute(self, Action::Color(Some(ink)), w, cx);
-            }
-        } else if left > 0 {
-            self.say(format!(
-                "{} of {before} pairs repaired. Undo brings the old colors back.",
-                before - left
-            ));
-        } else {
-            self.say("Contrast repaired. Undo brings the old colors back.");
-        }
+        self.say("Contrast repaired. Undo brings the old colors back.");
         self.focus.focus(w, cx);
     }
 
@@ -1541,6 +1635,7 @@ impl Studio {
     }
 
     fn page_body(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let sources = import::sources(self, w, cx);
         let content = match &self.page {
             None => return None,
             Some(Page::Gallery(_)) => return Some(gallery::body(self, w, cx).into_any_element()),
@@ -1550,32 +1645,90 @@ impl Studio {
             Some(Page::Versions(_)) => versions::body(self, w, cx),
         };
         let side = if self.layout.narrower_than(480.) { 12. } else { 24. };
-        let column = div()
-            .w_full()
-            .max_w(self.palette.grow(600.))
-            .px(px(side))
-            .py(px(if self.layout.low() { 8. } else { 32. }))
-            .child(content);
+        let column = || div().w_full().max_w(self.palette.grow(600.)).px(px(side));
+        let gap = px(if self.layout.low() { 8. } else { 24. });
+        let head = sources.map(|sources| {
+            div()
+                .flex()
+                .flex_none()
+                .justify_center()
+                .child(column().pt(gap).pb(px(4.)).child(sources))
+        });
+        let column = column().py(gap).child(content);
         let view = scroll::follow(
             div().child(div().w_full().flex().justify_center().child(column)),
             &self.page_scroll,
             !self.scrolling,
             Some(&self.focus),
         );
+        let view = view
+            .id("page")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&self.page_scroll)
+            .on_scroll(cx.listener(|s, _, _, _| s.scrolling = true));
         Some(
-            view.id("page")
+            div()
                 .flex_1()
                 .min_h_0()
-                .overflow_y_scroll()
-                .track_scroll(&self.page_scroll)
-                .on_scroll(cx.listener(|s, _, _, _| s.scrolling = true))
+                .flex()
+                .flex_col()
+                .children(head)
+                .child(view)
                 .into_any_element(),
         )
     }
 
+    fn nothing_open(&mut self, w: &Window, cx: &mut Context<Self>) -> Div {
+        let p = self.palette;
+        let broken = self.broken.as_ref().and_then(|id| self.library.entry(id));
+        let edited = broken.is_some_and(|entry| entry.modified);
+        let (title, detail) = if let Some(entry) = broken {
+            let way = if edited {
+                "Repair its files, or let go of your edits here."
+            } else {
+                "Repair its files, or delete it here."
+            };
+            (format!("“{}” cannot be opened", entry.theme.name), way)
+        } else if self.library.read() && !self.opening() {
+            (
+                "No theme is open".to_owned(),
+                "Choose one in the library, or make a new one.",
+            )
+        } else {
+            return div().flex_1();
+        };
+        let ways = [
+            (Key::Reset, "Reset to original…", Action::Reset, edited),
+            (Key::Delete, "Delete…", Action::Delete, broken.is_some()),
+        ];
+        let mut row = div().flex().flex_wrap().justify_center().gap(px(8.)).pt(px(12.));
+        for (key, label, action, _) in ways.into_iter().filter(|way| way.3) {
+            let way = controls::Control::text(key, label, action).look(controls::Look::Tinted);
+            row = row.child(way.draw(&mut self.controls, p, w, cx));
+        }
+        div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(4.))
+            .p(px(16.))
+            .text_center()
+            .child(controls::heading(p, title))
+            .child(controls::quiet(p, detail))
+            .child(row)
+    }
+
     fn workspace(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Div {
         let layout = self.layout;
-        let panes = !layout.beside && self.session.is_some();
+        if self.session.is_none() {
+            return self.nothing_open(w, cx);
+        }
+        let panes = !layout.beside;
         let picks = self.picker.sampler.is_some();
         let edits = layout.beside || !self.shows_preview && !picks;
         div()
@@ -1605,7 +1758,14 @@ impl Render for Studio {
             self.chosen
         };
         let p = self.palette;
+        let before = self.layout;
         self.layout = Layout::new(size.width.into(), size.height.into(), p.text_size(), self.wants_sidebar);
+        if self.layout != before {
+            if !self.layout.docked && !self.drawer && self.library_focus.contains_focused(w, cx) {
+                self.focus.focus(w, cx);
+            }
+            Self::hold_focus(w, cx);
+        }
         if self.layout.docked {
             self.drawer = false;
         }

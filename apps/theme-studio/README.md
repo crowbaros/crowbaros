@@ -27,9 +27,11 @@ window asks, and it names every theme that still has something to save.
 - Ctrl+B shows or hides the library and Ctrl+F searches it. In the list, use
   Up, Down, Home and End, and press Enter to open a theme.
 - The list follows changes made elsewhere. Ctrl+R reads it again.
-- If something else changes the open theme, Theme Studio shows the new
-  version. If you have unsaved edits, it keeps them and offers **Edit a
-  copy**.
+- If something else changes or deletes the open theme, Theme Studio shows
+  the new version or the theme on your desktop. If you have unsaved edits,
+  it keeps them and offers **Edit a copy** and **Discard edits**.
+- A theme with a damaged picture stays in the list. Open it to see which
+  file to repair, or to delete the theme or reset it.
 
 ## Start a theme
 
@@ -74,7 +76,8 @@ palette around the accent: **Natural**, **Muted**, **Vivid** or
 because it has its own palette. Choosing any mood, Natural included, builds a
 new one.
 
-**Accent** offers colors from the theme or its picture, and **+** opens the
+**Accent** offers up to eight colors from the theme or its picture. Each dot
+shows the accent it gives in this tone and mood. **+** opens the
 [color picker](#edit-colors). With a mood, the palette grows again from the
 new accent. Without one, only the accent and the colors that follow it
 change.
@@ -88,8 +91,9 @@ Terminal and Syntax. Choose one and its picker opens right below it. The
 preview moves to a scene that uses the color, unless the one on show does.
 
 - Drag in the plane for lightness and vividness and along the strip for hue.
-  The line separates colors that meet every contrast target from those that
-  do not. The dimmed area holds colors the display cannot show.
+  The plane is as wide as the hue can get vivid. The line separates colors
+  that meet every contrast target from those that do not. The dimmed area
+  holds colors the display cannot show.
 - Type a value as HEX, RGB, HSL or OKLCH (Ctrl+1 to Ctrl+4 while the picker
   is open). It shows as you type.
 - Take one of nine shades, or [sample the wallpaper](#sample-a-color).
@@ -116,10 +120,12 @@ desktop style. **Desktop** shows windows over the wallpaper, **Code and
 terminal** the syntax and terminal colors, and **Controls and Agent**
 buttons, switches, states and a thread.
 
-- When two colors are too close to read, a line below the preview names the
-  worst pair and its contrast. **Repair** changes as little as it can and
-  is one step to undo. The preview, like the desktop, always shows colors
-  that are readable.
+- When two colors are too close to read, a notice over the preview names the
+  worst pair and its contrast. The preview keeps showing your own colors. The
+  desktop shifts unreadable ones, or uses Nullkeel if your surfaces leave no
+  color that can be read on all of them, and the notice then says so.
+- **Repair** changes only the colors it has to and is one step to undo. A
+  surface keeps its hue.
 - **Color vision** shows the preview as a person with protanopia,
   deuteranopia or tritanopia may see it. Your colors do not change.
 - **Preview on desktop** shows the theme on your whole desktop while you
@@ -153,7 +159,9 @@ These are in the menu at the right end of the bar. Each asks first, with
   apply the theme.
 - **Delete…** removes a theme you made for good. A shipped or installed
   theme loses your edits and moves to **Hidden themes**. If the desktop
-  shows the deleted theme, it changes to Nullkeel in the same tone.
+  shows the deleted theme, it changes to Nullkeel in the same tone, or to
+  another theme of that tone if you delete Nullkeel itself. The question
+  names it.
 - **Hidden themes**, below the list, holds the shipped and installed themes
   you deleted. Choose one to bring it back.
 
@@ -292,12 +300,13 @@ Nothing is uploaded. To export a local bundle with its parents, use
 PNG, JPEG, WebP, GIF (first frame), BMP, and TIFF are supported. Decoding rejects
 links, special files, files over 64 MiB and images over 40 megapixels. Wallpapers are
 normalized to at most 4,194,304 pixels. Transparent pixels do not vote for
-colors. Extraction uses deterministic, alpha-weighted dominant colors. Text,
+colors. Extraction is deterministic. It ranks each hue once, by how vivid it
+is and how much of the picture it covers, and puts grays last. Text,
 muted text, and accent/status foregrounds reach 4.5:1 on the generated
 surfaces, and focus/lines reach 3:1. Existing named palettes keep their colors.
 
-The preview and the desktop repair a label or edge that would be hard to
-read. The swatches in the editor keep the theme's own colors.
+The desktop repairs a label or edge that would be hard to read. The editor
+and its preview keep the theme's own colors and [say so](#preview).
 
 Themes you make or edit live under
 `$XDG_CONFIG_HOME/crowbaros/themes/<slug>/` (default `~/.config`), over the
@@ -327,7 +336,9 @@ crowbaros-theme-studio --open "$HOME/Pictures/morning.png"
 `--open` takes one theme in the library by its link, or one local picture by
 its absolute path or `file://` address. A theme opens for editing. A picture
 starts an unsaved theme. The desktop entry passes either one, and an ordinary
-launch opens the theme on the desktop. Each launch has its own window.
+launch opens the theme on the desktop. If what it names is gone or cannot be
+read, the window says so and opens that theme too. Each launch has its own
+window.
 
 ## Review scenes
 

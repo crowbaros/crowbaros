@@ -200,6 +200,16 @@ fn styled(parts: impl IntoIterator<Item = (u32, String)>) -> StyledText {
     StyledText::new(text).with_highlights(highlights)
 }
 
+fn whole_lines() -> Div {
+    div()
+        .size_full()
+        .overflow_hidden()
+        .flex()
+        .flex_col()
+        .flex_wrap()
+        .content_start()
+}
+
 fn editor(stage: &Stage, k: f32) -> Div {
     let p = stage.p;
     let ink = |syntax| match syntax {
@@ -214,6 +224,7 @@ fn editor(stage: &Stage, k: f32) -> Div {
     let lines = CODE.iter().enumerate().map(|(index, line)| {
         let active = index == ACTIVE;
         div()
+            .w_full()
             .flex()
             .flex_none()
             .items_center()
@@ -243,13 +254,10 @@ fn editor(stage: &Stage, k: f32) -> Div {
             div()
                 .flex_1()
                 .min_h_0()
-                .overflow_hidden()
-                .flex()
-                .flex_col()
                 .py(px(8. * k))
                 .font(p.mono.font())
                 .text_size(p.mono.px(13.) * k)
-                .children(lines),
+                .child(whole_lines().children(lines)),
         )
 }
 
@@ -259,6 +267,7 @@ fn terminal(stage: &Stage, k: f32) -> Div {
     let height = p.mono.line(20.) * k;
     let line = |parts: &[(u32, &str)]| {
         div()
+            .w_full()
             .flex_none()
             .h(height)
             .whitespace_nowrap()
@@ -293,42 +302,50 @@ fn terminal(stage: &Stage, k: f32) -> Div {
             div()
                 .flex_1()
                 .min_h_0()
-                .overflow_hidden()
-                .flex()
-                .flex_col()
                 .p(px(10. * k))
                 .font(p.mono.font())
                 .text_size(p.mono.px(13.) * k)
-                .child(prompt("colors"))
-                .child(div().flex_none().pb(px(6. * k)).flex().flex_wrap().children(slots))
-                .child(prompt("git status --short"))
-                .child(line(&[(green, "A  "), (p.text, "charts/cove.csv")]))
-                .child(line(&[(red, " M "), (p.text, "src/tides.rs")]))
-                .child(prompt("cargo test"))
-                .child(line(&[(green, "   Compiling "), (p.text, "tides v0.3.0")]))
-                .child(line(&[
-                    (yellow, "warning"),
-                    (p.text, ": unused variable "),
-                    (cyan, "`drift`"),
-                ]))
-                .child(line(&[(p.text, "test slack_water ... "), (green, "ok")]))
-                .child(line(&[(p.text, "test spring_tide ... "), (red, "FAILED")]))
-                .child(line(&[(magenta, "note"), (p.text, ": 1 passed, 1 failed in 0.42 s")]))
                 .child(
-                    div().flex_none().h(height).flex().child(
-                        div()
-                            .bg(rgb(p.line))
-                            .text_color(rgb(stage.selected_text))
-                            .child("selected text in the terminal"),
-                    ),
-                )
-                .child(prompt("cargo run -- slack --week 20"))
-                .child(line(&[(blue, "Mon"), (p.text, "  06:12   0.21 kn   Alder")]))
-                .child(line(&[(blue, "Tue"), (p.text, "  07:03   0.18 kn   Alder")]))
-                .child(line(&[(blue, "Wed"), (p.text, "  08:20   0.24 kn   Bracken")]))
-                .child(line(&[(blue, "Thu"), (p.text, "  09:41   0.09 kn   Cove")]))
-                .child(line(&[(green, "Thursday at 09:41 is the calmest.")]))
-                .child(prompt("").child(div())),
+                    whole_lines()
+                        .child(prompt("colors"))
+                        .child(
+                            div()
+                                .w_full()
+                                .flex_none()
+                                .pb(px(6. * k))
+                                .flex()
+                                .flex_wrap()
+                                .children(slots),
+                        )
+                        .child(
+                            div().w_full().flex_none().h(height).flex().child(
+                                div()
+                                    .bg(rgb(p.line))
+                                    .text_color(rgb(stage.selected_text))
+                                    .child("selected text in the terminal"),
+                            ),
+                        )
+                        .child(prompt("git status --short"))
+                        .child(line(&[(green, "A  "), (p.text, "charts/cove.csv")]))
+                        .child(line(&[(red, " M "), (p.text, "src/tides.rs")]))
+                        .child(prompt("cargo test"))
+                        .child(line(&[(green, "   Compiling "), (p.text, "tides v0.3.0")]))
+                        .child(line(&[
+                            (yellow, "warning"),
+                            (p.text, ": unused variable "),
+                            (cyan, "`drift`"),
+                        ]))
+                        .child(line(&[(p.text, "test slack_water ... "), (green, "ok")]))
+                        .child(line(&[(p.text, "test spring_tide ... "), (red, "FAILED")]))
+                        .child(line(&[(magenta, "note"), (p.text, ": 1 passed, 1 failed in 0.42 s")]))
+                        .child(prompt("cargo run -- slack --week 20"))
+                        .child(line(&[(blue, "Mon"), (p.text, "  06:12   0.21 kn   Alder")]))
+                        .child(line(&[(blue, "Tue"), (p.text, "  07:03   0.18 kn   Alder")]))
+                        .child(line(&[(blue, "Wed"), (p.text, "  08:20   0.24 kn   Bracken")]))
+                        .child(line(&[(blue, "Thu"), (p.text, "  09:41   0.09 kn   Cove")]))
+                        .child(line(&[(green, "Thursday at 09:41 is the calmest.")]))
+                        .child(prompt("").child(div())),
+                ),
         )
 }
 

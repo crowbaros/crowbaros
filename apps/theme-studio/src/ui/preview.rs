@@ -12,7 +12,8 @@ use super::{
 };
 use crowbar_theme::{
     Appearance,
-    accessibility::display_colors,
+    accessibility::{DisplayColors, display_colors},
+    builtin::nullkeel,
     color::Rgb,
     editing::{Group, Measurement, Role as Ink, Vision},
     style::SurfaceStyle,
@@ -151,6 +152,7 @@ fn picture(s: &mut Studio, w: &mut Window, cx: &mut Context<Studio>) -> Option<A
     Some(small)
 }
 
+#[derive(Clone)]
 struct Stage {
     p: UiPalette,
     ansi: [u32; 16],
@@ -163,7 +165,12 @@ struct Stage {
 impl Stage {
     fn new(s: &Studio, session: &Session) -> Self {
         let theme = &session.theme;
-        let mut shown = display_colors(theme.appearance, &theme.colors());
+        let colors = theme.colors();
+        let mut shown = DisplayColors {
+            is_dark: theme.appearance.is_dark(),
+            contrast: display_colors(theme.appearance, &colors).contrast,
+            colors,
+        };
         let vision = s.preview.vision;
         if vision != Vision::Standard {
             let colors = &mut shown.colors;
@@ -276,42 +283,113 @@ impl Stage {
     }
 }
 
-fn pair_name(pair: &Measurement) -> String {
-    let place = if pair.selected { " in a selected row" } else { "" };
-    let ink = match pair.ink.label().split_once(" · ") {
-        Some((_, name)) => format!("Terminal {}", name.to_lowercase()),
-        None => pair.ink.label().to_owned(),
+fn ground(stage: &Stage, image: Option<Arc<RenderImage>>) -> Div {
+    let p = stage.p;
+    div()
+        .relative()
+        .size_full()
+        .overflow_hidden()
+        .rounded(px(9.))
+        .bg(rgb(p.canvas))
+        .text_color(rgb(p.text))
+        .children(image.map(|image| {
+            img(image)
+                .absolute()
+                .inset_0()
+                .size_full()
+                .rounded(px(9.))
+                .object_fit(ObjectFit::Cover)
+        }))
+}
+
+fn complaint(pair: &Measurement) -> String {
+    let what = match (pair.ink, pair.ink.group()) {
+        (Ink::Text | Ink::OnAccent, _) => "Text is hard to read".to_owned(),
+        (Ink::Muted | Ink::Danger | Ink::Warning | Ink::Success, _) => {
+            format!("{} text is hard to read", pair.ink.label())
+        }
+        (Ink::Line, _) => "Lines are hard to see".to_owned(),
+        (Ink::Focus, _) => "The focus color is hard to see".to_owned(),
+        (Ink::Selection, _) => "The edge of a selection is hard to see".to_owned(),
+        (Ink::Accent, _) => "The accent is hard to see".to_owned(),
+        (Ink::Hover | Ink::Pressed, _) => format!("{} buttons are hard to see", pair.ink.label()),
+        (Ink::Comment, _) => "Comments in code are hard to read".to_owned(),
+        (Ink::Punctuation, _) => "Punctuation in code is hard to read".to_owned(),
+        (_, Group::Terminal) => {
+            let name = pair.ink.label();
+            let name = name.split_once(" · ").map_or(name, |(_, name)| name);
+            format!("{name} is hard to read in the terminal")
+        }
+        _ => format!("{}s in code are hard to read", pair.ink.label()),
     };
-    format!("{ink} on {}{place}", pair.ground.label().to_lowercase())
+    let place = match (pair.ground, pair.ink) {
+        _ if pair.selected && pair.ink != Ink::Selection => " in a selected row",
+        (_, ink) if matches!(ink.group(), Group::Terminal | Group::Syntax) => "",
+        (Ink::Canvas, _) => " on the canvas",
+        (Ink::Surface, _) => " on panels",
+        (Ink::Elevated, _) => " on menus and dialogs",
+        (Ink::Accent, _) => " on accent buttons",
+        (Ink::Hover, _) => " on a button under the pointer",
+        (Ink::Pressed, _) => " on a pressed button",
+        _ => "",
+    };
+    format!("{what}{place}")
 }
 
 fn contrast(s: &mut Studio, w: &Window, cx: &mut Context<Studio>) -> Option<Div> {
     let p = s.palette;
     let session = s.session.as_ref().filter(|session| !session.loading)?;
-    let row = div().flex().flex_none().items_center().gap(px(10.)).min_h(p.grow(40.));
-    let Some(failing) = session.failing() else {
-        return s.picker.open.is_some().then_some(row);
-    };
+    let failing = session.failing()?;
     let pair = failing.worst.contrast;
     let ratio = (pair.ratio() * 10.).floor() / 10.;
-    let text = format!("{} is hard to read", pair_name(&failing.worst));
-    let mut measured = format!("{ratio:.1}:1, needs {:.1}:1", pair.minimum);
+    let mut text = complaint(&failing.worst);
+    let mut detail = format!("{ratio:.1}:1, needs {:.1}:1", pair.minimum);
     match failing.count - 1 {
         0 => (),
-        1 => measured += " · 1 more pair",
-        more => measured = format!("{measured} · {more} more pairs"),
+        1 => detail += " · 1 more pair",
+        more => detail = format!("{detail} · {more} more pairs"),
     }
-    let tip = format!("{text}\n{measured}");
+    let mut tip = format!("{text}\n{detail}\nThe desktop shifts such colors until they can be read.");
+    if failing.unreadable {
+        let usual = nullkeel(session.theme.appearance).name;
+        tip = format!("{text}\n{detail}");
+        detail = match failing.count {
+            1 => text,
+            count => format!("{count} pairs of colors are hard to read"),
+        };
+        text = format!("The desktop would use {usual} instead");
+    }
     let repair = Control::text(Key::Repair, "Repair", Action::Repair)
         .look(Look::Tinted)
         .help("Change only what is needed. You can undo it");
+    let low = s.layout.low();
     Some(
-        row.child(p.icon(Icon::Info, p.warning, 16.).flex_none())
+        div()
+            .absolute()
+            .bottom(px(8.))
+            .left(px(8.))
+            .right(px(8.))
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .min_h(p.grow(if low { 36. } else { 48. }))
+            .pl(px(12.))
+            .pr(px(8.))
+            .rounded(px(RADIUS))
+            .bg(rgb(p.surface))
+            .border_1()
+            .border_color(rgb(p.line))
+            .shadow(vec![
+                BoxShadow::new(px(0.), px(2.), rgba(0x0000_0038).into()).blur_radius(px(12.)),
+            ])
+            .occlude()
+            .child(p.icon(Icon::Info, p.warning, 16.).flex_none())
             .child(
-                status("contrast", p, text.clone())
-                    .aria_description(measured.clone())
+                status("contrast", p, text)
+                    .aria_description(detail.clone())
                     .flex_1()
-                    .child(quiet(p, measured).truncate())
+                    .truncate()
+                    .when(!low, |d| d.child(quiet(p, detail).truncate()))
                     .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx)),
             )
             .child(repair.draw(&mut s.controls, p, w, cx)),
@@ -392,14 +470,16 @@ pub(super) fn view(s: &mut Studio, w: &mut Window, cx: &mut Context<Studio>) -> 
     let body = match scene {
         Scene::Desktop => desktop::view(&stage, image, width, w).into_any_element(),
         Scene::Code => code::view(&stage, width).into_any_element(),
-        Scene::Controls => controls::view(&stage, width, w).into_any_element(),
+        Scene::Controls => controls::view(&stage, image, width, w).into_any_element(),
     };
     let tone = match session.theme.appearance {
         Appearance::Dark => "dark",
         Appearance::Light => "light",
     };
+    let notice = contrast(s, w, cx);
     let frame = div()
         .id("live-preview")
+        .relative()
         .role(Role::Group)
         .aria_label("Live preview")
         .aria_value(format!("{}, {tone}, {}", stage.name, vision_name(s.preview.vision)))
@@ -409,7 +489,8 @@ pub(super) fn view(s: &mut Studio, w: &mut Window, cx: &mut Context<Studio>) -> 
         .overflow_hidden()
         .border_1()
         .border_color(rgb(p.surface_elevated))
-        .child(body);
+        .child(body)
+        .children(notice);
     let vision = Control::text(
         Key::Vision,
         if s.preview.vision == Vision::Standard {
@@ -439,22 +520,18 @@ pub(super) fn view(s: &mut Studio, w: &mut Window, cx: &mut Context<Studio>) -> 
             )
             .child(div().absolute().bottom_0().right_0().children(menu))
     };
-    let notice = contrast(s, w, cx);
-    pane.child(tabs)
-        .child(frame)
-        .children(notice)
-        .when(!s.layout.low(), |d| {
-            d.child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .child(desktop_switch(s, w, cx))
-                    .child(vision),
-            )
-        })
+    pane.child(tabs).child(frame).when(!s.layout.low(), |d| {
+        d.child(
+            div()
+                .flex()
+                .flex_none()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .child(desktop_switch(s, w, cx))
+                .child(vision),
+        )
+    })
 }
 
 #[cfg(test)]

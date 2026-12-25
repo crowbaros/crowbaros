@@ -4,7 +4,10 @@ use crowbar_actions::{
     ActionError,
     appearance::library::{ImportReport, Imported, Picture, WorkingTheme},
 };
-use crowbar_theme::editing::{Measurement, Role, measurements};
+use crowbar_theme::{
+    accessibility::readable,
+    editing::{Measurement, Role, measurements},
+};
 use crowbar_ui::DraftGuard;
 use gpui::{RenderImage, Window};
 use std::{cell::OnceCell, sync::Arc};
@@ -30,6 +33,7 @@ struct Step {
 pub(super) struct Failing {
     pub(super) worst: Measurement,
     pub(super) count: usize,
+    pub(super) unreadable: bool,
 }
 
 pub(super) struct Session {
@@ -42,6 +46,7 @@ pub(super) struct Session {
     saved: Step,
     undo: Vec<Step>,
     redo: Vec<Step>,
+    parked: Vec<Step>,
     burst: Option<Burst>,
     guard: DraftGuard,
     failing: OnceCell<Option<Failing>>,
@@ -106,6 +111,7 @@ impl Session {
             saved,
             undo: Vec::new(),
             redo: Vec::new(),
+            parked: Vec::new(),
             burst: None,
             guard,
             failing: OnceCell::new(),
@@ -201,6 +207,7 @@ impl Session {
                 self.undo.remove(0);
             }
             self.undo.push(before);
+            self.parked = std::mem::take(&mut self.redo);
         }
         self.redo.clear();
         self.burst = burst;
@@ -225,7 +232,7 @@ impl Session {
     pub(super) fn cancel_drag(&mut self) {
         if self.burst == Some(Burst::Drag) {
             self.step_back(true);
-            self.redo.pop();
+            self.redo = std::mem::take(&mut self.parked);
         }
     }
 
@@ -280,7 +287,8 @@ impl Session {
     pub(super) fn failing(&self) -> Option<&Failing> {
         self.failing
             .get_or_init(|| {
-                let mut failing: Vec<_> = measurements(&self.theme.colors())
+                let colors = self.theme.colors();
+                let mut failing: Vec<_> = measurements(&colors)
                     .into_iter()
                     .filter(|pair| !pair.contrast.passes())
                     .collect();
@@ -289,13 +297,16 @@ impl Session {
                 Some(Failing {
                     worst: *failing.first()?,
                     count: failing.len(),
+                    unreadable: readable(&colors).is_none(),
                 })
             })
             .as_ref()
     }
 
     pub(super) fn release(self, w: &mut Window) {
-        let steps = self.undo.into_iter().chain(self.redo).chain([self.saved]);
+        let steps = [self.undo, self.redo, self.parked, vec![self.saved]]
+            .into_iter()
+            .flatten();
         for tile in steps.flat_map(|step| step.tiles).chain(self.tiles) {
             let _ = w.drop_image(tile);
         }

@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: MIT
 
 use super::Stage;
+use crowbar_theme::typography::TextSize;
 use crowbar_ui::{ButtonVariant, Icon, UiPalette, button, toggle_pill};
 use gpui::{prelude::*, *};
+use std::sync::Arc;
+
+const DESIGNED: f32 = 1300.;
 
 fn sample(
     p: UiPalette,
@@ -28,8 +32,45 @@ fn note(p: UiPalette, text: &'static str) -> Div {
         .child(text)
 }
 
-fn settings(stage: &Stage, brief: bool, w: &Window) -> Div {
+fn card(stage: &Stage, ground: u32, edge: u32) -> Div {
     let p = stage.p;
+    div()
+        .w_full()
+        .flex_none()
+        .flex()
+        .flex_col()
+        .p(p.grow(16.))
+        .rounded(px(12.))
+        .bg(rgb(ground))
+        .border_1()
+        .border_color(rgb(edge))
+        .shadow(vec![
+            BoxShadow::new(px(0.), px(2.), rgba(0x0000_0038).into()).blur_radius(px(f32::from(stage.style.shadow))),
+        ])
+}
+
+fn buttons(p: UiPalette, room: f32, w: &Window) -> Div {
+    let samples = [
+        ("sample-primary", "Save", ButtonVariant::Primary, true),
+        ("sample-secondary", "Preview", ButtonVariant::Secondary, true),
+        ("sample-danger", "Delete", ButtonVariant::Danger, true),
+        ("sample-disabled", "Restore", ButtonVariant::Secondary, false),
+    ]
+    .map(|(id, label, variant, enabled)| sample(p, id, label, variant, enabled, w));
+    let gap = px(8.);
+    if room >= p.text_size().grow(330.) {
+        return div().flex().gap(gap).children(samples);
+    }
+    let [save, preview, delete, restore] = samples.map(Styled::flex_1);
+    div()
+        .flex()
+        .flex_col()
+        .gap(gap)
+        .child(div().flex().gap(gap).child(save).child(preview))
+        .child(div().flex().gap(gap).child(delete).child(restore))
+}
+
+fn form(p: UiPalette, brief: bool, room: f32, w: &Window) -> Div {
     let row = |label: &'static str, detail: &'static str, on: bool| {
         div()
             .flex()
@@ -44,6 +85,31 @@ fn settings(stage: &Stage, brief: bool, w: &Window) -> Div {
             )
             .child(toggle_pill(on, p))
     };
+    div()
+        .flex()
+        .flex_col()
+        .gap(p.grow(16.))
+        .child(buttons(p, room, w))
+        .when(!brief, |d| {
+            d.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .h(p.grow(36.))
+                    .px(px(12.))
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(rgb(p.line))
+                    .child(note(p, "Search settings").text_size(p.interface.px(13.))),
+            )
+        })
+        .child(row("Night light", "Warmer colors after sunset", true))
+        .when(!brief, |d| {
+            d.child(row("Desktop sound", "Play a sound for notifications", false))
+        })
+}
+
+fn choices(p: UiPalette) -> Div {
     let choice = |icon, label: &'static str, selected: bool, focused: bool| {
         div()
             .flex()
@@ -60,113 +126,64 @@ fn settings(stage: &Stage, brief: bool, w: &Window) -> Div {
             .child(div().flex_1().min_w_0().truncate().child(label))
             .when(selected, |d| d.child(p.icon(Icon::Check, p.focus, 16.).flex_none()))
     };
-    let state = |icon, ink, text: &'static str| {
-        div()
-            .flex()
-            .items_center()
-            .gap(px(6.))
-            .text_color(rgb(ink))
-            .child(p.icon(icon, ink, 15.).flex_none())
-            .child(text)
-    };
     div()
-        .flex_1()
-        .min_w_0()
         .flex()
         .flex_col()
-        .gap(px(16.))
-        .p(px(16.))
-        .rounded(px(12.))
-        .bg(rgb(p.canvas))
+        .gap(px(2.))
+        .p(px(4.))
+        .rounded(px(10.))
+        .bg(rgb(p.surface))
+        .child(choice(Icon::Display, "Built-in display", true, false))
+        .child(choice(Icon::Volume, "Headphones", false, true))
+        .child(choice(Icon::Bluetooth, "Keyboard", false, false))
+}
+
+fn progress(p: UiPalette) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .child(div().flex().justify_between().child("Backing up").child(note(p, "64%")))
         .child(
             div()
-                .flex()
-                .flex_wrap()
-                .gap(px(8.))
-                .child(sample(p, "sample-primary", "Save", ButtonVariant::Primary, true, w))
-                .child(sample(
-                    p,
-                    "sample-secondary",
-                    "Preview",
-                    ButtonVariant::Secondary,
-                    true,
-                    w,
-                ))
-                .child(sample(p, "sample-danger", "Delete", ButtonVariant::Danger, true, w))
-                .when(!brief, |d| {
-                    d.child(sample(
-                        p,
-                        "sample-disabled",
-                        "Restore",
-                        ButtonVariant::Secondary,
-                        false,
-                        w,
-                    ))
-                }),
+                .h(px(4.))
+                .w_full()
+                .rounded_full()
+                .bg(rgb(p.line))
+                .child(div().h_full().w(relative(0.64)).rounded_full().bg(rgb(p.accent))),
         )
-        .when(!brief, |d| {
-            d.child(
+}
+
+fn notices(stage: &Stage) -> Div {
+    let p = stage.p;
+    let notice = |icon, ink, title: &'static str, detail: &'static str| {
+        div()
+            .flex()
+            .gap(px(10.))
+            .child(p.icon(icon, ink, 16.).flex_none().mt(px(1.)))
+            .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .h(p.grow(36.))
-                    .px(px(12.))
-                    .rounded(px(8.))
-                    .border_1()
-                    .border_color(rgb(p.line))
-                    .child(note(p, "Search settings").text_size(p.interface.px(13.))),
+                    .flex_1()
+                    .min_w_0()
+                    .child(div().truncate().text_color(rgb(ink)).child(title))
+                    .child(note(p, detail).truncate()),
             )
-        })
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(10.))
-                .child(row("Night light", "Warmer colors after sunset", true))
-                .when(!brief, |d| {
-                    d.child(row("Desktop sound", "Play a sound for notifications", false))
-                }),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(2.))
-                .p(px(4.))
-                .rounded(px(10.))
-                .bg(rgb(p.surface))
-                .child(choice(Icon::Display, "Built-in display", true, false))
-                .child(choice(Icon::Volume, "Headphones", false, true))
-                .when(!brief, |d| d.child(choice(Icon::Bluetooth, "Keyboard", false, false))),
-        )
-        .when(!brief, |d| {
-            d.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.))
-                    .child(div().flex().justify_between().child("Backing up").child(note(p, "64%")))
-                    .child(
-                        div()
-                            .h(px(4.))
-                            .w_full()
-                            .rounded_full()
-                            .bg(rgb(p.line))
-                            .child(div().h_full().w(relative(0.64)).rounded_full().bg(rgb(p.accent))),
-                    ),
-            )
-        })
-        .child(
-            div()
-                .flex()
-                .flex_wrap()
-                .gap_x(px(16.))
-                .gap_y(px(4.))
-                .text_size(p.interface.px(12.))
-                .child(state(Icon::Check, p.success, "Up to date"))
-                .child(state(Icon::Info, p.warning, "Low battery"))
-                .child(state(Icon::Close, p.danger, "Disk full")),
-        )
+    };
+    card(stage, p.surface_elevated, p.line)
+        .gap(p.grow(12.))
+        .child(notice(
+            Icon::Check,
+            p.success,
+            "Backup finished",
+            "214 photographs · 2 GB",
+        ))
+        .child(notice(Icon::Info, p.warning, "Battery is low", "18 minutes left"))
+        .child(notice(
+            Icon::Close,
+            p.danger,
+            "Disk is full",
+            "Free some space to keep working",
+        ))
 }
 
 fn agent(stage: &Stage) -> Div {
@@ -201,17 +218,8 @@ fn agent(stage: &Stage) -> Div {
                     .child(code),
             )
     };
-    div()
-        .flex_1()
-        .min_w_0()
-        .flex()
-        .flex_col()
-        .gap(px(14.))
-        .p(px(16.))
-        .rounded(px(12.))
-        .bg(rgb(p.surface))
-        .border_1()
-        .border_color(rgb(stage.agent))
+    card(stage, p.surface, stage.agent)
+        .gap(p.grow(14.))
         .child(
             div()
                 .flex()
@@ -246,7 +254,6 @@ fn agent(stage: &Stage) -> Div {
                 .child(div().size(px(6.)).rounded_full().bg(rgb(p.focus)))
                 .child("Working · 12s"),
         )
-        .child(div().flex_1())
         .child(
             div()
                 .flex()
@@ -279,22 +286,64 @@ fn agent(stage: &Stage) -> Div {
         )
 }
 
-pub(super) fn view(stage: &Stage, width: f32, w: &Window) -> Stateful<Div> {
+fn scaled(stage: &Stage, width: f32) -> UiPalette {
+    let wanted = stage.p.text_size().scale(13.) * (width / DESIGNED).clamp(1., 1.5);
+    let size = TextSize::STOPS.into_iter().rfind(|size| size.scale(13.) <= wanted);
+    stage.p.with_text_size(size.unwrap_or(stage.p.text_size()))
+}
+
+pub(super) fn view(stage: &Stage, image: Option<Arc<RenderImage>>, width: f32, w: &Window) -> Div {
+    let stage = &Stage {
+        p: scaled(stage, width),
+        ..stage.clone()
+    };
     let p = stage.p;
-    let side = p.text_size().grow(620.) <= width;
-    div()
-        .id("sample-controls")
-        .size_full()
-        .rounded(px(9.))
-        .overflow_y_scroll()
-        .p(px(if width < 420. { 8. } else { 16. }))
-        .flex()
-        .gap(px(if width < 420. { 8. } else { 16. }))
-        .when(!side, Styled::flex_col)
-        .when(side, Styled::justify_center)
-        .bg(rgb(p.surface_elevated))
-        .text_color(rgb(p.text))
-        .text_size(p.interface.px(13.))
-        .child(settings(stage, !side, w).map(|d| if side { d.max_w(px(560.)) } else { d.flex_none() }))
-        .child(agent(stage).map(|d| if side { d.max_w(px(560.)) } else { d.flex_none() }))
+    let fits = |designed: f32| p.text_size().grow(designed) <= width;
+    let columns = match (fits(600.), fits(980.)) {
+        (_, true) => 3,
+        (true, _) => 2,
+        _ => 1,
+    };
+    let gap = if width < 420. { 8. } else { 16. };
+    let each = (width - 2. - gap * (columns + 1) as f32) / columns as f32;
+    let room = each - f32::from(p.grow(32.)) - 2.;
+    let settings = card(stage, p.canvas, p.line)
+        .gap(p.grow(16.))
+        .child(form(p, columns == 1, room, w));
+    let stacks = if columns == 3 {
+        let devices = card(stage, p.canvas, p.line).gap(p.grow(16.));
+        vec![
+            vec![settings],
+            vec![devices.child(choices(p)).child(progress(p)), notices(stage)],
+            vec![agent(stage)],
+        ]
+    } else {
+        let settings = settings.child(choices(p)).child(progress(p));
+        vec![vec![settings], vec![agent(stage), notices(stage)]]
+    };
+    let mut row = div().w_full().my_auto().flex().items_start().gap(px(gap)).p(px(gap));
+    if columns == 1 {
+        row = row.flex_col();
+    }
+    for stack in stacks {
+        row = row.child(
+            div()
+                .w(px(each))
+                .flex_none()
+                .flex()
+                .flex_col()
+                .gap(px(gap))
+                .children(stack),
+        );
+    }
+    super::ground(stage, image).child(
+        div()
+            .id("sample-controls")
+            .size_full()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .text_size(p.interface.px(13.))
+            .child(row),
+    )
 }

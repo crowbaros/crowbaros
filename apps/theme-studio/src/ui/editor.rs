@@ -61,31 +61,22 @@ pub(super) fn view(s: &mut Studio, w: &Window, cx: &mut Context<Studio>) -> Stat
     let p = s.palette;
     let width = s.layout.content();
     let margin = s.layout.margin();
-    let body = if s.session.is_some() {
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(24.))
-            .when(s.layout.compact(), |d| {
-                d.child(
-                    topbar::name_field(s, w, cx)
-                        .max_w_full()
-                        .ml(px(-10.))
-                        .bg(rgb(p.surface)),
-                )
-            })
-            .children(import_report(s, w, cx))
-            .child(wallpapers::view(s, width, w, cx))
-            .child(palette::view(s, width, w, cx))
-            .child(colors::view(s, width, w, cx))
-    } else {
-        let text = if s.library.read() {
-            "Choose a theme to edit, or make a new one."
-        } else {
-            ""
-        };
-        div().child(quiet(p, text))
-    };
+    let body = div()
+        .flex()
+        .flex_col()
+        .gap(px(24.))
+        .when(s.layout.compact(), |d| {
+            d.child(
+                topbar::name_field(s, w, cx)
+                    .max_w_full()
+                    .ml(px(-10.))
+                    .bg(rgb(p.surface)),
+            )
+        })
+        .children(import_report(s, w, cx))
+        .child(wallpapers::view(s, width, w, cx))
+        .child(palette::view(s, width, w, cx))
+        .child(colors::view(s, width, w, cx));
     let column = div()
         .w(px(width))
         .pt(px(if s.layout.low() { 8. } else { 16. }))

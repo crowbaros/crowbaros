@@ -2,17 +2,22 @@
 
 use super::{Key, session::Session};
 use crowbar_actions::{
-    ActionError,
+    ActionError, ErrorKind,
     appearance::{
         AppearancePaths, SaveResult, install,
         library::{self, LibraryTheme, PictureUse, ThemeOrigin, WorkingTheme},
     },
 };
-use std::path::PathBuf;
+use crowbar_theme::{Appearance, store::SavedAppearance};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 pub(super) enum Proceed {
     Run(Job),
     Discard,
+    Latest,
     Close,
 }
 
@@ -70,15 +75,15 @@ impl Question {
         }
     }
 
-    pub(super) fn delete(entry: &LibraryTheme, version: String, unsaved: bool, active: bool) -> Self {
+    pub(super) fn delete(entry: &LibraryTheme, version: String, unsaved: bool, next: Option<&str>) -> Self {
         let mut detail = match (entry.origin, entry.modified || unsaved) {
             (ThemeOrigin::Personal, _) => "Its colors and wallpapers are removed for good.",
             (_, true) => "Your edits are removed. The original stays in Hidden themes.",
             (_, false) => "It stays in Hidden themes, where you can restore it.",
         }
         .to_owned();
-        if active {
-            detail.push_str(" The desktop changes to Nullkeel.");
+        if let Some(next) = next {
+            detail = format!("{detail} The desktop changes to {next}.");
         }
         Self {
             title: format!("Delete “{}”?", entry.theme.name),
@@ -116,6 +121,23 @@ impl Question {
             harmless: false,
             proceed: Proceed::Discard,
             back: Key::Name,
+        }
+    }
+
+    pub(super) fn latest(name: &str, listed: bool) -> Self {
+        Self {
+            title: format!("Discard your edits to “{name}”?"),
+            detail: if listed {
+                "The version saved somewhere else opens in their place."
+            } else {
+                "The theme itself was deleted somewhere else, so nothing of it stays."
+            }
+            .into(),
+            keep: "Keep editing",
+            confirm: "Discard",
+            harmless: false,
+            proceed: Proceed::Latest,
+            back: Key::Latest,
         }
     }
 
@@ -176,6 +198,13 @@ pub(super) struct Saved {
     pub(super) applied: Option<Result<SaveResult, ActionError>>,
 }
 
+pub(super) struct Deleted {
+    pub(super) id: String,
+    pub(super) message: String,
+    pub(super) moved: bool,
+    pub(super) warned: bool,
+}
+
 pub(super) enum Outcome {
     Ask(Question),
     Artwork(Result<library::ArtworkOffer, String>, bool),
@@ -184,13 +213,14 @@ pub(super) enum Outcome {
     Changed(Box<WorkingTheme>, String),
     Saved(Box<Saved>),
     Reset(String, String),
-    Deleted(String, String),
+    Deleted(Deleted),
     Listed(String, String),
 }
 
 pub(super) struct Listing {
     pub(super) themes: Vec<LibraryTheme>,
     pub(super) desktop: Option<String>,
+    pub(super) tone: Appearance,
     pub(super) applied: Option<String>,
 }
 
@@ -206,6 +236,7 @@ impl Listing {
         });
         Self {
             applied: shown.map(|entry| entry.theme.id.clone()),
+            tone: saved.as_ref().map_or(Appearance::Dark, SavedAppearance::appearance),
             desktop: saved.map(|desktop| desktop.theme_id().to_owned()),
             themes,
         }
@@ -214,6 +245,38 @@ impl Listing {
 
 pub(super) fn open(paths: &AppearancePaths, id: &str) -> Result<Session, ActionError> {
     Session::prepare(library::open_theme(paths, id)?)
+}
+
+fn explained(paths: &AppearancePaths, id: Option<&str>, error: ActionError) -> ActionError {
+    if error.kind != ErrorKind::PermissionDenied {
+        return error;
+    }
+    let store = paths.theme_store();
+    let themes = store.user_themes_dir();
+    let locked = |folder: &PathBuf| fs::metadata(folder).is_ok_and(|found| found.permissions().readonly());
+    let folder = [Some(themes.clone()), id.map(|id| themes.join(id))]
+        .into_iter()
+        .flatten()
+        .find(locked)
+        .unwrap_or_else(|| store.config_dir().to_owned());
+    let home = std::env::home_dir().unwrap_or_default();
+    let shown = match folder.strip_prefix(&home) {
+        Ok(rest) if home.is_absolute() => Path::new("~").join(rest),
+        _ => folder,
+    };
+    ActionError::permission_denied(format!(
+        "Theme Studio cannot write to {}. Make the folder writable, then try again.",
+        shown.display()
+    ))
+}
+
+fn unsaved(paths: &AppearancePaths, theme: &WorkingTheme, error: ActionError) -> ActionError {
+    let error = explained(paths, theme.id(), error);
+    let name = theme.name.trim();
+    match error.kind {
+        ErrorKind::InvalidInput | ErrorKind::Conflict => error,
+        _ => ActionError::new(error.kind, format!("Could not save “{name}”. {}", error.message)),
+    }
 }
 
 impl Job {
@@ -245,7 +308,10 @@ impl Job {
             Self::Import(path) => Outcome::Made(Box::new(Session::imported(library::import_palette(&path, None)?)?)),
             Self::FromPicture(path) => {
                 let mut made = WorkingTheme::blank();
-                made.picture(paths, &path, PictureUse::Study)?;
+                made.picture(paths, &path, PictureUse::Study).map_err(|error| {
+                    let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
+                    ActionError::new(error.kind, format!("“{name}” did not open. {}", error.message))
+                })?;
                 Outcome::Made(Box::new(Session::prepare(made)?))
             }
             Self::AddPictures(files) => {
@@ -277,11 +343,15 @@ impl Job {
             }
             Self::Save { revision, apply } => {
                 let theme = theme()?;
+                let refused = |error| unsaved(paths, &theme, error);
                 let (theme, applied) = if apply {
-                    let (saved, applied) = library::save_and_apply(paths, &theme, None)?;
-                    (saved, Some(applied))
+                    let (saved, applied) = library::save_and_apply(paths, &theme, None).map_err(refused)?;
+                    (
+                        saved,
+                        Some(applied.map_err(|error| explained(paths, theme.id(), error))),
+                    )
                 } else {
-                    (library::save_theme(paths, &theme)?, None)
+                    (library::save_theme(paths, &theme).map_err(refused)?, None)
                 };
                 Outcome::Saved(Box::new(Saved {
                     theme,
@@ -297,10 +367,16 @@ impl Job {
                 let deleted = library::delete_theme(paths, &id, &version)?;
                 let shown = deleted
                     .desktop_theme
-                    .and_then(|id| paths.theme_store().get_theme(&id))
+                    .as_ref()
+                    .and_then(|id| paths.theme_store().get_theme(id))
                     .map_or_default(|theme| format!(" The desktop now shows {}.", theme.name));
                 let warnings: String = deleted.warnings.iter().map(|text| format!(" {text}")).collect();
-                Outcome::Deleted(id, format!("Deleted “{name}”.{shown}{warnings}"))
+                Outcome::Deleted(Deleted {
+                    message: format!("Deleted “{name}”.{shown}{warnings}"),
+                    moved: deleted.desktop_theme.is_some(),
+                    warned: !deleted.warnings.is_empty(),
+                    id,
+                })
             }
             Self::Restore(id) => {
                 let restored = library::restore_theme(paths, &id)?;

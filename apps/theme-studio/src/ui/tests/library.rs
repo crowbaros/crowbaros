@@ -4,7 +4,7 @@ use super::{Desk, Key, choose, click, keys, pick, press, read, resize, says, tre
 use crate::ui::library::RowId;
 use crowbar_actions::appearance::{
     self, AppearanceChange,
-    library::{open_theme, save_theme},
+    library::{delete_theme, open_theme, save_theme},
 };
 use crowbar_theme::{Appearance, builtin};
 use gpui::{Focusable, Role, TestAppContext};
@@ -48,10 +48,26 @@ fn a_launch_opens_what_it_names_or_says_why_it_cannot(cx: &mut TestAppContext) {
         assert_eq!(theme.pictures().len(), 1);
     });
     let (studio, cx) = desk.launch(cx, Some(crate::Open::Theme("missing".into())));
-    says(cx, "Theme not found.");
-    read(&studio, cx, |s| assert!(s.session.is_none()));
+    says(
+        cx,
+        "The theme “missing” is no longer here. Showing Nullkeel Dark instead.",
+    );
+    read(&studio, cx, |s| {
+        assert_eq!(s.theme().unwrap().id(), Some("nullkeel-dark"));
+    });
     let (studio, cx) = desk.launch(cx, Some(crate::Open::Picture("/nowhere/sea.png".into())));
-    read(&studio, cx, |s| assert!(s.error && s.session.is_none()));
+    says(cx, "“sea.png” did not open.");
+    says(cx, "Showing Nullkeel Dark instead.");
+    read(&studio, cx, |s| {
+        assert_eq!(s.theme().unwrap().id(), Some("nullkeel-dark"));
+    });
+    let version = open_theme(&desk.paths, "nord").unwrap().version().unwrap();
+    delete_theme(&desk.paths, "nord", &version).unwrap();
+    let (_, cx) = desk.launch(cx, Some(crate::Open::Theme("nord".into())));
+    says(
+        cx,
+        "“Nord” is in Hidden themes, where you can restore it. Showing Nullkeel Dark instead.",
+    );
     desk.untouched();
 }
 
@@ -229,11 +245,79 @@ fn deleting_the_applied_theme_moves_the_desktop_and_says_so(cx: &mut TestAppCont
     let (studio, cx) = desk.open(cx);
     press(&studio, cx, Key::More);
     click(cx, Role::MenuItem, "Delete…");
-    says(cx, "removed for good. The desktop changes to Nullkeel.");
+    says(cx, "removed for good. The desktop changes to Nullkeel Dark.");
     click(cx, Role::Button, "Delete");
     says(cx, "Deleted “Bay”. The desktop now shows Nullkeel Dark.");
     assert!(desk.store.library_theme("bay").is_none());
     assert_eq!(desk.store.display_appearance().unwrap().theme_id(), "nullkeel-dark");
+}
+
+#[gpui::test]
+fn deleting_nullkeel_from_the_desktop_moves_it_to_a_theme_the_library_marks(cx: &mut TestAppContext) {
+    let desk = Desk::new();
+    apply(&desk, "nullkeel-light");
+    let (studio, cx) = desk.open(cx);
+    press(&studio, cx, Key::More);
+    click(cx, Role::MenuItem, "Delete…");
+    says(cx, "The desktop changes to Nullkeel Paper.");
+    click(cx, Role::Button, "Delete");
+    says(cx, "Deleted “Nullkeel Light”. The desktop now shows Nullkeel Paper.");
+    let row = tree(cx).assert_visible(Role::ListBoxOption, "Nullkeel Paper").clone();
+    assert!(row.value.unwrap().contains("On the desktop"));
+    assert_eq!(row.selected, Some(true));
+    tree(cx).assert_visible(Role::Button, "Applied");
+}
+
+#[gpui::test]
+fn a_deletion_that_leaves_an_app_behind_says_so_in_full(cx: &mut TestAppContext) {
+    let desk = Desk::new();
+    desk.save("Bay", &[]);
+    apply(&desk, "bay");
+    let styles = desk.paths.xdg_config_dir().join("gtk-4.0/colors.css");
+    std::fs::remove_file(&styles).ok();
+    std::fs::create_dir_all(&styles).unwrap();
+    let (studio, cx) = desk.open(cx);
+    press(&studio, cx, Key::More);
+    click(cx, Role::MenuItem, "Delete…");
+    click(cx, Role::Button, "Delete");
+    says(
+        cx,
+        "Deleted “Bay”. The desktop now shows Nullkeel Dark. Appearance saved",
+    );
+    read(&studio, cx, |s| assert!(s.error));
+    tree(cx).assert_visible(Role::Button, "Dismiss");
+}
+
+#[gpui::test]
+fn a_theme_with_an_unreadable_wallpaper_can_be_deleted_or_reset(cx: &mut TestAppContext) {
+    let desk = Desk::new();
+    let sea = desk.picture("sea.png", [20, 176, 200]);
+    desk.save("Bay", std::slice::from_ref(&sea));
+    let mut nord = open_theme(&desk.paths, "nord").unwrap();
+    nord.picture(&desk.paths, &sea, crowbar_actions::appearance::library::PictureUse::Add)
+        .unwrap();
+    save_theme(&desk.paths, &nord).unwrap();
+    for id in ["bay", "nord"] {
+        let file = desk.store.user_themes_dir().join(id).join("backgrounds/sea.png");
+        std::fs::write(file, "text").unwrap();
+    }
+    let (studio, cx) = desk.open(cx);
+    click(cx, Role::ListBoxOption, "Nord");
+    says(cx, "The wallpaper sea.png cannot be read.");
+    let shown = tree(cx);
+    assert_eq!(shown.assert_visible(Role::ListBoxOption, "Nord").selected, Some(true));
+    shown.assert_visible(Role::Heading, "“Nord” cannot be opened");
+    click(cx, Role::Button, "Theme actions");
+    click(cx, Role::MenuItem, "Reset to original…");
+    click(cx, Role::Button, "Reset");
+    read(&studio, cx, |s| assert_eq!(s.theme().unwrap().id(), Some("nord")));
+    click(cx, Role::ListBoxOption, "Bay");
+    assert!(tree(cx).find(Role::Button, "Reset to original…").is_none());
+    click(cx, Role::Button, "Delete…");
+    click(cx, Role::Button, "Delete");
+    says(cx, "Deleted “Bay”.");
+    assert!(desk.store.library_theme("bay").is_none());
+    read(&studio, cx, |s| assert!(s.session.is_some() && s.broken.is_none()));
 }
 
 #[gpui::test]
@@ -373,13 +457,185 @@ fn a_theme_changed_elsewhere_is_followed_or_kept_as_a_copy(cx: &mut TestAppConte
     assert_eq!(desk.store.get_theme("cove-copy").unwrap().colors, edited);
     choose(&studio, cx, "bay");
     read(&studio, cx, |s| {
-        assert!(s.superseded() && s.dirty());
-    });
-    keys(cx, "ctrl-z");
-    read(&studio, cx, |s| {
+        assert!(!s.superseded() && !s.dirty());
         assert_eq!(s.theme().map(|theme| theme.name.as_str()), Some("Dune"));
     });
     desk.untouched();
+}
+
+fn renamed(desk: &Desk, id: &str, name: &str) {
+    let mut theme = open_theme(&desk.paths, id).unwrap();
+    theme.name = name.into();
+    save_theme(&desk.paths, &theme).unwrap();
+}
+
+#[gpui::test]
+fn opening_a_theme_that_changed_since_the_list_was_read_settles_on_the_latest(cx: &mut TestAppContext) {
+    let desk = Desk::new();
+    desk.save("Bay", &[]);
+    let (studio, cx) = desk.open(cx);
+    renamed(&desk, "bay", "Cove");
+    cx.update(|w, cx| {
+        studio.update(cx, |s, cx| {
+            s.execute(crate::ui::Action::Choose(RowId::Theme("bay".into())), w, cx);
+        });
+    });
+    let steps = std::iter::from_fn(|| cx.executor().tick().then_some(()))
+        .take(1000)
+        .count();
+    assert!(steps < 100, "{steps}");
+    tree(cx).assert_visible(Role::ListBoxOption, "Cove");
+    keys(cx, "ctrl-4");
+    read(&studio, cx, |s| assert!(s.dirty() && !s.superseded()));
+    keys(cx, "ctrl-s");
+    says(cx, "Saved.");
+    desk.untouched();
+}
+
+#[gpui::test]
+fn edits_of_a_theme_changed_or_deleted_elsewhere_can_be_given_up(cx: &mut TestAppContext) {
+    let desk = Desk::new();
+    desk.save("Bay", &[]);
+    let (studio, cx) = desk.open(cx);
+    let delete = |id: &str| {
+        let version = open_theme(&desk.paths, id).unwrap().version().unwrap();
+        delete_theme(&desk.paths, id, &version).unwrap();
+    };
+    choose(&studio, cx, "bay");
+    keys(cx, "ctrl-4");
+    renamed(&desk, "bay", "Dune");
+    keys(cx, "ctrl-r");
+    click(cx, Role::Button, "Discard edits");
+    keys(cx, "enter");
+    read(&studio, cx, |s| assert!(s.dirty() && s.superseded()));
+    click(cx, Role::Button, "Discard edits");
+    click(cx, Role::Button, "Discard");
+    read(&studio, cx, |s| {
+        assert_eq!(s.theme().unwrap().name, "Dune");
+        assert!(!s.dirty() && s.kept.is_empty());
+    });
+    keys(cx, "ctrl-4");
+    delete("bay");
+    keys(cx, "ctrl-r");
+    says(cx, "was deleted somewhere else");
+    choose(&studio, cx, "nord");
+    click(cx, Role::ListBoxOption, "Dune");
+    click(cx, Role::Button, "Edit a copy");
+    keys(cx, "ctrl-s");
+    assert!(desk.store.get_theme("dune-copy").is_some());
+    assert!(tree(cx).find(Role::ListBoxOption, "Dune").is_none());
+    keys(cx, "ctrl-3");
+    delete("dune-copy");
+    keys(cx, "ctrl-r");
+    click(cx, Role::Button, "Discard edits");
+    click(cx, Role::Button, "Discard");
+    read(&studio, cx, |s| {
+        assert_eq!(s.theme().unwrap().id(), Some("nullkeel-dark"));
+    });
+    keys(cx, "ctrl-q");
+    assert!(cx.read(|cx| cx.windows().is_empty()));
+}
+
+#[gpui::test]
+fn an_open_theme_deleted_elsewhere_gives_way_to_the_one_on_the_desktop(cx: &mut TestAppContext) {
+    let desk = Desk::new();
+    let saved = desk.save("Bay", &[]);
+    let (studio, cx) = desk.open(cx);
+    choose(&studio, cx, "bay");
+    delete_theme(&desk.paths, "bay", &saved.version().unwrap()).unwrap();
+    keys(cx, "ctrl-r");
+    says(cx, "“Bay” was deleted somewhere else. Showing Nullkeel Dark instead.");
+    read(&studio, cx, |s| {
+        assert_eq!(s.theme().unwrap().id(), Some("nullkeel-dark"));
+    });
+}
+
+#[gpui::test]
+fn a_load_overtaken_by_a_new_theme_does_not_stop_the_window_from_following_the_library(cx: &mut TestAppContext) {
+    let desk = Desk::new();
+    let (studio, cx) = desk.open(cx);
+    cx.update(|w, cx| {
+        studio.update(cx, |s, cx| {
+            s.execute(crate::ui::Action::Choose(RowId::Theme("nord".into())), w, cx);
+            s.execute(crate::ui::Action::Blank, w, cx);
+        });
+    });
+    cx.run_until_parked();
+    typed(cx, "Bay");
+    keys(cx, "ctrl-s");
+    renamed(&desk, "bay", "Cove");
+    keys(cx, "ctrl-r");
+    read(&studio, cx, |s| {
+        assert_eq!(s.theme().unwrap().name, "Cove");
+        assert!(!s.superseded());
+    });
+}
+
+#[gpui::test]
+fn a_folder_that_cannot_be_written_is_named_and_the_focus_stays(cx: &mut TestAppContext) {
+    use std::os::unix::fs::PermissionsExt;
+    let desk = Desk::new();
+    let themes = desk.store.user_themes_dir();
+    std::fs::create_dir_all(&themes).unwrap();
+    let (studio, cx) = desk.open(cx);
+    choose(&studio, cx, "nord");
+    keys(cx, "ctrl-3");
+    std::fs::set_permissions(&themes, std::fs::Permissions::from_mode(0o500)).unwrap();
+    if std::fs::create_dir(themes.join("probe")).is_ok() {
+        return;
+    }
+    press(&studio, cx, Key::Save);
+    std::fs::set_permissions(&themes, std::fs::Permissions::from_mode(0o700)).unwrap();
+    says(cx, "Could not save “Nord”. Theme Studio cannot write to");
+    says(cx, "config/themes. Make the folder writable, then try again.");
+    assert!(tree(cx).assert_visible(Role::Button, "Save").focused);
+    keys(cx, "enter");
+    says(cx, "Saved.");
+}
+
+#[gpui::test]
+fn a_long_name_shows_its_start_and_turns_into_a_field_in_place(cx: &mut TestAppContext) {
+    let desk = Desk::new();
+    let long = "The Long Winter Evening Theme Of The Northern Harbor Master Edition";
+    let (studio, cx) = desk.open(cx);
+    keys(cx, "ctrl-n");
+    typed(cx, long);
+    keys(cx, "tab");
+    let shown = tree(cx);
+    let name = shown.assert_visible(Role::TextInput, "Theme name");
+    assert!(!name.focused && name.value.as_deref() == Some(long));
+    keys(cx, "shift-tab");
+    assert!(tree(cx).assert_visible(Role::TextInput, "Theme name").focused);
+    keys(cx, "tab");
+    click(cx, Role::TextInput, "Theme name");
+    typed(cx, "Harbor");
+    read(&studio, cx, |s| assert_eq!(s.theme().unwrap().name, "Harbor"));
+}
+
+#[gpui::test]
+fn a_saved_theme_stays_in_view_when_its_row_moves(cx: &mut TestAppContext) {
+    let desk = Desk::new();
+    let (_, cx) = desk.open(cx);
+    resize(cx, 1000., 420.);
+    keys(cx, "ctrl-n");
+    typed(cx, "Zephyr");
+    keys(cx, "ctrl-s");
+    let row = tree(cx).assert_visible(Role::ListBoxOption, "Zephyr").clone();
+    assert_eq!(row.selected, Some(true));
+}
+
+#[gpui::test]
+fn a_small_window_still_says_what_happened(cx: &mut TestAppContext) {
+    let desk = Desk::new();
+    let (studio, cx) = desk.open(cx);
+    choose(&studio, cx, "nord");
+    for width in [500., 360., 213.] {
+        resize(cx, width, 640.);
+        keys(cx, "ctrl-3");
+        keys(cx, "ctrl-s");
+        says(cx, "Saved.");
+        keys(cx, "ctrl-4 ctrl-s");
+    }
 }
 
 #[gpui::test]

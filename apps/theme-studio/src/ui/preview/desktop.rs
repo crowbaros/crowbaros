@@ -20,6 +20,7 @@ fn bar(stage: &Stage, k: f32) -> Div {
         .px(px(8. * k))
         .flex()
         .items_center()
+        .rounded_t(px(9.))
         .bg(rgb(p.canvas))
         .text_size(text)
         .child(
@@ -203,24 +204,9 @@ fn dialog(stage: &Stage, k: f32, w: &Window) -> Div {
 }
 
 pub(super) fn view(stage: &Stage, image: Option<Arc<RenderImage>>, width: f32, w: &Window) -> Div {
-    let p = stage.p;
     let k = (width / DESIGNED).clamp(0.55, 1.25);
     let wide = width >= 520.;
-    div()
-        .relative()
-        .size_full()
-        .overflow_hidden()
-        .rounded(px(9.))
-        .bg(rgb(p.canvas))
-        .text_color(rgb(p.text))
-        .children(image.map(|image| {
-            img(image)
-                .absolute()
-                .inset_0()
-                .size_full()
-                .rounded(px(9.))
-                .object_fit(ObjectFit::Cover)
-        }))
+    super::ground(stage, image)
         .child(
             div()
                 .absolute()
