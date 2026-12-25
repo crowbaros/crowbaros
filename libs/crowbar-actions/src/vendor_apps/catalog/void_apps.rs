@@ -5,7 +5,7 @@
 mod tests;
 
 use crate::apps::valid_id;
-use crowbar_ipc::root_helper::is_valid_xbps_package_name;
+use crowbar_ipc::root_helper::{is_valid_xbps_package_name, misleads};
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashMap};
@@ -92,19 +92,20 @@ impl Row {
     fn is_sound(&self) -> bool {
         is_valid_xbps_package_name(&self.package)
             && valid_id(&self.entry)
+            && !self.entry.contains(misleads)
             && !self.name.trim().is_empty()
-            && is_one_line(&self.name, MOST_NAME)
-            && is_one_line(&self.line, MOST_LINE)
-            && self.categories.iter().all(|category| is_one_line(category, MOST_NAME))
+            && is_plain(&self.name, MOST_NAME)
+            && is_plain(&self.line, MOST_LINE)
+            && self.categories.iter().all(|category| is_plain(category, MOST_NAME))
     }
 }
 
-fn is_one_line(text: &str, most: usize) -> bool {
-    text.chars().count() <= most && !text.chars().any(char::is_control)
+fn is_plain(text: &str, most: usize) -> bool {
+    text.chars().count() <= most && !text.contains(misleads)
 }
 
-fn is_file_name(name: &str) -> bool {
-    Path::new(name).file_name().is_some_and(|file| file == name) && !name.chars().any(char::is_control)
+fn is_icon(file: &str) -> bool {
+    file.ends_with(".png") && !file.starts_with('.') && !file.contains('/') && !file.contains(misleads)
 }
 
 /// The apps that `folder` lists. One that is missing or cannot be read lists
@@ -113,7 +114,7 @@ pub fn read(folder: &Path) -> VoidApps {
     list(folder).map_or_else(VoidApps::default, |list| {
         let mut apps: HashMap<String, Vec<PackagedApp>> = HashMap::new();
         for row in list.apps.into_iter().filter(Row::is_sound) {
-            let icon = row.icon.filter(|icon| is_file_name(icon));
+            let icon = row.icon.filter(|icon| is_icon(icon));
             apps.entry(row.package).or_default().push(PackagedApp {
                 entry: row.entry,
                 name: row.name,

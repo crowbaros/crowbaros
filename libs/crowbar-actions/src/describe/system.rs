@@ -36,9 +36,12 @@ fn kept_up_note() -> String {
     )
 }
 
+const ABOUT_APPS: &str = "app is the one the package is known by, but the package can be far more than that app, as nvidia is, and other packages can have an app of the same name. So with the person, give the app's name together with the package's, and before an install or removal say what the package is from its description. software install and remove take the package's name.";
+
 fn packaged_app_schema() -> Value {
     json!({
         "type": "object",
+        "description": "An app in the package. Its line and categories are about the app, not the package.",
         "properties": {
             "entry": { "type": "string", "description": "The ID of its launcher entry, which apps start takes once it is installed." },
             "name": { "type": "string" },
@@ -262,7 +265,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
             summary: "Search Void packages by name or description.".to_string(),
-            description: "Search Void Linux repositories for packages matching a name or description, returning each match's version, summary, and installed version if installed. A package is found by the names of the apps in it too. Where it has an app, use its name with the person. A package with only other_apps is a collection: use the package's own name. Runs as the person with no root and no ask. For programs Void does not carry (such as antigravity-cli, claude-code, codex, google-chrome, or t3-code), check vendor-apps list or create a recipe with vendor-apps save.".to_string(),
+            description: format!("Search Void Linux repositories for packages matching a name or description, returning each match's version, summary, and installed version if installed. A package is found by the names of the apps in it too. {ABOUT_APPS} A package with only other_apps is a collection. Runs as the person with no root and no ask. For programs Void does not carry (such as antigravity-cli, claude-code, codex, google-chrome, or t3-code), check vendor-apps list or create a recipe with vendor-apps save."),
             mutates: false,
             needs_root: false,
             input_schema: json!({
@@ -319,7 +322,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
             summary: "Show details and installed status for a Void package.".to_string(),
-            description: "Show a Void Linux package's repository version, description, installed and download sizes, license, the apps in it, and whether and what version is installed. Runs as the person with no root and no ask.".to_string(),
+            description: format!("Show a Void Linux package's repository version, description, installed and download sizes, license, the apps in it, and whether and what version is installed. {ABOUT_APPS} Runs as the person with no root and no ask."),
             mutates: false,
             needs_root: false,
             input_schema: json!({

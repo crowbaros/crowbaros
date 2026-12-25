@@ -207,6 +207,22 @@ install_assets() {
   printf '[Icon Theme]\nInherits=Vanilla-DMZ\n' > "$R/usr/share/icons/default/index.theme"
 }
 
+replace_folder() {
+  live="$1/$2"
+  next="$1/.$2.new"
+  last="$1/.$2.old"
+  shift 2
+  rm -rf "$next"
+  install -d -m 755 "$next"
+  cp -R "$@" "$next/"
+  find "$next" -type d -exec chmod 755 {} +
+  find "$next" -type f -exec chmod 644 {} +
+  rm -rf "$last"
+  if [ -e "$live" ]; then mv "$live" "$last"; fi
+  mv "$next" "$live"
+  rm -rf "$last"
+}
+
 install_skills() {
   install -d -m 755 "$R/usr/share/crowbaros/skills"
   person_name="${PERSON:-}"
@@ -219,11 +235,7 @@ install_skills() {
   for skill in "$DESKTOP"/skills/*; do
     [ -d "$skill" ] || continue
     skill_name=$(basename "$skill")
-    rm -rf "$R/usr/share/crowbaros/skills/$skill_name"
-    install -d -m 755 "$R/usr/share/crowbaros/skills/$skill_name"
-    cp -a "$skill/." "$R/usr/share/crowbaros/skills/$skill_name/"
-    find "$R/usr/share/crowbaros/skills/$skill_name" -type d -exec chmod 755 {} +
-    find "$R/usr/share/crowbaros/skills/$skill_name" -type f -exec chmod 644 {} +
+    replace_folder "$R/usr/share/crowbaros/skills" "$skill_name" "$skill/."
     if [ -n "$person_name" ] && [ -d "$R/home/$person_name/.agents/skills" ]; then
       link="$R/home/$person_name/.agents/skills/$skill_name"
       if [ ! -e "$link" ] && [ ! -L "$link" ]; then
@@ -241,15 +253,9 @@ install_spelling() {
 }
 
 install_void_apps() {
-  folder="$R/usr/share/crowbaros/void-apps"
-  rm -rf "$folder.new"
-  install -d -m 755 "$folder.new"
-  for part in README apps.json SOURCES.tsv icons licenses; do
-    cp -R "$VOID_APPS/$part" "$folder.new/"
-  done
-  chmod -R u=rwX,go=rX "$folder.new"
-  rm -rf "$folder"
-  mv "$folder.new" "$folder"
+  install -d -m 755 "$R/usr/share/crowbaros"
+  replace_folder "$R/usr/share/crowbaros" void-apps \
+    "$VOID_APPS/README" "$VOID_APPS/apps.json" "$VOID_APPS/SOURCES.tsv" "$VOID_APPS/icons" "$VOID_APPS/licenses"
 }
 
 install_opencode() {

@@ -404,7 +404,7 @@ def classify_changed_paths(repo_root, paths, include_lab=False):
             continue
 
         if path == "base/host/install-desktop.sh":
-            for layer in ("system", "services", "assets", "skills"):
+            for layer in ("system", "services", "assets", "skills", "spelling", "void-apps", "opencode"):
                 add_layer(layer)
             continue
 

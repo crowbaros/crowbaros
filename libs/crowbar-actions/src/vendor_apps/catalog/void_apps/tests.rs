@@ -1,4 +1,5 @@
 use super::*;
+use crowbar_ipc::root_helper::misleads;
 use proptest::prelude::*;
 use serde_json::{Value, json};
 
@@ -98,12 +99,54 @@ fn a_row_that_is_not_as_it_should_be_leaves_the_others() {
         assert_eq!(names(&apps, "gimp"), ["GIMP"], "{key} {bad:?}");
         assert_eq!(apps.0.len(), 1, "{key} {bad:?}");
     }
-    for icon in ["../../etc/passwd", "/etc/passwd", "a/b.png", "a/", "..", "", "a\nb.png"] {
+    for icon in [
+        "../../etc/passwd",
+        "/etc/passwd",
+        "../b.png",
+        "a/b.png",
+        "a.png/",
+        "..",
+        "",
+        "a\nb.png",
+        ".a.png",
+        ".png",
+        "a.svg",
+        "a",
+    ] {
         let mut elsewhere = row("krita", "krita.desktop", "Krita");
         elsewhere["icon"] = json!(icon);
         let apps = read_rows(&[elsewhere]);
         assert_eq!(names(&apps, "krita"), ["Krita"], "{icon:?}");
         assert_eq!(apps.of("krita")[0].icon, None, "{icon:?}");
+    }
+}
+
+#[test]
+fn a_row_with_a_character_that_draws_nothing_or_turns_text_round_is_passed_over() {
+    for c in [
+        '\u{200b}',
+        '\u{202e}',
+        '\u{2066}',
+        '\u{2028}',
+        '\u{2029}',
+        '\u{2800}',
+        '\u{3164}',
+        '\u{e0000}',
+        '\u{e0041}',
+        '\u{e0fff}',
+    ] {
+        for (key, text) in [("name", "Kri_ta"), ("line", "Paint_ing"), ("entry", "kri_ta.desktop")] {
+            let mut unsound = row("krita", "krita.desktop", "Krita");
+            unsound[key] = json!(text.replace('_', &c.to_string()));
+            let apps = read_rows(&[unsound, row("gimp", "gimp.desktop", "GIMP")]);
+            assert_eq!((names(&apps, "gimp"), apps.0.len()), (vec!["GIMP"], 1), "{key} {c:?}");
+        }
+        let mut unsound = row("krita", "krita.desktop", "Krita");
+        unsound["categories"] = json!(["Graphics", format!("Q{c}t")]);
+        assert_eq!(read_rows(&[unsound]), VoidApps::default(), "{c:?}");
+        let mut unseen = row("krita", "krita.desktop", "Krita");
+        unseen["icon"] = json!(format!("kri{c}ta.png"));
+        assert_eq!(read_rows(&[unseen]).of("krita")[0].icon, None, "{c:?}");
     }
 }
 
@@ -180,11 +223,11 @@ fn a_package_is_found_by_the_name_of_any_app_in_it() {
 
 proptest! {
     #[test]
-    fn whatever_a_list_holds_an_app_read_from_it_is_one_line_with_its_icon_in_the_folder(
+    fn whatever_a_list_holds_an_app_read_from_it_has_plain_text_and_its_icon_in_the_folder(
         package in "[a-z./]{0,4}",
-        texts in prop::collection::vec(any::<String>(), 4),
-        entry in ".{0,3}(\\.desktop)?",
-        icon in "[a-z./\\n]{0,6}",
+        texts in prop::collection::vec("[a-z \u{202e}\u{2800}\u{e0041}]{0,3}|.{0,8}", 4),
+        entry in "([a-z\u{200b}]{1,3}|.{0,3})\\.desktop",
+        icon in "[a-z./\\n\u{3164}]{0,4}(\\.png)?",
     ) {
         let folder = tempfile::tempdir().unwrap();
         let list = json!({"schema": 1, "apps": [{
@@ -196,11 +239,12 @@ proptest! {
             prop_assert!(valid_id(&app.entry));
             prop_assert!(!app.name.trim().is_empty() && app.name.chars().count() <= MOST_NAME);
             prop_assert!(app.line.chars().count() <= MOST_LINE);
-            let said = app.categories.iter().chain([&app.name, &app.line]);
-            prop_assert!(said.flat_map(|text| text.chars()).all(|c| !c.is_control()));
+            let said = app.categories.iter().chain([&app.name, &app.line, &app.entry]);
+            prop_assert!(!said.flat_map(|text| text.chars()).any(misleads));
             if let Some(icon) = &app.icon {
-                let in_the_folder = folder.path().join(ICONS).join(icon.file_name().unwrap());
-                prop_assert_eq!(icon, &in_the_folder);
+                let file = icon.file_name().unwrap().to_str().unwrap();
+                prop_assert_eq!(icon, &folder.path().join(ICONS).join(file));
+                prop_assert!(file.ends_with(".png") && !file.starts_with('.') && !file.contains(misleads));
             }
         }
     }

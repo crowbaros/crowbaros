@@ -1476,12 +1476,14 @@ of the caller as the person, with no root and no ask:
   package from [the file Base ships](../../docs/development/void-apps.md#in-base).
   `app` is the one the package is known by, and `other_apps` are the rest, by
   name in `software search` and in full in `software show`. Each is left out
-  where there is none. A collection such as `puzzles`, which is named for none
-  of its apps, has only `other_apps`. A package with an app whose name holds
-  the query is a match as well. When XBPS did not find such a package itself,
-  it is asked once more, for every package. The package of the very name asked
-  for comes first, then one with an app of that very name, then those found by
-  an app's name, so that a limit keeps them.
+  where there is none. An app can be a small part of its package, as in
+  `nvidia`, and packages can share an app's name, so whoever shows `app` gives
+  the package's name and description with it. A collection such as `puzzles`,
+  which is named for none of its apps, has only `other_apps`. A package with an
+  app whose name holds the query is a match as well. When XBPS did not find such
+  a package itself, it is asked once more, for every package. The package of the
+  very name asked for comes first, then one with an app of that very name, then
+  those found by an app's name, so that a limit keeps them.
 - The JSON of `software search` has no white space. Most broad queries then
   take 30 to 43 KB for 200 matches. Where nearly every match has an app,
   45,000 bytes hold about 120. A harness cuts the middle out of a result of

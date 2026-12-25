@@ -99,6 +99,7 @@ SAFE = r'[A-Za-z0-9][A-Za-z0-9+._@-]*'
 VERSIONED = r'[A-Za-z0-9][A-Za-z0-9+._@~-]*'
 ARCHIVED = re.compile(rf'README|apps\.json|build\.json|SOURCES\.tsv|icons/{SAFE}\.png|licenses/{SAFE}/{SAFE}')
 NAMED = re.compile(r'[A-Za-z0-9][A-Za-z0-9+._@-]{0,149}')
+UNSEEN = re.compile('[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\ufe00-\ufe0f\uffa0\ufffc\U000e0100-\U000e01ef]')
 W3C_DTD = re.compile(r'https?://www\.w3\.org/[\w/.-]+\.dtd')
 INSIDE = re.compile(r'#|$|data:image/(?:png|jpe?g|gif|webp)[;,]', re.I)
 HIDDEN = 'no launcher shows it'
@@ -520,6 +521,7 @@ def allowed(package):
 
 
 def cleaned(text, most):
+    text = UNSEEN.sub('', text)
     text = ''.join(' ' if unicodedata.category(c) in ('Zs', 'Zl', 'Zp') or c in '\t\r\n' else c for c in text
                    if c in '\t\r\n' or unicodedata.category(c) not in ('Cc', 'Cf', 'Cs', 'Co', 'Cn'))
     text = ' '.join(text.split())

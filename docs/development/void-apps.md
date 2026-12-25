@@ -103,8 +103,20 @@ machine fetches a newer archive.
 from it. A file that is missing, larger than 1 MiB, broken or of another
 `schema` gives no names, and packages then show as Void's index has them. So
 does a package that came to Void after the archive was made. A row with a bad
-name, line, launcher entry or package is passed over. Nothing opens an icon
-here: who draws one gets its path.
+name, line, category, launcher entry or package is passed over. A character that
+draws nothing or turns the text round it is bad in each of them, and the job
+leaves such characters out of what it writes. An icon whose file name has one,
+starts with a dot or does not end in `.png` counts as none. Nothing opens an
+icon here: who draws one gets its path.
+
+A package with one app is known by that app, whatever either is called. Most
+often that is right, as "Passwords and Keys" is for `seahorse`. It can also be a
+small part of the package: the only app of `nvidia`, the graphics driver, is
+"NVIDIA X Server Settings", and that of `budgie-desktop` is "Budgie Screenshot".
+No rule on names tells the two apart. Two packages can share an app's name too,
+as `firefox` and `firefox-esr` do. So an app's name is shown together with its
+package's name, an install or removal says what the package is from its
+description in Void's index, and commands take the package's name.
 
 A package may hold several apps. It is known by the one whose name or launcher
 entry is the package's own, then by one whose name begins the package's, as

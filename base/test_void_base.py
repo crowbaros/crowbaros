@@ -1174,6 +1174,9 @@ class Desktop(BuildFixture):
         delegation = topics['Delegation'].read_text()
         self.assertIn('crowbar software', software)
         self.assertNotIn('xbps-install', entry + software)
+        told = ' '.join(software.split())
+        self.assertIn("give the `app.name` together with the package's `name`", told)
+        self.assertIn('say what the package is from its `description`', told)
         for command in ('crowbar software', 'xbps-query', 'crowbar vendor-apps'):
             self.assertNotIn(command, entry + delegation)
         council = (shipped / 'council/SKILL.md').read_text()

@@ -1854,6 +1854,8 @@ case "$1 ${3:-}" in
   "-l ") ;;
   "-Rs app") seq -f '[-] an-app-of-voids-%03g-1.0.0_1 An app with a line of the length that they often have' 0 499 ;;
   "-Rs plain") seq -f '[-] a-plain-package-%03g-1.0_1 A program with no launcher entry' 0 249 ;;
+  "-Rs nvidia") echo "[-] nvidia-580.105_1 NVIDIA drivers for linux" ;;
+  "-R nvidia") printf 'pkgname: nvidia\npkgver: nvidia-580.105_1\nshort_desc: NVIDIA drivers for linux\n' ;;
   "-Rs "*) echo "[-] krita-6.0.5.1_1 Painting and image editing program" ;;
   "-R krita") printf 'pkgname: krita\npkgver: krita-6.0.5.1_1\n' ;;
   *) exit 2 ;;
@@ -1868,7 +1870,10 @@ esac
             "categories": ["Qt", "KDE", "Graphics"],
         })
     };
-    let mut rows = vec![row("krita", "org.kde.krita.desktop", "Krita")];
+    let mut rows = vec![
+        row("krita", "org.kde.krita.desktop", "Krita"),
+        row("nvidia", "nvidia-settings.desktop", "NVIDIA X Server Settings"),
+    ];
     rows.extend((0..500).map(|n| {
         let package = format!("an-app-of-voids-{n:03}");
         row(&package, &format!("org.example.{package}.desktop"), "An App of Void's")
@@ -1904,6 +1909,16 @@ esac
         "{shown}"
     );
     assert!(shown.contains("icons/krita.png"), "{shown}");
+    let found = said(&["software", "search", "nvidia"]);
+    assert_eq!(
+        found.trim_end(),
+        "nvidia-580.105_1\tavailable\tNVIDIA drivers for linux · NVIDIA X Server Settings"
+    );
+    let shown = said(&["software", "show", "nvidia"]);
+    assert!(
+        shown.starts_with("name: nvidia\nversion: 580.105_1\ndescription: NVIDIA drivers for linux\n"),
+        "{shown}"
+    );
 
     for (query, limit, matches, most) in [
         ("plain", None, 200..=200, 45_000),

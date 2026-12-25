@@ -32,6 +32,7 @@ jobs:
           sparse-checkout: |
             .github/workflows
             base
+            libs/crowbar-ipc/src/root_helper
 
       - name: Install what reads packages and draws icons
         run: .github/workflows/apt_install.sh imagemagick librsvg2-bin xz-utils zstd

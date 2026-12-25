@@ -850,10 +850,11 @@ echo "14809 https://repo-default.voidlinux.org/current (RSA signed)"
 
 proptest! {
     #[test]
-    fn an_answer_kept_within_a_size_has_the_first_packages_that_fit(
+    fn an_answer_kept_within_a_size_has_as_many_of_the_first_packages_as_fit(
         descriptions in prop::collection::vec(".{0,40}", 0..12),
         beyond in 0_usize..3,
-        most in 90_usize..2_000,
+        fits in any::<prop::sample::Index>(),
+        spare in 0_usize..3,
     ) {
         let packages: Vec<SoftwareSearchHit> = descriptions
             .iter()
@@ -875,11 +876,12 @@ proptest! {
             truncated: count < total,
         };
         let bytes = |result: &SoftwareSearchResult| serde_json::to_string(result).unwrap().len();
+        let most = bytes(&with(fits.index(packages.len() + 1))) + spare;
         let mut kept = with(packages.len());
         kept.keep_within(most).unwrap();
         let count = kept.packages.len();
         prop_assert_eq!(&kept, &with(count));
         prop_assert!(bytes(&kept) <= most);
-        prop_assert!(count == packages.len() || bytes(&with(count + 1)) + 2 > most);
+        prop_assert!(count == packages.len() || bytes(&with(count + 1)) > most);
     }
 }

@@ -99,9 +99,10 @@ pub struct SoftwareSearchHit {
     pub description: String,
     pub installed: bool,
     pub installed_version: Option<String>,
-    /// The app a person knows the package by. None for a package with no
-    /// launcher entry, one newer than the names Base ships, or a collection
-    /// that is named for none of its apps.
+    /// The app a person knows the package by. It can be a small part of the
+    /// package, so its name is shown beside `name`, never in its place. None
+    /// for a package with no launcher entry, one newer than the names Base
+    /// ships, or a collection that is named for none of its apps.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app: Option<Box<PackagedApp>>,
     /// The names of the other apps in the package.
@@ -122,24 +123,16 @@ pub struct SoftwareSearchResult {
 impl SoftwareSearchResult {
     /// Keeps the first packages that fit in `most` bytes of JSON.
     pub fn keep_within(&mut self, most: usize) -> Result<(), ActionError> {
-        let packages = std::mem::take(&mut self.packages);
-        self.truncated = false;
-        let mut left = most.saturating_sub(bytes_of_json(self)?);
-        for hit in packages {
-            let Some(rest) = left.checked_sub(bytes_of_json(&hit)? + 1) else {
-                break;
-            };
-            left = rest;
-            self.packages.push(hit);
+        while self.bytes_of_json()? > most && self.packages.pop().is_some() {
+            self.truncated = true;
         }
-        self.truncated = self.packages.len() < self.total;
         Ok(())
     }
-}
 
-fn bytes_of_json(value: &impl Serialize) -> Result<usize, ActionError> {
-    let json = serde_json::to_vec(value).map_err(|e| ActionError::internal(e.to_string()))?;
-    Ok(json.len())
+    fn bytes_of_json(&self) -> Result<usize, ActionError> {
+        let json = serde_json::to_vec(self).map_err(|e| ActionError::internal(e.to_string()))?;
+        Ok(json.len())
+    }
 }
 
 /// Package metadata returned by `software show`.
