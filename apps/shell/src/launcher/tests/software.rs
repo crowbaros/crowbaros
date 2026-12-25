@@ -625,6 +625,30 @@ fn only_an_untouched_first_row_passes_enter_on_when_its_window_closes_and_never_
     }
 }
 
+#[gpui::test]
+fn an_offer_that_comes_to_an_empty_list_waits_for_a_key(cx: &mut TestAppContext) {
+    let (model, handle, mut win) = opened(cx);
+    windows::install(&model, &mut win.cx);
+    assert_eq!(search(&mut win, "work notes")[0], "Work notes");
+    win.cx
+        .update(|cx| handle_events(&model, vec![Event::Snapshot(Default::default())], cx));
+    win.run_until_parked();
+    assert_eq!(rows(&mut win), Vec::<String>::new());
+    let mut known = catalog(Vec::new());
+    known.software.offers.push(offer("Work notes", "Notes", ""));
+    for _ in 0..2 {
+        learn(&model, known.clone(), &mut win);
+        assert_eq!(rows(&mut win), ["Install Work notes"]);
+        assert_eq!(selected(&mut win), None);
+        assert!(says(&mut win, "Results changed"));
+        known.apps.push(app_entry("clock.desktop", "Clock"));
+    }
+    win.simulate_keystrokes("enter");
+    assert!(!handle.read_with(&win, |view, _| view.busy).unwrap());
+    win.simulate_keystrokes("down");
+    assert_eq!(selected(&mut win).unwrap(), "Install Work notes");
+}
+
 fn opens_software(cx: &mut TestAppContext, link: &str, run: impl FnOnce(&mut VisualTestContext)) {
     use crowbar_ipc::line::{read_request_line, write_json_line};
 

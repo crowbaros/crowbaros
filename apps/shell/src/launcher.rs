@@ -500,7 +500,8 @@ impl Launcher {
         let is_ask = |item: &&LauncherItem| matches!(item.kind, ItemKind::Ask { .. });
         let mut shown = self.matches.iter().map(|hit| &self.items[hit.index]);
         let first = shown.find(|item| offered_ask || !is_ask(item));
-        let follows = follows || first.is_some_and(|item| item.offered().is_some());
+        let offer_is_first = first.is_some_and(|item| item.offered().is_some());
+        let follows = follows || offer_is_first;
         if follows
             && asked
             && self.ask_fallback().is_none()
@@ -541,6 +542,11 @@ impl Launcher {
                 let reason = if entry.is_some() { "No longer matches" } else { gone };
                 self.selection_change = Some(SelectionChange::Lost { id, reason });
             }
+        } else if offer_is_first {
+            self.selection_change = Some(SelectionChange::Lost {
+                id: String::new(),
+                reason: "Results changed",
+            });
         }
         if let Some(mut menu) = self.menu.take() {
             menu.follow_app(self.selected_item());
