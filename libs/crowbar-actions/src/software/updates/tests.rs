@@ -1156,6 +1156,27 @@ fn a_check_keeps_what_it_found_and_a_side_out_of_reach_keeps_what_it_had() {
 }
 
 #[test]
+fn an_odd_lock_of_what_is_ready_is_named_and_stops_no_update() {
+    let mut rig = Rig::new();
+    were_ready(&rig.jobs, &["mesa"], &[]);
+    let own = rig.dir.path().join("own");
+    std::fs::write(&own, "the person's own").unwrap();
+    let lock = rig.jobs.folder().join("ready.lock");
+    std::fs::rename(&lock, rig.dir.path().join("aside")).unwrap();
+    std::os::unix::fs::symlink(&own, &lock).unwrap();
+    let refused = check_with(&rig.jobs, &rig.vendors, &|| Ok(Vec::new())).unwrap_err();
+    assert!(refused.message.contains("ready.lock is in the way"), "{refused}");
+    let report = rig.update(false).0.unwrap();
+    assert_eq!(report.result().unwrap().outcome, UpdateOutcome::Updated);
+    assert!(
+        rig.jobs
+            .log(JobKind::Update)
+            .contains("Move it elsewhere, then try again.")
+    );
+    assert_eq!(std::fs::read_to_string(&own).unwrap(), "the person's own");
+}
+
+#[test]
 fn what_is_ready_is_old_after_ten_minutes_or_a_start_of_the_machine() {
     let ready = ReadyUpdates {
         checked_at: 10_000,
