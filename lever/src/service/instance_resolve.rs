@@ -167,8 +167,7 @@ impl Service {
     }
 
     pub(super) fn branch_limits(&self) -> BranchLimits {
-        self.delegation_settings()
-            .map_or_else(BranchLimits::default, BranchLimits::from)
+        BranchLimits::from(&self.instances.settings().delegation)
     }
 
     pub(super) fn instances_for_query(&self, id: Option<&str>) -> Result<&[HarnessInstanceConfig], RequestOutcome> {
@@ -619,4 +618,49 @@ pub(super) fn customized_models(
         models = ordered;
     }
     models
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::factory::ProductionHarnessFactory;
+    use crate::keyring::MemoryKeyring;
+    use crate::log::Log;
+    use crate::probe::SystemInstanceProber;
+    use crate::service::Service;
+    use crate::settings::SettingsManager;
+    use crate::store::{BranchLimits, Store};
+    use std::time::Duration;
+
+    #[test]
+    fn a_settings_file_that_breaks_keeps_the_persons_limits_on_delegates() {
+        let dir = std::env::temp_dir().join(format!("crowbar-limits-{}", crate::sys::random_hex(8)));
+        std::fs::create_dir(&dir).unwrap();
+        let file = dir.join("lever.json");
+        let lowered = r#"{"version":5,"instances":[],"delegation":{"levels":1,"active":2}}"#;
+        std::fs::write(&file, lowered).unwrap();
+        let mut log = Log::open(dir.join("lever.log")).unwrap();
+        let keyring = MemoryKeyring::unlocked();
+        let mut service = Service::with_settings(
+            Store::open(&dir.join("lever.sqlite"), 1).unwrap(),
+            SettingsManager::from_file(file.clone()),
+            Box::new(ProductionHarnessFactory),
+            Box::new(SystemInstanceProber::new(keyring.clone())),
+            keyring,
+            None,
+            dir.join("tools"),
+            Duration::ZERO,
+            Duration::ZERO,
+            Duration::ZERO,
+            Duration::ZERO,
+        );
+        let chosen = BranchLimits { levels: 1, active: 2 };
+        assert_eq!(service.branch_limits(), chosen);
+        std::fs::write(&file, "{").unwrap();
+        service.settings_reloaded(&mut log);
+        assert!(service.delegation_settings().is_none());
+        assert_eq!(service.branch_limits(), chosen);
+        drop(service);
+        drop(log);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
