@@ -37,6 +37,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 pub(super) use tasks::{stale_caller, task_reply};
 
+const ELSEWHERE: &str = "elsewhere";
+
 const NOT_A_HELPERS_PROJECT: &str = "Only the main thread can be made into a project, not a subagent.";
 
 enum Confirmation {
@@ -63,6 +65,7 @@ impl Confirmation {
 struct AllowedWork {
     text: String,
     members: Vec<Proposed>,
+    elsewhere: Option<Vec<Proposed>>,
 }
 
 struct Approval {
@@ -486,9 +489,10 @@ impl Service {
         &mut self,
         peer: u64,
         request_id: &str,
-        accepted: bool,
+        answer: &str,
         log: &mut Log,
     ) -> Option<Vec<Broadcast>> {
+        let accepted = answer != "no";
         if self.mcp.actions.contains_key(&peer) {
             return self.answer_thread_action(peer, accepted);
         }
@@ -497,18 +501,25 @@ impl Service {
             Confirmation::Image(image) if accepted => self.approve_image(peer, request_id, *image, log),
             Confirmation::Project(action) if accepted => self.approve_project_action(peer, *action),
             Confirmation::Launch(launch) if accepted => self.approve_launch(peer, *launch),
-            Confirmation::Action(held) if accepted => self.dispatch_bridge_call(
-                peer,
-                McpCall {
-                    auth: &held.auth,
-                    session: &held.session,
-                    meta_session: held.meta.as_deref(),
-                    tool: &held.tool,
-                    arguments: &held.arguments,
-                },
-                Some(held.approval),
-                log,
-            ),
+            Confirmation::Action(mut held) if accepted => {
+                if answer != ELSEWHERE
+                    && let Some(work) = &mut held.approval.work
+                {
+                    work.elsewhere = None;
+                }
+                self.dispatch_bridge_call(
+                    peer,
+                    McpCall {
+                        auth: &held.auth,
+                        session: &held.session,
+                        meta_session: held.meta.as_deref(),
+                        tool: &held.tool,
+                        arguments: &held.arguments,
+                    },
+                    Some(held.approval),
+                    log,
+                )
+            }
             _ => RequestOutcome {
                 reply: Some(mcp_result(false, "The action was declined or stopped.".into(), None)),
                 subscribe: None,
@@ -686,18 +697,25 @@ impl Service {
                     return mcp_error("The action cannot be shown for confirmation.");
                 }
                 let arrived = task.as_ref().map_or_else(Instant::now, |(caller, _)| caller.arrived);
-                let work = proposal.map(|proposal| AllowedWork {
-                    text: proposal.work.clone(),
-                    members: proposal.members.clone(),
-                });
                 let Card {
                     title,
                     detail,
                     replaces,
+                    elsewhere,
                 } = card.unwrap_or_else(|| Card {
                     title: tool.to_owned(),
                     detail: arguments.to_string(),
                     replaces: Vec::new(),
+                    elsewhere: None,
+                });
+                let mut answers = vec![("once".into(), "Allow once".into()), ("no".into(), "Decline".into())];
+                if let Some(elsewhere) = &elsewhere {
+                    answers.insert(1, (ELSEWHERE.into(), elsewhere.label.into()));
+                }
+                let work = proposal.map(|proposal| AllowedWork {
+                    text: proposal.work.clone(),
+                    members: proposal.members.clone(),
+                    elsewhere: elsewhere.map(|elsewhere| elsewhere.members),
                 });
                 if detail.len() > 16 * 1024 {
                     return mcp_error(if work.is_some() {
@@ -712,7 +730,6 @@ impl Service {
                 {
                     return mcp_error("The action cannot be shown for confirmation.");
                 }
-                let answers = [("once".into(), "Allow once".into()), ("no".into(), "Decline".into())];
                 let request = crate::store::NewRequest {
                     thread_id: &thread_id,
                     turn_number: turn,

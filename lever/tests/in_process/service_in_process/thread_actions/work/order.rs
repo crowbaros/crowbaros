@@ -49,6 +49,10 @@ impl Plan {
     }
 
     fn on(working: Working, report: &str, assignments: &[Value]) -> Self {
+        Self::allowed(working, report, assignments, "once")
+    }
+
+    fn allowed(working: Working, report: &str, assignments: &[Value], answer: &str) -> Self {
         let mut plan = Self {
             working,
             ids: Vec::new(),
@@ -57,7 +61,7 @@ impl Plan {
             told: Vec::new(),
             heard: None,
         };
-        let given = plan.give(&request(report, assignments));
+        let given = plan.give_and_answer(&request(report, assignments), answer);
         let tasks = given["tasks"].as_array().unwrap();
         plan.ids = tasks
             .iter()
@@ -68,6 +72,10 @@ impl Plan {
     }
 
     fn give(&mut self, request: &Value) -> Value {
+        self.give_and_answer(request, "once")
+    }
+
+    fn give_and_answer(&mut self, request: &Value, answer: &str) -> Value {
         let pair = &mut self.working.pair;
         let call = tool(pair, "main", "delegate", request.clone());
         let outcome = pair
@@ -81,7 +89,7 @@ impl Plan {
         let reply = match (outcome.reply, card) {
             (Some(reply), _) => reply,
             (None, Some(card)) => {
-                assert_eq!(pair.answer(&card, "once")["reply"], "ok");
+                assert_eq!(pair.answer(&card, answer)["reply"], "ok");
                 self.shown.push(card);
                 self.working.pair.next()
             }

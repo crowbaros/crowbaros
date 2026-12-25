@@ -11,7 +11,7 @@ use super::delegate::{DelegateAccess, DelegateTarget, SendDelegate, TurnDelegate
 use super::desktop::{McpImageBlock, SendShare, ShareAudit, ShareRequestWire};
 use super::directory::DirectoryIdentity;
 use super::harness::{
-    CommandInfo, DelegateCapacity, DelegationSettings, DelegationWhen, EffortInfo, HarnessInstanceConfig,
+    CommandInfo, CopyOffer, DelegateCapacity, DelegationSettings, DelegationWhen, EffortInfo, HarnessInstanceConfig,
     HarnessInstanceStatus, InstancesSnapshot, LastPick, NewThreadStart, Offer, ProjectDelegation, SecretValue,
     StatusInfo, Switches, TitleModel,
 };
@@ -109,7 +109,7 @@ pub struct Assignment {
     /// the order given. Each is listed before this one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub after: Vec<u32>,
-    /// Where the delegate works, or none for the thread's folder.
+    /// Where the delegate works, or none to let Lever choose.
     #[serde(default, deserialize_with = "condition", skip_serializing_if = "Option::is_none")]
     pub workspace: Option<super::LaunchWorkspace>,
 }
@@ -955,6 +955,11 @@ pub enum Reply {
         delegation: Option<DelegationWhen>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         capacity: Option<DelegateCapacity>,
+        /// Whether a delegate from this thread can have its own project copy.
+        /// Absent for a thread that has not started, and where no delegate
+        /// could change files.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        copies: Option<CopyOffer>,
         targets: Vec<DelegateTarget>,
     },
     Models {

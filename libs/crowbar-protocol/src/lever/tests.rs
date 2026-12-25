@@ -1645,6 +1645,10 @@ fn asking_for_targets_and_giving_work_have_one_request_and_one_reply_each() {
             {"task":"task-1","refusal":"This child is busy."}]}),
         json!({"reply":"delegate-targets","thread":"t-p","parent_mode":"full-access","delegation":"whenever-useful",
             "capacity":{"limit":3,"active":0,"available":3},"targets":[]}),
+        json!({"reply":"delegate-targets","thread":"t-p","parent_mode":"full-access",
+            "copies":{"available":true,"source":"/work/Book"},"targets":[]}),
+        json!({"reply":"delegate-targets","thread":"t-p","parent_mode":"full-access",
+            "copies":{"available":false,"why":"This folder is in no project."},"targets":[]}),
     ] {
         let reply: Reply = serde_json::from_value(value.clone()).unwrap();
         assert!(matches!(reply, Reply::Delegated(_) | Reply::DelegateTargets { .. }));

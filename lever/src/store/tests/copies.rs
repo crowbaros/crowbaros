@@ -351,9 +351,20 @@ fn a_task_that_waited_starts_in_its_copy_or_goes_on_waiting() {
         copy: copy.map(Box::new),
     };
     request.assignments[1].workspace = Some(LaunchWorkspace::Copy(Box::new(options.clone())));
-    let dropped = [plan("a", None, None), later(None)];
-    assert!(copies.begin(&request, &folder(), &dropped).is_err());
+    "moved".clone_into(&mut request.key);
+    let moved = [plan("e", None, None), later(None)];
+    let moved = copies.begin(&request, &folder(), &moved).unwrap().remove(1);
+    assert_eq!(moved.copy, None);
+    copies.tree.end("e", &TurnState::Done);
+    let due = store.due_task(&moved.id).unwrap().unwrap();
+    assert_eq!(due.assignment.workspace, Some(LaunchWorkspace::Root { folder: None }));
+    let unasked = plan("f", None, Some(taken(&copies.made("copy-0", "top"), "", 7)));
+    assert!(store.begin_waiting(&moved.id, &unasked, 19).is_err());
+    let shares = plan("f", None, None);
+    assert!(store.begin_waiting(&moved.id, &shares, 19).unwrap().is_some());
+    copies.tree.end("f", &TurnState::Done);
     request.assignments[1].workspace = None;
+    "waits".clone_into(&mut request.key);
     let chosen = ChosenCopy {
         options: options.clone(),
         why: Some("Because.".into()),

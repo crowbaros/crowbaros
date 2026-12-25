@@ -1,5 +1,5 @@
 use crate::project::copies::launch_start;
-use crowbar_protocol::lever::{CopyStart, DelegateAccess, LaunchCopy, ProjectCopy};
+use crowbar_protocol::lever::{CopyStart, DelegateAccess, LaunchCopy, ProjectCopy, mode_can_write};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Place {
@@ -61,6 +61,10 @@ impl Given {
             Self::Limited(access, _) => *access,
         }
     }
+
+    pub(super) fn writes(&self) -> bool {
+        matches!(self, Self::Parent(mode) if mode_can_write(mode))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -100,6 +104,23 @@ impl Proposed {
         match self {
             Self::Start { place, .. } => Some(place),
             Self::Refused { .. } => None,
+        }
+    }
+
+    pub(super) fn writes_in(&self) -> Option<&Place> {
+        match self {
+            Self::Start { given, place, .. } if given.writes() => Some(place),
+            _ => None,
+        }
+    }
+
+    pub(super) fn shares_the_folder(&self) -> bool {
+        self.writes_in() == Some(&Place::Folder)
+    }
+
+    pub(super) fn moved_to(&mut self, to: Place) {
+        if let Self::Start { place, .. } = self {
+            *place = to;
         }
     }
 

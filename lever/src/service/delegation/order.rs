@@ -230,6 +230,12 @@ impl Service {
         }
     }
 
+    fn lever_chose_its_copy(&self, task: &str) -> bool {
+        let waiting = self.recorded().due_task(task).ok().flatten();
+        let copy = waiting.and_then(|waiting| waiting.task.copy);
+        copy.is_some_and(|copy| copy.why.is_some())
+    }
+
     fn order_start_copy(&mut self, task: &str, order: CopyOrder, log: &mut Log) -> Vec<Broadcast> {
         let folder = order.source.read().path.clone();
         let slot = Slot::Ordered(order.request.key.clone());
@@ -237,7 +243,8 @@ impl Service {
         let for_free_parent = order.source.task.as_ref().is_some_and(|task| task.acts_freely);
         let started = self.start_copy(None, order);
         if let Some(reason) = started.reply.as_ref().and_then(ReplyFrame::refusal_message) {
-            return self.start_put_off(task, NoStart::Refused(no_copy(reason)), log);
+            let reason = no_copy(reason, self.lever_chose_its_copy(task));
+            return self.start_put_off(task, NoStart::Refused(reason), log);
         }
         self.prepare_start(StartCopy {
             task: task.to_owned(),
@@ -259,7 +266,8 @@ impl Service {
                 return Vec::new();
             }
         }
-        self.start_put_off(task, NoStart::Refused(no_copy(error.message())), log)
+        let reason = no_copy(error.message(), self.lever_chose_its_copy(task));
+        self.start_put_off(task, NoStart::Refused(reason), log)
     }
 
     pub(in crate::service) fn start_put_off(&mut self, task: &str, why: NoStart, log: &mut Log) -> Vec<Broadcast> {
@@ -389,6 +397,7 @@ impl Service {
             let DelegatePlan::Parent { copy, .. } = &mut plan else {
                 return Err(NoStart::Refused(ONLY_READS.into()));
             };
+            let why = waiting.task.copy.as_ref().and_then(|copy| copy.why.clone());
             let Some(StartCopy {
                 slot: Slot::Made(made, read),
                 for_free_parent,
@@ -399,13 +408,12 @@ impl Service {
                 return Err(match order {
                     Ok(order) => NoStart::NeedsCopy(order),
                     Err(ProjectError::Storage(err)) => NoStart::Unsaved(err),
-                    Err(error) => NoStart::Refused(no_copy(error.message())),
+                    Err(error) => NoStart::Refused(no_copy(error.message(), why.is_some())),
                 });
             };
             if *for_free_parent && !acts_freely(&giving.mode) {
                 return Err(NoStart::Refused(NO_LONGER_FITS.into()));
             }
-            let why = waiting.task.copy.as_ref().and_then(|copy| copy.why.clone());
             let taken = self.take(&check.folders, choice, (made, read), why, result);
             *copy = Some(taken.map_err(|refusal| match refusal {
                 Refusal::Access(reason) | Refusal::Unavailable(reason) => NoStart::Refused(reason),

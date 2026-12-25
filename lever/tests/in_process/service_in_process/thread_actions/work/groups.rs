@@ -167,6 +167,7 @@ fn every_member_that_can_write_is_told_which_files_it_may_share() {
         let mut one = assignment("Fix the pages.");
         one["purpose"] = json!(name);
         one["files"] = json!(["pages.md"]);
+        one["workspace"] = json!({"type":"root"});
         one
     };
     let receipt = delegate(&mut pair, "shared", &[named("One"), named("Two"), named("Three")]);

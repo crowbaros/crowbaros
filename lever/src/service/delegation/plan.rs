@@ -157,6 +157,9 @@ impl Service {
             let (earlier, rest) = proposed.split_at_mut(index);
             rest[0].refuse_after(&choice.after, earlier);
         }
+        if shown.is_none() {
+            self.choose_places(parent, request, &mut proposed)?;
+        }
         starting(requester, request, &proposed)?;
         Ok(proposed)
     }
@@ -251,7 +254,7 @@ impl Service {
                 Given::Parent(mode)
             }
         };
-        let writes = matches!(&given, Given::Parent(mode) if mode_can_write(mode));
+        let writes = given.writes();
         let copied = || {
             let copied = self.copied_folder(&request.thread, parent, &giving.mode)?;
             Ok(copied.root().to_owned())
@@ -403,7 +406,7 @@ impl Service {
             (Place::Folder, _) => Ok(None),
             (Place::Copy { options, why, .. }, DelegatePlan::Parent { .. }) => {
                 self.copy_order(thread, parent, folder, (choice, options), None)
-                    .map_err(|error| not_made(error.message()))?;
+                    .map_err(|error| not_made(error.message(), why.is_some()))?;
                 Ok(Some(Box::new(ChosenCopy {
                     options: (**options).clone(),
                     why: why.clone(),

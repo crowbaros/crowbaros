@@ -14,7 +14,7 @@ pub(super) fn own() -> Value {
     json!({"workspace":serde_json::from_str::<Value>(COPY).unwrap()})
 }
 
-fn copying(fields: &Value) -> Value {
+pub(super) fn copying(fields: &Value) -> Value {
     let mut workspace = own();
     for (field, value) in fields.as_object().unwrap() {
         workspace["workspace"][field] = value.clone();
@@ -22,13 +22,13 @@ fn copying(fields: &Value) -> Value {
     with("fake", &workspace)
 }
 
-fn project(mode: &str) -> Pair {
+pub(super) fn project(mode: &str) -> Pair {
     let pair = parent(mode);
     fs::write(pair.project.join("text"), "original").unwrap();
     pair
 }
 
-fn working(pair: Pair) -> Working {
+pub(super) fn working(pair: Pair) -> Working {
     Working {
         parent: pair.caller.clone(),
         child: String::new(),
@@ -51,13 +51,13 @@ impl Pair {
         self.db.query_row(&count, [], |row| row.get(0)).unwrap()
     }
 
-    fn begins(&mut self, arguments: Value) {
+    pub(super) fn begins(&mut self, arguments: Value) {
         let call = tool(self, "main", "delegate", arguments);
         let immediate = self.begin(&call);
         assert!(immediate.is_none(), "{immediate:?}");
     }
 
-    fn until(&mut self, what: &str, mut done: impl FnMut(&Self) -> bool) -> Vec<Value> {
+    pub(super) fn until(&mut self, what: &str, mut done: impl FnMut(&Self) -> bool) -> Vec<Value> {
         let deadline = Instant::now() + LIMIT;
         let mut told = Vec::new();
         while !done(self) {
@@ -324,11 +324,11 @@ impl Pair {
     }
 }
 
-fn hold_copies(pair: &Pair) {
+pub(super) fn hold_copies(pair: &Pair) {
     fs::write(pair.project.join(".git/index.lock"), "").unwrap();
 }
 
-fn let_copies_go_on(pair: &Pair) {
+pub(super) fn let_copies_go_on(pair: &Pair) {
     fs::remove_file(pair.project.join(".git/index.lock")).unwrap();
 }
 
@@ -524,7 +524,7 @@ impl Working {
         (field("copy_id"), field("copy_path"))
     }
 
-    fn done(&mut self, child: &str, turn: u64) {
+    pub(super) fn done(&mut self, child: &str, turn: u64) {
         self.finishes(child, turn);
         self.rows_until(|working| working.task_of(child) == "done");
     }
@@ -812,7 +812,7 @@ fn reads_models(pair: &mut Pair, folder: &std::path::Path) {
     }
 }
 
-fn thread_in(pair: &mut Pair, folder: &std::path::Path, mode: &str) -> String {
+pub(super) fn thread_in(pair: &mut Pair, folder: &std::path::Path, mode: &str) -> String {
     fs::create_dir_all(folder).unwrap();
     let session = format!("{mode} in {}", folder.display());
     let sent = by_person(

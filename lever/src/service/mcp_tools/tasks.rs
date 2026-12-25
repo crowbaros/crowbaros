@@ -186,6 +186,9 @@ impl Service {
                         return Err(error_outcome(ErrorCode::Refused, CHANGED_SINCE));
                     }
                     proposal.allowed = true;
+                    if let Some(elsewhere) = allowed.elsewhere {
+                        proposal.members = elsewhere;
+                    }
                 }
                 TaskTool::Give(Box::new(proposal))
             }
@@ -368,11 +371,11 @@ impl Service {
                 let Proposal {
                     request,
                     members,
-                    cwd,
+                    parent,
                     allowed,
                     ..
                 } = *proposal;
-                self.check_assignment(peer, request, members, allowed, cwd, Some(caller))
+                self.check_assignment(peer, request, members, allowed, parent.cwd, Some(caller))
             }
             TaskTool::Stop(stop) => self.cancel_delegate(stop, log),
             TaskTool::StopWaiting(task) => self.stop_waiting_task(&task),

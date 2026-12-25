@@ -1,5 +1,6 @@
 use super::super::proposed::{Given, Place, Proposed};
 use super::super::thread_access::acts_freely;
+use super::choice::Elsewhere;
 use super::{Service, ThreadMeta};
 use crate::store::DelegateGroup;
 use crowbar_protocol::lever::{Assignment, DelegationWhen, TurnDelegate, full_mode_name, mode_description};
@@ -9,7 +10,7 @@ pub(in crate::service) struct Proposal {
     pub(in crate::service) request: DelegateGroup,
     pub(in crate::service) members: Vec<Proposed>,
     pub(in crate::service) work: String,
-    pub(in crate::service) cwd: String,
+    pub(in crate::service) parent: ThreadMeta,
     pub(in crate::service) allowed: bool,
     freely: bool,
 }
@@ -18,6 +19,7 @@ pub(in crate::service) struct Card {
     pub(in crate::service) title: String,
     pub(in crate::service) detail: String,
     pub(in crate::service) replaces: Vec<String>,
+    pub(in crate::service) elsewhere: Option<Elsewhere>,
 }
 
 struct Replaced {
@@ -69,7 +71,7 @@ impl Service {
             work: self.describe_work(&parent, &request, &members),
             freely: self.parent_acts_freely(&request.thread, &parent),
             allowed: false,
-            cwd: parent.cwd,
+            parent,
             request,
             members,
         })
@@ -186,6 +188,7 @@ impl Service {
             title,
             detail,
             replaces,
+            elsewhere: self.elsewhere(&proposal.parent, request, &proposal.members),
         })
     }
 

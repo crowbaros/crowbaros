@@ -4887,7 +4887,7 @@ need not exist yet. `cwd` is then the folder it comes from.
 ```
 
 ```json
-{"reply":"delegate-targets","thread":"t-01a2b3c4d5e6","parent_mode":"ask-first","delegation":"whenever-useful","capacity":{"limit":3,"active":1,"available":2,"branch":{"limit":8,"active":1},"level":0,"levels":3},"targets":[
+{"reply":"delegate-targets","thread":"t-01a2b3c4d5e6","parent_mode":"ask-first","delegation":"whenever-useful","capacity":{"limit":3,"active":1,"available":2,"branch":{"limit":8,"active":1},"level":0,"levels":3},"copies":{"available":true},"targets":[
   {"instance":"work","name":"Work","status":"available","access":"parent","mode":"ask-first","allows":"Can change files and run commands with network access. The harness can contact its provider.","messages":true,"models":[{"id":"work/one","efforts":["low","high"]}],"read_only":{"status":"available","access":["files-only","commands-with-scratch"],"messages":false,"models":[{"id":"work/one","efforts":["low","high"]}]}},
   {"instance":"example","name":"Example","status":"available","access":"files-only","mode":"read-only+never","allows":"Can read files. Cannot run commands or edit the project. The harness can contact its provider. Free hosted Models only.","why":"Lever can’t match this harness to the parent’s access, so this delegate can only read.","messages":true,"models":[{"id":"opencode/example-free","efforts":["high"]}],"read_only":{"status":"available","access":["files-only"],"messages":true,"models":[{"id":"opencode/example-free","efforts":["high"]}]}},
   {"instance":"other","name":"Other","status":"unsupported-version","detail":"Read-only delegates need Antigravity 1.5.30 or newer.","messages":false,"models":[]}
@@ -4936,6 +4936,12 @@ tasks that [wait to start](#starting-after-other-tasks). `level` is 0 for
 an originating thread, and `levels` is the setting. `available` is what can start
 now: the smaller room of the two, or 0 at the last level. The list
 reserves no place. Lever checks again on assignment.
+
+`copies` says whether a delegate that can change files may have its own copy of
+the project. When `available` is false, `why` gives the reason. `source` is the
+original project folder when the parent works in a copy itself. Lever reads this
+from its record, so making a copy can still fail. `copies` is absent without a
+thread and where no delegate could change files.
 
 Both sockets show when the Agent may delegate. A harness excluded by
 **Allow delegation** reports `delegation-off`. If Lever cannot read the

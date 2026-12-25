@@ -1280,6 +1280,7 @@ pub(crate) fn targets(lever: &mut Connection, thread: &str, instance: Option<&st
         parent_mode,
         delegation,
         capacity,
+        copies: _,
         targets,
     } = reply
     else {

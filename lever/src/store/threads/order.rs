@@ -92,7 +92,7 @@ impl Store {
                 )
                 .map_err(failed)?;
         } else if works_in_a_copy(choice) {
-            return Err("A task that was to have its own copy cannot wait without one.".into());
+            decided.workspace = Some(LaunchWorkspace::Root { folder: None });
         }
         let assignment = serde_json::to_string(&decided).map_err(|e| e.to_string())?;
         self.conn

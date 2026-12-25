@@ -11,7 +11,7 @@ fn give_files(pair: &Pair, key: &str, files: &Value) -> Value {
         "main",
         "delegate",
         json!({"key":key,"assignments":[{"instance":"fake","model":MODEL,"effort":"high","brief":"Fix the notes.",
-            "purpose":"Notes","files":files}]}),
+            "purpose":"Notes","files":files,"workspace":{"type":"root"}}]}),
     )
 }
 

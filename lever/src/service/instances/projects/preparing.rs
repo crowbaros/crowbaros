@@ -47,6 +47,7 @@ pub(in crate::service) struct Preparing {
     peer_gone: bool,
     caller: Option<Box<MainCaller>>,
     places: usize,
+    shared: Vec<String>,
     slots: BTreeMap<usize, Slot>,
     check: Option<Box<AssignmentCheck>>,
 }
@@ -73,7 +74,7 @@ impl Preparing {
         peer: u64,
         check: AssignmentCheck,
         digest: String,
-        places: usize,
+        (places, shared): (usize, Vec<String>),
         slots: BTreeMap<usize, Slot>,
     ) -> Self {
         Self {
@@ -83,6 +84,7 @@ impl Preparing {
             peer_gone: false,
             caller: check.caller.clone(),
             places,
+            shared,
             slots,
             check: Some(Box::new(check)),
         }
@@ -149,6 +151,10 @@ impl Service {
             .filter(|entry| !except.is_some_and(|group| entry.request.is(group)))
             .map(|entry| (entry.request.thread.as_str(), entry.places))
             .collect()
+    }
+
+    pub(in crate::service) fn files_of_work_being_prepared(&self) -> impl Iterator<Item = &str> {
+        self.listened_to().flat_map(|entry| &entry.shared).map(String::as_str)
     }
 
     pub(in crate::service) fn prepares_another(&self, thread: &str, turn: u64, key: &str) -> bool {

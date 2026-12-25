@@ -529,6 +529,7 @@ fn a_started_task_warns_of_the_files_it_shares() {
     let mut steps = three([&[], &[], &[1]]);
     for index in [1, 2] {
         steps[index]["files"] = json!(["notes.md"]);
+        steps[index]["workspace"] = json!({"type":"root"});
     }
     let mut plan = Plan::new(FULL, "each", &steps);
     assert!(plan.row(1).get("overlaps").is_none());

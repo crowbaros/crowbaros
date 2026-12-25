@@ -1103,7 +1103,7 @@ impl Desk {
         let digest = group(key).digest().unwrap();
         let slots = slots.into_iter().enumerate().collect();
         self.service
-            .prepare(Preparing::new(peer, checking(key), digest, places, slots));
+            .prepare(Preparing::new(peer, checking(key), digest, (places, Vec::new()), slots));
     }
 
     fn ends(&mut self, key: &str, result: Result<ProjectCopy, ProjectError>) {

@@ -248,6 +248,13 @@ impl Service {
             .iter()
             .map(|inst| self.delegate_target(inst, directory, limits, giving))
             .collect();
+        let copies = match (query.thread, parent, giving) {
+            (Some(thread), Some(parent), Some(giving)) => match self.copy_offer(thread, parent, giving) {
+                Ok(copies) => copies,
+                Err(outcome) => return outcome,
+            },
+            _ => None,
+        };
         reply(Reply::DelegateTargets {
             thread,
             parent_mode: giving.map_or(parent_mode, |giving| giving.mode.clone()),
@@ -256,6 +263,7 @@ impl Service {
                 .thread
                 .filter(|_| targets.iter().any(takes_work))
                 .and_then(|thread| self.delegate_capacity(thread).ok()),
+            copies,
             targets,
         })
     }

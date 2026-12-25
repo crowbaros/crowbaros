@@ -15,10 +15,15 @@ fn in_a_copy_on(instance: &str, name: &str, after: &[u32]) -> Value {
     step
 }
 
-fn planned(mode: &str, later: &[Value]) -> Plan {
+fn in_a_repository(mode: &str) -> Working {
     let working = parent_on(HarnessKind::OpenCode, mode);
     fs::write(working.pair.project.join("text"), "original").unwrap();
     repository(&working.pair.project);
+    working
+}
+
+fn planned(mode: &str, later: &[Value]) -> Plan {
+    let working = in_a_repository(mode);
     let mut steps = vec![step("fake", "Write it", &[])];
     steps.extend_from_slice(later);
     let mut plan = Plan::on(working, "group", &steps);
@@ -131,6 +136,114 @@ fn a_task_gets_its_copy_once_it_is_due_and_starts_in_it_once() {
         let sent = person(&mut plan.working.pair, &more);
         assert_eq!(sent["reply"], "sent", "{sent}");
         assert!(plan.working.prompt_in(&child, 2).unwrap().starts_with("Look again."));
+    }
+}
+
+#[test]
+fn a_later_task_starts_where_lever_or_the_person_decided_and_not_where_the_request_said() {
+    let shares = |name: &str, after: &[u32]| step("fake", name, after);
+    let by_default = json!("This project starts work in copies.");
+    for (mode, starts_in_copies, first, later, answer, copy) in [
+        (
+            FULL,
+            true,
+            shares("Write it", &[]),
+            shares("Check it", &[1]),
+            "once",
+            Some(json!({"why":by_default})),
+        ),
+        (
+            "ask-first",
+            false,
+            shares("Write it", &[]),
+            shares("Check it", &[1]),
+            "elsewhere",
+            Some(json!({})),
+        ),
+        (
+            "ask-first",
+            false,
+            in_a_copy("Write it", &[]),
+            in_a_copy("Check it", &[1]),
+            "elsewhere",
+            None,
+        ),
+        (
+            "ask-first",
+            true,
+            shares("Write it", &[]),
+            shares("Check it", &[1]),
+            "elsewhere",
+            None,
+        ),
+    ] {
+        let working = in_a_repository(mode);
+        if starts_in_copies {
+            let set = "UPDATE projects SET default_workspace='copy'";
+            working.pair.db.execute(set, []).unwrap();
+        }
+        let mut plan = Plan::allowed(working, "group", &[first, later], answer);
+        let project = plan.working.pair.project.display().to_string();
+        assert_eq!(plan.row(1).get("copy"), copy.as_ref());
+        assert_eq!(plan.copies(), usize::from(copy.is_some()));
+        plan.open(0);
+        fs::write(plan.working.pair.project.join("text"), "written meanwhile").unwrap();
+        plan.ends(0, "Twelve calls.", TurnOutcome::Done);
+        let folder = if let Some(copy) = &copy {
+            let (id, path) = plan.starts_in_a_copy(1);
+            let row = plan.row(1);
+            assert_eq!(
+                (&row["copy"]["copy_id"], row["copy"].get("why")),
+                (&json!(id), copy.get("why"))
+            );
+            path.display().to_string()
+        } else {
+            plan.open(1);
+            assert_eq!(plan.row(1).get("copy"), None);
+            project
+        };
+        let child = plan.child(1).unwrap();
+        assert_eq!(plan.working.opened_in(&child, 1), [folder.as_str()]);
+        assert_eq!(plan.working.text("SELECT cwd FROM threads WHERE id=?1", &child), folder);
+        assert_eq!(
+            fs::read_to_string(format!("{folder}/text")).unwrap(),
+            "written meanwhile"
+        );
+        assert_eq!(plan.copies(), if copy.is_some() { 2 } else { 0 });
+        assert_eq!(plan.shown.len(), usize::from(mode != FULL));
+    }
+}
+
+#[test]
+fn a_later_task_whose_copy_lever_chose_and_cannot_make_ends_with_the_way_to_share_the_folder() {
+    for chosen in [true, false] {
+        let working = in_a_repository(FULL);
+        let set = "UPDATE projects SET default_workspace='copy'";
+        working.pair.db.execute(set, []).unwrap();
+        let mut first = step("fake", "Write it", &[]);
+        first["workspace"] = json!({"type":"root"});
+        let later = if chosen {
+            step("fake", "Check it", &[1])
+        } else {
+            in_a_copy("Check it", &[1])
+        };
+        let mut plan = Plan::on(working, "group", &[first, later]);
+        plan.open(0);
+        let rules = plan.working.pair._dir.0.join("rules.json");
+        fs::write(&rules, "{}").unwrap();
+        std::os::unix::fs::symlink(rules, plan.working.pair.project.join("opencode.json")).unwrap();
+        plan.ends(0, "Twelve calls.", TurnOutcome::Done);
+        plan.until("the task ends", |plan| plan.row(1).get("ended").is_some());
+        let row = plan.row(1);
+        let error = row["error"].as_str().unwrap();
+        assert!(
+            error.starts_with("A copy could not be made. A copy can’t take opencode.json"),
+            "{error}"
+        );
+        let way_out = " Nothing was sent. Give workspace as root to share the folder.";
+        assert_eq!(error.ends_with(way_out), chosen, "{error}");
+        assert_eq!(plan.child(1), None);
+        plan.copy_goes();
     }
 }
 

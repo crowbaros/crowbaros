@@ -238,13 +238,13 @@ struct Compared {
     files: BTreeSet<String>,
 }
 
-fn full_path(folder: &Path, path: &Path) -> Option<String> {
+pub(crate) fn full_path(folder: &Path, path: &Path) -> Option<String> {
     let path = crate::sys::normalize_lexical(&folder.join(path));
     path.to_str().map(str::to_owned)
 }
 
 /// The more specific of two paths when one holds the other.
-fn meeting<'a>(one: &'a str, other: &'a str) -> Option<&'a str> {
+pub(crate) fn meeting<'a>(one: &'a str, other: &'a str) -> Option<&'a str> {
     if Path::new(one).starts_with(other) {
         Some(one)
     } else if Path::new(other).starts_with(one) {

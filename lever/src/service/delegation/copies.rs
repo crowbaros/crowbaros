@@ -5,7 +5,7 @@ use super::super::proposed::Place;
 use super::super::thread_access::acts_freely;
 use super::super::wire::{ReplyFrame, RequestOutcome};
 use super::super::workspace::copy_request;
-use super::place::NO_PROJECT;
+use super::place::{NO_PROJECT, files_named, with_way_out};
 use super::refusal::{Refusal, UNVERIFIED, denied};
 use super::{FolderFingerprint, ProjectError, Service, ThreadMeta, storage};
 use crate::factory;
@@ -14,7 +14,9 @@ use crate::observation::Observation;
 use crate::project::copies::{CopyPlan, CopySource, CopyTask};
 use crate::settings::to_harness_config;
 use crate::store::{CheckedFolder, DelegateGroup, PlacesTaken, TakenCopy};
-use crowbar_protocol::lever::{Assignment, CopyFolder, DelegateStatus, LaunchCopy, ProjectCopy};
+use crowbar_protocol::lever::{
+    Assignment, CopyFolder, CreateProjectCopy, DelegateStatus, HarnessInstanceConfig, LaunchCopy, ProjectCopy,
+};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::Instant;
@@ -26,9 +28,18 @@ pub(super) enum Taken {
 }
 
 pub(super) struct Copied {
-    project: String,
+    pub(super) project: String,
+    pub(super) source: CopyFolder,
+    pub(super) managed: Option<Box<ProjectCopy>>,
+}
+
+pub(super) struct Ready<'a> {
+    pub(super) copied: Copied,
     source: CopyFolder,
-    managed: Option<Box<ProjectCopy>>,
+    order: CreateProjectCopy,
+    state: PathBuf,
+    instance: &'a HarnessInstanceConfig,
+    acts_freely: bool,
 }
 
 impl Copied {
@@ -47,13 +58,16 @@ fn preparing(copies: usize, project: &str) -> String {
     }
 }
 
-pub(super) fn no_copy(reason: &str) -> String {
+pub(super) fn no_copy(reason: &str, lever_chose: bool) -> String {
     let stop = if reason.ends_with('.') { "" } else { "." };
-    format!("A copy could not be made. {reason}{stop} Nothing was sent.")
+    with_way_out(
+        format!("A copy could not be made. {reason}{stop} Nothing was sent."),
+        lever_chose,
+    )
 }
 
-pub(super) fn not_made(reason: &str) -> Refusal {
-    denied(no_copy(reason))
+pub(super) fn not_made(reason: &str, lever_chose: bool) -> Refusal {
+    denied(no_copy(reason, lever_chose))
 }
 
 impl Service {
@@ -91,14 +105,12 @@ impl Service {
         Ok(copied)
     }
 
-    pub(super) fn copy_order(
+    pub(super) fn copy_ready(
         &self,
         thread: &str,
         parent: &ThreadMeta,
-        folder: &CheckedFolder,
         (choice, options): (&Assignment, &LaunchCopy),
-        until: Option<Instant>,
-    ) -> Result<Box<CopyOrder>, ProjectError> {
+    ) -> Result<Ready<'_>, ProjectError> {
         let changed = || ProjectError::Invalid("The project or its folders changed.".into());
         let mode = self.access_now(thread, &parent.mode);
         let copied = self
@@ -131,6 +143,33 @@ impl Service {
         if !source.same_folder(&copied.source) {
             return Err(changed());
         }
+        Ok(Ready {
+            copied,
+            source,
+            order,
+            state,
+            instance,
+            acts_freely: acts_freely(&mode),
+        })
+    }
+
+    pub(super) fn copy_order(
+        &self,
+        thread: &str,
+        parent: &ThreadMeta,
+        folder: &CheckedFolder,
+        chosen: (&Assignment, &LaunchCopy),
+        until: Option<Instant>,
+    ) -> Result<Box<CopyOrder>, ProjectError> {
+        let Ready {
+            copied,
+            source,
+            order,
+            state,
+            instance,
+            acts_freely,
+        } = self.copy_ready(thread, parent, chosen)?;
+        let kind = factory::describe(instance.kind);
         let task = CopyTask {
             parent: thread.into(),
             from: CopyFolder {
@@ -140,7 +179,7 @@ impl Service {
             harness: instance.name.clone(),
             settings: kind.settings_files,
             person: kind.person_settings(&to_harness_config(instance)),
-            acts_freely: acts_freely(&mode),
+            acts_freely,
             lever_settings: self.instances.settings_path().map(PathBuf::from),
         };
         Ok(Box::new(CopyOrder {
@@ -191,7 +230,13 @@ impl Service {
             slots.insert(member, slot);
         }
         let (thread, turn) = (check.request.thread.clone(), check.request.turn);
-        self.prepare(Preparing::new(peer, check, digest, places, slots));
+        let writers = check.request.assignments.iter().zip(&check.proposed);
+        let shared = writers
+            .filter(|(_, member)| member.shares_the_folder())
+            .flat_map(|(choice, _)| files_named(&check.folders.cwd, choice))
+            .map(|(_, full)| full)
+            .collect();
+        self.prepare(Preparing::new(peer, check, digest, (places, shared), slots));
         let told = project
             .filter(|_| being_made > 0)
             .and_then(|project| self.recorded().action_project(&project).ok())
@@ -245,7 +290,7 @@ impl Service {
             Place::Copy { why, .. } => match self.slot(&check.request, member) {
                 None if !check.prepared => Ok(Taken::ToMake),
                 None | Some(Slot::Ordered(_)) => Err(denied(UNVERIFIED)),
-                Some(Slot::Failed(error)) => Err(not_made(error.message())),
+                Some(Slot::Failed(error)) => Err(not_made(error.message(), why.is_some())),
                 Some(Slot::Made(copy, read)) => self
                     .take(&check.folders, choice, (copy, read), why.clone(), result)
                     .map(Taken::Copy),
@@ -261,7 +306,9 @@ impl Service {
         why: Option<String>,
         result: &ProjectResult,
     ) -> Result<Box<TakenCopy>, Refusal> {
-        let checked = result.task_copy(copy).ok_or_else(|| not_made(COPY_CHANGED))?;
+        let checked = result
+            .task_copy(copy)
+            .ok_or_else(|| not_made(COPY_CHANGED, why.is_some()))?;
         self.allowed_in(folders, choice, checked)?;
         Ok(Box::new(TakenCopy {
             copy: copy.clone(),
