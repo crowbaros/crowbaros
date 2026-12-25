@@ -352,7 +352,6 @@ impl Service {
                     TargetsQuery {
                         thread: Some(thread),
                         cwd: None,
-                        in_copy: false,
                         parent_instance: None,
                         parent_mode: None,
                         instance: instance.as_deref(),

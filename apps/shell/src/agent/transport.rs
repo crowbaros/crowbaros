@@ -823,7 +823,6 @@ pub(super) fn start_with_stream_clone(
                         cwd: threadless.then(|| key.cwd.clone()).flatten(),
                         parent_instance: threadless.then(|| key.parent_instance.clone()).flatten(),
                         parent_mode: threadless.then(|| key.parent_mode.clone()).flatten(),
-                        in_copy: threadless && key.in_copy,
                         instance: None,
                     };
                     delegate_targets(key, request);

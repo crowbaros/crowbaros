@@ -1192,8 +1192,6 @@ impl Service {
         let (giving, _) = self.target_giver(&targets::Asking {
             thread: check.thread,
             saved: parent.as_ref(),
-            cwd: &effective_cwd,
-            in_copy: false,
             instance: check.parent_instance,
             mode: check.parent_mode,
         })?;

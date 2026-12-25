@@ -521,3 +521,56 @@ fn the_files_of_a_task_are_named_from_its_copy_and_meet_only_what_is_in_it() {
     assert_eq!(row("b").overlaps[0].files, [shared]);
     copies.tree.close();
 }
+
+#[test]
+fn what_a_delegate_in_a_copy_changes_is_compared_in_that_copy_alone() {
+    let copies = Copies::new("copies-changes");
+    let store = &copies.tree.store;
+    let copy = copies.made("copy-1", "top");
+    let own = working(&copy);
+    let first = copies.give("top", &folder(), "a", Some(taken(&copy, "", 1)));
+    copies.give("a", &own, "b", None);
+    copies.give("b", &own, "c", None);
+    copies.give("top", &folder(), "d", None);
+    store
+        .conn
+        .execute("UPDATE threads SET mode='full-access' WHERE mode IS NULL", [])
+        .unwrap();
+    let compared = |thread: &str| {
+        let target = store.change_target(thread, 1).unwrap().unwrap();
+        assert_eq!(target.project, "p", "{thread}");
+        let folders: Vec<_> = target
+            .scope
+            .folders
+            .into_iter()
+            .map(|folder| (folder.path, folder.identity))
+            .collect();
+        let apart = target.scope.excluded.len() + target.scope.excluded_identities.len();
+        (target.scope.cwd, folders, apart)
+    };
+    let whole = |folder: &CheckedFolder| vec![(folder.cwd.clone(), folder.identity.clone())];
+    let in_copy = (own.cwd.clone(), whole(&own), 0);
+    let in_folder = (folder().cwd, whole(&folder()), 2);
+    for independent in [false, true] {
+        for thread in ["a", "b", "c"] {
+            assert_eq!(compared(thread), in_copy, "{thread} {independent}");
+        }
+        for thread in ["top", "d"] {
+            assert_eq!(compared(thread), in_folder, "{thread} {independent}");
+        }
+        if !independent {
+            assert!(!store.promote("a", &first.id).unwrap().is_empty());
+        }
+    }
+    store
+        .conn
+        .execute("UPDATE project_folders SET identity='another'", [])
+        .unwrap();
+    for thread in ["a", "b", "c"] {
+        assert_eq!(compared(thread), (own.cwd.clone(), Vec::new(), 0), "{thread}");
+    }
+    let started = "DELETE FROM promotions; DELETE FROM tasks WHERE child_thread='a'";
+    store.conn.execute_batch(started).unwrap();
+    assert!(store.change_target("a", 1).unwrap().is_none());
+    copies.tree.close();
+}

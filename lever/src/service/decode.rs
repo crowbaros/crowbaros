@@ -1242,7 +1242,6 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
             ClientRequest::DelegateTargets {
                 thread,
                 cwd,
-                in_copy: optional_bool(value, "in_copy", "Expected in_copy to be a boolean.")?,
                 parent_instance,
                 parent_mode,
                 instance,
@@ -2429,7 +2428,6 @@ mod tests {
             ClientRequest::DelegateTargets {
                 thread: Some(thread()),
                 cwd: None,
-                in_copy: false,
                 parent_instance: None,
                 parent_mode: None,
                 instance: some("work"),
@@ -2437,7 +2435,6 @@ mod tests {
             ClientRequest::DelegateTargets {
                 thread: None,
                 cwd: some("/tmp/project"),
-                in_copy: true,
                 parent_instance: some("opencode"),
                 parent_mode: some("full-access"),
                 instance: None,

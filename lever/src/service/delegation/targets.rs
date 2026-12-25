@@ -15,7 +15,6 @@ use crowbar_protocol::lever::{
 pub(in crate::service) struct TargetsQuery<'a> {
     pub(in crate::service) thread: Option<&'a str>,
     pub(in crate::service) cwd: Option<&'a str>,
-    pub(in crate::service) in_copy: bool,
     pub(in crate::service) parent_instance: Option<&'a str>,
     pub(in crate::service) parent_mode: Option<&'a str>,
     pub(in crate::service) instance: Option<&'a str>,
@@ -24,8 +23,6 @@ pub(in crate::service) struct TargetsQuery<'a> {
 pub(super) struct Asking<'a> {
     pub(super) thread: Option<&'a str>,
     pub(super) saved: Option<&'a ThreadMeta>,
-    pub(super) cwd: &'a str,
-    pub(super) in_copy: bool,
     pub(super) instance: Option<&'a str>,
     pub(super) mode: Option<&'a str>,
 }
@@ -89,7 +86,6 @@ impl Service {
             ProjectCheck::Targets {
                 caller,
                 thread: query.thread.map(str::to_owned),
-                in_copy: query.in_copy,
                 parent_instance: query.parent_instance.map(str::to_owned),
                 parent_mode: query.parent_mode.map(str::to_owned),
                 instance: query.instance.map(str::to_owned),
@@ -149,13 +145,10 @@ impl Service {
         let Asking {
             thread,
             saved,
-            cwd,
             instance: parent_instance,
             mode: parent_mode,
-            ..
         } = *asking;
         let record = self.recorded();
-        let in_copy = asking.in_copy || record.in_managed_copy(thread, cwd).map_err(storage)?;
         let Some((tid, parent)) = thread.zip(saved) else {
             let id = parent_instance
                 .map(str::to_owned)
@@ -177,7 +170,6 @@ impl Service {
                 .map(|instance| Giving {
                     instance,
                     mode: mode.clone(),
-                    in_copy,
                     limited: None,
                 });
             return Ok((giving, mode));
@@ -218,7 +210,6 @@ impl Service {
                 } else {
                     mode.to_owned()
                 },
-                in_copy,
             }),
             None => None,
         };
@@ -240,8 +231,6 @@ impl Service {
         let (giving, parent_mode) = match self.target_giver(&Asking {
             thread: query.thread,
             saved: parent,
-            cwd,
-            in_copy: query.in_copy,
             instance: query.parent_instance,
             mode: query.parent_mode,
         }) {

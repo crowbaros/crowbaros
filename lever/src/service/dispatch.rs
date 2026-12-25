@@ -725,7 +725,6 @@ impl Service {
             ClientRequest::DelegateTargets {
                 thread,
                 cwd,
-                in_copy,
                 parent_instance,
                 parent_mode,
                 instance,
@@ -734,7 +733,6 @@ impl Service {
                 TargetsQuery {
                     thread: thread.as_deref(),
                     cwd: cwd.as_deref(),
-                    in_copy,
                     parent_instance: parent_instance.as_deref(),
                     parent_mode: parent_mode.as_deref(),
                     instance: instance.as_deref(),

@@ -1269,7 +1269,6 @@ pub(crate) fn targets(lever: &mut Connection, thread: &str, instance: Option<&st
     let reply = lever.request(&ClientRequest::DelegateTargets {
         thread: Some(thread.into()),
         cwd: None,
-        in_copy: false,
         parent_instance: None,
         parent_mode: None,
         instance: instance.map(str::to_string),

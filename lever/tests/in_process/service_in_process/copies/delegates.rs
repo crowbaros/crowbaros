@@ -8,7 +8,15 @@ fn delegate_catalog() -> ModelCatalog {
     let mut catalog = one_model_catalog("org/neon-8");
     catalog.models[0].name = "Neon 8".into();
     catalog.models[0].provider = Some(("gem".into(), "Gemini".into()));
-    catalog.modes = vec!["read-only+never".into(), "plan".into(), "ask-first".into()];
+    catalog.modes = [
+        "read-only+never",
+        "plan",
+        "ask-first",
+        "workspace-write",
+        "unrestricted",
+    ]
+    .map(str::to_owned)
+    .into();
     catalog.efforts.insert("org/neon-8".into(), effort_options("high"));
     catalog
 }
@@ -119,8 +127,13 @@ struct CopyDelegateEnv {
 
 impl CopyDelegateEnv {
     fn new() -> Self {
+        Self::in_mode("read-only+never", |_| {})
+    }
+
+    fn in_mode(mode: &str, prepare: impl FnOnce(&Path)) -> Self {
         let state = TempDir::new();
         let root = TempDir::new();
+        prepare(&root.0);
         let config = HarnessConfig {
             kind: HarnessKind::Codex,
             ..fake_config()
@@ -147,7 +160,7 @@ impl CopyDelegateEnv {
                 "instance": "fake",
                 "workspace": {"type": "existing_copy", "id": copy_id},
                 "message": "Work in copy",
-                "mode": "read-only+never",
+                "mode": mode,
                 "model": "org/neon-8",
                 "effort": "high",
                 "request_id": "parent"
@@ -156,7 +169,7 @@ impl CopyDelegateEnv {
         assert_eq!(launched["reply"], "thread-launched", "{launched}");
         let parent = launched["thread_id"].as_str().unwrap().to_owned();
         drive_harness_start(&mut svc, &mut log, &parent);
-        handle.set_session_mode("parent-sess", "read-only+never");
+        handle.set_session_mode("parent-sess", mode);
         handle.set_session_model("parent-sess", "org/neon-8");
         handle.set_session_effort(
             "parent-sess",
@@ -181,8 +194,8 @@ impl CopyDelegateEnv {
         handle.push_event(HarnessEvent::AccessChanged {
             thread_id: parent.clone(),
             session_id: Some("parent-sess".into()),
-            mode: "read-only+never".into(),
-            configured: "read-only".into(),
+            mode: mode.into(),
+            configured: if mode == "read-only+never" { "read-only" } else { mode }.into(),
         });
         svc.on_harness_readable(&mut log);
         assert!(
@@ -215,10 +228,15 @@ impl CopyDelegateEnv {
         assert_eq!(assigned["reply"], "delegated", "{assigned}");
         let child = assigned["tasks"][0]["child"].as_str().unwrap().to_owned();
         let task = assigned["tasks"][0]["task"].as_str().unwrap().to_owned();
-        drive_harness_start(&mut self.svc, &mut self.log, &child);
+        self.open_session(&child, session_id, "read-only+never");
+        (child, task)
+    }
+
+    fn open_session(&mut self, child: &str, session_id: &str, mode: &str) {
+        drive_harness_start(&mut self.svc, &mut self.log, child);
         self.handle.push_event(HarnessEvent::Initialized);
         self.svc.on_harness_readable(&mut self.log);
-        self.handle.set_session_mode(session_id, "read-only+never");
+        self.handle.set_session_mode(session_id, mode);
         self.handle.set_session_model(session_id, "org/neon-8");
         self.handle.set_session_effort(
             session_id,
@@ -229,14 +247,13 @@ impl CopyDelegateEnv {
         );
         self.handle.take_calls();
         self.handle.push_event(HarnessEvent::SessionReady {
-            thread_id: child.clone(),
+            thread_id: child.into(),
             session_id: session_id.into(),
             afresh: false,
             catalog: Some(delegate_catalog()),
             current_model: Some("org/neon-8".into()),
         });
         self.svc.on_harness_readable(&mut self.log);
-        (child, task)
     }
 
     fn start_delegate_prompt(&mut self, child: &str) {
@@ -1211,32 +1228,228 @@ fn targets_checks_copy_when_no_project_folders_remain() {
     assert_eq!(reply["targets"][0]["status"], "project-unavailable", "{reply}");
 }
 
+fn repository(root: &Path) {
+    fs::write(root.join("text"), "first draft\n").unwrap();
+    let repo = git2::Repository::init(root).unwrap();
+    repo.set_head("refs/heads/main").unwrap();
+    let mut index = repo.index().unwrap();
+    index.add_path(Path::new("text")).unwrap();
+    index.write().unwrap();
+    let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
+    let author = git2::Signature::now("Test", "test@example.org").unwrap();
+    repo.commit(Some("HEAD"), &author, &author, "first", &tree, &[])
+        .unwrap();
+}
+
+fn switch(root: &Path, branch: &str) {
+    let repo = git2::Repository::open(root).unwrap();
+    let tip = repo.head().unwrap().peel_to_commit().unwrap();
+    repo.branch(branch, &tip, false).unwrap();
+    repo.set_head(&format!("refs/heads/{branch}")).unwrap();
+}
+
+fn replace(folder: &Path, aside: &TempDir) {
+    fs::rename(folder, aside.0.join("before")).unwrap();
+    fs::create_dir(folder).unwrap();
+}
+
+impl CopyDelegateEnv {
+    fn target(&mut self, giver: &str) -> Value {
+        let query = json!({"op":"delegate-targets","thread":giver,"instance":"fake"});
+        reply_for(&mut self.svc, &mut self.log, 1, &query)["targets"][0].clone()
+    }
+
+    fn gives(&mut self, giver: &str, mode: &str) -> String {
+        let request = json!({"op":"delegate","thread":giver,"turn":1,"key":"work","assignments":[
+            {"instance":"fake","model":"org/neon-8","effort":"high","brief":"Fix the copy.","access":"parent"}]});
+        let given = reply_for(&mut self.svc, &mut self.log, 1, &request);
+        assert_eq!(given["reply"], "delegated", "{given}");
+        let child = given["tasks"][0]["child"].as_str().unwrap_or_else(|| panic!("{given}"));
+        self.opens(child, mode);
+        child.to_owned()
+    }
+
+    fn opens(&mut self, child: &str, mode: &str) {
+        self.open_session(child, child, mode);
+        self.handle.push_event(HarnessEvent::AccessChanged {
+            thread_id: child.into(),
+            session_id: Some(child.into()),
+            mode: mode.into(),
+            configured: mode.into(),
+        });
+        self.svc.on_harness_readable(&mut self.log);
+    }
+
+    fn briefs(&mut self, child: &str) -> usize {
+        let deadline = Instant::now() + LIMIT;
+        loop {
+            self.svc.on_harness_readable(&mut self.log);
+            self.svc.on_wake(&mut self.log);
+            let calls = self.handle.calls();
+            let sent = calls
+                .iter()
+                .filter(|call| matches!(call, RecordedCall::SendPrompt { thread_id, .. } if thread_id == child))
+                .count();
+            let state = "SELECT state FROM turns WHERE thread_id=?1 ORDER BY turn_number DESC LIMIT 1";
+            if sent > 0 || self.text(state, child) != "working" {
+                return sent;
+            }
+            assert!(Instant::now() < deadline, "{calls:?}");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    fn text(&self, query: &str, thread: &str) -> String {
+        let db = rusqlite::Connection::open(&self.db_path).unwrap();
+        db.query_row(query, [thread], |row| row.get(0)).unwrap()
+    }
+
+    fn changes(&mut self, thread: &str) -> Value {
+        let read = json!({"op":"read-changes","thread":thread,"turn":1});
+        reply_for(&mut self.svc, &mut self.log, 1, &read)["files"].clone()
+    }
+}
+
 #[test]
-fn a_delegate_from_a_copy_reads_and_never_gets_the_parents_access() {
-    let mut env = CopyDelegateEnv::new();
-    let request = json!({"op":"delegate","thread":env.parent,"turn":1,"key":"write","assignments":[
-        {"instance":"fake","model":"org/neon-8","effort":"high","brief":"Fix the copy.","access":"parent"}]});
-    let refused = reply_for(&mut env.svc, &mut env.log, 1, &request);
-    assert_eq!(refused["code"], "refused", "{refused}");
-    assert!(
-        refused["message"]
-            .as_str()
-            .unwrap()
-            .contains("needs the parent’s access"),
-        "{refused}"
-    );
-    let why = "A delegate from a project copy can only read for now.";
-    let query = json!({"op":"delegate-targets","thread":env.parent,"instance":"fake"});
-    let target = reply_for(&mut env.svc, &mut env.log, 1, &query)["targets"][0].clone();
+fn three_levels_share_a_copy_and_each_has_the_access_of_the_first() {
+    for mode in ["unrestricted", "workspace-write"] {
+        let mut env = CopyDelegateEnv::in_mode(mode, |_| {});
+        let mut giver = env.parent.clone();
+        for level in 1..=3 {
+            let target = env.target(&giver);
+            assert_eq!(
+                (&target["access"], &target["mode"], target.get("why")),
+                (&json!("parent"), &json!(mode), None),
+                "{level} {target}"
+            );
+            let child = env.gives(&giver, mode);
+            assert_eq!(env.briefs(&child), 1, "{level} {mode}");
+            let place = env.text("SELECT mode||' '||cwd FROM threads WHERE id=?1", &child);
+            assert_eq!(place, format!("{mode} {}", env.copy_path.display()), "{level}");
+            giver = child;
+        }
+    }
+}
+
+#[test]
+fn a_task_that_waited_and_a_continued_child_work_in_the_shared_copy() {
+    let mode = "unrestricted";
+    let mut env = CopyDelegateEnv::in_mode(mode, |_| {});
+    let parent = env.parent.clone();
+    let request = |key: &str, extra: &[Value]| {
+        let work = extra.iter().map(|extra| {
+            let mut work = json!({"instance":"fake","model":"org/neon-8","effort":"high","brief":"Fix the copy."});
+            let extra = extra.as_object().unwrap().clone();
+            work.as_object_mut().unwrap().extend(extra);
+            work
+        });
+        let work: Vec<_> = work.collect();
+        json!({"op":"delegate","thread":parent,"turn":1,"key":key,"assignments":work})
+    };
+    let both = request("two", &[json!({}), json!({"after":[1]})]);
+    let given = reply_for(&mut env.svc, &mut env.log, 1, &both);
+    let first = given["tasks"][0]["child"].as_str().unwrap().to_owned();
+    env.opens(&first, mode);
+    assert_eq!(env.briefs(&first), 1);
+    finish_turn(&mut env.svc, &env.handle, &mut env.log, &first, 1);
+    let deadline = Instant::now() + LIMIT;
+    let started = "SELECT coalesce(max(child_thread),'') FROM tasks WHERE child_thread<>?1";
+    while env.text(started, &first).is_empty() {
+        assert!(Instant::now() < deadline, "the second task never started");
+        env.svc.on_wake(&mut env.log);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let second = env.text(started, &first);
+    env.opens(&second, mode);
+    assert_eq!(env.briefs(&second), 1);
+    env.handle.take_calls();
+    let again = request("again", &[json!({"continue_child":first})]);
+    let given = reply_for(&mut env.svc, &mut env.log, 1, &again);
+    assert_eq!(given["tasks"][0]["child"], json!(first), "{given}");
+    assert_eq!(env.briefs(&first), 1);
+    for child in [&first, &second] {
+        let place = env.text("SELECT mode||' '||cwd FROM threads WHERE id=?1", child);
+        assert_eq!(place, format!("{mode} {}", env.copy_path.display()));
+    }
+}
+
+#[test]
+fn a_change_of_the_copy_its_branch_its_source_or_the_rules_right_before_a_brief_leaves_it_unsent() {
+    let aside = TempDir::new();
+    type Change = fn(&mut CopyDelegateEnv, &TempDir);
+    let changes: [(&str, Change); 4] = [
+        ("folder changed", |env, aside| replace(&env.copy_path, aside)),
+        ("folder changed", |env, _| switch(&env.copy_path, "other")),
+        ("folder changed", |env, aside| replace(&env.root.0, aside)),
+        ("project does not allow delegation", |env, _| {
+            let rules = json!([{"folder":env.root.0,"allowed":[]}]);
+            let set = json!({"op":"set-project-delegation","expected":[],"projects":rules});
+            let saved = env
+                .svc
+                .handle_request(1, true, false, &set, &mut env.log)
+                .reply
+                .unwrap_or_else(|| project_reply(&mut env.svc, &mut env.log, 1));
+            assert_eq!(saved["reply"], "ok", "{saved}");
+        }),
+    ];
+    for (at, (says, change)) in changes.into_iter().enumerate() {
+        for level in [1, 2] {
+            let mut env = CopyDelegateEnv::in_mode("unrestricted", repository);
+            let mut giver = env.parent.clone();
+            for _ in 1..level {
+                giver = env.gives(&giver, "unrestricted");
+                assert_eq!(env.briefs(&giver), 1);
+            }
+            let child = env.gives(&giver, "unrestricted");
+            let moved = TempDir(aside.0.join(format!("{at}-{level}")));
+            fs::create_dir(&moved.0).unwrap();
+            change(&mut env, &moved);
+            assert_eq!(env.briefs(&child), 0, "change {at}, level {level}");
+            let ended = env.text("SELECT state||' '||error FROM turns WHERE thread_id=?1", &child);
+            assert!(
+                ended.starts_with("failed ") && ended.contains(says),
+                "change {at}, level {level}: {ended}"
+            );
+            assert_eq!(
+                env.text("SELECT state FROM tasks WHERE child_thread=?1", &child),
+                "failed"
+            );
+        }
+    }
+}
+
+#[test]
+fn what_a_delegate_changes_is_compared_in_the_copy_it_shares_and_not_in_the_project() {
+    let mut env = CopyDelegateEnv::in_mode("unrestricted", repository);
+    let parent = env.parent.clone();
+    let middle = env.gives(&parent, "unrestricted");
+    assert_eq!(env.briefs(&middle), 1);
+    let child = env.gives(&middle, "unrestricted");
+    assert_eq!(env.briefs(&child), 1);
+    fs::write(env.copy_path.join("text"), "second draft\n").unwrap();
+    fs::write(env.root.0.join("text"), "another hand\n").unwrap();
+    fs::write(env.root.0.join("more"), "another hand\n").unwrap();
+    for thread in [&child, &middle, &parent] {
+        finish_turn(&mut env.svc, &env.handle, &mut env.log, thread, 1);
+        let deadline = Instant::now() + LIMIT;
+        while thread != &parent && env.changes(thread).is_null() {
+            assert!(Instant::now() < deadline, "no changes for {thread}");
+            env.svc.on_wake(&mut env.log);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+    for thread in [&child, &middle] {
+        assert_eq!(
+            env.changes(thread),
+            json!([{"path":"text","kind":"modified","detail":"text"}])
+        );
+    }
+    assert!(env.changes(&parent).is_null());
+    let listed = reply_for(&mut env.svc, &mut env.log, 1, &json!({"op":"tasks","thread":middle}));
+    let overlap = &listed["tasks"][0]["overlaps"][0];
     assert_eq!(
-        (&target["status"], &target["why"]),
-        (&json!("available"), &json!(why)),
-        "{target}"
+        (&overlap["thread"], &overlap["evidence"], &overlap["files"]),
+        (&json!(middle), &json!("unattributed"), &json!(["text"])),
+        "{listed}"
     );
-    let own = json!({"op":"delegate","thread":env.parent,"turn":1,"key":"own","assignments":[
-        {"instance":"fake","model":"org/neon-8","effort":"high","brief":"Check the copy."}]});
-    let less = reply_for(&mut env.svc, &mut env.log, 1, &own);
-    assert!(less["message"].as_str().unwrap().starts_with(why), "{less}");
-    let (child, _) = env.assign_delegate("read", "rev-read");
-    env.start_delegate_prompt(&child);
 }

@@ -64,7 +64,6 @@ pub(super) fn scene(name: &str) -> Scene {
                 cwd: Some(thread.cwd.clone()),
                 parent_instance: thread.instance.clone(),
                 parent_mode: thread.mode.clone(),
-                in_copy: false,
             };
             let available = name == "delegate-picker";
             let targets = if available {

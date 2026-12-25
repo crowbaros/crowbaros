@@ -368,10 +368,6 @@ impl AgentController {
                 self.move_draft(|state| state.work_in(folder, source), effects);
             }
         }
-        let in_copy = self.composer.starts_in_copy(&self.state);
-        if self.state.start_in_copy(in_copy) {
-            self.reconcile_ui(effects);
-        }
         self.composer.tend_folders(&self.state, self.drawer_up, effects);
     }
 

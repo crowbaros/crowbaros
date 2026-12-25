@@ -205,20 +205,6 @@ fn targets(pair: &mut Pair) -> Vec<Value> {
 }
 
 #[test]
-fn a_draft_that_will_start_in_a_copy_is_offered_only_delegates_that_read() {
-    let mut pair = fleet(HarnessKind::ClaudeCode, FULL);
-    for in_copy in [false, true] {
-        let query = json!({"op":"delegate-targets","cwd":pair.project,"in_copy":in_copy,"instance":"fake",
-            "parent_instance":"fake","parent_mode":FULL});
-        let listed = by_person(&mut pair, &query);
-        let target = &listed["targets"][0];
-        assert_eq!(target["access"] == "parent", !in_copy, "{listed}");
-        let why = target["why"].as_str().unwrap_or_default();
-        assert_eq!(why.contains("project copy"), in_copy, "{listed}");
-    }
-}
-
-#[test]
 fn the_list_names_the_access_its_parent_has_now() {
     for (kind, mode, planning) in [
         (HarnessKind::Codex, "unrestricted", READS),

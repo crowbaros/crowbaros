@@ -72,7 +72,6 @@ pub(crate) struct DelegateTargetsKey {
     pub(crate) cwd: Option<String>,
     pub(crate) parent_instance: Option<String>,
     pub(crate) parent_mode: Option<String>,
-    pub(crate) in_copy: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -13,7 +13,6 @@ pub(super) const CHANGED: &str =
 pub(super) struct Giving<'a> {
     pub(super) instance: &'a HarnessInstanceConfig,
     pub(super) mode: String,
-    pub(super) in_copy: bool,
     pub(super) limited: Option<DelegateAccess>,
 }
 
@@ -22,7 +21,6 @@ impl Giving<'_> {
         Giver {
             kind: self.instance.kind,
             mode: &self.mode,
-            in_copy: self.in_copy,
             limited: self.limited,
         }
     }
@@ -55,7 +53,6 @@ impl Service {
         Ok(Giving {
             instance,
             mode: self.access_now(thread, &parent.mode),
-            in_copy: record.in_managed_copy(Some(thread), &parent.cwd).map_err(storage)?,
             limited: self.own_limit(thread, &instance.id)?,
         })
     }
@@ -94,9 +91,7 @@ impl Service {
         {
             return Err(changed());
         }
-        if self.giving(&link.parent, &parent)?.in_copy {
-            return Err(changed());
-        }
+        self.giving(&link.parent, &parent)?;
         let harness = self.thread_harness(child).ok_or_else(changed)?;
         let session = harness.session_for_thread(child).ok_or_else(changed)?;
         if harness.thread_for_session(session) != Some(child)
@@ -120,6 +115,8 @@ impl Service {
         let limits = self.delegate_project_limits(&active.cwd, folders, result.matches())?;
         self.delegate_permission(&link.instance, Some(&limits))
             .map_err(|status| refused(status.label()))?;
+        self.delegate_directory(Some(child), &active.cwd, result)
+            .map_err(|_| changed())?;
         let folder = result.folder().ok_or_else(changed)?;
         if folder.cwd != active.cwd
             || !record

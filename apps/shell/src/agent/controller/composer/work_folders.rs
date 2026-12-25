@@ -35,10 +35,6 @@ impl WorkPlace {
     pub(crate) fn asks_for_copy(&self) -> bool {
         !self.chosen && self.starts == StartsIn::Copy
     }
-
-    fn uses_copy(&self) -> bool {
-        self.asks_for_copy() || self.workspace.place != DraftPlace::Folder
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -353,10 +349,6 @@ impl Composer {
             setup: known.map_or_default(|known| known.setup.clone()),
             workspace,
         })
-    }
-
-    pub(in crate::agent::controller) fn starts_in_copy(&self, state: &AgentState) -> bool {
-        self.work_place(state).is_some_and(|place| place.uses_copy())
     }
 
     pub(in crate::agent::controller) fn folder_act(

@@ -1636,7 +1636,6 @@ fn asking_for_targets_and_giving_work_have_one_request_and_one_reply_each() {
         json!({"op":"delegate","thread":"t-p","turn":4,"key":"k","report":"group","assignments":[assignment]}),
         json!({"op":"delegate-targets","thread":"t-p","instance":"codex"}),
         json!({"op":"delegate-targets","cwd":"/work","parent_instance":"codex","parent_mode":"unrestricted"}),
-        json!({"op":"delegate-targets","cwd":"/work","in_copy":true,"parent_instance":"codex","parent_mode":"unrestricted"}),
     ] {
         let request: ClientRequest = serde_json::from_value(value.clone()).unwrap();
         assert_eq!(serde_json::to_value(&request).unwrap(), value);
