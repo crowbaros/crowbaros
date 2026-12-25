@@ -19,14 +19,14 @@ as the person with no root and no ask. Searches can use the local indexes
 offline. When an index is missing, `crowbar-actions` asks XBPS to fetch it in
 memory. A failed query shows its diagnostic and a Retry control.
 
-Choose **Preview install** in Details, **Remove…** beside an installed
-package, or **Check updates**. The preview lists each XBPS action and version.
-For updates it compares the previous installed size with the replacement.
+Choose **Preview install** in Details or **Remove…** beside an installed
+package. The preview lists each XBPS action and version.
+For a package that is installed it compares the previous installed size with the replacement.
 Remote archive bytes are an upper bound before cache hits. XBPS calculates
 the final download and disk totals when it prepares the transaction.
 
-Choose **Install**, **Remove**, or **Apply updates** from the preview to call
-`crowbar-actions` (`software install`, `software remove`, or `software update`),
+Choose **Install** or **Remove** from the preview to call
+`crowbar-actions` (`software install` or `software remove`),
 which asks Base's root helper (`crowbar-root-helper`). Fulcrum draws the ask
 directly over the desktop with each exact XBPS command — no Foot terminal and no
 `sudo` password. Press `Ctrl+Alt+Enter` or click **Yes** after the half-second
@@ -37,19 +37,50 @@ including after a partial failure.
 
 The app combines `xbps-query -l` and `-m` for the installed inventory.
 Repository search and package details run through `crowbar-actions`
-(`software search` and `software show`), and the update preview uses
-`xbps-install -Mun` so reading current indexes needs no privileges.
-While XBPS itself has an update, that command lists only XBPS and what is tied
-to it. The preview then asks XBPS for the rest in a temporary folder under
-`/var/tmp`, whose package database says what the system's own will say once
-XBPS is updated, and shows both lists as one. It names every package the update
-will change. With XBPS on hold and an update for it, XBPS updates nothing else,
-so the preview says how to release it.
+(`software search` and `software show`). A preview is XBPS's own dry run as
+the person.
 Execution runs through `crowbar-root-helper`, which executes `xbps-install -y`
-(or `-Sy`), `xbps-remove -Ry`, or `xbps-install -Suy xbps` followed by
-`xbps-install -Suy` as root only after Fulcrum confirms the exact act bytes. Recursive removal includes newly unused
+(or `-Sy`) or `xbps-remove -Ry` as root only after Fulcrum confirms the exact
+act bytes. Recursive removal includes newly unused
 dependencies and refuses a removal that would break other installed packages.
 The GUI runs as the person and never spawns a terminal or `sudo`.
+
+## Updates
+
+**Updates** lists the vendor apps and Void packages that have an update, with
+one button, **Update everything**. The page opens on what the last look found
+and looks again when that is older than 10 minutes or from before the machine
+started, or when the person chooses
+**Check again**. Nothing is installed by a look.
+
+The button calls `crowbar_actions::software::updates::start_in_background`,
+the same [action](../../libs/crowbar-actions/README.md#updating-everything) the
+Agent uses. There is one ask, however much the update holds, and none when only
+vendor apps are updated and need no Void package. The page then promises no
+snapshot, since none holds the home. Before the yes the
+page offers **Cancel**. After it, the page shows each step in plain words, with
+the raw output behind **Details**. The update runs in a process of its own, so
+closing the window never stops it. While one runs, and until the person has left
+its result, Packages opens on this page.
+
+The result puts first what needs the person:
+
+- **Restart now** or **Later**, when a new kernel, graphics driver or C library
+  needs a restart. It is offered here alone, and not again after a restart or
+  once the person leaves the result.
+- Each app, or the system's packages, that was not updated or could not be
+  checked, with **Try again**. An app tried again leaves the list once it is
+  updated, and the rest of the result stays.
+- Each app that still runs its old version.
+- **Go back…**, which has the system return to the snapshot at the next restart.
+
+When no snapshot can be made, nothing is updated. The page says why and offers
+**Update without a snapshot** and **Try again**. An update that was cut short
+says so, with the way back when its snapshot was made. While the system waits
+to go back to a snapshot, the page offers that restart in place of an update. The snapshots of the last
+3 updates are listed below the updates. The link `crowbar-packages://updates` opens this page.
+
+## Vendor apps
 
 Choose **Vendor apps** in the top bar to browse known vendor-app recipes
 (CrowbarOS's shipped recipes in `/usr/share/crowbaros/recipes/` and the

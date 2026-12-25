@@ -36,7 +36,7 @@ publication. Theme packages supply no vendor recipe or program to run.
 | `launcher.rs`, `desktop_entry.rs` | The app's launcher entry and icons |
 | `leftovers.rs` | What an app leaves of its own once removed: the processes still running from its folder or from what it keeps, and the size of what it keeps |
 | `beneath.rs` | File operations that never follow a link out of the folder they are given |
-| `version.rs`, `machine.rs`, `void.rs` | What version an app reports, which libc the machine has, whether Void carries a name, and which Void packages are installed, so that only the missing ones raise an ask |
+| `version.rs`, `machine.rs`, `void.rs` | What version an app reports, which libc the machine has, and whether Void carries a name |
 | `install/` | Install, list, show, save, update, check, and remove, built from the rest, and `planned.rs`, the updates of an update of everything |
 
 ## Who calls it

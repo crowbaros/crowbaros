@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+use super::updates::Updates;
 use super::*;
 use crowbaros_software::transactions::{
     self, Operation, Preview, SearchHit, SoftwarePackage, VendorAppCheckItem, VendorAppCheckStatus, VendorAppDetails,
@@ -19,6 +20,7 @@ pub(super) enum Page {
     VendorDetails(String),
     VendorExecuting(VendorOperation),
     VendorFinished(VendorOperation),
+    Updates,
 }
 
 pub(super) struct Workflow {
@@ -49,6 +51,7 @@ pub(super) struct Workflow {
     output: VecDeque<char>,
     output_scroll: gpui::ScrollHandle,
     repository_scroll: UniformListScrollHandle,
+    pub(super) updates: Entity<Updates>,
 }
 
 impl Workflow {
@@ -92,6 +95,7 @@ impl Workflow {
             output: VecDeque::new(),
             output_scroll: gpui::ScrollHandle::new(),
             repository_scroll: UniformListScrollHandle::default(),
+            updates: cx.new(Updates::new),
         }
     }
 
@@ -345,12 +349,14 @@ impl Packages {
         cx.notify();
     }
 
-    fn vendor_label(&self, name: &str) -> String {
+    fn vendor_label(&self, name: &str, cx: &gpui::App) -> String {
         self.workflow
             .vendor_apps
             .iter()
             .find(|app| app.name == name)
-            .map_or_else(|| name.to_string(), vendor_label)
+            .map(vendor_label)
+            .or_else(|| self.workflow.updates.read(cx).label_of(name))
+            .unwrap_or_else(|| name.to_string())
     }
 
     fn vendor_details(&mut self, name: String, w: &mut Window, cx: &mut Context<Self>) {
@@ -364,7 +370,7 @@ impl Packages {
         );
     }
 
-    fn run_vendor_op(&mut self, op: VendorOperation, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn run_vendor_op(&mut self, op: VendorOperation, w: &mut Window, cx: &mut Context<Self>) {
         if matches!(self.workflow.page, Page::Executing | Page::VendorExecuting(_)) {
             return;
         }
@@ -393,7 +399,13 @@ impl Packages {
                 app.workflow.vendor_checking = false;
                 app.workflow.vendor_checks.clear();
                 app.workflow.vendor_checks_stale = true;
-                app.workflow.error = result.err();
+                match result {
+                    Ok(went) => app
+                        .workflow
+                        .updates
+                        .update(cx, |updates, cx| updates.apps_updated_since(went, cx)),
+                    Err(error) => app.workflow.error = Some(error),
+                }
                 app.workflow
                     .buttons
                     .handle("back-vendor-apps-done".into(), cx)
@@ -403,6 +415,14 @@ impl Packages {
             });
         })
         .detach();
+    }
+
+    pub(super) fn open_updates(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.workflow.start(Page::Updates);
+        self.workflow.pending = false;
+        w.focus(&self.focus, cx);
+        self.workflow.updates.update(cx, Updates::open);
+        cx.notify();
     }
 
     pub(super) fn focus_search(&self, w: &mut Window, cx: &mut Context<Self>) {
@@ -415,6 +435,9 @@ impl Packages {
     }
 
     fn return_installed(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.workflow.page, Page::Updates) {
+            self.workflow.updates.update(cx, Updates::leave_the_result);
+        }
         self.workflow.start(Page::Installed);
         self.workflow.pending = false;
         self.focus_search(w, cx);
@@ -456,9 +479,10 @@ impl Packages {
             Page::Executing => "Transaction in progress".into(),
             Page::Finished(_) => "Transaction output".into(),
             Page::VendorApps => "Vendor apps".into(),
-            Page::VendorDetails(name) => self.vendor_label(name),
-            Page::VendorExecuting(op) => op.title(|name| self.vendor_label(name)),
-            Page::VendorFinished(op) => format!("{} — output", op.title(|name| self.vendor_label(name))),
+            Page::VendorDetails(name) => self.vendor_label(name, cx),
+            Page::VendorExecuting(op) => op.title(|name| self.vendor_label(name, cx)),
+            Page::VendorFinished(op) => format!("{} — output", op.title(|name| self.vendor_label(name, cx))),
+            Page::Updates => self.workflow.updates.read(cx).title().into(),
             Page::Installed => unreachable!(),
         };
         let mut header = div()
@@ -498,6 +522,7 @@ impl Packages {
             );
         }
         match page {
+            Page::Updates => body.child(div().flex_1().min_h_0().child(self.workflow.updates.clone())),
             Page::Repository => {
                 let label = if self.workflow.error.is_some() {
                     "Retry"
@@ -706,7 +731,6 @@ impl Packages {
                     let action_label = match &op {
                         Operation::Install(_) => "Install",
                         Operation::Remove(_) => "Remove",
-                        Operation::Updates => "Apply updates",
                     };
                     body = body
                         .child(text(
@@ -762,11 +786,6 @@ impl Packages {
                 )
             }
             Page::VendorApps => {
-                let any_updatable = self
-                    .workflow
-                    .vendor_apps
-                    .iter()
-                    .any(|a| a.installed && a.updates_itself == Some(false));
                 let available = self
                     .workflow
                     .vendor_checks
@@ -798,14 +817,6 @@ impl Packages {
                                 app.workflow.vendor_checks_stale = true;
                                 app.load_vendor_apps(cx);
                             },
-                        ))
-                        .child(self.workflow_button(
-                            "vendor-update-all".into(),
-                            "Update all",
-                            !self.workflow.pending && any_updatable,
-                            w,
-                            cx,
-                            |app, w, cx| app.run_vendor_op(VendorOperation::UpdateAll, w, cx),
                         )),
                 );
                 let installed_count = self.workflow.vendor_apps.iter().filter(|a| a.installed).count();
@@ -1093,7 +1104,7 @@ impl Packages {
                             body = body.child(text(
                                 "running-warning",
                                 Role::Alert,
-                                running_warning(&self.vendor_label(&name), check),
+                                running_warning(&self.vendor_label(&name, cx), check),
                             ));
                         }
                     }
@@ -1195,11 +1206,7 @@ impl Packages {
 }
 
 fn vendor_label(app: &VendorAppSummary) -> String {
-    if app.source == "shipped" {
-        app.title.clone()
-    } else {
-        format!("{} ({})", app.title, app.name)
-    }
+    crowbar_actions::vendor_apps::label(&app.title, &app.name, app.source == "shipped")
 }
 
 fn usable_recipe(source: &str) -> bool {
@@ -1254,10 +1261,12 @@ mod tests {
     fn check(version: Option<&str>, running: &[u32]) -> VendorAppCheckItem {
         VendorAppCheckItem {
             name: "codex".into(),
+            label: "Codex".into(),
             status: VendorAppCheckStatus::Available,
             release: Some("rust-v0.2.0".into()),
             version: version.map(str::to_string),
             message: None,
+            download: None,
             running: running
                 .iter()
                 .map(|pid| VendorAppProcess {
@@ -1283,4 +1292,4 @@ mod tests {
 }
 
 #[cfg(test)]
-mod tree_tests;
+pub(crate) mod tree_tests;

@@ -4,7 +4,7 @@ use crowbar_actions::vendor_apps::recipe::RootCommand;
 use crowbar_ui::{assert_window_omits, assert_window_tree};
 use gpui::{Role, TestAppContext, VisualTestContext};
 
-fn window(cx: &mut TestAppContext) -> (Entity<Packages>, &mut VisualTestContext) {
+pub(crate) fn window(cx: &mut TestAppContext) -> (Entity<Packages>, &mut VisualTestContext) {
     cx.update(init);
     let mut app = None;
     let (_, win) = cx.add_window_view(|w, cx| {
@@ -79,7 +79,7 @@ fn installed_packages_keep_action_targets_and_selection_through_filtering(cx: &m
     assert_eq!(loading.window_title.as_deref(), Some("Packages"));
     loading.assert_visible(Role::Status, "Reading installed packages…");
     assert!(loading.assert_visible(Role::Button, "Refresh").disabled);
-    for name in ["Repositories", "Check updates", "Vendor apps"] {
+    for name in ["Repositories", "Updates", "Vendor apps"] {
         assert!(!loading.assert_visible(Role::Button, name).disabled);
     }
     let packages = crowbar_actions::software::parse_inventory(
@@ -193,7 +193,7 @@ fn repository_search_names_each_version_and_shows_pending_failed_and_ready_detai
     for page in [
         Page::Repository,
         Page::Details(hit()),
-        Page::Preview(Operation::Updates),
+        Page::Preview(Operation::Install("example".into())),
     ] {
         show(&view, win, page, |flow| flow.error = Some("Index unavailable.".into()));
         let failed = assert_window_tree(win);
@@ -241,7 +241,6 @@ fn preview_names_the_exact_changes_and_leaves_raw_transaction_output_private(cx:
     for (op, action) in [
         (Operation::Install("example".into()), "Install"),
         (Operation::Remove("example".into()), "Remove"),
-        (Operation::Updates, "Apply updates"),
     ] {
         show(&view, win, Page::Preview(op), |flow| {
             flow.preview = Some(Preview {
@@ -258,17 +257,25 @@ fn preview_names_the_exact_changes_and_leaves_raw_transaction_output_private(cx:
         );
         assert!(!plan.assert_visible(Role::Button, action).disabled);
     }
-    show(&view, win, Page::Preview(Operation::Updates), |flow| {
-        flow.preview = Some(Preview {
-            rows: vec![],
-            download: 0,
-            disk_change: 0,
-        });
-    });
+    show(
+        &view,
+        win,
+        Page::Preview(Operation::Install("example".into())),
+        |flow| {
+            flow.preview = Some(Preview {
+                rows: vec![],
+                download: 0,
+                disk_change: 0,
+            });
+        },
+    );
     let empty = assert_window_tree(win);
     empty.assert_visible(Role::Status, "No package changes available.");
-    assert!(empty.find(Role::Button, "Apply updates").is_none());
-    for page in [Page::Executing, Page::VendorExecuting(VendorOperation::UpdateAll)] {
+    assert!(empty.find(Role::Button, "Install").is_none());
+    for page in [
+        Page::Executing,
+        Page::VendorExecuting(VendorOperation::Update("draw".into())),
+    ] {
         show(&view, win, page, |flow| flow.append_output("private-command-output"));
         let running = assert_window_tree(win);
         assert!(running.find(Role::Button, "Installed").is_none());
@@ -280,9 +287,14 @@ fn preview_names_the_exact_changes_and_leaves_raw_transaction_output_private(cx:
         );
         assert_window_omits(win, "private-command-output");
     }
-    show(&view, win, Page::Finished(Operation::Updates), |flow| {
-        flow.error = Some("Update failed.\nprivate-command-output".into());
-    });
+    show(
+        &view,
+        win,
+        Page::Finished(Operation::Install("example".into())),
+        |flow| {
+            flow.error = Some("Update failed.\nprivate-command-output".into());
+        },
+    );
     let failed = assert_window_tree(win);
     failed.assert_visible(Role::Alert, "Update failed.");
     failed.assert_visible(Role::Button, "Review again");
@@ -364,11 +376,13 @@ fn vendor_actions_follow_the_app_and_the_update_decision(cx: &mut TestAppContext
             "draw".into(),
             VendorAppCheckItem {
                 name: "draw".into(),
+                label: "Fine Draw".into(),
                 status: VendorAppCheckStatus::Available,
                 release: Some("2".into()),
                 version: Some("1".into()),
                 message: None,
                 running: vec![],
+                download: None,
             },
         );
     });
@@ -385,7 +399,6 @@ fn vendor_actions_follow_the_app_and_the_update_decision(cx: &mut TestAppContext
     );
     for name in [
         "Refresh",
-        "Update all",
         "Details for Fine Draw",
         "Details for Sketch It",
         "Update Fine Draw",
@@ -404,6 +417,7 @@ fn vendor_actions_follow_the_app_and_the_update_decision(cx: &mut TestAppContext
         Some("sketch it")
     );
     assert!(filtered.find(Role::Button, "Update Fine Draw").is_none());
+    assert!(filtered.find(Role::Button, "Update all").is_none());
     filtered.assert_visible(Role::Button, "Install Sketch It");
     show(&view, win, Page::VendorDetails("draw".into()), |flow| {
         flow.vendor_details = Some(details());
@@ -445,7 +459,7 @@ fn vendor_actions_follow_the_app_and_the_update_decision(cx: &mut TestAppContext
     show(&view, win, Page::VendorApps, |flow| flow.pending = true);
     let pending = assert_window_tree(win);
     pending.assert_visible(Role::Status, "Reading vendor apps…");
-    for name in ["Refresh", "Update all", "Install Sketch It"] {
+    for name in ["Refresh", "Install Sketch It"] {
         assert!(pending.assert_visible(Role::Button, name).disabled);
     }
     for page in [Page::VendorApps, Page::VendorDetails("draw".into())] {
@@ -461,12 +475,17 @@ fn vendor_actions_follow_the_app_and_the_update_decision(cx: &mut TestAppContext
         |_| {},
     );
     assert_window_tree(win).assert_visible(Role::Heading, "Install Sketch It");
-    show(&view, win, Page::VendorFinished(VendorOperation::UpdateAll), |flow| {
-        flow.error = Some("Cannot read https://example.org/releases?key=private-origin".into());
-    });
+    show(
+        &view,
+        win,
+        Page::VendorFinished(VendorOperation::Update("draw".into())),
+        |flow| {
+            flow.error = Some("Cannot read https://example.org/releases?key=private-origin".into());
+        },
+    );
     assert_window_omits(win, "private-origin");
     let done = assert_window_tree(win);
-    done.assert_visible(Role::Heading, "Update vendor apps — output");
+    done.assert_visible(Role::Heading, "Update Fine Draw — output");
     done.assert_visible(Role::Button, "Vendor apps");
 }
 
@@ -533,6 +552,7 @@ fn an_app_s_details_name_its_recipe_when_it_changed_since_the_list_was_read(cx: 
             "draw".into(),
             VendorAppCheckItem {
                 name: "draw".into(),
+                label: "Fine Draw".into(),
                 status: VendorAppCheckStatus::Available,
                 release: Some("2".into()),
                 version: None,
@@ -541,6 +561,7 @@ fn an_app_s_details_name_its_recipe_when_it_changed_since_the_list_was_read(cx: 
                     pid: 7,
                     command: "draw".into(),
                 }],
+                download: None,
             },
         );
     });

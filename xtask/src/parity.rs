@@ -872,13 +872,7 @@ const COVERED_SURFACES: &[ParityRule] = &[
     },
     ParityRule {
         surface: "Software — Packages",
-        actions: &[
-            "SoftwareSearch",
-            "SoftwareShow",
-            "SoftwareInstall",
-            "SoftwareRemove",
-            "SoftwareUpdate",
-        ],
+        actions: &["SoftwareSearch", "SoftwareShow", "SoftwareInstall", "SoftwareRemove"],
         required_calls: &[
             (
                 "apps/software/src/transactions.rs",
@@ -887,7 +881,6 @@ const COVERED_SURFACES: &[ParityRule] = &[
                     "crowbar_actions::software::show",
                     "crowbar_actions::software::install_at",
                     "crowbar_actions::software::remove_at",
-                    "crowbar_actions::software::update_at",
                 ],
             ),
             (
@@ -926,6 +919,37 @@ const COVERED_SURFACES: &[ParityRule] = &[
         ],
         forbidden_files: &[],
         only_options: &[("apps/software/src/lib.rs", &[])],
+    },
+    ParityRule {
+        surface: "Software — Updates",
+        actions: &[
+            "SoftwareCheck",
+            "SoftwareUpdateEverything",
+            "SoftwareProgress",
+            "SoftwareUpdate",
+        ],
+        required_calls: &[(
+            "apps/software/src/updates.rs",
+            &[
+                "crowbar_actions::software::updates::check",
+                "crowbar_actions::software::updates::start_in_background",
+                "crowbar_actions::software::updates::UpdateReport::read",
+                "crowbar_actions::job::JobWatcher::new",
+                "crowbar_actions::snapshots::restore",
+                "crowbar_actions::power::run_act",
+            ],
+        )],
+        forbidden_writes: &[(
+            Scan::Only(&["apps/software/src"]),
+            &[
+                "crowbar_actions::software::update_at",
+                "\"update.json\"",
+                "\"ready.json\"",
+                "\"-Suy\"",
+            ],
+        )],
+        forbidden_files: &[],
+        only_options: &[],
     },
     ParityRule {
         surface: "Software — Vendor apps",
@@ -3097,7 +3121,7 @@ pub fn real_code(given: &str) -> &str {
         fake.write(
             "apps/software/src/transactions.rs",
             "use crowbar_actions::software;\n\
-             pub fn ok() { let _ = (software::search, software::show, software::install_at, software::remove_at, software::update_at); }\n\
+             pub fn ok() { let _ = (software::search, software::show, software::install_at, software::remove_at); }\n\
              pub fn rogue() { let _ = std::process::Command::new(\"/usr/bin/xbps-query\").args([\"-Rs\", \"tree\"]); }\n",
         );
 
