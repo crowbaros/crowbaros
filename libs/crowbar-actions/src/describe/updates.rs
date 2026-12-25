@@ -165,7 +165,7 @@ fn report_schema() -> Value {
                                 "type": "string",
                                 "description": "The label of the snapshot it made, which goes back to before it."
                             },
-                            "restart": restart_schema("Why the machine should restart, as an update before this one said and nobody answered.")
+                            "restart": restart_schema("Why the machine should restart, as an update before this one said and nobody answered. For one cut short once Void's packages were updated, also why it needs one itself.")
                         }
                     },
                     "result": result_schema()

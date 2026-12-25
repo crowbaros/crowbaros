@@ -48,7 +48,7 @@ pub(super) fn result_words(result: &UpdateResult, cx: &gpui::App) -> String {
     let at = time(result.finished_at, cx);
     match (done, failed) {
         (0, 0) if result.outcome == UpdateOutcome::NothingToDo => format!("Everything was up to date at {at}"),
-        (0, 0) => format!("The update ended at {at} and changed nothing"),
+        (0, 0) => format!("The update ended at {at} and brought nothing new"),
         (0, _) => format!("Tried at {at}"),
         (_, 0) => format!("{} at {at}", updates(done)),
         _ => format!("{done} of {} done at {at}", done + failed),
@@ -58,7 +58,7 @@ pub(super) fn result_words(result: &UpdateResult, cx: &gpui::App) -> String {
 pub(super) fn snapshot_words(changed: Option<Option<usize>>) -> String {
     match changed {
         Some(None) => "Before an update that stopped partway".into(),
-        Some(Some(0)) => "Before an update that changed nothing".into(),
+        Some(Some(0)) => "Before an update that brought nothing new".into(),
         Some(Some(changed)) => format!("Before {}", updates(changed)),
         None => "Before an update".into(),
     }
@@ -206,7 +206,7 @@ pub(super) fn cleaned_up_words(cleaned: &CleanedUp) -> Option<(String, String)> 
             };
             Some((title, what))
         }
-        None => (!cleaned.problems.is_empty()).then(|| ("Nothing was cleaned up".into(), left.into())),
+        None => (!cleaned.problems.is_empty()).then(|| ("Not everything was cleaned up".into(), left.into())),
     }
 }
 

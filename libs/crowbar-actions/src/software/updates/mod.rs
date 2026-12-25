@@ -6,8 +6,8 @@
 //! and has the root helper take a snapshot, update Void's packages and install
 //! what the apps need. The apps' own files go in place here, as the person.
 //! Then the root helper removes what the update left behind, but for the
-//! packages this side finds an app to use. It runs as a [`job`](crate::job), so any program can follow it and closing the
-//! one that began it changes nothing.
+//! packages this side finds an app to use. It runs as a [`job`](crate::job), so
+//! any program can follow it and closing the one that began it changes nothing.
 
 mod ready;
 mod run;
@@ -246,13 +246,9 @@ pub fn cleaned_words(cleaned: &CleanedUp) -> Option<String> {
         count => Some(format!("{count} packages nothing used")),
     };
     let downloads = (cleaned.downloads > 0).then(|| "old downloads".to_string());
-    let all: Vec<String> = [kernels, packages, downloads].into_iter().flatten().collect();
-    let (last, before) = all.split_last()?;
-    Some(if before.is_empty() {
-        last.clone()
-    } else {
-        format!("{} and {last}", before.join(", "))
-    })
+    let went = [&kernels, &packages, &downloads];
+    let went: Vec<&str> = went.into_iter().filter_map(Option::as_deref).collect();
+    (!went.is_empty()).then(|| listed(&went))
 }
 
 impl UpdateResult {
@@ -275,6 +271,13 @@ impl Job<UpdateResult> {
             (None, Some(notes)) => &notes.restart,
             (None, None) => &[],
         }
+    }
+
+    /// Whether it had come to its clean-up when it was cut short, so that
+    /// everything before it was done.
+    pub fn ended_cleaning_up(&self) -> bool {
+        let clean_up = self.step(StepName::CleanUp).map(|step| step.state);
+        self.result.is_none() && !matches!(clean_up, None | Some(StepState::Waiting | StepState::Skipped))
     }
 }
 

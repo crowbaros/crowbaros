@@ -1309,7 +1309,9 @@ what was not updated: an `app`, the `system`'s packages, or, as
 `unchecked_void` and `unchecked_vendors`, a side that could not be looked up. A
 restart that a result offers and nobody answered is kept in the next job's
 `update.restart`, so it is in the next result too, and is still on offer when that
-update is called off or cut short (`Job::restart_on_offer`). An app that was removed or
+update is called off or cut short (`Job::restart_on_offer`). When
+the root helper gives the turn before a clean-up, the update adds its own
+reasons there, so one cut short after that offers its restart too. An app that was removed or
 installed again meanwhile is left as it is and named nowhere. `updated` is the
 difference of what is installed before and after, never the plan.
 
@@ -1360,7 +1362,8 @@ home.
   most once a second. The answer of the command that ran the job comes from
   its memory and not from the file.
 - When the yes, the snapshot's label or the result cannot be written, as on a
-  full disk, the job empties its own log to make room and tries once more. If
+  full disk, the job empties its own log to make room and tries once more. What a
+  clean-up removed, and what it could not, is then said in the log again. If
   that fails too, the log and the error output say so, and a later reader finds the
   job cut short.
 - A lock that is a link or no regular file is never opened: the error names it
@@ -1370,7 +1373,8 @@ home.
 - A file with no result whose job does not hold the lock was cut short. If
   `can_stop` is still true it had changed nothing, and its state is
   `cancelled`. Otherwise it is `interrupted`, and `update.snapshot` names the
-  way back when there is one.
+  way back when there is one. When its `clean_up` step had begun, everything
+  before it was done (`Job::ended_cleaning_up`).
 - `Jobs::cancel` ends a job while `can_stop` is true. It opens the process
   first and then checks that this very job holds the lock, so it never signals
   another process. When the job had noted the person's yes in the same moment, it

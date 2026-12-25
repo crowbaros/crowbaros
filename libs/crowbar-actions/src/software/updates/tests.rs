@@ -1128,6 +1128,74 @@ fn a_root_helper_that_goes_away_in_the_clean_up_leaves_what_was_updated_in_the_r
 }
 
 #[test]
+fn a_restart_the_update_needs_is_kept_before_the_clean_up_beside_one_nobody_answered() {
+    for (last_word, after) in [
+        (Some(vec![]), vec![RestartReason::GraphicsDriver]),
+        (None, vec![RestartReason::GraphicsDriver, RestartReason::Kernel]),
+    ] {
+        let mut rig = Rig::new();
+        rig.says.pop();
+        rig.says.push(answers(UpdateAnswer {
+            restart: vec![RestartReason::GraphicsDriver],
+            ..went_well()
+        }));
+        rig.update(false).0.unwrap();
+        rig.says = made_a_snapshot();
+        rig.says.push(Says::YourTurn);
+        rig.says.push(Says::WaitFor(|job| {
+            job.ended_cleaning_up() && job.restart_on_offer() == [RestartReason::GraphicsDriver, RestartReason::Kernel]
+        }));
+        rig.says.push(match last_word {
+            Some(restart) => answers(UpdateAnswer {
+                restart,
+                clean_up: Some(cleaned()),
+                ..went_well()
+            }),
+            None => Says::HangUp,
+        });
+        let job = rig.update(false).0.unwrap().job.unwrap();
+        assert_eq!(job.restart_on_offer(), after);
+        assert_eq!(job.update.unwrap().restart, [RestartReason::GraphicsDriver]);
+    }
+}
+
+#[test]
+fn what_went_is_still_told_when_the_log_made_room_for_the_result() {
+    let mut rig = Rig::new();
+    let answer = || {
+        answers(UpdateAnswer {
+            clean_up: Some(CleanedUp {
+                problems: vec!["Kernel 6.18.61_1 was not removed.".into()],
+                ..cleaned()
+            }),
+            ..went_well()
+        })
+    };
+    rig.says.pop();
+    rig.says.extend(takes_a_turn());
+    rig.says.extend([Says::PutsAFolderInTheWay, answer()]);
+    let report = rig.update(false).0.unwrap();
+    assert_eq!(report.result().unwrap().cleaned.as_ref().unwrap().downloads, 3);
+    let log = rig.jobs.log(JobKind::Update);
+    assert!(!log.contains("configuring"), "{log}");
+    for said in [
+        "Removed old kernels: 6.18.60_1\n",
+        "Kernel 6.18.61_1 was not removed.\n",
+    ] {
+        assert_eq!(log.matches(said).count(), 1, "{log}");
+    }
+    let file = rig.jobs.folder().join("update.json");
+    std::fs::rename(&file, rig.dir.path().join("folder")).unwrap();
+    std::fs::rename(rig.dir.path().join("aside"), &file).unwrap();
+    while UpdateReport::read(&rig.jobs).unwrap().state.is_under_way() {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let kept = UpdateReport::read(&rig.jobs).unwrap();
+    assert_eq!(kept.state, JobState::Interrupted);
+    assert!(kept.job.unwrap().ended_cleaning_up());
+}
+
+#[test]
 fn what_went_is_said_in_words() {
     let words = |kernels: usize, packages: usize, downloads| {
         cleaned_words(&CleanedUp {

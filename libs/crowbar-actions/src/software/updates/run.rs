@@ -99,6 +99,7 @@ impl Machine<'_> {
         if let Some(tether) = tether {
             tether.begun(&writer);
         }
+        let unanswered = writer.job().update.unwrap_or_default().restart;
         let (said, heard) = channel();
         let ended = Update {
             machine: self,
@@ -107,11 +108,11 @@ impl Machine<'_> {
             heard: &heard,
         }
         .run(without_snapshot, on_output);
-        writer.keep(|job| {
+        let went = ended.cleaned.as_ref().map_or_default(what_went);
+        let log_is_whole = writer.keep(|job| {
             job.can_stop = false;
-            let mut restart = job.update.as_ref().map_or_default(|notes| notes.restart.clone());
-            restart.retain(|reason| !ended.restart.contains(reason));
-            restart.extend(ended.restart);
+            job.update.get_or_insert_default().restart.clone_from(&unanswered);
+            let restart = with_reasons(unanswered, &ended.restart);
             for step in &mut job.steps {
                 step.state = match step.state {
                     StepState::Waiting => StepState::Skipped,
@@ -131,6 +132,11 @@ impl Machine<'_> {
                 cleaned: ended.cleaned,
             });
         });
+        if !log_is_whole {
+            for (_, text) in &went {
+                writer.log(text);
+            }
+        }
         Ok(UpdateReport {
             state: JobState::Finished,
             job: Some(writer.job()),
@@ -593,8 +599,8 @@ impl Update<'_> {
                 None => self.put_apps(&apps, on_output),
             };
             ended.cleaned = answer.clean_up;
-            if let Some(cleaned) = &ended.cleaned {
-                self.say_what_went(cleaned);
+            for (stream, text) in ended.cleaned.as_ref().map_or_default(what_went) {
+                self.tell.say(stream, &text);
             }
             if let Some(system) = answer.system.filter(|system| !system.ok) {
                 let why = system.message.unwrap_or_default();
@@ -645,9 +651,14 @@ impl Update<'_> {
         let mut told = Told::default();
         let answered = root_helper::run_update(self.machine.root_helper_socket, request, |reply| {
             if let RootReply::YourTurn { restart } = reply {
+                self.tell.writer.keep(|job| {
+                    let notes = job.update.get_or_insert_default();
+                    notes.restart = with_reasons(std::mem::take(&mut notes.restart), &restart);
+                });
                 apps.restart = restart;
                 self.begin_downloads(go);
                 apps.ended = Some(self.put_apps(apps, on_output));
+                self.tell.writer.begin_step(StepName::CleanUp);
                 let keep = match self.unneeded(apps.planned) {
                     Ok(now) => now.used,
                     Err(e) => {
@@ -695,23 +706,6 @@ impl Update<'_> {
     fn no_clean_up(&self, error: &ActionError) {
         let why = format!("What no package needs could not be told, so it stays: {error}\n");
         self.tell.say(OutputStream::Stderr, &why);
-    }
-
-    fn say_what_went(&self, cleaned: &CleanedUp) {
-        let named = [
-            ("Removed old kernels", &cleaned.kernels),
-            ("Removed packages nothing used", &cleaned.packages),
-        ];
-        for (what, names) in named.into_iter().filter(|(_, names)| !names.is_empty()) {
-            self.tell
-                .say(OutputStream::Stdout, &format!("{what}: {}\n", names.join(" ")));
-        }
-        if cleaned.bytes > 0 {
-            self.tell.say(OutputStream::Stdout, HELD_BY_A_SNAPSHOT);
-        }
-        for problem in &cleaned.problems {
-            self.tell.say(OutputStream::Stderr, &format!("{problem}\n"));
-        }
     }
 
     fn root_says(
@@ -779,7 +773,6 @@ impl Update<'_> {
                         downloads.give_up(app);
                         self.tell.show_downloads(&downloads);
                     }
-                    (UpdateStep::CleanUp, UpdateStepState::Begins) => self.tell.writer.begin_step(StepName::CleanUp),
                     (UpdateStep::CleanUp, UpdateStepState::Done) => {
                         self.tell.writer.end_step(StepName::CleanUp, StepState::Done);
                     }
@@ -953,6 +946,28 @@ impl PlannedUpdates for NoApps {
     fn uses(&self, _: &BTreeMap<String, PackageFiles>) -> Result<BTreeSet<String>, ActionError> {
         Err(ActionError::unavailable("The vendor apps could not be read."))
     }
+}
+
+fn with_reasons(mut before: Vec<RestartReason>, now: &[RestartReason]) -> Vec<RestartReason> {
+    before.retain(|reason| !now.contains(reason));
+    before.extend(now);
+    before
+}
+
+fn what_went(cleaned: &CleanedUp) -> Vec<(OutputStream, String)> {
+    let named = [
+        ("Removed old kernels", &cleaned.kernels),
+        ("Removed packages nothing used", &cleaned.packages),
+    ];
+    let named = named.into_iter().filter(|(_, names)| !names.is_empty());
+    let held = (cleaned.bytes > 0).then(|| HELD_BY_A_SNAPSHOT.to_string());
+    let went = named
+        .map(|(what, names)| format!("{what}: {}\n", names.join(" ")))
+        .chain(held)
+        .map(|text| (OutputStream::Stdout, text));
+    let problems = cleaned.problems.iter();
+    went.chain(problems.map(|problem| (OutputStream::Stderr, format!("{problem}\n"))))
+        .collect()
 }
 
 fn not_updated(kind: FailedKind, name: &str, message: &str) -> NotUpdated {

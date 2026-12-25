@@ -412,7 +412,7 @@ fn a_result_says_what_was_cleaned_up_and_points_to_what_was_not(cx: &mut TestApp
     let said = [
         "Cleaned up 1.1 GB · An old kernel, 2 packages nothing used and old downloads",
         "Cleaned up 1.1 GB · An old kernel, 2 packages nothing used and old downloads. What could not be removed is under Details.",
-        "Nothing was cleaned up · What could not be removed is under Details.",
+        "Not everything was cleaned up · What could not be removed is under Details.",
     ];
     for words in said {
         let mut done = result(UpdateOutcome::Updated);
@@ -640,13 +640,26 @@ fn an_update_that_changed_nothing_is_said_in_words(cx: &mut TestAppContext) {
         let counts_none = |name: &str| name.split_whitespace().any(|word| word == "0");
         assert!(tree.controls.iter().all(|c| !counts_none(&c.name)), "{says}");
     }
-    page.shows(JobState::Cancelled, job(Some(result(UpdateOutcome::Updated))));
+    let mut only_cleaned_up = result(UpdateOutcome::Updated);
+    only_cleaned_up.cleaned = Some(CleanedUp {
+        downloads: 28,
+        bytes: 1_100_000_000,
+        ..CleanedUp::default()
+    });
+    page.shows(JobState::Finished, job(Some(only_cleaned_up)));
+    let tree = assert_window_tree(page.win);
+    tree.assert_visible(Role::Group, "Cleaned up 1.1 GB · Old downloads");
+    assert!(
+        tree.controls
+            .iter()
+            .any(|c| c.role == Role::Status && c.name.ends_with(" and brought nothing new"))
+    );
     page.set(|app, cx| {
         app.snapshots = vec![LABEL.into()];
         app.leave_the_result(cx);
     });
     let tree = assert_window_tree(page.win);
-    let before = "Before an update that changed nothing · ";
+    let before = "Before an update that brought nothing new · ";
     assert!(tree.controls.iter().any(|c| c.name.starts_with(before)));
 }
 
@@ -985,6 +998,32 @@ fn an_update_cut_short_offers_to_finish_it_and_the_way_back(cx: &mut TestAppCont
     staged.assert_visible(Role::Heading, "Restart to go back");
     assert!(staged.assert_visible(Role::Button, &back).disabled);
     assert!(staged.find(Role::Button, "Update everything").is_none());
+}
+
+#[gpui::test]
+fn an_update_cut_short_in_its_clean_up_says_that_the_updating_was_done(cx: &mut TestAppContext) {
+    let mut page = Screen::open(cx);
+    let mut cut_short = job(None);
+    cut_short.steps = vec![
+        step(StepName::Apps, StepState::Done),
+        step(StepName::CleanUp, StepState::Running),
+    ];
+    cut_short.update.as_mut().unwrap().restart = vec![RestartReason::Kernel];
+    page.shows(JobState::Interrupted, cut_short);
+    let tree = assert_window_tree(page.win);
+    tree.assert_visible(Role::Heading, "The update stopped partway");
+    tree.assert_visible(
+        Role::Alert,
+        "What could be updated is updated. It stopped while it cleaned up, and the next update of the system cleans up the rest.",
+    );
+    tree.assert_visible(Role::Heading, "Restart to finish");
+    page.set(|app, cx| {
+        app.snapshots = vec![LABEL.into()];
+        app.leave_the_result(cx);
+    });
+    let tree = assert_window_tree(page.win);
+    let before = "Before an update that stopped partway · ";
+    assert!(tree.controls.iter().any(|c| c.name.starts_with(before)));
 }
 
 #[gpui::test]

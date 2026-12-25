@@ -7,8 +7,8 @@ use crowbar_actions::job::{JobState, Jobs};
 use crowbar_actions::software::updates::{self, ReadyUpdates, UpdateReport};
 use crowbar_ipc::frames::FramedStream;
 use crowbar_ipc::root_helper::{
-    MAX_REQUEST_FRAME, OutputStream, PROTOCOL_VERSION, RootAct, RootErrorCode, RootReply, RootRequest, UpdateStep,
-    UpdateStepState, update_snapshot_label,
+    MAX_REQUEST_FRAME, OutputStream, PROTOCOL_VERSION, RestartReason, RootAct, RootErrorCode, RootReply, RootRequest,
+    UpdateStep, UpdateStepState, update_snapshot_label,
 };
 use serde_json::{Value, json};
 use std::collections::VecDeque;
@@ -607,6 +607,48 @@ fn an_update_killed_after_its_snapshot_reads_as_interrupted_with_the_way_back() 
     assert!(
         told.ends_with("\nRestart to use the new kernel: crowbar power restart\n"),
         "{told}"
+    );
+}
+
+#[test]
+fn an_update_killed_in_its_clean_up_says_what_was_done_and_offers_its_restart() {
+    let machine = Machine::new();
+    let asked = machine.root_helper(|framed| {
+        let soon = Instant::now() + Duration::from_secs(20);
+        says(framed, &made_a_snapshot());
+        let restart = vec![RestartReason::Kernel];
+        let turn = [
+            step(UpdateStep::System, UpdateStepState::Done, None),
+            RootReply::YourTurn { restart },
+        ];
+        says(framed, &turn);
+        let _: Value = framed.read_frame_before(soon).unwrap();
+        says(framed, &[step(UpdateStep::CleanUp, UpdateStepState::Begins, None)]);
+        let _ = framed.read_frame_bytes_before(soon);
+    });
+    let mut job = JobOf::start(&machine);
+    job.says();
+    wait_for_the_ask(&asked);
+    let clean_up = |report: &Value| {
+        let steps = report["job"]["steps"].as_array().unwrap();
+        steps.iter().find(|step| step["step"] == "clean_up").unwrap()["state"].clone()
+    };
+    let until = Instant::now() + Duration::from_secs(20);
+    while clean_up(&machine.json(&["software", "progress", "--json"])) != "running" {
+        assert!(Instant::now() < until, "the clean-up never began");
+    }
+    job.child.kill().unwrap();
+    job.child.wait().unwrap();
+    assert_eq!(
+        machine.json(&["software", "progress", "--json"])["state"],
+        "interrupted"
+    );
+    let told = String::from_utf8(machine.run(&["software", "progress"]).stdout).unwrap();
+    assert_eq!(
+        told,
+        format!(
+            "The last update stopped while it cleaned up. What could be updated is updated. The next update of Void packages cleans up the rest. Go back to before it with: crowbar snapshots restore {LABEL}\nRestart to use the new kernel: crowbar power restart\n"
+        )
     );
 }
 

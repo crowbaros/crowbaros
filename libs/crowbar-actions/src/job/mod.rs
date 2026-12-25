@@ -177,7 +177,9 @@ pub struct UpdateNotes {
     pub snapshot: Option<String>,
     /// The updates before it that made a snapshot, newest first.
     pub before: Vec<PastUpdate>,
-    /// Why a restart was still on offer when it began.
+    /// Why a restart was still on offer when it began. From its turn before a
+    /// clean-up on, also why it needs one itself, so that one cut short after
+    /// that offers it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub restart: Vec<RestartReason>,
 }

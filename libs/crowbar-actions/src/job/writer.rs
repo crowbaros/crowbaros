@@ -145,14 +145,18 @@ impl<R: Serialize + Clone> Writer<R> {
 
     /// Changes what a later reader has to know. When it cannot be written, as
     /// on a full disk, the log makes room for it, and the log says so when
-    /// even that is not enough.
-    pub fn keep(&self, change: impl FnOnce(&mut Job<R>)) {
+    /// even that is not enough. It answers whether the log still has all it
+    /// had.
+    pub fn keep(&self, change: impl FnOnce(&mut Job<R>)) -> bool {
         let mut under_way = self.under_way();
         change(&mut under_way.job);
         if self.write_now(&mut under_way).is_ok() {
-            return;
+            return true;
         }
         let emptied = under_way.log.set_len(0).and_then(|()| under_way.log.sync_all());
+        if emptied.is_ok() {
+            under_way.logged = 0;
+        }
         if let Err(e) = self.write_now(&mut under_way) {
             let said = format!("How this went could not be kept. {}\n", e.message);
             eprint!("crowbar: {said}");
@@ -160,6 +164,7 @@ impl<R: Serialize + Clone> Writer<R> {
         } else if emptied.is_ok() {
             let _ = under_way.log.write_all(LOG_EMPTIED.as_bytes());
         }
+        emptied.is_err()
     }
 
     fn write_now(&self, under_way: &mut UnderWay<R>) -> Result<(), ActionError> {
