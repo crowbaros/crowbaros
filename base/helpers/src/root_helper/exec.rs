@@ -12,7 +12,7 @@ use std::fs::OpenOptions;
 use std::io::{self, Read};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -27,8 +27,11 @@ pub(super) const CORE_COPY_DEADLINE: Duration = Duration::from_secs(120);
 const CORE_PART_CLEAR_DEADLINE: Duration = Duration::from_secs(5);
 /// The `PATH` an explicit root command runs with.
 const ROOT_COMMAND_ENV_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+/// How `xbps-install` exits when no repository it can read has a package it was
+/// given by name.
+const XBPS_FOUND_NO_PACKAGE: i32 = 2;
 /// What follows XBPS's own refusal to update anything before a held `xbps`.
-const XBPS_ON_HOLD: &str = "\nXBPS is on hold and has an update, so nothing was updated. Release it with `sudo xbps-pkgdb -m unhold xbps`, then update again.";
+const XBPS_ON_HOLD: &str = "\nXBPS has an update and was on hold when this update was asked for, so nothing was updated. If it still is, release it with `sudo xbps-pkgdb -m unhold xbps`, then update again.";
 
 /// Held for the whole of one confirmed act or batch, so two callers' package
 /// transactions never meet on XBPS's package database lock, the machine never
@@ -153,7 +156,8 @@ pub(super) fn run_root_act(
 /// [`run_root_act`] with the act's `commands` run in order until one exits
 /// with a failure, ending a command's process group once it has run for
 /// `deadline`. An error XBPS printed while exiting with success, such as an
-/// unreachable repository, lets the rest run and then fails the act.
+/// unreachable repository, lets the rest run and then fails the act. An
+/// update goes on when no repository has XBPS itself, as XBPS's own does.
 pub(super) fn run_root_act_within(
     act: &ResolvedAct,
     commands: &[(String, Vec<String>)],
@@ -359,6 +363,9 @@ fn run_command(
     if xbps_waits_for_its_release(act, detail) {
         message.push_str(XBPS_ON_HOLD);
     }
+    if no_repository_has_xbps(act, args, status) {
+        return Ok(Ok(()));
+    }
     if !status.success() {
         return Err((RootErrorCode::IoError, message));
     }
@@ -367,6 +374,12 @@ fn run_command(
     } else {
         Ok(())
     })
+}
+
+fn no_repository_has_xbps(act: &ResolvedAct, args: &[String], status: ExitStatus) -> bool {
+    matches!(act, ResolvedAct::Software(SoftwareAct::Update { .. }))
+        && args.last().is_some_and(|package| package == "xbps")
+        && status.code() == Some(XBPS_FOUND_NO_PACKAGE)
 }
 
 fn xbps_waits_for_its_release(act: &ResolvedAct, detail: &str) -> bool {

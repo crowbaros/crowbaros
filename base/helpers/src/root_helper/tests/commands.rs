@@ -352,6 +352,7 @@ echo "$*" >> asked
 if [ -e mirror-down ]; then echo "ERROR: [reposync] failed to fetch the index" >&2; fi
 case "$*" in
   "-Suy xbps")
+    if [ -e not-carried ]; then echo "ERROR: Package 'xbps' not found in repository pool." >&2; exit 2; fi
     if [ -e unwritable ]; then echo "ERROR: xbps-2.0_1: failed to unpack" >&2; exit 1; fi
     if [ "$(cat xbps)" = 2.0_1 ]; then echo "Package 'xbps' is up to date." >&2; exit 0; fi
     echo 2.0_1 > needs-xbps
@@ -359,7 +360,7 @@ case "$*" in
     echo 2.0_1 > xbps
     echo "xbps-2.0_1: updated successfully." ;;
   -Suy)
-    if [ "$(cat xbps)" != 2.0_1 ]; then
+    if [ ! -e not-carried ] && [ "$(cat xbps)" != 2.0_1 ]; then
       echo "ERROR: The 'xbps' package must be updated, please run \`xbps-install -u xbps\`" >&2
       exit 16
     fi
@@ -448,6 +449,13 @@ fn an_update_stops_with_xbpss_words_when_its_own_update_fails() {
     assert!(message.ends_with("ERROR: xbps-2.0_1: failed to unpack"), "{message}");
     assert_eq!(update.read("asked"), "-Suy xbps");
     assert_eq!(update.installed(), ["1.0_1"; 3]);
+}
+
+#[test]
+fn an_update_goes_on_when_no_repository_has_xbps_itself() {
+    let update = StandInUpdate::new("1.0_1", Some("not-carried"));
+    update.run().0.unwrap();
+    assert_eq!(update.installed(), ["1.0_1", "2.0_1", "2.0_1"]);
 }
 
 #[test]
