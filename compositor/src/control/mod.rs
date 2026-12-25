@@ -11,9 +11,10 @@
 //! control channel".
 //!
 //! Each request gets one reply. The compositor also sends the shell events,
-//! at any time, with no reply. The unlock authority may send `lock` and
-//! `unlock`, and nothing else, and is sent no events. Where it listens, the
-//! shell's `unlock` is refused. A `lock` is answered once every display
+//! at any time, with no reply. The unlock authority may send `lock`,
+//! `unlock`, and an identity check's three requests, whose replies wait for
+//! the person, and is sent no events. Where it listens, the shell's `unlock`
+//! is refused. A `lock` is answered once every display
 //! shows the session locked, and the connection is sent nothing in between
 //! (see `lock.rs`).
 //!
@@ -210,12 +211,14 @@ impl State {
             let kind = connection.kind;
             let reply = match std::str::from_utf8(&message) {
                 Ok(text) => match kind {
-                    ChannelKind::Shell => self.control_request(id, text),
+                    ChannelKind::Shell => Some(self.control_request(id, text)),
                     ChannelKind::Authority => self.authority_request(id, text),
                 },
-                Err(_) => error_reply("the request is not UTF-8"),
+                Err(_) => Some(error_reply("the request is not UTF-8")),
             };
-            self.send_control(id, &reply);
+            if let Some(reply) = reply {
+                self.send_control(id, &reply);
+            }
         }
     }
 

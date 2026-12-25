@@ -209,7 +209,7 @@ CORE = act("Copy a core dump", [
     ("Size", "3.0 MiB (3145728 bytes)", False),
     ("Copy to", "/home/crowbar/.cache/crowbaros/cores/core.crowbar-lever.812.1765300000", True),
 ], sentence="Programs running as you can read the copy, the Agent among them. A core holds what its "
-            "program held: one of the shell, the unlock helper, or the root helper may hold your password, "
+            "program held: one of the shell, Fulcrum, the unlock helper, or the root helper may hold your password, "
             "and one of Lever, a harness, or the keyring's daemon values from the keyring.")
 RESTART = act("Restart the machine", [("Command", "/usr/bin/reboot", True)],
               sentence="The machine restarts now, and apps close without saving.")

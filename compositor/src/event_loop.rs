@@ -155,6 +155,10 @@ pub enum TimerKey {
     AskDwell(u64),
     /// Periodic repaint tick while an active ask's 500 ms wait fills its progress bar.
     AskProgress(u64),
+    /// Backspace is held over an identity check's field, and erases again.
+    IdentityCheckRepeat,
+    /// An identity check's asker left a while ago, and its card closes.
+    IdentityCheckLeft,
     /// A window asked to close through `crowbar_windows_v1` neither went
     /// nor opened a dialog in time.
     CloseWait(u64),

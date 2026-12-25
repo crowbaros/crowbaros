@@ -606,6 +606,22 @@ Fulcrum draws the ask card itself, on the CPU, from root-owned system fonts. Its
 
 **The Trusted Rule.** Only the canvas tone guides the choice among Fulcrum’s system palettes. Themes supply no ask colors, fonts or artwork. No app may use the amber mark, its keyhole or the card’s layout.
 
+### The identity check
+
+Fulcrum also draws the card that asks for the person's password when an app such as 1Password wants to know that it is them. It uses the ask's palettes, type, shadow and scrim, and must never pass for an ask, since the two are answered in different ways.
+
+| An ask | An identity check |
+| --- | --- |
+| The amber line and the keyhole | Neither. A plain 1px edge all round, and a 36px round person mark at the title's left |
+| Yes, with Ctrl+Alt+Enter, and never a password | A password field, **Continue** on Enter and **Cancel** on Esc |
+| A green or an amber Yes | Continue in the title's color on the card's, with no green and no amber |
+
+- **Words.** The title is always "1Password wants to check that it's you", with the app's name. The sentence under it is fixed for each thing the app asks for, and says that nothing changes on the machine. The words that came with the request stand in a well under "The request says", never under the app's name, since another program can have chosen them. They show as a caller's words do in an ask: escaped, on no line of their own making, and cut at 160 characters.
+- **The field.** Its label is above it: "Your CrowbarOS password". A 2px ring in the title's color says that it has the keyboard. It shows one 8px dot for each character, 22 at most. Room kept free below it, enough for the longest of these at the card's width, says "Wrong password. Try again.", "Caps Lock is on.", "Checking…" or "1Password stopped asking.", so nothing moves. What went wrong is red, #FF8A80 on dark and #B3261E on light, and always in words.
+- **Continue** is a quiet wash until something is typed.
+- **When the app stops asking**, the card says so and stays until Esc, Enter or 3 seconds with no key, and 10 seconds at most, so the rest of a password does not land in the window beneath. A card nobody has seen yet goes without a word.
+- **Size.** 520 wide, on the display with the pointer. It never scrolls. Where it has too little height it takes the narrow ask's spacing, then leaves out the request's words, then the sentence. The title, the field and both buttons always show.
+
 ## Do's and Don'ts
 
 ### Do:

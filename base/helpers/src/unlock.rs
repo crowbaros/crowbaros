@@ -17,11 +17,15 @@
 //! logged, and leaves the desktop unlocked. Locking the desktop leaves the
 //! keyring as it is.
 //!
+//! Beside that, on a thread of its own, it has the person's identity checked
+//! for the few apps that may ask (`identity_check.rs`).
+//!
 //! `crowbar-unlock lock` asks the compositor to lock, as the suspend hook
 //! does. `crowbar-unlock hash PASSWORD` prints a hash for /etc/shadow, as the
 //! image build sets the lab's password.
 
-use crate::{crypt, keyring, sys};
+use crate::password::{self, Password};
+use crate::{crypt, identity_check, keyring, sys};
 use crowbar_ipc::unlock::{PASSWORD_FIELD, UnlockReply};
 use crowbar_ipc::{frames, line, secret::wipe};
 use crowbar_person::app_environment;
@@ -38,9 +42,6 @@ use std::time::Duration;
 const SOCKET: &str = "/run/crowbar-unlock/socket";
 const COMPOSITOR: &str = "/run/crowbar-trusted/unlock/compositor";
 const SHELL: &str = "crowbar-shell";
-const WRONG_PAUSE: Duration = Duration::from_secs(2);
-
-const MAX_PASSWORD: usize = 1024;
 
 /// What the helper asks of the system, so a test can stand in for it.
 trait Authority {
@@ -60,23 +61,6 @@ trait Authority {
 /// Unlocks the person's keyring with a password, on a thread of its own.
 type Keyring = Arc<dyn Fn(&Password) -> Result<(), String> + Send + Sync>;
 
-/// A password the shell sent, cleared from memory when dropped.
-struct Password(String);
-
-impl Password {
-    /// The password, to check or to hand on.
-    fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl Drop for Password {
-    fn drop(&mut self) {
-        let mut bytes = std::mem::take(&mut self.0).into_bytes();
-        wipe(&mut bytes);
-    }
-}
-
 /// The password in one request line, which is cleared once read.
 fn read_password(stream: &mut impl Read) -> Result<Password, String> {
     let mut request = line::read_request_line(stream, line::MAX_REQUEST)?;
@@ -84,7 +68,7 @@ fn read_password(stream: &mut impl Read) -> Result<Password, String> {
     wipe(&mut request);
     let mut request = parsed?;
     let password = match request.remove(PASSWORD_FIELD) {
-        Some(Value::String(password)) => Password(password),
+        Some(Value::String(password)) => Password::from(password),
         _ => return Err("A request is the password, and nothing else".into()),
     };
     if !request.is_empty() {
@@ -109,10 +93,8 @@ fn answer(
         Ok(password) => password,
         Err(error) => return (UnlockReply::refused(error), None),
     };
-    if password.as_str().chars().count() > MAX_PASSWORD
-        || !crypt::password_matches(password.as_str().as_bytes(), authority.stored_hash().as_deref())
-    {
-        authority.pause();
+    let stored = authority.stored_hash();
+    if !password::matches(&password, stored.as_deref(), || authority.pause()) {
         return (UnlockReply::refused("Wrong password"), None);
     }
     // Unlock the keyring only after the compositor unlocks; nothing reads secrets while locked.
@@ -206,14 +188,13 @@ struct System;
 
 impl Authority for System {
     fn stored_hash(&self) -> Option<Vec<u8>> {
-        let person = sys::account_by_uid(crate::PERSON_UID).ok()??;
-        crypt::shadow_hash(&std::fs::read("/etc/shadow").ok()?, &person.name)
+        password::stored_hash()
     }
     fn tell_compositor(&mut self, op: &str) -> Result<(), String> {
         tell_compositor(Path::new(COMPOSITOR), op)
     }
     fn pause(&mut self) {
-        std::thread::sleep(WRONG_PAUSE);
+        password::pause();
     }
     fn keyring(&self) -> Keyring {
         Arc::new(|password: &Password| {
@@ -287,6 +268,9 @@ pub(crate) fn main(args: &[String]) -> Result<(), String> {
             let shell = sys::require(sys::account_by_name(SHELL), SHELL)?;
             let listener = sys::listen_as(Path::new(SOCKET), 0, shell.gid).map_err(|e| e.to_string())?;
             let opener = KeyringOpener::default();
+            if let Err(error) = identity_check::start(Path::new(COMPOSITOR)) {
+                println!("IDENTITY no app can have the person's identity checked: {error}");
+            }
             loop {
                 serve_one(&listener, shell.uid, &mut System, &opener);
             }
@@ -305,6 +289,7 @@ pub(crate) fn main(args: &[String]) -> Result<(), String> {
 mod tests {
     use super::*;
     use crate::crypt;
+    use crate::password::MAX_PASSWORD;
     use serde_json::json;
     use std::io::Write;
 
@@ -498,10 +483,16 @@ mod tests {
     fn a_keyring_unlock_that_panics_does_not_keep_the_next_from_running() {
         let opener = KeyringOpener::default();
         let panics: Keyring = Arc::new(|_: &Password| panic!("the keyring broke"));
-        assert!(opener.open(panics, Password("crowbar".into())).unwrap().join().is_err());
+        assert!(
+            opener
+                .open(panics, Password::from("crowbar".to_string()))
+                .unwrap()
+                .join()
+                .is_err()
+        );
         let fake = Fake::new("crowbar");
         opener
-            .open(fake.keyring(), Password("crowbar".into()))
+            .open(fake.keyring(), Password::from("crowbar".to_string()))
             .unwrap()
             .join()
             .unwrap();
@@ -768,7 +759,7 @@ mod tests {
         ))
         .unwrap()
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-        .filter(|file| file != "README.md")
+        .filter(|file| file != "README.md" && !file.starts_with("check"))
         .collect();
         assert_eq!(held, read.into_iter().map(str::to_string).collect());
     }

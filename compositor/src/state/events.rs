@@ -1,7 +1,7 @@
 //! Events to the shell: a message to each of its control connections, with
 //! no reply.
 
-use crate::{State, json::quote, model::control::ControlConnection};
+use crate::{State, json::quote, log, model::control::ControlConnection};
 
 impl State {
     /// Sends an event to every shell control connection that has stated the
@@ -22,6 +22,24 @@ impl State {
             if !self.controls.flush(&mut self.event_loop, id) {
                 self.close_control(id);
             }
+        }
+    }
+
+    pub(crate) fn authority_connected(&self, id: u64) -> bool {
+        self.controls.connection(id).is_some()
+    }
+
+    pub(crate) fn answer_authority(&mut self, id: u64, message: &str) {
+        self.controls.queue(id, message);
+        if !self.controls.flush(&mut self.event_loop, id) {
+            self.close_control(id);
+        }
+    }
+
+    pub(crate) fn answer_authority_in_secret(&mut self, id: u64, message: &[u8]) {
+        if !self.controls.send_secret(id, message) {
+            log::warning!("closed an unlock authority's connection that could not take a password");
+            self.close_control(id);
         }
     }
 

@@ -1261,8 +1261,8 @@ service action's full description in `crowbar describe` names the services.
 
 `diagnostics core` ([`src/diagnostics.rs`](src/diagnostics.rs)) sends
 `{"name": "<core>"}` to Base's root helper. A core holds what its program
-held: a core of the shell, the unlock helper, or the root helper may hold the
-person's password, and one of Lever, a harness, or the keyring's daemon values
+held: a core of the shell, Fulcrum, the unlock helper, or the root helper may
+hold the person's password, and one of Lever, a harness, or the keyring's daemon values
 from the keyring, so Base keeps cores for root alone
 ([Base's README](../../base/README.md#when-something-fails)). The `socklog`
 group, the person among it, lists `/var/log/crowbar-cores`, and the system's

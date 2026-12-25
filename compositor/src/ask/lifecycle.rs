@@ -64,14 +64,24 @@ impl State {
         self.asks.take_active();
         self.ask_pick_next();
         if self.asks.active().is_none() {
-            self.refresh_keyboard_focus();
-            self.refresh_pointer_focus();
-            self.queue_redraw_all();
+            self.input_goes_on_after_ask();
         }
     }
 
+    fn input_goes_on_after_ask(&mut self) {
+        if self.identity_check_shows() {
+            self.input_taken_by_ask();
+            self.left_identity_check_shows();
+        } else {
+            self.refresh_keyboard_focus();
+            self.refresh_pointer_focus();
+        }
+        self.queue_redraw_all();
+    }
+
     /// Shows the next ask when none shows: the person's first, then a
-    /// thread's, if the Agent's surface shows to draw it over.
+    /// thread's, if the Agent's surface shows to draw it over and no identity
+    /// check is open.
     pub(super) fn ask_pick_next(&mut self) {
         if self.asks.active().is_some() {
             return;
@@ -81,6 +91,7 @@ impl State {
             return;
         }
         if self.asks.thread_asks_waiting() != 0
+            && self.identity_check().is_none()
             && self.thread_ask_output_info().is_some()
             && let Some(next) = self.asks.next_thread_ask()
         {
@@ -106,9 +117,7 @@ impl State {
             caller: active.caller,
             own: active.own,
         });
-        self.refresh_keyboard_focus();
-        self.refresh_pointer_focus();
-        self.queue_redraw_all();
+        self.input_goes_on_after_ask();
     }
 
     /// Follows the Agent's surface for a thread's ask, once a turn before the
@@ -348,6 +357,7 @@ impl State {
 
     /// Called when the desktop locks: hides the ask and resets its dwell wait.
     pub(crate) fn ask_on_lock(&mut self) {
+        self.cancel_identity_check("ended by the lock");
         if self.asks.active().is_some() {
             self.reset_active_ask_dwell();
             if let Some(active) = self.asks.active_mut() {

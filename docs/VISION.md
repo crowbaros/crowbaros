@@ -268,7 +268,9 @@ asked. Suggestions start on. With them off no lookup is made.
    When a thread needs a password or code for another service, the person
    can provide it privately or decline. The thread gets a temporary file.
    The value stays out of the conversation. The person's CrowbarOS
-   password belongs only in the compositor's own ask.
+   password belongs only on the compositor's own cards, an ask as root or an
+   identity check, which tells an app that it is the person and allows
+   nothing on the machine.
    What the OS guards is not the harness's to ask about. Before the Agent
    acts as root, in any mode, CrowbarOS makes it show what it will do and
    wait for the person's yes. A yes comes from the person's own hand, and the

@@ -15,6 +15,7 @@ pub mod drm;
 pub mod gbm;
 pub mod gles;
 pub mod libinput;
+pub mod secret;
 pub mod shm;
 #[cfg(any(test, feature = "test-support"))]
 pub mod skip;

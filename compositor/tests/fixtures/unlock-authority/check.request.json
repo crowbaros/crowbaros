@@ -1,0 +1,6 @@
+{
+  "op": "check",
+  "app": "1Password",
+  "sentence": "This unlocks 1Password. It changes nothing on this machine.",
+  "says": "Foot wants to use your passwords"
+}

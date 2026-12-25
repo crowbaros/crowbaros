@@ -1,6 +1,6 @@
 use std::os::fd::OwnedFd;
 
-use fulcrum_sys::xkb::{Keyboard, KeymapNames, Modifiers};
+use fulcrum_sys::xkb::{Composer, Keyboard, KeymapNames, Modifiers, TYPED_ROOM};
 
 use crate::{
     log,
@@ -67,6 +67,7 @@ pub(crate) struct Seat {
     /// Keys the compositor took: pressed with Super held. Their releases are
     /// taken too, and no client ever hears of them.
     withheld: Vec<u32>,
+    typed_over_card: Vec<u32>,
     /// Buttons that went down while an ask had the pointer. Their releases
     /// are taken too, and no client ever hears of them.
     withheld_buttons: Vec<u32>,
@@ -100,6 +101,7 @@ impl Seat {
             keys: Vec::new(),
             physical_modifiers: Vec::new(),
             withheld: Vec::new(),
+            typed_over_card: Vec::new(),
             withheld_buttons: Vec::new(),
             super_alone: false,
             scale_scroll: None,
@@ -369,9 +371,35 @@ impl Seat {
         }
     }
 
+    pub(crate) fn typed(&self, key: u32, composer: Option<&mut Composer>, text: &mut [u8; TYPED_ROOM]) -> usize {
+        self.keyboard
+            .as_ref()
+            .map_or(0, |keyboard| keyboard.typed(key + 8, composer, text))
+    }
+
+    pub(crate) fn caps_lock(&self) -> bool {
+        self.keyboard.as_ref().is_some_and(Keyboard::caps_lock)
+    }
+
+    pub(crate) fn press_key_over_card(&mut self, key: u32) {
+        if !self.withhold_key(key) {
+            return;
+        }
+        self.typed_over_card.push(key);
+        if let Some(keyboard) = self.keyboard.as_mut() {
+            keyboard.update(key + 8, true);
+        }
+    }
+
     pub(crate) fn release_withheld_key(&mut self, key: u32) -> bool {
         if self.withheld.contains(&key) {
             self.withheld.retain(|held| *held != key);
+            if self.typed_over_card.contains(&key) {
+                self.typed_over_card.retain(|held| *held != key);
+                if let Some(keyboard) = self.keyboard.as_mut() {
+                    keyboard.update(key + 8, false);
+                }
+            }
             true
         } else {
             false

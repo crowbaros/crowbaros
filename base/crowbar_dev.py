@@ -86,6 +86,7 @@ SERVICE_RESTARTS = {
         "crowbar-root-helper",
         "crowbar-shell",
     ),
+    "crowbar-identity": ("crowbar-identity",),
     "crowbar-lever": ("crowbar-lever",),
     "crowbar-transfer": ("crowbar-transfer",),
     "crowbar-recorder": ("crowbar-recorder",),
@@ -97,6 +98,7 @@ SERVICE_RESTARTS = {
 
 # Groups image.sh makes that a machine installed from an older image lacks.
 SERVICE_GROUPS = ("crowbar-recorder",)
+SERVICE_ACCOUNTS = ("crowbar-identity",)
 
 DISRUPTIVE_SERVICES = frozenset(
     {"crowbar-compositor", "crowbar-launcher", "crowbar-pipewire", "crowbar-apps"}
@@ -462,6 +464,7 @@ def collect_service_targets(programs, layers):
             "crowbar-vendor-updates",
             "crowbar-zone-suggestions",
             "crowbar-unlock",
+            "crowbar-identity",
             "crowbar-ctrl-alt-del",
             "crowbar-root-helper",
             "crowbar-monitor-status",
@@ -1159,11 +1162,15 @@ def run_detached_restart(
 
 
 def ensure_service_groups():
-    """Make each group the services' run scripts name that this machine lacks."""
+    """Make each group and account the services' run scripts name that this machine lacks."""
     for group in SERVICE_GROUPS:
         if subprocess.run(["getent", "group", group], stdout=subprocess.DEVNULL, check=False).returncode:
             subprocess.run(["groupadd", "-r", group], check=True)
             print(f"{group}: made the group", flush=True)
+    for account in SERVICE_ACCOUNTS:
+        if subprocess.run(["getent", "passwd", account], stdout=subprocess.DEVNULL, check=False).returncode:
+            subprocess.run(["useradd", "-r", "-M", "-d", "/var/empty", "-s", "/usr/bin/nologin", account], check=True)
+            print(f"{account}: made the account", flush=True)
 
 
 def install_packages(packages):

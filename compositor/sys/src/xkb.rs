@@ -36,6 +36,12 @@ const XKB_STATE_MODS_LATCHED: c_int = 1 << 1;
 const XKB_STATE_MODS_LOCKED: c_int = 1 << 2;
 const XKB_STATE_LAYOUT_EFFECTIVE: c_int = 1 << 7;
 const XKB_KEYSYM_CASE_INSENSITIVE: c_int = 1 << 0;
+const XKB_COMPOSE_FEED_ACCEPTED: c_int = 1;
+const XKB_COMPOSE_NOTHING: c_int = 0;
+const XKB_COMPOSE_COMPOSED: c_int = 2;
+const XKB_COMPOSE_CANCELLED: c_int = 3;
+const COMPOSE_LOCALE: &CStr = c"en_US.UTF-8";
+const CAPS_LOCK: &CStr = c"Lock";
 
 #[link(name = "xkbcommon")]
 unsafe extern "C" {
@@ -68,12 +74,17 @@ unsafe extern "C" {
     fn xkb_state_update_key(state: *mut c_void, key: xkb_keycode_t, direction: c_int) -> c_int;
     fn xkb_state_serialize_mods(state: *mut c_void, components: c_int) -> xkb_mod_mask_t;
     fn xkb_state_serialize_layout(state: *mut c_void, components: c_int) -> xkb_layout_index_t;
-}
-
-#[cfg(test)]
-#[link(name = "xkbcommon")]
-unsafe extern "C" {
     fn xkb_state_key_get_one_sym(state: *mut c_void, key: xkb_keycode_t) -> u32;
+    fn xkb_state_key_get_utf8(state: *mut c_void, key: xkb_keycode_t, buffer: *mut c_char, size: usize) -> c_int;
+    fn xkb_state_mod_name_is_active(state: *mut c_void, name: *const c_char, components: c_int) -> c_int;
+    fn xkb_compose_table_new_from_locale(context: *mut c_void, locale: *const c_char, flags: c_int) -> *mut c_void;
+    fn xkb_compose_table_unref(table: *mut c_void);
+    fn xkb_compose_state_new(table: *mut c_void, flags: c_int) -> *mut c_void;
+    fn xkb_compose_state_unref(state: *mut c_void);
+    fn xkb_compose_state_feed(state: *mut c_void, keysym: u32) -> c_int;
+    fn xkb_compose_state_reset(state: *mut c_void);
+    fn xkb_compose_state_get_status(state: *mut c_void) -> c_int;
+    fn xkb_compose_state_get_utf8(state: *mut c_void, buffer: *mut c_char, size: usize) -> c_int;
 }
 
 unsafe extern "C" {
@@ -205,11 +216,125 @@ impl Keyboard {
         }
     }
 
-    /// The keysym a key gives now, for the compositor's own keys.
-    #[cfg(test)]
+    /// Whether Caps Lock is on.
+    pub fn caps_lock(&self) -> bool {
+        // SAFETY: the state is valid for as long as `self`, and the name is
+        // NUL-terminated.
+        unsafe { xkb_state_mod_name_is_active(self.state.as_ptr(), CAPS_LOCK.as_ptr(), XKB_STATE_MODS_LOCKED) == 1 }
+    }
+
+    /// What a key types now, in UTF-8, into `text`: how many bytes, which is
+    /// 0 for a key that types nothing, and for one that `composer` keeps as
+    /// part of a character still to come. It goes into the caller's own
+    /// buffer, for the caller to clear.
+    pub fn typed(&self, keycode: u32, composer: Option<&mut Composer>, text: &mut [u8; TYPED_ROOM]) -> usize {
+        if let Some(composer) = composer {
+            match composer.feed(self.keysym(keycode), text) {
+                Composed::Nothing => {}
+                Composed::Waits => return 0,
+                Composed::Text(length) => return length,
+            }
+        }
+        // SAFETY: the state is valid for as long as `self`, and the library
+        // writes at most `text.len()` bytes, the closing NUL among them.
+        let length =
+            unsafe { xkb_state_key_get_utf8(self.state.as_ptr(), keycode, text.as_mut_ptr().cast(), text.len()) };
+        whole(length)
+    }
+
     fn keysym(&self, keycode: u32) -> u32 {
         // SAFETY: the state is valid for as long as `self`.
         unsafe { xkb_state_key_get_one_sym(self.state.as_ptr(), keycode) }
+    }
+}
+
+/// The room for what one key types, in bytes, with its closing NUL.
+pub const TYPED_ROOM: usize = 64;
+
+fn whole(length: c_int) -> usize {
+    usize::try_from(length)
+        .ok()
+        .filter(|length| *length < TYPED_ROOM)
+        .unwrap_or(0)
+}
+
+enum Composed {
+    Nothing,
+    Waits,
+    Text(usize),
+}
+
+/// The keys pressed so far of a character that takes more than one, such as a
+/// dead key and the letter after it.
+pub struct Composer {
+    context: NonNull<c_void>,
+    table: NonNull<c_void>,
+    state: NonNull<c_void>,
+}
+
+impl Composer {
+    /// Reads the system's table of such characters, or `None` where it has
+    /// none.
+    pub fn new() -> Option<Self> {
+        // SAFETY: each call gets valid arguments, and each result is checked
+        // for null before use. The three objects are freed in `Drop`.
+        unsafe {
+            let context = NonNull::new(xkb_context_new(0))?;
+            let Some(table) = NonNull::new(xkb_compose_table_new_from_locale(
+                context.as_ptr(),
+                COMPOSE_LOCALE.as_ptr(),
+                0,
+            )) else {
+                xkb_context_unref(context.as_ptr());
+                return None;
+            };
+            let Some(state) = NonNull::new(xkb_compose_state_new(table.as_ptr(), 0)) else {
+                xkb_compose_table_unref(table.as_ptr());
+                xkb_context_unref(context.as_ptr());
+                return None;
+            };
+            Some(Composer { context, table, state })
+        }
+    }
+
+    /// Forgets the keys pressed so far.
+    pub fn reset(&mut self) {
+        // SAFETY: the state is valid for as long as `self`.
+        unsafe { xkb_compose_state_reset(self.state.as_ptr()) };
+    }
+
+    fn feed(&mut self, keysym: u32, text: &mut [u8; TYPED_ROOM]) -> Composed {
+        // SAFETY: the state is valid for as long as `self`, and the library
+        // writes at most `text.len()` bytes, the closing NUL among them.
+        unsafe {
+            if xkb_compose_state_feed(self.state.as_ptr(), keysym) != XKB_COMPOSE_FEED_ACCEPTED {
+                return Composed::Waits;
+            }
+            match xkb_compose_state_get_status(self.state.as_ptr()) {
+                XKB_COMPOSE_NOTHING => Composed::Nothing,
+                XKB_COMPOSE_COMPOSED => {
+                    let length = xkb_compose_state_get_utf8(self.state.as_ptr(), text.as_mut_ptr().cast(), text.len());
+                    self.reset();
+                    Composed::Text(whole(length))
+                }
+                XKB_COMPOSE_CANCELLED => {
+                    self.reset();
+                    Composed::Waits
+                }
+                _ => Composed::Waits,
+            }
+        }
+    }
+}
+
+impl Drop for Composer {
+    fn drop(&mut self) {
+        // SAFETY: each was made in `new`, and nothing else frees them.
+        unsafe {
+            xkb_compose_state_unref(self.state.as_ptr());
+            xkb_compose_table_unref(self.table.as_ptr());
+            xkb_context_unref(self.context.as_ptr());
+        }
     }
 }
 
@@ -436,6 +561,49 @@ mod tests {
         assert_eq!(keyboard.keysym(KEY_A), XKB_KEY_A);
         assert!(keyboard.update(LEFT_SHIFT, false));
         assert_eq!(keyboard.modifiers(), Modifiers::default());
+    }
+
+    fn types(keyboard: &Keyboard, composer: Option<&mut Composer>, keycode: u32) -> String {
+        let mut text = [0u8; TYPED_ROOM];
+        let length = keyboard.typed(keycode, composer, &mut text);
+        String::from_utf8(text[..length].to_vec()).unwrap()
+    }
+
+    #[test]
+    fn a_key_types_what_the_modifiers_and_caps_lock_make_of_it() {
+        const CAPS: u32 = 58 + 8;
+        let mut keyboard = Keyboard::new(&KeymapNames::default()).unwrap();
+        assert_eq!(types(&keyboard, None, KEY_A), "a");
+        assert_eq!(types(&keyboard, None, LEFT_SHIFT), "");
+        keyboard.update(LEFT_SHIFT, true);
+        assert_eq!(types(&keyboard, None, KEY_A), "A");
+        assert!(!keyboard.caps_lock());
+        keyboard.update(LEFT_SHIFT, false);
+        keyboard.update(CAPS, true);
+        keyboard.update(CAPS, false);
+        assert!(keyboard.caps_lock());
+        assert_eq!(types(&keyboard, None, KEY_A), "A");
+    }
+
+    #[test]
+    fn a_dead_key_and_the_letter_after_it_type_one_character() {
+        const APOSTROPHE: u32 = 40 + 8;
+        const KEY_E: u32 = 18 + 8;
+        let Some(mut composer) = Composer::new() else {
+            return crate::skip::skipped("no table of composed characters");
+        };
+        let keyboard = Keyboard::new(&KeymapNames {
+            layout: "us".into(),
+            variant: "intl".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(types(&keyboard, Some(&mut composer), KEY_A), "a");
+        assert_eq!(types(&keyboard, Some(&mut composer), APOSTROPHE), "");
+        assert_eq!(types(&keyboard, Some(&mut composer), KEY_E), "\u{e9}");
+        assert_eq!(types(&keyboard, Some(&mut composer), APOSTROPHE), "");
+        composer.reset();
+        assert_eq!(types(&keyboard, Some(&mut composer), KEY_E), "e");
     }
 
     #[test]

@@ -419,13 +419,13 @@ class RestartPartitioningAndSnapshots(unittest.TestCase):
         self.assertIn("crowbar-apps", plan["staged"])
         self.assertIn("crowbar-compositor", plan["staged"])
         self.assertIn("crowbar-launcher", plan["staged"])
-        self.assertEqual(len(all_planned), 14)
+        self.assertEqual(len(all_planned), 15)
 
         forced = crowbar_dev.partition_restarts({}, ["services"], restart_now=True)
         self.assertIn("crowbar-pipewire", forced["immediate"])
         self.assertIn("crowbar-apps", forced["immediate"])
 
-    def test_a_live_apply_of_the_services_makes_the_groups_an_older_image_lacks(self):
+    def test_a_live_apply_of_the_services_makes_the_groups_and_accounts_an_older_image_lacks(self):
         for present in (True, False):
             calls = []
 
@@ -437,6 +437,9 @@ class RestartPartitioningAndSnapshots(unittest.TestCase):
                 crowbar_dev.ensure_service_groups()
             made = [argv for argv in calls if argv[0] == "groupadd"]
             self.assertEqual(made, [] if present else [["groupadd", "-r", "crowbar-recorder"]])
+            made = [argv for argv in calls if argv[0] == "useradd"]
+            self.assertEqual(made, [] if present else [
+                ["useradd", "-r", "-M", "-d", "/var/empty", "-s", "/usr/bin/nologin", "crowbar-identity"]])
         root = inspect.getsource(crowbar_dev.run_apply_root)
         self.assertLess(root.index("ensure_service_groups()"), root.index("install-desktop.sh"))
 

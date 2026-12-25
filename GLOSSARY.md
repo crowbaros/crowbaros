@@ -378,6 +378,10 @@ _Avoid_: Prompt, approval, confirmation dialog
 The person's answer that lets an ask's act run: the confirm chord, or a click on the ask's Yes button that the compositor saw come from a real pointer. It counts only after the ask has been shown, unchanged and uncovered, for half a second, wherever a long act is scrolled to. Escape or the ask's No button is a no. Nothing an app or the Agent's pointer does counts.
 _Avoid_: Approval, consent
 
+**Identity check**:
+A question whether it is the person at the machine, asked for one of the few apps Base knows, such as 1Password when it unlocks. The compositor draws it on a card of its own and takes the person's password, which only the unlock helper sees and checks. The person's CrowbarOS password belongs only on the compositor's own cards, an ask as root or an identity check. It allows nothing on the machine, so it is no ask: it has no yes, never wears the authority mark, and neither YOLO mode nor a root allowance answers it.
+_Avoid_: Authentication prompt, polkit prompt
+
 **Confirm chord**:
 Ctrl+Alt+Enter. The compositor takes it before any app hears it. It answers the ask that is showing once ready, and with none showing it does nothing.
 
