@@ -180,7 +180,11 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
   The harness's own permission checks still apply. These choices appear
   in the [list of targets](../../lever/README.md#delegate-targets). Giving a
   [task](../../lever/README.md#delegate) directly from the terminal counts
-  as asking. Under **Titles**, choose which harness and
+  as asking. **Levels of delegates** (1 to 5, 3 by default) says how far a
+  delegate can pass on part of its work. At 1 a delegate can’t give work to
+  others. **Delegates at once** (1 to 16, 8 by default) is the most that can work
+  under one thread, counting every level. A lower limit stops nothing that
+  already works. Under **Titles**, choose which harness and
   Model write a thread's title. Use the thread's own harness or one
   instance for every thread.
 - **Projects** shows the folder and where each starting choice comes from.

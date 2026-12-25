@@ -1991,6 +1991,28 @@ fn project_limits_start_empty_and_never_discard_a_newer_choice() {
 }
 
 #[test]
+fn every_limit_on_delegates_lever_takes_is_a_choice_or_shows_as_the_current_one() {
+    use crowbar_protocol::lever::DelegationSettings;
+    for (limit, range) in [
+        (DelegateLimit::Levels, DelegationSettings::LEVELS),
+        (DelegateLimit::AtOnce, DelegationSettings::ACTIVE),
+    ] {
+        for value in range.clone() {
+            let choices = limit.choices(value);
+            assert!(
+                choices.contains(&value) && choices.is_sorted_by(|a, b| a < b),
+                "{choices:?}"
+            );
+            assert!(choices.iter().all(|choice| range.contains(choice)), "{choices:?}");
+        }
+        let default = limit.of(&DelegationSettings::default());
+        let usual = limit.choices(default);
+        assert_eq!((usual.first(), usual.last()), (Some(range.start()), Some(range.end())));
+    }
+    assert_eq!(DelegateLimit::AtOnce.choices(7), [1, 2, 3, 4, 6, 7, 8, 12, 16]);
+}
+
+#[test]
 fn delegation_settings_keep_the_two_choices_independent_and_follow_live_changes() {
     let backend = FakeBackend::with_defaults();
     let mut state = LeverSettingsState::new(PageId::Threads);
@@ -2010,16 +2032,24 @@ fn delegation_settings_keep_the_two_choices_independent_and_follow_live_changes(
     assert_eq!(state.snapshot().delegation.when, DelegationWhen::OnlyWhenIAsk);
     assert!(state.allow_delegation("opencode", true, &backend));
     assert!(!state.allow_delegation("removed", true, &backend));
+    assert!(state.set_delegate_limit(DelegateLimit::Levels, 1, &backend));
+    assert!(state.set_delegate_limit(DelegateLimit::AtOnce, 12, &backend));
     let saved = backend.instances().unwrap().delegation;
     assert!(saved.disabled.is_empty());
+    assert_eq!(
+        (saved.levels, saved.active, saved.when),
+        (1, 12, DelegationWhen::OnlyWhenIAsk)
+    );
     let mut broken = backend.instances().unwrap();
     broken.settings_error = Some("Invalid settings".into());
     state.apply_snapshot(broken);
     assert!(!state.set_delegation_when(DelegationWhen::WheneverUseful, &backend));
     assert!(!state.allow_delegation("opencode", false, &backend));
+    assert!(!state.set_delegate_limit(DelegateLimit::Levels, 2, &backend));
     assert_eq!(state.snapshot().delegation, saved);
     state.apply_disconnected("Stopped".into());
     assert!(!state.set_delegation_when(DelegationWhen::WheneverUseful, &backend));
+    assert!(!state.set_delegate_limit(DelegateLimit::AtOnce, 2, &backend));
     assert_eq!(state.snapshot().delegation, saved);
     assert_eq!(backend.instances().unwrap().delegation, saved);
 }

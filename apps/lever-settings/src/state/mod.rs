@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 mod confirm;
+mod delegation;
 mod draft;
 mod install;
 pub(crate) mod instructions;
@@ -26,6 +27,7 @@ use crowbar_vendor_apps::RecipeRevision;
 use std::collections::BTreeMap;
 
 pub(crate) use crowbar_protocol::lever::CapabilityTarget;
+pub(crate) use delegation::DelegateLimit;
 pub(crate) use draft::{InstanceDraft, format_shell_args, parse_shell_args};
 pub(crate) use install::{InstallFailure, InstallRun, Installation, can_install, can_sign_in};
 use models::InstanceOffers;
@@ -829,6 +831,15 @@ impl LeverSettingsState {
             when,
             ..self.instances.delegation.clone()
         };
+        self.save_delegation(next, backend)
+    }
+
+    pub(crate) fn set_delegate_limit(&mut self, limit: DelegateLimit, value: u8, backend: &dyn LeverBackend) -> bool {
+        let mut next = self.instances.delegation.clone();
+        match limit {
+            DelegateLimit::Levels => next.levels = value,
+            DelegateLimit::AtOnce => next.active = value,
+        }
         self.save_delegation(next, backend)
     }
 

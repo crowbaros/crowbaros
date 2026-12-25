@@ -3,7 +3,7 @@
 //! menus. New threads: harness, Model, effort, and starting mode. Titles: the
 //! harness and Model that write a thread's title.
 
-use crate::state::{LeverSettingsState, PendingConfirm, STARTING_MODES};
+use crate::state::{DelegateLimit, LeverSettingsState, PendingConfirm, STARTING_MODES};
 use crate::view::browse::{PathField, path_field, path_problem};
 use crate::view::widgets::{
     Choice, WidgetCtx, dropdown_box, dropdown_wrap, named_action, page, page_title, section_title, select_option,
@@ -550,7 +550,71 @@ fn delegation_group(
         .flex_col()
         .gap(px(8.0))
         .child(section_title("Delegation", palette))
-        .child(group.child(manage_limits(view, state, palette, window, cx)))
+        .child(
+            group
+                .child(manage_limits(view, state, palette, window, cx))
+                .child(delegate_limit(view, state, DelegateLimit::Levels, palette, window, cx))
+                .child(delegate_limit(view, state, DelegateLimit::AtOnce, palette, window, cx)),
+        )
+}
+
+fn delegate_limit(
+    view: &LeverSettingsView,
+    state: &LeverSettingsState,
+    limit: DelegateLimit,
+    palette: UiPalette,
+    window: &mut Window,
+    cx: &mut Context<LeverSettingsView>,
+) -> gpui::Div {
+    let dropdown = Dropdown::DelegateLimit(limit);
+    let enabled = state.connected && state.snapshot().settings_error.is_none();
+    let open = enabled && view.open_dropdown == Some(dropdown);
+    let focus = view.focus_for(dropdown.trigger(), cx);
+    let current = limit.of(&state.snapshot().delegation);
+    let menu = open.then(|| {
+        limit
+            .choices(current)
+            .into_iter()
+            .fold(dropdown_box(), |options, value| {
+                let id = format!("{}-{value}", dropdown.trigger());
+                let focus = view.focus_for(&id, cx);
+                options.child(select_option(
+                    id,
+                    limit.label(value),
+                    value == current,
+                    WidgetCtx::new(&focus, focus.is_focused(window), palette),
+                    view.action_cb(cx, move |this, window, cx| {
+                        this.close_dropdown(window, cx);
+                        this.state.set_delegate_limit(limit, value, this.backend.as_ref());
+                        cx.notify();
+                    }),
+                ))
+            })
+    });
+    thread_row(
+        limit.title(),
+        Some(&limit.detail(current)),
+        dropdown_wrap(
+            select_trigger(
+                dropdown.trigger(),
+                limit.title(),
+                limit.label(current),
+                open,
+                enabled,
+                WidgetCtx::new(&focus, focus.is_focused(window), palette),
+                view.action_cb(cx, move |this, _, cx| {
+                    this.toggle_dropdown(dropdown);
+                    cx.notify();
+                }),
+            ),
+            menu,
+            view,
+            window,
+            cx,
+        ),
+        palette,
+        window,
+    )
 }
 
 pub(crate) fn render_threads(
@@ -1131,7 +1195,6 @@ pub(crate) fn render_threads(
                     )
                 }),
         )
-        .child(delegation_group(view, state, palette, window, cx))
         .child(
             div()
                 .flex()
@@ -1161,6 +1224,7 @@ pub(crate) fn render_threads(
                     )
                 }),
         )
+        .child(delegation_group(view, state, palette, window, cx))
 }
 
 #[cfg(all(test, feature = "gallery"))]

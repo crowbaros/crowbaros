@@ -20,7 +20,7 @@ pub(crate) mod widgets;
 use crate::backend::{BackendError, LeverBackend, LiveEvent};
 use crate::state::instructions::joined;
 use crate::state::projects::{Field, Projects};
-use crate::state::{AddStep, LeverSettingsState, PageId, PendingConfirm, ProviderDestination};
+use crate::state::{AddStep, DelegateLimit, LeverSettingsState, PageId, PendingConfirm, ProviderDestination};
 use crowbar_protocol::lever::{
     CapabilityStatus, MAX_BASE_URL_BYTES, MAX_MODEL_ID_CHARS, MAX_PROVIDER_NAME_CHARS, MAX_PROVIDER_SECRET_BYTES,
 };
@@ -54,6 +54,7 @@ pub(crate) enum Dropdown {
     ThreadsEffort,
     ThreadsMode,
     Delegation,
+    DelegateLimit(DelegateLimit),
     TitlesHarness,
     TitlesModel,
     GeneralSurface,
@@ -79,6 +80,8 @@ impl Dropdown {
             Self::ThreadsEffort => "threads-effort-select",
             Self::ThreadsMode => "threads-mode-select",
             Self::Delegation => "threads-delegation",
+            Self::DelegateLimit(DelegateLimit::Levels) => "threads-delegate-levels",
+            Self::DelegateLimit(DelegateLimit::AtOnce) => "threads-delegates-at-once",
             Self::TitlesHarness => "titles-harness-select",
             Self::TitlesModel => "titles-model-select",
             Self::GeneralSurface => "general-surface-select",
