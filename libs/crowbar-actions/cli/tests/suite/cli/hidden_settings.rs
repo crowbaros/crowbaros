@@ -150,9 +150,9 @@ fn settings_actions() -> Vec<(ActionId, Value)> {
             "theme" => *id != ActionId::ThemeValidate,
             "power" => matches!(id, ActionId::PowerGet | ActionId::PowerSet),
             "windows" => id.act().starts_with("placement-"),
-            "apps" | "bluetooth" | "clock" | "diagnostics" | "displays" | "git" | "network" | "record" | "services"
-            | "snapshots" | "software" | "sound" | "system-copy" | "time-zone" | "transfer" | "viewer"
-            | "workspaces" => false,
+            "apps" | "bluetooth" | "clock" | "diagnostics" | "displays" | "fonts" | "git" | "icon-packs"
+            | "network" | "record" | "services" | "snapshots" | "software" | "sound" | "system-copy" | "time-zone"
+            | "transfer" | "viewer" | "workspaces" => false,
             thing => panic!("say here whether the actions on {thing} keep settings"),
         })
         .map(|id| {

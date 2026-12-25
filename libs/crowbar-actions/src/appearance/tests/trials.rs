@@ -41,7 +41,7 @@ fn a_trial_carries_every_saved_preference() {
     let fx = Fixture::new();
     fx.save_own_themes();
     let preferences = json!({
-        "visuals":{"style":"soft"}, "typography":{"interface_family":"inter"}, "text_size":18,
+        "visuals":{"style":"soft"}, "typography":{"interface":"Inter"}, "text_size":18,
         "icons":{"folder":"teal"}, "cursor":{"family":"solid"}
     });
     fx.run("appearance", "set", preferences).unwrap();

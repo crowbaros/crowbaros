@@ -54,7 +54,7 @@ fn with_revision(revision: u64) -> Vec<u8> {
 }
 
 fn junk() -> impl Strategy<Value = Vec<u8>> {
-    let future = (4..200_u32, any::<u64>(), any::<bool>()).prop_map(|(version, revision, reduced)| {
+    let future = (5..200_u32, any::<u64>(), any::<bool>()).prop_map(|(version, revision, reduced)| {
         json!({
             "schema_version": version,
             "revision": revision,
@@ -67,7 +67,7 @@ fn junk() -> impl Strategy<Value = Vec<u8>> {
         proptest::collection::vec(any::<u8>(), 0..200),
         future,
         (1_u64 << 53..=u64::MAX).prop_map(with_revision),
-        Just(b"{\"schema_version\":3,\"revision\":\"many\"}".to_vec()),
+        Just(b"{\"schema_version\":4,\"revision\":\"many\"}".to_vec()),
         Just(b"[[[[".to_vec()),
         Just(vec![b' '; 300 * 1024]),
     ]

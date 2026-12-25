@@ -696,6 +696,8 @@ fn apply_theme_leaves_a_gtk_settings_file_over_the_limit_alone() {
     assert_eq!(gtk_settings(&fx), large);
 }
 
+const BUNDLED_FONT: &str = "font-family = \"\"\nfont-family = \"IBM Plex Mono\"\n";
+
 #[test]
 fn ghostty_starts_with_nullkeel_and_only_its_palette_follows_theme_changes() {
     let fx = TestFixture::new("ghostty");
@@ -713,7 +715,10 @@ fn ghostty_starts_with_nullkeel_and_only_its_palette_follows_theme_changes() {
     fx.store.apply_theme("nullkeel-dark", None).unwrap();
     assert_eq!(
         fs::read_to_string(&palette).unwrap(),
-        include_str!("../../../base/desktop/ghostty/ghostty.conf")
+        format!(
+            "{}{BUNDLED_FONT}",
+            include_str!("../../../base/desktop/ghostty/ghostty.conf")
+        )
     );
 
     let active = fx.store.apply_theme("nullkeel-light", None).unwrap();
@@ -755,7 +760,7 @@ fn ghostty_scales_the_font_size_its_own_configuration_sets_and_keeps_it_at_the_d
             let fonts: Vec<_> = written.lines().filter(|line| line.starts_with("font-size")).collect();
             assert!(written.starts_with(shipped), "{label} at {size}");
             let points = if size.is_default() {
-                assert_eq!(written, shipped, "{label}");
+                assert_eq!(written, format!("{shipped}{BUNDLED_FONT}"), "{label}");
                 own
             } else {
                 let [font] = fonts[..] else {
@@ -841,7 +846,7 @@ fn a_failed_app_does_not_hide_the_commit_or_skip_other_apps() {
     let active = saved.active(store);
     assert_eq!(
         fs::read_to_string(store.config_dir().join("ghostty.conf")).unwrap(),
-        generators::render_ghostty(&active)
+        generators::render_ghostty(&active) + BUNDLED_FONT
     );
     assert_eq!(
         fs::read_to_string(xdg.join("gtk-4.0/colors.css")).unwrap(),

@@ -4,7 +4,8 @@
 use crate::{
     ActiveTheme,
     color::{hex, hex_bare},
-    typography::TextSize,
+    fontconfig,
+    typography::{FontName, TextSize},
 };
 use std::fmt::Write as _;
 
@@ -13,7 +14,18 @@ pub const GTK_INTERFACE_SETTINGS: &str = "org.gnome.desktop.interface";
 /// The key of GTK's text scaling factor in [`GTK_INTERFACE_SETTINGS`].
 pub const GTK_TEXT_SCALING_KEY: &str = "text-scaling-factor";
 
+/// The key of GTK's interface font in [`GTK_INTERFACE_SETTINGS`].
+pub const GTK_FONT_KEY: &str = "font-name";
+/// The key of GTK's monospace font in [`GTK_INTERFACE_SETTINGS`].
+pub const GTK_MONOSPACE_FONT_KEY: &str = "monospace-font-name";
+
 const GTK_FONT_POINTS: f64 = 11.;
+
+/// A font as GTK names one: the family and the size it is designed for, which the text scaling
+/// factor scales. The comma ends the family, whose last word GTK could read as a style otherwise.
+pub fn gtk_font(font: FontName) -> String {
+    format!("{font}, {GTK_FONT_POINTS}")
+}
 
 /// GTK's text scaling factor for a text size: the size over the default, moved to the
 /// nearest factor that keeps GTK's 11 point interface font on a whole point.
@@ -22,17 +34,26 @@ pub fn gtk_text_scaling_factor(size: TextSize) -> f64 {
     (GTK_FONT_POINTS * scale).round() / GTK_FONT_POINTS
 }
 
-pub(crate) const FOOT_FONT: &str = "IBM Plex Mono";
 pub(crate) const FOOT_POINTS: f32 = 10.5;
 
-fn foot_font(size: TextSize) -> Option<String> {
+fn foot_font(active: &ActiveTheme) -> Option<String> {
+    let (font, size) = (active.typography.monospace, active.text_size);
     let scale = f32::from(size.px()) / f32::from(TextSize::DEFAULT.px());
     let points = (FOOT_POINTS * scale * 2.).round() / 2.;
-    (!size.is_default()).then(|| format!("font={FOOT_FONT}:size={points}"))
+    let chosen = font != FontName::MONOSPACE || !size.is_default();
+    chosen.then(|| format!("font={}:size={points}", fontconfig::pattern(font)))
 }
 
 /// Render `<xdg_config>/foot/theme.ini` for the Foot Wayland terminal.
 pub fn render_foot_ini(active: &ActiveTheme) -> String {
+    foot_ini(active, foot_font(active))
+}
+
+pub(crate) fn render_foot_colors(active: &ActiveTheme) -> String {
+    foot_ini(active, None)
+}
+
+fn foot_ini(active: &ActiveTheme, font: Option<String>) -> String {
     let c = &active.colors;
     let initial = active.appearance.as_str();
 
@@ -59,7 +80,7 @@ pub fn render_foot_ini(active: &ActiveTheme) -> String {
     );
     let _ = writeln!(out, "[main]");
     let _ = writeln!(out, "initial-color-theme={initial}");
-    if let Some(font) = foot_font(active.text_size) {
+    if let Some(font) = font {
         let _ = writeln!(out, "{font}");
     }
     let _ = writeln!(out);

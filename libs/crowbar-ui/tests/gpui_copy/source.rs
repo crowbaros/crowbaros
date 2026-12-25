@@ -224,6 +224,17 @@ fn a_named_emoji_face_is_a_primary_font() {
     assert!(guard.contains("&& !check_is_known_emoji_font(&postscript_name)"));
 }
 
+/// `patches/gpui-pre-0.3.15-fonts-again.patch`: a face given to the text system
+/// again takes the place of the one before it.
+#[test]
+fn a_face_given_again_replaces_the_one_before_it() {
+    let fonts = source("gpui_wgpu/src/cosmic_text_system.rs");
+    let added = between(&fonts, "    fn add_fonts(&mut self,", "\n    }\n");
+    let earlier = added.find("let earlier: Vec<_>").expect("the faces before are noted");
+    let load = added.find("db.load_font_source").expect("the new faces are loaded");
+    assert!(earlier < load && added[load..].contains("db.remove_face(id)"));
+}
+
 /// `patches/gpui-pre-0.3.15-run-backgrounds.patch`: the background of a run
 /// of text is as tall as the line's letters, so code in a sentence that wraps
 /// shows as one piece on each line and not as one block.

@@ -109,7 +109,7 @@ theme. Every other choice is the person's and holds for all themes.
 | --- | --- |
 | Colors and tone | The applied theme |
 | Wallpaper | A pinned picture, else the background chosen for the theme, else built-in artwork |
-| Style, density, bar height, dock icons, frame border, corners, shadow | The person's preferences. A control on **Inherit** follows the style or density |
+| Style, density, corners, window borders, bar and dock size | The person's preferences. **By style** and **By density** follow the first two. The shadow belongs to the style |
 | Fonts, text size, icons, cursor | The person's preferences |
 | Reduced motion | The person's preference. A theme cannot turn motion back on |
 | Protected asks | Fulcrum. It takes only the canvas tone |
@@ -127,8 +127,8 @@ recognize the palette, whichever theme carries it, and then draw opaque
 materials, a two-pixel frame edge and no shadow, and skip transitions.
 Reduced motion skips transitions with any theme.
 
-A font family or icon that a program lacks falls back for display. The
-saved choice stays. The [client](../../libs/crowbar-ui/src/typography.rs)
+A font or icon pack that is missing falls back for display. The
+saved choice stays, so it returns with the font or the pack. The [client](../../libs/crowbar-ui/src/typography.rs)
 checks local faces and metrics before it draws a family. The shell keeps
 font settings out of the frame protocol, and protected prompts retain
 their own typography.
@@ -136,8 +136,9 @@ their own typography.
 [The shared icon catalog](../../libs/crowbar-ui/assets/icons/README.md)
 supplies each native symbol in three treatments. Apps choose a symbol by
 purpose and the palette supplies its drawing and ink. The shell sends a
-treatment to Fulcrum when the connection advertises support. External apps
-retain their artwork and the Agent retains its mark. The preview renderer
+treatment to Fulcrum when the connection advertises support. Other apps
+show their own artwork, or that of an [icon pack](#fonts-and-icon-packs) in
+the launcher, dock and window switcher. The Agent retains its mark. The preview renderer
 and Fulcrum share the same [cursor drawings and click points](../../libs/crowbar-ui/assets/cursors/README.md).
 App-supplied cursor images stay under app control. The lock screen and
 an ask that owns the pointer use a fixed system cursor.
@@ -149,6 +150,40 @@ colors, measurements and any supported icon and cursor choices in one
 request. A fallback never changes the saved choices. Fulcrum owns the
 titlebar height, resize targets and tile bounds.
 
+## Fonts and icon packs
+
+A font choice is the name of any installed family, held as text that no
+settings file can misread. [`crowbar_actions::packs`](../../libs/crowbar-actions/src/packs/mod.rs)
+asks Fontconfig what is installed, off the window's thread, and tells
+monospace families from the rest. A program loads only the two it shows.
+
+One save carries the choice everywhere. CrowbarOS apps follow the record and
+read the font as the person. The shell follows it too, and gets the font's
+files from the launcher service, [checked on both sides](../architecture.md#who-a-program-is),
+since its account cannot read the person's folders. Both look again when a
+font folder changes. The portal and GSettings carry it to GTK. A Fontconfig file of
+ours puts it first for sans-serif and monospace. Foot and a linked Ghostty
+get the monospace font. Each of these files is ours alone, known by its
+[receipt](../../libs/crowbar-theme/README.md#application-settings), and a font
+the person names in their own files, or in files those include, wins there.
+GSettings holds no font until the person chooses one, and gets back what was
+there when the choice goes.
+
+A few fonts and app icon packs can be installed for the person without
+root. The catalog is code: a fixed release, its address, size, SHA-256
+digest and license for each. Only an explicit install reaches the network,
+through the [one reader of `curl`](../architecture.md). The bytes are checked
+before `tar` or `unzip` sees them, only the files the catalog names are
+kept, each within a bound, and the folder is moved into place once it is
+whole. Nothing downloaded is run. A receipt in the folder names each file with its
+digest, and [only those files](../../libs/crowbar-actions/README.md#fonts) are
+ever removed.
+
+An icon pack is a freedesktop icon theme. The launcher service reads it as
+the person and hands the shell bounded pixels, as it does with every icon.
+A pack changes how apps look from the outside. It is never set as the icon
+theme of GTK.
+
 ## Storage and first save
 
 The person's CrowbarOS configuration directory, `~/.config/crowbaros`,
@@ -156,7 +191,7 @@ holds everything.
 
 | Place | Holds |
 | --- | --- |
-| `appearance/active.json` | [The desktop](../../libs/crowbar-theme/README.md#saved-revisions): schema version 3, its revision, the desktop before it, the last background for each theme and the themes applied last |
+| `appearance/active.json` | [The desktop](../../libs/crowbar-theme/README.md#saved-revisions): schema version 4, its revision, the desktop before it, the last background for each theme and the themes applied last |
 | `appearance/wallpaper-<sha256>.rgba` | The pixels a desktop in the record names |
 | `themes/<id>/` | [A theme](../../libs/crowbar-theme/README.md#the-theme-library) the person made, or their edit of a shipped or installed one with that ID |
 | `themes/library.json` | Favorite and hidden theme IDs |
@@ -221,8 +256,9 @@ seen. A theme or a preference alone merges with what another program saved.
 
 The [shell](../../apps/shell/src/theme_catalog.rs) subscribes to
 `watch_appearance` on the existing launcher socket. Each notification
-fits in 128 bytes. The sequence advances on catalog edits even at the
-same appearance revision. On subscription, a change, a gap or reconnect,
+fits in 192 bytes. The sequence advances on catalog edits even at the
+same appearance revision. A notification also tells when an icon pack came or
+went, and the shell then reads the icons of its apps again. It asks for its fonts again when a font did. On subscription, a change, a gap or reconnect,
 the shell asks for one path-free `appearance` snapshot within 512 KiB.
 A separate transfer carries the bounded pixels for the observed picture
 revision. The shell watches for changes while reading the binary record

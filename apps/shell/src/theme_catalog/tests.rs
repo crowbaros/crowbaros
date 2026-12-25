@@ -57,10 +57,14 @@ impl Service {
 
     fn start(&self) -> (Watch, UnixStream, mpsc::Receiver<ThemeColors>) {
         let (frames, rx) = mpsc::channel();
-        let watcher = watch(self.client.clone(), move |theme| {
-            frames.send(theme.colors.clone()).unwrap();
-            Ok(())
-        })
+        let watcher = watch(
+            self.client.clone(),
+            move |theme| {
+                frames.send(theme.colors.clone()).unwrap();
+                Ok(())
+            },
+            |_| {},
+        )
         .unwrap()
         .unwrap();
         (watcher, self.request(Request::WatchAppearance {}), rx)
@@ -134,10 +138,14 @@ fn the_shell_subscribes_before_reading_the_initial_snapshot() {
 fn a_style_change_reaches_the_frames_without_a_palette_change() {
     let service = Service::new();
     let (frames, rx) = mpsc::channel();
-    let watcher = watch(service.client.clone(), move |theme| {
-        frames.send(theme.clone()).unwrap();
-        Ok(())
-    })
+    let watcher = watch(
+        service.client.clone(),
+        move |theme| {
+            frames.send(theme.clone()).unwrap();
+            Ok(())
+        },
+        |_| {},
+    )
     .unwrap()
     .unwrap();
     let mut stream = service.request(Request::WatchAppearance {});
@@ -161,7 +169,7 @@ fn a_style_change_reaches_the_frames_without_a_palette_change() {
 #[gpui::test]
 fn a_font_only_update_changes_the_shell_without_sending_fonts_to_fulcrum(cx: &mut gpui::TestAppContext) {
     use crate::{apply_appearance, tests::test_model};
-    use crowbar_theme::typography::{FontEdits, Pairing, TextSize, Weight};
+    use crowbar_theme::typography::{FontEdits, FontName, TextSize};
 
     let service = Service::new();
     let (watcher, mut stream, frames) = service.start();
@@ -174,9 +182,8 @@ fn a_font_only_update_changes_the_shell_without_sending_fonts_to_fulcrum(cx: &mu
     let before = model.read_with(cx, |m, _| m.palette().ui);
     saved.revision += 1;
     FontEdits {
-        pairing: Some(Pairing::Modern),
-        monospace_weight: Some(Weight::Bold),
-        ..Default::default()
+        interface: FontName::new("Nowhere Sans").ok(),
+        monospace: FontName::new("Nowhere Mono").ok(),
     }
     .apply(&mut saved.catalog.active.typography);
     saved.catalog.active.text_size = TextSize::new(20).unwrap();
@@ -186,7 +193,6 @@ fn a_font_only_update_changes_the_shell_without_sending_fonts_to_fulcrum(cx: &mu
     let after = model.read_with(cx, |m, _| m.palette().ui);
     assert_eq!(after.interface.text_size, TextSize::new(20).unwrap());
     assert_eq!(after.mono.text_size, after.interface.text_size);
-    assert_eq!(after.mono.weight, Weight::Bold);
     assert_eq!(after.interface.family, crowbar_ui::FONT_UI);
     assert_eq!(after.mono.family, crowbar_ui::FONT_MONO);
     assert_eq!(after.canvas, before.canvas);
@@ -228,6 +234,45 @@ fn take(watcher: &Watch) -> Update {
 }
 
 #[test]
+fn an_icon_pack_or_a_font_that_comes_or_goes_is_told_once_even_across_a_reconnect() {
+    let service = Service::new();
+    let (heard, packs) = mpsc::channel();
+    let _watcher = watch(
+        service.client.clone(),
+        |_| Ok(()),
+        move |news| heard.send(news).unwrap(),
+    )
+    .unwrap()
+    .unwrap();
+    let mut stream = service.request(Request::WatchAppearance {});
+    let saved = choice(1, nullkeel_dark());
+    let mut sequence = 0;
+    let mut say = |stream: &mut UnixStream, packs: u64, fonts: u64| {
+        sequence += 1;
+        let line = json!({"ok": true, "sequence": sequence, "revision": 1, "icon_packs": packs, "fonts": fonts});
+        write_json_line(stream, &line).unwrap();
+        service.reply(&saved);
+    };
+    let quiet = || packs.recv_timeout(Duration::from_millis(100)).is_err();
+    say(&mut stream, 7, 3);
+    say(&mut stream, 7, 3);
+    assert!(quiet());
+    say(&mut stream, 8, 3);
+    assert_eq!(packs.recv_timeout(TIMEOUT).unwrap(), News::IconPacks);
+    say(&mut stream, 8, 4);
+    assert_eq!(packs.recv_timeout(TIMEOUT).unwrap(), News::Fonts);
+    drop(stream);
+    let mut stream = service.request(Request::WatchAppearance {});
+    say(&mut stream, 9, 5);
+    assert_eq!(
+        [(); 2].map(|()| packs.recv_timeout(TIMEOUT).unwrap()),
+        [News::IconPacks, News::Fonts]
+    );
+    say(&mut stream, 9, 5);
+    assert!(quiet());
+}
+
+#[test]
 fn reconnect_arms_a_new_watch_before_recovering_the_latest_committed_snapshot() {
     use std::io::Write;
     let service = Service::new();
@@ -258,10 +303,14 @@ fn reconnect_arms_a_new_watch_before_recovering_the_latest_committed_snapshot() 
 fn returning_to_an_override_after_a_compositor_failure_revokes_the_painter() {
     let service = Service::new();
     let (frames, rx) = mpsc::channel();
-    let watcher = watch(service.client.clone(), move |theme| {
-        frames.send(theme.colors.clone()).unwrap();
-        anyhow::bail!("unavailable");
-    })
+    let watcher = watch(
+        service.client.clone(),
+        move |theme| {
+            frames.send(theme.colors.clone()).unwrap();
+            anyhow::bail!("unavailable");
+        },
+        |_| {},
+    )
     .unwrap()
     .unwrap();
     let mut stream = service.request(Request::WatchAppearance {});
@@ -284,14 +333,18 @@ fn retrying_the_compositor_does_not_repeat_catalog_events_or_launcher_reads() {
     let service = Service::new();
     let (frames, rx) = mpsc::channel();
     let mut failed = false;
-    let watcher = watch(service.client.clone(), move |theme| {
-        frames.send(theme.colors.clone()).unwrap();
-        if !failed {
-            failed = true;
-            anyhow::bail!("unavailable");
-        }
-        Ok(())
-    })
+    let watcher = watch(
+        service.client.clone(),
+        move |theme| {
+            frames.send(theme.colors.clone()).unwrap();
+            if !failed {
+                failed = true;
+                anyhow::bail!("unavailable");
+            }
+            Ok(())
+        },
+        |_| {},
+    )
     .unwrap()
     .unwrap();
     let mut stream = service.request(Request::WatchAppearance {});
@@ -892,13 +945,17 @@ fn failed_recovery_retries_a_refused_frame_once_without_repeating_the_save() {
     let service = Service::new();
     let (frames, rx) = mpsc::channel();
     let mut first = true;
-    let watcher = watch(service.client.clone(), move |theme| {
-        frames.send(theme.colors.clone()).unwrap();
-        if std::mem::take(&mut first) {
-            anyhow::bail!("Compositor busy");
-        }
-        Ok(())
-    })
+    let watcher = watch(
+        service.client.clone(),
+        move |theme| {
+            frames.send(theme.colors.clone()).unwrap();
+            if std::mem::take(&mut first) {
+                anyhow::bail!("Compositor busy");
+            }
+            Ok(())
+        },
+        |_| {},
+    )
     .unwrap()
     .unwrap();
     let stream = service.request(Request::WatchAppearance {});
@@ -917,14 +974,18 @@ fn failed_recovery_finishes_with_default_frames_after_a_delayed_color_command() 
     let (started, writing) = mpsc::sync_channel(1);
     let (release, delayed) = mpsc::channel();
     let mut first = true;
-    let watcher = watch(service.client.clone(), move |theme| {
-        if std::mem::take(&mut first) {
-            started.send(()).unwrap();
-            delayed.recv_timeout(TIMEOUT).unwrap();
-        }
-        frames.send(theme.colors.clone()).unwrap();
-        Ok(())
-    })
+    let watcher = watch(
+        service.client.clone(),
+        move |theme| {
+            if std::mem::take(&mut first) {
+                started.send(()).unwrap();
+                delayed.recv_timeout(TIMEOUT).unwrap();
+            }
+            frames.send(theme.colors.clone()).unwrap();
+            Ok(())
+        },
+        |_| {},
+    )
     .unwrap()
     .unwrap();
     let mut stream = service.request(Request::WatchAppearance {});
@@ -962,7 +1023,7 @@ fn recovery_gesture_is_immediate_and_an_older_picture_cannot_come_back(cx: &mut 
     light.trial_sequence = Some(7);
     light.preferences.reduced_motion = false;
     crowbar_theme::typography::FontEdits {
-        pairing: Some(crowbar_theme::typography::Pairing::Geometric),
+        interface: crowbar_theme::typography::FontName::new("Nowhere Sans").ok(),
         ..Default::default()
     }
     .apply(&mut light.catalog.active.typography);
@@ -970,6 +1031,7 @@ fn recovery_gesture_is_immediate_and_an_older_picture_cannot_come_back(cx: &mut 
     crowbar_theme::icons::IconEdits {
         treatment: Some(crowbar_theme::icons::Treatment::Solid),
         folder: Some(crowbar_theme::icons::FolderColor::Gold),
+        apps: None,
     }
     .apply(&mut light.catalog.active.icons);
     event(&mut stream, 1, 5);
@@ -1052,7 +1114,7 @@ fn appearance_journey_shell() {
     });
     let compositor = Compositor::new(ours, None).unwrap();
     let launcher = LauncherClient::with_socket(std::env::current_dir().unwrap().join("shell"));
-    let watcher = watch(launcher, move |theme| compositor.set_frames(theme))
+    let watcher = watch(launcher, move |theme| compositor.set_frames(theme), |_| {})
         .unwrap()
         .unwrap();
     watcher.locks.set(false);
@@ -1301,6 +1363,7 @@ fn icon_choices_reach_the_shell_and_clear_with_the_saved_choice(cx: &mut gpui::T
     IconEdits {
         treatment: Some(Treatment::Duotone),
         folder: Some(FolderColor::Rose),
+        apps: None,
     }
     .apply(&mut saved.catalog.active.icons);
     event(&mut stream, 1, 1);
@@ -1320,10 +1383,14 @@ fn icon_choices_reach_the_shell_and_clear_with_the_saved_choice(cx: &mut gpui::T
 fn check_frame_changes<E>(steps: impl IntoIterator<Item = (u64, E, bool)>, apply: impl Fn(&mut ActiveTheme, E)) {
     let service = Service::new();
     let (writer, frames) = mpsc::channel();
-    let watcher = watch(service.client.clone(), move |theme| {
-        writer.send(theme.clone()).unwrap();
-        Ok(())
-    })
+    let watcher = watch(
+        service.client.clone(),
+        move |theme| {
+            writer.send(theme.clone()).unwrap();
+            Ok(())
+        },
+        |_| {},
+    )
     .unwrap()
     .unwrap();
     let mut stream = service.request(Request::WatchAppearance {});
@@ -1371,6 +1438,7 @@ fn frames_follow_only_the_symbol_treatment() {
             IconEdits {
                 treatment: Some(Treatment::Solid),
                 folder: Some(FolderColor::Gold),
+                apps: None,
             },
             false,
         ),

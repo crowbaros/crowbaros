@@ -158,134 +158,118 @@ the same tone. Theme Studio still shows the original colors.
 
 ### Style & Text
 
-These choices hold for every theme. Each one is applied as you make it.
+The second tab holds the style, text, icons, cursor and motion of the whole
+desktop. They stay the same whichever theme you choose. Click the tab, or go
+straight to a section with **Ctrl+Shift+I** (style), **Ctrl+Shift+T** (text),
+**Ctrl+Shift+O** (icons) or **Ctrl+Shift+P** (cursor).
+
+A piece of the desktop stays in view beside the choices and shows each one
+at its real size: the bar, two windows, the dock and the pointer. In a
+narrow window it is a strip above them. The desktop itself follows each
+choice as you make it, and [Undo](#undo) takes it back.
+
+![The sample of the desktop beside the choices](docs/assets/style-and-text.webp)
+
+Tab moves from one choice to the next. Use the arrows, **Home** and
+**End** to move among its options and Enter or Space to choose. Moving
+changes nothing. Escape closes an open list. Tab goes through an open list
+and what is below it.
+
+#### Desktop style and density
+
+| Style | Windows |
+| --- | --- |
+| Crowbar | Rounded corners and a thin line |
+| Sharp | Square corners and a bold line |
+| Soft | Wide curves, no line and a deep shadow |
+| Minimal | Slightly rounded corners, with no line and no shadow |
+
+**Density** makes the bar, the dock and the space around things smaller or
+larger together. Open **Fine-tune** to set the **Corners**, the **Window
+borders** or the **Bar and dock size** apart from the rest. **By style**
+and **By density** follow the choice above again. A fine-tuned value
+survives a new style or density.
+
+High contrast themes always use bold borders and no shadows. Snapped and
+maximized windows have square corners and no shadow. With no border, a
+line under the titlebar shows which window has the keyboard. The
+[command line](../../libs/crowbar-actions/README.md#desktop-style-and-density)
+offers the same choices.
+
+#### Typography
+
+**Size** is the size of body text, from 11 to 20 px. The default is 13.
+Headings, captions and technical text keep their proportion to it, and the
+buttons, rows and fields that hold text grow with it. It is separate from
+the [scale](#displays) of each display, which also sizes pictures and icons.
+
+**Interface font** and **Monospace font** list the fonts installed on
+this computer, each in its own face. Type to search. **Nerd Font** marks a
+font with the symbols terminal programs use. The fonts CrowbarOS brings,
+Manrope and IBM Plex Mono, come first.
+
+**5 more to install** below the list goes to a few well-known fonts that
+are not here yet, with the size and source of each. Several can install at
+once while you go on with something else. Nothing is downloaded until
+you choose **Install**. You can cancel, and a cancelled or failed install
+leaves nothing behind. A new font waits in the list until you choose it.
+**Add font files…** copies your own TTF, OTF or
+TTC files. You can also drop them on the page. The bin beside a font takes
+away one you installed or added. Files you added go to the Trash.
+
+The interface font is used by CrowbarOS, GTK apps and whatever asks for a
+plain sans-serif. The monospace font is used by Editor, Foot, Ghostty and
+whatever asks for monospace. A font named in your own
+[Foot, Ghostty or Fontconfig settings](../../libs/crowbar-theme/README.md#application-settings),
+or in a file they include, stays in charge there. Programs that are already open may need to be
+opened again.
+
+If a font you chose is removed, also while the choice is still being saved,
+the CrowbarOS font takes its place and your choice is remembered. Undo takes
+back a choice. It never installs or removes a font. The same happens in CrowbarOS's own apps with a font
+they cannot draw evenly. A line under the choice says so, also when only the
+bar, the dock and the Agent cannot show the font. A variable font shows one weight
+in CrowbarOS's own apps, so prefer a family with separate files.
+
+The [command line](../../libs/crowbar-actions/README.md#typography) offers
+the same choices. [Recovery](../../libs/crowbar-actions/README.md#recover-a-readable-desktop)
+returns to the CrowbarOS fonts at 13 px.
+
+#### Icons
+
+**CrowbarOS** sets how CrowbarOS draws its own icons: **Outline**,
+**Solid** or **Duotone**. **Folders** gives folders the theme's accent, a
+color of their own or **Neutral**, the color of the text.
+
+**Other apps** sets the icons of apps CrowbarOS does not make, in the
+launcher, the dock and the window switcher. **Each app’s own** is the
+default. Choose **Install** to download Papirus, Numix Circle or Tela. Any
+icon theme already on the computer that has app icons is listed too. An app
+that a pack does not know keeps its own icon. If a pack is removed, every
+app shows its own icon again and your choice is remembered. Icons inside an
+app belong to that app.
+
+The [command line](../../libs/crowbar-actions/README.md#icons) offers the
+same choices.
+
+#### Cursors
+
+Choose the pointer's style and its size, from 20 to 48 px before display
+scaling, from pictures of it. The desktop and apps that ask for a standard
+pointer shape show it. An app can hide the pointer or draw its own. The
+page says when the desktop keeps its own pointer or cannot be asked. The
+choice is saved in either case. The lock screen and protected prompts keep
+their own pointer.
+
+The [command line](../../libs/crowbar-actions/README.md#cursors) offers
+the same choices.
+
+#### Motion
 
 **Reduced motion** starts on. It skips the
 [wallpaper fade](../shell/README.md#wallpaper-transitions) and lets pictures in
 the gallery appear without one. [Desktop recovery](../../libs/crowbar-actions/README.md#recover-a-readable-desktop)
 keeps this choice.
-
-### Desktop style and density
-
-Open **Style & Text** or press **Ctrl+Shift+I**. Try Crowbar,
-Sharp, Soft or Minimal. Choose Compact, Comfortable or Spacious density to
-set the spacing and sizes.
-
-Open **Fine-tune style** to set the bar height, dock icon size, frame
-border, corners and shadow. These choices survive a change of style or
-density. Choose **Inherit** on a row to follow the style or density again.
-**Reset style** restores Crowbar and Comfortable density, clears the
-fine-tuning and keeps your colors and wallpaper.
-
-The sample shows the bar, dock and two windows and names the bar height
-and dock icon size. High contrast themes always use bold borders and no
-shadows.
-
-Floating windows show the selected top corners and shadow. Snapped and
-maximized windows have square corners and no shadow. If you choose
-**None** for the border, look for the focus line below the titlebar.
-
-Tab to a row and press Enter or Space. Browse with the arrows, Home or
-End. Press Enter or Space to choose, or Escape to leave the row alone.
-In a narrow window, press Shift+Tab twice from the closed **Style** row
-to see the sample. The
-[command line](../../libs/crowbar-actions/README.md#desktop-style-and-density)
-offers the same choices.
-
-[The Frame border row at 300%](docs/assets/style-border.webp)
-
-### Typography
-
-Open **Style & Text** or press **Ctrl+Shift+T** on
-Appearance. **Text size** sets the size of body text in pixels. Headings,
-captions and technical text keep their proportion to it. The buttons,
-rows and fields that hold text grow with it. Spacing, icons and borders
-stay as they are. It is separate from the [scale](#displays) of each
-display, which also sizes pictures, icons and spacing.
-
-Click **−** or **+** to move one stop through 11, 12, 13, 14, 15, 16,
-18 and 20 px. The default is 13 px. Click the size or Tab to it to use
-the keyboard. **Left** or **Down** makes text one stop smaller.
-**Right** or **Up** makes it one stop larger. **Home** sets 11 px and
-**End** sets 20 px. **−** is unavailable at 11 px and **+** at 20 px.
-Settings shows each step at once. At the largest sizes a window
-smaller than 800 × 640 scrolls to reach every control.
-
-Pick a **Font pair** to try two families together. The pair keeps the
-weight you chose for each. You can also choose the two families
-separately.
-
-| Pair | Interface | Monospace |
-| --- | --- | --- |
-| Crowbar | Manrope | IBM Plex Mono |
-| Modern | Inter | JetBrains Mono |
-| Industrial | IBM Plex Sans | IBM Plex Mono |
-| Geometric | Space Grotesk | Space Mono |
-| Traditional | Source Sans 3 | Source Code Pro |
-
-The sample names the face in use. If an optional family is missing or
-cannot draw the sample text reliably, the app uses the corresponding
-Crowbar face and remembers your choice. Both Crowbar families work
-offline. The app checks all three weights, including the ones it
-uses for emphasis. When an exact weight is missing, it checks the
-closest match. The sample tells you when two or more weights use
-the same face. Some variable fonts expose only one face to the
-desktop. For distinct weights, install the separate Regular, Semibold
-and Bold faces. Reopen the app to check them again. The shell checks
-for installed fonts when it starts.
-
-Choose **Regular**, **Semibold** or **Bold** for each font. Tab to a
-row, press Enter or Space and use the arrows to browse. Press Enter to
-choose or Escape to cancel. In a narrow window, Tab also visits each
-sample. **Use default**
-returns one font to its bundled family at Regular weight.
-
-The [command line](../../libs/crowbar-actions/README.md#typography)
-offers the same text size and font choices. [Recovery](../../libs/crowbar-actions/README.md#recover-a-readable-desktop)
-returns to the bundled fonts at 13 px.
-
-### Icons
-
-Open **Style & Text** or press **Ctrl+Shift+O** on Appearance.
-Choose **Outline** for rounded strokes, **Solid** for filled shapes or
-**Duotone** for two intensities of the same ink. For folders, choose
-**Accent** to follow the theme's accent, a color such as **Gold** to keep
-them distinct, or **Neutral** for the text color. The defaults are Outline
-and Accent.
-
-Tab to a row, press Enter or Space and use the arrows to browse. Enter
-chooses the highlighted option. Escape cancels. The sample shows
-folders, app controls and status indicators at two sizes. On a narrow
-screen, press Shift+Tab from **Icon treatment** to inspect it.
-
-[Large text at 300% scale](docs/assets/icons-compact.webp)
-
-[Files and the file picker](../files/README.md#icons), the shell and other
-native apps show your icon choices. The Agent mark stays the same. Other
-apps keep their launcher artwork. A window symbol stands in for missing
-artwork. The [command line](../../libs/crowbar-actions/README.md#icons)
-offers the same choices.
-
-### Cursors
-
-Press **Ctrl+Shift+P** on Appearance to focus **Cursor family**. Choose Outline, Solid or Duotone independently
-of the icons. **Cursor size** offers 20, 24, 32, 40 and 48 logical
-pixels before display scaling. The default is Outline at 24 px.
-
-The sample draws the cursor at the chosen size. On a small
-screen, press Shift+Tab from **Cursor family** to focus the sample.
-
-[Large text at 300%](docs/assets/cursor-compact.webp)
-
-The desktop and apps that ask for a standard pointer shape show your
-cursor. An app can hide the cursor or supply its own. Apps that read the
-session’s XCursor settings can still show Vanilla-DMZ at 24 px.
-Settings says when the desktop keeps its own cursor or when it cannot check
-support. Your choice is saved in either case.
-The lock screen and protected prompts keep their own pointer.
-
-The [command line](../../libs/crowbar-actions/README.md#cursors) offers
-the same controls.
 
 ## System pages
 
@@ -717,11 +701,11 @@ you requested the restore. Older images that share a subvolume with
 | Ctrl+Shift+E | Customize the theme in Theme Studio |
 | Ctrl+Shift+W | Choose a picture of your own as the wallpaper |
 | Enter / Space | Activate the focused control |
-| Arrow keys on [Text size](#typography) | Make text one stop smaller or larger |
-| Home / End on Text size | Set 11 px or 20 px |
+| Arrow keys, Home / End in [Style & Text](#style--text) | Move among the options of a choice, or the fonts of an open list, without choosing |
+| Delete on a font | Take away a font you installed or added |
 | Arrow keys on a [volume bar](#sound) | Change the level by five percentage points |
 | Home / End on a volume bar | Set the level to 0% or 100% |
-| Up / Down in a [Style](#desktop-style-and-density), [Typography](#typography), [Icons](#icons), [Input or Power](#input-and-power) list | Browse choices without applying them |
+| Up / Down in an [Input or Power](#input-and-power) list | Browse choices without applying them |
 | Left / Right on the tabs, **All**, **Dark** or **Light** | Open the previous or next one |
 | Arrow keys, Home, End, Page Up and Page Down in the gallery | Move the focus. Enter or Space applies the theme |
 | Up from the first row of themes, Down from the last row of wallpapers | Move between the wallpapers and the gallery |
@@ -793,6 +777,9 @@ these rules:
   dropped too.
 - A refused choice goes back and later choices still count. The reason stays
   until the next choice.
+- Installing, adding or removing a font or an icon pack is no such choice. It
+  waits for no write and holds none up, and Undo leaves it alone. A font or a
+  pack that is chosen stays chosen when it is removed.
 - Closing the window waits for every choice, and for a picture that is still
   being opened. A refusal keeps it open, and a reason that was never on show
   brings Appearance forward first.

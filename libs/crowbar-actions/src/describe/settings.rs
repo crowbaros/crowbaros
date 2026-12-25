@@ -51,18 +51,16 @@ fn visual_properties() -> Value {
     json!({
         "style": {"type":"string","enum":["crowbar","sharp","soft","minimal"]},
         "density": {"type":"string","enum":["compact","comfortable","spacious"]},
-        "bar_height": size,
-        "dock_icons": size,
-        "frame_border": {"type":"string","enum":["inherit","none","thin","bold"]},
         "corners": {"type":"string","enum":["inherit","square","rounded","soft"]},
-        "shadow": {"type":"string","enum":["inherit","none","soft","deep"]}
+        "frame_border": {"type":"string","enum":["inherit","none","thin","bold"],"description":"Window borders."},
+        "bar_and_dock": size
     })
 }
 
 pub(super) fn visuals_schema() -> Value {
     json!({
         "type":"object", "additionalProperties":false, "properties":visual_properties(),
-        "required":["style","density","bar_height","dock_icons","frame_border","corners","shadow"]
+        "required":["style","density","corners","frame_border","bar_and_dock"]
     })
 }
 
@@ -119,9 +117,9 @@ pub(super) fn app_report_schema() -> Value {
         "type": "object",
         "properties": {
             "revision": { "type": "integer", "minimum": 0 },
-            "foot": status, "ghostty": status, "gtk3": status, "gtk4": status
+            "foot": status, "ghostty": status, "gtk3": status, "gtk4": status, "fontconfig": status
         },
-        "required": ["revision", "foot", "ghostty", "gtk3", "gtk4"],
+        "required": ["revision", "foot", "ghostty", "gtk3", "gtk4", "fontconfig"],
         "additionalProperties": false
     })
 }
@@ -294,7 +292,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
             thing: id.thing().into(),
             act: id.act().into(),
             summary: "Retry application settings for the current appearance.".into(),
-            description: "Repair Foot, Ghostty and GTK settings from the saved desktop. Report failed writes, reloads and restart needs separately. Nothing is saved. Revision zero means there was no saved choice.".into(),
+            description: "Repair Foot, Ghostty, GTK and Fontconfig settings from the saved desktop. Report failed writes, reloads and restart needs separately. Nothing is saved. Revision zero means there was no saved choice.".into(),
             mutates: true,
             needs_root: false,
             input_schema: super::empty_input_schema(),

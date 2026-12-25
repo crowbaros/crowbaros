@@ -161,15 +161,12 @@ fn every_reader_returns_the_defaults_without_creating_files() {
         "wallpaper": "signal-feather", "wallpaper_origin": "built-in", "wallpaper_revision": null,
         "wallpaper_pinned": false, "custom_wallpaper": false,
         "visuals": {
-            "style": "crowbar", "density": "comfortable", "bar_height": "inherit", "dock_icons": "inherit",
-            "frame_border": "inherit", "corners": "inherit", "shadow": "inherit"
+            "style": "crowbar", "density": "comfortable", "corners": "inherit", "frame_border": "inherit",
+            "bar_and_dock": "inherit"
         },
-        "typography": {
-            "interface": {"family": "Manrope", "weight": "regular"},
-            "monospace": {"family": "IBM Plex Mono", "weight": "regular"}
-        },
+        "typography": {"interface": "Manrope", "monospace": "IBM Plex Mono"},
         "text_size": 13,
-        "icons": {"treatment": "outline", "folder": "accent"},
+        "icons": {"treatment": "outline", "folder": "accent", "apps": "own"},
         "cursor": {"family": "outline", "size": 24},
         "reduced_motion": true,
         "apps": {"foot": "new-window", "ghostty": "not-configured"},
@@ -195,8 +192,8 @@ fn one_change_saves_a_theme_a_wallpaper_and_preferences_in_one_revision() {
             json!({
                 "theme": "nullkeel-light", "wallpaper": "nightwatch.png", "reduced_motion": false, "text_size": 16,
                 "visuals": {"style": "sharp", "density": "compact"},
-                "typography": {"interface_family": "inter", "monospace_weight": "bold"},
-                "icons": {"treatment": "solid"}, "cursor": {"size": 32}
+                "typography": {"interface": "Inter"},
+                "icons": {"treatment": "solid", "apps": "crowbaros-tela"}, "cursor": {"size": 32}
             }),
         )
         .unwrap();
@@ -206,16 +203,15 @@ fn one_change_saves_a_theme_a_wallpaper_and_preferences_in_one_revision() {
     assert_eq!(saved["selected_background"], "nightwatch.png");
     assert_eq!(saved["wallpaper_origin"], "bundled");
     assert_eq!(saved["visuals"]["style"], "sharp");
-    assert_eq!(saved["visuals"]["bar_height"], "inherit");
+    assert_eq!(saved["visuals"]["bar_and_dock"], "inherit");
     assert_eq!(
-        saved["typography"]["interface"],
-        json!({"family":"Inter","weight":"regular"})
+        saved["typography"],
+        json!({"interface":"Inter","monospace":"IBM Plex Mono"})
     );
     assert_eq!(
-        saved["typography"]["monospace"],
-        json!({"family":"IBM Plex Mono","weight":"bold"})
+        saved["icons"],
+        json!({"treatment":"solid","folder":"accent","apps":"crowbaros-tela"})
     );
-    assert_eq!(saved["icons"], json!({"treatment":"solid","folder":"accent"}));
     assert_eq!(saved["cursor"], json!({"family":"outline","size":32}));
     assert_eq!(saved["text_size"], 16);
     assert_eq!(saved["reduced_motion"], false);

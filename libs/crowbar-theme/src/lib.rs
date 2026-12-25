@@ -13,17 +13,21 @@ pub mod cursor;
 pub mod details;
 pub mod editing;
 pub mod extract;
+pub mod fontconfig;
 pub mod generators;
 pub mod icons;
 #[cfg(feature = "images")]
 pub mod images;
 mod json;
+mod names;
 pub mod preferences;
 #[cfg(feature = "procedural")]
 pub mod procedural;
 pub mod review;
 pub mod store;
 pub mod style;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_fonts;
 #[cfg(any(test, feature = "test-support"))]
 mod test_support;
 pub mod typography;
@@ -41,8 +45,8 @@ pub use color::{
     relative_luminance, rgb_components, rgb_to_hsl,
 };
 pub use generators::{
-    GTK_INTERFACE_SETTINGS, GTK_TEXT_SCALING_KEY, gtk_text_scaling_factor, render_foot_ini, render_gtk_css,
-    render_gtk_settings,
+    GTK_FONT_KEY, GTK_INTERFACE_SETTINGS, GTK_MONOSPACE_FONT_KEY, GTK_TEXT_SCALING_KEY, gtk_font,
+    gtk_text_scaling_factor, render_foot_ini, render_gtk_css, render_gtk_settings,
 };
 pub use store::{ThemeStore, ThemeSubscription, ThemeWatcher};
 

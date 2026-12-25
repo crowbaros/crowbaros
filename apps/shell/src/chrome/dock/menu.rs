@@ -11,7 +11,7 @@ use crate::{
         focus_window, launch_app, minimize_window, pin_app, quit_app, unpin_app,
     },
     theme::Palette,
-    ui::{Close, DOCK_HEIGHT, layer},
+    ui::{Close, layer},
 };
 use crowbar_ui::Icon;
 use crowbar_ui::{FocusPool, compact::signal, is_activate_key};
@@ -368,8 +368,8 @@ impl DockMenu {
             return;
         };
         let current = self.focused(&menu, w);
-        let text = self.model.read(cx).palette().text_size();
-        let layout = Layout::fit(&menu, w.viewport_size(), text);
+        let p = self.model.read(cx).palette();
+        let layout = Layout::fit(&menu, w.viewport_size(), p);
         let first = self.first.min(layout.last());
         let next = match (current, key.key.as_str(), mods.shift) {
             (None, "down" | "tab", false) => menu.rows.get(first).map(|row| &row.primary),
@@ -614,7 +614,7 @@ impl Render for DockMenu {
         };
         let viewport = w.viewport_size();
         let width = f32::from(p.grow(menu.width)).min((f32::from(viewport.width) - 16.).max(1.));
-        let layout = Layout::fit(&menu, viewport, p.text_size());
+        let layout = Layout::fit(&menu, viewport, p);
         let stride = f32::from(p.grow(layout.row)) + GAP;
         let left = (f32::from(viewport.width) / 2. + menu.offset - width / 2.)
             .clamp(8., (f32::from(viewport.width) - width - 8.).max(8.));
@@ -662,7 +662,7 @@ impl Render for DockMenu {
             .debug_selector(|| "Dock menu panel".into())
             .absolute()
             .left(px(left))
-            .bottom(px(DOCK_HEIGHT + layout.edge))
+            .bottom(px(f32::from(p.style.dock_height()) + layout.edge))
             .w(px(width))
             .p(px(layout.padding))
             .flex()

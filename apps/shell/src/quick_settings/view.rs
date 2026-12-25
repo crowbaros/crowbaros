@@ -249,7 +249,7 @@ impl QuickSettingsPopover {
             })
             .min_w_0()
             .flex_1()
-            .h(px(Layout::fit(window.viewport_size(), p.text_size()).slider))
+            .h(px(Layout::fit(window.viewport_size(), p).slider))
             .rounded(px(6.))
             .when(focus.is_focused(window) && window.last_input_was_keyboard(), |d| {
                 focus_ring(d, p.ui)
@@ -290,7 +290,7 @@ impl QuickSettingsPopover {
         };
         let disabled = self.disabled(id, cx);
         let name = id.name(status);
-        let layout = Layout::fit(w.viewport_size(), p.text_size());
+        let layout = Layout::fit(w.viewport_size(), p);
         let icon_only = id == Control::Mute || (layout.icons && matches!(id, Control::Power | Control::Lock));
         let row = div()
             .id(SharedString::from(format!("quick-{id:?}")))
@@ -377,7 +377,7 @@ impl QuickSettingsPopover {
         let percent = self.percent(level, status, cx);
         let volume = level == Level::Volume;
         let muted = volume && status.audio.muted;
-        let layout = Layout::fit(w.viewport_size(), p.text_size());
+        let layout = Layout::fit(w.viewport_size(), p);
         let button = px(layout.step);
         let pending = self
             .pending(cx)
@@ -476,7 +476,7 @@ impl QuickSettingsPopover {
         let p = model.palette();
         let disabled = self.disabled(id, cx);
         let name = id.name(status);
-        let layout = Layout::fit(w.viewport_size(), p.text_size());
+        let layout = Layout::fit(w.viewport_size(), p);
         let side = px(layout.step);
         let button = div()
             .id(SharedString::from(format!("quick-{id:?}")))
@@ -562,7 +562,7 @@ impl QuickSettingsPopover {
 
     fn step_row(&mut self, row: StepRow, w: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let p = self.model.read(cx).palette();
-        let layout = Layout::fit(w.viewport_size(), p.text_size());
+        let layout = Layout::fit(w.viewport_size(), p);
         let button = px(layout.step);
         let pending = self.pending(cx).filter(|change| change.control().row() == row.down);
         let failed = self
@@ -705,7 +705,7 @@ impl QuickSettingsPopover {
     }
 
     fn rows(&mut self, status: &QuickStatus, p: Palette, w: &Window, cx: &mut Context<Self>) -> Vec<Div> {
-        let layout = Layout::fit(w.viewport_size(), p.text_size());
+        let layout = Layout::fit(w.viewport_size(), p);
         let mut rows = Vec::new();
         let order = self.order(status);
         let target = if std::mem::take(&mut self.reveal) {
@@ -838,7 +838,7 @@ impl Render for QuickSettingsPopover {
             window.focus(&self.focus, cx);
         }
         let viewport = window.viewport_size();
-        let layout = Layout::fit(viewport, p.text_size());
+        let layout = Layout::fit(viewport, p);
         let title = if self.power { "Power" } else { "Quick Settings" };
         let mut header = div().flex_none().flex().items_center().gap(px(2.)).child(
             div()

@@ -3,7 +3,7 @@
 mod promises;
 mod sequences;
 
-use super::{queue::edits, *};
+use super::*;
 use crate::{
     pages::appearance::{load, save},
     tree_tests::{add_harbor, tests::window_paths},
@@ -13,9 +13,9 @@ use crowbar_actions::appearance::{self, AppearancePaths, PersonalPicture, Prefer
 use crowbar_theme::{
     accessibility::ContrastMode,
     cursor,
-    icons::{FolderColor, IconStyle, Treatment},
-    style::{Border, Corners, Density, Shadow, Size, Style, StyleSettings},
-    typography::{Font, Interface, Monospace, TextSize, Typography, Weight},
+    icons::{AppIcons, FolderColor, IconStyle, PackName, Treatment},
+    style::{Border, Corners, Density, Size, Style, StyleSettings},
+    typography::{FontName, TextSize, Typography},
 };
 use std::fs;
 
@@ -124,26 +124,19 @@ fn an_edit_names_exactly_the_settings_that_differ() {
         visuals: StyleSettings {
             style: Style::Soft,
             density: Density::Compact,
-            bar_height: Size::Large,
-            dock_icons: Size::Small,
-            frame_border: Border::Bold,
             corners: Corners::Square,
-            shadow: Shadow::Deep,
+            frame_border: Border::Bold,
+            bar_and_dock: Size::Large,
         },
         typography: Typography {
-            interface: Font {
-                family: Interface::Inter,
-                weight: Weight::Bold,
-            },
-            monospace: Font {
-                family: Monospace::SpaceMono,
-                weight: Weight::Semibold,
-            },
+            interface: FontName::new("Inter").unwrap(),
+            monospace: FontName::new("Space Mono").unwrap(),
         },
         text_size: TextSize::new(18).unwrap(),
         icons: IconStyle {
             treatment: Treatment::Duotone,
             folder: FolderColor::Gold,
+            apps: AppIcons::Pack(PackName::new("Papirus").unwrap()),
         },
         cursor: cursor::Cursor {
             family: Treatment::Solid,
@@ -151,7 +144,7 @@ fn an_edit_names_exactly_the_settings_that_differ() {
         },
         reduced_motion: false,
     };
-    let all = serde_json::to_value(edits(&saved, &wanted)).unwrap();
+    let all = serde_json::to_value(PreferenceEdits::between(&saved, &wanted)).unwrap();
     let mut single = Vec::new();
     for (group, value) in all.as_object().unwrap() {
         match value.as_object() {
@@ -163,18 +156,18 @@ fn an_edit_names_exactly_the_settings_that_differ() {
             None => single.push(serde_json::json!({ group: value })),
         }
     }
-    assert_eq!(single.len(), 17);
+    assert_eq!(single.len(), 14);
     for from in [saved, wanted] {
-        assert!(edits(&from, &from).is_empty());
+        assert!(PreferenceEdits::between(&from, &from).is_empty());
     }
     for edit in single {
         let edit: PreferenceEdits = serde_json::from_value(edit).unwrap();
         let mut next = saved;
         edit.apply(&mut next);
         assert_ne!(next, saved);
-        assert_eq!(edits(&saved, &next), edit);
+        assert_eq!(PreferenceEdits::between(&saved, &next), edit);
         let mut back = next;
-        edits(&next, &wanted).apply(&mut back);
+        PreferenceEdits::between(&next, &wanted).apply(&mut back);
         assert_eq!(back, wanted);
     }
 }

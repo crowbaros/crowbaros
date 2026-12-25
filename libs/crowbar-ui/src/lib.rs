@@ -60,7 +60,7 @@ pub use tree_check::{
 };
 
 use std::{borrow::Cow, path::PathBuf};
-pub use typography::{FontBook, Typeface};
+pub use typography::{Families, FontBook, FontFiles, FontRole, FontState, NoFont, Typeface};
 
 /// What [`choose_path`] asks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,6 +75,26 @@ pub fn choose_file(
     cx: &gpui::App,
 ) -> impl Future<Output = Result<Option<PathBuf>, &'static str>> + use<> {
     choose_path(PathChoice::File, label, cx)
+}
+
+/// Ask the desktop for any number of local files. Cancellation yields none.
+pub fn choose_files(
+    label: &'static str,
+    cx: &gpui::App,
+) -> impl Future<Output = Result<Vec<PathBuf>, &'static str>> + use<> {
+    let picker = cx.prompt_for_paths(gpui::PathPromptOptions {
+        files: true,
+        directories: false,
+        multiple: true,
+        prompt: Some(label.into()),
+    });
+    async move {
+        match picker.await {
+            Ok(Ok(Some(paths))) if paths.iter().all(|path| path.is_absolute()) => Ok(paths),
+            Ok(Ok(None)) => Ok(Vec::new()),
+            _ => Err("Could not choose files. Try again or drop them here."),
+        }
+    }
 }
 
 /// Ask the desktop for one local file or folder. Cancellation yields no selection.
@@ -148,7 +168,6 @@ pub fn load_fonts(cx: &mut gpui::App) {
     ] {
         let _ = cx.text_system().add_fonts(vec![Cow::Borrowed(face)]);
     }
-    FontBook::load(cx);
 }
 
 /// Wrap BGRA8 pixel bytes directly into a GPUI [`gpui::RenderImage`].

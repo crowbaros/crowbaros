@@ -662,8 +662,8 @@ fn open_kept_window(model: Entity<Model>, mapped: bool, cx: &mut App) -> anyhow:
             KeyboardInteractivity::Exclusive,
         ),
         move |w, cx| {
-            let text = model_for_view.read(cx).palette().text_size();
-            let layout = view::Layout::fit(w.viewport_size(), 0, text);
+            let p = model_for_view.read(cx).palette();
+            let layout = view::Layout::fit(w.viewport_size(), 0, p);
             let input = cx.new(|cx| {
                 TextInput::new(layout.placeholder(), 1024, cx)
                     .with_aria_label("Search apps, commands and projects")

@@ -1,11 +1,16 @@
 // SPDX-License-Identifier: MIT
 
-use super::{AppSupport, Application, FileStatus, MAX_JSON_BYTES, create, read, stage};
+use super::{AppSupport, Application, FileStatus, MAX_JSON_BYTES, create, personal, read, stage};
 use crate::store::{
     SavedAppearance, ThemeStore,
     revisions::{Receipt, files},
 };
-use crate::{ActiveTheme, generators::render_ghostty, render_foot_ini, typography::TextSize};
+use crate::{
+    ActiveTheme,
+    generators::{render_foot_colors, render_ghostty},
+    render_foot_ini,
+    typography::TextSize,
+};
 use std::{
     fmt::Write as _,
     io,
@@ -13,17 +18,27 @@ use std::{
 };
 
 const GHOSTTY_CONFIGS: [&str; 2] = ["config", "config.ghostty"];
+const GHOSTTY_INCLUDE: &str = "config-file";
+const FOOT_INCLUDE: &str = "include";
+const FOOT_DEFAULTS: &str = "/etc/xdg/foot/foot.ini";
 const GHOSTTY_FONT_SIZE: &str = "font-size";
+const GHOSTTY_FONT_FAMILY: &str = "font-family";
+const GHOSTTY_SHIPPED_FAMILIES: [&str; 2] = ["JetBrainsMono Nerd Font", "IBM Plex Mono"];
 /// Ghostty's own font size, in points, where the person's configuration names none.
 const GHOSTTY_POINTS: f32 = 12.;
 
-/// The last font size a Ghostty configuration sets, in points.
-fn ghostty_points(config: &str) -> Option<f32> {
+fn settings<'a>(config: &'a str, key: &'a str) -> impl DoubleEndedIterator<Item = &'a str> {
     config
         .lines()
         .filter_map(|line| line.split_once('='))
-        .filter(|(key, _)| key.trim() == GHOSTTY_FONT_SIZE)
-        .filter_map(|(_, value)| value.trim().trim_matches('"').parse::<f32>().ok())
+        .filter(move |(name, _)| name.trim() == key)
+        .map(|(_, value)| value.trim().trim_matches('"'))
+}
+
+/// The last font size a Ghostty configuration sets, in points.
+fn ghostty_points(config: &str) -> Option<f32> {
+    settings(config, GHOSTTY_FONT_SIZE)
+        .filter_map(|value| value.parse::<f32>().ok())
         .rfind(|points| points.is_finite() && (1. ..=255.).contains(points))
 }
 
@@ -31,7 +46,6 @@ pub(super) struct Terminal<'a> {
     store: &'a ThemeStore,
     palette: PathBuf,
     app: Application,
-    render: fn(&ActiveTheme) -> String,
     entry: Option<(PathBuf, String)>,
 }
 
@@ -39,12 +53,11 @@ impl<'a> Terminal<'a> {
     pub(super) fn foot(store: &'a ThemeStore) -> Self {
         let dir = store.xdg_config_dir().join("foot");
         let palette = dir.join("theme.ini");
-        let include = format!("include={}", palette.display());
+        let include = format!("{FOOT_INCLUDE}={}", palette.display());
         Self {
             store,
             palette,
             app: Application::Foot,
-            render: render_foot_ini,
             entry: Some((dir.join("foot.ini"), include)),
         }
     }
@@ -54,35 +67,69 @@ impl<'a> Terminal<'a> {
             store,
             palette: store.config_dir().join("ghostty.conf"),
             app: Application::Ghostty,
-            render: render_ghostty,
             entry: None,
         }
     }
 
-    /// The person's own Ghostty font size scaled to a text size, to the half point.
-    /// None at the default text size, where their own setting applies.
-    fn ghostty_font(&self, size: TextSize) -> Option<String> {
-        if self.entry.is_some() || size.is_default() {
-            return None;
-        }
-        let dir = self.store.xdg_config_dir().join("ghostty");
-        let own = GHOSTTY_CONFIGS
+    /// The person's own configuration and every file it includes, in the order the program applies
+    /// them. `None` when one cannot be read, so nobody can say what it holds.
+    fn personal_texts(&self) -> Option<Vec<String>> {
+        let xdg = self.store.xdg_config_dir();
+        let (files, key) = match &self.entry {
+            Some((own, _)) => (vec![own.clone()], FOOT_INCLUDE),
+            None => (
+                GHOSTTY_CONFIGS.map(|name| xdg.join("ghostty").join(name)).into(),
+                GHOSTTY_INCLUDE,
+            ),
+        };
+        personal::texts(files, &[&self.palette, Path::new(FOOT_DEFAULTS)], |file, text| {
+            settings(text, key)
+                .map(|value| value.strip_prefix('?').unwrap_or(value).trim_matches('"'))
+                .filter(|value| !value.is_empty())
+                .map(|value| personal::resolve(value, file, xdg))
+                .collect()
+        })
+    }
+
+    /// The chosen font for Ghostty, unless the person's own configuration names one, and their own
+    /// font size scaled to a text size, to the half point. At the default size theirs applies, and
+    /// so does all of it while a file of theirs cannot be read.
+    fn ghostty_font(&self, active: &ActiveTheme) -> String {
+        let Some(own) = self.personal_texts() else {
+            return String::new();
+        };
+        let mut text = String::new();
+        let families: Vec<_> = own
             .iter()
-            .filter_map(|name| read(&dir.join(name)).ok().flatten())
-            .filter_map(|bytes| ghostty_points(&String::from_utf8_lossy(&bytes)))
-            .next_back()
-            .unwrap_or(GHOSTTY_POINTS);
-        let scale = f32::from(size.px()) / f32::from(TextSize::DEFAULT.px());
-        let points = (own * scale * 2.).round() / 2.;
-        Some(format!("{GHOSTTY_FONT_SIZE} = {points}"))
+            .flat_map(|config| settings(config, GHOSTTY_FONT_FAMILY))
+            .collect();
+        if families.is_empty() || families == GHOSTTY_SHIPPED_FAMILIES {
+            let font = active.typography.monospace;
+            let _ = writeln!(text, "{GHOSTTY_FONT_FAMILY} = \"\"\n{GHOSTTY_FONT_FAMILY} = \"{font}\"");
+        }
+        let size = active.text_size;
+        if !size.is_default() {
+            let own = own
+                .iter()
+                .filter_map(|config| ghostty_points(config))
+                .next_back()
+                .unwrap_or(GHOSTTY_POINTS);
+            let scale = f32::from(size.px()) / f32::from(TextSize::DEFAULT.px());
+            let points = (own * scale * 2.).round() / 2.;
+            let _ = writeln!(text, "{GHOSTTY_FONT_SIZE} = {points}");
+        }
+        text
     }
 
     fn text(&self, active: &ActiveTheme) -> String {
-        let mut text = (self.render)(active);
-        if let Some(font) = self.ghostty_font(active.text_size) {
-            let _ = writeln!(text, "{font}");
+        if self.entry.is_none() {
+            return render_ghostty(active) + &self.ghostty_font(active);
         }
-        text
+        let names_a_font = |text: &String| settings(text, "font").next().is_some();
+        match self.personal_texts() {
+            Some(own) if !own.iter().any(names_a_font) => render_foot_ini(active),
+            _ => render_foot_colors(active),
+        }
     }
 
     fn integration(&self) -> AppSupport {
@@ -110,7 +157,7 @@ impl<'a> Terminal<'a> {
                             return false;
                         };
                         let path = value.trim().trim_matches('"');
-                        key.trim() == "config-file"
+                        key.trim() == GHOSTTY_INCLUDE
                             && (path == "../crowbaros/ghostty.conf" || Path::new(path) == self.palette)
                     }) =>
                 {
@@ -123,11 +170,11 @@ impl<'a> Terminal<'a> {
     }
 
     fn receipt(&self, palette: Option<&[u8]>) -> io::Result<Receipt> {
-        Receipt::read(&self.store.appearance_directory(), self.app, palette)
+        Receipt::read(&self.store.appearance_directory(), self.app.receipt(), palette)
     }
 
     fn write_receipt(&self, palettes: &[&[u8]]) -> io::Result<()> {
-        Receipt::write(&self.store.appearance_directory(), self.app, palettes)
+        Receipt::write(&self.store.appearance_directory(), self.app.receipt(), palettes)
     }
 
     fn recognized(&self, saved: &SavedAppearance, bytes: &[u8]) -> bool {
@@ -194,10 +241,10 @@ impl<'a> Terminal<'a> {
         if let Some((path, include)) = &self.entry
             && read(path).map_err(io::Error::other)?.is_none()
         {
-            let inherited = if Path::new("/etc/xdg/foot/foot.ini").is_file() {
-                "include=/etc/xdg/foot/foot.ini\n"
+            let inherited = if Path::new(FOOT_DEFAULTS).is_file() {
+                format!("{FOOT_INCLUDE}={FOOT_DEFAULTS}\n")
             } else {
-                ""
+                String::new()
             };
             create(path, format!("{inherited}{include}\n").as_bytes())?;
             written = true;

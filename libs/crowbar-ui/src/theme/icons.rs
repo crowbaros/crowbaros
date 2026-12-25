@@ -14,6 +14,7 @@ impl UiPalette {
         self.icons = IconPalette {
             treatment: icons.treatment,
             folder: self.folder_ink(icons.folder),
+            packed: icons.apps.pack().is_some(),
         };
         self
     }

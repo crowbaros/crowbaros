@@ -26,7 +26,7 @@ use std::{
 };
 pub use writer::{AppearanceLock, DesktopChange, WallpaperEdit};
 
-const VERSION: u32 = 3;
+const VERSION: u32 = 4;
 const REVISION_LIMIT: u64 = 1 << 53;
 const RECENT: usize = 16;
 const BACKGROUNDS: usize = 128;

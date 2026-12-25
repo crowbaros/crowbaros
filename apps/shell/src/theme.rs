@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 use crowbar_protocol::launcher::{AppearanceSnapshot, Themes};
 pub(crate) use crowbar_theme::preferences::{AppearancePreferences as Preferences, Wallpaper};
+use crowbar_theme::style::SurfaceStyle;
 
 /// The themes installed and the one in use, as the launcher service reads them.
 pub(crate) type ThemeCatalog = Themes<crowbar_theme::ActiveTheme, crowbar_theme::Theme>;
@@ -21,6 +22,7 @@ pub(crate) fn literal_font(face: crowbar_ui::Typeface) -> gpui::Font {
 #[derive(Clone, Copy)]
 pub(crate) struct Palette {
     pub(crate) ui: crowbar_ui::UiPalette,
+    pub(crate) style: SurfaceStyle,
     ansi: [u32; 16],
 }
 
@@ -42,6 +44,7 @@ impl Palette {
     pub(crate) fn from_active(active: &crowbar_theme::ActiveTheme, fonts: &crowbar_ui::FontBook) -> Self {
         Self {
             ui: crowbar_ui::UiPalette::from_book(active, fonts),
+            style: active.contrast.surface_style(active.visuals),
             ansi: active.colors.ansi,
         }
     }
@@ -52,6 +55,7 @@ impl Palette {
             crowbar_theme::contrast_ratio(0xffffff, c.canvas) >= crowbar_theme::contrast_ratio(0x000000, c.canvas);
         Self {
             ui: crowbar_ui::UiPalette::from_colors(c, is_dark),
+            style: SurfaceStyle::default(),
             ansi: c.ansi,
         }
     }

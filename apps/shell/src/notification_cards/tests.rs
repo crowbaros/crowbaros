@@ -37,6 +37,7 @@ fn text_takes_lines_up_to_its_bound(cx: &mut TestAppContext) {
                 &[card("", s)],
                 size(px(1280.), px(800.)),
                 crowbar_ui::UiPalette::default().interface,
+                crowbar_theme::style::SurfaceStyle::default(),
                 cx,
             )
             .rows[0]
@@ -59,6 +60,7 @@ fn a_card_is_as_tall_as_its_text_and_no_taller_than_its_bound(cx: &mut TestAppCo
                 &[card],
                 size(px(1280.), px(800.)),
                 crowbar_ui::UiPalette::default().interface,
+                crowbar_theme::style::SurfaceStyle::default(),
                 cx,
             )
             .place(None)
@@ -80,18 +82,37 @@ fn cards_sit_under_the_bar_and_left_of_the_agents_surface(cx: &mut TestAppContex
     cx.read(|cx| {
         let display = size(px(1280.), px(800.));
         assert_eq!(
-            Layout::fit(&[], display, crowbar_ui::UiPalette::default().interface, cx).place(None),
+            Layout::fit(
+                &[],
+                display,
+                crowbar_ui::UiPalette::default().interface,
+                crowbar_theme::style::SurfaceStyle::default(),
+                cx
+            )
+            .place(None),
             None
         );
         let cards = [card("a", ""), card("b", "c")];
-        let layout = Layout::fit(&cards, display, crowbar_ui::UiPalette::default().interface, cx);
+        let layout = Layout::fit(
+            &cards,
+            display,
+            crowbar_ui::UiPalette::default().interface,
+            crowbar_theme::style::SurfaceStyle::default(),
+            cx,
+        );
         let alone = layout.place(None).unwrap();
         assert_eq!(alone.right, EDGE);
         let single = |i| {
-            Layout::fit(&cards[i..=i], display, crowbar_ui::UiPalette::default().interface, cx)
-                .place(None)
-                .unwrap()
-                .height
+            Layout::fit(
+                &cards[i..=i],
+                display,
+                crowbar_ui::UiPalette::default().interface,
+                crowbar_theme::style::SurfaceStyle::default(),
+                cx,
+            )
+            .place(None)
+            .unwrap()
+            .height
         };
         assert_eq!(alone.height, single(0) + single(1) + layout.spacing.gap);
         let beside = |drawer: f32| layout.place(Some(Beside { drawer, display: 1280. })).unwrap().right;
@@ -244,6 +265,7 @@ fn the_card_reserves_only_the_lines_shaped_by_the_bundled_font() {
             &[card("Copy paused", body)],
             size(px(1280.), px(800.)),
             crowbar_ui::UiPalette::default().interface,
+            crowbar_theme::style::SurfaceStyle::default(),
             cx,
         );
         let system = gpui::WindowTextSystem::new(cx.text_system().clone());

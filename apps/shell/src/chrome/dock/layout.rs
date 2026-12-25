@@ -10,7 +10,6 @@ use crowbar_theme::{
     typography::TextSize,
 };
 
-const SLOT_WIDTH: f32 = 36.;
 pub(super) const DOCK_INSET: f32 = 6.;
 pub(super) const SHELF_INSET: f32 = 5.;
 const MIN_SLOT_WIDTH: f32 = 20.;
@@ -22,7 +21,9 @@ pub(crate) struct DockFit {
     shelf: usize,
     pub(super) slot: f32,
     pub(super) gap: f32,
+    full_slot: f32,
     icon_size: f32,
+    height: f32,
     count_extra: f32,
     pub(super) first: usize,
     pub(super) visible: usize,
@@ -42,6 +43,7 @@ impl DockFit {
     fn styled(apps: usize, minimized: usize, display_width: Option<f32>, style: SurfaceStyle, text: TextSize) -> Self {
         let shelf = shelf_slot_count(minimized);
         let gap = f32::from(style.gap);
+        let full_slot = f32::from(style.dock_slot());
         let count_width = minimized
             .saturating_sub(MAX_SHELF_ICONS)
             .checked_ilog10()
@@ -49,10 +51,12 @@ impl DockFit {
         let mut fit = Self {
             apps,
             shelf,
-            slot: SLOT_WIDTH,
+            slot: full_slot,
+            full_slot,
+            height: style.dock_row().into(),
             gap,
             icon_size: f32::from(style.dock_icon),
-            count_extra: (count_width - SLOT_WIDTH).max(0.),
+            count_extra: (count_width - full_slot).max(0.),
             first: 0,
             visible: apps + shelf.min(MAX_SHELF_ICONS),
         };
@@ -61,13 +65,13 @@ impl DockFit {
             return fit;
         }
         let room = width - 2. * DOCK_INSET - if shelf > 0 { SHELF_INSET } else { 0. };
-        let full = (1 + apps + shelf) as f32 * (SLOT_WIDTH + gap) - if shelf > 0 { 0. } else { gap };
+        let full = (1 + apps + shelf) as f32 * (full_slot + gap) - if shelf > 0 { 0. } else { gap };
         let mut scale = room / full;
         if fit.has_count() {
-            scale = scale.min((room - count_width) / (full - SLOT_WIDTH));
+            scale = scale.min((room - count_width) / (full - full_slot));
         }
-        let scale = scale.clamp(MIN_SLOT_WIDTH / SLOT_WIDTH, 1.);
-        fit.slot = (SLOT_WIDTH * scale).floor();
+        let scale = scale.clamp(MIN_SLOT_WIDTH / full_slot, 1.);
+        fit.slot = (full_slot * scale).floor();
         fit.gap = (gap * scale).floor();
         fit.count_extra = (count_width - fit.slot).max(0.);
         if fit.pill_width() > width {
@@ -125,8 +129,12 @@ impl DockFit {
         self.slot + self.gap
     }
 
+    pub(super) fn height(self) -> f32 {
+        self.height
+    }
+
     pub(crate) fn icon(self) -> f32 {
-        (self.icon_size * self.slot / SLOT_WIDTH).round().max(14.)
+        (self.icon_size * self.slot / self.full_slot).round().max(14.)
     }
 
     pub(crate) fn pill_width(self) -> f32 {

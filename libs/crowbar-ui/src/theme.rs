@@ -45,19 +45,9 @@ pub struct UiPalette {
 }
 
 impl UiPalette {
-    pub fn with_fonts(mut self, fonts: crowbar_theme::typography::Typography) -> Self {
-        let interface = fonts.interface;
-        let mono = fonts.monospace;
-        self.interface = crate::Typeface {
-            family: interface.family.name(),
-            weight: interface.weight,
-            ..self.interface
-        };
-        self.mono = crate::Typeface {
-            family: mono.family.name(),
-            weight: mono.weight,
-            ..self.mono
-        };
+    pub fn with_fonts(mut self, families: crate::Families) -> Self {
+        self.interface.family = families.interface;
+        self.mono.family = families.mono;
         self
     }
 
@@ -119,6 +109,7 @@ impl UiPalette {
             icons: crate::IconPalette {
                 treatment: crowbar_theme::icons::Treatment::Outline,
                 folder: colors.accent,
+                packed: false,
             },
         }
     }
@@ -247,11 +238,13 @@ impl UserTheme {
             self.active = active;
         }
         wallpaper::install(self.wallpapers.clone(), cx);
+        crate::FontBook::follow(self.active.typography, cx);
         cx.set_global(self);
         cx.spawn(async move |cx| {
             while let Ok(active) = rx.recv().await {
                 cx.update(|cx| {
                     if cx.try_global::<Self>().is_some_and(|theme| theme.active != active) {
+                        crate::FontBook::follow(active.typography, cx);
                         cx.global_mut::<Self>().active = active;
                     }
                 });
@@ -664,9 +657,8 @@ mod tests {
         cx.update(|cx| assert_eq!(b.read(cx), &[first, second, first]));
         let mut changed = active(&builtin::nullkeel_mono());
         crowbar_theme::typography::FontEdits {
-            pairing: Some(crowbar_theme::typography::Pairing::Traditional),
-            monospace_weight: Some(crowbar_theme::typography::Weight::Bold),
-            ..Default::default()
+            interface: crowbar_theme::typography::FontName::new("Nowhere Sans").ok(),
+            monospace: None,
         }
         .apply(&mut changed.typography);
         changed.text_size = crowbar_theme::typography::TextSize::new(15).unwrap();
@@ -679,7 +671,6 @@ mod tests {
             assert_eq!(last.interface.px(13.), gpui::px(15.));
             assert_eq!(last.mono.family, crate::FONT_MONO);
             assert_eq!(last.mono.px(13.), gpui::px(15.));
-            assert_eq!(last.mono.font().weight, gpui::FontWeight::BOLD);
         });
     }
 
@@ -852,12 +843,10 @@ mod tests {
             assert_eq!(theme.tokens.background, canvas.into());
             let line: gpui::Hsla = rgb(light.line).into();
             assert_eq!(theme.tokens.input, line.into());
-            let mut fonts = crowbar_theme::typography::Typography::default();
-            crowbar_theme::typography::FontEdits {
-                pairing: Some(crowbar_theme::typography::Pairing::Modern),
-                ..Default::default()
-            }
-            .apply(&mut fonts);
+            let fonts = crate::Families {
+                interface: "Inter",
+                mono: "JetBrains Mono",
+            };
             let larger = crowbar_theme::typography::TextSize::new(15).unwrap();
             sync_component_theme(light.with_fonts(fonts).with_text_size(larger), cx);
             let theme = Theme::global(cx);

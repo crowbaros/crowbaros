@@ -15,6 +15,7 @@ test-support = ["gpui/test-support", "crowbar-spelling/test-support"]
 [dependencies]
 async-channel = { workspace = true }
 gpui = { workspace = true }
+crowbar-fs = { path = "../crowbar-fs" }
 crowbar-ipc = { path = "../crowbar-ipc" }
 crowbar-protocol = { path = "../crowbar-protocol" }
 rustix = { workspace = true, features = ["event", "fs"] }
@@ -30,6 +31,7 @@ gpui-component = { workspace = true, optional = true }
 crowbar-theme = { path = "../crowbar-theme", features = ["test-support"] }
 crowbar-spelling = { path = "../crowbar-spelling", features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
+gpui_wgpu = { package = "gpui-pre-wgpu", version = "=0.3.15", default-features = false }
 gpui_linux = { package = "gpui-pre-linux", version = "=0.3.15", default-features = false, features = ["test-support", "wayland"] }
 calloop = "0.14"
 calloop-wayland-source = "0.4"

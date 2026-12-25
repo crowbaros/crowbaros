@@ -22,7 +22,7 @@ use crate::{
         OutputScale, QuickStatus,
     },
     theme::Palette,
-    ui::{DOCK_HEIGHT, layer, with_margin},
+    ui::{layer, with_margin},
 };
 
 impl Level {
@@ -504,7 +504,12 @@ pub(crate) fn show_osd_with_detail(
                     Some(-1.),
                     KeyboardInteractivity::None,
                 ),
-                (px(0.), px(OSD_EDGE), px(DOCK_HEIGHT + 20.), px(OSD_EDGE)),
+                (
+                    px(0.),
+                    px(OSD_EDGE),
+                    px(f32::from(model.read(cx).surface_style().dock_height()) + 20.),
+                    px(OSD_EDGE),
+                ),
             ),
             move |_, cx| {
                 cx.new(|_| OsdOverlay {

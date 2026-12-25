@@ -453,6 +453,26 @@ const OUTSIDE_INTERFACE_OWNERS: &[OutsideInterface] = &[
         started_by: &["apps/viewer"],
     },
     OutsideInterface {
+        name: "fc-list",
+        spelled_by: &["libs/crowbar-theme"],
+        started_by: &["libs/crowbar-actions", "libs/crowbar-ui"],
+    },
+    OutsideInterface {
+        name: "fc-scan",
+        spelled_by: &["libs/crowbar-theme"],
+        started_by: &["libs/crowbar-actions"],
+    },
+    OutsideInterface {
+        name: "tar",
+        spelled_by: &[],
+        started_by: &["libs/crowbar-actions"],
+    },
+    OutsideInterface {
+        name: "unzip",
+        spelled_by: &[],
+        started_by: &["libs/crowbar-actions"],
+    },
+    OutsideInterface {
         name: "pdftocairo",
         spelled_by: &[],
         started_by: &["apps/viewer"],

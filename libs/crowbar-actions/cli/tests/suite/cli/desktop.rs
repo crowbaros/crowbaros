@@ -39,27 +39,24 @@ fn every_preference_flag_sets_what_the_same_json_sets() {
     let flags = [
         ("--style", "soft"),
         ("--density", "compact"),
-        ("--bar-height", "small"),
-        ("--dock-icons", "large"),
+        ("--bar-and-dock", "large"),
         ("--corners", "square"),
         ("--frame-border", "bold"),
-        ("--shadow", "soft"),
-        ("--font-pair", "modern"),
-        ("--interface-family", "ibm-plex-sans"),
-        ("--interface-weight", "semibold"),
-        ("--monospace-weight", "bold"),
+        ("--interface-font", "IBM Plex Mono"),
+        ("--monospace-font", "Manrope"),
         ("--text-size", "16"),
         ("--icon-treatment", "solid"),
         ("--folder-color", "violet"),
+        ("--app-icons", "own"),
         ("--cursor-family", "duotone"),
         ("--cursor-size", "40"),
         ("--reduced-motion", "false"),
         ("--expected-revision", "0"),
     ];
-    let input = r#"{"visuals":{"style":"soft","density":"compact","bar_height":"small","dock_icons":"large",
-        "corners":"square","frame_border":"bold","shadow":"soft"},
-        "typography":{"pairing":"modern","interface_family":"ibm-plex-sans","interface_weight":"semibold",
-        "monospace_weight":"bold"},"text_size":16,"icons":{"treatment":"solid","folder":"violet"},
+    let input = r#"{"visuals":{"style":"soft","density":"compact","bar_and_dock":"large",
+        "corners":"square","frame_border":"bold"},
+        "typography":{"interface":"IBM Plex Mono","monospace":"Manrope"},"text_size":16,
+        "icons":{"treatment":"solid","folder":"violet","apps":"own"},
         "cursor":{"family":"duotone","size":40},"reduced_motion":false,"expected_revision":0}"#;
     let [by_flag, by_json] = ["flags", "json"].map(TempHome::new);
     let help = run(&by_flag, &["appearance", "set", "--help"]);
@@ -75,14 +72,13 @@ fn every_preference_flag_sets_what_the_same_json_sets() {
     let first = result(&by_flag, &args);
     assert_eq!(first, result(&by_json, &["appearance", "set", "--input", input]));
     assert_eq!(
-        first["typography"]["interface"],
-        json!({"family":"IBM Plex Sans","weight":"semibold"})
+        first["typography"],
+        json!({"interface":"IBM Plex Mono","monospace":"Manrope"})
     );
-    assert_eq!(first["typography"]["monospace"]["weight"], "bold");
     let summary = run(&by_flag, &["appearance", "get"]);
     for line in [
         "Style: Soft",
-        "Dock icons: Large",
+        "Bar and dock size: Large",
         "text-size: 16 px",
         "Open a new Foot window",
     ] {
@@ -112,10 +108,15 @@ fn a_bad_repeated_or_removed_setting_is_refused_and_saves_nothing() {
     let before = fs::read(&head).unwrap();
     for bad in [
         &["--style=glass"][..],
-        &["--bar-height=100"],
-        &["--dock-icons=huge"],
-        &["--font-pair=unknown"],
-        &["--interface-family=space-mono"],
+        &["--bar-and-dock=100"],
+        &["--bar-height=small"],
+        &["--shadow=soft"],
+        &["--font-pair=modern"],
+        &["--interface-weight=bold"],
+        &["--interface-font=Nowhere Sans"],
+        &["--monospace-font=a:b"],
+        &["--app-icons=nowhere"],
+        &["--app-icons=../etc"],
         &["--text-size=17"],
         &["--text-size=large"],
         &["--text-size="],
@@ -288,5 +289,55 @@ fn an_unreadable_desktop_is_refused_until_a_reset_sets_it_aside() {
     assert_eq!(
         result(&home, &["appearance", "set", "--theme=nord"])["theme_id"],
         "nord"
+    );
+}
+
+#[test]
+fn adding_fonts_names_the_files_it_left_out_and_removing_one_names_all_it_took() {
+    let home = TempHome::new("fonts");
+    let file = |name: &str, bytes: &[u8]| {
+        let path = home.root.join(name);
+        std::fs::write(&path, bytes).unwrap();
+        path.display().to_string()
+    };
+    let font = file("small.ttf", &crowbar_theme::test_fonts::font(&["Small"], false));
+    let (notes, words) = (file("notes.ttf", b"words"), file("words.otf", b"words"));
+    let without_fontconfig = home.run(&["fonts", "add", &font, "--json"], None);
+    if without_fontconfig.status.code() == Some(i32::from(ErrorKind::Unavailable.exit_code())) {
+        return;
+    }
+    run(&home, &["fonts", "remove", "Small"]);
+    let gone = home.root.join("gone.ttf").display().to_string();
+    let said = run(&home, &["fonts", "add", &font, &notes, &gone]);
+    assert_eq!(
+        said.trim(),
+        "Installed Small. Choose it with crowbar appearance set. Left out notes.ttf, which is not a font. Could not read gone.ttf."
+    );
+    let placed = home.root.join(".local/share/fonts/crowbaros-added/small.ttf");
+    let (made, mut edited) = (std::fs::read(&placed).unwrap(), std::fs::read(&placed).unwrap());
+    edited.push(0);
+    std::fs::write(&placed, edited).unwrap();
+    assert_eq!(
+        run(&home, &["fonts", "remove", "Small"]).trim(),
+        "Small is still installed. small.ttf was changed since it was added, so it stays."
+    );
+    assert_eq!(
+        result(&home, &["fonts", "remove", "Small"]),
+        json!({"names": ["Small"], "changed": false, "kept": ["small.ttf"]})
+    );
+    std::fs::write(&placed, made).unwrap();
+    let again = result(&home, &["fonts", "add", &font, &notes, &words, &gone]);
+    assert_eq!(
+        again,
+        json!({"names": ["Small"], "changed": false, "refused": ["notes.ttf", "words.otf"], "unread": ["gone.ttf"]})
+    );
+    refused(&home, &["fonts", "add", &notes], ErrorKind::InvalidInput);
+    assert_eq!(
+        result(&home, &["fonts", "remove", "Small"]),
+        json!({"names": ["Small"], "changed": true})
+    );
+    assert_eq!(
+        result(&home, &["fonts", "remove", "Small"]),
+        json!({"names": ["Small"], "changed": false})
     );
 }

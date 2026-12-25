@@ -527,7 +527,7 @@ impl Render for Bar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let width = f32::from(window.viewport_size().width);
         let p = display_palette(self.model.read(cx).palette(), width);
-        let strip = size(px(width), px(bar_strip(p.text_size(), width)));
+        let strip = size(px(width), px(bar_strip(p, width)));
         let fit = {
             let m = self.model.read(cx);
             Workspaces::read(m).layout(m, width)

@@ -17,7 +17,7 @@ use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
 use crate::{
     model::Model,
     theme::Palette,
-    ui::{DOCK_HEIGHT, bar_strip, display_palette, layer, layer_display_size, with_margin},
+    ui::{bar_strip, display_palette, layer, layer_display_size, with_margin},
 };
 
 pub(crate) const IDLE: Duration = Duration::from_secs(5);
@@ -302,10 +302,10 @@ fn fitted(palette: Palette, display: Size<Pixels>) -> Palette {
 }
 
 fn fit(display: Size<Pixels>, p: Palette) -> Size<Pixels> {
-    let bar = bar_strip(p.text_size(), display.width.into());
+    let bar = bar_strip(p, display.width.into());
     size(
         (display.width - px(EDGE)).clamp(px(1.), p.grow(WIDTH)),
-        (display.height - px(bar + DOCK_HEIGHT + 2. * GAP)).clamp(px(1.), p.grow(HEIGHT)),
+        (display.height - px(bar + f32::from(p.style.dock_height()) + 2. * GAP)).clamp(px(1.), p.grow(HEIGHT)),
     )
 }
 
@@ -338,7 +338,12 @@ pub(crate) fn open<H: Host>(
             Some(-1.),
             KeyboardInteractivity::None,
         ),
-        (px(0.), px(EDGE), px(DOCK_HEIGHT + GAP), px(0.)),
+        (
+            px(0.),
+            px(EDGE),
+            px(f32::from(palette.style.dock_height()) + GAP),
+            px(0.),
+        ),
     );
     options.display_id = display;
     cx.open_window(options, move |w, cx| {

@@ -299,10 +299,11 @@ fn nullkeel_mono_is_fully_neutral() {
 
 #[test]
 fn foot_keeps_its_own_font_at_the_default_text_size_and_scales_it_to_the_half_point_elsewhere() {
-    use crate::generators::{FOOT_FONT, FOOT_POINTS};
     use crate::typography::TextSize;
+    use crate::{generators::FOOT_POINTS, typography::FontName};
 
-    let shipped = format!("font={FOOT_FONT}:size={FOOT_POINTS}");
+    let bundled = FontName::MONOSPACE;
+    let shipped = format!("font={bundled}:size={FOOT_POINTS}");
     assert!(
         include_str!("../../../../base/desktop/foot.ini")
             .lines()
@@ -324,7 +325,7 @@ fn foot_keeps_its_own_font_at_the_default_text_size_and_scales_it_to_the_half_po
             FOOT_POINTS
         } else {
             let [font] = fonts[..] else { panic!("{fonts:?}") };
-            let points = font.strip_prefix(&format!("font={FOOT_FONT}:size=")).unwrap();
+            let points = font.strip_prefix(&format!("font={bundled}:size=")).unwrap();
             points.parse::<f32>().unwrap()
         };
         assert_eq!((points * 2.).fract(), 0., "{size}");

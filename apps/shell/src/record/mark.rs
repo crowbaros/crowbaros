@@ -132,7 +132,7 @@ pub(super) fn bounds(m: &Model, form: Form, across: Pixels, p: Palette) -> Bound
     }
     let by_bar = m.recording.by_bar && form == Form::Desktop;
     let top = if by_bar {
-        px(bar_strip(p.text_size(), across.into()))
+        px(bar_strip(p, across.into()))
     } else {
         px(0.)
     };
@@ -205,7 +205,7 @@ fn open(
             Layer::Top,
             Anchor::TOP | Anchor::LEFT | Anchor::RIGHT,
             0.,
-            p.grow(crate::ui::BAR_HEIGHT).into(),
+            p.grow(p.style.bar_height.into()).into(),
             Some(-1.),
             KeyboardInteractivity::None,
         ),
@@ -522,14 +522,14 @@ impl Render for MarkView {
             return self.card(mark, width, p, cx);
         }
         let by_bar = m.recording.by_bar;
-        let strip = px(bar_strip(p.text_size(), across.into()));
+        let strip = px(bar_strip(p, across.into()));
         if let Some(slot) = Bar::recording_slot(m, across) {
             let reach = Reach {
                 above: (slot.height - p.grow(CHIP)) / 2.,
-                height: strip,
+                height: strip.max(px(TARGET)),
             };
-            let bounds = Bounds::new(point(px(slot.left), px(0.)), size(px(slot.width), strip));
-            fit(w, size(across, strip), cx);
+            let bounds = Bounds::new(point(px(slot.left), px(0.)), size(px(slot.width), reach.height));
+            fit(w, size(across, reach.height), cx);
             self.take_input(bounds, w);
             return div().size_full().relative().child(
                 div()

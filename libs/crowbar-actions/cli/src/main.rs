@@ -20,6 +20,7 @@ use crowbar_actions::error::ActionError;
 use crowbar_actions::fulcrum::SocketFulcrumBridge;
 use crowbar_actions::idle_art::IdleArtPaths;
 use crowbar_actions::input::InputPaths;
+use crowbar_actions::packs::Packs;
 use crowbar_actions::power::PowerPaths;
 use crowbar_actions::root_helper;
 use crowbar_actions::spelling::SpellingPaths;
@@ -262,6 +263,17 @@ fn run(raw_args: &[String]) -> Result<(String, bool), (ActionError, bool)> {
         | ActionId::WallpaperFollow => Some(AppearancePaths::for_user().map_err(refused)?),
         _ => None,
     };
+    let packs = match id {
+        ActionId::FontsList
+        | ActionId::FontsInstall
+        | ActionId::FontsAdd
+        | ActionId::FontsRemove
+        | ActionId::IconPacksList
+        | ActionId::IconPacksInstall
+        | ActionId::IconPacksRemove
+        | ActionId::AppearanceSet => Some(Packs::for_person().map_err(refused)?),
+        _ => None,
+    };
     let default_apps_paths = match id {
         ActionId::DefaultAppsGet | ActionId::DefaultAppsSet => Some(FolderApps::for_user().map_err(refused)?),
         _ => None,
@@ -319,6 +331,8 @@ fn run(raw_args: &[String]) -> Result<(String, bool), (ActionError, bool)> {
         id,
         ActionId::GitClone
             | ActionId::ThemeCreate
+            | ActionId::FontsInstall
+            | ActionId::IconPacksInstall
             | ActionId::ThemeInstall
             | ActionId::ThemeDownload
             | ActionId::ThemeUpdate
@@ -349,6 +363,7 @@ fn run(raw_args: &[String]) -> Result<(String, bool), (ActionError, bool)> {
         windows_paths: windows_paths.as_ref(),
         idle_art_paths: idle_art_paths.as_ref(),
         system_copies: system_copies.as_ref(),
+        packs: packs.as_ref(),
         fulcrum: &fulcrum,
         windows: &windows,
         theme_packages: Some(&crowbar_vendor_apps::Engine),

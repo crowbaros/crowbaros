@@ -17,7 +17,7 @@ fn turns(numbers: std::ops::RangeInclusive<u64>) -> Vec<Value> {
 #[test]
 fn messages_and_replies_keep_the_desktop_faces_and_follow_the_text_size() {
     use crate::drawer::style;
-    use crowbar_theme::typography::{FontEdits, TextSize, Weight};
+    use crowbar_theme::typography::TextSize;
 
     let (mut cx, model) = super::large_text_drawer(child_drawer);
     let words = "Check `--version`\n\n```sh\nprintf HARBOR\n```";
@@ -32,20 +32,10 @@ fn messages_and_replies_keep_the_desktop_faces_and_follow_the_text_size() {
     let (view, win) =
         cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 428., false, cx));
     win.simulate_resize(size(px(428.), px(760.)));
-    for (stop, weight, mono_weight) in [
-        (13, Weight::Bold, Weight::Semibold),
-        (20, Weight::Semibold, Weight::Regular),
-        (11, Weight::Regular, Weight::Bold),
-    ] {
+    for stop in [13, 20, 11] {
         model.update(win, |m, cx| {
             let active = &mut m.themes.as_mut().unwrap().active;
             active.text_size = super::text_size(stop);
-            FontEdits {
-                interface_weight: Some(weight),
-                monospace_weight: Some(mono_weight),
-                ..Default::default()
-            }
-            .apply(&mut active.typography);
             cx.notify();
         });
         win.update(|w, _| w.refresh());
@@ -54,7 +44,6 @@ fn messages_and_replies_keep_the_desktop_faces_and_follow_the_text_size() {
             let p = model.read(cx).palette();
             let face = |choice: crowbar_ui::Typeface| {
                 let font = crate::theme::literal_font(choice);
-                assert_eq!(font.weight, choice.weight());
                 assert_eq!(font.family.as_ref(), choice.family);
                 assert_eq!(font.features.is_calt_enabled(), Some(false));
                 cx.text_system().resolve_font(&font)

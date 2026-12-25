@@ -54,38 +54,15 @@ pub enum Corners {
     Soft,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Shadow {
-    #[default]
-    Inherit,
-    None,
-    Soft,
-    Deep,
-}
-
-impl Size {
-    fn pixels(self, inherited: u8, sizes: [u8; 3]) -> u8 {
-        match self {
-            Self::Inherit => inherited,
-            Self::Small => sizes[0],
-            Self::Medium => sizes[1],
-            Self::Large => sizes[2],
-        }
-    }
-}
-
 /// Desktop geometry, independent of the selected palette.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct StyleSettings {
     pub style: Style,
     pub density: Density,
-    pub bar_height: Size,
-    pub dock_icons: Size,
-    pub frame_border: Border,
     pub corners: Corners,
-    pub shadow: Shadow,
+    pub frame_border: Border,
+    pub bar_and_dock: Size,
 }
 
 /// Logical pixels for ordinary desktop surfaces.
@@ -97,7 +74,29 @@ pub struct SurfaceStyle {
     pub bar_height: u8,
     pub dock_icon: u8,
     pub gap: u8,
-    pub title_height: u8,
+}
+
+impl Default for SurfaceStyle {
+    fn default() -> Self {
+        StyleSettings::default().resolve()
+    }
+}
+
+impl SurfaceStyle {
+    /// How wide an item of the dock is.
+    pub fn dock_slot(self) -> u8 {
+        self.dock_icon + 16
+    }
+
+    /// How tall an item of the dock is, with the mark under its icon.
+    pub fn dock_row(self) -> u8 {
+        self.dock_icon + 12
+    }
+
+    /// What the dock reserves along the bottom of a display.
+    pub fn dock_height(self) -> u8 {
+        self.dock_row() + 16
+    }
 }
 
 impl StyleSettings {
@@ -108,14 +107,23 @@ impl StyleSettings {
     pub fn resolve(self) -> SurfaceStyle {
         let (frame_border, corners, shadow) = match self.style {
             Style::Crowbar => (1, 8, 0),
-            Style::Sharp => (1, 0, 0),
+            Style::Sharp => (2, 0, 0),
             Style::Soft => (0, 14, 12),
             Style::Minimal => (0, 4, 0),
         };
-        let (gap, dock_icon, title_height, bar_height) = match self.density {
-            Density::Compact => (2, 16, 24, 20),
-            Density::Comfortable => (4, 20, 28, 24),
-            Density::Spacious => (6, 24, 32, 24),
+        let (gap, inherited) = match self.density {
+            Density::Compact => (2, Size::Small),
+            Density::Comfortable => (4, Size::Medium),
+            Density::Spacious => (6, Size::Large),
+        };
+        let size = match self.bar_and_dock {
+            Size::Inherit => inherited,
+            chosen => chosen,
+        };
+        let (bar_height, dock_icon) = match size {
+            Size::Small => (20, 16),
+            Size::Inherit | Size::Medium => (24, 20),
+            Size::Large => (28, 26),
         };
         SurfaceStyle {
             frame_border: match self.frame_border {
@@ -130,16 +138,10 @@ impl StyleSettings {
                 Corners::Rounded => 8,
                 Corners::Soft => 14,
             },
-            shadow: match self.shadow {
-                Shadow::Inherit => shadow,
-                Shadow::None => 0,
-                Shadow::Soft => 8,
-                Shadow::Deep => 12,
-            },
-            bar_height: self.bar_height.pixels(bar_height, [20, 22, 24]),
-            dock_icon: self.dock_icons.pixels(dock_icon, [16, 20, 24]),
+            shadow,
+            bar_height,
+            dock_icon,
             gap,
-            title_height,
         }
     }
 }

@@ -99,6 +99,7 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
             Event::Recorder(event) => record::heard(model, event, cx),
             Event::WindowBounds(bounds) => record::window_moved(model, bounds, cx),
             Event::DevicesChanged => launcher::refresh_entries(model, cx),
+            Event::FontsChanged => crowbar_ui::FontBook::look_again(cx),
             Event::YoloSwitch(on) => {
                 let m = model.read(cx);
                 if m.agent.state().yolo_mode() == on
@@ -171,7 +172,8 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                 let locked = s.locked;
                 let lock_changes = lock::lock_screen_changes(&s, model.read(cx).lock.is_some());
                 let effects = model.update(cx, |m, _| {
-                    m.window_icons.update(&s.clients, &m.apps, &m.icons);
+                    let packed = m.palette().icons.packed;
+                    m.window_icons.update(&s.clients, &m.apps, &m.icons, packed);
                     m.update_snapshot(s.clone());
                     model::reconcile_dock(m);
                     let displays = m.displays.clone();
@@ -437,7 +439,8 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                     m.apps = catalog.apps;
                     model::reconcile_dock(m);
                     let gone = icons::next_icons(&mut m.icons, catalog.icons);
-                    m.window_icons.update(&m.snapshot.clients, &m.apps, &m.icons);
+                    let packed = m.palette().icons.packed;
+                    m.window_icons.update(&m.snapshot.clients, &m.apps, &m.icons, packed);
                     gone
                 });
                 for image in gone {
@@ -562,6 +565,7 @@ fn apply_appearance(model: &Entity<Model>, update: theme_catalog::Update, cx: &m
         gate.remember(&update);
     }
     let theme_catalog::Update { saved, image } = update;
+    crowbar_ui::FontBook::follow(saved.catalog.active.typography, cx);
     let current = model.read(cx);
     let picture_changed = current.wallpaper.as_ref().map(|p| &p.info) != image.as_ref().map(|p| &p.info);
     let preferences_changed = current.preferences != saved.preferences;
@@ -587,7 +591,9 @@ fn apply_appearance(model: &Entity<Model>, update: theme_catalog::Update, cx: &m
             .popover::<launcher::Launcher>()
             .and_then(|w| w.read(cx).ok())
             .is_some_and(|view| view.rapid_preview(&saved));
-    let card_font = current.notify_window.map(|_| current.palette().interface);
+    let app_icons = saved.preferences.icons.apps != current.preferences.icons.apps;
+    let card_look = |p: theme::Palette| (p.interface, p.style);
+    let cards = current.notify_window.map(|_| card_look(current.palette()));
     model.update(cx, |m, cx| {
         chrome::transition(m, &saved, image.as_ref(), rapid, cx);
         m.preferences = saved.preferences;
@@ -605,8 +611,11 @@ fn apply_appearance(model: &Entity<Model>, update: theme_catalog::Update, cx: &m
         }
     });
     chrome::sync_native(model, cx);
-    if card_font.is_some_and(|font| font != model.read(cx).palette().interface) {
+    if cards.is_some_and(|look| look != card_look(model.read(cx).palette())) {
         notification_cards::sync(model, cx);
+    }
+    if app_icons {
+        catalog::refresh(model.read(cx).launcher_client.clone(), model.read(cx).tx.carrying());
     }
     sync_drawer_palette(model, cx);
     true
@@ -701,11 +710,19 @@ fn run() -> anyhow::Result<()> {
     let unlock_client = UnlockClient::from_env();
 
     let frames = compositor.clone();
-    let appearance = theme_catalog::watch(launcher_client.clone(), move |theme| frames.set_frames(theme))
-        .unwrap_or_else(|error| {
-            log::warn!("Starting the appearance watcher: {error}");
-            None
-        });
+    let (entries, found, fonts) = (launcher_client.clone(), tx.carrying(), tx.clone());
+    let appearance = theme_catalog::watch(
+        launcher_client.clone(),
+        move |theme| frames.set_frames(theme),
+        move |news| match news {
+            theme_catalog::News::IconPacks => catalog::refresh(entries.clone(), found.clone()),
+            theme_catalog::News::Fonts => drop(fonts.send(Event::FontsChanged)),
+        },
+    )
+    .unwrap_or_else(|error| {
+        log::warn!("Starting the appearance watcher: {error}");
+        None
+    });
 
     let (agent_controller, agent_tx) = agent::start_from_env(tx.carrying());
     let on_exit = agent_tx.clone();
@@ -773,6 +790,7 @@ fn run() -> anyhow::Result<()> {
 
     gpui_platform::application().with_assets(Assets).run(move |cx| {
         crowbar_ui::load_fonts(cx);
+        launcher_client::fonts::install(&launcher_client, cx);
         launcher_client::spelling::install(&launcher_client, cx);
         launcher_client::time_format::install(&launcher_client, cx);
         crowbar_ui::bind_text_input_keys(cx);

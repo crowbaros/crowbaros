@@ -223,6 +223,25 @@ fn preview(connected: bool) -> TrialCommand {
 }
 
 #[test]
+fn the_shell_hears_of_an_icon_pack_that_comes_or_goes_and_not_of_a_half_made_one() {
+    let d = Desktop::new();
+    let icons = d.home.path().join(crowbar_actions::apps::PERSONAL_ICONS);
+    std::fs::create_dir_all(icons.join("mine")).unwrap();
+    let mut watch = d.shell(Request::WatchAppearance {});
+    let first = next(&mut watch);
+    assert_ne!(first["icon_packs"], 0);
+    std::fs::create_dir(icons.join(".crowbaros-unfinished-a")).unwrap();
+    write_json_line(watch.get_mut(), &TrialLock { locked: false }).unwrap();
+    assert_eq!(next(&mut watch)["icon_packs"], first["icon_packs"]);
+    std::fs::rename(icons.join(".crowbaros-unfinished-a"), icons.join("crowbaros-tela")).unwrap();
+    let with = next(&mut watch);
+    assert_ne!(with["icon_packs"], first["icon_packs"]);
+    assert_eq!(with["revision"], first["revision"]);
+    std::fs::remove_dir(icons.join("crowbaros-tela")).unwrap();
+    assert_eq!(next(&mut watch)["icon_packs"], first["icon_packs"]);
+}
+
+#[test]
 fn shell_and_native_clients_follow_the_preview_and_cancel_reveals_the_latest_save() {
     let d = Desktop::new();
     assert_eq!(d.command(preview(false))["ok"], false);
@@ -267,9 +286,10 @@ fn shell_and_native_clients_follow_the_preview_and_cancel_reveals_the_latest_sav
         icons: crowbar_theme::icons::IconEdits {
             treatment: Some(crowbar_theme::icons::Treatment::Duotone),
             folder: Some(crowbar_theme::icons::FolderColor::Blue),
+            apps: None,
         },
         typography: crowbar_theme::typography::FontEdits {
-            pairing: Some(crowbar_theme::typography::Pairing::Modern),
+            interface: crowbar_theme::typography::FontName::new("Inter").ok(),
             ..Default::default()
         },
         visuals: crowbar_theme::style::StyleEdits {
@@ -287,7 +307,10 @@ fn shell_and_native_clients_follow_the_preview_and_cancel_reveals_the_latest_sav
         ("visuals", serde_json::json!(saved.visuals)),
         ("typography", serde_json::json!(saved.typography)),
         ("text_size", serde_json::json!(16)),
-        ("icons", serde_json::json!({"treatment":"duotone","folder":"blue"})),
+        (
+            "icons",
+            serde_json::json!({"treatment":"duotone","folder":"blue","apps":"own"}),
+        ),
         ("cursor", serde_json::json!({"family":"solid","size":40})),
     ];
     for (name, value) in &choices {

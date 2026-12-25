@@ -164,7 +164,7 @@ pub(super) fn show(
             if extent.width <= px(1.) || extent.height <= px(1.) {
                 extent = layer_display_size(source, cx).unwrap_or_else(|| source.viewport_size());
             }
-            pins.add(saved, image, extent);
+            pins.add(saved, image, extent, cx);
             cx.notify();
             Ok(())
         })?;
@@ -203,7 +203,7 @@ pub(super) fn show(
                 drag: None,
                 input: Vec::new(),
             };
-            pins.add(saved, image, extent);
+            pins.add(saved, image, extent, cx);
             pins
         })
     })?;
@@ -243,9 +243,10 @@ enum Outcome {
 }
 
 impl Pins {
-    fn add(&mut self, saved: &Saved, image: Arc<RenderImage>, display: Size<Pixels>) {
+    fn add(&mut self, saved: &Saved, image: Arc<RenderImage>, display: Size<Pixels>, cx: &App) {
         let occupied: Vec<_> = self.cards.iter().map(Card::bounds).collect();
-        let placement = Placement::new(natural(saved), display, &occupied);
+        let bar = crate::ui::bar_strip(self.model.read(cx).palette(), display.width.into());
+        let placement = Placement::new(natural(saved), display, bar, &occupied);
         self.cards.push(Card {
             id: self.next_id,
             saved: saved.clone(),

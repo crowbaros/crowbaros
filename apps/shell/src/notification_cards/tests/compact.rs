@@ -83,6 +83,7 @@ fn a_lone_notification_uses_the_space_for_its_summary(cx: &mut TestAppContext) {
             &[card("Copy complete", "Three documents copied.")],
             size(px(213.), px(133.)),
             crowbar_ui::UiPalette::default().interface,
+            crowbar_theme::style::SurfaceStyle::default(),
             cx,
         );
         assert!(!layout.inline);
@@ -168,6 +169,7 @@ fn three_summaries_keep_their_own_lines_when_the_last_body_drops_out(cx: &mut Te
                 &cards,
                 size(px(365.), px(228.)),
                 crowbar_ui::UiPalette::default().interface,
+                crowbar_theme::style::SurfaceStyle::default(),
                 cx,
             );
             assert!(!layout.inline, "bodies {bodies:03b}");
@@ -188,6 +190,7 @@ fn long_messages_keep_their_inset_on_a_short_desktop(cx: &mut TestAppContext) {
             &cards,
             size(px(640.), px(480.)),
             crowbar_ui::UiPalette::default().interface,
+            crowbar_theme::style::SurfaceStyle::default(),
             cx,
         );
         assert_eq!(layout.spacing.pad, 7.);
@@ -202,30 +205,25 @@ fn long_messages_keep_their_inset_on_a_short_desktop(cx: &mut TestAppContext) {
 
 #[test]
 fn a_visible_notification_reflows_when_the_text_size_changes() {
-    use crowbar_theme::typography::{FontEdits, TextSize, Weight};
+    use crowbar_theme::typography::TextSize;
 
     let platform = gpui_platform::current_platform(true);
     let mut cx = TestAppContext::build_with_text_system(TestDispatcher::new(0), None, platform.text_system());
     cx.update(crowbar_ui::load_fonts);
     let model = test_model(LauncherClient::default(), &mut cx);
     resize(1280, 800, &mut cx);
-    let apply = |size, weight, cx: &mut TestAppContext| {
+    let apply = |size, cx: &mut TestAppContext| {
         let mut update = crate::theme_catalog::fallback(false, None);
         update.saved.catalog.active.text_size = TextSize::new(size).unwrap();
-        FontEdits {
-            interface_weight: Some(weight),
-            ..Default::default()
-        }
-        .apply(&mut update.saved.catalog.active.typography);
         cx.update(|cx| assert!(crate::apply_appearance(&model, update, cx)));
         cx.run_until_parked();
     };
-    apply(11, Weight::Regular, &mut cx);
+    apply(11, &mut cx);
     show(
         &model,
         1,
         "Copy complete",
-        "The selected files are ready in your project folder.",
+        "The selected files are ready in your shared project folder.",
         &mut cx,
     );
     let lines = |cx: &TestAppContext| {
@@ -235,19 +233,19 @@ fn a_visible_notification_reflows_when_the_text_size_changes() {
     };
     let (handle, small) = model.read_with(&cx, |m, _| m.notify_window.unwrap());
     assert_eq!(lines(&cx), 1);
-    apply(13, Weight::Bold, &mut cx);
+    apply(13, &mut cx);
     let (current, medium) = model.read_with(&cx, |m, _| m.notify_window.unwrap());
     assert_eq!(current, handle);
     assert_eq!(lines(&cx), 2);
     assert!(medium.height > small.height + 12., "{small:?} to {medium:?}");
-    apply(20, Weight::Bold, &mut cx);
+    apply(20, &mut cx);
     let large = model.read_with(&cx, |m, _| m.notify_window.unwrap().1);
     assert!(lines(&cx) >= 2);
     assert!(large.height > medium.height + 12., "{medium:?} to {large:?}");
     let strip = |pixels| crate::ui::bar_strip(TextSize::new(pixels).unwrap(), 1280.);
     assert_eq!(large.top - small.top, strip(20) - strip(11));
     assert!(strip(20) > BAR_HEIGHT && strip(11) == BAR_HEIGHT);
-    apply(11, Weight::Regular, &mut cx);
+    apply(11, &mut cx);
     assert_eq!(model.read_with(&cx, |m, _| m.notify_window.unwrap().1), small);
 }
 

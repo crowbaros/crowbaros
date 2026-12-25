@@ -11,7 +11,7 @@ use crate::{
     icons::app_icon,
     model::Popover,
     theme::Palette,
-    ui::{Close, DOCK_HEIGHT, LayerArea, Next, Previous, hint},
+    ui::{Close, Edges, LayerArea, Next, Previous, hint},
 };
 use crowbar_theme::typography::TextSize;
 use crowbar_ui::Icon;
@@ -35,8 +35,10 @@ pub(super) struct Layout {
 }
 
 impl Layout {
-    pub(super) fn fit(size: Size<Pixels>, sections: usize, text: TextSize) -> Self {
-        let area = LayerArea::new(size).below_bar(text);
+    pub(super) fn fit(size: Size<Pixels>, sections: usize, edges: impl Into<Edges>) -> Self {
+        let edges = edges.into();
+        let text = edges.text;
+        let area = LayerArea::new(size).between(edges);
         let grow = |designed| text.grow(designed);
         let compact = area.height < grow(224.) || area.width < grow(360.);
         let (header, footer, row, margin, room) = if compact {
@@ -61,7 +63,7 @@ impl Layout {
             area.centered_top(panel_height)
         } else {
             let space = area.height - panel_height;
-            (space / 2.).min(space - DOCK_HEIGHT - 8.).clamp(8., 56.)
+            (space / 2.).min(space - edges.dock - 8.).clamp(8., 56.)
         };
         Self {
             width,
@@ -1007,7 +1009,7 @@ impl Render for Launcher {
             0
         };
         let p = self.model.read(cx).palette();
-        let layout = Layout::fit(w.viewport_size(), sections, p.text_size());
+        let layout = Layout::fit(w.viewport_size(), sections, p);
         self.input.update(cx, |input, cx| {
             input.set_palette(p.ui);
             if self.themes.parent.is_none() && layout.placeholder() != self.layout.placeholder() {

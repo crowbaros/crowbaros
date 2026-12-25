@@ -68,7 +68,7 @@ or unreviewed assets remain explicit gaps. Existing theme IDs still work.
 **Needs** versioned defaults and safe preview.
 
 **Outcome.** Mix any theme with one desktop-wide choice of style, density,
-fonts, text size, icons, cursor, spacing, bar and dock settings.
+fonts, text size, icons, cursor, and bar and dock size.
 
 **Accept when** a chosen font survives switching, editing and resetting a
 theme. Check a High Contrast theme, long labels and a missing font.

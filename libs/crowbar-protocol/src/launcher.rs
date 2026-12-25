@@ -120,7 +120,7 @@ pub const MAX_REPLY_BYTES: usize = 65_537;
 pub const MAX_APPEARANCE_REPLY_BYTES: usize = 512 * 1024;
 
 /// The longest line of [`Request::WatchAppearance`], newline included.
-pub const MAX_APPEARANCE_EVENT_BYTES: usize = 128;
+pub const MAX_APPEARANCE_EVENT_BYTES: usize = 192;
 
 /// The largest palette notification a native app accepts, including the newline.
 pub const MAX_TRIAL_PALETTE_BYTES: usize = 8192;
@@ -434,6 +434,11 @@ pub enum Request {
     /// One JSON reply with [`WallpaperPixels`], followed on success by the binary wallpaper record.
     WallpaperPixels {
         revision: String,
+    },
+    /// The files of a font the desktop uses now, saved or on trial. One JSON reply with
+    /// [`FontFiles`], followed on success by the files' bytes, one after another.
+    DesktopFont {
+        family: String,
     },
     /// The person's saved Input preferences. Replies with
     /// [`SavedPreferences`].
@@ -899,6 +904,14 @@ pub struct AppearanceChanged {
     /// Zero for a fresh account, null if the saved reference cannot be read.
     #[serde(deserialize_with = "Option::deserialize")]
     pub revision: Option<u64>,
+    /// A number that changes when an icon pack in the person's own folder is
+    /// added, replaced or removed. Reread [`Request::LauncherEntries`] then.
+    #[serde(default)]
+    pub icon_packs: u64,
+    /// A number that changes when a font file is added, replaced or removed.
+    /// Reread [`Request::DesktopFont`] then.
+    #[serde(default)]
+    pub fonts: u64,
 }
 
 /// One committed choice and its catalog, without personal paths or pixels.
@@ -938,6 +951,25 @@ pub struct WallpaperPixels {
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
     pub original: Option<OriginalArtwork>,
 }
+
+/// The size of each file of a font, in the order their bytes follow. There is none when the font is
+/// not installed. The connection closes after the last file.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FontFiles {
+    pub bytes: Vec<u64>,
+    /// The font is installed, and its files are too large or are not what they were listed as.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub unusable: bool,
+}
+
+/// The most files [`Request::DesktopFont`] hands over: three weights, upright and italic.
+pub const MAX_FONT_FILES: usize = 6;
+
+/// The most bytes the files of one font take together.
+pub const MAX_FONT_BYTES: u64 = 64 << 20;
+
+/// Maximum size of the JSON line before the files of a font.
+pub const MAX_FONT_HEADER_BYTES: usize = 1024;
 
 /// Maximum size of the JSON line before the wallpaper record.
 pub const MAX_WALLPAPER_HEADER_BYTES: usize = 1024;
@@ -1327,7 +1359,7 @@ mod tests {
     use serde_json::json;
     use std::collections::BTreeSet;
 
-    const REQUEST_VARIANTS: usize = 58;
+    const REQUEST_VARIANTS: usize = 59;
 
     fn variant(request: &Request) -> usize {
         match request {
@@ -1336,6 +1368,7 @@ mod tests {
             Request::Appearance {} => 3,
             Request::WatchAppearance {} => 4,
             Request::WallpaperPixels { .. } => 5,
+            Request::DesktopFont { .. } => 58,
             Request::InputPreferences {} => 6,
             Request::PowerPreferences {} => 7,
             Request::DrawerPlace {} => 8,
@@ -1522,6 +1555,12 @@ mod tests {
                     revision: REVISION.into(),
                 },
                 json!({"op": "wallpaper_pixels", "revision": REVISION}),
+            ),
+            (
+                Request::DesktopFont {
+                    family: "Fira Code".into(),
+                },
+                json!({"op": "desktop_font", "family": "Fira Code"}),
             ),
             (Request::InputPreferences {}, json!({"op": "input_preferences"})),
             (Request::PowerPreferences {}, json!({"op": "power_preferences"})),
@@ -2268,7 +2307,7 @@ mod tests {
         assert_eq!(MAX_PERSON_REQUEST_BYTES, 64 * 1024);
         assert_eq!(MAX_REPLY_BYTES, 65_537);
         assert_eq!(MAX_APPEARANCE_REPLY_BYTES, 524_288);
-        assert_eq!(MAX_APPEARANCE_EVENT_BYTES, 128);
+        assert_eq!(MAX_APPEARANCE_EVENT_BYTES, 192);
         assert_eq!(MAX_ENTRIES_REPLY_BYTES, 4_194_304);
         assert_eq!(ICON_EDGE, 48);
         assert_eq!(MAX_LAUNCH_ARGS, 64);
@@ -2531,15 +2570,19 @@ mod tests {
                 accepted(AppearanceChanged {
                     sequence: 5,
                     revision: Some(42),
+                    icon_packs: 7,
+                    fonts: 9,
                 }),
-                json!({"ok": true, "sequence": 5, "revision": 42}),
+                json!({"ok": true, "sequence": 5, "revision": 42, "icon_packs": 7, "fonts": 9}),
             ),
             (
                 accepted(AppearanceChanged {
                     sequence: 6,
                     revision: None,
+                    icon_packs: 0,
+                    fonts: 0,
                 }),
-                json!({"ok": true, "sequence": 6, "revision": null}),
+                json!({"ok": true, "sequence": 6, "revision": null, "icon_packs": 0, "fonts": 0}),
             ),
             (
                 accepted(ThemeApplied {
@@ -2594,6 +2637,20 @@ mod tests {
                     original: None,
                 }),
                 json!({"ok": true, "bytes": 40}),
+            ),
+            (
+                accepted(FontFiles {
+                    bytes: vec![40, 2],
+                    unusable: false,
+                }),
+                json!({"ok": true, "bytes": [40, 2]}),
+            ),
+            (
+                accepted(FontFiles {
+                    bytes: Vec::new(),
+                    unusable: true,
+                }),
+                json!({"ok": true, "bytes": [], "unusable": true}),
             ),
             (
                 accepted(SavedDrawerPlace {
@@ -2750,6 +2807,8 @@ mod tests {
             let event = AppearanceChanged {
                 sequence: u64::MAX,
                 revision,
+                icon_packs: u64::MAX,
+                fonts: u64::MAX,
             };
             assert!(accepted(event).to_string().len() < MAX_APPEARANCE_EVENT_BYTES);
             back(event);
@@ -2781,6 +2840,14 @@ mod tests {
             preferences: Some(json!({"layout": "gb"})),
         });
         back(SavedPreferences { preferences: None });
+        back(FontFiles::default());
+        assert!(
+            serde_json::to_string(&accepted(FontFiles {
+                bytes: vec![u64::MAX; MAX_FONT_FILES],
+                unusable: true,
+            }))
+            .is_ok_and(|line| line.len() < MAX_FONT_HEADER_BYTES)
+        );
         back(WallpaperPixels {
             bytes: 40,
             original: None,

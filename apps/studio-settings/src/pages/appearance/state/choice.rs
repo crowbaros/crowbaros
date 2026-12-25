@@ -3,11 +3,11 @@
 use super::{
     AppLook, AppearanceState, Loaded, PICTURE_REFUSED, PictureFile, Step, Unreadable, Written,
     look::Look,
-    queue::{Choice, ChosenWallpaper, Queue, Reason, Sending, edits},
+    queue::{Choice, ChosenWallpaper, Queue, Reason, Sending},
 };
 use crowbar_actions::{
     ActionError, ErrorKind,
-    appearance::{AppearancePreferences, PersonalPicture},
+    appearance::{AppearancePreferences, PersonalPicture, PreferenceEdits},
 };
 
 const MOVED: &str = "The wallpaper was not applied. The desktop changed a moment ago, so choose it again.";
@@ -30,7 +30,7 @@ impl AppearanceState {
         let wallpaper = choice.wallpaper.clone().filter(|_| !shown);
         let mut wanted = before.preferences;
         choice.preferences.apply(&mut wanted);
-        let preferences = edits(&before.preferences, &wanted);
+        let preferences = PreferenceEdits::between(&before.preferences, &wanted);
         self.queue.choice = Choice {
             theme,
             wallpaper,
@@ -88,7 +88,7 @@ impl AppearanceState {
         let mut wanted = self.preferences();
         change(&mut wanted);
         let before = self.promised().last().map_or_default(|look| look.preferences);
-        self.choose(|choice| choice.preferences = edits(&before, &wanted));
+        self.choose(|choice| choice.preferences = PreferenceEdits::between(&before, &wanted));
     }
 
     pub(crate) fn open_picture(&mut self) -> u64 {
@@ -167,8 +167,8 @@ impl AppearanceState {
             return None;
         } else {
             let choice = std::mem::take(&mut self.queue.choice);
-            let step = Step::Apply(choice.change(shown), shown);
-            (Sending::Choice(choice), step)
+            let step = Step::Apply(Box::new(choice.change(shown)), shown);
+            (Sending::Choice(Box::new(choice)), step)
         };
         self.queue.sending = Some(sending);
         Some(step)

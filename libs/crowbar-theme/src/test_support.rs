@@ -14,6 +14,7 @@ impl AppFiles {
             ("Ghostty", self.ghostty),
             ("GTK 3", self.gtk3),
             ("GTK 4", self.gtk4),
+            ("Fontconfig", self.fontconfig),
         ]
         .into_iter()
         .filter_map(|(name, status)| (status == FileStatus::Failed).then_some(name))

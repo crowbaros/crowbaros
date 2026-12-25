@@ -7,15 +7,25 @@ use std::{collections::HashMap, sync::Arc};
 use crate::{catalog, launcher_client};
 use crowbar_ui::{Icon, UiPalette};
 
+fn symbol(app: &catalog::AppEntry, packed: bool) -> Option<Icon> {
+    if packed {
+        Icon::native(&app.id)
+    } else {
+        app.builtin_icon()
+    }
+}
+
 /// An app's icon: the shell's own for one of Base's apps, in `color`; the
 /// one its entry names, in its own colours; or the generic one.
 pub(crate) fn app_icon(app: &catalog::AppEntry, icons: &Icons, p: UiPalette, color: u32, size: f32) -> AnyElement {
-    if let Some(symbol) = app.builtin_icon() {
+    if let Some(symbol) = symbol(app, p.icons.packed) {
         return p.icon(symbol, color, size).into_any_element();
     }
     match icons.get(&app.icon_name) {
         Some((_, image)) => img(image.clone()).size(px(size)).into_any_element(),
-        None => p.icon(Icon::Application, color, size).into_any_element(),
+        None => p
+            .icon(app.builtin_icon().unwrap_or(Icon::Application), color, size)
+            .into_any_element(),
     }
 }
 
@@ -85,12 +95,18 @@ impl WindowIcons {
         Self(tx)
     }
 
-    pub(crate) fn update(&self, clients: &[crate::compositor::Client], apps: &[catalog::AppEntry], icons: &Icons) {
+    pub(crate) fn update(
+        &self,
+        clients: &[crate::compositor::Client],
+        apps: &[catalog::AppEntry],
+        icons: &Icons,
+        packed: bool,
+    ) {
         let images = clients
             .iter()
             .filter_map(|client| {
                 let entry = catalog::icon_entry(apps, &client.class)?;
-                if entry.builtin_icon().is_some() {
+                if symbol(entry, packed).is_some() {
                     return None;
                 }
                 let (pixels, _) = icons.get(&entry.icon_name)?;

@@ -18,6 +18,7 @@ use crate::input::{InputGetArgs, InputSetArgs};
 use crate::network::{
     NetworkConnectArgs, NetworkDisconnectArgs, NetworkForgetArgs, NetworkGetArgs, NetworkScanArgs, NetworkSetArgs,
 };
+use crate::packs::{FontsAddArgs, FontsRemoveArgs, PackArgs, PacksListArgs};
 use crate::power::{PowerActArgs, PowerGetArgs, PowerSetArgs};
 use crate::services::{ServiceNameArgs, ServicesListArgs};
 use crate::snapshots::{SnapshotLabelArgs, SnapshotsListArgs};
@@ -169,6 +170,10 @@ fn args_type_of(id: ActionId) -> ArgsType {
         ActionId::ThemeExport => args_type::<ThemeExportArgs>(),
         ActionId::ThemeInstall => args_type::<ThemeInstallArgs>(),
         ActionId::ThemeDownload => args_type::<ThemeDownloadArgs>(),
+        ActionId::FontsList | ActionId::IconPacksList => args_type::<PacksListArgs>(),
+        ActionId::FontsInstall | ActionId::IconPacksInstall | ActionId::IconPacksRemove => args_type::<PackArgs>(),
+        ActionId::FontsAdd => args_type::<FontsAddArgs>(),
+        ActionId::FontsRemove => args_type::<FontsRemoveArgs>(),
         ActionId::ThemeUpdate => args_type::<ThemeUpdateArgs>(),
         ActionId::ThemeArtwork => args_type::<ThemeArtworkArgs>(),
         ActionId::ThemeFavorite => args_type::<ThemeFavoriteArgs>(),

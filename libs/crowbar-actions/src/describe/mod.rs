@@ -13,6 +13,7 @@ mod icons;
 mod library;
 mod narrow;
 mod network;
+mod packs;
 mod record;
 mod settings;
 mod sound;
@@ -186,11 +187,18 @@ pub enum ActionId {
     SystemCopyApply,
     SystemCopyUndo,
     SystemCopyApplied,
+    FontsList,
+    FontsInstall,
+    FontsAdd,
+    FontsRemove,
+    IconPacksList,
+    IconPacksInstall,
+    IconPacksRemove,
 }
 
 impl ActionId {
     /// Number of actions in [`ActionId`]; kept equal to the highest [`Self::index`] + 1.
-    pub const COUNT: usize = 130;
+    pub const COUNT: usize = 137;
 
     /// Every action offered by this crate, in canonical display order.
     pub const ALL: &'static [Self] = &[
@@ -324,6 +332,13 @@ impl ActionId {
         Self::SystemCopyApply,
         Self::SystemCopyUndo,
         Self::SystemCopyApplied,
+        Self::FontsList,
+        Self::FontsInstall,
+        Self::FontsAdd,
+        Self::FontsRemove,
+        Self::IconPacksList,
+        Self::IconPacksInstall,
+        Self::IconPacksRemove,
     ];
 
     /// Exhaustive 0-based index for compile-time coverage checks against [`Self::ALL`].
@@ -459,6 +474,13 @@ impl ActionId {
             Self::SystemCopyApply => 127,
             Self::SystemCopyUndo => 128,
             Self::SystemCopyApplied => 129,
+            Self::FontsList => 130,
+            Self::FontsInstall => 131,
+            Self::FontsAdd => 132,
+            Self::FontsRemove => 133,
+            Self::IconPacksList => 134,
+            Self::IconPacksInstall => 135,
+            Self::IconPacksRemove => 136,
         }
     }
 
@@ -531,6 +553,8 @@ impl ActionId {
             Self::TimeZoneGet | Self::TimeZoneList | Self::TimeZoneSet => "time-zone",
             Self::ClockStatus => "clock",
             Self::ZoneSuggestionsGet | Self::ZoneSuggestionsSet => "zone-suggestions",
+            Self::FontsList | Self::FontsInstall | Self::FontsAdd | Self::FontsRemove => "fonts",
+            Self::IconPacksList | Self::IconPacksInstall | Self::IconPacksRemove => "icon-packs",
             Self::SpellingGet | Self::SpellingSet | Self::SpellingAdd | Self::SpellingRemove => "spelling",
             Self::TimeFormatGet | Self::TimeFormatSet => "time-format",
             Self::PowerGet | Self::PowerSet | Self::PowerRestart | Self::PowerOff | Self::PowerSleep => "power",
@@ -598,6 +622,8 @@ impl ActionId {
             | Self::VendorAppsList
             | Self::DisplaysList
             | Self::ThemeList
+            | Self::FontsList
+            | Self::IconPacksList
             | Self::SystemCopyList => "list",
             Self::AppsStart | Self::ServicesStart | Self::RecordStart => "start",
             Self::AppsOpenFolder => "open-folder",
@@ -609,7 +635,7 @@ impl ActionId {
             Self::ThemeExport => "export",
             Self::ThemeDelete => "delete",
             Self::ThemeArtwork => "artwork",
-            Self::ThemeInstall => "install",
+            Self::ThemeInstall | Self::FontsInstall | Self::IconPacksInstall => "install",
             Self::ThemeDownload => "download",
             Self::ThemeUpdate => "update",
             Self::ThemeEdit => "edit",
@@ -620,7 +646,8 @@ impl ActionId {
             }
             Self::VendorAppsSave => "save",
             Self::SoftwareInstall | Self::VendorAppsInstall => "install",
-            Self::SpellingAdd => "add",
+            Self::SpellingAdd | Self::FontsAdd => "add",
+            Self::FontsRemove | Self::IconPacksRemove => "remove",
             Self::ViewerInfo => "info",
             Self::ViewerFrame => "frame",
             Self::ViewerPage => "page",
@@ -791,6 +818,13 @@ pub fn descriptor_for(id: ActionId) -> ActionDescriptor {
         ActionId::SystemCopyApply => system_copy::describe(id, system_copy::Action::Apply),
         ActionId::SystemCopyUndo => system_copy::describe(id, system_copy::Action::Undo),
         ActionId::SystemCopyApplied => system_copy::describe(id, system_copy::Action::Applied),
+        ActionId::FontsList => packs::describe(id, packs::Action::FontsList),
+        ActionId::FontsInstall => packs::describe(id, packs::Action::FontsInstall),
+        ActionId::FontsAdd => packs::describe(id, packs::Action::FontsAdd),
+        ActionId::FontsRemove => packs::describe(id, packs::Action::FontsRemove),
+        ActionId::IconPacksList => packs::describe(id, packs::Action::IconPacksList),
+        ActionId::IconPacksInstall => packs::describe(id, packs::Action::IconPacksInstall),
+        ActionId::IconPacksRemove => packs::describe(id, packs::Action::IconPacksRemove),
         ActionId::TimeZoneGet => time_zone::describe(id, time_zone::Action::Get),
         ActionId::TimeZoneList => time_zone::describe(id, time_zone::Action::List),
         ActionId::TimeZoneSet => time_zone::describe(id, time_zone::Action::Set),

@@ -2,8 +2,6 @@
 use crowbar_theme::typography::TextSize;
 use gpui::{Bounds, Pixels, Point, Size, point, px, size};
 
-use crate::ui::BAR_HEIGHT;
-
 #[derive(Clone, Copy)]
 pub(super) struct Placement {
     pub(super) origin: Point<Pixels>,
@@ -11,7 +9,7 @@ pub(super) struct Placement {
 }
 
 impl Placement {
-    pub(super) fn new(natural: Size<Pixels>, display: Size<Pixels>, occupied: &[Bounds<Pixels>]) -> Self {
+    pub(super) fn new(natural: Size<Pixels>, display: Size<Pixels>, bar: f32, occupied: &[Bounds<Pixels>]) -> Self {
         let zoom = (0.4 * (display.width / natural.width).min(display.height / natural.height)).clamp(0.25, 1.);
         let mut place = Self {
             origin: Point::default(),
@@ -20,7 +18,7 @@ impl Placement {
         let extent = place.bounds(natural).size;
         let right = (display.width - extent.width).max(px(0.));
         let bottom = (display.height - extent.height).max(px(0.));
-        let start = point(px(16.).min(right), px(BAR_HEIGHT + 16.).min(bottom));
+        let start = point(px(16.).min(right), px(bar + 16.).min(bottom));
         let xs = std::iter::once(start.x)
             .chain(occupied.iter().map(|b| b.right() + px(12.)))
             .chain([px(0.), right]);
@@ -100,7 +98,7 @@ mod tests {
         ) {
             let display = size(px(f32::from(width)), px(f32::from(height)));
             let natural = size(px(f32::from(image_w)), px(f32::from(image_h)));
-            let mut place = Placement::new(natural, display, &[]);
+            let mut place = Placement::new(natural, display, 24., &[]);
             prop_assert!((0.25..=1.).contains(&place.zoom));
             place.origin = point(px(f32::from(x)), px(f32::from(y)));
             place.keep_visible(natural, display);
@@ -124,11 +122,12 @@ mod tests {
         let display = size(px(800.), px(600.));
         let mut occupied = Vec::new();
         for _ in 0..4 {
-            let place = Placement::new(display, display, &occupied);
+            let place = Placement::new(display, display, 28., &occupied);
             let card = place.bounds(display);
             assert!(occupied.iter().all(|other| !card.intersects(other)));
             assert_eq!(card.intersect(&Bounds::new(Point::default(), display)), card);
             occupied.push(card);
         }
+        assert_eq!(occupied[0].origin, point(px(16.), px(44.)));
     }
 }

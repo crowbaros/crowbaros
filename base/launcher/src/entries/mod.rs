@@ -13,11 +13,13 @@ mod icon_cache;
 #[cfg(test)]
 mod tests;
 
+use crate::person_state::{read_appearance, theme_store};
 use crate::sys::Account;
 use base64::Engine;
 use crowbar_actions::apps::{self as actions_apps, IconFolders, draw_icon};
 use crowbar_fs::open_regular_nonblock;
 use crowbar_protocol::launcher::{ICON_EDGE, LauncherEntries, MAX_ENTRIES_REPLY_BYTES, PersonEntry, Reply, WireIcon};
+use crowbar_theme::icons::AppIcons;
 use icon_cache::{DRAW_BUDGET, LATE, Lookup};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -90,14 +92,19 @@ pub(super) struct Places {
 }
 
 impl Places {
-    /// Base's folders, as the shell's catalog reads them, for this person.
-    pub(super) fn for_person(person: &Account) -> Self {
+    /// Base's folders, as the shell's catalog reads them, for this person,
+    /// with the icons on trial for the apps that are not CrowbarOS's, or the
+    /// ones the person saved.
+    pub(super) fn for_person(person: &Account, trial: Option<AppIcons>) -> Self {
+        let saved = || read_appearance(&theme_store(&person.dir), person.uid).ok();
+        let icons = trial.or_else(|| saved().map(|saved| saved.preferences().icons.apps));
+        let pack = icons.and_then(|icons| icons.pack());
         Self {
             home: person.dir.clone(),
             uid: person.uid,
             system_uid: 0,
             system_applications: vec!["/usr/local/share/applications".into(), "/usr/share/applications".into()],
-            icons: IconFolders::for_person(person.dir.clone()),
+            icons: IconFolders::for_person(person.dir.clone()).with_pack(pack),
             draw_budget: DRAW_BUDGET,
             late: &LATE,
             lstat,

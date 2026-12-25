@@ -303,7 +303,8 @@ fn appearance_get_and_set_work_for_person_and_json_and_stdin() {
         val2.as_object_mut().unwrap().remove("applications").unwrap(),
         serde_json::json!({
             "revision": 2, "foot": "restart-required", "gtk3": "restart-required",
-            "gtk4": "restart-required", "ghostty": "not-configured"
+            "gtk4": "restart-required", "ghostty": "not-configured",
+            "fontconfig": "unchanged"
         })
     );
     assert_eq!(val3, val2);
@@ -334,22 +335,19 @@ fn a_cli_motion_edit_preserves_the_catalog_choice_and_personal_picture() {
             "wallpaper_revision": before.wallpaper_info().unwrap().revision, "wallpaper_pinned": true,
             "custom_wallpaper": true,
             "visuals": {
-                "style":"crowbar", "density":"comfortable", "bar_height":"inherit", "dock_icons":"inherit",
-                "frame_border":"inherit", "corners":"inherit", "shadow":"inherit"
+                "style":"crowbar", "density":"comfortable", "corners":"inherit", "frame_border":"inherit",
+                "bar_and_dock":"inherit"
             },
-            "typography": {
-                "interface": {"family":"Manrope","weight":"regular"},
-                "monospace": {"family":"IBM Plex Mono","weight":"regular"}
-            },
+            "typography": {"interface":"Manrope","monospace":"IBM Plex Mono"},
             "text_size": 13,
-            "icons": {"treatment":"outline","folder":"accent"},
+            "icons": {"treatment":"outline","folder":"accent","apps":"own"},
             "cursor": {"family":"outline","size":24},
             "reduced_motion": false,
             "apps": {"foot":"new-window","ghostty":"not-configured"},
             "can_undo": true, "changed_by_agent": false, "automation_paused": false,
             "applications": {
                 "revision": before.revision() + 1, "foot":"unchanged", "ghostty":"not-configured",
-                "gtk3":"unchanged", "gtk4":"unchanged"
+                "gtk3":"unchanged", "gtk4":"unchanged", "fontconfig":"unchanged"
             }
         })
     );

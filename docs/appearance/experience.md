@@ -71,18 +71,18 @@ offers. **Customize** opens it in Theme Studio. The
 [Settings guide](../../apps/studio-settings/README.md#appearance) lists the
 controls.
 
-**Style & Text** holds the choices that stay with every theme:
+[**Style & Text**](../../apps/studio-settings/README.md#style--text) holds the
+choices that stay with every theme. A piece of the desktop stays in view
+beside them.
 
-- [**Desktop style**](../../apps/studio-settings/README.md#desktop-style-and-density)
-  gives the same colors a different shape or density. Try Soft with
-  Spacious density, then open **Fine-tune style** to keep the bar small.
-  Change the theme and the bar stays small. Choose **Inherit** to take its
-  height from the density again.
-- [**Typography**](../../apps/studio-settings/README.md#typography) sets one
-  text size, a font pair, or each family and weight.
-- [**Icons & cursors**](../../apps/studio-settings/README.md#icons) sets the
-  icon treatment, the folder color and the cursor. With Gold folders, Files
-  stays gold when the theme changes.
+- Try Soft with Spacious density, then open **Fine-tune** and set **Bar and
+  dock size** to Small. Change the theme or the style and the bar stays
+  small. **By density** gives it back to the density.
+- Open **Monospace font**, search for `nerd` and install one. The list shows
+  its size and source first, and Enter chooses it once it is there. Foot opens
+  its next window in it.
+- With Gold folders, Files stays gold when the theme changes. Install an icon
+  pack and choose it, and the dock shows other apps in its icons at once.
 
 A change made in another app appears in an open Settings window, and the next
 choice there keeps it. If a choice cannot be applied, Settings returns to what
