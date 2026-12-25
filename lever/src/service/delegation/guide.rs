@@ -137,12 +137,15 @@ impl Service {
             record.task_files(child, turn)?.expected
         };
         let after = self.work_before(&task.id)?;
+        let writes = !limited && mode_can_write(&task.mode);
+        let own_copy = self.told_of_its_copy(child, turn == 1, writes)?;
         Ok(Some(
             DelegateGuide {
                 parent: &parent,
                 access: &access,
                 expected: &expected,
-                writes: !limited && mode_can_write(&task.mode),
+                writes,
+                own_copy: own_copy.as_deref(),
                 acts: !limited,
                 messages: record.exchanges_messages(&task.group)?,
                 gives_work: self.gives_work(child, &task),

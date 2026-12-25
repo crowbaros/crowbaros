@@ -5,7 +5,7 @@ use super::super::wire::ReplyFrame;
 use super::{Approval, McpCall, RequestOutcome, Service, WireReply, error_outcome, mcp, mcp_result};
 use crate::log::Log;
 use crate::store::{CheckedFolder, DelegateGroup, GroupStop, TaskEvidence, TaskResult, TaskResultPage, TaskStop};
-use crowbar_protocol::lever::{DelegateOutcome, DelegateStatus, ErrorCode, TaskState, TaskSummary};
+use crowbar_protocol::lever::{DelegateOutcome, DelegateStatus, ErrorCode, TaskState};
 use serde::Serialize;
 
 #[derive(serde::Deserialize)]
@@ -307,7 +307,7 @@ impl Service {
                 return outcome;
             }
         }
-        result.note = match self.note_on_answers(thread, turn, &result.task) {
+        result.note = match self.note_on_result(thread, turn, &result, page.offset == 0) {
             Ok(note) => note,
             Err(err) => {
                 crate::service::wire::store_failed(log, &err);
@@ -321,8 +321,15 @@ impl Service {
         }
     }
 
-    fn note_on_answers(&self, thread: &str, turn: u64, task: &TaskSummary) -> Result<Option<String>, String> {
+    fn note_on_result(
+        &self,
+        thread: &str,
+        turn: u64,
+        result: &TaskResult,
+        first_page: bool,
+    ) -> Result<Option<String>, String> {
         let record = self.recorded();
+        let task = &result.task;
         let child = task.child.as_ref().filter(|_| task.ended.is_none());
         let mut note = String::new();
         if let Some(child) = child
@@ -331,6 +338,12 @@ impl Service {
             note.push_str(ITS_ANSWER_ON_HOLD);
         }
         note.push_str(&self.own_answer_on_hold(thread, turn)?);
+        if first_page
+            && task.ended.is_some()
+            && let Some(parent) = record.meta(thread)?
+        {
+            note.push_str(&self.guidance_on_copies(&parent.cwd, std::slice::from_ref(result))?);
+        }
         Ok(Some(note.trim_start().to_owned()).filter(|note| !note.is_empty()))
     }
 

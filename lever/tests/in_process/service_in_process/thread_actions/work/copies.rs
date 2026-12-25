@@ -601,7 +601,12 @@ fn a_delegate_in_its_own_copy_gives_work_there_or_in_a_copy_of_it() {
     assert_eq!(top.text("SELECT cwd FROM threads WHERE id=?1", &shares), first_path);
     assert_eq!(top.text("SELECT copy FROM tasks WHERE child_thread=?1", &shares), "");
 
-    let (second, _) = top.child_of(&first, "copy", &copying(&json!({})));
+    let (second, brief) = top.child_of(&first, "copy", &copying(&json!({})));
+    let of = format!(
+        "your own copy of \"{first_path}\", which is itself a copy of \"{}\", made from",
+        project.display()
+    );
+    assert!(brief.contains(&of), "{of}: {brief}");
     let (second_id, second_path) = top.copy_of(&second);
     assert_ne!(first_id, second_id);
     assert_eq!(top.opened_in(&second, 1), [second_path.as_str()]);

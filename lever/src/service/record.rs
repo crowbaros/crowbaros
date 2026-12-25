@@ -1394,6 +1394,14 @@ impl<'a> Recorded<'a> {
         self.store.edited_its_folder_since(thread, turn)
     }
 
+    pub(super) fn folder_beside_copy(&self, child: &str) -> Result<Option<String>, String> {
+        self.store.folder_beside_copy(child)
+    }
+
+    pub(super) fn root_that_was_copied(&self, source: &str, given_from: &str) -> Result<String, String> {
+        self.store.root_that_was_copied(source.to_owned(), given_from)
+    }
+
     pub(super) fn exchanges_messages(&self, group: &str) -> Result<bool, String> {
         self.store.exchanges_messages(group)
     }

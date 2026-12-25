@@ -345,11 +345,13 @@ impl Store {
         else {
             return Ok(None);
         };
-        let given_in = self
-            .copy_in_path(&given_from.to_string_lossy())
-            .map_err(|e| e.message().to_owned())?;
-        let read = given_in.map_or(source, |(copy, _)| copy.working.path);
+        let read = self.root_that_was_copied(source, &given_from.to_string_lossy())?;
         Ok(Some((read.into(), copy.into())))
+    }
+
+    pub(crate) fn root_that_was_copied(&self, source: String, given_from: &str) -> Result<String, String> {
+        let given_in = self.copy_in_path(given_from).map_err(|e| e.message().to_owned())?;
+        Ok(given_in.map_or(source, |(copy, _)| copy.working.path))
     }
 
     /// Saves the files a parent expects a child to change.
@@ -451,14 +453,16 @@ impl Store {
     }
 
     pub(crate) fn edited_its_folder_since(&self, thread: &str, turn: u64) -> Result<bool, String> {
-        let folder = self.working_folder(thread)?;
+        let mut folders = vec![self.working_folder(thread)?];
+        folders.extend(self.folder_beside_copy(thread)?.map(PathBuf::from));
+        let inside = |path: &String| folders.iter().any(|folder| Path::new(path).starts_with(folder));
         self.conn
             .prepare_cached(&edits_under_assignment())
             .and_then(|mut q| {
                 q.query_map(params![thread, turn as i64], |row| row.get::<_, String>(0))?
                     .collect::<rusqlite::Result<Vec<_>>>()
             })
-            .map(|paths| paths.iter().any(|path| Path::new(path).starts_with(&folder)))
+            .map(|paths| paths.iter().any(inside))
             .map_err(failed)
     }
 

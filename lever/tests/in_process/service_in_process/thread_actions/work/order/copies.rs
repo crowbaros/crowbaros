@@ -126,7 +126,16 @@ fn a_task_gets_its_copy_once_it_is_due_and_starts_in_it_once() {
         assert_eq!(folder, project.to_str().unwrap());
         let read = "SELECT json_type(copy,'$.read.at') FROM tasks WHERE child_thread=?1";
         assert_eq!(plan.working.text(read, &child), "integer");
-        assert!(plan.working.prompt_in(&child, 1).unwrap().starts_with("Check it now."));
+        let brief = plan.working.prompt_in(&child, 1).unwrap();
+        assert!(brief.starts_with("Check it now."), "{brief}");
+        let own = format!(
+            "your own copy of \"{}\", made from its current files",
+            project.display()
+        );
+        assert!(
+            brief.contains(&own) && !brief.contains("changing the same folder"),
+            "{brief}"
+        );
         plan.rest();
         assert_eq!((plan.copies(), plan.working.pair.count("threads")), (1, threads + 1));
         assert_eq!(plan.give(&same)["tasks"][1]["copy"]["copy_id"], json!(id));

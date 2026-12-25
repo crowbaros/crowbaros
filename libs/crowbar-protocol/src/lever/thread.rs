@@ -100,6 +100,10 @@ pub struct DelegateEvidence {
     pub checked: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revision: Option<String>,
+    /// The folder that is compared, where the work was given. Present when the
+    /// child works in its own copy, which does not follow that folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

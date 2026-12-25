@@ -95,7 +95,7 @@ fn receipt(request: &DelegateGroup, group: String, tasks: &[TaskSummary]) -> Del
     }
 }
 
-fn left_out(copy: &ProjectCopy) -> Vec<String> {
+pub(crate) fn left_out(copy: &ProjectCopy) -> Vec<String> {
     let short = |mut line: String| {
         if line.len() > LEFT_OUT_BYTES {
             line.truncate(line.floor_char_boundary(LEFT_OUT_BYTES));
@@ -494,7 +494,8 @@ impl Store {
             .execute(
                 &format!(
                     "{DELEGATE_THREADS}
-                 UPDATE turns SET started_from=?3 WHERE thread_id=?1 AND turn_number=?2 AND state='working'
+                 UPDATE turns SET started_from=coalesce((SELECT t.copy->>'$.read' FROM tasks t
+                     WHERE t.child_thread=?1 AND t.child_turn=?2),?3) WHERE thread_id=?1 AND turn_number=?2 AND state='working'
                  AND started_from IS NULL AND EXISTS (SELECT 1 FROM delegates WHERE child_thread=?1
                      AND (limited_to='parent' OR access=turns.mode))
                  AND (assignment_start IS NULL OR assignment_start='initial' OR EXISTS (
@@ -577,7 +578,18 @@ impl Store {
             latest: turns.next().transpose().map_err(failed)?,
             checked: current.map(|c| c.at),
             revision: current.and_then(|c| c.revision.clone()),
+            folder: self.folder_beside_copy(thread)?,
         }))
+    }
+
+    pub(crate) fn folder_beside_copy(&self, child: &str) -> Result<Option<String>, String> {
+        self.conn
+            .prepare_cached(&format!(
+                "SELECT t.cwd FROM tasks t JOIN threads c ON c.id=t.child_thread
+                 WHERE t.child_thread=?1 AND {IN_OWN_COPY} ORDER BY t.child_turn DESC LIMIT 1"
+            ))
+            .and_then(|mut q| q.query_row([child], |row| row.get(0)).optional())
+            .map_err(|e| format!("could not find the folder this work was given in: {e}"))
     }
 
     pub(crate) fn limited_session(&self, thread: &str, instance: &str) -> Result<Option<LimitedSession>, String> {

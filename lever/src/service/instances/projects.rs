@@ -1663,7 +1663,14 @@ impl Service {
         };
         let mut timeout = FOLDER_CHECK_TIME;
         let binding_check = self.assignment_binding_check(&check, &mut timeout);
-        let observe = evidence || matches!(check, ProjectCheck::Prompt { .. });
+        let observed = match &check {
+            ProjectCheck::Evidence { .. } => cwd.clone(),
+            ProjectCheck::Prompt { child, .. } => match self.recorded().folder_beside_copy(child) {
+                Ok(folder) => folder.map(PathBuf::from).or_else(|| cwd.clone()),
+                Err(error) => return error_outcome(ErrorCode::StorageError, &error),
+            },
+            _ => None,
+        };
         let settings = self.instances.settings.path().map(Path::to_path_buf);
         if std::thread::Builder::new()
             .spawn(move || {
@@ -1673,9 +1680,8 @@ impl Service {
                 let actions = actions.and_then(|(job, check_settings)| job.verify(&home, check_settings));
                 let prepared =
                     target.map(|(target, reserved, maker, copies)| target.prepare(&home, &reserved, maker, &copies));
-                let observation = cwd
+                let observation = observed
                     .as_deref()
-                    .filter(|_| observe)
                     .map(|path| Observation::take(path, settings.as_deref(), super::super::wire::unix_now()));
                 let unclaimed = other_working_folders.as_ref().and(copy.as_deref());
                 let mut resolved = if evidence || unclaimed.is_some_and(|c| crate::project::copies::recover(c).is_err())

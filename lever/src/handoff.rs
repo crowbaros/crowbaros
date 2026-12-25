@@ -258,6 +258,7 @@ pub(crate) struct DelegateGuide<'a> {
     pub access: &'a str,
     pub expected: &'a [String],
     pub writes: bool,
+    pub own_copy: Option<&'a str>,
     pub acts: bool,
     pub messages: bool,
     pub gives_work: GivesWork,
@@ -306,31 +307,36 @@ impl DelegateGuide<'_> {
                 "The parent expects you to change {files}. If the work needs other files, change them and say so."
             ));
         }
-        lines.push(
-            if self.writes {
-                "The person, the parent and its other children may be changing the same folder. \
+        lines.push(match self.own_copy {
+            Some(copy) => copy.into(),
+            None if self.writes => "The person, the parent and its other children may be changing the same folder. \
                  Read a file again before you edit it, and keep changes you did not make.\n\
                  If the brief says to leave the project alone, change nothing in it. \
                  Lever tells the parent and the person about files that change."
-            } else {
-                "The person, the parent and its other children may be changing the same folder while you read it."
-            }
-            .into(),
-        );
+                .into(),
+            None => "The person, the parent and its other children may be changing the same folder while you read it."
+                .into(),
+        });
         if self.acts {
             lines.push(
                 "The parent’s shares and root approvals are not yours. Ask the person for your own when you need one."
                     .into(),
             );
         }
-        lines.push(
-            if self.writes {
-                "Finish with what you found or changed, what you ran to check it and what remains. The parent gets that answer."
+        let mut finish = if self.writes {
+            "Finish with what you found or changed, what you ran to check it and what remains. The parent gets that answer."
+        } else {
+            "Finish with what you found, how you checked it and what remains. The parent gets that answer."
+        }
+        .to_owned();
+        if self.own_copy.is_some() {
+            finish.push_str(if self.writes {
+                " Name the files you changed and say that they are in this copy. Checks you ran prove the copy, not the project."
             } else {
-                "Finish with what you found, how you checked it and what remains. The parent gets that answer."
-            }
-            .into(),
-        );
+                " What you checked holds for the copy, not for the project."
+            });
+        }
+        lines.push(finish);
         lines.push(format!(
             "{} You can’t start an independent thread. {}",
             self.gives_work.text(),
@@ -974,6 +980,7 @@ mod tests {
             access: "",
             expected: &expected,
             writes: true,
+            own_copy: None,
             acts: true,
             messages: false,
             gives_work: GivesWork::Yes,
@@ -986,7 +993,8 @@ mod tests {
 
     #[test]
     fn a_delegate_is_told_only_what_applies_to_it() {
-        for writes in [false, true] {
+        const COPY: &str = "Told of its copy.";
+        for (writes, own_copy) in [(false, None), (true, None), (false, Some(COPY)), (true, Some(COPY))] {
             for acts in [writes, true] {
                 for (messages, after) in [
                     (false, None),
@@ -999,6 +1007,7 @@ mod tests {
                         access: "What it may do.",
                         expected: &[],
                         writes,
+                        own_copy,
                         acts,
                         messages,
                         gives_work: GivesWork::ReadOnly,
@@ -1025,7 +1034,16 @@ mod tests {
                         assert!(guide.contains(always), "{always}: {guide}");
                     }
                     assert!(!guide.contains("expects you to change"), "{guide}");
-                    assert_eq!(guide.contains("leave the project alone"), writes, "{guide}");
+                    let shared = own_copy.is_none();
+                    assert_eq!(guide.contains("may be changing the same folder"), shared, "{guide}");
+                    assert_eq!(guide.contains("leave the project alone"), shared && writes, "{guide}");
+                    assert_eq!(guide.contains(COPY), !shared, "{guide}");
+                    assert_eq!(
+                        guide.contains("say that they are in this copy"),
+                        !shared && writes,
+                        "{guide}"
+                    );
+                    assert_eq!(guide.contains("holds for the copy, not"), !shared && !writes, "{guide}");
                     assert_eq!(guide.contains("root approvals"), acts, "{guide}");
                     assert_eq!(guide.contains("task_message "), messages, "{guide}");
                     assert_eq!(

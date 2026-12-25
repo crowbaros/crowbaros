@@ -2703,6 +2703,7 @@ fn delegates(name: &str) -> Scene {
                 outcome: TaskState::Done,
                 checked: Some(now),
                 revision: revision.clone(),
+                folder: None,
                 assigned: EvidenceTurn {
                     turn: 1,
                     answer_bytes: 260,

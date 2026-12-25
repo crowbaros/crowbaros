@@ -41,6 +41,8 @@ impl Service {
             return Err(refused(INDEPENDENT));
         } else if record.edited_its_folder_since(child, assigned).map_err(storage)? {
             return Err(refused(CHANGED_FILES));
+        } else if let Some(folder) = record.folder_beside_copy(child).map_err(storage)? {
+            folder
         } else {
             record.meta(child).map_err(storage)?.ok_or_else(gone)?.cwd
         };

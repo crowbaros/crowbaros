@@ -27,7 +27,8 @@ impl Place {
                 } else {
                     "made from"
                 };
-                let made = format!("Works in its own copy of {of}, {when} {}", made_from(options));
+                let start = launch_start(options).unwrap_or_default();
+                let made = format!("Works in its own copy of {of}, {when} {}", made_from(&start));
                 match why {
                     Some(why) => format!("{made}\n{why}"),
                     None => made,
@@ -38,8 +39,8 @@ impl Place {
     }
 }
 
-fn made_from(options: &LaunchCopy) -> String {
-    match launch_start(options).unwrap_or_default() {
+pub(super) fn made_from(start: &CopyStart) -> String {
+    match start {
         CopyStart::Current => "its current files, with uncommitted and untracked work".into(),
         CopyStart::Revision(id) if id == "HEAD" => "its last commit".into(),
         CopyStart::Revision(id) => format!("commit {id}"),
