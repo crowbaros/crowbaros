@@ -458,7 +458,7 @@ Tab stops once in each group. The arrow keys, Home, End, Page Up and Page Down m
 
 ### Theme Studio
 
-Put the library, the editor and the live preview side by side from about 880px. Below that fold the library behind its button, and below about 620px put the preview behind a tab. Give the editor 340 to 760px and the preview the rest. From 640px of editor width, let the colors stand in two columns. Keep one toolbar with the theme's name in it and no bottom bar. **Apply** is the only filled button. Show **Save** and **Revert** only when there is something to save, and turn **Apply** into a quiet **Applied** with a check while the desktop shows this theme.
+Put the library, the editor and the live preview side by side from about 880px. Below that fold the library behind its button, and below about 620px put the preview behind a tab. Give the editor 340 to 760px and the preview the rest. From 640px of editor width, let the colors stand in two columns. Under 300px of height, move the switches below the preview into a menu beside its tabs. Keep one toolbar with the theme's name in it and no bottom bar. **Apply** is the only filled button. Show **Save** and **Revert** only when there is something to save, and turn **Apply** into a quiet **Applied** with a check while applying would change nothing.
 
 Show a theme in the library as one line: a strip of its canvas, elevated surface, text and accent, its name, and at most a dot for unsaved work, a pencil for an edited original and a check for the desktop. Keep the words for these in the tooltip and the accessible value.
 

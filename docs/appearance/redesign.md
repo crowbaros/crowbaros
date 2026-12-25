@@ -291,8 +291,8 @@ and removals, **Phases 2, 3, 4, 5, and 7** can proceed in parallel.
     closing the window asks, and it names every theme with unsaved work.
   - Undo covers the name, wallpapers, palette and colors, and reaches past a
     save. **Revert** is a step of its own that can be undone.
-  - A finished theme has no mood until a person chooses one. A new accent
-    then changes only the accent and what follows it.
+  - A finished theme has no mood until a person chooses one. A mood, a tone,
+    an accent or a picture's colors replaces the whole palette.
   - The desktop changes only through **Apply** or while **Preview on desktop**
     is on.
   - **Import** is a page with one tab for each source, so the marketplace of

@@ -10,8 +10,9 @@ saves it and shows it on the desktop. Until then the desktop stays as it is.
 A window of about 880px shows the library, the editor and the preview side
 by side, and a wider one gives them more room. Below that the library folds
 behind the list button, and below about 620px the preview moves to a tab.
-Every part works down to 213 × 133px. In an even lower window, press F11
-for the full screen.
+Every part works down to 213 × 133px. In a window under 300px high, the menu
+beside the preview's tabs holds what stands below the preview otherwise. In
+an even lower window than 133px, press F11 for the full screen.
 
 ## Open a theme
 
@@ -29,7 +30,11 @@ window asks, and it names every theme that still has something to save.
 - The list follows changes made elsewhere. Ctrl+R reads it again.
 - If something else changes or deletes the open theme, Theme Studio shows
   the new version or the theme on your desktop. If you have unsaved edits,
-  it keeps them and offers **Edit a copy** and **Discard edits**.
+  or undid some that Redo can bring back, it keeps them and offers **Edit a
+  copy** and **Discard edits**.
+- Restore a theme that was deleted while you had edits of it, and they are
+  there. If you save a new theme under its name instead, the edits become a
+  new theme called a copy.
 - A theme with a damaged picture stays in the list. Open it to see which
   file to repair, or to delete the theme or reset it.
 
@@ -59,12 +64,15 @@ A new theme has **Discard** in its place.
 ### Wallpapers
 
 A theme holds up to 16 pictures. The selected one shows in the preview and
-on the desktop when you apply the theme. Saving puts it first.
+on the desktop when you apply the theme, unless you pinned a picture of your
+own. A theme opens with the one selected that the desktop has with it, or
+its first. Choose another and **Save** puts it first in the theme.
 
 - **Add** offers a picture from this computer (Ctrl+Shift+O), the wallpapers
   of all your other themes (Ctrl+Shift+W) or one
   [made by the Agent](#agent-artwork) (Ctrl+Shift+I). You can also drop
-  pictures on the window. None of these changes your colors.
+  pictures on the window. None of these changes your colors. If one of
+  several pictures cannot be used, a message names it and none are added.
 - **Use its colors** takes a new palette from the selected wallpaper.
 - **Remove**, or Delete on a selected picture, takes it out of the theme.
 
@@ -73,14 +81,16 @@ on the desktop when you apply the theme. Saving puts it first.
 **Tone** makes the theme dark or light (Ctrl+L). **Mood** builds a whole
 palette around the accent: **Natural**, **Muted**, **Vivid** or
 **Monochrome** (Ctrl+1 to Ctrl+4). A finished theme starts without a mood,
-because it has its own palette. Choosing any mood, Natural included, builds a
-new one.
+because it has its own palette.
 
 **Accent** offers up to eight colors from the theme or its picture. Each dot
 shows the accent it gives in this tone and mood. **+** opens the
-[color picker](#edit-colors). With a mood, the palette grows again from the
-new accent. Without one, only the accent and the colors that follow it
-change.
+[color picker](#edit-colors).
+
+A tone, a mood, an accent and **Use its colors** each build the whole palette
+anew, so that everything in it fits and can be read. Colors you set by hand
+and repairs go too, and Undo brings all of it back. To change the accent and
+keep the rest, open **Accent** under [Accent and focus](#edit-colors).
 
 ### Edit colors
 
@@ -111,7 +121,8 @@ accent again.
 The eyedropper shows the selected wallpaper in the preview's place. Click a
 color, or move the target with the arrow keys and press Enter. Shift moves
 ten pixels at a time and Escape cancels. A theme without a wallpaper offers
-its own palette. The eyedropper cannot see other windows.
+its own palette. If Undo brings back another wallpaper, the eyedropper shows
+that one. It cannot see other windows.
 
 ## Preview
 
@@ -130,7 +141,8 @@ buttons, switches, states and a thread.
   deuteranopia or tritanopia may see it. Your colors do not change.
 - **Preview on desktop** shows the theme on your whole desktop while you
   work. It ends when you switch it off, save another desktop, lock the screen
-  or leave it for two minutes. A pinned picture stays in place.
+  or leave it for two minutes. The switch goes off by itself when the desktop
+  shows no preview. A pinned picture stays in place.
 
 ## Save and apply
 
@@ -140,7 +152,11 @@ originals. If a picture changed since you added it, add it again. Editing a
 shipped or installed theme keeps your version beside the original.
 
 **Apply** (Ctrl+Shift+A) saves your edits and shows the theme in one desktop
-change. It reads **Applied** while the desktop shows exactly this theme.
+change. It reads **Applied** while applying would change nothing: the theme is
+saved, and the desktop has these colors and the selected wallpaper, or a
+picture you pinned. A wallpaper you chose waits for **Apply**, saved or not.
+If you choose one in [Studio Settings](../studio-settings/README.md) instead,
+Theme Studio leaves it on the desktop and opens the theme with it selected.
 Your fonts, icons, cursor and a pinned picture stay. To go back, use Undo in
 [Studio Settings](../studio-settings/README.md) or run
 `crowbar appearance undo`. If the desktop refuses, the theme is still saved

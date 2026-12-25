@@ -121,12 +121,14 @@ as wallpapers and leave its colors alone.
 Pick a [mood](../../apps/theme-studio/README.md#palette) and an accent, or open
 [any color](../../apps/theme-studio/README.md#edit-colors) right where it
 stands. Type a value, drag, take a shade or sample the wallpaper. The preview
-follows at once. A color set by hand stays when the accent changes, and can
-be told to follow it again. Undo covers every step. To have the theme in the
+follows at once. A color set by hand stays while other colors are edited, and
+can be told to follow its source again. A new mood, tone or accent builds the
+whole palette anew. Undo covers every step. To have the theme in the
 other tone, create its counterpart, which is a new theme.
 
 **Save** keeps the theme in the library and leaves the desktop alone.
-**Apply** puts it on the desktop. **Preview on desktop** shows it there while
+**Apply** puts it on the desktop with the wallpaper selected in the editor,
+and rests as **Applied** while that would change nothing. **Preview on desktop** shows it there while
 a person works, unless a personal picture is pinned, and nothing else does.
 
 [Contrast](design.md#color-and-accessibility) is mentioned only when a pair of
