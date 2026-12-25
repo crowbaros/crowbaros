@@ -2,6 +2,9 @@
 
 use super::*;
 
+const MOVED: &str = "The wallpaper was not applied. The desktop changed a moment ago, so choose it again.";
+const NOT_UNDONE: &str = "The desktop changed a moment ago, so nothing was undone.";
+
 fn refuse(state: &mut AppearanceState) {
     state.finish(Err(ActionError::io("No space left on device.")));
 }
@@ -81,10 +84,7 @@ fn a_wallpaper_chosen_as_an_undo_starts_never_reaches_the_theme_it_returns_to() 
     assert!(state.undo());
     let undo = state.next().unwrap();
     assert!(!state.choose_background("nullkeel-light", "nightwatch.png"));
-    assert_eq!(
-        state.error.as_deref(),
-        Some("The wallpaper was not applied. The desktop changed a moment ago, so choose it again.")
-    );
+    assert_eq!(state.error.as_deref(), Some(MOVED));
     account.write(&mut state, undo);
     account.settle(&mut state);
     assert_ne!(on_desktop(&account), before);
@@ -143,6 +143,7 @@ fn the_window_stays_open_for_a_refusal_however_later_choices_end() {
             .unwrap()
             .starts_with("Nullkeel Light was not applied.")
     );
+    assert!(state.calls_back(), "the page with the reason comes to the front");
     assert!(!state.close_once_saved(), "it closes the next time");
 }
 
@@ -200,11 +201,121 @@ fn a_wallpaper_never_covers_a_desktop_that_was_not_on_show() {
         let elsewhere = on_desktop(&account);
         account.settle(&mut state);
         assert_eq!(on_desktop(&account), elsewhere);
-        assert_eq!(
-            state.error.as_deref(),
-            Some("The wallpaper was not applied. The desktop changed a moment ago, so choose it again.")
-        );
+        assert_eq!(state.error.as_deref(), Some(MOVED));
         account.read(&mut state);
         assert_eq!(shown(&state), elsewhere.0);
+    }
+}
+
+#[test]
+fn a_reason_that_was_never_drawn_keeps_the_window_open_once() {
+    let account = Account::new();
+    let mut state = account.open();
+    for drawn in [false, true] {
+        assert!(choose(&mut state, "nullkeel-light"));
+        assert!(state.next().is_some());
+        refuse(&mut state);
+        if drawn {
+            state.drawn();
+        } else {
+            assert!(state.close_once_saved() && state.calls_back());
+        }
+        assert!(!state.close_once_saved() && !state.calls_back());
+    }
+}
+
+#[test]
+fn a_theme_chosen_after_an_undo_that_came_too_late_is_still_applied() {
+    let (account, mut state) = two_themes();
+    assert!(state.undo());
+    let undo = state.next().unwrap();
+    assert_eq!(shown(&state), "nord");
+    account.apply_theme("warm-paper", "signal-feather.png");
+    assert!(choose(&mut state, "nullkeel-light"));
+    account.write(&mut state, undo);
+    assert_eq!(state.error.as_deref(), Some(NOT_UNDONE));
+    assert_eq!(account.settle(&mut state), 1);
+    assert_eq!(on_desktop(&account).0, "nullkeel-light");
+}
+
+#[test]
+fn an_undo_of_a_choice_another_program_made_first_says_nothing_was_undone() {
+    let account = Account::new();
+    account.apply_theme("nullkeel-light", "hoarfrost.png");
+    let mut state = account.open();
+    account.apply_theme("nord", "signal-feather.png");
+    assert!(choose(&mut state, "nord"));
+    let sent = state.next().unwrap();
+    assert!(state.undo());
+    assert_eq!(shown(&state), "nullkeel-light");
+    account.write(&mut state, sent);
+    assert_eq!(account.settle(&mut state), 0);
+    assert_eq!(shown(&state), "nord");
+    assert_eq!(state.error.as_deref(), Some(NOT_UNDONE));
+}
+
+#[test]
+fn choosing_the_wallpaper_on_show_gives_up_a_picture_being_opened() {
+    let account = Account::new();
+    account.apply_theme("nullkeel-light", "hoarfrost.png");
+    let mut state = account.open();
+    let opening = state.open_picture();
+    assert!(!choose(&mut state, "nullkeel-light") && state.opening_picture());
+    assert!(background(&mut state, "hoarfrost.png"));
+    assert!(!state.opening_picture());
+    state.picture_opened(opening, Ok(account.picture()));
+    assert_eq!(account.settle(&mut state), 0);
+    assert!(!state.pinned());
+
+    pick(&mut state, account.picture());
+    account.settle(&mut state);
+    let opening = state.open_picture();
+    assert!(state.follow_theme("nullkeel-light"));
+    state.picture_opened(opening, Ok(account.picture()));
+    account.settle(&mut state);
+    assert!(!state.saved().wallpaper_pinned());
+}
+
+#[test]
+fn a_picture_being_opened_is_given_up_when_the_desktop_turns_out_to_have_changed() {
+    let account = Account::new();
+    account.apply_theme("nullkeel-dark", "signal-feather.png");
+    let mut state = account.open();
+    for (writing, elsewhere) in [(false, "nord"), (true, "warm-paper")] {
+        let opening = state.open_picture();
+        account.apply_theme(elsewhere, "signal-feather.png");
+        if writing {
+            state.edit(|preferences| preferences.reduced_motion ^= true);
+            account.settle(&mut state);
+        } else {
+            account.read(&mut state);
+        }
+        assert_eq!(state.error.as_deref(), Some(MOVED));
+        assert!(!state.opening_picture());
+        state.picture_opened(opening, Ok(account.picture()));
+        account.settle(&mut state);
+        assert!(!state.saved().wallpaper_pinned());
+        assert_eq!(on_desktop(&account).0, elsewhere);
+    }
+}
+
+#[test]
+fn a_refusal_names_the_picture_that_went_with_the_theme() {
+    let account = Account::new();
+    account.apply_theme("nullkeel-dark", "signal-feather.png");
+    let mut state = account.open();
+    for (edited, lost) in [
+        (false, "Nord and your picture were"),
+        (true, "Nord, your picture and your other changes were"),
+    ] {
+        pick(&mut state, account.picture());
+        assert!(choose(&mut state, "nord"));
+        if edited {
+            state.edit(|preferences| preferences.reduced_motion ^= true);
+        }
+        assert!(state.next().is_some());
+        refuse(&mut state);
+        let reason = format!("{lost} not applied. No space left on device.");
+        assert_eq!(state.error.as_deref(), Some(reason.as_str()));
     }
 }

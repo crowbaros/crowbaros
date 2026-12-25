@@ -300,6 +300,7 @@ impl SettingsPage for AppearancePage {
     }
 
     fn prepare_render(&mut self, _: Palette, window: &mut Window, _: &FocusHandle, cx: &mut Context<Settings>) {
+        self.state.drawn();
         self.prepare_themes(self.tabs.current == Tab::Themes, window, cx);
         self.style.prepare(&self.state, window, cx);
     }

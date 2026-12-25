@@ -372,6 +372,7 @@ impl Settings {
         }
         self.pages.windows.dismiss_guide(cx);
         if self.pages.displays.revert_pending_mode_sync() {
+            cx.notify();
             return !self.pages.appearance.close_after_saving();
         }
         self.page = PageId::Displays;
@@ -514,6 +515,10 @@ impl Settings {
 impl Render for Settings {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let layout = Layout::fit(window);
+        let hidden = self.page != PageId::Appearance || self.navigation.panel == Some(Panel::Pages);
+        if self.pages.appearance.state.calls_back() && hidden {
+            self.select_page(PageId::Appearance, window, cx);
+        }
         self.prepare_frame(layout, window, cx);
         let compact = layout != Layout::Sidebar;
         let p = self.pages.appearance.palette(&FontBook::current(cx));

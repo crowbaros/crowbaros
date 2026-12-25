@@ -101,6 +101,14 @@ pub(super) enum Sending {
     Reset,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Reason {
+    #[default]
+    Read,
+    Unread,
+    CallsBack,
+}
+
 #[derive(Default)]
 pub(super) struct Queue {
     pub(super) sending: Option<Sending>,

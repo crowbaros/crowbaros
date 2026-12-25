@@ -5,7 +5,7 @@ use super::compact::{focused, focused_control, resize, visible, wheel};
 use super::tests::{
     apply, apply_theme, click_control, fake_backends, focused_radio, keypress, notify, palette, search_theme,
 };
-use crate::Settings;
+use crate::{Settings, pages::PageId};
 use crowbar_actions::{
     ActionError,
     appearance::{self, AppearanceChange, AppearancePaths, WallpaperChange},
@@ -133,6 +133,48 @@ fn closing_waits_for_the_last_choice_to_be_written(cx: &mut TestAppContext) {
     assert_eq!(theme_on_desktop(&paths), "nullkeel-light");
     let closes = cx.update(|window, cx| view.update(cx, |this, cx| this.request_window_close(window, cx)));
     assert!(closes);
+}
+
+#[gpui::test]
+fn a_refusal_brings_the_page_forward_before_the_window_closes(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    let harbor = add_harbor(&paths);
+    let (view, cx) = open(cx, &paths, backends);
+    let file = paths
+        .theme_store()
+        .resolve_background_path(&harbor, Some("harbor-east.png"))
+        .unwrap();
+    fs::write(file, b"broken").unwrap();
+    let close =
+        |cx: &mut VisualTestContext| cx.update(|w, cx| view.update(cx, |this, cx| this.request_window_close(w, cx)));
+    for (width, height) in [(980., 720.), (360., 560.)] {
+        for closing_first in [true, false] {
+            resize(cx, width, height);
+            cx.update(|window, cx| {
+                view.update(cx, |this, cx| {
+                    this.select_page(PageId::Appearance, window, cx);
+                    this.pages.appearance.use_theme(&harbor.id, cx);
+                    this.select_page(PageId::Displays, window, cx);
+                });
+            });
+            if !closing_first {
+                cx.run_until_parked();
+                assert!(cx.read(|cx| view.read(cx).page == PageId::Displays));
+            }
+            assert!(!close(cx));
+            cx.run_until_parked();
+            assert!(cx.read(|cx| view.read(cx).page == PageId::Appearance));
+            assert!(focused_control(cx).1.ends_with("Appearance"));
+            if width < 500. {
+                click_control(cx, Role::Button, "Error details");
+            }
+            let tree = assert_window_tree(cx);
+            let refused = |item: &&crowbar_ui::TreeControl| item.name.starts_with("Harbor was not applied. ");
+            assert!(tree.controls.iter().any(|item| refused(&item) && !item.hidden));
+            assert!(close(cx));
+        }
+    }
 }
 
 #[gpui::test]

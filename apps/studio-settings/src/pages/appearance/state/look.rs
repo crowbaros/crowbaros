@@ -251,10 +251,12 @@ impl AppearanceState {
             (None, Some(_)) => "The wallpaper".into(),
             (None, None) => return "Your change was".into(),
         };
-        if choice.preferences.is_empty() {
-            format!("{what} was")
-        } else {
-            format!("{what} and your other changes were")
+        let picture = theme.is_some() && choice.picture().is_some();
+        match (picture, choice.preferences.is_empty()) {
+            (false, true) => format!("{what} was"),
+            (true, true) => format!("{what} and your picture were"),
+            (false, false) => format!("{what} and your other changes were"),
+            (true, false) => format!("{what}, your picture and your other changes were"),
         }
     }
 

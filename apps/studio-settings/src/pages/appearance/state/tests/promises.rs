@@ -2,7 +2,7 @@
 //! Whatever the window shows after a person's last act is what the desktop becomes.
 
 use super::*;
-use crate::pages::appearance::state::look::Look;
+use crate::pages::appearance::state::{look::Look, queue::ChosenWallpaper};
 use crowbar_actions::appearance::Wallpaper;
 use crowbar_theme::store::SavedAppearance;
 use proptest::prelude::*;
@@ -12,12 +12,14 @@ use std::collections::{BTreeMap, BTreeSet};
 enum Act {
     Theme(usize),
     Background(usize),
+    Stale(usize, usize),
     Follow,
     Open,
     Opened(bool),
     Motion,
     Size(u8),
     Undo,
+    Draw,
     Close,
     Reset,
     Write,
@@ -68,9 +70,12 @@ fn any_act() -> impl Strategy<Value = Act> {
     prop_oneof![
         24 => quiet_act(),
         1 => Just(Act::Opened(false)),
+        1 => (0_usize..THEMES.len(), 0_usize..3).prop_map(|(theme, index)| Act::Stale(theme, index)),
+        1 => Just(Act::Draw),
+        1 => Just(Act::Close),
         2 => Just(Act::Refuse),
-        3 => other.prop_map(Act::Elsewhere),
-        2 => Just(Act::Observe),
+        4 => other.prop_map(Act::Elsewhere),
+        4 => Just(Act::Observe),
         1 => Just(Act::Reset),
     ]
 }
@@ -125,6 +130,7 @@ struct Model {
     shown: Desk,
     memory: BTreeMap<String, Option<String>>,
     opening: bool,
+    outdated: bool,
 }
 
 impl Model {
@@ -145,7 +151,7 @@ impl Model {
     }
 
     fn send(&mut self) {
-        if self.shown != self.settled {
+        if std::mem::take(&mut self.outdated) || self.shown != self.settled {
             self.back = Some(std::mem::replace(&mut self.settled, self.shown.clone()));
             self.remember();
         }
@@ -173,6 +179,7 @@ struct Window {
     clicked: BTreeSet<(String, String)>,
     unseen: bool,
     told: bool,
+    unread: bool,
     closing: bool,
 }
 
@@ -215,6 +222,7 @@ impl Window {
             shown: desk,
             memory: BTreeMap::new(),
             opening: false,
+            outdated: false,
         };
         let mut window = Self {
             account,
@@ -227,6 +235,7 @@ impl Window {
             clicked: BTreeSet::new(),
             unseen: false,
             told: false,
+            unread: false,
             closing: false,
         };
         window.start_over();
@@ -265,6 +274,7 @@ impl Window {
             back,
             memory,
             opening: self.state.opening_picture(),
+            outdated: false,
         };
         self.model.remember();
         let (theme, backdrop, size, reduced) = face_of(&look, &self.own);
@@ -300,15 +310,18 @@ impl Window {
         if taken {
             prop_assert_eq!(&self.state.error, &None);
             self.told = false;
+            self.unread = false;
         }
         Ok(())
     }
 
     fn person(&mut self, act: &Act) -> Checked {
         let shown = self.model.shown.theme.clone();
+        let ignores = !self.state.editable();
         match *act {
             Act::Theme(index) => {
                 let taken = self.state.choose_theme(THEMES[index]);
+                prop_assert!(taken || ignores || shown == THEMES[index]);
                 if taken && shown != THEMES[index] {
                     self.model.dress_as_last_used(THEMES[index]);
                 }
@@ -320,6 +333,8 @@ impl Window {
                     return Ok(());
                 };
                 let taken = self.state.choose_background(&shown, &name);
+                let on_show = self.model.shown.face().1 == Backdrop::Theme(name.clone());
+                prop_assert!(taken || ignores || (on_show && !self.model.opening));
                 if taken {
                     self.clicked.insert((shown.clone(), name.clone()));
                     self.model.dress(&shown, Some(name));
@@ -328,8 +343,21 @@ impl Window {
                 }
                 self.chose(taken)
             }
+            Act::Stale(theme, index) => {
+                let entry = self.state.entry(THEMES[theme]).unwrap();
+                let Some(name) = entry.theme().backgrounds.get(index).cloned() else {
+                    return Ok(());
+                };
+                if shown == THEMES[theme] || ignores {
+                    return Ok(());
+                }
+                prop_assert!(!self.state.choose_background(THEMES[theme], &name));
+                self.refused()
+            }
             Act::Follow => {
                 let taken = self.state.follow_theme(&shown);
+                let own = self.model.shown.own.is_some();
+                prop_assert!(taken || ignores || !(own || self.model.opening));
                 if taken {
                     self.model.dress_as_last_used(&shown);
                     self.model.shown.own = None;
@@ -355,23 +383,34 @@ impl Window {
                 self.chose(true)
             }
             Act::Undo => {
+                let model = &self.model;
+                let undoes = model.opening || model.shown != model.settled || model.back.is_some();
                 let taken = self.state.undo();
+                prop_assert!(taken || ignores || !undoes);
                 if taken {
                     self.model.undo();
                 }
                 self.chose(taken)
             }
+            Act::Draw => {
+                self.state.drawn();
+                self.unread = false;
+                Ok(())
+            }
             Act::Close => {
                 let waits = self.state.close_once_saved();
                 let left = self.sent.is_some() || self.model.opening;
-                prop_assert_eq!(waits, left);
-                self.closing = waits;
+                let unread = std::mem::take(&mut self.unread);
+                prop_assert_eq!(waits, left || unread);
+                prop_assert_eq!(self.state.calls_back(), unread);
+                self.closing = left && !unread;
                 Ok(())
             }
             Act::Reset if self.sent.is_none() => {
                 self.sent = self.state.reset();
                 if self.sent.is_some() {
                     self.told = false;
+                    self.unread = false;
                 }
                 Ok(())
             }
@@ -382,7 +421,8 @@ impl Window {
     fn refused(&mut self) -> Checked {
         prop_assert!(self.state.error.is_some());
         self.told = true;
-        self.closing = false;
+        prop_assert_eq!(self.state.calls_back(), self.closing);
+        self.unread |= !std::mem::take(&mut self.closing);
         Ok(())
     }
 
@@ -410,8 +450,10 @@ impl Window {
         let before = self.disk();
         let face = self.face();
         let own = self.state.picture_sent().map(|file| file.path.clone());
-        let wallpaper = self.waiting_wallpaper();
-        let chosen = self.state.queue.choice.wallpaper.is_some();
+        let lone = self.lone_wallpaper();
+        let next = self.state.queue.choice.clone();
+        let chosen = next.wallpaper.is_some();
+        let undoing = self.state.queue.undo;
         let seen = self.state.saved().revision();
         let result = if allowed {
             save(&self.account.paths, &step)
@@ -419,13 +461,19 @@ impl Window {
             Err(ActionError::io("No space left on device."))
         };
         let after = self.disk();
+        let unchanged = before == after;
         if result.is_err() {
             prop_assert!(!allowed || self.unseen, "refused with no other program: {step:?}");
             prop_assert_eq!(&before, &after);
             let settled = self.model.settled.clone();
             let shown = self.model.shown.clone();
+            let outdated = result.as_ref().is_err_and(|error| error.kind == ErrorKind::Conflict);
             self.state.finish(result);
             self.refused()?;
+            if outdated {
+                prop_assert_eq!(&self.state.queue.choice.theme, &next.theme);
+                prop_assert_eq!(self.state.queue.choice.preferences, next.preferences);
+            }
             if matches!(step, Step::Reset) {
                 return Ok(());
             }
@@ -450,12 +498,15 @@ impl Window {
                     base.reduced
                 }
             );
-            if chosen && self.state.queue.choice.wallpaper.is_some() {
+            if matches!(next.wallpaper, Some(ChosenWallpaper::Follow)) {
+                prop_assert!(!self.state.pinned() || self.state.error.as_ref().unwrap().contains("wallpaper"));
+            } else if chosen && self.state.queue.choice.wallpaper.is_some() {
                 prop_assert_eq!(&now.1, &face.1);
             } else if chosen && now.1 != face.1 {
                 prop_assert!(self.state.error.as_ref().unwrap().contains("wallpaper"));
             }
             self.start_over();
+            self.model.outdated = outdated;
             return Ok(());
         }
         let after = after.unwrap();
@@ -495,19 +546,21 @@ impl Window {
         self.state.finish(result);
         prop_assert_eq!(self.state.saved(), &after);
         if std::mem::take(&mut self.unseen) {
-            self.learned(&face, wallpaper)?;
+            let not_undone = undoing && unchanged;
+            self.learned(&face, lone, not_undone)?;
         }
         Ok(())
     }
 
-    fn waiting_wallpaper(&self) -> bool {
+    fn lone_wallpaper(&self) -> bool {
         let choice = &self.state.queue.choice;
-        self.state.opening_picture() || (choice.theme.is_none() && choice.wallpaper.is_some())
+        choice.theme.is_none() && choice.wallpaper.is_some()
     }
 
-    fn learned(&mut self, face: &Face, wallpaper: bool) -> Checked {
-        let kept = self.waiting_wallpaper();
-        if wallpaper && !kept {
+    fn learned(&mut self, face: &Face, lone: bool, not_undone: bool) -> Checked {
+        prop_assert!(!self.state.opening_picture());
+        prop_assert!(!lone || self.state.queue.choice.wallpaper.is_none());
+        if lone || self.model.opening || not_undone {
             self.refused()?;
         }
         let now = self.face();
@@ -524,17 +577,17 @@ impl Window {
             return Ok(());
         }
         let face = self.face();
-        let wallpaper = self.waiting_wallpaper();
+        let lone = self.lone_wallpaper();
         self.account.read(&mut self.state);
         if self.state.unreadable().is_some() {
             prop_assert!(!self.state.queue.unsaved());
-            if wallpaper {
+            if lone || self.model.opening {
                 self.refused()?;
             }
             self.model.opening = false;
             self.model.shown = self.model.settled.clone();
         } else if std::mem::take(&mut self.unseen) {
-            self.learned(&face, wallpaper)?;
+            self.learned(&face, lone, false)?;
         }
         Ok(())
     }
@@ -613,12 +666,12 @@ impl Window {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig { cases: 32, failure_persistence: None, ..ProptestConfig::default() })]
+    #![proptest_config(ProptestConfig { cases: 256, failure_persistence: None, ..ProptestConfig::default() })]
 
     #[test]
     fn what_was_shown_is_what_comes_true(
         fresh in proptest::bool::weighted(0.2),
-        acts in proptest::collection::vec(quiet_act(), 1..18),
+        acts in proptest::collection::vec(quiet_act(), 1..24),
     ) {
         let mut window = Window::new(fresh);
         for act in &acts {
@@ -636,7 +689,7 @@ proptest! {
     #[test]
     fn refusals_are_seen_and_other_programs_are_never_overruled(
         fresh in proptest::bool::weighted(0.2),
-        acts in proptest::collection::vec(any_act(), 1..22),
+        acts in proptest::collection::vec(any_act(), 1..28),
     ) {
         let mut window = Window::new(fresh);
         for act in &acts {

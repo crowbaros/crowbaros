@@ -67,7 +67,7 @@ impl AppearancePage {
             return;
         };
         self.themes.studio.opening = true;
-        self.state.error = None;
+        self.state.clear_error();
         let start = self.themes.studio.start_app.clone();
         cx.notify();
         let launch = cx.background_executor().spawn(async move {

@@ -118,7 +118,9 @@ If the filter hides every match, **Look in all themes** widens it. Escape or
 
 **Choose image…** uses a picture of your own. It stays when you change the
 theme and appears first among the wallpapers. Settings keeps a private copy,
-so you can move the original. Click any of the theme's wallpapers to go back.
+so you can move the original. The button says **Opening…** until the picture is
+read. Click any of the theme's wallpapers to go back, or to give up a picture
+that is still being opened.
 
 If you deleted the theme that is on your desktop, it stays there until you
 choose another. **Customize** waits until you do.
@@ -133,7 +135,8 @@ desktop changed a moment before, Undo stops and shows the newer one.
 the same.
 
 If a choice cannot be applied, the window returns to what the desktop shows
-and the message says why.
+and the message says why. If you have moved to another page and close the
+window, Settings returns to Appearance once so you can read it.
 
 Some open programs keep the old look until you reopen them. The line beside
 **Undo** names them and goes when you return to the look they started with.
@@ -791,7 +794,8 @@ these rules:
 - A refused choice goes back and later choices still count. The reason stays
   until the next choice.
 - Closing the window waits for every choice, and for a picture that is still
-  being opened. After a refusal it stays open.
+  being opened. A refusal keeps it open, and a reason that was never on show
+  brings Appearance forward first.
 
 Every notification makes Settings read the store again in the background, after
 a write in progress has finished. That way a delayed notification or a store

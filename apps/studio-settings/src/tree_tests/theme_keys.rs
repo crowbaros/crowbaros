@@ -19,6 +19,27 @@ fn tab_to(cx: &mut VisualTestContext, name: &str) {
     panic!("Tab never reaches {name}");
 }
 
+fn double_click(cx: &mut VisualTestContext, role: Role, name: &str) {
+    use gpui::{MouseButton, MouseDownEvent, MouseUpEvent};
+    let scale = cx.update(|window, _| window.scale_factor());
+    let tree = assert_window_tree(cx);
+    let position = tree.find(role, name).unwrap().center_logical(scale).unwrap();
+    for click_count in [1, 2] {
+        cx.simulate_event(MouseDownEvent {
+            position,
+            click_count,
+            button: MouseButton::Left,
+            ..Default::default()
+        });
+        cx.simulate_event(MouseUpEvent {
+            position,
+            click_count,
+            button: MouseButton::Left,
+            ..Default::default()
+        });
+    }
+}
+
 fn keys_still_work(cx: &mut VisualTestContext, paths: &AppearancePaths) {
     let before = appearance::get(paths).unwrap().revision;
     keypress(cx, "tab");
@@ -167,6 +188,26 @@ fn a_record_damaged_while_the_page_is_open_moves_the_keyboard_to_the_way_out(cx:
 }
 
 #[gpui::test]
+fn a_click_on_the_wallpaper_in_use_gives_up_a_picture_being_opened(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    apply_theme(&paths, "nullkeel-light", Some("hoarfrost.png"));
+    let (view, cx) = open(cx, &paths, backends);
+    let before = appearance::get(&paths).unwrap().revision;
+    cx.update(|_, cx| view.update(cx, |this, _| this.pages.appearance.state.open_picture()));
+    let tree = assert_window_tree(cx);
+    assert!(tree.find(Role::Button, "Opening your picture").unwrap().disabled);
+    click_control(cx, Role::RadioButton, "Wallpaper: Hoarfrost");
+    assert!(
+        !assert_window_tree(cx)
+            .find(Role::Button, "Choose image…")
+            .unwrap()
+            .disabled
+    );
+    assert_eq!(appearance::get(&paths).unwrap().revision, before);
+}
+
+#[gpui::test]
 fn a_picture_picked_while_the_page_reloads_is_still_applied(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (paths, backends) = fake_backends(&dir);
@@ -277,7 +318,6 @@ fn the_wallpaper_under_the_pointer_stays_there_when_it_is_chosen(cx: &mut TestAp
 
 #[gpui::test]
 fn a_double_click_is_one_choice(cx: &mut TestAppContext) {
-    use gpui::{MouseButton, MouseDownEvent, MouseUpEvent};
     let dir = tempfile::tempdir().unwrap();
     let (paths, backends) = fake_backends(&dir);
     let evening = personal(&paths, "Evening", &pictures(&dir, 13));
@@ -287,30 +327,12 @@ fn a_double_click_is_one_choice(cx: &mut TestAppContext) {
     let (_, cx) = open(cx, &paths, backends);
     for name in ["Wallpaper: evening-02.png", "Theme: Nullkeel Light"] {
         let before = appearance::get(&paths).unwrap().revision;
-        let scale = cx.update(|window, _| window.scale_factor());
-        let tree = assert_window_tree(cx);
-        let position = tree
-            .find(Role::RadioButton, name)
-            .unwrap()
-            .center_logical(scale)
-            .unwrap();
-        for click_count in [1, 2] {
-            cx.simulate_event(MouseDownEvent {
-                position,
-                click_count,
-                button: MouseButton::Left,
-                ..Default::default()
-            });
-            cx.simulate_event(MouseUpEvent {
-                position,
-                click_count,
-                button: MouseButton::Left,
-                ..Default::default()
-            });
-        }
+        double_click(cx, Role::RadioButton, name);
         assert!(chosen(&assert_window_tree(cx), name));
         assert_eq!(appearance::get(&paths).unwrap().revision, before + 1);
     }
+    double_click(cx, Role::Button, UNDO);
+    assert_eq!(theme_on_desktop(&paths), evening.id);
 }
 
 #[gpui::test]

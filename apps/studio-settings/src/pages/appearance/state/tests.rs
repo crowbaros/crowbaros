@@ -8,6 +8,7 @@ use crate::{
     pages::appearance::{load, save},
     tree_tests::{add_harbor, tests::window_paths},
 };
+use crowbar_actions::ErrorKind;
 use crowbar_actions::appearance::{self, AppearancePaths, PersonalPicture, PreferenceEdits, WallpaperChange};
 use crowbar_theme::{
     accessibility::ContrastMode,
@@ -25,7 +26,9 @@ struct Account {
 
 impl Account {
     fn new() -> Self {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir_in("/dev/shm")
+            .or_else(|_| tempfile::tempdir())
+            .unwrap();
         let paths = window_paths(&dir, "xdg/crowbaros");
         Self { dir, paths }
     }

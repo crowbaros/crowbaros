@@ -2,7 +2,11 @@
 //! The row that stays in view above the page: its two tabs and Undo.
 
 use super::{state::AppearanceState, tools::Tools};
-use crate::{Settings, layout::Layout, pages::common::tab_focus};
+use crate::{
+    Settings,
+    layout::Layout,
+    pages::common::{fresh_click, tab_focus},
+};
 use crowbar_ui::{
     ButtonLabel, Icon,
     compact::{focus_ring, signal},
@@ -158,6 +162,7 @@ impl Tabs {
                             true,
                             |this, window, cx| this.undo(&crate::Undo, window, cx),
                         )
+                        .map(fresh_click)
                         .map(|b| crate::scroll::target(b, self.undo.is_focused(window) && !stays_in_view(window)))
                         .mr(px(-8.))
                         .bg(gpui::transparent_black())

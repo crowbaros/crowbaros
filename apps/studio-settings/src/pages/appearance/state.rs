@@ -18,7 +18,7 @@ use crowbar_theme::{
     store::{LibraryTheme, SavedAppearance},
     wallpaper::Status,
 };
-use queue::Queue;
+use queue::{Queue, Reason};
 use std::{collections::BTreeSet, path::PathBuf, sync::LazyLock};
 
 const PICTURE_REFUSED: &str = "The wallpaper was not applied. Choose it again once your saved appearance can be read.";
@@ -160,6 +160,7 @@ pub(crate) struct AppearanceState {
     unreadable: Option<Unreadable>,
     reopen: Option<Reopen>,
     pub(crate) error: Option<String>,
+    reason: Reason,
 }
 
 impl AppearanceState {
@@ -174,6 +175,7 @@ impl AppearanceState {
             unreadable: None,
             reopen: None,
             error: None,
+            reason: Reason::Read,
         }
     }
 

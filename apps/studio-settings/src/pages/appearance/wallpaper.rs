@@ -34,14 +34,20 @@ impl Controls {
     }
 
     pub(super) fn choose(&self, state: &AppearanceState, tools: &Tools<'_, '_>) -> Stateful<Div> {
+        let opening = state.opening_picture();
         tools
             .link(
                 "choose-picture",
                 &self.focus,
-                "Choose image…",
-                state.editable() && !self.choosing && !state.opening_picture(),
+                if opening { "Opening…" } else { "Choose image…" },
+                state.editable() && !self.choosing && !opening,
                 |this, _, cx| this.pages.appearance.pick_wallpaper(cx),
             )
+            .aria_label(if opening {
+                "Opening your picture"
+            } else {
+                "Choose image…"
+            })
             .aria_description("Use a picture of your own across themes. Ctrl Shift W")
             .aria_keyshortcuts("Control+Shift+W")
     }
@@ -53,7 +59,7 @@ impl AppearancePage {
             return;
         }
         self.wallpaper.choosing = true;
-        self.state.error = None;
+        self.state.clear_error();
         cx.notify();
         let picker = crowbar_ui::choose_file("Use across themes", cx);
         cx.spawn(async move |this, cx| {

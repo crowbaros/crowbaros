@@ -3,7 +3,7 @@
 use super::{
     AppLook, AppearanceState, Loaded, PICTURE_REFUSED, PictureFile, Step, Unreadable, Written,
     look::Look,
-    queue::{Choice, ChosenWallpaper, Queue, Sending, edits},
+    queue::{Choice, ChosenWallpaper, Queue, Reason, Sending, edits},
 };
 use crowbar_actions::{
     ActionError, ErrorKind,
@@ -11,6 +11,7 @@ use crowbar_actions::{
 };
 
 const MOVED: &str = "The wallpaper was not applied. The desktop changed a moment ago, so choose it again.";
+const NOT_UNDONE: &str = "The desktop changed a moment ago, so nothing was undone.";
 const LEFT_BEHIND: &str = "The wallpaper you chose next was not applied.";
 
 impl AppearanceState {
@@ -38,7 +39,7 @@ impl AppearanceState {
     }
 
     fn choose(&mut self, act: impl FnOnce(&mut Choice)) {
-        self.error = None;
+        self.clear_error();
         act(&mut self.queue.choice);
         self.trim();
     }
@@ -62,11 +63,11 @@ impl AppearanceState {
     pub(in super::super) fn choose_background(&mut self, theme: &str, name: &str) -> bool {
         let look = self.look();
         let shown = look.theme() == theme && look.background() == Some(name);
-        !shown && self.choose_wallpaper(theme, ChosenWallpaper::Background(name.to_owned()))
+        (!shown || self.opening_picture()) && self.choose_wallpaper(theme, ChosenWallpaper::Background(name.to_owned()))
     }
 
     pub(in super::super) fn follow_theme(&mut self, theme: &str) -> bool {
-        self.pinned() && self.choose_wallpaper(theme, ChosenWallpaper::Follow)
+        (self.pinned() || self.opening_picture()) && self.choose_wallpaper(theme, ChosenWallpaper::Follow)
     }
 
     fn choose_wallpaper(&mut self, theme: &str, wallpaper: ChosenWallpaper) -> bool {
@@ -74,7 +75,7 @@ impl AppearanceState {
             return false;
         }
         if self.look().theme() != theme {
-            self.error = None;
+            self.clear_error();
             self.refuse(MOVED);
             return false;
         }
@@ -90,8 +91,8 @@ impl AppearanceState {
         self.choose(|choice| choice.preferences = edits(&before, &wanted));
     }
 
-    pub(in super::super) fn open_picture(&mut self) -> u64 {
-        self.error = None;
+    pub(crate) fn open_picture(&mut self) -> u64 {
+        self.clear_error();
         self.opened += 1;
         self.queue.opening = Some(self.opened);
         self.opened
@@ -145,7 +146,7 @@ impl AppearanceState {
         if !self.offers_undo() {
             return false;
         }
-        self.error = None;
+        self.clear_error();
         if self.queue.waiting() {
             self.queue.choice = Choice::default();
             self.queue.opening = None;
@@ -177,7 +178,7 @@ impl AppearanceState {
         if self.sending() || !self.unreadable.as_ref().is_some_and(|problem| problem.resets) {
             return None;
         }
-        self.error = None;
+        self.clear_error();
         self.queue = Queue {
             sending: Some(Sending::Reset),
             ..Queue::default()
@@ -193,16 +194,20 @@ impl AppearanceState {
                 let before = self.latest.as_ref().map(AppLook::of);
                 let expected = self.saved().revision() + u64::from(written.changed);
                 let alone = sent == Sending::Reset || written.desktop.revision.choice().revision() == expected;
-                self.queue.undo &= written.changed;
+                let nothing_to_undo = !written.changed && std::mem::take(&mut self.queue.undo);
                 self.latest = Some(written.desktop);
                 self.unreadable = None;
                 self.note_apps(before, written.apps);
                 if let Some(warning) = written.warning {
                     self.tell(&warning);
                 }
+                if nothing_to_undo {
+                    self.refuse(NOT_UNDONE);
+                }
                 if !alone {
                     self.leave_behind_the_unseen();
                 }
+                self.trim();
             }
             Err(error) => {
                 self.queue.undo = false;
@@ -212,9 +217,11 @@ impl AppearanceState {
                 if now != promised && self.queue.choice.drop_wallpaper_of_theme() {
                     self.refuse(LEFT_BEHIND);
                 }
+                if error.kind != ErrorKind::Conflict {
+                    self.trim();
+                }
             }
         }
-        self.trim();
     }
 
     pub(in super::super) fn observe(&mut self, read: Loaded) {
@@ -254,9 +261,7 @@ impl AppearanceState {
 
     fn refusal(&self, sent: &Sending, error: &ActionError) -> String {
         match sent {
-            Sending::Undo if error.kind == ErrorKind::Conflict => {
-                "The desktop changed a moment ago, so nothing was undone.".into()
-            }
+            Sending::Undo if error.kind == ErrorKind::Conflict => NOT_UNDONE.into(),
             Sending::Undo => format!("Nothing was undone. {}", error.message),
             Sending::Reset => format!("The appearance was not reset. {}", error.message),
             Sending::Choice(choice) => format!("{} not applied. {}", self.named(choice), error.message),
@@ -274,11 +279,38 @@ impl AppearanceState {
     }
 
     pub(in super::super) fn refuse(&mut self, message: &str) {
-        self.queue.closing = false;
+        if std::mem::take(&mut self.queue.closing) {
+            self.reason = Reason::CallsBack;
+        } else if self.reason == Reason::Read {
+            self.reason = Reason::Unread;
+        }
         self.tell(message);
     }
 
+    pub(in super::super) fn clear_error(&mut self) {
+        self.error = None;
+        self.reason = Reason::Read;
+    }
+
+    pub(in super::super) fn drawn(&mut self) {
+        if self.reason == Reason::Unread {
+            self.reason = Reason::Read;
+        }
+    }
+
+    pub(crate) fn calls_back(&mut self) -> bool {
+        let called = self.reason == Reason::CallsBack;
+        if called {
+            self.reason = Reason::Read;
+        }
+        called
+    }
+
     pub(in super::super) fn close_once_saved(&mut self) -> bool {
+        if self.reason != Reason::Read {
+            self.reason = Reason::CallsBack;
+            return true;
+        }
         self.queue.closing = self.queue.unsaved();
         self.queue.closing
     }
