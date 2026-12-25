@@ -17,6 +17,8 @@ use crate::harness::{
 use crate::harness_process::HarnessProcess;
 use crate::mcp::{self, McpServerSpec};
 use access::Access;
+#[cfg(test)]
+pub(crate) use access::opened_mode;
 use crowbar_protocol::lever::{CODEX_HOME_ENV, StartFailure};
 pub(crate) use discovery::discoverer;
 use extras::{Ability, Control, Extras, SettingsChange};

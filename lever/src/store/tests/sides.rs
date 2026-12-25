@@ -250,7 +250,7 @@ fn a_read_only_side_stays_read_only_until_the_person_changes_its_mode() {
     assert!(!store.release_side("aside", "full-access", true, 21).unwrap());
     let meta = store.thread_meta("aside").unwrap().unwrap();
     assert_eq!(meta.mode, "ask-first");
-    assert!(store.person_chose("aside", "ask-first").unwrap());
+    assert!(store.saved_access("aside").unwrap().named);
     assert!(meta.harness_session_id.is_none());
     assert_eq!(meta.effective_handoff_kind(), Some(HandoffKind::Side));
     assert!(store.limited_session("aside", "claude-code").unwrap().is_none());
@@ -263,12 +263,10 @@ fn a_read_only_side_stays_read_only_until_the_person_changes_its_mode() {
 }
 
 #[test]
-fn only_the_mode_the_person_named_counts_as_picked_while_the_thread_has_it() {
-    let store = store_in_temp("picked-mode");
+fn a_mode_counts_as_named_from_the_persons_choice_until_the_harness_says_otherwise() {
+    let store = store_in_temp("named-mode");
     begin_thread(&store, "thread", "Check");
-    let picked = |mode: &str| store.person_chose("thread", mode).unwrap();
-    let modes = ["read-only", "workspace-write", "unrestricted"];
-    assert!(!modes.into_iter().any(picked));
+    let named = || store.saved_access("thread").unwrap().named;
     let message = |mode: &str, from_person: bool| {
         let attachments = TurnAttachments {
             from_person,
@@ -279,20 +277,16 @@ fn only_the_mode_the_person_named_counts_as_picked_while_the_thread_has_it() {
             .unwrap();
     };
     message("read-only", false);
-    assert!(!modes.into_iter().any(picked), "another thread named it");
-    for pick in [&(|mode: &str| message(mode, true)) as &dyn Fn(&str), &|mode| {
-        store.choose_thread_mode("thread", mode, 20).unwrap();
+    assert!(!named(), "another thread named it");
+    for pick in [&(|| message("workspace-write", true)) as &dyn Fn(), &|| {
+        store.choose_thread_mode("thread", "workspace-write", 20).unwrap();
     }] {
-        for mode in modes {
-            pick(mode);
-            assert!(
-                modes.into_iter().all(|other| picked(other) == (other == mode)),
-                "{mode}"
-            );
-        }
+        pick();
+        store.set_thread_mode("thread", "workspace-write", 21).unwrap();
+        assert!(named(), "the session took it and Codex has not confirmed it");
+        store.set_thread_mode("thread", "read-only", 21).unwrap();
+        assert!(!named(), "the harness reported another");
     }
-    store.set_thread_mode("thread", "read-only", 21).unwrap();
-    assert!(!picked("read-only"), "the harness reported it");
 }
 
 #[test]

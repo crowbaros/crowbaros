@@ -741,7 +741,7 @@ fn a_continued_child_with_less_access_than_its_parent_says_so_in_every_receipt()
         (&task["access"], &task["mode"]),
         (&json!("parent"), &json!("ask-first"))
     );
-    let why = "This child kept its own access, which was less than this thread’s.";
+    let why = "This child has less access than this thread.";
     assert_eq!(task["why"], why, "{kept}");
     assert_eq!(receipt(&reply(&mut working.pair, again)), kept);
     assert_eq!(saved_task(&mut working.pair, &task["task"])["why"], why);

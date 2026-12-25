@@ -101,7 +101,7 @@ fn every_row_shows_whether_its_thread_can_edit(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_child_has_its_parents_access_only_while_the_two_are_the_same(cx: &mut TestAppContext) {
-    let why = "This child kept its own access, which was less than this thread’s.";
+    let why = "This child has less access than this thread.";
     let mut drawer = Drawer::open(cx, 440.);
     let mut kept = task("working");
     kept["mode"] = json!("ask-first");

@@ -1,0 +1,342 @@
+use super::sides::project;
+use super::*;
+use crate::codex::opened_mode;
+use crate::store::{CheckedFolder, DelegatePlan};
+use crowbar_protocol::lever::{AccessMode, CHOOSE_ACCESS, ForkThread};
+
+const DEFAULTS: [&str; 5] = [
+    "read-only",
+    "read-only+never",
+    "workspace-write",
+    "workspace-write+never",
+    "unrestricted",
+];
+
+const UNSYNCED: &str = "PRAGMA synchronous=OFF";
+
+#[derive(Clone, Debug)]
+struct Expected {
+    id: String,
+    mode: String,
+    own: String,
+    attached: bool,
+    picked: bool,
+    baseline: Option<String>,
+}
+
+impl Expected {
+    fn opens(&self, default: &str) -> Option<String> {
+        let mode = AccessMode::parse(&self.mode)?;
+        if self.picked {
+            return Some(self.mode.clone());
+        }
+        let now = AccessMode::parse(default)?;
+        if AccessMode::parse(self.baseline.as_ref()?)?.within(now) {
+            return Some(self.mode.clone());
+        }
+        now.within(mode).then(|| now.id())
+    }
+}
+
+struct Draws(u64);
+
+impl Draws {
+    fn below(&mut self, count: usize) -> usize {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (self.0 >> 33) as usize % count
+    }
+}
+
+struct Run {
+    store: Store,
+    threads: Vec<Expected>,
+    default: &'static str,
+    made: usize,
+}
+
+impl Run {
+    fn message(&mut self, at: usize) {
+        let thread = &mut self.threads[at];
+        let id = thread.id.as_str();
+        let mode = self.store.thread_meta(id).unwrap().unwrap().mode;
+        assert_eq!(mode, thread.mode, "{thread:?}");
+        let request = self.store.saved_access(id).unwrap().next_request(&mode, false);
+        let opened = request.as_ref().and_then(|request| opened_mode(self.default, request));
+        assert_eq!(
+            opened,
+            thread.opens(self.default),
+            "{request:?} {} {thread:?}",
+            self.default
+        );
+        let Some(opened) = opened else { return };
+        let session = format!("session-{id}");
+        self.store.set_harness_session_id(id, &session).unwrap();
+        self.store
+            .set_effective_access(id, None, &opened, self.default, "/tmp", Some(&session))
+            .unwrap();
+        let within = |before: &String| {
+            let [before, now] = [before, self.default].map(|mode| AccessMode::parse(mode).unwrap());
+            before.within(now)
+        };
+        if !thread.picked && !thread.baseline.as_ref().is_some_and(within) {
+            thread.own.clone_from(&opened);
+        }
+        thread.mode = opened;
+        thread.picked = false;
+        thread.baseline = Some(self.default.into());
+    }
+
+    fn picks(&mut self, at: usize, mode: &str) {
+        let thread = &mut self.threads[at];
+        self.store.choose_thread_mode(&thread.id, mode, 20).unwrap();
+        mode.clone_into(&mut thread.mode);
+        mode.clone_into(&mut thread.own);
+        thread.picked = true;
+    }
+
+    fn limits(&mut self, at: usize, holds: bool) {
+        let thread = &mut self.threads[at];
+        if !thread.attached {
+            return;
+        }
+        let link = self.store.delegate_link(&thread.id).unwrap().unwrap();
+        assert_eq!(link.own_mode, thread.own, "{thread:?}");
+        let [own, limit] = [thread.own.as_str(), "read-only"].map(|mode| AccessMode::parse(mode).unwrap());
+        let mode = if holds { own.limited_to(limit).id() } else { own.id() };
+        self.store.set_side_mode(&thread.id, &mode, &thread.own, 20).unwrap();
+        thread.mode = mode;
+    }
+
+    fn begins(&mut self, kind: usize) {
+        let Some(parent) = self.threads.first().filter(|thread| thread.id == "parent").cloned() else {
+            return;
+        };
+        let confirmed = !parent.picked && parent.baseline.is_some();
+        if kind > 0 && !confirmed {
+            return;
+        }
+        self.made += 1;
+        let mut begun = Expected {
+            own: parent.mode.clone(),
+            picked: false,
+            ..parent
+        };
+        if kind == 0 {
+            let request = ForkThread {
+                thread: "parent".into(),
+                key: format!("{:032}", self.made),
+                point: None,
+                before: false,
+            };
+            begun.id = self.store.fork_thread(&request, 20).unwrap().0;
+        } else {
+            begun.id = format!("child-{}", self.made);
+            let mut request = super::limits::task();
+            request.key.clone_from(&begun.id);
+            request.assignments[0].access = Some(crowbar_protocol::lever::DelegateAccess::Parent);
+            if kind == 1 {
+                let meta = self.store.thread_meta("parent").unwrap().unwrap();
+                request.assignments[0].instance = meta.harness_instance.unwrap();
+            } else {
+                request.assignments[0].instance = "another".into();
+                begun.picked = true;
+                begun.baseline = None;
+            }
+            let plan = DelegatePlan::Parent {
+                why: None,
+                child: begun.id.clone(),
+                name: "Example".into(),
+                mode: begun.mode.clone(),
+                own_mode: begun.mode.clone(),
+                session_id: None,
+            };
+            let folder = CheckedFolder {
+                cwd: "/tmp".into(),
+                identity: "folder".into(),
+            };
+            let (_, tasks) = self.store.begin_group(&request, &folder, &[plan], true, 20).unwrap();
+            self.store
+                .finish_turn(&begun.id, 1, &TurnState::Failed, None, 21)
+                .unwrap();
+            self.store.finish_task(&begun.id, 1, 21).unwrap();
+            if self.made % 2 == 0 {
+                self.store.promote(&begun.id, &tasks[0].id).unwrap();
+            } else {
+                begun.attached = true;
+            }
+        }
+        self.threads.push(begun);
+    }
+
+    fn moves(&mut self, at: usize, named: Option<&str>, end: usize) {
+        let thread = &mut self.threads[at];
+        if thread.attached {
+            return;
+        }
+        let mode = named.unwrap_or(CHOOSE_ACCESS);
+        let id = thread.id.as_str();
+        let meta = self.store.thread_meta(id).unwrap().unwrap();
+        self.made += 1;
+        let place = format!("elsewhere-{}", self.made);
+        let Some(from) = meta.session_instance.as_deref() else {
+            let target = SameSessionTarget {
+                harness_instance: Some(&place),
+                harness_name: Some("Elsewhere"),
+                model: None,
+                mode: Some(mode),
+                mode_named: named.is_some(),
+                effort: None,
+            };
+            let back = SameSessionTarget {
+                harness_instance: meta.harness_instance.as_deref(),
+                ..target.clone()
+            };
+            for target in [target, back].iter().take(1 + end % 2) {
+                self.store.set_thread_target_same_session(id, target, 20).unwrap();
+                let moved = self.store.saved_access(id).unwrap();
+                assert_eq!((moved.named, moved.baseline), (named.is_some(), None));
+            }
+            mode.clone_into(&mut thread.mode);
+            thread.picked = named.is_some();
+            thread.baseline = None;
+            return;
+        };
+        let update = PendingMoveUpdate {
+            target_instance: &place,
+            target_harness_name: "Elsewhere",
+            target_model: None,
+            target_mode: mode,
+            target_effort: None,
+            mode_tightened: named.is_none(),
+            mode_named: named.is_some(),
+            task_handoff: false,
+            pre_move_harness_name: Some("Codex"),
+            pre_move_kind: None,
+            pre_move_accent: None,
+            pre_move_model: None,
+            pre_move_mode: Some(&meta.mode),
+            pre_move_effort: None,
+        };
+        let another_model = PendingMoveUpdate {
+            target_model: Some("another"),
+            mode_named: false,
+            ..update.clone()
+        };
+        for update in [update, another_model] {
+            self.store.set_pending_move_target(id, &update, 20).unwrap();
+            let moving = self.store.saved_access(id).unwrap();
+            assert_eq!((moving.named, moving.baseline), (named.is_some(), None));
+        }
+        if end < 2 {
+            let named = named.filter(|_| end == 1);
+            self.store
+                .cancel_pending_move(id, "Codex", None, named, None, 21)
+                .unwrap();
+            if let Some(mode) = named {
+                mode.clone_into(&mut thread.mode);
+                thread.picked = true;
+            }
+            return;
+        }
+        let confirmed = named.filter(|_| end == 2).map(|_| self.default);
+        let commit = CommitThreadMove {
+            new_instance: &place,
+            new_harness_name: "Elsewhere",
+            new_continuation_key: None,
+            new_session_id: "",
+            retire_old_session: None,
+            handoff: None,
+            move_record: NewThreadMove {
+                turn_number: 1,
+                from_instance: from,
+                from_harness_name: "Codex",
+                from_kind: None,
+                from_accent: None,
+                from_model: None,
+                to_instance: &place,
+                to_harness_name: "Elsewhere",
+                to_kind: None,
+                to_accent: None,
+                to_model: None,
+                mode_changed_to: None,
+                continued_session: false,
+                failed: false,
+                error: None,
+            },
+        };
+        self.store.commit_move_with_access(id, &commit, confirmed, 21).unwrap();
+        mode.clone_into(&mut thread.mode);
+        thread.picked = named.is_some() && confirmed.is_none();
+        thread.baseline = confirmed.map(str::to_owned);
+    }
+}
+
+#[test]
+fn a_thread_goes_on_with_what_it_had_unless_codex_allows_less_than_at_its_last_message() {
+    for seed in 0..40 {
+        let mut draws = Draws(seed);
+        let store = store_in_temp("next-access");
+        store.conn.execute_batch(UNSYNCED).unwrap();
+        project(&store);
+        store
+            .conn
+            .execute_batch("UPDATE turns SET answer='Monday'; UPDATE threads SET title_by='person';")
+            .unwrap();
+        store.finish_turn("parent", 1, &TurnState::Done, None, 12).unwrap();
+        let mode = DEFAULTS[draws.below(5)];
+        store
+            .set_effective_access("parent", None, mode, mode, "/tmp", Some("session"))
+            .unwrap();
+        let parent = Expected {
+            id: "parent".into(),
+            mode: mode.into(),
+            own: mode.into(),
+            attached: false,
+            picked: false,
+            baseline: Some(mode.into()),
+        };
+        let mut run = Run {
+            store,
+            threads: vec![parent],
+            default: mode,
+            made: 0,
+        };
+        for _ in 0..200 {
+            let at = draws.below(run.threads.len());
+            let mode = DEFAULTS[draws.below(5)];
+            match draws.below(18) {
+                0..=2 => run.default = mode,
+                3 | 4 => run.picks(at, mode),
+                5 if run.threads.len() < 8 => run.begins(draws.below(3)),
+                6 => {
+                    let id = run.threads[at].id.clone();
+                    run.store
+                        .mark_session_deleted(&id, &format!("session-{id}"), 20)
+                        .unwrap();
+                }
+                7 => run.moves(at, Some(mode).filter(|_| draws.below(2) == 0), draws.below(4)),
+                8 if draws.below(4) == 0 && run.threads.len() > 1 && run.threads[0].id == "parent" => {
+                    run.store.delete_thread("parent", 20).unwrap();
+                    run.threads.remove(0);
+                    for thread in &mut run.threads {
+                        thread.attached = false;
+                    }
+                }
+                10 | 11 => run.limits(at, draws.below(2) == 0),
+                9 if draws.below(4) == 0 => {
+                    let path = run.store.path().to_owned();
+                    run.store.close().unwrap();
+                    run.store = Store::open(&path, 30).unwrap();
+                    run.store.conn.execute_batch(UNSYNCED).unwrap();
+                }
+                _ => run.message(at),
+            }
+        }
+        let path = run.store.path().to_owned();
+        run.store.close().unwrap();
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+}

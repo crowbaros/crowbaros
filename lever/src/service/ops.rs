@@ -32,8 +32,8 @@ use crate::mcp::Delivery;
 use crate::project::copies::CopyLimits;
 use crate::project::{Folder, FolderFingerprint, ProjectError};
 use crate::store::{
-    CheckedFolder, DelegatePlan, HandoffKind, NewThread, QueuedFolder, QueuedRecord, TaskEvidence, TaskReturn,
-    ThreadMeta, ThreadRecord, WaitRecord,
+    CheckedFolder, DelegatePlan, HandoffKind, NewThread, QueuedFolder, QueuedRecord, SavedAccess, TaskEvidence,
+    TaskReturn, ThreadMeta, ThreadRecord, WaitRecord,
 };
 use crate::sys;
 use crate::version::LEVER_VERSION;
@@ -45,6 +45,7 @@ use crowbar_protocol::lever::{
 };
 use std::collections::HashSet;
 
+const CHOOSE_FIRST: &str = "Choose access in the drawer or pass --mode before continuing this thread.";
 pub(super) struct CheckedStart {
     pub(super) start: AutomaticStart,
     pub(super) result: ProjectResult,
@@ -336,6 +337,7 @@ struct PreparedTurn<'a> {
     target: SendTarget,
     attached: AttachedSharePayload,
     access: Option<String>,
+    begun: Option<SavedAccess>,
     pre_resolved_cfg: Option<HarnessConfig>,
     images: Vec<PreparedImage>,
     documents: Vec<PreparedDocument>,
@@ -356,6 +358,7 @@ impl<'a> RecordedTurn<'a> {
                 origin,
                 request,
                 access: Some(target.mode.clone()),
+                begun: None,
                 target,
                 attached: AttachedSharePayload::default(),
                 pre_resolved_cfg: None,
@@ -2918,10 +2921,7 @@ impl Service {
                     && (meta.mode == CHOOSE_ACCESS
                         || inst.kind.configured_access() && AccessMode::parse(&meta.mode).is_none()))
         {
-            return Err(error_outcome(
-                ErrorCode::InvalidMode,
-                "Choose access in the drawer or pass --mode before continuing this thread.",
-            ));
+            return Err(error_outcome(ErrorCode::InvalidMode, CHOOSE_FIRST));
         }
 
         let moves_tasks = is_cross_instance_move
@@ -3655,49 +3655,12 @@ impl Service {
         }
         let chose_mode = parsed.requested_mode.is_some() && !matches!(origin, SendOrigin::Action { .. });
         let launch = self.launch_prompt(origin, &target, chose_mode, request)?;
+        let begun = target.new_thread.then(|| {
+            let baseline = launch.as_ref().and_then(|start| start.project_baseline.as_deref());
+            SavedAccess::begun(baseline.or(target.project_baseline.as_deref()))
+        });
         let access = if self.configured_access(&target.instance_id) {
-            let project_baseline = launch
-                .as_ref()
-                .and_then(|start| start.project_baseline.as_deref())
-                .or(target.project_baseline.as_deref());
-            let requested = if let Some(baseline) = project_baseline {
-                format!("{baseline}/{}", target.mode)
-            } else if target.new_thread && target.mode == CONFIGURED_ACCESS {
-                self.model_catalog(&target.instance_id, &target.cwd)
-                    .and_then(|c| c.modes.first())
-                    .cloned()
-                    .unwrap_or_else(|| CONFIGURED_ACCESS.to_string())
-            } else if chose_mode || target.new_thread {
-                format!("choose:{}", target.mode)
-            } else {
-                match self.recorded().access_config(&target.thread_id) {
-                    Ok(Some((baseline, cwd))) if cwd == target.cwd => format!("{baseline}/{}", target.mode),
-                    Ok(None)
-                        if self
-                            .uses_limited_access(&target.thread_id, &target.instance_id, &target.cwd, &target.mode)
-                            .map_err(|err| error_outcome(ErrorCode::StorageError, &err))? =>
-                    {
-                        target.mode.clone()
-                    }
-                    Ok(None)
-                        if let SendOrigin::Action { permit, .. } = origin
-                            && let Some(access) = permit.idle_launch_access(self) =>
-                    {
-                        access
-                    }
-                    Ok(None) if origin.can_choose_access() => self
-                        .carried_access(&target.thread_id, &target.instance_id, &target.cwd, &target.mode)?
-                        .unwrap_or_else(|| format!("choose:{}", target.mode)),
-                    Err(err) => return Err(error_outcome(ErrorCode::StorageError, &err)),
-                    _ => {
-                        return Err(error_outcome(
-                            ErrorCode::InvalidMode,
-                            "Choose access for this folder before continuing.",
-                        ));
-                    }
-                }
-            };
-            Some(requested)
+            Some(self.access_for_turn(origin, &target, begun.as_ref(), chose_mode)?)
         } else {
             None
         };
@@ -3721,11 +3684,55 @@ impl Service {
             target,
             attached,
             access,
+            begun,
             pre_resolved_cfg,
             images: prepared_images,
             documents: prepared_documents,
             started_at,
         })
+    }
+
+    fn access_for_turn(
+        &self,
+        origin: SendOrigin<'_>,
+        target: &SendTarget,
+        begun: Option<&SavedAccess>,
+        chose_mode: bool,
+    ) -> Result<String, RequestOutcome> {
+        let storage = |err: String| error_outcome(ErrorCode::StorageError, &err);
+        let asks = || error_outcome(ErrorCode::InvalidMode, CHOOSE_FIRST);
+        if let Some(begun) = begun {
+            if begun.named && target.mode == CONFIGURED_ACCESS {
+                let default = self
+                    .model_catalog(&target.instance_id, &target.cwd)
+                    .and_then(|catalog| catalog.modes.first());
+                return Ok(default.map_or(CONFIGURED_ACCESS, String::as_str).to_owned());
+            }
+            return begun.next_request(&target.mode, begun.named).ok_or_else(asks);
+        }
+        let (thread, mode) = (target.thread_id.as_str(), target.mode.as_str());
+        let confirmed = self.recorded().access_config(thread).map_err(storage)?;
+        if !chose_mode && confirmed.is_none_or(|(_, cwd)| cwd != target.cwd) {
+            if self
+                .uses_limited_access(thread, &target.instance_id, &target.cwd, mode)
+                .map_err(storage)?
+            {
+                return Ok(mode.to_owned());
+            }
+            let idle = matches!(origin, SendOrigin::Action { permit, .. } if permit.to_idle_launch(self));
+            if !idle && !origin.can_choose_access() {
+                return Err(asks());
+            }
+        }
+        let saved = self.recorded().saved_access(thread).map_err(storage)?;
+        saved.next_request(mode, chose_mode).ok_or_else(asks)
+    }
+
+    fn access_begun(&self, target: &SendTarget) -> Option<String> {
+        match self.recorded().saved_access(&target.thread_id) {
+            Ok(saved) => saved.next_request(&target.mode, false),
+            Err(_) => Some(target.mode.clone()),
+        }
     }
 
     fn record_turn<'a>(
@@ -3789,6 +3796,7 @@ impl Service {
                     from_person: prepared.origin.is_person_message(),
                     retried_turn: request.retry.map(|retry| retry.turn),
                     copy: copy.as_ref().zip(request.catalog_folder),
+                    access: prepared.begun.as_ref(),
                 },
                 prepared.started_at,
             ),
@@ -4232,7 +4240,7 @@ impl Service {
         );
         target.mode = plan.mode;
         let mut recorded = RecordedTurn::ready(SendOrigin::Side, &message, target, turn, now);
-        recorded.prepared.access = plan.access;
+        recorded.prepared.access = self.access_begun(&recorded.prepared.target);
         let shown = thread_updated(
             &recorded.prepared.target.thread_id,
             ThreadChange {
@@ -4272,23 +4280,20 @@ impl Service {
         let request = &check.request;
         let mut launches = Vec::new();
         for (choice, plan) in request.assignments.iter().zip(&plans) {
-            let (child, name, existing_session_id, mode, access) = match plan {
+            let (child, name, existing_session_id, mode) = match plan {
                 DelegatePlan::Limited {
                     child,
                     name,
                     session_id,
                     ..
-                } => (child, name, session_id, LIMITED_ACCESS.id(), Some(LIMITED_ACCESS.id())),
+                } => (child, name, session_id, LIMITED_ACCESS.id()),
                 DelegatePlan::Parent {
                     child,
                     name,
                     mode,
                     session_id,
                     ..
-                } => match self.access_from(&request.thread, &choice.instance, &parent.cwd, mode) {
-                    Ok(access) => (child, name, session_id, mode.clone(), access),
-                    Err(outcome) => return outcome,
-                },
+                } => (child, name, session_id, mode.clone()),
                 DelegatePlan::Refused { .. } => continue,
             };
             let mut message = match SendRequest::to_thread(child, &request.prompt(choice)) {
@@ -4312,7 +4317,7 @@ impl Service {
                     &choice.effort,
                 )
             };
-            launches.push((target, message, access, plan.access()));
+            launches.push((target, message, plan.access()));
         }
         let started_at = unix_now();
         let super::record::RecordedGroup {
@@ -4326,9 +4331,11 @@ impl Service {
             Ok(saved) => saved,
             Err(err) => return turn_write_failed(Vec::new(), &err, log),
         };
-        for ((target, message, access, given), turn) in launches.into_iter().zip(turns) {
+        for ((target, message, given), turn) in launches.into_iter().zip(turns) {
             let mut recorded = RecordedTurn::ready(SendOrigin::Assignment(given), &message, target, turn, started_at);
-            recorded.prepared.access = access;
+            if !given.limited() {
+                recorded.prepared.access = self.access_begun(&recorded.prepared.target);
+            }
             broadcasts.extend(self.launch_recorded_turn(recorded, log).broadcasts);
         }
         RequestOutcome {

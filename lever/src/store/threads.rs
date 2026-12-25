@@ -21,8 +21,8 @@ use crate::harness::{ImportedAct, STARTING_MODE, SessionHistory, Switches};
 use crate::settings::OPENCODE_INSTANCE_ID;
 use crate::sys;
 use crowbar_protocol::lever::{
-    ActState, DelegateAccess, HarnessKind, NotePlace, SubagentState, TaskChild, TaskHistory, TaskParent, TaskState,
-    TaskSummary, ThreadState, TurnOrigin, TurnState,
+    AccessMode, ActState, DelegateAccess, HarnessKind, NotePlace, SubagentState, TaskChild, TaskHistory, TaskParent,
+    TaskState, TaskSummary, ThreadState, TurnOrigin, TurnState,
 };
 use returns::Arrival;
 use rusqlite::{OptionalExtension, params, params_from_iter, types::Value as SqlValue};
@@ -1211,6 +1211,7 @@ impl Store {
                         "UPDATE threads \
                          SET harness_instance = ?1, harness_name = ?2, model = ?3, mode = ?4, \
                              effort = ?5, pending_mode_tightened = ?6, updated_at = ?7, \
+                             mode_named = ?10 OR mode_named AND harness_instance = ?1 AND mode IS ?4, \
                              pending_task_move = pending_task_move OR ?9 \
                          WHERE id = ?8",
                         params![
@@ -1223,6 +1224,7 @@ impl Store {
                             now,
                             thread_id,
                             update.task_handoff,
+                            update.mode_named,
                         ],
                     )
                     .map_err(|e| format!("could not retarget pending move: {e}"))?;
@@ -1234,6 +1236,7 @@ impl Store {
                              effort = ?5, pending_mode_tightened = ?6, \
                              pre_move_harness_name = ?7, pre_move_kind = ?8, pre_move_accent = ?9, \
                              pre_move_model = ?10, pre_move_mode = ?11, pre_move_effort = ?12, \
+                             pre_move_named = mode_named, mode_named = ?16, \
                              updated_at = ?13, pending_task_move = ?15 \
                          WHERE id = ?14",
                         params![
@@ -1252,6 +1255,7 @@ impl Store {
                             now,
                             thread_id,
                             update.task_handoff,
+                            update.mode_named,
                         ],
                     )
                     .map_err(|e| format!("could not enter pending move: {e}"))?;
@@ -1305,6 +1309,7 @@ impl Store {
                          access_session_id = CASE WHEN ?8 AND access_instance = ?1 THEN access_session_id END, \
                          pre_move_harness_name = NULL, pre_move_kind = NULL, pre_move_accent = NULL, \
                          pre_move_model = NULL, pre_move_mode = NULL, pre_move_effort = NULL, \
+                         mode_named = ?9 OR pre_move_named, pre_move_named = 0, \
                          pending_mode_tightened = 0, pending_task_move = 0, updated_at = ?6 \
                      WHERE id = ?7",
                     params![
@@ -1315,7 +1320,8 @@ impl Store {
                         effort,
                         now,
                         thread_id,
-                        restore_access
+                        restore_access,
+                        mode_override.is_some()
                     ],
                 )
                 .map_err(|e| format!("could not cancel pending move: {e}"))?;
@@ -1339,9 +1345,10 @@ impl Store {
                      model = ?3, \
                      mode = COALESCE(?4, mode), \
                      access_config = NULL, access_cwd = NULL, access_instance = NULL, access_session_id = NULL, \
+                     mode_named = ?8, baseline = NULL, baseline_instance = NULL, \
                      effort = ?5, \
                      pre_move_harness_name = NULL, pre_move_kind = NULL, pre_move_accent = NULL, \
-                     pre_move_model = NULL, pre_move_mode = NULL, pre_move_effort = NULL, \
+                     pre_move_model = NULL, pre_move_mode = NULL, pre_move_effort = NULL, pre_move_named = 0, \
                      pending_mode_tightened = 0, pending_task_move = 0, \
                      updated_at = ?6 \
                  WHERE id = ?7",
@@ -1353,6 +1360,7 @@ impl Store {
                     target.effort,
                     now,
                     thread_id,
+                    target.mode_named,
                 ],
             )
             .map_err(|e| format!("could not update thread target: {e}"))?;
@@ -1502,6 +1510,8 @@ impl Store {
                          access_config = ?10, access_cwd = CASE WHEN ?10 IS NOT NULL THEN cwd END, \
                          access_instance = CASE WHEN ?10 IS NOT NULL THEN ?1 END, \
                          access_session_id = CASE WHEN ?10 IS NOT NULL THEN ?4 END, \
+                         baseline = ?10, baseline_instance = CASE WHEN ?10 IS NOT NULL THEN ?1 END, \
+                         mode_named = mode_named AND ?10 IS NULL, pre_move_named = 0, \
                          needs_handoff = ?5, handoff_kind = ?6, handoff_from_harness = ?7, \
                          pre_move_harness_name = NULL, pre_move_kind = NULL, pre_move_accent = NULL, \
                          pre_move_model = NULL, pre_move_mode = NULL, pre_move_effort = NULL, \
@@ -2545,6 +2555,50 @@ impl Store {
             .map_err(|e| format!("could not read thread access: {e}"))
     }
 
+    pub(crate) fn saved_access(&self, thread: &str) -> Result<SavedAccess, String> {
+        self.conn
+            .query_row(
+                "SELECT mode_named, CASE WHEN baseline_instance = harness_instance THEN baseline END \
+                 FROM threads WHERE id = ?1",
+                [thread],
+                |r| {
+                    Ok(SavedAccess {
+                        named: r.get(0)?,
+                        baseline: r.get(1)?,
+                    })
+                },
+            )
+            .optional()
+            .map(Option::unwrap_or_default)
+            .map_err(|e| format!("could not read what a thread's access follows: {e}"))
+    }
+
+    pub(super) fn save_access(&self, thread: &str, access: &SavedAccess) -> Result<(), String> {
+        self.conn
+            .execute(
+                "UPDATE threads SET mode_named = ?1, baseline = ?2, \
+                 baseline_instance = CASE WHEN ?2 IS NOT NULL THEN harness_instance END WHERE id = ?3",
+                params![access.named, access.baseline, thread],
+            )
+            .map(|_| ())
+            .map_err(|e| format!("could not save what a thread's access follows: {e}"))
+    }
+
+    pub(super) fn inherit_access(&self, child: &str, parent: &str) -> Result<(), String> {
+        let baseline: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT p.baseline FROM threads p JOIN threads c ON c.harness_instance = p.baseline_instance \
+                 WHERE p.id = ?1 AND c.id = ?2",
+                [parent, child],
+                |r| r.get(0),
+            )
+            .optional()
+            .map(Option::flatten)
+            .map_err(|e| format!("could not read what the parent's access follows: {e}"))?;
+        self.save_access(child, &SavedAccess::begun(baseline.as_deref()))
+    }
+
     pub(crate) fn set_effective_access(
         &self,
         thread_id: &str,
@@ -2556,11 +2610,23 @@ impl Store {
     ) -> Result<(), String> {
         let confirmed = mode != crowbar_protocol::lever::CHOOSE_ACCESS && session.is_some_and(|s| !s.is_empty());
         self.all_or_none("record thread access", || {
+            let saved = self.saved_access(thread_id)?;
+            let before = saved.baseline.as_deref().filter(|_| confirmed && !saved.named);
+            let default = AccessMode::parse(configured);
+            if before
+                .and_then(AccessMode::parse)
+                .zip(default)
+                .is_some_and(|(before, now)| !before.within(now))
+            {
+                self.forget_side_choice(thread_id)?;
+            }
             self.conn
                 .execute(
                     "UPDATE threads SET mode = ?1, access_config = ?2, access_cwd = ?3, \
                      access_instance = CASE WHEN ?2 IS NOT NULL THEN harness_instance END, \
-                     access_session_id = CASE WHEN ?2 IS NOT NULL THEN ?5 END WHERE id = ?4",
+                     access_session_id = CASE WHEN ?2 IS NOT NULL THEN ?5 END, \
+                     baseline = ?2, baseline_instance = CASE WHEN ?2 IS NOT NULL THEN harness_instance END, \
+                     mode_named = 0 WHERE id = ?4",
                     params![
                         mode,
                         confirmed.then_some(configured),
@@ -2585,7 +2651,7 @@ impl Store {
     pub fn set_thread_mode(&self, thread_id: &str, mode: &str, now: i64) -> Result<(), String> {
         self.conn
             .execute(
-                "UPDATE threads SET mode = ?1, updated_at = ?2, \
+                "UPDATE threads SET mode = ?1, updated_at = ?2, mode_named = mode_named AND mode IS ?1, \
                  access_config = CASE WHEN harness_instance <> session_instance THEN access_config END WHERE id = ?3",
                 params![mode, now, thread_id],
             )
@@ -2596,14 +2662,14 @@ impl Store {
     pub(crate) fn choose_thread_mode(&self, thread_id: &str, mode: &str, now: i64) -> Result<(), String> {
         self.all_or_none("save the chosen mode", || {
             self.set_thread_mode(thread_id, mode, now)?;
-            self.keep_chosen_mode(thread_id)
+            self.mode_named(thread_id)
         })
     }
 
     pub(crate) fn set_mode_before_move(&self, thread_id: &str, mode: &str, now: i64) -> Result<(), String> {
         self.conn
             .execute(
-                "UPDATE threads SET pre_move_mode = ?1, updated_at = ?2 WHERE id = ?3",
+                "UPDATE threads SET pre_move_named = pre_move_named AND pre_move_mode IS ?1, pre_move_mode = ?1, updated_at = ?2 WHERE id = ?3",
                 params![mode, now, thread_id],
             )
             .map_err(|e| format!("could not update the mode before a move: {e}"))?;

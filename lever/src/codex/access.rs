@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 const SCOPE_CHANGED: &str = "Codex returned different access. Check the folder policy and choose access again.";
-const NO_LONGER_ALLOWED: &str = "Codex’s policy no longer allows the access this work was given. Refresh its Models in Lever Settings, then try again.";
+const NO_LONGER_ALLOWED: &str = "Codex’s policy no longer allows this thread’s access. Refresh its Models in Lever Settings, then choose a mode it offers or try again.";
 
 #[derive(Clone, Debug, Default, Deserialize)]
 struct Workspace {
@@ -410,6 +410,14 @@ impl Access {
         self.selected = mode;
         Ok(true)
     }
+}
+
+#[cfg(test)]
+pub(crate) fn opened_mode(default: &str, requested: &str) -> Option<String> {
+    let mut access = Access::read(&json!({"config":{}})).ok()?;
+    access.configured = AccessMode::parse(default)?;
+    access.config.sandbox_mode = Some(sandbox(access.configured).into());
+    access.select(requested, "/work").ok().map(|opened| opened.id())
 }
 
 #[cfg(test)]

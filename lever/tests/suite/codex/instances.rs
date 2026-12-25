@@ -16,10 +16,8 @@ struct Pair {
     parent: String,
 }
 
-fn pair(dir: &Path, model: &str, giver: Value, taker: Value, mode: &str) -> Pair {
-    let folder = dir.join("work");
-    std::fs::create_dir(&folder).unwrap();
-    let lever = start_with_instances(dir, vec![giver, taker]);
+fn both_ready(dir: &Path, instances: Vec<Value>) -> (RunningLever, UnixStream) {
+    let lever = start_with_instances(dir, instances);
     let mut peer = handshake(&lever.person);
     peer.set_read_timeout(Some(real_client::PATIENCE)).unwrap();
     wait_within(real_client::PATIENCE, "both instances to be ready", || {
@@ -30,6 +28,13 @@ fn pair(dir: &Path, model: &str, giver: Value, taker: Value, mode: &str) -> Pair
             listed.iter().any(ready)
         })
     });
+    (lever, peer)
+}
+
+fn pair(dir: &Path, model: &str, giver: Value, taker: Value, mode: &str) -> Pair {
+    let folder = dir.join("work");
+    std::fs::create_dir(&folder).unwrap();
+    let (lever, peer) = both_ready(dir, vec![giver, taker]);
     let mut pair = Pair {
         lever,
         peer,
@@ -109,6 +114,13 @@ impl Pair {
         );
         assert_eq!(side["reply"], "sent", "{side}");
         side["thread"].as_str().unwrap().to_owned()
+    }
+
+    fn restarts(&mut self, dir: &Path, while_stopped: impl FnOnce(&rusqlite::Connection)) {
+        self.lever.kill_and_wait();
+        while_stopped(&rusqlite::Connection::open(self.lever.database()).unwrap());
+        let instances = ["giver", "taker"].map(|id| codex_instance(id, id, &dir.join(id)));
+        (self.lever, self.peer) = both_ready(dir, instances.into());
     }
 
     fn target(&mut self) -> Value {
@@ -284,10 +296,7 @@ fn a_requirement_lever_has_not_read_yet_stops_the_delegate_before_its_brief() {
     let record = pair.ends(&child, 1);
     assert_eq!(record["turns"][0]["state"], "failed", "{record}");
     let error = record["turns"][0]["error"].as_str().unwrap();
-    assert!(
-        error.contains("no longer allows the access this work was given"),
-        "{error}"
-    );
+    assert!(error.contains("no longer allows this thread’s access"), "{error}");
     let refresh = json!({"op":"models","instance":"taker","cwd":pair.folder,"refresh":true});
     assert_eq!(call(&mut pair.peer, refresh)["reply"], "models");
     let target = pair.target();
@@ -385,6 +394,131 @@ fn a_mode_the_person_picks_in_a_fork_side_or_child_runs_though_codex_now_starts_
         pair.picks(thread, mode);
         pair.goes_on(thread, mode);
         pair.goes_on(thread, mode);
+    }
+}
+
+const LOWERED: &str = "read-only+never";
+
+fn codex_starts(dir: &Path, sandbox: &str) {
+    let config = json!({"sandbox_mode":sandbox,"approval_policy":"never"});
+    replace(&dir.join("giver"), "configured", &config);
+}
+
+fn pair_that_starts(dir: &Path, sandbox: &str, mode: &str) -> Pair {
+    let config = json!({"sandbox_mode":sandbox,"approval_policy":"never"});
+    let giver = stub(dir, "giver", &[("configured", config)]);
+    let taker = stub(dir, "taker", &[]);
+    pair(dir, "fixture", giver, taker, mode)
+}
+
+fn remove_sessions(db: &rusqlite::Connection) {
+    let removed = "UPDATE threads SET harness_session_id=NULL,access_session_id=NULL";
+    db.execute(removed, []).unwrap();
+}
+
+#[test]
+fn a_fork_and_its_source_are_lowered_alike_whatever_happens_to_the_other_first() {
+    for first in ["fork", "source", "deleted", "moved", "picked again", "restarted"] {
+        let dir = TempDir::new();
+        let full = "unrestricted";
+        let mut pair = pair_that_starts(&dir.0, "danger-full-access", full);
+        let source = pair.parent.clone();
+        let fork = pair.fork("fork");
+        codex_starts(&dir.0, "read-only");
+        match first {
+            "source" => pair.goes_on(&source, LOWERED),
+            "deleted" => {
+                let deleted = call(&mut pair.peer, json!({"op":"delete","thread":source}));
+                assert_eq!(deleted["reply"], "deleted", "{deleted}");
+            }
+            "moved" => pair.picks(&source, "workspace-write"),
+            "picked again" => {
+                pair.picks(&source, full);
+                pair.goes_on(&source, full);
+            }
+            "restarted" => pair.restarts(&dir.0, |_| {}),
+            _ => {}
+        }
+        pair.goes_on(&fork, LOWERED);
+        if first == "fork" {
+            pair.goes_on(&source, LOWERED);
+        }
+    }
+}
+
+#[test]
+fn a_child_or_side_that_never_opened_is_lowered_the_same_attached_or_independent() {
+    let dir = TempDir::new();
+    let mode = "unrestricted";
+    let mut pair = pair_that_starts(&dir.0, "danger-full-access", mode);
+    let home = dir.0.join("giver");
+    sessions_open(&home, false);
+    let mut threads = Vec::new();
+    for key in ["0", "1", "2"] {
+        let receipt = pair.give(key, &json!({"instance":"giver","access":"parent"}));
+        let task = &receipt["tasks"][0];
+        let child = task["child"].as_str().unwrap().to_owned();
+        let promote = json!({"op":"promote","thread":child,"task":task["task"]});
+        let side = pair.side(key);
+        let promote_side = json!({"op":"promote-side","thread":side,"parent":pair.parent});
+        for (thread, promote) in [(child, promote), (side, promote_side)] {
+            let record = pair.ends(&thread, 1);
+            assert_eq!(record["turns"][0]["state"], "failed", "{record}");
+            threads.push((key, thread, promote));
+        }
+        pair.takes_result(threads.len() as u64 / 2 + 1, mode);
+    }
+    sessions_open(&home, true);
+    let promotes = |pair: &mut Pair, when: &str| {
+        for (_, _, promote) in threads.iter().filter(|(key, ..)| *key == when) {
+            assert_eq!(call(&mut pair.peer, promote.clone())["reply"], "ok");
+        }
+    };
+    promotes(&mut pair, "0");
+    codex_starts(&dir.0, "read-only");
+    promotes(&mut pair, "1");
+    for (_, thread, _) in &threads {
+        pair.goes_on(thread, LOWERED);
+    }
+}
+
+#[test]
+fn a_fork_keeps_its_mode_when_codex_and_then_the_person_give_its_source_more() {
+    let dir = TempDir::new();
+    let mode = "workspace-write+never";
+    let mut pair = pair_that_starts(&dir.0, "workspace-write", mode);
+    let source = pair.parent.clone();
+    let fork = pair.fork("fork");
+    codex_starts(&dir.0, "danger-full-access");
+    pair.picks(&source, "unrestricted");
+    pair.goes_on(&fork, mode);
+    pair.goes_on(&source, "unrestricted");
+}
+
+#[test]
+fn a_picked_mode_holds_until_codex_confirmed_it_and_then_follows_the_default() {
+    for picked in ["unrestricted", "workspace-write+never"] {
+        for confirmed in [false, true] {
+            let dir = TempDir::new();
+            let mut pair = pair_that_starts(&dir.0, "workspace-write", "workspace-write+never");
+            let thread = pair.parent.clone();
+            pair.picks(&thread, picked);
+            if confirmed {
+                pair.goes_on(&thread, picked);
+            }
+            codex_starts(&dir.0, "read-only");
+            pair.restarts(&dir.0, remove_sessions);
+            pair.goes_on(&thread, if confirmed { LOWERED } else { picked });
+            pair.picks(&thread, "workspace-write");
+            let requirements = json!({"allowedSandboxModes":["read-only"]});
+            replace(&dir.0.join("giver"), "requirements", &requirements);
+            let sent = call(&mut pair.peer, json!({"op":"send","thread":thread,"text":"Go on"}));
+            let turn = sent["turn"].as_u64().unwrap();
+            let record = pair.ends(&thread, turn);
+            let ended = &record["turns"][turn as usize - 1];
+            assert_eq!(ended["state"], "failed", "{record}");
+            assert!(ended["error"].as_str().unwrap().contains("policy"), "{record}");
+        }
     }
 }
 

@@ -1404,11 +1404,11 @@ mod tests {
         assert_eq!(task_line(&refused, None), "count  work · example · refused");
 
         let mut less = task(DelegateAccess::Parent, "ask-first");
-        less.why = Some("This child kept its own access,\u{1b}[2J which was less than this thread’s.".into());
+        less.why = Some("This child has less\u{1b}[2J access than this thread.".into());
         let line = task_line(&less, None);
         assert_eq!(
             line,
-            format!("{head} Ask first\n    This child kept its own access,␛[2J which was less than this thread’s.")
+            format!("{head} Ask first\n    This child has less␛[2J access than this thread.")
         );
         assert_eq!(
             task_line(&task(DelegateAccess::Parent, ""), None),

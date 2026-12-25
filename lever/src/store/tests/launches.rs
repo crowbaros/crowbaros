@@ -507,7 +507,10 @@ fn a_restart_keeps_a_root_launch_its_receipt_and_the_projects_choices() {
             .unwrap()
             .unwrap();
         assert!(launch.configured_access);
-        assert_eq!(launch.project_baseline.as_deref(), project_baseline);
+        assert_eq!(
+            store.saved_access("t-draft").unwrap(),
+            SavedAccess::begun(project_baseline)
+        );
         assert!(launch.saved.holds(std::slice::from_ref(&folder)));
         assert_eq!(store.projects().unwrap()[0].start, start);
         assert_eq!(

@@ -314,6 +314,7 @@ CREATE TABLE threads (
     pre_move_model TEXT,
     pre_move_mode TEXT,
     pre_move_effort TEXT,
+    pre_move_named INTEGER NOT NULL DEFAULT 0,
     pending_mode_tightened INTEGER NOT NULL DEFAULT 0,
     title_by TEXT,
     unread INTEGER NOT NULL DEFAULT 0,
@@ -332,7 +333,9 @@ CREATE TABLE threads (
     moved_from_cwd TEXT,
     moved_from_folder BLOB,
     planning_session TEXT,
-    chosen_mode TEXT,
+    mode_named INTEGER NOT NULL DEFAULT 0,
+    baseline TEXT,
+    baseline_instance TEXT,
     project_id TEXT REFERENCES projects(id),
     project_choices TEXT,
     project_state TEXT NOT NULL DEFAULT 'pending' CHECK(project_state IN ('pending','opening','matched','chosen','unavailable'))
@@ -791,8 +794,7 @@ CREATE TABLE thread_launches (
     folder_identity TEXT NOT NULL,
     folder_fingerprint BLOB NOT NULL,
     configured_access INTEGER NOT NULL,
-    receipt TEXT NOT NULL,
-    project_baseline TEXT
+    receipt TEXT NOT NULL
 );
 CREATE TABLE launch_requests (
     caller TEXT NOT NULL,

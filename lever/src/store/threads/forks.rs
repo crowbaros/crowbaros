@@ -221,15 +221,6 @@ fn inherit(conn: &Connection, thread: &str, origin: &ForkOrigin) -> Result<(), P
 }
 
 impl Store {
-    pub(crate) fn fork_source(&self, thread: &str) -> Result<Option<String>, String> {
-        self.conn
-            .query_row("SELECT source FROM thread_forks WHERE thread_id=?1", [thread], |row| {
-                row.get(0)
-            })
-            .optional()
-            .map_err(|e| format!("could not read where the fork came from: {e}"))
-    }
-
     pub(crate) fn is_fork(&self, thread: &str) -> rusqlite::Result<bool> {
         self.conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM thread_forks WHERE thread_id=?1)",
@@ -332,9 +323,9 @@ impl Store {
         let thread = format!("t-{}", sys::random_hex(6));
         tx.execute(
             "INSERT INTO threads(id,title,cwd,project_id,project_state,harness_instance,harness_name,
-                 mode,model,effort,switches,created_at,updated_at,needs_handoff,handoff_kind)
+                 mode,model,effort,switches,created_at,updated_at,needs_handoff,handoff_kind,baseline,baseline_instance)
              SELECT ?1,'Fork · ' || substr(title,1,100),coalesce(?4,cwd),project_id,'chosen',harness_instance,harness_name,
-                 mode,model,effort,switches,?2,?2,1,'fork' FROM threads WHERE id=?3",
+                 mode,model,effort,switches,?2,?2,1,'fork',baseline,baseline_instance FROM threads WHERE id=?3",
             params![thread, now, request.thread, copy.as_ref().map(|c| &c.source.path)],
         )?;
         inherit(&tx, &thread, &origin)?;

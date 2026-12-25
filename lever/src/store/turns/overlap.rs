@@ -287,7 +287,7 @@ impl Store {
             return Ok(BTreeSet::new());
         };
         let ids = |turns: &[Writer]| turns.iter().map(|turn| turn.id).collect::<Vec<_>>();
-        let mut explained = self.edits_since(&ids(turns), 0)?;
+        let explained = self.edits_since(&ids(turns), 0)?;
         if compared.iter().all(|compared| compared.files.is_subset(&explained)) {
             return Ok(BTreeSet::new());
         }
@@ -300,7 +300,7 @@ impl Store {
             [serde_json::json!(threads).to_string()],
         )?;
         later.retain(|turn| turn.assignment().is_some_and(|task| tasks.contains(&task)));
-        explained.extend(self.edits_since(&ids(&later), first.first_turn())?);
+        others.append(&mut later);
         let others = ids(&others);
         let mut unattributed = BTreeSet::new();
         for compared in compared {
