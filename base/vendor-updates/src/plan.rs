@@ -21,19 +21,15 @@ pub(crate) struct Plan {
 #[derive(Clone, Copy, Debug)]
 struct Missed {
     complete_at: u64,
-    longest: u64,
-    in_a_row: u32,
-    by_route: u32,
+    wait: u64,
+    early_wait: u64,
 }
 
 impl Plan {
     pub(crate) fn is_due(&self, now: u64, up: u64, complete_at: u64) -> bool {
         let waited = self.ended.map_or(u64::MAX, |ended| up.saturating_sub(ended));
         let is_over = match self.missed_since(complete_at) {
-            Some(missed) => {
-                waited >= missed.wait_after(missed.in_a_row)
-                    || self.is_on_another_route && waited >= missed.wait_after(missed.by_route)
-            }
+            Some(missed) => waited >= missed.wait || self.is_on_another_route && waited >= missed.early_wait,
             None => now < complete_at || now - complete_at >= INTERVAL.min(up),
         };
         is_over && waited >= SHORTEST
@@ -54,13 +50,13 @@ impl Plan {
         let waited = self.ended.map_or(u64::MAX, |ended| up.saturating_sub(ended));
         let before = self
             .missed_since(complete_at)
-            .filter(|missed| waited < missed.wait_after(missed.in_a_row) + RETRY);
+            .filter(|missed| waited < missed.wait + RETRY);
         let missed = Missed {
             complete_at,
-            longest,
-            in_a_row: before.map_or(0, |missed| missed.in_a_row).saturating_add(1),
-            by_route: before.map_or(1, |missed| {
-                missed.by_route.saturating_add(self.is_on_another_route.into())
+            wait: before.map_or(SHORTEST, |missed| longest.min(2 * missed.wait)),
+            early_wait: before.map_or(SHORTEST, |missed| {
+                let times = if self.is_on_another_route { 2 } else { 1 };
+                longest.min(times * missed.early_wait)
             }),
         };
         self.end(up, Some(missed));
@@ -74,15 +70,6 @@ impl Plan {
         self.ended = Some(up);
         self.missed = missed;
         self.is_on_another_route = false;
-    }
-}
-
-impl Missed {
-    fn wait_after(&self, checks: u32) -> u64 {
-        1u64.checked_shl(checks.saturating_sub(1))
-            .map_or(self.longest, |doubled| {
-                SHORTEST.saturating_mul(doubled).min(self.longest)
-            })
     }
 }
 
@@ -124,6 +111,25 @@ mod tests {
             plan.check_failed(up, 0, longest);
             assert_eq!(wait(&plan, up), SHORTEST);
         }
+    }
+
+    #[test]
+    fn a_side_that_answers_after_hours_without_a_network_only_doubles_the_wait() {
+        let mut plan = Plan::default();
+        plan.on_network(routes(0));
+        let mut up = UP;
+        for _ in 0..10 {
+            plan.check_failed(up, 0, RETRY);
+            up += wait(&plan, up);
+        }
+        plan.on_network(routes(1));
+        for minutes in [30, 60, 120, 240, 360, 360] {
+            plan.check_failed(up, 0, INTERVAL);
+            assert_eq!(wait(&plan, up), minutes * 60);
+            up += minutes * 60;
+        }
+        plan.check_failed(up, 0, RETRY);
+        assert_eq!(wait(&plan, up), RETRY);
     }
 
     #[test]
@@ -174,6 +180,25 @@ mod tests {
 
     proptest! {
         #[test]
+        fn each_wait_is_twice_the_one_before_or_the_longest_it_may_be(
+            failures in prop::collection::vec(
+                (prop::sample::select(vec![RETRY, INTERVAL]), 0..RETRY),
+                1..60,
+            ),
+        ) {
+            let mut plan = Plan::default();
+            let (mut up, mut before) = (UP, None);
+            for (longest, late) in failures {
+                plan.check_failed(up, 0, longest);
+                let wait = before.map_or(SHORTEST, |before: u64| longest.min(2 * before));
+                prop_assert!(!plan.is_due(START, up + wait - 1, 0));
+                prop_assert!(plan.is_due(START, up + wait, 0));
+                up += wait + late;
+                before = Some(wait);
+            }
+        }
+
+        #[test]
         fn a_check_is_never_held_off_longer_than_it_may_be_nor_made_within_a_minute_of_another(
             looks in prop::collection::vec(
                 (
@@ -196,7 +221,7 @@ mod tests {
                 let is_due = plan.is_due(now, up, complete_at);
                 match last {
                     Some((ended, _)) if up - ended < SHORTEST => prop_assert!(!is_due),
-                    Some((ended, Some(longest))) => prop_assert!(is_due || up - ended < longest),
+                    Some((ended, Some(most))) => prop_assert!(is_due || up - ended < most),
                     Some((_, None)) => prop_assert_eq!(is_due, now < complete_at || now - complete_at >= INTERVAL),
                     None => prop_assert_eq!(is_due, now >= INTERVAL),
                 }
@@ -204,6 +229,10 @@ mod tests {
                     let began = now;
                     up += takes;
                     now += takes;
+                    let most = failed.map(|longest| {
+                        let before = last.and_then(|(_, most)| most);
+                        before.map_or(SHORTEST, |before| longest.min(2 * before))
+                    });
                     match failed {
                         Some(longest) => plan.check_failed(up, complete_at, longest),
                         None => {
@@ -211,7 +240,7 @@ mod tests {
                             complete_at = began;
                         }
                     }
-                    last = Some((up, failed));
+                    last = Some((up, most));
                 }
             }
         }
@@ -219,7 +248,11 @@ mod tests {
         #[test]
         fn routes_that_come_and_go_all_day_bring_few_checks_more(
             looks in prop::collection::vec((1u64..=60, 0u8..3), 24 * 60),
-            longest in prop::sample::select(vec![RETRY, INTERVAL]),
+            longest in prop::sample::select(vec![
+                vec![RETRY],
+                vec![INTERVAL],
+                vec![RETRY, INTERVAL],
+            ]),
         ) {
             let mut plan = Plan::default();
             let (mut up, mut checks) = (UP, 0);
@@ -230,12 +263,12 @@ mod tests {
                 }
                 plan.on_network(routes(*gateway));
                 if plan.is_due(START, up, 0) {
+                    plan.check_failed(up, 0, longest[checks % longest.len()]);
                     checks += 1;
-                    plan.check_failed(up, 0, longest);
                 }
             }
-            let most = if longest == INTERVAL { 20 } else { DAY / RETRY + 8 };
-            prop_assert!(checks <= most, "{checks}");
+            let most = if longest.contains(&RETRY) { DAY / RETRY + 8 } else { 20 };
+            prop_assert!(checks as u64 <= most, "{checks}");
         }
     }
 }
