@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use super::claims::{self, Claim, For, Held};
 use super::{Context, Other, label, other_apps};
@@ -225,7 +225,6 @@ pub(super) fn forget_if_removed(cx: &Context, app: &str) -> Result<(), String> {
 mod tests {
     use super::*;
     use proptest::prelude::*;
-    use std::collections::BTreeMap;
 
     fn some(most: usize) -> impl Strategy<Value = BTreeSet<String>> {
         prop::collection::btree_set("p[0-9]", 0..most)

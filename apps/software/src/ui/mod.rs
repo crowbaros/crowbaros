@@ -425,6 +425,9 @@ impl Software {
     fn go(&mut self, route: Route, w: &mut Window, cx: &mut Context<Self>) {
         self.close_pages(w, cx);
         if route == self.route {
+            if route == Route::Updates {
+                self.updates.update(cx, Updates::open);
+            }
             return;
         }
         let turns_a_tab = matches!(

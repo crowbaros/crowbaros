@@ -382,7 +382,7 @@ fn a_removal_from_the_app_s_page_keeps_the_keyboard_beside_the_name(cx: &mut Tes
 #[gpui::test]
 fn a_removal_that_took_what_another_app_needs_says_so_on_every_page(cx: &mut TestAppContext) {
     let mut page = shown(Opening::At(Route::Installed), cx);
-    let note = "Slack was installed meanwhile and needs libindicator, which went with google-chrome.";
+    let note = "Slack needs libindicator, which went with google-chrome.";
     let mut removed = ended(removing_chrome(), How::Done, None);
     removed.ended.as_mut().unwrap().notes = vec![note.into()];
     page.job(Some(removed));

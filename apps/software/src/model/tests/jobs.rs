@@ -60,11 +60,42 @@ fn a_download_says_how_far_it_is_and_can_be_called_off() {
 fn a_job_that_is_done_tells_only_of_another_app_that_lost_a_package() {
     let done = ended("done", None, "Removed first.\ncrowbar vendor-apps: something else\n");
     assert_eq!(result(&done), None);
-    let line = "crowbar vendor-apps: Second was installed meanwhile and needs shared, which went with first. Install Second again to have it back.";
+    let line = "crowbar vendor-apps: Second needs shared, which went with first. Install Second again to have it back.";
     let told = result(&ended("done", None, &format!("Removed first.\n{line}\n"))).unwrap();
     assert_eq!(told.title, "First is removed");
     assert_eq!(told.words, line.trim_start_matches("crowbar vendor-apps: "));
     assert!(told.is_alert);
+}
+
+const WHOSE: &str =
+    "Whether what First keeps is its alone is not known: the record ~/.local/share/x is not followed: no";
+
+#[test]
+fn what_an_app_leaves_is_not_called_its_own_while_nobody_can_say_whose_it_is() {
+    let told = result(&ended("done", None, &format!("crowbar vendor-apps: {WHOSE}\n"))).unwrap();
+    assert_eq!(told.title, "First is removed");
+    assert_eq!(
+        told.words,
+        "Its settings and data stay in your home folder. It isn't known whether another app uses them too."
+    );
+    let failed = result(&ended("failed", Some(ActionError::corrupt_state(WHOSE)), "")).unwrap();
+    assert_eq!(failed.title, "First wasn't removed");
+    assert_eq!(
+        failed.words,
+        "Its settings and data can't go to the Trash. It isn't known whether another app uses them too. Remove it without moving them."
+    );
+}
+
+#[test]
+fn an_install_refused_for_a_package_that_is_going_says_so_beside_install() {
+    let why = "First is being removed, and shared goes with it. Try again when it is done.";
+    let mut shown = ended("failed", Some(ActionError::conflict(why)), "");
+    shown.doing = Doing::Install;
+    let told = result(&shown).unwrap();
+    assert_eq!(
+        (told.title.as_str(), told.words.as_str()),
+        ("First wasn't installed", why)
+    );
 }
 
 #[test]

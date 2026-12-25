@@ -339,6 +339,11 @@ pub struct VendorAppRemoveResult {
 /// between the package and the app that was removed.
 pub const LOST_A_PACKAGE: &str = ", which went with";
 
+/// What a [`trash_error`](VendorAppDetails::trash_error) and a
+/// [`kept_error`](VendorAppRemoveResult::kept_error) say after the app's name
+/// when it is not known whether another app uses what it keeps too.
+pub const WHOSE_IS_UNKNOWN: &str = "keeps is its alone is not known";
+
 /// Result returned by `vendor-apps discard`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

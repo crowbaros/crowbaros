@@ -56,6 +56,25 @@ fn the_question_offers_the_trash_only_what_the_app_alone_uses() {
             "Also removes libnotify."
         ]
     );
+    let mut unknown = chrome.clone();
+    unknown.work = vec!["Notes".into()];
+    unknown.removes_packages_error = Some("cannot read ~/.local/share/x: no".into());
+    for (error, why) in [
+        (
+            "Whether what Chrome keeps is its alone is not known, so nothing goes to the Trash: no recipe",
+            "Its settings and data stay in your home folder. It isn't known whether another app uses them too.",
+        ),
+        (
+            "The Trash cannot be used: /home/x/.local/share/Trash is not a folder.",
+            "Its settings and data stay in your home folder. They can't be moved to the Trash right now.",
+        ),
+    ] {
+        unknown.trash_error = Some(error.into());
+        let asked = question(&item, &Loaded::Ready(Details::App(unknown.clone())), true, &shelf);
+        assert_eq!((asked.offer, asked.act, asked.blocked), (None, act(false), None));
+        let packages = "Any Void packages installed for it stay. It isn't known what else needs them.";
+        assert_eq!(asked.notes, [why, "Your own work stays in ~/Notes.", packages]);
+    }
     let mut work = chrome;
     work.work = vec![".config/google-chrome/Notes".into()];
     let asked = question(&item, &Loaded::Ready(Details::App(work)), true, &shelf);

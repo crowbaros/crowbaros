@@ -124,7 +124,7 @@ fn what_is_gone_leads_back_and_the_result_of_its_removal_is_still_said(cx: &mut 
     };
     page.reads(Part::Catalog, catalog_and(Some(there)));
     go(&mut page, Route::Item(app("localsend")));
-    let note = "Slack was installed meanwhile and needs x, which went with localsend.";
+    let note = "Slack needs x, which went with localsend.";
     page.machine.asked();
     page.job(Some(JobView {
         item: app("localsend"),

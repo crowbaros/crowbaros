@@ -36,9 +36,12 @@ a package with it.
 **Remove…** asks first. The question names the folders the app keeps, with their
 sizes, and offers to move them to the Trash. The offer is not ticked. It says which
 folders stay because another app uses them, where the person's own work is, and
-which packages go too. A package that CrowbarOS or another package needs has no
-**Remove…**, and says why. Removing a package takes that one alone. What only it
-needed stays until an update of everything cleans it up.
+which packages go too. When it is not known whether another app uses the folders,
+or the Trash cannot be used, there is no offer and the question says why. When it
+is not known what else needs the app's packages, it says that they stay. A package
+that CrowbarOS or another package needs has no **Remove…**, and says why. Removing
+a package takes that one alone. What only it needed stays until an update of
+everything cleans it up.
 
 Without a network the pages still open. **Install**, **Update**, **Update
 everything** and **Check again** wait.

@@ -103,7 +103,9 @@ fn app(item: &AppItem) -> VendorAppDetails {
         missing_packages: Vec::new(),
         missing_packages_bytes: None,
         removes_packages: Vec::new(),
+        removes_packages_error: None,
         keeps: Vec::new(),
+        trash_error: None,
         work: Vec::new(),
         holds: None,
         latest: latest.map(|(_, release, megabytes)| VendorAppRelease {

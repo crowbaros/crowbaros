@@ -4,8 +4,10 @@ use crate::ui::tests::window;
 use crowbar_actions::job::{Job, JobRequest, NewJob, PastUpdate, UpdateNotes, Writer};
 use crowbar_actions::snapshots::Snapshot;
 use crowbar_actions::software::PendingPackage;
+use crowbar_actions::software::links::SOFTWARE_UPDATES_LINK;
 use crowbar_actions::software::updates::{CleanedUp, NotUpdated, RestartReason, Updated, UpdatedKind};
 use crowbar_actions::vendor_apps::{VendorAppCheckItem, VendorAppCheckStatus, VendorAppUpdateItem};
+use crowbar_protocol::settings::ControlRequest;
 use crowbar_ui::{assert_window_omits, assert_window_tree};
 use crowbaros_software::model::act::Route;
 use gpui::{Entity, TestAppContext, VisualTestContext, size};
@@ -289,6 +291,35 @@ fn updates_found_after_a_result_are_listed_once_it_has_nothing_left_to_tell(cx: 
         let lists_mesa = tree.find(Role::Group, "mesa · 26.2.8_1 → 26.2.8_2").is_some();
         assert_eq!(lists_mesa, listed, "{what}");
     }
+}
+
+#[gpui::test]
+fn the_bar_s_icon_leads_to_what_was_found_though_the_window_still_shows_an_older_result(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let last = result(UpdateOutcome::Updated);
+    let finished_at = last.finished_at;
+    let mut page = Screen::open(cx);
+    let folder = page.folder.path().to_path_buf();
+    std::fs::write(
+        folder.join("update.json"),
+        serde_json::to_vec(&job(Some(last))).unwrap(),
+    )
+    .unwrap();
+    page.set(Updates::open);
+    assert_window_tree(page.win).assert_visible(Role::Heading, "Nothing was updated");
+    let ready = ReadyUpdates {
+        checked_at: finished_at + 1,
+        ..ready()
+    };
+    std::fs::write(folder.join("ready.json"), serde_json::to_vec(&ready).unwrap()).unwrap();
+    let link = ControlRequest::Navigate {
+        target: Some(SOFTWARE_UPDATES_LINK.into()),
+    };
+    page.app.update_in(page.win, |app, w, cx| app.navigate(link, w, cx));
+    page.win.run_until_parked();
+    let tree = assert_window_tree(page.win);
+    tree.assert_visible(Role::Heading, "Updates");
+    tree.assert_visible(Role::Group, "mesa · 26.2.8_1 → 26.2.8_2");
 }
 
 #[gpui::test]

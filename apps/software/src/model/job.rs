@@ -3,7 +3,7 @@
 use super::item::ItemId;
 use crowbar_actions::error::{ActionError, ErrorKind};
 use crowbar_actions::job::{AppOutcome, AppResult, Job, JobRequest, JobState, Step, StepName, StepState};
-use crowbar_actions::vendor_apps::LOST_A_PACKAGE;
+use crowbar_actions::vendor_apps::{LOST_A_PACKAGE, WHOSE_IS_UNKNOWN};
 
 /// The job for one app or package, as a page and the sidebar show it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -70,6 +70,7 @@ impl Doing {
 
 const NOT_DONE: &str = "It could not be done.";
 const OUT_OF_REACH: &str = "The download could not be reached. Try again in a while.";
+const NOT_TO_THE_TRASH: &str = "Its settings and data can't go to the Trash. It isn't known whether another app uses them too. Remove it without moving them.";
 
 /// How a job ended, until the person has moved on from it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -137,6 +138,9 @@ fn why(how: How, result: Option<&AppResult>) -> Option<String> {
 }
 
 fn what_failed(error: &ActionError) -> String {
+    if error.message.contains(WHOSE_IS_UNKNOWN) {
+        return NOT_TO_THE_TRASH.into();
+    }
     let is_out_of_reach = error.kind == ErrorKind::Unavailable && error.message.contains("://");
     said(&error.message, if is_out_of_reach { OUT_OF_REACH } else { NOT_DONE })
 }
@@ -170,11 +174,24 @@ pub const fn stage(step: StepName) -> &'static str {
 }
 
 fn notes(log: &str) -> Vec<String> {
-    log.lines()
-        .filter_map(|line| line.strip_prefix("crowbar vendor-apps: "))
-        .filter(|line| line.contains(LOST_A_PACKAGE))
-        .map(str::to_owned)
-        .collect()
+    let note = |line: &str| {
+        let line = line.strip_prefix("crowbar vendor-apps: ")?;
+        if line.contains(LOST_A_PACKAGE) {
+            Some(line.to_owned())
+        } else {
+            line.contains(WHOSE_IS_UNKNOWN).then(|| why_it_stays(line).to_owned())
+        }
+    };
+    log.lines().filter_map(note).collect()
+}
+
+/// Why what an app keeps stays, whatever the person would like.
+pub(super) fn why_it_stays(error: &str) -> &'static str {
+    if error.contains(WHOSE_IS_UNKNOWN) {
+        "Its settings and data stay in your home folder. It isn't known whether another app uses them too."
+    } else {
+        "Its settings and data stay in your home folder. They can't be moved to the Trash right now."
+    }
 }
 
 /// The first line of a program's words, or `fallback` for none and for one

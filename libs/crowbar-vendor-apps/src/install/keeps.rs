@@ -5,6 +5,7 @@ use super::{Context, Other, label, other_apps, removal_now};
 use crate::store::Record;
 use crate::{leftovers, trash};
 use crowbar_actions::error::ActionError;
+use crowbar_actions::vendor_apps::WHOSE_IS_UNKNOWN;
 use crowbar_actions::vendor_apps::catalog::INSTALL_RECORD;
 use crowbar_actions::vendor_apps::recipe::{Removal, check_creates, check_keeps, check_work};
 
@@ -118,7 +119,7 @@ fn nothing_goes(cx: &Context, name: &str, why: &str) -> ActionError {
 }
 
 pub(super) fn whose_is_unknown(app: &str) -> String {
-    format!("Whether what {app} keeps is its alone is not known")
+    format!("Whether what {app} {WHOSE_IS_UNKNOWN}")
 }
 
 fn offered<'r>(

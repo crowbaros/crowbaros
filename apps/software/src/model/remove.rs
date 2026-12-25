@@ -3,6 +3,7 @@
 use super::act::Act;
 use super::facts::stays;
 use super::item::{AppItem, ItemId, State};
+use super::job::why_it_stays;
 use super::page::{Details, busy};
 use super::shelf::{Loaded, Shelf};
 use super::system::READING;
@@ -41,6 +42,7 @@ pub const LEAVE_IT: &str = "Leave it unticked to pick up where you left off if y
 
 const STILL_MEASURING: &str = "What would go to the Trash is still being measured.";
 const STAYS_AT_HOME: &str = "Its own settings stay in your home folder.";
+const PACKAGES_STAY: &str = "Any Void packages installed for it stay. It isn't known what else needs them.";
 
 /// The question about `item`. **Remove** is blocked for what is not there and
 /// for what CrowbarOS or anything else needs, whatever link led here.
@@ -65,10 +67,10 @@ pub fn question(item: &AppItem, details: &Loaded<Details>, trash: bool, shelf: &
                 .iter()
                 .filter(|kept| kept.bytes.is_some() && !app.work.iter().any(|work| meet(&kept.path, work)))
                 .partition(|kept| kept.used_by.is_empty());
-            if own.is_empty() {
-                notes.push(STAYS_AT_HOME.into());
-            } else {
-                offer = Some(trash_offer(&own, app.holds.as_deref(), trash));
+            match &app.trash_error {
+                Some(error) => notes.push(why_it_stays(error).into()),
+                None if own.is_empty() => notes.push(STAYS_AT_HOME.into()),
+                None => offer = Some(trash_offer(&own, app.holds.as_deref(), trash)),
             }
             for kept in shared {
                 let others: Vec<String> = kept.used_by.iter().map(|name| named(name, shelf)).collect();
@@ -86,6 +88,9 @@ pub fn question(item: &AppItem, details: &Loaded<Details>, trash: bool, shelf: &
             }
             if !app.removes_packages.is_empty() {
                 notes.push(format!("Also removes {}.", app.removes_packages.join(", ")));
+            }
+            if app.removes_packages_error.is_some() {
+                notes.push(PACKAGES_STAY.into());
             }
         }
     }

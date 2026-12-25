@@ -83,6 +83,9 @@ fn cannot_look_up(error: ActionError) -> String {
 
 fn without_addresses(mut app: VendorAppDetails) -> VendorAppDetails {
     let hidden = |why: String, instead: &str| in_words(&ActionError::unavailable(why), instead);
+    for why in [&app.trash_error, &app.removes_packages_error].into_iter().flatten() {
+        eprintln!("crowbaros-software: {why}");
+    }
     app.latest_error = app
         .latest_error
         .map(|why| hidden(why, "Its latest release can't be looked up right now."));
