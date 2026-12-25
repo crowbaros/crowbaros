@@ -137,6 +137,12 @@ the place of a shipped one of the same name, and the command says so. A
 recipe is a plain file, or a link to one, of up to 128 KiB. A key the command does not know, or one a recipe must have and lacks, is
 refused, and the message names it.
 
+The app's launcher entry has the recipe's name too, `<name>.desktop`, whatever
+its maker calls it. Some programs look for their own entry by the maker's name:
+a browser does to make itself the default, or to tell whether it is. So give the
+recipe that name where a recipe can have it: `brave-browser`, not `brave`. A name
+with a capital, such as `com.anthropic.Claude`, it cannot have.
+
 [`recipes/codex.toml`](codex.toml) takes the
 package Codex's own installer takes, from its release on GitHub, not the
 bare program beside it: the program looks for what it needs, such as its
@@ -243,12 +249,12 @@ then open a project with `cursor .`. The launcher uses the name in
 `cursor.desktop`, which is **Grok Build** in Cursor 3.34.14.
 Removing the editor leaves `~/.config/Cursor` and all of `~/.cursor` in place.
 
-[`recipes/brave.toml`](brave.toml),
+[`recipes/brave-browser.toml`](brave-browser.toml),
 [`recipes/microsoft-edge.toml`](microsoft-edge.toml),
 [`recipes/vscode.toml`](vscode.toml),
 [`recipes/claude-desktop.toml`](claude-desktop.toml) and
 [`recipes/chatgpt.toml`](chatgpt.toml) take a Debian package from their maker's
-apt repository, for x86-64 and ARM64. Edge's repository lists none for ARM64.
+apt repository, for x86-64, and for ARM64 except Edge.
 [`recipes/zen.toml`](zen.toml) and [`recipes/obsidian.toml`](obsidian.toml)
 take an AppImage from their maker's release on GitHub, for both. See
 [Browsers, editors and assistants](#browsers-editors-and-assistants).

@@ -75,6 +75,13 @@ Each of these is on the app's page.
 - VS Code's windows were not in the dock at first. Its entry names
   `com.microsoft.VSCode`, and its windows have `code`. The recipe now gives
   `code`, and a second install showed it in the dock.
+- Brave could not make itself the default browser. Its recipe was named `brave`,
+  and so was its launcher entry, while its program looks for
+  `brave-browser.desktop`. The button on its welcome page did nothing, and with
+  that entry chosen as the default its Settings still offered "Make default".
+  The recipe is now `brave-browser`. The same button then made it the default, a
+  link opened with `xdg-open` came up in it, and its Settings said "Brave is
+  your default browser".
 - Zen keeps its profile in `~/.config/zen`, not in `~/.zen` where earlier
   versions had it. The recipe names both.
 - A thread that started Brave got the person's profile. Brave's and Edge's
@@ -85,6 +92,17 @@ Each of these is on the app's page.
   setting `CROWBAR_THREAD_ID`. Edge still writes a thread's crash reports to
   `~/.config/microsoft-edge`. Zen has no start program, so nothing keeps a
   thread that starts it from the person's profile. That was not tried.
+
+## Default browser and links
+
+- Edge, started with `--make-default-browser`, and Zen, with
+  `--setDefaultBrowser`, each made their own launcher entry the default.
+- ChatGPT made itself the app for `codex:` links when it first started.
+- Obsidian and Claude Desktop could not do that for `obsidian:` and `claude:`
+  links. They look for `md.obsidian.Obsidian.desktop` and
+  `com.anthropic.Claude.desktop`, and a recipe's name has no capitals. Such a
+  link opened with `xdg-open` still reached each app. `gio open` found no app
+  for it.
 
 ## What each app keeps
 

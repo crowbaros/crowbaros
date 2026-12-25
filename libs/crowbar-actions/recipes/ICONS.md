@@ -48,7 +48,7 @@ Once installed, each of these brings its own icon.
 
 | App | Why |
 | --- | --- |
-| `brave` | [Brave's terms](https://brave.com/terms-of-use/) allow no use of its logos without its written consent. |
+| `brave-browser` | [Brave's terms](https://brave.com/terms-of-use/) allow no use of its logos without its written consent. |
 | `chatgpt` | [OpenAI's brand rules](https://openai.com/brand/) allow its logos only on its own terms or with its permission. |
 | `claude-desktop` | [Anthropic's trademark rules](https://www.anthropic.com/legal/trademark-guidelines) allow its logos only in material it approves beforehand. |
 | `microsoft-edge` | [Microsoft's trademark rules](https://www.microsoft.com/en-us/legal/intellectualproperty/trademarks) allow no product icon without a licence. |

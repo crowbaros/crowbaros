@@ -101,7 +101,7 @@ class ChromiumBasedStart(unittest.TestCase):
                     if kept.startswith('.config/'):
                         self.assertIn(f'"$config/{kept.removeprefix(".config/")}"',
                                       (DESKTOP / 'thread-profile.sh').read_text())
-        self.assertEqual(started, {'brave': 'brave-browser', 'microsoft-edge': 'microsoft-edge'})
+        self.assertEqual(started, {'brave-browser': 'brave-browser', 'microsoft-edge': 'microsoft-edge'})
 
 
 @unittest.skipUnless(shutil.which('dash'), 'dash, the shell Base runs it with, is not installed')

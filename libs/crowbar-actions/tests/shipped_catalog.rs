@@ -3,7 +3,7 @@
 #![cfg(test)]
 
 use crowbar_actions::vendor_apps::catalog::{CatalogApp, Machine, read};
-use crowbar_actions::vendor_apps::recipe::Places;
+use crowbar_actions::vendor_apps::recipe::{Format, Places};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -130,6 +130,24 @@ fn an_app_that_shares_a_folder_with_another_says_so_before_how_to_delete_what_it
     ] {
         assert!(said[app].contains(says), "{app}: {}", said[app]);
     }
+}
+
+#[test]
+fn a_program_that_looks_for_its_makers_launcher_entry_finds_it_under_the_recipe_s_name() {
+    let mut under_another_name = Vec::new();
+    let mut unnamed_in_the_recipe = Vec::new();
+    for app in shipped() {
+        let name = app.found.name;
+        let recipe = app.found.entry.download();
+        let entry = recipe.desktop.as_ref().and_then(|desktop| desktop.entry.as_ref());
+        match entry.map(|entry| Path::new(entry).file_stem().unwrap()) {
+            Some(entry) if entry != name.as_str() => under_another_name.push(name),
+            None if recipe.format == Format::Appimage => unnamed_in_the_recipe.push(name),
+            _ => {}
+        }
+    }
+    assert_eq!(under_another_name, ["claude-desktop", "t3-code", "vscode", "zed"]);
+    assert_eq!(unnamed_in_the_recipe, ["ghostty", "obsidian", "zen"]);
 }
 
 #[test]
