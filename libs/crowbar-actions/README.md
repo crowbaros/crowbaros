@@ -1294,7 +1294,7 @@ what was not updated: an `app`, the `system`'s packages, or, as
 `unchecked_void` and `unchecked_vendors`, a side that could not be looked up. A
 restart that a result offers and nobody answered is kept in the next job's
 `update.restart`, so it is in the next result too, and is still on offer when that
-update is called off (`Job::restart_on_offer`). An app that was removed or
+update is called off or cut short (`Job::restart_on_offer`). An app that was removed or
 installed again meanwhile is left as it is and named nowhere. `updated` is the
 difference of what is installed before and after, never the plan.
 
@@ -1342,9 +1342,16 @@ it. Its folder is `$XDG_STATE_HOME/crowbaros/software/`, for the person alone:
   way back when there is one.
 - `Jobs::cancel` ends a job while `can_stop` is true. It opens the process
   first and then checks that this very job holds the lock, so it never signals
-  another process. When the person's yes came in the same moment, it says that the
-  job had begun, with its snapshot: the root helper finishes the step under way
-  and starts no other.
+  another process. When the job had noted the person's yes in the same moment, it
+  says that the job had begun, with its snapshot: the root helper finishes the
+  step under way and starts no other.
+- A yes can come so late that the job ends before it notes it. `updates::cancel`,
+  which Packages uses, and a thread's call that runs out of time then look for a
+  snapshot made since the update began. If there is one, they say that the
+  update had begun, and its state becomes `interrupted`. An update without a
+  snapshot leaves nothing to look for, and a job that ends another way in that
+  moment, as with Ctrl+C, has nobody to look: both read `cancelled`, though the
+  first step is still finished.
 - The job and its starter speak over two pipes. The job says
   `{"begun":"<id>"}` or why not, then `{"running":true}`. The starter writes
   `go` to let it go on alone. An input that closes before that calls the job

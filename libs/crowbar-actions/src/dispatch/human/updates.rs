@@ -112,7 +112,13 @@ fn report(report: &UpdateReport) -> String {
             .chain(restart(job.restart_on_offer()))
             .collect::<Vec<_>>()
             .join("\n"),
-        JobState::Interrupted => format!("The last update stopped partway. Run it again to finish it.{back}"),
+        JobState::Interrupted => [format!(
+            "The last update stopped partway. Run it again to finish it.{back}"
+        )]
+        .into_iter()
+        .chain(restart(job.restart_on_offer()))
+        .collect::<Vec<_>>()
+        .join("\n"),
         _ => {
             let running: Vec<_> = job
                 .steps

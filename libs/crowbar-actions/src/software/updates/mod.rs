@@ -16,11 +16,12 @@ mod tests;
 pub use ready::ReadyUpdates;
 
 use super::PendingPackage;
-use crate::error::ActionError;
+use crate::error::{ActionError, ErrorKind};
 use crate::job::{
     self, Job, JobKind, JobState, JobWatcher, Jobs, PastUpdate, Started, StepName, StepState, Tether, Tie, now,
 };
 use crate::root_helper;
+use crate::snapshots::{self, SnapshotInventory, update_snapshot_time};
 use crate::vendor_apps::{VendorAppCheckItem, VendorAppCheckStatus, VendorAppUpdateItem, VendorAppsPort};
 pub use crowbar_ipc::root_helper::RestartReason;
 use crowbar_ipc::root_helper::{OutputStream, UPDATE_SNAPSHOTS_KEPT};
@@ -32,6 +33,7 @@ use std::time::{Duration, Instant};
 /// action.
 pub const MAX_PROGRESS_WAIT: u64 = 150;
 const ANSWER_WITHIN: Duration = Duration::from_secs(150);
+const LIST_AGAIN_FOR: Duration = Duration::from_secs(5);
 
 /// Empty arguments object for `software check`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -205,6 +207,14 @@ pub struct UpdateResult {
     pub restart: Vec<RestartReason>,
 }
 
+impl UpdateResult {
+    /// How many apps and packages it updated, or `None` when it failed before
+    /// its end, so that what it changed is not known.
+    pub fn changed(&self) -> Option<usize> {
+        (self.outcome != UpdateOutcome::Failed).then_some(self.updated.len())
+    }
+}
+
 impl Job<UpdateResult> {
     /// Why a restart is still on offer, by this update or one before it:
     /// nothing once the person has moved on or the machine has restarted.
@@ -345,7 +355,8 @@ pub fn update_everything(
     let tether = Tether::of_this_process();
     if tether.is_none() {
         if root_helper::thread_id_from_env().is_some() {
-            return start(&jobs, args.without_snapshot, Tie::UntilYes(ANSWER_WITHIN));
+            let tie = Tie::UntilYes(ANSWER_WITHIN);
+            return start(&jobs, root_helper_socket, args.without_snapshot, tie);
         }
         if args.background {
             return start_in_background(&jobs, args.without_snapshot);
@@ -372,17 +383,67 @@ pub fn start_in_background(jobs: &Jobs, without_snapshot: bool) -> Result<Update
             "Off the desktop an update takes your password at this terminal. Run it without --background.",
         ));
     }
-    start(jobs, without_snapshot, Tie::Free)
+    start(jobs, &root_helper::default_socket_path(), without_snapshot, Tie::Free)
 }
 
-fn start(jobs: &Jobs, without_snapshot: bool, tie: Tie) -> Result<UpdateReport, ActionError> {
+fn start(
+    jobs: &Jobs,
+    root_helper_socket: &Path,
+    without_snapshot: bool,
+    tie: Tie,
+) -> Result<UpdateReport, ActionError> {
     let mut args = vec!["software", "update-everything", "--json"];
     if without_snapshot {
         args.push("--without-snapshot");
     }
     match job::start(&args, tie)? {
         Started::Alone(_) | Started::Over => UpdateReport::read(jobs)?.answer(),
-        Started::TakenBack(id) => Err(taken_back(jobs, &id)),
+        Started::TakenBack(id) => {
+            Err(yes_not_noted(jobs, root_helper_socket, &id).unwrap_or_else(|| taken_back(jobs, &id)))
+        }
+    }
+}
+
+/// Calls off the update `id` as [`Jobs::cancel`] does. When the person's yes
+/// came in the same moment, too late for the job to note it, the snapshot it
+/// left tells of it: the update then reads as cut short, and this is refused.
+pub fn cancel(jobs: &Jobs, root_helper_socket: &Path, id: &str) -> Result<(), ActionError> {
+    jobs.cancel(id)?;
+    yes_not_noted(jobs, root_helper_socket, id).map_or(Ok(()), Err)
+}
+
+fn yes_not_noted(jobs: &Jobs, root_helper_socket: &Path, id: &str) -> Option<ActionError> {
+    let job = UpdateReport::read(jobs).ok()?.job?;
+    if job.id != id || !job.can_stop || job.step(StepName::Ask)?.state != StepState::Running {
+        return None;
+    }
+    let there = snapshots_there(root_helper_socket).ok()?.ok()?;
+    let is_its_own = |label: &String| update_snapshot_time(label).is_some_and(|at| at >= job.started_at);
+    let label = there
+        .snapshots
+        .into_iter()
+        .map(|snapshot| snapshot.label)
+        .find(is_its_own)?;
+    let had_begun = job::had_begun(Some(&label));
+    let noted = jobs.amend(JobKind::Update, id, |job: &mut Job<UpdateResult>| {
+        job.can_stop = false;
+        job.update.get_or_insert_default().snapshot = Some(label);
+    });
+    if let Err(e) = noted {
+        eprintln!("crowbar: {e}");
+    }
+    Some(had_begun)
+}
+
+fn snapshots_there(root_helper_socket: &Path) -> root_helper::Answered<SnapshotInventory> {
+    let give_up_at = Instant::now() + LIST_AGAIN_FOR;
+    loop {
+        match snapshots::list_answer_at(root_helper_socket) {
+            Ok(Err(error)) if error.kind == ErrorKind::Conflict && Instant::now() < give_up_at => {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            answered => return answered,
+        }
     }
 }
 
@@ -473,7 +534,7 @@ fn past_updates(jobs: &Jobs) -> Vec<PastUpdate> {
     let Ok(Some((last, _))) = jobs.read::<UpdateResult>(JobKind::Update) else {
         return Vec::new();
     };
-    let changed = last.result.as_ref().map(|result| result.updated.len());
+    let changed = last.result.as_ref().and_then(UpdateResult::changed);
     let notes = last.update.unwrap_or_default();
     let mut past: Vec<PastUpdate> = notes
         .snapshot

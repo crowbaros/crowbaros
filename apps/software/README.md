@@ -70,8 +70,9 @@ The result puts first what needs the person:
 
 - **Restart now** or **Later**, when a new kernel, graphics driver or C library
   needs a restart. It is offered here alone, and not again after a restart or
-  once the person leaves the result. An update that is called off before the
-  person answered leaves the offer above the list.
+  once the person leaves the result. When nobody answered it and the next update
+  is called off, the offer stands above the list. When that update fails, stops
+  partway or can make no snapshot, the offer is below what the page says of it.
 - Each app, or the system's packages, that was not updated or could not be
   checked, with **Try again**. An app tried again leaves the list once it is
   updated, and the rest of the result stays.

@@ -23,6 +23,7 @@ pub(crate) struct Planned {
     apps: Vec<PlannedApp>,
     ready: Vec<Ready>,
     missed: Vec<VendorAppCheckItem>,
+    reached_a_vendor: bool,
 }
 
 struct Ready {
@@ -46,13 +47,18 @@ pub(crate) fn plan_updates(cx: Context, on: OnProgress<'_>) -> Result<Planned, A
         apps: Vec::new(),
         ready: Vec::new(),
         missed: Vec::new(),
+        reached_a_vendor: false,
     };
     let looked_up = side_by_side(installed.into_iter().collect(), |(name, record)| {
         planned.clear_fetched(&name);
-        let found = planned.look(&name, record, &mut Output::Captured(&mut said_to(on)));
-        (name, found)
+        let found = look_up(&planned.cx, &name, &record);
+        let reached = matches!(found, Ok(Lookup::Newer(_) | Lookup::UpToDate { .. }));
+        let mut out = Output::Captured(&mut said_to(on));
+        let found = found.and_then(|found| planned.get_ready(&name, record, found, &mut out));
+        (name, reached, found)
     });
-    for (name, found) in looked_up {
+    for (name, reached, found) in looked_up {
+        planned.reached_a_vendor |= reached;
         match found {
             Ok(Some((app, ready))) => {
                 planned.apps.push(app);
@@ -81,8 +87,14 @@ pub(crate) fn plan_updates(cx: Context, on: OnProgress<'_>) -> Result<Planned, A
 }
 
 impl Planned {
-    fn look(&self, name: &str, record: Record, out: &mut Output<'_>) -> Result<Option<(PlannedApp, Ready)>, Missed> {
-        let Lookup::Newer(newer) = look_up(&self.cx, name, &record)? else {
+    fn get_ready(
+        &self,
+        name: &str,
+        record: Record,
+        found: Lookup,
+        out: &mut Output<'_>,
+    ) -> Result<Option<(PlannedApp, Ready)>, Missed> {
+        let Lookup::Newer(newer) = found else {
             return Ok(None);
         };
         let recipe = newer.found.entry.download();
@@ -140,6 +152,10 @@ impl Drop for Planned {
 impl PlannedUpdates for Planned {
     fn apps(&self) -> &[PlannedApp] {
         &self.apps
+    }
+
+    fn reached_a_vendor(&self) -> bool {
+        self.reached_a_vendor
     }
 
     fn missed(&self) -> &[VendorAppCheckItem] {

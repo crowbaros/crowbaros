@@ -4,7 +4,7 @@ use super::super::PendingPackage;
 use super::super::output::UpdateOutput;
 use super::{
     FailedKind, NoSnapshot, NoSnapshotReason, NotUpdated, ReadyUpdates, UpdateOutcome, UpdateProblem, UpdateReport,
-    UpdateResult, UpdateSource, Updated, UpdatedKind, UpdatesFound, past_updates, side_by_side,
+    UpdateResult, UpdateSource, Updated, UpdatedKind, UpdatesFound, past_updates, side_by_side, snapshots_there,
 };
 use crate::error::{ActionError, ErrorKind};
 use crate::job::{
@@ -12,7 +12,6 @@ use crate::job::{
     Writer, now,
 };
 use crate::root_helper;
-use crate::snapshots;
 use crate::vendor_apps::{
     PlannedApp, PlannedUpdates, PutInPlace, VendorAppCheckItem, VendorAppCheckStatus, VendorAppsPort,
 };
@@ -24,12 +23,10 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
 
 const VOID_PACKAGES: &str = "Void packages";
 const VENDOR_APPS: &str = "Vendor apps";
 const ROOM_TO_SPARE: u64 = 512 * 1024 * 1024;
-const LIST_AGAIN_FOR: Duration = Duration::from_secs(5);
 const PACKAGES_BEYOND_ONE_ASK: &str = "One ask does not hold this many apps that need Void packages. Update it again.";
 const NOT_KNOWN: &str = "The root helper went away. What it changed is not known.";
 
@@ -169,22 +166,16 @@ impl Machine<'_> {
             free: None,
             needed: None,
         };
-        let give_up_at = Instant::now() + LIST_AGAIN_FOR;
-        let there = loop {
-            match snapshots::list_answer_at(self.root_helper_socket) {
-                Ok(Err(error)) if error.kind == ErrorKind::Conflict && Instant::now() < give_up_at => {
-                    std::thread::sleep(Duration::from_millis(100));
-                }
-                Err(lost) => return Some(because(NoSnapshotReason::Failed, lost.message)),
-                Ok(Err(error)) => {
-                    let reason = match error.kind {
-                        ErrorKind::Unavailable => NoSnapshotReason::Unsupported,
-                        _ => NoSnapshotReason::Failed,
-                    };
-                    return Some(because(reason, error.message));
-                }
-                Ok(Ok(there)) => break there,
+        let there = match snapshots_there(self.root_helper_socket) {
+            Ok(Ok(there)) => there,
+            Ok(Err(error)) => {
+                let reason = match error.kind {
+                    ErrorKind::Unavailable => NoSnapshotReason::Unsupported,
+                    _ => NoSnapshotReason::Failed,
+                };
+                return Some(because(reason, error.message));
             }
+            Err(lost) => return Some(because(NoSnapshotReason::Failed, lost.message)),
         };
         if there.pending.is_some() {
             return Some(because(
@@ -408,7 +399,7 @@ impl Update<'_> {
         pending: &Result<Vec<PendingPackage>, ActionError>,
         planned: Result<&dyn PlannedUpdates, &ActionError>,
     ) {
-        if pending.is_err() && planned.is_ok_and(|planned| planned.apps().is_empty()) {
+        if pending.is_err() && !planned.is_ok_and(PlannedUpdates::reached_a_vendor) {
             return;
         }
         let available = |app: &PlannedApp| VendorAppCheckItem {
@@ -793,6 +784,10 @@ struct NoApps;
 impl PlannedUpdates for NoApps {
     fn apps(&self) -> &[PlannedApp] {
         &[]
+    }
+
+    fn reached_a_vendor(&self) -> bool {
+        false
     }
 
     fn missed(&self) -> &[VendorAppCheckItem] {

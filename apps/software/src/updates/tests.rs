@@ -26,6 +26,7 @@ const STAND_INS: Calls = Calls {
         std::mem::forget(writer);
         UpdateReport::read(jobs)
     },
+    cancel: |_, _| Err(ActionError::conflict("It had already begun.")),
     snapshots: || Ok(stored(&[], None)),
     go_back: |_| Ok(()),
     restart: || Err(ActionError::permission_denied("Refused at Fulcrum's ask.")),
@@ -389,6 +390,83 @@ fn a_restart_left_unanswered_stays_on_offer_when_the_next_update_is_called_off(c
     );
     page.click("Later");
     assert!(assert_window_tree(page.win).find(Role::Button, "Restart now").is_none());
+}
+
+#[gpui::test]
+fn a_restart_left_unanswered_is_offered_wherever_the_next_update_stops(cx: &mut TestAppContext) {
+    let kernel = || vec![RestartReason::Kernel];
+    let failed = UpdateResult {
+        restart: kernel(),
+        ..result(UpdateOutcome::Failed)
+    };
+    let no_snapshot = UpdateResult {
+        restart: kernel(),
+        ..without_room()
+    };
+    for (stops, title, main) in [
+        (Some(failed), "The update failed", "Update everything"),
+        (Some(no_snapshot), "Nothing was updated", "Try again"),
+        (None, "The update stopped partway", "Update everything"),
+    ] {
+        let mut page = Screen::open(cx);
+        let jobs = Jobs::at(page.folder.path().to_path_buf());
+        let writer = begun(&jobs);
+        writer.change(|job| {
+            job.can_stop = false;
+            job.result = stops;
+            job.update.get_or_insert_default().restart = kernel();
+        });
+        drop(writer);
+        while UpdateReport::read(&jobs).unwrap().state.is_under_way() {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        page.set(Updates::read_again);
+        let tree = assert_window_tree(page.win);
+        tree.assert_visible(Role::Heading, title);
+        tree.assert_visible(Role::Button, main);
+        tree.assert_visible(Role::Heading, "Restart to finish");
+        tree.assert_visible(
+            Role::Label,
+            "The new Linux kernel starts with the next restart. Save your work first.",
+        );
+        tree.assert_visible(Role::Button, "Restart now");
+        page.set(|app, _| app.goes_back_to = Some(LABEL.into()));
+        assert!(
+            assert_window_tree(page.win)
+                .find(Role::Heading, "Restart to finish")
+                .is_none()
+        );
+        page.set(|app, _| app.goes_back_to = None);
+        assert!(!was_seen(&jobs));
+        page.click("Later");
+        assert_window_tree(page.win).assert_visible(Role::Heading, "Updates");
+        page.win.run_until_parked();
+        assert!(was_seen(&jobs));
+        assert!(!has_news(&jobs));
+    }
+}
+
+#[gpui::test]
+fn a_cancel_that_came_too_late_says_so(cx: &mut TestAppContext) {
+    let mut page = Screen::open(cx);
+    let mut asking = job(None);
+    asking.can_stop = true;
+    page.shows(JobState::Asking, asking);
+    page.click("Cancel");
+    assert_window_tree(page.win).assert_visible(Role::Alert, "It had already begun.");
+}
+
+#[gpui::test]
+fn the_snapshot_of_an_update_that_failed_is_not_said_to_be_of_no_use(cx: &mut TestAppContext) {
+    let mut page = Screen::open(cx);
+    page.shows(JobState::Finished, job(Some(result(UpdateOutcome::Failed))));
+    page.set(|app, cx| {
+        app.snapshots = vec![LABEL.into()];
+        app.leave_the_result(cx);
+    });
+    let tree = assert_window_tree(page.win);
+    let before = "Before an update that stopped partway · ";
+    assert!(tree.controls.iter().any(|c| c.name.starts_with(before)));
 }
 
 #[gpui::test]

@@ -416,6 +416,10 @@ pub struct PutInPlace {
 pub trait PlannedUpdates: Sync {
     fn apps(&self) -> &[PlannedApp];
 
+    /// Whether any vendor said what its latest release is, newer than the
+    /// installed one or not.
+    fn reached_a_vendor(&self) -> bool;
+
     /// The apps whose vendor was out of reach, or whose newer release cannot
     /// be put in place by an update of everything.
     fn missed(&self) -> &[VendorAppCheckItem];

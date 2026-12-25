@@ -72,6 +72,7 @@ struct Vendors {
     missed: Vec<VendorAppCheckItem>,
     checked: Vec<VendorAppCheckItem>,
     unreadable: bool,
+    up_to_date: bool,
     download: u64,
     did: Arc<Mutex<Vec<String>>>,
 }
@@ -155,6 +156,9 @@ impl VendorAppsPort for Vendors {
 impl PlannedUpdates for Plan {
     fn apps(&self) -> &[PlannedApp] {
         &self.apps
+    }
+    fn reached_a_vendor(&self) -> bool {
+        self.vendors.up_to_date || !self.apps.is_empty()
     }
     fn missed(&self) -> &[VendorAppCheckItem] {
         &self.vendors.missed
@@ -465,22 +469,29 @@ fn what_was_updated_another_way_waits_no_more_once_an_update_finds_nothing() {
     let unreachable = || Err(ActionError::unavailable("no mirror"));
     let zoom = || vec![("zoom", Goes::FailsToDownload, vec![])];
     let away = || vec![item("away", VendorAppCheckStatus::Unreachable)];
-    for (pending, unreadable, apps, missed, left) in [
-        (Ok(Vec::new()), false, Vec::new(), Vec::new(), &[][..]),
-        (Ok(Vec::new()), false, Vec::new(), away(), &["away"]),
-        (Ok(Vec::new()), true, Vec::new(), Vec::new(), &["zoom", "away"]),
-        (unreachable(), false, zoom(), Vec::new(), &["nano", "zoom"]),
-        (unreachable(), true, Vec::new(), Vec::new(), &["nano", "zoom", "away"]),
+    let everything = &["nano", "zoom", "away"];
+    for (pending, unreadable, up_to_date, apps, missed, left) in [
+        (Ok(Vec::new()), false, true, Vec::new(), Vec::new(), &[][..]),
+        (Ok(Vec::new()), false, false, Vec::new(), away(), &["away"]),
+        (Ok(Vec::new()), true, false, Vec::new(), Vec::new(), &["zoom", "away"]),
+        (unreachable(), false, false, zoom(), Vec::new(), &["nano", "zoom"]),
+        (unreachable(), false, true, Vec::new(), Vec::new(), &["nano"]),
+        (unreachable(), false, true, Vec::new(), away(), &["nano", "away"]),
+        (unreachable(), false, false, Vec::new(), away(), everything),
+        (unreachable(), true, false, Vec::new(), Vec::new(), everything),
     ] {
         let mut rig = Rig::new();
         were_ready(&rig.jobs, &["nano"], &["zoom", "away"]);
+        let reached_somebody = pending.is_ok() || up_to_date || !apps.is_empty();
         rig.installed = Mutex::new(VecDeque::from([versions(&[("nano", "1_1")])]));
         rig.pending = pending;
         rig.vendors.unreadable = unreadable;
         rig.vendors.apps = apps;
         rig.vendors.missed = missed;
+        rig.vendors.up_to_date = up_to_date;
         let _ = rig.update(false);
         assert_eq!(waits(&rig.jobs), left);
+        assert_eq!(ReadyUpdates::read(&rig.jobs).checked_at > 5, reached_somebody);
     }
 }
 
@@ -944,6 +955,8 @@ fn a_root_helper_that_goes_away_after_the_yes_leaves_what_it_did_unknown() {
     assert!(error.message.contains("is not known"), "{error}");
     assert!(!rig.did().contains(&"put zoom".to_string()));
     assert_eq!(rig.snapshot_in_the_file().as_deref(), Some(LABEL));
+    let past = past_updates(&rig.jobs);
+    assert_eq!((past[0].snapshot.as_str(), past[0].changed), (LABEL, None));
 }
 
 #[test]

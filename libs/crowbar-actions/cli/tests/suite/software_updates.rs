@@ -3,11 +3,15 @@
 //! helper. Nothing of the machine is read or changed.
 
 use super::vendor_apps_actions::{StandIn, TempDir, tarball};
+use crowbar_actions::job::{JobState, Jobs};
+use crowbar_actions::software::updates::{self, UpdateReport};
 use crowbar_ipc::frames::FramedStream;
 use crowbar_ipc::root_helper::{
-    MAX_REQUEST_FRAME, OutputStream, PROTOCOL_VERSION, RootAct, RootReply, RootRequest, UpdateStep, UpdateStepState,
+    MAX_REQUEST_FRAME, OutputStream, PROTOCOL_VERSION, RootAct, RootErrorCode, RootReply, RootRequest, UpdateStep,
+    UpdateStepState, update_snapshot_label,
 };
 use serde_json::{Value, json};
+use std::collections::VecDeque;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
@@ -16,7 +20,8 @@ use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::mpsc::{Receiver, channel};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const ARCH: &str = std::env::consts::ARCH;
 const LABEL: &str = "update-20261225-150500";
@@ -25,6 +30,7 @@ struct Machine {
     dir: TempDir,
     vendor: StandIn,
     socket: PathBuf,
+    lists: Arc<Mutex<VecDeque<RootReply>>>,
 }
 
 impl Machine {
@@ -36,6 +42,7 @@ impl Machine {
         let machine = Self {
             vendor: StandIn::new(),
             socket: dir.0.join("rh"),
+            lists: Arc::default(),
             dir,
         };
         machine.program(
@@ -113,6 +120,10 @@ impl Machine {
         command
     }
 
+    fn jobs(&self) -> Jobs {
+        Jobs::at(self.dir.0.join("home/.local/state/crowbaros/software"))
+    }
+
     fn run(&self, args: &[&str]) -> Output {
         self.command(args).output().unwrap()
     }
@@ -134,6 +145,7 @@ impl Machine {
         let _ = fs::remove_file(&self.socket);
         let listener = UnixListener::bind(&self.socket).unwrap();
         let (tell, told) = channel();
+        let lists = Arc::clone(&self.lists);
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let soon = Instant::now() + Duration::from_secs(20);
@@ -145,8 +157,8 @@ impl Machine {
                     return;
                 }
                 if asks_for_snapshots {
-                    let result = json!({"snapshots": [], "pending": null});
-                    framed.write_frame_before(&RootReply::Ok { result }, soon).unwrap();
+                    let list = lists.lock().unwrap().pop_front();
+                    says(&mut framed, &[list.unwrap_or_else(|| snapshots(&[]))]);
                 } else {
                     answer(&mut framed);
                 }
@@ -161,6 +173,16 @@ fn says(framed: &mut FramedStream, words: &[RootReply]) {
         framed
             .write_frame_before(word, Instant::now() + Duration::from_secs(20))
             .unwrap();
+    }
+}
+
+fn snapshots(labels: &[&str]) -> RootReply {
+    let snapshots: Vec<_> = labels
+        .iter()
+        .map(|label| json!({"label": label, "created": "", "exclusive_bytes": null}))
+        .collect();
+    RootReply::Ok {
+        result: json!({"snapshots": snapshots, "pending": null}),
     }
 }
 
@@ -495,6 +517,94 @@ fn an_update_killed_after_its_snapshot_reads_as_interrupted_with_the_way_back() 
     assert_eq!(report["state"], "interrupted");
     let told = String::from_utf8(machine.run(&["software", "progress"]).stdout).unwrap();
     assert!(told.contains(&format!("crowbar snapshots restore {LABEL}")), "{told}");
+    assert!(!told.contains("Restart to use"), "{told}");
+
+    let file = machine.jobs().folder().join("update.json");
+    let mut kept: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    kept["update"]["restart"] = json!(["kernel"]);
+    fs::write(&file, kept.to_string()).unwrap();
+    let told = String::from_utf8(machine.run(&["software", "progress"]).stdout).unwrap();
+    assert!(
+        told.ends_with("\nRestart to use the new kernel: crowbar power restart\n"),
+        "{told}"
+    );
+}
+
+#[test]
+fn a_cancel_tells_of_a_yes_the_update_had_no_time_to_note() {
+    let machine = Machine::new();
+    let asked = machine.root_helper(|framed| {
+        let _ = framed.read_frame_bytes_before(Instant::now() + Duration::from_secs(20));
+    });
+    let cancel = |after: &[RootReply]| {
+        let mut job = JobOf::start(&machine);
+        let id = job.says()["begun"].as_str().unwrap().to_string();
+        wait_for_the_ask(&asked);
+        machine.lists.lock().unwrap().extend(after.iter().cloned());
+        let jobs = machine.jobs();
+        let until = Instant::now() + Duration::from_secs(20);
+        while UpdateReport::read(&jobs).unwrap().state != JobState::Asking {
+            assert!(Instant::now() < until, "the ask is never in the file");
+        }
+        let answer = updates::cancel(&jobs, &machine.socket, &id);
+        job.child.wait().unwrap();
+        let _ = asked.try_iter().count();
+        (answer, machine.json(&["software", "progress", "--json"]))
+    };
+
+    let earlier = "update-20261201-000000";
+    let (answer, report) = cancel(&[snapshots(&[earlier, "before-work"])]);
+    answer.unwrap();
+    assert_eq!(report["state"], "cancelled");
+    assert!(report["job"]["update"]["snapshot"].is_null());
+
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+    let made = update_snapshot_label(now + 60);
+    let under_way = RootReply::Error {
+        code: RootErrorCode::Conflict,
+        message: "Another snapshot operation is in progress".into(),
+    };
+    let (answer, report) = cancel(&[under_way, snapshots(&[earlier, &made])]);
+    let refused = answer.unwrap_err();
+    assert!(refused.message.starts_with("It had already begun."), "{refused}");
+    assert!(refused.message.contains(&made), "{refused}");
+    assert_eq!(report["state"], "interrupted");
+    assert_eq!(report["job"]["update"]["snapshot"], made);
+}
+
+#[test]
+fn an_app_updated_by_itself_waits_no_more_while_void_is_out_of_reach() {
+    let machine = Machine::new();
+    for name in ["good", "away"] {
+        machine.install(name);
+        machine.publish(name, "2.0");
+    }
+    let waits = |list: &str| -> Vec<String> {
+        let ready = fs::read(machine.jobs().folder().join("ready.json")).unwrap();
+        let ready: Value = serde_json::from_slice(&ready).unwrap();
+        let names = ready[list].as_array().unwrap().iter().map(|entry| &entry["name"]);
+        names.map(|name| name.as_str().unwrap().to_string()).collect()
+    };
+    machine.json(&["software", "check", "--json"]);
+    assert_eq!(
+        (waits("apps"), waits("packages")),
+        (vec!["away".into(), "good".into()], vec!["mesa".into()])
+    );
+
+    machine.json(&["vendor-apps", "update", "good", "--json"]);
+    machine.program("xbps-install", "echo 'no mirror' >&2\nexit 1");
+    machine
+        .vendor
+        .routes
+        .lock()
+        .unwrap()
+        .retain(|path, _| !path.contains("away"));
+    let out = machine.run(&["software", "update-everything"]);
+    assert_eq!(out.status.code(), Some(4));
+    assert_eq!(
+        (waits("apps"), waits("packages")),
+        (vec!["away".into()], vec!["mesa".into()])
+    );
 }
 
 #[test]

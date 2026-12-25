@@ -8,6 +8,7 @@ use crate::{diagnostic, text};
 use crowbar_actions::error::ActionError;
 use crowbar_actions::job::{JobKind, JobState, JobWatcher, Jobs, Step, StepName, StepState};
 use crowbar_actions::power::{self, PowerAct};
+use crowbar_actions::root_helper;
 use crowbar_actions::snapshots::{self, SnapshotInventory};
 use crowbar_actions::software::updates::{
     self, FailedKind, NoSnapshot, NoSnapshotReason, NotUpdated, ReadyUpdates, RestartReason, UpdateOutcome,
@@ -40,6 +41,7 @@ const SHOWN_STEPS: [StepName; 5] = [
 pub(crate) struct Calls {
     check: fn(&Jobs) -> Result<UpdatesFound, ActionError>,
     start: fn(&Jobs, bool) -> Result<UpdateReport, ActionError>,
+    cancel: fn(&Jobs, &str) -> Result<(), ActionError>,
     snapshots: fn() -> Result<SnapshotInventory, ActionError>,
     go_back: fn(&str) -> Result<(), ActionError>,
     restart: fn() -> Result<(), ActionError>,
@@ -49,6 +51,7 @@ impl Calls {
     const REAL: Self = Self {
         check: |jobs| updates::check(jobs, &crowbar_vendor_apps::Engine),
         start,
+        cancel: |jobs, id| updates::cancel(jobs, &root_helper::default_socket_path(), id),
         snapshots: snapshots::list,
         go_back: |label| snapshots::restore(label).map(drop),
         restart: || power::run_act(PowerAct::Restart).map(drop),
@@ -186,7 +189,7 @@ impl Updates {
         let job = self.report.job.as_ref()?;
         let notes = job.update.as_ref()?;
         if notes.snapshot.as_deref() == Some(label) {
-            return Some(job.result.as_ref().map(|result| result.updated.len()));
+            return Some(job.result.as_ref().and_then(UpdateResult::changed));
         }
         notes
             .before
@@ -381,8 +384,8 @@ impl Updates {
 
     fn cancel_the_update(&mut self, w: &Window, cx: &mut Context<Self>) {
         if let (Some(jobs), Some(job)) = (self.jobs.clone(), &self.report.job) {
-            let id = job.id.clone();
-            self.act_on_updates(w, cx, move || jobs.cancel(&id), |page, _, cx| page.read_again(cx));
+            let (cancel, id) = (self.calls.cancel, job.id.clone());
+            self.act_on_updates(w, cx, move || cancel(&jobs, &id), |page, _, cx| page.read_again(cx));
         }
     }
 
@@ -934,6 +937,7 @@ impl Updates {
             cx,
             |page, w, cx| page.update_everything(false, w, cx),
         );
+        let restart = self.restart_card(ButtonVariant::Secondary, w, cx);
         div()
             .flex()
             .flex_col()
@@ -951,6 +955,7 @@ impl Updates {
                         card.child(self.actions().justify_end().child(without).child(again))
                     })
             }))
+            .children(restart)
             .child(self.output_details(w, cx))
     }
 
@@ -970,6 +975,7 @@ impl Updates {
 
     fn failed(&mut self, why: &str, w: &Window, cx: &mut Context<Self>) -> Div {
         let again = self.update_button(w, cx);
+        let restart = self.restart_card(ButtonVariant::Secondary, w, cx);
         let back = self.way_back("Something not right?", w, cx);
         div()
             .flex()
@@ -981,12 +987,14 @@ impl Updates {
                 diagnostic(why, "Void and the vendors could not be reached. Check the network."),
             ))
             .child(self.actions().children(again))
+            .children(restart)
             .children(back)
             .child(self.output_details(w, cx))
     }
 
     fn interrupted(&mut self, w: &Window, cx: &mut Context<Self>) -> Div {
         let again = self.update_button(w, cx);
+        let restart = self.restart_card(ButtonVariant::Secondary, w, cx);
         let back = self.way_back("Something not right?", w, cx);
         div()
             .flex()
@@ -998,6 +1006,7 @@ impl Updates {
                 "Some of it may be done. Update everything again to finish it.",
             ))
             .child(self.actions().children(again))
+            .children(restart)
             .children(back)
             .child(self.output_details(w, cx))
     }

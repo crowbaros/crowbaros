@@ -187,7 +187,8 @@ pub struct UpdateNotes {
 pub struct PastUpdate {
     pub snapshot: String,
     pub at: u64,
-    /// How many apps and packages it updated, or `None` when it was cut short.
+    /// How many apps and packages it updated, or `None` when it was cut short
+    /// or failed, so that nobody knows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub changed: Option<usize>,
 }
@@ -466,8 +467,8 @@ impl Jobs {
     }
 
     /// Calls off the job `id` while it has changed nothing, and with it its
-    /// ask. Refused once the person said yes, and says so when that yes came
-    /// in the same moment.
+    /// ask. Refused once the job noted the person's yes, even when that came in
+    /// the same moment. A yes it had no time to note is not told from none.
     pub fn cancel(&self, id: &str) -> Result<(), ActionError> {
         let too_late = || ActionError::conflict("It cannot be stopped any more.");
         let find = || self.find(id).map(|(_, job)| job);
@@ -487,15 +488,20 @@ impl Jobs {
         };
         match job.state(false) {
             JobState::Finished => Err(ActionError::conflict("It was over before it could be stopped.")),
-            JobState::Interrupted => Err(ActionError::conflict(format!(
-                "It had already begun. The step under way is still finished, and nothing after it.{}",
-                job.update
-                    .and_then(|notes| notes.snapshot)
-                    .map_or_default(|label| format!(" Its snapshot is {label}."))
-            ))),
+            JobState::Interrupted => {
+                let snapshot = job.update.and_then(|notes| notes.snapshot);
+                Err(had_begun(snapshot.as_deref()))
+            }
             _ => Ok(()),
         }
     }
+}
+
+pub(crate) fn had_begun(snapshot: Option<&str>) -> ActionError {
+    ActionError::conflict(format!(
+        "It had already begun. The step under way is still finished, and nothing after it.{}",
+        snapshot.map_or_default(|label| format!(" Its snapshot is {label}."))
+    ))
 }
 
 fn holder(mut lock: File) -> Option<String> {
