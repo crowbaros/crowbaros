@@ -870,7 +870,10 @@ that takes no other program's word for who is asking.
 - **Nothing a vendor ships is installed as root.** The vendor-app installer
   runs as the person, and a recipe's root acts go to the root helper behind
   one ask. A recipe of the person's own, which the Agent may have written, can
-  add Void packages and runs no other command as root. The ask comes after the
+  add Void packages and runs no other command as root. Nor is it a
+  [Void app](../libs/crowbar-actions/recipes/README.md#a-void-app), whose services
+  and setup commands only a recipe CrowbarOS ships names, or one with a next step,
+  whose program would run outside the thread that wrote it. The ask comes after the
   download is checked, so a no, a cancel or a dead network leaves no package
   behind. Only the programs that install link the installer.
 - **A removal takes what it names.** `software remove` removes the named
@@ -880,6 +883,15 @@ that takes no other program's word for who is asking.
   a package which stays needs. What cannot be read is unknown, never empty, and
   unknown takes nothing: no package goes, and nothing of the app goes to the Trash
   ([how it is told](../libs/crowbar-actions/recipes/README.md#packages-installed-for-an-app)).
+- **A service is turned on or off by an act of its own.** `services enable` and
+  `services disable` name a service, never a path. The root helper makes the link
+  itself, and only to a folder of root's in `/etc/sv` that a package put there, so the
+  act can start no program of the person's as root. It refuses to turn off what Base
+  keeps up. A Void app's packages, services and setup commands go to it as one list of
+  such acts, in order, behind one yes, so the ask shows each. Removing the app turns off
+  only what installing it turned on, where no other app names it, and what goes with its
+  packages. Who else names a service or a package is read from the recipes CrowbarOS
+  ships, so no recipe of the person's own can hide it. What was there before stays.
 - **Changes from a copy of the system reach the real one as one act.**
   `system-copy apply` and `system-copy undo` are the root helper's own typed
   acts, held to these rules
@@ -3102,7 +3114,7 @@ it. Where no check does, a reviewer holds it.
    command act (with an off-desktop `sudo` fallback) so developer iteration
    never widens the shipped root helper's pinned closure or adds a shipped
    root service.
-   - Example: `services start`, `services stop`, and `services restart`.
+   - Example: `services start` and `services enable`.
    - Held by: the parity rules, which forbid `sudo` in the apps that call
      the acts as root, and
      [the root helper's closure](#the-root-helpers-closure).

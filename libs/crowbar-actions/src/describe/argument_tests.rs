@@ -36,7 +36,7 @@ use crate::time_format::{TimeFormatChoice, TimeFormatGetArgs};
 use crate::transfer::{TransferDevicesArgs, TransferSendArgs, TransferSetArgs, TransferStatusArgs};
 use crate::vendor_apps::{
     VendorAppSaveArgs, VendorAppsAddWebsiteArgs, VendorAppsCheckArgs, VendorAppsDiscardArgs, VendorAppsInstallArgs,
-    VendorAppsListArgs, VendorAppsRemoveArgs, VendorAppsShowArgs, VendorAppsUpdateArgs,
+    VendorAppsListArgs, VendorAppsNextArgs, VendorAppsRemoveArgs, VendorAppsShowArgs, VendorAppsUpdateArgs,
 };
 use crate::windows::placement::{PlacementCaptureArgs, PlacementGetArgs, PlacementResetArgs, PlacementSetArgs};
 use crate::windows::{
@@ -157,9 +157,12 @@ fn args_type_of(id: ActionId) -> ArgsType {
         ActionId::WindowsPlacementCapture => args_type::<PlacementCaptureArgs>(),
         ActionId::WindowsPlacementReset => args_type::<PlacementResetArgs>(),
         ActionId::ServicesList => args_type::<ServicesListArgs>(),
-        ActionId::ServicesShow | ActionId::ServicesStart | ActionId::ServicesStop | ActionId::ServicesRestart => {
-            args_type::<ServiceNameArgs>()
-        }
+        ActionId::ServicesShow
+        | ActionId::ServicesStart
+        | ActionId::ServicesStop
+        | ActionId::ServicesRestart
+        | ActionId::ServicesEnable
+        | ActionId::ServicesDisable => args_type::<ServiceNameArgs>(),
         ActionId::VendorAppsList => args_type::<VendorAppsListArgs>(),
         ActionId::VendorAppsShow => args_type::<VendorAppsShowArgs>(),
         ActionId::VendorAppsSave => args_type::<VendorAppSaveArgs>(),
@@ -169,6 +172,7 @@ fn args_type_of(id: ActionId) -> ArgsType {
         ActionId::VendorAppsCheck => args_type::<VendorAppsCheckArgs>(),
         ActionId::VendorAppsDiscard => args_type::<VendorAppsDiscardArgs>(),
         ActionId::VendorAppsAddWebsite => args_type::<VendorAppsAddWebsiteArgs>(),
+        ActionId::VendorAppsNext => args_type::<VendorAppsNextArgs>(),
         ActionId::DiagnosticsCore => args_type::<CoreNameArgs>(),
         ActionId::ThemeValidate => args_type::<ThemeValidateArgs>(),
         ActionId::AppearanceSync => args_type::<AppearanceSyncArgs>(),
@@ -364,7 +368,7 @@ fn stand_in(id: ActionId, at: &str, fill: Fill) -> Option<Value> {
 
 fn decoded_and_not_declared(id: ActionId, at: &str) -> &'static [&'static str] {
     match (id, at) {
-        (ActionId::VendorAppsSave, "recipe") => &["web"],
+        (ActionId::VendorAppsSave, "recipe") => &["next", "void", "web"],
         (ActionId::VendorAppsSave, "recipe.app") => &["plate"],
         (ActionId::VendorAppsSave, "recipe.origin") => &["api"],
         (ActionId::VendorAppsSave, "recipe.root") => &["install", "remove"],

@@ -56,11 +56,12 @@ proptest! {
     #[test]
     fn a_job_can_be_called_off_only_until_it_goes_past_its_ask_or_installs_with_none(
         request in 0..requests().len(),
-        reached in prop::collection::btree_set(0..4_usize, 0..4),
+        kind in prop::sample::select(vec![AppKind::Download, AppKind::Void]),
+        reached in prop::collection::btree_set(0..5_usize, 0..5),
         fails in any::<bool>(),
     ) {
         let request = requests()[request].clone();
-        let steps = steps_of(&request).unwrap();
+        let steps = steps_of(&request, Some(kind)).unwrap();
         let at = |name| steps.iter().position(|step| *step == name);
         let ask = at(StepName::Ask);
         let changes = ask.map_or_else(|| at(StepName::Install).unwrap(), |ask| ask + 1);
@@ -70,6 +71,7 @@ proptest! {
         let tell = Teller {
             writer: Arc::new(jobs.hold().unwrap().begin(JobKind::App, new).unwrap()),
             tether: None,
+            packages: Mutex::default(),
         };
         let read = || jobs.read::<AppResult>(JobKind::App).unwrap().unwrap();
         for at in reached.into_iter().filter(|at| *at < steps.len()) {
@@ -87,13 +89,16 @@ proptest! {
                 prop_assert!(expected, "{:?} while at {}", job.steps, at);
             }
         }
-        let error = ActionError::unavailable("no network");
-        tell.finish(fails.then_some(&error));
+        let next = NextStep { label: "Sign in".into(), says: "One step left.".into() };
+        let went = if fails { Err(ActionError::unavailable("no network")) } else { Ok(Went::Installed(Some(next.clone()))) };
+        tell.finish(&went);
         let (job, state) = read();
         prop_assert_eq!(state, JobState::Finished);
         let ended = |step: &Step| !matches!(step.state, StepState::Running | StepState::Waiting);
         prop_assert!(job.steps.iter().all(ended));
         prop_assert_eq!(job.steps.iter().any(|step| step.state == StepState::Failed) && !fails, false);
-        prop_assert_eq!(job.result.unwrap().outcome == AppOutcome::Done, !fails);
+        let result = job.result.unwrap();
+        prop_assert_eq!(result.outcome == AppOutcome::Done, !fails);
+        prop_assert_eq!(result.next, (!fails).then_some(next));
     }
 }

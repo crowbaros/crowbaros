@@ -52,7 +52,7 @@ fn jobs(machine: &Machine) -> Jobs {
     machine.jobs()
 }
 
-fn job(machine: &Machine) -> (Job<AppResult>, JobState) {
+pub(super) fn job(machine: &Machine) -> (Job<AppResult>, JobState) {
     jobs(machine).read(JobKind::App).unwrap().unwrap()
 }
 
@@ -60,7 +60,7 @@ fn state_of(job: &Job<AppResult>, name: StepName) -> StepState {
     job.step(name).unwrap().state
 }
 
-fn start(machine: &Machine, request: &JobRequest) -> Child {
+pub(super) fn start(machine: &Machine, request: &JobRequest) -> Child {
     let mut child = machine
         .command(&["software", "job"])
         .env("CROWBAR_SOFTWARE_JOB", "1")
@@ -72,7 +72,7 @@ fn start(machine: &Machine, request: &JobRequest) -> Child {
     child
 }
 
-fn finish(machine: &Machine, child: Child) -> AppResult {
+pub(super) fn finish(machine: &Machine, child: Child) -> AppResult {
     let out = child.wait_with_output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let (job, state) = job(machine);
@@ -85,7 +85,7 @@ fn revision(machine: &Machine, name: &str) -> String {
     format!("{:x}", Sha256::digest(shown["toml"].as_str().unwrap()))
 }
 
-fn install(machine: &Machine, name: &str) -> JobRequest {
+pub(super) fn install(machine: &Machine, name: &str) -> JobRequest {
     JobRequest::Install {
         name: name.into(),
         revision: revision(machine, name),

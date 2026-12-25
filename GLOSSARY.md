@@ -57,8 +57,12 @@ _Avoid_: Third-party app, external app
 A website the person installs as an app, with its own window, icon and launcher entry. It opens in their default browser when that is built on Chromium, and otherwise in Chromium. The browser holds its sign-in and data. The catalog has some, and any `https` address can be one.
 _Avoid_: PWA, site shortcut, webapp
 
+**Void app**:
+An app from Void's packages that the catalog has, with the setup that makes it ready to use, such as a service turned on. XBPS installs it, as root, and updates it with the system. Its setup is unfinished while any of it is missing or no longer holds, whoever installed the packages.
+_Avoid_: System app, native app
+
 **Recipe**:
-The file that describes one app of the catalog. For a web app it is what people see of it and its address. For a vendor app it is what people see of it, where its releases come from, which file to take, how the download is checked, what the app keeps in the home, and any optional root acts to run through Base's root helper behind one ask, once the download is checked.
+The file that describes one app of the catalog. For a web app it is what people see of it and its address. For a Void app, which only CrowbarOS ships, it is what people see of it, its packages, the services to turn on and any root commands that set it up, all behind one ask, and the step left to the person. For a vendor app it is what people see of it, where its releases come from, which file to take, how the download is checked, what the app keeps in the home, and any optional root acts to run through Base's root helper behind one ask, once the download is checked.
 _Avoid_: Manifest, formula, package
 
 **Update snapshot**:

@@ -447,13 +447,16 @@ pub(crate) fn action_help(id: ActionId) -> String {
             "Usage: crowbar services list [--json] [--input <json|->]\n\n{}\n",
             desc.description
         ),
-        ActionId::ServicesShow | ActionId::ServicesStart | ActionId::ServicesStop | ActionId::ServicesRestart => {
-            format!(
-                "Usage: crowbar services {} <name> [--json] [--input <json|->]\n\n{}\n",
-                id.act(),
-                desc.description
-            )
-        }
+        ActionId::ServicesShow
+        | ActionId::ServicesStart
+        | ActionId::ServicesStop
+        | ActionId::ServicesRestart
+        | ActionId::ServicesEnable
+        | ActionId::ServicesDisable => format!(
+            "Usage: crowbar services {} <name> [--json] [--input <json|->]\n\n{}\n",
+            id.act(),
+            desc.description
+        ),
         ActionId::DiagnosticsCore => format!(
             "Usage: crowbar diagnostics core <name> [--json] [--input <json|->]\n\n{}\n",
             desc.description
@@ -523,6 +526,10 @@ pub(crate) fn action_help(id: ActionId) -> String {
         ),
         ActionId::VendorAppsRemove => format!(
             "Usage: crowbar vendor-apps remove <name> [--trash] [--json] [--input <json|->]\n\n{}\n",
+            desc.description
+        ),
+        ActionId::VendorAppsNext => format!(
+            "Usage: crowbar vendor-apps next <name> [--begin] [--json] [--input <json|->]\n\n{}\n",
             desc.description
         ),
         ActionId::VendorAppsDiscard => format!(

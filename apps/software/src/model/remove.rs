@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use super::act::Act;
-use super::facts::stays;
+use super::facts::{stays, with_needs};
 use super::item::{AppItem, ItemId, Mine, State};
 use super::job::why_it_stays;
 use super::page::{Details, busy};
@@ -48,9 +48,13 @@ const STILL_MEASURING: &str = "What would go to the Trash is still being measure
 const STAYS_AT_HOME: &str = "Its own settings stay in your home folder.";
 const PACKAGES_STAY: &str = "Any Void packages installed for it stay. It isn't known what else needs them.";
 
+const NEEDS_ARE_UNKNOWN: &str = "It isn't known what else needs it, so it can't be removed right now.";
+
 /// The question about `item`. **Remove** is blocked for what is not there and
 /// for what CrowbarOS or anything else needs, whatever link led here.
 pub fn question(item: &AppItem, details: &Loaded<Details>, trash: bool, shelf: &Shelf) -> RemoveQuestion {
+    let item = &with_needs(item, details.ready());
+    let mut is_unknown = false;
     let mut offer = None;
     let mut notes = Vec::new();
     let mut says = None;
@@ -76,8 +80,11 @@ pub fn question(item: &AppItem, details: &Loaded<Details>, trash: bool, shelf: &
                 .iter()
                 .filter(|kept| kept.bytes.is_some() && !app.work.iter().any(|work| meet(&kept.path, work)))
                 .partition(|kept| kept.used_by.is_empty());
+            let of_void = app.setup.as_ref();
+            let left = of_void.and_then(|setup| setup.stays.clone());
             match &app.trash_error {
                 Some(error) => notes.push(why_it_stays(error).into()),
+                None if own.is_empty() && left.is_some() => {}
                 None if own.is_empty() => notes.push(STAYS_AT_HOME.into()),
                 None => offer = Some(trash_offer(&own, app.holds.as_deref(), trash)),
             }
@@ -95,11 +102,18 @@ pub fn question(item: &AppItem, details: &Loaded<Details>, trash: bool, shelf: &
                 let places: Vec<String> = app.work.iter().map(|path| format!("~/{path}")).collect();
                 notes.push(format!("Your own work stays in {}.", places.join(", ")));
             }
-            if !app.removes_packages.is_empty() {
-                notes.push(format!("Also removes {}.", app.removes_packages.join(", ")));
-            }
-            if app.removes_packages_error.is_some() {
-                notes.push(PACKAGES_STAY.into());
+            notes.extend(left);
+            if let Some(setup) = of_void {
+                notes.extend(goes("Turns off its service", &setup.turns_off));
+                notes.extend(goes("Removes the Void package", &app.removes_packages));
+                is_unknown = app.removes_packages_error.is_some();
+            } else {
+                if !app.removes_packages.is_empty() {
+                    notes.push(format!("Also removes {}.", app.removes_packages.join(", ")));
+                }
+                if app.removes_packages_error.is_some() {
+                    notes.push(PACKAGES_STAY.into());
+                }
             }
         }
     }
@@ -107,6 +121,7 @@ pub fn question(item: &AppItem, details: &Loaded<Details>, trash: bool, shelf: &
         (State::NotInstalled, _) => Some("It isn't installed.".into()),
         (State::NotKnown, Loaded::Failed(why)) => Some(why.clone()),
         (State::NotKnown, _) => Some(READING.into()),
+        _ if is_unknown => Some(NEEDS_ARE_UNKNOWN.into()),
         (State::Installed | State::UpdateReady, _) => stays(&item.needed_by).map(|why| format!("{why}.")),
     };
     if blocked.is_some() {
@@ -135,6 +150,15 @@ pub fn question(item: &AppItem, details: &Loaded<Details>, trash: bool, shelf: &
         offer,
         notes,
         blocked: blocked.or_else(|| busy(shelf)).or(still_runs).or(is_measuring),
+    }
+}
+
+fn goes(one: &str, names: &[String]) -> Option<String> {
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    match &names[..] {
+        [] => None,
+        [only] => Some(format!("{one} {only}.")),
+        several => Some(format!("{one}s {}.", listed(several))),
     }
 }
 

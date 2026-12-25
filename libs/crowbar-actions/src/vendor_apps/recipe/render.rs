@@ -1,6 +1,7 @@
 use super::app::App;
 use super::entry::{Entry, Source};
-use super::model::{Checksum, Field, Recipe};
+use super::model::{Checksum, Field, Recipe, Removal, RootCommand};
+use super::next::Next;
 use std::fmt::Write as _;
 
 impl Entry {
@@ -15,12 +16,70 @@ impl Entry {
                 self.app.write_table(&mut out);
                 recipe.write_tables(&mut out);
             }
+            Source::Void(void) => {
+                self.app.write_table(&mut out);
+                let _ = writeln!(out, "\n[void]\npackages = {}", toml_str_array(&void.packages));
+                if let Some(entry) = &void.entry {
+                    let _ = writeln!(out, "entry = {}", toml_str(entry));
+                }
+                if !void.services.is_empty() {
+                    let _ = writeln!(out, "services = {}", toml_str_array(&void.services));
+                }
+                if let Some(stays) = &void.stays {
+                    let _ = writeln!(out, "stays = {}", toml_str(stays));
+                }
+                write_commands(&mut out, "void.setup", &void.setup);
+                write_commands(&mut out, "void.undo", &void.undo);
+                if let Some(removal) = &void.removal {
+                    removal.write_table(&mut out);
+                }
+            }
             Source::Web(web) => {
                 self.app.write_table(&mut out);
                 let _ = writeln!(out, "\n[web]\naddress = {}", toml_str(&web.address));
             }
         }
+        if let Some(next) = &self.next {
+            next.write_table(&mut out);
+        }
         out
+    }
+}
+
+impl Next {
+    fn write_table(&self, out: &mut String) {
+        out.push_str("\n[next]\n");
+        let _ = writeln!(out, "label = {}", toml_str(&self.label));
+        let _ = writeln!(out, "says = {}", toml_str(&self.says));
+        let _ = writeln!(out, "done = {}", toml_str_array(&self.done));
+        if !self.done_says.is_empty() {
+            let _ = writeln!(out, "done_says = {}", toml_str_array(&self.done_says));
+        }
+        let _ = writeln!(out, "run = {}", toml_str_array(&self.run));
+        let _ = writeln!(out, "link = {}", toml_str(&self.link));
+    }
+}
+
+impl Removal {
+    fn write_table(&self, out: &mut String) {
+        out.push_str("\n[remove]\n");
+        for (key, values) in [("before", &self.before), ("keeps", &self.keeps), ("work", &self.work)] {
+            if !values.is_empty() {
+                let _ = writeln!(out, "{key} = {}", toml_str_array(values));
+            }
+        }
+        if let Some(holds) = &self.holds {
+            let _ = writeln!(out, "holds = {}", toml_str(holds));
+        }
+    }
+}
+
+fn write_commands(out: &mut String, key: &str, commands: &[RootCommand]) {
+    for command in commands {
+        let _ = writeln!(out, "\n[[{key}]]\nargv = {}", toml_str_array(&command.argv));
+        if command.cwd != "/" {
+            let _ = writeln!(out, "cwd = {}", toml_str(&command.cwd));
+        }
     }
 }
 
@@ -178,19 +237,7 @@ impl Recipe {
         }
 
         if let Some(removal) = &self.remove {
-            out.push_str("\n[remove]\n");
-            if !removal.before.is_empty() {
-                let _ = writeln!(out, "before = {}", toml_str_array(&removal.before));
-            }
-            if !removal.keeps.is_empty() {
-                let _ = writeln!(out, "keeps = {}", toml_str_array(&removal.keeps));
-            }
-            if !removal.work.is_empty() {
-                let _ = writeln!(out, "work = {}", toml_str_array(&removal.work));
-            }
-            if let Some(holds) = &removal.holds {
-                let _ = writeln!(out, "holds = {}", toml_str(holds));
-            }
+            removal.write_table(out);
         }
 
         if let Some(root) = &self.root {
@@ -198,20 +245,8 @@ impl Recipe {
                 out.push_str("\n[root]\n");
                 let _ = writeln!(out, "packages = {}", toml_str_array(&root.packages));
             }
-            for cmd in &root.install {
-                out.push_str("\n[[root.install]]\n");
-                let _ = writeln!(out, "argv = {}", toml_str_array(&cmd.argv));
-                if cmd.cwd != "/" {
-                    let _ = writeln!(out, "cwd = {}", toml_str(&cmd.cwd));
-                }
-            }
-            for cmd in &root.remove {
-                out.push_str("\n[[root.remove]]\n");
-                let _ = writeln!(out, "argv = {}", toml_str_array(&cmd.argv));
-                if cmd.cwd != "/" {
-                    let _ = writeln!(out, "cwd = {}", toml_str(&cmd.cwd));
-                }
-            }
+            write_commands(out, "root.install", &root.install);
+            write_commands(out, "root.remove", &root.remove);
         }
 
         if let Some(sig) = &self.signature

@@ -3,7 +3,7 @@
 use super::act::{Act, Route};
 use super::facts;
 pub use super::facts::{Details, Fact, NO_BROWSER, PackageDetails, WebDetails};
-use super::item::{AppItem, IconRef, ItemId, Mine, State, WEB_APP};
+use super::item::{AppItem, From, IconRef, ItemId, Mine, State, WEB_APP};
 use super::job::{Doing, How, JobView};
 use super::shelf::{Loaded, Shelf};
 use super::system::SystemRow;
@@ -261,6 +261,7 @@ fn buttons(item: &AppItem, shelf: &Shelf) -> Vec<Button> {
 /// without them is shown first.
 pub fn page(item: &AppItem, details: &Loaded<Details>, shelf: &Shelf) -> AppPage {
     let read = details.ready();
+    let item = &facts::with_needs(item, read);
     AppPage {
         name: item.name.clone(),
         is_technical: matches!(&item.id, ItemId::Package(name) if *name == item.name),
@@ -303,10 +304,34 @@ fn missing(item: &AppItem, details: &Loaded<Details>, shelf: &Shelf) -> Option<M
 fn panels(item: &AppItem, details: Option<&Details>, shelf: &Shelf) -> Vec<Panel> {
     let job = shelf.job.as_ref().filter(|job| job.item == item.id);
     let ended = job.and_then(|job| result(job, shelf));
+    let unfinished = unfinished_setup(item, details, shelf);
+    let of_the_setup = match (ended, unfinished) {
+        (Some(ended), Some(Panel { button, .. })) => Some(Panel { button, ..ended }),
+        (ended, unfinished) => ended.or(unfinished),
+    };
     let standing = no_recipe(item, details)
         .or_else(|| own_recipe(item))
         .or_else(|| waiting_update(item));
-    ended.into_iter().chain(standing).collect()
+    of_the_setup.into_iter().chain(standing).collect()
+}
+
+fn unfinished_setup(item: &AppItem, details: Option<&Details>, shelf: &Shelf) -> Option<Panel> {
+    let setup = details?.of_an_app()?.setup.as_ref()?;
+    let can_finish = item.is_installed() && !item.has_no_recipe() && running(&item.id, shelf).is_none();
+    (setup.unfinished && can_finish).then(|| {
+        let label = item.label();
+        Panel {
+            title: format!("{label} isn't fully set up"),
+            words: "Part of its setup is not done. Install it again to finish that.".into(),
+            is_alert: false,
+            button: Some(Button {
+                label: "Install again".into(),
+                name: format!("Install {label} again"),
+                ..install(&item.id, &label, Look::Plain, shelf)
+            }),
+            printed: None,
+        }
+    })
 }
 
 /// What a job that ended has to tell the person, or `None` when the lists and
@@ -315,8 +340,11 @@ pub fn result(job: &JobView, shelf: &Shelf) -> Option<Panel> {
     let ended = job.ended.as_ref()?;
     let done = job.doing.done();
     let is_done = format!("{} is {done}", job.name);
-    let is_there = shelf.item(&job.item).map(|item| item.state);
+    let item = shelf.item(&job.item);
+    let is_there = item.as_ref().map(|item| item.state);
     let it_went = job.doing == Doing::Remove && (is_there == Some(State::NotInstalled) || shelf.is_gone(&job.item));
+    let has_its_package = |item: &AppItem| item.from == From::Void && item.is_installed();
+    let is_there_all_the_same = job.doing == Doing::Install && item.as_ref().is_some_and(has_its_package);
     let why = ended.why.as_deref();
     let why = why.map(|why| why.strip_prefix(&format!("{is_done}. ")).unwrap_or(why));
     let mut words: Vec<&str> = why.into_iter().collect();
@@ -328,6 +356,7 @@ pub fn result(job: &JobView, shelf: &Shelf) -> Option<Panel> {
         title: match ended.how {
             How::Done => is_done,
             How::Failed if it_went => is_done,
+            _ if is_there_all_the_same => is_done,
             How::CalledOff | How::Failed | How::CutShort => format!("{} wasn't {done}", job.name),
         },
         words: words.join(" "),
@@ -348,10 +377,10 @@ fn no_recipe(item: &AppItem, details: Option<&Details>) -> Option<Panel> {
     }
     let refused = details.and_then(Details::of_an_app);
     let refused = refused.and_then(|app| app.recipe_error.as_deref());
-    let still = if item.is_web() {
-        "It still works. You can remove it."
-    } else {
-        "It still works, and nothing updates it. You can remove it."
+    let still = match item.from {
+        From::Web(_) => "It still works. You can remove it.",
+        From::Void => "It still works, and it is updated with the system. You can remove it.",
+        From::Maker(_) | From::Place(_) => "It still works, and nothing updates it. You can remove it.",
     };
     Some(Panel {
         title: item.line.clone(),

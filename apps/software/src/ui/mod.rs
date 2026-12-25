@@ -302,6 +302,11 @@ impl Software {
         }
         let (was_shown, was_online) = (self.item_shown(), self.shelf.online);
         let mut again = self.shelf.take(reading);
+        if !again.is_empty()
+            && let Loaded::Ready(details) = &mut self.opened.details
+        {
+            details.forget_what_was_left();
+        }
         let has_changed = was_shown != self.item_shown();
         if was_shown.is_none() && has_changed && matches!(self.route, Route::Remove(_)) && self.is_at_rest(w, cx) {
             w.focus(&self.pen.focus(remove::CANCEL, cx), cx);

@@ -14,6 +14,7 @@ pub(crate) fn record(version: &str) -> Record {
         recipe: "/r/codex.toml".into(),
         origin: "o".into(),
         web: None,
+        void: None,
         asset: format!("codex-{version}"),
         sha256: "0".repeat(64),
         sha512: None,

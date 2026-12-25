@@ -172,6 +172,10 @@ pub fn core_program(name: &str) -> Option<&str> {
 /// one) named for its service.
 pub const SERVICE_DIR: &str = "/var/service";
 
+/// Where the runit services a machine has are, on or off, each a directory
+/// named for its service. One that is on has a link to it in [`SERVICE_DIR`].
+pub const SERVICE_SOURCE_DIR: &str = "/etc/sv";
+
 /// Validates a runit service name: 1 to 64 ASCII letters, digits, dots,
 /// hyphens, underscores, or `@`, starting with any of them but a dot or a
 /// hyphen, so a name can never be a path, leave [`SERVICE_DIR`], be one
@@ -183,9 +187,9 @@ pub fn is_valid_service_name(name: &str) -> bool {
 }
 
 /// The services Base keeps up: the desktop and what it stands on. The root
-/// helper's `services stop` and `services restart` refuse each, for the
-/// person or a thread, alone or in a batch; `services start` may bring one
-/// that is down back. Each comes with what it is, which a refusal gives as its
+/// helper's `services stop`, `services restart` and `services disable` refuse
+/// each, for the person or a thread, alone or in a batch; `services start` may
+/// bring one that is down back. Each comes with what it is, which a refusal gives as its
 /// reason. The guard is on those actions: an explicit root command is shown
 /// at the ask as the command it is, as any is.
 pub const KEPT_UP_SERVICES: &[(&str, &str)] = &[
@@ -226,7 +230,7 @@ pub const KEPT_UP_SERVICES: &[(&str, &str)] = &[
 ];
 
 /// What a service Base keeps up is, or `None` when the service may be
-/// stopped and restarted.
+/// stopped, restarted and turned off.
 pub fn kept_up_service(name: &str) -> Option<&'static str> {
     KEPT_UP_SERVICES
         .iter()
@@ -234,13 +238,19 @@ pub fn kept_up_service(name: &str) -> Option<&'static str> {
         .map(|(_, what)| *what)
 }
 
-/// The reason `act` (`start`, `stop`, or `restart`) on `name` is refused
-/// before any ask, or `None` when it may go to the ask. A service Base keeps
-/// up may be started, never stopped or restarted.
+/// The reason `act`, a [`ServiceAct`]'s word, on `name` is refused before any
+/// ask, or `None` when it may go to the ask. A service Base keeps up may be
+/// started, never stopped, restarted or turned off.
 pub fn service_act_refusal(act: &str, name: &str) -> Option<String> {
     let what = kept_up_service(name)?;
-    matches!(ServiceAct::named(act), Some(ServiceAct::Stop | ServiceAct::Restart)).then(|| {
-        format!("Base keeps '{name}' up: it is {what}. It may be started from here, never stopped or restarted.")
+    matches!(
+        ServiceAct::named(act),
+        Some(ServiceAct::Stop | ServiceAct::Restart | ServiceAct::Disable)
+    )
+    .then(|| {
+        format!(
+            "Base keeps '{name}' up: it is {what}. It may be started from here, never stopped, restarted or turned off."
+        )
     })
 }
 
@@ -920,14 +930,15 @@ mod tests {
     }
 
     #[test]
-    fn a_service_base_keeps_up_may_be_started_and_never_stopped_or_restarted() {
+    fn a_service_base_keeps_up_may_be_started_and_never_stopped_restarted_or_turned_off() {
         for (name, _) in KEPT_UP_SERVICES {
             assert!(is_valid_service_name(name), "{name}");
             assert_eq!(service_act_refusal("start", name), None, "{name}");
-            for act in ["stop", "restart"] {
+            assert_eq!(service_act_refusal("enable", name), None, "{name}");
+            for act in ["stop", "restart", "disable"] {
                 let reason = service_act_refusal(act, name).unwrap();
                 assert!(reason.contains(name), "{reason}");
-                assert!(reason.contains("never stopped or restarted"), "{reason}");
+                assert!(reason.contains("never stopped, restarted or turned off"), "{reason}");
             }
         }
         for name in [
@@ -946,7 +957,7 @@ mod tests {
         }
         for name in ["crowbar-pipewire", "sshd", "dhcpcd", "iwd", "bluetoothd", "agetty-tty1"] {
             assert_eq!(kept_up_service(name), None, "{name}");
-            for act in ["start", "stop", "restart"] {
+            for act in ServiceAct::ALL.map(ServiceAct::name) {
                 assert_eq!(service_act_refusal(act, name), None, "{act} {name}");
             }
         }

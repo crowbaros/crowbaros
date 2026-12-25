@@ -2,7 +2,7 @@
 
 use super::{app, details, package, shelf, told};
 use crate::model::act::{Act, Route};
-use crate::model::item::ItemId;
+use crate::model::item::{ItemId, State};
 use crate::model::job::Underway;
 use crate::model::page::{Details, Head, page, remove_package_button};
 use crate::model::remove::question;
@@ -80,6 +80,54 @@ fn the_question_offers_the_trash_only_what_the_app_alone_uses() {
     work.work = vec![".config/google-chrome/Notes".into()];
     let asked = question(&item, &Loaded::Ready(Details::App(work)), true, &shelf);
     assert_eq!((asked.offer, asked.act), (None, act(false)));
+}
+
+#[test]
+fn the_question_about_a_void_app_names_its_packages_and_services_and_what_stays_on_the_machine() {
+    let mut shelf = shelf();
+    let id = app("tailscale");
+    let at = shelf.catalog.iter().position(|app| app.id == id).unwrap();
+    shelf.catalog[at].state = State::Installed;
+    let asked = |change: &dyn Fn(&mut VendorAppDetails)| {
+        let details = told(&id, |app| {
+            app.removes_packages = vec!["tailscale".into()];
+            app.setup.as_mut().unwrap().turns_off = vec!["tailscaled".into()];
+            change(app);
+        });
+        question(&shelf.item(&id).unwrap(), &details, false, &shelf)
+    };
+    let stays = "This machine's sign-in stays, in /var/lib/tailscale.";
+    let plain = asked(&|_| {});
+    assert_eq!((plain.offer, plain.blocked), (None, None));
+    let goes = [
+        stays,
+        "Turns off its service tailscaled.",
+        "Removes the Void package tailscale.",
+    ];
+    assert_eq!(plain.notes, goes);
+    let several = asked(&|app| {
+        app.setup.as_mut().unwrap().stays = None;
+        app.setup.as_mut().unwrap().turns_off.push("other".into());
+        app.removes_packages.push("client".into());
+    });
+    assert_eq!(
+        several.notes,
+        [
+            "Its own settings stay in your home folder.",
+            "Turns off its services tailscaled and other.",
+            "Removes the Void packages tailscale and client."
+        ]
+    );
+    let needed = asked(&|app| app.setup.as_mut().unwrap().needed_by = vec!["netbird".into()]);
+    assert_eq!(
+        (needed.blocked.as_deref(), needed.notes),
+        (Some("netbird needs it."), vec![])
+    );
+    let unknown = asked(&|app| app.removes_packages_error = Some("cannot read".into()));
+    assert_eq!(
+        unknown.blocked.as_deref(),
+        Some("It isn't known what else needs it, so it can't be removed right now.")
+    );
 }
 
 #[test]

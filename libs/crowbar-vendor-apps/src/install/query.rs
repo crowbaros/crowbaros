@@ -1,19 +1,21 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use super::keeps::{self, running_now};
 use super::{
-    Context, check_home, missing_recipe_error, packages, record_version, refuse_systems_root, removal_now,
+    Context, check_home, installed, missing_recipe_error, packages, record_version, refuse_systems_root, removal_now,
     unmet_packages,
+    void_app::{self, Left, VOID},
 };
 use crate::digest::Algorithm;
 use crate::output::Output;
-use crate::store::{Record, recipe_files};
+use crate::store::{Record, SetUpApps, recipe_files};
 use crate::{checksum, fetch, journal, leftovers, origin, trash};
 use crowbar_actions::error::ActionError;
-use crowbar_actions::software::pending_install;
+use crowbar_actions::job::NextStep;
+use crowbar_actions::software::{installed_versions, pending_install};
 use crowbar_actions::vendor_apps::catalog::{self, CatalogApp, INSTALL_RECORD};
 use crowbar_actions::vendor_apps::recipe::{
-    App, Entry, Found, Recipe, RecipeFile, Removal, Source, check_creates, check_keeps, check_name,
+    App, AppKind, Entry, Found, Recipe, RecipeFile, Removal, Source, VoidApp, check_creates, check_keeps, check_name,
 };
 use crowbar_actions::vendor_apps::{
     CheckedRelease, VendorAppDetails, VendorAppDiscardResult, VendorAppKeeps, VendorAppList, VendorAppRelease,
@@ -25,30 +27,67 @@ use crowbar_actions::vendor_apps::{
 pub(crate) fn list_apps(cx: &Context, out: &Output<'_>) -> Result<VendorAppList, ActionError> {
     refuse_systems_root()?;
     let _lock = journal::lock_if_free(&cx.home, out).map_err(ActionError::io)?;
-    let installed = cx.home.installed().map_err(ActionError::io)?;
-    let (known, warnings) = catalog::read(&cx.places, &cx.home.machine());
+    let mut installed = cx.home.installed().map_err(ActionError::io)?;
+    let (known, mut warnings) = catalog::read(&cx.places, &cx.home.machine());
+    let void_apps = installed::void_apps(cx);
+    let versions = if void_apps.is_empty() {
+        Ok(HashMap::new())
+    } else {
+        installed_versions()
+    };
+    installed.extend(void_apps);
+    let set_up = cx.home.set_up().unwrap_or_else(|e| {
+        warnings.push(e);
+        SetUpApps::new()
+    });
     Ok(VendorAppList {
-        apps: listed(cx, known, &installed),
+        apps: listed(cx, known, &installed, &versions, &set_up),
         warnings,
     })
 }
 
-fn listed(cx: &Context, known: Vec<CatalogApp>, installed: &BTreeMap<String, Record>) -> Vec<VendorAppSummary> {
+fn package_version(
+    app: &VoidApp,
+    versions: &Result<HashMap<String, String>, ActionError>,
+) -> (Option<String>, Option<String>) {
+    match versions {
+        Ok(versions) => (versions.get(app.package()).cloned(), None),
+        Err(e) => (None, Some(e.message.clone())),
+    }
+}
+
+fn listed(
+    cx: &Context,
+    known: Vec<CatalogApp>,
+    installed: &BTreeMap<String, Record>,
+    versions: &Result<HashMap<String, String>, ActionError>,
+    set_up: &SetUpApps,
+) -> Vec<VendorAppSummary> {
     let mut by_name: BTreeMap<String, Found> = known
         .into_iter()
         .map(|app| (app.found.name.clone(), app.found))
         .collect();
+    let machine = cx.home.machine();
     let all_names: BTreeSet<String> = by_name.keys().chain(installed.keys()).cloned().collect();
 
     let mut apps = Vec::with_capacity(all_names.len());
     for name in all_names {
         let record = installed.get(&name);
-        let found = by_name.remove(&name).and_then(|found| as_installed(found, record).ok());
-        let (version, version_error) = record_version(cx, &name, record);
+        let found = by_name
+            .remove(&name)
+            .and_then(|found| installed::as_installed(found, record).ok());
+        let installed_void = record.and_then(Record::void_app);
+        let (version, version_error) = match installed_void {
+            Some(app) => package_version(app, versions),
+            None => record_version(cx, &name, record),
+        };
+        let setup_unfinished = installed_void
+            .is_some_and(|app| Left::of(cx, app, set_up.get(&name), |package| machine.has_package(package)).is_any());
         let summary = match (found, record) {
             (Some(found), record) => {
                 let Entry { description, app, .. } = &found.entry;
                 let recipe = found.entry.download();
+                let void = found.entry.void();
                 VendorAppSummary {
                     name: name.clone(),
                     title: app.name.clone(),
@@ -58,20 +97,24 @@ fn listed(cx: &Context, known: Vec<CatalogApp>, installed: &BTreeMap<String, Rec
                     maker: app.maker.clone(),
                     format: recipe.map(|r| r.format.as_str().to_string()),
                     updates_itself: recipe.map(|r| r.updates_itself),
-                    needs_root: recipe.is_some_and(Recipe::needs_root)
+                    needs_root: void.is_some()
+                        || recipe.is_some_and(Recipe::needs_root)
                         || record.is_some_and(|r| !r.root_remove.is_empty()),
                     source: if found.mine { "person" } else { "shipped" }.to_string(),
                     replaces_shipped: found.replaces.is_some(),
-                    recipe_path: Some(found.path.display().to_string()),
-                    origin: Some(origin_of(&found.entry)),
+                    recipe_path: found.mine.then(|| found.path.display().to_string()),
+                    origin: void.is_none().then(|| origin_of(&found.entry)),
+                    packages: void.map_or_default(|void| void.packages.clone()),
                     address: address_of(&found.entry),
                     entry: launcher_entry(&name, Some(&found.entry), record),
                     installed: record.is_some(),
+                    setup_unfinished,
                     version,
                     version_error,
                 }
             }
             (None, Some(record)) => VendorAppSummary {
+                setup_unfinished,
                 version,
                 version_error,
                 ..with_no_recipe(cx, &name, record)
@@ -83,61 +126,54 @@ fn listed(cx: &Context, known: Vec<CatalogApp>, installed: &BTreeMap<String, Rec
     apps
 }
 
-pub(super) fn as_installed(mut found: Found, record: Option<&Record>) -> Result<Found, String> {
-    let Some(record) = record else {
-        return Ok(found);
-    };
-    match (&mut found.entry.source, &record.web) {
-        (Source::Download(_), None) => Ok(found),
-        (Source::Web(web), Some(address)) => {
-            web.address.clone_from(address);
-            Ok(found)
-        }
-        (Source::Web(_), None) => Err(of_another_kind("a download", "a website")),
-        (Source::Download(_), Some(_)) => Err(of_another_kind("a website", "a download")),
-    }
-}
-
-fn of_another_kind(installed: &str, now: &str) -> String {
-    format!("It is installed as {installed}, but its recipe is for {now} now. Remove it before you install that.")
-}
-
 fn with_no_recipe(cx: &Context, name: &str, record: &Record) -> VendorAppSummary {
     let file = cx.places.file(name);
     VendorAppSummary {
         name: name.to_string(),
-        title: App::named_for(name).name,
+        title: title_with_no_recipe(name, record),
         description: String::new(),
         kind: record.kind(),
         group: None,
         maker: None,
         format: None,
         updates_itself: None,
-        needs_root: !record.root_remove.is_empty(),
+        needs_root: record.void.is_some() || !record.root_remove.is_empty(),
         source: source_with_no_recipe(file.as_ref()),
         replaces_shipped: file.as_ref().is_some_and(|f| f.replaces.is_some()),
         recipe_path: file.map(|f| f.path.display().to_string()),
-        origin: Some(record.origin.clone()),
+        origin: record.void.is_none().then(|| record.origin.clone()),
+        packages: record.void_app().map_or_default(|app| app.packages.clone()),
         address: record.web.clone(),
         entry: launcher_entry(name, None, Some(record)),
         installed: true,
+        setup_unfinished: false,
         version: None,
         version_error: None,
     }
 }
 
+fn title_with_no_recipe(name: &str, record: &Record) -> String {
+    match &record.void {
+        Some(entry) => entry.app.name.clone(),
+        None => App::named_for(name).name,
+    }
+}
+
 pub(crate) fn told_by_recipe(cx: &Context, known: Vec<CatalogApp>) -> (Vec<CatalogApp>, Vec<VendorAppSummary>) {
-    let record = |name: &str| cx.home.record(name).ok().flatten();
+    let mut installed = installed::void_apps(cx);
+    for name in cx.home.installed_names() {
+        installed.extend(cx.home.record(&name).ok().flatten().map(|record| (name, record)));
+    }
     let by_recipe = |CatalogApp { found, present }: CatalogApp| {
-        let record = if present { record(&found.name) } else { None };
-        let found = as_installed(found, record.as_ref()).ok()?;
+        let record = installed.get(&found.name);
+        let present = present || record.is_some();
+        let found = installed::as_installed(found, record).ok()?;
         Some(CatalogApp { found, present })
     };
     let known: Vec<CatalogApp> = known.into_iter().filter_map(by_recipe).collect();
     let is_known = |name: &String| known.iter().any(|app| app.found.name == *name);
-    let names = cx.home.installed_names().into_iter().filter(|name| !is_known(name));
-    let by_record = |name: String| Some(with_no_recipe(cx, &name, &record(&name)?));
-    let rest = names.filter_map(by_record).collect();
+    let rest = installed.iter().filter(|(name, _)| !is_known(name));
+    let rest = rest.map(|(name, record)| with_no_recipe(cx, name, record)).collect();
     (known, rest)
 }
 
@@ -158,6 +194,7 @@ fn source_with_no_recipe(file: Option<&RecipeFile>) -> String {
 fn origin_of(entry: &Entry) -> String {
     match &entry.source {
         Source::Download(recipe) => recipe.origin_summary(),
+        Source::Void(_) => VOID.into(),
         Source::Web(web) => web.host(),
     }
 }
@@ -167,11 +204,15 @@ fn address_of(entry: &Entry) -> Option<String> {
 }
 
 fn launcher_entry(name: &str, entry: Option<&Entry>, record: Option<&Record>) -> Option<String> {
+    let void = record.and_then(Record::void_app).or_else(|| entry?.void());
+    if let Some(void) = void {
+        return void.entry.clone();
+    }
     let has = match (record, entry.map(|entry| &entry.source)) {
         (Some(record), _) => !record.desktop.is_empty(),
         (None, Some(Source::Download(recipe))) => recipe.has_launcher_entry(),
         (None, Some(Source::Web(_))) => true,
-        (None, None) => false,
+        (None, Some(Source::Void(_)) | None) => false,
     };
     has.then(|| format!("{name}.desktop"))
 }
@@ -190,9 +231,13 @@ pub(crate) fn show_app(
     let name = args.name.as_str();
     check_name(name).map_err(ActionError::invalid_input)?;
     let lock = journal::lock_if_free(&cx.home, out).map_err(ActionError::io)?;
-    let record = cx.home.record(name).map_err(ActionError::io)?;
+    let record = installed::now(cx, name)?;
     let found = cx.places.find(name);
-    let found = found.and_then(|found| found.map(|found| as_installed(found, record.as_ref())).transpose());
+    let found = found.and_then(|found| {
+        found
+            .map(|found| installed::as_installed(found, record.as_ref()))
+            .transpose()
+    });
     let (found, recipe_error) = match found {
         Err(why) if record.is_some() => (None, Some(why)),
         found => (found.map_err(ActionError::invalid_input)?, None),
@@ -200,19 +245,35 @@ pub(crate) fn show_app(
     if found.is_none() && record.is_none() {
         return Err(missing_recipe_error(cx, name));
     }
-    let (version, version_error) = record_version(cx, name, record.as_ref());
-    let installed_path = record.as_ref().map(|_| cx.home.app(name).display().to_string());
+    let installed_void = record.as_ref().and_then(Record::void_app);
+    let void = installed_void.or_else(|| found.as_ref()?.entry.void());
+    let (version, version_error) = match installed_void {
+        Some(app) => package_version(app, &installed_versions()),
+        None => record_version(cx, name, record.as_ref()),
+    };
+    let in_home = record.as_ref().filter(|record| record.void.is_none());
+    let installed_path = in_home.map(|_| cx.home.app(name).display().to_string());
+    let its_commands = void.map(|app| void_app::commands_shown(cx, app));
+    let missing_of_void = void.map(|app| void_app::left_of(cx, name, app).missing);
     let others_known = match &lock {
         Some(_) => journal::refuse_while_any_kept(&cx.home),
         None => Ok(()),
     };
     drop(lock);
-    let going = record
-        .as_ref()
-        .map(|_| packages::going_with(cx, name, &others_known))
-        .transpose();
-    let removes_packages_error = going.as_ref().err().map(|e| e.message.clone());
-    let removes_packages: Vec<String> = going.ok().flatten().unwrap_or_default().into_iter().collect();
+    let (setup, going) = match void {
+        Some(app) => {
+            let shown = void_app::shown(cx, name, app, &others_known);
+            (Some(shown.setup), shown.removes)
+        }
+        None if record.is_some() => {
+            let going = packages::going_with(cx, name, &others_known);
+            let going = going.map(|going| going.into_iter().collect());
+            (None, going.map_err(|e| e.message))
+        }
+        None => (None, Ok(Vec::new())),
+    };
+    let removes_packages_error = going.as_ref().err().cloned();
+    let removes_packages: Vec<String> = going.unwrap_or_default();
     let for_the_trash = record
         .as_ref()
         .map(|record| keeps::for_the_trash(cx, name, record, &others_known));
@@ -227,31 +288,33 @@ pub(crate) fn show_app(
     };
     let running = record
         .as_ref()
-        .map_or_default(|record| running_now(cx, name, found.as_ref().and_then(|f| f.entry.download()), record));
+        .map_or_default(|record| running_now(cx, name, found.as_ref().map(|f| &f.entry), record));
     match (found, record) {
         (Some(f), record) => {
             let Entry { description, app, .. } = f.entry.clone();
             let recipe = f.entry.download();
             let recorded = record.as_ref().and_then(|r| r.removal.as_ref());
-            let removal = removal_now(recorded, recipe);
+            let removal = removal_now(recorded, Some(&f.entry));
             let (root_packages, root_install, root_remove) = match recipe.and_then(|r| r.root.as_ref()) {
                 Some(r) => (r.packages.clone(), r.install.clone(), r.remove.clone()),
-                None => Default::default(),
+                None => its_commands.unwrap_or_default(),
             };
-            let root_remove = record.as_ref().map_or(root_remove, |r| r.root_remove.clone());
+            let in_home = record.as_ref().filter(|record| record.void.is_none());
+            let root_remove = in_home.map_or(root_remove, |r| r.root_remove.clone());
             let links = recipe.map_or_default(|r| r.links_for(cx.arch));
             let creates = recipe
                 .and_then(|r| r.install.as_ref())
                 .map_or_default(|s| s.creates.clone());
-            let latest = args
-                .release
-                .then(|| f.download().and_then(|recipe| latest_release(cx, recipe)));
+            let missing_packages = missing_of_void.unwrap_or_else(|| recipe.map_or_default(|r| unmet_packages(r, out)));
+            let latest = args.release.then(|| match f.entry.void() {
+                Some(app) => void_app::latest(app, &missing_packages),
+                None => f.download().and_then(|recipe| latest_release(cx, recipe)),
+            });
             let (latest, latest_error) = match latest {
                 Some(Ok(latest)) => (Some(latest), None),
                 Some(Err(why)) => (None, Some(why)),
                 None => (None, None),
             };
-            let missing_packages = recipe.map_or_default(|r| unmet_packages(r, out));
             Ok(VendorAppDetails {
                 name: name.to_string(),
                 title: app.name,
@@ -279,6 +342,8 @@ pub(crate) fn show_app(
                 trash_waits_for,
                 work: removal.as_ref().map_or_default(|r| r.work.clone()),
                 holds: removal.and_then(|r| r.holds),
+                setup,
+                next: f.entry.next.as_ref().map(NextStep::from),
                 latest,
                 latest_error,
                 origin: Some(origin_of(&f.entry)),
@@ -298,9 +363,11 @@ pub(crate) fn show_app(
         }
         (None, Some(rec)) => {
             let file = cx.places.file(name);
+            let (root_packages, root_install, root_remove) =
+                its_commands.unwrap_or_else(|| (Vec::new(), Vec::new(), rec.root_remove.clone()));
             Ok(VendorAppDetails {
                 name: name.to_string(),
-                title: App::named_for(name).name,
+                title: title_with_no_recipe(name, &rec),
                 description: String::new(),
                 kind: rec.kind(),
                 group: None,
@@ -310,16 +377,16 @@ pub(crate) fn show_app(
                 homepage: None,
                 format: None,
                 updates_itself: None,
-                needs_root: !rec.root_remove.is_empty(),
+                needs_root: !(root_packages.is_empty() && root_install.is_empty() && root_remove.is_empty()),
                 source: source_with_no_recipe(file.as_ref()),
                 replaces_shipped: file.as_ref().is_some_and(|f| f.replaces.is_some()),
                 recipe_path: file.map(|f| f.path.display().to_string()),
                 recipe_error,
                 toml: None,
-                origin: Some(rec.origin.clone()),
+                origin: Some(rec.void.as_ref().map_or_else(|| rec.origin.clone(), |_| VOID.into())),
                 address: rec.web.clone(),
                 entry: launcher_entry(name, None, Some(&rec)),
-                missing_packages: Vec::new(),
+                missing_packages: missing_of_void.unwrap_or_default(),
                 missing_packages_bytes: None,
                 removes_packages,
                 removes_packages_error,
@@ -328,6 +395,11 @@ pub(crate) fn show_app(
                 trash_waits_for,
                 work: rec.removal.as_ref().map_or_default(|r| r.work.clone()),
                 holds: rec.removal.as_ref().and_then(|r| r.holds.clone()),
+                setup,
+                next: rec
+                    .void
+                    .as_ref()
+                    .and_then(|entry| entry.next.as_ref().map(NextStep::from)),
                 latest: None,
                 latest_error: args.release.then(|| "It has no recipe that can be used.".to_string()),
                 installed: true,
@@ -337,9 +409,9 @@ pub(crate) fn show_app(
                 installed_path,
                 links: rec.links,
                 creates: rec.creates,
-                root_packages: Vec::new(),
-                root_install: Vec::new(),
-                root_remove: rec.root_remove,
+                root_packages,
+                root_install,
+                root_remove,
             })
         }
         (None, None) => Err(missing_recipe_error(cx, name)),
@@ -389,7 +461,12 @@ fn latest_release(cx: &Context, recipe: &Recipe) -> Result<VendorAppRelease, Str
 }
 
 pub(crate) fn is_installed(cx: &Context, name: &str) -> bool {
-    cx.home.app(name).join(INSTALL_RECORD).exists()
+    cx.home.app(name).join(INSTALL_RECORD).exists() || installed::void_app(cx, name).is_some()
+}
+
+pub(crate) fn kind(cx: &Context, name: &str) -> Option<AppKind> {
+    let found = cx.places.find(name).ok().flatten()?;
+    Some(found.entry.source.kind())
 }
 
 pub(crate) fn discard_recipe(
@@ -408,7 +485,7 @@ pub(crate) fn discard_recipe(
             "The {name} recipe comes with CrowbarOS, so it stays."
         )));
     }
-    if is_installed(cx, name) {
+    if cx.home.app(name).join(INSTALL_RECORD).exists() {
         return Err(ActionError::conflict(format!(
             "{name} is installed. Remove it before its recipe."
         )));
@@ -517,9 +594,11 @@ mod tests {
     use super::*;
     use crate::journal::tests::record;
     use crate::store::{AddedPackages, Home};
+    use crowbar_actions::vendor_apps::VendorAppProcess;
     use crowbar_actions::vendor_apps::recipe::Places;
     use std::fs;
     use std::path::Path;
+    use std::process::Command;
 
     const RECIPE: &str = r#"
 description = "A player"
@@ -622,13 +701,128 @@ packages = ["libplayer"]
                 address.map(|address: Option<&str>| address.map(str::to_owned))
             );
             assert_eq!(rest.len(), usize::from(address.is_none()));
-            let listed = listed(&cx, read(), &BTreeMap::from([("app".into(), record)]));
+            let installed = BTreeMap::from([("app".into(), record)]);
+            let listed = listed(&cx, read(), &installed, &Ok(HashMap::new()), &SetUpApps::new());
             assert_eq!(listed[0].kind, kind);
             assert_eq!(listed[0].source == "refused", address.is_none());
             for summary in rest {
                 assert_eq!((summary.kind, summary.source.as_str()), (kind, "refused"));
             }
         }
+    }
+
+    const VOID_PLAYER: &str = "description = \"A player\"\n[app]\nname = \"Player\"\ngroup = \"create\"\n[void]\npackages = [\"player\", \"codecs\"]\n";
+
+    fn on_void(dir: &Path, packages: &[&str]) -> Context {
+        let mut cx = context(dir);
+        let system = dir.join("system");
+        cx.home = cx.home.on_system(&system);
+        fs::create_dir_all(&cx.places.shipped).unwrap();
+        fs::create_dir_all(cx.home.recipes()).unwrap();
+        fs::create_dir_all(system.join("usr/bin")).unwrap();
+        fs::write(cx.places.shipped.join("player.toml"), VOID_PLAYER).unwrap();
+        for package in packages {
+            let list = cx.home.machine().package_list(package);
+            let file = |path: &str| format!("<dict><key>file</key><string>{path}</string></dict>");
+            let files = file("/usr/bin") + &file(&format!("/usr/bin/{package}")) + &file("/usr/share/doc/readme");
+            fs::create_dir_all(list.parent().unwrap()).unwrap();
+            fs::write(
+                list,
+                format!("<plist><dict><key>files</key><array>{files}</array></dict></plist>"),
+            )
+            .unwrap();
+        }
+        cx
+    }
+
+    #[test]
+    fn a_void_app_and_an_app_whose_recipe_is_for_one_now_are_each_told_as_what_is_installed() {
+        const SITE: &str = "description = \"A site\"\n[web]\naddress = \"https://player.example.org/\"\n";
+        for (packages, has_record, own, kind, by_recipe) in [
+            (&["player"][..], false, None, Some(AppKind::Void), true),
+            (&["player"], false, Some(RECIPE), Some(AppKind::Void), false),
+            (&["player"], false, Some(SITE), Some(AppKind::Void), false),
+            (&["player"], false, Some("broken = "), Some(AppKind::Void), false),
+            (&["player"], true, None, Some(AppKind::Download), false),
+            (&["player"], true, Some(RECIPE), Some(AppKind::Download), true),
+            (&[], true, None, Some(AppKind::Download), false),
+            (&["codecs"], false, None, None, true),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let cx = on_void(dir.path(), packages);
+            if let Some(own) = own {
+                fs::write(cx.home.recipes().join("player.toml"), own).unwrap();
+            }
+            if has_record {
+                installed(&cx, "player");
+            }
+            let (known, _) = catalog::read(&cx.places, &cx.home.machine());
+            let (known, rest) = told_by_recipe(&cx, known);
+            let present = known.first().map(|app| app.present);
+            assert_eq!(present, by_recipe.then_some(kind.is_some()), "{own:?}");
+            assert_eq!(rest.first().map(|app| app.kind), kind.filter(|_| !by_recipe));
+            let listed = list_apps(&cx, &Output::Discard).unwrap().apps;
+            assert_eq!(listed.len(), 1);
+            assert_eq!(listed[0].installed.then_some(listed[0].kind), kind, "{own:?}");
+            assert_eq!(listed[0].source == "refused", !by_recipe);
+            if kind == Some(AppKind::Void) {
+                assert_eq!((listed[0].title.as_str(), listed[0].needs_root), ("Player", true));
+                assert_eq!(listed[0].packages, ["player", "codecs"]);
+            }
+        }
+    }
+
+    #[test]
+    fn what_runs_of_a_void_app_is_the_same_by_itself_as_in_all_there_is_to_show_whatever_its_recipe_is_for_now() {
+        let dir = tempfile::tempdir().unwrap();
+        let cx = on_void(dir.path(), &["player", "codecs"]);
+        let runs = |program: &str| {
+            let program = cx.home.machine().program(program);
+            let copied = Command::new("cp").arg("/usr/bin/sleep").arg(&program).status();
+            assert!(copied.unwrap().success());
+            Command::new(&program).arg("300").spawn().unwrap()
+        };
+        let mut of_another = runs("other");
+        let told = || {
+            let args = VendorAppsShowArgs {
+                name: "player".into(),
+                release: false,
+            };
+            let shown = show_app(&cx, &args, &Output::Discard).unwrap();
+            let in_use = keeps::in_use(&cx, "player").unwrap();
+            assert_eq!(shown.running, in_use.running);
+            assert_eq!(shown.trash_waits_for, in_use.trash_waits_for);
+            assert_eq!((shown.trash_error, shown.kind), (None, AppKind::Void));
+            let pids = |processes: Vec<VendorAppProcess>| processes.iter().map(|it| it.pid).collect::<Vec<_>>();
+            (pids(in_use.running), pids(in_use.trash_waits_for))
+        };
+        assert_eq!(told(), (vec![], vec![]));
+        let mut its = runs("codecs");
+        for own in ["", RECIPE, "broken = "] {
+            if !own.is_empty() {
+                fs::write(cx.home.recipes().join("player.toml"), own).unwrap();
+            }
+            assert_eq!(told(), (vec![its.id()], vec![its.id()]), "{own}");
+        }
+        fs::write(cx.home.machine().package_list("codecs"), "no list").unwrap();
+        let unknown = keeps::in_use(&cx, "player").err().unwrap().message;
+        for running in [&mut its, &mut of_another] {
+            running.kill().unwrap();
+            running.wait().unwrap();
+        }
+        assert!(unknown.contains("nothing goes to the Trash"), "{unknown}");
+        fs::remove_file(cx.home.machine().package_list("player")).unwrap();
+        assert!(keeps::in_use(&cx, "player").is_err());
+    }
+
+    #[test]
+    fn a_void_app_needs_its_other_packages_and_its_own_is_the_app() {
+        let dir = tempfile::tempdir().unwrap();
+        let cx = on_void(dir.path(), &["player", "codecs"]);
+        let needed = BTreeMap::from([("codecs".to_string(), vec!["Player".to_string()])]);
+        assert_eq!(packages::in_use(&cx), needed);
+        fs::remove_file(cx.home.machine().package_list("player")).unwrap();
+        assert_eq!(packages::in_use(&cx), BTreeMap::new());
     }
 
     #[test]
@@ -663,7 +857,7 @@ packages = ["libplayer"]
         for (present, installed) in [(true, BTreeMap::new()), (false, record)] {
             let (mut known, _) = catalog::read(&cx.places, &cx.home.machine());
             known[0].present = present;
-            let apps = listed(&cx, known, &installed);
+            let apps = listed(&cx, known, &installed, &Ok(HashMap::new()), &SetUpApps::new());
             assert_eq!(apps[0].installed, !installed.is_empty());
             assert_eq!(apps[0].version_error.is_some(), apps[0].installed);
         }

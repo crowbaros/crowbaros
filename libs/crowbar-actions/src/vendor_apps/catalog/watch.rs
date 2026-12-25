@@ -115,7 +115,7 @@ mod tests {
                 shipped: self.0.path().join("shipped"),
             };
             let home = self.0.path().to_owned();
-            CatalogWatcher::new(&places, &Machine { home }).unwrap()
+            CatalogWatcher::new(&places, &Machine::of(home)).unwrap()
         }
     }
 

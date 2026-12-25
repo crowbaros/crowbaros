@@ -94,7 +94,7 @@ fn run_xbps_ok(xbps_query: &Path, args: &[&str]) -> Result<String, ActionError> 
     decode_xbps_stdout(xbps_query, out.stdout)
 }
 
-fn run_xbps_optional(xbps_query: &Path, args: &[&str]) -> Result<Option<String>, ActionError> {
+pub(super) fn run_xbps_optional(xbps_query: &Path, args: &[&str]) -> Result<Option<String>, ActionError> {
     let out = run_xbps_raw(xbps_query, args)?;
     let err = String::from_utf8_lossy(&out.stderr);
     // Check mirror/fetch diagnostics before treating exit code 2 (ENOENT) as missing.

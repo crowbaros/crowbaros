@@ -26,8 +26,8 @@ pub const ARG_SYNC: &str = "sync";
 /// string.
 pub const ARG_LABEL: &str = "label";
 
-/// The service's name for `services start`, `services stop`, and `services
-/// restart`, and the core's for `diagnostics core`: a string.
+/// The service's name for each act on a service, and the core's for
+/// `diagnostics core`: a string.
 pub const ARG_NAME: &str = "name";
 
 /// The zone's name for `time-zone set`: a string.
@@ -67,29 +67,36 @@ impl PowerAct {
     }
 }
 
-/// One of the three acts on a service, each carried out as root behind the ask.
+/// One of the acts on a service, each carried out as root behind the ask.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ServiceAct {
     Start,
     Stop,
     Restart,
+    /// Turned on: started now, and each time the machine starts.
+    Enable,
+    /// Turned off: stopped now, and no longer started with the machine.
+    Disable,
 }
 
 impl ServiceAct {
+    /// Every act on a service.
+    pub const ALL: [Self; 5] = [Self::Start, Self::Stop, Self::Restart, Self::Enable, Self::Disable];
+
     /// The act's word in its action name: `services start`, and so on.
     pub const fn name(self) -> &'static str {
         match self {
             Self::Start => "start",
             Self::Stop => "stop",
             Self::Restart => "restart",
+            Self::Enable => "enable",
+            Self::Disable => "disable",
         }
     }
 
-    /// The act whose word is `name`, or `None` when it is none of the three.
+    /// The act whose word is `name`, or `None` when it is none of them.
     pub fn named(name: &str) -> Option<Self> {
-        [Self::Start, Self::Stop, Self::Restart]
-            .into_iter()
-            .find(|act| act.name() == name)
+        Self::ALL.into_iter().find(|act| act.name() == name)
     }
 }
 
@@ -115,7 +122,7 @@ pub enum RootAction {
 
 impl RootAction {
     /// Every action the root helper knows.
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 20] = [
         Self::SoftwareInstall,
         Self::SoftwareRemove,
         Self::SoftwareUpdate,
@@ -129,6 +136,8 @@ impl RootAction {
         Self::Service(ServiceAct::Start),
         Self::Service(ServiceAct::Stop),
         Self::Service(ServiceAct::Restart),
+        Self::Service(ServiceAct::Enable),
+        Self::Service(ServiceAct::Disable),
         Self::DiagnosticsCore,
         Self::TimeZoneSet,
         Self::SystemCopyApply,
@@ -245,8 +254,7 @@ impl RootAct {
         RootAction::SnapshotsRestore.with(one_argument(ARG_LABEL, Value::from(label)))
     }
 
-    /// `services start`, `services stop`, or `services restart` of the
-    /// service named `name`.
+    /// `services start`, or another act, on the service named `name`.
     pub fn service(act: ServiceAct, name: &str) -> Self {
         RootAction::Service(act).with(one_argument(ARG_NAME, Value::from(name)))
     }
@@ -323,7 +331,7 @@ pub struct SnapshotChange {
     pub label: String,
 }
 
-/// Answer after `sv` brought the service to its new state.
+/// Answer once the service is in its new state.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ServiceActResult {
@@ -530,6 +538,8 @@ mod tests {
                 "services start",
                 "services stop",
                 "services restart",
+                "services enable",
+                "services disable",
                 "diagnostics core",
                 "time-zone set",
                 "system-copy apply",
@@ -551,7 +561,7 @@ mod tests {
         ] {
             assert_eq!(RootAction::named(thing, act), None, "{thing} {act}");
         }
-        for act in [ServiceAct::Start, ServiceAct::Stop, ServiceAct::Restart] {
+        for act in ServiceAct::ALL {
             assert_eq!(ServiceAct::named(act.name()), Some(act));
         }
         assert_eq!(ServiceAct::named("reload"), None);

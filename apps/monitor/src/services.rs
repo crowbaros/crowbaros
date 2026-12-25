@@ -20,7 +20,7 @@ pub fn read() -> Result<Vec<Service>, String> {
 /// start one that is not running; stop one that runs, or that runit is still
 /// trying to bring up (a service that keeps failing reads `down` or `finish`
 /// and `want up` between tries); restart one that runs. Never stop or
-/// restart one Base keeps up.
+/// restart one Base keeps up. Monitor turns none on or off.
 pub fn offered(service: &Service, act: ServiceAct) -> bool {
     if !crowbar_actions::services::can_change(&service.name) {
         return false;
@@ -34,6 +34,7 @@ pub fn offered(service: &Service, act: ServiceAct) -> bool {
             (running || retrying) && allowed()
         }
         ServiceAct::Restart => running && allowed(),
+        ServiceAct::Enable | ServiceAct::Disable => false,
     }
 }
 
@@ -63,6 +64,8 @@ pub const fn label(act: ServiceAct) -> &'static str {
         ServiceAct::Start => "Start",
         ServiceAct::Stop => "Stop",
         ServiceAct::Restart => "Restart",
+        ServiceAct::Enable => "Turn on",
+        ServiceAct::Disable => "Turn off",
     }
 }
 
@@ -87,6 +90,8 @@ pub fn outcome(act: ServiceAct, name: &str, result: Result<(), ActionError>) -> 
         ServiceAct::Start => "Started",
         ServiceAct::Stop => "Stopped",
         ServiceAct::Restart => "Restarted",
+        ServiceAct::Enable => "Turned on",
+        ServiceAct::Disable => "Turned off",
     };
     match result {
         Ok(()) => format!("{done} {name}. The list catches up within five seconds."),

@@ -151,7 +151,7 @@ impl Machine for ThisMachine {
                 };
                 let app = without_addresses(Engine.show(&args).map_err(cannot_look_up)?);
                 Ok(match app.kind {
-                    AppKind::Download => Details::App(Box::new(app)),
+                    AppKind::Download | AppKind::Void => Details::App(Box::new(app)),
                     AppKind::Web => Details::Web(Box::new(WebDetails {
                         browser: apps::web_app_browser().unwrap_or_else(|error| {
                             eprintln!("crowbaros-software: {error}");

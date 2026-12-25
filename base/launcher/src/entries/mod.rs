@@ -92,6 +92,7 @@ pub(super) struct Places {
     icons: IconFolders,
     recipes: PathBuf,
     base_apps: PathBuf,
+    system: PathBuf,
     /// How long one reply waits for icons to be drawn, in all.
     draw_budget: Duration,
     /// How many icons are still drawing after the replies that asked for
@@ -128,6 +129,7 @@ impl Places {
             icons: IconFolders::for_person(person.dir.clone()),
             recipes: SHIPPED_RECIPES_DIR.into(),
             base_apps: BASE_APPS.into(),
+            system: "/".into(),
             draw_budget: DRAW_BUDGET,
             late: &LATE,
             lstat,

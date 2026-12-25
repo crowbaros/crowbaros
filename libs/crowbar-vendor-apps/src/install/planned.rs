@@ -7,7 +7,7 @@ use super::apply::{Checked, Fetched, Preflight, fetch_checked, preflight_install
 use super::claims::For;
 use super::lifecycle::{Lookup, Missed, Newer, look_up, put};
 use super::side_by_side::side_by_side;
-use super::{AsRoot, Context, label, packages, refuse_systems_root, unmet_packages};
+use super::{AsRoot, Context, label, packages, refuse_systems_root, unmet_packages, void_apps_but};
 use crate::format::appimage::AppImage;
 use crate::output::Output;
 use crate::store::{AppImageVersion, Record};
@@ -230,6 +230,8 @@ fn in_use(cx: &Context, unneeded: &BTreeMap<String, PackageFiles>) -> Result<BTr
             AppImageVersion::Release(_) => {}
         }
     }
+    let void_apps = void_apps_but(cx, None).map_err(ActionError::io)?;
+    used.extend(void_apps.iter().flat_map(|found| found.entry.void_packages().to_vec()));
     used.extend(search.used());
     used.retain(|package| unneeded.contains_key(package));
     Ok(used)
@@ -395,6 +397,26 @@ mod tests {
         assert!(apps.in_use().unwrap_err().starts_with("site: "));
         fs::remove_file(&recipe).unwrap();
         assert_eq!(apps.in_use().unwrap(), [""; 0]);
+    }
+
+    #[test]
+    fn a_package_that_is_an_app_or_that_one_names_is_in_use_while_the_app_is_there() {
+        let mut apps = Apps::new();
+        apps.cx.home = apps.cx.home.on_system(&apps.cx.home.join(Path::new("system")));
+        let recipe = "description = \"An app\"\n[void]\npackages = [\"tool\", \"named\"]\n";
+        fs::write(apps.cx.places.shipped.join("app.toml"), recipe).unwrap();
+        assert_eq!(apps.in_use().unwrap(), [""; 0]);
+        let database = apps.cx.home.join(Path::new("system/var/db/xbps"));
+        fs::create_dir_all(&database).unwrap();
+        fs::write(database.join(".tool-files.plist"), "").unwrap();
+        assert_eq!(apps.in_use().unwrap(), ["named", "tool"]);
+        let own = apps.cx.places.person.join("app.toml");
+        for replaced in [RECIPE, "broken = "] {
+            fs::write(&own, replaced).unwrap();
+            assert_eq!(apps.in_use().unwrap(), ["named", "tool"], "{replaced}");
+        }
+        fs::write(apps.cx.places.shipped.join("app.toml"), "[void]\nbroken = ").unwrap();
+        assert!(apps.in_use().unwrap_err().contains("is refused"));
     }
 
     #[test]

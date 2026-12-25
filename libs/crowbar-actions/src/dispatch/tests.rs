@@ -2,7 +2,7 @@ use super::*;
 use crate::describe::describe;
 use crate::error::ErrorKind;
 use crate::job::{OnProgress, Progress};
-use crate::vendor_apps::VendorAppDiscardResult;
+use crate::vendor_apps::{VendorAppDiscardResult, VendorAppsNextArgs};
 use crate::windows::WindowList;
 use serde_json::json;
 use std::fs;
@@ -47,6 +47,10 @@ impl VendorAppsPort for NoVendorApps {
 
     fn label(&self, name: &str) -> String {
         name.into()
+    }
+
+    fn kind(&self, _: &str) -> Option<crate::vendor_apps::recipe::AppKind> {
+        None
     }
 
     fn is_installed(&self, _: &str) -> bool {
@@ -103,6 +107,11 @@ impl VendorAppsPort for NoVendorApps {
     ) -> Result<crate::vendor_apps::VendorAppUpdateResult, ActionError> {
         Self::none()
     }
+
+    fn next(&self, _: &VendorAppsNextArgs) -> Result<crate::vendor_apps::VendorAppNextResult, ActionError> {
+        Self::none()
+    }
+
     fn check(&self, _names: &[String]) -> Result<crate::vendor_apps::VendorAppCheckResult, ActionError> {
         Self::none()
     }
@@ -427,6 +436,10 @@ impl VendorAppsPort for FakeVendorApps {
         name.into()
     }
 
+    fn kind(&self, _: &str) -> Option<crate::vendor_apps::recipe::AppKind> {
+        None
+    }
+
     fn is_installed(&self, _: &str) -> bool {
         false
     }
@@ -470,11 +483,12 @@ impl VendorAppsPort for FakeVendorApps {
             asset: Some("tool.tar.gz".into()),
             sha256: Some("00".into()),
             sha512: Some("11".into()),
-            installed_path: "/home/person/.local/share/crowbaros/apps/tool".into(),
+            installed_path: Some("/home/person/.local/share/crowbaros/apps/tool".into()),
             version: Some("1".into()),
             links: vec!["tool".into()],
             desktop_entries: Vec::new(),
             root_acts_ran: 0,
+            next: None,
         })
     }
 
@@ -493,11 +507,12 @@ impl VendorAppsPort for FakeVendorApps {
             asset: None,
             sha256: None,
             sha512: None,
-            installed_path: "/home/person/.local/share/crowbaros/apps/example.org".into(),
+            installed_path: Some("/home/person/.local/share/crowbaros/apps/example.org".into()),
             version: None,
             links: Vec::new(),
             desktop_entries: Vec::new(),
             root_acts_ran: 0,
+            next: None,
         })
     }
 
@@ -512,7 +527,7 @@ impl VendorAppsPort for FakeVendorApps {
         on(Progress::Text(OutputStream::Stdout, "Removing...\n"));
         Ok(crate::vendor_apps::VendorAppRemoveResult {
             name: name.into(),
-            removed_path: "/home/person/.local/share/crowbaros/apps/tool".into(),
+            removed_path: Some("/home/person/.local/share/crowbaros/apps/tool".into()),
             removed_links: vec!["tool".into()],
             removed_creates: Vec::new(),
             removed_desktop_files: 0,
@@ -524,6 +539,8 @@ impl VendorAppsPort for FakeVendorApps {
             holds: None,
             work: Vec::new(),
             removed_packages: Vec::new(),
+            turned_off: Vec::new(),
+            stays: None,
             trashed: Vec::new(),
         })
     }
@@ -538,6 +555,17 @@ impl VendorAppsPort for FakeVendorApps {
         on(Progress::Text(OutputStream::Stdout, "Checking...\n"));
         Ok(crate::vendor_apps::VendorAppUpdateResult { results: Vec::new() })
     }
+
+    fn next(&self, args: &VendorAppsNextArgs) -> Result<crate::vendor_apps::VendorAppNextResult, ActionError> {
+        let VendorAppsNextArgs { name, begin } = args;
+        self.called(format!("next {name} {begin}"));
+        Ok(crate::vendor_apps::VendorAppNextResult {
+            name: name.into(),
+            done: false,
+            link: begin.then(|| "https://example.org/a".into()),
+        })
+    }
+
     fn check(&self, names: &[String]) -> Result<crate::vendor_apps::VendorAppCheckResult, ActionError> {
         use crate::vendor_apps::{VendorAppCheckItem, VendorAppCheckResult, VendorAppCheckStatus};
         self.called(format!("check {names:?}"));
@@ -617,6 +645,14 @@ fn vendor_app_actions_dispatch_through_the_port_with_the_socket_and_the_output_a
     assert_eq!(out, json!({"name": "tool", "path": "/recipes/tool.toml"}));
 
     let args = json!({"address": "example.org", "name": "Example", "icon": "/a.png"});
+    for (args, link) in [
+        (json!({"name": "tool"}), Value::Null),
+        (json!({"name": "tool", "begin": true}), json!("https://example.org/a")),
+    ] {
+        let (id, out) = run("next", args).unwrap();
+        assert_eq!(id, ActionId::VendorAppsNext);
+        assert_eq!(out, json!({"name": "tool", "done": false, "link": link}));
+    }
     let (id, out) = run("add-website", args).unwrap();
     assert_eq!(id, ActionId::VendorAppsAddWebsite);
     assert_eq!(format_human(id, &out), "Installed example.org.");
@@ -650,6 +686,7 @@ fn vendor_app_actions_dispatch_through_the_port_with_the_socket_and_the_output_a
         ("check", json!({"names": "tool"})),
         ("check", json!({"extra": true})),
         ("add-website", json!({"name": "Example"})),
+        ("next", json!({"begin": true})),
     ] {
         let err = run(act, args.clone()).unwrap_err();
         assert_eq!(err.kind, ErrorKind::InvalidInput, "vendor-apps {act} {args}");
@@ -666,6 +703,8 @@ fn vendor_app_actions_dispatch_through_the_port_with_the_socket_and_the_output_a
             "remove tool true /nonexistent/root-helper",
             "show tool true",
             "discard tool",
+            "next tool false",
+            "next tool true",
             "add-website example.org Some(\"Example\") Some(\"/a.png\")",
             "remove tool false /nonexistent/root-helper",
             "update [\"tool\", \"other\"] /nonexistent/root-helper",

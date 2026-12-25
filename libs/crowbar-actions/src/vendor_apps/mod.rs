@@ -2,7 +2,7 @@
 //! Vendor app OS actions (`vendor-apps list`, `vendor-apps show`,
 //! `vendor-apps save`, `vendor-apps discard`, `vendor-apps install`,
 //! `vendor-apps remove`, `vendor-apps update`, `vendor-apps check`,
-//! `vendor-apps add-website`): their
+//! `vendor-apps add-website`, `vendor-apps next`): their
 //! arguments and answers, the recipe a person or the Agent saves, and the port
 //! the actions are carried out through.
 //!
@@ -13,9 +13,9 @@ pub mod catalog;
 pub mod recipe;
 
 use crate::error::ActionError;
-use crate::job::OnProgress;
+use crate::job::{NextStep, OnProgress};
 use crowbar_ipc::package_use::PackageFiles;
-use recipe::{AppKind, EntryInput, Group, RootCommand};
+use recipe::{AppKind, EntryInput, Group, Next, RootCommand};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -80,6 +80,17 @@ pub struct VendorAppsDiscardArgs {
     pub name: String,
 }
 
+/// Arguments for `vendor-apps next`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VendorAppsNextArgs {
+    pub name: String,
+    /// Whether to begin the step too, where it is not done, for the address it
+    /// goes on at.
+    #[serde(default)]
+    pub begin: bool,
+}
+
 /// Arguments for `vendor-apps update`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -128,15 +139,23 @@ pub struct VendorAppSummary {
     pub format: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updates_itself: Option<bool>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub needs_root: bool,
     /// `shipped` or `person`, `missing` for an installed app with no recipe,
     /// or `refused` for one whose recipe cannot be used.
     pub source: String,
+    /// Whether it is the person's recipe in the place of a shipped one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub replaces_shipped: bool,
+    /// The recipe's file, where CrowbarOS does not ship it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recipe_path: Option<String>,
+    /// Where a download's releases are, or a web app's host.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<String>,
+    /// The Void packages that are the app, the app itself first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub packages: Vec<String>,
     /// The page a web app opens at.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub address: Option<String>,
@@ -144,6 +163,10 @@ pub struct VendorAppSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entry: Option<String>,
     pub installed: bool,
+    /// Whether part of what the app needs of the system is not set up, which
+    /// an install then does.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub setup_unfinished: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -200,6 +223,7 @@ pub struct VendorAppDetails {
     pub installed_path: Option<String>,
     pub links: BTreeMap<String, String>,
     pub creates: Vec<String>,
+    /// The Void packages it needs, or is.
     pub root_packages: Vec<String>,
     pub root_install: Vec<RootCommand>,
     pub root_remove: Vec<RootCommand>,
@@ -230,10 +254,59 @@ pub struct VendorAppDetails {
     pub work: Vec<String>,
     /// What is in those paths.
     pub holds: Option<String>,
+    /// What an app of Void's packages needs of the system. None for any other.
+    pub setup: Option<VendorAppSetup>,
+    /// The step left to the person once it is installed. Whether it is done is
+    /// for `vendor-apps next` to say, which runs a program of the app's.
+    pub next: Option<NextStep>,
     /// Its latest release, where that was asked for and found.
     pub latest: Option<VendorAppRelease>,
     /// Why the latest release that was asked for cannot be had.
     pub latest_error: Option<String>,
+}
+
+/// What an app of Void's packages needs of the system besides them.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VendorAppSetup {
+    /// Whether the app is installed and part of this is not done: a service is
+    /// off or not running, one of `missing_packages` is needed too, or, with neither, a
+    /// command of `root_install` did not run or no longer holds.
+    pub unfinished: bool,
+    /// The services an install turns on.
+    pub services: Vec<String>,
+    /// Those of `services` that are off, or on and not running, for an
+    /// installed app.
+    pub services_off: Vec<String>,
+    /// Those of `services` that removing the app turns off: it turned them on
+    /// and no other app needs them, or they go with its packages.
+    pub turns_off: Vec<String>,
+    /// Why the installed app cannot be removed: the packages that need it, or
+    /// `CrowbarOS` where it is part of the system.
+    pub needed_by: Vec<String>,
+    /// One sentence that says what a removal leaves on the machine outside the
+    /// home.
+    pub stays: Option<String>,
+}
+
+impl From<&Next> for NextStep {
+    fn from(next: &Next) -> Self {
+        Self {
+            label: next.label.clone(),
+            says: next.says.clone(),
+        }
+    }
+}
+
+/// Result returned by `vendor-apps next`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VendorAppNextResult {
+    pub name: String,
+    pub done: bool,
+    /// The `https` address the step goes on at, once it is begun. It is the
+    /// caller's to open.
+    pub link: Option<String>,
 }
 
 /// A path an app keeps of its own, from the home.
@@ -296,19 +369,23 @@ pub struct VendorAppSaveResult {
 #[serde(deny_unknown_fields)]
 pub struct VendorAppInstallResult {
     pub name: String,
-    /// Where it comes from: a release's origin, or a web app's address.
+    /// Where it comes from: a release's origin, a web app's address, or Void.
     pub origin: String,
-    /// The release, the file taken from it and that file's checksums, which a
-    /// web app has none of.
+    /// The release, the file taken from it and that file's checksums, which
+    /// only a download has.
     pub release: Option<String>,
     pub asset: Option<String>,
     pub sha256: Option<String>,
     pub sha512: Option<String>,
-    pub installed_path: String,
+    /// The app's folder. None for an app of Void's packages.
+    pub installed_path: Option<String>,
     pub version: Option<String>,
     pub links: Vec<String>,
     pub desktop_entries: Vec<String>,
     pub root_acts_ran: usize,
+    /// The step left to the person now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<NextStep>,
 }
 
 /// Result returned by `vendor-apps remove`.
@@ -316,7 +393,8 @@ pub struct VendorAppInstallResult {
 #[serde(deny_unknown_fields)]
 pub struct VendorAppRemoveResult {
     pub name: String,
-    pub removed_path: String,
+    /// The app's folder. None for an app of Void's packages.
+    pub removed_path: Option<String>,
     pub removed_links: Vec<String>,
     pub removed_creates: Vec<String>,
     pub removed_desktop_files: usize,
@@ -341,6 +419,12 @@ pub struct VendorAppRemoveResult {
     pub work: Vec<String>,
     /// The Void packages that went with it.
     pub removed_packages: Vec<String>,
+    /// The services that were turned off.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub turned_off: Vec<String>,
+    /// One sentence that says what stays on the machine outside the home.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stays: Option<String>,
     /// What was moved to the Trash, by the full path it had.
     pub trashed: Vec<String>,
 }
@@ -430,6 +514,9 @@ pub enum VendorAppCheckStatus {
     UpdatesItself,
     /// It is a website, which has no release.
     NothingToUpdate,
+    /// It comes from Void's packages, which `software update-everything`
+    /// updates together.
+    WithSystem,
     /// Its vendor could not be reached: offline, or its server down.
     Unreachable,
     /// Its latest release was found and could not be used: its recipe is gone
@@ -493,7 +580,7 @@ impl VendorAppCheckResult {
     }
 }
 
-/// What carries out the nine `vendor-apps` actions. The engine in
+/// What carries out the ten `vendor-apps` actions. The engine in
 /// `crowbar-vendor-apps` implements it, and a program that can install hands
 /// that engine to [`crate::dispatch::DispatchContext`].
 ///
@@ -510,6 +597,9 @@ pub trait VendorAppsPort {
 
     /// How the app is named to people, as [`label`] has it.
     fn label(&self, name: &str) -> String;
+
+    /// What the app of this recipe is. None where there is no recipe to say.
+    fn kind(&self, name: &str) -> Option<AppKind>;
 
     /// Whether the app is installed.
     fn is_installed(&self, name: &str) -> bool;
@@ -532,8 +622,9 @@ pub trait VendorAppsPort {
     /// its icon.
     fn discard(&self, name: &str) -> Result<VendorAppDiscardResult, ActionError>;
 
-    /// Installs a vendor app by recipe name. Its release is downloaded and
-    /// checked before anything is asked for or changed.
+    /// Installs an app by recipe name. A release is downloaded and checked
+    /// before anything is asked for or changed. For an app of Void's packages
+    /// that is installed already, whatever is left of its setup is done.
     fn install(
         &self,
         root_helper_socket: &Path,
@@ -556,6 +647,10 @@ pub trait VendorAppsPort {
         args: &VendorAppsRemoveArgs,
         on: OnProgress<'_>,
     ) -> Result<VendorAppRemoveResult, ActionError>;
+
+    /// Whether the step after an installed app's install is done, and with
+    /// `begin` the address it goes on at.
+    fn next(&self, args: &VendorAppsNextArgs) -> Result<VendorAppNextResult, ActionError>;
 
     /// Updates installed vendor apps, or the named ones.
     fn update(

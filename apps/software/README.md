@@ -26,6 +26,12 @@ says of it. One with no icon that can be drawn has the symbol of a website. An
 installed app is a web app or not by how it was installed. When its recipe is now
 for the other, the page says so, and the app is removed as what it is.
 
+An app from Void's packages that CrowbarOS ships a recipe for stands for its packages,
+so no list shows it twice. **Install** adds them and does the setup, behind one yes. The
+question before its removal names the packages and services that go, and what stays on
+the machine. It updates with the system, on **Updates**. While part of its setup is not
+done, its page says so and has **Install again**, which does what is left.
+
 The search field looks through the catalog, the installed apps, every Void package
 and every installed one, so that a package Void no longer has, or whose list
 cannot be read, is found too. Apps come first. The packages follow under their own

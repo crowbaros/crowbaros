@@ -3,7 +3,7 @@
 //! recipe's release, downloads and checks it, unpacks it into the person's
 //! home, and keeps the record that lets it update or remove the app.
 //!
-//! `crowbar-actions` holds the nine `vendor-apps` actions' arguments, answers,
+//! `crowbar-actions` holds the ten `vendor-apps` actions' arguments, answers,
 //! and recipe model. This crate carries them out, as [`Engine`] behind
 //! `crowbar-actions`'s `VendorAppsPort` for the `crowbar` command, and through
 //! the functions here for an app that installs in its own process.
@@ -39,11 +39,12 @@ use crowbar_actions::error::ActionError;
 use crowbar_actions::job::{OnProgress, text_alone};
 use crowbar_actions::root_helper;
 use crowbar_actions::vendor_apps::catalog::{self, CatalogApp, CatalogWatcher};
+use crowbar_actions::vendor_apps::recipe::AppKind;
 use crowbar_actions::vendor_apps::{
     PlannedUpdates, VendorAppCheckResult, VendorAppDetails, VendorAppDiscardResult, VendorAppInstallResult,
-    VendorAppList, VendorAppProcess, VendorAppRemoveResult, VendorAppSaveArgs, VendorAppSaveResult, VendorAppSummary,
-    VendorAppUpdateResult, VendorAppsAddWebsiteArgs, VendorAppsInstallArgs, VendorAppsPort, VendorAppsRemoveArgs,
-    VendorAppsShowArgs,
+    VendorAppList, VendorAppNextResult, VendorAppProcess, VendorAppRemoveResult, VendorAppSaveArgs,
+    VendorAppSaveResult, VendorAppSummary, VendorAppUpdateResult, VendorAppsAddWebsiteArgs, VendorAppsInstallArgs,
+    VendorAppsNextArgs, VendorAppsPort, VendorAppsRemoveArgs, VendorAppsShowArgs,
 };
 use crowbar_actions::watch::WatchHandle;
 use crowbar_ipc::root_helper::OutputStream;
@@ -67,6 +68,10 @@ impl VendorAppsPort for Engine {
 
     fn label(&self, name: &str) -> String {
         Context::from_env().map_or_else(|_| name.to_string(), |cx| install::label(&cx, name))
+    }
+
+    fn kind(&self, name: &str) -> Option<AppKind> {
+        install::kind(&Context::from_env().ok()?, name)
     }
 
     fn is_installed(&self, name: &str) -> bool {
@@ -116,6 +121,10 @@ impl VendorAppsPort for Engine {
         on: OnProgress<'_>,
     ) -> Result<VendorAppRemoveResult, ActionError> {
         install::remove_app(&Context::from_env()?, root_helper_socket, args, &Output::Reported(on))
+    }
+
+    fn next(&self, args: &VendorAppsNextArgs) -> Result<VendorAppNextResult, ActionError> {
+        install::next(&Context::from_env()?, args)
     }
 
     fn update(
@@ -172,8 +181,8 @@ pub fn watch_catalog(on_change: impl FnMut() -> bool + Send + 'static) -> Result
 }
 
 /// The room an installed app takes in the home: its folder and what its
-/// install step made. None for a web app, which keeps nothing there. It reads
-/// every folder of the app's.
+/// install step made. None for a web app and for a Void app, which have nothing
+/// there. It reads every folder of the app's.
 pub fn size(name: &str) -> Option<u64> {
     install::size(&Context::from_env().ok()?, name)
 }

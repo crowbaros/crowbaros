@@ -19,7 +19,7 @@ chrono = { workspace = true, optional = true }
 crowbar-actions = { path = "../../libs/crowbar-actions", features = ["icons"] }
 crowbar-protocol = { path = "../../libs/crowbar-protocol", optional = true }
 crowbar-vendor-apps = { path = "../../libs/crowbar-vendor-apps" }
-roxmltree = "0.21"
+roxmltree = { workspace = true }
 rustix = { workspace = true, features = ["process"] }
 serde_json = { workspace = true, optional = true }
 gpui = { workspace = true, optional = true }

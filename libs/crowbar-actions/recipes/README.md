@@ -2,7 +2,8 @@
 
 `crowbar vendor-apps` installs a vendor app, one that Void's repositories do
 not carry, from its vendor's own release. It also installs a website as an app
-([below](#a-web-app)).
+([below](#a-web-app)), and an app from Void's packages with the setup that makes
+it ready to use ([below](#a-void-app)).
 The engine lives in [`libs/crowbar-vendor-apps`](../../crowbar-vendor-apps/README.md),
 and the actions' arguments, answers, and recipe model in
 [`libs/crowbar-actions`](../README.md). They are exposed as OS
@@ -29,6 +30,7 @@ crowbar vendor-apps check [codex]            # say which of them have a newer re
 crowbar vendor-apps remove codex [--trash]   # remove the app, and with --trash move what it keeps to the Trash
 crowbar vendor-apps save --json --input -    # validate and write a custom recipe to ~/.config/crowbaros/recipes/
 crowbar vendor-apps add-website calendar.google.com   # install any website as an app
+crowbar vendor-apps next tailscale --begin   # begin the step an install leaves to you, such as signing in, for the address it goes on at
 crowbar vendor-apps discard localsend        # move a custom recipe of an app that is not installed to the Trash, with its icon
 ```
 
@@ -283,7 +285,8 @@ index lists; see [Spotify and Slack](#spotify-and-slack).
 [`recipes/zed.toml`](zed.toml) and [`recipes/ollama.toml`](ollama.toml) take
 a tarball for x86-64 and ARM64; see [A tarball](#a-tarball).
 
-Every key of a download's recipe. A web app's has fewer, [below](#a-web-app):
+Every key of a download's recipe. [A web app's](#a-web-app) and
+[a Void app's](#a-void-app) are others:
 
 | Key | Must have | What it says |
 | --- | --- | --- |
@@ -332,7 +335,7 @@ that differ by one of those look the same. Write such a name without it.
 | --- | --- | --- |
 | `app.name` | in `[app]` | The app's name as people know it, up to 40 characters: `Google Chrome`. With no `[app]`, the name is the recipe's file name, each word capitalised: `my-tool` is **My Tool**. |
 | `app.group` | shipped | `browsers`, `chat`, `work`, `develop`, `create` or `services`. |
-| `app.maker` | shipped, but for a web app, which has none | Who publishes the release, up to 40 characters: `Google`. For Ghostty it is `pkgforge`, which builds the package. |
+| `app.maker` | shipped, for a download. No other has one | Who publishes the release, up to 40 characters: `Google`. For Ghostty it is `pkgforge`, which builds the package. |
 | `app.about` | no | More than the description says, up to 600 characters, with no space or blank line at either end. A blank line starts a paragraph. A single line break reads as a space. |
 | `app.notes` | no | What to know before installing it, such as what does not work: up to 3 lines of up to 160 characters. |
 | `app.words` | no | Up to 12 lowercase words that find the app besides its name, each 2 to 24 characters. |
@@ -582,6 +585,133 @@ With `--name` and `--icon`, nothing. Otherwise its page, once:
   another owner's site. Nothing is taken from such a page. A page is its own when
   one of the two hosts is below the other, as `www.example.org` is below
   `example.org`, or both are below one registered name.
+
+## A Void app
+
+Void carries some apps that are not ready to use once XBPS has installed them.
+Tailscale's service is off, and nobody is signed in. The recipe of a Void app
+names its packages and what else has to be done, and one yes covers it all:
+
+```toml
+description = "Reach your own machines from anywhere"
+
+[app]
+name = "Tailscale"
+group = "services"
+plate = true
+
+[void]
+packages = ["tailscale"]
+services = ["tailscaled"]
+stays = "This machine's sign-in and your permission to manage Tailscale stay, in /var/lib/tailscale."
+
+[[void.setup]]
+argv = ["/usr/bin/tailscale", "set", "--operator={person}"]
+
+[next]
+label = "Sign in"
+says = "One step left. Sign in to add this machine to your network."
+done = ["tailscale", "status"]
+done_says = ["Tailscale is stopped.", "Machine is not yet approved by tailnet admin."]
+run = ["tailscale", "up"]
+link = "https://login.tailscale.com/"
+```
+
+| Key | Must have | What it says |
+| --- | --- | --- |
+| `void.packages` | yes | 1 to 16 Void packages. The first is the app itself: the app is installed when that one is. |
+| `void.entry` | no | The ID of the launcher entry its packages bring, such as `firefox.desktop`. Left out for a tool or a service with no window. |
+| `void.services` | no | Up to 4 runit services from `/etc/sv` to turn on, none that [Base keeps up](../../../base/helpers/README.md#the-services-base-keeps-up). |
+| `void.stays` | no | One sentence, up to 120 characters: what a removal leaves on the machine outside the home. `show` and the removal's answer give it. |
+| `[[void.setup]]` | no | Up to 4 root commands, `argv` and `cwd` as in [`[[root.install]]`](#optional-root-section-behind-one-ask), run once the services are on. Running one again must do no harm. `{person}` stands for the person's login name. |
+| `[[void.undo]]` | no | The same, run first when the app is removed. A command that fails stops the removal, so name only one that works whatever state the app is in. |
+| `[remove]` | no | `keeps`, `holds` and `work`, as for a download. |
+
+**Installing it** sends one list of acts to the root helper: `software install` of
+the packages that are missing, `services enable` of each service that is off, and
+the setup commands. What is done already is left out, so installing it again does
+the rest of a setup that stopped partway, and asks for nothing when nothing is
+left. An app that someone installed by hand, or whose service was turned off or does
+not run, counts as installed with its setup unfinished: `list` and `show` say
+`setup_unfinished` and `setup.unfinished`. Whether a service runs is read from
+[Base's report](../README.md#services), once that is newer than the last setup. Where XBPS does not know a package, the
+install ends before the ask.
+
+**Removing it** sends one list too: the commands of `void.undo` where the setup
+commands ran, `services disable`, and `software remove`. A service goes off when
+installing this app turned it on and no other installed Void app names it, or when it
+goes with one of the packages. One that stays on because another app names it is then
+that app's to turn off, when it goes. The app's own package goes, and those of the others
+[installed for it](#packages-installed-for-an-app). What was there before stays. When something needs
+the app's own package, or it is part of CrowbarOS, the removal is refused before any
+ask, and `setup.needed_by` in `show` says why. Who else needs a package or a service is
+read from the recipes CrowbarOS ships, whatever the person has under the same name.
+Where one of those cannot be read and may be a Void app's, nothing is removed.
+When the removal fails partway, the error says that the app is still installed, and
+which of its services are off by then.
+`apps/.set-up.json` keeps what an
+install did, by app:
+
+```json
+{"tailscale": {"services": ["tailscaled"], "commands_ran": true}}
+```
+
+It is written as the root helper begins and settled when it ends, as
+`.packages.json` is. In between, and after a setup that failed, it also says
+`unfinished`, and an install then sends the setup commands again, and `services enable`
+of each service that is not known to run. Where it cannot be read, the setup commands count as not run and
+a service that does not go with a package stays on.
+
+**It updates with the system.** `update` and `check` pass a Void app over, and say so
+of one they are given by name.
+
+**A recipe of the person's own under the same name** changes nothing that is installed.
+The Void app is shown and removed as what it is, and that recipe can be installed once it
+is gone, or discarded before. In the same way an app that was downloaded stays a download
+when its recipe becomes a Void app's. What a Void app is comes from CrowbarOS's recipe
+alone: where CrowbarOS has none of the name any more, what is left are packages like any
+others.
+
+**What runs of it** is each process whose program is in one of its packages. While one
+runs, what the app keeps in the home does not go to the Trash. A removal names what
+still runs of the packages that went, and nothing of those that stay.
+
+### The step after the install
+
+`[next]` is for a Void app or a download, and all its keys but `done_says` are needed:
+
+| Key | What it says |
+| --- | --- |
+| `next.label` | What its button says, up to 24 characters. |
+| `next.says` | One line, up to 120 characters: what is left, and why. |
+| `next.done` | A command that exits 0 once the step is done. Its first word is a program of the app: one in `/usr/bin` for a Void app, one of `links` for a download. |
+| `next.done_says` | Up to 4 lines of up to 120 characters that `done` prints, each on a line of its own, when the step is done and it fails for another reason. A Tailscale that is signed in and turned off prints `Tailscale is stopped.`, and must not be asked to sign in, which would turn it on. |
+| `next.run` | A command that begins the step and prints the address to open. |
+| `next.link` | What that address begins with: a site's `https` address up to a `/`. |
+
+`show` gives `label` and `says` and runs nothing. An install ends by running `done`, and
+gives them too when the step is left. `vendor-apps next <name>` runs
+`done`, for up to 5 seconds, as the person. With `--begin`, and the step not done, it
+runs `run` too and reads up to 64 KiB of what it says, for up to 20 seconds. The first
+address that begins with `link` and goes on after it, wherever it stands in the text, is
+the answer, once it passes the [rule for a web app's address](#a-web-app). One that an
+error is about is none: one with a colon after it, or from a program that fails within
+half a second of printing it. The program is then ended. The command opens nothing: that
+is its caller's to do.
+
+A setup can stop holding. Signing out of Tailscale also takes back the person's
+permission to manage it, so `tailscale up` is refused. When `run` ends by itself with no
+address, the setup of a Void app therefore counts as unfinished, the error says to
+install it again, and that repeats the setup. The error also has what the program said,
+up to 1,000 characters of it. A step that turns out to be done ends that.
+
+### Only a recipe that CrowbarOS ships
+
+`[void]` and `[next]` in a recipe of the person's own are refused when it is read, as
+[a root command is](#optional-root-section-behind-one-ask). Void's packages need no
+recipe: `crowbar software install` installs any of them, and
+[`crowbar services enable`](../README.md#services) turns a service on. A next step runs a
+program outside the thread that wrote the recipe.
 
 ## An AppImage
 
@@ -915,7 +1045,8 @@ tarball with `[desktop]`, it records each launcher file it wrote, relative to
 the home.
 Removing the app removes only those, and only inside
 `~/.local/share/applications` and `~/.local/share/icons`. A tarball may not
-hold that name.
+hold that name. A [Void app](#a-void-app) has no folder and no such record: XBPS says
+whether it is installed.
 
 The record is written last, and is the point of no return. Before an
 install changes anything outside `~/.local/share/crowbaros/apps`, it writes
