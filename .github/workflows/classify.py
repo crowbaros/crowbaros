@@ -136,6 +136,7 @@ TEST_READ_PREFIXES = {
 DOCS_TESTS_READ = {
     b"docs/appearance/theme-spec.md": ("crowbar-theme",),
     b"lever/README.md": ("crowbar-lever",),
+    b"libs/crowbar-actions/recipes/ICONS.md": ("crowbar-actions",),
     b"libs/crowbar-ui/assets/icons/README.md": ("crowbar-ui",),
 }
 

@@ -194,11 +194,15 @@ conventions:
      - `vendor-apps list` (`mutates: false`, `needs_root: false`) — lists
        every known vendor-app recipe (shipped in `/usr/share/crowbaros/recipes`
        and the person's own in `~/.config/crowbaros/recipes`, plus any
-       installed app whose recipe is missing), with installed status and
-       reported version (`crowbar vendor-apps list`).
+       installed app whose recipe is missing or refused), with its name for people, group,
+       maker, launcher entry, installed status and reported version
+       (`crowbar vendor-apps list`).
      - `vendor-apps show` (`mutates: false`, `needs_root: false`) — shows one
-       vendor app's recipe details, TOML source, installed version, and any
-       `[root]` acts (`crowbar vendor-apps show <name>`).
+       vendor app's recipe details, what people are told about it, TOML source,
+       installed version, any `[root]` acts, and what its recipe says removing
+       it leaves in the home (`crowbar vendor-apps show <name>`). An installed
+       app whose recipe is refused is shown from its install record, with
+       `source` `refused` and the reason in `recipe_error`.
      - `vendor-apps save` (`mutates: true`, `needs_root: false`) — validates
        and atomically writes a person's recipe to
        `~/.config/crowbaros/recipes/<name>.toml` from a typed `recipe` object
@@ -1611,13 +1615,16 @@ and replays it when the desktop starts.
 Vendor app recipes
 are in two crates. This one holds what makes a vendor app an action, in
 `src/vendor_apps/`: the seven actions' arguments and answers, the recipe model
-and its checks (`recipe/`), and `VendorAppsPort`, the port the actions are
-carried out through. The engine that finds a release, downloads and checks
-it, unpacks it, and keeps its record is
+and its checks (`recipe/`), the catalog (`catalog/`), and `VendorAppsPort`, the
+port the actions are carried out through. `catalog::read` gives every app the
+recipes describe and whether it is installed. It reads files alone, runs nothing
+and asks no network, so a program that links no installer can use it. With the
+`icons` feature, `CatalogApp::draw_icon` draws the app's icon. The engine that
+finds a release, downloads and checks it, unpacks it, and keeps its record is
 [`crowbar-vendor-apps`](../crowbar-vendor-apps/README.md), which depends on
 this crate and implements the port. This crate does not depend on the engine,
 so a program that links the actions and installs nothing links no HTTP client
-and no archive reader. Base installs the TOML files in
+and no archive reader. Base installs the recipes and their icons in
 [`recipes/`](recipes/) to `/usr/share/crowbaros/recipes/`. See
 [`recipes/README.md`](recipes/README.md) for the complete recipe key reference,
 format/origin/checksum rules, `[root]` schema, and crash-recovery guarantees.
@@ -1642,9 +1649,10 @@ format/origin/checksum rules, `[root]` schema, and crash-recovery guarantees.
 - **Root acts behind one ask.** What a recipe does as the person runs as the
   person with no root and no ask, as every shipped recipe but Spotify's does. A
   recipe may declare an optional `[root]` table (`packages = [...]` for Void
-  XBPS prerequisites and `[[root.install]]` / `[[root.remove]]` explicit
-  `argv` + `cwd` commands, never shell strings). Before downloading or changing
-  anything in home, `vendor-apps install` and `vendor-apps update` leave out
+  XBPS prerequisites and, in a shipped recipe alone, `[[root.install]]` /
+  `[[root.remove]]` explicit `argv` + `cwd` commands, never shell strings).
+  `Found::allowed` refuses a root command in a recipe of the person's own.
+  Before downloading or changing anything in home, `vendor-apps install` and `vendor-apps update` leave out
   the Void packages XBPS has installed, and send the rest of the ordered list of
   root acts to Base's root helper behind one Fulcrum ask
   (`RootRequest::Act` for one act, `RootRequest::Batch` for several). With

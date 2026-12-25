@@ -56,9 +56,16 @@ Choose **Vendor apps** in the top bar to browse known vendor-app recipes
 person's own in `~/.config/crowbaros/recipes/`) through
 `crowbar_vendor_apps::list` and `show`, and to **Install**, **Update**,
 or **Remove** them through `crowbar_vendor_apps`, the vendor-app engine
-([`crowbar-vendor-apps`](../../libs/crowbar-vendor-apps/README.md)). Recipes without
-`[root]` run completely as the person with no ask; recipes declaring `[root]`
-acts send those still needed, in order, to Base's root helper behind one Fulcrum
+([`crowbar-vendor-apps`](../../libs/crowbar-vendor-apps/README.md)).
+
+Each app is under the name its recipe gives it. A recipe can give any name, so
+an app that is not from a shipped recipe also shows its recipe's file name:
+Google Chrome (fast-web). The row of a personal recipe that takes a shipped
+one's place says **Replaces CrowbarOS's recipe**. When an installed app's recipe is refused, its
+details say why and offer only **Remove**.
+
+Recipes without `[root]` run completely as the person with no ask; recipes
+declaring `[root]` acts send those still needed, in order, to Base's root helper behind one Fulcrum
 ask before anything changes in home, streaming live output into the window.
 
 Opening Vendor apps also runs `crowbar_vendor_apps::check`, which looks up

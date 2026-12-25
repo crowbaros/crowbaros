@@ -317,6 +317,10 @@ impl LeverSettingsState {
                     self.refusal_error = Some(format!("Could not confirm the {recipe} recipe. Choose Install again."));
                     return;
                 }
+                if let Some(error) = &details.recipe_error {
+                    self.refusal_error = Some(format!("Could not read the recipe for {name}: {error}"));
+                    return;
+                }
                 let Some(toml) = details.toml.as_deref() else {
                     self.refusal_error = Some(format!("The {recipe} recipe is missing. Check it before installing."));
                     return;

@@ -1,8 +1,8 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-use super::model::Recipe;
-use super::validate::{check_name, parse};
+use super::entry::{Entry, MAX_RECIPE_BYTES};
+use super::validate::check_name;
 
 /// Where CrowbarOS's own recipes are, owned by root.
 pub const SHIPPED_RECIPES_DIR: &str = "/usr/share/crowbaros/recipes";
@@ -18,8 +18,8 @@ pub struct Found {
     pub path: PathBuf,
     /// The exact text used to parse the recipe.
     pub toml: String,
-    /// The recipe, read and checked.
-    pub recipe: Recipe,
+    /// The app the recipe describes, read and checked.
+    pub entry: Entry,
     /// Whether it is the person's own, from their folder.
     pub mine: bool,
     /// The shipped recipe a person's takes the place of.
@@ -27,6 +27,18 @@ pub struct Found {
 }
 
 impl Found {
+    /// Refuses what only a recipe CrowbarOS ships may ask for. A recipe of
+    /// the person's own may add Void packages, and runs no command as root.
+    pub fn allowed(&self) -> Result<(), String> {
+        match &self.entry.download().root {
+            Some(root) if self.mine && !(root.install.is_empty() && root.remove.is_empty()) => Err(
+                "a recipe of your own may add Void packages (`root.packages`), and runs no other command as root"
+                    .into(),
+            ),
+            _ => Ok(()),
+        }
+    }
+
     /// What the command says about where the recipe came from.
     pub fn describe(&self) -> String {
         match &self.replaces {
@@ -39,6 +51,16 @@ impl Found {
             None => format!("Using CrowbarOS's recipe {}.", self.path.display()),
         }
     }
+}
+
+/// The file that gives an app's recipe, read or not.
+pub struct RecipeFile {
+    /// Where it is.
+    pub path: PathBuf,
+    /// Whether it is the person's own, from their folder.
+    pub mine: bool,
+    /// The shipped recipe a person's takes the place of.
+    pub replaces: Option<PathBuf>,
 }
 
 /// Where the command looks for recipes: the person's folder first, then
@@ -59,32 +81,47 @@ impl Places {
         Places { person, shipped }
     }
 
-    /// The recipe of this name, or None when neither folder has one. A
-    /// person's recipe that cannot be read is an error, never passed over.
-    pub fn find(&self, name: &str) -> Result<Option<Found>, String> {
-        check_name(name)?;
+    /// The file `find` reads for this name, or None when neither folder has
+    /// one, or the name is not an app's. It says nothing of whether the recipe in it can be used.
+    pub fn file(&self, name: &str) -> Option<RecipeFile> {
+        check_name(name).ok()?;
         let file = format!("{name}.toml");
         let person = self.person.join(&file);
         let shipped = self.shipped.join(&file);
         // Use symlink_metadata so a broken user symlink errors instead of falling back to shipped.
-        let theirs = std::fs::symlink_metadata(&person).is_ok();
-        let (path, mine, replaces) = match (theirs, shipped.is_file()) {
-            (true, true) => (person, true, Some(shipped)),
-            (true, false) => (person, true, None),
-            (false, true) => (shipped, false, None),
-            (false, false) => return Ok(None),
+        let mine = std::fs::symlink_metadata(&person).is_ok();
+        let ships = shipped.is_file();
+        let (path, replaces) = match (mine, ships) {
+            (true, ships) => (person, ships.then_some(shipped)),
+            (false, true) => (shipped, None),
+            (false, false) => return None,
         };
-        let toml =
-            std::fs::read_to_string(&path).map_err(|e| format!("cannot read the recipe {}: {e}", path.display()))?;
-        let recipe = parse(&toml).map_err(|e| format!("the recipe {} is refused: {e}", path.display()))?;
-        Ok(Some(Found {
+        Some(RecipeFile { path, mine, replaces })
+    }
+
+    /// The recipe of this name, or None when neither folder has one. A
+    /// person's recipe that cannot be read, or that asks for more than one
+    /// of their own may, is an error, never passed over.
+    pub fn find(&self, name: &str) -> Result<Option<Found>, String> {
+        check_name(name)?;
+        let Some(RecipeFile { path, mine, replaces }) = self.file(name) else {
+            return Ok(None);
+        };
+        let unread = |e: String| format!("cannot read the recipe {}: {e}", path.display());
+        let bytes = crowbar_fs::read_regular_bounded(&path, MAX_RECIPE_BYTES).map_err(|e| unread(e.to_string()))?;
+        let toml = String::from_utf8(bytes).map_err(|e| unread(e.to_string()))?;
+        let refused = |e: String| format!("the recipe {file} is refused: {e}", file = path.display());
+        let entry = Entry::parse(name, &toml).map_err(refused)?;
+        let found = Found {
             name: name.to_string(),
-            path,
+            path: path.clone(),
             toml,
-            recipe,
+            entry,
             mine,
             replaces,
-        }))
+        };
+        found.allowed().map_err(refused)?;
+        Ok(Some(found))
     }
 
     /// Lists every valid recipe known across the person's folder and

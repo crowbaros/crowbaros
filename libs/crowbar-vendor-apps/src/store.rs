@@ -9,22 +9,16 @@ use std::path::{Path, PathBuf};
 
 use crowbar_actions::apps::{PERSONAL_BIN, PERSONAL_ICONS};
 use crowbar_actions::error::ActionError;
+use crowbar_actions::vendor_apps::catalog::{APPS_FOLDER, INSTALL_RECORD, Machine};
 use serde::{Deserialize, Serialize};
 
 use crate::beneath;
 use crate::digest::{Algorithm, Expected};
 use crate::output::Output;
 
-/// The record of an install, kept in the app's own folder, so the folder
-/// and its record are put in place, and removed, as one. It is written
-/// last, once all else is in place: a folder with no record is an install
-/// that did not finish.
-pub(crate) const RECORD: &str = ".crowbar-install.json";
 /// Where an app's installed folder waits while a new one takes its place,
 /// `apps/.backup-<name>`, until the new one's record is written.
 pub(crate) const BACKUP: &str = ".backup-";
-/// The apps' folder, from the home.
-const APPS: &str = ".local/share/crowbaros/apps";
 
 fn recipes_folder() -> PathBuf {
     Path::new(crowbar_fs::PERSON_CONFIG_DIR).join("recipes")
@@ -59,9 +53,15 @@ impl Home {
         &self.home
     }
 
+    pub(crate) fn machine(&self) -> Machine {
+        Machine {
+            home: self.home.clone(),
+        }
+    }
+
     /// `~/.local/share/crowbaros/apps`, which holds a folder for each app.
     pub(crate) fn apps(&self) -> PathBuf {
-        self.home.join(APPS)
+        self.home.join(APPS_FOLDER)
     }
 
     pub(crate) fn app(&self, name: &str) -> PathBuf {
@@ -171,7 +171,7 @@ impl Home {
     pub(crate) fn recover(&self, name: &str, out: &mut Output<'_>) -> Result<(), String> {
         crowbar_actions::vendor_apps::recipe::check_name(name)?;
         let (app, backup) = (self.app(name), self.backup(name));
-        if app.join(RECORD).exists() {
+        if app.join(INSTALL_RECORD).exists() {
             // Backup cleanup after a committed record is best-effort; retry on the next run.
             if let Err(e) = self.drop_backup(name) {
                 out.err_line(&format!(
@@ -197,7 +197,7 @@ impl Home {
 
     /// The apps' folder, opened, and made if missing, with no link followed.
     pub(crate) fn apps_dir(&self) -> Result<beneath::Dir, String> {
-        beneath::ensure_dir(&self.home, Path::new(APPS))
+        beneath::ensure_dir(&self.home, Path::new(APPS_FOLDER))
     }
 
     /// Puts an app's staged folder, which holds no record, where the app
@@ -228,7 +228,7 @@ impl Home {
         if apps.kind(backup.as_ref()).is_some() {
             apps.remove_all(name.as_ref())?;
             apps.rename(backup.as_ref(), name.as_ref())
-        } else if !self.app(name).join(RECORD).exists() {
+        } else if !self.app(name).join(INSTALL_RECORD).exists() {
             apps.remove_all(name.as_ref()).map(|_| ())
         } else {
             Ok(())
@@ -248,10 +248,10 @@ impl Home {
     /// Writes the app's record in its folder, in one step.
     pub(crate) fn write_record(&self, name: &str, record: &Record) -> Result<(), String> {
         let text = serde_json::to_string_pretty(record).map_err(|e| e.to_string())? + "\n";
-        let relative = Path::new(APPS).join(name);
+        let relative = Path::new(APPS_FOLDER).join(name);
         let folder = beneath::dir(&self.home, &relative, false)?.ok_or_else(|| format!("{name}'s folder is gone"))?;
         folder
-            .write(RECORD.as_ref(), text.as_bytes(), 0o644)
+            .write(INSTALL_RECORD.as_ref(), text.as_bytes(), 0o644)
             .map_err(|e| format!("cannot write the install's record: {e}"))
     }
 
@@ -286,7 +286,7 @@ impl Home {
 
     /// The record of this app, or None when it is not installed.
     pub(crate) fn record(&self, name: &str) -> Result<Option<Record>, String> {
-        let path = self.app(name).join(RECORD);
+        let path = self.app(name).join(INSTALL_RECORD);
         match fs::read_to_string(&path) {
             Ok(text) => serde_json::from_str(&text)
                 .map(Some)
@@ -299,7 +299,7 @@ impl Home {
     /// Removes the app's folder, with no link followed on the way to it.
     pub(crate) fn remove_app(&self, name: &str) -> Result<(), String> {
         crowbar_actions::vendor_apps::recipe::check_name(name)?;
-        if let Some(apps) = beneath::dir(&self.home, Path::new(APPS), false)? {
+        if let Some(apps) = beneath::dir(&self.home, Path::new(APPS_FOLDER), false)? {
             apps.remove_all(name.as_ref())?;
         }
         Ok(())
@@ -572,14 +572,14 @@ mod tests {
         let home = Home::at(dir.path());
         drop(home.lock().unwrap());
         fs::create_dir_all(home.backup("codex")).unwrap();
-        fs::write(home.backup("codex").join(RECORD), "{}").unwrap();
+        fs::write(home.backup("codex").join(INSTALL_RECORD), "{}").unwrap();
         drop(home.lock().unwrap());
-        assert!(home.app("codex").join(RECORD).exists());
+        assert!(home.app("codex").join(INSTALL_RECORD).exists());
         assert!(!home.backup("codex").exists());
         fs::create_dir_all(home.backup("codex")).unwrap();
         drop(home.lock().unwrap());
         assert!(!home.backup("codex").exists());
-        assert!(home.app("codex").join(RECORD).exists());
+        assert!(home.app("codex").join(INSTALL_RECORD).exists());
         fs::create_dir_all(home.app("new")).unwrap();
         drop(home.lock().unwrap());
         assert!(!home.app("new").exists());
@@ -637,10 +637,10 @@ mod tests {
         let home = Home::at(dir.path());
         drop(home.lock().unwrap());
         fs::create_dir_all(home.app("codex")).unwrap();
-        fs::write(home.app("codex").join(RECORD), "{}").unwrap();
+        fs::write(home.app("codex").join(INSTALL_RECORD), "{}").unwrap();
         fs::write(home.backup("codex"), "not a folder").unwrap();
         drop(home.lock().unwrap());
-        assert!(home.app("codex").join(RECORD).exists());
+        assert!(home.app("codex").join(INSTALL_RECORD).exists());
         fs::remove_file(home.backup("codex")).unwrap();
         fs::create_dir_all(home.backup("codex").join("sub/inner")).unwrap();
         use std::os::unix::fs::PermissionsExt;

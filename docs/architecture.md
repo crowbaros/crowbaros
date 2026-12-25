@@ -858,7 +858,9 @@ that takes no other program's word for who is asking.
   and none of the desktop's contracts in `crowbar-protocol`.
 - **Nothing a vendor ships is installed as root.** The vendor-app installer
   runs as the person, and a recipe's root acts go to the root helper behind
-  one ask. Only the programs that install link the installer.
+  one ask. A recipe of the person's own, which the Agent may have written, can
+  add Void packages and runs no other command as root. Only the programs that
+  install link the installer.
 - **Changes from a copy of the system reach the real one as one act.**
   `system-copy apply` and `system-copy undo` are the root helper's own typed
   acts, held to these rules

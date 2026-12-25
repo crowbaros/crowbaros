@@ -1,6 +1,14 @@
-description = "Ghostty terminal emulator, packaged by the pkgforge community"
+description = "Fast terminal"
 format = "appimage"
 updates_itself = false
+
+[app]
+name = "Ghostty"
+group = "develop"
+maker = "pkgforge"
+notes = ["The pkgforge community builds this package, not Ghostty's own project."]
+words = ["console", "shell"]
+homepage = "https://ghostty.org/"
 
 [origin]
 github = "pkgforge-dev/ghostty-appimage"

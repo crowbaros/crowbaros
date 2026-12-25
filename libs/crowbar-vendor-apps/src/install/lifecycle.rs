@@ -3,7 +3,8 @@ use std::path::{Path, PathBuf};
 
 use super::apply::{Preflight, classify_install_error, preflight_install, put_in_place};
 use super::{
-    Context, check_home, refuse_systems_root, reported_version, run_before_removal, run_root_acts, unmet_root_acts,
+    Context, check_home, refuse_systems_root, removal_now, reported_version, run_before_removal, run_root_acts,
+    unmet_root_acts,
 };
 use crate::origin::Release;
 use crate::output::Output;
@@ -116,11 +117,8 @@ pub(crate) fn check_apps(
                         reported,
                         ..
                     } = *newer;
-                    let keeps = record
-                        .removal
-                        .as_ref()
-                        .or(found.recipe.remove.as_ref())
-                        .map_or(&[][..], |removal| &removal.keeps[..]);
+                    let removal = removal_now(record.removal.as_ref(), found.entry.download().remove.as_ref());
+                    let keeps = removal.as_ref().map_or(&[][..], |removal| &removal.keeps[..]);
                     let folder = cx.home.app(name);
                     let real = leftovers::resolved(&folder);
                     let (folders, _) = own_folders(cx, [folder, real], keeps);
@@ -202,19 +200,16 @@ fn look_up(cx: &Context, name: &str, record: &Record) -> Result<Lookup, Missed> 
     let Some(found) = cx.places.find(name).map_err(ActionError::invalid_input)? else {
         return Err(ActionError::invalid_input("its recipe is gone, so it cannot be updated").into());
     };
-    if found.recipe.updates_itself {
+    let recipe = found.entry.download();
+    if recipe.updates_itself {
         return Ok(Lookup::UpdatesItself {
             version: reported_version(cx, name, record).ok(),
         });
     }
-    found.recipe.check_supported().map_err(ActionError::invalid_input)?;
+    recipe.check_supported().map_err(ActionError::invalid_input)?;
     check_home(cx, &found).map_err(ActionError::invalid_input)?;
-    let machine = found
-        .recipe
-        .machine(cx.arch, cx.musl)
-        .map_err(ActionError::invalid_input)?;
-    let release =
-        origin::release(&found.recipe, &machine).map_err(|e| Missed::Unreached(ActionError::unavailable(e)))?;
+    let machine = recipe.machine(cx.arch, cx.musl).map_err(ActionError::invalid_input)?;
+    let release = origin::release(recipe, &machine).map_err(|e| Missed::Unreached(ActionError::unavailable(e)))?;
     let reported = reported_version(cx, name, record);
     let up_to_date = |message: String, version: Option<String>, release: Release| {
         Ok(Lookup::UpToDate {
@@ -223,14 +218,13 @@ fn look_up(cx: &Context, name: &str, record: &Record) -> Result<Lookup, Missed> 
             message,
         })
     };
-    if found.recipe.format == Format::Deb {
-        let asset_name = found
-            .recipe
+    if recipe.format == Format::Deb {
+        let asset_name = recipe
             .asset_of(&machine, &release.tag)
             .map_err(ActionError::invalid_input)?;
         let asset = release.asset(&asset_name).map_err(ActionError::unavailable)?;
         let expected =
-            checksum::expected(&found.recipe.checksum, &release, asset, &machine).map_err(ActionError::unavailable)?;
+            checksum::expected(&recipe.checksum, &release, asset, &machine).map_err(ActionError::unavailable)?;
         if record.is_file(&asset.name, &expected) {
             let msg = match &reported {
                 Ok(line) => format!("{name} is up to date: {line}"),
@@ -260,13 +254,12 @@ fn look_up(cx: &Context, name: &str, record: &Record) -> Result<Lookup, Missed> 
             return up_to_date(msg, reported.ok(), release);
         }
         // Fall back to asset/checksum match when tag has no version or differs from --version output.
-        let asset_name = found
-            .recipe
+        let asset_name = recipe
             .asset_of(&machine, &release.tag)
             .map_err(ActionError::invalid_input)?;
         let asset = release.asset(&asset_name).map_err(ActionError::unavailable)?;
         let expected =
-            checksum::expected(&found.recipe.checksum, &release, asset, &machine).map_err(ActionError::unavailable)?;
+            checksum::expected(&recipe.checksum, &release, asset, &machine).map_err(ActionError::unavailable)?;
         if record.is_file(&asset.name, &expected) {
             let msg = format!(
                 "{name} is up to date: the release {} is the one installed.",
@@ -339,9 +332,10 @@ fn update_one(
         )),
     }
     out.out_line(&found.describe());
-    let root_acts = unmet_root_acts(&found.recipe, &release.tag, out)?;
+    let root_acts = unmet_root_acts(found.entry.download(), &release.tag, out)?;
     let _ = found
-        .recipe
+        .entry
+        .download()
         .remove_root_commands(&release.tag)
         .map_err(ActionError::invalid_input)?;
     let (preflighted, root_acts_ran) = if root_acts.is_empty() {
@@ -460,14 +454,9 @@ pub(crate) fn remove_app(
             "{name} was reinstalled while waiting to remove it, so the newer install is left in place"
         )));
     }
-    if record.removal.is_none() {
-        record.removal = cx
-            .places
-            .find(name)
-            .ok()
-            .flatten()
-            .and_then(|found| found.recipe.remove);
-    }
+    let found = cx.places.find(name).ok().flatten();
+    let recipe = found.as_ref().and_then(|found| found.entry.download().remove.as_ref());
+    record.removal = removal_now(record.removal.as_ref(), recipe);
     run_before_removal(cx, name, &record, out);
     let mut removed_links = Vec::new();
     for link in record.links.keys() {
@@ -501,7 +490,7 @@ pub(crate) fn remove_app(
     let real_folder = leftovers::resolved(&folder);
     cx.home.remove_app(name).map_err(ActionError::io)?;
     out.out_line(&format!("Removed {}.", cx.home.show(&folder)));
-    let (still_running, kept) = say_what_is_left(cx, name, &record, [folder.clone(), real_folder], out);
+    let left = say_what_is_left(cx, name, &record, [folder.clone(), real_folder], out);
     Ok(VendorAppRemoveResult {
         name: name.to_string(),
         removed_path: folder.display().to_string(),
@@ -509,14 +498,25 @@ pub(crate) fn remove_app(
         removed_creates,
         removed_desktop_files,
         root_acts_ran,
-        still_running,
-        kept,
+        still_running: left.still_running,
+        kept: left.kept,
+        holds: left.holds,
+        work: left.work,
     })
 }
 
+/// What removing an app left in the home and running.
+struct Left {
+    still_running: Vec<VendorAppProcess>,
+    kept: Vec<VendorAppKept>,
+    holds: Option<String>,
+    work: Vec<String>,
+}
+
 /// Where the app's own programs may run from: its folders, and each path it
-/// keeps that passes the recipe's check, as named and as it resolves. Also
-/// gives those kept paths, each once.
+/// keeps that passes the recipe's check, with the links above it resolved. A
+/// link in the path's own place is not followed: what it points at is not the
+/// app's. Also gives those kept paths, each once.
 fn own_folders<'k>(cx: &Context, app_folders: [PathBuf; 2], keeps: &'k [String]) -> (Vec<PathBuf>, Vec<&'k String>) {
     let mut named: Vec<&String> = Vec::new();
     for path in keeps {
@@ -526,23 +526,22 @@ fn own_folders<'k>(cx: &Context, app_folders: [PathBuf; 2], keeps: &'k [String])
     }
     let mut folders = app_folders.to_vec();
     for kept_path in &named {
-        let path = cx.home.root().join(kept_path);
-        folders.push(leftovers::resolved(&path));
-        folders.push(path);
+        folders.push(leftovers::resolved_above(&cx.home.root().join(kept_path)));
     }
     (folders, named)
 }
 
 /// Says which of the app's own processes still run, from its folder or
-/// from what it keeps, and what it keeps, with each one's size and how to
-/// stop or delete it. Nothing is stopped or deleted.
+/// from what it keeps, and what it keeps, with each one's size, what they can
+/// hold, and how to stop or delete them. Where the person's own work can be is named apart, with
+/// no such command. Nothing is stopped or deleted.
 fn say_what_is_left(
     cx: &Context,
     name: &str,
     record: &Record,
     app_folders: [PathBuf; 2],
     out: &mut Output<'_>,
-) -> (Vec<VendorAppProcess>, Vec<VendorAppKept>) {
+) -> Left {
     let keeps: &[String] = record.removal.as_ref().map_or(&[], |removal| &removal.keeps);
     let (folders, named) = own_folders(cx, app_folders, keeps);
     for path in keeps {
@@ -561,6 +560,8 @@ fn say_what_is_left(
             })
         })
         .collect();
+    let holds = record.removal.as_ref().and_then(|removal| removal.holds.clone());
+    let holds = holds.filter(|_| !kept.is_empty());
     let still_running = leftovers::running_from(&folders);
     if !still_running.is_empty() {
         out.out_line(&format!("{name}'s own processes still run:"));
@@ -572,15 +573,35 @@ fn say_what_is_left(
     }
     if named.is_empty() {
         out.out_line(&format!("{name}'s own settings and data in your home are kept."));
-    } else {
+    } else if !kept.is_empty() {
+        out.out_line(&format!("{name}'s own settings and data in your home are kept:"));
+        let mut delete = String::new();
         for k in &kept {
-            out.out_line(&format!(
-                "{name} keeps its own settings and data in ~/{}, {}, which are kept. To delete them: rm -r ~/{}",
-                k.path,
-                leftovers::shown(k.bytes),
-                leftovers::quoted(&k.path)
-            ));
+            out.out_line(&format!("  ~/{}  {}", k.path, leftovers::shown(k.bytes)));
+            delete.push_str(" ~/");
+            delete.push_str(&leftovers::quoted(&k.path));
         }
+        if let Some(holds) = &holds {
+            out.out_line(&format!("They can hold {}.", leftovers::printable(holds)));
+        }
+        out.out_line(&format!("To delete them: rm -r{delete}"));
     }
-    (still_running, kept)
+    let work: Vec<String> = record.removal.as_ref().map_or_default(|removal| {
+        let holds_any = |path: &&String| {
+            crowbar_actions::vendor_apps::recipe::check_work(path).is_ok()
+                && std::fs::read_dir(cx.home.root().join(path)).is_ok_and(|mut files| files.next().is_some())
+        };
+        removal.work.iter().filter(holds_any).cloned().collect()
+    });
+    for path in &work {
+        out.out_line(&format!(
+            "Your own work can be in ~/{path}. It stays, and is not the app's to delete."
+        ));
+    }
+    Left {
+        still_running,
+        kept,
+        holds,
+        work,
+    }
 }

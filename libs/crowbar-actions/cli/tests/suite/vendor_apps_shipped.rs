@@ -260,8 +260,9 @@ fn publish_on_github(person: &Person, name: &str, recipe: &str, repository: &str
     let base = format!("http://127.0.0.1:{}", person.stand_in.port);
     let from = format!("github = \"{repository}\"");
     ship(person, name, recipe, &[(&from, &format!("{from}\napi = \"{base}\""))]);
-    let asset = crowbar_actions::vendor_apps::recipe::parse(recipe)
+    let asset = crowbar_actions::vendor_apps::recipe::Entry::parse(name, recipe)
         .unwrap()
+        .download()
         .asset(std::env::consts::ARCH)
         .unwrap()
         .to_string();

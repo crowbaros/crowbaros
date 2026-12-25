@@ -18,7 +18,7 @@ use crate::{desktop_entry, is_systems_root, machine, version, void};
 use crowbar_actions::error::ActionError;
 use crowbar_actions::root_helper;
 use crowbar_actions::software::XBPS_INSTALL_NAME;
-use crowbar_actions::vendor_apps::recipe::{Format, Found, Places, Recipe, Start};
+use crowbar_actions::vendor_apps::recipe::{Format, Found, Places, Recipe, Removal, Start};
 
 pub(crate) use apply::install_app;
 pub(crate) use lifecycle::{check_apps, remove_app, update_apps};
@@ -127,6 +127,19 @@ fn installed_program(cx: &Context, name: &str, record: &Record, program: &str) -
             Some(cx.home.bin().join(program))
         }
         None => None,
+    }
+}
+
+/// What removing an installed app does: the step before it as the record has
+/// it, to match what is installed, and what the app keeps as the recipe says
+/// today, which may know better where the person's own work can be.
+pub(super) fn removal_now(recorded: Option<&Removal>, recipe: Option<&Removal>) -> Option<Removal> {
+    match (recorded, recipe) {
+        (Some(recorded), Some(recipe)) => Some(Removal {
+            before: recorded.before.clone(),
+            ..recipe.clone()
+        }),
+        (recorded, recipe) => recorded.or(recipe).cloned(),
     }
 }
 
@@ -253,10 +266,11 @@ pub(super) fn run_root_acts(
 /// launcher entry could not hold safely: its `Exec` line names the AppImage,
 /// or the program an unpacked app's entry starts, by its full path.
 pub(super) fn check_home(cx: &Context, found: &Found) -> Result<(), String> {
-    if found.recipe.format == Format::Appimage {
+    let recipe = found.entry.download();
+    if recipe.format == Format::Appimage {
         desktop_entry::exec_argument(&kept_appimage(cx, &found.name))?;
     }
-    if found.recipe.format != Format::Appimage && found.recipe.desktop.is_some() {
+    if recipe.format != Format::Appimage && recipe.desktop.is_some() {
         desktop_entry::exec_argument(&vendor_program(cx, found)?)?;
     }
     Ok(())
@@ -271,7 +285,7 @@ const START_PROGRAMS: &str = "/usr/local/lib/crowbaros/start";
 /// The program an unpacked app's launcher entry starts, where it is kept:
 /// the `[start]` script where the recipe has one, or the vendor's own.
 pub(super) fn kept_program(cx: &Context, found: &Found) -> Result<PathBuf, String> {
-    match &found.recipe.start {
+    match &found.entry.download().start {
         Some(_) => Ok(cx.home.app(&found.name).join(START_FILE)),
         None => vendor_program(cx, found),
     }
@@ -329,8 +343,9 @@ exec "{program}" "$@"
 
 /// The vendor's program the recipe's `version` names, where the app keeps it.
 fn vendor_program(cx: &Context, found: &Found) -> Result<PathBuf, String> {
-    let program = &found.recipe.version[0];
-    let links = found.recipe.links_for(cx.arch);
+    let recipe = found.entry.download();
+    let program = &recipe.version[0];
+    let links = recipe.links_for(cx.arch);
     let target = links
         .get(program)
         .ok_or_else(|| format!("`version` starts with `{program}`, which is not one of the programs in `links`"))?;

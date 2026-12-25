@@ -145,7 +145,9 @@ install_assets() {
   install -d "$R/usr/share/crowbaros/recipes"
   install -m 644 "$REPO_ROOT"/libs/crowbar-actions/recipes/*.toml "$R/usr/share/crowbaros/recipes/"
   install -m 644 "$REPO_ROOT"/libs/crowbar-actions/recipes/*.png "$R/usr/share/crowbaros/recipes/"
+  install -m 644 "$REPO_ROOT"/libs/crowbar-actions/recipes/*.svg "$R/usr/share/crowbaros/recipes/"
   install -m 644 "$REPO_ROOT"/libs/crowbar-actions/recipes/*.LICENSE "$R/usr/share/crowbaros/recipes/"
+  install -m 644 "$REPO_ROOT/libs/crowbar-actions/recipes/ICONS.md" "$R/usr/share/crowbaros/recipes/"
 
   install -D -m 644 "$DESKTOP/org.freedesktop.Notifications.service" \
     "$R/usr/share/dbus-1/services/org.freedesktop.Notifications.service"

@@ -694,3 +694,319 @@ argv = ["/usr/bin/rm", "-rf", "/etc/rooted-{{version}}"]
         "must not download or touch root helper on hostile tag"
     );
 }
+
+#[test]
+fn a_recipe_of_the_person_s_own_that_runs_a_command_as_root_is_refused_and_its_installed_app_can_still_go() {
+    let dir = TempDir::new("own-root");
+    let (home, shipped) = (dir.0.join("home"), dir.0.join("shipped"));
+    let missing_sock = dir.0.join("must-never-connect.sock");
+    let sock = PathBuf::from("/tmp").join(format!(
+        "cb-va-own-{}-{}.sock",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    let own = home.join(".config/crowbaros/recipes");
+    fs::create_dir_all(&own).unwrap();
+    fs::create_dir_all(&shipped).unwrap();
+    let server = StandIn::new();
+    let asset = format!("rooted-{ARCH}.tar.gz");
+    let release = |version: &str| {
+        let script = format!("#!/bin/sh\necho 'rooted {version}'\n");
+        let tag = format!("v{version}");
+        server.publish_github("example/rooted", &tag, &asset, tarball("rooted", script.as_bytes()));
+    };
+    release("1.0.0");
+    let recipe = format!(
+        r#"description = "A tool that undoes something as root"
+format = "tarball"
+updates_itself = false
+version = ["rooted", "--version"]
+
+[origin]
+github = "example/rooted"
+api = "{}"
+
+[assets]
+{ARCH} = "{asset}"
+
+[checksum]
+source = "github-digest"
+
+[links]
+rooted = "bin/rooted"
+
+[[root.remove]]
+argv = ["/usr/bin/true"]
+"#,
+        server.base()
+    );
+    let why = "runs no other command as root";
+    let refused = |args: &[&str], input: Option<&str>| {
+        let out = run_crowbar(&home, &shipped, &missing_sock, None, args, input);
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(said.contains(why), "{args:?}: {said}");
+    };
+    let ok = |sock: &Path, args: &[&str]| -> Value {
+        let out = run_crowbar(&home, &shipped, sock, None, args, None);
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+
+    let save = json!({ "name": "rooted", "toml": recipe }).to_string();
+    refused(&["vendor-apps", "save", "--json", "--input", "-"], Some(&save));
+    assert!(!own.join("rooted.toml").exists());
+
+    fs::write(own.join("rooted.toml"), &recipe).unwrap();
+    refused(&["vendor-apps", "show", "rooted"], None);
+    refused(&["vendor-apps", "install", "rooted"], None);
+    assert_eq!(server.downloads.load(Ordering::SeqCst), 0);
+
+    fs::rename(own.join("rooted.toml"), shipped.join("rooted.toml")).unwrap();
+    ok(&missing_sock, &["vendor-apps", "install", "rooted", "--json"]);
+    fs::rename(shipped.join("rooted.toml"), own.join("rooted.toml")).unwrap();
+    release("2.0.0");
+    refused(&["vendor-apps", "update", "rooted"], None);
+
+    let listed = ok(&missing_sock, &["vendor-apps", "list", "--json"]);
+    assert!(listed["warnings"][0].as_str().unwrap().contains(why), "{listed}");
+    let shown = ok(&missing_sock, &["vendor-apps", "show", "rooted", "--json"]);
+    for app in [&listed["apps"][0], &shown] {
+        assert_eq!(app["installed"], true);
+        assert_eq!(app["title"], "Rooted");
+        assert_eq!(app["version"], "rooted 1.0.0");
+        assert_eq!(app["needs_root"], true);
+    }
+
+    let packages = recipe.replace(
+        "[[root.remove]]\nargv = [\"/usr/bin/true\"]",
+        "[root]\npackages = [\"libfoo\"]",
+    );
+    fs::write(own.join("rooted.toml"), packages).unwrap();
+    let shown = ok(&missing_sock, &["vendor-apps", "show", "rooted", "--json"]);
+    assert_eq!(shown["root_packages"], json!(["libfoo"]));
+    assert_eq!(shown["root_remove"], json!([{ "argv": ["/usr/bin/true"], "cwd": "/" }]));
+
+    let reply = RootReply::Ok {
+        result: json!({ "exit_code": 0 }),
+    };
+    let helper = spawn_fake_root_helper(&sock, vec![reply]);
+    let removed = ok(&sock, &["vendor-apps", "remove", "rooted", "--json"]);
+    let act = RootAct::Command {
+        argv: vec!["/usr/bin/true".into()],
+        cwd: "/".into(),
+    };
+    assert_eq!(helper.join().unwrap(), [RootRequest::Act { act, thread_id: None }]);
+    let _ = fs::remove_file(&sock);
+    assert_eq!(removed["root_acts_ran"], 1);
+    assert!(!home.join(".local/bin/rooted").exists());
+}
+
+#[test]
+fn an_installed_app_whose_recipe_is_refused_says_why_and_one_with_none_says_missing() {
+    let dir = TempDir::new("refused-recipe");
+    let (home, shipped) = (dir.0.join("home"), dir.0.join("shipped"));
+    let sock = dir.0.join("no-root-helper.sock");
+    let own = home.join(".config/crowbaros/recipes");
+    fs::create_dir_all(&own).unwrap();
+    fs::create_dir_all(&shipped).unwrap();
+    let server = StandIn::new();
+    let asset = format!("tool-{ARCH}.tar.gz");
+    server.publish_github(
+        "example/tool",
+        "v1.0.0",
+        &asset,
+        tarball("tool", b"#!/bin/sh\necho 'tool 1.0.0'\n"),
+    );
+    let recipe = format!(
+        r#"description = "A tool"
+format = "tarball"
+updates_itself = false
+version = ["tool", "--version"]
+
+[origin]
+github = "example/tool"
+api = "{}"
+
+[assets]
+{ARCH} = "{asset}"
+
+[checksum]
+source = "github-digest"
+
+[links]
+tool = "bin/tool"
+"#,
+        server.base()
+    );
+    let run = |args: &[&str]| {
+        let out = run_crowbar(&home, &shipped, &sock, None, args, None);
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{args:?}: {said}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let answers = || {
+        let list: Value = serde_json::from_str(&run(&["vendor-apps", "list", "--json"])).unwrap();
+        let show: Value = serde_json::from_str(&run(&["vendor-apps", "show", "tool", "--json"])).unwrap();
+        (list, show)
+    };
+    fs::write(shipped.join("tool.toml"), &recipe).unwrap();
+    run(&["vendor-apps", "install", "tool"]);
+    let (_, show) = answers();
+    assert_eq!(show["source"], "shipped");
+    assert_eq!(show["recipe_error"], Value::Null);
+
+    let path = own.join("tool.toml");
+    let spoil = |from: &str, to: &str| fs::write(&path, recipe.replace(from, to)).unwrap();
+    let long = format!("description = \"{}\"", "a".repeat(81));
+    for (from, to, why) in [
+        ("\"tarball\"", "\"tarbal\"", "unknown variant `tarbal`"),
+        ("description = \"A tool\"", long.as_str(), "`description`"),
+        (
+            "[links]",
+            "[[root.remove]]\nargv = [\"/usr/bin/true\"]\n\n[links]",
+            "runs no other command as root",
+        ),
+        ("", "", "cannot read the recipe"),
+    ] {
+        if from.is_empty() {
+            fs::remove_file(&path).unwrap();
+            std::os::unix::fs::symlink(dir.0.join("gone.toml"), &path).unwrap();
+        } else {
+            spoil(from, to);
+        }
+        let (list, show) = answers();
+        assert!(list["warnings"][0].as_str().unwrap().contains(why), "{list}");
+        for app in [&list["apps"][0], &show] {
+            assert_eq!(app["installed"], true);
+            assert_eq!(app["version"], "tool 1.0.0");
+            assert_eq!(app["source"], "refused");
+            assert_eq!(app["replaces_shipped"], true);
+            assert_eq!(app["recipe_path"], path.display().to_string());
+        }
+        assert!(show["recipe_error"].as_str().unwrap().contains(why), "{show}");
+        assert_eq!(show["toml"], Value::Null);
+        let page = run(&["vendor-apps", "show", "tool"]);
+        assert!(
+            page.lines()
+                .any(|line| line.starts_with("recipe-error: ") && line.contains(why)),
+            "{page}"
+        );
+    }
+
+    fs::remove_file(&path).unwrap();
+    fs::remove_file(shipped.join("tool.toml")).unwrap();
+    let (list, show) = answers();
+    for app in [&list["apps"][0], &show] {
+        assert_eq!(app["source"], "missing");
+        assert_eq!(app["recipe_path"], Value::Null);
+    }
+    assert_eq!(show["recipe_error"], Value::Null);
+    run(&["vendor-apps", "remove", "tool"]);
+}
+
+#[test]
+fn a_saved_app_table_is_kept_and_answers_name_the_app_for_people() {
+    let dir = TempDir::new("app-table");
+    let home = dir.0.join("home");
+    fs::create_dir_all(&home).unwrap();
+    let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("../recipes");
+    let sock = dir.0.join("no-root-helper.sock");
+    let run = |args: &[&str], input: Option<&str>| {
+        let out = run_crowbar(&home, &shipped, &sock, None, args, input);
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let app = json!({
+        "name": "LocalSend",
+        "group": "services",
+        "maker": "LocalSend",
+        "about": "Both devices\nneed it.\n\nThey have to be on one network.",
+        "notes": ["A firewall can hide a device."],
+        "words": ["transfer"],
+        "homepage": "https://localsend.example.org/",
+    });
+    let save = json!({
+        "name": "localsend",
+        "recipe": {
+            "description": "Send files to nearby devices",
+            "app": app,
+            "format": "appimage",
+            "updates_itself": false,
+            "origin": { "github": "example/localsend" },
+            "assets": { ARCH: "LocalSend.AppImage" },
+            "checksum": { "source": "github-digest" },
+            "remove": { "keeps": [".local/share/localsend"], "holds": "settings and history" }
+        }
+    });
+    run(
+        &["vendor-apps", "save", "--json", "--input", "-"],
+        Some(&save.to_string()),
+    );
+
+    let shown: Value = serde_json::from_str(&run(&["vendor-apps", "show", "localsend", "--json"], None)).unwrap();
+    assert_eq!(shown["title"], "LocalSend");
+    assert_eq!(shown["description"], "Send files to nearby devices");
+    for key in ["group", "maker", "about", "notes", "homepage"] {
+        assert_eq!(shown[key], app[key], "{key}");
+    }
+    assert_eq!(shown["entry"], "localsend.desktop");
+    assert_eq!(shown["keeps"], json!([".local/share/localsend"]));
+    assert_eq!(shown["holds"], "settings and history");
+
+    let text = run(&["vendor-apps", "list", "--json"], None);
+    let listed: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(listed.get("warnings"), None);
+    let titled = |name: &str| {
+        let apps = listed["apps"].as_array().unwrap();
+        apps.iter().find(|app| app["name"] == name).unwrap().clone()
+    };
+    let chrome = titled("google-chrome");
+    assert_eq!(chrome["title"], "Google Chrome");
+    assert_eq!(chrome["group"], "browsers");
+    assert_eq!(chrome["maker"], "Google");
+    assert_eq!(chrome["entry"], "google-chrome.desktop");
+    assert_eq!(titled("localsend")["title"], "LocalSend");
+    assert_eq!(titled("codex")["entry"], Value::Null);
+
+    let mut answers = vec![text, run(&["describe", "vendor-apps", "save"], None)];
+    for app in listed["apps"].as_array().unwrap() {
+        answers.push(run(
+            &["vendor-apps", "show", app["name"].as_str().unwrap(), "--json"],
+            None,
+        ));
+    }
+    for answer in answers {
+        let start: String = answer.chars().take(80).collect();
+        assert!(
+            answer.len() < 10_000,
+            "a harness may cut {} bytes short: {start}",
+            answer.len()
+        );
+    }
+
+    let table = run(&["vendor-apps", "list"], None);
+    let row = table.lines().find(|line| line.starts_with("google-chrome ")).unwrap();
+    assert!(row.ends_with("  Google Chrome: Google's web browser"), "{row}");
+    let page = run(&["vendor-apps", "show", "localsend"], None);
+    for line in [
+        "title: LocalSend",
+        "group: Services",
+        "maker: LocalSend",
+        "about: Both devices need it.",
+        "about: They have to be on one network.",
+        "note: A firewall can hide a device.",
+        "keeps: ~/.local/share/localsend",
+        "holds: settings and history",
+    ] {
+        assert!(page.lines().any(|said| said == line), "{line}, in:\n{page}");
+    }
+}

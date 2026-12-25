@@ -5047,7 +5047,7 @@ class VendorAppsChecks(unittest.TestCase):
             'shipped root 644\n'
             'install-rc 0\n'
             f'install-out Using your recipe {HOME}/.config/crowbaros/recipes/crowbar-check-tool.toml.\n'
-            "install-out A stand-in tool for Base's boot check\n"
+            "install-out Crowbar Check Tool: A stand-in tool for Base's boot check\n"
             'install-out   Origin:  http://127.0.0.1:40123/repos/stand-in/tool, release v1.0.0\n'
             'install-out   File:    tool.tar.gz\n'
             f"install-out   SHA-256: {'3' * 64} (GitHub's digest of the file)\n"
@@ -5061,7 +5061,7 @@ class VendorAppsChecks(unittest.TestCase):
             f'link {HOME}/.local/share/crowbaros/apps/crowbar-check-tool/tool\n'
             f'home {HOME}\n'
             "list crowbar-check-tool  installed (crowbar-check-tool 1.0.0)  person         "
-            "A stand-in tool for Base's boot check\n"
+            "Crowbar Check Tool: A stand-in tool for Base's boot check\n"
             'remove-rc 0\n'
             'data kept\n'
             "void Void's repositories carry ripgrep: install it with `sudo xbps-install ripgrep`.\n"
@@ -5100,10 +5100,12 @@ class VendorAppsChecks(unittest.TestCase):
         self.assertIn('install -m 644 "$REPO_ROOT"/libs/crowbar-actions/recipes/*.toml "$R/usr/share/crowbaros/recipes/"',
                       script)
 
-        for suffix in ('png', 'LICENSE'):
-            self.assertTrue((rootfs.ROOT / f'libs/crowbar-actions/recipes/ghostty.{suffix}').is_file())
-            self.assertIn(f'install -m 644 "$REPO_ROOT"/libs/crowbar-actions/recipes/*.{suffix} "$R/usr/share/crowbaros/recipes/"',
+        for file in ('ghostty.png', 'codex.svg', 'icons.LICENSE'):
+            self.assertTrue((rootfs.ROOT / 'libs/crowbar-actions/recipes' / file).is_file())
+            self.assertIn(f'install -m 644 "$REPO_ROOT"/libs/crowbar-actions/recipes/*.{file.split(".")[1]} "$R/usr/share/crowbaros/recipes/"',
                           script)
+        self.assertIn('install -m 644 "$REPO_ROOT/libs/crowbar-actions/recipes/ICONS.md" "$R/usr/share/crowbaros/recipes/"',
+                      script)
 
     def test_the_check_runs_as_the_person_and_the_root_check_as_root(self):
         command, _, as_person = self.checks[self.NAME]
@@ -5182,7 +5184,7 @@ class VendorAppsChecks(unittest.TestCase):
                 ('The download matches its SHA-256.', 'The download was not checked.'),
                 ('install-out No signature was checked', 'install-out A signature was checked'),
                 ('install-out Linked', 'install-out Password: \ninstall-out Linked'),
-                ("install-out A stand-in tool", "install-out Downloading early\ninstall-out A stand-in tool"),
+                ("install-out Crowbar Check Tool: A stand-in tool", "install-out Downloading early\ninstall-out Crowbar Check Tool: A stand-in tool"),
                 ('run crowbar-check-tool 1.0.0', 'run '),
                 (f'link {self.HOME}/.local/share/crowbaros/apps/', 'link /opt/'),
                 ('list crowbar-check-tool  installed (crowbar-check-tool 1.0.0)', 'list '),
