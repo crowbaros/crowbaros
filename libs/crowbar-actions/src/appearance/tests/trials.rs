@@ -202,6 +202,7 @@ fn an_edit_brings_a_theme_and_nothing_else_the_person_has_saved() {
             kind: Plain::Gradient,
             kept: None,
         });
+        active.wallpaper.source = Some("nord/forged.png".parse().unwrap());
         active.builtin_wallpaper = Wallpaper::Nightwatch;
         let edit = EditPreview {
             base_revision: saved.choice().revision(),
@@ -231,8 +232,10 @@ fn an_edit_brings_a_theme_and_nothing_else_the_person_has_saved() {
         (shown, saved)
     };
     let (shown, _) = expected(false);
-    assert_eq!(shown.wallpaper.plain, None);
-    for wallpaper in [WallpaperChange::Plain(Plain::Solid), WallpaperChange::Follow] {
+    assert_eq!((shown.wallpaper.plain, shown.wallpaper.source), (None, None));
+    fx.save_own_themes();
+    let picture = WallpaperChange::Picture("fixture/second.png".parse().unwrap());
+    for wallpaper in [WallpaperChange::Plain(Plain::Solid), WallpaperChange::Follow, picture] {
         let change = AppearanceChange {
             wallpaper: Some(wallpaper),
             setup: SetupEdits {
