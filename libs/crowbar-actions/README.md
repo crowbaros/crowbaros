@@ -1318,12 +1318,28 @@ Before that a Stop, or 150 s in all, calls it off and takes the ask back.
 or an update, less what an update brought up to date. A side or an app that a look
 did not reach keeps what it had. A look that began before an update ended
 says nothing of what the update left, so it is dropped. A time in the file that
-is yet to come, from a clock that was wrong, counts as none.
+is yet to come, from a clock that was wrong, counts as none. `complete_at` is
+when the last look began that both Void and the vendors answered, from which
+Base's [update check](../../base/README.md#the-update-check) counts its 6 hours.
+`UpdatesWatcher` follows how many updates wait.
+
+Two parties take out what no longer waits. An update of everything, and Packages
+when it updates one app, take out what they brought up to date as they end, and
+`settled_at` then drops a look that was under way. For every other program,
+`InstalledWatcher` hears when an update may have been made, and
+`updates::leave_what_waits`, which Base's update check calls, takes out each
+package that is no longer at its `from` and each app installed again or removed
+since the look. For an app that Packages updates, either may come first, so the
+app's old version is kept with it in `failed`.
 
 ### Jobs
 
 [`src/job/`](src/job/mod.rs) runs a change in a process that outlives what began
-it. Its folder is `$XDG_STATE_HOME/crowbaros/software/`, for the person alone:
+it. Its folder is `~/.local/state/crowbaros/software/`, for the person alone. It
+stays there whatever `XDG_STATE_HOME` says, because programs with different
+environments meet in it: a terminal's, a thread's, an app's and Base's services'.
+A program finds it with `Jobs::for_user`, or with `Jobs::of` when it knows the
+home.
 
 | File | What it holds |
 | --- | --- |

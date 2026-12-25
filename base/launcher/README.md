@@ -10,7 +10,8 @@ It runs as root, then as the person. It binds the shell's launcher socket (`/run
 It checks peers with `SO_PEERCRED`. Each shell or person request starts with a JSON
 line (`crowbar_ipc::line`). The shell's [appearance watch](#what-it-serves-the-shell),
 [launcher entries watch](#what-it-serves-the-shell),
-[spelling watch](#spelling), [time format watch](#time-format) and native
+[spelling watch](#spelling), [time format watch](#time-format),
+[updates watch](#updates) and native
 palette watches stream updates.
 Other requests receive one reply. Each listener handles up to 16 concurrent
 requests. After decoding, each shell watch has a separate slot and up to
@@ -264,6 +265,17 @@ refusal and the watch stays open for recovery. Each line is bounded by
 `crowbar_protocol::launcher::MAX_TIME_FORMAT_REPLY_BYTES`. The shell keeps
 the last choice through a refusal or a lost connection, and reconnects with
 increasing delays. It never changes the choice over this socket.
+
+## Updates
+
+Only the shell socket accepts `{"op":"watch_updates"}`. The launcher follows the
+[updates that are ready](../../libs/crowbar-actions/README.md#updating-everything)
+in the person's account and sends an `UpdatesSnapshot` on connection and after
+each change, such as `{"ok":true,"ready":28}`. Only the number crosses to the
+shell, never what the updates are. With no file, or one that cannot be read, it
+is 0. Each line is bounded by `crowbar_protocol::launcher::MAX_UPDATES_REPLY_BYTES`.
+The shell keeps the last number through a lost connection and reconnects with
+increasing delays.
 
 ## Command Launcher history
 

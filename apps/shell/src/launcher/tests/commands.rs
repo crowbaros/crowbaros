@@ -1092,3 +1092,41 @@ fn the_record_command_stops_a_recording_that_is_under_way(cx: &mut TestAppContex
         assert_eq!(shown(&mut win), item);
     }
 }
+
+#[gpui::test]
+fn updates_is_always_a_command_says_how_many_are_ready_and_opens_them(cx: &mut TestAppContext) {
+    use crowbar_ipc::line::{read_request_line, write_json_line};
+    use crowbar_protocol::launcher::{MAX_SHELL_REQUEST_BYTES, SOFTWARE_DESKTOP};
+
+    let (model, view, mut win) = opened(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("launcher");
+    let server = UnixListener::bind(&socket).unwrap();
+    model.update(cx, |m, _| m.launcher_client = LauncherClient::with_socket(socket));
+    for words in ["update", "upgrade", "software updates", "updates"] {
+        query(&mut win, words);
+        for (ready, says) in [(0, "Open Updates in Software"), (28, "28 ready")] {
+            cx.update(|cx| crate::handle_events(&model, vec![Event::UpdatesReady(ready)], cx));
+            win.run_until_parked();
+            view.read_with(cx, |v, _| {
+                let item = v.selected_item().unwrap();
+                assert_eq!(
+                    (item.title.as_str(), item.subtitle.as_str()),
+                    ("Updates", says),
+                    "{words}"
+                );
+            })
+            .unwrap();
+        }
+    }
+    win.simulate_keystrokes("enter");
+    let (mut stream, _) = server.accept().unwrap();
+    let line = read_request_line(&mut stream, MAX_SHELL_REQUEST_BYTES).unwrap();
+    let mut launch: Value = serde_json::from_slice(&line).unwrap();
+    launch.as_object_mut().unwrap().remove("activation_token");
+    assert_eq!(
+        launch,
+        json!({"op": "launch", "desktop": SOFTWARE_DESKTOP, "args": ["crowbar-packages://updates"]})
+    );
+    write_json_line(&mut stream, &json!({"ok": true})).unwrap();
+}

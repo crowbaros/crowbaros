@@ -13,11 +13,13 @@ mod recordings;
 pub(crate) mod spelling;
 pub(crate) mod switcher;
 pub(crate) mod time_format;
+pub(crate) mod updates;
 pub(crate) mod usage;
 pub(crate) mod watch;
 
 use anyhow::{Context, Result, bail};
 use crowbar_actions::power::PowerAct;
+use crowbar_actions::software::links::SOFTWARE_UPDATES_LINK;
 use crowbar_fs::capture;
 use crowbar_ipc::line::{LineError, line_exchange_with_timeouts, read_buffered_bounded_bytes, write_json_line};
 pub(crate) use crowbar_protocol::launcher::PersonEntry;
@@ -25,8 +27,8 @@ use crowbar_protocol::launcher::{
     self as wire, AGENT_SIGN_IN_DESKTOP, ActivationToken, AppearanceChanged, AttachmentInspected, AudioReply,
     BluetoothReply, BrightnessReply, Done, LEVER_SETTINGS_DESKTOP, LauncherEntries, MAX_APPEARANCE_EVENT_BYTES,
     MAX_APPEARANCE_REPLY_BYTES, MAX_ATTACHMENT_INSPECT_REPLY_BYTES, MAX_ENTRIES_REPLY_BYTES, MAX_REPLY_BYTES,
-    PickedFiles, Reply, Request, SOCKET_ENV, SavedDockPins, SavedDrawerPlace, SavedPreferences, ScreenshotSaved,
-    ThemeApplied, TransferStatus, WifiReply,
+    PickedFiles, Reply, Request, SOCKET_ENV, SOFTWARE_DESKTOP, SavedDockPins, SavedDrawerPlace, SavedPreferences,
+    ScreenshotSaved, ThemeApplied, TransferStatus, WifiReply,
 };
 use crowbar_theme::typography::FontName;
 use serde::de::DeserializeOwned;
@@ -84,6 +86,7 @@ pub(crate) enum SearchLaunch {
     Action(PathBuf, String),
     Folder(wire::FolderLaunch),
     ProjectSettings(String),
+    Updates,
 }
 
 /// Each icon the launcher service draws is a square this many pixels on a
@@ -715,6 +718,10 @@ impl LauncherClient {
                         .ok_or_else(|| crowbar_actions::ActionError::invalid_input("Unknown project"))?;
                     apps::launch_desktop_at(socket, Path::new(LEVER_SETTINGS_DESKTOP), &[uri], token)
                 }
+                SearchLaunch::Updates => {
+                    let link = SOFTWARE_UPDATES_LINK.to_owned();
+                    apps::launch_desktop_at(socket, Path::new(SOFTWARE_DESKTOP), &[link], token)
+                }
             },
             move |result| Event::Launch(result.map(|()| Some(choice))),
         );
@@ -733,6 +740,16 @@ impl LauncherClient {
             compositor,
             tx,
             move |result| Event::Launch(result.map(|()| Some(choice))),
+        );
+    }
+
+    pub(crate) fn launch_updates(&self, compositor: CompositorClient, tx: Sender<Event>) {
+        self.launch_desktop_async(
+            PathBuf::from(SOFTWARE_DESKTOP),
+            vec![SOFTWARE_UPDATES_LINK.to_owned()],
+            compositor,
+            tx,
+            |result| Event::Launch(result.map(|()| None)),
         );
     }
 
@@ -838,6 +855,7 @@ mod tests {
             json!({"op":"open_browser"}),
             json!({"op":"launch","desktop":wire::THEME_STUDIO_DESKTOP,"args":["crowbar-theme-studio://nord"]}),
             json!({"op":"launch","desktop":wire::THEME_STUDIO_DESKTOP}),
+            json!({"op":"launch","desktop":SOFTWARE_DESKTOP,"args":["crowbar-packages://updates"]}),
         ];
         for (replies, token) in [(TOLD, Some("0123456789abcdef")), (REFUSED, None)] {
             if let Some(token) = token {
@@ -865,7 +883,7 @@ mod tests {
                     (&stream).write_all(b"{\"ok\":true}\n").unwrap();
                 }
             });
-            let (compositor, fulcrum) = scripted(vec![(ASK, replies); 7]);
+            let (compositor, fulcrum) = scripted(vec![(ASK, replies); 8]);
             let compositor = CompositorClient::from_adapter(Arc::new(compositor));
             let client = LauncherClient::with_socket(path);
             let (tx, rx) = crate::channel::channel();
@@ -878,10 +896,12 @@ mod tests {
             assert!(matches!(rx.recv_blocking(), Ok(Event::FolderLaunch(7, Ok(())))));
             client.open_terminal(compositor.clone(), tx.clone());
             assert!(matches!(rx.recv_blocking(), Ok(Event::TerminalLaunch(Ok(())))));
-            client.open_browser(compositor.clone(), tx);
+            client.open_browser(compositor.clone(), tx.clone());
             assert!(matches!(rx.recv_blocking(), Ok(Event::BrowserLaunch(Ok(())))));
             client.launch_theme_studio(Some("nord"), &compositor).unwrap();
             client.launch_theme_studio(None, &compositor).unwrap();
+            client.launch_updates(compositor, tx);
+            assert!(matches!(rx.recv_blocking(), Ok(Event::Launch(Ok(None)))));
             service.join().unwrap();
             fulcrum.join().unwrap();
         }

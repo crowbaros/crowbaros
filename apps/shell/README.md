@@ -535,6 +535,12 @@ exercise the choices and verify which prompts reach the harness.
   keep their places in the bar when present.
   [Workspaces in One Light](docs/assets/workspaces.webp) ·
   [Shortcuts with a paused timer in One Dark](docs/assets/workspaces-compact.webp)
+- While updates for Void packages or vendor apps wait, a refresh icon stands
+  first among the bar's tools. It opens Updates in
+  [Software](../software/README.md#updates), and goes once nothing waits. On a
+  bar with no room for it, it is in the workspace menu. The Command Launcher
+  has **Updates** at all times and says how many are ready. The number comes
+  from the [launcher service](../../base/launcher/README.md#updates).
 - A window a thread's program opens is that thread's, and opens in the
   thread's Agent's workspace, not on the person's. After the numbered
   workspaces, the bar shows a chip for each thread that

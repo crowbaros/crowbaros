@@ -5135,30 +5135,33 @@ class VendorAppsChecks(unittest.TestCase):
                 self.assertNotIn('crowbar-install', name)
                 self.assertNotIn('crowbar-install', command)
 
-    def test_the_vendor_app_update_check_offers_a_new_release_and_installs_nothing(self):
-        name = ("the vendor-app update check offers a stand-in tool's new release in a notification, "
-                "installing nothing")
+    def test_the_update_check_keeps_a_new_release_as_ready_and_installs_nothing(self):
+        name = ("the update check keeps a stand-in tool's new release as ready, sending no notification "
+                "and installing nothing")
         command, ok, as_person = self.checks[name]
         self.assertEqual(command, (rootfs.HERE / 'checks/vendor_updates_check.sh').read_text())
         self.assertEqual(as_person, [])
         good = ('install-rc 0\n'
                 'check crowbar-check-tool: v2.0.0 is available; crowbar-check-tool 1.0.0 is installed.\n'
-                'offered 1\n'
+                'ready v2.0.0\n'
                 f'owner {image.PERSON_UID} 600\n'
-                'kept 1\nfetched 0\nrun crowbar-check-tool 1.0.0\nprocess 1\ndone\n')
+                'cards 0\nfetched 0\nrun crowbar-check-tool 1.0.0\nprocess 1\n'
+                'updated crowbar-check-tool 2.0.0\nleft []\ndone\n')
         self.assertTrue(ok(good))
         for before, after in (
                 ('install-rc 0', 'install-rc 1'),
                 ('v2.0.0 is available', 'v1.0.0 is available'),
                 ('check crowbar-check-tool: v2.0.0', 'check crowbar-check-tool is up to date.\nx'),
-                ('offered 1', 'offered 0'),
-                ('offered 1', 'offered 2'),
+                ('ready v2.0.0', 'ready '),
+                ('ready v2.0.0', 'ready v1.0.0'),
                 (f'owner {image.PERSON_UID} 600', f'owner {image.PERSON_UID} 644'),
                 (f'owner {image.PERSON_UID} 600', 'owner 0 600'),
-                ('kept 1', 'kept 0'),
+                ('cards 0', 'cards 1'),
                 ('fetched 0', 'fetched 1'),
                 ('run crowbar-check-tool 1.0.0', 'run crowbar-check-tool 2.0.0'),
                 ('process 1', 'process 0'),
+                ('updated crowbar-check-tool 2.0.0', 'updated crowbar-check-tool 1.0.0'),
+                ('left []', 'left [v2.0.0]'),
                 ('done\n', '')):
             with self.subTest(before=before, after=after):
                 self.assertIn(before, good)

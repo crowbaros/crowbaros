@@ -12,8 +12,10 @@ mod ready;
 mod run;
 #[cfg(test)]
 mod tests;
+mod watch;
 
-pub use ready::ReadyUpdates;
+pub use ready::{ReadyUpdates, uptime};
+pub use watch::{InstalledWatcher, UpdatesWatcher};
 
 use super::PendingPackage;
 use crate::error::{ActionError, ErrorKind};
@@ -22,10 +24,12 @@ use crate::job::{
 };
 use crate::root_helper;
 use crate::snapshots::{self, SnapshotInventory, update_snapshot_time};
+use crate::vendor_apps::catalog::Machine;
 use crate::vendor_apps::{VendorAppCheckItem, VendorAppCheckStatus, VendorAppUpdateItem, VendorAppsPort};
 pub use crowbar_ipc::root_helper::RestartReason;
 use crowbar_ipc::root_helper::{OutputStream, UPDATE_SNAPSHOTS_KEPT};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -82,6 +86,19 @@ pub struct UpdatesFound {
     /// Every installed vendor app and what its vendor has.
     pub apps: Vec<VendorAppCheckItem>,
     pub problems: Vec<UpdateProblem>,
+}
+
+impl UpdatesFound {
+    /// Why the look says too little to rest on: Void did not answer, or no
+    /// vendor that was asked did.
+    pub fn out_of_reach(&self) -> Option<String> {
+        if let Some(problem) = self.problems.first() {
+            return Some(problem.message.clone());
+        }
+        let unreachable = |app: &&VendorAppCheckItem| app.status == VendorAppCheckStatus::Unreachable;
+        let missed = self.apps.iter().find(unreachable)?;
+        (!reached_a_vendor(&self.apps)).then(|| missed.message.clone().unwrap_or_default())
+    }
 }
 
 /// Where an update is and how it went, which `software update-everything`
@@ -173,6 +190,9 @@ pub struct NotUpdated {
     /// How an app is named to people.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+    /// The version an app was left at, where that is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
     pub message: String,
 }
 
@@ -501,11 +521,6 @@ pub fn updated_since(jobs: &Jobs, id: Option<&str>, app: &VendorAppUpdateItem) -
 }
 
 fn no_longer_failed(jobs: &Jobs, id: &str, app: &VendorAppUpdateItem) -> Result<(), ActionError> {
-    let from = ReadyUpdates::read(jobs)
-        .apps
-        .into_iter()
-        .find(|ready| ready.name == app.name)
-        .and_then(|ready| ready.version);
     jobs.amend(JobKind::Update, id, |job: &mut Job<UpdateResult>| {
         let Some(result) = &mut job.result else {
             return;
@@ -514,20 +529,32 @@ fn no_longer_failed(jobs: &Jobs, id: &str, app: &VendorAppUpdateItem) -> Result<
         let Some(at) = result.failed.iter().position(is_the_app) else {
             return;
         };
-        let label = result.failed.remove(at).label;
+        let failed = result.failed.remove(at);
         if app.status == "updated" {
             result.updated.insert(
                 0,
                 Updated {
                     kind: UpdatedKind::App,
                     name: app.name.clone(),
-                    label,
-                    from,
+                    label: failed.label,
+                    from: failed.version,
                     to: app.release.clone().unwrap_or_default(),
                 },
             );
         }
     })
+}
+
+/// Takes out of [`ReadyUpdates`] what is no longer as the last look found it,
+/// whichever program changed it: a package that `installed`, from
+/// [`installed_versions`](super::installed_versions), has at another version,
+/// and an app installed again or removed since.
+pub fn leave_what_waits(
+    jobs: &Jobs,
+    installed: &HashMap<String, String>,
+    machine: &Machine,
+) -> Result<(), ActionError> {
+    ReadyUpdates::leave_what_waits(jobs, installed, machine, now())
 }
 
 fn past_updates(jobs: &Jobs) -> Vec<PastUpdate> {

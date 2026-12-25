@@ -1314,21 +1314,24 @@ def vendor_apps_install_works(out):
             and only(lines, "done") == "")
 
 
-def vendor_updates_offered(out):
+def updates_are_ready(out):
     """Whether, with a stand-in tool installed at 1.0.0 and its vendor's
     2.0.0 out, `crowbar vendor-apps check` said 2.0.0 is available, and the
-    vendor-app update check, started with nothing kept, offered it once in a
-    notification soon after, as the person, keeping what it offered in a file
-    only they read, having downloaded no release and installed nothing."""
+    update check, started with nothing kept, kept it as ready soon after, as
+    the person, in a file only they read, with no notification sent, no
+    release downloaded and nothing installed, and whether updating the tool
+    took it out again."""
     lines = labelled(out)
     return (only(lines, "install-rc") == "0"
             and only(lines, "check") == "crowbar-check-tool: v2.0.0 is available; crowbar-check-tool 1.0.0 is installed."
-            and only(lines, "offered") == "1"
+            and only(lines, "ready") == "v2.0.0"
             and only(lines, "owner") == f"{image.PERSON_UID} 600"
-            and only(lines, "kept") == "1"
+            and only(lines, "cards") == "0"
             and only(lines, "fetched") == "0"
             and only(lines, "run") == "crowbar-check-tool 1.0.0"
             and only(lines, "process") == "1"
+            and only(lines, "updated") == "crowbar-check-tool 2.0.0"
+            and only(lines, "left") == "[]"
             and only(lines, "done") == "")
 
 
@@ -2455,9 +2458,9 @@ CHECKS = [
     ("crowbar vendor-apps installs, lists, and removes a tool as the person, from a stand-in release",
      VENDOR_APPS_CHECK,
      lambda out: vendor_apps_install_works(out), "person"),
-    ("the vendor-app update check offers a stand-in tool's new release in a notification, installing nothing",
+    ("the update check keeps a stand-in tool's new release as ready, sending no notification and installing nothing",
      VENDOR_UPDATES_CHECK,
-     lambda out: vendor_updates_offered(out)),
+     lambda out: updates_are_ready(out)),
     ("the lab account ships with time zone suggestions off, and nothing was looked up",
      "echo \"setting $(crowbar zone-suggestions get --json | tr -d ' \\n')\"; "
      "echo \"process $(pgrep -u \"$(id -u)\" -x -f /usr/local/bin/crowbar-zone-suggestions | wc -l)\"; "

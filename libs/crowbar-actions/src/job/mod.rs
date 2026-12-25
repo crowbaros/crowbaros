@@ -5,7 +5,7 @@
 //! The change runs in a process of its own ([`start`]), one at a time on the
 //! whole machine for this person, and what it does is a small file any program
 //! of theirs reads ([`Jobs::read`]) or follows ([`JobWatcher`]):
-//! `$XDG_STATE_HOME/crowbaros/software/update.json` for an update, with its
+//! `~/.local/state/crowbaros/software/update.json` for an update, with its
 //! raw output beside it. The process holds the folder's `lock` for as long as
 //! it lives. The kernel lets that go with the process, so a file with no
 //! result whose lock is free is a job that was cut short.
@@ -351,10 +351,18 @@ pub struct Jobs {
 }
 
 impl Jobs {
-    /// The person's own.
+    /// Those of the person this process runs for, by its `HOME`, or an error
+    /// where a sandbox hides them.
     pub fn for_user() -> Result<Self, ActionError> {
-        let state = crowbar_fs::config::crowbar_state_dir().map_err(|e| ActionError::unavailable(e.to_string()))?;
-        Ok(Self::at(crate::settings_store::visible(state.join(FOLDER))?))
+        let own = Self::of(&crate::settings_store::home_dir()?);
+        crate::settings_store::visible(own.folder).map(Self::at)
+    }
+
+    /// Those of the person whose home is `home`: `.local/state/crowbaros/software`
+    /// in it, whatever `XDG_STATE_HOME` says. Programs with different
+    /// environments share this lock and these files.
+    pub fn of(home: &Path) -> Self {
+        Self::at(crowbar_fs::person_state_dir(home).join(FOLDER))
     }
 
     /// The jobs whose files are in `folder`.

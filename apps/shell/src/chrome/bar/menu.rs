@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::{Group, Workspaces};
+use super::{Group, Layout, Workspaces, open_updates, updates_ready};
 use crate::{
     agent_workspaces, appearance, drawer, launcher,
     model::{ActivePopover, Model, Popover, clear_active_popover_if, close_active_popover},
@@ -11,11 +11,14 @@ use crowbar_theme::typography::TextSize;
 use crowbar_ui::{FocusPool, Icon, compact::signal, is_activate_key};
 use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
 
+const LABELED_TOOLS: usize = 2;
+
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 enum Action {
     Workspace(i32),
     Thread(String),
     Apps,
+    Updates,
     Agent,
     Themes,
     Lock,
@@ -26,6 +29,7 @@ impl Action {
     fn icon(&self, p: crate::theme::Palette) -> Option<(&'static str, Svg)> {
         let symbol = match self {
             Self::Apps => Icon::Apps,
+            Self::Updates => Icon::Refresh,
             Self::Themes => Icon::Palette,
             Self::Lock => Icon::Lock,
             Self::Agent => return Some(("robot", icon("robot", p.text, 14.))),
@@ -56,7 +60,7 @@ impl Row {
 
 fn rows(m: &Model, width: Pixels) -> Vec<Row> {
     let spaces = Workspaces::read(m);
-    let group = spaces.layout(m, f32::from(width)).group;
+    let Layout { group, updates, .. } = spaces.layout(m, f32::from(width));
     let Workspaces { numbered, threads } = spaces;
     let mut rows: Vec<_> = numbered
         .into_iter()
@@ -75,6 +79,11 @@ fn rows(m: &Model, width: Pixels) -> Vec<Row> {
     }));
     if group == Group::All {
         rows.push(Row::tool(Action::Apps, "Applications"));
+    }
+    if m.updates_ready > 0 && !updates {
+        rows.push(Row::tool(Action::Updates, &updates_ready(m.updates_ready)));
+    }
+    if group == Group::All {
         rows.push(Row::tool(Action::Agent, "Agent"));
     }
     if matches!(group, Group::Tools | Group::All) {
@@ -193,6 +202,7 @@ impl Menu {
             Action::Workspace(id) => model.read(cx).compositor.focus_workspace(*id),
             Action::Thread(thread) => model.read(cx).compositor.show_agent_workspace(thread.clone()),
             Action::Apps => launcher::toggle_applications(model, cx),
+            Action::Updates => open_updates(model.read(cx)),
             Action::Agent => drawer::toggle_from_bar(&model, width, display, cx),
             Action::Themes => appearance::toggle_theme_switcher(model, cx),
             Action::Lock => model.read(cx).compositor.lock(true),
@@ -290,7 +300,7 @@ impl Render for Menu {
         let accent = signal(p.ui);
         let rows = rows(m, size.width);
         let grid = Grid::new(&rows, size.width, p.text_size());
-        let labeled = !rows.iter().any(|row| row.action == Action::Apps);
+        let labeled = rows.len() - grid.first_tool <= LABELED_TOOLS;
         let mut tools = Vec::new();
         let mut numbers = Vec::new();
         let mut list = div()

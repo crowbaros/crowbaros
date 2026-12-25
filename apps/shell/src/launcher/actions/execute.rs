@@ -220,6 +220,7 @@ impl Launcher {
                 self.finish_agent_action(opened, None, window, cx);
             }
             Command::Scale | Command::TextSize => self.show_menu(window, cx),
+            Command::Updates => self.launch(SearchLaunch::Updates, cx),
             Command::Yolo(on) => {
                 if model.agent.state().yolo_mode() != on {
                     self.error = Some("YOLO mode changed. Choose it again.".into());

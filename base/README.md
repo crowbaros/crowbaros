@@ -1012,36 +1012,42 @@ zone of that time.
 answers, and when one last set or confirmed it. `crowbar time-zone get` and `crowbar time-zone
 list` read the zone and the ones to choose from.
 
-## Vendor-app updates
+## The update check
 
 runit starts [`crowbar-vendor-updates`](vendor-updates/) through
 [`desktop/vendor-updates-run`](desktop/vendor-updates-run), as the person in
 the apps' environment, as it starts Transfer. Every 6 hours it runs
-`crowbar vendor-apps check --json`, which looks up the latest release of each
-installed vendor app whose recipe says `updates_itself = false`. It reads the
-release's metadata and published checksums only, and downloads and installs
-nothing. Apps that update themselves are not looked up.
-
-When one or more apps have a newer release, the service sends one
-notification through `crowbar-notify`, such as "Updates for codex and
-ghostty", listing each release. Clicking it opens Packages on Vendor apps,
-through the `apps start` action with the link `crowbar-packages://vendor-apps`.
-There the person updates one app or all of them. Nothing is installed until
-they do.
+`crowbar software check --json`, which reads Void's index and looks up the
+latest release of each installed vendor app whose recipe says
+`updates_itself = false`. It downloads and installs nothing, and it sends no
+notification: what it finds is kept in
+[`ready.json`](../libs/crowbar-actions/README.md#updating-everything), from which
+the bar shows [an icon](../apps/shell/README.md#how-it-behaves-on-the-desktop) while
+anything waits.
 
 The service looks at its schedule once a minute against the wall clock, so a
 check that came due while the machine slept or was off runs soon after it wakes
-or the person logs in. A check that reaches no vendor (offline, the vendor's
-server down, or its release not found where the recipe says) sends nothing and
-is tried again after 1 minute, then 2, 4 and 8, and every 15 minutes after
-that. A card is not sent again for releases the person was already told of,
-until the app is up to date or a newer release comes out. A card dropped
-unseen, for example while the screen is locked, is sent again 15 minutes after
-it went. Each further card in a row that goes unseen waits twice as long, up to
-6 hours, until the person sees one. A card not known to be seen when the
-service starts again counts as unseen. The schedule and what the person was told
-are kept in `$XDG_STATE_HOME/crowbaros/vendor-updates.json` (mode `0600`,
-default root `~/.local/state`).
+or the person logs in. It also runs soon after the machine starts, since that may
+be on a snapshot from before an update. A look by Software or at a terminal
+counts as well. A check that reached neither Void nor a vendor shows nothing new
+and is tried again after 1 minute, then 2, 4 and 8, and every 15 minutes after
+that. When only one side answered, what it has is kept, and the wait goes on
+doubling up to 6 hours, since each check fetches Void's whole index. A look by the
+person that reached both sides ends these waits, and the next check is 6 hours
+after it. When the machine's default routes change, as when the network is back, a
+check that failed is tried again early: a minute after it the first time, and
+twice as long after it each further time, so that a route that comes and goes adds
+few checks. The waits count from the end of a check, and two checks are always at
+least a minute apart. A check made more than 15 minutes late, as after the machine
+slept, starts the waits again at 1 minute if it fails. A check that takes over 5
+minutes is ended with the XBPS it runs. While an update of everything runs, no check is made.
+
+The service also watches XBPS's package database and the install record of each
+app with an update ready. When a package is no longer at the version it was
+found at, or an app was installed again or removed, that update is taken out
+within seconds, with no other check, whichever program made the change. An
+update made while the service was stopped is taken out when it starts, before it
+looks again.
 
 ## Time zone suggestions
 

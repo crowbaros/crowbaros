@@ -4,7 +4,7 @@
 
 use super::vendor_apps_actions::{StandIn, TempDir, tarball};
 use crowbar_actions::job::{JobState, Jobs};
-use crowbar_actions::software::updates::{self, UpdateReport};
+use crowbar_actions::software::updates::{self, ReadyUpdates, UpdateReport};
 use crowbar_ipc::frames::FramedStream;
 use crowbar_ipc::root_helper::{
     MAX_REQUEST_FRAME, OutputStream, PROTOCOL_VERSION, RootAct, RootErrorCode, RootReply, RootRequest, UpdateStep,
@@ -631,4 +631,23 @@ fn the_commands_refuse_words_they_do_not_know() {
     ] {
         assert_eq!(machine.run(args).status.code(), Some(2), "{args:?}");
     }
+}
+
+#[test]
+fn every_program_of_the_person_meets_in_one_folder_whatever_its_environment_says() {
+    let machine = Machine::new();
+    machine.installed("ii mesa-1_1 Drawing\n");
+    let elsewhere = machine.dir.0.join("elsewhere");
+    let run = |args: &[&str]| {
+        let mut command = machine.command(args);
+        command.env("XDG_STATE_HOME", &elsewhere).output().unwrap()
+    };
+    let held = machine.jobs().hold().unwrap();
+    let refused = run(&["software", "update-everything", "--json"]);
+    assert_eq!(refused.status.code(), Some(3), "{refused:?}");
+    drop(held);
+    let found = run(&["software", "check", "--json"]);
+    assert!(found.status.success(), "{found:?}");
+    assert!(ReadyUpdates::read(&machine.jobs()).checked_at > 0);
+    assert!(!elsewhere.exists());
 }

@@ -928,19 +928,33 @@ const COVERED_SURFACES: &[ParityRule] = &[
             "SoftwareProgress",
             "SoftwareUpdate",
         ],
-        required_calls: &[(
-            "apps/software/src/updates.rs",
-            &[
-                "crowbar_actions::software::updates::check",
-                "crowbar_actions::software::updates::start_in_background",
-                "crowbar_actions::software::updates::UpdateReport::read",
-                "crowbar_actions::job::JobWatcher::new",
-                "crowbar_actions::snapshots::restore",
-                "crowbar_actions::power::run_act",
-            ],
-        )],
+        required_calls: &[
+            (
+                "apps/software/src/updates.rs",
+                &[
+                    "crowbar_actions::software::updates::check",
+                    "crowbar_actions::software::updates::start_in_background",
+                    "crowbar_actions::software::updates::UpdateReport::read",
+                    "crowbar_actions::job::JobWatcher::new",
+                    "crowbar_actions::snapshots::restore",
+                    "crowbar_actions::power::run_act",
+                ],
+            ),
+            (
+                "base/launcher/src/updates.rs",
+                &["crowbar_actions::software::updates::UpdatesWatcher::spawn_with"],
+            ),
+            (
+                "base/vendor-updates/src/main.rs",
+                &["crowbar_actions::software::updates::leave_what_waits"],
+            ),
+        ],
         forbidden_writes: &[(
-            Scan::Only(&["apps/software/src"]),
+            Scan::Only(&[
+                "apps/software/src",
+                "base/launcher/src/updates.rs",
+                "base/vendor-updates/src/main.rs",
+            ]),
             &[
                 "crowbar_actions::software::update_at",
                 "\"update.json\"",
