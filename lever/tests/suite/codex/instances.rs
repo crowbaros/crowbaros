@@ -79,6 +79,14 @@ impl Pair {
         self.ends_well(thread, sent["turn"].as_u64().unwrap(), mode);
     }
 
+    fn takes_result(&mut self, turn: u64, mode: &str) {
+        let parent = self.parent.clone();
+        wait_within(real_client::PATIENCE, "the parent to take the result", || {
+            resume(&mut self.peer, &parent)["turns"].as_array().unwrap().len() as u64 >= turn
+        });
+        self.ends_well(&parent, turn, mode);
+    }
+
     fn picks(&mut self, thread: &str, mode: &str) {
         let picked = call(&mut self.peer, json!({"op":"set-mode","thread":thread,"mode":mode}));
         assert_eq!(picked["reply"], "mode-set", "{picked}");
@@ -166,6 +174,12 @@ fn stub(dir: &Path, id: &str, flags: &[(&str, Value)]) -> Value {
         std::fs::write(home.join(flag), value.to_string()).unwrap();
     }
     codex_instance(id, id, &home)
+}
+
+fn replace(home: &Path, file: &str, value: &Value) {
+    let next = home.join(format!("{file}.next"));
+    std::fs::write(&next, value.to_string()).unwrap();
+    std::fs::rename(next, home.join(file)).unwrap();
 }
 
 fn sessions_open(home: &Path, open: bool) {
@@ -264,7 +278,7 @@ fn a_requirement_lever_has_not_read_yet_stops_the_delegate_before_its_brief() {
     let briefs = || std::fs::read_to_string(home.join("briefs")).unwrap();
     assert_eq!(briefs(), "Look\n");
     let requirements = json!({"allowedSandboxModes":["read-only"]});
-    std::fs::write(home.join("requirements"), requirements.to_string()).unwrap();
+    replace(&home, "requirements", &requirements);
     let receipt = pair.give("one", &json!({"access":"parent"}));
     let child = receipt["tasks"][0]["child"].as_str().unwrap().to_owned();
     let record = pair.ends(&child, 1);
@@ -298,7 +312,7 @@ fn a_fork_keeps_a_mode_codex_no_longer_lists_as_its_source_does() {
     let mut pair = pair(&dir.0, "fixture", giver, taker, mode);
     let configure = |sandbox: &str| {
         let config = json!({"sandbox_mode":sandbox,"approval_policy":"never"});
-        std::fs::write(dir.0.join("giver/configured"), config.to_string()).unwrap();
+        replace(&dir.0.join("giver"), "configured", &config);
     };
     for (sandbox, kept) in [("danger-full-access", mode), ("read-only", "read-only+never")] {
         let fork = pair.fork(sandbox);
@@ -315,11 +329,12 @@ fn a_child_or_side_whose_session_never_opened_takes_the_next_message_in_the_mode
     let mode = "workspace-write+never";
     let mut pair = pair(&dir.0, "fixture", giver, taker, mode);
     let wider = json!({"sandbox_mode":"danger-full-access","approval_policy":"never"});
-    std::fs::write(dir.0.join("giver/configured"), wider.to_string()).unwrap();
+    replace(&dir.0.join("giver"), "configured", &wider);
     sessions_open(&dir.0.join("giver"), false);
     sessions_open(&dir.0.join("taker"), false);
     let receipt = pair.give("one", &json!({"access":"parent"}));
     let child = receipt["tasks"][0]["child"].as_str().unwrap().to_owned();
+    pair.takes_result(2, mode);
     let side = pair.side("0");
     for (thread, home) in [(child, "taker"), (side, "giver")] {
         let record = pair.ends(&thread, 1);
@@ -343,19 +358,26 @@ fn a_mode_the_person_picks_in_a_fork_side_or_child_runs_though_codex_now_starts_
         assert_eq!(receipt["reply"], "delegated", "{receipt}");
         receipt["tasks"][0]["child"].as_str().unwrap().to_owned()
     };
-    let opened = [pair.fork("opened"), pair.side("0"), child(&mut pair, "opened")];
-    pair.goes_on(&opened[0], mode);
-    for thread in &opened[1..] {
-        pair.ends_well(thread, 1, mode);
-    }
+    let opened_fork = pair.fork("opened");
+    pair.goes_on(&opened_fork, mode);
+    let opened_side = pair.side("0");
+    pair.ends_well(&opened_side, 1, mode);
+    let opened_child = child(&mut pair, "opened");
+    pair.ends_well(&opened_child, 1, mode);
+    pair.takes_result(2, mode);
     sessions_open(&home, false);
-    let unopened = [pair.fork("unopened"), pair.side("1"), child(&mut pair, "unopened")];
-    for thread in &unopened[1..] {
+    let unopened_fork = pair.fork("unopened");
+    let unopened_side = pair.side("1");
+    let unopened_child = child(&mut pair, "unopened");
+    for thread in [&unopened_side, &unopened_child] {
         let record = pair.ends(thread, 1);
         assert_eq!(record["turns"][0]["state"], "failed", "{record}");
     }
+    pair.takes_result(3, mode);
     sessions_open(&home, true);
-    std::fs::write(home.join("configured"), json!({"sandbox_mode":"read-only"}).to_string()).unwrap();
+    replace(&home, "configured", &json!({"sandbox_mode":"read-only"}));
+    let opened = [opened_fork, opened_side, opened_child];
+    let unopened = [unopened_fork, unopened_side, unopened_child];
     for thread in &opened {
         pair.goes_on(thread, "read-only");
     }
