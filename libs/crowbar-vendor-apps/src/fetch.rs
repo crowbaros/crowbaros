@@ -42,12 +42,13 @@ fn is_loopback(url: &str) -> bool {
 /// The most redirects followed for a single request.
 const MAX_REDIRECTS: usize = 10;
 
-fn agent(url: &str, max_redirects: u32) -> Result<ureq::Agent, String> {
+fn agent(url: &str) -> Result<ureq::Agent, String> {
     check_url(url)?;
     let loopback = is_loopback(url);
     Ok(ureq::Agent::config_builder()
         .https_only(!loopback)
-        .max_redirects(max_redirects)
+        .max_redirects(0)
+        .http_status_as_error(false)
         .timeout_connect(Some(Duration::from_secs(30)))
         .timeout_recv_response(Some(Duration::from_secs(60)))
         .timeout_recv_body(Some(Duration::from_secs(60 * 30)))
@@ -63,7 +64,7 @@ pub(crate) fn theme_archive(url: &str) -> Result<Box<dyn Read>, crowbar_actions:
             "Cannot download the pinned release. Check the public repository, commit and connection.",
         )
     };
-    let response = agent(url, 0)
+    let response = agent(url)
         .map_err(|_| unavailable())?
         .get(url)
         .config()
@@ -87,21 +88,98 @@ pub(crate) fn theme_archive(url: &str) -> Result<Box<dyn Read>, crowbar_actions:
     Ok(Box::new(response.into_body().into_reader()))
 }
 
-fn get(url: &str, accept: &str) -> Result<ureq::http::Response<ureq::Body>, String> {
-    let redirects = if is_loopback(url) { 0 } else { MAX_REDIRECTS as u32 };
-    agent(url, redirects)?
-        .get(url)
-        .header("Accept", accept)
-        .call()
-        .map_err(|e| match e {
-            ureq::Error::StatusCode(code) => format!("{url} answered with HTTP status {code}"),
-            other => format!("cannot fetch {url}: {other}"),
-        })
+fn follow(url: &str, accept: &str, home: &str, hosts: &[String]) -> Result<ureq::http::Response<ureq::Body>, String> {
+    let client = agent(url)?;
+    let mut current = url.to_string();
+    for _ in 0..=MAX_REDIRECTS {
+        let response = client
+            .get(&current)
+            .header("Accept", accept)
+            .call()
+            .map_err(|e| format!("cannot fetch {}: {e}", without_query(&current)))?;
+        let code = response.status().as_u16();
+        if matches!(code, 301 | 302 | 303 | 307 | 308) {
+            let location = response
+                .headers()
+                .get("location")
+                .and_then(|v| v.to_str().ok())
+                .ok_or_else(|| {
+                    format!(
+                        "{} redirected with HTTP status {code} and no Location",
+                        without_query(&current)
+                    )
+                })?;
+            current = redirected(&current, location, home, hosts)?;
+            continue;
+        }
+        if code >= 400 {
+            return Err(format!("{} answered with HTTP status {code}", without_query(&current)));
+        }
+        if !(200..300).contains(&code) {
+            return Err(format!(
+                "{} answered with unexpected HTTP status {code}",
+                without_query(&current)
+            ));
+        }
+        return Ok(response);
+    }
+    Err(format!("{url} redirected more than {MAX_REDIRECTS} times"))
+}
+
+fn redirected(current: &str, location: &str, home: &str, hosts: &[String]) -> Result<String, String> {
+    let from = without_query(current);
+    let next = resolve_redirect(current, location)
+        .ok_or_else(|| format!("{from} redirected to {:?}, which is refused", without_query(location)))?;
+    let to = without_query(&next);
+    if current.starts_with("https://") && !next.starts_with("https://") {
+        return Err(format!(
+            "{from} redirected to {to}, which is not https, so it is refused"
+        ));
+    }
+    check_url(to)?;
+    check_destination(&next, home, hosts).map_err(|e| format!("{from} redirected to {to}, {e}, so it is refused"))?;
+    Ok(next)
+}
+
+fn without_query(url: &str) -> &str {
+    url.split(['?', '#']).next().unwrap_or(url)
+}
+
+fn check_destination(url: &str, home: &str, hosts: &[String]) -> Result<(), String> {
+    let origin = |url| split_origin_raw_path(url).map(|(origin, _)| origin);
+    let there = origin(url).ok_or("whose host cannot be told")?;
+    let (_, host) = there.split_once("://").ok_or("whose host cannot be told")?;
+    if is_under_prefix(url, home) || hosts.iter().any(|named| named.eq_ignore_ascii_case(host)) {
+        Ok(())
+    } else if origin(home).is_some_and(|own| own.eq_ignore_ascii_case(there)) {
+        Err(format!("outside the pinned origin {home}"))
+    } else {
+        Err(format!(
+            "on a host the recipe does not name in `origin.redirects`, {host}"
+        ))
+    }
 }
 
 /// A small text, such as a release's description or a file of checksums.
-pub(crate) fn text(url: &str, accept: &str) -> Result<String, String> {
-    get(url, accept)?
+/// Redirects are followed on its own host and to `hosts`.
+pub(crate) fn text(url: &str, accept: &str, hosts: &[String]) -> Result<String, String> {
+    small_text(url, follow(url, accept, own_host(url)?, hosts)?)
+}
+
+/// A small text fetched only from under `prefix`: redirects are followed
+/// only when they stay on the same origin and beneath `prefix`'s path, or
+/// lead to `hosts`.
+pub(crate) fn text_under(url: &str, accept: &str, prefix: &str, hosts: &[String]) -> Result<String, String> {
+    check_url(prefix)?;
+    let prefix = prefix.trim_end_matches('/');
+    if !is_under_prefix(url, prefix) {
+        return Err(format!("{url} leaves the pinned origin {prefix}, so it is refused"));
+    }
+    small_text(url, follow(url, accept, prefix, hosts)?)
+}
+
+fn small_text(url: &str, response: ureq::http::Response<ureq::Body>) -> Result<String, String> {
+    response
         .into_body()
         .with_config()
         .limit(SMALL_LIMIT)
@@ -109,70 +187,10 @@ pub(crate) fn text(url: &str, accept: &str) -> Result<String, String> {
         .map_err(|e| format!("cannot read {url}: {e}"))
 }
 
-/// A small text fetched only from under `prefix`: redirects are followed
-/// only when they stay on the same origin and beneath `prefix`'s path.
-pub(crate) fn text_under(url: &str, accept: &str, prefix: &str) -> Result<String, String> {
-    check_url(url)?;
-    check_url(prefix)?;
-    let prefix = prefix.trim_end_matches('/');
-    if !is_under_prefix(url, prefix) {
-        return Err(format!("{url} leaves the pinned origin {prefix}, so it is refused"));
-    }
-    let started_https = url.starts_with("https://");
-    let client = ureq::Agent::config_builder()
-        .https_only(started_https)
-        .max_redirects(0)
-        .http_status_as_error(false)
-        .timeout_connect(Some(Duration::from_secs(30)))
-        .timeout_recv_response(Some(Duration::from_secs(60)))
-        .timeout_recv_body(Some(Duration::from_secs(60 * 30)))
-        .user_agent(concat!("crowbar-install/", env!("CARGO_PKG_VERSION")))
-        .build()
-        .new_agent();
-    let mut current = url.to_string();
-    for _ in 0..=MAX_REDIRECTS {
-        let response = client
-            .get(&current)
-            .header("Accept", accept)
-            .call()
-            .map_err(|e| format!("cannot fetch {current}: {e}"))?;
-        let code = response.status().as_u16();
-        if matches!(code, 301 | 302 | 303 | 307 | 308) {
-            let location = response
-                .headers()
-                .get("location")
-                .and_then(|v| v.to_str().ok())
-                .ok_or_else(|| format!("{current} redirected with HTTP status {code} and no Location"))?;
-            let next = resolve_redirect(&current, location)
-                .ok_or_else(|| format!("{current} redirected to {location:?}, which is refused"))?;
-            if started_https && !next.starts_with("https://") {
-                return Err(format!(
-                    "{current} redirected to {next}, which is not https, so it is refused"
-                ));
-            }
-            check_url(&next)?;
-            if !is_under_prefix(&next, prefix) {
-                return Err(format!(
-                    "{current} redirected to {next}, outside the pinned origin {prefix}, so it is refused"
-                ));
-            }
-            current = next;
-            continue;
-        }
-        if code >= 400 {
-            return Err(format!("{current} answered with HTTP status {code}"));
-        }
-        if !(200..300).contains(&code) {
-            return Err(format!("{current} answered with unexpected HTTP status {code}"));
-        }
-        return response
-            .into_body()
-            .with_config()
-            .limit(SMALL_LIMIT)
-            .read_to_string()
-            .map_err(|e| format!("cannot read {current}: {e}"));
-    }
-    Err(format!("{url} redirected more than {MAX_REDIRECTS} times"))
+fn own_host(url: &str) -> Result<&str, String> {
+    split_origin_raw_path(url)
+        .map(|(origin, _)| origin)
+        .ok_or_else(|| format!("{url} names no host to fetch from"))
 }
 
 /// Splits `url` into `(scheme://authority, raw_path)`.
@@ -202,8 +220,7 @@ fn has_scheme(s: &str) -> bool {
 }
 
 fn normalize_path(raw: &str, preserve_trailing_slash: bool) -> Option<String> {
-    if raw.contains('\\') || raw.contains('%') {
-        // Reject backslashes and percent-encoding (e.g. %2e%2e) during origin/prefix containment checks.
+    if raw.contains('\\') {
         return None;
     }
     let mut parts: Vec<&str> = Vec::new();
@@ -233,16 +250,19 @@ fn is_under_prefix(url: &str, prefix: &str) -> bool {
     let Some((prefix_origin, prefix_raw)) = split_origin_raw_path(prefix) else {
         return false;
     };
+    if !url_origin.eq_ignore_ascii_case(prefix_origin) {
+        return false;
+    }
+    if prefix_raw.trim_matches('/').is_empty() {
+        return true;
+    }
+    if url_raw.contains('%') {
+        return false;
+    }
     let (Some(url_path), Some(prefix_path)) = (normalize_path(url_raw, false), normalize_path(prefix_raw, false))
     else {
         return false;
     };
-    if !url_origin.eq_ignore_ascii_case(prefix_origin) {
-        return false;
-    }
-    if prefix_path == "/" {
-        return true;
-    }
     url_path == prefix_path
         || url_path
             .strip_prefix(&prefix_path)
@@ -281,16 +301,16 @@ fn resolve_redirect(current: &str, location: &str) -> Option<String> {
 }
 
 /// Downloads `url` into a new file at `to`, and returns its SHA-256 and
-/// its SHA-512.
-pub(crate) fn download(url: &str, to: &Path) -> Result<Hashes, String> {
-    download_at_most(url, to, DOWNLOAD_LIMIT)
+/// its SHA-512. Redirects are followed on its own host and to `hosts`.
+pub(crate) fn download(url: &str, to: &Path, hosts: &[String]) -> Result<Hashes, String> {
+    download_at_most(url, to, hosts, DOWNLOAD_LIMIT)
 }
 
 /// As `download`, refusing a file larger than `limit`, of which nothing is
 /// kept.
-fn download_at_most(url: &str, to: &Path, limit: u64) -> Result<Hashes, String> {
+fn download_at_most(url: &str, to: &Path, hosts: &[String], limit: u64) -> Result<Hashes, String> {
     let too_large = || format!("{url} is larger than {limit} bytes, so it is refused");
-    let response = get(url, "application/octet-stream")?;
+    let response = follow(url, "application/octet-stream", own_host(url)?, hosts)?;
     let said = response
         .headers()
         .get("content-length")
@@ -352,6 +372,7 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
 
     #[test]
     fn only_https_or_this_machine_is_fetched() {
@@ -453,7 +474,7 @@ mod tests {
     fn a_download_gives_both_its_sha256_and_its_sha512() {
         let dir = tempfile::TempDir::new().unwrap();
         let to = dir.path().join("download");
-        let hashes = download_at_most(&serve_once(b"abc".to_vec(), true), &to, 1000).unwrap();
+        let hashes = download_at_most(&serve_once(b"abc".to_vec(), true), &to, &[], 1000).unwrap();
         // FIPS 180-4's own examples for "abc".
         assert_eq!(
             hashes.sha256,
@@ -472,12 +493,12 @@ mod tests {
         let dir = tempfile::TempDir::new().unwrap();
         for say_length in [true, false] {
             let to = dir.path().join(format!("download-{say_length}"));
-            let error = download_at_most(&serve_once(vec![7; 5000], say_length), &to, 1000).unwrap_err();
+            let error = download_at_most(&serve_once(vec![7; 5000], say_length), &to, &[], 1000).unwrap_err();
             assert!(error.contains("is larger than 1000 bytes"), "{error}");
             assert!(!to.exists());
         }
         let to = dir.path().join("small");
-        download_at_most(&serve_once(vec![7; 500], true), &to, 1000).unwrap();
+        download_at_most(&serve_once(vec![7; 500], true), &to, &[], 1000).unwrap();
         assert_eq!(std::fs::read(&to).unwrap().len(), 500);
     }
 
@@ -486,51 +507,143 @@ mod tests {
         assert_eq!(hex(&[0, 15, 255]), "000fff");
     }
 
-    #[test]
-    fn text_under_follows_same_repository_redirects_and_refuses_escapes() {
+    fn serve(routes: &[(&str, &str)]) -> (u16, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
         use std::io::{BufRead, BufReader};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
+        let routes: std::collections::HashMap<String, String> = routes
+            .iter()
+            .map(|(path, answer)| (path.to_string(), answer.replace("{port}", &port.to_string())))
+            .collect();
+        let asked: std::sync::Arc<std::sync::Mutex<Vec<String>>> = std::sync::Arc::default();
+        let seen = asked.clone();
         std::thread::spawn(move || {
-            for stream in listener.incoming().take(5) {
-                let Ok(mut stream) = stream else { continue };
-                let mut reader = BufReader::new(stream.try_clone().unwrap());
-                let mut first = String::new();
-                if reader.read_line(&mut first).is_err() {
-                    continue;
-                }
-                let mut line = String::new();
-                while reader.read_line(&mut line).unwrap_or(0) > 0 && line != "\r\n" {
-                    line.clear();
-                }
-                let path = first.split_whitespace().nth(1).unwrap_or("");
-                let response = match path {
-                    "/repo/dists/a" => {
-                        "HTTP/1.1 302 Found\r\nLocation: /repo/dists/b\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                    }
-                    "/repo/dists/b" => "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
-                    "/repo/escape-host" => {
-                        "HTTP/1.1 302 Found\r\nLocation: https://evil.example/Packages\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                    }
-                    "/repo/escape-path" => {
-                        "HTTP/1.1 302 Found\r\nLocation: /other/Packages\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                    }
-                    "/repo/escape-dotdot" => {
-                        "HTTP/1.1 302 Found\r\nLocation: ../other/Packages\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                    }
-                    _ => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            for mut stream in listener.incoming().flatten() {
+                let mut lines = BufReader::new(stream.try_clone().unwrap())
+                    .lines()
+                    .map_while(Result::ok);
+                let first = lines.next().unwrap_or_default();
+                while lines.next().is_some_and(|line| !line.is_empty()) {}
+                let path = first.split_whitespace().nth(1).unwrap_or("").to_string();
+                let (head, body) = match routes.get(&path).map(|answer| (answer, answer.strip_prefix('>'))) {
+                    Some((_, Some(to))) => (format!("302 Found\r\nLocation: {to}"), ""),
+                    Some((body, None)) => ("200 OK".to_string(), body.as_str()),
+                    None => ("404 Not Found".to_string(), ""),
                 };
-                let _ = stream.write_all(response.as_bytes());
+                seen.lock().unwrap().push(path);
+                let length = body.len();
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {head}\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{body}"
+                );
             }
         });
+        (port, asked)
+    }
+
+    #[test]
+    fn text_under_follows_same_repository_redirects_and_refuses_escapes() {
+        let (port, _) = serve(&[
+            ("/repo/dists/a", ">/repo/dists/b"),
+            ("/repo/dists/b", "ok"),
+            ("/repo/escape-host", ">https://evil.example/Packages"),
+            ("/repo/escape-path", ">/other/Packages"),
+            ("/repo/escape-dotdot", ">../other/Packages"),
+            ("/repo/escape-encoded", ">/repo/%2e%2e/other/Packages"),
+        ]);
         let prefix = format!("http://127.0.0.1:{port}/repo");
-        assert_eq!(
-            text_under(&format!("{prefix}/dists/a"), "text/plain", &prefix).unwrap(),
-            "ok"
-        );
-        for bad in ["escape-host", "escape-path", "escape-dotdot"] {
-            let err = text_under(&format!("{prefix}/{bad}"), "text/plain", &prefix).unwrap_err();
+        let get = |path: &str| text_under(&format!("{prefix}/{path}"), "text/plain", &prefix, &[]);
+        assert_eq!(get("dists/a").unwrap(), "ok");
+        for bad in ["escape-path", "escape-dotdot", "escape-encoded"] {
+            let err = get(bad).unwrap_err();
             assert!(err.contains("outside the pinned origin"), "{bad}: {err}");
+        }
+        let err = get("escape-host").unwrap_err();
+        assert!(
+            err.contains("does not name in `origin.redirects`, evil.example, so it is refused"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn a_redirect_to_another_host_is_followed_only_to_one_named_and_each_step_is_held_to_that() {
+        let (port, asked) = serve(&[
+            ("/repo/index", ">http://localhost:{port}/cdn/index?key=a~b"),
+            ("/cdn/index?key=a~b", "the index"),
+            ("/repo/back", ">http://localhost:{port}/cdn/back"),
+            ("/cdn/back", ">http://127.0.0.1:{port}/elsewhere"),
+            ("/repo/on", ">http://localhost:{port}/cdn/on"),
+            ("/cdn/on", ">http://[::1]:{port}/unnamed"),
+            ("/elsewhere", "not for the index"),
+            ("/unnamed", "not named"),
+            ("/repo/round", ">/repo/round"),
+        ]);
+        let prefix = format!("http://127.0.0.1:{port}/repo");
+        let named = [format!("LocalHost:{port}")];
+        let index = format!("{prefix}/index");
+        assert_eq!(text_under(&index, "text/plain", &prefix, &named).unwrap(), "the index");
+        assert_eq!(text(&index, "text/plain", &named).unwrap(), "the index");
+        let dir = tempfile::TempDir::new().unwrap();
+        download(&index, &dir.path().join("named"), &named).unwrap();
+        assert_eq!(std::fs::read(dir.path().join("named")).unwrap(), b"the index");
+
+        let refused = "does not name in `origin.redirects`";
+        for hosts in [&[][..], &["localhost".to_string()], &["127.0.0.1".to_string()]] {
+            asked.lock().unwrap().clear();
+            let to = dir.path().join("unnamed");
+            for error in [
+                text_under(&index, "text/plain", &prefix, hosts).unwrap_err(),
+                text(&index, "text/plain", hosts).unwrap_err(),
+                download(&index, &to, hosts).unwrap_err(),
+            ] {
+                assert!(error.contains(refused), "{hosts:?}: {error}");
+            }
+            assert!(!to.exists());
+            assert_eq!(
+                *asked.lock().unwrap(),
+                ["/repo/index"; 3],
+                "the other host is never asked"
+            );
+        }
+
+        let error = text_under(&format!("{prefix}/on"), "text/plain", &prefix, &named).unwrap_err();
+        assert!(error.contains(refused) && error.contains("[::1]"), "{error}");
+        let error = text_under(&format!("{prefix}/back"), "text/plain", &prefix, &named).unwrap_err();
+        assert!(error.contains("outside the pinned origin"), "{error}");
+        assert_eq!(
+            text(&format!("{prefix}/back"), "text/plain", &named).unwrap(),
+            "not for the index"
+        );
+        let error = text(&format!("{prefix}/round"), "text/plain", &named).unwrap_err();
+        assert!(error.contains("redirected more than 10 times"), "{error}");
+    }
+
+    proptest! {
+        #[test]
+        fn a_redirect_leads_only_over_https_to_its_own_host_or_one_named(
+            named in prop::collection::vec("[a-c]{1,2}\\.example(:8443)?", 0..3),
+            scheme in prop_oneof![
+                4 => Just("https://"), 1 => Just("http://"), 1 => Just("//"), 1 => Just("HTTPS://"), 1 => Just("")
+            ],
+            before in prop_oneof![4 => Just(""), 1 => Just("a.example@"), 1 => Just("a.example\\@"), 1 => Just("x.")],
+            host in "[a-c]{1,2}\\.example(:8443)?",
+            after in prop_oneof![4 => Just(""), 1 => Just("."), 1 => Just(".evil"), 1 => Just("\\"), 1 => Just("@evil")],
+            path in "(/[a-z.%2]{0,5}){0,3}(\\?[a-z/:.]{0,9})?",
+        ) {
+            let home = "https://a.example";
+            let location = format!("{scheme}{before}{host}{after}{path}");
+            if let Ok(next) = redirected("https://a.example/repo/index", &location, home, &named) {
+                let uri: ureq::http::Uri = next.parse().unwrap();
+                let reached = uri.authority().unwrap().as_str();
+                prop_assert_eq!(uri.scheme_str(), Some("https"));
+                prop_assert!(
+                    reached == "a.example" || named.iter().any(|n| n == reached),
+                    "{} from {} with {:?}", reached, location, named
+                );
+            } else {
+                let plain = matches!(scheme, "https://" | "//") && before.is_empty() && after.is_empty();
+                prop_assert!(!plain || (host != "a.example" && !named.contains(&host)), "{}", location);
+            }
         }
     }
 

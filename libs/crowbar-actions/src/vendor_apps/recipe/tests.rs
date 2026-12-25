@@ -1,5 +1,6 @@
 use super::*;
 use crowbar_ipc::root_helper::RootAct;
+use proptest::prelude::*;
 use serde_json::json;
 
 const CODEX: &str = include_str!("../../../recipes/codex.toml");
@@ -8,6 +9,10 @@ const CLAUDE_CODE: &str = include_str!("../../../recipes/claude-code.toml");
 const GOOGLE_CHROME: &str = include_str!("../../../recipes/google-chrome.toml");
 const CURSOR: &str = include_str!("../../../recipes/cursor.toml");
 const ANTIGRAVITY_CLI: &str = include_str!("../../../recipes/antigravity-cli.toml");
+const SPOTIFY: &str = include_str!("../../../recipes/spotify.toml");
+const SLACK: &str = include_str!("../../../recipes/slack.toml");
+const ZED: &str = include_str!("../../../recipes/zed.toml");
+const OLLAMA: &str = include_str!("../../../recipes/ollama.toml");
 
 const MANIFESTS: &str =
     "manifests = \"https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests\"";
@@ -539,7 +544,8 @@ fn an_unknown_architecture_is_refused_by_its_name() {
 
 #[test]
 fn the_parts_left_for_later_are_refused_as_not_supported_yet() {
-    let recipe = parse(&format!("{CODEX}\n[desktop]\nentry = \"x.desktop\"\n")).unwrap();
+    let binary = CODEX.replace("format = \"tarball\"", "format = \"binary\"");
+    let recipe = parse(&format!("{binary}\n[desktop]\nentry = \"x.desktop\"\n")).unwrap();
     let error = recipe.check_supported().unwrap_err();
     assert!(
         error.contains("`[desktop]`") && error.ends_with("is not supported yet"),
@@ -649,7 +655,7 @@ fn root_steps_validate_expand_and_round_trip_through_toml() {
     let recipe = parse(&with_root).unwrap();
     recipe.check_supported().unwrap();
     assert!(recipe.needs_root());
-    let acts = recipe.install_root_acts("1.2.3").unwrap();
+    let acts = recipe.install_root_acts("1.2.3", |_| false).unwrap();
     assert_eq!(acts.len(), 2);
     assert_eq!(
         acts[0],
@@ -672,7 +678,10 @@ fn root_steps_validate_expand_and_round_trip_through_toml() {
     assert_eq!(remove[0].cwd, "/");
 
     for bad_tag in ["", "../etc", "-rf", ".hidden", "1.0/../../etc", "1.0;id"] {
-        assert!(recipe.install_root_acts(bad_tag).is_err(), "tag {bad_tag:?} must fail");
+        assert!(
+            recipe.install_root_acts(bad_tag, |_| true).is_err(),
+            "tag {bad_tag:?} must fail"
+        );
         assert!(
             recipe.remove_root_commands(bad_tag).is_err(),
             "tag {bad_tag:?} must fail"
@@ -766,5 +775,126 @@ fn ghostty_uses_the_community_release_for_each_architecture() {
         format!("{text}\nentry = \"other.desktop\""),
     ] {
         assert!(parse(&invalid).unwrap_err().contains("desktop.terminal"));
+    }
+}
+
+#[test]
+fn the_shipped_spotify_slack_zed_and_ollama_recipes_read_and_are_supported() {
+    for text in [SPOTIFY, SLACK, ZED, OLLAMA] {
+        let recipe = parse(text).unwrap();
+        recipe.check_supported().unwrap();
+        assert_eq!(parse(&recipe.to_toml()).unwrap(), recipe);
+    }
+    for text in [SPOTIFY, SLACK] {
+        let recipe = parse(text).unwrap();
+        assert_eq!(recipe.asset("x86_64").unwrap(), "amd64");
+        assert!(recipe.asset("aarch64").is_err(), "neither index lists an ARM package");
+    }
+    let root = parse(SPOTIFY).unwrap().root.unwrap();
+    assert_eq!(root.packages, ["libayatana-appindicator", "libayatana-indicator"]);
+    assert!(root.install.is_empty() && root.remove.is_empty());
+    for text in [SLACK, ZED, OLLAMA] {
+        assert!(!parse(text).unwrap().needs_root());
+    }
+}
+
+#[test]
+fn a_host_a_redirect_may_lead_to_is_spelled_out_and_never_a_pattern_or_an_address() {
+    let host = "redirects = [\"d3fo0g5hm7lbuv.cloudfront.net\"]";
+    assert!(SLACK.contains(host));
+    for bad in [
+        "",
+        "*",
+        "*.cloudfront.net",
+        "https://cdn.example.org",
+        "cdn.example.org/",
+        "cdn.example.org/path",
+        "me@cdn.example.org",
+        "cdn..example.org",
+        ".example.org",
+        "cdn.example.org.",
+        "cdn.example.org:",
+        "cdn.example.org:0",
+        "cdn.example.org:99999",
+        "cdn.example.org:+80",
+        "cdn example.org",
+        "-cdn.example.org",
+    ] {
+        let error = parse(&SLACK.replace(host, &format!("redirects = [{bad:?}]"))).unwrap_err();
+        assert!(error.contains("`origin.redirects`"), "{bad:?}: {error}");
+    }
+    for (text, origin) in [
+        (CODEX, "[origin]\n"),
+        (CLAUDE_CODE, "[origin]\n"),
+        (ANTIGRAVITY_CLI, "[origin]\n"),
+    ] {
+        let named = text.replace(
+            origin,
+            "[origin]\nredirects = [\"cdn.example.org\", \"cdn.example.org:8443\"]\n",
+        );
+        let recipe = parse(&named).unwrap();
+        assert_eq!(recipe.origin.redirects, ["cdn.example.org", "cdn.example.org:8443"]);
+        assert_eq!(parse(&recipe.to_toml()).unwrap(), recipe);
+    }
+}
+
+#[test]
+fn a_launcher_entry_is_a_path_in_an_unpacked_app_s_folder_and_a_tarball_s_recipe_always_names_it() {
+    let entry = "entry = \"zed.app/share/applications/dev.zed.Zed.desktop\"\n";
+    assert!(ZED.contains(entry));
+    for (text, what) in [
+        (ZED.replace(entry, ""), "needs `desktop.entry`"),
+        (
+            ZED.replace(entry, "entry = \"../dev.zed.Zed.desktop\"\n"),
+            "`desktop.entry`",
+        ),
+        (
+            ZED.replace(entry, "entry = \"/usr/share/zed.desktop\"\n"),
+            "`desktop.entry`",
+        ),
+        (
+            ZED.replace(entry, "entry = \"zed.app/share\"\n"),
+            "not a launcher entry's name",
+        ),
+        (
+            T3_CODE.replace("entry = \"t3code.desktop\"", "entry = \"usr/share/t3code.desktop\""),
+            "`desktop.entry`",
+        ),
+        (
+            ZED.replace("app_id = \"dev.zed.Zed\"", "app_id = \"a\\nExec=b\""),
+            "`desktop.app_id`",
+        ),
+    ] {
+        let error = parse(&text).unwrap_err();
+        assert!(error.contains(what), "{what}: {error}");
+    }
+    parse(&SPOTIFY.replace("entry = \"usr/share/spotify/spotify.desktop\"\n", "")).unwrap();
+
+    let step = "\n[install]\nrun = [\"zed.app/install\"]\ncreates = [\".local/bin/other\"]\n";
+    let made = ZED.replace("version = [\"zed\"", "version = [\"other\"") + step;
+    let error = parse(&made).unwrap().check_supported().unwrap_err();
+    assert!(error.contains("which the launcher entry starts"), "{error}");
+}
+
+proptest! {
+    #[test]
+    fn only_the_void_packages_missing_are_asked_for_and_every_root_command_is(
+        packages in prop::collection::btree_map("lib[a-z]{1,6}", any::<bool>(), 0..6),
+        commands in 0usize..4,
+    ) {
+        let command = RootCommand { argv: vec!["/usr/bin/true".into()], cwd: "/".into() };
+        let mut recipe = parse(CODEX).unwrap();
+        recipe.root = Some(RootSteps {
+            packages: packages.keys().cloned().collect(),
+            install: vec![command.clone(); commands],
+            remove: Vec::new(),
+        });
+        let missing: Vec<String> = packages.iter().filter(|(_, there)| !**there).map(|(name, _)| name.clone()).collect();
+        let mut expected = Vec::new();
+        if !missing.is_empty() {
+            expected.push(RootAct::software_install(&missing, None));
+        }
+        expected.extend(vec![command.to_root_act(None).unwrap(); commands]);
+        prop_assert_eq!(recipe.install_root_acts("1.2.3", |name| packages[name]).unwrap(), expected);
     }
 }

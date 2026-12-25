@@ -206,7 +206,7 @@ conventions:
        upstream release, asset, and checksum before saving.
      - `vendor-apps install` (`mutates: true`, `needs_root: false`) — carries
        out a recipe as the person; if the recipe declares `[root]` acts, sends
-       the whole ordered list to Base's root helper behind one Fulcrum ask
+       those still needed to Base's root helper behind one Fulcrum ask
        before downloading or modifying anything in home, and runs nothing on a
        `no`.
      - `vendor-apps remove` (`mutates: true`, `needs_root: false`) — removes
@@ -1640,13 +1640,15 @@ format/origin/checksum rules, `[root]` schema, and crash-recovery guarantees.
   checksum before saving) into `~/.config/crowbaros/recipes/<name>.toml` without
   guessing paths or TOML keys.
 - **Root acts behind one ask.** What a recipe does as the person runs as the
-  person with no root and no ask (all shipped recipes need no root). A
+  person with no root and no ask, as every shipped recipe but Spotify's does. A
   recipe may declare an optional `[root]` table (`packages = [...]` for Void
   XBPS prerequisites and `[[root.install]]` / `[[root.remove]]` explicit
   `argv` + `cwd` commands, never shell strings). Before downloading or changing
-  anything in home, `vendor-apps install` and `vendor-apps update` send the
-  entire ordered list of root acts to Base's root helper behind one Fulcrum ask
-  (`RootRequest::Act` for one act, `RootRequest::Batch` for several). On a `no`
+  anything in home, `vendor-apps install` and `vendor-apps update` leave out
+  the Void packages XBPS has installed, and send the rest of the ordered list of
+  root acts to Base's root helper behind one Fulcrum ask
+  (`RootRequest::Act` for one act, `RootRequest::Batch` for several). With
+  nothing left to send there is no ask. On a `no`
   nothing downloads and nothing runs. Expanded `root.remove` commands are
   recorded in `.crowbar-install.json` and run behind one ask before removal.
 - **Software parity.** Packages (`apps/software`) lists, inspects, installs,

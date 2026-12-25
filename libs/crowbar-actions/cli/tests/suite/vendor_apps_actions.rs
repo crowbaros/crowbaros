@@ -174,7 +174,10 @@ fn run_crowbar(
     child.wait_with_output().unwrap()
 }
 
-fn spawn_fake_root_helper(sock: &Path, replies: Vec<RootReply>) -> std::thread::JoinHandle<Vec<RootRequest>> {
+pub(super) fn spawn_fake_root_helper(
+    sock: &Path,
+    replies: Vec<RootReply>,
+) -> std::thread::JoinHandle<Vec<RootRequest>> {
     let _ = fs::remove_file(sock);
     let listener = UnixListener::bind(sock).unwrap();
     std::thread::spawn(move || {

@@ -2,7 +2,9 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use super::apply::{Preflight, classify_install_error, preflight_install, put_in_place};
-use super::{Context, check_home, refuse_systems_root, reported_version, run_before_removal, run_root_acts};
+use super::{
+    Context, check_home, refuse_systems_root, reported_version, run_before_removal, run_root_acts, unmet_root_acts,
+};
 use crate::origin::Release;
 use crate::output::Output;
 use crate::store::Record;
@@ -337,10 +339,7 @@ fn update_one(
         )),
     }
     out.out_line(&found.describe());
-    let root_acts = found
-        .recipe
-        .install_root_acts(&release.tag)
-        .map_err(ActionError::invalid_input)?;
+    let root_acts = unmet_root_acts(&found.recipe, &release.tag, out)?;
     let _ = found
         .recipe
         .remove_root_commands(&release.tag)

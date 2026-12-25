@@ -138,8 +138,14 @@ impl Recipe {
                 "a `.deb`'s recipe names no install step (`[install]`): none of a package's scripts run".into(),
             );
         }
-        if self.desktop.as_ref().is_some_and(|d| d.icons.is_some()) && self.format != Format::Deb {
-            return Err("`desktop.icons` is for a `.deb`, whose icons are files in the app's folder".into());
+        for host in &origin.redirects {
+            check_host(host).map_err(|e| format!("`origin.redirects`: {e}"))?;
+        }
+        let unpacked = matches!(self.format, Format::Deb | Format::Tarball);
+        if self.desktop.as_ref().is_some_and(|d| d.icons.is_some()) && !unpacked {
+            return Err(
+                "`desktop.icons` is for a `.deb` or a tarball, whose icons are files in the app's folder".into(),
+            );
         }
         if origin.github.is_some() && origin.latest.is_some() {
             return Err("`origin.latest` is for a vendor's site (`origin.url`)".into());
@@ -209,14 +215,9 @@ impl Recipe {
         }
         if let Some(desktop) = &self.desktop
             && let Some(id) = &desktop.app_id
-            && (desktop.terminal.is_none()
-                || id.is_empty()
-                || !id.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)))
+            && (id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)))
         {
-            return Err(
-                "`desktop.app_id` requires a terminal and an ID made of letters, digits, dots, underscores or hyphens"
-                    .into(),
-            );
+            return Err("`desktop.app_id` must be made of letters, digits, dots, underscores or hyphens".into());
         }
         if let Some(file) = self.desktop.as_ref().and_then(|d| d.icon_file.as_deref()) {
             check_file_name(file).map_err(|e| format!("`desktop.icon_file`: {e}"))?;
@@ -225,10 +226,20 @@ impl Recipe {
             }
         }
         if let Some(entry) = self.desktop.as_ref().and_then(|d| d.entry.as_deref()) {
-            check_file_name(entry).map_err(|e| format!("`desktop.entry`: {e}"))?;
+            let checked = if unpacked {
+                check_relative(entry)
+            } else {
+                check_file_name(entry)
+            };
+            checked.map_err(|e| format!("`desktop.entry`: {e}"))?;
             if !entry.ends_with(".desktop") {
                 return Err(format!("`desktop.entry`: {entry:?} is not a launcher entry's name"));
             }
+        }
+        if self.format == Format::Tarball && self.desktop.as_ref().is_some_and(|d| d.entry.is_none()) {
+            return Err(
+                "a tarball's `[desktop]` needs `desktop.entry`, its launcher entry's path in the app's folder".into(),
+            );
         }
         if let Some(icons) = self.desktop.as_ref().and_then(|d| d.icons.as_deref()) {
             check_relative(icons).map_err(|e| format!("`desktop.icons`: {e}"))?;
@@ -315,10 +326,15 @@ impl Recipe {
             }
             return Ok(());
         }
-        if self.desktop.is_some() && self.format != Format::Deb {
-            return not_yet("a launcher entry and icons for a tarball or a bare binary (`[desktop]`)".into());
+        if self.desktop.is_some() && self.format == Format::Binary {
+            return not_yet("a launcher entry and icons for a bare binary (`[desktop]`)".into());
         }
         let program = &self.version[0];
+        if self.desktop.is_some() && !self.links.contains_key(program) {
+            return Err(format!(
+                "`version` starts with `{program}`, which the launcher entry starts, and which is not one of the programs in `links`"
+            ));
+        }
         match &self.install {
             None if self.links.is_empty() => {
                 Err("a recipe must link at least one program (`links`), or name an install step (`[install]`)".into())
@@ -521,6 +537,28 @@ fn check_apt_word(word: &str) -> Result<(), String> {
         Err(format!("{word:?} is not a word an apt repository names"))
     } else {
         Ok(())
+    }
+}
+
+fn check_host(host: &str) -> Result<(), String> {
+    let (name, port) = match host.split_once(':') {
+        Some((name, port)) => (name, Some(port)),
+        None => (host, None),
+    };
+    let label = |label: &str| {
+        !label.is_empty()
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+    };
+    let port_ok =
+        port.is_none_or(|port| port.chars().all(|c| c.is_ascii_digit()) && port.parse::<u16>().is_ok_and(|n| n != 0));
+    if name.split('.').all(label) && port_ok {
+        Ok(())
+    } else {
+        Err(format!(
+            "{host:?} is not a host's name, such as `downloads.example.org`"
+        ))
     }
 }
 

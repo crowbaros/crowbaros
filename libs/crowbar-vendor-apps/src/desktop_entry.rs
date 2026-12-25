@@ -158,6 +158,29 @@ pub(crate) fn add_actions(entry: &str, kept: &Path, actions: &[StartAction]) -> 
     Ok(out)
 }
 
+pub(crate) fn with_app_id(entry: &str, app_id: &str) -> String {
+    let mut out = String::with_capacity(entry.len() + app_id.len() + 32);
+    let mut main = false;
+    for line in entry.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') {
+            main = trimmed == MAIN;
+        }
+        if main
+            && trimmed
+                .split_once('=')
+                .is_some_and(|(key, _)| key.trim() == "StartupWMClass")
+        {
+            continue;
+        }
+        let _ = writeln!(out, "{line}");
+        if trimmed == MAIN {
+            let _ = writeln!(out, "StartupWMClass={app_id}");
+        }
+    }
+    out
+}
+
 /// What the main group must hold that the vendor's did not.
 fn finish_main(out: &mut String, try_exec: &str, icon: Option<&str>, wrote_try_exec: bool, wrote_icon: bool) {
     if !wrote_try_exec {
@@ -253,6 +276,17 @@ Categories=Development;
              \nIcon=app\n[Desktop Action new]\nName=New window\nExec=\"/home/a b/app.AppImage\"\tnew-window\n\
              Icon=app\n"
         );
+    }
+
+    #[test]
+    fn an_app_id_takes_the_place_of_the_vendor_s_window_class_in_the_main_group_alone() {
+        let entry = "[Desktop Entry]\nName=App\nStartupWMClass=old\n\n[Desktop Action a]\nName=A\nStartupWMClass=a\n";
+        assert_eq!(
+            with_app_id(entry, "dev.vendor.App"),
+            "[Desktop Entry]\nStartupWMClass=dev.vendor.App\nName=App\n\n[Desktop Action a]\nName=A\nStartupWMClass=a\n"
+        );
+        let none = with_app_id("[Desktop Entry]\nName=App\n", "dev.vendor.App");
+        assert_eq!(value(&none, "StartupWMClass"), Some("dev.vendor.App"));
     }
 
     #[test]

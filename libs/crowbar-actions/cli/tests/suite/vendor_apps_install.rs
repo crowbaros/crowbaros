@@ -1092,7 +1092,10 @@ fn a_part_not_supported_yet_is_refused_before_anything_is_fetched() {
     let person = Person::new();
     person.write_recipe(
         &person.person_recipes(),
-        &format!("{}\n[desktop]\nentry = \"codex.desktop\"\n", person.recipe()),
+        &format!(
+            "{}\n[desktop]\nentry = \"codex.desktop\"\n",
+            person.recipe().replace("format = \"tarball\"", "format = \"binary\"")
+        ),
     );
     let out = person.fails(&["vendor-apps", "install", "codex"]);
     assert!(out.contains("(`[desktop]`) is not supported yet"), "{out}");

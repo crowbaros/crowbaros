@@ -49,7 +49,10 @@ pub(crate) fn number(text: &str) -> Option<&str> {
     None
 }
 
-/// What the app prints when asked its version: the first line it writes.
+/// What the app prints when asked its version: the first line it writes that
+/// holds a version number, or the first of all where none does, without a
+/// `Warning: ` before it. Ollama warns that no server answers, and then gives
+/// its version as a warning too.
 pub(crate) fn reported(program: &Path, args: &[String]) -> Result<String, String> {
     reported_within(program, args, TIMEOUT)
 }
@@ -69,11 +72,13 @@ fn reported_within(program: &Path, args: &[String], timeout: Duration) -> Result
             )
         })?;
     let first = |bytes: &[u8]| {
-        String::from_utf8_lossy(bytes)
-            .lines()
-            .map(str::trim)
-            .find(|line| !line.is_empty())
-            .map(String::from)
+        let text = String::from_utf8_lossy(bytes);
+        let mut lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
+        lines
+            .clone()
+            .find(|line| number(line).is_some())
+            .or_else(|| lines.next())
+            .map(|line| line.strip_prefix("Warning: ").unwrap_or(line).to_string())
     };
     match (
         output.status.success(),
@@ -107,9 +112,16 @@ mod tests {
     }
 
     #[test]
-    fn the_version_is_the_first_line_the_app_prints() {
+    fn the_version_is_the_first_line_with_a_number_or_the_first_of_all() {
         let args = ["-c".to_string(), "echo; echo 'tool 1.2.3'; echo more".to_string()];
         assert_eq!(reported(Path::new("/bin/sh"), &args).unwrap(), "tool 1.2.3");
+        let warned = [
+            "-c".to_string(),
+            "echo 'Warning: no server'; echo 'Warning: version is 0.40.26'".to_string(),
+        ];
+        assert_eq!(reported(Path::new("/bin/sh"), &warned).unwrap(), "version is 0.40.26");
+        let none = ["-c".to_string(), "echo tool; echo more".to_string()];
+        assert_eq!(reported(Path::new("/bin/sh"), &none).unwrap(), "tool");
         let failing = ["-c".to_string(), "echo broken >&2; exit 3".to_string()];
         assert!(reported(Path::new("/bin/sh"), &failing).unwrap_err().contains("broken"));
         assert!(reported(Path::new("/nonexistent/app"), &[]).is_err());

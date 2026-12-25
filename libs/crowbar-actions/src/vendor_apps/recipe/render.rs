@@ -44,6 +44,9 @@ impl Recipe {
         if let Some(v) = &self.origin.tag {
             let _ = writeln!(out, "tag = {}", toml_str(v));
         }
+        if !self.origin.redirects.is_empty() {
+            let _ = writeln!(out, "redirects = {}", toml_str_array(&self.origin.redirects));
+        }
 
         out.push_str("\n[assets]\n");
         for (k, v) in &self.assets {

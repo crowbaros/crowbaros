@@ -51,14 +51,16 @@ crowbar vendor-apps save --json --input -    # validate and write a custom recip
   or removes from, such as `~/.local/bin`, is reached from the home one
   folder at a time, and a folder on the way that is a symbolic link is
   refused: it may lead to storage that is not the app's to change.
-- **An app with a window.** An AppImage, or a Debian package whose recipe
-  has a `[desktop]`, gets a launcher entry in the home and icons when available.
-  The shell lists the app through the launcher
+- **An app with a window.** An AppImage, or a Debian package or a tarball
+  whose recipe has a `[desktop]`, gets a launcher entry in the home and icons
+  when available. The shell lists the app through the launcher
   service's `launcher_entries` request (#459). See
-  [An AppImage](#an-appimage) and [A Debian package](#a-debian-package).
+  [An AppImage](#an-appimage), [A Debian package](#a-debian-package) and
+  [A tarball](#a-tarball).
 - **List.** Every recipe, CrowbarOS's and the person's own, with whether its
   app is installed, and for an installed app the version the app itself
-  prints, from the command its recipe names. An AppImage's is the
+  prints, from the command its recipe names: the first line with a version
+  number in it. An AppImage's is the
   `X-AppImage-Version` its launcher entry gives, read from the AppImage as it
   is now. For a DwarFS terminal the install record gives the release tag.
 - **Update.** For each installed app that does not update itself, it reads
@@ -106,6 +108,14 @@ crowbar vendor-apps save --json --input -    # validate and write a custom recip
 Only `https` is fetched, at every step of a redirect. The one exception is
 the loopback address, `127.0.0.1`, `localhost`, or `[::1]`, over `http`, which
 is how the tests serve a stand-in release.
+
+A redirect stays on the host it came from, or leads to a host the recipe
+names in `origin.redirects`. Any other is refused, and that host is never
+asked. The rule holds at each step, for a release's metadata, its checksums
+and its file alike. With `origin.github`, GitHub's own file hosts,
+`release-assets.githubusercontent.com` and `objects.githubusercontent.com`,
+need no entry. What comes from a named host still has to match the checksum
+the release publishes.
 
 ## Recipes
 
@@ -209,12 +219,18 @@ then open a project with `cursor .`. The launcher uses the name in
 `cursor.desktop`, which is **Grok Build** in Cursor 3.34.14.
 Removing the editor leaves `~/.config/Cursor` and `~/.cursor` in place.
 
+[`recipes/spotify.toml`](spotify.toml) and [`recipes/slack.toml`](slack.toml)
+take a Debian package for x86-64, the only architecture either vendor's
+index lists; see [Spotify and Slack](#spotify-and-slack).
+[`recipes/zed.toml`](zed.toml) and [`recipes/ollama.toml`](ollama.toml) take
+a tarball for x86-64 and ARM64; see [A tarball](#a-tarball).
+
 Every key:
 
 | Key | Must have | What it says |
 | --- | --- | --- |
 | `description` | yes | One line: what the app is. |
-| `format` | yes | `tarball`: a tar archive compressed with gzip, unpacked into the app's folder. `appimage`: an AppImage, kept whole at a fixed path and mounted with FUSE. `binary`: one program, plain or compressed with zstd, kept in the app's folder under the file's name without `.zst`: `claude.zst` becomes `claude`. A file whose name ends in `.zst` is decompressed by the command itself. `deb`: a Debian package from an apt repository, whose files, and none of its scripts, are unpacked into the app's folder. |
+| `format` | yes | `tarball`: a tar archive compressed with gzip, or with zstd where the file's name ends in `.zst`, unpacked into the app's folder. `appimage`: an AppImage, kept whole at a fixed path and mounted with FUSE. `binary`: one program, plain or compressed with zstd, kept in the app's folder under the file's name without `.zst`: `claude.zst` becomes `claude`. A file whose name ends in `.zst` is decompressed by the command itself. `deb`: a Debian package from an apt repository, whose files, and none of its scripts, are unpacked into the app's folder. |
 | `updates_itself` | yes | `true` when the app keeps itself up to date, so `--update` leaves it. |
 | `version` | but for an AppImage | The command that prints the app's version, as a list. Its first word is one of the programs in `links`, or a program the install step makes in `~/.local/bin`. An AppImage's recipe names none. Its launcher entry or the recorded release tag gives its version. |
 | `origin.github` | one of these four | The GitHub repository the releases come from, `owner/name`. |
@@ -224,13 +240,14 @@ Every key:
 | `origin.manifests` | | A vendor's folder of release manifests, one JSON file for each machine, which `assets` names. See [Release manifests](#release-manifests). |
 | `origin.suite`, `origin.component`, `origin.package` | with `origin.apt` | The repository's suite, such as `stable`, its component, such as `main`, and the package to take from it. |
 | `origin.tag` | no | One release, by its tag, in place of the latest. On a vendor's site, its version. In an apt repository, the package's version without its epoch or Debian revision. Not for release manifests, which name only the latest. |
+| `origin.redirects` | no | The other hosts the origin may redirect to, as a list, each spelled out as `host` or `host:port`, with no wildcard. A redirect to any other host is refused. |
 | `origin.api` | no | Where GitHub's API answers. Only the tests name another. |
 | `assets.<machine>` | at least one | The file to take from the release, for `x86_64` or `aarch64`, or for either with musl's libc, `x86_64-musl` or `aarch64-musl`. A machine with musl takes the `-musl` file where the recipe names one, and its architecture's otherwise. On a vendor's site it is a path under `origin.url`. In an apt repository it is the machine's Debian architecture, such as `amd64`, and the index names the file. For release manifests it is the machine's manifest, a path under `origin.manifests`, and the manifest names the file. |
 | `checksum.source` | yes | `github-digest`: GitHub's own SHA-256 of the file, which its API gives with each release file. `sums`: a file of checksums in the same release, `<sha256>  <file>` a line, named by `checksum.file`. `manifest`: the field `checksum.field` of the JSON manifest `checksum.file` in the same release. `apt`: the SHA-256 the apt repository's index gives the package, for a package from `origin.apt`, and only for one. `manifests`: the SHA-512, or the SHA-256, the machine's release manifest gives the file, for a file from `origin.manifests`, and only for one. |
 | `checksum.field` | for `manifest` | Where the SHA-256 is in the manifest, as keys joined by `.`: one for every machine, or a table with one for each machine `assets` names. |
 | `links.<program>` | without `[install]`, but for an AppImage | A program to link into `~/.local/bin`, and the file in the app's folder it points at. `{arch}` stands for the architecture. An AppImage's recipe links none: it starts from its launcher entry. |
 | `[install]` | no, and never for a `.deb` | The vendor's own install step, run after the download is checked: `run`, the program in the app's folder and its arguments, and `creates`, what the step makes, as paths from the home, so removing the app undoes it. Each path is under `.local` or `.cache`, and none is a folder other apps share, such as `.local/bin` or `.cache` itself. An AppImage's recipe names none. |
-| `[desktop]` | no | For a DwarFS terminal AppImage, `desktop.terminal` gives the display name. For other apps the package supplies the launcher entry. An AppImage recipe can supply a square PNG with `desktop.icon_file`. `desktop.entry`: the launcher entry to take, at an AppImage's top or in a package's `usr/share/applications`, such as `t3code.desktop`, which it needs only when there is more than one. `desktop.icons`: for a `.deb` whose icons are not in the hicolor theme, where each size is in the app's folder, with `{size}` for the edge: `opt/google/chrome/product_logo_{size}.png`. |
+| `[desktop]` | no | For a DwarFS terminal AppImage, `desktop.terminal` gives the display name. For other apps the release supplies the launcher entry. An AppImage recipe can supply a square PNG with `desktop.icon_file`. `desktop.entry`: the launcher entry to take, at an AppImage's top or in a package's `usr/share/applications`, such as `t3code.desktop`, which it needs only when there is more than one. For a `.deb` that keeps its entry elsewhere, and always for a tarball, its path in the app's folder: `usr/share/spotify/spotify.desktop`. `desktop.icons`: for a tarball, or a `.deb` whose icons are not in the hicolor theme, where each size is in the app's folder, with `{size}` for the edge: `opt/google/chrome/product_logo_{size}.png`. `desktop.app_id`: the Wayland application ID of the app's windows, written as the entry's `StartupWMClass`, for an app whose own entry does not name it. |
 | `[start]` | no, and only for a `.deb` with `[desktop]` | A program Base ships in `/usr/local/lib/crowbaros/start` that starts the app. `start.with`: its name there. The app's folder gets a script, `crowbar-start`, which gives that program the path of the one `version` names, then the arguments. On a Base without it, the script starts the app's own program, and refuses the actions below and any start by a thread, whose windows would open in the person's app. The link and the launcher entry both run the script. `[[start.actions]]`: actions to add to the launcher entry, each with an `id`, the `name` the launcher shows and the one `argument` it passes, such as `--sign-in`. |
 | `[remove]` | no | What removing the app does besides deleting what was installed. `remove.before`: a command run as the person before the app's files are removed, and after any `[[root.remove]]` acts, its first word one of the programs in `links` or one `install.creates` makes in `.local/bin`. `remove.keeps`: what the app keeps of its own, as paths from the home, each a dot folder or file of the home or a path under one, written as `install.creates` is, never a folder other apps share, and never one that holds the person's keys or shell settings, such as `.ssh`, `.gnupg`, `.local/share/keyrings`, or `.bashrc`. Removing the app leaves them and says how large each is and how to delete it. |
 | `[signature]` | no | The place for a signature the release carries. It is read, and not checked yet: the install says so. |
@@ -306,7 +323,7 @@ digest, a file of checksums, or a field of a JSON manifest, or from a
 vendor's release manifests, checked against the SHA-512 or SHA-256 the
 manifest gives, and hands over to a vendor's install step. It installs a Debian package from a vendor's
 apt repository, checked against the repository's index. A recipe that asks for a launcher entry for a
-tarball or a bare binary is refused as not supported yet. A signature it
+bare binary is refused as not supported yet. A signature it
 names is not checked, and the install says so. A shipped recipe exists only
 for what this version installs.
 
@@ -466,6 +483,37 @@ The command does not run the Antigravity CLI's own `agy install`. All it
 does is add `~/.local/bin` to `PATH` in the shell's profiles, and Base puts
 it on `PATH` already. `agy` updates itself in place, in the app's folder.
 
+## A tarball
+
+A tarball is a tar archive compressed with gzip, or with zstd where the
+file's name ends in `.zst`. Both are held to the same limits: 4 GiB unpacked
+and 65,536 entries. A zstd frame that asks for a window over 128 MiB is
+refused before it is decoded.
+
+[Zed](zed.toml)'s tarball holds the whole app in one folder, `zed.app/`, with
+its launcher entry and icons. The recipe says where they are:
+
+```toml
+[links]
+zed = "zed.app/bin/zed"
+
+[desktop]
+entry = "zed.app/share/applications/dev.zed.Zed.desktop"
+icons = "zed.app/share/icons/hicolor/{size}x{size}/apps/zed.png"
+app_id = "dev.zed.Zed"
+```
+
+The entry is rewritten as [a package's](#a-debian-package) is, and starts the
+program `version` names, so that program must be one in `links`. The entry is
+kept as `zed.desktop`, not under the vendor's file name, which is how Zed's
+own entry matches its windows. `app_id` gives that name back. Zed updates
+itself in place, in `zed.app/` in the app's folder.
+
+[Ollama](ollama.toml)'s is compressed with zstd. It is a download of about
+1.8 GB and takes about 2.8 GB unpacked, most of it libraries for GPUs. The
+recipe installs the program alone, and starts no server. `ollama serve`
+starts one. Removing Ollama leaves its models in `~/.ollama`.
+
 ## A Debian package
 
 Google Chrome's recipe:
@@ -503,7 +551,8 @@ pgp = "dists/stable/InRelease"
 - **The release.** The command reads the repository's plain uncompressed
   index for this machine's Debian architecture,
   `<apt>/dists/<suite>/<component>/binary-<arch>/Packages`, following
-  redirects only within the pinned origin and repository path. The
+  redirects only within the pinned origin and repository path, or to a host
+  `origin.redirects` names. The
   package's entry gives its version, its file under the repository, and the
   file's SHA-256. Where the index lists more than one version, the latest
   in Debian's order is taken, or the one `origin.tag` names (matching
@@ -526,7 +575,7 @@ pgp = "dists/stable/InRelease"
   needs from the system, its `Depends`, is not read: the libraries Chrome
   links are all in Base.
 - **The launcher entry** is the package's own, from its
-  `usr/share/applications`, rewritten as an AppImage's is: every `Exec`
+  `usr/share/applications` or the path `desktop.entry` gives, rewritten as an AppImage's is: every `Exec`
   line starts the program `version` names, by its path in the app's
   folder, and `TryExec` names it. With `[start]`, both name the
   `crowbar-start` script instead. Chrome's package has a second entry,
@@ -537,7 +586,9 @@ pgp = "dists/stable/InRelease"
   none there (or when `Icon=` is absent or a file path), each size
   `desktop.icons` names, as Chrome keeps its icons beside its program.
   If neither supplies an icon, the command looks for a square PNG by the
-  entry's icon name in `usr/share/pixmaps`, where Cursor keeps its icon.
+  entry's icon name in `usr/share/pixmaps`, where Cursor keeps its icon. An
+  `Icon` that is a full path, as Slack's is, is read at that path in the app's
+  folder, as a square PNG or an SVG.
   The command writes the icons where it writes an AppImage's icons.
 - **Updates.** A package placed this way does not update itself
   (`updates_itself = false`): no apt runs. `--update` reads the index,
@@ -545,6 +596,21 @@ pgp = "dists/stable/InRelease"
   revision and epoch bumps install even when the app's `--version` output
   is unchanged), and leaves a newer installed version alone if the index
   serves an older one.
+
+### Spotify and Slack
+
+[Spotify](spotify.toml)'s package keeps its launcher entry and icons beside
+its program, in `usr/share/spotify`, for its own script to copy to the
+system's folders. The recipe names both. The program links the Ayatana
+indicator libraries, which Base does not hold, so `[root]` names Void's
+`libayatana-appindicator` and `libayatana-indicator`. Installing it raises one
+ask for those that are missing, and an update raises none while they are
+installed. Removing Spotify leaves them in place.
+
+[Slack](slack.toml)'s repository is on packagecloud.io, which redirects every
+request to the host that keeps its files, on `cloudfront.net`. The recipe
+names that host in `origin.redirects`. Should packagecloud.io move its files,
+the install is refused, and names the new host, until the recipe does too.
 
 ## What it keeps
 
@@ -627,10 +693,13 @@ cwd = "/"
 ```
 
 - `packages`: up to 64 valid Void XBPS package names, sent as one
-  `software install` root act.
+  `software install` root act. Before each install and update the command asks
+  XBPS which are installed (`xbps-query -l`) and leaves those out. Where XBPS
+  cannot say, all are asked for.
 - `[[root.install]]`: explicit root commands (`argv` with absolute executable
   path, optional `cwd` defaulting to `"/"`). `{version}` is expanded to the
-  release tag.
+  release tag. Nothing tells whether one has been met, so each runs again on
+  every update.
 - `[[root.remove]]`: explicit root commands expanded at install time and saved
   in the app's `.crowbar-install.json` record so `vendor-apps remove` can undo
   them cleanly even if the recipe changes later.
@@ -638,10 +707,11 @@ cwd = "/"
   or `remove` commands) are capped at 32, matching `crowbar-root-helper`.
 - **Single ask, nothing on `no`:** Before raising the ask, CrowbarOS checks
   the release, asset, checksum, and local install conflicts (`link_is_free`,
-  `step::check_free`). Only then are all root acts sent in **one**
+  `step::check_free`). Only then are the root acts still needed sent in **one**
   `RootRequest::Act` / `RootRequest::Batch` to Base's root helper (carrying
   `CROWBAR_THREAD_ID` when invoked from Lever). If the person answers `no`,
-  nothing runs, nothing downloads, and nothing in home changes.
+  nothing runs, nothing downloads, and nothing in home changes. Where no root
+  act is needed, there is no ask.
 
 ## Creating recipes with `vendor-apps save`
 
@@ -671,8 +741,9 @@ cargo clippy --locked --all-targets --all-features -- -D warnings
 cargo test --locked --all-features
 ```
 
-The command's tests serve stand-ins for Codex's and T3 Code's releases on
-GitHub, Claude Code's site, and the apt repositories of Google and Cursor.
+The command's tests serve stand-ins for the releases of Codex, T3 Code, Zed
+and Ollama on GitHub, Claude Code's site, and the apt repositories of Google,
+Cursor, Spotify and Slack.
 They serve them on the loopback address and run `crowbar vendor-apps`
 in a home of their own with a clean environment
 ([`cli/README.md`](../cli/README.md)). They download nothing from a vendor.
