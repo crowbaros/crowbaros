@@ -37,9 +37,6 @@ pub(crate) fn update_apps(
     // Acquire and drop the lock first to finish any interrupted recovery before listing installed apps.
     drop(journal::lock(&cx.home, out).map_err(ActionError::io)?);
     let installed = chosen(cx.home.installed().map_err(ActionError::io)?, names)?;
-    if installed.is_empty() {
-        out.out_line("No vendor apps are installed.");
-    }
     let mut failed = Vec::new();
     let mut first_error: Option<ActionError> = None;
     let mut results = Vec::new();

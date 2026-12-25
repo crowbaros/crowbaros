@@ -872,7 +872,7 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
         ActionId::VendorAppsUpdate => match serde_json::from_value::<VendorAppUpdateResult>(output.clone()) {
             Ok(res) => {
                 if res.results.is_empty() {
-                    "No vendor apps are installed.".to_string()
+                    NO_VENDOR_APP_GETS_UPDATES.to_string()
                 } else {
                     res.results
                         .iter()
@@ -893,9 +893,11 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
     }
 }
 
+const NO_VENDOR_APP_GETS_UPDATES: &str = "No vendor apps that get updates are installed.";
+
 fn format_vendor_app_check(res: &VendorAppCheckResult) -> String {
     if res.results.is_empty() {
-        return "No vendor apps are installed.".to_string();
+        return NO_VENDOR_APP_GETS_UPDATES.to_string();
     }
     res.results
         .iter()

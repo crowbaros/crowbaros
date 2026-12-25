@@ -183,6 +183,11 @@ fn a_web_app_of_the_catalog_is_installed_opens_in_the_browser_of_that_moment_and
 
     for act in ["update", "check"] {
         assert_eq!(person.json(&["vendor-apps", act])["results"], json!([]));
+        let out = person.crowbar(&["vendor-apps", act]);
+        assert_eq!(
+            String::from_utf8(out.stdout).unwrap(),
+            "No vendor apps that get updates are installed.\n"
+        );
         let looked = person.json(&["vendor-apps", act, "figma"]);
         assert_eq!(looked["results"][0]["status"], "nothing_to_update", "{looked}");
         let said = String::from_utf8(person.crowbar(&["vendor-apps", act, "figma"]).stdout).unwrap();
