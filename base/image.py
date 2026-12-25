@@ -33,6 +33,7 @@ PROGRAMS = {
     "crowbaros-studio-settings": "apps/studio-settings",
     "crowbaros-lever-settings": "apps/lever-settings",
     "crowbar-helpers": "base/helpers", "crowbar-launcher": "base/launcher",
+    "crowbar-identity": "base/identity",
     "crowbar-lever": "lever", "crowbar-tree-driver": "lever",
     "crowbar-agent": "lever/client",
     "crowbar-portal": "base/portal",

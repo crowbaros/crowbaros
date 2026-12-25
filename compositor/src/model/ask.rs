@@ -15,7 +15,8 @@ use crate::{
     image::Image,
     log,
     model::{
-        ask_act::{AskAct, AskFace},
+        ask_act::{AskAct, AskFace, AskTone},
+        identity_check::IdentityCheck,
         yolo::YoloDuration,
     },
     text::{ShapedText, TrustedFonts},
@@ -78,13 +79,6 @@ pub(crate) struct RootHelperConnection {
     pub(crate) input: Unread,
     pub(crate) output: Vec<u8>,
     pub(crate) writing: bool,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum AskTone {
-    Dark,
-    Light,
-    Neutral,
 }
 
 pub(crate) struct PendingAsk {
@@ -231,6 +225,7 @@ pub(crate) struct Asks {
     root_allowances: std::collections::BTreeSet<String>,
     /// Threads' titles as the shell last told them, the newest last.
     thread_titles: VecDeque<(String, String)>,
+    identity_check: Option<IdentityCheck>,
 }
 
 impl Asks {
@@ -277,6 +272,29 @@ impl Asks {
     /// Shows `ask` in place of the one that shows.
     pub(crate) fn show(&mut self, ask: ActiveAsk) {
         self.active = Some(ask);
+        self.hide_identity_check();
+    }
+
+    pub(crate) fn identity_check(&self) -> Option<&IdentityCheck> {
+        self.identity_check.as_ref()
+    }
+
+    pub(crate) fn identity_check_mut(&mut self) -> Option<&mut IdentityCheck> {
+        self.identity_check.as_mut()
+    }
+
+    pub(crate) fn set_identity_check(&mut self, check: IdentityCheck) {
+        self.identity_check = Some(check);
+    }
+
+    pub(crate) fn take_identity_check(&mut self) -> Option<IdentityCheck> {
+        self.identity_check.take()
+    }
+
+    fn hide_identity_check(&mut self) {
+        if let Some(check) = &mut self.identity_check {
+            check.hidden();
+        }
     }
 
     /// Shows no ask, and hands back the one that showed.
@@ -323,6 +341,9 @@ impl Asks {
 
     pub(crate) fn set_covered(&mut self, covered: bool) {
         self.covered = covered;
+        if covered {
+            self.hide_identity_check();
+        }
     }
 
     /// How many of the person's asks wait.

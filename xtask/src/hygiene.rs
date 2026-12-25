@@ -34,7 +34,7 @@ const UNSAFE_FILES: &[(&str, &str)] = &[
     ),
     (
         "base/helpers/src/sys.rs",
-        "a command takes its account in its child before it runs, which only `pre_exec` can do, a descriptor is kept across exec, and init and a process group are sent signals",
+        "a command takes its account in its child before it runs, which only `pre_exec` can do, a descriptor is kept across exec, a process is held and waited on by a descriptor, and init and a process group are sent signals",
     ),
     (
         "base/launcher/src/sys.rs",

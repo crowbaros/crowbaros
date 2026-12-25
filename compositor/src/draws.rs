@@ -51,6 +51,7 @@ impl State {
     pub(crate) fn run_due_draws(&mut self) {
         // A thread's ask follows the Agent's surface before anything draws.
         self.ask_track_agent_surface();
+        self.identity_check_track();
         for number in self.redraws.take_due() {
             self.draw(number);
         }

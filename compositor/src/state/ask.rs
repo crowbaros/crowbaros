@@ -2,15 +2,50 @@
 //! it is, whether it has the keyboard or the pointer, and what of it is
 //! drawn.
 
-use crate::{State, geometry::Rect, image::Image, model::ask::CARD_SHADOW};
+use crate::{
+    State,
+    geometry::Rect,
+    image::Image,
+    model::{ask::CARD_SHADOW, identity_check::IdentityCheck},
+};
+
+fn with_shadow(card: Rect) -> Rect {
+    Rect::new(
+        card.x - CARD_SHADOW,
+        card.y - CARD_SHADOW,
+        card.width + 2 * CARD_SHADOW,
+        card.height + 2 * CARD_SHADOW,
+    )
+}
 
 impl State {
     pub(crate) fn ask_or_cover_active(&self) -> bool {
-        self.asks.covered() || self.asks.active().is_some()
+        self.asks.covered() || self.asks.active().is_some() || self.asks.identity_check().is_some()
+    }
+
+    pub(crate) fn identity_check(&self) -> Option<&IdentityCheck> {
+        self.asks.identity_check()
+    }
+
+    pub(crate) fn identity_check_mut(&mut self) -> Option<&mut IdentityCheck> {
+        self.asks.identity_check_mut()
+    }
+
+    pub(crate) fn set_identity_check(&mut self, check: IdentityCheck) {
+        self.asks.set_identity_check(check);
+    }
+
+    pub(crate) fn take_identity_check(&mut self) -> Option<IdentityCheck> {
+        self.asks.take_identity_check()
+    }
+
+    pub(crate) fn identity_check_shows(&self) -> bool {
+        !self.locked() && self.asks.active().is_none() && self.asks.identity_check().is_some()
     }
 
     /// Whether an ask can be answered now: the person's, open on the
-    /// unlocked desktop, or a thread's, shown over the Agent's surface.
+    /// unlocked desktop, or a thread's, shown over the Agent's surface. An
+    /// identity check counts while no ask is in front of it.
     pub(crate) fn ask_live(&self) -> bool {
         if self.locked() {
             return false;
@@ -18,7 +53,7 @@ impl State {
         match self.asks.active() {
             Some(active) if active.caller.is_thread() => !self.asks.covered() && active.output_number.is_some(),
             Some(_) => true,
-            None => false,
+            None => self.identity_check_shows(),
         }
     }
 
@@ -37,8 +72,7 @@ impl State {
                 let agent = self.agent_surface();
                 agent.is_some() && self.desktop_keyboard_focus().map(|focus| self.root_of(focus)) == agent
             }
-            Some(_) => true,
-            None => false,
+            _ => true,
         }
     }
 
@@ -61,8 +95,7 @@ impl State {
                 let busy = self.grab.is_some() || self.dragging() || self.any_button_held();
                 active.pressed.is_some() || active.dragging_scrollbar || (region.contains(px, py) && !busy)
             }
-            Some(_) => true,
-            None => false,
+            _ => true,
         }
     }
 
@@ -79,33 +112,42 @@ impl State {
         if self.locked() || self.asks.covered() {
             return None;
         }
-        let active = self.asks.active()?;
+        let Some(active) = self.asks.active() else {
+            return self.identity_check_elements(output_number);
+        };
         let shown_on = active.output_number?;
         if shown_on == output_number {
-            let card = active.card_rect_local;
-            let shadow = CARD_SHADOW;
-            let image = Rect::new(
-                card.x - shadow,
-                card.y - shadow,
-                card.width + 2 * shadow,
-                card.height + 2 * shadow,
-            );
+            let image = with_shadow(active.card_rect_local);
             return Some((active.region_local, Some((image, active.serial))));
         }
         if active.caller.is_thread() {
             return None;
         }
-        let (width, height) = self
-            .outputs()
-            .iter()
-            .find(|output| output.number == output_number)?
-            .logical_size();
-        Some((Rect::new(0, 0, width, height), None))
+        Some((self.whole_output(output_number)?, None))
+    }
+
+    fn whole_output(&self, output_number: u64) -> Option<Rect> {
+        let output = self.outputs().iter().find(|output| output.number == output_number)?;
+        let (width, height) = output.logical_size();
+        Some(Rect::new(0, 0, width, height))
+    }
+
+    fn identity_check_elements(&self, output_number: u64) -> Option<(Rect, Option<(Rect, u64)>)> {
+        let check = self.asks.identity_check()?;
+        let card = check.card()?;
+        let image = check
+            .place()
+            .is_some_and(|place| place.number == output_number)
+            .then(|| (with_shadow(card.rect_local), card.serial));
+        Some((self.whole_output(output_number)?, image))
     }
 
     /// Returns the current rendered physical-pixel card image for CPU/GLES drawing.
     pub(crate) fn ask_rendered_image(&self) -> Option<(u64, &Image)> {
-        let active = self.asks.active()?;
+        let Some(active) = self.asks.active() else {
+            let card = self.asks.identity_check()?.card()?;
+            return Some((card.serial, &card.image));
+        };
         let image = active.cached_image.as_ref()?;
         Some((active.serial, image))
     }

@@ -26,6 +26,13 @@ const MAX_ACT_BYTES: usize = 128 * 1024;
 /// rows, and a row.
 pub(crate) const ASK_DEPTH: usize = 5;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AskTone {
+    Dark,
+    Light,
+    Neutral,
+}
+
 /// What a piece of text on an ask's card is, which sets its face.
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

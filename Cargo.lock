@@ -1559,6 +1559,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "crowbar-identity"
+version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "crowbar-ipc",
+ "crowbar-person",
+ "proptest",
+ "serde",
+ "tempfile",
+ "zbus 5.19.0",
+ "zvariant",
+]
+
+[[package]]
 name = "crowbar-ipc"
 version = "0.1.0"
 dependencies = [

@@ -5,6 +5,8 @@
 //!   `/proc/<pid>/cgroup` parser.
 //! - [`frames`]: 4-byte big-endian length-prefixed JSON framing, incremental
 //!   decoding, version-1 handshakes, and monotonic deadline I/O.
+//! - [`identity_check`]: what the identity service asks of Base's unlock
+//!   helper, and the apps that can have the person's identity checked.
 //! - [`line`]: bounded newline-delimited JSON RPC over Unix stream sockets,
 //!   and the one JSON line in and one out that the sockets of Base's unlock
 //!   helper and launcher share.
@@ -41,6 +43,7 @@
 
 pub mod cgroup;
 pub mod frames;
+pub mod identity_check;
 pub mod line;
 pub mod login;
 pub mod package_use;

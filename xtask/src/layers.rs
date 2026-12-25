@@ -42,6 +42,7 @@ const ROOT_HELPER_DEPENDENCIES: &[(&str, &[&str])] = &[
 const DENY_WRAPPED_CRATES: &[&str] = &["gpui-pre", "ureq", "backhand", "liblzma", "ruzstd"];
 
 const INSTALLER: &str = "crowbar-vendor-apps";
+const IDENTITY: &str = "crowbar-identity";
 const LEVER: &str = "crowbar-lever";
 const TRANSFER: &str = "crowbar-transfer";
 const TRANSFER_SERVICE: &str = "crowbar-transfer-service";
@@ -107,8 +108,8 @@ pub fn classify_crate(name: &str) -> Option<Layer> {
         | "crowbaros-transfer"
         | "crowbaros-viewer" => Some(Layer::App),
         "crowbar-cli" => Some(Layer::Command),
-        "crowbar-helpers" | "crowbar-launcher" | "crowbar-notify" | "crowbar-person" | "crowbar-portal" | RECORDER
-        | TRANSFER_SERVICE | VENDOR_UPDATES | ZONE_SUGGESTIONS => Some(Layer::Base),
+        "crowbar-helpers" | "crowbar-launcher" | "crowbar-notify" | "crowbar-person" | "crowbar-portal" | IDENTITY
+        | RECORDER | TRANSFER_SERVICE | VENDOR_UPDATES | ZONE_SUGGESTIONS => Some(Layer::Base),
         "crowbar-lever" | "crowbar-agent" => Some(Layer::Lever),
         "xtask" => Some(Layer::Tooling),
         "fulcrum-codegen" => Some(Layer::CompositorCodegen),
@@ -165,7 +166,7 @@ fn edge_allowed(src_name: &str, src_layer: Layer, dep_name: &str, dep_kind: DepK
                 matches!(dst_layer, Layer::Foundation) || dep_name == "crowbar-actions"
             }
             "crowbar-person" => matches!(dst_layer, Layer::Foundation),
-            "crowbar-helpers" => matches!(dst_layer, Layer::Foundation) || dep_name == "crowbar-person",
+            "crowbar-helpers" | IDENTITY => matches!(dst_layer, Layer::Foundation) || dep_name == "crowbar-person",
             "crowbar-launcher" => {
                 matches!(dst_layer, Layer::Foundation)
                     || matches!(dep_name, "crowbar-theme" | "crowbar-actions" | "crowbar-person")

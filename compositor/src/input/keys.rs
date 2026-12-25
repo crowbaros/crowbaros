@@ -2,7 +2,7 @@ use fulcrum_wire::protocol::wayland::wl_keyboard;
 
 use crate::{
     State,
-    model::{human_holds::HumanInput, shares::InputSource},
+    model::{human_holds::HumanInput, identity_check::Chord, shares::InputSource},
     seat::{
         ALT, CTRL, ENTER, KEY_0, KEY_1, KEY_9, KEY_A, KEY_B, KEY_C, KEY_DOWN, KEY_E, KEY_ESC, KEY_F, KEY_L, KEY_LEFT,
         KEY_M, KEY_PRINT, KEY_Q, KEY_R, KEY_RIGHT, KEY_S, KEY_SPACE, KEY_T, KEY_UP, KEY_W, MODIFIERS, SHIFT, SUPER,
@@ -85,6 +85,10 @@ impl State {
             if !pressed {
                 // Process key releases during an ask in seat/keymap state so keys do not stick afterward.
                 self.seat.release_held_key_during_ask(key);
+                return;
+            }
+            if self.identity_check_shows() {
+                self.identity_check_takes_key(key);
                 return;
             }
             if pressed && ENTER.contains(&key) && held(&CTRL) && held(&ALT) {
@@ -242,6 +246,29 @@ impl State {
                 }
             }
         }
+    }
+
+    fn identity_check_takes_key(&mut self, key: u32) {
+        if MODIFIERS.contains(&key) {
+            self.seat.press_modifier_during_ask(key);
+            return;
+        }
+        let super_held = self.seat.any_key_held(&SUPER);
+        let ctrl = self.seat.any_key_held(&CTRL);
+        if super_held && key == KEY_ESC {
+            self.seat.withhold_key(key);
+            self.trigger_global_stop_from_key();
+            return;
+        }
+        if !super_held {
+            let chord = match (ctrl, self.seat.any_key_held(&[ALT[0]])) {
+                (false, false) => Chord::Plain,
+                (true, false) => Chord::Ctrl,
+                _ => Chord::Other,
+            };
+            self.identity_check_key(key, chord);
+        }
+        self.seat.press_key_over_card(key);
     }
 
     pub(crate) fn close_focused_window(&mut self) {

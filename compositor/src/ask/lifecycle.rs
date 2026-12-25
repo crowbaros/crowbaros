@@ -348,6 +348,7 @@ impl State {
 
     /// Called when the desktop locks: hides the ask and resets its dwell wait.
     pub(crate) fn ask_on_lock(&mut self) {
+        self.identity_check_on_lock();
         if self.asks.active().is_some() {
             self.reset_active_ask_dwell();
             if let Some(active) = self.asks.active_mut() {

@@ -1,11 +1,12 @@
 //! The system calls std does not offer the helpers: a command run as an
 //! account, signals to init and to a process group, a descriptor kept across
-//! exec, and the names of a file's extended attributes. Accounts and the
+//! exec, one that stands for a process, a wait on several of them, and the
+//! names of a file's extended attributes. Accounts and the
 //! sockets they own are `crowbar_person::account`'s.
 
 use crowbar_person::account::{groups_of, take_account};
 use std::io;
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::os::unix::process::CommandExt;
 use std::process::Command;
 
@@ -67,6 +68,40 @@ pub(crate) fn keep_across_exec(fd: &impl AsRawFd) -> io::Result<()> {
         return Err(io::Error::last_os_error());
     }
     Ok(())
+}
+
+pub(crate) fn process(pid: u32) -> io::Result<OwnedFd> {
+    // SAFETY: a plain system call, which gives a new descriptor or an error.
+    let raw = unsafe { libc::syscall(libc::SYS_pidfd_open, libc::pid_t::try_from(pid).unwrap_or(-1), 0) };
+    let raw = i32::try_from(raw)
+        .ok()
+        .filter(|raw| *raw >= 0)
+        .ok_or_else(io::Error::last_os_error)?;
+    // SAFETY: the descriptor was just made for us, and nothing else holds it.
+    Ok(unsafe { OwnedFd::from_raw_fd(raw) })
+}
+
+pub(crate) fn first_ready(watched: &[BorrowedFd<'_>], wait: libc::c_int) -> io::Result<Option<usize>> {
+    let mut polled: Vec<libc::pollfd> = watched
+        .iter()
+        .map(|fd| libc::pollfd {
+            fd: fd.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        })
+        .collect();
+    loop {
+        // SAFETY: `polled` is a valid array of its own length, of descriptors
+        // borrowed for the call.
+        let ready = unsafe { libc::poll(polled.as_mut_ptr(), polled.len() as libc::nfds_t, wait) };
+        if ready >= 0 {
+            return Ok(polled.iter().position(|fd| fd.revents != 0));
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
 }
 
 /// The names of the extended attributes an open file or folder has, each

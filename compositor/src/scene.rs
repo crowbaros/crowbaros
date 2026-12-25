@@ -69,8 +69,8 @@ impl View {
 }
 
 impl State {
-    pub(crate) fn ask_tone(&self) -> crate::model::ask::AskTone {
-        use crate::model::ask::AskTone;
+    pub(crate) fn ask_tone(&self) -> crate::model::ask_act::AskTone {
+        use crate::model::ask_act::AskTone;
         let canvas = self.theme_colors.background();
         let [_, red, green, blue] = canvas.to_be_bytes();
         if crate::image::light_canvas(canvas) {

@@ -18,10 +18,14 @@ const LENGTH: usize = 4;
 /// One message as a frame.
 pub(crate) fn frame(message: &str) -> Vec<u8> {
     let mut frame = Vec::with_capacity(LENGTH + message.len());
-    // Channel limits close connections long before any message nears 4 GiB, so clamping is safe.
-    frame.extend_from_slice(&u32::try_from(message.len()).unwrap_or(u32::MAX).to_be_bytes());
+    frame.extend_from_slice(&length(message.as_bytes()));
     frame.extend_from_slice(message.as_bytes());
     frame
+}
+
+pub(crate) fn length(message: &[u8]) -> [u8; LENGTH] {
+    // Channel limits close connections long before any message nears 4 GiB, so clamping is safe.
+    u32::try_from(message.len()).unwrap_or(u32::MAX).to_be_bytes()
 }
 
 /// The message that states a version.

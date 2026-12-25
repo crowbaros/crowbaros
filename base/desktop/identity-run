@@ -1,0 +1,14 @@
+#!/bin/sh
+set -eu
+exec 2>&1
+getent passwd crowbar-identity > /dev/null || {
+  echo "there is no crowbar-identity account: add it with useradd -r -M -d /var/empty -s /usr/bin/nologin crowbar-identity and restart crowbar-unlock"
+  exit 1
+}
+i=0
+while [ ! -S /run/dbus/system_bus_socket ] && [ "$i" -lt 50 ]; do
+  i=$((i + 1))
+  sleep 0.1
+done
+exec chpst -u crowbar-identity:crowbar-identity env -i PATH=/usr/bin:/bin LANG=C.UTF-8 \
+  /usr/local/bin/crowbar-identity

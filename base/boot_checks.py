@@ -217,7 +217,7 @@ def clock_is_kept(out):
 
 # Require >= STAYED_UP seconds uptime because crash-looping runit services briefly report 'run' every second.
 DESKTOP_SERVICES = ("seatd", "crowbar-compositor", "crowbar-shell", "crowbar-launcher",
-                    "crowbar-unlock", "crowbar-root-helper", "crowbar-lever", "crowbar-pipewire",
+                    "crowbar-unlock", "crowbar-identity", "crowbar-root-helper", "crowbar-lever", "crowbar-pipewire",
                     "crowbar-monitor-status", "crowbar-apps", "crowbar-transfer",
                     "crowbar-recorder", "crowbar-vendor-updates", "crowbar-zone-suggestions")
 STAYED_UP = 3
@@ -234,6 +234,7 @@ LEVER_PERSON_SOCKET = f"/run/user/{image.PERSON_UID}/crowbar-lever/person"
 LEVER_STATE = ".local/state/crowbaros/lever"
 SERVICES_REPORT = "/run/crowbar-monitor/services"
 LEVER_HEARD_NOTIFICATION = "the shell told of a notification"
+IDENTITY_SOCKET = "/run/crowbar-identity/socket"
 FULCRUM_RECORDER_SOCKET = "/run/crowbar-trusted/recorder/wayland"
 LEVER_CGROUP = "/sys/fs/cgroup/crowbar-lever"
 # Idle RSS ceiling in MiB (issues #371, #373).
@@ -356,6 +357,21 @@ def only_the_recorder_reaches_fulcrum(out):
             and all(path.startswith("/usr/share/") and "/../" not in path
                     for paths in lines.get("manifests", []) for path in paths.split(":"))
             and all(re.fullmatch(r"/usr(/[^/.][^/]*)*|/bin", folder) for folder in (only(lines, "path") or "").split(":")))
+
+
+def only_the_identity_service_answers_for_polkit(out):
+    """Whether the system bus's folder is root's, `crowbar-identity`'s account
+    holds polkit's name and the person's may not, an action the service does
+    not know is refused, and the unlock helper's socket is open to that
+    account alone."""
+    lines = labelled(out)
+    return (only(lines, "folder") == "root root 755"
+            and only(lines, "holder") == "crowbar-identity"
+            and only(lines, "taken") == "refused"
+            and only(lines, "unknown") == "((false, false, @a{ss} {}),)"
+            and only(lines, "directory") == "root crowbar-identity 750"
+            and only(lines, "socket") == "root crowbar-identity 660"
+            and only(lines, "members") == "0")
 
 
 def lever_answers_surface(out):
@@ -1882,7 +1898,7 @@ def crowbaros_skill_installed(out):
             and only(lines, "opencode-link") == expected_target)
 
 
-LOGGED_SERVICES = ("compositor", "shell", "launcher", "unlock", "ctrl-alt-del", "root-helper",
+LOGGED_SERVICES = ("compositor", "shell", "launcher", "unlock", "identity", "ctrl-alt-del", "root-helper",
                    "lever", "pipewire", "monitor-status", "apps", "transfer", "recorder",
                    "vendor-updates", "zone-suggestions")
 LOG_SIZE = "s4194304"
@@ -2283,6 +2299,20 @@ CHECKS = [
      f"stat -c 'socket %u %g %a' {LEVER_SURFACE_SOCKET}; "
      "echo \"shell-account $(id -u crowbar-shell) $(id -g crowbar-shell)\"",
      lambda out: lever_answers_surface(out)),
+    ("only the identity service answers in polkit's place",
+     PERSON_IN_GUEST
+     + "bus() { chpst -u \"$u\" gdbus call --system \"$@\" 2>&1; }; "
+     "names='-d org.freedesktop.DBus -o /org/freedesktop/DBus -m org.freedesktop.DBus'; "
+     "echo \"folder $(stat -c '%U %G %a' /run/dbus)\"; "
+     "holder=$(bus $names.GetConnectionUnixUser org.freedesktop.PolicyKit1 | tr -dc '0-9 ' | sed 's/^32 *//'); "
+     "echo \"holder $(getent passwd \"$holder\" | cut -d: -f1)\"; "
+     "bus $names.RequestName org.freedesktop.PolicyKit1 4 | grep -q AccessDenied && echo 'taken refused' || echo 'taken yes'; "
+     "echo \"unknown $(bus -d org.freedesktop.PolicyKit1 -o /org/freedesktop/PolicyKit1/Authority "
+     "-m org.freedesktop.PolicyKit1.Authority.CheckAuthorization \"('unix-process', {'pid': <uint32 1>})\" "
+     "org.freedesktop.policykit.exec '{}' 1 '')\"; "
+     f"stat -c 'directory %U %G %a' {IDENTITY_SOCKET.rsplit('/', 1)[0]}; stat -c 'socket %U %G %a' {IDENTITY_SOCKET}; "
+     "echo \"members $(getent group crowbar-identity | cut -d: -f4 | wc -w)\"",
+     lambda out: only_the_identity_service_answers_for_polkit(out)),
     ("only the recorder reaches Fulcrum's recorder socket",
      PERSON_IN_GUEST
      + "probe() { chpst -u \"$1\" python3 -c '\n"

@@ -67,6 +67,7 @@ sh "$REPO_ROOT/base/host/install-desktop.sh" "$R" system
 rm -f "$R/etc/runit/runsvdir/default/agetty-tty2"
 chroot "$R" useradd -m -u 1000 -G _seatd crowbar-compositor
 chroot "$R" useradd -m -u 1001 crowbar-shell
+chroot "$R" useradd -r -M -d /var/empty -s /usr/bin/nologin crowbar-identity
 chroot "$R" useradd -m -u "$PERSON_UID" -G netdev,wheel,audio,bluetooth,socklog -s /bin/bash -c "$PERSON_FULL_NAME" "$PERSON"
 config="$R/home/$PERSON/.config"
 install -d -m 700 -o "$PERSON_UID" -g "$PERSON_UID" "$config" "$config/ghostty" "$config/crowbaros"

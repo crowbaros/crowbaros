@@ -157,6 +157,16 @@ impl Controls {
         }
     }
 
+    pub(crate) fn send_secret(&mut self, id: u64, message: &[u8]) -> bool {
+        let Some(connection) = self.connections.get_mut(&id) else {
+            return true;
+        };
+        connection.output.is_empty()
+            && connection.held.is_none()
+            && connection.stream.write_all(&frames::length(message)).is_ok()
+            && connection.stream.write_all(message).is_ok()
+    }
+
     /// Writes what waits for a connection. False if it must be closed.
     pub(crate) fn flush(&mut self, event_loop: &mut EventLoop, id: u64) -> bool {
         let Some(connection) = self.connections.get_mut(&id) else {

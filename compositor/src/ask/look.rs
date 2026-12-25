@@ -1,4 +1,7 @@
-use crate::model::ask::AskTone;
+use crate::model::{
+    ask_act::AskTone,
+    identity_check::{CheckLook, CheckStage},
+};
 use cosmic_text::Weight;
 
 pub(super) fn palette(tone: AskTone) -> &'static Palette {
@@ -57,6 +60,7 @@ pub(super) struct Palette {
     pub(super) heavy_yes_rail: u32,
     pub(super) yes_fill: u32,
     pub(super) heavy_yes_fill: u32,
+    pub(super) alert: u32,
 }
 
 pub(super) const DARK: Palette = Palette {
@@ -92,6 +96,7 @@ pub(super) const DARK: Palette = Palette {
     heavy_yes_rail: 0xff4a_3e22,
     yes_fill: 0xff2f_bf85,
     heavy_yes_fill: 0xffe8_a838,
+    alert: 0xffff_8a80,
 };
 
 const LIGHT: Palette = Palette {
@@ -127,6 +132,7 @@ const LIGHT: Palette = Palette {
     heavy_yes_rail: 0xffda_c18a,
     yes_fill: 0xff1a_7350,
     heavy_yes_fill: 0xff97_5e0b,
+    alert: 0xffb3_261e,
 };
 
 const NEUTRAL: Palette = Palette {
@@ -324,6 +330,57 @@ pub(crate) const YES_WORD: &str = "Yes";
 pub(crate) const YES_KEY: &str = "Ctrl+Alt+Enter";
 pub(crate) const ALLOW: &str = "Let this thread act as root\u{2026}";
 
+pub(crate) const PERSON_SIZE: i32 = 36;
+pub(crate) const NARROW_PERSON_SIZE: i32 = 28;
+pub(crate) const PERSON_GAP: i32 = 14;
+pub(crate) const CHECK_GAP: i32 = 16;
+pub(crate) const NARROW_CHECK_GAP: i32 = 8;
+pub(crate) const FIELD_LABEL_GAP: i32 = 4;
+pub(crate) const FIELD_HEIGHT: i32 = 40;
+pub(crate) const NARROW_FIELD_HEIGHT: i32 = 32;
+pub(crate) const FIELD_PAD: i32 = 12;
+pub(crate) const FIELD_RING: i32 = 2;
+pub(crate) const QUIET_RING: i32 = 1;
+pub(crate) const DOT: i32 = 8;
+pub(crate) const DOT_STEP: i32 = 14;
+pub(crate) const MAX_DOTS: usize = 22;
+pub(crate) const CARET: (i32, i32) = (2, 20);
+pub(crate) const STATUS: Type = sans(12.0, 18.0, Weight::SEMIBOLD);
+pub(crate) const STATUS_GAP: i32 = 6;
+pub(crate) const STATUS_BOTTOM: i32 = 10;
+pub(crate) const NARROW_STATUS_BOTTOM: i32 = 4;
+pub(crate) const MAX_SAYS: usize = 160;
+
+pub(crate) const PASSWORD_LABEL: &str = "Your CrowbarOS password";
+pub(crate) const CANCEL_WORD: &str = "Cancel";
+pub(crate) const CONTINUE_WORD: &str = "Continue";
+pub(crate) const CONTINUE_KEY: &str = "Enter";
+
+pub(crate) fn check_title(app: &str) -> String {
+    format!("{app} wants to check that it\u{2019}s you")
+}
+
+pub(crate) fn check_says(app: &str) -> String {
+    format!("{app} says")
+}
+
+pub(crate) fn check_status(look: CheckLook) -> Option<&'static str> {
+    match look {
+        CheckLook {
+            stage: CheckStage::Checking,
+            ..
+        } => Some("Checking\u{2026}"),
+        CheckLook {
+            wrong: true,
+            caps_lock: true,
+            ..
+        } => Some("Wrong password. Caps Lock is on."),
+        CheckLook { wrong: true, .. } => Some("Wrong password. Try again."),
+        CheckLook { caps_lock: true, .. } => Some("Caps Lock is on."),
+        _ => None,
+    }
+}
+
 /// The count of asks waiting behind the one that shows.
 pub(crate) fn waiting(count: usize) -> Option<String> {
     (count > 0).then(|| format!("{count} more waiting"))
@@ -383,6 +440,10 @@ mod tests {
                     ("Let this thread act as root…", p.allow_text, p.card),
                     ("Let this thread act as root…, hovered", p.allow_text, p.no_hover),
                     ("the line beneath the title on a short card", p.band_asked_for, p.card),
+                    ("what went wrong with a password", p.alert, p.card),
+                    ("Continue", p.card, p.title),
+                    ("Continue, hovered", p.card, p.text),
+                    ("Continue, dim", p.yes_dim_text, p.chip),
                     ("the heavier Yes", HEAVY_YES_TEXT, HEAVY_YES),
                     ("the heavier Yes, hovered", HEAVY_YES_TEXT, HEAVY_YES_HOVER),
                     ("the heavier Yes's key", HEAVY_YES_KEY, HEAVY_YES),
@@ -393,6 +454,9 @@ mod tests {
                 3.0,
                 &[
                     ("scroll thumb", p.thumb, p.thumb_track),
+                    ("the password's field", p.title, p.card),
+                    ("the password's dots", p.title, p.rows),
+                    ("the person mark", p.asked_for, p.chip),
                     ("keyhole", KEYHOLE, AMBER),
                     ("authority mark", p.mark_edge, p.card),
                     ("authority mark over the band", p.mark_edge, p.band_ground),
@@ -420,6 +484,7 @@ mod tests {
             BUTTON,
             KEY,
             ALLOW_TYPE,
+            STATUS,
         ] {
             assert!(kind.size >= SMALLEST_TEXT, "{kind:?}");
             assert!(kind.line >= kind.size, "{kind:?}");

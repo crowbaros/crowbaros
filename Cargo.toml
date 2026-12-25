@@ -13,6 +13,7 @@ members = [
     "apps/transfer",
     "apps/viewer",
     "base/helpers",
+    "base/identity",
     "base/launcher",
     "base/notify",
     "base/person",

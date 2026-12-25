@@ -1,3 +1,4 @@
+use super::identity_check::{KEY_ENTER, KEY_ESC, press, type_text, wait_for_check};
 use crate::common::{Compositor, contract::Contract, control::Control, own_uid};
 
 #[test]
@@ -23,6 +24,23 @@ fn fulcrum_takes_and_answers_every_message_of_the_unlock_authoritys_channel() {
         !compositor.with(|state| state.locked()),
         "unlock did not unlock the desktop"
     );
+
+    authority.send(&contract.request("check"));
+    wait_for_check(&compositor);
+    type_text(&compositor, "correct \"horse\"");
+    press(&compositor, KEY_ENTER);
+    contract.assert_reply("check.password", &authority.frame().expect("no password was sent"));
+    authority.send(&contract.request("check-again"));
+    wait_for_check(&compositor);
+    press(&compositor, KEY_ESC);
+    contract.assert_reply("check.cancelled", &authority.frame().expect("no cancel was sent"));
+    authority.send(&contract.request("check"));
+    wait_for_check(&compositor);
+    type_text(&compositor, "horse");
+    press(&compositor, KEY_ENTER);
+    authority.frame().expect("no password was sent");
+    let reply = answer(&mut authority, &contract.request("check-passed"));
+    contract.assert_reply("check-passed", &reply);
 
     let reply = answer(&mut authority, r#"{"op":"snapshot"}"#);
     contract.assert_reply("error", &reply);

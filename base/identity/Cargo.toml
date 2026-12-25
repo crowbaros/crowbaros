@@ -1,0 +1,27 @@
+[package]
+name = "crowbar-identity"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "Answers on polkit's bus name for the few apps that may have the person's identity checked, and refuses everything else. Part of Base."
+
+[[bin]]
+name = "crowbar-identity"
+path = "src/main.rs"
+
+[dependencies]
+async-channel = { workspace = true }
+crowbar-ipc = { path = "../../libs/crowbar-ipc" }
+crowbar-person = { path = "../person" }
+serde = { workspace = true }
+zbus = { workspace = true, features = ["async-io"] }
+zvariant = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }
+tempfile = { workspace = true }
+zbus = { workspace = true, features = ["async-io", "p2p"] }
+
+[lints]
+workspace = true
