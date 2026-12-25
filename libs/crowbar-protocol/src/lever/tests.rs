@@ -3408,6 +3408,17 @@ fn a_waiting_task_names_only_what_has_yet_to_succeed() {
         task.after = vec![api("working")];
         assert_eq!(task.wait_status().unwrap(), "Waits for “Check the API”");
     }
+
+    let mut task = waiting(vec![api("done")]);
+    task.copy = serde_json::from_value(json!({})).unwrap();
+    assert_eq!(task.wait_status().unwrap(), "Preparing its copy");
+    task.needs = Some(StartNeed::Message);
+    assert_eq!(
+        task.wait_status().unwrap(),
+        "Ready to start. Write to this thread to go on."
+    );
+    task.after = vec![api("working")];
+    assert_eq!(task.wait_status().unwrap(), "Waits for “Check the API”");
 }
 
 #[test]
@@ -3444,6 +3455,10 @@ fn an_order_is_in_the_request_the_receipt_and_the_task_and_only_when_there_is_on
     let plain: Assignment = serde_json::from_value(assignment.clone()).unwrap();
     assert_eq!(serde_json::to_value(plain).unwrap(), assignment);
 
+    let member =
+        json!({"task":"c","after":["a","b"],"access":"parent","mode":"full-access","copy":{"why":"It may meet."}});
+    let typed: DelegateMember = serde_json::from_value(member.clone()).unwrap();
+    assert_eq!(serde_json::to_value(typed).unwrap(), member);
     let member = json!({"task":"c","after":["a","b"],"access":"parent","mode":"full-access"});
     let typed: DelegateMember = serde_json::from_value(member.clone()).unwrap();
     assert!(matches!(&typed.outcome, DelegateOutcome::Waits { after, .. } if after == &["a", "b"]));

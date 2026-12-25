@@ -5,9 +5,13 @@ use crate::observation::Observation;
 use crate::project::actions::CopySetup;
 use crate::project::{Folder, FolderFingerprint};
 use crate::store::{
-    CheckedFolder, DelegateGroup, DelegatePlan, DiscussionScope, NewTaskMessage, PostResult, TakenCopy, TaskEvidence,
+    CheckedFolder, ChosenCopy, DelegateGroup, DelegatePlan, DiscussionScope, NewTaskMessage, PostResult, TakenCopy,
+    TaskEvidence,
 };
-use crowbar_protocol::lever::{CreateProjectCopy, DelegateAccess, ProjectCopy, TaskChild, TaskReport, TaskSummary};
+use crowbar_protocol::lever::{
+    CreateProjectCopy, DelegateAccess, DelegateOutcome, LaunchCopy, LaunchWorkspace, ProjectCopy, TaskChild, TaskCopy,
+    TaskReport, TaskSummary,
+};
 
 struct Copies {
     tree: Tree,
@@ -334,16 +338,43 @@ fn a_task_that_waited_starts_in_its_copy_or_goes_on_waiting() {
     let store = &copies.tree.store;
     let mut request = copies.tree.request("top", 2, &TaskReport::Each);
     request.assignments[1].after = vec![1];
-    let later = DelegatePlan::Waits {
+    let options = LaunchCopy {
+        base_ref: Some("HEAD".into()),
+        ..LaunchCopy::default()
+    };
+    let later = |copy: Option<ChosenCopy>| DelegatePlan::Waits {
         access: DelegateAccess::Parent,
         mode: "full-access".into(),
         carries_tools: false,
         allowed: true,
         why: None,
+        copy: copy.map(Box::new),
     };
-    let plans = [plan("a", None, None), later];
-    let waiting = copies.begin(&request, &folder(), &plans).unwrap().remove(1).id;
+    request.assignments[1].workspace = Some(LaunchWorkspace::Copy(Box::new(options.clone())));
+    let dropped = [plan("a", None, None), later(None)];
+    assert!(copies.begin(&request, &folder(), &dropped).is_err());
+    request.assignments[1].workspace = None;
+    let chosen = ChosenCopy {
+        options: options.clone(),
+        why: Some("Because.".into()),
+    };
+    let plans = [plan("a", None, None), later(Some(chosen))];
+    let begun = copies.begin(&request, &folder(), &plans).unwrap().remove(1);
+    let decided = TaskCopy {
+        made: None,
+        why: Some("Because.".into()),
+        left_out: Vec::new(),
+    };
+    assert_eq!(begun.copy.as_deref(), Some(&decided));
+    let (receipt, same) = store.prior_group(&request).unwrap().unwrap();
+    assert!(same, "what was decided is no part of the request");
+    let said = &receipt.tasks[1].outcome;
+    assert!(matches!(said, DelegateOutcome::Waits { copy: Some(copy), .. } if **copy == decided));
+    let waiting = begun.id;
     copies.tree.end("a", &TurnState::Done);
+    let due = store.due_task(&waiting).unwrap().unwrap();
+    assert_eq!(due.assignment.workspace, Some(LaunchWorkspace::Copy(Box::new(options))));
+    assert!(store.begin_waiting(&waiting, &plan("b", None, None), 20).is_err());
     let another = copies.made("copy-1", "a");
     let begin = |copy: &ProjectCopy| {
         let plan = plan("b", None, Some(taken(copy, "Because.", 7)));
@@ -356,6 +387,19 @@ fn a_task_that_waited_starts_in_its_copy_or_goes_on_waiting() {
     let (_, task) = begin(&copy).unwrap().unwrap();
     assert_eq!(task.copy.unwrap().made.unwrap(), (&copy).into());
     copies.at_home("b", &copy, "b");
+    let mut shares = copies.tree.request("top", 2, &TaskReport::Each);
+    shares.assignments[1].after = vec![1];
+    let shares = copies.begin(&shares, &folder(), &[plan("c", None, None), later(None)]);
+    let shares = shares.unwrap().remove(1).id;
+    copies.tree.end("c", &TurnState::Done);
+    let unasked = plan("d", None, Some(taken(&copies.made("copy-3", "top"), "Because.", 7)));
+    assert!(store.begin_waiting(&shares, &unasked, 22).is_err());
+    assert!(
+        store
+            .begin_waiting(&shares, &plan("d", None, None), 22)
+            .unwrap()
+            .is_some()
+    );
     assert!(store.in_place("b").unwrap());
     copies.tree.close();
 }

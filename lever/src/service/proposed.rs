@@ -17,12 +17,17 @@ impl Place {
         !matches!(self, Self::Folder)
     }
 
-    pub(super) fn line(&self, folder: &str, others_separate: bool) -> String {
+    pub(super) fn line(&self, folder: &str, others_separate: bool, waits: bool) -> String {
         match self {
             Self::Folder if !others_separate => folder.to_owned(),
             Self::Folder => format!("Works in {folder}, shared with this thread"),
             Self::Copy { of, options, why } => {
-                let made = format!("Works in its own copy of {of}, made from {}", made_from(options));
+                let when = if waits {
+                    "made when it starts, from"
+                } else {
+                    "made from"
+                };
+                let made = format!("Works in its own copy of {of}, {when} {}", made_from(options));
                 match why {
                     Some(why) => format!("{made}\n{why}"),
                     None => made,

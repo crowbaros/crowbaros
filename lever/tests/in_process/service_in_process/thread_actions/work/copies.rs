@@ -10,7 +10,7 @@ use std::fs;
 const COPY: &str = r#"{"type":"copy"}"#;
 const STOPPED: &str = "The work was stopped before it began. No task was given and the project was left as it is.";
 
-fn own() -> Value {
+pub(super) fn own() -> Value {
     json!({"workspace":serde_json::from_str::<Value>(COPY).unwrap()})
 }
 
@@ -37,7 +37,7 @@ fn working(pair: Pair) -> Working {
 }
 
 impl Pair {
-    fn copies(&self) -> BTreeSet<String> {
+    pub(super) fn copies(&self) -> BTreeSet<String> {
         let Ok(found) = fs::read_dir(self._dir.0.join("state/copies")) else {
             return BTreeSet::new();
         };
@@ -46,7 +46,7 @@ impl Pair {
             .collect()
     }
 
-    fn count(&self, table: &str) -> i64 {
+    pub(super) fn count(&self, table: &str) -> i64 {
         let count = format!("SELECT count(*) FROM {table}");
         self.db.query_row(&count, [], |row| row.get(0)).unwrap()
     }
@@ -77,7 +77,7 @@ impl Pair {
         told
     }
 
-    fn nothing_left(&mut self) -> Vec<Value> {
+    pub(super) fn nothing_left(&mut self) -> Vec<Value> {
         self.until("the copies go", |pair| {
             pair.count("project_copies") == 0 && pair.copies().is_empty()
         })
@@ -143,7 +143,7 @@ fn a_delegate_works_in_its_own_copy_and_the_receipt_and_the_row_name_it() {
     );
 }
 
-fn repository(root: &std::path::Path) -> String {
+pub(super) fn repository(root: &std::path::Path) -> String {
     let repo = git2::Repository::init(root).unwrap();
     repo.set_head("refs/heads/main").unwrap();
     let mut index = repo.index().unwrap();
@@ -514,7 +514,7 @@ fn places_held_for_copies_count_for_the_whole_branch() {
 }
 
 impl Working {
-    fn copy_of(&self, child: &str) -> (String, String) {
+    pub(super) fn copy_of(&self, child: &str) -> (String, String) {
         let saved = self.text(
             "SELECT copy FROM tasks WHERE child_thread=?1 ORDER BY child_turn DESC LIMIT 1",
             child,
@@ -529,7 +529,7 @@ impl Working {
         self.rows_until(|working| working.task_of(child) == "done");
     }
 
-    fn opened_in(&self, child: &str, turn: u64) -> Vec<String> {
+    pub(super) fn opened_in(&self, child: &str, turn: u64) -> Vec<String> {
         let calls = self.pair.harness.calls();
         let opened = calls.iter().filter_map(|call| match call {
             RecordedCall::EnsureSession {
@@ -757,17 +757,6 @@ fn a_request_for_a_copy_that_cannot_be_meant_is_refused_whole() {
         assert_eq!(reply["ok"], false, "{assignment}");
         refused(&reply, says);
     }
-    let waits = workspace(json!({"type":"copy"}), json!({"after":[1]}));
-    let call = tool(
-        &pair,
-        "main",
-        "delegate",
-        request("bad", &[with("fake", &json!({})), waits]),
-    );
-    refused(
-        &pair.response(&call),
-        "A task that waits for others can’t have its own copy.",
-    );
     nothing_begun(&pair);
 }
 
@@ -1080,6 +1069,7 @@ fn a_harness_whose_settings_lie_where_lever_cannot_see_gets_no_copy() {
         ("opencode", "XDG_CONFIG_HOME", true),
         ("opencode", "OPENCODE_CONFIG_DIR", true),
         ("opencode", "OPENCODE_CONFIG", true),
+        ("opencode", "OPENCODE_CONFIG_CONTENT", true),
         ("opencode", "API_KEY", false),
     ] {
         let mut pair = Pair::build(FULL, None, |store, harness, fulcrum, dir, log| {
@@ -1108,6 +1098,90 @@ fn a_harness_whose_settings_lie_where_lever_cannot_see_gets_no_copy() {
                 "A copy could not be made. Lever can’t tell where {instance} keeps its settings, because {variable} is a sensitive variable,"
             ),
         );
-        nothing_begun(&pair);
+        offer_model(&mut pair, "fake", MODEL);
+        let later = with(instance, &json!({"workspace":own()["workspace"],"after":[1]}));
+        let work = request("later", &[with("fake", &json!({})), later]);
+        let given = receipt(&pair.response(&tool(&pair, "main", "delegate", work)));
+        let refusal = given["tasks"][1]["refusal"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{given}"));
+        assert!(
+            refusal.contains(&format!("because {variable} is a sensitive variable")),
+            "{refusal}"
+        );
+        assert_eq!((pair.count("project_copies"), pair.copies().len()), (0, 0));
+    }
+}
+
+#[test]
+fn the_parents_turn_says_which_copies_are_being_made() {
+    let (shared, own) = (with("fake", &json!({})), copying(&json!({})));
+    for (members, said) in [
+        (vec![shared.clone()], None),
+        (
+            vec![own.clone(), shared.clone()],
+            Some("Preparing a copy of Book for the delegate."),
+        ),
+        (
+            vec![own.clone(), shared, own],
+            Some("Preparing 2 copies of Book for the delegates."),
+        ),
+    ] {
+        for ended in [false, true] {
+            let mut pair = project(FULL);
+            repository(&pair.project);
+            let thread = pair.caller.clone();
+            if ended {
+                finish_turn(&mut pair.service, &pair.harness, &mut pair.log, &thread, 1);
+            }
+            hold_copies(&pair);
+            if ended {
+                let give = json!({"op":"delegate","thread":thread,"turn":1,"key":"work","assignments":members});
+                let asked = pair.service.handle_request(PERSON, true, false, &give, &mut pair.log);
+                assert!(asked.reply.is_none(), "{:?}", asked.reply);
+            } else {
+                pair.begins(request("work", &members));
+            }
+            let mut notes = Vec::new();
+            for _ in 0..60 {
+                let woken = pair.service.on_wake(&mut pair.log).broadcasts.into_iter();
+                notes.extend(
+                    woken
+                        .map(|event| event.message)
+                        .filter(|message| message["event"] == "note"),
+                );
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            let told: Vec<_> = notes
+                .iter()
+                .map(|note| (note["turn"].as_u64(), note["text"].as_str().unwrap()))
+                .collect();
+            let expected: Vec<_> = said.iter().map(|said| (Some(1), *said)).collect();
+            assert_eq!(told, expected, "{notes:?}");
+            let saved = format!("notes WHERE after_turn={}", i64::from(ended));
+            assert_eq!(pair.count(&saved), i64::from(said.is_some()));
+            let_copies_go_on(&pair);
+        }
+    }
+}
+
+#[test]
+fn the_time_the_person_takes_to_answer_is_time_the_copies_no_longer_have() {
+    for (minutes, is_made) in [(3, true), (4, false)] {
+        let mut pair = project("ask-first");
+        let call = tool(&pair, "main", "delegate", request("one", &[copying(&json!({}))]));
+        let card = asked(&mut pair, &call);
+        pair.service
+            .age_confirmations_for_test(Duration::from_secs(minutes * 60));
+        assert_eq!(pair.answer(&card, "once")["reply"], "ok");
+        let reply = pair.next();
+        if is_made {
+            assert!(receipt(&reply)["tasks"][0]["copy"]["copy_path"].is_string(), "{reply}");
+        } else {
+            let late = "A copy could not be made. There was no time left to make this copy. Give the work again.";
+            refused(&reply, late);
+            pair.nothing_left();
+            nothing_begun(&pair);
+        }
     }
 }

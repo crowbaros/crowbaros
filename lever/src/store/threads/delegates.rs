@@ -72,6 +72,7 @@ fn receipt(request: &DelegateGroup, group: String, tasks: &[TaskSummary]) -> Del
                     access: task.access,
                     mode: task.mode.clone(),
                     why: task.why.clone(),
+                    copy: task.copy.clone(),
                 },
                 None => DelegateOutcome::Refused {
                     refusal: task.error.clone().unwrap_or_else(|| {
@@ -818,8 +819,8 @@ impl Store {
                     )
                     .map_err(|e| format!("could not save the task: {e}"))?;
                 self.save_own_mode(&request.thread, &id, choice, plan)?;
-                if let DelegatePlan::Waits { allowed, .. } = plan {
-                    self.save_waiting(&id, choice, *allowed, &given)?;
+                if let DelegatePlan::Waits { allowed, copy, .. } = plan {
+                    self.save_waiting(&id, choice, (*allowed, copy.as_deref()), &given)?;
                 }
                 given.push((state != "refused").then_some(id));
             }

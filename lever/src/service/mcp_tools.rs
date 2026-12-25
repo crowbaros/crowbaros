@@ -72,6 +72,20 @@ struct Approval {
     replaces: Vec<String>,
 }
 
+#[cfg(any(test, feature = "test-support"))]
+impl Service {
+    /// Makes every call that waits for the person's answer older.
+    pub fn age_confirmations_for_test(&mut self, by: Duration) {
+        for confirmation in self.mcp.confirmations.values_mut() {
+            if let Confirmation::Action(held) = confirmation
+                && let Some(earlier) = held.approval.arrived.checked_sub(by)
+            {
+                held.approval.arrived = earlier;
+            }
+        }
+    }
+}
+
 struct ConfirmedAction {
     approval: Approval,
     auth: String,

@@ -122,7 +122,7 @@ impl Service {
                 Given::Parent(mode) => (full_mode_name(mode), mode_description(mode)),
                 Given::Limited(access, _) => (access.label().to_owned(), access.description().to_owned()),
             };
-            let place = place.line(&parent.cwd, separate);
+            let place = place.line(&parent.cwd, separate, !choice.after.is_empty());
             let _ = write!(text, "{place}\nAccess: {access}\n{allows}");
             if let Some(why) = member.why() {
                 let _ = write!(text, "\n{why}");

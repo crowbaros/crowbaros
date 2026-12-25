@@ -1,3 +1,4 @@
+use super::environment::env_var;
 use super::jsonc::parse_jsonc;
 use super::permissions::{ALLOW, config_folder, settings_paths};
 use crate::harness::{HarnessConfig, PersonSettings, SettingsAbove, SettingsFiles, texts_in};
@@ -6,7 +7,14 @@ use serde_json::Value;
 use std::ffi::OsStr;
 use std::path::Path;
 
-pub(super) const VARIABLES: [&str; 4] = ["HOME", "XDG_CONFIG_HOME", OPENCODE_CONFIG_DIR_ENV, "OPENCODE_CONFIG"];
+const CONTENT: &str = "OPENCODE_CONFIG_CONTENT";
+pub(super) const VARIABLES: [&str; 5] = [
+    "HOME",
+    "XDG_CONFIG_HOME",
+    OPENCODE_CONFIG_DIR_ENV,
+    "OPENCODE_CONFIG",
+    CONTENT,
+];
 const MANAGED: &str = "/etc/opencode";
 const SETTINGS: [&str; 2] = ["opencode.json", "opencode.jsonc"];
 const AGENTS: [&str; 4] = ["agent", "agents", "mode", "modes"];
@@ -53,6 +61,10 @@ pub(super) fn of_person(config: &HarnessConfig) -> PersonSettings {
         home: config.home_dir(),
         folders,
         files,
+        variables: env_var(&config.env, CONTENT)
+            .into_iter()
+            .map(|settings| (CONTENT, settings))
+            .collect(),
     }
 }
 
@@ -144,7 +156,10 @@ mod tests {
             (OPENCODE_CONFIG_DIR_ENV, "/home/book/work", "/home/book/work"),
         ] {
             config.env.push((name.into(), value.into()));
+            let given = format!("{{\"permission\":\"{name}\"}}");
+            config.env.push((CONTENT.into(), given.clone()));
             let person = super::super::HARNESS_SPEC.person_settings(&config);
+            assert_eq!(person.variables, [(CONTENT, given)]);
             assert_eq!(person.home, Path::new("/home/book"));
             assert_eq!(person.folders, [folder, "/etc/opencode"].map(Path::new));
             let mut expected = vec![PathBuf::from("/work/own.conf")];

@@ -410,7 +410,7 @@ fn delegate_workspace_schema() -> Value {
     let choice = json!({"type":"string","minLength":1});
     json!({
         "type":"object","additionalProperties":false,"required":["type"],
-        "description":"Where this delegate works. Omit it or pass root to share this folder. copy gives it a copy of the project as it is now, with uncommitted and untracked work, so its edits and builds reach nobody else. Use copy for reviewers that build or test, for competing versions and for edits that may meet. Its changes stay in the copy until you bring them over. A copy starts with no build output, so the first build takes longer. For a clean Git start choose start, base_ref (HEAD, full commit ID or local branch) or start_from_origin (last fetched default). Leave out after with copy.",
+        "description":"Where this delegate works. Omit it or pass root to share this folder. copy gives it a copy of the project as it is now, with uncommitted and untracked work, so its edits and builds reach nobody else. Use copy for reviewers that build or test, for competing versions and for edits that may meet. Its changes stay in the copy until you bring them over. A copy starts with no build output, so the first build takes longer. For a clean Git start choose start, base_ref (HEAD, full commit ID or local branch) or start_from_origin (last fetched default). A task with after gets its copy when it starts, made from this folder as it is then and without what the earlier tasks changed in copies of their own. So put a change and the task that checks it both in this folder.",
         "properties":{
             "type":{"type":"string","enum":["root","copy"]},
             "start":copy_start_schema(),

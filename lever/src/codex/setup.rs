@@ -88,6 +88,7 @@ pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
         home: config.home_dir(),
         folders: vec![configured_home(config)],
         files: Vec::new(),
+        variables: Vec::new(),
     },
     person_settings_variables: &["HOME", CODEX_HOME_ENV],
     skills_dir: |instance, home, _| Some(instance.codex_home(home).join("skills")),

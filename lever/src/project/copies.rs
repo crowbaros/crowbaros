@@ -92,7 +92,7 @@ impl From<CopyFolder> for CopySource {
 }
 
 impl CopySource {
-    fn read(&self) -> &CopyFolder {
+    pub(crate) fn read(&self) -> &CopyFolder {
         self.managed.as_ref().map_or(&self.project, |copy| &copy.working)
     }
 

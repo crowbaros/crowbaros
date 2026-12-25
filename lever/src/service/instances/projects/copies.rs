@@ -317,6 +317,20 @@ impl Service {
         }
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub(in crate::service) fn hold_pending_copies_for_test(&mut self, hold: bool) {
+        self.instances.copies_held_for_test = hold;
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(in crate::service) fn end_changing_copies_for_test(&mut self) {
+        for job in &mut self.instances.copies {
+            let kept_changing = format!("Files in {} kept changing.", job.folder.path);
+            let _ = job.changed.set(ProjectError::SourceChanged(kept_changing));
+        }
+        self.expire_pending_copies_for_test();
+    }
+
     pub(in crate::service) fn cancel_launch_copy(&mut self, peer: u64) {
         for job in &mut self.instances.copies {
             if job.launch.is_some() {
@@ -430,6 +444,10 @@ impl Service {
             for peer_id in std::mem::take(&mut job.waiters) {
                 replies.push(job.complete(peer_id, Err(ProjectError::Filesystem(copies::TIMEOUT.into()))));
             }
+        }
+        #[cfg(any(test, feature = "test-support"))]
+        if self.instances.copies_held_for_test && !job.cancelled() {
+            return true;
         }
         let result = match job.step() {
             Err(mpsc::TryRecvError::Empty) => return true,

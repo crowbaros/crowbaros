@@ -51,6 +51,22 @@ pub(in crate::service) struct Preparing {
     check: Option<Box<AssignmentCheck>>,
 }
 
+pub(in crate::service) struct StartCopy {
+    pub(in crate::service) task: String,
+    pub(in crate::service) folder: String,
+    pub(in crate::service) others_wrote: bool,
+    pub(in crate::service) slot: Slot,
+}
+
+impl StartCopy {
+    pub(in crate::service) fn made(&self) -> Option<&ProjectCopy> {
+        match &self.slot {
+            Slot::Made(copy, _) => Some(copy),
+            _ => None,
+        }
+    }
+}
+
 impl Preparing {
     pub(in crate::service) fn new(
         peer: u64,
@@ -146,6 +162,7 @@ impl Service {
             .preparing
             .iter()
             .flat_map(Preparing::made)
+            .chain(self.instances.start_copies.iter().filter_map(StartCopy::made))
             .chain(&self.instances.unused_copies)
     }
 
@@ -155,11 +172,9 @@ impl Service {
         result: Result<(Box<ProjectCopy>, Option<Observation>), ProjectError>,
         log: &mut Log,
     ) {
-        let mut slots = self
-            .instances
-            .preparing
-            .iter_mut()
-            .flat_map(|entry| entry.slots.values_mut());
+        let starts = self.instances.start_copies.iter_mut().map(|copy| &mut copy.slot);
+        let requests = self.instances.preparing.iter_mut();
+        let mut slots = requests.flat_map(|entry| entry.slots.values_mut()).chain(starts);
         let slot = slots.find(|slot| matches!(slot, Slot::Ordered(ordered) if ordered == key));
         match (slot, result) {
             (Some(slot), Ok((copy, read))) => *slot = Slot::Made(copy, read),
@@ -179,12 +194,26 @@ impl Service {
             .extract_if(.., |entry| !entry.peer_gone && entry.request == *request);
         let ended: Vec<_> = ended.collect();
         for entry in ended {
-            self.drop_copies(entry);
+            self.drop_copies(entry.slots.into_values());
         }
     }
 
-    fn drop_copies(&mut self, entry: Preparing) {
-        for slot in entry.slots.into_values() {
+    pub(in crate::service) fn prepare_start(&mut self, copy: StartCopy) {
+        self.instances.start_copies.push(copy);
+    }
+
+    pub(in crate::service) fn start_copy_of(&self, task: &str) -> Option<&StartCopy> {
+        self.instances.start_copies.iter().find(|copy| copy.task == task)
+    }
+
+    pub(in crate::service) fn end_start_copies(&mut self, over: impl Fn(&str) -> bool) {
+        let ended = self.instances.start_copies.extract_if(.., |copy| over(&copy.task));
+        let ended: Vec<_> = ended.collect();
+        self.drop_copies(ended.into_iter().map(|copy| copy.slot));
+    }
+
+    fn drop_copies(&mut self, slots: impl IntoIterator<Item = Slot>) {
+        for slot in slots {
             match slot {
                 Slot::Ordered(key) => self.cancel_task_copy(&key),
                 Slot::Made(copy, _) => self.instances.unused_copies.push(*copy),
@@ -206,7 +235,7 @@ impl Service {
                 });
             }
             self.reply_later_all(entry.answer(STOPPED));
-            self.drop_copies(entry);
+            self.drop_copies(entry.slots.into_values());
         }
     }
 
@@ -263,7 +292,7 @@ impl Service {
         for (at, refusal) in unchecked.into_iter().rev() {
             let entry = self.instances.preparing.remove(at);
             self.reply_later_all(entry.answer(refusal.refusal_message().unwrap_or(STOPPED)));
-            self.drop_copies(entry);
+            self.drop_copies(entry.slots.into_values());
         }
         for copy in std::mem::take(&mut self.instances.unused_copies) {
             self.remove_unstarted_copy(&copy, log);

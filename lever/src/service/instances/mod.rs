@@ -14,7 +14,7 @@ pub(super) use projects::{
     ActionFolders, AssignmentCheck, AutomaticStart, COPY_CHANGED, CancelledCopy, CheckedActions, CheckedCopy,
     CheckedTaskCopy, CopyCompletion, CopyOrder, CopyOrders, DirectoryRequest, FolderRules, ImageScope,
     LaunchCallerFolder, LaunchCopyJoin, Preparing, ProjectCaller, ProjectCheck, ProjectMove, ProjectResult,
-    ProjectScope, RecoveryCheck, RequestKey, ScopeCheck, ScopeStart, Slot, StartCheck, VerifiedScope,
+    ProjectScope, RecoveryCheck, RequestKey, ScopeCheck, ScopeStart, Slot, StartCheck, StartCopy, VerifiedScope,
 };
 pub(super) use providers::ResolvedImageTarget;
 
@@ -51,7 +51,10 @@ pub(super) struct InstanceCoordinator {
     pending_checks: Vec<(u64, bool, u64)>,
     projects: Vec<projects::PendingProject>,
     copies: Vec<projects::PendingCopy>,
+    #[cfg(any(test, feature = "test-support"))]
+    copies_held_for_test: bool,
     preparing: Vec<projects::Preparing>,
+    start_copies: Vec<projects::StartCopy>,
     unused_copies: Vec<crowbar_protocol::lever::ProjectCopy>,
     match_projects: bool,
     project_watchers: HashSet<u64>,
@@ -170,7 +173,10 @@ impl InstanceCoordinator {
             pending_checks: Vec::new(),
             projects: Vec::new(),
             copies: Vec::new(),
+            #[cfg(any(test, feature = "test-support"))]
+            copies_held_for_test: false,
             preparing: Vec::new(),
+            start_copies: Vec::new(),
             unused_copies: Vec::new(),
             match_projects: true,
             project_watchers: HashSet::new(),

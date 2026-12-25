@@ -8,7 +8,7 @@ use capabilities::CapabilityFolders;
 pub(in crate::service) use capabilities::ImageScope;
 pub(super) use copies::PendingCopy;
 pub(in crate::service) use copies::{CancelledCopy, CopyCompletion, CopyOrder, CopyOrders, LaunchCopyJoin};
-pub(in crate::service) use preparing::{Preparing, RequestKey, Slot};
+pub(in crate::service) use preparing::{Preparing, RequestKey, Slot, StartCopy};
 
 use super::super::decode::{DiscussionCall, MainCaller, SendRequest, first_copy};
 use super::super::proposed::Proposed;
@@ -250,6 +250,7 @@ pub(in super::super) struct StartCheck {
     pub(in super::super) parent: String,
     pub(in super::super) folders: FolderRules,
     pub(in super::super) targets: Option<(CheckedFolder, BTreeSet<String>)>,
+    pub(in super::super) copy: Option<Box<ProjectCopy>>,
 }
 
 pub(in super::super) struct RecoveryCheck {
@@ -981,6 +982,9 @@ impl Service {
             .projects
             .iter()
             .any(|job| matches!(&job.request, Some((_, ProjectCheck::StartTask(check))) if check.task == task))
+            || self
+                .start_copy_of(task)
+                .is_some_and(|copy| matches!(copy.slot, Slot::Ordered(_)))
     }
 
     pub(in super::super) fn has_pending_assign(&self, thread: &str, turn: u64, key: &str) -> bool {
@@ -1645,13 +1649,17 @@ impl Service {
                 | ProjectCheck::Result { .. }
         );
         let task_copies = match &check {
-            ProjectCheck::Assign(AssignmentCheck { copies, .. }) if !copies.is_empty() => {
-                match self.recorded().reserved_project_folders() {
-                    Ok(roots) => Some((copies.clone(), roots)),
-                    Err(error) => return error_outcome(error.code(), error.message()),
-                }
+            ProjectCheck::Assign(AssignmentCheck { copies, .. }) => copies.clone(),
+            ProjectCheck::StartTask(StartCheck { copy, .. }) => copy.iter().map(|copy| (**copy).clone()).collect(),
+            _ => Vec::new(),
+        };
+        let task_copies = if task_copies.is_empty() {
+            None
+        } else {
+            match self.recorded().reserved_project_folders() {
+                Ok(roots) => Some((task_copies, roots)),
+                Err(error) => return error_outcome(error.code(), error.message()),
             }
-            _ => None,
         };
         let mut timeout = FOLDER_CHECK_TIME;
         let binding_check = self.assignment_binding_check(&check, &mut timeout);

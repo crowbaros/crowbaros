@@ -5,6 +5,7 @@ use super::asking::{
 use super::groups::open_on;
 use super::*;
 
+mod copies;
 mod holds;
 mod nested;
 mod reads;
@@ -108,7 +109,7 @@ impl Plan {
     }
 
     fn until(&mut self, what: &str, mut done: impl FnMut(&mut Self) -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(3);
+        let deadline = Instant::now() + LIMIT;
         while !done(self) {
             assert!(Instant::now() < deadline, "{what}: {}", self.states());
             self.wake();

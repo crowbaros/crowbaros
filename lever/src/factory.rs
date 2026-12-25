@@ -463,7 +463,7 @@ mod tests {
                     let mut config = config.clone();
                     config.env.push(((*name).into(), value.into()));
                     let person = spec.person_settings(&config);
-                    (person.home, person.folders, person.files)
+                    (person.home, person.folders, person.files, person.variables)
                 };
                 assert_ne!(place("/one"), place("/two"), "{kind:?} {name}");
             }

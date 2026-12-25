@@ -1,4 +1,6 @@
-use super::super::{AssignmentCheck, FolderRules, PendingProject, Preparing, ProjectCheck, ProjectResult, Slot};
+use super::super::{
+    AssignmentCheck, FolderRules, PendingProject, Preparing, ProjectCheck, ProjectResult, Slot, StartCheck, StartCopy,
+};
 use super::*;
 use crate::factory::ProductionHarnessFactory;
 use crate::harness::HarnessConfig;
@@ -147,6 +149,7 @@ impl Desk {
                 home: "/".into(),
                 folders: Vec::new(),
                 files: Vec::new(),
+                variables: Vec::new(),
             },
             acts_freely: true,
             lever_settings: None,
@@ -1150,6 +1153,36 @@ fn a_late_copy_of_an_ended_request_never_goes_to_the_next_one_with_the_same_key(
     assert_eq!(desk.service.next_preparing(), Some(Duration::ZERO));
     desk.service.advance_preparing(&mut desk.log);
     assert_eq!(desk.service.next_preparing(), None);
+    desk.holds_only(&[]);
+}
+
+#[test]
+fn a_check_of_a_copy_that_a_waiting_task_no_longer_has_starts_nothing_and_leaves_its_new_copy() {
+    let mut desk = Desk::new();
+    let (old, new) = (desk.made("old"), desk.made("new"));
+    desk.service.prepare_start(StartCopy {
+        task: "task-1".into(),
+        folder: "/work/Notes".into(),
+        others_wrote: false,
+        slot: ordered("second try"),
+    });
+    desk.ends("second try", Ok(new.clone()));
+    let late = StartCheck {
+        task: "task-1".into(),
+        parent: PARENT.into(),
+        folders: desk.service.folder_rules("/work/Notes".into()),
+        targets: None,
+        copy: Some(Box::new(old.clone())),
+    };
+    let result = ProjectResult::default();
+    assert!(desk.service.checked_task_start(late, &result, &mut desk.log).is_empty());
+    let kept = desk.service.start_copy_of("task-1").and_then(StartCopy::made);
+    assert_eq!(kept, Some(&new));
+    desk.ends("first try", Ok(old));
+    desk.holds_only(&[&new]);
+    desk.service.end_start_copies(|task| task == "task-1");
+    assert_eq!(desk.service.next_preparing(), Some(Duration::ZERO));
+    desk.service.advance_preparing(&mut desk.log);
     desk.holds_only(&[]);
 }
 

@@ -1187,6 +1187,7 @@ pub(crate) fn delegate(lever: &mut Connection, mut request: DelegateRequest) -> 
             access,
             mode,
             why,
+            ..
         } => {
             println!("{place} · {}", access_name(*access, mode));
             if let Some(line) = why {

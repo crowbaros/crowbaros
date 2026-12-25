@@ -2,7 +2,7 @@ use super::super::delegate_access::{FORBIDS_CHILD, MUST_ASK, continued, continue
 use super::super::instances::{AssignmentCheck, CopyOrders, ProjectResult};
 use super::super::proposed::{Given, Place, Proposed};
 use super::super::wire::RequestOutcome;
-use super::copies::Taken;
+use super::copies::{Taken, not_made};
 use super::ordinary::{CHANGED, Giving};
 use super::place::{ONLY_READS, chosen_place, still_possible};
 use super::refusal::{Refusal, UNVERIFIED, denied};
@@ -10,7 +10,7 @@ use super::{
     CatalogDirectory, CheckedFolder, DelegatePlan, DelegateRequester, DelegateStatus, FolderFingerprint, ProjectError,
     Service, ThreadMeta, factory, refused, storage, told_to_agent,
 };
-use crate::store::DelegateGroup;
+use crate::store::{ChosenCopy, DelegateGroup};
 use crowbar_protocol::lever::{
     Assignment, DelegateAccess, DelegateModel, HarnessInstanceConfig, ProjectDelegation, TurnDelegate, mode_can_write,
     same_access,
@@ -327,12 +327,22 @@ impl Service {
             let why = member.why();
             if let Proposed::Start { given, place, .. } = member {
                 let planned = self.plan_delegate(&planning, choice, given).and_then(|mut plan| {
+                    if !choice.after.is_empty() {
+                        return Ok(DelegatePlan::Waits {
+                            access: plan.access(),
+                            mode: plan.mode(),
+                            carries_tools: plan.carries_tools(),
+                            allowed: check.allowed,
+                            why,
+                            copy: self.later_copy((&request.thread, parent, folder), choice, place, &plan)?,
+                        });
+                    }
                     match (self.taken(check, index, place, result)?, &mut plan) {
                         (Taken::Folder, _) => {}
                         (Taken::Copy(taken), DelegatePlan::Parent { copy, .. }) => *copy = Some(taken),
                         (Taken::ToMake, DelegatePlan::Parent { .. }) => {
                             if let Place::Copy { options, .. } = &*place {
-                                let order = self.copy_order(request, parent, folder, (choice, options), until);
+                                let order = self.copy_order(&request.thread, parent, folder, (choice, options), until);
                                 orders.push((index, order));
                             }
                         }
@@ -341,14 +351,8 @@ impl Service {
                     Ok(plan)
                 });
                 match planned {
-                    Ok(plan) if !choice.after.is_empty() => {
-                        plans.push(DelegatePlan::Waits {
-                            access: plan.access(),
-                            mode: plan.mode(),
-                            carries_tools: plan.carries_tools(),
-                            allowed: check.allowed,
-                            why,
-                        });
+                    Ok(plan @ DelegatePlan::Waits { .. }) => {
+                        plans.push(plan);
                         continue;
                     }
                     Ok(mut plan) => {
@@ -386,6 +390,27 @@ impl Service {
             return Ok(DelegatePlans::Copies(orders, count));
         }
         Ok(DelegatePlans::Ready(plans, catalog))
+    }
+
+    fn later_copy(
+        &self,
+        (thread, parent, folder): (&str, &ThreadMeta, &CheckedFolder),
+        choice: &Assignment,
+        place: &Place,
+        plan: &DelegatePlan,
+    ) -> Result<Option<Box<ChosenCopy>>, Refusal> {
+        match (place, plan) {
+            (Place::Folder, _) => Ok(None),
+            (Place::Copy { options, why, .. }, DelegatePlan::Parent { .. }) => {
+                self.copy_order(thread, parent, folder, (choice, options), None)
+                    .map_err(|error| not_made(error.message()))?;
+                Ok(Some(Box::new(ChosenCopy {
+                    options: (**options).clone(),
+                    why: why.clone(),
+                })))
+            }
+            _ => Err(denied(ONLY_READS)),
+        }
     }
 
     pub(super) fn binding_needed(&self, choice: &Assignment, plan: &DelegatePlan) -> bool {

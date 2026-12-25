@@ -115,6 +115,7 @@ impl Tree {
                     carries_tools: plan.carries_tools(),
                     allowed: true,
                     why: None,
+                    copy: None,
                 }
             });
         }

@@ -6,9 +6,9 @@ use crate::observation::Observation;
 use crate::project::FolderFingerprint;
 use crowbar_protocol::lever::{
     AccessMode, ActState, Assignment, CompactionState, DelegateAccess, DelegateRequest, DocumentAttachmentWire,
-    HarnessKind, ImageAttachmentWire, NotePlace, PendingMoveWire, ProjectCopy, QueuedState, RequestQuestion,
-    RequestState, ShareAudit, ShareRequestWire, SubagentState, Switches, TaskChild, TaskCopy, TaskOverlap, TaskParent,
-    TaskReport, TaskSummary, ThreadMoveWire, ThreadState, TurnDelegate, TurnOrigin, TurnState,
+    HarnessKind, ImageAttachmentWire, LaunchCopy, NotePlace, PendingMoveWire, ProjectCopy, QueuedState,
+    RequestQuestion, RequestState, ShareAudit, ShareRequestWire, SubagentState, Switches, TaskChild, TaskCopy,
+    TaskOverlap, TaskParent, TaskReport, TaskSummary, ThreadMoveWire, ThreadState, TurnDelegate, TurnOrigin, TurnState,
 };
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
@@ -230,6 +230,21 @@ pub(crate) struct TakenCopy {
     pub why: Option<String>,
 }
 
+pub(crate) struct ChosenCopy {
+    pub options: LaunchCopy,
+    pub why: Option<String>,
+}
+
+impl ChosenCopy {
+    pub(super) fn saved(&self) -> serde_json::Result<String> {
+        serde_json::to_string(&TaskCopy {
+            made: None,
+            why: self.why.clone(),
+            left_out: Vec::new(),
+        })
+    }
+}
+
 #[derive(serde::Serialize)]
 struct SavedTaskCopy<'a> {
     #[serde(flatten)]
@@ -275,6 +290,7 @@ pub(crate) enum DelegatePlan {
         carries_tools: bool,
         allowed: bool,
         why: Option<&'static str>,
+        copy: Option<Box<ChosenCopy>>,
     },
     Refused {
         access: DelegateAccess,

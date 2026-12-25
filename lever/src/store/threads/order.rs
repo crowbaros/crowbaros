@@ -1,8 +1,8 @@
 use super::{
-    CheckedFolder, DelegatePlan, FinishedTask, Store, TASK_COLUMNS, TaskReturn, assignment_prompt, from_json,
-    task_summary,
+    CheckedFolder, ChosenCopy, DelegatePlan, FinishedTask, Store, TASK_COLUMNS, TaskReturn, assignment_prompt,
+    from_json, task_summary,
 };
-use crowbar_protocol::lever::{Assignment, StartNeed, TaskPrerequisite, TaskState, TaskSummary};
+use crowbar_protocol::lever::{Assignment, LaunchWorkspace, StartNeed, TaskPrerequisite, TaskState, TaskSummary};
 use rusqlite::{OptionalExtension, params};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -32,6 +32,10 @@ pub(crate) struct WaitingTask {
     pub assignment: Assignment,
     pub allowed: bool,
     pub folder: CheckedFolder,
+}
+
+fn works_in_a_copy(choice: &Assignment) -> bool {
+    matches!(choice.workspace, Some(LaunchWorkspace::Copy(_)))
 }
 
 impl WaitingTask {
@@ -74,11 +78,23 @@ impl Store {
         &self,
         task: &str,
         choice: &Assignment,
-        allowed: bool,
+        (allowed, copy): (bool, Option<&ChosenCopy>),
         earlier: &[Option<String>],
     ) -> Result<(), String> {
         let failed = |e| format!("could not save what the task waits for: {e}");
-        let assignment = serde_json::to_string(choice).map_err(|e| e.to_string())?;
+        let mut decided = choice.clone();
+        if let Some(copy) = copy {
+            decided.workspace = Some(LaunchWorkspace::Copy(Box::new(copy.options.clone())));
+            self.conn
+                .execute(
+                    "UPDATE tasks SET copy=?2 WHERE id=?1",
+                    params![task, copy.saved().map_err(|e| e.to_string())?],
+                )
+                .map_err(failed)?;
+        } else if works_in_a_copy(choice) {
+            return Err("A task that was to have its own copy cannot wait without one.".into());
+        }
+        let assignment = serde_json::to_string(&decided).map_err(|e| e.to_string())?;
         self.conn
             .execute(
                 "INSERT INTO waiting_tasks (task,assignment,allowed) VALUES (?1,?2,?3)",
@@ -330,6 +346,9 @@ impl Store {
             let choice = &waiting.assignment;
             if plan.access() != waiting.task.access || plan.mode() != waiting.task.mode {
                 return Err("A waiting task starts only with the access it was given.".into());
+            }
+            if plan.copy().is_some() != works_in_a_copy(choice) {
+                return Err("A waiting task starts only in the place it was given.".into());
             }
             let (child, turn) = self
                 .begin_child(

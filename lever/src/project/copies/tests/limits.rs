@@ -434,6 +434,7 @@ struct Home {
     fixture: Fixture,
     home: PathBuf,
     project: PathBuf,
+    variables: Option<(&'static str, String)>,
 }
 
 impl Home {
@@ -442,7 +443,12 @@ impl Home {
         let home = fixture.root.join("home");
         let project = home.join("code/proj");
         put(&project, "page", "page");
-        Self { fixture, home, project }
+        Self {
+            fixture,
+            home,
+            project,
+            variables: None,
+        }
     }
 
     fn copy(&self, kind: HarnessKind) -> std::result::Result<ProjectCopy, String> {
@@ -454,6 +460,7 @@ impl Home {
             home: self.home.clone(),
             folders: Vec::new(),
             files: vec![self.home.join("own.json"), self.home.join("own")],
+            variables: self.variables.iter().cloned().collect(),
         };
         let made = self.fixture.made(&request(), source);
         made.map_err(|error| error.message().to_owned())
@@ -549,6 +556,18 @@ fn a_rule_that_names_a_path_in_the_folder_refuses_the_copy_wherever_the_rule_is(
     symlink(&moved, at.home.join("own.json")).unwrap();
     assert_eq!(at.copy(ClaudeCode).unwrap_err(), refusal(&own, "~/code/proj/key"));
     at.copy(Codex).unwrap();
+}
+
+#[test]
+fn a_rule_in_settings_that_a_variable_holds_counts_like_one_in_a_file() {
+    let mut at = Home::new();
+    let below = format!("{}/private/*", at.project.display());
+    for (effect, refuses) in [("deny", true), ("ask", true), ("allow", false)] {
+        let settings = format!("{{\n// rules\n\"permission\":{{\"edit\":{{\"{below}\":\"{effect}\"}}}},}}");
+        at.variables = Some(("OPENCODE_CONFIG_CONTENT", settings));
+        let refused = refuses.then(|| refusal("OPENCODE_CONFIG_CONTENT", &below));
+        assert_eq!(at.copy(OpenCode).err(), refused, "{effect}");
+    }
 }
 
 #[test]

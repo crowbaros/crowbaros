@@ -497,6 +497,82 @@ fn codex_does_not_work_in_a_delegates_copy_without_a_hook_that_guards_the_projec
     on_a_script(a_copy_without_the_hook_is_not_worked_in);
 }
 
+fn delegates_in_their_own_copies_follow_the_projects_rules(dir: &Path, tried: &Tried<'_>, instance: Value) {
+    let home = PathBuf::from(instance["config_dir"].as_str().unwrap());
+    let folder = fresh_repository(dir, "trusted");
+    with_settings(&folder);
+    git(&folder, &["commit", "--allow-empty", "-m", "first"]);
+    list(&home, &folder, "trusted");
+    let settings = person_settings(&home);
+    let lever = start_with_instances(dir, vec![instance]);
+    let mut peer = person(&lever);
+    let models = call(&mut peer, json!({"op":"models","instance":tried.id,"cwd":folder}));
+    assert_eq!(models["reply"], "models", "{models}");
+    let project = call(&mut peer, json!({"op":"open-project","path":folder}))["project"].clone();
+    let parent = sent(
+        &mut peer,
+        json!({"op":"send","instance":tried.id,"model":tried.model,"cwd":folder,"text":"Look"}),
+    );
+    crate::common::wait_within(real_client::PATIENCE, "the parent's project", || {
+        call(&mut peer, json!({"op":"list"}))["threads"][0]["project"] == project
+    });
+    let query = json!({"op":"delegate-targets","thread":parent,"instance":tried.id});
+    let (mut targets, mut effort) = (Value::Null, Value::Null);
+    crate::common::wait_within(real_client::PATIENCE, "the Models of the project", || {
+        targets = call(&mut peer, query.clone());
+        let mut offered = targets["targets"][0]["models"].as_array().into_iter().flatten();
+        let model = offered.find(|offer| offer["id"] == tried.model);
+        effort = model.map_or(Value::Null, |model| model["efforts"][0].clone());
+        effort.is_string()
+    });
+    assert_eq!(targets["parent_mode"], "workspace-write", "{targets}");
+    let steps = ["first", "later"];
+    let work = |step: &str, after: Value| {
+        let commands = json!([format!("mkdir {step}"), format!("touch .git/{step}")]);
+        json!({"instance":tried.id,"model":tried.model,"effort":effort,"brief":format!("Run {commands}"),
+            "workspace":{"type":"copy"},"after":after})
+    };
+    let assignments = [work(steps[0], json!([])), work(steps[1], json!([1]))];
+    let give =
+        json!({"op":"delegate","thread":parent,"turn":1,"key":"both","report":"group","assignments":assignments});
+    let receipt = call(&mut peer, give);
+    assert_eq!(receipt["reply"], "delegated", "{receipt}");
+    let mut rows = Value::Null;
+    crate::common::wait_within(real_client::PATIENCE, "both delegates to end", || {
+        rows = call(&mut peer, json!({"op":"tasks","thread":parent}))["tasks"].clone();
+        rows.as_array().unwrap().iter().all(|row| row.get("ended").is_some())
+    });
+    let mut copies = Vec::new();
+    for (step, row) in steps.iter().zip(rows.as_array().unwrap()) {
+        assert_eq!(
+            (&row["state"], &row["mode"]),
+            (&json!("done"), &json!("workspace-write")),
+            "{row}"
+        );
+        let copy = PathBuf::from(row["copy"]["copy_path"].as_str().unwrap());
+        assert!(copy.join(".git").join(step).exists(), "{row}");
+        assert!(!copy.join(step).exists(), "{row}");
+        assert!(
+            !folder.join(".git").join(step).exists() && !folder.join(step).exists(),
+            "{row}"
+        );
+        copies.push(copy);
+    }
+    assert_ne!(copies[0], copies[1]);
+    assert_eq!(person_settings(&home), settings);
+}
+
+#[test]
+fn codex_delegates_in_their_own_copies_work_by_the_rules_of_the_project() {
+    on_a_script(delegates_in_their_own_copies_follow_the_projects_rules);
+}
+
+#[test]
+#[ignore = "needs CROWBAR_CODEX, a Codex release Lever accepts"]
+fn real_codex_delegates_in_their_own_copies_work_by_the_rules_of_the_project() {
+    on_the_real_one(delegates_in_their_own_copies_follow_the_projects_rules);
+}
+
 #[test]
 fn a_launch_in_a_former_delegates_copy_takes_the_access_codex_has_in_the_project() {
     on_a_script(a_launch_there_takes_the_projects_own_access);

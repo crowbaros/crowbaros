@@ -62,6 +62,8 @@ struct Before {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     truncated: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
+    copy: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     files: Option<TaskFiles>,
 }
 
@@ -79,7 +81,7 @@ impl Service {
         }
     }
 
-    fn work_before(&self, task: &str) -> Result<Option<String>, String> {
+    fn work_before(&self, task: &str) -> Result<Option<(String, bool)>, String> {
         let record = self.recorded();
         let mut work = Vec::new();
         for PrerequisiteResult {
@@ -99,13 +101,15 @@ impl Service {
                 model: task.model,
                 answer,
                 truncated,
+                copy: task.copy.and_then(|copy| Some(copy.made?.copy_path)),
                 files,
             });
         }
         if work.is_empty() {
             return Ok(None);
         }
-        evidence_json(&work).map(Some)
+        let in_copies = work.iter().any(|before| before.copy.is_some());
+        Ok(Some((evidence_json(&work)?, in_copies)))
     }
 
     pub(in crate::service) fn delegate_guide(&self, child: &str, turn: u64) -> Result<Option<String>, String> {
@@ -142,7 +146,7 @@ impl Service {
                 acts: !limited,
                 messages: record.exchanges_messages(&task.group)?,
                 gives_work: self.gives_work(child, &task),
-                after: after.as_deref(),
+                after: after.as_ref().map(|(work, in_copies)| (work.as_str(), *in_copies)),
             }
             .text(),
         ))

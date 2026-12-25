@@ -40,6 +40,7 @@ pub(super) fn of_person(config: &HarnessConfig) -> PersonSettings {
         home: config.home_dir(),
         folders: vec![own],
         files,
+        variables: Vec::new(),
     }
 }
 

@@ -112,6 +112,7 @@ pub(super) fn delegate(source: &Path) -> CopySource {
                 home: source.join("nobody"),
                 folders: Vec::new(),
                 files: Vec::new(),
+                variables: Vec::new(),
             },
             acts_freely: true,
             lever_settings: None,

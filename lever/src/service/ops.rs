@@ -11,7 +11,7 @@ use super::delegation::{
 };
 use super::instances::{
     AssignmentCheck, AutomaticStart, CheckedCopy, DirectoryRequest, FolderRules, ProjectCheck, ProjectResult,
-    RecoveryCheck, StartCheck,
+    RecoveryCheck, StartCheck, StartCopy,
 };
 use super::journal::UNSAVED_RETRY;
 use super::record_parts::{PART_BYTES, Part, TURNS_READ_AT_ONCE, can_change, slice_from};
@@ -4314,7 +4314,7 @@ impl Service {
         let by_person = matches!(requester, DelegateRequester::Person);
         let (plans, catalog_folder) = match self.plan_delegates(&mut check, &requester, &parent, result, folder) {
             Ok(DelegatePlans::CheckBindings) => return self.check_project_folders(peer, ProjectCheck::Assign(check)),
-            Ok(DelegatePlans::Copies(orders, places)) => return self.order_copies(peer, check, orders, places),
+            Ok(DelegatePlans::Copies(orders, places)) => return self.order_copies(peer, check, orders, places, log),
             Ok(DelegatePlans::Ready(plans, catalog)) => (plans, catalog),
             Err(outcome) => return outcome,
         };
@@ -4426,15 +4426,30 @@ impl Service {
         log: &mut Log,
     ) -> Vec<Broadcast> {
         let task = check.task.clone();
+        let Some(copy) = &check.copy else {
+            return self.start_task(check, result, log);
+        };
+        let made = self.start_copy_of(&task).and_then(StartCopy::made);
+        if made != Some(&**copy) {
+            return Vec::new();
+        }
+        let broadcasts = self.start_task(check, result, log);
+        self.end_start_copies(|copied| copied == task);
+        broadcasts
+    }
+
+    fn start_task(&mut self, check: StartCheck, result: &ProjectResult, log: &mut Log) -> Vec<Broadcast> {
+        let task = check.task.clone();
         let PlannedStart { waiting, plan, catalog } = match self.plan_start(check, result) {
             Ok(planned) => planned,
             Err(why) => return self.start_put_off(&task, why, log),
         };
+        let copy = plan.copy();
         let work = Work {
-            cwd: &waiting.folder.cwd,
+            cwd: copy.map_or(&waiting.folder.cwd, |taken| &taken.copy.working.path),
             choice: &waiting.assignment,
             prompt: &waiting.prompt(),
-            catalog_folder: catalog,
+            catalog_folder: copy.map_or(catalog, |taken| Some(taken.folder)),
         };
         let launch = match self.assignment_launch(&work, &plan) {
             Ok(Some(launch)) => launch,
@@ -4448,7 +4463,14 @@ impl Service {
                 broadcasts
             }
             Ok(None) => Vec::new(),
-            Err(err) => self.start_put_off(&task, NoStart::Unsaved(err), log),
+            Err(err) => {
+                let copied = plan.copy().is_some();
+                let broadcasts = self.start_put_off(&task, NoStart::Unsaved(err), log);
+                if copied {
+                    self.turns.copies_again(&task, false, std::time::Instant::now());
+                }
+                broadcasts
+            }
         }
     }
 

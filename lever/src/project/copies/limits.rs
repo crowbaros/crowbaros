@@ -39,7 +39,11 @@ impl PathRules {
     }
 
     pub(super) fn check(&self, path: &Path, file: &File) -> Result<()> {
-        let rules = text(file).and_then(|text| (self.limits)(path, &text));
+        self.check_text(path, text(file).as_deref())
+    }
+
+    pub(super) fn check_text(&self, path: &Path, text: Option<&str>) -> Result<()> {
+        let rules = text.and_then(|text| (self.limits)(path, text));
         let rules = rules.ok_or_else(|| unreadable(path))?;
         rules.iter().find_map(|rule| self.named(rule)).map_or(Ok(()), |rule| {
             Err(failure(&format!(

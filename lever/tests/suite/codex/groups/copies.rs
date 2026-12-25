@@ -248,3 +248,42 @@ fn a_delegates_copy_starts_from_the_point_that_was_asked_for() {
         }
     }
 }
+
+#[test]
+fn a_task_that_waited_works_in_a_copy_of_the_project_as_the_earlier_task_left_it() {
+    let dir = TempDir::new();
+    let book = dir.0.join("Book");
+    repo(&book);
+    let (_lever, mut peer, parent) = at_work(&dir.0, Vec::new(), &book);
+    call(&mut peer, json!({"op":"models","instance":"fixture","cwd":book}));
+    let first = assignment(
+        "fixture",
+        "fixture",
+        "Run here: echo first > text; echo new > idea",
+        &json!({"type":"root"}),
+    );
+    let mut second = assignment(
+        "fixture",
+        "fixture",
+        "Run here: cat text idea; echo second > text; pwd",
+        &json!({"type":"copy"}),
+    );
+    second["after"] = json!([1]);
+    let n = send_calls(
+        &dir.0,
+        &mut peer,
+        &parent,
+        json!([in_copies("order", &[first, second])]),
+    );
+    let receipt = tool_results(&mut peer, &parent, n)["replies"][0].clone();
+    assert_eq!(receipt["tasks"][1]["copy"], json!({}), "{receipt}");
+    let results = report(&mut peer, &parent, n);
+    let copy = results[1]["copy"]["copy_path"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{results:?}"));
+    assert_eq!(results[1]["answer"], format!("first\nnew\n{copy}\n"), "{results:?}");
+    assert_eq!(changed(Path::new(copy)), ["M text"]);
+    assert_eq!(fs::read_to_string(book.join("text")).unwrap(), "first\n");
+    let briefs = fs::read_to_string(dir.0.join("briefs")).unwrap();
+    assert_eq!(briefs.matches("echo second").count(), 1, "{briefs}");
+}

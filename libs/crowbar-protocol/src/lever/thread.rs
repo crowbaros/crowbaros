@@ -550,6 +550,9 @@ impl TaskSummary {
             .partition(|task| task.state == TaskState::Interrupted);
         let names: Vec<_> = unfinished.iter().chain(&interrupted).map(|task| task.name()).collect();
         if names.is_empty() {
+            if self.needs.is_none() && self.copy.as_ref().is_some_and(|copy| copy.made.is_none()) {
+                return Some("Preparing its copy".into());
+            }
             let needs = self.needs.as_ref().and_then(StartNeed::sentence);
             return Some(needs.map_or_else(|| "Ready to start".into(), |needs| format!("Ready to start. {needs}")));
         }

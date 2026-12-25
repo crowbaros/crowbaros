@@ -595,9 +595,6 @@ fn check_workspace(choice: &crowbar_protocol::lever::Assignment) -> Result<(), R
     if choice.access.is_some_and(DelegateAccess::limited) {
         return invalid("This assignment asks for its own copy and for read-only access. Leave out one of them.");
     }
-    if !choice.after.is_empty() {
-        return invalid("A task that waits for others can’t have its own copy. Leave out workspace or the order.");
-    }
     Ok(())
 }
 

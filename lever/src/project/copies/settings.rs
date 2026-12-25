@@ -59,6 +59,9 @@ pub struct PersonSettings {
     pub folders: Vec<PathBuf>,
     /// Files and folders of files. Some may be missing.
     pub files: Vec<PathBuf>,
+    /// Environment variables that hold settings themselves, each with its
+    /// value.
+    pub variables: Vec<(&'static str, String)>,
 }
 
 impl SettingsFiles {
@@ -291,6 +294,9 @@ fn check_rules(source: &CopySource, task: &CopyTask, limits: Limits, (root, file
         .collect();
     for path in around.iter().chain(&task.person.files) {
         rules.check_at(path)?;
+    }
+    for (name, settings) in &task.person.variables {
+        rules.check_text(Path::new(name), Some(settings))?;
     }
     Ok(())
 }

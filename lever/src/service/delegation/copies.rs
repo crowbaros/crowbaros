@@ -1,5 +1,5 @@
 use super::super::instances::{
-    AssignmentCheck, COPY_CHANGED, CheckedTaskCopy, CopyOrder, CopyOrders, Preparing, ProjectResult, Slot,
+    AssignmentCheck, COPY_CHANGED, CheckedTaskCopy, CopyOrder, CopyOrders, FolderRules, Preparing, ProjectResult, Slot,
 };
 use super::super::proposed::Place;
 use super::super::thread_access::acts_freely;
@@ -9,6 +9,8 @@ use super::place::NO_PROJECT;
 use super::refusal::{Refusal, UNVERIFIED, denied};
 use super::{FolderFingerprint, ProjectError, Service, ThreadMeta, storage};
 use crate::factory;
+use crate::log::Log;
+use crate::observation::Observation;
 use crate::project::copies::{CopyPlan, CopySource, CopyTask};
 use crate::settings::to_harness_config;
 use crate::store::{CheckedFolder, DelegateGroup, PlacesTaken, TakenCopy};
@@ -37,9 +39,21 @@ impl Copied {
     }
 }
 
-fn not_made(reason: &str) -> Refusal {
+fn preparing(copies: usize, project: &str) -> String {
+    if copies == 1 {
+        format!("Preparing a copy of {project} for the delegate.")
+    } else {
+        format!("Preparing {copies} copies of {project} for the delegates.")
+    }
+}
+
+pub(super) fn no_copy(reason: &str) -> String {
     let stop = if reason.ends_with('.') { "" } else { "." };
-    denied(format!("A copy could not be made. {reason}{stop} Nothing was sent."))
+    format!("A copy could not be made. {reason}{stop} Nothing was sent.")
+}
+
+pub(super) fn not_made(reason: &str) -> Refusal {
+    denied(no_copy(reason))
 }
 
 impl Service {
@@ -79,17 +93,24 @@ impl Service {
 
     pub(super) fn copy_order(
         &self,
-        request: &DelegateGroup,
+        thread: &str,
         parent: &ThreadMeta,
         folder: &CheckedFolder,
         (choice, options): (&Assignment, &LaunchCopy),
         until: Option<Instant>,
     ) -> Result<Box<CopyOrder>, ProjectError> {
         let changed = || ProjectError::Invalid("The project or its folders changed.".into());
-        let mode = self.access_now(&request.thread, &parent.mode);
+        let mode = self.access_now(thread, &parent.mode);
         let copied = self
-            .copied_folder(&request.thread, parent, &mode)
-            .map_err(|_| changed())?;
+            .copied_folder(thread, parent, &mode)
+            .map_err(|refusal| match refusal {
+                Refusal::Access(reason) => ProjectError::Invalid(reason),
+                Refusal::Request(outcome) => {
+                    let reason = outcome.reply.as_ref().and_then(ReplyFrame::refusal_message);
+                    ProjectError::Storage(reason.unwrap_or_default().into())
+                }
+                _ => changed(),
+            })?;
         let instance = self.instance_config(&choice.instance).ok_or_else(changed)?;
         let kind = factory::describe(instance.kind);
         let decides = |name: &&String| kind.person_settings_variables.contains(&name.as_str());
@@ -111,7 +132,7 @@ impl Service {
             return Err(changed());
         }
         let task = CopyTask {
-            parent: request.thread.clone(),
+            parent: thread.into(),
             from: CopyFolder {
                 path: folder.cwd.clone(),
                 identity: folder.identity.clone(),
@@ -141,12 +162,17 @@ impl Service {
         check: AssignmentCheck,
         orders: CopyOrders,
         places: usize,
+        log: &mut Log,
     ) -> RequestOutcome {
         let digest = match check.request.digest() {
             Ok(digest) => digest,
             Err(error) => return storage(error),
         };
         let mut slots = BTreeMap::new();
+        let mut being_made = 0;
+        let project = orders
+            .iter()
+            .find_map(|(_, order)| Some(order.as_ref().ok()?.request.project.clone()));
         for (member, order) in orders {
             let slot = match order {
                 Ok(order) => {
@@ -154,24 +180,33 @@ impl Service {
                     let started = self.start_copy(None, *order);
                     match started.reply.as_ref().and_then(ReplyFrame::refusal_message) {
                         Some(reason) => Slot::Failed(ProjectError::Invalid(reason.into())),
-                        None => Slot::Ordered(key),
+                        None => {
+                            being_made += 1;
+                            Slot::Ordered(key)
+                        }
                     }
                 }
                 Err(error) => Slot::Failed(error),
             };
             slots.insert(member, slot);
         }
+        let (thread, turn) = (check.request.thread.clone(), check.request.turn);
         self.prepare(Preparing::new(peer, check, digest, places, slots));
-        RequestOutcome::default()
+        let told = project
+            .filter(|_| being_made > 0)
+            .and_then(|project| self.recorded().action_project(&project).ok())
+            .map(|project| preparing(being_made, &project.name));
+        let ended = self.turns.working_turn_number(&thread) != Some(turn);
+        RequestOutcome {
+            broadcasts: told.map_or_else(Vec::new, |told| {
+                self.record().note(&thread, turn, "{}", &told, ended, log)
+            }),
+            ..RequestOutcome::default()
+        }
     }
 
-    fn allowed_in(
-        &self,
-        check: &AssignmentCheck,
-        choice: &Assignment,
-        checked: &CheckedTaskCopy,
-    ) -> Result<(), Refusal> {
-        let limits = self.delegate_project_limits(&check.folders.cwd, &check.folders, Some(&checked.matches))?;
+    fn allowed_in(&self, folders: &FolderRules, choice: &Assignment, checked: &CheckedTaskCopy) -> Result<(), Refusal> {
+        let limits = self.delegate_project_limits(&folders.cwd, folders, Some(&checked.matches))?;
         self.delegate_permission(&choice.instance, Some(&limits))
             .map_err(Refusal::Status)
     }
@@ -184,14 +219,6 @@ impl Service {
         result: &ProjectResult,
     ) -> Result<Taken, Refusal> {
         let choice = &check.request.assignments[member];
-        let taken = |copy: &ProjectCopy, checked: &CheckedTaskCopy, read, why| {
-            Taken::Copy(Box::new(TakenCopy {
-                copy: copy.clone(),
-                folder: FolderFingerprint::checked(&checked.folders),
-                read,
-                why,
-            }))
-        };
         match place {
             Place::Folder => Ok(Taken::Folder),
             Place::Own(copy) => {
@@ -207,20 +234,41 @@ impl Service {
                             .is_some_and(|child| holds(child, checked))
                     })
                     .ok_or_else(|| denied(COPY_CHANGED))?;
-                self.allowed_in(check, choice, checked)?;
-                Ok(taken(copy, checked, None, None))
+                self.allowed_in(&check.folders, choice, checked)?;
+                Ok(Taken::Copy(Box::new(TakenCopy {
+                    copy: (**copy).clone(),
+                    folder: FolderFingerprint::checked(&checked.folders),
+                    read: None,
+                    why: None,
+                })))
             }
             Place::Copy { why, .. } => match self.slot(&check.request, member) {
                 None if !check.prepared => Ok(Taken::ToMake),
                 None | Some(Slot::Ordered(_)) => Err(denied(UNVERIFIED)),
                 Some(Slot::Failed(error)) => Err(not_made(error.message())),
-                Some(Slot::Made(copy, read)) => {
-                    let checked = result.task_copy(copy).ok_or_else(|| not_made(COPY_CHANGED))?;
-                    self.allowed_in(check, choice, checked)?;
-                    Ok(taken(copy, checked, read.clone(), why.clone()))
-                }
+                Some(Slot::Made(copy, read)) => self
+                    .take(&check.folders, choice, (copy, read), why.clone(), result)
+                    .map(Taken::Copy),
             },
         }
+    }
+
+    pub(super) fn take(
+        &self,
+        folders: &FolderRules,
+        choice: &Assignment,
+        (copy, read): (&ProjectCopy, &Option<Observation>),
+        why: Option<String>,
+        result: &ProjectResult,
+    ) -> Result<Box<TakenCopy>, Refusal> {
+        let checked = result.task_copy(copy).ok_or_else(|| not_made(COPY_CHANGED))?;
+        self.allowed_in(folders, choice, checked)?;
+        Ok(Box::new(TakenCopy {
+            copy: copy.clone(),
+            folder: FolderFingerprint::checked(&checked.folders),
+            read: read.clone(),
+            why,
+        }))
     }
 
     pub(in crate::service) fn places_taken(

@@ -159,6 +159,9 @@ pub enum DelegateOutcome {
         /// asked for that.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         why: Option<String>,
+        /// The copy it will work in, which Lever makes once it can start.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        copy: Option<Box<super::TaskCopy>>,
     },
     Refused {
         refusal: String,
