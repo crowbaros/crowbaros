@@ -1112,19 +1112,17 @@ fn the_desktop_preview_shows_saved_pixels_after_the_file_is_replaced() {
     let path = store.user_themes_dir().join("fixture/backgrounds/second.png");
     fs::write(&path, ONE_BLUE_PIXEL_PNG).unwrap();
     assert_eq!(preview_background(&fx.paths, &listed, "second.png").unwrap().rgba, BLUE);
-    assert_eq!(preview_wallpaper(&fx.paths, &base, None).unwrap().rgba, ORANGE);
+    let pixels = |revision: &AppearanceRevision| {
+        let bytes = revision.choice().wallpaper_bytes(&store).unwrap().unwrap();
+        crowbar_theme::wallpaper::decode(&bytes).unwrap().1.to_vec()
+    };
+    assert_eq!(pixels(&base), ORANGE);
     let mut renamed = listed;
     renamed.name = "Other".into();
     let error = preview_background(&fx.paths, &renamed, "second.png").unwrap_err();
     assert_eq!(error.kind, ErrorKind::Conflict);
     fx.pin([12, 22, 50, 255]);
-    let pinned = fx.revision();
-    assert_eq!(
-        preview_wallpaper(&fx.paths, &pinned, None).unwrap().rgba,
-        [12, 22, 50, 255]
-    );
-    let builtin = preview_wallpaper(&fx.paths, &pinned, Some(Wallpaper::Nightwatch)).unwrap();
-    assert_eq!(builtin.rgba, BLUE);
+    assert_eq!(pixels(&fx.revision()), [12, 22, 50, 255]);
 }
 
 #[test]

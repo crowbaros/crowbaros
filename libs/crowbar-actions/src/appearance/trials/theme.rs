@@ -63,10 +63,12 @@ impl ThemeTrial {
         })
     }
 
-    /// Validate a path-free edit before making it visible. An edit cannot be applied through its trial.
+    /// Validate a path-free edit before making it visible. Only its theme and picture are the
+    /// client's: a pinned wallpaper stays, and the preferences and a kept wallpaper are the saved
+    /// ones. An edit cannot be applied through its trial.
     pub fn stage_edit(
         paths: &AppearancePaths,
-        preview: EditPreview<ActiveTheme>,
+        mut preview: EditPreview<ActiveTheme>,
         pixels: Option<Arc<Vec<u8>>>,
     ) -> Result<Self, ActionError> {
         let saved = paths
@@ -78,6 +80,7 @@ impl ThemeTrial {
         if !preview.active.valid_preview()
             || pixels.as_ref().map_or(0, |data| data.len()) != preview.wallpaper_bytes as usize
             || preview.keep_wallpaper && pixels.is_some()
+            || saved.wallpaper_pinned() && !preview.keep_wallpaper
         {
             return Err(invalid());
         }
@@ -90,6 +93,17 @@ impl ThemeTrial {
             && wallpaper.as_ref().map(|info| &info.revision) != preview.active.background_revision.as_ref()
         {
             return Err(invalid());
+        }
+        let shown = saved.active_without_path();
+        let active = &mut preview.active;
+        active.follow_saved(&shown);
+        active.builtin_wallpaper = shown.builtin_wallpaper;
+        active.wallpaper.clear();
+        if preview.keep_wallpaper {
+            active.wallpaper.plain = shown.wallpaper.plain;
+            active.wallpaper.source = shown.wallpaper.source;
+            active.background = None;
+            active.background_revision = None;
         }
         Ok(Self {
             choice: Choice::Edit(Edit { preview, saved, pixels }),

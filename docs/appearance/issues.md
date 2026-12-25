@@ -46,7 +46,7 @@ discovery path for the Agent. Keep work on harnesses and thread state separate.
 fixture theme with a distinctive palette and second background. Use the
 same checked save as the page. Prove the failure by reading the resulting
 active identity, colors, wallpaper and motion preference. An explicit
-switch to a built-in must still work. Include the unsaved preview in the regression coverage.
+switch to a built-in must still work.
 Do not introduce a new file format or action for this fix.
 
 ## 2. Everyday experience

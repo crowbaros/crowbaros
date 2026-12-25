@@ -2,7 +2,7 @@
 
 use super::{PersonalPicture, WallpaperOrigin};
 use crate::ActionError;
-use crowbar_theme::{images, wallpaper::Ground};
+use crowbar_theme::images;
 use sha2::{Digest, Sha256};
 use std::{
     fs,
@@ -106,21 +106,6 @@ impl BackgroundPreview {
             .map_err(ActionError::invalid_input)
     }
 
-    pub(super) fn file(source: &Path) -> Result<Self, ActionError> {
-        Self::background(images::read(source).map_err(ActionError::io)?)
-    }
-
-    pub(super) fn plain(ground: Ground) -> Self {
-        let (width, height) = (384, 216);
-        let rgba = ground.pixels(width, height);
-        Self {
-            width,
-            height,
-            digest: Sha256::digest(&rgba).into(),
-            rgba,
-        }
-    }
-
     pub(super) fn background(bytes: Vec<u8>) -> Result<Self, ActionError> {
         let digest = Sha256::digest(&bytes).into();
         let picture = images::thumbnail(bytes).map_err(ActionError::invalid_input)?;
@@ -142,16 +127,6 @@ impl BackgroundPreview {
             digest: Sha256::digest(bytes).into(),
         };
         Ok((shown, own))
-    }
-
-    pub(super) fn stored(bytes: &[u8]) -> Result<Self, ActionError> {
-        let picture = images::wallpaper_thumbnail(bytes).map_err(ActionError::corrupt_state)?;
-        Ok(Self {
-            width: picture.width(),
-            height: picture.height(),
-            rgba: picture.into_raw(),
-            digest: Sha256::digest(bytes).into(),
-        })
     }
 }
 

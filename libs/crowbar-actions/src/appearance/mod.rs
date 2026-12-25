@@ -38,9 +38,7 @@ pub use revision::{AppearanceRevision, catalog_fingerprint, load_for_edit, load_
 pub use selection::WallpaperChange;
 pub use store::{SaveResult, get, reset};
 pub(crate) use themes::THEME_PAGE_LIMIT;
-pub use themes::{
-    FavoriteResult, ThemeFavoriteArgs, ThemeMarks, favorite_theme, list_themes, preview_background, preview_wallpaper,
-};
+pub use themes::{FavoriteResult, ThemeFavoriteArgs, ThemeMarks, favorite_theme, list_themes, preview_background};
 pub use trials::{
     ConnectedTrial, LiveEdit, LivePreview, ThemeApplied, ThemeTrial, TrialWatch, apply_named_theme, cancel_trial,
     connected_trial, current_trial, preview_theme,

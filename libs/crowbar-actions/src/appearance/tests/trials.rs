@@ -2,6 +2,13 @@
 
 use super::*;
 use crowbar_protocol::launcher::EditPreview;
+use crowbar_theme::{
+    ActiveTheme,
+    icons::{AppIcons, PackName},
+    style::Style,
+    typography::{FontName, TextSize},
+    wallpaper::{Plain, PlainWallpaper, SetupEdits},
+};
 
 #[test]
 fn a_trial_stays_in_memory_then_keeps_the_previewed_picture_and_the_latest_preferences() {
@@ -179,4 +186,68 @@ fn an_edit_on_trial_can_only_be_seen() {
     invalid.base_revision = 1;
     invalid.wallpaper_bytes = 9;
     assert!(ThemeTrial::stage_edit(&fx.paths, invalid, None).is_err());
+}
+
+#[test]
+fn an_edit_brings_a_theme_and_nothing_else_the_person_has_saved() {
+    let fx = Fixture::new();
+    let forged = |keep_wallpaper| {
+        let saved = fx.revision();
+        let mut active = ActiveTheme::from_theme(&crowbar_theme::builtin::nord(), Some("forged.png"));
+        active.visuals.style = Style::Sharp;
+        active.text_size = TextSize::new(20).unwrap();
+        active.typography.interface = FontName::new("Inter").unwrap();
+        active.icons.apps = AppIcons::Pack(PackName::new("forged").unwrap());
+        active.wallpaper.plain = Some(PlainWallpaper {
+            kind: Plain::Gradient,
+            kept: None,
+        });
+        active.builtin_wallpaper = Wallpaper::Nightwatch;
+        let edit = EditPreview {
+            base_revision: saved.choice().revision(),
+            active,
+            keep_wallpaper,
+            wallpaper_bytes: 0,
+        };
+        ThemeTrial::stage_edit(&fx.paths, edit, None)
+    };
+    let expected = |keep_wallpaper| {
+        let saved = fx.revision().choice().active_without_path();
+        let shown = forged(keep_wallpaper).unwrap().active();
+        assert_eq!(shown.colors, crowbar_theme::builtin::nord().colors);
+        let of = |theme: &ActiveTheme| {
+            let ActiveTheme {
+                visuals,
+                typography,
+                text_size,
+                icons,
+                cursor,
+                builtin_wallpaper,
+                ..
+            } = theme.clone();
+            (visuals, typography, text_size, icons, cursor, builtin_wallpaper)
+        };
+        assert_eq!(of(&shown), of(&saved));
+        (shown, saved)
+    };
+    let (shown, _) = expected(false);
+    assert_eq!(shown.wallpaper.plain, None);
+    for wallpaper in [WallpaperChange::Plain(Plain::Solid), WallpaperChange::Follow] {
+        let change = AppearanceChange {
+            wallpaper: Some(wallpaper),
+            setup: SetupEdits {
+                keep: Some(true),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        apply(&fx.paths, &change).unwrap();
+        let (shown, saved) = expected(true);
+        assert_eq!(shown.wallpaper, saved.wallpaper);
+        assert_eq!((shown.background, shown.background_revision), (None, None));
+    }
+    fx.pin([9, 9, 9, 255]);
+    expected(true);
+    let refused = forged(false).err().unwrap();
+    assert_eq!(refused.message, "Invalid desktop preview.");
 }
