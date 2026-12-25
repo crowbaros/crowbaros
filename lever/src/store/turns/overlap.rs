@@ -58,6 +58,12 @@ fn edits_under_assignment() -> String {
     )
 }
 
+const GIVEN_UNDER: &str = "WITH RECURSIVE below(id) AS (
+        SELECT ?1
+        UNION SELECT t.id FROM below b CROSS JOIN task_groups g ON g.within_task=b.id CROSS JOIN tasks t ON t.group_id=g.id)
+    SELECT t.child_thread,t.child_turn FROM below b CROSS JOIN tasks t ON t.id=b.id
+    WHERE t.id<>?1 AND t.limited_to='parent' AND t.child_thread IS NOT NULL ORDER BY t.rowid";
+
 fn failed(e: rusqlite::Error) -> String {
     format!("could not check which threads change the same files: {e}")
 }
@@ -194,6 +200,33 @@ struct TouchedFiles {
     reported: BTreeSet<String>,
     unattributed: BTreeSet<String>,
     comparison: &'static str,
+}
+
+impl TouchedFiles {
+    fn join(&mut self, below: Self) {
+        self.reported.extend(below.reported);
+        self.unattributed.extend(below.unattributed);
+        self.unattributed.retain(|file| !self.reported.contains(file));
+        if self.comparison != below.comparison {
+            self.comparison = "partial";
+        }
+    }
+
+    fn shown_from(&self, folder: &Path) -> TaskFiles {
+        let show = |path: &String| shown_path(Path::new(path), folder);
+        let mut reported: Vec<_> = self.reported.iter().map(show).collect();
+        let mut unattributed: Vec<_> = self.unattributed.iter().map(show).collect();
+        let omitted = reported.len().saturating_sub(MAX_LISTED) + unattributed.len().saturating_sub(MAX_LISTED);
+        reported.truncate(MAX_LISTED);
+        unattributed.truncate(MAX_LISTED);
+        TaskFiles {
+            expected: self.expected.iter().map(show).collect(),
+            reported,
+            unattributed,
+            comparison: self.comparison,
+            omitted,
+        }
+    }
 }
 
 /// A turn that ended and what its comparison holds.
@@ -455,20 +488,21 @@ impl Store {
     /// What is known of the files a child changed, named from its folder.
     pub(crate) fn task_files(&self, child: &str, turn: u64) -> Result<TaskFiles, String> {
         let folder = self.task_folder(child, turn)?;
-        let files = self.touched_files(child, turn)?;
-        let show = |path: &String| shown_path(Path::new(path), &folder);
-        let mut reported: Vec<_> = files.reported.iter().map(show).collect();
-        let mut unattributed: Vec<_> = files.unattributed.iter().map(show).collect();
-        let omitted = reported.len().saturating_sub(MAX_LISTED) + unattributed.len().saturating_sub(MAX_LISTED);
-        reported.truncate(MAX_LISTED);
-        unattributed.truncate(MAX_LISTED);
-        Ok(TaskFiles {
-            expected: files.expected.iter().map(show).collect(),
-            reported,
-            unattributed,
-            comparison: files.comparison,
-            omitted,
-        })
+        Ok(self.touched_files(child, turn)?.shown_from(&folder))
+    }
+
+    pub(crate) fn files_of_whole_task(&self, task: &str, child: &str, turn: u64) -> Result<TaskFiles, String> {
+        let folder = self.task_folder(child, turn)?;
+        let mut files = self.touched_files(child, turn)?;
+        let below: Vec<(String, i64)> = self
+            .conn
+            .prepare_cached(GIVEN_UNDER)
+            .and_then(|mut q| q.query_map([task], |row| Ok((row.get(0)?, row.get(1)?)))?.collect())
+            .map_err(failed)?;
+        for (thread, turn) in below {
+            files.join(self.touched_files(&thread, turn as u64)?);
+        }
+        Ok(files.shown_from(&folder))
     }
 
     pub(in crate::store) fn add_changes<'a>(

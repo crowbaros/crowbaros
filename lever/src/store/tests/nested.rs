@@ -183,7 +183,7 @@ fn only_the_assigned_turn_takes_a_result_for_the_assignment() {
             tree.follow_up("m")
         };
         for result in &given {
-            assert_eq!(tree.store.result_read("m", result, turn, true).unwrap(), None);
+            assert!(tree.store.result_read("m", result, turn, true, 30).unwrap().is_none());
         }
         answer(&tree, "m", "I saw both.");
         assert_eq!(tree.state(&task), "working");
@@ -196,7 +196,7 @@ fn only_the_assigned_turn_takes_a_result_for_the_assignment() {
     let task = tree.give("top", &["m"]).remove(0);
     let given = tree.give("m", &["one"]).remove(0);
     tree.end("one", &TurnState::Done);
-    assert!(tree.store.result_read("m", &given, 1, true).unwrap().is_some());
+    assert!(tree.store.result_read("m", &given, 1, true, 30).unwrap().is_some());
     answer(&tree, "m", "One is done.");
     assert_eq!((tree.state(&task).as_str(), tree.child(&task).turn), ("done", 1));
     tree.close();
@@ -367,8 +367,8 @@ fn a_group_released_by_reading_waits_for_every_member_and_reports_no_refusal() {
     let arrivals = || [0, 1, 2].map(|n| tree.arrival(&given[n]));
     assert_eq!(arrivals(), ["on-hold"; 3]);
     assert_eq!(tree.store.results_to_read("m").unwrap(), given[1..2]);
-    let read = tree.store.result_read("m", &given[1], 1, true).unwrap().unwrap();
-    assert_eq!(read.1, None);
+    let read = tree.store.result_read("m", &given[1], 1, true, 30).unwrap().unwrap();
+    assert_eq!(read.report, None);
     assert_eq!(arrivals(), ["later", "on-hold", "later"]);
     answer(&tree, "m", "Waiting.");
     assert!(tree.deliver("m").is_none());
@@ -392,8 +392,8 @@ fn a_group_released_by_reading_waits_for_every_member_and_reports_no_refusal() {
             [&given[1]],
         )
         .unwrap();
-    let read = tree.store.result_read("m", &given[0], 1, true).unwrap().unwrap();
-    assert_eq!((read.1, tree.arrival(&given[1]).as_str()), (None, "never"));
+    let read = tree.store.result_read("m", &given[0], 1, true, 30).unwrap().unwrap();
+    assert_eq!((read.report, tree.arrival(&given[1]).as_str()), (None, "never"));
     answer(&tree, "m", "Neither ran.");
     assert_eq!(tree.state(&task), "done");
     assert!(tree.deliver("m").is_none());
@@ -406,9 +406,9 @@ fn a_group_the_person_gave_its_reader_still_waits_for_their_decision() {
     let given = tree.try_give("top", &["one", "two"], &TaskReport::Group).unwrap();
     tree.end("one", &TurnState::Done);
     tree.end("two", &TurnState::Interrupted);
-    let read = tree.store.result_read("top", &given[1], 1, true).unwrap().unwrap();
+    let read = tree.store.result_read("top", &given[1], 1, true, 30).unwrap().unwrap();
     tree.end("top", &TurnState::Done);
-    assert_eq!((read.1, tree.deliver("top")), (None, None));
+    assert_eq!((read.report, tree.deliver("top")), (None, None));
     assert_eq!(tree.arrival(&given[0]), "on-hold");
     tree.close();
 }
@@ -437,7 +437,7 @@ fn after_a_restart_every_result_that_holds_an_answer_is_named_until_resumed_work
         tree.store.results_to_read("m").unwrap(),
         [given[0].clone(), given[2].clone()]
     );
-    tree.store.result_read("m", &given[2], 2, true).unwrap();
+    tree.store.result_read("m", &given[2], 2, true, 30).unwrap();
     answer(&tree, "m", "Waiting for the resumed one.");
     assert!(tree.deliver("m").is_none());
     tree.end("two", &TurnState::Done);
@@ -669,6 +669,7 @@ enum Step {
     Ends(usize),
     Breaks(usize),
     Closes(usize),
+    Start,
     Read(usize),
     FollowUp,
     Harness,
@@ -690,20 +691,21 @@ struct Order {
 const NAMES: [&str; 2] = ["one", "two"];
 
 impl Order {
-    fn begin(tree: Tree, together: bool, report: &TaskReport) -> Self {
+    fn begin(tree: Tree, together: Together, report: &TaskReport) -> Self {
         tree.store.conn.execute("DELETE FROM task_groups", []).unwrap();
         tree.store.conn.execute("DELETE FROM threads", []).unwrap();
         begin_thread(&tree.store, "top", "Top");
         let task = tree.give("top", &["m"]).remove(0);
         tree.end_turn("top", &TurnState::Done);
-        let given = if together {
-            tree.try_give("m", &NAMES, report).unwrap()
-        } else {
-            NAMES
+        let given = match together {
+            Together::InOrder => tree.try_give_in_order("m", &NAMES, &[&[], &[1]], report).unwrap(),
+            Together::AtOnce => tree.try_give("m", &NAMES, report).unwrap(),
+            Together::Apart => NAMES
                 .iter()
                 .flat_map(|name| tree.try_give("m", &[name], report).unwrap())
-                .collect()
+                .collect(),
         };
+        tree.keep_sessions();
         Self {
             tree,
             task,
@@ -719,12 +721,14 @@ impl Order {
     fn may(&self, step: Step) -> bool {
         let tree = &self.tree;
         let works = tree.works("m");
-        let ended = |n: usize| tree.state(&self.given[n]) != "working";
+        let working = |n: usize| tree.state(&self.given[n]) == "working";
+        let ended = |n: usize| !working(n) && tree.state(&self.given[n]) != "starting";
         match step {
             Step::End | Step::Crash => works,
             Step::Halt => works && self.ended.is_none() && self.answers_task(),
-            Step::Ends(1) | Step::Breaks(1) => !ended(1) && ended(0),
-            Step::Ends(n) | Step::Breaks(n) => !ended(n),
+            Step::Ends(1) | Step::Breaks(1) => working(1) && ended(0),
+            Step::Ends(n) | Step::Breaks(n) => working(n),
+            Step::Start => !tree.store.due_tasks().unwrap().is_empty(),
             Step::Closes(n) => {
                 !works
                     && tree
@@ -761,10 +765,20 @@ impl Order {
                 close_group(tree, "m", &self.given[n]).unwrap();
                 self.closed.insert(tree.group_of(&self.given[n]));
             }
+            Step::Start => assert_eq!(tree.start(), self.given[1..]),
             Step::Read(n) => {
+                let answers = tree.last_turn("m") == tree.child(&self.task).turn;
+                let ends = answers
+                    && self.ended.is_none()
+                    && tree.state(&self.given[n]) == "interrupted"
+                    && tree.state(&self.given[1]) == "starting";
                 tree.store
-                    .result_read("m", &self.given[n], tree.last_turn("m"), true)
+                    .result_read("m", &self.given[n], tree.last_turn("m"), true, 30)
                     .unwrap();
+                if ends {
+                    let row = tree.summary(&self.given[1]);
+                    assert!(row.never_started() && row.error.unwrap().ends_with("which was interrupted."));
+                }
             }
             Step::FollowUp => {
                 tree.follow_up("m");
@@ -827,6 +841,7 @@ impl Order {
                     self.tree.store.finish_task(&thread, turn, 21).unwrap();
                 }
             }
+            self.tree.store.end_held_out(21).unwrap();
         } else {
             self.tree.settle();
         }
@@ -917,9 +932,9 @@ impl Order {
 
     fn finish(&mut self) {
         for _ in 0..12 {
-            for n in 0..2 {
-                if self.may(Step::Ends(n)) {
-                    self.take(Step::Ends(n));
+            for step in [Step::Ends(0), Step::Start, Step::Ends(1)] {
+                if self.may(step) {
+                    self.take(step);
                 }
             }
             if self.may(Step::End) {
@@ -953,8 +968,16 @@ impl Order {
     }
 }
 
-fn every_order(together: bool, report: &TaskReport) {
-    const STEPS: [Step; 16] = [
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Together {
+    AtOnce,
+    Apart,
+    InOrder,
+}
+
+fn every_order(together: Together, report: &TaskReport, limited: bool) {
+    const STEPS: [Step; 17] = [
+        Step::Start,
         Step::End,
         Step::Crash,
         Step::Halt,
@@ -972,7 +995,9 @@ fn every_order(together: bool, report: &TaskReport) {
         Step::Stop(0),
         Step::Stop(1),
     ];
-    let mut tree = Some(Tree::new("nested-orders"));
+    let mut tree = Tree::new("nested-orders");
+    tree.limited = limited;
+    let mut tree = Some(tree);
     let mut pending = VecDeque::from([Vec::new()]);
     let mut shapes = BTreeSet::new();
     while let Some(order) = pending.pop_front() {
@@ -1008,15 +1033,313 @@ fn every_order(together: bool, report: &TaskReport) {
 
 #[test]
 fn every_order_brings_each_result_once_when_each_is_reported() {
-    every_order(true, &TaskReport::Each);
+    every_order(Together::AtOnce, &TaskReport::Each, false);
 }
 
 #[test]
 fn every_order_brings_each_result_once_when_a_group_is_reported() {
-    every_order(true, &TaskReport::Group);
+    every_order(Together::AtOnce, &TaskReport::Group, false);
 }
 
 #[test]
 fn every_order_brings_each_result_once_from_two_groups() {
-    every_order(false, &TaskReport::Each);
+    every_order(Together::Apart, &TaskReport::Each, false);
+}
+
+#[test]
+fn every_order_brings_each_result_once_when_one_task_comes_after_another() {
+    std::thread::scope(|scope| {
+        for (report, limited) in [
+            (TaskReport::Each, true),
+            (TaskReport::Group, true),
+            (TaskReport::Group, false),
+        ] {
+            scope.spawn(move || every_order(Together::InOrder, &report, limited));
+        }
+    });
+}
+
+fn in_order(tree: &Tree, giver: &str, names: &[&str], orders: &[&[u32]], report: &TaskReport) -> Vec<String> {
+    let given = tree.try_give_in_order(giver, names, orders, report).unwrap();
+    tree.keep_sessions();
+    given
+}
+
+#[test]
+fn reading_an_interrupted_result_ends_all_that_waits_for_it_and_the_rest_comes_back() {
+    for report in [TaskReport::Each, TaskReport::Group] {
+        let mut tree = Tree::new("nested-order-read");
+        tree.limited = true;
+        let task = tree.give("top", &["m"]).remove(0);
+        let given = in_order(&tree, "m", &["one", "two", "three"], &[&[], &[1], &[2]], &report);
+        tree.end("one", &TurnState::Interrupted);
+        assert!(
+            tree.store.end_held_out(22).unwrap().is_empty(),
+            "the person can resume it"
+        );
+        assert!(tree.store.reading_ends_tasks("m").unwrap());
+        let elsewhere = tree.store.result_read("top", &given[0], 1, true, 23).unwrap();
+        assert!(elsewhere.is_none());
+        let read = tree.store.result_read("m", &given[0], 1, true, 23).unwrap().unwrap();
+        let ended: Vec<_> = read.ended.iter().map(|one| one.assignment.1.id.clone()).collect();
+        assert_eq!(ended, given[1..]);
+        assert_eq!(
+            [1, 2].map(|n| tree.summary(&given[n]).error.unwrap()),
+            [
+                "This task waited for “one”, which was interrupted.",
+                "This task waited for “two”, which didn’t start."
+            ]
+        );
+        assert!(
+            read.report.is_some() || report == TaskReport::Each && read.ended.iter().any(|one| one.ready.is_some())
+        );
+        assert!(!tree.store.reading_ends_tasks("m").unwrap());
+        answer(&tree, "m", "One broke off.");
+        assert_eq!(tree.state(&task), "working");
+        assert_eq!(tree.deliver("m"), Some((2, given[1..].to_vec())));
+        answer(&tree, "m", "Nothing ran after it.");
+        assert_eq!(tree.state(&task), "done");
+        let action = RecoveryAction::for_task(&tree.summary(&given[0])).unwrap();
+        recover(&tree, "m", &given[0], &action).unwrap();
+        tree.end("one", &TurnState::Done);
+        assert_eq!(tree.deliver("m"), Some((3, vec![given[0].clone()])));
+        assert_eq!([1, 2].map(|n| tree.state(&given[n])), ["failed", "failed"]);
+        assert_eq!((tree.state(&task).as_str(), tree.child(&task).turn), ("done", 2));
+        tree.close();
+    }
+}
+
+#[test]
+fn a_reading_that_cannot_end_what_waits_is_not_recorded() {
+    let mut tree = Tree::new("nested-order-unsaved");
+    tree.limited = true;
+    tree.give("top", &["m"]);
+    let given = in_order(&tree, "m", &["one", "two"], &[&[], &[1]], &TaskReport::Each);
+    tree.end("one", &TurnState::Interrupted);
+    let refuse = "CREATE TEMP TRIGGER refuse BEFORE UPDATE OF state ON main.tasks WHEN OLD.state='starting'
+        BEGIN SELECT RAISE(ABORT,'full'); END;";
+    tree.store.conn.execute_batch(refuse).unwrap();
+    assert!(tree.store.result_read("m", &given[0], 1, true, 23).is_err());
+    assert_eq!(tree.store.results_to_read("m").unwrap(), given[..1]);
+    assert_eq!(tree.state(&given[1]), "starting");
+    tree.close();
+}
+
+#[test]
+fn a_thread_that_answers_no_task_can_read_an_interrupted_result_and_the_order_still_waits() {
+    let mut tree = Tree::new("nested-order-top");
+    tree.limited = true;
+    let given = in_order(&tree, "top", &["one", "two"], &[&[], &[1]], &TaskReport::Group);
+    tree.end("one", &TurnState::Interrupted);
+    let read = tree.store.result_read("top", &given[0], 1, true, 23).unwrap().unwrap();
+    assert!(read.ended.is_empty() && read.report.is_none());
+    tree.settle();
+    assert!(tree.summary(&given[1]).waits_to_start());
+    let action = RecoveryAction::for_task(&tree.summary(&given[0])).unwrap();
+    recover(&tree, "top", &given[0], &action).unwrap();
+    tree.end("one", &TurnState::Done);
+    assert_eq!(tree.start(), given[1..]);
+    tree.close();
+}
+
+#[test]
+fn work_that_waits_under_an_interrupted_delegate_starts_once_the_person_resumes_it() {
+    let mut tree = Tree::new("nested-order-broken");
+    tree.limited = true;
+    let task = tree.give("top", &["m"]).remove(0);
+    let given = in_order(&tree, "m", &["one", "two"], &[&[], &[1]], &TaskReport::Each);
+    tree.end("one", &TurnState::Done);
+    tree.reopen();
+    assert_eq!(tree.state(&task), "interrupted");
+    let held = || tree.store.tasks_ready_under_broken_off_work().unwrap();
+    assert_eq!(
+        held().iter().map(|one| one.task.id.as_str()).collect::<Vec<_>>(),
+        [&given[1]]
+    );
+    assert!(tree.store.due_tasks().unwrap().is_empty());
+    let plan = super::limits::limited("two", crowbar_protocol::lever::DelegateAccess::Commands);
+    assert!(tree.store.begin_waiting(&given[1], &plan, 31).unwrap().is_none());
+    let action = RecoveryAction::for_task(&tree.summary(&task)).unwrap();
+    recover(&tree, "top", &task, &action).unwrap();
+    assert!(held().is_empty());
+    assert_eq!(tree.start(), given[1..]);
+    tree.end("two", &TurnState::Done);
+    answer(&tree, "m", "Waiting.");
+    assert!(tree.deliver("m").is_none(), "nobody decided about these results");
+    close_group(&tree, "m", &given[0]).unwrap();
+    assert_eq!(tree.deliver("m"), Some((3, given)));
+    answer(&tree, "m", "Both.");
+    assert_eq!(tree.state(&task), "done");
+    tree.close();
+}
+
+#[test]
+fn work_that_waits_under_a_delegate_that_cannot_go_on_ends_with_its_group() {
+    let tree = Tree::new("nested-order-broken-for-good");
+    let task = tree.give("top", &["m"]).remove(0);
+    let given = in_order(&tree, "m", &["one", "two"], &[&[], &[1]], &TaskReport::Group);
+    tree.end("m", &TurnState::Interrupted);
+    tree.end("one", &TurnState::Done);
+    assert_eq!(RecoveryAction::for_task(&tree.summary(&task)), None);
+    assert!(tree.start().is_empty());
+    close_group(&tree, "m", &given[0]).unwrap();
+    assert!(tree.summary(&given[1]).never_started());
+    assert_eq!(tree.deliver("m"), Some((2, given)));
+    tree.close();
+}
+
+#[test]
+fn after_a_restart_an_order_runs_by_itself_and_each_level_still_waits_for_the_person() {
+    for report in [TaskReport::Each, TaskReport::Group] {
+        let mut tree = Tree::new("nested-order-restart");
+        let task = tree.try_give("top", &["m"], &report).unwrap().remove(0);
+        let given = in_order(&tree, "m", &["one", "two"], &[&[], &[1]], &report);
+        answer(&tree, "m", "Waiting.");
+        tree.end("top", &TurnState::Done);
+        tree.end("one", &TurnState::Done);
+        assert!(tree.store.result_read("m", &given[0], 1, true, 23).unwrap().is_some() || report == TaskReport::Group);
+        tree.reopen();
+        assert_eq!(tree.start(), given[1..]);
+        tree.end("two", &TurnState::Done);
+        assert!(tree.deliver("m").is_none(), "{report:?}");
+        assert!(tree.summary(&task).waiting);
+        close_group(&tree, "m", &given[1]).unwrap();
+        assert_eq!(tree.deliver("m").unwrap().0, 2);
+        answer(&tree, "m", "Both.");
+        assert_eq!(tree.state(&task), "done");
+        assert!(tree.deliver("top").is_none(), "{report:?}");
+        close_group(&tree, "top", &task).unwrap();
+        assert_eq!(tree.deliver("top"), Some((2, vec![task])));
+        tree.close();
+    }
+}
+
+#[test]
+fn a_decision_from_before_a_restart_lifts_no_hold_after_it() {
+    let mut tree = Tree::new("nested-decided-before");
+    tree.limited = true;
+    let task = tree.give("top", &["m"]).remove(0);
+    tree.end("top", &TurnState::Done);
+    tree.keep_sessions();
+    tree.reopen();
+    let action = RecoveryAction::for_task(&tree.summary(&task)).unwrap();
+    recover(&tree, "top", &task, &action).unwrap();
+    let given = tree.give("m", &["one"]);
+    answer(&tree, "m", "Waiting.");
+    tree.end("one", &TurnState::Done);
+    tree.reopen();
+    assert_eq!(tree.summary(&task).recovery.unwrap().state, RecoveryState::Held);
+    close_group(&tree, "m", &given[0]).unwrap();
+    assert_eq!(tree.deliver("m"), Some((3, given)));
+    answer(&tree, "m", "One is done.");
+    assert_eq!(tree.state(&task), "done");
+    assert!(tree.deliver("top").is_none());
+    close_group(&tree, "top", &task).unwrap();
+    assert_eq!(tree.deliver("top"), Some((2, vec![task])));
+    tree.close();
+}
+
+#[test]
+fn a_row_above_counts_tasks_that_wait_apart_and_shows_when_one_needs_the_person() {
+    use crowbar_protocol::lever::{StartNeed, TaskDelegates};
+    let tree = Tree::new("nested-order-rows");
+    let top = tree.give("top", &["a"]).remove(0);
+    let middle = tree.give("a", &["b"]).remove(0);
+    let given = in_order(&tree, "b", &["one", "two"], &[&[], &[1]], &TaskReport::Each);
+    let below = |task: &str| tree.summary(task).delegates;
+    let count = |working, starting, awaited| {
+        Some(TaskDelegates {
+            working,
+            starting,
+            awaited,
+        })
+    };
+    assert_eq!([below(&top), below(&middle)], [count(2, 1, false), count(1, 1, false)]);
+    tree.end("one", &TurnState::Done);
+    let read = tree.store.result_read("b", &given[0], 1, true, 23).unwrap();
+    assert!(read.is_some());
+    answer(&tree, "b", "Waiting.");
+    assert_eq!([below(&top), below(&middle)], [count(1, 1, false), count(0, 1, true)]);
+    assert_eq!(
+        below(&middle)
+            .map(|_| tree.summary(&middle).delegates_status())
+            .unwrap()
+            .unwrap(),
+        "Waiting for 1 task to start"
+    );
+    let waiting = || [&top, &middle].map(|task| tree.summary(task).waiting);
+    assert_eq!(waiting(), [false, false]);
+    let needs = [(given[1].clone(), StartNeed::Unlock)].into();
+    tree.store.set_start_needs(&needs).unwrap();
+    assert_eq!(waiting(), [true, true]);
+    assert_eq!(
+        tree.store.parents_of_starts_that_need_the_person().unwrap(),
+        ["b".to_owned()].into()
+    );
+    tree.store.set_start_needs(&std::collections::BTreeMap::new()).unwrap();
+    assert_eq!(waiting(), [false, false]);
+    assert_eq!(tree.start(), given[1..]);
+    assert_eq!([below(&top), below(&middle)], [count(2, 0, false), count(1, 0, true)]);
+    tree.close();
+}
+
+#[test]
+fn a_child_made_independent_takes_its_waiting_tasks_with_it_and_a_deleted_one_too() {
+    let tree = Tree::new("nested-order-independent");
+    let task = tree.give("top", &["m"]).remove(0);
+    let given = in_order(&tree, "m", &["one", "two"], &[&[], &[1]], &TaskReport::Each);
+    let counts = || ["top", "m"].map(|top| tree.store.active_in_branch(top).unwrap().len());
+    assert_eq!(counts(), [3, 2]);
+    assert!(!tree.store.promote("m", &task).unwrap().is_empty());
+    assert_eq!(counts(), [0, 2]);
+    tree.store.stop_tasks(Some("top"), None, None).unwrap();
+    tree.settle();
+    assert!(tree.summary(&given[1]).waits_to_start());
+    tree.end("one", &TurnState::Done);
+    assert_eq!(tree.start(), given[1..]);
+    assert_eq!(counts(), [0, 1]);
+    let more = in_order(&tree, "m", &["four", "five"], &[&[], &[1]], &TaskReport::Each);
+    for child in ["m", "two", "four"] {
+        tree.end(child, &TurnState::Failed);
+    }
+    let last = in_order(&tree, "m", &["six", "seven"], &[&[], &[1]], &TaskReport::Each);
+    assert_eq!(tree.state(&more[1]), "failed");
+    tree.store.delete_thread("m", 40).unwrap();
+    let left = format!(
+        "SELECT CAST(count(*) AS TEXT) FROM waiting_tasks WHERE task IN (?1,'{}')",
+        last[1]
+    );
+    assert_eq!(tree.text(&left, &more[1]), "0");
+    assert!(tree.store.due_tasks().unwrap().is_empty() && tree.store.end_held_out(41).unwrap().is_empty());
+    tree.close();
+}
+
+#[test]
+fn the_files_of_a_whole_task_are_those_of_every_level_and_work_that_waits_has_no_overlap() {
+    let tree = Tree::new("nested-order-files");
+    let [first, last] =
+        <[String; 2]>::try_from(in_order(&tree, "top", &["m", "last"], &[&[], &[1]], &TaskReport::Each)).unwrap();
+    let edits = |thread: &str, path: &str| {
+        let turn = tree.last_turn(thread);
+        tree.store.files_edited(thread, turn, &[path.into()], 13).unwrap();
+        tree.store.note_overlaps(thread, turn).unwrap()
+    };
+    let one = tree.give("m", &["one"]).remove(0);
+    tree.give("one", &["deep"]);
+    tree.store
+        .conn
+        .execute("UPDATE tasks SET files='[\"/tmp/m.rs\"]' WHERE id=?1", [&last])
+        .unwrap();
+    for (thread, path) in [("m", "/tmp/m.rs"), ("one", "/tmp/one.rs"), ("deep", "/tmp/deep.rs")] {
+        assert!(edits(thread, path).is_empty(), "{thread}");
+    }
+    let files = |task: &str| {
+        let child = tree.child(task);
+        let files = tree.store.files_of_whole_task(task, &child.thread, child.turn).unwrap();
+        (files.reported, files.unattributed)
+    };
+    assert_eq!(files(&first).0, ["deep.rs", "m.rs", "one.rs"]);
+    assert_eq!(files(&one).0, ["deep.rs", "one.rs"]);
+    assert!(tree.summary(&last).overlaps.is_empty() && tree.summary(&first).overlaps.is_empty());
+    tree.close();
 }

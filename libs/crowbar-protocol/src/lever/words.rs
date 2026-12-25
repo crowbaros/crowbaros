@@ -189,6 +189,8 @@ wire_word! {
         Move => "move",
         /// Unlock the keyring that holds the harness's sign-in.
         Unlock => "unlock",
+        /// Resume the parent's own task, which ended early, or close the group.
+        Decision => "decision",
     }
 }
 
@@ -200,6 +202,7 @@ impl StartNeed {
             Self::Message => Some("Write to this thread to go on."),
             Self::Move => Some("Finish moving this thread to go on."),
             Self::Unlock => Some("Unlock the keyring to go on."),
+            Self::Decision => Some("Decide about this thread’s unfinished task to go on."),
             Self::Other(_) => None,
         }
     }

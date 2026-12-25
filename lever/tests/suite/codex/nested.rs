@@ -450,7 +450,7 @@ fn of_two_delegates_that_ask_at_once_for_the_last_place_one_gets_it() {
     }
     std::fs::write(dir.0.join("go"), "").unwrap();
     let said: Vec<_> = both.iter().map(|child| answered(&mut peer, child, 1)).collect();
-    let full = "Lever Settings allow 3 delegates at once under one thread, and 3 are working.";
+    let full = "Lever Settings allow 3 delegates at once under one thread, and 3 are working or waiting to start.";
     let refused = said.iter().filter(|text| text.contains(full)).count();
     let given: usize = both.iter().map(|child| rows(&mut peer, child).len()).sum();
     assert_eq!((given, refused), (1, 1), "{said:?}");

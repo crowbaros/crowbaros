@@ -8,9 +8,15 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 const STANDING: &str = "CASE WHEN p.state='done' THEN 'met'
-    WHEN p.state IN ('starting','working') OR p.state='interrupted'
-         AND EXISTS (SELECT 1 FROM resumable_tasks r WHERE r.task=p.id) THEN 'pending'
+    WHEN p.state IN ('starting','working') THEN 'pending'
+    WHEN p.state='interrupted' AND EXISTS (SELECT 1 FROM resumable_tasks r WHERE r.task=p.id)
+         AND (p.read_turn IS NULL OR NOT EXISTS (
+           SELECT 1 FROM tasks o WHERE o.id=g.within_task AND o.ended_at IS NULL)) THEN 'pending'
     ELSE 'lost' END";
+
+const HELD_BACK: &str = "CASE WHEN parent.waits_stopped THEN 'stopped'
+    WHEN EXISTS (SELECT 1 FROM tasks o WHERE o.id=g.within_task AND o.state IN ('interrupted','stopped')) THEN 'broken-off'
+    ELSE 'free' END";
 
 const WAITING: &str = "t.ended_at IS NULL AND t.state='starting' AND t.id IN (SELECT task FROM waiting_tasks)";
 
@@ -42,12 +48,14 @@ struct LostPrerequisite {
     task: String,
     prerequisite: TaskPrerequisite,
     never_started: bool,
+    resumable: bool,
 }
 
 impl LostPrerequisite {
     fn reason(&self) -> String {
         let outcome = match self.prerequisite.state {
             TaskState::Stopped => "was stopped",
+            TaskState::Interrupted if self.resumable => "was interrupted",
             TaskState::Interrupted => "was interrupted and can’t be resumed",
             TaskState::Refused => "didn’t start",
             _ if self.never_started => "didn’t start",
@@ -100,18 +108,22 @@ impl Store {
     }
 
     pub(crate) fn due_tasks(&self) -> Result<Vec<WaitingTask>, String> {
-        self.due(None, false)
+        self.due(None, "free")
     }
 
     pub(crate) fn tasks_ready_under_a_stop(&self) -> Result<Vec<WaitingTask>, String> {
-        self.due(None, true)
+        self.due(None, "stopped")
+    }
+
+    pub(crate) fn tasks_ready_under_broken_off_work(&self) -> Result<Vec<WaitingTask>, String> {
+        self.due(None, "broken-off")
     }
 
     pub(crate) fn due_task(&self, task: &str) -> Result<Option<WaitingTask>, String> {
-        self.due(Some(task), false).map(|mut tasks| tasks.pop())
+        self.due(Some(task), "free").map(|mut tasks| tasks.pop())
     }
 
-    fn due(&self, task: Option<&str>, stopped: bool) -> Result<Vec<WaitingTask>, String> {
+    fn due(&self, task: Option<&str>, held_back: &str) -> Result<Vec<WaitingTask>, String> {
         let failed = |e| format!("could not read the tasks that can start: {e}");
         self.conn
             .prepare_cached(&format!(
@@ -119,13 +131,13 @@ impl Store {
                  FROM tasks t JOIN task_groups g ON g.id=t.group_id JOIN waiting_tasks w ON w.task=t.id
                  JOIN threads parent ON parent.id=g.parent_thread
                  WHERE {WAITING} AND (?1 IS NULL OR t.id=?1)
-                   AND g.delivery IN ('collecting','held') AND NOT parent.archived AND parent.waits_stopped=?2
+                   AND g.delivery IN ('collecting','held') AND NOT parent.archived AND {HELD_BACK}=?2
                    AND NOT EXISTS (SELECT 1 FROM task_prerequisites d JOIN tasks p ON p.id=d.prerequisite
                                    WHERE d.task=t.id AND {STANDING}<>'met')
                  ORDER BY g.seq,t.position"
             ))
             .map_err(failed)?
-            .query_map(params![task, stopped], |row| {
+            .query_map(params![task, held_back], |row| {
                 Ok(WaitingTask {
                     parent: row.get(0)?,
                     task: task_summary(row)?,
@@ -147,7 +159,8 @@ impl Store {
         let mut lost = self
             .conn
             .prepare_cached(&format!(
-                "SELECT t.id,p.id,p.position,p.purpose,p.state,p.id IN (SELECT task FROM waiting_tasks)
+                "SELECT t.id,p.id,p.position,p.purpose,p.state,p.id IN (SELECT task FROM waiting_tasks),
+                    p.id IN (SELECT task FROM resumable_tasks)
                  FROM tasks t JOIN task_groups g ON g.id=t.group_id
                  JOIN task_prerequisites d ON d.task=t.id JOIN tasks p ON p.id=d.prerequisite
                  WHERE {WAITING} AND {STANDING}='lost' ORDER BY g.seq,t.position,p.position"
@@ -163,6 +176,7 @@ impl Store {
                         state: TaskState::from(row.get::<_, String>(4)?),
                     },
                     never_started: row.get(5)?,
+                    resumable: row.get(6)?,
                 })
             })
             .map_err(failed)?
@@ -181,6 +195,12 @@ impl Store {
             self.end_dependents(&mut ended, now)?;
             self.ended_tasks(ended)
         })
+    }
+
+    pub(super) fn end_what_waits_for_read_work(&self, now: i64) -> Result<Vec<FinishedTask>, String> {
+        let mut ended = Vec::new();
+        self.end_dependents(&mut ended, now)?;
+        self.ended_tasks(ended)
     }
 
     pub(crate) fn not_started(&self, task: &str, reason: &str, now: i64) -> Result<Vec<FinishedTask>, String> {

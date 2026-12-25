@@ -2041,7 +2041,7 @@ impl Service {
     /// and each thread the Agent can no longer read.
     fn activity_changed(&mut self) -> Vec<wire::Broadcast> {
         let mut broadcasts = self.end_lost_reads();
-        let on_hold = self.recorded().answers_on_hold();
+        let on_hold = self.recorded().held_until_a_decision();
         broadcasts.extend(self.turns.activity_changed(on_hold));
         broadcasts
     }

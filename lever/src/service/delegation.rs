@@ -120,14 +120,18 @@ const ANSWERS_THE_ASSIGNMENT: &str =
 const LEAVES_THE_ASSIGNMENT_OPEN: &str =
     " The task your parent gave you stays open until the rest has come back. Only your last answer goes to the parent.";
 
-pub(super) fn answer_on_hold(unread: &[String]) -> String {
+fn answer_on_hold(unread: &[String], reading_ends_tasks: bool) -> String {
     if unread.is_empty() {
         return String::new();
     }
-    format!(
+    let mut text = format!(
         " Your answer to the parent that gave you this task waits for the person until you have read {} with task_result.",
         unread.join(", ")
-    )
+    );
+    if reading_ends_tasks {
+        text.push_str(" Once you have read the interrupted work, tasks that wait for it end without starting.");
+    }
+    text
 }
 
 const USE_THE_RESULTS: &str = "Use the evidence for what remains of the request and give one answer, following the person’s latest instructions. \
@@ -171,7 +175,7 @@ fn no_place(limits: BranchLimits, taken: PlacesTaken, count: usize) -> Option<St
         _ => {
             let active = limits.active;
             Some(format!(
-                "{} Lever Settings allow {active} {} at once under one thread, and {} {} working. Wait for one to finish or do the work here.",
+                "{} Lever Settings allow {active} {} at once under one thread, and {} {} working or waiting to start. Wait for one to finish or do the work here.",
                 need(count),
                 if active == 1 { "delegate" } else { "delegates" },
                 taken.branch,
@@ -618,13 +622,13 @@ impl Service {
         match self.branch_limits().places(taken) {
             Ok(_) | Err(Full::LastLevel) => Ok(()),
             Err(Full::Parent) => Err(refused(
-                "The parent already has three other delegates working. Wait for one to finish.",
+                "The parent already has three other delegates working or waiting to start. Wait for one to finish.",
             )),
             Err(Full::Branch) if taken.branch == 1 => Err(refused(
-                "Another delegate already works under the same thread. Wait for it to finish.",
+                "Another delegate already works or waits to start under the same thread. Wait for it to finish.",
             )),
             Err(Full::Branch) => Err(refused(&format!(
-                "{} other delegates already work under the same thread. Wait for one to finish.",
+                "{} other delegates already work or wait to start under the same thread. Wait for one to finish.",
                 taken.branch
             ))),
         }
@@ -1014,7 +1018,7 @@ impl Service {
         let answers = match record.answer_from(&target.group)? {
             Some(AssignmentAnswer::Final) => ANSWERS_THE_ASSIGNMENT.into(),
             Some(AssignmentAnswer::MoreToCome) => LEAVES_THE_ASSIGNMENT_OPEN.into(),
-            Some(AssignmentAnswer::OnHold) => answer_on_hold(&record.results_to_read(&target.parent)?),
+            Some(AssignmentAnswer::OnHold) => self.answer_on_hold(&target.parent)?,
             None => String::new(),
         };
         let data = evidence_json(&results)?;
@@ -1025,6 +1029,14 @@ impl Service {
                 target.turn
             ),
             results.into_iter().map(|result| result.task.id).collect(),
+        ))
+    }
+
+    pub(super) fn answer_on_hold(&self, thread: &str) -> Result<String, String> {
+        let record = self.recorded();
+        Ok(answer_on_hold(
+            &record.results_to_read(thread)?,
+            record.reading_ends_tasks(thread)?,
         ))
     }
 

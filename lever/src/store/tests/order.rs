@@ -171,6 +171,9 @@ enum Step {
     Fails(usize),
     Lost,
     HeldBack,
+    Read(usize),
+    StopAbove,
+    ResumeAbove,
     HeldOut,
     Start,
     Cancel,
@@ -182,6 +185,14 @@ enum Step {
 }
 
 const HOLDS: [Step; 2] = [Step::Lost, Step::HeldBack];
+const ABOVE: [Step; 6] = [
+    Step::Lost,
+    Step::Read(0),
+    Step::Read(1),
+    Step::Read(2),
+    Step::StopAbove,
+    Step::ResumeAbove,
+];
 
 const STEPS: [Step; 12] = [
     Step::EndsWell(0),
@@ -208,20 +219,38 @@ struct Past {
 struct Life {
     store: Store,
     access: DelegateAccess,
+    parent: &'static str,
+    own: Option<String>,
     group: String,
     past: Past,
 }
 
 impl Life {
-    fn new(report: &TaskReport, access: DelegateAccess, orders: &[&[u32]]) -> Self {
+    fn new(report: &TaskReport, access: DelegateAccess, orders: &[&[u32]], within: bool) -> Self {
         let store = store_for("life");
         begin_thread(&store, "parent", "Plan");
-        store.finish_turn("parent", 1, &TurnState::Done, None, 11).unwrap();
-        let request = request("parent", "step", report, orders);
+        let (parent, own) = if within {
+            let above = request("parent", "above", report, &[&[]]);
+            let (_, tasks) = give(&store, &above, access).unwrap();
+            store
+                .conn
+                .execute(
+                    "UPDATE threads SET session_instance=harness_instance,harness_session_id=id",
+                    [],
+                )
+                .unwrap();
+            ("above-1", Some(tasks[0].id.clone()))
+        } else {
+            store.finish_turn("parent", 1, &TurnState::Done, None, 11).unwrap();
+            ("parent", None)
+        };
+        let request = request(parent, "step", report, orders);
         let (receipt, _) = give(&store, &request, access).unwrap();
         Self {
             store,
             access,
+            parent,
+            own,
             group: receipt.group,
             past: Past {
                 stopped: false,
@@ -232,14 +261,26 @@ impl Life {
     }
 
     fn tasks(&self) -> Vec<TaskSummary> {
-        self.store.group_tasks("parent", &self.group).unwrap()
+        self.store.group_tasks(self.parent, &self.group).unwrap()
+    }
+
+    fn own(&self) -> Option<TaskSummary> {
+        let own = self.own.as_ref()?;
+        let of = "SELECT group_id FROM tasks WHERE id=?1";
+        let group: String = self.store.conn.query_row(of, [own], |row| row.get(0)).unwrap();
+        self.store.group_tasks("parent", &group).unwrap().pop()
+    }
+
+    fn broke_off(&self) -> bool {
+        self.own().is_some_and(|own| own.state == TaskState::Interrupted)
     }
 
     fn state(&self) -> String {
         text(
             &self.store,
             "SELECT t.position,t.state,t.stop_scope,t.child_thread IS NULL,t.id IN (SELECT task FROM waiting_tasks),
-                    c.state,c.assignment_start,g.delivery,g.on_hold,g.stopped,g.recovery_version>0
+                    c.state,c.assignment_start,g.delivery,g.on_hold,g.needs_decision,t.decided,g.stopped,
+                    g.recovery_version>0,t.read_turn,(SELECT o.state FROM tasks o WHERE o.id=g.within_task)
              FROM tasks t JOIN task_groups g ON g.id=t.group_id
              LEFT JOIN turns c ON c.thread_id=t.child_thread AND c.turn_number=t.child_turn ORDER BY t.position",
         ) + &format!("{} {}", self.past.stopped, self.past.undecided)
@@ -265,13 +306,48 @@ impl Life {
                 let target = TaskReturn {
                     tasks: Vec::new(),
                     recovered: false,
-                    parent: "parent".into(),
+                    parent: self.parent.into(),
                     turn: 1,
                     group: self.group.clone(),
                     instance: None,
                     cwd: "/tmp".into(),
                 };
                 self.store.hold_group(&target).unwrap();
+                Vec::new()
+            }
+            Step::Read(index) => {
+                let turn = self.store.latest_turn(self.parent).unwrap().unwrap();
+                let answers = self.own().is_some_and(|own| own.state == TaskState::Working);
+                let read = (turn.1 == TurnState::Working)
+                    .then(|| {
+                        self.store
+                            .result_read(self.parent, &before[index].id, turn.0, true, now)
+                            .unwrap()
+                    })
+                    .flatten();
+                let interrupted = before[index].state == TaskState::Interrupted;
+                let awaited = last.after.iter().any(|one| one.task == before[index].id);
+                if read.is_some() && interrupted && awaited && answers && last.waits_to_start() {
+                    let last = &self.tasks()[2];
+                    assert!(last.never_started(), "{last:?}");
+                }
+                read.map_or_default(|read| read.ended)
+            }
+            Step::StopAbove => {
+                self.store.stop_tasks(Some("parent"), None, None).unwrap();
+                self.past.stopped = true;
+                Vec::new()
+            }
+            Step::ResumeAbove => {
+                if let Some(own) = self.own() {
+                    let action = RecoveryAction::for_task(&own);
+                    let group = std::slice::from_ref(&own);
+                    recover(
+                        &self.store,
+                        action.and_then(|action| action.request("parent", group)),
+                        now,
+                    );
+                }
                 Vec::new()
             }
             Step::HeldOut => {
@@ -291,6 +367,7 @@ impl Life {
             Step::Start => {
                 let plan = started("step-3", self.access);
                 let due = self.store.due_tasks().unwrap();
+                assert!(due.is_empty() || !self.broke_off());
                 let begun = self.store.begin_waiting(&last.id, &plan, now).unwrap();
                 assert_eq!(due.len(), usize::from(begun.is_some()));
                 if let Some((_, task)) = begun {
@@ -303,19 +380,19 @@ impl Life {
             }
             Step::Cancel => self.store.cancel_waiting(&last.id, now).unwrap(),
             Step::Stop => {
-                self.store.stop_tasks(Some("parent"), None, None).unwrap();
+                self.store.stop_tasks(Some(self.parent), None, None).unwrap();
                 self.past.stopped = true;
                 Vec::new()
             }
             Step::StopGroup => {
-                if let Some(stop) = self.store.group_to_stop("parent", &self.group, true).unwrap() {
+                if let Some(stop) = self.store.group_to_stop(self.parent, &self.group, true).unwrap() {
                     self.store.stop_group(&stop, now).unwrap();
                     self.past.stopped = true;
                 }
                 Vec::new()
             }
             Step::Close => {
-                let request = RecoveryAction::ReturnResults {}.request("parent", before);
+                let request = RecoveryAction::ReturnResults {}.request(self.parent, before);
                 if recover(&self.store, request, now) {
                     self.past.undecided = false;
                     assert!(self.tasks().iter().all(|task| task.ended.is_some()));
@@ -323,7 +400,8 @@ impl Life {
                 Vec::new()
             }
             Step::Resume => {
-                let request = RecoveryAction::for_task(&before[0]).and_then(|action| action.request("parent", before));
+                let request =
+                    RecoveryAction::for_task(&before[0]).and_then(|action| action.request(self.parent, before));
                 if recover(&self.store, request, now) {
                     self.past.undecided = false;
                 }
@@ -338,7 +416,8 @@ impl Life {
         for task in &ended {
             let id = &task.assignment.1.id;
             let returns = task.ready.is_some();
-            assert!(!returns || to_come.contains(id), "{step:?} {id}");
+            let released = matches!(step, Step::Read(_)) && before[2].report == TaskReport::Group;
+            assert!(!returns || released || to_come.contains(id), "{step:?} {id}");
             if free && matches!(step, Step::EndsWell(0 | 1) | Step::Fails(_)) {
                 assert!(returns, "{step:?} {id}");
             }
@@ -353,10 +432,12 @@ impl Life {
         let mut query = self
             .store
             .conn
-            .prepare_cached("SELECT task FROM task_arrivals WHERE arrival=?1")
+            .prepare_cached(
+                "SELECT t.id FROM tasks t JOIN task_arrivals a ON a.task=t.id WHERE a.arrival=?1 AND t.group_id=?2",
+            )
             .unwrap();
         query
-            .query_map([arrival], |row| row.get(0))
+            .query_map([arrival, &self.group], |row| row.get(0))
             .unwrap()
             .collect::<Result<_, _>>()
             .unwrap()
@@ -385,15 +466,20 @@ impl Life {
             assert!(self.arriving("next").is_empty() && self.arriving("later").is_empty());
             let returning = |task: &TaskSummary| task.recovery.is_some_and(|r| r.state == RecoveryState::Returning);
             assert!(!tasks.iter().any(returning), "{tasks:?}");
-            let progress = self.store.task_progress("parent", "/tmp").unwrap();
-            assert!(progress.iter().all(|task| task.report_suppressed));
+            let progress = self.store.task_progress(self.parent, "/tmp").unwrap();
+            let read = self.arriving("arrived");
+            assert!(
+                progress
+                    .iter()
+                    .all(|task| task.report_suppressed || read.contains(&task.result.task.id))
+            );
         }
         let changed = self.store.take_changed_waits().unwrap();
         if step != Step::Restart
             && before.waits_to_start()
             && (&last.state, &last.after) != (&before.state, &before.after)
         {
-            assert_eq!(changed, [("parent".to_owned(), last.clone())]);
+            assert_eq!(changed, [(self.parent.to_owned(), last.clone())]);
             assert!(last.supersedes(before));
         }
     }
@@ -406,7 +492,25 @@ fn a_waiting_task_starts_once_after_both_have_succeeded_and_nothing_returns_afte
         for report in [TaskReport::Each, TaskReport::Group] {
             for access in [LIMITED, PARENT] {
                 let report = report.clone();
-                scope.spawn(move || walk_every_life(&report, access, &[&[], &[], &[1, 2]], &[], 5));
+                scope.spawn(move || {
+                    let life = Life::new(&report, access, &[&[], &[], &[1, 2]], false);
+                    walk_every_life(life, &[], 5);
+                });
+            }
+        }
+    });
+}
+
+#[test]
+fn an_order_a_delegate_gave_keeps_to_what_is_read_resumed_and_stopped_above_it() {
+    std::thread::scope(|scope| {
+        for report in [TaskReport::Each, TaskReport::Group] {
+            for access in [LIMITED, PARENT] {
+                let report = report.clone();
+                scope.spawn(move || {
+                    let life = Life::new(&report, access, &[&[], &[], &[1]], true);
+                    walk_every_life(life, &ABOVE, 4);
+                });
             }
         }
     });
@@ -416,13 +520,15 @@ fn a_waiting_task_starts_once_after_both_have_succeeded_and_nothing_returns_afte
 fn a_task_beside_an_order_releases_what_is_on_hold_but_nothing_returns_after_a_restart() {
     std::thread::scope(|scope| {
         for access in [LIMITED, PARENT] {
-            scope.spawn(move || walk_every_life(&TaskReport::Each, access, &[&[], &[], &[1]], &HOLDS, 4));
+            scope.spawn(move || {
+                let life = Life::new(&TaskReport::Each, access, &[&[], &[], &[1]], false);
+                walk_every_life(life, &HOLDS, 4);
+            });
         }
     });
 }
 
-fn walk_every_life(report: &TaskReport, access: DelegateAccess, orders: &[&[u32]], more: &[Step], depth: usize) {
-    let mut life = Life::new(report, access, orders);
+fn walk_every_life(mut life: Life, more: &[Step], depth: usize) {
     let mut seen = HashSet::from([life.state()]);
     let mut ahead = vec![(Saved::of(&life.store), life.past)];
     let mut starts = 0;

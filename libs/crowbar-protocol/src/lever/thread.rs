@@ -376,8 +376,11 @@ impl TaskPrerequisite {
 /// What a child gave to other threads under its assignment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskDelegates {
-    /// Attached tasks under this one that have not ended, at every level.
+    /// Attached tasks under this one that work, at every level.
     pub working: u32,
+    /// Those that have yet to start because others must succeed first.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub starting: u32,
     /// Whether the child ended its turn and waits for their results.
     #[serde(default, skip_serializing_if = "is_false")]
     pub awaited: bool,
@@ -566,15 +569,18 @@ impl TaskSummary {
     /// What the child of an unfinished task waits for or has others do.
     pub fn delegates_status(&self) -> Option<String> {
         let delegates = self.delegates.filter(|_| self.state.is_active())?;
-        let count = match delegates.working {
-            1 => "1 delegate".into(),
-            n => format!("{n} delegates"),
+        let count = |n, one: &str, more: &str| match n {
+            1 => format!("1 {one}"),
+            n => format!("{n} {more}"),
         };
-        match (delegates.awaited, delegates.working) {
-            (true, 0) => Some("Waiting for its delegates".into()),
-            (true, _) => Some(format!("Waiting for {count}")),
-            (false, 0) => None,
-            (false, _) => Some(format!("{count} working")),
+        let at_work = count(delegates.working, "delegate", "delegates");
+        match (delegates.awaited, delegates.working, delegates.starting) {
+            (true, 0, 0) => Some("Waiting for its delegates".into()),
+            (true, 0, n) => Some(format!("Waiting for {} to start", count(n, "task", "tasks"))),
+            (true, ..) => Some(format!("Waiting for {at_work}")),
+            (false, 0, 0) => None,
+            (false, 0, n) => Some(count(n, "task waits to start", "tasks wait to start")),
+            (false, ..) => Some(format!("{at_work} working")),
         }
     }
 

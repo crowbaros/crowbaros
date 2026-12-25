@@ -213,7 +213,7 @@ fn what_a_thread_changes_after_a_result_is_its_own_at_every_level_below() {
                 assert_eq!(tree.state(task), "done", "{child}");
                 tree.compares(child, &["shared.md", "early.md"]);
                 if read || *parent != "top" {
-                    let got = tree.store.result_read(parent, task, 1, true).unwrap();
+                    let got = tree.store.result_read(parent, task, 1, true, 30).unwrap();
                     assert!(got.is_some(), "{parent} {child}");
                 }
             }
@@ -255,7 +255,7 @@ fn a_result_covers_only_the_work_given_for_it_that_had_ended() {
     let tree = Tree::new("related-not-in-result");
     let one = tree.give("top", &["one"]).remove(0);
     tree.end("one", &TurnState::Done);
-    assert!(tree.store.result_read("top", &one, 1, true).unwrap().is_some());
+    assert!(tree.store.result_read("top", &one, 1, true, 30).unwrap().is_some());
     tree.follow_up("one");
     let below = tree.give("one", &["below"]).remove(0);
     tree.edits("below", FILE);
@@ -269,7 +269,7 @@ fn a_result_covers_only_the_work_given_for_it_that_had_ended() {
     let below = tree.give("one", &["below"]).remove(0);
     tree.end("one", &TurnState::Interrupted);
     assert_eq!(tree.state(&one), "interrupted");
-    assert!(tree.store.result_read("top", &one, 1, true).unwrap().is_some());
+    assert!(tree.store.result_read("top", &one, 1, true, 30).unwrap().is_some());
     tree.edits("below", FILE);
     assert_eq!(tree.edits("top", FILE), [("below".to_owned(), 1)]);
     tree.edits("below", "/tmp/late.md");

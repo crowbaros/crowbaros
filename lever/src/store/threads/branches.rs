@@ -103,6 +103,7 @@ pub(crate) struct OpenTask {
 #[derive(Default, serde::Deserialize)]
 pub(super) struct Below {
     working: u32,
+    starting: u32,
     awaited: u8,
     waiting: u8,
 }
@@ -115,9 +116,10 @@ impl Below {
     pub(super) fn delegates(&self) -> Option<TaskDelegates> {
         let delegates = TaskDelegates {
             working: self.working,
+            starting: self.starting,
             awaited: self.awaited != 0,
         };
-        (delegates.working > 0 || delegates.awaited).then_some(delegates)
+        (delegates.working + delegates.starting > 0 || delegates.awaited).then_some(delegates)
     }
 }
 
@@ -311,8 +313,8 @@ impl Store {
                     [&below],
                 )
             })
-            .map(drop)
-            .map_err(|e| format!("could not stop the work given under the assignment: {e}"))
+            .map_err(|e| format!("could not stop the work given under the assignment: {e}"))?;
+        self.stop_waiting()
     }
 
     pub(super) fn stop_attached_work(&self, children: &[String]) -> Result<(), String> {
@@ -335,8 +337,8 @@ impl Store {
                     [owners],
                 )
             })
-            .map(drop)
-            .map_err(|e| format!("could not stop the work of the attached threads: {e}"))
+            .map_err(|e| format!("could not stop the work of the attached threads: {e}"))?;
+        self.stop_waiting()
     }
 
     pub(super) fn stop_unanswered(&self, tasks: &[String]) -> Result<(), String> {
@@ -423,7 +425,15 @@ impl Store {
         };
         self.conn
             .query_row(
-                "SELECT max(o.delivery<>'held' OR a.arrival<>'on-hold'),max(o.delivery='held' AND a.arrival='on-hold')
+                "WITH RECURSIVE stuck(task) AS (
+                     SELECT d.task FROM task_groups o CROSS JOIN tasks p ON p.group_id=o.id
+                       CROSS JOIN task_prerequisites d ON d.prerequisite=p.id
+                      WHERE o.within_task=?1 AND p.state='interrupted'
+                     UNION SELECT d.task FROM stuck s CROSS JOIN task_prerequisites d ON d.prerequisite=s.task
+                 )
+                 SELECT max((o.delivery<>'held' OR a.arrival<>'on-hold')
+                            AND NOT (m.state='starting' AND m.id IN (SELECT task FROM stuck))),
+                        max(o.delivery='held' AND a.arrival='on-hold')
                  FROM task_groups o CROSS JOIN tasks m ON m.group_id=o.id CROSS JOIN task_arrivals a ON a.task=m.id
                  WHERE o.within_task=?1 AND a.arrival IN ('next','later','on-hold') AND m.state<>'refused'
                    AND (o.delivery='ready' OR m.read_turn IS NULL) AND NOT (o.id=?2 AND a.arrival='next')",
@@ -449,6 +459,19 @@ impl Store {
             .map_err(failed)
     }
 
+    pub(crate) fn reading_ends_tasks(&self, thread: &str) -> Result<bool, String> {
+        self.conn
+            .prepare_cached(
+                "SELECT EXISTS (SELECT 1 FROM tasks t CROSS JOIN task_groups o ON o.within_task=t.id
+                   CROSS JOIN tasks m ON m.group_id=o.id CROSS JOIN task_prerequisites d ON d.task=m.id
+                   CROSS JOIN tasks p ON p.id=d.prerequisite
+                 WHERE t.child_thread=?1 AND t.ended_at IS NULL AND m.state='starting'
+                   AND p.state='interrupted' AND p.read_turn IS NULL)",
+            )
+            .and_then(|mut q| q.query_row([thread], |row| row.get(0)))
+            .map_err(failed)
+    }
+
     pub(crate) fn answers_on_hold(&self) -> Result<HashSet<String>, String> {
         self.conn
             .prepare_cached(&format!(
@@ -456,6 +479,16 @@ impl Store {
                    AND {ON_HOLD}
                    AND EXISTS (SELECT 1 FROM tasks_waiting_for_delegates w WHERE w.task=t.id)"
             ))
+            .and_then(|mut q| q.query_map([], |row| row.get(0))?.collect())
+            .map_err(failed)
+    }
+
+    pub(crate) fn parents_of_starts_that_need_the_person(&self) -> Result<HashSet<String>, String> {
+        self.conn
+            .prepare_cached(
+                "SELECT g.parent_thread FROM start_needs n CROSS JOIN tasks t ON t.id=n.task
+                 CROSS JOIN task_groups g ON g.id=t.group_id",
+            )
             .and_then(|mut q| q.query_map([], |row| row.get(0))?.collect())
             .map_err(failed)
     }

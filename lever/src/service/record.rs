@@ -25,10 +25,10 @@ use crate::store::{
     CommitThreadMove, CopyLaunch, DelegateGroup, DelegatePlan, DelegateThread, DiscussionPage, DiscussionScope,
     DiscussionSeat, FinishedTask, GroupStop, LeftAct, NewNotice, NewQueuedTurn, NewRequest, NewTaskMessage, NewThread,
     NewThreadMove, NewVideo, PendingMoveUpdate, PlacesTaken, PostResult, PrerequisiteResult, PriorMessage, ProjectStop,
-    QueuedRecord, RequestRecord, RunningTasks, Said, SameSessionTarget, SavedAccess, SideLink, Speaker, Store,
-    SubagentActPatch, SubagentPatch, SubagentRecord, TaskEnding, TaskEvidence, TaskResult, TaskResultPage, TaskReturn,
-    TaskStop, ThreadMeta, ThreadMoveRecord, ThreadRecord, ThreadSummary, TitleBy, TurnRecord, UntoldTask, VideoSource,
-    ViewedFiles, WaitRecord, WaitingTask,
+    QueuedRecord, RequestRecord, ResultRead, RunningTasks, Said, SameSessionTarget, SavedAccess, SideLink, Speaker,
+    Store, SubagentActPatch, SubagentPatch, SubagentRecord, TaskEnding, TaskEvidence, TaskResult, TaskResultPage,
+    TaskReturn, TaskStop, ThreadMeta, ThreadMoveRecord, ThreadRecord, ThreadSummary, TitleBy, TurnRecord, UntoldTask,
+    VideoSource, ViewedFiles, WaitRecord, WaitingTask,
 };
 use crowbar_protocol::lever::{ActState, Assignment, ErrorCode, RECORDING_ACT, StartNeed, TOOL_GENERATE_IMAGE};
 use crowbar_protocol::lever::{
@@ -975,6 +975,10 @@ impl<'a> Recorded<'a> {
         self.store.task_files(child, turn)
     }
 
+    pub(super) fn files_of_whole_task(&self, task: &str, child: &TaskChild) -> Result<crate::store::TaskFiles, String> {
+        self.store.files_of_whole_task(task, &child.thread, child.turn)
+    }
+
     pub(super) fn task_result(&self, parent: &str, page: &TaskResultPage) -> Result<Option<TaskResult>, String> {
         self.store.task_result(parent, page)
     }
@@ -1066,6 +1070,10 @@ impl<'a> Recorded<'a> {
 
     pub(super) fn tasks_ready_under_a_stop(&self) -> Result<Vec<WaitingTask>, String> {
         self.store.tasks_ready_under_a_stop()
+    }
+
+    pub(super) fn tasks_ready_under_broken_off_work(&self) -> Result<Vec<WaitingTask>, String> {
+        self.store.tasks_ready_under_broken_off_work()
     }
 
     pub(super) fn due_task(&self, task: &str) -> Result<Option<WaitingTask>, String> {
@@ -1184,11 +1192,16 @@ impl<'a> Recorded<'a> {
         self.store.results_to_read(thread)
     }
 
-    pub(super) fn answers_on_hold(&self) -> HashSet<String> {
-        if !self.turns.any_open_task() {
-            return HashSet::new();
+    pub(super) fn reading_ends_tasks(&self, thread: &str) -> Result<bool, String> {
+        self.store.reading_ends_tasks(thread)
+    }
+
+    pub(super) fn held_until_a_decision(&self) -> HashSet<String> {
+        let mut held = self.store.parents_of_starts_that_need_the_person().unwrap_or_default();
+        if self.turns.any_open_task() {
+            held.extend(self.store.answers_on_hold().unwrap_or_default());
         }
-        self.store.answers_on_hold().unwrap_or_default()
+        held
     }
 
     pub(super) fn answer_from(&self, group: &str) -> Result<Option<AssignmentAnswer>, String> {
@@ -1695,7 +1708,7 @@ impl<'a> Recorded<'a> {
             None => self.store.list_threads()?,
         };
         let collecting = self.store.groups_collecting(None)?;
-        let on_hold = self.answers_on_hold();
+        let on_hold = self.held_until_a_decision();
         for thread in &mut threads {
             if let Some(parent) = &mut thread.parent
                 && collecting.contains(&parent.group)
@@ -2409,14 +2422,23 @@ impl<'a> Recorder<'a> {
         self.store.heard_of(parent, turn, work)
     }
 
-    pub(super) fn result_read(&mut self, parent: &str, task: &str, turn: u64, arrives: bool) -> Result<(), String> {
-        if let Some((group, report)) = self.store.result_read(parent, task, turn, arrives)? {
-            if let Some(report) = report {
-                self.journal.keep_return(report, false);
-            }
-            self.journal.group_changed(parent, &group);
+    pub(super) fn result_read(
+        &mut self,
+        parent: &str,
+        task: &str,
+        turn: u64,
+        arrives: bool,
+    ) -> Result<Vec<Broadcast>, String> {
+        let read = self.store.result_read(parent, task, turn, arrives, unix_now())?;
+        let Some(ResultRead { group, report, ended }) = read else {
+            return Ok(Vec::new());
+        };
+        let ended = self.tasks_ended(ended);
+        if let Some(report) = report {
+            self.journal.keep_return(report, false);
         }
-        Ok(())
+        self.journal.group_changed(parent, &group);
+        Ok(ended)
     }
 
     pub(super) fn notice_taken(&mut self, notice: &NewNotice<'_>, log: &mut Log) -> Vec<Broadcast> {

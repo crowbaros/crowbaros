@@ -2245,7 +2245,7 @@ impl Service {
     }
 
     pub(super) fn handle_watch(&self) -> RequestOutcome {
-        let (working, waiting) = self.turns.current_activity(self.recorded().answers_on_hold());
+        let (working, waiting) = self.turns.current_activity(self.recorded().held_until_a_decision());
         RequestOutcome {
             reply: Some(WireReply::Activity { working, waiting }.into()),
             subscribe: Some(ACTIVITY.to_string()),

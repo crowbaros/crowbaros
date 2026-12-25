@@ -19,6 +19,7 @@ pub(crate) use branches::{Admission, AssignmentAnswer, BranchLimits, Full, Place
 pub(crate) use order::{PrerequisiteResult, WaitingTask};
 pub(crate) use projects::NoteFilter;
 pub(crate) use retries::NextStart;
+pub(crate) use returns::ResultRead;
 
 use super::Store;
 use super::records::*;
@@ -250,12 +251,16 @@ const TASK_COLUMNS: &str = "g.id,g.parent_turn,t.id,t.position,t.state,t.instanc
                         )
                         SELECT json_object(
                             'working',(SELECT count(*) FROM below w CROSS JOIN tasks b ON b.id=w.id
-                                       WHERE b.id<>t.id AND b.ended_at IS NULL),
+                                       WHERE b.id<>t.id AND b.state='working'),
+                            'starting',(SELECT count(*) FROM below w CROSS JOIN tasks b ON b.id=w.id
+                                        WHERE b.id<>t.id AND b.state='starting'),
                             'awaited',EXISTS (SELECT 1 FROM tasks_waiting_for_delegates a WHERE a.task=t.id),
                             'waiting',EXISTS (SELECT 1 FROM below w CROSS JOIN task_groups o ON o.within_task=w.id
                                            CROSS JOIN tasks b ON b.group_id=o.id CROSS JOIN task_arrivals a ON a.task=b.id
                                          WHERE o.delivery='held' AND a.arrival='on-hold' AND b.read_turn IS NULL
                                            AND b.state<>'refused')
+                                   OR EXISTS (SELECT 1 FROM below w CROSS JOIN start_needs n ON n.task=w.id
+                                         WHERE w.id<>t.id)
                                    OR EXISTS (SELECT 1 FROM below w CROSS JOIN tasks_asking a ON a.task=w.id
                                          WHERE w.id<>t.id))
                     ) END AS below,

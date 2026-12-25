@@ -122,9 +122,14 @@ fn given() -> [Given; 7] {
         delegates: None,
         activity,
     };
-    let waits = |working| TaskDelegates { working, awaited: true };
+    let waits = |working| TaskDelegates {
+        working,
+        starting: 0,
+        awaited: true,
+    };
     let works = TaskDelegates {
         working: 1,
+        starting: 0,
         awaited: false,
     };
     let crash = "Recovery after a crash";

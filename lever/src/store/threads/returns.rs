@@ -1,4 +1,6 @@
-use super::{NewNotice, NoteRecord, RunningTasks, Store, TASK_COLUMNS, TaskReturn, UntoldTask, task_summary};
+use super::{
+    FinishedTask, NewNotice, NoteRecord, RunningTasks, Store, TASK_COLUMNS, TaskReturn, UntoldTask, task_summary,
+};
 use crate::sys;
 use crowbar_protocol::lever::NotePlace;
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ValueRef};
@@ -40,6 +42,12 @@ impl FromSql for Arrival {
             _ => return Err(FromSqlError::InvalidType),
         })
     }
+}
+
+pub(crate) struct ResultRead {
+    pub group: String,
+    pub report: Option<TaskReturn>,
+    pub ended: Vec<FinishedTask>,
 }
 
 impl Store {
@@ -165,12 +173,13 @@ impl Store {
         task: &str,
         turn: u64,
         arrives: bool,
-    ) -> Result<Option<(String, Option<TaskReturn>)>, String> {
+        now: i64,
+    ) -> Result<Option<ResultRead>, String> {
         self.all_or_none("record that the parent read a result", || {
             if !arrives {
                 return Ok(None);
             }
-            let group: Option<String> = self
+            let read: Option<(String, bool)> = self
                 .conn
                 .query_row(
                     "UPDATE tasks SET read_turn=?3 WHERE id=?2 AND ended_at IS NOT NULL
@@ -178,13 +187,20 @@ impl Store {
                        AND group_id IN (SELECT g.id FROM task_groups g WHERE g.parent_thread=?1
                          AND NOT EXISTS (SELECT 1 FROM tasks w WHERE w.id=g.within_task AND w.ended_at IS NULL
                            AND w.child_turn<>?3))
-                     RETURNING group_id",
+                     RETURNING group_id,state='interrupted'",
                     params![parent, task, turn as i64],
-                    |row| row.get(0),
+                    |row| Ok((row.get(0)?, row.get(1)?)),
                 )
                 .optional()
                 .map_err(|e| format!("could not record that the parent read a result: {e}"))?;
-            let Some(group) = group else { return Ok(None) };
+            let Some((group, interrupted)) = read else {
+                return Ok(None);
+            };
+            let ended = if interrupted {
+                self.end_what_waits_for_read_work(now)?
+            } else {
+                Vec::new()
+            };
             self.close_heard_group(&group)?;
             let released: bool = self
                 .conn
@@ -199,7 +215,7 @@ impl Store {
             } else {
                 None
             };
-            Ok(Some((group, report)))
+            Ok(Some(ResultRead { group, report, ended }))
         })
     }
 

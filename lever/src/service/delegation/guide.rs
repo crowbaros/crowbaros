@@ -89,7 +89,7 @@ impl Service {
         } in record.prerequisite_results(task)?
         {
             let files = match task.child.as_ref().filter(|_| !task.access.limited()) {
-                Some(child) => Some(record.task_files(&child.thread, child.turn)?),
+                Some(child) => Some(record.files_of_whole_task(&task.id, child)?),
                 None => None,
             };
             work.push(Before {

@@ -1,5 +1,5 @@
 use super::super::decode::MainCaller;
-use super::super::delegation::{NO_ELIGIBLE_HARNESS, Proposal, TargetsQuery, answer_on_hold, takes_work};
+use super::super::delegation::{NO_ELIGIBLE_HARNESS, Proposal, TargetsQuery, takes_work};
 use super::super::instances::ProjectCheck;
 use super::super::wire::ReplyFrame;
 use super::{Approval, McpCall, RequestOutcome, Service, WireReply, error_outcome, mcp, mcp_result};
@@ -285,13 +285,20 @@ impl Service {
             .as_ref()
             .is_some_and(|child| self.recorded().comparing_turn(&child.thread, child.turn));
         let arrives = result.task.ended.is_some() && !comparing;
-        if let Err(err) = self.record().result_read(thread, &page.task, turn, arrives) {
-            crate::service::wire::store_failed(log, &err);
-            return task_reply(error_outcome(ErrorCode::StorageError, "Could not look up this task."));
-        }
+        let ended = match self.record().result_read(thread, &page.task, turn, arrives) {
+            Ok(ended) => ended,
+            Err(err) => {
+                crate::service::wire::store_failed(log, &err);
+                return task_reply(error_outcome(ErrorCode::StorageError, "Could not look up this task."));
+            }
+        };
         match self.lookup_task_result(thread, page) {
             Ok(now) => result.task.return_pending = now.task.return_pending,
-            Err(outcome) => return task_reply(outcome),
+            Err(outcome) => {
+                let mut outcome = task_reply(outcome);
+                outcome.broadcasts.extend(ended);
+                return outcome;
+            }
         }
         result.note = match self.note_on_answers(thread, turn, &result.task) {
             Ok(note) => note,
@@ -303,7 +310,7 @@ impl Service {
         RequestOutcome {
             reply: Some(tool_json(&result)),
             subscribe: None,
-            broadcasts: Vec::new(),
+            broadcasts: ended,
         }
     }
 
@@ -324,7 +331,7 @@ impl Service {
         let record = self.recorded();
         let unread = record.results_to_read(thread)?;
         Ok(if unread.is_empty() || record.is_assigned_turn(thread, turn)? {
-            answer_on_hold(&unread)
+            self.answer_on_hold(thread)?
         } else {
             NOT_THIS_TURN.into()
         })

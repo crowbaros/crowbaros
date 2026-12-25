@@ -781,8 +781,7 @@ impl Store {
                             person_chose,
                             plan.access().id(),
                             plan.why(),
-                            below_last_level
-                                && plan.carries_tools(),
+                            below_last_level && plan.carries_tools(),
                         ],
                     )
                     .map_err(|e| format!("could not save the task: {e}"))?;

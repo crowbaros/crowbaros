@@ -306,7 +306,7 @@ fn a_whole_branch_shares_its_places_and_says_which_limit_is_reached() {
     working.limits(3, 5);
     let two = [assign("fake"), assign("fake")];
     receipt(&working.calls_tool(&children[0], "delegate", request("two", &two)));
-    let full = "Lever Settings allow 5 delegates at once under one thread, and 5 are working. Wait for one to finish or do the work here.";
+    let full = "Lever Settings allow 5 delegates at once under one thread, and 5 are working or waiting to start. Wait for one to finish or do the work here.";
     for giver in &children[..2] {
         refused(&working.passes_on(giver, "more", &assign("fake")), full);
     }
@@ -322,7 +322,8 @@ fn a_whole_branch_shares_its_places_and_says_which_limit_is_reached() {
     let follow = json!({"op":"send","thread":children[2],"text":"Once more"});
     let reply = person(&mut working.pair, &follow);
     assert_eq!(
-        reply["message"], "4 other delegates already work under the same thread. Wait for one to finish.",
+        reply["message"],
+        "4 other delegates already work or wait to start under the same thread. Wait for one to finish.",
         "{reply}"
     );
     let busy = json!({"op":"send","thread":children[1],"text":"Also this"});
@@ -369,7 +370,7 @@ fn of_two_requests_for_the_last_place_the_first_to_be_saved_gets_it() {
         assert_eq!((started.len(), late.len()), (1, 1), "{replies:?}");
         refused(
             late[0],
-            "Lever Settings allow 2 delegates at once under one thread, and 2 are working.",
+            "Lever Settings allow 2 delegates at once under one thread, and 2 are working or waiting to start.",
         );
     }
 }

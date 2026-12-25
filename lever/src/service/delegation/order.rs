@@ -96,10 +96,15 @@ impl Service {
     }
 
     fn note_start_needs(&mut self, due: &[WaitingTask]) -> Result<(), String> {
-        let stopped = self.recorded().tasks_ready_under_a_stop()?;
-        let mut needs: BTreeMap<_, _> = stopped
-            .into_iter()
-            .map(|waiting| (waiting.task.id, StartNeed::Message))
+        let record = self.recorded();
+        let held_back = |tasks: Vec<WaitingTask>, need: StartNeed| {
+            tasks.into_iter().map(move |waiting| (waiting.task.id, need.clone()))
+        };
+        let mut needs: BTreeMap<_, _> = held_back(record.tasks_ready_under_a_stop()?, StartNeed::Message)
+            .chain(held_back(
+                record.tasks_ready_under_broken_off_work()?,
+                StartNeed::Decision,
+            ))
             .collect();
         for waiting in due {
             if let Some(need) = self.start_need(waiting)? {

@@ -158,7 +158,7 @@ fn a_target_the_person_chose_stands_while_its_group_still_reports() {
         in_parent("choice-read", |store| {
             let [chosen, _] = give_both(store, &choice);
             end(store, "chosen", &TurnState::Failed);
-            store.result_read("parent", &chosen, 1, true).unwrap();
+            store.result_read("parent", &chosen, 1, true, 30).unwrap();
             let next = begins(store, None);
             assert!(stands(store, 1) && stands(store, next));
             let turn = report(store, &end(store, "other", &TurnState::Done).unwrap());
@@ -171,7 +171,7 @@ fn a_target_the_person_chose_stands_while_its_group_still_reports() {
             end(store, "other", &TurnState::Done);
             let turn = begins(store, None);
             for task in &both {
-                store.result_read("parent", task, turn, true).unwrap();
+                store.result_read("parent", task, turn, true, 30).unwrap();
             }
             assert!(stands(store, turn) && !stands(store, begins(store, None)), "{choice:?}");
         });
@@ -262,11 +262,11 @@ fn a_target_the_person_chose_stands_until_the_parent_was_told_and_the_person_wro
 
 fn hears_later(store: &Store, way: &str, [chosen, other]: [&str; 2], others: bool, turn: u64) {
     if way.contains("its result again") || way == "read again later" {
-        store.result_read("parent", chosen, turn, true).unwrap();
+        store.result_read("parent", chosen, turn, true, 30).unwrap();
     } else if way.contains("a notice later") {
         store.heard_of("parent", turn, &[chosen]).unwrap();
     } else if others && way.contains("another result again") {
-        store.result_read("parent", other, turn, true).unwrap();
+        store.result_read("parent", other, turn, true, 30).unwrap();
     }
 }
 
@@ -321,10 +321,10 @@ fn hears(store: &Store, way: &str, [chosen, other]: [&str; 2], others: bool, end
     match way {
         "notice" | "handoff" => store.heard_of("parent", turn, &[chosen]).unwrap(),
         _ if way.starts_with("read") => {
-            store.result_read("parent", chosen, turn, true).unwrap();
+            store.result_read("parent", chosen, turn, true, 30).unwrap();
             if others && way.contains("another result again") {
                 end(store, "other", &TurnState::Done);
-                store.result_read("parent", other, turn, true).unwrap();
+                store.result_read("parent", other, turn, true, 30).unwrap();
             }
         }
         _ if way.starts_with("approved") => {
@@ -354,10 +354,10 @@ fn hears(store: &Store, way: &str, [chosen, other]: [&str; 2], others: bool, end
             give("replacement").unwrap();
             assert_eq!(settled(), i64::from(named));
             if way.contains("both read") {
-                store.result_read("parent", chosen, turn, true).unwrap();
+                store.result_read("parent", chosen, turn, true, 30).unwrap();
                 if others {
                     end(store, "other", &TurnState::Done);
-                    store.result_read("parent", other, turn, true).unwrap();
+                    store.result_read("parent", other, turn, true, 30).unwrap();
                 }
             }
         }
@@ -398,7 +398,7 @@ fn a_choice_that_ended_stays_ended_whichever_result_the_parent_reads_again() {
             for task in &both {
                 let turn = begins(store, None);
                 assert!(!stands(store, turn), "replaced: {replaced}");
-                store.result_read("parent", task, turn, true).unwrap();
+                store.result_read("parent", task, turn, true, 30).unwrap();
                 assert!(!stands(store, turn), "replaced: {replaced}");
             }
         });

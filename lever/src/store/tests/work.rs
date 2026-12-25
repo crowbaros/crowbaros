@@ -646,7 +646,7 @@ fn what_the_parent_reported_stays_its_own_after_the_same_turn_reads_the_result()
     let unattributed = || family.files("one")["unattributed"].clone();
     assert_eq!(unattributed(), serde_json::json!(["notes.md"]));
     let (_, task) = family.store.task_for_child("one").unwrap().unwrap();
-    family.store.result_read("parent", &task.id, 2, true).unwrap();
+    family.store.result_read("parent", &task.id, 2, true, 30).unwrap();
     assert_eq!(unattributed(), serde_json::json!(["notes.md"]));
     family
         .store

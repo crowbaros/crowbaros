@@ -1,5 +1,5 @@
 use super::TurnTracker;
-use crowbar_protocol::lever::{TaskChanges, TaskDelegates, TaskOverlap, TaskRecovery, TaskSummary};
+use crowbar_protocol::lever::{StartNeed, TaskChanges, TaskDelegates, TaskOverlap, TaskRecovery, TaskSummary};
 use std::collections::{BTreeSet, HashMap};
 
 #[derive(PartialEq, Eq)]
@@ -10,6 +10,7 @@ struct ToldRow {
     independent: bool,
     return_pending: bool,
     recovery: Option<TaskRecovery>,
+    needs: Option<StartNeed>,
 }
 
 impl ToldRow {
@@ -21,6 +22,7 @@ impl ToldRow {
             independent: task.independent,
             return_pending: task.return_pending,
             recovery: task.recovery,
+            needs: task.needs.clone(),
         }
     }
 }
