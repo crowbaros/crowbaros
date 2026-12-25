@@ -28,6 +28,7 @@ use crowbar_protocol::lever::{
 };
 pub(super) use instructions::{Given, SessionStart};
 use retries::AfterFailure;
+pub(super) use retries::{Missing, NextRead};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque, hash_map};
 use std::time::{Duration, Instant};
 

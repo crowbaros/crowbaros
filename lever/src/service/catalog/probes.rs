@@ -1,4 +1,5 @@
 use super::super::instances::ProjectCheck;
+use super::super::turns::Missing;
 use super::{
     EffortOption, EffortTarget, ErrorCode, Folder, HarnessKey, InstanceCatalog, Log, ModelCatalog, ModelChange,
     PeerReply, RequestOutcome, Service, default_cwd, error_outcome, error_reply,
@@ -44,6 +45,16 @@ pub(in crate::service) struct UnreadOffer {
     pub(super) folders: Option<Vec<Folder>>,
 }
 
+impl UnreadOffer {
+    pub(in crate::service) fn missing(&self) -> Missing {
+        if self.target.model.is_some() {
+            Missing::Efforts
+        } else {
+            Missing::Models
+        }
+    }
+}
+
 pub(super) const FOLDER_CHANGED: &str = "The working folder is missing or changed. Check its location and try again.";
 pub(super) const FOLDER_BUSY: &str = "Lever could not check the working folder. Try again shortly.";
 
@@ -83,6 +94,10 @@ impl Reader {
             Self::Lookup { peer, .. } => Some(*peer),
             _ => None,
         }
+    }
+
+    pub(super) fn waits_for_keys(&self) -> bool {
+        matches!(self, Self::Lookup { .. } | Self::Background(_))
     }
 
     fn thread(&self) -> Option<&str> {
@@ -163,8 +178,7 @@ impl InstanceCatalog {
     pub(super) fn forget_lookups(&mut self) {
         self.reading_keys = None;
         self.probes.retain_mut(|p| {
-            p.readers
-                .retain(|r| !matches!(r, Reader::Lookup { .. } | Reader::Background(_)));
+            p.readers.retain(|r| !r.waits_for_keys());
             !p.readers.is_empty()
         });
     }
@@ -414,11 +428,11 @@ impl Service {
             .filter_map(|cat| Some(cat.reading_keys.as_ref()?.wake.as_raw_fd()))
     }
 
-    pub(super) fn start_catalog_harnesses(&mut self, peer: u64, log: &mut Log) {
+    pub(super) fn start_catalog_harnesses(&mut self, wanted: impl Fn(&Reader) -> bool, log: &mut Log) {
         let mut ready = Vec::new();
         for (id, cat) in &mut self.catalog.by_instance {
             if let Some(keys) = &cat.reading_keys
-                && cat.probes.iter().any(|p| p.waiting(peer))
+                && cat.probes.iter().any(|p| p.readers.iter().any(&wanted))
             {
                 match keys.result.try_recv() {
                     Err(mpsc::TryRecvError::Empty) => continue,
@@ -457,8 +471,7 @@ impl Service {
         let failed = |message: &str| error_outcome(ErrorCode::HarnessError, message);
         let busy = || error_outcome(ErrorCode::Working, "The harness is busy. Try again shortly.");
         let key = HarnessKey::Probe(instance.to_owned());
-        let inst = self
-            .resolve_runnable_instance(instance, false, None)
+        self.resolve_runnable_instance(instance, false, None)
             .map_err(|_| failed("The harness is unavailable."))?;
         if self.any_free_models_stale_for(instance) || self.slot_is_stale(&key) {
             return Err(failed("The harness is unavailable."));
@@ -487,18 +500,37 @@ impl Service {
                 return Err(busy());
             }
         }
-        if self.probe_harness(instance).is_none() && !inst.sensitive_env.is_empty() {
+        self.open_probe_harness(instance, log).map_err(failed)?;
+        self.request_probe(instance, probe, folders, reader);
+        Ok(())
+    }
+
+    pub(in super::super) fn start_background_readers(&mut self, log: &mut Log) {
+        if !self.checking_instances() {
+            self.start_catalog_harnesses(|reader| matches!(reader, Reader::Background(_)), log);
+        }
+    }
+
+    pub(super) fn open_probe_harness(&mut self, instance: &str, log: &mut Log) -> Result<(), &'static str> {
+        let key = HarnessKey::Probe(instance.to_owned());
+        let secrets = self
+            .instance_config(instance)
+            .filter(|config| !config.sensitive_env.is_empty() && self.harness_would_start(&key, instance))
+            .map(|config| (config.id.clone(), config.sensitive_env.clone()));
+        if let Some((id, names)) = secrets {
+            if self.probe_harness(instance).is_some() {
+                self.stop_harness_slot(&key, "after harness settings changed", log);
+            }
+            let keyring = self.instances.keyring();
             let cat = self.catalog.instance_mut(instance);
             if cat.reading_keys.is_none() {
-                cat.reading_keys =
-                    Some(ReadingKeys::start(self.instances.keyring(), inst.id, inst.sensitive_env).map_err(failed)?);
+                cat.reading_keys = Some(ReadingKeys::start(keyring, id, names)?);
             }
         } else {
             self.ensure_harness(key.clone(), instance, log)
-                .map_err(|_| failed("The harness could not start."))?;
+                .map_err(|_| "The harness could not start.")?;
             self.clear_idle_since(&key);
         }
-        self.request_probe(instance, probe, folders, reader);
         Ok(())
     }
 }

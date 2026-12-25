@@ -184,6 +184,7 @@ mod proofs {
             seq: None,
             overlaps: Vec::new(),
             after: Vec::new(),
+            needs: None,
         };
         let id = if same { "a" } else { "b" };
         let unsent = eligible && matches!(recovery, Some(RecoveryState::Unsent));

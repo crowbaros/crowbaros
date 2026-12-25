@@ -3134,7 +3134,17 @@ has no child until they have succeeded. Its `after` lists each one's `task`,
 `position`, `purpose` and `state`. A task that ended before it started keeps
 that list, and one that starts loses it. Both clients name only what still holds
 it, such as **Waits for “Check the API”**, and show one that can never start as
-**Not started**.
+**Not started**. Once all of `after` are `done`, `needs` is present while only the
+person can let the task start:
+
+| `needs` | What lets it start | What both clients add to **Ready to start** |
+| --- | --- | --- |
+| `message` | A message to the parent | **Write to this thread to go on.** |
+| `move` | Finishing or cancelling the parent's [move](#moving-a-parent) | **Finish moving this thread to go on.** |
+| `unlock` | Unlocking the keyring that holds the harness's sign-in | **Unlock the keyring to go on.** |
+
+A `task` event follows when it changes. A client shows a word it doesn't know as
+**Ready to start** alone.
 The task and its child’s `parent` link include the child's
 [`access`](#access-of-a-delegate): `parent` for the parent's access, or the
 read-only limit it was given. This describes the assignment even if the harness
@@ -3319,12 +3329,12 @@ each result and theirs still comes by itself. A result
 that has [arrived](#when-results-return) shows `claimed` or `read`. If the turn
 that reported it was interrupted, it shows `return-interrupted`, also while the
 rest of the group works. When a move to another folder puts a finished result
-on hold while others work, only that result shows `held`, unless a task in the
-group was interrupted. Then the unfinished ones show `held` too, because their
-endings no longer release the report. So does a task that
-[waits to start](#starting-after-other-tasks) after a restart, or that Lever
-started by itself since. Both clients say
-where the reports stand once for the whole group when its tasks agree, and
+on hold while others work, only that result shows `held`. The next task to end
+releases it. In a group with interrupted work, a task that
+[comes after others](#starting-after-other-tasks) shows `held` too when nothing
+else is left to end, because Lever starts and ends it by itself and that
+releases no report. After a restart that is so for every such task. Both clients
+say where the reports stand once for the whole group when its tasks agree, and
 beside each task when they differ. A completed answer stays on its assigned
 turn. If a helper or a later turn started by the harness was interrupted, the
 assignment stays on hold. A helper marked interrupted can keep it on hold even
@@ -3882,18 +3892,26 @@ It never asks the person at this point. The parent can give the work again.
 
 **When it is ready but waits.** Both clients say **Ready to start** while
 
-- a turn of the parent begins, or the parent [changes harness](#moving-a-parent)
+- a turn of the parent begins, or its Model, mode or session is changing
 - Lever still compares the folder after a task it waited for
+- Lever checks the harnesses or reads the harness's Models or efforts. It reads
+  them by itself when a change of settings made it forget them.
+
+Those pass by themselves. In these cases only the person can let it go on, and
+the task [`needs`](#tasks) that:
+
+- The parent has a [move to another harness](#moving-a-parent) that is neither
+  finished nor cancelled.
 - Lever can't confirm the parent's access yet. A Codex parent whose access the
   person changed between turns confirms it in its next turn. Results stay with
   Lever until then too, so nothing wakes that parent before the person writes.
-- the person stopped an earlier turn of the parent and hasn't written to it since
-- the harness's sign-in is locked with the keyring
-- Lever checks the harnesses or reads the harness's Models. It reads them by
-  itself when a change of settings made it forget them.
+- Lever ended before it could save all of a Stop of the parent. Nothing starts
+  until the person writes to it.
+- The harness's sign-in is locked with the keyring.
 
-A check of the folder or a reading of the Models that brings nothing is tried
-three times in all, after 2 and then 8 seconds. Then the task ends with the
+The check of the folder, the reading of the Models and that of the efforts are
+each tried up to three times. The first begins at once. The others follow 2 and
+then 8 seconds after one that brought nothing. Then the task ends with the
 reason. A harness that starts and never answers has no time limit. Stop the group
 to end that.
 
@@ -4384,7 +4402,9 @@ A restart holds what has not arrived. Lever starts no turn for it, and the
 next turn the person starts gets the notice. A task that
 [waited for others](#starting-after-other-tasks) can still start or end by
 itself. That wakes no parent either, and its result joins those on hold until the
-person resumes interrupted work, returns the results or writes. [Stop](#stop) and
+person resumes interrupted work, returns the results or writes. Without a
+restart, a result on hold in a group with interrupted work goes with the next
+one to end, but not with that of a task that waited for others. [Stop](#stop) and
 [Stop group](#stop-group) cancel what has not arrived.
 [Codex and Claude Code as the parent](../docs/development/lever-result-notices-2026-12-24.md)
 show how each one takes a notice.

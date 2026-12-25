@@ -34,9 +34,23 @@ pub(super) struct TaskStarts {
     look_again: Option<Instant>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(in crate::service) enum Missing {
+    Folder,
+    Models,
+    Efforts,
+}
+
+pub(in crate::service) enum NextRead {
+    Now,
+    AfterARest,
+    Never,
+}
+
 #[derive(Default)]
 struct PutOff {
-    unanswered: u32,
+    tries: HashMap<Missing, u32>,
+    rested_for: Option<Missing>,
     until: Option<Instant>,
 }
 
@@ -54,10 +68,30 @@ impl TurnTracker {
     }
 
     pub(in crate::service) fn task_start_unanswered(&mut self, task: &str, now: Instant) -> bool {
+        let start = self.task_starts.put_off.entry(task.to_owned()).or_default();
+        *start.tries.entry(Missing::Folder).or_default() += 1;
+        self.rests_before_next_try(task, Missing::Folder, now)
+    }
+
+    pub(in crate::service) fn next_read(&mut self, task: &str, missing: Missing, now: Instant) -> NextRead {
+        let start = self.task_starts.put_off.entry(task.to_owned()).or_default();
+        let tried = start.tries.entry(missing).or_default();
+        if *tried == 0 || start.rested_for == Some(missing) {
+            *tried += 1;
+            start.rested_for = None;
+            return NextRead::Now;
+        }
+        if !self.rests_before_next_try(task, missing, now) {
+            return NextRead::Never;
+        }
+        self.task_starts.put_off.entry(task.to_owned()).or_default().rested_for = Some(missing);
+        NextRead::AfterARest
+    }
+
+    fn rests_before_next_try(&mut self, task: &str, missing: Missing, now: Instant) -> bool {
         let first = self.start_again_after.unwrap_or(START_AGAIN_AFTER);
         let start = self.task_starts.put_off.entry(task.to_owned()).or_default();
-        start.unanswered += 1;
-        let next = start.unanswered + 1;
+        let next = start.tries.get(&missing).copied().unwrap_or_default() + 1;
         start.until = Some(now + wait_before(first, next));
         next <= NextStart::LIMIT
     }

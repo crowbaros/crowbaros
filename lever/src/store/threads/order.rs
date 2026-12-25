@@ -2,9 +2,10 @@ use super::{
     CheckedFolder, DelegatePlan, FinishedTask, Store, TASK_COLUMNS, TaskReturn, assignment_prompt, from_json,
     task_summary,
 };
-use crowbar_protocol::lever::{Assignment, TaskPrerequisite, TaskState, TaskSummary};
+use crowbar_protocol::lever::{Assignment, StartNeed, TaskPrerequisite, TaskState, TaskSummary};
 use rusqlite::{OptionalExtension, params};
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 
 const STANDING: &str = "CASE WHEN p.state='done' THEN 'met'
     WHEN p.state IN ('starting','working') OR p.state='interrupted'
@@ -99,14 +100,18 @@ impl Store {
     }
 
     pub(crate) fn due_tasks(&self) -> Result<Vec<WaitingTask>, String> {
-        self.due(None)
+        self.due(None, false)
+    }
+
+    pub(crate) fn tasks_ready_under_a_stop(&self) -> Result<Vec<WaitingTask>, String> {
+        self.due(None, true)
     }
 
     pub(crate) fn due_task(&self, task: &str) -> Result<Option<WaitingTask>, String> {
-        self.due(Some(task)).map(|mut tasks| tasks.pop())
+        self.due(Some(task), false).map(|mut tasks| tasks.pop())
     }
 
-    fn due(&self, task: Option<&str>) -> Result<Vec<WaitingTask>, String> {
+    fn due(&self, task: Option<&str>, stopped: bool) -> Result<Vec<WaitingTask>, String> {
         let failed = |e| format!("could not read the tasks that can start: {e}");
         self.conn
             .prepare_cached(&format!(
@@ -114,13 +119,13 @@ impl Store {
                  FROM tasks t JOIN task_groups g ON g.id=t.group_id JOIN waiting_tasks w ON w.task=t.id
                  JOIN threads parent ON parent.id=g.parent_thread
                  WHERE {WAITING} AND (?1 IS NULL OR t.id=?1)
-                   AND g.delivery IN ('collecting','held') AND NOT parent.archived AND NOT parent.waits_stopped
+                   AND g.delivery IN ('collecting','held') AND NOT parent.archived AND parent.waits_stopped=?2
                    AND NOT EXISTS (SELECT 1 FROM task_prerequisites d JOIN tasks p ON p.id=d.prerequisite
                                    WHERE d.task=t.id AND {STANDING}<>'met')
                  ORDER BY g.seq,t.position"
             ))
             .map_err(failed)?
-            .query_map([task], |row| {
+            .query_map(params![task, stopped], |row| {
                 Ok(WaitingTask {
                     parent: row.get(0)?,
                     task: task_summary(row)?,
@@ -359,6 +364,38 @@ impl Store {
             .map_err(failed)?
             .collect::<Result<_, _>>()
             .map_err(failed)
+    }
+
+    pub(crate) fn set_start_needs(&self, needs: &BTreeMap<String, StartNeed>) -> Result<(), String> {
+        let failed = |e| format!("could not note what the starts need: {e}");
+        let noted: BTreeMap<String, StartNeed> = self
+            .conn
+            .prepare_cached("SELECT task,need FROM start_needs")
+            .and_then(|mut query| {
+                query
+                    .query_map([], |row| Ok((row.get(0)?, row.get::<_, String>(1)?.into())))?
+                    .collect()
+            })
+            .map_err(failed)?;
+        if noted == *needs {
+            return Ok(());
+        }
+        self.all_or_none("note what the starts need", || {
+            self.conn.execute("DELETE FROM start_needs", []).map_err(failed)?;
+            for (task, need) in needs {
+                self.conn
+                    .execute("INSERT INTO start_needs VALUES (?1,?2)", params![task, need.as_str()])
+                    .map_err(failed)?;
+            }
+            for task in noted.keys().chain(needs.keys()) {
+                if noted.get(task) != needs.get(task) {
+                    self.conn
+                        .execute("INSERT OR IGNORE INTO changed_waits VALUES (?1)", [task])
+                        .map_err(failed)?;
+                }
+            }
+            Ok(())
+        })
     }
 
     pub(crate) fn take_changed_waits(&self) -> Result<Vec<(String, TaskSummary)>, String> {

@@ -262,7 +262,10 @@ const TASK_COLUMNS: &str = "g.id,g.parent_turn,t.id,t.position,t.state,t.instanc
                         SELECT json_group_array(json_object('task',p.id,'position',p.position,'purpose',p.purpose,
                             'state',p.state) ORDER BY p.position)
                         FROM task_prerequisites d JOIN tasks p ON p.id=d.prerequisite WHERE d.task=t.id)
-                    END AS waited_for";
+                    END AS waited_for,
+                    CASE WHEN t.state='starting' THEN
+                        (SELECT n.need FROM start_needs n WHERE n.task=t.id)
+                    END AS needs";
 
 pub(in crate::store::threads) const CHILD_MODE: &str =
     "coalesce((SELECT mode FROM main.threads WHERE id=child_thread),'') AS child_mode";
@@ -405,6 +408,7 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
             rusqlite::Error::FromSqlConversionFailure(column, rusqlite::types::Type::Text, Box::new(error))
         })?,
         after,
+        needs: r.get::<_, Option<String>>("needs")?.map(Into::into),
     })
 }
 

@@ -29,7 +29,7 @@ use crate::store::{
     TaskResultPage, TaskReturn, ThreadMeta, ThreadMoveRecord, ThreadRecord, ThreadSummary, TitleBy, TurnRecord,
     UntoldTask, VideoSource, ViewedFiles, WaitRecord, WaitingTask,
 };
-use crowbar_protocol::lever::{ActState, Assignment, ErrorCode, RECORDING_ACT, TOOL_GENERATE_IMAGE};
+use crowbar_protocol::lever::{ActState, Assignment, ErrorCode, RECORDING_ACT, StartNeed, TOOL_GENERATE_IMAGE};
 use crowbar_protocol::lever::{
     ChooseForkCopy, CreateProjectCopy, DelegateOutcome, DelegateReceipt, EarlierLaunch, ForkOrigin, ForkThread,
     LaunchThread, LaunchWorkspace, ProjectCopies, ProjectCopy, ProjectStart, ProjectSummary, SetProjectStart,
@@ -1048,6 +1048,10 @@ impl<'a> Recorded<'a> {
         self.store.due_tasks()
     }
 
+    pub(super) fn tasks_ready_under_a_stop(&self) -> Result<Vec<WaitingTask>, String> {
+        self.store.tasks_ready_under_a_stop()
+    }
+
     pub(super) fn due_task(&self, task: &str) -> Result<Option<WaitingTask>, String> {
         self.store.due_task(task)
     }
@@ -1972,6 +1976,10 @@ impl<'a> Recorder<'a> {
     pub(super) fn end_held_out(&mut self) -> Result<Vec<Broadcast>, String> {
         let ended = self.store.end_held_out(unix_now())?;
         Ok(self.tasks_ended(ended))
+    }
+
+    pub(super) fn set_start_needs(&mut self, needs: &BTreeMap<String, StartNeed>) -> Result<(), String> {
+        self.store.set_start_needs(needs)
     }
 
     pub(super) fn not_started(&mut self, task: &str, reason: &str) -> Result<Vec<Broadcast>, String> {

@@ -5,6 +5,8 @@ use super::asking::{
 use super::groups::open_on;
 use super::*;
 
+mod holds;
+mod reads;
 mod starting;
 mod waiting;
 
@@ -15,6 +17,7 @@ struct Plan {
     ids: Vec<String>,
     shown: Vec<Value>,
     notes: Vec<String>,
+    told: Vec<Value>,
     heard: Option<u64>,
 }
 
@@ -49,6 +52,7 @@ impl Plan {
             ids: Vec::new(),
             shown: Vec::new(),
             notes: Vec::new(),
+            told: Vec::new(),
             heard: None,
         };
         let given = plan.give(&request(report, assignments));
@@ -94,6 +98,7 @@ impl Plan {
             for event in effects.broadcasts {
                 match event.message["event"].as_str() {
                     Some("request") => self.shown.push(event.message),
+                    Some("task") => self.told.push(event.message["task"].clone()),
                     Some("note") => self.notes.push(event.message["text"].as_str().unwrap().to_owned()),
                     _ => {}
                 }
@@ -272,6 +277,7 @@ impl Plan {
             ids,
             shown: Vec::new(),
             notes: Vec::new(),
+            told: Vec::new(),
             heard: None,
         }
     }

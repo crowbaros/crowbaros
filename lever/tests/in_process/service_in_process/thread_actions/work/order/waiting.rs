@@ -19,6 +19,8 @@ fn a_start_waits_for_what_passes_by_itself() {
         "parent turn",
         "parent move",
         "move of a closed parent",
+        "mode on its way to the parent",
+        "Model on its way to the parent",
         "Models",
     ] {
         let mut plan = chain();
@@ -44,10 +46,34 @@ fn a_start_waits_for_what_passes_by_itself() {
                 let reply = person(&mut plan.working.pair, &choose);
                 assert_eq!(reply["reply"], "model-set", "{reply}");
             }
+            "mode on its way to the parent" => {
+                plan.end_parent(1);
+                let choose = json!({"op":"set-mode","thread":parent,"mode":"ask-first"});
+                let pair = &mut plan.working.pair;
+                assert!(
+                    pair.service
+                        .handle_request(PERSON, false, false, &choose, &mut pair.log)
+                        .reply
+                        .is_none()
+                );
+            }
+            "Model on its way to the parent" => {
+                plan.end_parent(1);
+                let choose = json!({"op":"set-model","thread":parent,"model":MODEL});
+                let pair = &mut plan.working.pair;
+                assert!(
+                    pair.service
+                        .handle_request(PERSON, false, false, &choose, &mut pair.log)
+                        .reply
+                        .is_none()
+                );
+            }
             _ => refresh(&mut plan.working.pair, "claude"),
         }
         plan.ends(0, "Twelve calls.", TurnOutcome::Done);
         plan.waits(1);
+        let needs = what.contains("move").then_some(json!("move"));
+        assert_eq!(plan.row(1).get("needs"), needs.as_ref(), "{what}");
         match what {
             "comparison" => plan.working.pair.service.hold_comparisons_for_test(false),
             "parent session" => plan.end_parent(1),
@@ -58,6 +84,16 @@ fn a_start_waits_for_what_passes_by_itself() {
                 let reply = person(&mut plan.working.pair, &choose);
                 assert_eq!(reply["reply"], "model-set", "{reply}");
             }
+            "mode on its way to the parent" => plan.working.pair.selected(HarnessEvent::ModeSetFailed {
+                thread_id: parent,
+                turn: None,
+                message: "Not now.".into(),
+            }),
+            "Model on its way to the parent" => plan.working.pair.selected(HarnessEvent::ModelSetFailed {
+                thread_id: parent,
+                turn: None,
+                message: "Not now.".into(),
+            }),
             _ => answer_models(&mut plan.working.pair, "sonnet"),
         }
         plan.started(1);
@@ -131,7 +167,7 @@ fn a_start_waits_for_the_free_models_a_harness_had_and_then_reads_what_it_offers
                 let pair = &mut plan.working.pair;
                 pair.wait_for(|call| matches!(call, RecordedCall::Spawn { .. }));
                 pair.selected(HarnessEvent::Initialized);
-                for _ in 0..2 {
+                for _ in 0..3 {
                     let RecordedCall::ProbeModels { cwd } = pair.wait_for(read) else {
                         unreachable!()
                     };
@@ -296,12 +332,21 @@ fn a_stop_ends_a_waiting_task_even_while_its_folder_is_checked() {
 
 #[test]
 fn a_stop_that_could_not_be_saved_still_holds_the_start() {
-    for stop in ["stop", "stop-group"] {
+    for (stop, idle) in [
+        ("stop", false),
+        ("stop", true),
+        ("stop-group", false),
+        ("stop-group", true),
+    ] {
         let mut plan = chain();
         plan.open(0);
+        if idle {
+            plan.end_parent(1);
+        }
         plan.working.pair.harness.set_session_mode("main", "ask-first");
         plan.ends(0, "Twelve calls.", TurnOutcome::Done);
-        let full = "CREATE TRIGGER full BEFORE UPDATE OF delivery ON task_groups BEGIN SELECT RAISE(ABORT,'full'); END;
+        let full = "CREATE TRIGGER full BEFORE UPDATE OF delivery ON task_groups
+                 WHEN NEW.delivery='suppressed' BEGIN SELECT RAISE(ABORT,'full'); END;
              CREATE TRIGGER held BEFORE UPDATE OF waits_stopped ON threads BEGIN SELECT RAISE(ABORT,'full'); END";
         plan.working.pair.db.execute_batch(full).unwrap();
         let mut request = json!({"op":stop,"thread":plan.working.parent});
@@ -510,6 +555,7 @@ fn a_target_the_person_chose_stays_theirs_when_the_work_never_starts() {
         ids: Vec::new(),
         shown: Vec::new(),
         notes: Vec::new(),
+        told: Vec::new(),
         heard: None,
     };
     let receipt = by_person(&mut plan.working.pair, &given);
@@ -706,6 +752,7 @@ fn work_due_after_a_restart_starts_once_its_harness_is_checked_and_unlocked() {
         assert_eq!(plan.child(1), None);
     }
     plan.waits(1);
+    assert_eq!(plan.row(1)["needs"], "unlock");
     keyring.set_locked(false);
     let pair = &mut plan.working.pair;
     pair.service.on_keyring_changed(&mut pair.log);
@@ -757,6 +804,37 @@ fn a_changed_harness_whose_models_show_its_sign_in_is_read_again_before_the_star
     });
     answer_models(&mut plan.working.pair, MODEL);
     plan.started(1);
+}
+
+#[test]
+fn lever_goes_on_while_the_keyring_is_slow_to_give_the_sign_in_of_a_harness_it_reads() {
+    for reads in [true, false] {
+        let keyring = MemoryKeyring::unlocked();
+        let mut plan = on_two_harnesses(&keyring, |dir| {
+            let mut settings = two_harnesses(dir);
+            settings["instances"][1]["kind"] = json!("opencode");
+            SettingsManager::in_memory(serde_json::from_value(settings).unwrap())
+        });
+        change_instance(&mut plan, "secret", |instance| instance["args"] = json!(["again"]));
+        plan.working.pair.harness.take_calls();
+        plan.working.pair.service.set_start_again_after(Duration::ZERO);
+        let (release, gate) = std::sync::mpsc::channel();
+        keyring.delay_next_read(gate);
+        if !reads {
+            keyring.fail_next(crowbar_lever::keyring::KeyringError::Failed("Not now.".into()));
+        }
+        plan.working.pair.harness.set_session_mode("main", FULL);
+        let begun = Instant::now();
+        plan.rest();
+        plan.working.pair.service.on_peer_gone(99);
+        plan.waits(1);
+        assert!(begun.elapsed() < Duration::from_secs(5), "{:?}", begun.elapsed());
+        let spawned = |call: &RecordedCall| matches!(call, RecordedCall::Spawn { .. });
+        assert!(!plan.working.pair.harness.calls().iter().any(spawned), "{reads}");
+        release.send(()).unwrap();
+        answer_models(&mut plan.working.pair, MODEL);
+        plan.started(1);
+    }
 }
 
 #[test]

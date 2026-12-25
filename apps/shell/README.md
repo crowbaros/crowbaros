@@ -142,6 +142,7 @@ that the confirmation wraps without hiding **Cancel**.
 | `delegates-return-interrupted` | The report has its own parent turn. It cannot be sent twice. |
 | `delegates-stopped` | A saved answer remains available. No continuation or report is offered. |
 | `delegates-waiting-held` | A task waits for an interrupted one. Resume that one, or close the group. The note says that closing it ends the task that waits. |
+| `delegates-waiting-message` | Two results are on hold and the last task is ready. Its row and the note say that writing to the thread releases both. |
 
 Compare the labels with [the terminal](../../lever/README.md#recover-tasks).
 The gallery uses fixed records. The [scripted socket checks](../../lever/tests/suite/codex/groups/recovery.rs)
@@ -1467,6 +1468,7 @@ exercise the choices and verify which prompts reach the harness.
   A task that [comes after others](../../lever/README.md#starting-after-other-tasks)
   shows a clock in place of its time. The line below says what it waits for,
   such as **Waits for “Check the API”**, or **Ready to start** once they have all succeeded.
+  When only you can let it go on, the line also says how, such as **Write to this thread to go on.**
   It has no thread to open until it starts. If it can never start, the row says
   **Not started** and gives the reason.
   When an assignment fails to start before its prompt is sent and

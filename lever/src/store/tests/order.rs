@@ -1,6 +1,6 @@
 use super::limits::{limited, ordinary, task};
 use super::*;
-use crate::store::{CheckedFolder, DelegateGroup, DelegatePlan, FinishedTask, SavedAccess, TaskResultPage};
+use crate::store::{CheckedFolder, DelegateGroup, DelegatePlan, FinishedTask, SavedAccess, TaskResultPage, TaskReturn};
 use crowbar_protocol::lever::{
     DelegateAccess, DelegateOutcome, DelegateReceipt, RecoverTasks, RecoveryAction, RecoveryState, TaskReport,
     TaskState, TaskSummary,
@@ -166,6 +166,8 @@ impl Saved {
 enum Step {
     EndsWell(usize),
     Fails(usize),
+    Lost,
+    HeldBack,
     HeldOut,
     Start,
     Cancel,
@@ -175,6 +177,8 @@ enum Step {
     Resume,
     Restart,
 }
+
+const HOLDS: [Step; 2] = [Step::Lost, Step::HeldBack];
 
 const STEPS: [Step; 12] = [
     Step::EndsWell(0),
@@ -206,11 +210,11 @@ struct Life {
 }
 
 impl Life {
-    fn new(report: &TaskReport, access: DelegateAccess) -> Self {
+    fn new(report: &TaskReport, access: DelegateAccess, orders: &[&[u32]]) -> Self {
         let store = store_for("life");
         begin_thread(&store, "parent", "Plan");
         store.finish_turn("parent", 1, &TurnState::Done, None, 11).unwrap();
-        let request = request("parent", "step", report, &[&[], &[], &[1, 2]]);
+        let request = request("parent", "step", report, orders);
         let (receipt, _) = give(&store, &request, access).unwrap();
         Self {
             store,
@@ -243,6 +247,7 @@ impl Life {
         let now = self.past.now;
         let last = &before[2];
         let to_come = self.arriving("later");
+        let free = !self.past.stopped && !self.past.undecided && last.report == TaskReport::Each;
         let ended: Vec<FinishedTask> = match step {
             Step::EndsWell(index) => end(&self.store, &before[index], &TurnState::Done, now)
                 .into_iter()
@@ -250,10 +255,27 @@ impl Life {
             Step::Fails(index) => end(&self.store, &before[index], &TurnState::Failed, now)
                 .into_iter()
                 .collect(),
+            Step::Lost => end(&self.store, &before[0], &TurnState::Interrupted, now)
+                .into_iter()
+                .collect(),
+            Step::HeldBack => {
+                let target = TaskReturn {
+                    tasks: Vec::new(),
+                    recovered: false,
+                    parent: "parent".into(),
+                    turn: 1,
+                    group: self.group.clone(),
+                    instance: None,
+                    cwd: "/tmp".into(),
+                };
+                self.store.hold_group(&target).unwrap();
+                Vec::new()
+            }
             Step::HeldOut => {
                 let ended = self.store.end_held_out(now).unwrap();
                 let tasks = self.tasks();
-                for task in tasks.iter().filter(|_| tasks[2].waits_to_start()) {
+                let awaited = |task: &&TaskSummary| last.after.iter().any(|before| before.task == task.id);
+                for task in tasks.iter().filter(|_| tasks[2].waits_to_start()).filter(awaited) {
                     assert!(
                         task.state.is_active()
                             || task.state == TaskState::Done
@@ -270,7 +292,7 @@ impl Life {
                 assert_eq!(due.len(), usize::from(begun.is_some()));
                 if let Some((_, task)) = begun {
                     assert!(last.waits_to_start() && !self.past.stopped);
-                    assert!(before[..2].iter().all(|task| task.state == TaskState::Done));
+                    assert!(last.after.iter().all(|task| task.state == TaskState::Done));
                     assert_eq!((task.state.as_str(), task.started), ("working", now));
                     assert!(task.supersedes(last) && !last.supersedes(&task));
                 }
@@ -314,6 +336,9 @@ impl Life {
             let id = &task.assignment.1.id;
             let returns = task.ready.is_some();
             assert!(!returns || to_come.contains(id), "{step:?} {id}");
+            if free && matches!(step, Step::EndsWell(0 | 1) | Step::Fails(_)) {
+                assert!(returns, "{step:?} {id}");
+            }
             if before[2].report == TaskReport::Each && matches!(step, Step::EndsWell(_) | Step::Fails(_)) {
                 assert_eq!(returns, to_come.contains(id), "{step:?} {id}");
             }
@@ -378,24 +403,33 @@ fn a_waiting_task_starts_once_after_both_have_succeeded_and_nothing_returns_afte
         for report in [TaskReport::Each, TaskReport::Group] {
             for access in [LIMITED, PARENT] {
                 let report = report.clone();
-                scope.spawn(move || walk_every_life(&report, access));
+                scope.spawn(move || walk_every_life(&report, access, &[&[], &[], &[1, 2]], &[], 5));
             }
         }
     });
 }
 
-fn walk_every_life(report: &TaskReport, access: DelegateAccess) {
-    let mut life = Life::new(report, access);
+#[test]
+fn a_task_beside_an_order_releases_what_is_on_hold_but_nothing_returns_after_a_restart() {
+    std::thread::scope(|scope| {
+        for access in [LIMITED, PARENT] {
+            scope.spawn(move || walk_every_life(&TaskReport::Each, access, &[&[], &[], &[1]], &HOLDS, 4));
+        }
+    });
+}
+
+fn walk_every_life(report: &TaskReport, access: DelegateAccess, orders: &[&[u32]], more: &[Step], depth: usize) {
+    let mut life = Life::new(report, access, orders);
     let mut seen = HashSet::from([life.state()]);
     let mut ahead = vec![(Saved::of(&life.store), life.past)];
     let mut starts = 0;
-    for _ in 0..5 {
+    for _ in 0..depth {
         for (saved, past) in std::mem::take(&mut ahead) {
             saved.put_back(&life.store);
             life.past = past;
             let before = life.state();
             let tasks = life.tasks();
-            for step in STEPS {
+            for &step in STEPS.iter().chain(more) {
                 saved.put_back(&life.store);
                 life.past = past;
                 life.takes(step, &tasks);

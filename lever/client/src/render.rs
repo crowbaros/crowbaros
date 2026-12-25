@@ -1516,6 +1516,11 @@ mod tests {
                 format!("{head} waiting to start · Ready to start · Ask first")
             );
         }
+        let needs = task(json!({"after":before("done", "done"),"needs":"unlock"}));
+        assert_eq!(
+            task_line(&needs, None),
+            format!("{head} waiting to start · Ready to start. Unlock the keyring to go on. · Ask first")
+        );
         let reason = "This task waited for task 2, which failed.";
         let failed =
             task(json!({"state":"failed","ended":5,"error":reason,"why":"Less.","after":before("done", "failed")}));
@@ -1528,7 +1533,7 @@ mod tests {
             format!("{head} working · child turn 1 · Ask first")
         );
 
-        for after in [&ready, &failed, &stopped, &started] {
+        for after in [&ready, &needs, &failed, &stopped, &started] {
             let mut activity = ThreadActivity::default();
             let mut answer = Answer::new();
             activity.show_task(&mut answer, "parent", &waiting).unwrap();
@@ -1576,6 +1581,7 @@ mod tests {
             progress_turn: None,
             overlaps: Vec::new(),
             after: Vec::new(),
+            needs: None,
             prompt_may_have_been_sent: None,
             excerpt: None,
             at: None,

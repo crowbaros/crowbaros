@@ -1961,7 +1961,7 @@ pub(super) fn scene(name: &str) -> Scene {
         | "delegate-unknown"
         | "delegates-editing"
         | "delegate-editing" => delegates(name),
-        "delegates-waiting" | "delegates-waiting-held" => waiting_delegates(name == "delegates-waiting-held"),
+        "delegates-waiting" | "delegates-waiting-held" | "delegates-waiting-message" => waiting_delegates(name),
         "subagents" => Scene {
             events: with(subagents_thread()),
             then: Vec::new(),
@@ -2469,6 +2469,7 @@ fn delegates(name: &str) -> Scene {
                 _ => Vec::new(),
             },
             after: Vec::new(),
+            needs: None,
         });
         if failed && status == "failed" {
             let mut work = turn(
@@ -2743,10 +2744,13 @@ fn delegates(name: &str) -> Scene {
     Scene { events, then }
 }
 
-fn waiting_delegates(held: bool) -> Scene {
+fn waiting_delegates(name: &str) -> Scene {
     use crowbar_protocol::lever::{
-        DelegateAccess, RecoveryState, TaskChild, TaskParent, TaskPrerequisite, TaskRecovery, TaskState, TaskSummary,
+        DelegateAccess, RecoveryState, StartNeed, TaskChild, TaskParent, TaskPrerequisite, TaskRecovery, TaskState,
+        TaskSummary,
     };
+    let held = name == "delegates-waiting-held";
+    let writes = name == "delegates-waiting-message";
     let cwd = "/home/crowbar/checkouts/tide";
     let now = unix_now();
     let mut threads = vec![on(
@@ -2771,9 +2775,9 @@ fn waiting_delegates(held: bool) -> Scene {
         };
         let started = now - if turn == 1 { 600 } else { 80 };
         let begun = after.is_empty();
-        let recovery = (held && turn == 2).then_some(TaskRecovery {
-            revision: 1,
-            state: if id == "restart" {
+        let recovery = (turn == 2 && (held || writes && begun)).then_some(TaskRecovery {
+            revision: u64::from(held),
+            state: if held && id == "restart" {
                 RecoveryState::Unsent
             } else {
                 RecoveryState::Held
@@ -2812,7 +2816,11 @@ fn waiting_delegates(held: bool) -> Scene {
             waiting: false,
             group_stopped: false,
             return_pending: false,
-            report: crowbar_protocol::lever::TaskReport::Group,
+            report: if writes {
+                crowbar_protocol::lever::TaskReport::Each
+            } else {
+                crowbar_protocol::lever::TaskReport::Group
+            },
             independent: false,
             id: id.into(),
             group: group.into(),
@@ -2853,11 +2861,13 @@ fn waiting_delegates(held: bool) -> Scene {
             excerpt: match id {
                 "settings" => Some("Two settings control retries: attempts and backoff.".into()),
                 "limit" => Some("The worker stops after the third attempt.".into()),
+                "restart" if writes => Some("A restart keeps the count.".into()),
                 _ => None,
             },
             at: None,
             seq: None,
             overlaps: Vec::new(),
+            needs: (writes && state == TaskState::Starting).then_some(StartNeed::Message),
             after,
             state,
         }
@@ -2870,6 +2880,8 @@ fn waiting_delegates(held: bool) -> Scene {
     };
     let unfinished = if held {
         TaskState::Interrupted
+    } else if writes {
+        TaskState::Done
     } else {
         TaskState::Working
     };

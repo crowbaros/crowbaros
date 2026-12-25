@@ -11,8 +11,8 @@ use super::serde_helpers::{
 use super::starts::ProjectStart;
 use super::task_retry::TaskRetry;
 use super::words::{
-    ActState, CompactionState, ParentActivity, ProjectIcon, QueuedState, RequestState, SubagentState, TaskReport,
-    TaskState, ThreadState, TurnOrigin, TurnState, on_one_line,
+    ActState, CompactionState, ParentActivity, ProjectIcon, QueuedState, RequestState, StartNeed, SubagentState,
+    TaskReport, TaskState, ThreadState, TurnOrigin, TurnState, on_one_line,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -333,6 +333,10 @@ pub struct TaskSummary {
     /// it has started.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub after: Vec<TaskPrerequisite>,
+    /// What the start still needs from the person, once all of `after` have
+    /// succeeded. None while it waits for something that passes by itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub needs: Option<StartNeed>,
 }
 
 /// A task that must succeed before another one starts.
@@ -489,8 +493,8 @@ impl TaskSummary {
         !self.after.is_empty() && self.state == TaskState::Failed
     }
 
-    /// Which tasks a waiting task still waits for. None once it has started or
-    /// ended.
+    /// Which tasks a waiting task still waits for, or what its start needs from
+    /// the person. None once it has started or ended.
     pub fn wait_status(&self) -> Option<String> {
         if !self.waits_to_start() {
             return None;
@@ -502,7 +506,8 @@ impl TaskSummary {
             .partition(|task| task.state == TaskState::Interrupted);
         let names: Vec<_> = unfinished.iter().chain(&interrupted).map(|task| task.name()).collect();
         if names.is_empty() {
-            return Some("Ready to start".into());
+            let needs = self.needs.as_ref().and_then(StartNeed::sentence);
+            return Some(needs.map_or_else(|| "Ready to start".into(), |needs| format!("Ready to start. {needs}")));
         }
         let held = match interrupted.len() {
             0 => "",
@@ -1997,6 +2002,7 @@ mod proofs {
             seq: None,
             overlaps: Vec::new(),
             after: Vec::new(),
+            needs: None,
         }
     }
 

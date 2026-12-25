@@ -510,6 +510,7 @@ impl Service {
         effects.broadcasts.extend(self.reap_stale_and_idle_harnesses(log));
         effects.broadcasts.extend(self.keep_sides_within_parents(log));
         effects.broadcasts.extend(self.finish_tasks(log));
+        self.start_background_readers(log);
         effects
             .broadcasts
             .extend(self.advance_waiting_tasks(std::time::Instant::now(), log));

@@ -1123,6 +1123,8 @@ impl AgentSurface {
             "The other results still return to the parent."
         } else if tasks.iter().any(|t| t.state.is_active() && !t.waits_to_start()) {
             "Report on hold while work continues."
+        } else if queued && !ends_queued {
+            "Report on hold until you write to this thread."
         } else if interrupted || queued {
             "You can return progress to the parent without repeating any work."
         } else {

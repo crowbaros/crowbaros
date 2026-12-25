@@ -327,11 +327,7 @@ impl CatalogState {
         for cat in self.by_instance.values_mut() {
             cat.refreshed.remove(&peer);
             cat.probes.retain_mut(|p| p.forget(&remove));
-            if !cat
-                .probes
-                .iter()
-                .any(|p| p.readers.iter().any(|r| r.lookup().is_some()))
-            {
+            if !cat.probes.iter().any(|p| p.readers.iter().any(Reader::waits_for_keys)) {
                 cat.reading_keys = None;
             }
         }
@@ -1027,11 +1023,9 @@ impl Service {
             target,
             folders,
         } = offer;
-        let probe_key = HarnessKey::Probe(instance.clone());
-        if self.ensure_harness(probe_key.clone(), &instance, log).is_err() {
+        if self.open_probe_harness(&instance, log).is_err() {
             return;
         }
-        self.clear_idle_since(&probe_key);
         self.request_probe(&instance, target, folders.as_deref(), Reader::Background(None));
     }
 

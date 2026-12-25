@@ -40,12 +40,26 @@ fn row(drawer: &mut Drawer<'_>, title: &str) -> (Role, String) {
 fn a_task_that_waits_says_for_what_and_has_no_thread_to_open_until_it_starts(cx: &mut TestAppContext) {
     let mut drawer = Drawer::open(cx, 360.);
     let access = "Has its parent’s access: Ask first.";
-    for (before, waits) in [
-        ("working", "Waits for “Check the API”"),
-        ("interrupted", "Waits for “Check the API”, which was interrupted"),
-        ("done", "Ready to start"),
+    for (before, needs, waits) in [
+        ("working", None, "Waits for “Check the API”"),
+        ("interrupted", None, "Waits for “Check the API”, which was interrupted"),
+        ("done", None, "Ready to start"),
+        (
+            "done",
+            Some("message"),
+            "Ready to start. Write to this thread to go on.",
+        ),
+        (
+            "done",
+            Some("move"),
+            "Ready to start. Finish moving this thread to go on.",
+        ),
+        ("done", Some("unlock"), "Ready to start. Unlock the keyring to go on."),
+        ("done", None, "Ready to start"),
     ] {
-        drawer.hear(&parent(&[api(before), summary("starting", before)]));
+        let mut waiting = summary("starting", before);
+        waiting["needs"] = needs.map_or(Value::Null, Value::from);
+        drawer.hear(&parent(&[api(before), waiting]));
         let (role, label) = row(&mut drawer, "Write the summary");
         assert_eq!(role, Role::Label);
         assert!(
@@ -150,6 +164,28 @@ fn a_held_group_says_that_closing_it_ends_what_has_not_started(cx: &mut TestAppC
         let note = note.unwrap_or_else(|| "Report on hold while work continues.".into());
         assert!(drawer.shows(&note), "{note} {labels:?}");
     }
+}
+
+#[gpui::test]
+fn a_result_on_hold_before_the_rest_has_started_names_what_releases_it(cx: &mut TestAppContext) {
+    let mut drawer = Drawer::open(cx, 440.);
+    let mut done = api("done");
+    done["report"] = json!("each");
+    done["recovery"] = json!({"state":"held","revision":0});
+    let mut waiting = summary("starting", "done");
+    waiting["report"] = json!("each");
+    waiting["needs"] = json!("message");
+    drawer.hear(&parent(&[done, waiting]));
+    let labels = drawer.labels();
+    assert!(
+        drawer.shows("Report on hold until you write to this thread."),
+        "{labels:?}"
+    );
+    assert!(!drawer.shows("Report and close group"), "{labels:?}");
+    assert!(
+        !labels.iter().any(|label| label.contains("You can return")),
+        "{labels:?}"
+    );
 }
 
 #[gpui::test]

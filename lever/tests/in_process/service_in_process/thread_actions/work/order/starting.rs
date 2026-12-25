@@ -14,7 +14,7 @@ fn one_card_shows_the_order_and_the_last_task_starts_once_with_what_the_others_f
         };
         assert_eq!(card["title"], "Give this work to 3 threads?");
         let detail = card["detail"].as_str().unwrap().to_owned();
-        let order = "Starts after 1 and 2 have succeeded and gets their results.\n\nWrite the summary now.";
+        let order = "Starts after 1 and 2 have succeeded, without asking again, and gets their results.\n\nWrite the summary now.";
         assert!(detail.contains(order), "{detail}");
         assert_eq!(detail.matches("Starts after").count(), 1, "{detail}");
         let given = plan.give(&request("group", &three([&[], &[], &[2, 1, 1]])));

@@ -921,7 +921,7 @@ impl Store {
         self.conn
             .execute(
                 "UPDATE task_groups SET on_hold=0 WHERE id=?1 AND report='each' AND (delivery='collecting'
-                    OR delivery='held' AND ?2 IN (SELECT task FROM decided_tasks))",
+                    OR delivery='held' AND EXISTS (SELECT 1 FROM releasing_tasks WHERE task=?2))",
                 [&task.group, &task.id],
             )
             .map_err(|e| format!("could not queue the result: {e}"))?;

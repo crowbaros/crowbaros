@@ -3148,9 +3148,10 @@ fn an_update_shows_that_a_waiting_task_started_and_never_takes_it_back() {
     let mut tasks = Vec::new();
     for state in TASK_STATES {
         for waited in [false, true] {
-            for child in [false, true] {
+            for (child, needs) in [(false, None), (true, None), (false, Some(StartNeed::Message))] {
                 let state = TaskState::from(state);
                 tasks.push(TaskSummary {
+                    needs,
                     ended: (!state.is_active()).then_some(2),
                     state,
                     child: child.then(|| TaskChild {
@@ -3236,6 +3237,23 @@ fn a_waiting_task_names_only_what_has_yet_to_succeed() {
         }
     }
     assert_eq!(waiting(Vec::new()).wait_status(), None);
+
+    let words = StartNeed::KNOWN.iter().map(StartNeed::as_str).chain(["something-new"]);
+    for word in words {
+        let need = StartNeed::from(word);
+        let mut task = waiting(vec![api("done")]);
+        task.needs = Some(need.clone());
+        let said = task.wait_status().unwrap();
+        match need.sentence() {
+            Some(sentence) => assert_eq!(said, format!("Ready to start. {sentence}")),
+            None => assert_eq!((said.as_str(), word), ("Ready to start", "something-new")),
+        }
+        let sent = serde_json::to_value(&task).unwrap();
+        assert_eq!(sent["needs"], word);
+        assert_eq!(serde_json::from_value::<TaskSummary>(sent).unwrap(), task);
+        task.after = vec![api("working")];
+        assert_eq!(task.wait_status().unwrap(), "Waits for “Check the API”");
+    }
 }
 
 #[test]

@@ -4,13 +4,14 @@ use super::super::instances::{ProjectCheck, ProjectResult, StartCheck};
 use super::super::journal::UNSAVED_RETRY;
 use super::super::sides;
 use super::super::thread_access::live_session;
+use super::super::turns::NextRead;
 use super::super::wire::{Broadcast, ReplyFrame, RequestOutcome, ok_reply, store_failed};
 use super::plan::{Planning, Refusal, UNVERIFIED};
 use super::{DelegatePlan, DelegateStatus, FolderFingerprint, Service, ThreadMeta, refused, storage};
 use crate::log::Log;
 use crate::store::WaitingTask;
-use crowbar_protocol::lever::{ErrorCode, InstanceState, same_folder};
-use std::collections::{BTreeSet, HashSet};
+use crowbar_protocol::lever::{ErrorCode, InstanceState, StartNeed, same_folder};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::time::Instant;
 
 const FOLDER_CHANGED: &str = "The parent’s folder changed after this work was given. Give it again.";
@@ -52,7 +53,9 @@ impl Service {
                 return Ok(Vec::new());
             }
             broadcasts = self.record().end_held_out()?;
-            self.recorded().due_tasks()
+            let due = self.recorded().due_tasks()?;
+            self.note_start_needs(&due)?;
+            Ok(due)
         });
         let due = match due {
             Ok(due) => {
@@ -92,6 +95,37 @@ impl Service {
         broadcasts
     }
 
+    fn note_start_needs(&mut self, due: &[WaitingTask]) -> Result<(), String> {
+        let stopped = self.recorded().tasks_ready_under_a_stop()?;
+        let mut needs: BTreeMap<_, _> = stopped
+            .into_iter()
+            .map(|waiting| (waiting.task.id, StartNeed::Message))
+            .collect();
+        for waiting in due {
+            if let Some(need) = self.start_need(waiting)? {
+                needs.insert(waiting.task.id.clone(), need);
+            }
+        }
+        self.record().set_start_needs(&needs)
+    }
+
+    fn start_need(&self, waiting: &WaitingTask) -> Result<Option<StartNeed>, String> {
+        let parent = waiting.parent.as_str();
+        if let Some(meta) = self.recorded().meta(parent)?
+            && meta.working_turn.is_none()
+        {
+            if meta.has_pending_move() {
+                return Ok(Some(StartNeed::Move));
+            }
+            if self.access_unconfirmed(parent, &meta)? {
+                return Ok(Some(StartNeed::Message));
+            }
+        }
+        Ok(self
+            .instance_locked(&waiting.assignment.instance)
+            .then_some(StartNeed::Unlock))
+    }
+
     fn start_waits(&self, waiting: &WaitingTask) -> Result<bool, String> {
         let record = self.recorded();
         let parent = waiting.parent.as_str();
@@ -127,14 +161,16 @@ impl Service {
         Ok(confirms && sides::known(&meta.mode) && !self.recorded().source_access(parent, &meta.cwd)?)
     }
 
+    fn instance_locked(&self, id: &str) -> bool {
+        self.instance_config(id).is_some_and(|instance| {
+            instance.enabled && self.instance_status(instance).state.for_work(instance.kind) == InstanceState::Locked
+        })
+    }
+
     fn instance_settles(&self, id: &str, cwd: &str) -> bool {
-        self.instance_config(id)
-            .filter(|instance| instance.enabled)
-            .is_some_and(|instance| {
-                self.instance_status(instance).state.for_work(instance.kind) == InstanceState::Locked
-                    || self.reading_models(id, cwd)
-                    || self.any_free_models_stale_for(id)
-            })
+        self.instance_locked(id)
+            || self.instance_config(id).is_some_and(|instance| instance.enabled)
+                && (self.reading_models(id, cwd) || self.any_free_models_stale_for(id))
     }
 
     fn check_task_start(&mut self, check: StartCheck, log: &mut Log) -> Vec<Broadcast> {
@@ -157,10 +193,15 @@ impl Service {
             NoStart::Waits => return Vec::new(),
             NoStart::CheckBindings(check) => return self.check_task_start(*check, log),
             NoStart::Unchecked(_) if self.turns.task_start_unanswered(task, now) => return Vec::new(),
-            NoStart::Unread(offer, _) if self.turns.task_start_unanswered(task, now) => {
-                self.read_offer(*offer, log);
-                return Vec::new();
-            }
+            NoStart::Unread(offer, reason) => match self.turns.next_read(task, offer.missing(), now) {
+                NextRead::Now => {
+                    self.read_offer(*offer, log);
+                    self.turns.put_off_task_start(task, now);
+                    return Vec::new();
+                }
+                NextRead::AfterARest => return Vec::new(),
+                NextRead::Never => reason,
+            },
             NoStart::LookAgain => {
                 self.turns.put_off_task_start(task, now + UNSAVED_RETRY);
                 return Vec::new();
@@ -171,7 +212,7 @@ impl Service {
                 return Vec::new();
             }
             NoStart::Unchecked(reason) => reason.to_owned(),
-            NoStart::Unread(_, reason) | NoStart::Refused(reason) => reason,
+            NoStart::Refused(reason) => reason,
         };
         self.record().not_started(task, &reason).unwrap_or_else(|err| {
             store_failed(log, &err);

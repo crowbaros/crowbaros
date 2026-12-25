@@ -47,9 +47,11 @@ fn starts_after(after: &[u32]) -> Option<String> {
     let named: Vec<_> = positions.iter().map(ToString::to_string).collect();
     match named.as_slice() {
         [] => None,
-        [one] => Some(format!("Starts after {one} has succeeded and gets its result.")),
+        [one] => Some(format!(
+            "Starts after {one} has succeeded, without asking again, and gets its result."
+        )),
         _ => Some(format!(
-            "Starts after {} have succeeded and gets their results.",
+            "Starts after {} have succeeded, without asking again, and gets their results.",
             named.join(" and ")
         )),
     }

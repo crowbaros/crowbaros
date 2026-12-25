@@ -213,7 +213,8 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   runs and `Finished on attempt 2` if it succeeds. After the last attempt,
   the failure is followed by `Tried 3 times. No prompt was sent.` A task that
   [comes after others](../README.md#starting-after-other-tasks) says
-  `waiting to start · Waits for “Check the API”`. If it can never start, it says
+  `waiting to start · Waits for “Check the API”`. When only you can let it go on,
+  it says how, such as `Ready to start. Unlock the keyring to go on.` If it can never start, it says
   `not started` with the reason below. Use `--resume ID` on the
   child to see the parent link and read the child's answer. Use
   `--stop CHILD` to stop just that thread or `--stop PARENT` to stop the
