@@ -1,4 +1,4 @@
-# Packages and vendor apps
+# Software: Void packages and vendor apps
 
 Search Void's repositories with `crowbar software search <query>` or
 `xbps-query -Rs <name>`. The first also finds a package by the name of an app
@@ -9,7 +9,8 @@ before an install or removal say what the package is from its `description`. Its
 `other_apps` come and go with it: say so too. Use `crowbar software install <pkg>`
 or `crowbar software remove <pkg>` for changes, always with the package's `name`,
 since packages can share an app's name, as `firefox` and `firefox-esr` do.
-A removal takes the named packages alone. These actions go through
+A removal takes the named packages alone. The person does the same in the
+Software app. These actions go through
 the root helper. Fulcrum presents any required ask on the desktop.
 
 To bring the machine up to date, use `crowbar software update-everything`. It

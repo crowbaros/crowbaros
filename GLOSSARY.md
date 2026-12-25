@@ -41,6 +41,14 @@ The Base service that starts apps as the person and handles requests from the sh
 **Default apps**:
 The handful of apps CrowbarOS installs. Studio Settings is the first, and Files, the file manager, the second.
 
+**Software**:
+The app that finds, installs, opens, updates and removes apps, and lists every Void package. Its links begin with `crowbar-packages://`.
+_Avoid_: Packages, app store
+
+**Catalog**:
+The apps Software offers, each described by a recipe: those CrowbarOS ships, and the person's own.
+_Avoid_: Store, repository
+
 **Vendor app**:
 A program the person installs that Void's repositories do not carry, taken from its vendor's own release. It may have a window, or be a tool with none.
 _Avoid_: Third-party app, external app

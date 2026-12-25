@@ -81,13 +81,13 @@ The [Appearance plan](appearance/README.md) describes the work in stages.
 | Compositor | Ours: a Wayland compositor named [Fulcrum](../compositor/README.md), written from the ground up with Smithay as its reference |
 | Shell | The bar, launcher, dock, and wallpaper, from Jason Alexander's [design system](../DESIGN.md) and [shell](../apps/shell/README.md) |
 | Screensaver | [Murmuration](../base/README.md#murmuration-idle-art) plays The Fjord silently and offline on an unlocked desktop. Choose **Start Screensaver** in the launcher or let it start after two idle minutes. Studio Settings under Power controls automatic starts and mouse wake separately. Screen lock and suspend take priority. |
-| CrowbarOS apps | [Studio Settings](../apps/studio-settings/README.md) configures the desktop and hardware. [Files](../apps/files/README.md) manages files and archives, [Editor](../apps/editor/README.md) edits text, and [Viewer](../apps/viewer/README.md) opens images, PDFs, video and audio. [Monitor](../apps/monitor/README.md) shows resource use, processes, and services. [Calculator](../apps/calc/README.md) does arithmetic, [Packages](../apps/software/README.md) manages Void software, [Theme Studio](../apps/theme-studio/README.md) creates and switches themes, and [Transfer](../apps/transfer/README.md) exchanges files, folders, and text with nearby devices |
+| CrowbarOS apps | [Studio Settings](../apps/studio-settings/README.md) configures the desktop and hardware. [Files](../apps/files/README.md) manages files and archives, [Editor](../apps/editor/README.md) edits text, and [Viewer](../apps/viewer/README.md) opens images, PDFs, video and audio. [Monitor](../apps/monitor/README.md) shows resource use, processes, and services. [Calculator](../apps/calc/README.md) does arithmetic, [Software](../apps/software/README.md) finds, installs, updates and removes apps and Void packages, [Theme Studio](../apps/theme-studio/README.md) creates and switches themes, and [Transfer](../apps/transfer/README.md) exchanges files, folders, and text with nearby devices |
 | Upstream apps | Chromium browses the web and `foot` opens a terminal |
 | The Agent | Running from boot, one gesture away: Lever, the service that drives the harnesses, Lever Settings, where the person sets them up, a read-only `crowbaros` OS skill linked into each harness, and one harness, OpenCode, so the Agent works before the person installs another |
 
 Nothing else is installed.
 
-**The machine is brought up to date with one click.** Packages has one button,
+**The machine is brought up to date with one click.** Software has one button,
 **Update everything**, for Void's packages and the vendor apps together. It
 takes a snapshot of the system first, asks once, and goes on when the window
 is closed. The last 3 of an update's snapshots are kept, and the person can go
