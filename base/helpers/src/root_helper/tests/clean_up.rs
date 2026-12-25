@@ -738,7 +738,7 @@ proptest! {
     }
 }
 
-fn runs(program: &str, args: &[&str]) {
+pub(super) fn runs(program: &str, args: &[&str]) {
     let output = Command::new(program).args(args).output().unwrap();
     assert!(
         output.status.success(),
@@ -748,16 +748,14 @@ fn runs(program: &str, args: &[&str]) {
     );
 }
 
-#[test]
-fn xbps_itself_agrees_on_what_goes() {
-    let is_root = crowbar_ipc::peer::current_euid() == 0;
-    if !Path::new("/usr/bin/xbps-create").exists() || !is_root {
-        return;
-    }
-    let system = StandIn::new();
-    let (root, repo) = (system.root.path().to_str().unwrap(), tempfile::tempdir().unwrap());
-    let built = |name: &str, file: &str, more: &[&str]| {
-        let tree = repo.path().join(name);
+pub(super) fn has_xbps_and_is_root() -> bool {
+    Path::new("/usr/bin/xbps-create").exists() && crowbar_ipc::peer::current_euid() == 0
+}
+
+pub(super) fn publish(repo: &Path, packages: &[(&str, &str, &[&str])]) {
+    let mut archives = Vec::new();
+    for (name, file, more) in packages {
+        let tree = repo.join(name);
         fs::create_dir_all(&tree).unwrap();
         if !file.is_empty() {
             let path = tree.join(file);
@@ -766,36 +764,43 @@ fn xbps_itself_agrees_on_what_goes() {
         }
         let identifier = format!("{name}-1.0_1");
         let output = Command::new("/usr/bin/xbps-create")
-            .current_dir(repo.path())
+            .current_dir(repo)
             .args(["-A", "noarch", "-n", &identifier, "-s", "test"])
-            .args(more)
+            .args(*more)
             .arg(&tree)
             .status();
         assert!(output.unwrap().success());
-        repo.path()
-            .join(format!("{identifier}.noarch.xbps"))
-            .to_str()
-            .unwrap()
-            .to_string()
-    };
-    let archives = [
-        built("base", "usr/bin/base", &["-D", "libneeded>=0"]),
-        built("libneeded", "usr/lib/libneeded.so.1", &[]),
-        built("libused", "usr/lib/libused.so.1", &["-D", "libdeep>=0"]),
-        built("libdeep", "usr/lib/libdeep.so.1", &[]),
-        built("libunused", "usr/lib/libunused.so.1", &["-D", "libbelow>=0"]),
-        built("libbelow", "usr/lib/libbelow.so.1", &[]),
-        built(
+        let archive = repo.join(format!("{identifier}.noarch.xbps"));
+        archives.push(archive.to_str().unwrap().to_string());
+    }
+    let archives: Vec<&str> = archives.iter().map(String::as_str).collect();
+    runs("/usr/bin/xbps-rindex", &[&["-a"][..], &archives].concat());
+}
+
+#[test]
+fn xbps_itself_agrees_on_what_goes() {
+    if !has_xbps_and_is_root() {
+        return;
+    }
+    let system = StandIn::new();
+    let (root, repo) = (system.root.path().to_str().unwrap(), tempfile::tempdir().unwrap());
+    let packages: [(&str, &str, &[&str]); 10] = [
+        ("base", "usr/bin/base", &["-D", "libneeded>=0"]),
+        ("libneeded", "usr/lib/libneeded.so.1", &[]),
+        ("libused", "usr/lib/libused.so.1", &["-D", "libdeep>=0"]),
+        ("libdeep", "usr/lib/libdeep.so.1", &[]),
+        ("libunused", "usr/lib/libunused.so.1", &["-D", "libbelow>=0"]),
+        ("libbelow", "usr/lib/libbelow.so.1", &[]),
+        (
             "tool",
             "usr/bin/tool-real",
             &["--alternatives", "tool:tool:/usr/bin/tool-real"],
         ),
-        built("linux6.12", "boot/vmlinuz-6.12.30_1", &["--preserve"]),
-        built("firmware", "usr/lib/firmware/card.bin", &[]),
-        built("metapackage", "", &[]),
+        ("linux6.12", "boot/vmlinuz-6.12.30_1", &["--preserve"]),
+        ("firmware", "usr/lib/firmware/card.bin", &[]),
+        ("metapackage", "", &[]),
     ];
-    let archives: Vec<&str> = archives.iter().map(String::as_str).collect();
-    runs("/usr/bin/xbps-rindex", &[&["-a"][..], &archives].concat());
+    publish(repo.path(), &packages);
     let names = [
         "base",
         "libused",

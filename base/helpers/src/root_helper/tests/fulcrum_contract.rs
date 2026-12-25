@@ -39,10 +39,7 @@ fn act_of(message: &Value) -> AskAct {
 }
 
 fn install_tree() -> ResolvedAct {
-    ResolvedAct::Software(SoftwareAct::Install {
-        packages: vec!["tree".into()],
-        sync: false,
-    })
+    ResolvedAct::Software(SoftwareAct::install(vec!["tree".into()], false))
 }
 
 fn with_id(mut message: Value, id: &Value) -> Value {

@@ -17,6 +17,7 @@ use super::acts::ResolvedAct;
 use super::clean_up::Leftovers;
 use super::files::Files;
 use super::fulcrum::{AskOutcome, ask_fulcrum_on_socket};
+use super::installed::Installed;
 use super::{AuditEvent, Backend};
 use crate::snapshots::Pruned;
 use crowbar_ipc::cgroup::{CgroupCaller, DEFAULT_LEVER_CGROUP_PATH, caller_from_proc_cgroup_under};
@@ -58,6 +59,7 @@ pub(super) struct FakeBackend {
     pub(super) answers_once_gone: bool,
     pub(super) needs_index: bool,
     pub(super) xbps_on_hold: bool,
+    pub(super) installed: Installed,
     pub(super) executed: Mutex<Vec<ResolvedAct>>,
     pub(super) fail_on_act: Option<usize>,
     /// How long each act takes to run.
@@ -109,6 +111,7 @@ impl FakeBackend {
             answers_once_gone: false,
             needs_index: false,
             xbps_on_hold: false,
+            installed: Installed::default(),
             executed: Mutex::new(Vec::new()),
             fail_on_act: None,
             act_takes: Duration::ZERO,
@@ -192,6 +195,10 @@ impl Backend for FakeBackend {
 
     fn xbps_on_hold(&self) -> bool {
         self.xbps_on_hold
+    }
+
+    fn installed(&self) -> Installed {
+        self.installed.clone()
     }
 
     fn service_exists(&self, name: &str) -> bool {

@@ -155,10 +155,7 @@ fn answer(frames: &[RootReply]) -> UpdateAnswer {
 }
 
 fn install(package: &str) -> ResolvedAct {
-    ResolvedAct::Software(SoftwareAct::Install {
-        packages: vec![package.into()],
-        sync: false,
-    })
+    ResolvedAct::Software(SoftwareAct::install(vec![package.into()], false))
 }
 
 fn system() -> ResolvedAct {

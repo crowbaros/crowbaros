@@ -49,10 +49,7 @@ fn each_kind_of_act_is_asked_with_the_title_sentence_and_rows_of_its_kind() {
             ),
         ),
         (
-            ResolvedAct::Software(SoftwareAct::Install {
-                packages: vec!["tree".into(), "ripgrep".into()],
-                sync: true,
-            }),
+            ResolvedAct::Software(SoftwareAct::install(vec!["tree".into(), "ripgrep".into()], true)),
             words(
                 "Install software",
                 None,

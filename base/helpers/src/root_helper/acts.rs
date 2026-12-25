@@ -1,4 +1,5 @@
 use super::Backend;
+use super::installed::Installed;
 use super::quote::quote_word;
 use crate::snapshots::Change;
 use crowbar_ipc::root_helper::{
@@ -68,9 +69,50 @@ pub(super) const XBPS_PKGDB: &str = "/usr/bin/xbps-pkgdb";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum SoftwareAct {
-    Install { packages: Vec<String>, sync: bool },
-    Remove { packages: Vec<String> },
-    Update { xbps_on_hold: bool },
+    Install {
+        packages: Vec<String>,
+        sync: bool,
+        marked_together: Vec<Vec<String>>,
+    },
+    Remove {
+        packages: Vec<String>,
+    },
+    Update {
+        xbps_on_hold: bool,
+    },
+}
+
+impl SoftwareAct {
+    pub(super) fn install(packages: Vec<String>, sync: bool) -> Self {
+        Self::Install {
+            marked_together: vec![packages.clone()],
+            packages,
+            sync,
+        }
+    }
+
+    fn install_where(packages: Vec<String>, sync: bool, installed: &Installed) -> Self {
+        let (mut there, mut not_there) = (Vec::new(), Vec::new());
+        for package in &packages {
+            let behind = installed.packages_behind(package);
+            if behind.is_empty() {
+                not_there.push(package.clone());
+            }
+            for name in behind {
+                if !there.contains(&name) {
+                    there.push(name);
+                }
+            }
+        }
+        Self::Install {
+            packages,
+            sync,
+            marked_together: [there, not_there]
+                .into_iter()
+                .filter(|names| !names.is_empty())
+                .collect(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -108,23 +150,30 @@ impl SnapshotAct {
 
 impl ResolvedAct {
     /// Exact executable path and argv of each command spawned as root on yes,
-    /// in order, each only once the one before it exited with success. An
-    /// update leaves XBPS's own out while XBPS is on hold: that command would
-    /// leave XBPS as it is and still update what depends on it. None for a
-    /// snapshot or time zone change, which the root helper makes itself, or a
-    /// core's copy, which the person's account makes.
+    /// in order, each only once the one before it exited with success, but for
+    /// the marks an install ends with: one that fails stops nothing. An update
+    /// leaves XBPS's own out while XBPS is on hold: that command would leave
+    /// XBPS as it is and still update what depends on it. None for a snapshot
+    /// or time zone change, which the root helper makes itself, or a core's
+    /// copy, which the person's account makes.
     pub(super) fn commands(&self) -> Vec<(String, Vec<String>)> {
         let (program, args) = match self {
-            Self::Software(SoftwareAct::Install { packages, sync }) => {
+            Self::Software(SoftwareAct::Install {
+                packages,
+                sync,
+                marked_together,
+            }) => {
                 let mut args = Vec::with_capacity(packages.len() + 2);
                 args.push(if *sync { "-Sy".into() } else { "-y".into() });
                 args.push("--".into());
                 args.extend(packages.iter().cloned());
-                let chosen = ["-m", "manual", "--"].map(String::from).into_iter();
-                return vec![
-                    ("/usr/bin/xbps-install".into(), args),
-                    (XBPS_PKGDB.into(), chosen.chain(packages.iter().cloned()).collect()),
-                ];
+                let marks = marked_together.iter().map(|names| {
+                    let chosen = ["-m", "manual", "--"].map(String::from).into_iter();
+                    (XBPS_PKGDB.into(), chosen.chain(names.iter().cloned()).collect())
+                });
+                return std::iter::once(("/usr/bin/xbps-install".into(), args))
+                    .chain(marks)
+                    .collect();
             }
             Self::Command { program, args, .. } => return vec![(program.clone(), args.clone())],
             Self::Software(SoftwareAct::Remove { packages }) => {
@@ -313,7 +362,7 @@ impl ResolvedAct {
                         ));
                     }
                 };
-                Ok(Self::Software(SoftwareAct::Install { packages, sync }))
+                Ok(Self::Software(SoftwareAct::install(packages, sync)))
             }
             Some(RootAction::SoftwareRemove) => {
                 let obj = args.as_object().ok_or_else(|| {
@@ -548,7 +597,8 @@ fn parse_core_name(args: &Value) -> Result<(String, String), (RootErrorCode, Str
 /// What the system says of an act before its ask: a service act on a
 /// service Base does not have, or a core Base does not have, is refused,
 /// a core is given its size and where the person's copy goes, which the
-/// ask shows, and an update learns whether XBPS is on hold.
+/// ask shows, an install learns which packages are there already, and an
+/// update learns whether XBPS is on hold.
 pub(super) fn against_the_system(
     act: ResolvedAct,
     backend: &dyn Backend,
@@ -575,6 +625,9 @@ pub(super) fn against_the_system(
         ResolvedAct::TimeZone(zone) if !backend.time_zone_exists(&zone) => Err((
             RootErrorCode::InvalidInput,
             format!("No time zone named '{zone}' is in {ZONEINFO_DIR}."),
+        )),
+        ResolvedAct::Software(SoftwareAct::Install { packages, sync, .. }) => Ok(ResolvedAct::Software(
+            SoftwareAct::install_where(packages, sync, &backend.installed()),
         )),
         ResolvedAct::Software(SoftwareAct::Update { .. }) => Ok(ResolvedAct::Software(SoftwareAct::Update {
             xbps_on_hold: backend.xbps_on_hold(),

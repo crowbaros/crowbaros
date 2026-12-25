@@ -494,11 +494,16 @@ no package goes. `xbps-remove -y -- <names>` removes these packages and no
 others, and XBPS refuses the list when it would break an installed package.
 
 A package someone asked for by name is no dependency: after a `software
-install` the helper marks each package it was given as chosen (`xbps-pkgdb -m
-manual`), which `xbps-install` leaves undone for one that is already there. XBPS
-calls that an error and exits with success, and so the act succeeds. The
-ask shows that command too. If the mark fails, the install still counts as done
-and XBPS's words are in the output.
+install` the helper marks what it was given as chosen (`xbps-pkgdb -m manual`),
+which `xbps-install` leaves undone for a package that is already there. XBPS
+calls that an error and exits with success, and so the act succeeds.
+`xbps-install` takes a name that a package only provides, such as `awk`, and
+`xbps-pkgdb` does not: one such name and it marks nothing it was given. So the
+packages that are there are looked up before the ask and marked by their own
+names (for a provided name, every installed package that provides it), and names
+with no package yet are marked by a command of their own. The ask shows these
+commands. If a mark fails, the install still counts as done and XBPS's words are
+in the output.
 
 **An old kernel** is one in `/boot` older than the running one, but for the
 newest of those that can boot the desktop and the one the boot menu names

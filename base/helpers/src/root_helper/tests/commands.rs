@@ -1,6 +1,13 @@
-use super::super::acts::{PowerAct, ResolvedAct, SERVICE_ACT_DEADLINE, ServiceAct, SnapshotAct, SoftwareAct};
+use super::super::SystemTools;
+use super::super::acts::{
+    PowerAct, ResolvedAct, SERVICE_ACT_DEADLINE, ServiceAct, SnapshotAct, SoftwareAct, against_the_system,
+};
+use super::super::clean_up::Tools;
 use super::super::exec::{StderrScanner, Utf8ChunkDecoder, failure_detail, run_root_act, run_root_act_within};
-use crowbar_ipc::root_helper::{ActRow, MAX_COMMAND_ARGS, RootAct, RootErrorCode};
+use super::super::installed::Installed;
+use super::FakeBackend;
+use super::clean_up::{has_xbps_and_is_root, publish, runs};
+use crowbar_ipc::root_helper::{ActRow, MAX_COMMAND_ARGS, OutputStream, RootAct, RootErrorCode};
 use std::cell::RefCell;
 use std::time::{Duration, Instant};
 
@@ -429,10 +436,7 @@ impl StandInUpdate {
 
 #[test]
 fn an_install_marks_what_it_was_asked_for_as_chosen_and_a_mark_that_fails_does_not_fail_it() {
-    let act = ResolvedAct::Software(SoftwareAct::Install {
-        packages: vec!["tree".into(), "nss".into()],
-        sync: false,
-    });
+    let act = ResolvedAct::Software(SoftwareAct::install(vec!["tree".into(), "nss".into()], false));
     let words = |command: &str| -> Vec<String> { command.split(' ').map(str::to_string).collect() };
     assert_eq!(
         act.commands(),
@@ -460,12 +464,133 @@ fn an_install_marks_what_it_was_asked_for_as_chosen_and_a_mark_that_fails_does_n
     assert!(runs(&bad).unwrap_err().1.contains("not-installed exited with"));
 }
 
+struct Listed(&'static str, &'static str);
+
+impl Tools for Listed {
+    fn query(&self, args: &[&str]) -> Result<Option<String>, String> {
+        Ok(Some(if args == ["-l"] { self.0 } else { self.1 }.into()))
+    }
+
+    fn would_remove(&self, _packages: &[&str]) -> Result<String, String> {
+        unreachable!()
+    }
+
+    fn run(
+        &self,
+        _program: &str,
+        _args: Vec<String>,
+        _on_output: &mut dyn FnMut(OutputStream, &str),
+    ) -> Result<(), String> {
+        unreachable!()
+    }
+}
+
+fn install_on(installed: Installed, packages: &[&str]) -> ResolvedAct {
+    let mut backend = FakeBackend::new("0::/user.slice/user-1003.slice\n");
+    backend.installed = installed;
+    let packages = packages.iter().map(ToString::to_string).collect();
+    against_the_system(ResolvedAct::Software(SoftwareAct::install(packages, false)), &backend).unwrap()
+}
+
+#[test]
+fn an_install_marks_the_packages_that_are_there_by_their_own_names_and_apart_from_the_rest() {
+    let installed = Installed::read(&Listed(
+        "ii gawk-5.4.2_1    GNU awk\nii zlib-1.4_1  Compression\nuu python3-3.14.10_1 Python\nii dash-0.5_3 Shell\nii bash-5.3_2 Shell\n",
+        "gawk-5.4.2_1: cmd:awk-0_1\ngawk-5.4.2_1: awk-0_1\ndash-0.5_3: posix-shell-0_1\nbash-5.3_2: posix-shell-0_1\n",
+    ))
+    .unwrap();
+    for (asked, marked) in [
+        (&["zlib"][..], &["zlib"][..]),
+        (&["zlib", "awk"], &["zlib gawk"]),
+        (&["awk", "gawk", "awk-0_1"], &["gawk"]),
+        (&["zlib-1.0_1", "zlib-1.4_1"], &["zlib"]),
+        (&["posix-shell"], &["bash dash"]),
+        (&["cron-daemon", "zlib", "tree"], &["zlib", "cron-daemon tree"]),
+        (&["python3-devel", "python3-3.14"], &["python3-devel python3-3.14"]),
+        (&["tree-2.1_1"], &["tree-2.1_1"]),
+    ] {
+        let act = install_on(installed.clone(), asked);
+        let commands: Vec<String> = act
+            .commands()
+            .into_iter()
+            .map(|(program, args)| format!("{program} {}", args.join(" ")))
+            .collect();
+        let mut expected = vec![format!("/usr/bin/xbps-install -y -- {}", asked.join(" "))];
+        expected.extend(
+            marked
+                .iter()
+                .map(|names| format!("/usr/bin/xbps-pkgdb -m manual -- {names}")),
+        );
+        assert_eq!(commands, expected);
+        let rows = act.words().rows;
+        let shown: Vec<_> = rows
+            .iter()
+            .map(|row| (row.label.as_str(), row.value.as_str()))
+            .collect();
+        assert_eq!(shown[0], ("Packages", asked.join(" ").as_str()));
+        assert_eq!(shown[1], ("Command", expected[0].as_str()));
+        let then: Vec<_> = expected[1..].iter().map(|command| ("Then", command.as_str())).collect();
+        assert_eq!(shown[2..], then);
+    }
+}
+
+#[test]
+fn xbps_itself_marks_what_was_asked_for_beside_a_name_that_is_no_package() {
+    if !has_xbps_and_is_root() {
+        return;
+    }
+    let (root, repo) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (root, repo_path) = (root.path().to_str().unwrap(), repo.path().to_str().unwrap());
+    publish(
+        repo.path(),
+        &[
+            ("library", "usr/lib/library.so.1", &[]),
+            ("other", "usr/lib/other.so.1", &[]),
+            ("gawk", "usr/bin/gawk", &["--provides", "awk-0_1"]),
+            ("cronie", "usr/bin/crond", &["--provides", "cron-daemon-0_1"]),
+            ("tree", "usr/bin/tree", &[]),
+        ],
+    );
+    let there = ["library", "other", "gawk"];
+    let from_repo = ["-r", root, "-i", "-R", repo_path];
+    runs("/usr/bin/xbps-install", &[&from_repo[..], &["-y"], &there].concat());
+    runs(
+        "/usr/bin/xbps-pkgdb",
+        &[&["-r", root, "-m", "auto"][..], &there].concat(),
+    );
+
+    let tools = SystemTools { root: root.into() };
+    let act = install_on(
+        Installed::read(&tools).unwrap(),
+        &["library", "awk", "cron-daemon", "tree"],
+    );
+    let commands: Vec<_> = act
+        .commands()
+        .into_iter()
+        .map(|(program, args)| {
+            let place = if program.ends_with("xbps-install") {
+                &from_repo[..]
+            } else {
+                &from_repo[..2]
+            };
+            let args = place.iter().map(ToString::to_string).chain(args).collect();
+            (program, args)
+        })
+        .collect();
+    run_root_act_within(&act, &commands, &|| false, &mut |_, _| {}, None).unwrap();
+    let is_automatic = |name: &str| {
+        let mark = tools.query(&["-p", "automatic-install", name]).unwrap();
+        mark.is_some_and(|mark| mark.trim() == "yes")
+    };
+    assert_eq!(
+        ["library", "gawk", "cronie", "tree", "other"].map(is_automatic),
+        [false, false, false, false, true]
+    );
+}
+
 #[test]
 fn an_install_of_a_package_that_is_there_already_succeeds_and_one_that_printed_another_error_does_not() {
-    let act = ResolvedAct::Software(SoftwareAct::Install {
-        packages: vec!["tree".into()],
-        sync: false,
-    });
+    let act = ResolvedAct::Software(SoftwareAct::install(vec!["tree".into()], false));
     let says = |words: &str, status: u8| {
         let script = format!("echo \"{words}\" >&2; exit {status}");
         let install = ("/bin/sh".to_string(), vec!["-c".to_string(), script]);

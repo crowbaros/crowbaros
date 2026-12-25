@@ -54,6 +54,7 @@ mod clean_up;
 mod exec;
 mod files;
 mod fulcrum;
+mod installed;
 mod plan;
 mod quote;
 mod session;
@@ -82,6 +83,7 @@ use crowbar_ipc::root_helper::{
 use crowbar_ipc::time_zone;
 use files::Files;
 use fulcrum::{AskOutcome, ask_fulcrum_on_socket};
+use installed::Installed;
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -239,6 +241,7 @@ trait Backend: Send + Sync {
     fn needs_xbps_index(&self) -> bool;
     /// Whether the person has put the `xbps` package on hold.
     fn xbps_on_hold(&self) -> bool;
+    fn installed(&self) -> Installed;
     /// Whether a service named `name` is enabled in [`SERVICE_DIR`].
     fn service_exists(&self, name: &str) -> bool;
     /// The size of the core named `name` in [`CORES_DIR`], or `None` when
@@ -417,6 +420,10 @@ impl Backend for SystemBackend {
 
     fn xbps_on_hold(&self) -> bool {
         xbps_query(&["-p", "hold", "xbps"]).is_some_and(|hold| hold.trim() == "yes")
+    }
+
+    fn installed(&self) -> Installed {
+        Installed::read(&SystemTools { root: "/".into() }).unwrap_or_default()
     }
 
     fn service_exists(&self, name: &str) -> bool {
