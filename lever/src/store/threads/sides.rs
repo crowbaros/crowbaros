@@ -89,7 +89,7 @@ impl Store {
             .prepare_cached(&format!(
                 "SELECT c.id,g.parent_thread,t.instance,c.mode,t.chosen,p.mode,
                         coalesce(p.archived,0),{IN_PLACE},c.archived,{BEFORE_MOVE},
-                        nullif(p.session_instance,''),coalesce((SELECT {PLANS} FROM threads WHERE id=p.id),0)
+                        p.session_instance,coalesce((SELECT {PLANS} FROM threads WHERE id=p.id),0)
                  FROM task_groups g JOIN tasks t ON t.group_id=g.id JOIN threads c ON c.id=t.child_thread
                  LEFT JOIN threads p ON p.id=g.parent_thread
                  WHERE t.limited_to='parent' AND {which}
@@ -158,7 +158,7 @@ impl Store {
             .prepare_cached(&format!(
                 "SELECT s.child,s.parent,s.instance,s.independent,c.mode,
                         s.chosen,p.mode,coalesce(p.archived,0),coalesce(p.cwd=c.cwd,0),c.archived,{BEFORE_MOVE},
-                        nullif(p.session_instance,''),coalesce((SELECT {PLANS} FROM threads WHERE id=p.id),0)
+                        p.session_instance,coalesce((SELECT {PLANS} FROM threads WHERE id=p.id),0)
                  FROM thread_sides s JOIN threads c ON c.id=s.child LEFT JOIN threads p ON p.id=s.parent WHERE {which}"
             ))
             .and_then(|mut q| {

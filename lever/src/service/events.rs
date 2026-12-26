@@ -829,7 +829,7 @@ impl Service {
             let (peers, ck) = self.continuation_peers(scope_instance);
             if self.turns.turn_waiting_for_session(thread_id).is_none()
                 && let Ok(Some(meta)) = self.recorded().meta(thread_id)
-                && let Some(owner) = meta.session_instance.as_deref().filter(|s| !s.is_empty())
+                && let Some(owner) = meta.session_instance.as_deref()
             {
                 let same_owner = owner == scope_instance
                     || meta

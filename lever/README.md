@@ -3402,8 +3402,9 @@ release a held report, through the person or surface socket.
 Each summary in a held group includes `recovery` with a common `revision` and a
 `state`. Only `unsent` can resume in a batch. A saved observation before
 dispatch or evidence of work makes an eligible task `uncertain`. A repeat
-needs a fresh individual decision after every interruption. A child with its parent's access can have changed files, so
-Lever never sends its brief again and offers only its saved results. When the
+needs a fresh individual decision after every interruption. A child with its
+parent's access can have changed files, so Lever never sends its brief again and
+offers only its saved results. When the
 record shows that its prompt never left Lever, the task says so and the parent
 can give the work again. While asking for confirmation, the terminal follows
 the parent with [resume](#resume). If the group stops or the choice changes,
@@ -7472,8 +7473,9 @@ record shows that nothing ran. It asks after any act, subagent, assignment,
 changed file, partial reply or later message the turn took, and after a request
 the person answered. It also asks when the turn was cut off and when something
 of it is missing from the record. `ask` is a question for the person that
-names the first act it has. Without `"repeat":true`, Lever refuses the request with `may-repeat` and
-the question as it then stands. That can be a new one, such as while Lever
+names the first act it has. Without `"repeat":true`, Lever refuses the request
+with `may-repeat` and the question as it then stands. That can be a new one,
+such as while Lever
 still compares the files of the turn.
 
 `"retry":{"leaves_out_shares":true}` says that the message had Shares, which
