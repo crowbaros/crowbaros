@@ -408,16 +408,18 @@ fn copy_start_schema() -> Value {
 
 fn delegate_workspace_schema() -> Value {
     let choice = json!({"type":"string","minLength":1});
+    let mut start = copy_start_schema();
+    start["description"] = json!(
+        "Where the copy begins. Omit it for the current files. revision takes HEAD or a full commit ID, branch a local branch, and remote-default is the default branch as last fetched."
+    );
     json!({
         "type":"object","additionalProperties":false,"required":["type"],
-        "description":"Where this delegate works. root shares this folder. copy gives it a copy of the project as it is now, with uncommitted and untracked work, so its edits and builds reach nobody else. Use copy for reviewers that build or test, for competing versions and for edits that may meet. Its changes stay in the copy until you bring them over. A copy starts with no build output, so the first build takes longer. Left out, it works in this folder unless the project starts work in copies or its files are also expected to be changed by another thread. For a clean Git start choose start, base_ref (HEAD, full commit ID or local branch) or start_from_origin (last fetched default). A task with after gets its copy when it starts, made from this folder as it is then and without what the earlier tasks changed in copies of their own. So put a change and the task that checks it both in this folder.",
+        "description":"Where this delegate works. root is this folder. copy is its own copy of the project as it is now, with uncommitted and untracked work, so its edits and builds reach nobody else. Only a delegate that can change files gets one. Use it for reviewers that build or test, for competing versions and for edits that may meet. Its changes stay there until you bring them over, and without build output the first build takes longer. Left out, it is this folder unless the project starts work in copies or its files are also expected to be changed by another thread. With after, the copy is made when the task starts and lacks what earlier tasks changed in copies of their own, so use root for both a change and the task that checks it.",
         "properties":{
             "type":{"type":"string","enum":["root","copy"]},
-            "start":copy_start_schema(),
-            "base_ref":choice,
-            "start_from_origin":{"type":"boolean"},
+            "start":start,
             "branch":{"type":"string","minLength":1,"description":"Name for the new branch in the copy."},
-            "exclude":{"type":"array","maxItems":32,"items":choice,"description":"Additional relative paths to omit."},
+            "exclude":{"type":"array","maxItems":32,"items":choice,"description":"Relative paths to leave out."},
             "compare_with":{"type":"string","minLength":40,"maxLength":40,"description":"Full ID of the commit the delegate should diff against, for a branch the one git merge-base prints."}
         }
     })

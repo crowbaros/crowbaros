@@ -61,8 +61,8 @@ out. For a reviewer in a copy pass
 The copy starts with the current files, uncommitted and untracked ones
 included. `git diff lever-base lever-start` there shows the whole change.
 Say so in its brief. If the change is a commit and other edits are around,
-start from it with `"base_ref":"FULL_ID_OF_THE_COMMIT"`. Without Git leave
-`compare_with` out and name the files.
+start from it with `"start":{"revision":"FULL_ID_OF_THE_COMMIT"}`. Without
+Git leave `compare_with` out and name the files.
 
 For a reviewer that shares this folder, leave the `lever-base` command out.
 Name the changed files, uncommitted and untracked ones included. Say that the
