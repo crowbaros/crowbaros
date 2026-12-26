@@ -961,7 +961,7 @@ impl TurnTracker {
             .get_mut(thread)?
             .iter_mut()
             .find(|(_, command)| command.act.as_deref() == Some(act))?;
-        if command.stop_asked.is_some_and(|stop| stop.asked().is_some()) {
+        if command.stop_asked.is_some() {
             return None;
         }
         command.stop_asked = Some(CommandStop::Scoped(Instant::now()));
@@ -3808,6 +3808,27 @@ mod tests {
 
         db.execute_batch("DROP TABLE ignored_sessions;").unwrap();
         assert!(service.native_fork_for_turn("child", 2, "fixture", None).is_none());
+    }
+
+    #[test]
+    fn a_command_stop_has_one_deadline_and_only_a_thread_stop_can_widen_it() {
+        let mut turns = TurnTracker::default();
+        assert!(turns.note_moved_command("thread", 1, None, "command", &ActState::Background));
+        turns.bind_command("thread", 1, None, "command", "act");
+        assert_eq!(turns.ask_command_to_stop("thread", "act").as_deref(), Some("command"));
+        assert_eq!(turns.ask_command_to_stop("thread", "act"), None);
+        assert_eq!(
+            turns.overdue_commands(Duration::ZERO),
+            [("thread".into(), Some("command".into()))]
+        );
+        assert_eq!(turns.ask_command_to_stop("thread", "act"), None);
+        assert!(turns.overdue_commands(Duration::ZERO).is_empty());
+        assert!(
+            turns
+                .ask_moved_commands_to_stop("thread", None, Instant::now())
+                .is_empty()
+        );
+        assert_eq!(turns.overdue_commands(Duration::ZERO), [("thread".into(), None)]);
     }
 
     #[test]
