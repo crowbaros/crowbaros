@@ -77,6 +77,27 @@ pub(crate) fn exercise_status_examples() -> Vec<Value> {
     events
 }
 
+pub(crate) fn exercise_progress_example() -> Value {
+    let dir = TempDir::new();
+    let book = dir.0.join("Book");
+    crate::projects::copies::repo(&book);
+    let (lever, mut peer, parent) = groups::copies::at_work(&dir.0, Vec::new(), &book);
+    call(&mut peer, json!({"op":"models","instance":"fixture","cwd":book}));
+    let mut watcher = handshake(&lever.person);
+    resume(&mut watcher, &parent);
+    let mut request = limited_task(&parent, "copy", "Check it");
+    request["assignments"][0]["access"] = json!("parent");
+    request["assignments"][0]["workspace"] = json!({"type":"copy"});
+    let receipt = call(&mut peer, request);
+    assert!(receipt["tasks"][0]["copy"]["copy_path"].is_string(), "{receipt}");
+    let note = read_until(&mut watcher, |v| v["event"] == "note");
+    assert_eq!(note["text"], "Preparing a copy of Book for the delegate.");
+    assert_eq!(note["progress"], true, "{note}");
+    let gone = read_until(&mut watcher, |v| v["event"] == "note-gone");
+    assert_eq!(gone["note"], note["note"], "{gone}");
+    gone
+}
+
 #[test]
 fn codex_suggestions_default_on_and_never_hold_a_new_turn() {
     let dir = TempDir::new();
