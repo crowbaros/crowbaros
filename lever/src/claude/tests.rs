@@ -16,20 +16,105 @@ use super::transport::{SCRUBBED_CLAUDE_ENV, prepare_spawn_env, probe_args, write
 use crate::actions::ActionPermission;
 use crate::harness::PromptImage;
 use crate::mcp::{McpServerSpec, needs_no_second_ask};
+use proptest::prelude::*;
 use serde_json::json;
 use std::collections::{BTreeMap, HashMap};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-#[test]
-fn a_late_refusal_names_what_was_asked_whatever_changed_since() {
-    let mut state = super::switches::SwitchState::default();
-    for (asked, since, words) in [(true, false, "Fast on"), (false, true, "Fast off")] {
-        let change = |on| [("fast".to_owned(), on)].into();
-        let before = state.change(&change(asked));
-        state.change(&change(since));
-        let refused = state.refused(&change(asked), before);
-        assert_eq!(refused, format!("Claude Code did not turn {words}."));
+#[derive(Debug, Clone)]
+enum Request {
+    Switches(crate::harness::Switches),
+    Effort,
+    Command { ultracode: bool },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Answer {
+    Refused,
+    TakenUnread,
+    Taken,
+}
+
+fn requests() -> impl Strategy<Value = Vec<(Request, Answer, Option<usize>)>> {
+    let state = prop::option::of(any::<bool>());
+    let switches = (state.clone(), state).prop_map(|(fast, ultracode)| {
+        let asked = [("fast", fast), ("ultracode", ultracode)];
+        let asked = asked.into_iter().filter_map(|(id, on)| Some((id.to_owned(), on?)));
+        Request::Switches(asked.collect())
+    });
+    let request = prop_oneof![4 => switches, 1 => Just(Request::Effort), 2 => any::<bool>().prop_map(|ultracode| Request::Command { ultracode })];
+    let answer = prop_oneof![2 => Just(Answer::Refused), 1 => Just(Answer::TakenUnread), 1 => Just(Answer::Taken)];
+    prop::collection::vec((request, answer, prop::option::weighted(0.8, 0..4usize)), 1..12)
+}
+
+proptest! {
+    #[test]
+    fn no_switch_is_on_unseen_once_settled_whatever_is_answered_and_when(requests in requests()) {
+        let mut state = super::switches::SwitchState::default();
+        state.read_models(&json!({"models":[{"value":"quick","supportsFastMode":true}]}));
+        let reads = |ultracode: bool| json!({"applied":{"ultracode":ultracode,"ultracodeAvailable":true}});
+        let offers = state.offers("quick", &reads(false));
+        state.start(&reads(false));
+        let mut runs: crate::harness::Switches = [("fast".to_owned(), false), ("ultracode".to_owned(), false)].into();
+        let mut waiting: Vec<(usize, Option<u64>, Answer, Option<serde_json::Value>)> = Vec::new();
+        let mut turned_on = false;
+        for (now, (request, answer, after)) in requests.into_iter().enumerate() {
+            let ok = answer != Answer::Refused;
+            let (number, read) = match request {
+                Request::Switches(asked) => {
+                    turned_on |= asked.values().any(|on| *on);
+                    if ok {
+                        runs.extend(asked.clone());
+                    }
+                    (Some(state.ask(asked)), None)
+                }
+                Request::Effort => {
+                    let (settings, kept) = state.effort_settings("low");
+                    if ok {
+                        runs.insert("ultracode".into(), settings["ultracode"] == true);
+                    }
+                    (kept, None)
+                }
+                Request::Command { ultracode } => {
+                    turned_on |= ultracode;
+                    runs.insert("ultracode".into(), ultracode);
+                    (Some(state.ask_ultracode()), Some(reads(ultracode)))
+                }
+            };
+            if let Some(after) = after {
+                waiting.push((now + after, number, answer, read));
+            }
+            let (due, later) = waiting.into_iter().partition(|(due, ..)| *due <= now);
+            waiting = later;
+            let due: Vec<_> = due;
+            for (_, number, answer, read) in due {
+                match (number, read) {
+                    (Some(number), Some(read)) if answer == Answer::Taken => {
+                        state.read_ultracode(number, &read);
+                    }
+                    (Some(_), Some(_)) | (None, _) => {}
+                    (Some(number), None) if answer == Answer::TakenUnread => state.took_fast(number),
+                    (Some(number), None) => state.answered(number, answer == Answer::Taken),
+                }
+                let seen = state.now(&offers);
+                prop_assert!(!state.settled(&offers) || runs.iter().all(|(id, on)| !on || seen[id]), "{runs:?} {seen:?}");
+            }
+            prop_assert!(turned_on || state.certain(&offers));
+        }
+        let (certain, seen) = (state.certain(&offers), state.now(&offers));
+        for (_, number, answer, _) in waiting.into_iter().filter(|(.., read)| read.is_none()) {
+            number.into_iter().for_each(|number| state.answered(number, answer != Answer::Refused));
+            prop_assert!(!certain || state.now(&offers) == seen, "{seen:?}");
+        }
+        let was_off = state.certain(&offers) && state.now(&offers).values().all(|on| !on);
+        let off = [("fast".to_owned(), false), ("ultracode".to_owned(), false)].into();
+        let last = state.ask(off);
+        prop_assert_eq!(state.certain(&offers), was_off);
+        state.took_fast(last);
+        prop_assert_eq!(state.settle(last, &reads(false)), Ok(()));
+        prop_assert!(state.settled(&offers));
+        prop_assert!(state.now(&offers).values().all(|on| !on));
     }
 }
 
@@ -43,15 +128,16 @@ fn what_was_typed_for_one_model_turns_nothing_on_for_the_next() {
             ..Default::default()
         };
         let mut h = ClaudeHarness::spawn_with_options(&claude_thread_config(), options).unwrap();
-        h.session_models.insert("session".into(), "quick".into());
+        let asked: crate::harness::Switches = [("fast".to_owned(), false)].into();
         let sent = PendingControl::SwitchesSent {
             thread_id: "t".into(),
-            asked: [("fast".to_owned(), false)].into(),
-            before: [("fast".to_owned(), true)].into(),
+            number: h.switches.ask(asked.clone()),
+            asked,
             typed: true,
         };
         let read = PendingControl::ReadSwitches {
             thread_id: "t".into(),
+            read: h.switches.ask_ultracode(),
             typed: true,
         };
         let set = PendingControl::SetModel {
@@ -59,7 +145,11 @@ fn what_was_typed_for_one_model_turns_nothing_on_for_the_next() {
             turn: None,
             session_id: "session".into(),
             model: picked.into(),
+            before: None,
         };
+        if counts_as_typed {
+            h.session_models.insert("session".into(), "quick".into());
+        }
         for (id, control) in [("sent", sent), ("read", read), ("set", set)] {
             h.pending_controls.insert(id.into(), control);
         }

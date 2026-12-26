@@ -6,7 +6,7 @@ use crowbar_fs::dir_watcher::Target;
 use crowbar_lever::discovery::{Listing, SessionDiscoverer};
 use crowbar_lever::harness::{
     Departing, EffortSelector, ExternalSession, Harness, HarnessCapabilities, HarnessConfig, HarnessEvent,
-    HarnessFactory, HarnessLaunchOptions, HarnessSpawnError,
+    HarnessFactory, HarnessLaunchOptions, HarnessSpawnError, Switches,
 };
 use crowbar_lever::mcp::McpServerSpec;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -313,6 +313,10 @@ impl FakeHarnessHandle {
             .unwrap()
             .session_models
             .insert(session_id.to_string(), model.to_string());
+    }
+
+    pub(crate) fn forget_session_model(&self, session_id: &str) {
+        self.inner.lock().unwrap().session_models.remove(session_id);
     }
 
     pub(crate) fn set_session_effort(&self, session_id: &str, selector: EffortSelector) {
@@ -802,6 +806,10 @@ impl Harness for FakeHarness {
 
     fn session_effort(&self, session_id: &str) -> Option<&EffortSelector> {
         self.session_efforts.get(session_id)
+    }
+
+    fn session_switches(&self, session_id: &str) -> Option<Switches> {
+        self.session_models.get(session_id).map(|_| Switches::new())
     }
 
     fn session_continuation_key(&self) -> Option<&str> {

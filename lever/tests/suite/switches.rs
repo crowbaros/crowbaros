@@ -59,6 +59,24 @@ impl Claude {
     fn cwd(&self) -> &Path {
         &self.dir.0
     }
+
+    fn change_refused_before_the_settings_are_read(&self, peer: &mut UnixStream, change: &Value) -> Vec<Value> {
+        let hold = self.dir.0.join("account/hold-settings");
+        std::fs::write(&hold, "").unwrap();
+        write_frame(peer, change).unwrap();
+        let mut heard = Vec::new();
+        let mut hear_until = |found: fn(&Value) -> bool| {
+            read_until(peer, |frame| {
+                heard.push(frame.clone());
+                found(frame)
+            })
+        };
+        let note = hear_until(|frame| frame["event"] == "note").to_string();
+        assert!(note.contains("settings are managed"), "{note}");
+        std::fs::remove_file(hold).unwrap();
+        hear_until(|frame| frame["reply"] == "model-set" || frame["event"] == "done" || frame["event"] == "failed");
+        heard
+    }
 }
 
 fn say(peer: &mut UnixStream, request: &Value) -> (String, Vec<Value>) {
@@ -453,65 +471,435 @@ fn a_typed_off_refused_after_a_model_change_leaves_the_new_model_with_its_switch
     }
 }
 
-fn refusing_at_once() -> Claude {
+#[test]
+fn nothing_runs_on_a_new_model_while_the_session_will_not_turn_the_last_ones_switches_off() {
     let offers =
         |id: &str| json!({"value":id,"supportsEffort":true,"supportedEffortLevels":LEVELS,"supportsFastMode":true});
-    Claude::new(json!({
-        "models":[offers("quick"), offers("other")],
-        "late_switch_off_error":"settings are managed",
-        "refuses_switch_off_at_once":true
-    }))
-}
-
-fn change_model_and_hear_the_refusal_first(
-    claude: &Claude,
-    peer: &mut UnixStream,
-    change: impl FnOnce(&mut UnixStream, &str) -> Value,
-) -> (String, Value) {
-    offered(peer, "claude-code");
-    let start = json!({"op":"send","instance":"claude-code","model":"quick","switches":{"fast":true,"ultracode":true},"cwd":claude.cwd(),"text":"one"});
-    let (thread, events) = say(peer, &start);
-    assert!(text_of(&events).ends_with("fast=on ultracode=on"), "{events:?}");
-    let hold = claude.dir.0.join("account/hold-settings");
-    std::fs::write(&hold, "").unwrap();
-    let changed = change(peer, &thread);
-    let note = read_until(peer, |event| event["event"] == "note");
-    assert!(
-        note["text"].as_str().unwrap().ends_with("settings are managed"),
-        "{note}"
-    );
-    std::fs::remove_file(hold).unwrap();
-    (thread, changed)
+    for (at_once, by_message) in [(true, false), (true, true), (false, false), (false, true)] {
+        let claude = Claude::new(json!({
+            "models":[offers("quick"), offers("other")],
+            "late_switch_off_error":"settings are managed",
+            "refuses_switch_off_at_once":at_once
+        }));
+        let (_lever, mut peer) = claude.start();
+        offered(&mut peer, "claude-code");
+        let start = json!({"op":"send","instance":"claude-code","model":"quick","switches":{"fast":true,"ultracode":true},"cwd":claude.cwd(),"text":"one"});
+        let (thread, events) = say(&mut peer, &start);
+        assert!(text_of(&events).ends_with("fast=on ultracode=on"), "{events:?}");
+        let off = json!({"fast":false,"ultracode":false});
+        let mut change = |change: &Value| {
+            if at_once {
+                claude.change_refused_before_the_settings_are_read(&mut peer, change)
+            } else if by_message {
+                say(&mut peer, change).1
+            } else {
+                vec![ask_lever(&mut peer, change.clone())]
+            }
+        };
+        let message = json!({"op":"send","thread":thread,"text":"check"});
+        let events = if by_message {
+            change(&json!({"op":"send","thread":thread,"model":"other","text":"check"}))
+        } else {
+            let set = change(&json!({"op":"set-model","thread":thread,"model":"other"}));
+            assert_eq!(set.last().unwrap()["reply"], "model-set", "{set:?}");
+            assert_eq!(resume(&mut peer, &thread)["switches"], off);
+            say(&mut peer, &message).1
+        };
+        let failed = events.last().unwrap();
+        assert_eq!(failed["event"], "failed", "{at_once} {by_message} {events:?}");
+        assert!(failed.to_string().contains("settings are managed"), "{failed}");
+        let record = resume(&mut peer, &thread);
+        assert_eq!(record["model"], "other", "{record}");
+        assert_eq!(record["switches"], off, "{at_once} {by_message}");
+    }
 }
 
 #[test]
-fn a_model_change_turns_switches_off_even_when_the_session_refuses_at_once() {
-    let claude = refusing_at_once();
+fn a_switch_that_would_not_turn_off_is_turned_off_when_its_model_comes_back() {
+    let claude = Claude::new(json!({
+        "late_switch_off_error":"settings are managed",
+        "refuses_switch_off_at_once":true
+    }));
     let (_lever, mut peer) = claude.start();
-    let (thread, _) = change_model_and_hear_the_refusal_first(&claude, &mut peer, |peer, thread| {
-        write_frame(peer, &json!({"op":"set-model","thread":thread,"model":"other"})).unwrap();
-        Value::Null
+    offered(&mut peer, "claude-code");
+    let mut message = json!({"op":"send","instance":"claude-code","cwd":claude.cwd(),"text":"check"});
+    for (model, switch, runs) in [
+        ("quick", "fast", "fast=on ultracode=off"),
+        ("steady", "ultracode", "fast=off ultracode=on"),
+        ("quick", "ultracode", "fast=off ultracode=on"),
+    ] {
+        message["model"] = json!(model);
+        message["switches"] = json!({switch:true});
+        let (thread, events) = say(&mut peer, &message);
+        assert!(text_of(&events).ends_with(runs), "{model} {events:?}");
+        message = json!({"op":"send","thread":thread,"text":"check"});
+    }
+}
+
+#[test]
+fn a_fast_that_would_not_turn_off_is_not_brought_up_on_a_model_without_it() {
+    for ultracode in [false, true] {
+        let claude = Claude::new(json!({
+            "late_switch_off_error":"settings are managed",
+            "refuses_switch_off_at_once":true
+        }));
+        let (_lever, mut peer) = claude.start();
+        offered(&mut peer, "claude-code");
+        let start = json!({"op":"send","instance":"claude-code","model":"quick","switches":{"fast":true},"cwd":claude.cwd(),"text":"one"});
+        let (thread, _) = say(&mut peer, &start);
+        let change =
+            json!({"op":"send","thread":thread,"model":"steady","switches":{"ultracode":ultracode},"text":"two"});
+        let (_, events) = say(&mut peer, &change);
+        assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
+        for _ in 0..3 {
+            next(&mut peer, &thread, "check");
+        }
+        let record = resume(&mut peer, &thread).to_string();
+        let told = |note: &str| record.matches(note).count();
+        assert_eq!(told("Claude Code did not turn Fast off."), 1, "{ultracode} {record}");
+        assert_eq!(told("Claude Code turned Fast off."), 0, "{ultracode} {record}");
+    }
+}
+
+#[test]
+fn a_message_that_changes_no_switch_goes_out_after_a_command_however_the_session_answers() {
+    for more in [
+        json!({"switch_error":"settings are managed"}),
+        json!({"late_switch_off_error":"settings are managed"}),
+        json!({"late_switch_off_error":"settings are managed","refuses_switch_off_at_once":true}),
+    ] {
+        for (command, asked) in [("/cost", 0), ("/fast off", 1), ("/effort ultracode off", 1)] {
+            let steps = json!([
+                {"step":"answer_switches","changes":[],"reads":["late-yes"]},
+                {"step":"text","text":"Working"},
+                {"step":"sleep_ms","ms":200}
+            ]);
+            let mut script = json!({"rules":[{"contains":"Work slowly","steps":steps}]});
+            script
+                .as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            let claude = Claude::new(script);
+            let (_lever, mut peer) = claude.start();
+            offered(&mut peer, "claude-code");
+            let start = json!({"op":"send","instance":"claude-code","model":"quick","cwd":claude.cwd(),"text":"one"});
+            let (thread, _) = say(&mut peer, &start);
+            ask_lever(&mut peer, json!({"op":"send","thread":thread,"text":"Work slowly"}));
+            read_until(&mut peer, |v| v["event"] == "text" && v["text"] == "Working");
+            for text in [command, "check"] {
+                let taken = ask_lever(&mut peer, json!({"op":"send","thread":thread,"text":text}));
+                assert_ne!(taken["reply"], "error", "{taken}");
+            }
+            let events = turn_events(&mut peer, &thread, 4);
+            assert_eq!(
+                text_of(&events),
+                "quick effort= fast=off ultracode=off",
+                "{more} {command} {events:?}"
+            );
+            let log = live_log_entries(&claude.dir.0.join("log"));
+            let changes = log.iter().filter(|entry| entry["event"] == "apply_flag_settings");
+            assert_eq!(changes.count(), asked, "{more} {command} {log:?}");
+        }
+    }
+}
+
+const UNREAD: [(&str, &str); 2] = [
+    (
+        "no",
+        "Claude Code did not say which switches are on. Nothing was sent. Its reason: settings are managed",
+    ),
+    (
+        "bare",
+        "Claude Code did not say which switches are on. Nothing was sent.",
+    ),
+];
+
+#[test]
+fn a_model_whose_switches_cannot_be_read_gets_no_message_and_still_offers_them() {
+    for (by_message, (read, unread)) in [true, false].into_iter().flat_map(|by| UNREAD.map(|read| (by, read))) {
+        let steps = json!([{"step":"answer_switches","changes":["no"],"reads":[read]},{"step":"report_switches"}]);
+        let claude = Claude::new(json!({"rules":[{"contains":"one","steps":steps}]}));
+        let (_lever, mut peer) = claude.start();
+        let offers = offered(&mut peer, "claude-code");
+        let start = json!({"op":"send","instance":"claude-code","model":"steady","switches":{"ultracode":true},"cwd":claude.cwd(),"text":"one"});
+        let (thread, events) = say(&mut peer, &start);
+        assert!(text_of(&events).ends_with("ultracode=on"), "{events:?}");
+        let mut message = json!({"op":"send","thread":thread,"text":"two"});
+        if by_message {
+            message["model"] = json!("quick");
+            let (_, events) = say(&mut peer, &message);
+            let failed = events.last().unwrap();
+            assert_eq!(failed["event"], "failed", "{events:?}");
+            assert_eq!(failed["message"], unread, "{failed}");
+        } else {
+            let set = ask_lever(&mut peer, json!({"op":"set-model","thread":thread,"model":"quick"}));
+            assert_eq!(set["message"], unread, "{set}");
+        }
+        assert_eq!(offered(&mut peer, "claude-code"), offers);
+        let (_, events) = say(&mut peer, &message);
+        let runs = if by_message {
+            "quick effort= fast=off ultracode=off"
+        } else {
+            "steady effort= fast=off ultracode=on"
+        };
+        assert_eq!(text_of(&events), runs, "{events:?}");
+        let shown = resume(&mut peer, &thread)["switches"]["ultracode"] == true;
+        assert_eq!(shown, !by_message);
+    }
+}
+
+#[test]
+fn a_session_whose_switches_cannot_be_read_gets_no_message() {
+    for (read, unread) in UNREAD {
+        let claude = Claude::new(json!({"settings_answers":[read]}));
+        let (_lever, mut peer) = claude.start();
+        let offers = offered(&mut peer, "claude-code");
+        let of = |model: &str| offers.iter().find(|(id, _)| id == model).unwrap().1.clone();
+        assert_eq!((of("steady"), of("quick").len()), (Vec::new(), 2));
+        let start = json!({"op":"send","instance":"claude-code","model":"quick","cwd":claude.cwd(),"text":"one"});
+        let (_, events) = say(&mut peer, &start);
+        let failed = events.last().unwrap();
+        assert_eq!(failed["event"], "failed", "{events:?}");
+        assert_eq!(failed["message"], unread, "{failed}");
+    }
+}
+
+#[test]
+fn a_change_of_fast_that_was_taken_is_not_made_again_when_the_read_behind_it_fails() {
+    for (switch, asks_again) in [("fast", false), ("ultracode", true)] {
+        let steps = json!([
+            {"step":"answer_switches","changes":["yes", "no"],"reads":["no"]},
+            {"step":"report_switches"}
+        ]);
+        let claude = Claude::new(json!({"rules":[{"contains":"one","steps":steps}]}));
+        let (_lever, mut peer) = claude.start();
+        offered(&mut peer, "claude-code");
+        let start = json!({"op":"send","instance":"claude-code","model":"quick","switches":{switch:true},"cwd":claude.cwd(),"text":"one"});
+        let (thread, _) = say(&mut peer, &start);
+        let off = json!({"op":"send","thread":thread,"switches":{switch:false},"text":"two"});
+        let (_, events) = say(&mut peer, &off);
+        assert_eq!(events.last().unwrap()["message"], UNREAD[0].1, "{switch} {events:?}");
+        let (_, events) = say(&mut peer, &json!({"op":"send","thread":thread,"text":"three"}));
+        let ended = events.last().unwrap();
+        if asks_again {
+            assert_eq!(ended["message"], "settings are managed", "{switch} {events:?}");
+        } else {
+            assert_eq!(text_of(&events), "quick effort= fast=off ultracode=off", "{events:?}");
+        }
+    }
+}
+
+#[test]
+fn a_resumed_session_that_cannot_change_its_model_leaves_every_model_its_name_and_switches() {
+    let claude = Claude::new(json!({}));
+    let start = json!({"op":"send","instance":"claude-code","model":"quick","cwd":claude.cwd(),"text":"one"});
+    let (thread, models) = {
+        let (_lever, mut peer) = claude.start();
+        let models = offered(&mut peer, "claude-code");
+        let (thread, _) = say(&mut peer, &start);
+        (thread, models)
+    };
+    let mut script: Value = serde_json::from_slice(&std::fs::read(claude.dir.0.join("script.json")).unwrap()).unwrap();
+    script["settings_answers"] = json!(["yes", "no"]);
+    write_script(&claude.dir.0, &script);
+    let (_lever, mut peer) = claude.start();
+    let change = json!({"op":"send","thread":thread,"model":"steady","text":"two"});
+    let (_, events) = say(&mut peer, &change);
+    assert_eq!(events.last().unwrap()["message"], UNREAD[0].1, "{events:?}");
+    assert_eq!(offered(&mut peer, "claude-code"), models);
+    let mut fast = start;
+    fast["switches"] = json!({"fast":true});
+    assert_eq!(ask_lever(&mut peer, fast)["reply"], "sent");
+}
+
+#[test]
+fn a_resumed_thread_on_a_full_id_the_person_added_can_choose_an_effort_and_switches() {
+    let full_id = "claude-sonnet-4-6";
+    let claude = Claude::new(json!({}));
+    let mut settings: Value = serde_json::from_slice(&std::fs::read(&claude.settings).unwrap()).unwrap();
+    settings["instances"][0]["models"] = json!({"added":[{"id":full_id,"name":"Added"}]});
+    std::fs::write(&claude.settings, settings.to_string()).unwrap();
+    let (thread, mut models) = {
+        let (_lever, mut peer) = claude.start();
+        let models = offered(&mut peer, "claude-code");
+        let start = json!({"op":"send","instance":"claude-code","model":full_id,"cwd":claude.cwd(),"text":"one"});
+        (say(&mut peer, &start).0, models)
+    };
+    let added = models.iter_mut().find(|(id, _)| id == full_id).unwrap();
+    added.1 = vec!["fast".into(), "ultracode".into()];
+    {
+        let (_lever, mut peer) = claude.start();
+        next(&mut peer, &thread, "two");
+        assert_eq!(offered(&mut peer, "claude-code"), models);
+        let choose = json!({"op":"send","thread":thread,"effort":"high","switches":{"fast":true},"text":"three"});
+        let (_, events) = say(&mut peer, &choose);
+        assert_eq!(text_of(&events), format!("{full_id} effort=high fast=on ultracode=off"));
+    }
+    let (_lever, mut peer) = claude.start();
+    assert_eq!(
+        next(&mut peer, &thread, "four"),
+        format!("{full_id} effort=high fast=on ultracode=off")
+    );
+    assert_eq!(offered(&mut peer, "claude-code"), models);
+}
+
+#[test]
+fn a_switch_typed_off_stays_off_for_the_next_message_however_late_the_answer() {
+    for (command, id, runs) in [
+        ("/fast off", "fast", "fast=off ultracode=on"),
+        ("/effort ultracode off", "ultracode", "fast=on ultracode=off"),
+    ] {
+        for answer in ["yes", "late-yes"] {
+            let steps = json!([{"step":"answer_switches","changes":[answer],"reads":[]},{"step":"report_switches"}]);
+            let claude = Claude::new(json!({"rules":[{"contains":"one","steps":steps}]}));
+            let (_lever, mut peer) = claude.start();
+            offered(&mut peer, "claude-code");
+            let start = json!({"op":"send","instance":"claude-code","model":"quick","switches":{"fast":true,"ultracode":true},"cwd":claude.cwd(),"text":"one"});
+            let (thread, _) = say(&mut peer, &start);
+            next(&mut peer, &thread, command);
+            for _ in 0..2 {
+                let said = next(&mut peer, &thread, "check");
+                assert!(said.ends_with(runs), "{command} {answer} {said}");
+                assert_eq!(resume(&mut peer, &thread)["switches"][id], false, "{command} {answer}");
+            }
+        }
+    }
+}
+
+#[test]
+fn no_turn_runs_with_a_switch_its_thread_does_not_show_whatever_is_answered_and_when() {
+    let answers = ["yes", "no", "late-yes", "late-no"];
+    let plans = answers.iter().chain(&["never"]).flat_map(|first| {
+        let second = answers.iter().map(move |second| [*first, *second]);
+        second.flat_map(|changes| ["yes", "no", "late-yes"].map(|read| (changes, read)))
     });
-    let set = read_until(&mut peer, |frame| frame.get("reply").is_some());
-    assert_eq!(set["reply"], "model-set", "{set}");
-    let off = json!({"fast":false,"ultracode":false});
-    assert_eq!(resume(&mut peer, &thread)["switches"], off);
-    let (_, events) = say(&mut peer, &json!({"op":"send","thread":thread,"text":"check"}));
-    let failed = events.last().unwrap();
-    assert_eq!(failed["event"], "failed", "{events:?}");
-    assert!(failed.to_string().contains("settings are managed"), "{failed}");
-    assert_eq!(resume(&mut peer, &thread)["switches"], off);
+    let plans: Vec<_> = plans.collect();
+    let named = |case: usize| format!("case {case:02}");
+    let rules: Vec<_> = plans
+        .iter()
+        .enumerate()
+        .map(|(case, (changes, read))| {
+            json!({"contains":named(case),"steps":[
+                {"step":"answer_switches","changes":changes,"reads":[read]},
+                {"step":"report_switches"}
+            ]})
+        })
+        .collect();
+    let paths = [
+        json!([{"model":"quick"}]),
+        json!([{"model":"steady","switches":{"ultracode":true}}, {"model":"other","switches":{"ultracode":true}}]),
+        json!([{"text":"/fast off"}]),
+        json!([{"text":"/effort ultracode off"}, {"model":"quick","effort":"low"}]),
+        json!([{"model":"steady"}, {"model":"quick","switches":{"fast":true}}]),
+    ];
+    let offers = |id: &str, fast: bool| json!({"value":id,"supportsEffort":true,"supportedEffortLevels":LEVELS,"supportsFastMode":fast});
+    let claude = Claude::new(json!({
+        "models":[offers("steady", false), offers("quick", true), offers("other", true)],
+        "rules":rules
+    }));
+    let (lever, mut peer) = claude.start();
+    offered(&mut peer, "claude-code");
+    let run = |peer: &mut UnixStream, thread: &str, case: usize| {
+        let path = &paths[case % paths.len()];
+        let start = json!({"op":"send","thread":thread,"model":"other","switches":{"fast":true,"ultracode":true},"text":named(case)});
+        let started = (0..5).any(|_| text_of(&say(peer, &start).1).ends_with("fast=on ultracode=on"));
+        assert!(started, "{:?} {path}", plans[case]);
+        let mut turn = |message: &Value| {
+            let mut asked = json!({"op":"send","thread":thread,"text":"check"});
+            asked
+                .as_object_mut()
+                .unwrap()
+                .extend(message.as_object().unwrap().clone());
+            let (_, events) = say(peer, &asked);
+            let record = resume(peer, thread);
+            let told = format!("{:?} {path} {message} {record} {events:?}", plans[case]);
+            let ended = events.last().unwrap();
+            if ended["event"] == "failed" {
+                assert!(ended.to_string().contains("settings are managed"), "{told}");
+                return false;
+            }
+            if asked["text"].as_str().unwrap().starts_with('/') {
+                return false;
+            }
+            let runs = text_of(&events);
+            ["fast", "ultracode"].iter().all(|id| {
+                let (on, shown) = (runs.contains(&format!("{id}=on")), record["switches"][id] == true);
+                assert!(!on || shown, "{told}");
+                on == shown
+            })
+        };
+        for message in path.as_array().unwrap() {
+            turn(message);
+        }
+        assert!((0..5).any(|_| turn(&json!({}))), "{:?} {path}", plans[case]);
+    };
+    std::thread::scope(|scope| {
+        for first in 0..8 {
+            let (run, lever, cwd, cases) = (&run, &lever, claude.cwd(), plans.len());
+            scope.spawn(move || {
+                let mut peer = handshake(&lever.person);
+                let start = json!({"op":"send","instance":"claude-code","cwd":cwd,"text":"check"});
+                let (thread, _) = say(&mut peer, &start);
+                (first..cases).step_by(8).for_each(|case| run(&mut peer, &thread, case));
+            });
+        }
+    });
+}
+
+#[test]
+fn a_switch_chosen_with_a_new_model_is_kept_when_the_session_refuses_to_turn_the_last_one_off() {
+    for models in [&["steady", "quick"][..], &["quick", "steady", "quick"]] {
+        let claude = Claude::new(json!({
+            "late_switch_off_error":"settings are managed",
+            "refuses_switch_off_at_once":true
+        }));
+        let (_lever, mut peer) = claude.start();
+        offered(&mut peer, "claude-code");
+        let mut message = json!({"op":"send","instance":"claude-code","cwd":claude.cwd(),"text":"check"});
+        let (last, earlier) = models.split_last().unwrap();
+        for model in earlier {
+            message["model"] = json!(model);
+            message["switches"] = json!({"ultracode":*model == "steady"});
+            let (thread, events) = say(&mut peer, &message);
+            assert_eq!(events.last().unwrap()["event"], "done", "{models:?} {events:?}");
+            message = json!({"op":"send","thread":thread,"text":"check"});
+        }
+        message["model"] = json!(last);
+        message["switches"] = json!({"fast":true});
+        let events = claude.change_refused_before_the_settings_are_read(&mut peer, &message);
+        let note = "Claude Code did not turn Ultracode off. Its reason: settings are managed";
+        assert!(
+            events.iter().any(|event| event["text"] == note),
+            "{models:?} {events:?}"
+        );
+        assert!(
+            text_of(&events).ends_with("fast=on ultracode=off"),
+            "{models:?} {events:?}"
+        );
+        let thread = message["thread"].as_str().unwrap();
+        let record = resume(&mut peer, thread);
+        assert_eq!(record["model"], *last, "{record}");
+        assert_eq!(record["switches"], json!({"fast":true,"ultracode":false}), "{models:?}");
+        assert!(next(&mut peer, thread, "check").ends_with("fast=on ultracode=off"));
+    }
 }
 
 #[test]
 fn a_message_that_changes_the_model_shows_the_switches_it_runs_with_when_the_session_refuses_at_once() {
-    let claude = refusing_at_once();
+    let offers =
+        |id: &str| json!({"value":id,"supportsEffort":true,"supportedEffortLevels":LEVELS,"supportsFastMode":true});
+    let claude = Claude::new(json!({
+        "models":[offers("quick"), offers("other")],
+        "late_switch_off_error":"settings are managed",
+        "refuses_switch_off_at_once":true
+    }));
     let (_lever, mut peer) = claude.start();
-    let (thread, sent) = change_model_and_hear_the_refusal_first(&claude, &mut peer, |peer, thread| {
-        let next = json!({"op":"send","thread":thread,"model":"other","switches":{"fast":true},"text":"check"});
-        ask_lever(peer, next)
-    });
-    let events = turn_events(&mut peer, &thread, sent["turn"].as_u64().unwrap());
+    offered(&mut peer, "claude-code");
+    let start = json!({"op":"send","instance":"claude-code","model":"quick","switches":{"fast":true,"ultracode":true},"cwd":claude.cwd(),"text":"one"});
+    let (thread, events) = say(&mut peer, &start);
+    assert!(text_of(&events).ends_with("fast=on ultracode=on"), "{events:?}");
+    let change = json!({"op":"send","thread":thread,"model":"other","switches":{"fast":true},"text":"check"});
+    let events = claude.change_refused_before_the_settings_are_read(&mut peer, &change);
     assert!(text_of(&events).ends_with("fast=on ultracode=off"), "{events:?}");
     assert_eq!(
         resume(&mut peer, &thread)["switches"],
