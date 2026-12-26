@@ -543,8 +543,8 @@ fn unavailable_cgroup_logs_reason_and_still_runs_each_thread_on_its_own_harness(
     assert_eq!(lever.wait().code(), Some(0));
 }
 
-struct DelegatedCgroupGuard {
-    root: PathBuf,
+pub(super) struct DelegatedCgroupGuard {
+    pub(super) root: PathBuf,
     lever_leaf: PathBuf,
 }
 
@@ -553,7 +553,7 @@ impl DelegatedCgroupGuard {
     /// leaf when the environment delegates cgroup v2 to the current account
     /// (e.g. systemd session or Base). Returns `None` in environments without
     /// writable delegated cgroup v2.
-    fn try_create() -> Option<Self> {
+    pub(super) fn try_create() -> Option<Self> {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let rel = proc_cgroup_path(std::process::id())?;
         let trimmed = rel.trim_start_matches('/');

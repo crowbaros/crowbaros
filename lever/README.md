@@ -603,6 +603,15 @@ a socket. The harness itself and Lever's MCP bridge never count. A Stop
 of the thread ends these processes together. Deleting a thread with
 work still running requires stopping it first.
 
+The [OpenCode listener check](tests/suite/codex/running_commands.rs)
+runs a shell that starts a server and exits. Run it with
+`CROWBAR_OPENCODE` set to the installed binary and
+`cargo test --locked -p crowbar-lever --test suite -- --ignored real_opencode_keeps_a_listener`
+where the account has a delegated control group. The control group
+identifies the server even if it starts a new session. On the fallback,
+Lever cannot identify a process that has left both the harness's process
+tree and its recorded process group.
+
 Stopping a harness closes its standard input and returns to Lever's loop at
 once, so no peer waits on it. Lever sees the harness to its end on later wakes:
 it sends `SIGTERM` if the harness has not ended 200 ms after its input closed,

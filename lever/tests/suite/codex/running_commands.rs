@@ -146,6 +146,10 @@ fn a_helpers_command_outlives_both_turns_and_ends_under_the_helper() {
 }
 
 fn quick_idle(dir: &Path, instance: Value) -> RunningLever {
+    quick_idle_in(dir, instance, &dir.join("no-cgroups"))
+}
+
+fn quick_idle_in(dir: &Path, instance: Value, group: &Path) -> RunningLever {
     let file = dir.join("settings.json");
     let settings = json!({"version":1,"instances":[instance],"new_thread":{}});
     fs::write(&file, settings.to_string()).unwrap();
@@ -156,6 +160,8 @@ fn quick_idle(dir: &Path, instance: Value) -> RunningLever {
         &[
             "--settings".into(),
             file.display().to_string(),
+            "--cgroup-dir".into(),
+            group.display().to_string(),
             "--idle-timeout-ms".into(),
             "1500".into(),
         ],
@@ -261,10 +267,50 @@ fn real_opencode_command_without_a_socket_holds_the_harness_until_it_exits() {
     command_without_a_socket("opencode");
 }
 
+const LEAVE_LISTENER: &str = "python3 probe.py </dev/null >out 2>&1 & n=0; while ! test -s port && test $n -lt 100; do n=$((n+1)); sleep 0.05; done; echo started";
+
+#[test]
+#[ignore = "needs CROWBAR_OPENCODE and delegated cgroup v2"]
+fn real_opencode_keeps_a_listener_that_outlives_its_shell_until_stop() {
+    let group = crate::thread_processes::DelegatedCgroupGuard::try_create().expect("delegated cgroup v2");
+    let dir = TempDir::new();
+    let work = real_opencode::project(&dir.0);
+    fs::write(work.join("probe.py"), LISTENER).unwrap();
+    let calls = json!([{"name":"shell","arguments":{"command":LEAVE_LISTENER}}]);
+    let (_model, instance) = real_opencode::real_opencode(&dir.0, &calls);
+    let lever = quick_idle_in(&dir.0, instance, &group.root);
+    let mut peer = handshake(&lever.person);
+    ready_when(&mut peer, &work, "not-signed-in");
+    let sent = call(
+        &mut peer,
+        json!({"op":"send","cwd":work,"instance":"real",
+        "model":real_opencode::MODEL,"mode":"full-access","text":"Make the calls."}),
+    );
+    let thread = sent["thread"].as_str().unwrap();
+    let events = turn_events(&mut peer, thread, 1);
+    assert_eq!(events.last().unwrap()["event"], "done");
+    let path = group.root.join("threads").join(thread);
+    assert!(path.is_dir() && listening(&work));
+    std::thread::sleep(Duration::from_secs(3));
+    let record = resume(&mut peer, thread);
+    let acts = &record["turns"][0]["acts"];
+    assert_eq!(acts[0]["state"], "done");
+    let port = fs::read_to_string(work.join("port")).unwrap();
+    assert_eq!(acts[1]["title"], format!("Server on port {port}"));
+    assert_eq!(acts[1]["state"], "background");
+    assert!(!lever.log_text().contains(&format!("for {thread} after idle timeout")));
+    assert!(listening(&work));
+    assert_eq!(call(&mut peer, json!({"op":"stop","thread":thread}))["reply"], "ok");
+    wait_until("Stop to close the listener and its group", || {
+        !listening(&work) && !path.exists()
+    });
+    assert_eq!(resume(&mut peer, thread)["turns"][0]["acts"][1]["detail"], "Stopped.");
+}
+
 fn start_server(peer: &mut UnixStream, work: &Path, script: &str) -> String {
     fs::create_dir(work).unwrap();
     fs::write(work.join("probe.py"), script).unwrap();
-    let command = "Run here: python3 probe.py </dev/null >out 2>&1 & n=0; while ! test -s port && test $n -lt 100; do n=$((n+1)); sleep 0.05; done; echo started";
+    let command = format!("Run here: {LEAVE_LISTENER}");
     let sent = call(
         peer,
         json!({"op":"send","cwd":work,"instance":"fixture","text":command}),
