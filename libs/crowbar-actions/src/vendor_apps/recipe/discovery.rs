@@ -40,11 +40,8 @@ impl Found {
         if !self.mine {
             return Ok(());
         }
-        if let Some(void) = self.entry.void() {
-            return Err(format!(
-                "Void's packages need no recipe of your own. Install them with `crowbar software install {}`",
-                void.packages.join(" ")
-            ));
+        if self.entry.void().is_some() {
+            return Err("Void's packages need no recipe of your own. Without one, install an app of the catalog with `crowbar vendor-apps install`, and any other package with `crowbar software install`".into());
         }
         if self.entry.next.is_some() {
             return Err("only a recipe that comes with CrowbarOS names a next step (`[next]`)".into());

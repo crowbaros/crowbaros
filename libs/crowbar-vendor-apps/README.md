@@ -1,8 +1,8 @@
 # crowbar-vendor-apps
 
 The vendor-app installer engine.
-It installs a vendor app, one that Void's repositories do not carry, from its
-vendor's own release. It runs as the person and never as root.
+It installs a vendor app from its vendor's own release and not from Void's
+packages. It runs as the person and never as root.
 
 [`crowbar-actions`](../crowbar-actions/README.md) holds what makes a vendor
 app an action: the ten `vendor-apps` actions' arguments and answers, the

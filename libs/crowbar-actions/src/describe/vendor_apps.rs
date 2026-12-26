@@ -22,7 +22,7 @@ fn vendor_app_name_schema() -> Value {
         "minLength": 1,
         "maxLength": 64,
         "pattern": "^[a-z0-9][a-z0-9._-]*$",
-        "description": "Vendor-app recipe name (lowercase letters, digits, '.', '_', '-', starting with a letter or digit; for example 'claude-code', 'codex', 'google-chrome', or 't3-code')."
+        "description": "App recipe name (lowercase letters, digits, '.', '_', '-', starting with a letter or digit; for example 'claude-code', 'codex', 'google-chrome', or 'tailscale')."
     })
 }
 
@@ -560,8 +560,8 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
         Action::List => ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
-            summary: "List the apps CrowbarOS and the person have recipes for, and which are installed.".to_string(),
-            description: format!("List every vendor-app recipe CrowbarOS ships ({}) or the person created (~/{}/recipes) — such as antigravity-cli, claude-code, codex, google-chrome, and t3-code — with its name for people (title), what it is, its group and maker, the launcher entry it has or gets (entry, for apps start), whether it is installed and its reported version. What an app has none of is left out of its entry in the list. Runs as the person with no root and no ask. Check this before installing a vendor app; if no recipe exists yet, create one with vendor-apps save.", crate::vendor_apps::recipe::SHIPPED_RECIPES_DIR, crowbar_fs::PERSON_CONFIG_DIR),
+            summary: "List the apps of the catalog, some from Void's packages, and which are installed. Look here first to install an app.".to_string(),
+            description: format!("List every app with a recipe that CrowbarOS ships ({}) or the person created (~/{}/recipes), with its kind: a download from its vendor (download, such as google-chrome), an app of Void's packages (void, such as tailscale) or a website (web). Each has its name for people (title), what it is, its group and maker, the launcher entry it has or gets (entry, for apps start), whether it is installed and its reported version. What an app has none of is left out of its entry in the list. Runs as the person with no root and no ask. Look here first to install an app, also one Void has. For an app that neither this nor software search has, create a recipe with vendor-apps save.", crate::vendor_apps::recipe::SHIPPED_RECIPES_DIR, crowbar_fs::PERSON_CONFIG_DIR),
             mutates: false,
             needs_root: false,
             input_schema: empty_input_schema(),
@@ -584,7 +584,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
         Action::Show => ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
-            summary: "Show one vendor app's recipe, version, and root acts.".to_string(),
+            summary: "Show one app's recipe, version, and root acts.".to_string(),
             description: "Show full details for one vendor app or recipe by name, including what people are told about it, its recipe TOML, origin, format, installed version, links, install-step paths, any root acts, what its recipe says removing it leaves in home (keeps with sizes, holds, work), and the Void packages an install adds or a removal takes. With release=true it also looks up the latest release and its size. Empty keeps means none is recorded, not that nothing stays. Useful before installing or when inspecting an existing shipped recipe (such as claude-code or codex) as a template for vendor-apps save. Runs as the person with no root and no ask.".to_string(),
             mutates: false,
             needs_root: false,
@@ -639,8 +639,8 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
         Action::Install => ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
-            summary: "Install a vendor app from its recipe, which may require acts as root.".to_string(),
-            description: "Install a vendor app by its recipe name (for example antigravity-cli, claude-code, codex, google-chrome, t3-code, or a recipe created with vendor-apps save). A web app (kind web) gets a window of its own in the person's browser and downloads at most its icon. An app of Void's packages (kind void), such as tailscale, is installed by XBPS, its services are turned on and its setup commands run, all behind one Fulcrum ask, and next in the result is the step left to the person. Where setup_unfinished is true, installing it again does what is left and no more. For any other app, downloads the vendor's release, verifies its SHA-256 (or the SHA-512 a release manifest gives), and places the app in ~/.local/share/crowbaros/apps/<name>/ as the person. If the recipe declares [root] acts, those still needed go to Base's root helper behind one Fulcrum ask once the file is downloaded and checked, before anything in home changes. A refusal runs nothing. Void packages already installed are left out. With no root act left, there is no ask.".to_string(),
+            summary: "Install an app from the catalog and set it up, which may require acts as root.".to_string(),
+            description: "Install an app by its recipe name (for example antigravity-cli, claude-code, codex, google-chrome, t3-code, or a recipe created with vendor-apps save). A web app (kind web) gets a window of its own in the person's browser and downloads at most its icon. An app of Void's packages (kind void), such as tailscale, is installed by XBPS, its services are turned on and its setup commands run, all behind one Fulcrum ask, and next in the result is the step left to the person. Where setup_unfinished is true, installing it again does what is left and no more. For any other app, downloads the vendor's release, verifies its SHA-256 (or the SHA-512 a release manifest gives), and places the app in ~/.local/share/crowbaros/apps/<name>/ as the person. If the recipe declares [root] acts, those still needed go to Base's root helper behind one Fulcrum ask once the file is downloaded and checked, before anything in home changes. A refusal runs nothing. Void packages already installed are left out. With no root act left, there is no ask.".to_string(),
             mutates: true,
             needs_root: false,
             input_schema: json!({
@@ -714,7 +714,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
         Action::Remove => ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
-            summary: "Remove a vendor app, keeping its settings unless told otherwise. Removal may require acts as root.".to_string(),
+            summary: "Remove an app of the catalog, keeping its settings unless told otherwise. Removal may require acts as root.".to_string(),
             description: "Remove an installed app. For a web app its launcher entry and icon go, and a recipe the person had of it, while the browser keeps the site's data and sign-in: tell the person. For an app of Void's packages, the services it turned on are turned off and its packages removed, behind one ask. What was there before stays, except the parts of the app that need its own package: they go with it, so name what removes_packages of show lists first. The stays of the result says what else is left on the machine, such as a sign-in: tell the person. It is refused while another package needs the app. For any other, remove its files, ~/.local/bin links, vendor install-step paths, and launcher entries while keeping the app's own settings and sign-in data in home. Void packages installed for it that nothing else needs go too. They and any root removal commands it recorded run through Base's root helper behind one Fulcrum ask first, and nothing is removed on a refusal. A recipe's remove.before step (such as stopping the app's own background server) then runs as the person. The result names the app's own processes still running (still_running) and what it keeps in home with sizes (kept); nothing stops or deletes those. With trash=true what it keeps goes to the Trash instead, once the rest is gone, except what another app uses too (used_by). That is refused while the app runs. Pass it only when the person chose it, after telling them what holds says. Folders in work can hold the person's own work: never delete them as the app's.".to_string(),
             mutates: true,
             needs_root: false,

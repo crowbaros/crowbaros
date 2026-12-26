@@ -279,8 +279,8 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
         Action::SoftwareSearch => ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
-            summary: "Search Void packages by name or description.".to_string(),
-            description: format!("Search Void Linux repositories for packages matching a name or description, returning each match's version, summary, and installed version if installed. A package is found by the names of the apps in it too. {ABOUT_APPS} A package with only other_apps is a collection. Runs as the person with no root and no ask. For programs Void does not carry (such as antigravity-cli, claude-code, codex, google-chrome, or t3-code), check vendor-apps list or create a recipe with vendor-apps save."),
+            summary: "Search Void packages by name or description. For an app, look in vendor-apps list first.".to_string(),
+            description: format!("Search Void Linux repositories for packages matching a name or description, returning each match's version, summary, and installed version if installed. A package is found by the names of the apps in it too. {ABOUT_APPS} A package with only other_apps is a collection. Runs as the person with no root and no ask. When the person names an app, look in vendor-apps list first, also for one Void has. An app that neither has needs a recipe, which vendor-apps save makes."),
             mutates: false,
             needs_root: false,
             input_schema: json!({
@@ -395,7 +395,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
             summary: "Install one or more Void packages.".to_string(),
-            description: "Install one or more Void Linux packages via Base's root helper behind Fulcrum's ask, with no password and no terminal.".to_string(),
+            description: "Install one or more Void Linux packages via Base's root helper behind Fulcrum's ask, with no password and no terminal. When the person names an app, look in vendor-apps list first. Install one it has with vendor-apps install, which for an app of Void's packages, such as tailscale, also turns on its services and runs its setup.".to_string(),
             mutates: true,
             needs_root: true,
             input_schema: json!({
@@ -406,7 +406,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
                         "minItems": 1,
                         "maxItems": 64,
                         "items": { "type": "string" },
-                        "description": "Void XBPS package names (or name-version identifiers) to install."
+                        "description": "Void XBPS package names (or name-version identifiers) to install. For an app, look in vendor-apps list first."
                     },
                     "sync": {
                         "type": "boolean",
@@ -422,7 +422,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
             summary: "Remove the named Void packages.".to_string(),
-            description: "Remove the named Void Linux packages, and no other, via Base's root helper behind Fulcrum's ask, with no password and no terminal. One that another installed package needs is refused. What only they needed stays.".to_string(),
+            description: "Remove the named Void Linux packages, and no other, via Base's root helper behind Fulcrum's ask, with no password and no terminal. One that another installed package needs is refused. What only they needed stays. Remove an app of kind void in vendor-apps list, such as tailscale, with vendor-apps remove, which also turns off the services it turned on.".to_string(),
             mutates: true,
             needs_root: true,
             input_schema: json!({
@@ -433,7 +433,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
                         "minItems": 1,
                         "maxItems": 64,
                         "items": { "type": "string" },
-                        "description": "Void XBPS package names to remove."
+                        "description": "Void XBPS package names to remove. For an app, look in vendor-apps list first."
                     }
                 },
                 "required": ["packages"],
@@ -444,7 +444,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
         Action::SoftwareUpdate => ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
-            summary: "Apply available Void system updates.".to_string(),
+            summary: "Update Void packages only, not vendor apps.".to_string(),
             description: "Synchronize repositories and apply available Void Linux updates, XBPS itself first (xbps-install -Su xbps, then xbps-install -Su), via Base's root helper behind Fulcrum's ask. To bring the whole machine up to date use 'software update-everything'.".to_string(),
             mutates: true,
             needs_root: true,

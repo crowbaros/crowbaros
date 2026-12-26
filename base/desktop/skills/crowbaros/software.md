@@ -8,7 +8,7 @@ So with the person, give the `app.name` together with the package's `name`, and
 before an install or removal say what the package is from its `description`. Its
 `other_apps` come and go with it: say so too. Use `crowbar software install <pkg>`
 or `crowbar software remove <pkg>` for changes, always with the package's `name`,
-since packages can share an app's name, as `firefox` and `firefox-esr` do.
+since packages can share an app's name, as `gvim` and `gvim-huge` do.
 A removal takes the named packages alone. The person does the same in the
 Software app. These actions go through
 the root helper. Fulcrum presents any required ask on the desktop.

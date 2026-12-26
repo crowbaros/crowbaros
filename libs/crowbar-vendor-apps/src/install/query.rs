@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 use super::keeps::{self, running_now};
 use super::names::refuse_a_name_in_use;
 use super::{
-    Context, check_home, installed, missing_recipe_error, packages, record_version, refuse_systems_root, removal_now,
-    system, unmet_packages,
+    Context, check_asked_for, check_home, installed, missing_recipe_error, packages, record_version,
+    refuse_systems_root, removal_now, system, unmet_packages,
     void_app::{self, Left, VOID},
 };
 use crate::digest::Algorithm;
@@ -260,7 +260,7 @@ pub(crate) fn show_app(
 ) -> Result<VendorAppDetails, ActionError> {
     refuse_systems_root()?;
     let name = args.name.as_str();
-    check_name(name).map_err(ActionError::invalid_input)?;
+    check_asked_for(cx, name)?;
     let lock = journal::lock_if_free(&cx.home, out).map_err(ActionError::io)?;
     let record = installed::now(cx, name)?;
     let found = cx.places.find(name);
