@@ -120,16 +120,21 @@ fn ready(peer: &mut UnixStream, cwd: &Path) {
 }
 
 pub(super) fn ready_when(peer: &mut UnixStream, cwd: &Path, state: &str) {
+    instance_ready(peer, cwd, "real", state);
+}
+
+pub(super) fn instance_ready(peer: &mut UnixStream, cwd: &Path, id: &str, state: &str) -> Value {
     peer.set_read_timeout(Some(PATIENCE)).unwrap();
     wait_within(PATIENCE, "the real harness to be ready", || {
         call(peer, json!({"op":"instances"}))["instances"]
             .as_array()
             .unwrap()
             .iter()
-            .any(|instance| instance["id"] == "real" && instance["state"] == state)
+            .any(|instance| instance["id"] == id && instance["state"] == state)
     });
-    let models = call(peer, json!({"op":"models","instance":"real","cwd":cwd}));
+    let models = call(peer, json!({"op":"models","instance":id,"cwd":cwd}));
     assert_eq!(models["reply"], "models", "{models}");
+    models
 }
 
 pub(super) fn heard(peer: &mut UnixStream, child: &str) -> Vec<Value> {

@@ -9,6 +9,7 @@ mod opencode;
 mod promotion;
 mod real_claude;
 mod real_client;
+mod real_copies;
 mod real_opencode;
 mod research;
 mod side;

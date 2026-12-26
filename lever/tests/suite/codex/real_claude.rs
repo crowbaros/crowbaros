@@ -2,8 +2,8 @@
 //! loopback. The tests of its switches are in `switches/real_client.rs`.
 
 use super::real_client::{
-    Model, PATIENCE, a_delegate_in_a_copy, an_order_under_a_delegate, heard, hidden_setting, only_loopback,
-    parts_in_order, ready_when, shares_a_message, start_script, three_levels,
+    Model, PATIENCE, a_delegate_in_a_copy, an_order_under_a_delegate, heard, hidden_setting, instance_ready,
+    only_loopback, parts_in_order, shares_a_message, start_script, three_levels,
 };
 use super::real_opencode::{project, watching};
 use super::*;
@@ -11,7 +11,7 @@ use crate::common::wait_within;
 use std::fs;
 use std::io::Write;
 
-fn real_claude(dir: &Path, calls: &Value) -> (Model, Value) {
+pub(super) fn real_claude(dir: &Path, calls: &Value) -> (Model, Value) {
     let program = std::env::var("CROWBAR_CLAUDE").expect("set CROWBAR_CLAUDE to the program");
     let (model, port) = start_script("model_stub.py", &["claude", &calls.to_string()]);
     let account = dir.join("account");
@@ -23,8 +23,10 @@ fn real_claude(dir: &Path, calls: &Value) -> (Model, Value) {
 }
 
 fn ready(peer: &mut UnixStream, cwd: &Path) -> String {
-    ready_when(peer, cwd, "signed-in");
-    let models = call(peer, json!({"op":"models","instance":"real","cwd":cwd}));
+    large_model(&instance_ready(peer, cwd, "real", "signed-in"))
+}
+
+pub(super) fn large_model(models: &Value) -> String {
     let model = models["models"]
         .as_array()
         .unwrap()

@@ -14,7 +14,7 @@ const CHANGED: [&[&str]; 3] = [
     &["diff", "--cached", "--name-status", "--no-renames", "lever-start"],
 ];
 
-fn files(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+pub(in crate::codex) fn files(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     let mut found = BTreeMap::new();
     let mut folders = vec![root.to_owned()];
     while let Some(at) = folders.pop() {
@@ -30,7 +30,11 @@ fn files(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     found
 }
 
-fn at_work(dir: &Path, instances: Vec<Value>, folder: &Path) -> (RunningLever, UnixStream, String) {
+pub(in crate::codex) fn at_work(
+    dir: &Path,
+    instances: Vec<Value>,
+    folder: &Path,
+) -> (RunningLever, UnixStream, String) {
     let (lever, mut peer, parent) = delegate_parent_in(dir, instances, folder);
     let opened = ask_lever(&mut peer, json!({"op":"open-project","path":folder}));
     assert_eq!(opened["reply"], "project-saved", "{opened}");
@@ -41,15 +45,15 @@ fn at_work(dir: &Path, instances: Vec<Value>, folder: &Path) -> (RunningLever, U
     (lever, peer, parent)
 }
 
-fn assignment(instance: &str, model: &str, brief: &str, workspace: &Value) -> Value {
+pub(in crate::codex) fn assignment(instance: &str, model: &str, brief: &str, workspace: &Value) -> Value {
     json!({"instance":instance,"model":model,"effort":"high","brief":brief,"workspace":workspace})
 }
 
-fn in_copies(key: &str, assignments: &[Value]) -> Value {
+pub(in crate::codex) fn in_copies(key: &str, assignments: &[Value]) -> Value {
     json!({"name":"delegate","arguments":{"key":key,"report":"group","assignments":assignments}})
 }
 
-fn changed(copy: &Path) -> Vec<String> {
+pub(in crate::codex) fn changed(copy: &Path) -> Vec<String> {
     let [read, add, diff] = CHANGED.map(|args| git(copy, args));
     assert!(read.is_empty() && add.is_empty(), "{read}{add}");
     diff.lines().map(|line| line.replace('\t', " ")).collect()

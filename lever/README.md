@@ -95,6 +95,15 @@ and keeps an issue about what fails.
 [Testing new harness releases](../docs/development/lever-harness-releases.md)
 says how to accept a release and what still needs a signed-in account.
 
+[One more](tests/suite/codex/real_copies.rs) gives the same change to all three
+harnesses in one request, each in its own copy of a project. It needs the
+three programs at once, so no workflow runs it:
+
+```sh
+CROWBAR_CODEX=~/.local/bin/codex CROWBAR_CLAUDE=~/.local/bin/claude CROWBAR_OPENCODE=/usr/local/bin/opencode \
+  cargo test --locked --test suite -- --ignored three_real_harnesses
+```
+
 The [result return checks](tests/in_process/service_in_process/review_returns/README.md)
 show how queued messages, Stop, independent children and restarts affect
 the parent's reply. The Rust checks run in the test suite. The TLA+ model

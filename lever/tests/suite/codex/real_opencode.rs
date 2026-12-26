@@ -12,7 +12,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
-const MODEL: &str = "opencode/example-free";
+pub(super) const MODEL: &str = "opencode/example-free";
 const OFFERED: [&str; 7] = [
     "crowbar_cancel_task",
     "crowbar_delegate",
@@ -23,7 +23,7 @@ const OFFERED: [&str; 7] = [
     "read",
 ];
 
-fn real_opencode(dir: &Path, calls: &Value) -> (Model, Value) {
+pub(super) fn real_opencode(dir: &Path, calls: &Value) -> (Model, Value) {
     let program = std::env::var("CROWBAR_OPENCODE").expect("set CROWBAR_OPENCODE to the program");
     let (model, port) = start_script(
         "model_stub.py",
