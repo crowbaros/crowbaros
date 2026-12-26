@@ -15,8 +15,8 @@ use super::records::*;
 use crate::project::FolderFingerprint;
 use crate::sys;
 use crowbar_protocol::lever::{
-    ActState, CompactionState, QueuedState, RequestState, SubagentState, ThreadChoice, ThreadRequest, TurnDelegate,
-    TurnFailure, TurnOrigin, TurnState,
+    ActState, CompactionState, MessageSender, QueuedState, RequestState, SubagentState, ThreadChoice, ThreadRequest,
+    TurnDelegate, TurnFailure, TurnOrigin, TurnState,
 };
 use rusqlite::{OptionalExtension, params};
 
@@ -244,12 +244,28 @@ impl Store {
         if attachments.from_person {
             self.person_wrote(thread_id, turn, attachments.retried_turn)?;
         }
+        let sender = attachments
+            .sent_by
+            .map(|id| self.sender_for_turn_id(id))
+            .transpose()?
+            .flatten();
+        let sender_json = sender
+            .as_ref()
+            .map(|sender| serde_json::to_string(sender).map_err(|_| "could not encode message sender"))
+            .transpose()?;
         if attachments.sent_by.is_some() || attachments.queued_id.is_some() {
             self.conn
                 .execute(
-                    "UPDATE turns SET sent_by=coalesce(?1,(SELECT sent_by FROM queued WHERE id=?2))
-                     WHERE thread_id=?3 AND turn_number=?4",
-                    params![attachments.sent_by, attachments.queued_id, thread_id, turn as i64],
+                    "UPDATE turns SET sent_by=coalesce(?1,(SELECT sent_by FROM queued WHERE id=?2)),
+                         sender=coalesce(?3,(SELECT sender FROM queued WHERE id=?2))
+                     WHERE thread_id=?4 AND turn_number=?5",
+                    params![
+                        attachments.sent_by,
+                        attachments.queued_id,
+                        sender_json,
+                        thread_id,
+                        turn as i64
+                    ],
                 )
                 .map_err(|e| format!("could not save who sent the message: {e}"))?;
         }
@@ -606,7 +622,9 @@ impl Store {
             let seq = self.insert_steer(steer)?;
             self.conn
                 .execute(
-                    "UPDATE steers SET sent_by=(SELECT sent_by FROM queued WHERE id=?1) WHERE thread_id=?2 AND seq=?3",
+                    "UPDATE steers SET sent_by=(SELECT sent_by FROM queued WHERE id=?1),
+                         sender=(SELECT sender FROM queued WHERE id=?1)
+                     WHERE thread_id=?2 AND seq=?3",
                     params![queued_id, thread_id, seq as i64],
                 )
                 .map_err(|e| format!("could not save who sent the message: {e}"))?;
@@ -1400,11 +1418,16 @@ impl Store {
             now,
         } = queued;
         let id = format!("q-{}", sys::random_hex(6));
+        let sender = sent_by.map(|id| self.sender_for_turn_id(id)).transpose()?.flatten();
+        let sender_json = sender
+            .as_ref()
+            .map(|sender| serde_json::to_string(sender).map_err(|_| "could not encode message sender"))
+            .transpose()?;
         self.all_or_none("queue the message", || {
             self.conn
                 .execute(
-                    "INSERT INTO queued (id, thread_id, turn_number, text, from_surface, had_shares, images, documents, delegate, state, created_at, from_person, requires_caller, sent_by, mode) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                    "INSERT INTO queued (id, thread_id, turn_number, text, from_surface, had_shares, images, documents, delegate, state, created_at, from_person, requires_caller, sent_by, sender, mode) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
                     params![
                         id,
                         thread_id,
@@ -1420,6 +1443,7 @@ impl Store {
                         from_person,
                         requires_caller,
                         sent_by,
+                        sender_json,
                         mode
                     ],
                 )
@@ -1446,8 +1470,27 @@ impl Store {
             images: images.and_then(|s| serde_json::from_str(s).ok()).unwrap_or_default(),
             documents: documents.and_then(|s| serde_json::from_str(s).ok()).unwrap_or_default(),
             delegate: delegate.and_then(|s| serde_json::from_str(s).ok()),
+            sender,
             mode: mode.map(str::to_owned),
         })
+    }
+
+    pub(crate) fn sender_for_turn_id(&self, id: i64) -> Result<Option<MessageSender>, String> {
+        self.conn
+            .query_row(
+                "SELECT t.thread_id, th.title, t.turn_number
+                 FROM turns t JOIN threads th ON th.id=t.thread_id WHERE t.id=?1",
+                [id],
+                |row| {
+                    Ok(MessageSender {
+                        thread: row.get(0)?,
+                        title: row.get(1)?,
+                        turn: row.get::<_, i64>(2)? as u64,
+                    })
+                },
+            )
+            .optional()
+            .map_err(|e| format!("could not read message sender: {e}"))
     }
 
     pub(crate) fn queued_folder(&self, id: &str) -> Result<Option<QueuedFolder>, String> {
@@ -1488,7 +1531,7 @@ impl Store {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT turn_number, id, text, from_surface, had_shares, state, images, documents, from_person, requires_caller, delegate, mode FROM queued \
+                "SELECT turn_number, id, text, from_surface, had_shares, state, images, documents, from_person, requires_caller, delegate, mode, sender FROM queued \
                  WHERE thread_id = ?1 AND turn_number BETWEEN ?3 AND ?4 AND (state = 'queued' OR (?2 AND state IN ('steering','confirming','dropped','uncertain'))) ORDER BY seq ASC",
             )
             .map_err(|e| format!("could not prepare queued query: {e}"))?;
@@ -1497,6 +1540,7 @@ impl Store {
                 let raw_images: Option<String> = r.get(6)?;
                 let raw_documents: Option<String> = r.get(7)?;
                 let raw_delegate: Option<String> = r.get(10)?;
+                let raw_sender: Option<String> = r.get(12)?;
                 Ok((
                     r.get::<_, i64>(0)? as u64,
                     QueuedRecord {
@@ -1514,6 +1558,7 @@ impl Store {
                             .and_then(|s| serde_json::from_str(&s).ok())
                             .unwrap_or_default(),
                         delegate: raw_delegate.and_then(|s| serde_json::from_str(&s).ok()),
+                        sender: raw_sender.and_then(|s| serde_json::from_str(&s).ok()),
                         mode: r.get(11)?,
                     },
                 ))

@@ -384,6 +384,18 @@ impl Store {
                 let turn = self.create_turn(thread, message, source.map(|_| TurnOrigin::Launch), now)?;
                 if source.is_none() {
                     self.person_wrote(thread, turn, None)?;
+                } else if let Some(source_thread) = source
+                    && let Some(source_turn) = launch.source.map(|(_, turn)| turn)
+                    && let Some(source_id) = self.turn_id(source_thread, source_turn)?
+                    && let Some(sender) = self.sender_for_turn_id(source_id)?
+                {
+                    let sender = serde_json::to_string(&sender).map_err(|_| "Could not record the launch sender.")?;
+                    self.conn
+                        .execute(
+                            "UPDATE turns SET sent_by=?1,sender=?2 WHERE thread_id=?3 AND turn_number=?4",
+                            params![source_id, sender, thread, turn as i64],
+                        )
+                        .map_err(|e| format!("could not record the launch sender: {e}"))?;
                 }
             }
             let json = serde_json::to_string(receipt).map_err(|_| "Could not record the launch receipt.")?;

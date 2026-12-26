@@ -1796,6 +1796,7 @@ impl Service {
                 images: Vec::new(),
                 documents: Vec::new(),
                 delegate: None,
+                sender: None,
             }
             .into(),
         });
@@ -3492,6 +3493,7 @@ impl Service {
                 images: Vec::new(),
                 documents: Vec::new(),
                 delegate: None,
+                sender: None,
             }
             .into(),
         });

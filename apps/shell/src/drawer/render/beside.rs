@@ -97,13 +97,17 @@ impl AgentSurface {
                                 message: ForkMessage::Message,
                             },
                         );
-                        record = record.child(markdown_view::message_bubble(
-                            &scope,
-                            turn.message.clone(),
-                            p,
-                            &surface.quote_sources(cx),
-                            &sel,
-                        ));
+                        record = record
+                            .when_some(turn.sender.as_ref(), |record, sender| {
+                                record.child(surface.sender_heading(controller.as_ref(), sender, p, cx))
+                            })
+                            .child(markdown_view::message_bubble(
+                                &scope,
+                                turn.message.clone(),
+                                p,
+                                &surface.quote_sources(cx),
+                                &sel,
+                            ));
                     }
                     let activity = match &turn.state {
                         agent::TurnState::Working
@@ -190,13 +194,17 @@ impl AgentSurface {
                                         },
                                     );
                                 }
-                                record = record.child(markdown_view::message_bubble(
-                                    &scope,
-                                    steer.text.clone(),
-                                    p,
-                                    &surface.quote_sources(cx),
-                                    &sel,
-                                ));
+                                record = record
+                                    .when_some(steer.sender.as_ref(), |record, sender| {
+                                        record.child(surface.sender_heading(controller.as_ref(), sender, p, cx))
+                                    })
+                                    .child(markdown_view::message_bubble(
+                                        &scope,
+                                        steer.text.clone(),
+                                        p,
+                                        &surface.quote_sources(cx),
+                                        &sel,
+                                    ));
                             }
                             agent::TimelineItem::TaskGroup(group) => {
                                 record =

@@ -1479,6 +1479,10 @@ impl<'a> Recorded<'a> {
         self.store.sent_by(thread_id, turn)
     }
 
+    pub(super) fn sender_for_turn_id(&self, id: i64) -> Result<Option<crowbar_protocol::lever::MessageSender>, String> {
+        self.store.sender_for_turn_id(id)
+    }
+
     pub(super) fn turn_id(&self, thread_id: &str, turn: u64) -> Result<Option<i64>, String> {
         self.store.turn_id(thread_id, turn)
     }

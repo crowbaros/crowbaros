@@ -22,10 +22,10 @@ use super::serde_helpers::{
 use super::starts::{ProjectStart, SetProjectStart};
 use super::thread::{
     ActWire, ChangeSummary, ChangedFile, CompactionWire, DelegateEvidence, DirListing, DocumentAttachmentWire,
-    ForkOrigin, ForkThread, HistoryLink, HistoryPage, HistoryPassage, HistoryQuery, ImageAttachmentWire, NoteWire,
-    PendingMoveWire, ProjectSummary, QueuedWire, RequestLink, RequestWire, ResumedWire, SendDocument, SendImage,
-    SteerWire, SubagentEventWire, TaskHistory, TaskSummary, TextSliceWire, ThreadMoveWire, ThreadSummary, TurnText,
-    TurnsWire, WaitWire, WorkingFolderIdentity,
+    ForkOrigin, ForkThread, HistoryLink, HistoryPage, HistoryPassage, HistoryQuery, ImageAttachmentWire, MessageSender,
+    NoteWire, PendingMoveWire, ProjectSummary, QueuedWire, RequestLink, RequestWire, ResumedWire, SendDocument,
+    SendImage, SteerWire, SubagentEventWire, TaskHistory, TaskSummary, TextSliceWire, ThreadMoveWire, ThreadSummary,
+    TurnText, TurnsWire, WaitWire, WorkingFolderIdentity,
 };
 use super::words::{ClosedWhy, ErrorCode, QueuedState, TaskReport, TurnOrigin};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -1279,6 +1279,8 @@ pub enum Event {
         documents: Vec<DocumentAttachmentWire>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         delegate: Option<TurnDelegate>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sender: Option<MessageSender>,
     },
     TurnShares {
         thread: String,

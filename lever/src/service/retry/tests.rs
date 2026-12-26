@@ -20,6 +20,7 @@ fn turn(state: TurnState, answer: &str, titles: &[String], steers: usize) -> Tur
         incomplete: false,
         mode: None,
         origin: None,
+        sender: None,
         started: 1,
         ended: Some(2),
         acts: titles
@@ -52,6 +53,7 @@ fn turn(state: TurnState, answer: &str, titles: &[String], steers: usize) -> Tur
                 at: 0,
                 seq: 1,
                 created_at: 0,
+                sender: None,
             };
             steers
         ],

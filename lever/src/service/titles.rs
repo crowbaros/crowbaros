@@ -1078,6 +1078,7 @@ mod tests {
             incomplete: false,
             mode: None,
             origin: None,
+            sender: None,
             started: 1,
             ended: Some(2),
             acts: Vec::new(),
@@ -1247,6 +1248,7 @@ mod tests {
             at: "Starting on them.".len() as u64,
             seq: 1,
             created_at: 0,
+            sender: None,
         }];
         assert_eq!(
             thread_markdown(&record("Notes", vec![steered])),

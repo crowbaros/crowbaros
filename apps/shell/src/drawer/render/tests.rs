@@ -125,6 +125,7 @@ fn an_answered_request_is_told_in_its_acts_row_and_a_waiting_one_is_not() {
         tasks: Vec::new(),
         turn: 1,
         message: "List it".into(),
+        sender: None,
         shares: Vec::new(),
         images: Vec::new(),
         documents: Vec::new(),
@@ -810,6 +811,7 @@ fn visual_share_popover_prefers_requested_then_active_window_and_maps_scroll_ind
         tasks: Vec::new(),
         turn: 1,
         message: "check display".into(),
+        sender: None,
         shares: Vec::new(),
         images: Vec::new(),
         documents: Vec::new(),
@@ -1735,6 +1737,7 @@ fn a_receipt_keeps_the_sent_words_visible_until_the_message_arrives(cx: &mut gpu
             images: vec![],
             documents: vec![],
             delegate: None,
+            sender: None,
         });
         assert_eq!(m.agent.state().turns().len(), 1);
         assert_eq!(m.agent.current_draft(), "One more thing");

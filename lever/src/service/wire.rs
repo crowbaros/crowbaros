@@ -664,6 +664,7 @@ pub(super) fn turn_wire(t: &TurnRecord) -> TurnWire {
         ended: t.ended,
         mode: t.mode.clone(),
         origin: t.origin.clone(),
+        sender: t.sender.clone(),
         shares: t.shares.clone(),
         images: t.images.clone(),
         documents: t.documents.clone(),
@@ -710,6 +711,7 @@ fn queued_wire(q: &QueuedRecord) -> QueuedWire {
         images: q.images.clone(),
         documents: q.documents.clone(),
         delegate: q.delegate.clone(),
+        sender: q.sender.clone(),
     }
 }
 
@@ -733,6 +735,7 @@ fn steer_wire(s: &SteerRecord) -> SteerWire {
         shares: s.shares.clone(),
         images: s.images.clone(),
         documents: s.documents.clone(),
+        sender: s.sender.clone(),
     }
 }
 

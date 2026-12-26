@@ -239,6 +239,7 @@ pub(crate) enum AgentEvent {
         images: Vec<ImageAttachmentWire>,
         documents: Vec<DocumentAttachmentWire>,
         delegate: Option<TurnDelegate>,
+        sender: Option<crowbar_protocol::lever::MessageSender>,
     },
     Attachment {
         id: String,

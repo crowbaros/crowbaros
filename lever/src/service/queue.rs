@@ -941,6 +941,7 @@ impl Service {
                 shares: pending.shares,
                 images: pending.images,
                 documents: pending.documents,
+                sender: pending.queued.sender,
             },
         }
         .into();

@@ -171,6 +171,7 @@ fn ask_first(turn: &TurnRecord, comparing: bool) -> Option<String> {
         failure: _,
         mode: _,
         origin: _,
+        sender: _,
         started: _,
         ended: _,
         thoughts: _,

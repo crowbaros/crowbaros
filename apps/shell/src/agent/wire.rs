@@ -467,6 +467,7 @@ pub(super) fn agent_event_of_event(event: WireEvent) -> Option<AgentEvent> {
             images,
             documents,
             delegate,
+            sender,
         } => Some(AgentEvent::Message {
             thread,
             turn,
@@ -475,6 +476,7 @@ pub(super) fn agent_event_of_event(event: WireEvent) -> Option<AgentEvent> {
             images,
             documents,
             delegate,
+            sender,
         }),
         WireEvent::TurnChanges { thread, turn, changes } => Some(AgentEvent::TurnChanges { thread, turn, changes }),
         WireEvent::TurnShares { thread, turn, shares } => Some(AgentEvent::TurnShares { thread, turn, shares }),
@@ -651,12 +653,14 @@ fn queued_from_wire(q: QueuedWire) -> Queued {
         images: q.images,
         documents: q.documents,
         delegate: q.delegate,
+        sender: q.sender,
     }
 }
 
 fn steer_from_wire(s: SteerWire, fallback_at: usize) -> Steer {
     Steer {
         text: s.text,
+        sender: s.sender,
         at: s.at.and_then(|v| usize::try_from(v).ok()).unwrap_or(fallback_at),
         seq: s.seq,
         created_at: s.created_at,
@@ -868,6 +872,7 @@ fn turn_from_wire(mut t: TurnWire) -> Turn {
     Turn {
         turn: t.turn,
         message: t.message,
+        sender: t.sender,
         shares: t.shares,
         images: t.images,
         documents: t.documents,

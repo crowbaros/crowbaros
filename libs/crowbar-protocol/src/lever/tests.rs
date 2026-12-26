@@ -1379,8 +1379,33 @@ fn a_refusal_that_names_no_thread_and_the_message_a_wait_started_keep_their_wire
             images: Vec::new(),
             documents: Vec::new(),
             delegate: None,
+            sender: None,
         })
     );
+}
+
+#[test]
+fn message_sender_round_trips_on_turn_and_event_wire() {
+    let sender = serde_json::json!({"thread":"source","title":"Source","turn":2});
+    let turn: TurnWire = serde_json::from_value(serde_json::json!({
+        "turn": 1,
+        "message": "Forwarded",
+        "sender": sender.clone(),
+    }))
+    .unwrap();
+    let sender = turn.sender.unwrap();
+    assert_eq!(sender.thread, "source");
+    assert_eq!(sender.title, "Source");
+    assert_eq!(sender.turn, 2);
+    let event: Event = serde_json::from_value(serde_json::json!({
+        "event": "message",
+        "thread": "destination",
+        "turn": 1,
+        "text": "Forwarded",
+        "sender": sender,
+    }))
+    .unwrap();
+    assert!(matches!(event, Event::Message { sender: Some(_), .. }));
 }
 
 fn words_keep_their_wire_form<W>(known: &[W], words: &[&str])

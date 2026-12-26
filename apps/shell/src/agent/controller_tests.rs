@@ -515,6 +515,7 @@ fn mark_transitions_and_drawer_lifecycle_emit_overlay_keyboard_and_reset_ephemer
         images: Vec::new(),
         documents: Vec::new(),
         delegate: None,
+        sender: None,
     });
     assert_eq!(ctrl.state().mark(), Mark::Working);
     assert!(effects.contains(&AgentEffect::LogMarkChange {
@@ -691,6 +692,7 @@ fn thread_switching_preserves_drafts_and_alt_digit_answers_waiting_request() {
             tasks: Vec::new(),
             turn: 1,
             message: "run".into(),
+            sender: None,
             shares: Vec::new(),
             images: Vec::new(),
             documents: Vec::new(),
@@ -1708,6 +1710,7 @@ fn inline_share_card_grants_before_answering_handles_alt_digits_and_surfaces_fai
             tasks: Vec::new(),
             turn: 1,
             message: "read it".into(),
+            sender: None,
             shares: Vec::new(),
             images: Vec::new(),
             documents: Vec::new(),
@@ -2343,6 +2346,7 @@ fn inline_visual_share_card_grants_exact_window_or_display_target() {
             tasks: Vec::new(),
             turn: 1,
             message: "look at Editor".into(),
+            sender: None,
             shares: Vec::new(),
             images: Vec::new(),
             documents: Vec::new(),
@@ -2515,6 +2519,7 @@ fn a_window_cards_grant_holds_once_answered_and_is_revoked_when_its_answer_cross
             tasks: Vec::new(),
             turn: 1,
             message: "look at Calc".into(),
+            sender: None,
             shares: Vec::new(),
             images: Vec::new(),
             documents: Vec::new(),
@@ -2824,6 +2829,7 @@ fn round2_revoke_while_busy_token_scoped_card_cleanup_and_off_workspace_refusal(
             tasks: Vec::new(),
             turn: 1,
             message: "check".into(),
+            sender: None,
             shares: Vec::new(),
             images: Vec::new(),
             documents: Vec::new(),
@@ -3150,6 +3156,7 @@ fn use_share_composer_tray_turn_uses_and_inline_card_lifecycle() {
         images: Vec::new(),
         documents: Vec::new(),
         delegate: None,
+        sender: None,
     });
     assert!(
         sent_effects
@@ -3407,6 +3414,7 @@ fn staged_once_use_stays_visible_beside_allowance_and_queued_once_use_is_refused
         queued: Queued {
             id: "q-1".into(),
             text: "already queued".into(),
+            sender: None,
             state: "queued".into(),
             images: Vec::new(),
             documents: Vec::new(),
@@ -3793,6 +3801,7 @@ fn global_stop_from_mark_or_key_stops_hands_interrupts_lever_preserves_shares_an
             tasks: Vec::new(),
             turn: 1,
             message: "open terminal".into(),
+            sender: None,
             shares: Vec::new(),
             images: Vec::new(),
             documents: Vec::new(),
@@ -5460,6 +5469,7 @@ fn answering_structured_question_emits_answer_question_command() {
             tasks: Vec::new(),
             turn: 1,
             message: "choose".into(),
+            sender: None,
             shares: Vec::new(),
             images: Vec::new(),
             documents: Vec::new(),
@@ -5581,6 +5591,7 @@ fn pending_question_docks_over_composer_stashes_draft_steps_and_submits() {
             tasks: Vec::new(),
             turn: 1,
             message: "help".into(),
+            sender: None,
             shares: Vec::new(),
             images: Vec::new(),
             documents: Vec::new(),
@@ -5792,6 +5803,7 @@ fn a_follow_up_hint_tracks_the_current_turn_and_its_delivery_options() {
         queued: Queued {
             id: "second".into(),
             text: "Add an index".into(),
+            sender: None,
             state,
             images: vec![],
             documents: vec![],
@@ -5819,6 +5831,7 @@ fn a_follow_up_hint_tracks_the_current_turn_and_its_delivery_options() {
         images: vec![],
         documents: vec![],
         delegate: None,
+        sender: None,
     });
     for (event, hint) in [
         (offer(false), later),
@@ -5881,6 +5894,7 @@ fn waiting_permission_and_share_requests_dock_in_pending_ask_queue_without_hijac
             tasks: Vec::new(),
             turn: 1,
             message: "check".into(),
+            sender: None,
             shares: Vec::new(),
             images: Vec::new(),
             documents: Vec::new(),
@@ -6148,6 +6162,7 @@ fn custom_question_answer_clears_composer_and_does_not_leak_when_no_prior_draft(
                 tasks: Vec::new(),
                 turn: 1,
                 message: "ask".into(),
+                sender: None,
                 shares: Vec::new(),
                 images: Vec::new(),
                 documents: Vec::new(),
@@ -6354,6 +6369,7 @@ fn multi_question_progress_persists_across_drawer_close_and_thread_list() {
             tasks: Vec::new(),
             turn: 1,
             message: "go".into(),
+            sender: None,
             shares: Vec::new(),
             images: Vec::new(),
             documents: Vec::new(),
@@ -10191,6 +10207,7 @@ fn task_evidence_keeps_the_final_task_outcome_when_the_report_and_the_parent_upd
             images: Vec::new(),
             documents: Vec::new(),
             delegate: None,
+            sender: None,
         });
         assert!(has_command(
             &returned,

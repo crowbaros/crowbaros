@@ -5,7 +5,7 @@ use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
-pub(super) const SCHEMA_VERSION: u32 = 67;
+pub(super) const SCHEMA_VERSION: u32 = 68;
 
 pub(super) fn file_name(version: u32, schema: &str) -> String {
     let digest = format!("{:x}", Sha256::digest(schema));
@@ -473,6 +473,7 @@ CREATE TABLE turns (
     incomplete INTEGER NOT NULL DEFAULT 0,
     from_person INTEGER NOT NULL DEFAULT 0,
     sent_by INTEGER,
+    sender TEXT,
     prompted INTEGER NOT NULL DEFAULT 0,
     continues INTEGER,
     UNIQUE(thread_id, turn_number)
@@ -584,7 +585,8 @@ CREATE TABLE steers (
     created_at INTEGER NOT NULL,
     images TEXT,
     documents TEXT,
-    sent_by INTEGER
+    sent_by INTEGER,
+    sender TEXT
 );
 CREATE INDEX steers_by_turn ON steers(thread_id, turn_number);
 CREATE TABLE queued (
@@ -603,6 +605,7 @@ CREATE TABLE queued (
     documents TEXT,
     delegate TEXT,
     sent_by INTEGER,
+    sender TEXT,
     mode TEXT
 );
 CREATE INDEX queued_by_turn ON queued(thread_id, turn_number);

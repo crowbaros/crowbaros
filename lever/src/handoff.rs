@@ -591,7 +591,12 @@ fn format_turn_head(
             Some(cap) => truncate_head(&text, cap),
             None => text,
         };
-        if turn.origin == Some(TurnOrigin::Launch) {
+        if let Some(sender) = &turn.sender {
+            head.push(format!(
+                "From thread \"{}\" ({} · turn {}): {text}",
+                sender.title, sender.thread, sender.turn
+            ));
+        } else if turn.origin == Some(TurnOrigin::Launch) {
             head.push(format!("Agent launch: {text}"));
         } else if turn.origin.as_ref().is_some_and(TurnOrigin::is_assignment) {
             head.push(format!("Brief: {text}"));
@@ -599,11 +604,32 @@ fn format_turn_head(
             head.push(format!("Person: {text}"));
         }
     } else if !turn.images.is_empty() && !turn.documents.is_empty() {
-        head.push("Person: (attached files)".to_string());
+        head.push(if let Some(sender) = &turn.sender {
+            format!(
+                "From thread \"{}\" ({} · turn {}): (attached files)",
+                sender.title, sender.thread, sender.turn
+            )
+        } else {
+            "Person: (attached files)".to_string()
+        });
     } else if !turn.images.is_empty() {
-        head.push("Person: (attached image)".to_string());
+        head.push(if let Some(sender) = &turn.sender {
+            format!(
+                "From thread \"{}\" ({} · turn {}): (attached image)",
+                sender.title, sender.thread, sender.turn
+            )
+        } else {
+            "Person: (attached image)".to_string()
+        });
     } else if !turn.documents.is_empty() {
-        head.push("Person: (attached document)".to_string());
+        head.push(if let Some(sender) = &turn.sender {
+            format!(
+                "From thread \"{}\" ({} · turn {}): (attached document)",
+                sender.title, sender.thread, sender.turn
+            )
+        } else {
+            "Person: (attached document)".to_string()
+        });
     }
     for line in format_handoff_images(&turn.images, attachments_dir) {
         head.push(line);
@@ -618,13 +644,41 @@ fn format_turn_head(
                 Some(cap) => truncate_head(&text, cap),
                 None => text,
             };
-            head.push(format!("Person (steered): {text}"));
+            if let Some(sender) = &steer.sender {
+                head.push(format!(
+                    "From thread \"{}\" ({} · turn {}) (steered): {text}",
+                    sender.title, sender.thread, sender.turn
+                ));
+            } else {
+                head.push(format!("Person (steered): {text}"));
+            }
         } else if !steer.images.is_empty() && !steer.documents.is_empty() {
-            head.push("Person (steered): (attached files)".to_string());
+            head.push(if let Some(sender) = &steer.sender {
+                format!(
+                    "From thread \"{}\" ({} · turn {}) (steered): (attached files)",
+                    sender.title, sender.thread, sender.turn
+                )
+            } else {
+                "Person (steered): (attached files)".to_string()
+            });
         } else if !steer.images.is_empty() {
-            head.push("Person (steered): (attached image)".to_string());
+            head.push(if let Some(sender) = &steer.sender {
+                format!(
+                    "From thread \"{}\" ({} · turn {}) (steered): (attached image)",
+                    sender.title, sender.thread, sender.turn
+                )
+            } else {
+                "Person (steered): (attached image)".to_string()
+            });
         } else if !steer.documents.is_empty() {
-            head.push("Person (steered): (attached document)".to_string());
+            head.push(if let Some(sender) = &steer.sender {
+                format!(
+                    "From thread \"{}\" ({} · turn {}) (steered): (attached document)",
+                    sender.title, sender.thread, sender.turn
+                )
+            } else {
+                "Person (steered): (attached document)".to_string()
+            });
         }
         for line in format_handoff_images(&steer.images, attachments_dir) {
             head.push(line);
@@ -921,6 +975,7 @@ mod tests {
             incomplete: false,
             mode: Some("ask-first".to_string()),
             origin: None,
+            sender: None,
             started: 1000 + turn as i64,
             ended: Some(1001 + turn as i64),
             acts: Vec::new(),
@@ -960,6 +1015,19 @@ mod tests {
             moves: Vec::new(),
             turns,
         }
+    }
+
+    #[test]
+    fn handoff_identifies_a_cross_thread_sender() {
+        let mut turn = sample_turn(1, "Review the result", "");
+        turn.sender = Some(crowbar_protocol::lever::MessageSender {
+            thread: "source-thread".into(),
+            title: "Source thread".into(),
+            turn: 4,
+        });
+        let rendered = render_thread_handoff(&sample_record(vec![turn]), "/tmp", None, MAX_HANDOFF_BYTES).unwrap();
+        assert!(rendered.contains("From thread \"Source thread\" (source-thread · turn 4): Review the result"));
+        assert!(!rendered.contains("Person: Review the result"));
     }
 
     fn render_thread_handoff(
@@ -1168,6 +1236,7 @@ mod tests {
             at: 5,
             seq: 1,
             created_at: 0,
+            sender: None,
         });
         let t2 = sample_turn(2, "Make this a project", "Created ~/Projects/notes.");
         let t3 = sample_turn(3, "Current turn", "");
@@ -1617,6 +1686,7 @@ mod tests {
             at: 10,
             seq: 1,
             created_at: 0,
+            sender: None,
             shares: Vec::new(),
             images: Vec::new(),
             documents: vec![crowbar_protocol::lever::DocumentAttachmentWire {

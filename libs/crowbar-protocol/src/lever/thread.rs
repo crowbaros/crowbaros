@@ -789,6 +789,15 @@ pub struct TaskHistory {
     pub before: Option<u64>,
 }
 
+/// The thread that sent a message into another thread, retained with the
+/// message so its source survives reconnects and deletion.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MessageSender {
+    pub thread: String,
+    pub title: String,
+    pub turn: u64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1525,6 +1534,8 @@ pub struct QueuedWire {
     pub documents: Vec<DocumentAttachmentWire>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delegate: Option<TurnDelegate>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender: Option<MessageSender>,
 }
 
 /// A steered message on the wire (inside a turn or `steered` event).
@@ -1555,6 +1566,8 @@ pub struct SteerWire {
         deserialize_with = "deserialize_lenient_vec"
     )]
     pub documents: Vec<DocumentAttachmentWire>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender: Option<MessageSender>,
 }
 
 /// What stands between the words before an act and the words after it in a
@@ -1666,6 +1679,8 @@ pub struct TurnWire {
     pub mode: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<TurnOrigin>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender: Option<MessageSender>,
     #[serde(
         default,
         skip_serializing_if = "Vec::is_empty",

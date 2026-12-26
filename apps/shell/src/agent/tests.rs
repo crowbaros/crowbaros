@@ -250,6 +250,7 @@ fn parses_every_lever_surface_message() {
             images: Vec::new(),
             documents: Vec::new(),
             delegate: None,
+            sender: None,
         })
     );
     assert_eq!(
@@ -277,6 +278,7 @@ fn parses_every_lever_surface_message() {
             images: Vec::new(),
             documents: Vec::new(),
             delegate: None,
+            sender: None,
         })
     );
     assert_eq!(
@@ -416,6 +418,7 @@ fn turn_streaming_acts_notes_and_mark_transitions_behind_drawer() {
             images: Vec::new(),
             documents: Vec::new(),
             delegate: None,
+            sender: None,
         },
         true,
     );
@@ -619,6 +622,7 @@ fn rapid_send_guard_stopped_interrupted_failed_and_no_thread_recovery() {
             images: Vec::new(),
             documents: Vec::new(),
             delegate: None,
+            sender: None,
         },
         false,
     );
@@ -655,6 +659,7 @@ fn rapid_send_guard_stopped_interrupted_failed_and_no_thread_recovery() {
             images: Vec::new(),
             documents: Vec::new(),
             delegate: None,
+            sender: None,
         },
         true,
     );
@@ -714,6 +719,7 @@ fn rapid_send_guard_stopped_interrupted_failed_and_no_thread_recovery() {
         queued: Vec::new(),
         turn: 1,
         message: "prev".into(),
+        sender: None,
         shares: Vec::new(),
         images: Vec::new(),
         documents: Vec::new(),
@@ -747,6 +753,7 @@ fn rapid_send_guard_stopped_interrupted_failed_and_no_thread_recovery() {
         queued: Vec::new(),
         turn: 2,
         message: "stopped".into(),
+        sender: None,
         shares: Vec::new(),
         images: Vec::new(),
         documents: Vec::new(),
@@ -779,6 +786,7 @@ fn rapid_send_guard_stopped_interrupted_failed_and_no_thread_recovery() {
             images: Vec::new(),
             documents: Vec::new(),
             delegate: None,
+            sender: None,
         },
         false,
     );
@@ -836,6 +844,7 @@ fn rapid_send_guard_stopped_interrupted_failed_and_no_thread_recovery() {
             images: Vec::new(),
             documents: Vec::new(),
             delegate: None,
+            sender: None,
         },
         false,
     );
@@ -1700,6 +1709,7 @@ fn turn_finishing_during_disconnect_lights_done_on_reconnect() {
             images: Vec::new(),
             documents: Vec::new(),
             delegate: None,
+            sender: None,
         },
         false,
     );
@@ -1748,6 +1758,7 @@ fn turn_finishing_during_disconnect_lights_done_on_reconnect() {
                     queued: Vec::new(),
                     turn: 1,
                     message: "run".into(),
+                    sender: None,
                     shares: Vec::new(),
                     images: Vec::new(),
                     documents: Vec::new(),
@@ -1896,6 +1907,7 @@ fn preserved_thread_reconnect_unwedges_working_turn_and_keeps_done_memory() {
             images: Vec::new(),
             documents: Vec::new(),
             delegate: None,
+            sender: None,
         },
         false,
     );
@@ -1962,6 +1974,7 @@ fn preserved_thread_reconnect_unwedges_working_turn_and_keeps_done_memory() {
                     queued: Vec::new(),
                     turn: 1,
                     message: "slow work".into(),
+                    sender: None,
                     shares: Vec::new(),
                     images: Vec::new(),
                     documents: Vec::new(),
@@ -2324,6 +2337,7 @@ fn a_request_after_its_turn_is_answered_and_stop_withdraws_it() {
             images: Vec::new(),
             documents: Vec::new(),
             delegate: None,
+            sender: None,
         },
         true,
     );
@@ -2373,6 +2387,7 @@ fn a_request_waits_then_is_answered_or_withdrawn() {
             images: Vec::new(),
             documents: Vec::new(),
             delegate: None,
+            sender: None,
         },
         true,
     );
@@ -2519,6 +2534,7 @@ fn a_request_comes_back_with_its_thread_after_a_restart() {
                     queued: Vec::new(),
                     turn: 1,
                     message: "run".into(),
+                    sender: None,
                     shares: Vec::new(),
                     images: Vec::new(),
                     documents: Vec::new(),
@@ -2601,6 +2617,7 @@ fn the_mark_follows_activity_waiting_over_working_over_done() {
             images: Vec::new(),
             documents: Vec::new(),
             delegate: None,
+            sender: None,
         },
         false,
     );
@@ -2705,6 +2722,7 @@ fn a_thread_keeps_its_mode_and_the_drawer_picks_one() {
             images: Vec::new(),
             documents: Vec::new(),
             delegate: None,
+            sender: None,
         },
         true,
     );
@@ -3197,6 +3215,7 @@ fn all_threads_drive_the_mark_but_only_the_selected_thread_blocks_the_composer()
             images: Vec::new(),
             documents: Vec::new(),
             delegate: None,
+            sender: None,
         },
         true,
     );
@@ -3748,6 +3767,7 @@ fn how_long_a_turn_worked_reads_as_seconds_minutes_and_hours() {
         tasks: Vec::new(),
         turn: 1,
         message: String::new(),
+        sender: None,
         shares: Vec::new(),
         images: Vec::new(),
         documents: Vec::new(),
@@ -3972,6 +3992,7 @@ fn a_new_thread_starts_with_the_model_and_effort_last_picked() {
             images: Vec::new(),
             documents: Vec::new(),
             delegate: None,
+            sender: None,
         },
         true,
     );
@@ -4019,6 +4040,7 @@ fn a_thread_shows_its_model_and_effort_as_soon_as_lever_says_them() {
             images: Vec::new(),
             documents: Vec::new(),
             delegate: None,
+            sender: None,
         },
         true,
     );
@@ -4252,6 +4274,7 @@ fn a_thread_has_the_commands_its_session_named_and_else_the_harness_s() {
             images: Vec::new(),
             documents: Vec::new(),
             delegate: None,
+            sender: None,
         },
         true,
     );
@@ -5328,6 +5351,7 @@ fn subagent_keeps_thread_working_after_turn_ends_and_request_drives_waiting_mark
             images: Vec::new(),
             documents: Vec::new(),
             delegate: None,
+            sender: None,
         },
         false,
     );
@@ -5683,6 +5707,7 @@ fn a_message_sent_while_the_turn_works_is_taken_into_it_or_waits_behind_it() {
         vec![Queued {
             id: "q-1".into(),
             text: "Then this".into(),
+            sender: None,
             state: "queued".into(),
             images: Vec::new(),
             documents: Vec::new(),
@@ -5748,6 +5773,7 @@ fn a_message_sent_while_the_turn_works_is_taken_into_it_or_waits_behind_it() {
         state.turns()[0].steered,
         vec![Steer {
             text: "Also the docs".into(),
+            sender: None,
             at: 9,
             seq: Some(1),
             created_at: None,
@@ -5768,6 +5794,7 @@ fn a_message_sent_while_the_turn_works_is_taken_into_it_or_waits_behind_it() {
         rec.steered,
         vec![Steer {
             text: "Also the docs".into(),
+            sender: None,
             at: 9,
             seq: None,
             created_at: None,
@@ -5781,6 +5808,7 @@ fn a_message_sent_while_the_turn_works_is_taken_into_it_or_waits_behind_it() {
         vec![Queued {
             id: "q-2".into(),
             text: "And that".into(),
+            sender: None,
             state: "dropped".into(),
             images: Vec::new(),
             documents: Vec::new(),
@@ -6004,6 +6032,7 @@ fn a_wait_s_turn_leaves_the_person_s_send_where_it_was() {
             images: Vec::new(),
             documents: Vec::new(),
             delegate: None,
+            sender: None,
         },
         true,
     );
@@ -6040,6 +6069,7 @@ fn task_evidence_keeps_the_cut_marker_out_of_recorded_offsets() {
         turn.acts.clear();
         turn.steered.push(Steer {
             text: "Check the count".into(),
+            sender: None,
             at,
             seq: None,
             created_at: None,
@@ -6958,6 +6988,7 @@ fn claude_question_plan_rendering_and_pending_mode_switch_reset() {
             images: Vec::new(),
             documents: Vec::new(),
             delegate: None,
+            sender: None,
         },
         true,
     );
@@ -8916,6 +8947,7 @@ fn turn_timeline_interleaves_compactions_thoughts_bursts_prose_and_steers() {
         tasks: Vec::new(),
         turn: 1,
         message: "Do the work".into(),
+        sender: None,
         shares: Vec::new(),
         images: Vec::new(),
         documents: Vec::new(),
@@ -8970,6 +9002,7 @@ fn turn_timeline_interleaves_compactions_thoughts_bursts_prose_and_steers() {
         assignment: false,
         steered: vec![Steer {
             text: "Also check b.rs".into(),
+            sender: None,
             at: at_p2,
             seq: None,
             created_at: None,
@@ -9243,6 +9276,7 @@ fn turn_timeline_preserves_equal_offset_seq_mixed_agents_and_cut_answer_order() 
     let mut turn = Turn {
         turn: 1,
         message: "Run checks".into(),
+        sender: None,
         shares: Vec::new(),
         images: Vec::new(),
         documents: Vec::new(),
@@ -9403,6 +9437,7 @@ fn turn_timeline_preserves_equal_offset_seq_mixed_agents_and_cut_answer_order() 
     turn.tasks.clear();
     turn.steered = vec![super::types::Steer {
         text: "Steer at 600".into(),
+        sender: None,
         at: 600,
         seq: None,
         created_at: None,
@@ -9498,6 +9533,7 @@ fn turn_timeline_property_invariants_hold_across_small_offset_domains() {
                         let turn = Turn {
                             turn: 1,
                             message: "Prop".into(),
+                            sender: None,
                             shares: Vec::new(),
                             images: Vec::new(),
                             documents: Vec::new(),
@@ -9622,6 +9658,7 @@ fn turn_timeline_property_invariants_hold_across_small_offset_domains() {
                             assignment: false,
                             steered: vec![Steer {
                                 text: "Nudge".into(),
+                                sender: None,
                                 at: 8,
                                 seq: None,
                                 created_at: None,
