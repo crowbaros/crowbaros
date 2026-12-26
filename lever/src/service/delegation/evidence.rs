@@ -5,6 +5,7 @@ use super::{Service, refused, storage};
 use crate::observation::Observation;
 use crowbar_protocol::lever::{DelegateEvidence, ErrorCode, Reply, TaskSummary};
 
+const FIRST_TURN: u64 = 1;
 const GONE: &str = "This assignment is no longer available.";
 const BUSY: &str = "Wait for this thread to finish, then send the recheck again.";
 const INDEPENDENT: &str =
@@ -39,10 +40,16 @@ impl Service {
             session.ok_or_else(gone)?.cwd
         } else if task.independent {
             return Err(refused(INDEPENDENT));
-        } else if record.edited_its_folder_since(child, assigned).map_err(storage)? {
-            return Err(refused(CHANGED_FILES));
         } else {
-            record.meta(child).map_err(storage)?.ok_or_else(gone)?.cwd
+            let given_in = record.folder_beside_copy(child).map_err(storage)?;
+            let since = if given_in.is_some() { FIRST_TURN } else { assigned };
+            if record.edited_its_folder_since(child, since).map_err(storage)? {
+                return Err(refused(CHANGED_FILES));
+            }
+            match given_in {
+                Some(folder) => folder,
+                None => record.meta(child).map_err(storage)?.ok_or_else(gone)?.cwd,
+            }
         };
         Ok((task, cwd))
     }

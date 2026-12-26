@@ -500,15 +500,8 @@ fn delegate_access(target: &DelegateTarget, access: DelegateAccess, state: &Agen
     let Some(why) = &target.why else {
         return (access, allows);
     };
-    let short = if state.works_in_copy() {
-        "In a project copy".to_owned()
-    } else {
-        format!(
-            "Can’t match {}",
-            agent::mode_name(state.delegate_parent_mode(), state.modes())
-        )
-    };
-    (format!("{access} · {short}"), format!("{why} {allows}"))
+    let parent = agent::mode_name(state.delegate_parent_mode(), state.modes());
+    (format!("{access} · Can’t match {parent}"), format!("{why} {allows}"))
 }
 
 fn targets(prefix: &str, query: &str, state: &AgentState) -> Menu {

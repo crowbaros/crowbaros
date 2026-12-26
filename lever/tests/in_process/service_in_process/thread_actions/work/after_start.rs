@@ -1,7 +1,9 @@
 use super::asking::{
-    CHILDREN, FULL, READS, WORKSPACE, asks, assign, by_person, fleet, parent_on, parent_reports, receipt, request,
+    CHILDREN, FULL, READS, WORKSPACE, asks, assign, by_person, fleet, parent_on, parent_reports, receipt, request, with,
 };
+use super::copies::{copying, project, working};
 use super::groups::open_on;
+use super::starts::fail_folder_check;
 use super::*;
 
 const SURE: &str = "The person, the parent and its other children may be changing the same folder";
@@ -125,6 +127,167 @@ fn a_recheck_goes_through_the_same_check_as_a_brief() {
         }
         assert_eq!(working.prompt(2), None, "{change}");
         assert_ne!(working.state(&child), "done", "{change}");
+    }
+}
+
+fn differs(source: &Value) -> Option<bool> {
+    source["source"]
+        .get("folder_changed")
+        .map(|changed| changed.as_bool().unwrap())
+}
+
+#[test]
+fn work_in_a_copy_is_compared_with_the_project_as_it_was_when_the_copy_was_read() {
+    for changed_before_the_brief in [false, true] {
+        let mut working = working(project(FULL));
+        let parent = working.parent.clone();
+        let folder = working.pair.project.clone();
+        let reply = working.passes_on(&parent, "first", &copying(&json!({})));
+        let child = accepted(&reply);
+        let (_, copy) = working.copy_of(&child);
+        if changed_before_the_brief {
+            std::fs::write(folder.join("text"), "changed after the copy").unwrap();
+        }
+        working.opens(&child, 1, MODEL);
+        std::fs::write(format!("{copy}/built"), "by a command").unwrap();
+        working.done(&child, 1);
+        working.child.clone_from(&child);
+        let first = evidence(&mut working);
+        assert_eq!(first["folder"], json!(folder), "{first}");
+        assert_eq!(differs(&first["assigned"]), Some(changed_before_the_brief), "{first}");
+
+        std::fs::write(folder.join("text"), "changed again").unwrap();
+        assert_eq!(differs(&evidence(&mut working)["assigned"]), Some(true));
+        assert_eq!(recheck(&mut working)["reply"], "sent");
+        assert_eq!(working.prompt(2).unwrap().trim(), "Look at it once more");
+        working.done(&child, 2);
+        let after = evidence(&mut working);
+        assert_eq!(
+            (&after["latest"]["turn"], differs(&after["latest"])),
+            (&json!(2), Some(false)),
+            "{after}"
+        );
+        assert_eq!(differs(&after["assigned"]), Some(true), "{after}");
+        std::fs::write(folder.join("text"), "and once more").unwrap();
+        assert_eq!(differs(&evidence(&mut working)["latest"]), Some(true));
+
+        std::fs::rename(&folder, folder.with_extension("old")).unwrap();
+        let gone = evidence(&mut working);
+        assert_eq!(
+            (differs(&gone["assigned"]), differs(&gone["latest"])),
+            (None, None),
+            "{gone}"
+        );
+    }
+}
+
+#[test]
+fn work_that_goes_on_in_a_copy_still_starts_from_what_the_copy_was_made_from() {
+    let mut working = working(project(FULL));
+    let parent = working.parent.clone();
+    let (child, _) = working.child_of(&parent, "first", &copying(&json!({})));
+    working.done(&child, 1);
+    let text = working.pair.project.join("text");
+    std::fs::write(text, "changed between the two").unwrap();
+    let again = request("again", &[with("fake", &json!({"continue_child":child}))]);
+    receipt(&working.calls_tool(&parent, "delegate", again));
+    working.opens(&child, 2, MODEL);
+    working.done(&child, 2);
+    working.child.clone_from(&child);
+    let second = evidence(&mut working);
+    assert_eq!(
+        (&second["assigned"]["turn"], differs(&second["assigned"])),
+        (&json!(2), Some(true)),
+        "{second}"
+    );
+}
+
+#[test]
+fn work_that_edited_in_an_earlier_turn_of_its_copy_has_nothing_to_compare_later() {
+    for (edited, open) in [("elsewhere", true), ("copy", false), ("project", false)] {
+        let mut working = working(project(FULL));
+        let parent = working.parent.clone();
+        let (child, _) = working.child_of(&parent, "first", &copying(&json!({})));
+        let folder = match edited {
+            "project" => working.pair.project.clone(),
+            "copy" => working.copy_of(&child).1.into(),
+            _ => working.pair.project.with_extension("notes"),
+        };
+        working.child.clone_from(&child);
+        edits(&mut working, folder.join("chapter.md"));
+        working.done(&child, 1);
+        let again = request("again", &[with("fake", &json!({"continue_child":child}))]);
+        receipt(&working.calls_tool(&parent, "delegate", again));
+        working.opens(&child, 2, MODEL);
+        working.done(&child, 2);
+        working.child.clone_from(&child);
+        assert_eq!(evidence(&mut working).is_object(), open, "{edited}");
+        let reply = recheck(&mut working);
+        assert_eq!(reply["reply"] == "sent", open, "{edited}: {reply}");
+    }
+}
+
+#[test]
+fn a_brief_that_never_reached_its_copy_counts_as_unsent_and_starts_again() {
+    let pause = Duration::from_secs(600);
+    let mut working = working(project(FULL));
+    working.pair.service.set_start_again_after(pause);
+    let parent = working.parent.clone();
+    let reply = working.passes_on(&parent, "first", &copying(&json!({})));
+    let child = accepted(&reply);
+    working.child.clone_from(&child);
+    let pair = &mut working.pair;
+    offer_high(pair, "child");
+    drive_init_and_session(&mut pair.service, &pair.harness, &mut pair.log, &child, "child", FULL);
+    let mut working = fail_folder_check(working, 1);
+    let sent = "SELECT count(started_from)||'' FROM turns WHERE thread_id=?1";
+    assert_eq!(working.text(sent, &child), "0");
+    std::fs::write(working.pair.project.join("text"), "changed meanwhile").unwrap();
+    working.pair.service.start_again_after(pause * 4, &mut working.pair.log);
+    working.pair.harness.take_calls();
+    assert!(working.open(1, FULL).is_some());
+    assert_eq!(working.text(sent, &child), "1");
+    let (_, copy) = working.copy_of(&child);
+    assert_eq!(working.opened_in(&child, 1), [copy]);
+    working.end(&child, 1);
+    assert_eq!(differs(&evidence(&mut working)["assigned"]), Some(true));
+}
+
+#[test]
+fn a_delegate_in_a_copy_is_rechecked_until_it_or_its_own_delegate_edits_there_or_in_the_project() {
+    for (edited, by_its_delegate, open) in [
+        ("elsewhere", false, true),
+        ("project", false, false),
+        ("copy", false, false),
+        ("project", true, false),
+        ("copy", true, false),
+    ] {
+        let mut working = working(project(FULL));
+        let parent = working.parent.clone();
+        let (child, _) = working.child_of(&parent, "first", &copying(&json!({})));
+        let (_, copy) = working.copy_of(&child);
+        let below = by_its_delegate.then(|| working.child_of(&child, "below", &assign("fake")).0);
+        let folder = match edited {
+            "project" => working.pair.project.clone(),
+            "copy" => copy.into(),
+            _ => working.pair.project.with_extension("notes"),
+        };
+        working.child.clone_from(below.as_ref().unwrap_or(&child));
+        edits(&mut working, folder.join("chapter.md"));
+        if let Some(below) = below {
+            working.done(&below, 1);
+        }
+        working.child.clone_from(&child);
+        working.finishes(&child, 1);
+        if by_its_delegate {
+            assert!(working.prompt(2).is_some());
+            working.finishes(&child, 2);
+        }
+        working.rows_until(|working| working.task_of(&child) == "done");
+        let case = format!("{edited} {by_its_delegate}");
+        assert_eq!(evidence(&mut working).is_object(), open, "{case}");
+        let reply = recheck(&mut working);
+        assert_eq!(reply["reply"] == "sent", open, "{case}: {reply}");
     }
 }
 

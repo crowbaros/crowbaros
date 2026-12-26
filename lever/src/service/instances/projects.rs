@@ -1,12 +1,14 @@
 mod actions;
 mod capabilities;
 mod copies;
+mod preparing;
 
 pub(in crate::service) use actions::{ActionFolders, CheckedActions};
 use capabilities::CapabilityFolders;
 pub(in crate::service) use capabilities::ImageScope;
 pub(super) use copies::PendingCopy;
-pub(in crate::service) use copies::{CancelledCopy, CopyCompletion, CopyOrder, LaunchCopyJoin};
+pub(in crate::service) use copies::{CancelledCopy, CopyCompletion, CopyOrder, CopyOrders, LaunchCopyJoin};
+pub(in crate::service) use preparing::{Preparing, RequestKey, Slot, StartCopy};
 
 use super::super::decode::{DiscussionCall, MainCaller, SendRequest, first_copy};
 use super::super::proposed::Proposed;
@@ -20,9 +22,9 @@ use crate::project::{
 };
 use crate::store::{CheckedFolder, DelegateGroup, TaskResultPage};
 use crowbar_protocol::lever::{
-    ClientRequest, DirectoryIdentity, ErrorCode, ProjectCapabilityPolicy, ProjectCopy, ProjectDelegation,
+    ClientRequest, CopyFolder, DirectoryIdentity, ErrorCode, ProjectCapabilityPolicy, ProjectCopy, ProjectDelegation,
 };
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
@@ -30,6 +32,11 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
+
+pub(in super::super) const COPY_CHANGED: &str =
+    "The copy, its Git branch or its original folder is unavailable or changed. Check the project’s copies.";
+const FOLDER_CHECK_TIME: Duration = Duration::from_secs(5);
+const ANSWER_TIME: Duration = Duration::from_secs(5);
 
 #[derive(Clone, PartialEq, Eq)]
 pub(in super::super) struct ProjectScope {
@@ -234,6 +241,8 @@ pub(in super::super) struct AssignmentCheck {
     pub(in super::super) allowed: bool,
     pub(in super::super) folders: FolderRules,
     pub(in super::super) targets: Option<(CheckedFolder, BTreeSet<String>)>,
+    pub(in super::super) copies: Vec<ProjectCopy>,
+    pub(in super::super) prepared: bool,
 }
 
 pub(in super::super) struct StartCheck {
@@ -241,6 +250,7 @@ pub(in super::super) struct StartCheck {
     pub(in super::super) parent: String,
     pub(in super::super) folders: FolderRules,
     pub(in super::super) targets: Option<(CheckedFolder, BTreeSet<String>)>,
+    pub(in super::super) copy: Option<Box<ProjectCopy>>,
 }
 
 pub(in super::super) struct RecoveryCheck {
@@ -352,7 +362,6 @@ pub(in super::super) enum ProjectCheck {
     Targets {
         caller: Option<Box<MainCaller>>,
         thread: Option<String>,
-        in_copy: bool,
         parent_instance: Option<String>,
         parent_mode: Option<String>,
         instance: Option<String>,
@@ -589,12 +598,7 @@ fn verify_copy_destination(
     rules: &[PathBuf],
     matches: Option<&mut [bool]>,
 ) -> Result<(), ProjectError> {
-    let invalid = || {
-        ProjectError::Filesystem(
-            "The copy, its Git branch or its original folder is unavailable or changed. Check the project’s copies."
-                .into(),
-        )
-    };
+    let invalid = || ProjectError::Filesystem(COPY_CHANGED.into());
     let working = if exact_root {
         folders.first()
     } else {
@@ -614,11 +618,32 @@ fn verify_copy_destination(
         return Err(invalid());
     }
     if let Some(matches) = matches {
-        for (applies, also) in matches.iter_mut().zip(source.matches) {
-            *applies |= also;
+        let given = given_under(&copy.from, rules);
+        for ((applies, source), given) in matches.iter_mut().zip(source.matches).zip(given) {
+            *applies |= source || given;
         }
     }
     Ok(())
+}
+
+fn check_task_copy(copy: &ProjectCopy, home: &Path, reserved: &[Folder], rules: &[PathBuf]) -> Option<CheckedTaskCopy> {
+    let mut check = resolve(Some(copy.working.path.clone().into()), rules, true, None)?;
+    let folders = check.launch_folders(home, reserved, Some(copy), rules)?;
+    Some(CheckedTaskCopy {
+        folders,
+        matches: check.matches,
+    })
+}
+
+fn given_under(from: &[CopyFolder], rules: &[PathBuf]) -> impl Iterator<Item = bool> {
+    rules.iter().map(|rule| {
+        let real = directory(rule);
+        let covers = |folder: &CopyFolder| {
+            let folder = Path::new(&folder.path);
+            folder.starts_with(rule) || real.as_ref().is_some_and(|real| folder.starts_with(real))
+        };
+        from.iter().any(covers)
+    })
 }
 
 fn resolve(
@@ -704,6 +729,12 @@ pub(in super::super) struct ProjectResult {
     pub(in super::super) other_working_folders: Option<BTreeSet<String>>,
     resolved: Option<FolderCheck>,
     pub(in super::super) observation: Option<Observation>,
+    copies: BTreeMap<String, CheckedTaskCopy>,
+}
+
+pub(in super::super) struct CheckedTaskCopy {
+    pub(in super::super) folders: Vec<Folder>,
+    pub(in super::super) matches: Vec<bool>,
 }
 
 impl ProjectResult {
@@ -761,6 +792,10 @@ impl ProjectResult {
 
     pub(in super::super) fn matches(&self) -> Option<&[bool]> {
         self.resolved.as_ref().map(|check| check.matches.as_slice())
+    }
+
+    pub(in super::super) fn task_copy(&self, copy: &ProjectCopy) -> Option<&CheckedTaskCopy> {
+        self.copies.get(&copy.id)
     }
 
     pub(in super::super) fn folder(&self) -> Option<&CheckedFolder> {
@@ -947,6 +982,9 @@ impl Service {
             .projects
             .iter()
             .any(|job| matches!(&job.request, Some((_, ProjectCheck::StartTask(check))) if check.task == task))
+            || self
+                .start_copy_of(task)
+                .is_some_and(|copy| matches!(copy.slot, Slot::Ordered(_)))
     }
 
     pub(in super::super) fn has_pending_assign(&self, thread: &str, turn: u64, key: &str) -> bool {
@@ -956,7 +994,7 @@ impl Service {
                 Some((_, ProjectCheck::Assign(check)))
                     if check.request.thread == thread && check.request.turn == turn && check.request.key != key
             )
-        })
+        }) || self.prepares_another(thread, turn, key)
     }
 
     pub(in super::super) fn checked_thread_folder(
@@ -1156,6 +1194,7 @@ impl Service {
     }
 
     pub(in super::super) fn cancel_checks(&mut self, thread: Option<&str>, turn: Option<u64>) {
+        self.cancel_preparing(thread, turn);
         if turn.is_none() {
             self.cancel_recoveries(thread, None);
         }
@@ -1351,6 +1390,18 @@ impl Service {
                 .collect();
             if current() { answers } else { Vec::new() }
         })
+    }
+
+    pub(in super::super) fn time_for_copies(&self, check: &AssignmentCheck) -> Option<Instant> {
+        let arrived = check.caller.as_ref()?.arrived;
+        let accounts = check.targets.iter().flat_map(|(_, instances)| instances).filter(|id| {
+            self.instance_config(id).is_some_and(|instance| {
+                crate::factory::limited_verification(instance.kind)
+                    == Some(crate::factory::LimitedVerification::Account)
+            })
+        });
+        let after = FOLDER_CHECK_TIME + crate::probe::ACCOUNT_CHECK_BUDGET * accounts.count() as u32 + ANSWER_TIME;
+        Some(arrived + crate::mcp::BRIDGE_LONG_CALL_TIMEOUT.saturating_sub(after))
     }
 
     pub(in super::super) fn start_project_check(
@@ -1597,9 +1648,29 @@ impl Service {
                 | ProjectCheck::Parent { .. }
                 | ProjectCheck::Result { .. }
         );
-        let mut timeout = Duration::from_secs(5);
+        let task_copies = match &check {
+            ProjectCheck::Assign(AssignmentCheck { copies, .. }) => copies.clone(),
+            ProjectCheck::StartTask(StartCheck { copy, .. }) => copy.iter().map(|copy| (**copy).clone()).collect(),
+            _ => Vec::new(),
+        };
+        let task_copies = if task_copies.is_empty() {
+            None
+        } else {
+            match self.recorded().reserved_project_folders() {
+                Ok(roots) => Some((task_copies, roots)),
+                Err(error) => return error_outcome(error.code(), error.message()),
+            }
+        };
+        let mut timeout = FOLDER_CHECK_TIME;
         let binding_check = self.assignment_binding_check(&check, &mut timeout);
-        let observe = evidence || matches!(check, ProjectCheck::Prompt { .. });
+        let observed = match &check {
+            ProjectCheck::Evidence { .. } => cwd.clone(),
+            ProjectCheck::Prompt { child, .. } => match self.recorded().folder_beside_copy(child) {
+                Ok(folder) => folder.map(PathBuf::from).or_else(|| cwd.clone()),
+                Err(error) => return error_outcome(ErrorCode::StorageError, &error),
+            },
+            _ => None,
+        };
         let settings = self.instances.settings.path().map(Path::to_path_buf);
         if std::thread::Builder::new()
             .spawn(move || {
@@ -1609,9 +1680,8 @@ impl Service {
                 let actions = actions.and_then(|(job, check_settings)| job.verify(&home, check_settings));
                 let prepared =
                     target.map(|(target, reserved, maker, copies)| target.prepare(&home, &reserved, maker, &copies));
-                let observation = cwd
+                let observation = observed
                     .as_deref()
-                    .filter(|_| observe)
                     .map(|path| Observation::take(path, settings.as_deref(), super::super::wire::unix_now()));
                 let unclaimed = other_working_folders.as_ref().and(copy.as_deref());
                 let mut resolved = if evidence || unclaimed.is_some_and(|c| crate::project::copies::recover(c).is_err())
@@ -1660,6 +1730,13 @@ impl Service {
                         Some((checked, caller.matches))
                     })
                     .unwrap_or_default();
+                let copies = task_copies.map_or_else(BTreeMap::new, |(copies, roots)| {
+                    let checked = |copy: ProjectCopy| {
+                        let folders = check_task_copy(&copy, &home, &roots, &folders)?;
+                        Some((copy.id, folders))
+                    };
+                    copies.into_iter().filter_map(checked).collect()
+                });
                 let checked_copy = destination_copy.or_else(|| copy.map(|copy| (copy, true)));
                 let _ = tx.send(ProjectResult {
                     unanswered: false,
@@ -1676,6 +1753,7 @@ impl Service {
                     scope,
                     resolved,
                     observation,
+                    copies,
                     folders: folders_result,
                 });
                 drop(signal);

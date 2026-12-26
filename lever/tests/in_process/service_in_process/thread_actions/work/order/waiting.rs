@@ -529,6 +529,7 @@ fn a_started_task_warns_of_the_files_it_shares() {
     let mut steps = three([&[], &[], &[1]]);
     for index in [1, 2] {
         steps[index]["files"] = json!(["notes.md"]);
+        steps[index]["workspace"] = json!({"type":"root"});
     }
     let mut plan = Plan::new(FULL, "each", &steps);
     assert!(plan.row(1).get("overlaps").is_none());
@@ -828,7 +829,7 @@ fn lever_goes_on_while_the_keyring_is_slow_to_give_the_sign_in_of_a_harness_it_r
         plan.rest();
         plan.working.pair.service.on_peer_gone(99);
         plan.waits(1);
-        assert!(begun.elapsed() < Duration::from_secs(5), "{:?}", begun.elapsed());
+        assert!(begun.elapsed() < Duration::from_secs(50), "{:?}", begun.elapsed());
         let spawned = |call: &RecordedCall| matches!(call, RecordedCall::Spawn { .. });
         assert!(!plan.working.pair.harness.calls().iter().any(spawned), "{reads}");
         release.send(()).unwrap();

@@ -12,8 +12,9 @@ use crate::harness::{
     EffortSelector, EffortTarget, HarnessEvent, HarnessSpawnError, ModelCatalog, SwitchInfo, Switches,
 };
 use crate::mcp;
+use crowbar_protocol::lever::ProjectCopy;
 use serde_json::{Value, json};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 impl ClaudeHarness {
     pub(super) fn depart(&mut self, transport: ClaudeTransport) {
@@ -66,6 +67,18 @@ impl ClaudeHarness {
             || serde_json::json!({"disableAllHooks":true}),
             |sandbox| sandbox.settings.clone(),
         );
+        let holds = |copy: &&ProjectCopy| Path::new(&spawn.cwd).starts_with(&copy.working.path);
+        let copy = self
+            .copy
+            .as_ref()
+            .filter(holds)
+            .filter(|_| !unsaved && limited.is_none());
+        let folders = copy
+            .into_iter()
+            .flat_map(|copy| [&copy.source].into_iter().chain(&copy.from));
+        let folders: Vec<_> = folders.map(|folder| Path::new(&folder.path)).collect();
+        let servers_off = super::settings::servers_off(&self.config, &folders);
+        let servers_off = servers_off.map_err(HarnessSpawnError::Harness)?;
         let cwd_path = PathBuf::from(&spawn.cwd);
         let cwd_arg = (limited.is_some() || cwd_path.is_dir()).then_some(cwd_path.as_path());
         let launch = |cgroup| {
@@ -89,6 +102,7 @@ impl ClaudeHarness {
                     args.extend(unsaved_args());
                 }
                 args.extend(self.config.args.iter().cloned());
+                super::settings::turn_off(&mut args, &servers_off).map_err(HarnessSpawnError::Harness)?;
             }
             let program = sandbox
                 .as_ref()

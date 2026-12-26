@@ -227,6 +227,7 @@ impl Service {
             session,
             auth: call.auth.into(),
             token: call.session.into(),
+            arrived: std::time::Instant::now(),
         });
         let valid = if crate::mcp::DISCUSSION_TOOLS.contains(&call.tool) {
             confirmed.is_none() && caller.discussion_valid(self, thread)

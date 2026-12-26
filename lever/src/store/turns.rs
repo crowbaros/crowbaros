@@ -7,6 +7,7 @@ mod shared_pictures;
 mod videos;
 mod viewed_images;
 
+pub(crate) use overlap::{full_path, meeting};
 pub(crate) use shared_pictures::{MAX_SHARED_PICTURES, PictureDigest};
 
 use super::Store;
@@ -1688,6 +1689,7 @@ impl Store {
             id,
             text: safe_plain.into_owned(),
             told: None,
+            progress: false,
         })
     }
 

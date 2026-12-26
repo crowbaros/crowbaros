@@ -13,14 +13,13 @@ pub(super) const FORBIDS_READING: &str =
     "This harness’s own policy doesn’t allow a read-only session that asks for nothing.";
 pub(super) const FORBIDS_CHILD: &str =
     "This harness’s own policy doesn’t allow the access this child would have now. Start a fresh one.";
-const FROM_COPY: &str = "A delegate from a project copy can only read for now.";
 pub(super) const NO_LIMITED_SESSION: &str = "Lever can’t open a read-only session on this harness.";
 const ONLY_READS: &str = "This child can only read. Continue it as it is or start a fresh one.";
 const ASKS_OTHERWISE: &str = "This child’s mode and the parent’s differ in when they ask the person, so Lever can’t keep to both. Ask the person to change one, or start fresh.";
 const LESS_THAN_PARENT: &str =
     "This child has less access than this thread. Continue it as it is or start a fresh one.";
 const NOW_FORBIDDEN: &str = "This harness’s own policy no longer allows the access this work was given. Give it again.";
-const NO_LONGER_FITS: &str = "The parent’s access changed after this work was given. Give it again.";
+pub(super) const NO_LONGER_FITS: &str = "The parent’s access changed after this work was given. Give it again.";
 pub(super) const MUST_ASK: &str = "The parent has to ask before work like this starts now. Give it again.";
 const HAS_PARENTS: &str = "This child has its parent’s access. Start a fresh one for less.";
 
@@ -30,7 +29,6 @@ pub(super) struct Giver<'a> {
     pub(super) kind: HarnessKind,
     pub(super) mode: &'a str,
     pub(super) limited: Option<DelegateAccess>,
-    pub(super) in_copy: bool,
 }
 
 pub(super) fn give(
@@ -66,11 +64,10 @@ pub(super) fn give(
     ];
     let mut matching = matching
         .into_iter()
-        .filter(|(matches, _)| *matches && !giver.in_copy)
+        .filter(|(matches, _)| *matches)
         .map(|(_, mode)| mode)
         .peekable();
     let why = match matching.peek() {
-        _ if giver.in_copy => FROM_COPY,
         Some(_) => FORBIDDEN,
         None => UNMATCHED,
     };
@@ -129,7 +126,7 @@ pub(super) fn still_given(
     }
     let given = if saved.limited() {
         Given::Limited(opened(child, offer?, saved)?, None)
-    } else if !giver.in_copy && fits(giver.kind, giver.mode, same_harness, saved, mode) {
+    } else if fits(giver.kind, giver.mode, same_harness, saved, mode) {
         if forbidden.iter().any(|id| id == mode) {
             return Err(NOW_FORBIDDEN.into());
         }
@@ -202,7 +199,7 @@ mod tests {
         FORBIDDEN, Giver, MORE_THAN_READS, NEEDS_PARENT, NO_LIMITED_SESSION, NOW_FORBIDDEN, continued, continued_mode,
         fits, give, opened, same_harness, still_given,
     };
-    use crate::service::proposed::{Given, Proposed};
+    use crate::service::proposed::{Given, Place, Proposed};
     use crate::service::sides::limited;
     use crate::service::thread_access::{acts_freely, has_full_access, within};
     use crowbar_protocol::lever::{
@@ -263,7 +260,6 @@ mod tests {
     struct Case {
         parent: HarnessKind,
         mode: String,
-        in_copy: bool,
         same: bool,
         child: HarnessKind,
         asked: Option<DelegateAccess>,
@@ -297,16 +293,8 @@ mod tests {
         fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
             write!(
                 f,
-                "{:?} {:?} copy={} same={} {:?} asked={:?} offer={:?} forbidden={:?} given={:?}",
-                self.parent,
-                self.mode,
-                self.in_copy,
-                self.same,
-                self.child,
-                self.asked,
-                self.offer,
-                self.forbidden,
-                self.given
+                "{:?} {:?} same={} {:?} asked={:?} offer={:?} forbidden={:?} given={:?}",
+                self.parent, self.mode, self.same, self.child, self.asked, self.offer, self.forbidden, self.given
             )
         }
     }
@@ -319,32 +307,28 @@ mod tests {
                     if same && parent != child {
                         continue;
                     }
-                    for in_copy in [false, true] {
-                        for mode in &modes {
-                            for asked in asks() {
-                                for offer in offers() {
-                                    let giver = Giver {
-                                        kind: parent,
-                                        mode,
-                                        limited: None,
-                                        in_copy,
-                                    };
-                                    let (own, full) = (mode.as_str(), full_mode(child));
-                                    for forbidden in [&[][..], &[own], &[full], &[own, full]] {
-                                        let forbidden: Vec<String> =
-                                            forbidden.iter().map(|&mode| mode.to_owned()).collect();
-                                        check(&Case {
-                                            parent,
-                                            mode: mode.clone(),
-                                            in_copy,
-                                            same,
-                                            child,
-                                            asked,
-                                            offer,
-                                            given: give(Some(&giver), same, child, asked, offer, &forbidden),
-                                            forbidden,
-                                        });
-                                    }
+                    for mode in &modes {
+                        for asked in asks() {
+                            for offer in offers() {
+                                let giver = Giver {
+                                    kind: parent,
+                                    mode,
+                                    limited: None,
+                                };
+                                let (own, full) = (mode.as_str(), full_mode(child));
+                                for forbidden in [&[][..], &[own], &[full], &[own, full]] {
+                                    let forbidden: Vec<String> =
+                                        forbidden.iter().map(|&mode| mode.to_owned()).collect();
+                                    check(&Case {
+                                        parent,
+                                        mode: mode.clone(),
+                                        same,
+                                        child,
+                                        asked,
+                                        offer,
+                                        given: give(Some(&giver), same, child, asked, offer, &forbidden),
+                                        forbidden,
+                                    });
                                 }
                             }
                         }
@@ -444,12 +428,7 @@ mod tests {
     fn the_same_harness_gets_the_parents_very_mode() {
         every_case(|case| {
             let nothing_less = case.asked.is_none_or(|asked| !asked.limited());
-            if case.same
-                && !case.in_copy
-                && nothing_less
-                && is_known_mode(&case.mode)
-                && !case.forbidden.contains(&case.mode)
-            {
+            if case.same && nothing_less && is_known_mode(&case.mode) && !case.forbidden.contains(&case.mode) {
                 assert_eq!(case.given, Ok(Given::Parent(case.mode.clone())), "{case}");
             }
         });
@@ -467,7 +446,7 @@ mod tests {
             };
             let expected = full_mode(case.child).to_owned();
             let nothing_less = case.asked.is_none_or(|asked| !asked.limited());
-            if full && !case.in_copy && nothing_less && !case.forbidden.contains(&expected) {
+            if full && nothing_less && !case.forbidden.contains(&expected) {
                 assert_eq!(case.given, Ok(Given::Parent(expected)), "{case}");
             } else {
                 assert!(!matches!(case.given, Ok(Given::Parent(_))), "{case}");
@@ -486,11 +465,7 @@ mod tests {
             }
             let matching = case.matching();
             let forbidden = !matching.is_empty() && matching.iter().all(|mode| case.forbidden.contains(mode));
-            if !forbidden
-                || case.in_copy
-                || !is_known_mode(&case.mode)
-                || case.asked.is_some_and(DelegateAccess::limited)
-            {
+            if !forbidden || !is_known_mode(&case.mode) || case.asked.is_some_and(DelegateAccess::limited) {
                 return;
             }
             let expected = match (case.asked, case.offer) {
@@ -499,15 +474,6 @@ mod tests {
                 (Some(_), _) => Err(NEEDS_PARENT.to_owned()),
             };
             assert_eq!(case.given, expected, "{case}");
-        });
-    }
-
-    #[test]
-    fn a_project_copy_gives_no_delegate_the_parents_access() {
-        every_case(|case| {
-            if case.in_copy {
-                assert!(!matches!(case.given, Ok(Given::Parent(_))), "{case}");
-            }
         });
     }
 
@@ -576,7 +542,6 @@ mod tests {
             kind,
             mode: "read-only+never",
             limited: Some(own),
-            in_copy: false,
         }
     }
 
@@ -679,12 +644,11 @@ mod tests {
     fn given_by(parent: &Member) -> BTreeSet<Member> {
         let mut members = BTreeSet::new();
         for (harness, (child, best)) in HARNESSES.into_iter().enumerate() {
-            for (asked, in_copy) in asks().flat_map(|asked| [(asked, false), (asked, true)]) {
+            for asked in asks() {
                 let giver = Giver {
                     kind: HARNESSES[parent.harness].0,
                     mode: &parent.mode,
                     limited: parent.limited.and_then(DelegateAccess::parse),
-                    in_copy,
                 };
                 let given = give(Some(&giver), harness == parent.harness, child, asked, Ok(best), &[]);
                 members.extend(given.ok().map(|given| match given {
@@ -744,7 +708,6 @@ mod tests {
                 kind: case.parent,
                 mode: &case.mode,
                 limited: None,
-                in_copy: case.in_copy,
             };
             let start_under = |forbidden, access, mode: &str, allowed| {
                 let saved = (access, mode);
@@ -761,6 +724,7 @@ mod tests {
                     given: approved.clone(),
                     chosen: None,
                     less: None,
+                    place: Place::Folder,
                 }
                 .needs_the_person(acts_freely(&case.mode));
                 for allowed in [false, true] {
@@ -768,7 +732,6 @@ mod tests {
                     if let Ok(given) = &starts {
                         assert_eq!(*given, approved, "{case}");
                         assert!(fits(case.parent, &case.mode, case.same, *access, mode), "{case} {mode}");
-                        assert!(access.limited() || !case.in_copy, "{case} {mode}");
                     }
                     assert!(starts.is_err() || allowed || !needs_yes, "{case} {mode}");
                     assert_eq!(

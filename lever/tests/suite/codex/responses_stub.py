@@ -12,8 +12,10 @@ and one with `"delegate": true` only by a child that was given a task. A call na
 answer is a JSON list of what each tool said. Codex lists no
 tools in the request of a Model that calls them through code mode. The answer
 says so when Codex and the wanted style differ. "Which speed?" is answered with
-the service tier the request asks for. A helper told to `Keep looking` runs one
-short command after another. `HELPER` in an argument is the helper that the
+the service tier the request asks for, "Which guidance?" with whether the
+request carries the AGENTS.md of the tests. A helper told to `Keep looking` runs one
+short command after another. A message that is `Run` and a JSON list of commands
+has them run in turn. `HELPER` in an argument is the helper that the
 first call started. When CALLS is the word "developer", each answer lists the
 text blocks of the developer messages the Model was sent, without Codex's own
 tagged ones. With the word "user" it lists those of the user messages.
@@ -55,11 +57,30 @@ def told(request):
     return message(json.dumps([text for text in blocks if CALLS == "user" or not text.lstrip().startswith("<")]))
 
 
+def ordered(request):
+    """The commands the last `Run` message lists, and what was said since."""
+    items = request["input"]
+    for at in range(len(items) - 1, -1, -1):
+        for block in items[at].get("content") or [] if items[at].get("role") == "user" else []:
+            if block.get("text", "").startswith("Run ["):
+                since = [item for item in items[at:] if item.get("type") in OUTPUTS]
+                return json.loads(block["text"].removeprefix("Run ")), since
+    return [], []
+
+
 def reply(request):
     if CALLS in ("developer", "user"):
         return told(request)
     if "Which speed?" in json.dumps(request["input"][-1]):
         return message(request.get("service_tier") or "standard")
+    if "Which guidance?" in json.dumps(request["input"][-1]):
+        return message("guided" if "Keep entries short." in json.dumps(request) else "unguided")
+    commands, since = ordered(request)
+    if len(since) < len(commands):
+        return {"type": "function_call", "id": f"run-{len(since)}", "call_id": f"run-{len(request['input'])}",
+                "name": "exec_command", "arguments": json.dumps({"cmd": commands[len(since)]})}
+    if commands:
+        return message(json.dumps([said(item) for item in since]))
     if CODE_MODE == bool(request.get("tools")):
         return message("Codex did not offer its tools in the wanted style.")
     outputs = [item for item in request["input"] if item.get("type") in OUTPUTS]

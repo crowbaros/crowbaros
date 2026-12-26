@@ -96,10 +96,13 @@ impl Service {
                 if self.request_from_thread() {
                     return error_outcome(ErrorCode::Unauthorized, "Only the person can confirm a bridge action.");
                 }
-                if responses.is_some() || !matches!(answer, "once" | "no") {
-                    return error_outcome(ErrorCode::InvalidAnswer, "Choose Allow once or Decline.");
+                if responses.is_some() || !waiting.record.answers.iter().any(|(offered, _)| offered == answer) {
+                    return error_outcome(
+                        ErrorCode::InvalidAnswer,
+                        "Choose one of the answers this request offers.",
+                    );
                 }
-                let Some(mut broadcasts) = self.finish_confirmation(peer, request_id, answer == "once", log) else {
+                let Some(mut broadcasts) = self.finish_confirmation(peer, request_id, answer, log) else {
                     return no_request();
                 };
                 broadcasts.extend(

@@ -45,7 +45,7 @@ impl Working {
     }
 
     pub(super) fn rows_until(&mut self, mut done: impl FnMut(&Self) -> bool) -> Vec<Value> {
-        let deadline = Instant::now() + Duration::from_secs(3);
+        let deadline = Instant::now() + LIMIT;
         let mut rows = Vec::new();
         let mut last = false;
         loop {

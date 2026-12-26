@@ -1,3 +1,4 @@
+pub(super) mod copies;
 mod discussion;
 mod handoff;
 mod notices;
@@ -38,7 +39,7 @@ fn expect_delivery(db: &rusqlite::Connection, status: &str) {
     assert_eq!(actual, status);
 }
 
-fn report(peer: &mut UnixStream, parent: &str, n: u64) -> Vec<Value> {
+pub(super) fn report(peer: &mut UnixStream, parent: &str, n: u64) -> Vec<Value> {
     let events = turn_events(peer, parent, n + 1);
     assert_eq!(text_of(&events), "answered");
     let message = events

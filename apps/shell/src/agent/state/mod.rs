@@ -340,8 +340,6 @@ struct WorkingFolder {
     choice: FolderChoice,
     #[serde(skip)]
     source: Option<String>,
-    #[serde(skip)]
-    new_copy: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
@@ -1255,7 +1253,6 @@ impl AgentState {
             cwd,
             parent_instance: self.active_instance().map(str::to_owned),
             parent_mode: self.shown_mode(),
-            in_copy: self.thread.is_none() && self.cwd.new_copy,
         }
     }
 
@@ -1684,17 +1681,6 @@ impl AgentState {
             self.cwd.path = Some(folder);
         }
         self.cwd.source = Some(source);
-    }
-
-    pub(crate) fn start_in_copy(&mut self, starts: bool) -> bool {
-        std::mem::replace(&mut self.cwd.new_copy, starts) != starts
-    }
-
-    pub(crate) fn works_in_copy(&self) -> bool {
-        match self.thread() {
-            Some(_) => self.open_thread_summary().is_some_and(|thread| thread.copy.is_some()),
-            None => self.cwd.new_copy,
-        }
     }
 
     pub(crate) fn catalog_scope(&self) -> CatalogScope {

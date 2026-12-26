@@ -1,5 +1,6 @@
-use super::super::proposed::{Given, Proposed};
+use super::super::proposed::{Given, Place, Proposed};
 use super::super::thread_access::acts_freely;
+use super::choice::Elsewhere;
 use super::{Service, ThreadMeta};
 use crate::store::DelegateGroup;
 use crowbar_protocol::lever::{Assignment, DelegationWhen, TurnDelegate, full_mode_name, mode_description};
@@ -9,7 +10,7 @@ pub(in crate::service) struct Proposal {
     pub(in crate::service) request: DelegateGroup,
     pub(in crate::service) members: Vec<Proposed>,
     pub(in crate::service) work: String,
-    pub(in crate::service) cwd: String,
+    pub(in crate::service) parent: ThreadMeta,
     pub(in crate::service) allowed: bool,
     freely: bool,
 }
@@ -18,6 +19,7 @@ pub(in crate::service) struct Card {
     pub(in crate::service) title: String,
     pub(in crate::service) detail: String,
     pub(in crate::service) replaces: Vec<String>,
+    pub(in crate::service) elsewhere: Option<Elsewhere>,
 }
 
 struct Replaced {
@@ -62,13 +64,14 @@ impl Service {
         &self,
         parent: ThreadMeta,
         request: DelegateGroup,
+        shown: Option<&[Proposed]>,
     ) -> Result<Proposal, super::RequestOutcome> {
-        let members = self.propose(&self.agent_of(&request.thread), &parent, &request)?;
+        let members = self.propose(&self.agent_of(&request.thread), &parent, &request, shown)?;
         Ok(Proposal {
             work: self.describe_work(&parent, &request, &members),
             freely: self.parent_acts_freely(&request.thread, &parent),
             allowed: false,
-            cwd: parent.cwd,
+            parent,
             request,
             members,
         })
@@ -96,6 +99,7 @@ impl Service {
         if request.earlier_turns {
             text.push_str("Each also gets the text of this thread’s recent turns.\n\n");
         }
+        let separate = members.iter().filter_map(Proposed::place).any(Place::separate);
         for (index, (choice, member)) in request.assignments.iter().zip(members).enumerate() {
             if index > 0 {
                 text.push_str("\n\n");
@@ -107,18 +111,21 @@ impl Service {
                 .instance_config(&choice.instance)
                 .map_or(choice.instance.as_str(), |instance| instance.name.as_str());
             let _ = writeln!(text, "{name} · {} · {}", choice.model, choice.effort);
-            let (given, chosen) = match member {
+            let (given, chosen, place) = match member {
                 Proposed::Refused { reason, .. } => {
                     let _ = write!(text, "Won’t start: {reason}");
                     continue;
                 }
-                Proposed::Start { given, chosen, .. } => (given, chosen),
+                Proposed::Start {
+                    given, chosen, place, ..
+                } => (given, chosen, place),
             };
             let (access, allows) = match given {
                 Given::Parent(mode) => (full_mode_name(mode), mode_description(mode)),
                 Given::Limited(access, _) => (access.label().to_owned(), access.description().to_owned()),
             };
-            let _ = write!(text, "{}\nAccess: {access}\n{allows}", parent.cwd);
+            let place = place.line(&parent.cwd, separate, !choice.after.is_empty());
+            let _ = write!(text, "{place}\nAccess: {access}\n{allows}");
             if let Some(why) = member.why() {
                 let _ = write!(text, "\n{why}");
             }
@@ -181,6 +188,7 @@ impl Service {
             title,
             detail,
             replaces,
+            elsewhere: self.elsewhere(&proposal.parent, request, &proposal.members),
         })
     }
 

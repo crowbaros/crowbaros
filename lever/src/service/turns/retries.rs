@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 
 const START_AGAIN_AFTER: Duration = Duration::from_secs(2);
 const LONGER_EACH_TIME: u32 = 4;
+const MOST_BETWEEN_COPIES: u32 = 30;
 
 /// What follows a start that failed.
 pub(super) enum AfterFailure {
@@ -28,6 +29,14 @@ fn wait_before(first: Duration, start: u32) -> Duration {
     first.saturating_mul(LONGER_EACH_TIME.saturating_pow(start.saturating_sub(2)))
 }
 
+fn wait_before_copy(first: Duration, lost: u32) -> Duration {
+    if lost < NextStart::LIMIT {
+        wait_before(first, lost + 1)
+    } else {
+        first.saturating_mul(MOST_BETWEEN_COPIES)
+    }
+}
+
 #[derive(Default)]
 pub(super) struct TaskStarts {
     put_off: HashMap<String, PutOff>,
@@ -39,6 +48,7 @@ pub(in crate::service) enum Missing {
     Folder,
     Models,
     Efforts,
+    Source,
 }
 
 pub(in crate::service) enum NextRead {
@@ -51,6 +61,7 @@ pub(in crate::service) enum NextRead {
 struct PutOff {
     tries: HashMap<Missing, u32>,
     rested_for: Option<Missing>,
+    lost_copies: u32,
     until: Option<Instant>,
 }
 
@@ -71,6 +82,17 @@ impl TurnTracker {
         let start = self.task_starts.put_off.entry(task.to_owned()).or_default();
         *start.tries.entry(Missing::Folder).or_default() += 1;
         self.rests_before_next_try(task, Missing::Folder, now)
+    }
+
+    pub(in crate::service) fn copies_again(&mut self, task: &str, counts: bool, now: Instant) -> bool {
+        let first = self.start_again_after.unwrap_or(START_AGAIN_AFTER);
+        let start = self.task_starts.put_off.entry(task.to_owned()).or_default();
+        let before = start.tries.get(&Missing::Source).copied().unwrap_or_default();
+        let counted = if counts { before + 1 } else { 0 };
+        start.tries = HashMap::from([(Missing::Source, counted)]);
+        start.lost_copies = start.lost_copies.saturating_add(1);
+        start.until = Some(now + wait_before_copy(first, start.lost_copies));
+        counted < NextStart::LIMIT
     }
 
     pub(in crate::service) fn next_read(&mut self, task: &str, missing: Missing, now: Instant) -> NextRead {
@@ -302,9 +324,34 @@ impl Service {
 
 #[cfg(test)]
 mod tests {
-    use super::{START_AGAIN_AFTER, wait_before};
+    use super::{START_AGAIN_AFTER, TurnTracker, wait_before, wait_before_copy};
     use crate::store::NextStart;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_lost_copy_is_made_again_after_two_and_eight_seconds_and_then_every_minute() {
+        let waits: Vec<_> = (1..=5)
+            .map(|n| wait_before_copy(START_AGAIN_AFTER, n).as_secs())
+            .collect();
+        assert_eq!(waits, [2, 8, 60, 60, 60]);
+    }
+
+    #[test]
+    fn only_three_copies_in_a_row_that_were_lost_for_a_reason_that_counts_end_a_start() {
+        for order in 0..1_u32 << 8 {
+            let mut turns = TurnTracker::default();
+            let mut in_a_row = 0;
+            for step in 0..8 {
+                let counts = order & (1 << step) != 0;
+                in_a_row = if counts { in_a_row + 1 } else { 0 };
+                let goes_on = turns.copies_again("task", counts, Instant::now());
+                assert_eq!(goes_on, in_a_row < 3, "{order:08b} {step}");
+                if !goes_on {
+                    break;
+                }
+            }
+        }
+    }
 
     #[test]
     fn each_wait_is_longer_and_all_of_them_are_short() {

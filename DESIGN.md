@@ -462,6 +462,8 @@ Fold what a delegate or a subagent was asked to do to one quiet row: an icon, **
 
 A task that waits for others has a muted clock where a working one has its time. The line below says what it waits for, and what to do when only the person can let it go on. It has no thread yet, so its row is no link and takes no focus. If it can never start, say **Not started** and why.
 
+A delegate that can write says where it works before **Can edit**: **Project folder**, **Parent’s copy** or **Own copy**, with the folder or copy icon and the words whole. The title, the activity and **Can edit** give way first, and only **Waiting for you** may clip it. When the place and the status don't both fit beside the title, put the status on the line below. Leave a place off a delegate that can only read and off one that never started. Its spoken name or tooltip can still say what it reads.
+
 Keep cards, menus and start rows at 648px beside the default text, wider with larger text, or at their own smaller width. Open a menu over the side of the message box that holds its control.
 
 Rest the empty message box at 140px tall with its controls and 24px below it. Let it grow with the draft, then scroll. A press anywhere in it that is not on a control puts the caret in the text. Give the room back to the thread, down to one line of text and 12px below, as the area narrows from 640px to 480px or the drawer shortens from 720px to 560px. Beside an open request, keep one line of text. These heights grow with larger text.

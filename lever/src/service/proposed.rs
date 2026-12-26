@@ -1,4 +1,61 @@
-use crowbar_protocol::lever::DelegateAccess;
+use crate::project::copies::launch_start;
+use crowbar_protocol::lever::{CopyStart, DelegateAccess, LaunchCopy, ProjectCopy, mode_can_write};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Place {
+    Folder,
+    Copy {
+        of: String,
+        options: Box<LaunchCopy>,
+        why: Option<String>,
+    },
+    Own(Box<ProjectCopy>),
+}
+
+impl Place {
+    pub(super) fn separate(&self) -> bool {
+        !matches!(self, Self::Folder)
+    }
+
+    pub(super) fn line(&self, folder: &str, others_separate: bool, waits: bool) -> String {
+        match self {
+            Self::Folder if !others_separate => folder.to_owned(),
+            Self::Folder => format!("Works in {folder}, shared with this thread"),
+            Self::Copy { of, options, why } => {
+                let when = if waits {
+                    "made when it starts, from"
+                } else {
+                    "made from"
+                };
+                let start = launch_start(options).unwrap_or_default();
+                let mut lines = vec![format!("Works in its own copy of {of}, {when} {}", made_from(&start))];
+                lines.extend(options.branch.as_ref().map(|name| format!("Branch: {name}")));
+                if !options.exclude.is_empty() {
+                    lines.push(format!("Left out: {}", options.exclude.join(", ")));
+                }
+                lines.extend(
+                    options
+                        .compare_with
+                        .as_ref()
+                        .map(|id| format!("Compared with: commit {id}")),
+                );
+                lines.extend(why.clone());
+                lines.join("\n")
+            }
+            Self::Own(copy) => format!("Continues in its own copy {}", copy.working.path),
+        }
+    }
+}
+
+pub(super) fn made_from(start: &CopyStart) -> String {
+    match start {
+        CopyStart::Current => "its current files, with uncommitted and untracked work".into(),
+        CopyStart::Revision(id) if id == "HEAD" => "its last commit".into(),
+        CopyStart::Revision(id) => format!("commit {id}"),
+        CopyStart::Branch(name) => format!("branch {name}"),
+        CopyStart::RemoteDefault => "the default branch of origin, as last fetched".into(),
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Given {
@@ -13,6 +70,10 @@ impl Given {
             Self::Limited(access, _) => *access,
         }
     }
+
+    pub(super) fn writes(&self) -> bool {
+        matches!(self, Self::Parent(mode) if mode_can_write(mode))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -21,6 +82,7 @@ pub(super) enum Proposed {
         given: Given,
         chosen: Option<DelegateAccess>,
         less: Option<&'static str>,
+        place: Place,
     },
     Refused {
         access: DelegateAccess,
@@ -44,6 +106,37 @@ impl Proposed {
                 reason: format!("It waits for assignment {position}, which can’t start."),
                 unavailable,
             };
+        }
+    }
+
+    pub(super) fn place(&self) -> Option<&Place> {
+        match self {
+            Self::Start { place, .. } => Some(place),
+            Self::Refused { .. } => None,
+        }
+    }
+
+    pub(super) fn writes_in(&self) -> Option<&Place> {
+        match self {
+            Self::Start { given, place, .. } if given.writes() => Some(place),
+            _ => None,
+        }
+    }
+
+    pub(super) fn shares_the_folder(&self) -> bool {
+        self.writes_in() == Some(&Place::Folder)
+    }
+
+    pub(super) fn moved_to(&mut self, to: Place) {
+        if let Self::Start { place, .. } = self {
+            *place = to;
+        }
+    }
+
+    pub(super) fn own_copy(&self) -> Option<&ProjectCopy> {
+        match self.place()? {
+            Place::Own(copy) => Some(copy),
+            _ => None,
         }
     }
 
@@ -72,7 +165,7 @@ impl Proposed {
 
 #[cfg(test)]
 mod tests {
-    use super::{Given, Proposed};
+    use super::{Given, Place, Proposed};
     use crowbar_protocol::lever::DelegateAccess;
 
     fn starts() -> Proposed {
@@ -80,6 +173,7 @@ mod tests {
             given: Given::Limited(DelegateAccess::Commands, None),
             chosen: None,
             less: None,
+            place: Place::Folder,
         }
     }
 

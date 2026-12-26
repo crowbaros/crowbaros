@@ -1131,6 +1131,19 @@ impl DelegateStatus {
     }
 }
 
+/// What a thread's record says about giving its delegates project copies.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CopyOffer {
+    /// Whether an assignment may ask for a copy. Making it can still fail.
+    pub available: bool,
+    /// Why an assignment may not ask for one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+    /// The original project folder of a thread that works in a copy itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DelegateCapacity {
     /// The parent's own places.

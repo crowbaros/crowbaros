@@ -34,7 +34,7 @@ fn copy(id: &str, start: CopyStart, git: bool, exclusions: Vec<CopyExclusions>) 
             path: FOLDER.into(),
             identity: "source".into(),
         },
-        from: None,
+        from: Vec::new(),
         working: CopyFolder {
             path: format!("/home/crowbar/.local/state/crowbar-lever/copies/{id}"),
             identity: id.into(),

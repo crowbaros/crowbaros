@@ -2636,6 +2636,10 @@ impl Service {
             if self.keeps_other_instructions(thread_id, &cwd) {
                 return self.restart_for_instructions(thread_id, turn, &slot_instance, log);
             }
+            let copy = match self.recorded().delegates_copy(&cwd) {
+                Ok(copy) => copy,
+                Err(error) => return self.fail_turn(thread_id, turn, error.message().to_owned(), log),
+            };
             let thread_key = HarnessKey::Thread(thread_id.to_string());
             self.park_and_clear_pending_fork_discards(&thread_key);
             let fork = self.native_fork_for_turn(thread_id, turn, &slot_instance, effective_existing);
@@ -2653,6 +2657,9 @@ impl Service {
             let Some(harness) = self.thread_harness_mut(thread_id) else {
                 return Vec::new();
             };
+            if let Some(copy) = copy {
+                harness.prepare_copy(&copy);
+            }
             harness.remember_models(known);
             // Re-seed historical act/subagent IDs so a restarted harness's references resolve cleanly.
             harness.prepare_fork(fork);

@@ -21,9 +21,9 @@ pub(super) const SLICE_BYTES: usize = 1024 * 1024;
 
 /// Whether anything of a turn can still change: it works, a subagent of it
 /// works, a command of it runs on in the background, or it holds a request, a
-/// Share card, or a message that waits. The `newest` turn of a thread also can
-/// while an act of it is still open: the harness may finish the act after the
-/// turn ends.
+/// Share card, a message that waits, or a note of work under way. The `newest`
+/// turn of a thread also can while an act of it is still open: the harness may
+/// finish the act after the turn ends.
 pub(super) fn can_change(turn: &TurnRecord, newest: bool) -> bool {
     let open = |state: &ActState| matches!(state, ActState::Pending | ActState::Working);
     turn.state == TurnState::Working
@@ -40,6 +40,7 @@ pub(super) fn can_change(turn: &TurnRecord, newest: bool) -> bool {
             .iter()
             .any(|request| request.state == RequestState::Waiting)
         || !turn.share_requests.is_empty()
+        || turn.notes.iter().any(|note| note.progress)
         || turn
             .compactions
             .iter()

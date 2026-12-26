@@ -1636,7 +1636,6 @@ fn asking_for_targets_and_giving_work_have_one_request_and_one_reply_each() {
         json!({"op":"delegate","thread":"t-p","turn":4,"key":"k","report":"group","assignments":[assignment]}),
         json!({"op":"delegate-targets","thread":"t-p","instance":"codex"}),
         json!({"op":"delegate-targets","cwd":"/work","parent_instance":"codex","parent_mode":"unrestricted"}),
-        json!({"op":"delegate-targets","cwd":"/work","in_copy":true,"parent_instance":"codex","parent_mode":"unrestricted"}),
     ] {
         let request: ClientRequest = serde_json::from_value(value.clone()).unwrap();
         assert_eq!(serde_json::to_value(&request).unwrap(), value);
@@ -1646,6 +1645,10 @@ fn asking_for_targets_and_giving_work_have_one_request_and_one_reply_each() {
             {"task":"task-1","refusal":"This child is busy."}]}),
         json!({"reply":"delegate-targets","thread":"t-p","parent_mode":"full-access","delegation":"whenever-useful",
             "capacity":{"limit":3,"active":0,"available":3},"targets":[]}),
+        json!({"reply":"delegate-targets","thread":"t-p","parent_mode":"full-access",
+            "copies":{"available":true,"source":"/work/Book"},"targets":[]}),
+        json!({"reply":"delegate-targets","thread":"t-p","parent_mode":"full-access",
+            "copies":{"available":false,"why":"This folder is in no project."},"targets":[]}),
     ] {
         let reply: Reply = serde_json::from_value(value.clone()).unwrap();
         assert!(matches!(reply, Reply::Delegated(_) | Reply::DelegateTargets { .. }));
@@ -1707,30 +1710,53 @@ fn a_target_shows_what_a_delegate_gets_and_what_it_can_ask_for() {
 }
 
 #[test]
-fn changed_files_are_told_as_reported_or_as_nobodys_and_counted_whole() {
-    let changes = |reported: &[&str], reported_count, unattributed: &[&str], unattributed_count| TaskChanges {
-        reported: reported.iter().map(ToString::to_string).collect(),
-        reported_count,
-        unattributed: unattributed.iter().map(ToString::to_string).collect(),
-        unattributed_count,
+fn changed_files_are_told_as_the_tasks_or_as_nobodys_and_counted_whole() {
+    let told = |reported: &[&str], reported_count, unattributed: &[&str], unattributed_count, alone| {
+        let changes = TaskChanges {
+            reported: reported.iter().map(ToString::to_string).collect(),
+            reported_count,
+            unattributed: unattributed.iter().map(ToString::to_string).collect(),
+            unattributed_count,
+            alone,
+        };
+        (changes.changed(), changes.doubted())
     };
-    assert_eq!(changes(&[], 0, &[], 0).lines(), Vec::<String>::new());
-    assert_eq!(changes(&["a.rs"], 1, &[], 0).lines(), ["Changed a.rs."]);
-    assert_eq!(
-        changes(&["a.rs", "b.rs"], 2, &[], 0).lines(),
-        ["Changed a.rs and 1 other file."]
-    );
-    assert_eq!(
-        changes(&["a.rs", "b.rs"], 20, &["Cargo.lock"], 1).lines(),
-        [
-            "Changed a.rs and 19 other files.",
-            "Cargo.lock changed while this thread worked. Lever can’t tell who changed it."
-        ]
-    );
-    assert_eq!(
-        changes(&[], 0, &["a\nb.rs", "c.rs"], 2).lines(),
-        ["a b.rs and 1 other file changed while this thread worked. Lever can’t tell who changed them."]
-    );
+    let said = |changed: &str, doubted: &str| {
+        let said = |line: &str| (!line.is_empty()).then(|| line.to_owned());
+        (said(changed), said(doubted))
+    };
+    for alone in [false, true] {
+        assert_eq!(told(&[], 0, &[], 0, alone), said("", ""));
+        assert_eq!(told(&["a.rs"], 1, &[], 0, alone), said("Changed a.rs.", ""));
+        assert_eq!(
+            told(&["a.rs", "b.rs"], 2, &[], 0, alone),
+            said("Changed a.rs and 1 other file.", "")
+        );
+    }
+    let lock = "Cargo.lock changed while this thread worked. Lever can’t tell who changed it.";
+    let two = "a b.rs and 1 other file changed while this thread worked. Lever can’t tell who changed them.";
+    for (reported, count, unattributed, others, shared, alone) in [
+        (
+            &["a.rs", "b.rs"][..],
+            20,
+            &["Cargo.lock"][..],
+            1,
+            said("Changed a.rs and 19 other files.", lock),
+            "Changed a.rs and 20 other files.",
+        ),
+        (
+            &[],
+            0,
+            &["a\nb.rs", "c.rs"],
+            2,
+            said("", two),
+            "Changed a b.rs and 1 other file.",
+        ),
+        (&[], 0, &["Cargo.lock"], 1, said("", lock), "Changed Cargo.lock."),
+    ] {
+        assert_eq!(told(reported, count, unattributed, others, false), shared);
+        assert_eq!(told(reported, count, unattributed, others, true), said(alone, ""));
+    }
 }
 
 #[test]
@@ -2764,6 +2790,78 @@ fn videos_belong_to_the_text_that_embeds_them_and_open_by_id_only() {
     }
 }
 
+#[test]
+fn a_task_tells_whether_its_copy_is_made_and_why_it_has_one() {
+    let mut row = serde_json::to_value(held_assignment()).unwrap();
+    assert!(row.get("copy").is_none());
+    let place = json!({"copy_id":"c-1","copy_path":"/copies/c-1","copy_source":"/work","copy_branch":"lever/one"});
+    let why = json!({"why":"This project starts work in copies."});
+    let both = json!({"copy_id":"c-1","copy_path":"/copies/c-1","copy_source":"/work","why":"It was asked for."});
+    for (saved, made, chosen) in [
+        (place, true, false),
+        (why, false, true),
+        (both, true, true),
+        (json!({}), false, false),
+    ] {
+        row["copy"] = saved.clone();
+        let task: TaskSummary = serde_json::from_value(row.clone()).unwrap();
+        let copy = task.copy.as_ref().unwrap();
+        assert_eq!((copy.made.is_some(), copy.why.is_some()), (made, chosen), "{saved}");
+        assert_eq!(serde_json::to_value(&task).unwrap()["copy"], saved);
+    }
+}
+
+#[test]
+fn only_an_ended_task_whose_every_known_change_is_in_its_copy_says_so() {
+    let made = json!({"copy_id":"c-1","copy_path":"/copies/c-1","copy_source":"/work"});
+    let why = json!({"why":"This project starts work in copies."});
+    let copies = [json!({"copy":made}), json!({"copy":why}), json!({})];
+    let reported = |files: &[&str]| json!({"changes":{"reported":files,"reported_count":files.len()}});
+    let unsure = json!({"changes":{"unattributed":["Cargo.lock"],"unattributed_count":1}});
+    let overlap = |evidence: &str, file: &str| json!({"overlaps":[{"thread":"t-2","evidence":evidence,"files":[file],"count":1}]});
+    let joined = |parts: &[&Value]| {
+        let mut row = serde_json::to_value(held_assignment()).unwrap();
+        let fields = parts.iter().flat_map(|part| part.as_object().unwrap().clone());
+        row.as_object_mut().unwrap().extend(fields);
+        row
+    };
+    let counted = |mut row: Value, count: &str| {
+        let named = row.pointer_mut(count).unwrap();
+        *named = json!(named.as_u64().unwrap() + 1);
+        row
+    };
+    let both = |evidence| {
+        let mut both = reported(&["worker.py"]);
+        both["overlaps"] = overlap(evidence, "/work/a.py")["overlaps"].take();
+        both
+    };
+    for (changes, inside) in [
+        (json!({}), false),
+        (reported(&["worker.py"]), true),
+        (reported(&["/work/worker.py"]), false),
+        (unsure.clone(), true),
+        (reported(&["/tmp/notes.md", "worker.py"]), false),
+        (overlap("reported", "worker.py"), true),
+        (overlap("unattributed", "worker.py"), true),
+        (overlap("expected", "worker.py"), false),
+        (overlap("reported", "/work/worker.py"), false),
+        (both("unattributed"), false),
+        (both("expected"), true),
+        (counted(reported(&["worker.py"]), "/changes/reported_count"), false),
+        (counted(unsure, "/changes/unattributed_count"), false),
+        (counted(overlap("reported", "worker.py"), "/overlaps/0/count"), false),
+    ] {
+        for copy in &copies {
+            for state in ["working", "done", "failed", "stopped", "interrupted"] {
+                let row = joined(&[&json!({"state":state}), copy, &changes]);
+                let task: TaskSummary = serde_json::from_value(row.clone()).unwrap();
+                let expected = inside && copy == &copies[0] && state != "working";
+                assert_eq!(task.only_in_its_copy().is_some(), expected, "{row}");
+            }
+        }
+    }
+}
+
 fn held_assignment() -> TaskSummary {
     serde_json::from_value(json!({
         "access":"files-only","mode":"read-only+never","id":"check","group":"review","turn":3,"position":0,"state":"interrupted","ended":2,
@@ -3388,6 +3486,40 @@ fn a_waiting_task_names_only_what_has_yet_to_succeed() {
         task.after = vec![api("working")];
         assert_eq!(task.wait_status().unwrap(), "Waits for “Check the API”");
     }
+
+    let mut task = waiting(vec![api("done")]);
+    task.copy = serde_json::from_value(json!({})).unwrap();
+    assert_eq!(task.wait_status().unwrap(), "Preparing its copy");
+    task.needs = Some(StartNeed::Message);
+    assert_eq!(
+        task.wait_status().unwrap(),
+        "Ready to start. Write to this thread to go on."
+    );
+    task.after = vec![api("working")];
+    assert_eq!(task.wait_status().unwrap(), "Waits for “Check the API”");
+}
+
+#[test]
+fn a_place_is_in_the_request_and_the_receipt_only_when_there_is_one() {
+    let mut assignment = json!({"instance":"work","model":"example","effort":"high","brief":"Write it.",
+        "workspace":{"type":"copy","compare_with":"0123456789012345678901234567890123456789"}});
+    let typed: Assignment = serde_json::from_value(assignment.clone()).unwrap();
+    assert!(matches!(&typed.workspace, Some(LaunchWorkspace::Copy(copy)) if copy.compare_with.is_some()));
+    assert_eq!(serde_json::to_value(&typed).unwrap(), assignment);
+    assignment["workspace"] = Value::Null;
+    assert!(serde_json::from_value::<Assignment>(assignment.clone()).is_err());
+    assignment.as_object_mut().unwrap().remove("workspace");
+    let plain: Assignment = serde_json::from_value(assignment.clone()).unwrap();
+    assert_eq!(serde_json::to_value(plain).unwrap(), assignment);
+
+    let mut member = json!({"task":"a","child":"t","access":"parent","mode":"full-access","overlaps":[],
+        "copy":{"copy_id":"c-one","copy_path":"/copies/c-one","copy_source":"/work/Book","left_out":["2 links (a, b)"]}});
+    let typed: DelegateMember = serde_json::from_value(member.clone()).unwrap();
+    assert_eq!(serde_json::to_value(typed).unwrap(), member);
+    member.as_object_mut().unwrap().remove("copy");
+    let typed: DelegateMember = serde_json::from_value(member.clone()).unwrap();
+    assert!(matches!(&typed.outcome, DelegateOutcome::Started { copy: None, .. }));
+    assert_eq!(serde_json::to_value(typed).unwrap(), member);
 }
 
 #[test]
@@ -3401,6 +3533,10 @@ fn an_order_is_in_the_request_the_receipt_and_the_task_and_only_when_there_is_on
     let plain: Assignment = serde_json::from_value(assignment.clone()).unwrap();
     assert_eq!(serde_json::to_value(plain).unwrap(), assignment);
 
+    let member =
+        json!({"task":"c","after":["a","b"],"access":"parent","mode":"full-access","copy":{"why":"It may meet."}});
+    let typed: DelegateMember = serde_json::from_value(member.clone()).unwrap();
+    assert_eq!(serde_json::to_value(typed).unwrap(), member);
     let member = json!({"task":"c","after":["a","b"],"access":"parent","mode":"full-access"});
     let typed: DelegateMember = serde_json::from_value(member.clone()).unwrap();
     assert!(matches!(&typed.outcome, DelegateOutcome::Waits { after, .. } if after == &["a", "b"]));

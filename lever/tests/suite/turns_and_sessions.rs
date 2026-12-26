@@ -1040,6 +1040,7 @@ fn lever_speaks_every_message_documented_in_readme() {
                 "turn-changes",
                 "models",
                 "note",
+                "note-gone",
                 "notes-changed",
                 "prompt-suggestion",
                 "project-script",
@@ -1778,6 +1779,11 @@ fn lever_speaks_every_message_documented_in_readme() {
     );
     record(starting, &mut seen_replies, &mut seen_events);
     record(completed, &mut seen_replies, &mut seen_events);
+    record(
+        crate::codex::exercise_progress_example(),
+        &mut seen_replies,
+        &mut seen_events,
+    );
     for event in crate::codex::exercise_status_examples() {
         record(event, &mut seen_replies, &mut seen_events);
     }

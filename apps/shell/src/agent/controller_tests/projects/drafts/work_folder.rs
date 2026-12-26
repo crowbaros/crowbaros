@@ -82,34 +82,38 @@ fn place(ctrl: &AgentController) -> DraftPlace {
 }
 
 #[test]
-fn a_draft_that_will_start_in_a_copy_asks_who_can_take_a_task_from_there() {
-    let wanted = |effects: &[AgentEffect]| {
-        effects.iter().find_map(|effect| match effect {
-            AgentEffect::SendLeverCommand(AgentCommand::FetchDelegateTargets { key }) => Some(key.clone()),
-            _ => None,
+fn a_draft_offers_the_same_delegates_in_the_project_folder_and_in_a_copy() {
+    let asked = |effects: &[AgentEffect]| {
+        effects.iter().any(|effect| {
+            matches!(
+                effect,
+                AgentEffect::SendLeverCommand(AgentCommand::FetchDelegateTargets { .. })
+            )
         })
     };
-    let answer = |ctrl: &mut AgentController, why: Option<&str>| {
-        let access = if why.is_some() { "files-only" } else { "parent" };
-        let target = json!({"instance":"opencode","name":"OpenCode","status":"available","access":access,
-            "mode":"full-access","why":why,"models":[{"id":"zen/big-pickle","efforts":["high"]}]});
+    let offered = |ctrl: &AgentController| {
+        let menu = ctrl.menu().unwrap();
+        let item = menu.items.iter().rfind(|item| item.refusal.is_none()).unwrap();
+        (item.label.clone(), item.detail.clone())
+    };
+    for by_default in [true, false] {
+        let mut ctrl = draft("");
+        ctrl.handle_intent(AgentIntent::DrawerOpened);
+        assert!(asked(
+            &ctrl.handle_intent(AgentIntent::DraftChanged("Check it with @".into()))
+        ));
+        let key = ctrl.state().delegate_targets_key();
+        assert_eq!((&key.thread, key.cwd.as_deref()), (&None, Some("/work/Books")));
+        let target = json!({"instance":"opencode","name":"OpenCode","status":"available","access":"parent",
+            "mode":"full-access","models":[{"id":"zen/big-pickle","efforts":["high"]}]});
         ctrl.handle_event(AgentEvent::DelegateTargets {
-            key: ctrl.state().delegate_targets_key(),
+            key: key.clone(),
             parent_mode: "full-access".into(),
             capacity: None,
             targets: vec![serde_json::from_value(target).unwrap()],
         });
-        let menu = ctrl.menu().unwrap();
-        let offered = menu.items.iter().rfind(|item| item.refusal.is_none()).unwrap();
-        offered.detail.clone()
-    };
-    let only_reads = Some("A delegate from a project copy can only read for now.");
-    for by_default in [true, false] {
-        let mut ctrl = draft("");
-        ctrl.handle_intent(AgentIntent::DrawerOpened);
-        let asked = wanted(&ctrl.handle_intent(AgentIntent::DraftChanged("Check it with @".into())));
-        assert!(!asked.expect("the list is asked for").in_copy);
-        assert_eq!(answer(&mut ctrl, None), "Full access");
+        let in_folder = offered(&ctrl);
+        assert_eq!(in_folder.1, "Full access");
 
         let folder = WorkFolder {
             copy_by_default: by_default,
@@ -123,31 +127,14 @@ fn a_draft_that_will_start_in_a_copy_asks_who_can_take_a_task_from_there() {
             },
             found: Ok(Box::new(folder)),
         });
-        let effects = if by_default {
-            effects
-        } else {
-            assert_eq!(wanted(&effects), None);
-            choose(&mut ctrl, FolderAction::Create(CopyStart::Current))
-        };
-        let asked = wanted(&effects).expect("the list is asked for again");
-        assert!(asked.in_copy && asked.thread.is_none());
-        assert_eq!(asked.cwd.as_deref(), Some("/work/Books"));
-        assert_eq!(answer(&mut ctrl, only_reads), "Files only · In a project copy");
-
-        let request = if by_default {
-            copying(&choose(&mut ctrl, FolderAction::Create(CopyStart::Current)))
-        } else {
-            copying(&effects)
-        };
+        assert!(!asked(&effects));
+        assert_eq!(offered(&ctrl), in_folder);
+        let effects = choose(&mut ctrl, FolderAction::Create(CopyStart::Current));
+        assert!(!asked(&effects));
+        let request = copying(&effects);
+        assert_eq!(offered(&ctrl), in_folder);
         finish(&mut ctrl, &request, Ok(()));
-        assert!(ctrl.state().delegate_targets_key().in_copy);
-        choose(&mut ctrl, FolderAction::Show);
-        ctrl.handle_event(AgentEvent::ProjectCopies {
-            copies: Vec::new(),
-            before: None,
-        });
-        choose(&mut ctrl, FolderAction::Folder);
-        assert!(!ctrl.state().delegate_targets_key().in_copy);
+        assert_eq!((ctrl.state().delegate_targets_key(), offered(&ctrl)), (key, in_folder));
     }
 }
 

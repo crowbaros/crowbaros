@@ -351,7 +351,7 @@ fn codex(access: &str) -> Value {
 }
 
 #[test]
-fn a_first_message_in_a_copy_names_only_a_delegate_that_reads() {
+fn a_first_message_in_a_copy_names_a_delegate_with_the_access_of_its_thread() {
     let mut desk = Desk::new();
     let folder = desk.folder("Book");
     let project = desk.open(&folder);
@@ -359,42 +359,32 @@ fn a_first_message_in_a_copy_names_only_a_delegate_that_reads() {
     let working = copy["working"]["path"].as_str().unwrap().to_owned();
     desk.add_codex();
     desk.offer("review-codex", folder.to_str().unwrap(), "gpt-5.4");
-    let list = |desk: &mut Desk, cwd: &str, in_copy: bool| {
-        let query = json!({"op":"delegate-targets","cwd":cwd,"in_copy":in_copy,"instance":"review-codex",
+    let list = |desk: &mut Desk, cwd: &str| {
+        let query = json!({"op":"delegate-targets","cwd":cwd,"instance":"review-codex",
             "parent_instance":"review-codex","parent_mode":"unrestricted"});
         let reply = desk.call(&query);
         assert_eq!(reply["reply"], "delegate-targets", "{reply}");
         reply["targets"][0].clone()
     };
-    let only_reads = |target: &Value| {
-        assert_eq!(target["status"], "available", "{target}");
-        assert_eq!(target["access"], "commands", "{target}");
-        assert!(target["why"].as_str().unwrap().contains("project copy"), "{target}");
-    };
-    let in_folder = list(&mut desk, folder.to_str().unwrap(), false);
-    assert_eq!(in_folder["access"], "parent", "{in_folder}");
-    only_reads(&list(&mut desk, folder.to_str().unwrap(), true));
+    let in_folder = list(&mut desk, folder.to_str().unwrap());
+    assert_eq!(
+        (&in_folder["status"], &in_folder["access"], &in_folder["mode"]),
+        (&json!("available"), &json!("parent"), &json!("unrestricted")),
+        "{in_folder}"
+    );
     let mut request = first(&project, &folder, json!({"type":"existing_copy","id":copy["id"]}));
     request["instance"] = json!("review-codex");
     request["mode"] = json!("unrestricted");
     request["delegate"] = codex("parent");
     desk.harness.take_calls();
     assert!(desk.ask(1, &request).is_none());
-    let (read, refused) = desk.answer_models(1, Some("gpt-5.4"));
+    let (read, sent) = desk.answer_models(1, Some("gpt-5.4"));
     assert_eq!(read, std::slice::from_ref(&working));
-    assert_eq!(refused["code"], "refused", "{refused}");
-    assert_eq!(refused["request"], KEY, "{refused}");
-    assert!(
-        refused["message"].as_str().unwrap().contains("access changed"),
-        "{refused}"
-    );
-    assert!(desk.threads().is_empty());
-    for in_copy in [false, true] {
-        only_reads(&list(&mut desk, &working, in_copy));
-    }
-    request["delegate"] = codex("commands");
-    let sent = desk.call(&request);
     assert_eq!(sent["reply"], "sent", "{sent}");
+    let in_copy = list(&mut desk, &working);
+    for field in ["status", "access", "mode", "allows", "why", "models"] {
+        assert_eq!(in_copy.get(field), in_folder.get(field), "{in_copy}");
+    }
     let saved: String = rusqlite::Connection::open(&desk.database)
         .unwrap()
         .query_row(
@@ -404,7 +394,7 @@ fn a_first_message_in_a_copy_names_only_a_delegate_that_reads() {
         )
         .unwrap();
     assert!(
-        saved.starts_with(&working) && saved.contains("\"access\":\"commands\""),
+        saved.starts_with(&working) && saved.contains("\"access\":\"parent\""),
         "{saved}"
     );
 }

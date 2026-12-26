@@ -24,7 +24,7 @@ fn waiting() -> Working {
     fail_folder_check(working, 1)
 }
 
-fn fail_folder_check(mut working: Working, start: u8) -> Working {
+pub(super) fn fail_folder_check(mut working: Working, start: u8) -> Working {
     let child = working.child.clone();
     let deadline = Instant::now() + LIMIT;
     let mut answered = 0;

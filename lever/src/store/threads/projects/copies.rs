@@ -202,6 +202,26 @@ impl Store {
         Ok(())
     }
 
+    pub(in crate::store::threads) fn claim_task_copy(
+        &self,
+        parent: &str,
+        copy: &ProjectCopy,
+        receipt: &ThreadLaunch,
+        folder: FolderFingerprint,
+    ) -> Result<(), ProjectError> {
+        if self.copy_setup(copy)? != Some(CopySetup::Task(parent.to_owned())) {
+            return Err(invalid("This copy was not made for this delegate."));
+        }
+        let given_in = self.copy_for_thread(parent)?;
+        let from_a_copy = given_in.is_some_and(|(given_in, _)| given_in.project == copy.project);
+        self.conn.execute(
+            "UPDATE threads SET project_id=?2,project_state='chosen'
+             WHERE id=?1 AND (project_id=?2 OR ?3 AND project_id IS NULL)",
+            params![receipt.thread_id, copy.project, from_a_copy],
+        )?;
+        self.claim_copy(receipt, folder)
+    }
+
     pub(crate) fn choose_fork_copy(
         &self,
         checked: &ForkChoice,
@@ -393,6 +413,14 @@ impl Store {
         Ok(())
     }
 
+    pub(in crate::store::threads) fn saved_copy(&self, id: &str) -> Result<Option<ProjectCopy>, ProjectError> {
+        let details: Option<String> = self
+            .conn
+            .query_row("SELECT details FROM project_copies WHERE id=?1", [id], |row| row.get(0))
+            .optional()?;
+        details.as_deref().map(read_copy).transpose()
+    }
+
     pub(crate) fn managed_copy(&self, project: &str, id: &str) -> Result<Box<ProjectCopy>, ProjectError> {
         let unavailable = || invalid("Choose a managed copy listed for this project.");
         let details = self
@@ -541,6 +569,21 @@ impl Store {
         Ok(Some((id.to_owned(), exact_root)))
     }
 
+    pub(crate) fn delegates_copy(&self, cwd: &str) -> Result<Option<ProjectCopy>, ProjectError> {
+        let Ok(Some((id, _))) = self.copy_id_in_path(cwd) else {
+            return Ok(None);
+        };
+        let details = self
+            .conn
+            .query_row(
+                "SELECT details FROM project_copies WHERE id=?1 AND json_array_length(details,'$.from')>0",
+                [id],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?;
+        details.as_deref().map(read_copy).transpose()
+    }
+
     fn copy_by_id(&self, id: &str) -> Result<Box<ProjectCopy>, ProjectError> {
         let project: String = self
             .conn
@@ -684,7 +727,11 @@ impl Store {
                     owned
                 } else {
                     self.check_direct_folder(folders)?;
-                    delegate.independent || self.direct_parent_matches(&delegate.parent, &delegate.cwd, folders)?
+                    delegate.independent
+                        || match self.copy_folder_matches(&delegate.parent, folders)? {
+                            Some(held) => held,
+                            None => self.direct_parent_matches(&delegate.parent, &delegate.cwd, folders)?,
+                        }
                 };
             return Ok(Some(working_ok && owner_ok));
         }
@@ -719,6 +766,14 @@ impl Store {
             return Ok(Some((delegate.copy, delegate.exact_root)));
         }
         self.direct_copy(thread)
+    }
+
+    pub(crate) fn in_another_project(&self, thread: &str, copy: &ProjectCopy) -> Result<bool, ProjectError> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM threads WHERE id=?1 AND project_id!=?2)",
+            [thread, &copy.project],
+            |row| row.get(0),
+        )?)
     }
 
     pub(crate) fn thread_copy(&self, thread: &str) -> Result<Option<Box<ProjectCopy>>, ProjectError> {
@@ -797,6 +852,8 @@ impl Store {
             "SELECT details FROM project_copies WHERE project=?1 AND sequence BETWEEN ?2 AND ?3
              AND request_key NOT IN (SELECT value FROM json_each(?5))
              AND (?6 OR json_extract(setup,'$.task') IS NULL)
+             AND (?7 OR NOT EXISTS(SELECT 1 FROM threads c JOIN tasks t ON t.child_thread=c.id
+                 WHERE c.copy_id=project_copies.id AND NOT c.archived AND NOT EXISTS(SELECT 1 FROM promotions WHERE child_thread=c.id)))
              ORDER BY sequence DESC LIMIT ?4",
         )?;
         let mut rows = statement.query(params![
@@ -805,7 +862,8 @@ impl Store {
             upper,
             PAGE_SIZE as i64 + 1,
             pending,
-            with_held_for_tasks
+            with_held_for_tasks,
+            query.id.is_some()
         ])?;
         let mut copies = Vec::new();
         while let Some(row) = rows.next()? {

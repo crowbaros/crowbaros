@@ -1,19 +1,21 @@
 use super::returns::{Arrival, CHOICE_CAN_STAND, HOLD_RETURNS, STILL_REPORTS, TO_REPORT};
 use super::{
-    AT_WORK, Admission, CheckedFolder, DELEGATE_THREADS, DelegateGroup, DelegatePlan, GroupStop, NewThread, Store,
-    TASK_COLUMNS, TaskConditions, TaskEvidence, TaskProgress, TaskResult, TaskResultPage, TaskReturn, TurnOrigin,
-    first_line_preview, limited_to, task_summary,
+    AT_WORK, Admission, CHILD_FOLDER_ID, CheckedFolder, DELEGATE_THREADS, DelegateGroup, DelegatePlan, GroupStop,
+    IN_OWN_COPY, NewThread, Store, TASK_COLUMNS, TakenCopy, TaskConditions, TaskEvidence, TaskProgress, TaskResult,
+    TaskResultPage, TaskReturn, TurnOrigin, first_line_preview, limited_to, task_summary,
 };
 use crate::harness::{LIMITED_ACCESS, LimitedSession, task_failure};
 use crate::observation::Observation;
 use crate::sys;
 use crowbar_protocol::lever::{
     Assignment, DelegateAccess, DelegateEvidence, DelegateMember, DelegateOutcome, DelegateReceipt, EvidenceTurn,
-    MAX_ACTIVE_DELEGATES, RESULT_EXCERPT_BYTES, TaskChild, TaskReport, TaskState, TaskSummary, TurnDelegate,
+    MAX_ACTIVE_DELEGATES, ProjectCopy, RESULT_EXCERPT_BYTES, Switches, TaskChild, TaskReport, TaskState, TaskSummary,
+    ThreadLaunch, ThreadState, TurnDelegate, thread_link,
 };
 use rusqlite::{OptionalExtension, params};
-use sha2::{Digest, Sha256};
 use std::collections::HashSet;
+
+const LEFT_OUT_BYTES: usize = 480;
 
 const HAS_WORKING_ASSIGNMENT: &str = "EXISTS (
     SELECT 1 FROM tasks live WHERE live.group_id=g.id AND live.ended_at IS NULL
@@ -51,11 +53,6 @@ fn standing_choices_of(columns: &str) -> String {
     )
 }
 
-fn request_hash(request: &DelegateGroup) -> Result<String, String> {
-    let options = serde_json::to_vec(request).map_err(|e| format!("could not read the request: {e}"))?;
-    Ok(format!("{:x}", Sha256::digest(options)))
-}
-
 fn receipt(request: &DelegateGroup, group: String, tasks: &[TaskSummary]) -> DelegateReceipt {
     let tasks = tasks
         .iter()
@@ -68,12 +65,14 @@ fn receipt(request: &DelegateGroup, group: String, tasks: &[TaskSummary]) -> Del
                     mode: task.mode.clone(),
                     why: task.why.clone(),
                     overlaps: task.overlaps.clone(),
+                    copy: task.copy.clone(),
                 },
                 None if task.waits_to_start() => DelegateOutcome::Waits {
                     after: task.after.iter().map(|before| before.task.clone()).collect(),
                     access: task.access,
                     mode: task.mode.clone(),
                     why: task.why.clone(),
+                    copy: task.copy.clone(),
                 },
                 None => DelegateOutcome::Refused {
                     refusal: task.error.clone().unwrap_or_else(|| {
@@ -94,6 +93,17 @@ fn receipt(request: &DelegateGroup, group: String, tasks: &[TaskSummary]) -> Del
         group,
         tasks,
     }
+}
+
+pub(crate) fn left_out(copy: &ProjectCopy) -> Vec<String> {
+    let short = |mut line: String| {
+        if line.len() > LEFT_OUT_BYTES {
+            line.truncate(line.floor_char_boundary(LEFT_OUT_BYTES));
+            line.push('…');
+        }
+        line
+    };
+    copy.left_out().map(short).collect()
 }
 
 fn read_result(row: &rusqlite::Row<'_>, offset: u32) -> rusqlite::Result<TaskResult> {
@@ -203,6 +213,24 @@ impl Store {
         }))
     }
 
+    fn receipt(
+        &self,
+        request: &DelegateGroup,
+        group: String,
+        tasks: &[TaskSummary],
+    ) -> Result<DelegateReceipt, String> {
+        let mut receipt = receipt(request, group, tasks);
+        for member in &mut receipt.tasks {
+            if let DelegateOutcome::Started { copy: Some(copy), .. } = &mut member.outcome
+                && let Some(made) = &copy.made
+                && let Some(saved) = self.saved_copy(&made.copy_id).map_err(|e| e.message().to_owned())?
+            {
+                copy.left_out = left_out(&saved);
+            }
+        }
+        Ok(receipt)
+    }
+
     pub(super) fn attached_tasks(&self, group: &str) -> Result<Vec<String>, String> {
         self.conn
             .prepare_cached(
@@ -282,7 +310,7 @@ impl Store {
             return Ok(None);
         };
         let tasks = self.group_tasks(&request.thread, &group)?;
-        Ok(Some((receipt(request, group, &tasks), hash == request_hash(request)?)))
+        Ok(Some((self.receipt(request, group, &tasks)?, hash == request.digest()?)))
     }
 
     pub(crate) fn turn_has_other_group(&self, thread: &str, turn: u64, key: &str) -> Result<bool, String> {
@@ -383,9 +411,12 @@ impl Store {
     ) -> Result<bool, String> {
         match evidence {
             TaskEvidence::Assignment(turn) => self.conn.query_row(
-                "SELECT EXISTS(SELECT 1 FROM tasks t JOIN task_groups g ON g.id=t.group_id
-                 WHERE t.child_thread=?1 AND t.child_turn=?3 AND same_folder(g.folder_id,?2)
-                 UNION ALL SELECT 1 FROM promotions WHERE child_thread=?1 AND child_turn=?3 AND same_folder(folder_id,?2))",
+                &format!(
+                    "SELECT EXISTS(SELECT 1 FROM tasks t JOIN task_groups g ON g.id=t.group_id
+                 JOIN threads c ON c.id=t.child_thread
+                 WHERE t.child_thread=?1 AND t.child_turn=?3 AND same_folder({CHILD_FOLDER_ID},?2)
+                 UNION ALL SELECT 1 FROM promotions WHERE child_thread=?1 AND child_turn=?3 AND same_folder(folder_id,?2))"
+                ),
                 params![thread, identity, turn as i64],
                 |row| row.get(0),
             ),
@@ -463,7 +494,8 @@ impl Store {
             .execute(
                 &format!(
                     "{DELEGATE_THREADS}
-                 UPDATE turns SET started_from=?3 WHERE thread_id=?1 AND turn_number=?2 AND state='working'
+                 UPDATE turns SET started_from=coalesce((SELECT t.copy->>'$.read' FROM tasks t
+                     WHERE t.child_thread=?1 AND t.child_turn=?2),?3) WHERE thread_id=?1 AND turn_number=?2 AND state='working'
                  AND started_from IS NULL AND EXISTS (SELECT 1 FROM delegates WHERE child_thread=?1
                      AND (limited_to='parent' OR access=turns.mode))
                  AND (assignment_start IS NULL OR assignment_start='initial' OR EXISTS (
@@ -546,7 +578,28 @@ impl Store {
             latest: turns.next().transpose().map_err(failed)?,
             checked: current.map(|c| c.at),
             revision: current.and_then(|c| c.revision.clone()),
+            folder: self.folder_beside_copy(thread)?,
         }))
+    }
+
+    pub(crate) fn briefed_before(&self, child: &str, turn: u64) -> Result<bool, String> {
+        self.conn
+            .prepare_cached(
+                "SELECT EXISTS (SELECT 1 FROM turns WHERE thread_id=?1 AND turn_number<?2
+                     AND assignment_start IS NOT NULL AND started_from IS NOT NULL)",
+            )
+            .and_then(|mut q| q.query_row(params![child, turn as i64], |row| row.get(0)))
+            .map_err(|e| format!("could not check which work this thread was given before: {e}"))
+    }
+
+    pub(crate) fn folder_beside_copy(&self, child: &str) -> Result<Option<String>, String> {
+        self.conn
+            .prepare_cached(&format!(
+                "SELECT t.cwd FROM tasks t JOIN threads c ON c.id=t.child_thread
+                 WHERE t.child_thread=?1 AND {IN_OWN_COPY} ORDER BY t.child_turn DESC LIMIT 1"
+            ))
+            .and_then(|mut q| q.query_row([child], |row| row.get(0)).optional())
+            .map_err(|e| format!("could not find the folder this work was given in: {e}"))
     }
 
     pub(crate) fn limited_session(&self, thread: &str, instance: &str) -> Result<Option<LimitedSession>, String> {
@@ -641,19 +694,21 @@ impl Store {
     ) -> Result<Option<String>, String> {
         self.conn
             .query_row(
-                "SELECT c.harness_session_id FROM threads c
+                &format!(
+                    "SELECT c.harness_session_id FROM threads c
                  JOIN tasks t ON t.child_thread=c.id AND t.child_turn=(SELECT max(child_turn) FROM tasks WHERE child_thread=c.id)
                  JOIN task_groups g ON g.id=t.group_id
                  WHERE c.id=?1 AND g.parent_thread=?2 AND t.limited_to='parent' AND t.ended_at IS NOT NULL
                    AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=c.id)
                    AND NOT c.archived AND NOT c.waits_stopped AND NOT c.needs_history AND NOT c.needs_handoff
-                   AND same_folder(g.folder_id,?4) AND c.cwd=?3 AND t.cwd=c.cwd
+                   AND same_folder(g.folder_id,?4) AND t.cwd=?3 AND (c.cwd=t.cwd OR {IN_OWN_COPY})
                    AND c.harness_instance=?5 AND c.session_instance=c.harness_instance AND c.harness_session_id<>''
                    AND c.model=?6 AND c.effort=?7
                    AND NOT EXISTS (SELECT 1 FROM turns WHERE thread_id=c.id AND state='working')
                    AND NOT EXISTS (SELECT 1 FROM queued WHERE thread_id=c.id AND state IN ('queued','steering','confirming'))
                    AND NOT EXISTS (SELECT 1 FROM requests WHERE thread_id=c.id AND state='waiting')
-                   AND NOT EXISTS (SELECT 1 FROM subagents WHERE thread_id=c.id AND state='working')",
+                   AND NOT EXISTS (SELECT 1 FROM subagents WHERE thread_id=c.id AND state='working')"
+                ),
                 params![
                     choice.continue_child,
                     parent,
@@ -720,7 +775,7 @@ impl Store {
                         request.thread,
                         request.turn as i64,
                         request.key,
-                        request_hash(request)?,
+                        request.digest()?,
                         now,
                         request.purpose,
                         folder.identity,
@@ -786,8 +841,8 @@ impl Store {
                     )
                     .map_err(|e| format!("could not save the task: {e}"))?;
                 self.save_own_mode(&request.thread, &id, choice, plan)?;
-                if let DelegatePlan::Waits { allowed, .. } = plan {
-                    self.save_waiting(&id, choice, *allowed, &given)?;
+                if let DelegatePlan::Waits { allowed, copy, .. } = plan {
+                    self.save_waiting(&id, choice, (*allowed, copy.as_deref()), &given)?;
                 }
                 given.push((state != "refused").then_some(id));
             }
@@ -796,7 +851,7 @@ impl Store {
             if tasks.len() != plans.len() {
                 return Err("The group is incomplete.".into());
             }
-            Ok((receipt(request, group, &tasks), tasks))
+            Ok((self.receipt(request, group, &tasks)?, tasks))
         })
     }
 
@@ -829,10 +884,12 @@ impl Store {
                 child,
                 mode,
                 session_id: Some(session),
+                copy,
                 ..
             } => {
                 if choice.continue_child.as_ref() != Some(child)
                     || self.ordinary_session_id(&request.thread, choice, folder)?.as_ref() != Some(session)
+                    || self.own_copy(child)?.as_ref() != copy.as_ref().map(|taken| &taken.copy.id)
                 {
                     return Err(taken.into());
                 }
@@ -841,6 +898,43 @@ impl Store {
             _ => {}
         }
         Ok(())
+    }
+
+    fn own_copy(&self, thread: &str) -> Result<Option<String>, String> {
+        self.conn
+            .query_row("SELECT copy_id FROM threads WHERE id=?1", [thread], |row| row.get(0))
+            .map_err(|e| format!("could not read the child's copy: {e}"))
+    }
+
+    fn take_copy(
+        &self,
+        parent: &str,
+        thread: (&str, &NewThread<'_>),
+        choice: &Assignment,
+        taken: &TakenCopy,
+    ) -> Result<(), String> {
+        let (child, new) = thread;
+        let copy = &taken.copy;
+        let receipt = ThreadLaunch {
+            thread_id: child.into(),
+            title: new.title.into(),
+            link: thread_link(child, new.title).unwrap_or_default(),
+            project_id: Some(copy.project.clone()),
+            cwd: new.cwd.into(),
+            copy: Some(Box::new(copy.into())),
+            copy_start: Some(copy.start.clone()),
+            copy_exclusions: copy.exclusions.iter().map(|e| (e.reason, e.count)).collect(),
+            instance: choice.instance.clone(),
+            harness_name: new.harness_name.unwrap_or_default().into(),
+            model: choice.model.clone(),
+            effort: Some(choice.effort.clone()),
+            switches: Switches::default(),
+            mode: new.mode.into(),
+            state: ThreadState::Working,
+            turn: Some(1),
+        };
+        self.claim_task_copy(parent, copy, &receipt, taken.folder)
+            .map_err(|e| e.message().to_owned())
     }
 
     pub(super) fn begin_child(
@@ -872,13 +966,18 @@ impl Store {
                 return Err("The selected child cannot be replaced by a new one.".into());
             }
             let title = choice.purpose.clone().unwrap_or_else(|| format!("Task with {name}"));
+            let copy = match plan {
+                DelegatePlan::Parent { copy, .. } => copy.as_deref(),
+                _ => None,
+            };
+            let mode = plan.mode();
             let thread = NewThread {
                 project: None,
                 title: &title,
-                cwd,
+                cwd: copy.map_or(cwd, |taken| &taken.copy.working.path),
                 harness_instance: Some(&choice.instance),
                 harness_name: Some(name),
-                mode: &plan.mode(),
+                mode: &mode,
             };
             self.create_thread(child, &thread, now)?;
             match plan {
@@ -895,6 +994,9 @@ impl Store {
                             params![parent, child],
                         )
                         .map_err(|e| format!("could not save the child's project: {e}"))?;
+                    if let Some(taken) = copy {
+                        self.take_copy(parent, (child, &thread), choice, taken)?;
+                    }
                 }
                 _ => {}
             }
@@ -922,15 +1024,30 @@ impl Store {
         choice: &Assignment,
         plan: &DelegatePlan,
     ) -> Result<(), String> {
-        let DelegatePlan::Parent { own_mode, .. } = plan else {
+        let DelegatePlan::Parent {
+            own_mode,
+            copy,
+            session_id,
+            ..
+        } = plan
+        else {
             return Ok(());
         };
+        let copy = copy
+            .as_ref()
+            .filter(|_| session_id.is_none())
+            .map(|taken| taken.saved())
+            .transpose()
+            .map_err(|e| e.to_string())?;
         self.conn
             .execute(
-                "UPDATE tasks SET chosen=nullif(?1,access) WHERE id=?2",
-                params![own_mode, task],
+                "UPDATE tasks AS t SET chosen=nullif(?1,access),copy=coalesce(?3,(
+                     SELECT e.copy FROM tasks e WHERE e.child_thread=t.child_thread AND e.child_turn<t.child_turn
+                     ORDER BY e.child_turn DESC LIMIT 1))
+                 WHERE id=?2",
+                params![own_mode, task, copy],
             )
-            .map_err(|e| format!("could not save the child's own mode: {e}"))?;
+            .map_err(|e| format!("could not save where the child works and its own mode: {e}"))?;
         self.expect_files(parent, task, &choice.files)
     }
 

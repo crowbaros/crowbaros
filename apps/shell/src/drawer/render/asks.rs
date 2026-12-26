@@ -61,7 +61,19 @@ fn brief_choice<'a>(key: &str, label: &'a str) -> &'a str {
         ("cancel", "Cancel turn") => "End turn",
         ("always", "Always allow" | "Allow always") => "Always",
         ("allowance", "Allow in thread") => "In thread",
+        ("elsewhere", "Allow in separate copies" | "In separate copies") => "In copies",
+        ("elsewhere", "Allow in the project folder" | "In the project folder") => "In folder",
+        ("elsewhere", "Allow in the shared copy" | "In the shared copy") => "Shared copy",
         ("never", "Never allow" | "Always reject") => "Never",
+        _ => label,
+    }
+}
+
+fn compact_choice<'a>(key: &str, label: &'a str, compact: bool) -> &'a str {
+    match (key, label) {
+        ("elsewhere", "Allow in separate copies") if compact => "In separate copies",
+        ("elsewhere", "Allow in the project folder") if compact => "In the project folder",
+        ("elsewhere", "Allow in the shared copy") if compact => "In the shared copy",
         _ => label,
     }
 }
@@ -888,9 +900,11 @@ impl AgentSurface {
         } = row;
         let answerable = waiting && self.reachable;
         let once = answer_key == "once";
-        let (name, warning) = choice_warning(&label).map_or((label.as_str(), None), |(name, note)| (name, Some(note)));
+        let shown_label = compact_choice(answer_key, &label, compact);
+        let (name, warning) =
+            choice_warning(shown_label).map_or((shown_label, None), |(name, note)| (name, Some(note)));
         let name = if narrow { brief_choice(answer_key, name) } else { name };
-        let long = long_choice_name(&label, compact);
+        let long = long_choice_name(shown_label, compact);
         let separate = long || warning.is_some_and(|note| warning_in_details(note, compact));
         let caption = long.then_some(match answer_key {
             "once" | "always" if narrow => "Allow",
@@ -1369,8 +1383,9 @@ impl AgentSurface {
                     .iter()
                     .map(|choice| permission_label(&request.kind, choice))
                     .collect::<Vec<_>>();
-                for (index, label) in labels.iter().enumerate() {
+                for (index, (choice, label)) in request.answers.iter().zip(&labels).enumerate() {
                     let shortcut = (interactive && index < 9).then_some(index + 1);
+                    let label = compact_choice(&choice.answer, label, compact);
                     if let Some(details) = choice_details(label, compact, shortcut) {
                         body = body.child(
                             div()
@@ -2051,8 +2066,28 @@ impl AgentSurface {
 
 #[cfg(test)]
 mod tests {
-    use super::{choice_colors, style};
+    use super::{brief_choice, choice_colors, compact_choice, long_choice_name, style};
     use crowbar_theme::contrast_ratio;
+
+    #[test]
+    fn each_answer_that_moves_the_work_has_a_name_for_every_width() {
+        for label in [
+            "Allow in separate copies",
+            "Allow in the project folder",
+            "Allow in the shared copy",
+        ] {
+            assert_eq!(compact_choice("elsewhere", label, false), label);
+            let compact = compact_choice("elsewhere", label, true);
+            assert!(
+                label.ends_with(&compact[1..]) && !long_choice_name(compact, true),
+                "{compact}"
+            );
+            for shown in [label, compact] {
+                let brief = brief_choice("elsewhere", shown);
+                assert!(brief.chars().count() < 12, "{brief}");
+            }
+        }
+    }
 
     #[test]
     fn one_time_choices_have_a_stronger_neutral_fill_and_all_choices_remain_legible() {

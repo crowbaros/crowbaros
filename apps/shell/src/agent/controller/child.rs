@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT
 use super::{AgentEffect, AgentState, FocusTarget};
 use crate::agent::Turn;
-use crate::agent::types::{ActState, AgentCommand, AgentEvent, ResumedThread};
+use crate::agent::types::{Act, ActState, AgentCommand, AgentEvent, ResumedThread};
 use crowbar_protocol::lever::{
     DelegateEvidence, EvidenceSource, EvidenceTurn, OverlapEvidence, RecoverTasks, RecoveryAction, TaskSummary,
+    ThreadCopy,
 };
 use std::ops::Range;
 use std::path::Path;
@@ -67,10 +68,32 @@ pub(crate) fn recheck_target(record: &DelegateEvidence) -> &EvidenceTurn {
     }
 }
 
-pub(super) fn recheck_message(state: &AgentState, target: &EvidenceTurn) -> String {
+pub(crate) fn own_copy(state: &AgentState) -> Option<&ThreadCopy> {
+    state.task_parent()?;
+    state.open_thread_summary()?.copy.as_deref()
+}
+
+fn copied_folder<'a>(parent: Option<&'a AgentState>, state: &'a AgentState) -> Option<&'a str> {
+    let copy = own_copy(state)?;
+    let link = state.task_parent()?;
+    let given_in = parent.filter(|parent| parent.thread() == Some(&link.thread));
+    given_in.and_then(AgentState::cwd).or(Some(copy.copy_source.as_str()))
+}
+
+pub(super) fn recheck_message(state: &AgentState, record: &DelegateEvidence) -> String {
+    let target = recheck_target(record);
     let turn = target.turn;
+    let (current, only_read) = record.folder.as_ref().map_or_else(
+        || ("the current files".to_owned(), ""),
+        |folder| {
+            (
+                format!("the project as it is now in {folder}"),
+                " Read there and change nothing in it.",
+            )
+        },
+    );
     if target.answer_bytes == 0 {
-        return format!("Check the assignment from turn {turn} against the current files. What did you find?");
+        return format!("Check the assignment from turn {turn} against {current}.{only_read} What did you find?");
     }
     let finding = state
         .turns()
@@ -78,10 +101,10 @@ pub(super) fn recheck_message(state: &AgentState, target: &EvidenceTurn) -> Stri
         .find(|t| t.turn == turn)
         .and_then(crate::agent::Turn::finding_excerpt);
     let focus = finding.map_or_else(
-        || format!("Recheck turn {turn} against the current files."),
-        |quote| format!("In turn {turn} you wrote “{quote}” Recheck this against the current files."),
+        || format!("Recheck turn {turn} against {current}."),
+        |quote| format!("In turn {turn} you wrote “{quote}” Recheck this against {current}."),
     );
-    format!("{focus} What changed and what still holds?")
+    format!("{focus}{only_read} What changed and what still holds?")
 }
 
 #[derive(Debug)]
@@ -389,18 +412,22 @@ pub(super) fn assignment<'a>(parent: Option<&'a AgentState>, state: &AgentState,
 }
 
 pub(super) fn may_have_evidence(parent: Option<&AgentState>, state: &AgentState) -> bool {
+    let copied = copied_folder(parent, state).map(Path::new);
     state.task_parent().is_some_and(|link| {
         link.access.limited()
             || !link.independent
-                && !task_in_front(parent, state).is_some_and(reported_a_change)
-                && !edited_since_assigned(state)
-                && !gave_work_that_changed_files(state)
+                && !task_in_front(parent, state).is_some_and(|task| reported_a_change(task, copied))
+                && !edited_since_assigned(state, copied)
+                && !gave_work_that_changed_files(state, copied)
     })
 }
 
-fn reported_a_change(task: &TaskSummary) -> bool {
-    let in_folder =
-        |files: &[String], count: u32| count as usize > files.len() || files.iter().any(|file| !file.starts_with('/'));
+fn reported_a_change(task: &TaskSummary, copied: Option<&Path>) -> bool {
+    let in_copied = |file: &Path| copied.is_some_and(|folder| file.starts_with(folder));
+    let in_folder = |files: &[String], count: u32| {
+        let mut named = files.iter().map(Path::new);
+        count as usize > files.len() || named.any(|file| file.is_relative() || in_copied(file))
+    };
     task.changes
         .as_ref()
         .is_some_and(|changes| in_folder(&changes.reported, changes.reported_count))
@@ -410,17 +437,20 @@ fn reported_a_change(task: &TaskSummary) -> bool {
             .any(|overlap| overlap.evidence == OverlapEvidence::Reported && in_folder(&overlap.files, overlap.count))
 }
 
-fn turns_since_assigned(state: &AgentState) -> &[Turn] {
+fn turns_that_count(state: &AgentState) -> &[Turn] {
     let turns = state.turns();
+    if own_copy(state).is_some() {
+        return turns;
+    }
     let assigned = turns.iter().rposition(|turn| state.is_assignment(turn)).unwrap_or(0);
     &turns[assigned..]
 }
 
-fn gave_work_that_changed_files(state: &AgentState) -> bool {
-    turns_since_assigned(state)
+fn gave_work_that_changed_files(state: &AgentState, copied: Option<&Path>) -> bool {
+    turns_that_count(state)
         .iter()
         .flat_map(|turn| &turn.tasks)
-        .any(reported_a_change)
+        .any(|task| reported_a_change(task, copied))
 }
 
 pub(super) fn waits_for_delegates(parent: Option<&AgentState>, state: &AgentState) -> bool {
@@ -482,12 +512,13 @@ pub(super) fn answer_name(
     }
 }
 
-fn edited_since_assigned(state: &AgentState) -> bool {
+fn edited_since_assigned(state: &AgentState, copied: Option<&Path>) -> bool {
     let folder = state.cwd().map(Path::new);
-    turns_since_assigned(state)
+    let in_copied = |act: &Act| copied.is_some() && act.may_have_edited(copied);
+    turns_that_count(state)
         .iter()
         .flat_map(|turn| &turn.acts)
-        .any(|act| act.state == ActState::Done && act.may_have_edited(folder))
+        .any(|act| act.state == ActState::Done && (act.may_have_edited(folder) || in_copied(act)))
 }
 
 fn task_in_front<'a>(parent: Option<&'a AgentState>, state: &AgentState) -> Option<&'a TaskSummary> {

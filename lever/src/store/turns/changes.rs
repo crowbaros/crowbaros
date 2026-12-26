@@ -25,17 +25,34 @@ impl Store {
         let target = self
             .conn
             .query_row(
-                "SELECT t.id, h.project_id, h.cwd FROM turns t JOIN threads h ON h.id=t.thread_id
+                "SELECT t.id, h.project_id, h.cwd, EXISTS(SELECT 1 FROM tasks WHERE child_thread=h.id) AS given
+             FROM turns t JOIN threads h ON h.id=t.thread_id
              WHERE t.thread_id=?1 AND t.turn_number=?2 AND h.archived=0 AND h.project_id IS NOT NULL
              AND h.project_state IN ('chosen','matched','pending') AND h.project_choices IS NULL
-             AND h.copy_id IS NULL",
+             AND (h.copy_id IS NULL OR given)",
                 params![thread, turn as i64],
-                |r| Ok((r.get(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)),
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, bool>(3)?,
+                    ))
+                },
             )
             .optional()?;
-        let Some((id, project, cwd)) = target else {
+        let Some((id, project, cwd, given)) = target else {
             return Ok(None);
         };
+        if given && let Some(folders) = self.folders_of_copy(thread)? {
+            let scope = Scope {
+                cwd,
+                folders,
+                excluded: BTreeSet::new(),
+                excluded_identities: BTreeSet::new(),
+            };
+            return Ok(Some(ChangeTarget { id, project, scope }));
+        }
         let mut roots = self.conn.prepare_cached(
             "SELECT path,identity FROM project_folders WHERE project=?1 ORDER BY main DESC,rowid LIMIT ?2",
         )?;
@@ -85,6 +102,20 @@ impl Store {
             }
         }
         Ok(Some(ChangeTarget { id, project, scope }))
+    }
+
+    fn folders_of_copy(&self, thread: &str) -> Result<Option<Vec<Folder>>, ProjectError> {
+        match self.copy_for_thread(thread) {
+            Ok(copy) => Ok(copy.map(|(copy, _)| {
+                vec![Folder {
+                    path: copy.working.path,
+                    identity: copy.working.identity,
+                    device: None,
+                }]
+            })),
+            Err(error @ ProjectError::Storage(_)) => Err(error),
+            Err(_) => Ok(Some(Vec::new())),
+        }
     }
 
     pub(crate) fn begin_changes(&self, target: &ChangeTarget) -> Result<(), ProjectError> {

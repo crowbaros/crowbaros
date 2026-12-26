@@ -172,6 +172,7 @@ if sys.argv[1] == "api":
     sys.exit()
 
 assert sys.argv[1:] == ["acp"]
+folders = {}
 if is_limited:
     publish_pid("pid")
 for line in sys.stdin:
@@ -188,7 +189,8 @@ for line in sys.stdin:
         result = {}
     elif method == "session/new":
         assert not is_limited
-        opened = f"probe-{os.getpid()}" if case in ("parent", "side-parent") else "probe"
+        opened = f"probe-{os.getpid()}" if case in ("parent", "side-parent", "shell") else "probe"
+        folders[opened] = params["cwd"]
         result = {"sessionId": opened, "configOptions": options(False)}
     elif method == "session/set_config_option":
         opts = options(False)
@@ -216,6 +218,13 @@ for line in sys.stdin:
         if case == "low":
             opts[1]["currentValue"] = "low"
         result = {"configOptions": opts}
+    elif method == "session/prompt" and case == "shell":
+        command = params["prompt"][-1]["text"].removeprefix("Run here: ")
+        output = subprocess.run(["/bin/sh", "-c", command], cwd=folders[params["sessionId"]],
+                                env={"PATH": "/usr/bin:/bin"}, stdout=subprocess.PIPE, text=True).stdout
+        send(method="session/update", params={"sessionId": params["sessionId"], "update": {
+            "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": output}}})
+        result = {"stopReason": "end_turn"}
     elif method == "session/prompt" and not is_limited and case in ("parent", "side-parent"):
         texts = [block["text"] for block in params["prompt"]]
         assert case == "parent" or texts == ["Check dates"] or "This is Side" in texts[0] and texts[-1] == "Which day?", texts

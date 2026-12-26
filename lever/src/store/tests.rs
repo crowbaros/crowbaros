@@ -1,6 +1,7 @@
 mod access;
 mod branches;
 mod catalogs;
+mod copies;
 mod discussion;
 mod forks;
 mod generated_images;
@@ -3179,6 +3180,7 @@ fn an_interrupted_group_keeps_its_ordered_receipt_and_never_starts_a_return_on_r
                 done_when: None,
                 stop_when: None,
                 after: Vec::new(),
+                workspace: None,
             })
             .collect(),
         replaces: Vec::new(),

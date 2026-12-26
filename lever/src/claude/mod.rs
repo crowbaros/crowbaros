@@ -14,6 +14,7 @@ mod review;
 pub(crate) mod sandbox;
 pub(crate) use review::supports_limited;
 mod session;
+mod settings;
 mod switches;
 mod transcript;
 pub(crate) mod transport;
@@ -25,14 +26,13 @@ use crate::actions::ActionPermission;
 use crate::harness::{
     Departing, EffortSelector, EffortTarget, Failure, FirstTitleTiming, GivenInstructions, GuidanceFiles, Harness,
     HarnessCapabilities, HarnessCommand, HarnessConfig, HarnessEvent, HarnessKindSpec, HarnessLaunchOptions,
-    HarnessSpawnError, InstructionChannel, ModelCatalog, ModelOption, SettingsAbove, SettingsFiles, Switches,
-    TurnOutcome,
+    HarnessSpawnError, InstructionChannel, ModelCatalog, ModelOption, Switches, TurnOutcome,
 };
 use crate::mcp::McpServerSpec;
 use crate::sys::normalize_lexical;
 use crowbar_protocol::lever::{
     CLAUDE_CONFIG_DIR_ENV, DEFAULT_CLAUDE_CODE_PROGRAM, HarnessInstanceConfig, HarnessKind, InstanceModelsConfig,
-    RequestQuestion, StartFailure,
+    ProjectCopy, RequestQuestion, StartFailure,
 };
 pub(crate) use discovery::discoverer;
 use format::{
@@ -98,28 +98,20 @@ fn claude_skills_dir(instance: &HarnessInstanceConfig, home_dir: &Path, _xdg_con
     Some(base.join("skills"))
 }
 
-fn configured_dir(config: &HarnessConfig) -> PathBuf {
+fn given_dir(config: &HarnessConfig) -> Option<PathBuf> {
     let home = config.home_dir();
-    config
-        .env
-        .iter()
-        .rev()
-        .find(|(key, _)| key == CLAUDE_CONFIG_DIR_ENV)
-        .map(|(_, value)| value.trim())
-        .filter(|s| !s.is_empty())
-        .map_or_else(
-            || home.join(".claude"),
-            |value| {
-                home.join(crowbar_protocol::lever::expand_tilde_from(
-                    value,
-                    Some(home.as_os_str()),
-                ))
-            },
-        )
+    let mut given = config.env.iter().rev().filter(|(key, _)| key == CLAUDE_CONFIG_DIR_ENV);
+    let given = given.next().map(|(_, value)| value.trim()).filter(|s| !s.is_empty())?;
+    let given = crowbar_protocol::lever::expand_tilde_from(given, Some(home.as_os_str()));
+    Some(home.join(given))
+}
+
+fn configured_dir(config: &HarnessConfig) -> PathBuf {
+    given_dir(config).unwrap_or_else(|| config.home_dir().join(".claude"))
 }
 
 pub(crate) fn account_variable(name: &str) -> bool {
-    matches!(name, "HOME" | CLAUDE_CONFIG_DIR_ENV)
+    settings::VARIABLES.contains(&name)
 }
 
 pub(crate) fn private_account(sensitive_env: &[String]) -> bool {
@@ -204,10 +196,9 @@ pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
         names: &[&["CLAUDE.md"], &[".claude/CLAUDE.md"], &["CLAUDE.local.md"]],
         within_repository: false,
     },
-    settings_files: SettingsFiles {
-        names: &[".claude/settings.json", ".claude/settings.local.json"],
-        above: SettingsAbove::Never,
-    },
+    settings_files: settings::FILES,
+    person_settings: settings::of_person,
+    person_settings_variables: &settings::VARIABLES,
     continuation_key: claude_continuation_key,
     known_modes: &format::CLAUDE_MODES,
     models_follow_cwd: false,
@@ -374,6 +365,7 @@ pub(crate) struct ClaudeHarness {
     pending_session: Option<PendingSessionSpawn>,
     instructions: Option<String>,
     limited: Option<review::Limited>,
+    copy: Option<ProjectCopy>,
     caller: caller::ParentCalls,
     resuming_existing: bool,
     retried_fresh: bool,
@@ -482,6 +474,7 @@ impl ClaudeHarness {
             pending_session: None,
             instructions: None,
             limited: None,
+            copy: None,
             caller: caller::ParentCalls::default(),
             resuming_existing: false,
             retried_fresh: false,
@@ -753,6 +746,10 @@ impl Harness for ClaudeHarness {
             holds_prompt_during_subagent_request: false,
             ends_its_own_turns: true,
         }
+    }
+
+    fn prepare_copy(&mut self, copy: &ProjectCopy) {
+        self.copy = Some(copy.clone());
     }
 
     fn session_for_thread(&self, thread_id: &str) -> Option<&str> {

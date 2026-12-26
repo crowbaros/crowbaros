@@ -79,10 +79,14 @@ impl ActionProject {
     }
 
     pub(crate) fn setup_in(&self, folder: &CopyFolder) -> Vec<String> {
+        self.setup_commands(folder).into_iter().map(|(name, _)| name).collect()
+    }
+
+    pub(crate) fn setup_commands(&self, folder: &CopyFolder) -> Vec<(String, String)> {
         self.scripts
             .iter()
             .filter(|script| script.run_on_copy_create && self.runs_in(script, folder))
-            .map(|script| script.name.clone())
+            .map(|script| (script.name.clone(), script.command.clone()))
             .collect()
     }
 

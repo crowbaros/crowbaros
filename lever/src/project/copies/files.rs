@@ -51,7 +51,7 @@ fn copy_chunks(progress: &Progress<'_>, mut source: impl Read, mut dest: impl Wr
     Ok(())
 }
 
-fn is_executable(meta: &Metadata) -> bool {
+pub(super) fn is_executable(meta: &Metadata) -> bool {
     meta.mode() & 0o100 != 0
 }
 
@@ -103,7 +103,6 @@ pub(super) fn copy_current(
     root: &File,
     dest: &File,
     objects: Option<&Odb<'_>>,
-    settings: &[&Path],
     progress: &mut Progress<'_>,
 ) -> Result<()> {
     if git_metadata(root)? {
@@ -111,8 +110,8 @@ pub(super) fn copy_current(
             "This looks like Git metadata. Choose a working folder to copy.",
         ));
     }
-    for path in settings {
-        progress.tracked.entry(path.to_path_buf()).or_insert(None);
+    for path in &progress.kept {
+        progress.tracked.entry(path.clone()).or_insert(None);
     }
     let mut walk = Walk { progress, objects };
     walk.folder(root, dest, Path::new(""), None)

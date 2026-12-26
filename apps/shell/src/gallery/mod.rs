@@ -79,7 +79,7 @@ pub(crate) use dock::run_dock;
 use dock::{DOCK_SCENES, dock_apps, dock_options, dock_snapshot};
 pub(crate) use record::run_record;
 
-pub(crate) const SCENES: [&str; 163] = [
+pub(crate) const SCENES: [&str; 171] = [
     "thread",
     "thread-more",
     "generated-image",
@@ -199,6 +199,14 @@ pub(crate) const SCENES: [&str; 163] = [
     "delegate-order",
     "delegate-order-held",
     "delegate-grandchild",
+    "delegate-copies-preparing",
+    "delegate-copies",
+    "delegate-copies-done",
+    "delegate-copy-refused",
+    "delegate-copy-child",
+    "delegate-copy-stale",
+    "delegate-copy-recheck",
+    "delegate-copy-ask",
     "subagents",
     "subagents-open",
     "subagent-work",
@@ -1034,6 +1042,50 @@ mod tests {
                     let held = name == "delegates-waiting-held";
                     let close = RecoveryAction::ReturnResults {}.request("parent", &second.tasks);
                     assert_eq!(close.is_some(), held, "{name}");
+                }
+                "delegate-copies" | "delegate-copies-done" | "delegate-copy-refused" => {
+                    use crowbar_protocol::lever::TaskState;
+                    let tasks = &state.turns()[0].tasks;
+                    let made = |task: &crowbar_protocol::lever::TaskSummary| {
+                        task.copy.as_ref().is_some_and(|copy| copy.made.is_some())
+                    };
+                    let made: Vec<_> = tasks.iter().map(made).collect();
+                    let ended = tasks.iter().all(|task| !task.state.is_active());
+                    let refused = tasks.iter().filter(|task| task.state == TaskState::Refused).count();
+                    let expected = match name {
+                        "delegate-copies" => (vec![true, true, false, false, false], false, 0),
+                        "delegate-copies-done" => (vec![true, true, false], true, 0),
+                        _ => (vec![true, false, false], false, 1),
+                    };
+                    assert_eq!((made, ended, refused), expected, "{name}");
+                }
+                "delegate-copies-preparing" => {
+                    let turn = &state.turns()[0];
+                    assert!(turn.tasks.is_empty() && turn.notes[0].progress);
+                }
+                "delegate-copy-child" | "delegate-copy-stale" | "delegate-copy-recheck" => {
+                    let snapshot = controller.render_snapshot();
+                    let facts = snapshot.own_copy_facts.unwrap();
+                    assert!(
+                        facts.contains("Made from: Current work\nLeft out 3 ignored items"),
+                        "{facts}"
+                    );
+                    assert_eq!(
+                        snapshot.task_evidence.is_some(),
+                        name != "delegate-copy-child",
+                        "{name}"
+                    );
+                    let asks = controller
+                        .current_draft()
+                        .contains("Read there and change nothing in it.");
+                    assert_eq!(asks, name == "delegate-copy-recheck", "{name}");
+                }
+                "delegate-copy-ask" => {
+                    let ask = controller.pending_ask().unwrap();
+                    let crate::agent::PendingAskKind::Request { request, .. } = &ask.kind else {
+                        panic!("{name}")
+                    };
+                    assert!(request.gives_work() && request.answers.len() == 3, "{name}");
                 }
                 "delegate-editing" => {
                     let parent = state.task_parent().unwrap();

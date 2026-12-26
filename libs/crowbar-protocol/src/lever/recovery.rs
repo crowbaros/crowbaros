@@ -150,6 +150,7 @@ mod proofs {
             access: DelegateAccess::Commands,
             mode: String::new(),
             why: None,
+            copy: None,
             changes: None,
             discussion: None,
             group_stopped,

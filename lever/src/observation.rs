@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 const ENTRIES: u32 = 16384;
 const DEPTH: usize = 32;
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Observation {
     pub(crate) at: i64,
     pub(crate) revision: Option<String>,

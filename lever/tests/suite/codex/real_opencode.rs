@@ -3,8 +3,8 @@
 //! person would not have.
 
 use super::real_client::{
-    Model, PATIENCE, an_order_under_a_delegate, heard, parts_in_order, ready_when, shares_a_message, start_script,
-    three_levels,
+    Model, PATIENCE, a_delegate_in_a_copy, an_order_under_a_delegate, heard, hidden_setting, parts_in_order,
+    ready_when, shares_a_message, start_script, three_levels,
 };
 use super::*;
 use crate::common::wait_within;
@@ -12,7 +12,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
-const MODEL: &str = "opencode/example-free";
+pub(super) const MODEL: &str = "opencode/example-free";
 const OFFERED: [&str; 7] = [
     "crowbar_cancel_task",
     "crowbar_delegate",
@@ -23,7 +23,7 @@ const OFFERED: [&str; 7] = [
     "read",
 ];
 
-fn real_opencode(dir: &Path, calls: &Value) -> (Model, Value) {
+pub(super) fn real_opencode(dir: &Path, calls: &Value) -> (Model, Value) {
     let program = std::env::var("CROWBAR_OPENCODE").expect("set CROWBAR_OPENCODE to the program");
     let (model, port) = start_script(
         "model_stub.py",
@@ -264,4 +264,24 @@ fn real_opencode_gives_a_child_its_parents_full_access_and_keeps_its_sessions() 
     assert_eq!(sent["reply"], "sent", "{sent}");
     let events = turn_events(&mut person, &parent, sent["turn"].as_u64().unwrap());
     assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
+}
+
+#[test]
+#[ignore = "needs CROWBAR_OPENCODE, an OpenCode release Lever accepts"]
+fn real_opencode_follows_the_projects_ignored_settings_in_its_own_copy() {
+    let dir = TempDir::new();
+    let work = project(&dir.0);
+    let rules = json!({"permission":{"bash":{"touch *":"deny"}}});
+    hidden_setting(&work, "opencode.json", &rules);
+    let run = |command: &str| json!({"name":"shell","arguments":{"command":command,"description":"Check it"}});
+    let calls = json!([run("echo ran > made && cat made"), run("touch denied")]);
+    let (_model, instance) = real_opencode(&dir.0, &calls);
+    let lever = start_with_instances(&dir.0, vec![instance]);
+    let mut person = handshake(&lever.person);
+    ready(&mut person, &work);
+    let (copy, heard) = a_delegate_in_a_copy(&lever, &mut person, &work, MODEL);
+    assert!(copy.join("opencode.json").exists());
+    assert_eq!(fs::read_to_string(copy.join("made")).unwrap(), "ran\n", "{heard:?}");
+    assert!(!copy.join("denied").exists(), "{heard:?}");
+    assert!(!work.join("made").exists() && !work.join("denied").exists());
 }

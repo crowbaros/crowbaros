@@ -8,9 +8,9 @@ use crate::links::AnswerLinks;
 use crowbar_protocol::lever::{
     ActWire, DelegateAccess, ErrorCode, Event, NoteWire, PendingMoveWire, QueuedState, QueuedWire, RESULT_WAITS,
     RecoveryState, Reply, RequestState, RequestWire, RetryOffer, SubagentEventWire, SubagentState, SubagentWire,
-    Switches, TAKE_BACK, TOOL_KEEP_NOTE, TOOL_REQUEST_THREAD, TaskChanges, TaskDiscussion, TaskOverlap, TaskParent,
+    Switches, TAKE_BACK, TOOL_KEEP_NOTE, TOOL_REQUEST_THREAD, TaskCopy, TaskDiscussion, TaskOverlap, TaskParent,
     TaskState, TaskSummary, ThreadMoveWire, TurnDelegate, TurnFailure, TurnOrigin, TurnState, TurnWire,
-    canonical_mode_name, is_instance_sign_in_hint, steer_offset,
+    canonical_mode_name, is_instance_sign_in_hint, mode_can_write, steer_offset,
 };
 use std::collections::{HashMap, HashSet};
 use std::io::{IsTerminal, Result, Write, stderr};
@@ -173,9 +173,33 @@ pub(crate) fn switched_on(switches: &Switches) -> Option<String> {
     (!on.is_empty()).then(|| on.join(", "))
 }
 
+pub(crate) const OWN_COPY: &str = "own copy";
+
+pub(crate) fn copy_lines(copy: &TaskCopy) -> impl Iterator<Item = String> {
+    let folder = copy.made.as_ref().map(|made| {
+        let branch = made.copy_branch.as_deref();
+        let branch = branch.map_or_else(String::new, |branch| format!(", branch {branch}"));
+        format!("{}{branch}", made.copy_path)
+    });
+    folder.into_iter().chain(copy.why.clone())
+}
+
+fn has_a_place(task: &TaskSummary) -> bool {
+    task.state != TaskState::Refused && (task.after.is_empty() || task.waits_to_start())
+}
+
+pub(crate) fn writes_in_a_shared_folder(task: &TaskSummary) -> bool {
+    has_a_place(task) && task.copy.is_none() && !task.access.limited() && mode_can_write(&task.mode)
+}
+
 pub(crate) fn task_line(task: &TaskSummary, group_status: Option<RecoveryState>) -> String {
+    task_line_in(task, group_status, None)
+}
+
+pub(crate) fn task_line_in(task: &TaskSummary, group_status: Option<RecoveryState>, shared: Option<&str>) -> String {
     let warning = task.dispatch_warning();
     let unstarted = !task.after.is_empty() && !task.waits_to_start();
+    let copy = task.copy.as_deref().filter(|_| has_a_place(task));
     let target = match &task.effort {
         Some(e) => format!("{} · {}", plain(&task.model), plain(e)),
         None => plain(&task.model).into_owned(),
@@ -214,9 +238,14 @@ pub(crate) fn task_line(task: &TaskSummary, group_status: Option<RecoveryState>)
     if task.independent {
         line.push_str(" · independent");
     }
-    if task.state != TaskState::Refused && !unstarted {
+    if has_a_place(task) {
         line.push_str(" · ");
         line.push_str(&access_name(task.access, &task.mode));
+        let shared = shared.filter(|_| writes_in_a_shared_folder(task));
+        if let Some(place) = copy.map(|_| OWN_COPY).or(shared) {
+            line.push_str(" · ");
+            line.push_str(place);
+        }
     }
     if task.waiting {
         line.push_str(" · Waiting for you");
@@ -248,13 +277,16 @@ pub(crate) fn task_line(task: &TaskSummary, group_status: Option<RecoveryState>)
         line.push_str("\n    ");
         line.push_str(warning);
     }
-    let changes = task.changes.as_deref().map_or_default(TaskChanges::lines);
-    for file in task
-        .why
-        .iter()
-        .filter(|_| !unstarted)
-        .cloned()
+    let changes = task.changes.iter();
+    let changes = changes
+        .flat_map(|changes| [changes.changed(), changes.doubted()])
+        .flatten();
+    for file in copy
+        .into_iter()
+        .flat_map(copy_lines)
+        .chain(task.why.clone().filter(|_| !unstarted))
         .chain(changes)
+        .chain(task.only_in_its_copy().map(str::to_owned))
         .chain(task.overlaps.iter().map(TaskOverlap::warning))
     {
         line.push_str("\n    ");
@@ -1484,6 +1516,80 @@ mod tests {
     }
 
     #[test]
+    fn a_task_says_where_its_child_works() {
+        use super::{TaskSummary, task_line_in, writes_in_a_shared_folder};
+        use serde_json::{Value, json};
+        let row = |fields: Value| -> TaskSummary {
+            let mut row = json!({
+                "id":"count","group":"group","turn":1,"position":0,"state":"working","access":"parent",
+                "mode":"full-access","instance":"work","model":"example","started":1,
+                "child":{"thread":"child","turn":1}
+            });
+            row.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
+            serde_json::from_value(row).unwrap()
+        };
+        let line = |task: &TaskSummary| task_line_in(task, None, Some("project folder"));
+        let made = json!({"copy_id":"c-one","copy_path":"/copies/c-\u{1b}[2Jone","copy_source":"/work/Book",
+            "copy_branch":"lever/c-one"});
+        let head = "count  work · example · working · child turn 1 ·";
+
+        assert_eq!(line(&row(json!({}))), format!("{head} Full access · project folder"));
+        assert_eq!(task_line_in(&row(json!({})), None, None), format!("{head} Full access"));
+        for (access, mode, name) in [
+            ("commands", "read-only+never", "Read-only commands"),
+            ("parent", "plan", "Plan"),
+        ] {
+            let reader = row(json!({"access":access,"mode":mode}));
+            assert_eq!(line(&reader), format!("{head} {name}"));
+            assert!(!writes_in_a_shared_folder(&reader));
+        }
+        assert_eq!(
+            line(&row(json!({"copy":made}))),
+            format!("{head} Full access · own copy\n    /copies/c-␛[2Jone, branch lever/c-one")
+        );
+        let mut chosen = made.clone();
+        chosen["why"] = json!("This project starts work in copies.");
+        chosen["copy_branch"] = json!(null);
+        assert_eq!(
+            line(&row(json!({"copy":chosen,"why":"Less access."}))),
+            format!(
+                "{head} Full access · own copy\n    /copies/c-␛[2Jone\n    This project starts work in copies.\n    Less access."
+            )
+        );
+
+        let after = json!([{"task":"first","position":0,"state":"working"}]);
+        let undecided = json!({"why":"This project starts work in copies."});
+        for (state, copy, says) in [
+            ("starting", json!(null), " · project folder"),
+            (
+                "starting",
+                undecided.clone(),
+                " · own copy\n    This project starts work in copies.",
+            ),
+            ("failed", undecided.clone(), ""),
+        ] {
+            let task = row(json!({"state":state,"copy":copy,"after":after,"child":null}));
+            let line = line(&task);
+            assert!(line.ends_with(says), "{line}");
+            assert_eq!(line.contains("Full access"), !says.is_empty(), "{line}");
+            assert_eq!(line.contains("copy"), says.contains("copy"), "{line}");
+        }
+        let refused = row(json!({"state":"refused","child":null,"mode":""}));
+        assert_eq!(line(&refused), "count  work · example · refused");
+
+        let elsewhere = "Its changes are in its own copy, not in the project.";
+        for (state, reported, says) in [
+            ("done", "src/a.rs", true),
+            ("working", "src/a.rs", false),
+            ("done", "/work/Book/src/a.rs", false),
+        ] {
+            let changes = json!({"reported":[reported],"reported_count":1});
+            let line = line(&row(json!({"state":state,"copy":made,"changes":changes})));
+            assert_eq!(line.ends_with(&format!("\n    {elsewhere}")), says, "{line}");
+        }
+    }
+
+    #[test]
     fn a_task_line_follows_a_child_that_waits_for_its_delegates_to_its_last_answer() {
         use super::{Answer, TaskSummary, ThreadActivity, task_line};
         use serde_json::json;
@@ -1606,6 +1712,7 @@ mod tests {
             access: crowbar_protocol::lever::DelegateAccess::Commands,
             mode: "read-only+never".into(),
             why: None,
+            copy: None,
             changes: None,
             discussion: None,
             recovery: None,

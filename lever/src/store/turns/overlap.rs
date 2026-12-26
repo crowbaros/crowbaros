@@ -200,6 +200,7 @@ struct TouchedFiles {
     reported: BTreeSet<String>,
     unattributed: BTreeSet<String>,
     comparison: &'static str,
+    compared_at: Option<i64>,
 }
 
 impl TouchedFiles {
@@ -238,13 +239,13 @@ struct Compared {
     files: BTreeSet<String>,
 }
 
-fn full_path(folder: &Path, path: &Path) -> Option<String> {
+pub(crate) fn full_path(folder: &Path, path: &Path) -> Option<String> {
     let path = crate::sys::normalize_lexical(&folder.join(path));
     path.to_str().map(str::to_owned)
 }
 
 /// The more specific of two paths when one holds the other.
-fn meeting<'a>(one: &'a str, other: &'a str) -> Option<&'a str> {
+pub(crate) fn meeting<'a>(one: &'a str, other: &'a str) -> Option<&'a str> {
     if Path::new(one).starts_with(other) {
         Some(one)
     } else if Path::new(other).starts_with(one) {
@@ -331,15 +332,46 @@ impl Store {
         Ok(saved)
     }
 
+    fn copied_folder(&self, task: &str, given_from: &Path) -> Result<Option<(PathBuf, PathBuf)>, String> {
+        let Some((source, copy)) = self
+            .conn
+            .query_row(
+                "SELECT copy->>'$.copy_source',copy->>'$.copy_path' FROM tasks
+                 WHERE id=?1 AND copy->>'$.copy_path' IS NOT NULL",
+                [task],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            )
+            .optional()
+            .map_err(failed)?
+        else {
+            return Ok(None);
+        };
+        let read = self.root_that_was_copied(source, &given_from.to_string_lossy())?;
+        Ok(Some((read.into(), copy.into())))
+    }
+
+    pub(crate) fn root_that_was_copied(&self, source: String, given_from: &str) -> Result<String, String> {
+        let given_in = self.copy_in_path(given_from).map_err(|e| e.message().to_owned())?;
+        Ok(given_in.map_or(source, |(copy, _)| copy.working.path))
+    }
+
     /// Saves the files a parent expects a child to change.
     pub(in crate::store) fn expect_files(&self, parent: &str, task: &str, files: &[String]) -> Result<(), String> {
         if files.is_empty() {
             return Ok(());
         }
         let folder = self.working_folder(parent)?;
+        let copied = self.copied_folder(task, &folder)?;
         let files: BTreeSet<_> = files
             .iter()
             .filter_map(|file| full_path(&folder, Path::new(file)))
+            .filter_map(|file| match &copied {
+                Some((read, copy)) => match Path::new(&file).strip_prefix(read) {
+                    Ok(inside) => full_path(copy, inside),
+                    Err(_) => Some(file),
+                },
+                None => Some(file),
+            })
             .collect();
         self.conn
             .execute(
@@ -418,25 +450,29 @@ impl Store {
             reported,
             unattributed: self.unattributed(&turns, &compared)?,
             comparison,
+            compared_at: compared.iter().map(|compared| compared.at).max(),
         })
     }
 
     pub(crate) fn edited_its_folder_since(&self, thread: &str, turn: u64) -> Result<bool, String> {
-        let folder = self.working_folder(thread)?;
+        let mut folders = vec![self.working_folder(thread)?];
+        folders.extend(self.folder_beside_copy(thread)?.map(PathBuf::from));
+        let inside = |path: &String| folders.iter().any(|folder| Path::new(path).starts_with(folder));
         self.conn
             .prepare_cached(&edits_under_assignment())
             .and_then(|mut q| {
                 q.query_map(params![thread, turn as i64], |row| row.get::<_, String>(0))?
                     .collect::<rusqlite::Result<Vec<_>>>()
             })
-            .map(|paths| paths.iter().any(|path| Path::new(path).starts_with(&folder)))
+            .map(|paths| paths.iter().any(inside))
             .map_err(failed)
     }
 
     fn task_folder(&self, child: &str, turn: u64) -> Result<PathBuf, String> {
         self.conn
             .prepare_cached(
-                "SELECT coalesce((SELECT cwd FROM tasks WHERE child_thread=?1 AND child_turn=?2),cwd)
+                "SELECT coalesce((SELECT coalesce(copy->>'$.copy_path',cwd) FROM tasks
+                     WHERE child_thread=?1 AND child_turn=?2),cwd)
                  FROM threads WHERE id=?1",
             )
             .and_then(|mut q| q.query_row(params![child, turn as i64], |row| row.get::<_, String>(0)))
@@ -534,16 +570,32 @@ impl Store {
             };
             let (reported, reported_count) = named(files.reported);
             let (unattributed, unattributed_count) = named(files.unattributed);
+            let copy = task.copy.as_ref().and_then(|copy| copy.made.as_ref());
+            let alone = match copy.filter(|_| unattributed_count > 0) {
+                Some(copy) => self.alone_in(&copy.copy_path, &child.thread, files.compared_at)?,
+                None => false,
+            };
             task.changes = (reported_count + unattributed_count > 0).then(|| {
                 Box::new(TaskChanges {
                     reported,
                     reported_count,
                     unattributed,
                     unattributed_count,
+                    alone,
                 })
             });
         }
         Ok(())
+    }
+
+    fn alone_in(&self, copy: &str, child: &str, until: Option<i64>) -> Result<bool, String> {
+        self.conn
+            .prepare_cached(
+                "SELECT NOT EXISTS(SELECT 1 FROM threads WHERE id<>?1 AND created_at<=coalesce(?3,created_at)
+                     AND (cwd=?2 OR (cwd>?2||'/' AND cwd<?2||'0')))",
+            )
+            .and_then(|mut q| q.query_row(params![child, copy, until], |row| row.get(0)))
+            .map_err(failed)
     }
 
     fn writers_at_once(&self, thread: &str, own: &[Writer]) -> Result<Vec<Writer>, String> {

@@ -100,6 +100,10 @@ pub struct DelegateEvidence {
     pub checked: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revision: Option<String>,
+    /// The folder that is compared, where the work was given. Present when the
+    /// child works in its own copy, which does not follow that folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -274,6 +278,10 @@ pub struct TaskSummary {
     /// its target.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
+    /// The child's own copy of the project, or none when it works in its
+    /// parent's folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy: Option<Box<TaskCopy>>,
     /// Files that changed while a child with its parent's access worked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub changes: Option<Box<TaskChanges>>,
@@ -350,6 +358,23 @@ pub struct TaskSummary {
     /// succeeded. None while it waits for something that passes by itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub needs: Option<StartNeed>,
+}
+
+/// Ends the refusal of a copy that Lever chose, in the words of the request.
+pub const SHARE_INSTEAD: &str = "Give workspace as root to share the folder.";
+
+/// The copy of a project that a task works in by itself.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskCopy {
+    /// Where the copy is, or none while it is chosen and not made yet.
+    #[serde(flatten)]
+    pub made: Option<super::copies::ThreadCopy>,
+    /// Why Lever chose a copy, when nobody asked for one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+    /// What the copy does not have or can't compare. Only a receipt says it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left_out: Vec<String>,
 }
 
 /// A task that must succeed before another one starts.
@@ -455,18 +480,32 @@ pub struct TaskChanges {
     pub unattributed: Vec<String>,
     #[serde(default)]
     pub unattributed_count: u32,
+    /// Whether no other thread was in the child's own copy when Lever compared
+    /// it. The person then reads `unattributed` as the child's work.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub alone: bool,
 }
 
 impl TaskChanges {
-    /// One sentence for each kind of change, for the person to read.
-    pub fn lines(&self) -> Vec<String> {
-        let files = |files: &[String], count: u32| files.first().map(|file| and_others(on_one_line(file), count));
-        let reported = files(&self.reported, self.reported_count).map(|files| format!("Changed {files}."));
-        let unattributed = files(&self.unattributed, self.unattributed_count).map(|files| {
-            let it = if self.unattributed_count > 1 { "them" } else { "it" };
-            format!("{files} changed while this thread worked. Lever can’t tell who changed {it}.")
-        });
-        reported.into_iter().chain(unattributed).collect()
+    /// What the task changed, in a sentence for the person.
+    pub fn changed(&self) -> Option<String> {
+        let (files, count) = if self.alone {
+            let count = self.reported_count.saturating_add(self.unattributed_count);
+            (self.reported.first().or(self.unattributed.first()), count)
+        } else {
+            (self.reported.first(), self.reported_count)
+        };
+        files.map(|file| format!("Changed {}.", and_others(on_one_line(file), count)))
+    }
+
+    /// What changed that Lever can't account for, in a sentence for the person.
+    pub fn doubted(&self) -> Option<String> {
+        let file = self.unattributed.first().filter(|_| !self.alone)?;
+        let files = and_others(on_one_line(file), self.unattributed_count);
+        let it = if self.unattributed_count > 1 { "them" } else { "it" };
+        Some(format!(
+            "{files} changed while this thread worked. Lever can’t tell who changed {it}."
+        ))
     }
 }
 
@@ -532,6 +571,9 @@ impl TaskSummary {
             .partition(|task| task.state == TaskState::Interrupted);
         let names: Vec<_> = unfinished.iter().chain(&interrupted).map(|task| task.name()).collect();
         if names.is_empty() {
+            if self.needs.is_none() && self.copy.as_ref().is_some_and(|copy| copy.made.is_none()) {
+                return Some("Preparing its copy".into());
+            }
             let needs = self.needs.as_ref().and_then(StartNeed::sentence);
             return Some(needs.map_or_else(|| "Ready to start".into(), |needs| format!("Ready to start. {needs}")));
         }
@@ -541,6 +583,31 @@ impl TaskSummary {
             _ => ", which were interrupted",
         };
         Some(format!("Waits for {}{held}", names.join(" and ")))
+    }
+
+    /// Says that the changes of an ended task are only in the child's own copy.
+    /// None when a file elsewhere changed too or may have, also when not every
+    /// file is named.
+    pub fn only_in_its_copy(&self) -> Option<&'static str> {
+        let own = self.changes.iter().flat_map(|changes| {
+            [
+                (&changes.reported, changes.reported_count),
+                (&changes.unattributed, changes.unattributed_count),
+            ]
+        });
+        let shared = self.overlaps.iter();
+        let shared = shared.filter(|overlap| overlap.evidence != OverlapEvidence::Expected);
+        let known: Vec<_> = own
+            .chain(shared.map(|overlap| (&overlap.files, overlap.count)))
+            .collect();
+        let all_named = known.iter().all(|(files, count)| *count as usize <= files.len());
+        let mut changed = known.iter().flat_map(|(files, _)| *files).peekable();
+        let in_its_copy = !self.state.is_active()
+            && self.copy.as_ref().is_some_and(|copy| copy.made.is_some())
+            && all_named
+            && changed.peek().is_some()
+            && changed.all(|file| !file.starts_with('/'));
+        in_its_copy.then_some("Its changes are in its own copy, not in the project.")
     }
 
     pub fn dispatch_warning(&self) -> Option<&'static str> {
@@ -1119,6 +1186,10 @@ pub struct NoteWire {
     /// for the person alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub told: Option<NotePlace>,
+    /// Whether it tells of work under way. Lever doesn't save such a note, and
+    /// a `note-gone` event takes it away.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub progress: bool,
 }
 
 /// Where a note falls in a turn that was under way.
@@ -2023,6 +2094,7 @@ mod proofs {
             access: DelegateAccess::Commands,
             mode: String::new(),
             why: None,
+            copy: None,
             changes: None,
             discussion: Some(Box::new(TaskDiscussion {
                 revision,

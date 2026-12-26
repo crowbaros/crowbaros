@@ -6,6 +6,13 @@ use std::collections::{BTreeSet, HashSet};
 
 const MOST_LEVELS: usize = 16;
 
+pub(super) const IN_OWN_COPY: &str = "c.copy_id=t.copy->>'$.copy_id'";
+
+pub(super) const CHILD_FOLDER_ID: &str = "CASE WHEN c.copy_id=t.copy->>'$.copy_id'
+    THEN (SELECT l.folder_identity FROM thread_launches l WHERE l.thread=c.id) ELSE g.folder_id END";
+
+pub(super) const IN_PLACE: &str = "coalesce(p.cwd=t.cwd AND (c.cwd=t.cwd OR c.copy_id=t.copy->>'$.copy_id'),0)";
+
 const UNREAD: &str = "m.group_id=o.id AND m.state<>'refused' AND m.return_turn IS NULL AND m.read_turn IS NULL";
 
 const ON_HOLD: &str = "EXISTS (SELECT 1 FROM task_groups o CROSS JOIN tasks m ON m.group_id=o.id
@@ -189,6 +196,18 @@ impl Store {
             above.push(next);
         }
         Ok(above)
+    }
+
+    pub(crate) fn in_place(&self, child: &str) -> Result<bool, String> {
+        self.conn
+            .prepare_cached(&format!(
+                "SELECT {IN_PLACE} FROM tasks t JOIN task_groups g ON g.id=t.group_id
+                 JOIN threads c ON c.id=t.child_thread JOIN threads p ON p.id=g.parent_thread
+                 WHERE t.child_thread=?1 ORDER BY t.child_turn DESC LIMIT 1"
+            ))
+            .and_then(|mut q| q.query_row([child], |row| row.get(0)).optional())
+            .map(Option::unwrap_or_default)
+            .map_err(failed)
     }
 
     pub(crate) fn lineage(&self, thread: &str) -> Result<Lineage, String> {

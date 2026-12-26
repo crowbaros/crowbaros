@@ -505,6 +505,7 @@ pub(super) fn agent_event_of_event(event: WireEvent) -> Option<AgentEvent> {
             turn,
             note: note_from_wire(note),
         }),
+        WireEvent::NoteGone { thread, turn, note } => Some(AgentEvent::NoteGone { thread, turn, note }),
         WireEvent::Request { thread, turn, request } => Some(AgentEvent::Request {
             thread,
             turn,
@@ -704,6 +705,7 @@ fn note_from_wire(n: NoteWire) -> Note {
         id: n.id,
         text: n.text,
         told: n.told,
+        progress: n.progress,
     }
 }
 

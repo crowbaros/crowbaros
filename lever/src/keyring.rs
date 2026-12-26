@@ -362,7 +362,7 @@ impl Keyring for MemoryKeyring {
     fn read_env(&self, instance_id: &str, names: &[String]) -> Result<Vec<(String, SecretValue)>, KeyringError> {
         let gate = self.gate.lock().unwrap_or_else(PoisonError::into_inner).take();
         if let Some(gate) = gate {
-            let _ = gate.recv_timeout(std::time::Duration::from_secs(10));
+            let _ = gate.recv_timeout(std::time::Duration::from_secs(60));
         }
         let mut state = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(err) = state.fail_next.take() {

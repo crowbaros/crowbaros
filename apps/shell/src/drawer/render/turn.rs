@@ -163,16 +163,21 @@ pub(super) fn compaction_row(state: &CompactionState, p: Palette) -> Div {
         .child(div().min_w_0().text_ellipsis().child(label))
 }
 
-pub(super) fn told_row(
+pub(super) fn note_row(
     scope: &str,
     note: &agent::types::Note,
     p: Palette,
     sel: &SelectionRenderCtx<'_>,
 ) -> Stateful<Div> {
+    let (name, role, glyph) = if note.progress {
+        ("note-progress", Role::Status, "copy")
+    } else {
+        ("told-agent", Role::Label, "reply")
+    };
     div()
         .id(SharedString::from(scope.to_owned()))
-        .debug_selector(|| "told-agent".into())
-        .role(Role::Label)
+        .debug_selector(|| name.into())
+        .role(role)
         .aria_label(note.text.clone())
         .w_full()
         .py(px(2.))
@@ -182,7 +187,7 @@ pub(super) fn told_row(
         .text_size(p.interface.px(style::SMALL))
         .line_height(p.interface.line(18.))
         .text_color(rgb(p.muted))
-        .child(div().flex_none().pt(px(2.)).child(icon("reply", p.muted, 14.)))
+        .child(div().flex_none().pt(px(2.)).child(icon(glyph, p.muted, 14.)))
         .child(
             div()
                 .flex_1()
@@ -2214,7 +2219,8 @@ impl AgentSurface {
                     .child(self.reveal_thread_button(ct, window, cx)),
             );
         }
-        for (note_ix, note) in turn.notes.iter().filter(|note| note.told.is_none()).enumerate() {
+        let warns = |note: &&agent::types::Note| note.told.is_none() && !note.progress;
+        for (note_ix, note) in turn.notes.iter().filter(warns).enumerate() {
             turn_col = turn_col.child(
                 div()
                     .w_full()
@@ -2403,7 +2409,7 @@ impl AgentSurface {
                     steer_row(&format!("turn-steer-{}-{item_ix}", turn.turn), steer, window, cx).into_any_element()
                 }
                 agent::TimelineItem::Told(note) => {
-                    told_row(&format!("turn-told-{}-{item_ix}", turn.turn), note, p, sel).into_any_element()
+                    note_row(&format!("turn-told-{}-{item_ix}", turn.turn), note, p, sel).into_any_element()
                 }
                 work => match self.work_item(controller, work_scope, work, view, window, cx) {
                     Some(row) => row,
@@ -2488,6 +2494,9 @@ impl AgentSurface {
         if matches!(turn.state, agent::TurnState::Failed(_)) || turn.state == agent::TurnState::Interrupted && explained
         {
             turn_col = turn_col.child(self.unanswered_turn(controller, turn, view, window, cx));
+        }
+        for note in turn.notes.iter().filter(|note| note.progress) {
+            turn_col = turn_col.child(note_row(&format!("turn-progress-{}", note.id), note, p, sel));
         }
         if let Some(mut footer) = live_footer {
             footer.act = footer

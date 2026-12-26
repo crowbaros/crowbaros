@@ -4,8 +4,10 @@
 //! service it sets going.
 
 use super::delegation::DelegateRequester;
+use super::instances::{AssignmentCheck, ProjectResult, RequestKey};
+use super::mcp_tools::stale_caller;
 use super::{HarnessKey, Service, wire};
-use crate::log::{Event, Log};
+use crate::log::Log;
 
 impl Service {
     pub(super) fn probe_ready(&mut self, log: &mut Log) -> wire::Effects {
@@ -107,6 +109,7 @@ impl Service {
             self.next_held_start_wait(),
             self.next_project_check(),
             self.next_copy_deadline(),
+            self.next_preparing(),
             self.next_thread_action(),
             self.next_discussion_wait(),
             self.next_authorized_prompt(),
@@ -238,10 +241,7 @@ impl Service {
                     let outcome = self.retry_launch_after_copy(peer);
                     effects.push_outcome(Some(peer), outcome);
                 }
-                CopyCompletion::Task(_, Ok(copy)) => self.remove_unstarted_copy(&copy, log),
-                CopyCompletion::Task(key, Err(_)) => {
-                    let _ = log.write(Event::Error, &format!("copy {key} for a delegate was not made"));
-                }
+                CopyCompletion::Task(key, result) => self.task_copy_ended(&key, result, log),
             }
         }
         effects.broadcasts.extend(self.advance_changes(log));
@@ -250,7 +250,6 @@ impl Service {
         for (peer_id, check, result) in self.checked_projects() {
             let resolved = result.matches();
             use super::instances::ProjectCheck;
-            use super::mcp_tools::stale_caller;
             let outcome = match check {
                 ProjectCheck::SendDelegate {
                     client,
@@ -340,17 +339,10 @@ impl Service {
                 }
                 ProjectCheck::Assign(check) => {
                     let Some(peer) = peer_id else { continue };
-                    if let Some(caller) = &check.caller {
-                        let agent = self.agent_of(&check.request.thread);
-                        let outcome = if caller.valid(self, &check.request.thread) {
-                            self.launch_group(peer, check, agent, &result, log)
-                        } else {
-                            stale_caller()
-                        };
-                        self.receipt_reply(outcome)
-                    } else {
-                        self.launch_group(peer, check, DelegateRequester::Person, &result, log)
-                    }
+                    let Some(outcome) = self.checked_assignment(peer, check, &result, log) else {
+                        continue;
+                    };
+                    outcome
                 }
                 ProjectCheck::StartTask(check) => {
                     effects.broadcasts.extend(self.checked_task_start(check, &result, log));
@@ -393,7 +385,6 @@ impl Service {
                 }
                 ProjectCheck::Targets {
                     thread,
-                    in_copy,
                     parent_instance,
                     parent_mode,
                     instance,
@@ -406,7 +397,6 @@ impl Service {
                             &super::delegation::TargetsQuery {
                                 thread: thread.as_deref(),
                                 cwd: Some(&cwd),
-                                in_copy,
                                 parent_instance: parent_instance.as_deref(),
                                 parent_mode: parent_mode.as_deref(),
                                 instance: instance.as_deref(),
@@ -518,6 +508,7 @@ impl Service {
         effects.broadcasts.extend(self.keep_sides_within_parents(log));
         effects.broadcasts.extend(self.finish_tasks(log));
         self.start_background_readers(log);
+        self.advance_preparing(log);
         effects
             .broadcasts
             .extend(self.advance_waiting_tasks(std::time::Instant::now(), log));
@@ -570,6 +561,37 @@ impl Service {
         self.close_idle_windows(log);
         self.gather_departing();
         effects
+    }
+
+    pub(super) fn checked_assignment(
+        &mut self,
+        peer: u64,
+        check: AssignmentCheck,
+        result: &ProjectResult,
+        log: &mut Log,
+    ) -> Option<wire::RequestOutcome> {
+        let prepared = check.prepared.then(|| RequestKey::of(&check.request));
+        let thread = &check.request.thread;
+        let valid = check.caller.as_ref().is_none_or(|caller| caller.valid(self, thread));
+        if prepared.is_some() && !(valid && self.is_preparing(&check.request)) {
+            return None;
+        }
+        let outcome = match &check.caller {
+            Some(_) => {
+                let outcome = if valid {
+                    let agent = self.agent_of(thread);
+                    self.launch_group(peer, check, agent, result, log)
+                } else {
+                    stale_caller()
+                };
+                self.receipt_reply(outcome)
+            }
+            None => self.launch_group(peer, check, DelegateRequester::Person, result, log),
+        };
+        if let Some(request) = prepared.filter(|_| outcome.reply.is_some()) {
+            self.end_prepared(&request);
+        }
+        Some(outcome)
     }
 
     pub fn shutdown(mut self, log: &mut Log) -> Result<(), String> {

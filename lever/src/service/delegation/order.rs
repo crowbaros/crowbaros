@@ -1,17 +1,21 @@
 use super::super::catalog::UnreadOffer;
-use super::super::delegate_access::{MUST_ASK, same_harness, still_given};
-use super::super::instances::{ProjectCheck, ProjectResult, StartCheck};
+use super::super::delegate_access::{MUST_ASK, NO_LONGER_FITS, same_harness, still_given};
+use super::super::instances::{CopyOrder, ProjectCheck, ProjectResult, Slot, StartCheck, StartCopy};
 use super::super::journal::UNSAVED_RETRY;
 use super::super::sides;
-use super::super::thread_access::live_session;
+use super::super::thread_access::{acts_freely, live_session};
 use super::super::turns::NextRead;
 use super::super::wire::{Broadcast, ReplyFrame, RequestOutcome, ok_reply, store_failed};
-use super::plan::{Planning, Refusal, UNVERIFIED};
-use super::{DelegatePlan, DelegateStatus, FolderFingerprint, Service, ThreadMeta, refused, storage};
+use super::copies::no_copy;
+use super::place::ONLY_READS;
+use super::plan::Planning;
+use super::refusal::{Refusal, UNVERIFIED};
+use super::{DelegatePlan, DelegateStatus, FolderFingerprint, ProjectError, Service, ThreadMeta, refused, storage};
 use crate::log::Log;
 use crate::store::WaitingTask;
-use crowbar_protocol::lever::{ErrorCode, InstanceState, StartNeed, same_folder};
+use crowbar_protocol::lever::{ErrorCode, InstanceState, LaunchWorkspace, StartNeed, same_folder};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::path::Path;
 use std::time::Instant;
 
 const FOLDER_CHANGED: &str = "The parent’s folder changed after this work was given. Give it again.";
@@ -27,6 +31,7 @@ pub(in crate::service) enum NoStart {
     Waits,
     LookAgain,
     CheckBindings(Box<StartCheck>),
+    NeedsCopy(Box<CopyOrder>),
     Unchecked(&'static str),
     Unread(Box<UnreadOffer>, String),
     Unsaved(String),
@@ -70,12 +75,26 @@ impl Service {
         };
         let tasks: HashSet<_> = due.iter().map(|waiting| waiting.task.id.as_str()).collect();
         self.turns.keep_task_starts(&tasks);
+        self.end_start_copies(|task| !tasks.contains(task));
         for waiting in &due {
             let task = waiting.task.id.as_str();
             if self.checking_task_start(task) || self.turns.task_start_waits(task, now) {
                 continue;
             }
-            match self.start_waits(waiting) {
+            let copy = match self.start_copy_of(task).map(|copy| copy.slot.clone()) {
+                Some(Slot::Made(copy, _)) => Some(copy),
+                Some(Slot::Failed(error)) => {
+                    broadcasts.extend(self.copy_not_made(task, error, now, log));
+                    continue;
+                }
+                Some(Slot::Ordered(_)) | None => None,
+            };
+            let waits = if copy.is_some() {
+                Ok(false)
+            } else {
+                self.start_waits(waiting)
+            };
+            match waits {
                 Ok(true) => {}
                 Ok(false) => {
                     let check = StartCheck {
@@ -83,6 +102,7 @@ impl Service {
                         parent: waiting.parent.clone(),
                         folders: self.folder_rules(waiting.folder.cwd.clone()),
                         targets: None,
+                        copy,
                     };
                     broadcasts.extend(self.check_task_start(check, log));
                 }
@@ -189,11 +209,65 @@ impl Service {
             return Vec::new();
         }
         let outcome = self.start_project_check(None, ProjectCheck::StartTask(check));
-        match outcome.reply.as_ref().and_then(ReplyFrame::refusal_code) {
-            None => Vec::new(),
-            Some(ErrorCode::StorageError) => self.start_put_off(&task, outcome.into(), log),
-            Some(_) => self.start_put_off(&task, NoStart::Unchecked(FOLDER_UNCHECKED), log),
+        let why = match outcome.reply.as_ref().and_then(ReplyFrame::refusal_code) {
+            None => return Vec::new(),
+            Some(ErrorCode::StorageError) => outcome.into(),
+            Some(_) => NoStart::Unchecked(FOLDER_UNCHECKED),
+        };
+        self.end_start_copies(|copied| copied == task);
+        self.start_put_off(&task, why, log)
+    }
+
+    fn others_write_in(&self, folder: &str, log: &mut Log) -> bool {
+        let folder = Path::new(folder);
+        let meets = |cwd: &str| folder.starts_with(cwd) || Path::new(cwd).starts_with(folder);
+        match self.recorded().threads_writing() {
+            Ok(threads) => threads.iter().any(|thread| meets(&thread.cwd)),
+            Err(err) => {
+                store_failed(log, &err);
+                true
+            }
         }
+    }
+
+    fn lever_chose_its_copy(&self, task: &str) -> bool {
+        let waiting = self.recorded().due_task(task).ok().flatten();
+        let copy = waiting.and_then(|waiting| waiting.task.copy);
+        copy.is_some_and(|copy| copy.why.is_some())
+    }
+
+    fn order_start_copy(&mut self, task: &str, order: CopyOrder, log: &mut Log) -> Vec<Broadcast> {
+        let folder = order.source.read().path.clone();
+        let slot = Slot::Ordered(order.request.key.clone());
+        let others_wrote = self.others_write_in(&folder, log);
+        let for_free_parent = order.source.task.as_ref().is_some_and(|task| task.acts_freely);
+        let started = self.start_copy(None, order);
+        if let Some(reason) = started.reply.as_ref().and_then(ReplyFrame::refusal_message) {
+            let reason = no_copy(reason, self.lever_chose_its_copy(task));
+            return self.start_put_off(task, NoStart::Refused(reason), log);
+        }
+        self.prepare_start(StartCopy {
+            task: task.to_owned(),
+            folder,
+            others_wrote,
+            for_free_parent,
+            slot,
+        });
+        Vec::new()
+    }
+
+    fn copy_not_made(&mut self, task: &str, error: ProjectError, now: Instant, log: &mut Log) -> Vec<Broadcast> {
+        if matches!(error, ProjectError::SourceChanged(_)) {
+            let others_wrote = self
+                .start_copy_of(task)
+                .is_some_and(|copy| copy.others_wrote || self.others_write_in(&copy.folder, log));
+            if self.turns.copies_again(task, !others_wrote, now) {
+                self.end_start_copies(|copied| copied == task);
+                return Vec::new();
+            }
+        }
+        let reason = no_copy(error.message(), self.lever_chose_its_copy(task));
+        self.start_put_off(task, NoStart::Refused(reason), log)
     }
 
     pub(in crate::service) fn start_put_off(&mut self, task: &str, why: NoStart, log: &mut Log) -> Vec<Broadcast> {
@@ -201,6 +275,7 @@ impl Service {
         let reason = match why {
             NoStart::Waits => return Vec::new(),
             NoStart::CheckBindings(check) => return self.check_task_start(*check, log),
+            NoStart::NeedsCopy(order) => return self.order_start_copy(task, *order, log),
             NoStart::Unchecked(_) if self.turns.task_start_unanswered(task, now) => return Vec::new(),
             NoStart::Unread(offer, reason) => match self.turns.next_read(task, offer.missing(), now) {
                 NextRead::Now => {
@@ -298,7 +373,7 @@ impl Service {
             bindings_checked: check.targets.is_some(),
         };
         let unread = self.unread_offer(&choice.instance, planning.directory, &choice.model);
-        let plan = self.plan_delegate(&planning, choice, &given).map_err(|refusal| {
+        let mut plan = self.plan_delegate(&planning, choice, &given).map_err(|refusal| {
             let reason = match refusal {
                 Refusal::Access(reason) | Refusal::Unavailable(reason) => reason,
                 Refusal::Status(status) => self.cannot_take(&choice.instance, status),
@@ -317,6 +392,34 @@ impl Service {
             if checked != folder || !targets.contains(&choice.instance) || !result.bindings_current(self, targets) {
                 return Err(NoStart::Unchecked(UNVERIFIED));
             }
+        }
+        if let Some(LaunchWorkspace::Copy(options)) = &choice.workspace {
+            let DelegatePlan::Parent { copy, .. } = &mut plan else {
+                return Err(NoStart::Refused(ONLY_READS.into()));
+            };
+            let why = waiting.task.copy.as_ref().and_then(|copy| copy.why.clone());
+            let Some(StartCopy {
+                slot: Slot::Made(made, read),
+                for_free_parent,
+                ..
+            }) = self.start_copy_of(&check.task)
+            else {
+                let order = self.copy_order(&waiting.parent, &parent, folder, (choice, options), None);
+                return Err(match order {
+                    Ok(order) => NoStart::NeedsCopy(order),
+                    Err(ProjectError::Storage(err)) => NoStart::Unsaved(err),
+                    Err(error) => NoStart::Refused(no_copy(error.message(), why.is_some())),
+                });
+            };
+            if *for_free_parent && !acts_freely(&giving.mode) {
+                return Err(NoStart::Refused(NO_LONGER_FITS.into()));
+            }
+            let taken = self.take(&check.folders, choice, (made, read), why, result);
+            *copy = Some(taken.map_err(|refusal| match refusal {
+                Refusal::Access(reason) | Refusal::Unavailable(reason) => NoStart::Refused(reason),
+                Refusal::Status(status) => cannot_take(status),
+                Refusal::Request(outcome) => outcome.into(),
+            })?);
         }
         let catalog = planning.directory.folders.map(FolderFingerprint::checked);
         Ok(PlannedStart { waiting, plan, catalog })

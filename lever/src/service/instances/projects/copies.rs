@@ -3,6 +3,7 @@ mod tests;
 
 use super::Service;
 use crate::log::{Event, Log};
+use crate::observation::Observation;
 use crate::project::ProjectError;
 use crate::project::copies::{self, CopySource, SetAside};
 use crate::service::wire::{PeerReply, RequestOutcome, error_outcome, error_reply, store_failed};
@@ -15,7 +16,7 @@ use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
 const MAX_WORKERS: usize = 4;
@@ -24,14 +25,14 @@ const NO_TIME: &str = "There was no time left to make this copy. Give the work a
 
 enum Step {
     Prepared(Box<ProjectCopy>, mpsc::Sender<Result<(), ProjectError>>),
-    Finished(Result<(), ProjectError>),
+    Finished(Result<Option<Observation>, ProjectError>),
 }
 
 pub(in crate::service) enum CopyCompletion {
     Project(PeerReply),
     Launch(u64, Result<Box<ProjectCopy>, ProjectError>),
     RetryLaunch(u64),
-    Task(String, Result<Box<ProjectCopy>, ProjectError>),
+    Task(String, Result<(Box<ProjectCopy>, Option<Observation>), ProjectError>),
 }
 
 pub(in crate::service) struct CopyOrder {
@@ -41,6 +42,8 @@ pub(in crate::service) struct CopyOrder {
     pub(in crate::service) launch: Option<CopyLaunch>,
     pub(in crate::service) until: Option<Instant>,
 }
+
+pub(in crate::service) type CopyOrders = Vec<(usize, Result<Box<CopyOrder>, ProjectError>)>;
 
 pub(in crate::service) enum LaunchCopyJoin {
     None,
@@ -77,10 +80,12 @@ pub(in crate::service::instances) struct PendingCopy {
     request: CreateProjectCopy,
     folder: CopyFolder,
     cancel: Arc<AtomicBool>,
+    changed: Arc<OnceLock<ProjectError>>,
     until: Option<Instant>,
     waiting: Option<Waiting>,
     worker: Option<Worker>,
     saved: Option<Box<ProjectCopy>>,
+    read: Option<Observation>,
 }
 
 impl Drop for PendingCopy {
@@ -94,7 +99,8 @@ impl PendingCopy {
         let peers = std::mem::take(&mut self.peers);
         if let Some(task) = &mut self.task {
             if !std::mem::replace(&mut task.answered, true) {
-                replies.push(CopyCompletion::Task(self.request.key.clone(), result.clone()));
+                let made = result.clone().map(|copy| (copy, self.read.take()));
+                replies.push(CopyCompletion::Task(self.request.key.clone(), made));
             }
             return;
         }
@@ -150,7 +156,10 @@ impl PendingCopy {
 
     fn late(&self) -> ProjectError {
         let ended = self.until.is_some_and(|until| self.deadline() == Some(until));
-        ProjectError::Filesystem(if ended { NO_TIME } else { copies::TIMEOUT }.into())
+        match self.changed.get() {
+            Some(changed) if !ended => changed.clone(),
+            _ => ProjectError::Filesystem(if ended { NO_TIME } else { copies::TIMEOUT }.into()),
+        }
     }
 
     fn start(&mut self) -> Result<(), ProjectError> {
@@ -163,10 +172,14 @@ impl PendingCopy {
         let (tx, steps) = mpsc::channel();
         let limit = Instant::now() + copies::TIME_LIMIT;
         let deadline = self.until.map_or(limit, |until| until.min(limit));
-        let (request, cancel) = (self.request.clone(), Arc::clone(&self.cancel));
+        let (request, cancel, changed) = (
+            self.request.clone(),
+            Arc::clone(&self.cancel),
+            Arc::clone(&self.changed),
+        );
         std::thread::Builder::new()
             .spawn(move || {
-                let result = copies::create(&request, source, &state, &cancel, deadline, |copy| {
+                let result = copies::create(&request, source, &state, &cancel, deadline, &changed, |copy| {
                     let (permit, answer) = mpsc::channel();
                     tx.send(Step::Prepared(copy, permit))
                         .map_err(|_| ProjectError::Cancelled)?;
@@ -205,9 +218,20 @@ fn has_room(jobs: &[PendingCopy], task: bool) -> bool {
 impl Service {
     pub(in crate::service) fn pending_copy_keys(&self, project: &str) -> Vec<&str> {
         let jobs = self.instances.copies.iter();
-        jobs.filter(|job| job.request.project == project)
-            .map(|job| job.request.key.as_str())
+        jobs.map(|job| (job.request.project.as_str(), job.request.key.as_str()))
+            .chain(
+                self.made_for_tasks()
+                    .map(|copy| (copy.project.as_str(), copy.key.as_str())),
+            )
+            .filter_map(|(of, key)| (of == project).then_some(key))
             .collect()
+    }
+
+    pub(super) fn cancel_task_copy(&mut self, key: &str) {
+        let mut jobs = self.instances.copies.iter();
+        if let Some(job) = jobs.find(|job| job.task.is_some() && job.request.key == key) {
+            job.cancel();
+        }
     }
 
     pub(in crate::service) fn copy_pending(&self, project: &str, key: &str) -> bool {
@@ -293,6 +317,20 @@ impl Service {
         }
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub(in crate::service) fn hold_pending_copies_for_test(&mut self, hold: bool) {
+        self.instances.copies_held_for_test = hold;
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(in crate::service) fn end_changing_copies_for_test(&mut self) {
+        for job in &mut self.instances.copies {
+            let kept_changing = format!("Files in {} kept changing.", job.folder.path);
+            let _ = job.changed.set(ProjectError::SourceChanged(kept_changing));
+        }
+        self.expire_pending_copies_for_test();
+    }
+
     pub(in crate::service) fn cancel_launch_copy(&mut self, peer: u64) {
         for job in &mut self.instances.copies {
             if job.launch.is_some() {
@@ -340,10 +378,12 @@ impl Service {
             request,
             folder,
             cancel: Arc::new(AtomicBool::new(false)),
+            changed: Arc::new(OnceLock::new()),
             until,
             waiting: Some(Waiting { source, state }),
             worker: None,
             saved: None,
+            read: None,
         };
         if room && let Err(error) = job.start() {
             return refused(error);
@@ -358,6 +398,10 @@ impl Service {
     }
 
     pub(in crate::service) fn next_copy_deadline(&self) -> Option<Duration> {
+        let mut jobs = self.instances.copies.iter();
+        if jobs.any(|job| job.worker.is_none() && job.cancelled()) {
+            return Some(Duration::ZERO);
+        }
         self.instances
             .copies
             .iter()
@@ -401,6 +445,10 @@ impl Service {
                 replies.push(job.complete(peer_id, Err(ProjectError::Filesystem(copies::TIMEOUT.into()))));
             }
         }
+        #[cfg(any(test, feature = "test-support"))]
+        if self.instances.copies_held_for_test && !job.cancelled() {
+            return true;
+        }
         let result = match job.step() {
             Err(mpsc::TryRecvError::Empty) => return true,
             Err(mpsc::TryRecvError::Disconnected) => {
@@ -433,7 +481,7 @@ impl Service {
                 {
                     self.discard_unpublished_copy(&copy, log);
                 }
-                result
+                result.map(|read| job.read = read)
             }
         };
         if job.awaited() || job.task.is_some() {

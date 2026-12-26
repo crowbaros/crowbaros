@@ -7,12 +7,15 @@ mod after_start;
 mod asking;
 mod authors;
 mod branches;
+mod copies;
 mod groups;
 mod held;
+mod in_copies;
 mod messages;
 mod order;
 mod orders;
 mod overlaps;
+mod places;
 mod starts;
 
 const PERSON: u64 = 5;

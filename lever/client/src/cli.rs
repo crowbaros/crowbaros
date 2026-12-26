@@ -78,6 +78,8 @@ usage: crowbar-agent                          talk with the Agent, a line at a t
                                               each would have
        crowbar-agent delegate THREAD TURN --harness ID --model MODEL --effort LEVEL
                      [--key KEY] [--purpose TEXT] [--access ACCESS] [--child ID]
+                     [--copy current|last-commit|remote-default|branch=NAME|commit=SHA|none]
+                     [--exclude PATH]... [--branch NAME] [--compare-with COMMIT]
                      [--context TEXT] [--file PATH]... [--done-when TEXT]
                      [--stop-when TEXT] BRIEF
                                               give a task to another thread
@@ -467,6 +469,7 @@ struct PlaceOptions {
     copy: Option<String>,
     exclude: Vec<String>,
     branch: Option<String>,
+    compare_with: Option<String>,
     existing: Option<String>,
 }
 
@@ -486,6 +489,12 @@ fn copy_start(text: &str) -> Result<CopyStart, String> {
 
 impl PlaceOptions {
     fn workspace(self) -> Result<Option<LaunchWorkspace>, String> {
+        let whole_id = |id: &String| id.len() == 40 && id.bytes().all(|byte| byte.is_ascii_hexdigit());
+        if self.compare_with.as_ref().is_some_and(|id| !whole_id(id)) {
+            return Err(
+                "--compare-with takes a full commit ID, such as the one git merge-base main HEAD prints.".into(),
+            );
+        }
         let copy_options = !self.exclude.is_empty() || self.branch.is_some();
         match (self.existing, self.copy.as_deref()) {
             (Some(_), Some(_)) => Err("Use --copy for a new copy or --use-copy for one that is there.".into()),
@@ -498,10 +507,11 @@ impl PlaceOptions {
                 start: Some(copy_start(start)?),
                 branch: self.branch,
                 exclude: self.exclude,
-                compare_with: None,
+                compare_with: self.compare_with,
                 ..Default::default()
             })))),
             (None, _) if copy_options => Err("--exclude and --branch go with --copy.".into()),
+            (None, _) if self.compare_with.is_some() => Err("--compare-with goes with --copy.".into()),
             (None, None) => Ok(None),
             (None, Some(_)) => Ok(Some(LaunchWorkspace::Root { folder: None })),
         }
@@ -593,7 +603,7 @@ fn parse_launch(args: &[String]) -> Result<Command, String> {
 }
 
 fn parse_delegate(args: &[String]) -> Result<Command, String> {
-    let usage = "Use delegate THREAD TURN --harness ID --model MODEL --effort LEVEL [--key KEY] [--purpose TEXT] [--access ACCESS] [--child ID] [--context TEXT] [--file PATH]... [--done-when TEXT] [--stop-when TEXT] BRIEF.";
+    let usage = "Use delegate THREAD TURN --harness ID --model MODEL --effort LEVEL [--key KEY] [--purpose TEXT] [--access ACCESS] [--child ID] [--copy FROM] [--exclude PATH]... [--branch NAME] [--compare-with COMMIT] [--context TEXT] [--file PATH]... [--done-when TEXT] [--stop-when TEXT] BRIEF.";
     let [thread, turn, options @ .., brief] = args else {
         return Err(usage.into());
     };
@@ -607,12 +617,17 @@ fn parse_delegate(args: &[String]) -> Result<Command, String> {
     }
     let mut access = None;
     let mut files = Vec::new();
+    let mut exclude = Vec::new();
     let mut values = BTreeMap::new();
     let mut rest = options;
     while let [name, value, tail @ ..] = rest {
         rest = tail;
         if name == "--file" && valid(value) {
             files.push(value.clone());
+            continue;
+        }
+        if name == "--exclude" && valid(value) {
+            exclude.push(value.clone());
             continue;
         }
         if name == "--access" && access.is_none() {
@@ -623,7 +638,8 @@ fn parse_delegate(args: &[String]) -> Result<Command, String> {
             continue;
         }
         let allowed = match name.as_str() {
-            "--harness" | "--model" | "--effort" | "--key" | "--purpose" | "--child" => valid(value),
+            "--harness" | "--model" | "--effort" | "--key" | "--purpose" | "--child" | "--copy" | "--branch"
+            | "--compare-with" => valid(value),
             "--context" => text(value, MAX_ASSIGNMENT_BYTES),
             "--done-when" | "--stop-when" => text(value, MAX_CONDITION_BYTES),
             _ => false,
@@ -634,6 +650,20 @@ fn parse_delegate(args: &[String]) -> Result<Command, String> {
     }
     if !rest.is_empty() {
         return Err(usage.into());
+    }
+    let place = PlaceOptions {
+        copy: values.remove("--copy"),
+        exclude,
+        branch: values.remove("--branch"),
+        compare_with: values.remove("--compare-with"),
+        existing: None,
+    };
+    let workspace = place.workspace()?;
+    if workspace.is_some() && values.contains_key("--child") {
+        return Err("A child stays in the folder it works in. Leave out --copy to continue it.".into());
+    }
+    if matches!(workspace, Some(LaunchWorkspace::Copy(_))) && access.is_some_and(DelegateAccess::limited) {
+        return Err("This asks for a copy and for read-only access. Leave out --copy or --access.".into());
     }
     Ok(Command::Delegate(DelegateRequest {
         thread: thread.clone(),
@@ -656,6 +686,7 @@ fn parse_delegate(args: &[String]) -> Result<Command, String> {
             done_when: values.remove("--done-when"),
             stop_when: values.remove("--stop-when"),
             after: Vec::new(),
+            workspace,
         }],
     }))
 }
@@ -1594,6 +1625,7 @@ mod tests {
                 done_when: None,
                 stop_when: None,
                 after: Vec::new(),
+                workspace: None,
             }],
         };
         assert_eq!(delegate(&[]).as_ref(), Ok(&expected));
@@ -1627,6 +1659,86 @@ mod tests {
     }
 
     #[test]
+    fn a_task_reads_the_places_a_launch_does_and_a_commit_to_compare_with() {
+        let base = "0123456789abcdefABCDEF0123456789abcdef01";
+        let place = |options: &[&str]| {
+            delegate(options).map(|request| {
+                let place = request.assignments[0].workspace.as_ref();
+                place.map(|place| serde_json::to_value(place).unwrap())
+            })
+        };
+        assert_eq!(place(&[]), Ok(None));
+        for from in [
+            "none",
+            "current",
+            "last-commit",
+            "remote-default",
+            "branch=edition",
+            "commit=abc",
+        ] {
+            let Ok(Command::Launch(launch)) = read(&["launch", "Book", "--copy", from]) else {
+                panic!("{from}");
+            };
+            let launched = launch.workspace.map(|place| serde_json::to_value(place).unwrap());
+            assert!(launched.is_some());
+            assert_eq!(place(&["--copy", from]), Ok(launched), "{from}");
+        }
+        let all = [
+            ("--copy", "branch=edition"),
+            ("--exclude", "a"),
+            ("--branch", "proof"),
+            ("--exclude", "b"),
+            ("--compare-with", base),
+            ("--access", "parent"),
+        ];
+        for turn in 0..all.len() {
+            let mut options = all;
+            options.rotate_left(turn);
+            let named = options.iter().filter(|(name, _)| *name == "--exclude");
+            let exclude: Vec<_> = named.map(|(_, path)| *path).collect();
+            let options: Vec<_> = options.iter().flat_map(|(name, value)| [*name, *value]).collect();
+            assert_eq!(
+                place(&options),
+                Ok(Some(serde_json::json!({
+                    "type":"copy","start":{"branch":"edition"},"branch":"proof","exclude":exclude,"compare_with":base
+                }))),
+                "{options:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_task_refuses_a_place_that_contradicts_the_rest() {
+        let base = "0123456789abcdef0123456789abcdef01234567";
+        for (options, why) in [
+            (&["--copy", "main"][..], "--copy takes"),
+            (&["--copy", "branch="], "--copy takes"),
+            (
+                &["--copy", "none", "--exclude", "notes"],
+                "--exclude and --branch go with",
+            ),
+            (&["--exclude", "notes"], "--exclude and --branch go with"),
+            (&["--branch", "proof"], "--exclude and --branch go with"),
+            (&["--compare-with", base], "--compare-with goes with"),
+            (&["--copy", "none", "--compare-with", base], "--compare-with goes with"),
+            (&["--copy", "current", "--compare-with", "main"], "full commit ID"),
+            (&["--copy", "current", "--compare-with", &base[1..]], "full commit ID"),
+            (&["--copy", "current", "--child", "t-child"], "stays in the folder"),
+            (&["--copy", "none", "--child", "t-child"], "stays in the folder"),
+            (&["--use-copy", "c-one"], "Use delegate"),
+        ] {
+            let refused = delegate(options).unwrap_err();
+            assert!(refused.contains(why), "{options:?}: {refused}");
+        }
+        for access in DelegateAccess::ALL {
+            let copied = delegate(&["--copy", "current", "--access", access.id()]);
+            assert_eq!(copied.is_err(), access.limited(), "{access:?}");
+            assert!(delegate(&["--copy", "none", "--access", access.id()]).is_ok());
+        }
+        assert!(read(&["launch", "Book", "--copy", "current", "--compare-with", base]).is_err());
+    }
+
+    #[test]
     fn every_option_of_a_task_needs_one_usable_value() {
         for (name, value) in [
             ("--key", "again"),
@@ -1636,6 +1748,7 @@ mod tests {
             ("--context", "Twelve pears"),
             ("--done-when", "Give a total"),
             ("--stop-when", "No source"),
+            ("--copy", "current"),
         ] {
             assert!(delegate(&[name, value]).is_ok(), "{name}");
             assert!(delegate(&[name, value, name, value]).is_err(), "{name}");
@@ -1651,6 +1764,7 @@ mod tests {
         for flags in [
             ["--child", "--key"],
             ["--file", " "],
+            ["--exclude", " "],
             ["--tools", "commands"],
             ["--messages", "on"],
         ] {

@@ -47,7 +47,11 @@ fn copy_id<'a>(id: Option<&'a str>, path: Option<&'a str>) -> Result<&'a str, Re
     Err(invalid("Choose one managed copy by id or its exact working path."))
 }
 
-fn new_copy(project: &str, folder: &str, options: &LaunchCopy) -> Result<Workspace, RequestOutcome> {
+pub(super) fn copy_request(
+    project: &str,
+    folder: &str,
+    options: &LaunchCopy,
+) -> Result<CreateProjectCopy, RequestOutcome> {
     let request = CreateProjectCopy {
         project: project.to_owned(),
         key: format!("launch-{}", crate::sys::random_hex(12)),
@@ -68,7 +72,11 @@ fn new_copy(project: &str, folder: &str, options: &LaunchCopy) -> Result<Workspa
     {
         return Err(invalid("Choose readable, single-line copy options."));
     }
-    Ok(Workspace::Create(Box::new(request)))
+    Ok(request)
+}
+
+fn new_copy(project: &str, folder: &str, options: &LaunchCopy) -> Result<Workspace, RequestOutcome> {
+    copy_request(project, folder, options).map(|request| Workspace::Create(Box::new(request)))
 }
 
 impl Service {

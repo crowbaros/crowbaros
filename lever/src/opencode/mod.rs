@@ -9,6 +9,7 @@ mod jsonc;
 mod permissions;
 mod probe;
 pub(crate) mod review;
+mod settings;
 #[cfg(test)]
 mod tests;
 
@@ -16,7 +17,7 @@ use crate::acp::{self, AcpHarness};
 use crate::discovery::{SessionDiscoverer, watch_specs_from_paths};
 use crate::harness::{
     FirstTitleTiming, GuidanceFiles, Harness, HarnessConfig, HarnessKindSpec, HarnessLaunchOptions, HarnessSpawnError,
-    InstructionChannel, SettingsAbove, SettingsFiles,
+    InstructionChannel,
 };
 use crate::keyring::Keyring;
 use crowbar_protocol::lever::{
@@ -193,15 +194,9 @@ pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
         names: &[&["AGENTS.md", "CLAUDE.md"]],
         within_repository: true,
     },
-    settings_files: SettingsFiles {
-        names: &[
-            "opencode.json",
-            "opencode.jsonc",
-            ".opencode/opencode.json",
-            ".opencode/opencode.jsonc",
-        ],
-        above: SettingsAbove::RepositoryOrRoot,
-    },
+    settings_files: settings::FILES,
+    person_settings: settings::of_person,
+    person_settings_variables: &settings::VARIABLES,
     continuation_key: opencode_continuation_key,
     known_modes: OPENCODE_KNOWN_MODES,
     models_follow_cwd: true,

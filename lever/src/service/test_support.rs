@@ -309,6 +309,16 @@ impl Service {
         self.expire_pending_copies_for_test();
     }
 
+    /// Lets no copy be saved for as long as `hold` stands.
+    pub fn hold_copies_for_test(&mut self, hold: bool) {
+        self.hold_pending_copies_for_test(hold);
+    }
+
+    /// Ends every copy under way as one whose source kept changing.
+    pub fn end_copies_as_changing_for_test(&mut self) {
+        self.end_changing_copies_for_test();
+    }
+
     fn answer_request(
         &mut self,
         peer_id: u64,

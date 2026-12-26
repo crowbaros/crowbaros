@@ -530,12 +530,12 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
                 done_when: None,
                 stop_when: None,
                 after: Vec::new(),
+                workspace: None,
             }],
         }),
         ClientRequest::DelegateTargets {
             thread: Some(thread()),
             cwd: None,
-            in_copy: false,
             parent_instance: None,
             parent_mode: None,
             instance: None,

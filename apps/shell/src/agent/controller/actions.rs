@@ -1388,7 +1388,7 @@ impl AgentController {
                 };
                 let draft = RecheckDraft {
                     task: record.task.clone(),
-                    original: child::recheck_message(&self.state, child::recheck_target(record)),
+                    original: child::recheck_message(&self.state, record),
                 };
                 self.set_composer_text(draft.original.clone(), effects);
                 self.composer.rechecks.insert(thread, draft);

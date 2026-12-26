@@ -5,7 +5,7 @@ use super::super::wire::ReplyFrame;
 use super::{Approval, McpCall, RequestOutcome, Service, WireReply, error_outcome, mcp, mcp_result};
 use crate::log::Log;
 use crate::store::{CheckedFolder, DelegateGroup, GroupStop, TaskEvidence, TaskResult, TaskResultPage, TaskStop};
-use crowbar_protocol::lever::{DelegateOutcome, DelegateStatus, ErrorCode, TaskState, TaskSummary};
+use crowbar_protocol::lever::{DelegateOutcome, DelegateStatus, ErrorCode, TaskState};
 use serde::Serialize;
 
 #[derive(serde::Deserialize)]
@@ -140,9 +140,12 @@ impl Service {
         approval: Option<Approval>,
     ) -> Result<(Box<MainCaller>, TaskTool), RequestOutcome> {
         let confirmed = approval.as_ref().map(|approval| approval.turn);
-        let Some(caller) = self.claim_main_call(thread, call, confirmed) else {
+        let Some(mut caller) = self.claim_main_call(thread, call, confirmed) else {
             return Err(self.not_main(thread, STALE_CALLER));
         };
+        if let Some(approval) = &approval {
+            caller.arrived = approval.arrived;
+        }
         let turn = caller.turn;
         let args = call.arguments.clone();
         let tool = match call.tool {
@@ -171,17 +174,21 @@ impl Service {
                 let (allowed, replaces) = approval.map_or_default(|approval| (approval.work, approval.replaces));
                 request.replaces = replaces;
                 super::super::decode::validate_group(&request)?;
-                let parent = self.admit_group(&request)?;
+                let parent = self.admit_group(&request, false)?;
                 if !super::super::requests::task_scope(self.secret_files(), thread, call.arguments) {
                     return Err(bad_request("Keep private input and shares out of assignments."));
                 }
                 self.add_earlier_turns(&mut request)?;
-                let mut proposal = self.proposal(parent, request)?;
+                let shown = allowed.as_ref().map(|allowed| allowed.members.as_slice());
+                let mut proposal = self.proposal(parent, request, shown)?;
                 if let Some(allowed) = allowed {
                     if allowed.text != proposal.work || allowed.members != proposal.members {
                         return Err(error_outcome(ErrorCode::Refused, CHANGED_SINCE));
                     }
                     proposal.allowed = true;
+                    if let Some(elsewhere) = allowed.elsewhere {
+                        proposal.members = elsewhere;
+                    }
                 }
                 TaskTool::Give(Box::new(proposal))
             }
@@ -300,7 +307,7 @@ impl Service {
                 return outcome;
             }
         }
-        result.note = match self.note_on_answers(thread, turn, &result.task) {
+        result.note = match self.note_on_result(thread, turn, &result, page.offset == 0) {
             Ok(note) => note,
             Err(err) => {
                 crate::service::wire::store_failed(log, &err);
@@ -314,8 +321,15 @@ impl Service {
         }
     }
 
-    fn note_on_answers(&self, thread: &str, turn: u64, task: &TaskSummary) -> Result<Option<String>, String> {
+    fn note_on_result(
+        &self,
+        thread: &str,
+        turn: u64,
+        result: &TaskResult,
+        first_page: bool,
+    ) -> Result<Option<String>, String> {
         let record = self.recorded();
+        let task = &result.task;
         let child = task.child.as_ref().filter(|_| task.ended.is_none());
         let mut note = String::new();
         if let Some(child) = child
@@ -324,6 +338,12 @@ impl Service {
             note.push_str(ITS_ANSWER_ON_HOLD);
         }
         note.push_str(&self.own_answer_on_hold(thread, turn)?);
+        if first_page
+            && task.ended.is_some()
+            && let Some(parent) = record.meta(thread)?
+        {
+            note.push_str(&self.guidance_on_copies(&parent.cwd, std::slice::from_ref(result))?);
+        }
         Ok(Some(note.trim_start().to_owned()).filter(|note| !note.is_empty()))
     }
 
@@ -352,7 +372,6 @@ impl Service {
                     TargetsQuery {
                         thread: Some(thread),
                         cwd: None,
-                        in_copy: false,
                         parent_instance: None,
                         parent_mode: None,
                         instance: instance.as_deref(),
@@ -365,11 +384,11 @@ impl Service {
                 let Proposal {
                     request,
                     members,
-                    cwd,
+                    parent,
                     allowed,
                     ..
                 } = *proposal;
-                self.check_assignment(peer, request, members, allowed, cwd, Some(caller))
+                self.check_assignment(peer, request, members, allowed, parent.cwd, Some(caller))
             }
             TaskTool::Stop(stop) => self.cancel_delegate(stop, log),
             TaskTool::StopWaiting(task) => self.stop_waiting_task(&task),

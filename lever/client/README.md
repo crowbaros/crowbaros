@@ -67,6 +67,8 @@ crowbar-agent targets THREAD [--harness ID]
                                        # would have
 crowbar-agent delegate THREAD TURN --harness ID --model MODEL --effort LEVEL
               [--key KEY] [--purpose TEXT] [--access ACCESS] [--child ID]
+              [--copy current|last-commit|remote-default|branch=NAME|commit=SHA|none]
+              [--exclude PATH]... [--branch NAME] [--compare-with COMMIT]
               [--context TEXT] [--file PATH]... [--done-when TEXT]
               [--stop-when TEXT] BRIEF # give a task to another thread
                                        # ACCESS is parent, files-only, commands or
@@ -203,11 +205,17 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   parent names a group or a task, the label precedes its ID. After its state
   each task says what its child can do: the mode of a child with its parent's
   access, such as **Ask first**, or its limit, such as **Read-only commands**.
+  A child that can write also shows where it works: `project folder`,
+  `parent’s copy` or `own copy`. An own copy has its path and branch below, and the
+  reason if Lever chose it. Once the thread that the parent’s copy was made for is
+  archived or deleted, no place is shown for others that work there.
   Under it `tasks` names the [files that changed](../README.md#files-that-changed)
-  while the child worked. While you follow the parent, the
-  terminal shows a `[task]` line on standard error with the parent turn number for
+  while the child worked. If it names all of them and they are in its own copy,
+  it says `Its changes are in its own copy, not in the project.` once the task has ended.
+  While you follow the parent, the terminal shows a `[task]` line on standard error with the parent turn number for
   each assignment and when its status changes. The changed files come with the
-  line that says the task ended. When a start fails before its prompt
+  line that says the task ended. These lines name an own copy and leave the other
+  places out. When a start fails before its prompt
   is sent and Lever tries again, the line says `Trying again, attempt 2 of 3`
   with the reason below. It then says `Attempt 2 of 3` while that attempt
   runs and `Finished on attempt 2` if it succeeds. After the last attempt,
@@ -245,7 +253,10 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   The Models and efforts follow, and what to pass to `--access` for less. Add
   `--harness ID` to check one instance. In a child, or while delegates work or wait
   to start, a line says how many places are taken under the originating thread and
-  which level this is.
+  which level this is. If a child could change files, a line says whether it can have
+  [its own copy](#a-task-in-its-own-copy), and why not. In a thread that works in a
+  copy, the next line names the project folder that holds the commits for
+  `--compare-with`.
   This [query](../README.md#delegate-targets) starts no work.
 
   ```
@@ -254,6 +265,7 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   Delegation · Whenever useful
   2 of 3 places free
   1 of 8 places taken under t-example · level 0 of 3
+  Own copy · Use --copy current for a child that can change files
   claude-code  Claude Code · Ask first · the parent’s access
     Can change files and run commands with network access. The harness can contact its provider.
     opus  low, medium, high
@@ -276,9 +288,10 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   crowbar-agent tasks t-example
   ```
 
-  The child works in the parent's folder with [the parent's access](../README.md#access-of-a-delegate)
-  and no more. A plain folder works. It must be a real path without symbolic
-  links. A child can give part of the work to others, within the [limits in
+  The child has [the parent's access](../README.md#access-of-a-delegate)
+  and no more. It works in the parent's folder or in
+  [its own copy](#a-task-in-its-own-copy) of the project. A plain folder works.
+  It must be a real path without symbolic links. A child can give part of the work to others, within the [limits in
   Lever Settings](../README.md#delegate), and so can you with the child's ID and
   one of its turns. The child gets the brief, with no parent messages, desktop shares or
   desktop context. See the [verified harnesses](../../docs/development/lever-plan.md#what-works-today).
@@ -295,6 +308,7 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   | `--access commands` | One that also runs offline commands that change nothing, such as Git |
   | `--access commands-with-scratch` | One that can also write private temporary files, such as test output |
   | `--access parent` | The parent's access, or a refusal |
+  | `--copy FROM`, `--exclude PATH`, `--branch NAME`, `--compare-with COMMIT` | [Its own copy of the project](#a-task-in-its-own-copy), or `--copy none` for the parent's folder |
   | `--child ID` | The next step in an idle child of this parent |
   | `--context TEXT` | Text to go with the brief |
   | `--file PATH` | A file or folder you expect the child to change. This sets no limit. Repeat it for each |
@@ -333,15 +347,48 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   pending return. A restart holds any result still waiting.
 
   To continue the same conversation, use `--child ID` with the same folder,
-  harness, Model and effort. The child remembers its own earlier messages and
-  keeps the access it has. Each task keeps its own answer and link to the
-  assigned turn. Leave the option out for a fresh child.
+  harness, Model and effort. The child remembers its own earlier messages,
+  keeps the access it has and stays in the folder or copy it works in. Each task
+  keeps its own answer and link to the assigned turn. Leave the option out for a
+  fresh child.
 
   ```sh
   crowbar-agent delegate t-example 2 --harness codex --model gpt-5.5 --effort high --child t-child 'Also check the count after a restart.'
   ```
 
   Use `--stop CHILD` to stop it. Files it already changed stay as they are.
+
+  <a id="a-task-in-its-own-copy"></a>
+
+  **In its own copy.** Without `--copy` the child works in the parent's folder,
+  unless [Lever chooses a copy](../README.md#where-a-delegate-works). `--copy`
+  takes the same starting points as [`launch`](#using-it), and `--exclude` and
+  `--branch` mean the same. `--compare-with` takes the full ID of a commit that
+  the child should compare the work with, such as the one
+  `git merge-base main HEAD` prints.
+
+  ```sh
+  crowbar-agent delegate t-example 2 --harness codex --model gpt-5.5 --effort high \
+    --copy current --compare-with "$(git merge-base main HEAD)" 'Review the change and run its tests.'
+  ```
+
+  Standard error says `Preparing a copy of /work/Book. Ctrl-C cancels.` while
+  Lever copies. Ctrl-C then leaves no task and no copy, and the same `--key`
+  works again. The reply's first line ends in `own copy`. Below are its path and
+  branch, why Lever chose it if it did, and what was left out. If Lever chooses
+  the copy, the client can’t tell before the reply. After two seconds it says
+  `Lever is still preparing the task. Ctrl-C cancels.`
+
+  If the copy can't be made, nothing is sent and the client says
+  [why](../README.md#what-refuses-a-copy). Use `--exclude PATH` to leave out
+  part of a large folder, or `--copy none` to share the parent's folder.
+  `--exclude` goes with `--copy`, so if Lever chose the copy, use
+  `--copy current --exclude PATH`. Leave `--copy` out with `--child`. A child
+  with read-only access gets no copy.
+
+  The work stays in the copy until you or the parent [brings it
+  over](../README.md#where-a-delegate-works). Lever keeps the copy, and `tasks`
+  shows its path.
 - **[Move a parent](../README.md#moving-a-parent).** While a child works,
   wait for the parent to finish its turn. Use
   `crowbar-agent --resume PARENT --model MODEL` for another Model on the

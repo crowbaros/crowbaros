@@ -846,6 +846,13 @@ alone.
 
 [#1079](https://github.com/crowbaros/crowbaros/issues/1079) · **Needs** [L31](#l31-warn-when-delegated-edits-overlap), the choice of folder or copy from [#1334](https://github.com/crowbaros/crowbaros/issues/1334), [Project copies](#os-prerequisites) · [Q8](lever-plan.md#q7-to-q13-who-can-take-a-task), [Q14](lever-plan.md#q14-to-q21-what-the-operating-system-contributes), [Q53](lever-plan.md#q53-to-q61-copies-integration-and-undo), [Q54](lever-plan.md#q53-to-q61-copies-integration-and-undo), [Q55](lever-plan.md#q53-to-q61-copies-integration-and-undo)
 
+An assignment can ask for [its own copy of the
+project](../../lever/README.md#where-a-delegate-works). Lever makes it
+before it saves the task. The original project’s restrictions hold in the
+copy, or Lever [refuses it](../../lever/README.md#what-refuses-a-copy).
+A [guest and the real Codex, Claude Code and OpenCode](lever-delegate-copies-2026-12-26.md)
+have run it.
+
 Bind a managed project copy to a child. Verify the working folder and apply
 the original project’s restrictions. Reuse the [project copy facility](lever-project-issues.md#5-concurrent-work)
 proposed in [#737](https://github.com/crowbaros/crowbaros/issues/737).
@@ -865,7 +872,11 @@ project settings.
 
 [#1080](https://github.com/crowbaros/crowbaros/issues/1080) · **Needs** [L32](#l32-start-a-delegated-task-in-a-project-copy) · [Q8](lever-plan.md#q7-to-q13-who-can-take-a-task), [Q17](lever-plan.md#q14-to-q21-what-the-operating-system-contributes), [Q55](lever-plan.md#q53-to-q61-copies-integration-and-undo)
 
-Build this with L32 in [#1079](https://github.com/crowbaros/crowbaros/issues/1079).
+Built with L32 in
+[#1079](https://github.com/crowbaros/crowbaros/issues/1079). The parent
+chooses with `workspace`. Where nobody chose, Lever [decides by the project
+and the named files](../../lever/README.md#where-a-delegate-works). The
+person can change it on the card, with `--copy` or by telling the Agent.
 
 Show where the task will work and let the person override the default within
 policy. Share the folder for reading and disjoint edits. Separate competing
@@ -881,6 +892,11 @@ approaches or likely overlaps.
 
 [#1081](https://github.com/crowbaros/crowbaros/issues/1081) · **Needs** [L29](#l29-visit-a-childs-workspace-from-its-row), [L32](#l32-start-a-delegated-task-in-a-project-copy) · [Q56](lever-plan.md#q53-to-q61-copies-integration-and-undo)
 
+Up to three delegates of one request can each have [their own
+copy](../../lever/README.md#where-a-delegate-works), made while the parent
+waits. Nothing yet guarantees that the copies are identical, since another
+thread can edit between two of them.
+
 Give each alternative an independent writable copy and workspace. Let the
 person compare working versions, inspect changes and evidence, ask for
 another iteration or discard the alternatives.
@@ -894,6 +910,11 @@ another iteration or discard the alternatives.
 ### L35. Integrate selected changes with a recovery point
 
 [#1082](https://github.com/crowbaros/crowbaros/issues/1082) · **Needs** [L32](#l32-start-a-delegated-task-in-a-project-copy) · [Q56](lever-plan.md#q53-to-q61-copies-integration-and-undo), [Q57](lever-plan.md#q53-to-q61-copies-integration-and-undo), [Q60](lever-plan.md#q53-to-q61-copies-integration-and-undo)
+
+A parent brings work over by hand today. A delegate's Git copy holds the
+files it began with as `refs/lever-start`, so [what the child
+changed](../../lever/README.md#where-a-delegate-works) can be told from what
+it was given. A copy of a plain folder has no such record.
 
 Apply only authorized, reversible, conflict-free changes within the
 assignment. Save the state about to change so this integration can be
@@ -942,6 +963,9 @@ recover the undo when practical.
 ### L38. Keep unique work when reclaiming copies
 
 [#1085](https://github.com/crowbaros/crowbaros/issues/1085) · **Needs** [L32](#l32-start-a-delegated-task-in-a-project-copy), [L35](#l35-integrate-selected-changes-with-a-recovery-point) · [Q61](lever-plan.md#q53-to-q61-copies-integration-and-undo)
+
+Lever keeps every copy that a task was given, build output included. It
+removes by itself only a copy whose task never started.
 
 Show storage and retention choices in Lever Settings. Reclaim disposable
 copies only after safe integration or explicit discard. Coordinate deletion

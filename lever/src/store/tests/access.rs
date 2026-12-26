@@ -187,6 +187,7 @@ impl Run {
                 mode: begun.mode.clone(),
                 own_mode: begun.mode.clone(),
                 session_id: None,
+                copy: None,
             };
             let folder = CheckedFolder {
                 cwd: "/tmp".into(),
@@ -238,6 +239,7 @@ impl Run {
             mode: thread.mode.clone(),
             own_mode: thread.own,
             session_id,
+            copy: None,
         };
         let (_, tasks) = self
             .store

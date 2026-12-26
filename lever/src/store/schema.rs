@@ -724,6 +724,7 @@ CREATE TABLE tasks (
     chosen TEXT,
     why TEXT,
     files TEXT,
+    copy TEXT,
     progress_turn INTEGER,
     starts INTEGER NOT NULL DEFAULT 1,
     start_failure TEXT,

@@ -295,11 +295,18 @@ impl Service {
             }));
             return;
         }
+        let Ok(copy) = self.recorded().delegates_copy(&probe.dir) else {
+            self.refuse_folder_probe(instance, probe, FOLDER_BUSY);
+            return;
+        };
         let Some(pending) = self.catalog.instance_mut(instance).probe_mut(probe) else {
             return;
         };
         pending.stage = Stage::Reading;
         if let Some(harness) = self.probe_harness_mut(instance) {
+            if let Some(copy) = copy {
+                harness.prepare_copy(&copy);
+            }
             match &probe.model {
                 Some(model) => harness.probe_efforts(&probe.dir, model),
                 None => harness.probe_models(&probe.dir),

@@ -606,6 +606,7 @@ pub(super) fn trouble_thread() -> ResumedThread {
         id: "n1".into(),
         text: "The harness could not load this thread's session, so the Agent has none of the earlier turns.".into(),
         told: None,
+        progress: false,
     }];
     second.acts = vec![act(
         "a2",
@@ -986,12 +987,14 @@ pub(super) fn timeline_thread() -> ResumedThread {
             at: t1_end_at as u64,
             order: 1,
         }),
+        progress: false,
     }];
     first.tasks = vec![
         TaskSummary {
             access: DelegateAccess::FilesOnly,
             mode: "read-only+never".into(),
             why: None,
+            copy: None,
             changes: None,
             discussion: None,
             recovery: None,
@@ -1033,11 +1036,13 @@ pub(super) fn timeline_thread() -> ResumedThread {
             access: DelegateAccess::Parent,
             mode: "full-access".into(),
             why: None,
+            copy: None,
             changes: Some(Box::new(TaskChanges {
                 reported: vec!["tests/retry.rs".into()],
                 reported_count: 1,
                 unattributed: vec!["Cargo.lock".into()],
                 unattributed_count: 1,
+                alone: false,
             })),
             discussion: None,
             recovery: None,

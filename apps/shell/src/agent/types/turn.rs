@@ -512,6 +512,8 @@ pub(crate) struct Note {
     pub(crate) text: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) told: Option<crowbar_protocol::lever::NotePlace>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) progress: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]

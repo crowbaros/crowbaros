@@ -889,6 +889,7 @@ pub(super) fn note_wire(n: &NoteRecord) -> NoteWire {
         id: n.id.clone(),
         text: n.text.clone(),
         told: n.told,
+        progress: n.progress,
     }
 }
 

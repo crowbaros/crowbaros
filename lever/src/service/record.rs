@@ -32,8 +32,9 @@ use crate::store::{
 };
 use crowbar_protocol::lever::{ActState, Assignment, ErrorCode, RECORDING_ACT, StartNeed, TOOL_GENERATE_IMAGE};
 use crowbar_protocol::lever::{
-    ChooseForkCopy, CreateProjectCopy, DelegateOutcome, DelegateReceipt, EarlierLaunch, ForkOrigin, ForkThread,
-    LaunchThread, LaunchWorkspace, ProjectCopies, ProjectCopy, ProjectStart, ProjectSummary, SetProjectStart,
+    ChooseForkCopy, CopyFolder, CreateProjectCopy, DelegateOutcome, DelegateReceipt, EarlierLaunch, ForkOrigin,
+    ForkThread, LaunchThread, LaunchWorkspace, ProjectCopies, ProjectCopy, ProjectStart, ProjectSummary,
+    SetProjectStart,
 };
 use crowbar_protocol::lever::{
     CompactionState, Event as WireEvent, HistoryLink, HistoryPage, HistoryPassage, ParentActivity, PendingRequest,
@@ -285,12 +286,28 @@ impl<'a> Recorded<'a> {
         self.store.thread_copy(thread)
     }
 
+    pub(super) fn project_folder_around(
+        &self,
+        thread: &str,
+        cwd: &str,
+    ) -> Result<Option<(String, CopyFolder)>, ProjectError> {
+        self.store.project_folder_around(thread, cwd)
+    }
+
     pub(super) fn copy_for_thread(&self, thread: &str) -> Result<Option<(Box<ProjectCopy>, bool)>, ProjectError> {
         self.store.copy_for_thread(thread)
     }
 
+    pub(super) fn in_another_project(&self, thread: &str, copy: &ProjectCopy) -> Result<bool, ProjectError> {
+        self.store.in_another_project(thread, copy)
+    }
+
     pub(super) fn copy_in_path(&self, cwd: &str) -> Result<Option<(Box<ProjectCopy>, bool)>, ProjectError> {
         self.store.copy_in_path(cwd)
+    }
+
+    pub(super) fn delegates_copy(&self, cwd: &str) -> Result<Option<ProjectCopy>, ProjectError> {
+        self.store.delegates_copy(cwd)
     }
 
     pub(super) fn checked_copy_folder_matches(
@@ -1184,8 +1201,16 @@ impl<'a> Recorded<'a> {
         self.store.threads_above(thread)
     }
 
+    pub(super) fn in_place(&self, child: &str) -> Result<bool, String> {
+        self.store.in_place(child)
+    }
+
     pub(super) fn level(&self, thread: &str) -> Result<u8, String> {
         Ok(self.store.lineage(thread)?.level)
+    }
+
+    pub(super) fn origin(&self, thread: &str) -> Result<String, String> {
+        Ok(self.store.lineage(thread)?.origin)
     }
 
     pub(super) fn has_given_work(&self, thread: &str) -> Result<bool, String> {
@@ -1371,6 +1396,18 @@ impl<'a> Recorded<'a> {
 
     pub(super) fn edited_its_folder_since(&self, thread: &str, turn: u64) -> Result<bool, String> {
         self.store.edited_its_folder_since(thread, turn)
+    }
+
+    pub(super) fn briefed_before(&self, child: &str, turn: u64) -> Result<bool, String> {
+        self.store.briefed_before(child, turn)
+    }
+
+    pub(super) fn folder_beside_copy(&self, child: &str) -> Result<Option<String>, String> {
+        self.store.folder_beside_copy(child)
+    }
+
+    pub(super) fn root_that_was_copied(&self, source: &str, given_from: &str) -> Result<String, String> {
+        self.store.root_that_was_copied(source.to_owned(), given_from)
     }
 
     pub(super) fn exchanges_messages(&self, group: &str) -> Result<bool, String> {

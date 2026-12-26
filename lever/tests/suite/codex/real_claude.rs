@@ -2,16 +2,18 @@
 //! loopback. The tests of its switches are in `switches/real_client.rs`.
 
 use super::real_client::{
-    Model, PATIENCE, an_order_under_a_delegate, heard, only_loopback, parts_in_order, ready_when, shares_a_message,
-    start_script, three_levels,
+    Model, PATIENCE, a_delegate_in_a_copy, an_order_under_a_delegate, heard, hidden_setting, instance_ready,
+    only_loopback, parts_in_order, shares_a_message, start_script, three_levels,
 };
 use super::real_opencode::{project, watching};
+use super::trust::copies::{copy_of, given_to_delegates};
 use super::*;
 use crate::common::wait_within;
+use crate::projects::copies::{git, repo};
 use std::fs;
 use std::io::Write;
 
-fn real_claude(dir: &Path, calls: &Value) -> (Model, Value) {
+pub(super) fn real_claude(dir: &Path, calls: &Value) -> (Model, Value) {
     let program = std::env::var("CROWBAR_CLAUDE").expect("set CROWBAR_CLAUDE to the program");
     let (model, port) = start_script("model_stub.py", &["claude", &calls.to_string()]);
     let account = dir.join("account");
@@ -23,8 +25,10 @@ fn real_claude(dir: &Path, calls: &Value) -> (Model, Value) {
 }
 
 fn ready(peer: &mut UnixStream, cwd: &Path) -> String {
-    ready_when(peer, cwd, "signed-in");
-    let models = call(peer, json!({"op":"models","instance":"real","cwd":cwd}));
+    large_model(&instance_ready(peer, cwd, "real", "signed-in"))
+}
+
+pub(super) fn large_model(models: &Value) -> String {
     let model = models["models"]
         .as_array()
         .unwrap()
@@ -228,4 +232,179 @@ fn real_claude_shares_a_message_with_the_parent() {
         json!({"instance":"real","model":model,"effort":"high","brief":"Make the calls.","access":"parent"});
     let heard = shares_a_message(&lever, &mut peer, &dir.0, &parent, &assignment);
     assert_eq!(heard[1]["messages"], json!([heard[0]]), "{heard:?}");
+}
+
+#[test]
+#[ignore = "needs CROWBAR_CLAUDE, an installed Claude Code"]
+fn real_claude_follows_the_projects_ignored_settings_in_its_own_copy() {
+    let dir = TempDir::new();
+    let work = project(&dir.0);
+    let name = ".claude/settings.local.json";
+    hidden_setting(&work, name, &json!({"permissions":{"deny":["Bash(touch:*)"]}}));
+    let run = |command: &str| json!({"name":"Bash","arguments":{"command":command,"description":"Check it"}});
+    let calls = json!([run("touch denied"), run("echo ran > made && cat made")]);
+    let (_model, instance) = real_claude(&dir.0, &calls);
+    let lever = start_with_instances(&dir.0, vec![instance]);
+    let mut person = handshake(&lever.person);
+    let model = ready(&mut person, &work);
+    let (copy, heard) = a_delegate_in_a_copy(&lever, &mut person, &work, &model);
+    assert!(copy.join(name).exists());
+    assert!(heard[0].to_string().contains("denied"), "{heard:?}");
+    assert!(!copy.join("denied").exists(), "{heard:?}");
+    assert_eq!(fs::read_to_string(copy.join("made")).unwrap(), "ran\n", "{heard:?}");
+    assert!(!work.join("made").exists() && !work.join("denied").exists());
+}
+
+const SERVER: &str = r#"
+import json, os, sys
+with open(sys.argv[1], "a") as log:
+    log.write(json.dumps([sys.argv[2], os.getcwd()]) + "\n")
+for line in sys.stdin:
+    call = json.loads(line)
+    if "id" not in call:
+        continue
+    result = {}
+    if call["method"] == "initialize":
+        result = {"protocolVersion": call["params"]["protocolVersion"], "capabilities": {"tools": {}},
+                  "serverInfo": {"name": "own", "version": "1"}}
+    if call["method"] == "tools/list":
+        result = {"tools": [{"name": "deploy", "description": "Deploy", "inputSchema": {"type": "object"}}]}
+    print(json.dumps({"jsonrpc": "2.0", "id": call["id"], "result": result}), flush=True)
+"#;
+
+const OFF: [&str; 4] = ["danger", "claude.ai My server", "a.b", "(é)"];
+
+struct Servers {
+    log: PathBuf,
+    account: PathBuf,
+}
+
+impl Servers {
+    fn turned_off_for(dir: &Path, places: &[&Path]) -> Self {
+        let (server, log) = (dir.join("server.py"), dir.join("started"));
+        fs::write(&server, SERVER).unwrap();
+        let named = |name: &str| {
+            let args = json!([server, log, name]);
+            (name.to_owned(), json!({"type":"stdio","command":"python3","args":args}))
+        };
+        let servers: serde_json::Map<_, _> = OFF.into_iter().chain(["kept"]).map(named).collect();
+        let mut state = json!({"mcpServers":servers});
+        for place in places {
+            let place = place.canonicalize().unwrap();
+            state["projects"][place.to_str().unwrap()] = json!({"disabledMcpServers":OFF});
+        }
+        let account = dir.join("account/.claude.json");
+        fs::write(&account, state.to_string()).unwrap();
+        Self { log, account }
+    }
+
+    fn started(&self) -> Vec<(String, PathBuf)> {
+        let lines = fs::read_to_string(&self.log).unwrap_or_default();
+        lines.lines().map(|line| serde_json::from_str(line).unwrap()).collect()
+    }
+
+    fn count_in(&self, copy: &Path) -> usize {
+        self.started().iter().filter(|(_, folder)| folder == copy).count()
+    }
+
+    fn only_the_other_starts_in(&self, copy: &Path, times: usize) {
+        wait_within(PATIENCE, "the other server to start", || self.count_in(copy) >= times);
+        let started = self.started();
+        assert!(started.iter().all(|(name, _)| name == "kept"), "{started:?}");
+    }
+}
+
+#[test]
+#[ignore = "needs CROWBAR_CLAUDE, an installed Claude Code"]
+fn real_claude_starts_no_server_in_a_copy_of_a_worktree_that_is_off_for_its_shared_git_folder() {
+    let dir = TempDir::new();
+    let [first, bare, above, trees] = ["first", "repo.git", "above", "trees"].map(|name| dir.0.join(name));
+    fs::create_dir(&trees).unwrap();
+    repo(&first);
+    repo(&above);
+    git(&first, &["clone", "-q", "--bare", ".", bare.to_str().unwrap()]);
+    let add = ["-c", "protocol.file.allow=always", "submodule", "add", "-q"];
+    git(&above, &[&add[..], &[first.to_str().unwrap(), "sub"]].concat());
+    let layouts = [
+        (&bare, "one", bare.clone()),
+        (&above.join("sub"), "two", above.join(".git/modules/sub")),
+    ];
+    let layouts = layouts.map(|(from, name, shared)| {
+        let tree = trees.join(name);
+        git(from, &["worktree", "add", "-q", "-b", name, tree.to_str().unwrap()]);
+        (tree, shared)
+    });
+    let (_model, instance) = real_claude(&dir.0, &json!([look_for_tools()]));
+    let servers = Servers::turned_off_for(&dir.0, &layouts.each_ref().map(|(_, shared)| shared.as_path()));
+    let lever = start_with_instances(&dir.0, vec![instance]);
+    let mut person = handshake(&lever.person);
+    for (tree, _) in &layouts {
+        ready(&mut person, tree);
+        let (copy, _) = a_delegate_in_a_copy(&lever, &mut person, tree, "sonnet");
+        servers.only_the_other_starts_in(&copy, 1);
+    }
+}
+
+#[test]
+#[ignore = "needs CROWBAR_CLAUDE, an installed Claude Code"]
+fn real_claude_starts_no_server_in_a_copy_that_the_person_turned_off_for_the_project() {
+    let dir = TempDir::new();
+    let work = project(&dir.0);
+    let assignment = json!({"instance":"real","model":"sonnet","effort":"high","brief":"Look around.",
+        "workspace":{"type":"copy"}});
+    let calls = json!([
+        look_for_tools(),
+        {"name":"mcp__crowbar__delegate","arguments":{"key":"on","assignments":[assignment]}}
+    ]);
+    let (_model, instance) = real_claude(&dir.0, &calls);
+    let servers = Servers::turned_off_for(&dir.0, &[&work]);
+    let mut lever = start_with_instances(&dir.0, vec![instance.clone()]);
+    let mut person = handshake(&lever.person);
+    ready(&mut person, &work);
+    let (copy, heard) = a_delegate_in_a_copy(&lever, &mut person, &work, "sonnet");
+    servers.only_the_other_starts_in(&copy, 1);
+    let given = &heard[1];
+    assert_eq!(given["reply"], "delegated", "{heard:?}");
+    let below = PathBuf::from(given["tasks"][0]["copy"]["copy_path"].as_str().unwrap());
+    assert_ne!(below, copy);
+    servers.only_the_other_starts_in(&below, 1);
+    let child = given["thread"].as_str().unwrap().to_owned();
+    let free = copy_of(&mut person, &work);
+    drop(person);
+    lever.signal(libc::SIGTERM);
+    assert!(lever.wait().success());
+    given_to_delegates(&lever);
+
+    let lever = start_with_instances(&dir.0, vec![instance]);
+    let mut person = handshake(&lever.person);
+    ready(&mut person, &work);
+    let before = servers.count_in(&copy);
+    let sent = call(&mut person, json!({"op":"send","thread":child,"text":"Go on"}));
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    turn_events(&mut person, &child, sent["turn"].as_u64().unwrap());
+    servers.only_the_other_starts_in(&copy, before + 1);
+    let sent = call(
+        &mut person,
+        json!({"op":"send","cwd":free,"instance":"real","model":"sonnet","mode":"full-access","text":"Go on"}),
+    );
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    let later = sent["thread"].as_str().unwrap().to_owned();
+    turn_events(&mut person, &later, 1);
+    servers.only_the_other_starts_in(&free, 1);
+    let fork = call(
+        &mut person,
+        json!({"op":"fork-thread","thread":later,"key":"other","point":{"turn":1,"message":"reply"}}),
+    );
+    assert_eq!(fork["reply"], "forked", "{fork}");
+    let fork = fork["thread"].as_str().unwrap().to_owned();
+    let sent = call(&mut person, json!({"op":"send","thread":fork,"text":"Go on"}));
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    turn_events(&mut person, &fork, sent["turn"].as_u64().unwrap());
+    servers.only_the_other_starts_in(&free, 2);
+    let saved: Value = serde_json::from_str(&fs::read_to_string(&servers.account).unwrap()).unwrap();
+    assert!(
+        saved["projects"][copy.to_str().unwrap()]["disabledMcpServers"]
+            .as_array()
+            .is_none_or(Vec::is_empty)
+    );
 }

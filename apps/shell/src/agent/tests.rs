@@ -322,6 +322,7 @@ fn parses_every_lever_surface_message() {
                 id: "note-a".into(),
                 text: "New session".into(),
                 told: None,
+                progress: false,
             }
         })
     );
@@ -464,6 +465,7 @@ fn turn_streaming_acts_notes_and_mark_transitions_behind_drawer() {
                 id: "note-1".into(),
                 text: "Warm cache".into(),
                 told: None,
+                progress: false,
             },
         },
         true,
@@ -9015,6 +9017,7 @@ fn turn_timeline_interleaves_compactions_thoughts_bursts_prose_and_steers() {
             at: at_p2 as u64,
             order: 9,
         }),
+        progress: false,
     }];
     let told = turn.timeline();
     assert_eq!(told.len(), 9);
@@ -9319,6 +9322,7 @@ fn turn_timeline_preserves_equal_offset_seq_mixed_agents_and_cut_answer_order() 
             access: crowbar_protocol::lever::DelegateAccess::FilesOnly,
             mode: "read-only+never".into(),
             why: None,
+            copy: None,
             changes: None,
             discussion: None,
             recovery: None,
@@ -9588,6 +9592,7 @@ fn turn_timeline_property_invariants_hold_across_small_offset_domains() {
                                 access: crowbar_protocol::lever::DelegateAccess::FilesOnly,
                                 mode: "read-only+never".into(),
                                 why: None,
+                                copy: None,
                                 changes: None,
                                 discussion: None,
                                 recovery: None,
@@ -10400,6 +10405,53 @@ fn a_long_copy_leaves_other_requests_free_and_can_be_cancelled() {
             assert_eq!((key.as_str(), made), ("draft", Err("Stopped.".into())));
             true
         }
+        _ => false,
+    });
+}
+
+#[test]
+fn a_copy_is_looked_up_on_its_own_connection_and_a_refusal_says_nothing() {
+    use serde_json::json;
+    let dir = short_temp_dir("cs-find-copy");
+    let socket = dir.join("surface");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let (tx, mut rx) = events::channel();
+    let sender = start(socket, tx.carrying());
+    let mut peer = accept_status_request(&listener);
+    send_bootstrap_status(&mut peer);
+    assert_eq!(read_frame(&mut peer).unwrap()["op"], "list");
+    peer.write_all(&encode_frame(&json!({"reply":"list","threads":[]})))
+        .unwrap();
+    answer_watches(&mut peer);
+    let row = |id: &str| {
+        json!({"source_available":true,"working_available":true,"copy":{"id":id,"project":"one","key":"k",
+            "start":"current","created_at":1,"files":1,"bytes":1,"exclusions":[],
+            "source":{"path":"/work/book","identity":"a"},"working":{"path":"/copies/c-one","identity":"b"}}})
+    };
+    for reply in [
+        json!({"reply":"error","code":"project-error","message":"Project folders are being checked. Try again shortly."}),
+        json!({"reply":"project-copies","copies":[]}),
+        json!({"reply":"project-copies","copies":[row("c-other")]}),
+        json!({"reply":"project-copies","copies":[row("c-one")]}),
+    ] {
+        sender.dispatch(AgentCommand::FindCopy {
+            project: "one".into(),
+            copy: "c-one".into(),
+        });
+        let mut peer = catalog_peer(&listener);
+        assert_eq!(
+            read_frame(&mut peer).unwrap(),
+            json!({"op":"project-copies","project":"one","id":"c-one"})
+        );
+        peer.write_all(&encode_frame(&reply)).unwrap();
+        assert!(read_frame(&mut peer).is_err());
+    }
+    run_with_deadline(&mut rx, &tx, INIT_DEADLINE, |event| match event {
+        AgentEvent::CopyFound(copy) => {
+            assert_eq!(copy.id, "c-one");
+            true
+        }
+        AgentEvent::Error { message, .. } => panic!("{message}"),
         _ => false,
     });
 }

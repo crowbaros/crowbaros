@@ -72,7 +72,6 @@ pub(crate) struct DelegateTargetsKey {
     pub(crate) cwd: Option<String>,
     pub(crate) parent_instance: Option<String>,
     pub(crate) parent_mode: Option<String>,
-    pub(crate) in_copy: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -128,6 +127,7 @@ pub(crate) enum AgentEvent {
         key: String,
         made: Result<Box<crowbar_protocol::lever::ProjectCopy>, String>,
     },
+    CopyFound(Box<crowbar_protocol::lever::ProjectCopy>),
     WorkFolder {
         request: crowbar_protocol::lever::CheckWorkFolder,
         found: Result<Box<crowbar_protocol::lever::WorkFolder>, String>,
@@ -325,6 +325,11 @@ pub(crate) enum AgentEvent {
         thread: String,
         turn: u64,
         note: Note,
+    },
+    NoteGone {
+        thread: String,
+        turn: u64,
+        note: String,
     },
     Request {
         thread: String,
@@ -556,6 +561,10 @@ pub(crate) enum AgentCommand {
     Fork(crowbar_protocol::lever::ForkThread),
     Launch(Box<crowbar_protocol::lever::LaunchThread>),
     ProjectCopies(crowbar_protocol::lever::ProjectCopies),
+    FindCopy {
+        project: String,
+        copy: String,
+    },
     CreateProjectCopy(crowbar_protocol::lever::CreateProjectCopy),
     CancelProjectCopy(crowbar_protocol::lever::CancelProjectCopy),
     CheckWorkFolder(crowbar_protocol::lever::CheckWorkFolder),
@@ -860,6 +869,7 @@ impl AgentEvent {
             | Self::Thought { thread, .. }
             | Self::Compaction { thread, .. }
             | Self::Note { thread, .. }
+            | Self::NoteGone { thread, .. }
             | Self::Request { thread, .. }
             | Self::ShareRequest { thread, .. }
             | Self::Task { thread, .. }

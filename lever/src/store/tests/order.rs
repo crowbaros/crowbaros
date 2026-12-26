@@ -56,6 +56,7 @@ fn plans(request: &DelegateGroup, access: DelegateAccess) -> Vec<DelegatePlan> {
                 carries_tools: plan.carries_tools(),
                 allowed: true,
                 why: Some(LESS),
+                copy: None,
             }
         }
     };
@@ -963,6 +964,7 @@ fn an_order_names_earlier_tasks_that_can_start_and_a_group_without_that_is_not_s
         carries_tools: false,
         allowed: false,
         why: None,
+        copy: None,
     };
     let one = |child: &str| limited(child, LIMITED);
     let cases: [(&[&[u32]], Vec<DelegatePlan>); 7] = [
@@ -1079,6 +1081,7 @@ fn a_task_starts_with_the_brief_and_the_access_that_were_approved_or_not_at_all(
             carries_tools: false,
             allowed: true,
             why: None,
+            copy: None,
         },
     ] {
         assert!(store.begin_waiting(id, &other, 31).is_err());

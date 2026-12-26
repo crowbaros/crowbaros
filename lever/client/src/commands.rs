@@ -4,18 +4,23 @@
 
 use crate::connection::{Connection, Happening, Typing, plain};
 use crate::ended::Ended;
-use crate::render::{access_name, discussion_lines, mode_name, refused, switched_on, task_line, task_origin};
+use crate::places::Folders;
+use crate::render::{
+    OWN_COPY, access_name, copy_lines, discussion_lines, mode_name, refusal_message, refused, switched_on, task_line,
+    task_line_in, task_origin, writes_in_a_shared_folder,
+};
 use crowbar_protocol::lever::{
-    BranchCapacity, CancelCapabilityRequest, CapabilityAvailability, CapabilityBackend, CapabilityResolvedTarget,
-    CapabilityTarget, ClientRequest, DelegateAccess, DelegateDepth, DelegateModel, DelegateOutcome, DelegateRequest,
-    DelegateStatus, DelegateTarget, ErrorCode, Event, GenerateImageRequest, HarnessInstanceConfig,
-    HarnessInstanceStatus, HarnessKind, InstanceModelsConfig, InstancesSnapshot, LaunchThread, LaunchWorkspace,
-    ModelInfo, NewThreadStart, ProviderKeyStatus, REPEAT_WARNING, RecoverTasks, RecoveryAction, Reply, TaskHistory,
-    TaskOverlap, TaskSummary, ThreadState, ThreadSummary, WindowsClosing,
+    Assignment, BranchCapacity, CancelCapabilityRequest, CapabilityAvailability, CapabilityBackend,
+    CapabilityResolvedTarget, CapabilityTarget, ClientRequest, CopyOffer, DelegateAccess, DelegateDepth, DelegateModel,
+    DelegateOutcome, DelegateRequest, DelegateStatus, DelegateTarget, ErrorCode, Event, GenerateImageRequest,
+    HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig, InstancesSnapshot, LaunchThread,
+    LaunchWorkspace, ModelInfo, NewThreadStart, ProviderKeyStatus, REPEAT_WARNING, RecoverTasks, RecoveryAction, Reply,
+    SHARE_INSTEAD, TaskHistory, TaskOverlap, TaskSummary, ThreadState, ThreadSummary, WindowsClosing,
 };
 use std::collections::BTreeMap;
-use std::io::{Read, Result};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::io::{ErrorKind, Read, Result};
+use std::sync::mpsc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct GenerateImageArgs {
@@ -986,6 +991,7 @@ pub(crate) fn recover(
 
 pub(crate) fn tasks(lever: &mut Connection, thread: &str) -> Result<Ended> {
     let mut before = None;
+    let mut folders = None;
     loop {
         let Some(page) = task_page(lever, thread, before)? else {
             return Ok(Ended::Failed);
@@ -999,6 +1005,9 @@ pub(crate) fn tasks(lever: &mut Connection, thread: &str) -> Result<Ended> {
         }
         if let Some(activity) = page.parent_activity {
             println!("{}", activity.label());
+        }
+        if folders.is_none() && page.tasks.iter().any(writes_in_a_shared_folder) {
+            folders = Some(Folders::read(lever)?);
         }
         for tasks in page.tasks.chunk_by(|a, b| a.group == b.group) {
             let first = &tasks[0];
@@ -1018,7 +1027,8 @@ pub(crate) fn tasks(lever: &mut Connection, thread: &str) -> Result<Ended> {
             }
             println!();
             for task in tasks {
-                println!("  {}", task_line(task, status));
+                let shared = folders.as_ref().and_then(|folders| folders.of_task(task, thread));
+                println!("  {}", task_line_in(task, status, shared));
                 if let Some(activity) = task.activity.as_deref().filter(|_| task.state.is_active()) {
                     println!("    {}", plain(activity));
                 }
@@ -1132,6 +1142,25 @@ pub(crate) fn launch(lever: &mut Connection, mut request: LaunchThread) -> Resul
     Ok(Ended::Done)
 }
 
+const QUIET: Duration = Duration::from_secs(2);
+
+fn in_the_terminals_words(refusal: &str) -> (&str, Vec<&'static str>) {
+    let mut ways = Vec::new();
+    let lever_chose = refusal.strip_suffix(SHARE_INSTEAD);
+    let not_made = refusal.starts_with("A copy could not be made.");
+    if not_made {
+        ways.push(if lever_chose.is_some() {
+            "To leave part of a large folder out of the copy, use --copy current --exclude PATH."
+        } else {
+            "To leave part of a large folder out of the copy, use --exclude PATH."
+        });
+    }
+    if not_made || lever_chose.is_some() {
+        ways.push("To share the thread’s folder instead, use --copy none.");
+    }
+    (lever_chose.map_or(refusal, str::trim_end), ways)
+}
+
 pub(crate) fn delegate(lever: &mut Connection, mut request: DelegateRequest) -> Result<Ended> {
     if request.key.is_empty() {
         request.key = retry_key()?;
@@ -1141,13 +1170,43 @@ pub(crate) fn delegate(lever: &mut Connection, mut request: DelegateRequest) -> 
         .assignments
         .first()
         .map_or_default(|choice| choice.instance.clone());
-    let reply = lever.request(&ClientRequest::Delegate(request))?;
+    let copies = |choice: &Assignment| matches!(choice.workspace, Some(LaunchWorkspace::Copy(_)));
+    let copying = request.assignments.iter().any(copies);
+    let thread = request.thread.clone();
+    if copying {
+        let folders = Folders::read(lever)?;
+        let of = folders
+            .of(&thread)
+            .map_or_else(String::new, |works| format!(" of {}", plain(works.root())));
+        eprintln!("Preparing a copy{of}. Ctrl-C cancels.");
+    }
+    let (answered, waits) = mpsc::channel::<()>();
+    let tells = std::thread::spawn(move || {
+        if !copying && waits.recv_timeout(QUIET) == Err(mpsc::RecvTimeoutError::Timeout) {
+            eprintln!("Lever is still preparing the task. Ctrl-C cancels.");
+        }
+    });
+    let reply = lever.request(&ClientRequest::Delegate(request));
+    drop(answered);
+    let _ = tells.join();
+    let reply = match reply {
+        Err(error) if error.kind() == ErrorKind::Interrupted => {
+            eprintln!(
+                "Cancelled. If the task had already begun, crowbar-agent tasks {} shows it.",
+                plain(&thread)
+            );
+            return Ok(Ended::Stopped);
+        }
+        reply => reply?,
+    };
     let Reply::Delegated(receipt) = reply else {
-        refused(&reply);
-        if let Reply::Error { message, .. } = &reply
-            && let Some(command) = unread_models(message, &instance)
-        {
-            eprintln!("{command}");
+        if let Reply::Error { code, message, .. } = &reply {
+            let (said, ways) = in_the_terminals_words(message);
+            eprintln!("crowbar-agent: {}", refusal_message(code, said));
+            let command = unread_models(message, &instance);
+            for line in command.as_deref().into_iter().chain(ways) {
+                eprintln!("{line}");
+            }
         }
         return Ok(Ended::Failed);
     };
@@ -1164,7 +1223,9 @@ pub(crate) fn delegate(lever: &mut Connection, mut request: DelegateRequest) -> 
     );
     match &member.outcome {
         DelegateOutcome::Refused { refusal } => {
-            eprintln!("{place}\n{}", plain(refusal));
+            let (said, ways) = in_the_terminals_words(refusal);
+            eprintln!("{place}\n{}", plain(said));
+            ways.iter().for_each(|line| eprintln!("{line}"));
             Ok(Ended::Failed)
         }
         DelegateOutcome::Started {
@@ -1173,9 +1234,18 @@ pub(crate) fn delegate(lever: &mut Connection, mut request: DelegateRequest) -> 
             mode,
             why,
             overlaps,
+            copy,
         } => {
-            println!("{place} · {}", access_name(*access, mode));
-            for line in why.iter().cloned().chain(overlaps.iter().map(TaskOverlap::warning)) {
+            let own = copy.as_ref().map_or_else(String::new, |_| format!(" · {OWN_COPY}"));
+            println!("{place} · {}{own}", access_name(*access, mode));
+            let left_out = copy.iter().flat_map(|copy| &copy.left_out);
+            for line in copy
+                .iter()
+                .flat_map(|copy| copy_lines(copy))
+                .chain(left_out.map(|line| format!("Left out  {line}")))
+                .chain(why.clone())
+                .chain(overlaps.iter().map(TaskOverlap::warning))
+            {
                 println!("{}", plain(&line));
             }
             println!("Open the task with crowbar-agent --resume {}", plain(child));
@@ -1186,6 +1256,7 @@ pub(crate) fn delegate(lever: &mut Connection, mut request: DelegateRequest) -> 
             access,
             mode,
             why,
+            ..
         } => {
             println!("{place} · {}", access_name(*access, mode));
             if let Some(line) = why {
@@ -1265,11 +1336,20 @@ fn show_target(target: &DelegateTarget) {
     }
 }
 
+fn copies_lines(offer: &CopyOffer) -> Vec<String> {
+    let mut lines = vec![match &offer.why {
+        Some(why) => format!("Own copy · {why}"),
+        None => "Own copy · Use --copy current for a child that can change files".into(),
+    }];
+    let source = offer.source.iter();
+    lines.extend(source.map(|source| format!("Find a commit for --compare-with in {source}")));
+    lines
+}
+
 pub(crate) fn targets(lever: &mut Connection, thread: &str, instance: Option<&str>) -> Result<Ended> {
     let reply = lever.request(&ClientRequest::DelegateTargets {
         thread: Some(thread.into()),
         cwd: None,
-        in_copy: false,
         parent_instance: None,
         parent_mode: None,
         instance: instance.map(str::to_string),
@@ -1279,6 +1359,7 @@ pub(crate) fn targets(lever: &mut Connection, thread: &str, instance: Option<&st
         parent_mode,
         delegation,
         capacity,
+        copies,
         targets,
     } = reply
     else {
@@ -1304,6 +1385,9 @@ pub(crate) fn targets(lever: &mut Connection, thread: &str, instance: Option<&st
             };
             println!("{}", branch_line(branch, depth, &originating));
         }
+    }
+    for line in copies.iter().flat_map(copies_lines) {
+        println!("{}", plain(&line));
     }
     if targets.is_empty() {
         println!("No harness instances are configured.");
@@ -1982,6 +2066,39 @@ pub(crate) fn default_start(lever: &mut Connection, update: Option<NewThreadStar
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_copy_that_was_not_made_is_explained_with_the_options_of_the_terminal() {
+        let exclude = "To leave part of a large folder out of the copy, use --exclude PATH.";
+        let copy_without = "To leave part of a large folder out of the copy, use --copy current --exclude PATH.";
+        let share = "To share the thread’s folder instead, use --copy none.";
+        let failed = "A copy could not be made. No space. Nothing was sent.";
+        let changed = "This thread works in /work/Book/art.";
+        for (refusal, said, ways) in [
+            (failed.to_owned(), failed, vec![exclude, share]),
+            (format!("{failed} {SHARE_INSTEAD}"), failed, vec![copy_without, share]),
+            (format!("{changed} {SHARE_INSTEAD}"), changed, vec![share]),
+            (changed.to_owned(), changed, vec![]),
+        ] {
+            assert_eq!(in_the_terminals_words(&refusal), (said, ways), "{refusal}");
+        }
+    }
+
+    #[test]
+    fn the_targets_say_whether_a_child_can_have_its_own_copy_and_where_its_commits_are() {
+        use serde_json::json;
+        let lines = |offer| copies_lines(&serde_json::from_value(offer).unwrap());
+        let offered = "Own copy · Use --copy current for a child that can change files";
+        assert_eq!(lines(json!({"available":true})), [offered]);
+        assert_eq!(
+            lines(json!({"available":true,"source":"/work/Book"})),
+            [offered, "Find a commit for --compare-with in /work/Book"]
+        );
+        assert_eq!(
+            lines(json!({"available":false,"why":"This folder is in no project."})),
+            ["Own copy · This folder is in no project."]
+        );
+    }
 
     #[test]
     fn the_originating_thread_is_the_first_one_upward_that_nobody_holds() {

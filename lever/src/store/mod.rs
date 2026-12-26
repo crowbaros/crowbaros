@@ -18,7 +18,7 @@ mod waits;
 
 pub(crate) use threads::{
     Admission, AssignmentAnswer, BranchLimits, Full, NextStart, NoteFilter, PlacesTaken, PrerequisiteResult,
-    ResultRead, WaitingTask,
+    ResultRead, WaitingTask, left_out,
 };
 
 #[cfg(test)]
@@ -27,7 +27,9 @@ mod tests;
 pub use records::*;
 pub use root_asks::RootAskRecord;
 pub use turns::ANSWER_BREAK;
-pub(crate) use turns::{MAX_SHARED_PICTURES, NewQueuedTurn, NewSteer, PictureDigest, QueuedFolder, TurnAttachments};
+pub(crate) use turns::{
+    MAX_SHARED_PICTURES, NewQueuedTurn, NewSteer, PictureDigest, QueuedFolder, TurnAttachments, full_path, meeting,
+};
 pub use waits::WaitRecord;
 
 use crate::attachments::previews::{self, Kept};

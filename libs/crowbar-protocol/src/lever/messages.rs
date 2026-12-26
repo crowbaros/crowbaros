@@ -11,7 +11,7 @@ use super::delegate::{DelegateAccess, DelegateTarget, SendDelegate, TurnDelegate
 use super::desktop::{McpImageBlock, SendShare, ShareAudit, ShareRequestWire};
 use super::directory::DirectoryIdentity;
 use super::harness::{
-    CommandInfo, DelegateCapacity, DelegationSettings, DelegationWhen, EffortInfo, HarnessInstanceConfig,
+    CommandInfo, CopyOffer, DelegateCapacity, DelegationSettings, DelegationWhen, EffortInfo, HarnessInstanceConfig,
     HarnessInstanceStatus, InstancesSnapshot, LastPick, NewThreadStart, Offer, ProjectDelegation, SecretValue,
     StatusInfo, Switches, TitleModel,
 };
@@ -109,6 +109,9 @@ pub struct Assignment {
     /// the order given. Each is listed before this one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub after: Vec<u32>,
+    /// Where the delegate works, or none to let Lever choose.
+    #[serde(default, deserialize_with = "condition", skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<super::LaunchWorkspace>,
 }
 
 /// What became of a [`DelegateRequest`], with one entry for each assignment in
@@ -143,6 +146,9 @@ pub enum DelegateOutcome {
         /// Files this child may share with another thread that works now.
         #[serde(default)]
         overlaps: Vec<super::TaskOverlap>,
+        /// The child's own copy, or none when it works in the thread's folder.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        copy: Option<Box<super::TaskCopy>>,
     },
     /// Starts once the tasks named here have succeeded.
     Waits {
@@ -153,6 +159,9 @@ pub enum DelegateOutcome {
         /// asked for that.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         why: Option<String>,
+        /// The copy it will work in, which Lever makes once it can start.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        copy: Option<Box<super::TaskCopy>>,
     },
     Refused {
         refusal: String,
@@ -523,10 +532,6 @@ pub enum ClientRequest {
         thread: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cwd: Option<String>,
-        /// The thread has not started yet and will work in a project copy. The
-        /// copy may not exist yet, so `cwd` can be the folder it comes from.
-        #[serde(default, skip_serializing_if = "is_false")]
-        in_copy: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         parent_instance: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -950,6 +955,11 @@ pub enum Reply {
         delegation: Option<DelegationWhen>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         capacity: Option<DelegateCapacity>,
+        /// Whether a delegate from this thread can have its own project copy.
+        /// Absent for a thread that has not started, and where no listed
+        /// target could change files.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        copies: Option<CopyOffer>,
         targets: Vec<DelegateTarget>,
     },
     Models {
@@ -1341,6 +1351,12 @@ pub enum Event {
         turn: u64,
         #[serde(flatten)]
         note: NoteWire,
+    },
+    /// A note of work under way is over.
+    NoteGone {
+        thread: String,
+        turn: u64,
+        note: String,
     },
     Request {
         thread: String,

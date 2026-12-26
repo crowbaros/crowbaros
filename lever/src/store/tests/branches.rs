@@ -115,6 +115,7 @@ impl Tree {
                     carries_tools: plan.carries_tools(),
                     allowed: true,
                     why: None,
+                    copy: None,
                 }
             });
         }
@@ -882,6 +883,40 @@ fn in_a_copy(name: &str) -> (Tree, String, crate::project::Folder) {
         )
         .unwrap();
     (tree, path, folder)
+}
+
+#[test]
+fn a_folder_is_in_a_delegates_copy_only_when_the_copy_came_through_a_giver() {
+    let (tree, path, _) = in_a_copy("delegates-copy");
+    let below = format!("{path}/parts");
+    let found = |folder: &str| {
+        let copy = tree.store.delegates_copy(folder).unwrap()?;
+        assert_eq!(copy.from, std::slice::from_ref(&copy.source));
+        Some((copy.working.path, copy.source.path))
+    };
+    for folder in [path.as_str(), &below, "/work/Notes"] {
+        assert_eq!(found(folder), None, "{folder}");
+    }
+    tree.store
+        .conn
+        .execute(
+            "UPDATE project_copies SET details=json_set(details,'$.from',json_array(json_extract(details,'$.source')))",
+            [],
+        )
+        .unwrap();
+    for folder in [path.as_str(), &below] {
+        assert_eq!(found(folder), Some((path.clone(), "/work/Notes".into())), "{folder}");
+    }
+    let around = format!("{path}/../copy-1");
+    for folder in [
+        "/work/Notes",
+        &around,
+        &format!("{path}0"),
+        &path.replace("copy-1", "copy-2"),
+    ] {
+        assert_eq!(found(folder), None, "{folder}");
+    }
+    tree.close();
 }
 
 #[test]

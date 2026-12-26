@@ -445,6 +445,7 @@ fn event_thread(event: &Event) -> Option<&str> {
         | Event::Thought { thread, .. }
         | Event::Compaction { thread, .. }
         | Event::Note { thread, .. }
+        | Event::NoteGone { thread, .. }
         | Event::Request { thread, .. }
         | Event::Task { thread, .. }
         | Event::Subagent { thread, .. }

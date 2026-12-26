@@ -1,5 +1,6 @@
 use super::super::asking::{FULL, READS, asks, assign, by_person, parent_on, receipt};
 use super::super::branches::{changes, task_rows};
+use super::super::copies::repository;
 use super::super::groups::open_on;
 use super::super::*;
 use super::{request, step};
@@ -529,4 +530,28 @@ fn a_parent_that_waits_to_move_still_has_the_access_of_its_session_for_a_reader_
         open_on(&mut working, &reader, &reader, READS, FREE);
         assert_eq!(working.prompt_in(&reader, 2).is_some(), sent, "{session}");
     }
+}
+
+#[test]
+fn a_stop_two_levels_up_ends_a_copy_that_is_made_for_a_task_that_waits() {
+    let mut working = parent_on(HarnessKind::OpenCode, FULL);
+    std::fs::write(working.pair.project.join("text"), "original").unwrap();
+    repository(&working.pair.project);
+    let chain = working.chain(&["fake", "fake"]);
+    let [top, low] = [0, 2].map(|level| chain[level].clone());
+    let mut last = step("fake", "Two", &[1]);
+    last["workspace"] = json!({"type":"copy"});
+    let given = working.gives_in_order(&low, "each", &[step("fake", "One", &[]), last]);
+    let (first, _) = working.opens_child(&given[0], MODEL);
+    working.pair.service.hold_copies_for_test(true);
+    working.finishes(&first, 1);
+    working.rows_until(|working| working.pair.copies().len() == 1);
+    assert_eq!(working.asks_to_stop(&top)["reply"], "ok");
+    working.rows_until(|working| working.pair.copies().is_empty());
+    working.pair.service.hold_copies_for_test(false);
+    working.rows_until(|_| true);
+    let state = "SELECT state FROM tasks WHERE id=?1";
+    assert_eq!(working.text(state, &given[1]), "stopped");
+    assert_eq!(working.child_in(&given[1]), "");
+    assert_eq!(working.pair.count("project_copies"), 0);
 }

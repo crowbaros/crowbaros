@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+mod copies;
 mod nested;
 
 use super::fixtures::*;
@@ -19,6 +20,7 @@ pub(super) fn scene(name: &str) -> Scene {
     if let Some(scene) = super::notes::scene(name)
         .or_else(|| super::folders::scene(name))
         .or_else(|| nested::scene(name))
+        .or_else(|| copies::scene(name))
     {
         return scene;
     }
@@ -64,7 +66,6 @@ pub(super) fn scene(name: &str) -> Scene {
                 cwd: Some(thread.cwd.clone()),
                 parent_instance: thread.instance.clone(),
                 parent_mode: thread.mode.clone(),
-                in_copy: false,
             };
             let available = name == "delegate-picker";
             let targets = if available {
@@ -2388,6 +2389,7 @@ fn delegates(name: &str) -> Scene {
             mode: row.mode.clone().unwrap_or_default(),
             why: (name == "delegates-editing" && id == "restart")
                 .then(|| "This child has less access than this thread.".into()),
+            copy: None,
             changes: work
                 .then(|| match id {
                     "restart" => TaskChanges {
@@ -2703,6 +2705,7 @@ fn delegates(name: &str) -> Scene {
                 outcome: TaskState::Done,
                 checked: Some(now),
                 revision: revision.clone(),
+                folder: None,
                 assigned: EvidenceTurn {
                     turn: 1,
                     answer_bytes: 260,
@@ -2817,6 +2820,7 @@ fn waiting_delegates(name: &str) -> Scene {
             access,
             mode: row.mode.unwrap_or_default(),
             why: None,
+            copy: None,
             changes: None,
             discussion: None,
             recovery,
