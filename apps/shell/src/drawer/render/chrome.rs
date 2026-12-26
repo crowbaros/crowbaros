@@ -13,18 +13,56 @@ use crowbar_actions::time_format::TimeFormat;
 pub(super) use projects::action_notice;
 use std::fmt::Write as _;
 
-pub(super) fn wait_came_line(message: &str) -> String {
+pub(super) fn wait_came_line(message: &str, format: TimeFormat) -> (String, Option<String>) {
+    use chrono::TimeZone;
     let (note, details) = message
         .rsplit_once("\n\n")
         .map_or((None, message), |(note, details)| (Some(note), details));
-    let first = details.lines().next().unwrap_or_default();
-    match first
-        .strip_prefix("[A wait you set came: ")
+    let mut lines = details.lines();
+    let Some(what) = lines
+        .next()
+        .and_then(|first| first.strip_prefix("[A wait you set came: "))
         .and_then(|rest| rest.strip_suffix(".]"))
+        .filter(|what| !what.trim().is_empty())
+    else {
+        return ("A wait the Agent set came".into(), None);
+    };
+    if let Some(event) = lines
+        .next()
+        .and_then(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        && event["event"] == "time"
+        && let Some(at) = event["at"]
+            .as_i64()
+            .and_then(|at| chrono::Local.timestamp_opt(at, 0).single())
     {
-        Some(what) if !what.trim().is_empty() => format!("A wait came: {}", wait_summary(note, what)),
-        _ => "A wait the Agent set came".to_string(),
+        let time = crowbar_actions::time_format::clock(format, &at);
+        return (
+            format!("A wait came at {time}"),
+            note.map(|text| preview_snippet(text, 48)),
+        );
     }
+    (format!("A wait came: {}", wait_summary(note, what)), None)
+}
+
+pub(super) fn wait_heading(turn: &agent::Turn, format: TimeFormat) -> Div {
+    let (title, note) = wait_came_line(&turn.message, format);
+    let Some(note) = note else {
+        return div().min_w_0().text_ellipsis().child(title);
+    };
+    div()
+        .min_w_0()
+        .flex()
+        .items_center()
+        .gap(px(4.))
+        .child(
+            div()
+                .id(SharedString::from(format!("wait-time-{}", turn.turn)))
+                .role(Role::Label)
+                .aria_label(title.clone())
+                .flex_none()
+                .child(title),
+        )
+        .child(div().min_w_0().text_ellipsis().child(format!("· {note}")))
 }
 
 fn wait_summary(note: Option<&str>, what: &str) -> String {

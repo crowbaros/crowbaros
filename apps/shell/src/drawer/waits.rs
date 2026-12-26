@@ -40,6 +40,9 @@ pub(super) fn wait_when(next: i64, today: chrono::NaiveDate, format: TimeFormat)
 /// What a wait waits on, as the strip says it: a time for once in the
 /// person's own time, and anything else as Lever says it.
 pub(super) fn wait_title(wait: &agent::types::WaitWire, today: chrono::NaiveDate, format: TimeFormat) -> String {
+    if let Some(calendar) = &wait.calendar {
+        return calendar.label(format);
+    }
     match (wait.on.as_str(), wait.repeat, wait.next) {
         ("time", false, Some(next)) => {
             let when = wait_when(next, today, format);

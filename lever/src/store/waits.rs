@@ -209,9 +209,12 @@ impl Store {
     }
 
     /// Sets when a wait on the clock next comes.
-    pub fn set_wait_next_at(&self, id: &str, next_at: Option<i64>) -> Result<(), String> {
+    pub(crate) fn set_wait_schedule(&self, wait: &WaitRecord) -> Result<(), String> {
         self.conn
-            .execute("UPDATE waits SET next_at = ?2 WHERE id = ?1", params![id, next_at])
+            .execute(
+                "UPDATE waits SET next_at = ?2, spec = ?3 WHERE id = ?1",
+                params![wait.id, wait.next_at, wait.spec],
+            )
             .map_err(|e| format!("could not keep when the wait next comes: {e}"))?;
         Ok(())
     }
@@ -226,7 +229,7 @@ impl Store {
                 let fired = serde_json::to_string(&wait.fired).map_err(|e| e.to_string())?;
                 self.conn.execute(
                     &format!(
-                        "UPDATE waits SET fired = ?5, turns = turns + 1, next_at = ?6, pending = NULL \
+                        "UPDATE waits SET fired = ?5, turns = turns + 1, next_at = ?6, spec = ?7, pending = NULL \
                               WHERE repeat = 1 AND {READY}"
                     ),
                     params![
@@ -235,7 +238,8 @@ impl Store {
                         wait.pending,
                         wait.turns as i64,
                         fired,
-                        wait.next_at
+                        wait.next_at,
+                        wait.spec
                     ],
                 )
             } else {

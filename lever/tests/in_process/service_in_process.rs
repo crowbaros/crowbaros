@@ -11806,6 +11806,12 @@ fn a_clock_wait_keeps_its_whole_note_through_compaction_and_a_restart() {
     let prompt = message["text"].as_str().unwrap();
     assert!(prompt.starts_with(&format!("{note}\n\n[A wait you set came: Every 30 minutes.]\n")));
     assert!(prompt.contains(r#""event":"time""#));
+    assert!(prompt.contains("local time") && prompt.contains("late"), "{prompt}");
+    let timing: serde_json::Value =
+        serde_json::from_str(prompt.lines().find(|line| line.starts_with('{')).unwrap()).unwrap();
+    assert_eq!(timing["at"], 1);
+    assert!(timing["late_by_seconds"].as_i64().unwrap() > 3600);
+    assert!(timing["now"].is_string());
     assert!(prompt.contains("waits again"));
     drive_init_and_session(&mut svc, &handle, &mut log, &tid, "watch", "full-access");
     assert!(
@@ -11825,6 +11831,102 @@ fn a_clock_wait_keeps_its_whole_note_through_compaction_and_a_restart() {
             .unwrap()
             .contains("Read report.")
     );
+}
+
+#[test]
+fn a_calendar_wait_missed_for_weeks_starts_one_late_turn_and_keeps_its_weekday_after_restart() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, db_path) = build_service(&dir, full_capabilities(), None);
+    let note = "Read the weekly report.\nPost the totals here.";
+    let tid = set_wait_between_turns(
+        &mut svc,
+        &handle,
+        &mut log,
+        &dir.0,
+        json!({"on":"time","at":"09:00","weekdays":["monday"],"note":note}),
+    );
+    let waits = json!({"op":"waits","thread":tid});
+    let first = svc.handle_request(1, false, false, &waits, &mut log).reply.unwrap();
+    let schedule = &first["waits"][0];
+    let expected = schedule["next"].as_i64().unwrap();
+    assert_eq!(schedule["what"], "9:00 AM on Mon");
+    let zone = crowbar_ipc::time_zone::linked_zone(std::path::Path::new(crowbar_ipc::time_zone::LOCALTIME)).unwrap();
+    let bytes =
+        crowbar_ipc::time_zone::read_zone(std::path::Path::new(crowbar_ipc::time_zone::ZONEINFO_DIR), &zone).unwrap();
+    let zone = jiff::tz::TimeZone::tzif(&zone, &bytes).unwrap();
+    let local = |at| zone.to_datetime(jiff::Timestamp::from_second(at).unwrap());
+    let next = local(expected);
+    assert_eq!(next.weekday(), jiff::civil::Weekday::Monday);
+    assert_eq!((next.hour(), next.minute()), (9, 0));
+    let missed = zone
+        .to_timestamp(next.checked_sub(jiff::Span::new().weeks(3)).unwrap())
+        .unwrap()
+        .as_second();
+    drop(svc);
+    let db = rusqlite::Connection::open(&db_path).unwrap();
+    assert_eq!(
+        db.execute(
+            "UPDATE waits SET next_at = ?1 WHERE thread_id = ?2",
+            rusqlite::params![missed, tid]
+        )
+        .unwrap(),
+        1
+    );
+    drop(db);
+
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+    let before = unix_now();
+    let woke = svc.on_wake(&mut log);
+    let after = unix_now();
+    let messages = woke
+        .broadcasts
+        .iter()
+        .filter(|e| e.message["origin"] == "wait")
+        .collect::<Vec<_>>();
+    assert_eq!(messages.len(), 1);
+    let prompt = messages[0].message["text"].as_str().unwrap();
+    let details = prompt
+        .strip_prefix(&format!("{note}\n\n[A wait you set came: 9:00 AM on Mon.]\n"))
+        .unwrap();
+    let timing: serde_json::Value = serde_json::from_str(details.lines().next().unwrap()).unwrap();
+    assert_eq!(timing["event"], "time");
+    assert_eq!(timing["at"], missed);
+    let late = timing["late_by_seconds"].as_i64().unwrap();
+    assert!((before..=after).contains(&(missed + late)));
+    let now = local(missed + late);
+    let time = crowbar_protocol::time_format::TimeFormat::TwelveHour.clock(
+        now.hour() as u32,
+        now.minute() as u32,
+        Some(now.second() as u32),
+    );
+    let stamp = format!("{time} on {}", now.date());
+    assert_eq!(timing["now"], stamp);
+    assert!(prompt.contains(&format!("The local time is {stamp}.")));
+    assert!(prompt.contains(&format!("{} days", late / 86400)) && prompt.contains("late."));
+    drive_init_and_session(&mut svc, &handle, &mut log, &tid, "watch", "full-access");
+    assert_eq!(
+        handle
+            .take_calls()
+            .iter()
+            .filter(|c| matches!(c, RecordedCall::SendPrompt {turn:2,text,..} if text==prompt))
+            .count(),
+        1
+    );
+    finish_turn(&mut svc, &handle, &mut log, &tid, 2);
+    drop(svc);
+
+    let (mut svc, _, mut log, _) = build_service(&dir, full_capabilities(), None);
+    let woke = svc.on_wake(&mut log);
+    assert!(!woke.broadcasts.iter().any(|event| event.message["origin"] == "wait"));
+    let reply = svc.handle_request(1, false, false, &waits, &mut log).reply.unwrap();
+    let resumed = &reply["waits"][0];
+    assert_eq!(resumed["turns"], 1);
+    assert_eq!(resumed["note"], note);
+    assert_eq!(resumed["calendar"], schedule["calendar"]);
+    assert_eq!(resumed["next"], expected);
+    assert_ne!(resumed["came"], true);
+    assert_ne!(svc.poll_timeout_ms(), 0);
+    svc.shutdown(&mut log).unwrap();
 }
 
 #[test]

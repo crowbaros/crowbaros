@@ -132,3 +132,168 @@ fn one_batch_gives_the_first_notification_to_a_single_wait_and_the_last_to_a_rep
         }
     });
 }
+
+fn use_zone(service: &mut Service, name: &str) {
+    let path = service.store.path().with_file_name("localtime");
+    let link = path.with_extension("new");
+    std::os::unix::fs::symlink(
+        std::path::Path::new(crowbar_ipc::time_zone::ZONEINFO_DIR).join(name),
+        &link,
+    )
+    .unwrap();
+    std::fs::rename(link, &path).unwrap();
+    service.later.clock.localtime = path;
+}
+
+fn tool_wait(outcome: RequestOutcome) -> Value {
+    let reply = serde_json::to_value(outcome.reply.unwrap()).unwrap();
+    assert_eq!(reply["ok"], true, "{reply}");
+    serde_json::from_str(reply["text"].as_str().unwrap()).unwrap()
+}
+
+#[test]
+fn set_and_list_waits_use_the_local_clock_and_reread_the_saved_format() {
+    use crowbar_protocol::time_format::{SavedTimeFormat, TimeFormat};
+    with_wait(|service, log, _| {
+        use_zone(service, "Etc/GMT+4");
+        let home = service.store.path().with_file_name("home");
+        service.set_wait_home(&home);
+        let note = "Read the report.\nTell me about errors.";
+        let calendar = tool_wait(service.handle_mcp_set_wait(
+            "thread",
+            &json!({
+                "on":"time", "at":"09:30", "weekdays":["friday","monday"], "note":note
+            }),
+            log,
+        ));
+        assert_eq!(calendar["what"], "9:30 AM on Mon, Fri");
+        assert_eq!(
+            calendar["calendar"],
+            json!({"hour":9,"minute":30,"weekdays":["monday","friday"]})
+        );
+        assert_eq!(calendar["repeat"], true);
+        assert_eq!(calendar["note"], note);
+        let at = unix_now().div_euclid(86_400) * 86_400 + 86_400 + 19 * 3600 + 7 * 60;
+        let once = tool_wait(service.handle_mcp_set_wait("thread", &json!({"on":"time","at":at,"note":note}), log));
+        assert!(once["what"].as_str().unwrap().starts_with("At 3:07 PM on "), "{once}");
+        assert!(once.get("calendar").is_none());
+        let interval = tool_wait(service.handle_mcp_set_wait(
+            "thread",
+            &json!({"on":"time","every_minutes":1440,"note":note}),
+            log,
+        ));
+        assert_eq!(interval["what"], "Every 24 hours");
+        let path = crowbar_fs::person_config_dir(&home).join(SavedTimeFormat::FILE_NAME);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        for (version, calendar_label, once_label) in [
+            (SavedTimeFormat::SCHEMA, "09:30 on Mon, Fri", "At 15:07 on "),
+            (SavedTimeFormat::SCHEMA + 1, "9:30 AM on Mon, Fri", "At 3:07 PM on "),
+        ] {
+            let settings = serde_json::to_vec(&SavedTimeFormat {
+                schema_version: version,
+                format: TimeFormat::TwentyFourHour,
+            })
+            .unwrap();
+            std::fs::write(&path, &settings).unwrap();
+            let list = tool_wait(service.handle_mcp_list_waits("thread", log));
+            let waits = &list["waits"];
+            assert_eq!(waits[1]["what"], calendar_label);
+            assert_eq!(waits[1]["calendar"], calendar["calendar"]);
+            assert_eq!(waits[1]["next"], calendar["next"]);
+            assert_eq!(waits[1]["note"], note);
+            assert!(waits[2]["what"].as_str().unwrap().starts_with(once_label), "{waits}");
+            assert_eq!(waits[3]["what"], "Every 24 hours");
+            assert_eq!(waits[3]["next"], interval["next"]);
+            assert_eq!(std::fs::read(&path).unwrap(), settings);
+        }
+    });
+}
+
+#[test]
+fn a_running_service_retargets_the_clock_in_both_directions_and_consumes_a_date_only_once() {
+    with_wait(|service, log, _| {
+        use_zone(service, "UTC");
+        let wait = tool_wait(service.handle_mcp_set_wait(
+            "thread",
+            &json!({
+                "on":"time", "at":"09:00", "note":"Check the report."
+            }),
+            log,
+        ));
+        let id = wait["wait"].as_str().unwrap();
+        let morning = schedule::parse_rfc3339("2024-03-11T12:30Z").unwrap();
+        let due = morning + 1800;
+        for (name, at) in [
+            ("America/New_York", due),
+            ("America/Los_Angeles", due + 3 * 3600),
+            ("America/New_York", due),
+        ] {
+            use_zone(service, name);
+            let changed = service.refresh_wait_clock(morning, log);
+            assert_eq!(changed.len(), 1);
+            let event = serde_json::to_value(&changed[0].message).unwrap();
+            assert_eq!(event["wait"]["next"], at);
+            assert_eq!(event["wait"]["what"], "9:00 AM every day");
+            assert!(service.refresh_wait_clock(morning, log).is_empty());
+            assert_eq!(service.store.wait(id).unwrap().unwrap().next_at, Some(at));
+            assert!(service.later_wait_came(id, at - 1).is_none());
+        }
+        let event = service.later_wait_came(id, due).unwrap();
+        assert_eq!(event["date"], "2024-03-11");
+        assert_eq!(service.later_wait_has_event(id, event, log).len(), 1);
+        assert!(service.later_wait_came(id, due).is_none());
+        use_zone(service, "America/Los_Angeles");
+        assert!(service.refresh_wait_clock(due, log).is_empty());
+        let mut record = service.store.wait(id).unwrap().unwrap();
+        let pending = record.clone();
+        advance_time(&mut record, due, &service.later.clock).unwrap();
+        let next = due + 3 * 3600 + 86_400;
+        assert_eq!(record.next_at, Some(next));
+        assert!(service.store.begin_wait_turn(&record, "Read the report.", due).is_err());
+        assert_eq!(service.store.wait(id).unwrap().unwrap(), pending);
+        service
+            .store
+            .finish_turn("thread", 1, &TurnState::Done, None, due)
+            .unwrap();
+        service.store.begin_wait_turn(&record, "Read the report.", due).unwrap();
+        let saved = service.store.wait(id).unwrap().unwrap();
+        assert_eq!(saved.turns, 1);
+        assert_eq!(saved.spec, record.spec);
+        assert_eq!(saved.next_at, Some(next));
+        assert!(saved.pending.is_none());
+        service.later = LaterWaits::default();
+        use_zone(service, "America/New_York");
+        service.load_later_waits(log);
+        service.refresh_wait_clock(morning - 86_400, log);
+        assert_eq!(service.store.wait(id).unwrap().unwrap().next_at, Some(due + 86_400));
+        assert!(service.later_wait_came(id, due).is_none());
+        assert!(service.later_wait_came(id, due + 86_400).is_some());
+    });
+}
+
+#[test]
+fn lifting_stop_discards_missed_calendar_days_and_keeps_the_same_note_and_weekdays() {
+    with_wait(|service, log, _| {
+        use_zone(service, "UTC");
+        let wait = tool_wait(service.handle_mcp_set_wait(
+            "thread",
+            &json!({
+                "on":"time", "at":"09:00", "weekdays":["monday"], "note":"Check the report."
+            }),
+            log,
+        ));
+        service.hold_waits_for_stop(Some("thread"), log).unwrap();
+        let id = wait["wait"].as_str().unwrap();
+        let mut held = service.store.wait(id).unwrap().unwrap();
+        let next = held.next_at.unwrap();
+        held.next_at = Some(next - 21 * 86_400);
+        service.store.set_wait_schedule(&held).unwrap();
+        service.lift_waits("thread", log);
+        let lifted = service.store.wait(id).unwrap().unwrap();
+        assert_eq!(lifted.next_at, Some(next));
+        assert_eq!(lifted.turns, 0);
+        assert!(lifted.held.is_none() && lifted.pending.is_none());
+        assert_eq!(wait_note(&lifted).unwrap(), "Check the report.");
+        assert_eq!(service.later.label(&lifted), "9:00 AM on Mon");
+    });
+}

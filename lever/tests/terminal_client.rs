@@ -2297,10 +2297,52 @@ fn waits_prints_the_whole_reminder_below_its_condition_and_omits_an_absent_note(
     let lines = waits.out.lines().collect::<Vec<_>>();
     assert_eq!(lines.len(), 5, "{waits:?}");
     assert!(lines[0].contains("  At ") && lines[0].contains("(next "));
+    assert!(!lines[0].contains("UTC"), "{}", lines[0]);
     assert_eq!(lines[1], "    Review the build log.");
     assert_eq!(lines[2], "");
     assert_eq!(lines[3], format!("    {detail}"));
     assert!(lines[4].ends_with("  A notification comes from Editor  (once)"));
+}
+
+#[test]
+fn waits_follow_the_persons_saved_format_while_lever_runs_and_intervals_stay_in_hours() {
+    use crowbar_protocol::time_format::{SavedTimeFormat, TimeFormat};
+    let lab = Lab::with_script(json!({"modes":true,"turns":[{"steps":[
+        {"kind":"mcp_call","id":"w1","tool":"set_wait",
+         "arguments":{"on":"time","in_minutes":600,"note":"Open the report."},"reply":"Scheduled."},
+        {"kind":"mcp_call","id":"w2","tool":"set_wait",
+         "arguments":{"on":"time","at":"09:05","weekdays":["monday","friday"],"note":"Check the figures."},"reply":"Scheduled."},
+        {"kind":"mcp_call","id":"w3","tool":"set_wait",
+         "arguments":{"on":"time","every_minutes":1440,"note":"Send a summary."},"reply":"Scheduled."}
+    ]}]}));
+    assert_eq!(lab.run(&["--mode", "full-access", "Check the report"], "").status, 0);
+    let dir = crowbar_fs::person_config_dir(&lab.directory.join("home"));
+    fs::create_dir_all(&dir).unwrap();
+    for (format, clock) in [
+        (TimeFormat::TwelveHour, "9:05 AM"),
+        (TimeFormat::TwentyFourHour, "09:05"),
+    ] {
+        fs::write(
+            dir.join(SavedTimeFormat::FILE_NAME),
+            serde_json::to_vec(&SavedTimeFormat {
+                schema_version: SavedTimeFormat::SCHEMA,
+                format,
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        let waits = lab.run(&["waits"], "");
+        assert_eq!(waits.status, 0, "{waits:?}");
+        let once = waits.out.lines().next().unwrap();
+        assert!(once.contains("  At ") && once.contains(" on "), "{once}");
+        assert_eq!(
+            once.contains(" AM ") || once.contains(" PM "),
+            format == TimeFormat::TwelveHour
+        );
+        assert!(waits.out.contains(&format!("  {clock} on Mon, Fri  ")), "{waits:?}");
+        assert!(waits.out.contains("  Every 24 hours  "), "{waits:?}");
+        assert!(!waits.out.contains("UTC") && !waits.out.contains("Every day"));
+    }
 }
 
 #[test]
