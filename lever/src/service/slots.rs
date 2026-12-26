@@ -1629,10 +1629,22 @@ impl Service {
         }
     }
 
+    fn checking_children(&self, key: &HarnessKey, slot: &ManagedHarness) -> bool {
+        let (Some(thread), Some(pid)) = (key.thread_id(), slot.harness.pid()) else {
+            return false;
+        };
+        slot.processes.checking()
+            && self
+                .cgroups
+                .thread_child_pids(thread, Some(pid), &self.active_harness_pids(Some(key)))
+                .into_iter()
+                .any(|pid| slot.processes.could_own(pid, slot.harness.terminal_helper()))
+    }
+
     pub(super) fn threads_with_processes(&self) -> impl Iterator<Item = String> + '_ {
         let active = self.harnesses.slots.iter().filter_map(|(key, slot)| {
             let thread = key.thread_id()?;
-            slot.processes.may_have_work().then(|| thread.to_string())
+            (slot.processes.has_children() || self.checking_children(key, slot)).then(|| thread.to_string())
         });
         active.chain(self.cgroups.retired_threads().cloned())
     }
@@ -1644,8 +1656,14 @@ impl Service {
         let record = self.recorded();
         let commands = record.has_moved_command(thread);
         let working = record.works(thread);
+        let key = HarnessKey::Thread(thread.into());
+        let pending = self
+            .harnesses
+            .slots
+            .get(&key)
+            .is_some_and(|slot| !slot.processes.has_children() && self.checking_children(&key, slot));
         self.thread_processes(thread)
-            .is_some_and(|processes| processes.stop_group(commands, working))
+            .is_some_and(|processes| processes.stop_group(commands, working, pending))
     }
 
     pub(super) fn ending_process_group(&self, thread: &str) -> bool {
@@ -2058,7 +2076,7 @@ impl Service {
         let keep = self.active_harness_pids(Some(key));
         let mut stopped_instance = None;
         if let Some(slot) = self.remove_harness_slot(key) {
-            if slot.processes.may_have_work()
+            if (slot.processes.has_children() || self.checking_children(key, &slot))
                 && let Some(thread) = key.thread_id()
             {
                 self.cgroups.retire(thread);
@@ -2197,7 +2215,7 @@ impl Service {
                 .harnesses
                 .slots
                 .get(key)
-                .is_some_and(|slot| slot.processes.checking())
+                .is_some_and(|slot| self.checking_children(key, slot))
     }
 
     /// Whether a settings change must wait for the harness in this slot.
@@ -2459,6 +2477,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     struct StubHarness {
+        pid: Option<u32>,
         store: Option<String>,
         initialized: bool,
         wants_write: bool,
@@ -2488,6 +2507,7 @@ mod tests {
             let ensure_sessions = Arc::new(Mutex::new(Vec::new()));
             (
                 Self {
+                    pid: None,
                     store: store.map(str::to_string),
                     initialized: true,
                     wants_write: false,
@@ -2536,7 +2556,7 @@ mod tests {
 
     impl Harness for StubHarness {
         fn pid(&self) -> Option<u32> {
-            None
+            self.pid
         }
         fn start_time(&self) -> Option<u64> {
             None
@@ -2756,6 +2776,52 @@ mod tests {
             Duration::from_secs(1),
         );
         (service, dir)
+    }
+
+    #[test]
+    fn an_empty_scan_neither_stops_a_reusable_harness_nor_preserves_stale_settings() {
+        use std::os::unix::process::CommandExt;
+        use std::process::{Command, Stdio};
+
+        for occupied in [false, true] {
+            let (mut service, dir) = test_service("pending");
+            let thread = "t-pending";
+            let key = HarnessKey::Thread(thread.into());
+            let (mut harness, _) = StubHarness::new(Some("store:a"));
+            let cat = |group| {
+                Command::new("cat")
+                    .stdin(Stdio::piped())
+                    .process_group(group)
+                    .spawn()
+                    .unwrap()
+            };
+            let mut leader = cat(0);
+            let pid = leader.id();
+            harness.pid = Some(pid);
+            service
+                .cgroups
+                .record_fallback_process(thread, pid, crate::sys::start_time(pid).unwrap());
+            let mut slot = managed("inst", harness, true, false);
+            slot.processes.begin(1);
+            let child = occupied.then(|| cat(pid.try_into().unwrap()));
+            slot.processes.check();
+            service.harnesses.slots.insert(key.clone(), slot);
+            for started in [false, true] {
+                if started {
+                    assert!(service.process_changes().is_empty());
+                }
+                assert_eq!(service.harness_would_start(&key, "inst"), !occupied);
+                assert_eq!(service.threads_with_processes().count(), usize::from(occupied));
+                assert_eq!(service.stop_process_group(thread), occupied);
+            }
+            if let Some(mut child) = child {
+                drop(child.stdin.take());
+                assert!(child.wait().unwrap().success());
+            }
+            drop(leader.stdin.take());
+            assert!(leader.wait().unwrap().success());
+            std::fs::remove_dir_all(dir).unwrap();
+        }
     }
 
     #[test]

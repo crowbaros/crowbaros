@@ -143,23 +143,31 @@ impl Processes {
         true
     }
 
-    pub(super) fn may_have_work(&self) -> bool {
-        self.has_work() || !self.candidates.is_empty() || self.checking()
+    pub(super) fn has_children(&self) -> bool {
+        self.has_work() || !self.candidates.is_empty()
     }
 
-    pub(super) fn stop_group(&mut self, commands: bool, working: bool) -> bool {
-        self.group_stop = if commands || self.may_have_work() {
+    pub(super) fn could_own(&self, pid: u32, terminal_helper: &[&str]) -> bool {
+        self.prompts
+            .first()
+            .is_some_and(|prompt| sys::start_time(pid).is_some_and(|start| start >= prompt.began))
+            && !sys::is_harness_helper(pid, sys::process_command(pid).as_deref(), terminal_helper)
+    }
+
+    pub(super) fn stop_group(&mut self, commands: bool, working: bool, pending_child: bool) -> bool {
+        let children = self.has_children() || self.checking() && pending_child;
+        self.group_stop = if commands || children {
             GroupStop::AfterReply
         } else {
             GroupStop::IfBusy
         };
-        self.has_work() || (!working && self.may_have_work())
+        self.has_work() || (!working && children)
     }
 
     pub(super) fn ending_group(&self) -> bool {
         match self.group_stop {
             GroupStop::None => false,
-            GroupStop::IfBusy => self.has_work() || !self.candidates.is_empty(),
+            GroupStop::IfBusy => self.has_children(),
             GroupStop::AfterReply => true,
         }
     }
@@ -633,14 +641,16 @@ mod tests {
         let mut processes = Processes::default();
         processes.begin(1);
         processes.check();
-        assert!(processes.stop_group(false, false));
+        assert!(!processes.stop_group(false, false, false));
+        assert!(processes.stop_group(false, false, true));
         let mut job = Command::new("cat").stdin(Stdio::piped()).spawn().unwrap();
         let scan = checking(&mut processes);
         processes.next = None;
-        assert!(processes.stop_group(false, false));
+        assert!(!processes.stop_group(false, false, false));
+        assert!(processes.stop_group(false, false, true));
         scan.send(children(vec![job.id()], &[])).ok().unwrap();
         assert!(processes.changes().is_empty());
-        assert!(processes.stop_group(false, false));
+        assert!(processes.stop_group(false, false, false));
         let since = Instant::now();
         assert!(processes.check_before_idle(since));
         assert_eq!(processes.wait(Instant::now()), Some(Duration::ZERO));

@@ -517,9 +517,7 @@ fn a_message_from_inside_the_thread_lifts_no_hold() {
     std::fs::write(
         &sender,
         format!(
-            r#"import json, os, socket, struct, time
-while not os.path.exists({go:?}):
-    time.sleep(0.02)
+            r#"import json, os, socket, struct
 s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
 s.connect({sock:?})
 def send(msg):
@@ -538,7 +536,6 @@ while True:
 open({answer:?} + ".part", "w").write(json.dumps(msg))
 os.rename({answer:?} + ".part", {answer:?})
 "#,
-            go = go.to_str().unwrap(),
             sock = person_socket.to_str().unwrap(),
             answer = answer.to_str().unwrap(),
         ),
@@ -551,9 +548,11 @@ os.rename({answer:?} + ".part", {answer:?})
             "turns": [
                 came_turn(),
                 { "match": "set", "steps": [
-                    { "kind": "spawn", "pid_file": pid_file.to_str().unwrap(), "detach": true,
-                      "command": format!("python3 {}", sender.to_str().unwrap()) },
                     set_wait_step("c1", json!({ "on": "window_opened", "app_id": "foot", "repeat": true }), "WIN")
+                ], "after": [
+                    { "kind": "await_file", "path": go },
+                    { "kind": "spawn", "pid_file": pid_file.to_str().unwrap(), "detach": true,
+                      "command": format!("python3 {}", sender.to_str().unwrap()) }
                 ] },
                 { "match": "hello", "steps": [ { "kind": "text", "text": "Hello." } ] }
             ]
@@ -572,6 +571,7 @@ os.rename({answer:?} + ".part", {answer:?})
     read_until(&mut peer, |f| f.get("reply").is_some());
     assert_eq!(next_wait_event(&mut watcher, "held")["wait"]["wait"], win["wait"]);
 
+    assert!(!pid_file.exists());
     std::fs::write(&go, "").unwrap();
     wait_until("the thread's process to be answered", || answer.exists());
     let reply: Value = serde_json::from_str(&std::fs::read_to_string(&answer).unwrap()).unwrap();
@@ -676,9 +676,8 @@ fn a_process_that_ends_while_its_wait_is_held_does_not_spin_lever() {
     read_until(&mut peer, |f| f.get("reply").is_some());
     assert_eq!(next_wait_event(&mut watcher, "held")["wait"]["wait"], proc_wait["wait"]);
 
-    let pid: i32 = std::fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
-    unsafe { libc::kill(pid, libc::SIGTERM) };
-    std::thread::sleep(Duration::from_millis(300));
+    let pid = read_pid_file(&pid_file);
+    wait_until("Stop to end the process its thread was waiting for", || !alive(pid));
     let before = cpu_ticks(lever.pid());
     std::thread::sleep(Duration::from_millis(1000));
     let used = cpu_ticks(lever.pid()) - before;
