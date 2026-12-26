@@ -185,6 +185,7 @@ fn measured(list: VendorAppList) -> Vec<InstalledApp> {
     installed
         .map(|app| InstalledApp {
             bytes: crowbar_vendor_apps::size(&app.name),
+            setup_unfinished: app.setup_unfinished,
             name: app.name,
             version: app.version,
         })

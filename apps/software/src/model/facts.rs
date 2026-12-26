@@ -2,11 +2,12 @@
 
 use super::item::{AppItem, From, IconRef, ItemId, Mine, State};
 use super::search::NOT_TESTED;
+use super::setup::{self, of_the_app, turns_on};
 use super::shelf::{CROWBAR, Shelf, VoidRow};
 use super::system::{each_once, some_of};
 use super::version::version_in;
-use crowbar_actions::software::SoftwarePackage;
 use crowbar_actions::software::updates::listed;
+use crowbar_actions::software::{PendingPackage, SoftwarePackage};
 use crowbar_actions::text::size;
 use crowbar_actions::vendor_apps::VendorAppDetails;
 use crowbar_actions::vendor_apps::recipe::paragraphs;
@@ -83,12 +84,15 @@ fn fact(label: &'static str, value: impl Into<String>) -> Fact {
     }
 }
 
-/// `item` with what its details say needs it.
+/// `item` with what its details say needs it, which they know better than the
+/// lists do.
 pub(super) fn with_needs(item: &AppItem, details: Option<&Details>) -> AppItem {
-    let setup = details.and_then(Details::of_an_app).and_then(|app| app.setup.as_ref());
+    let knows = |app: &&VendorAppDetails| app.installed && app.removes_packages_error.is_none();
+    let app = details.and_then(Details::of_an_app).filter(knows);
     let mut item = item.clone();
-    item.needed_by
-        .extend(setup.map_or_default(|setup| setup.needed_by.clone()));
+    if let Some(setup) = app.and_then(|app| app.setup.as_ref()) {
+        item.needed_by.clone_from(&setup.needed_by);
+    }
     item
 }
 
@@ -206,8 +210,14 @@ fn of_an_app(item: &AppItem, app: &VendorAppDetails, shelf: &Shelf) -> Vec<Optio
         (true, _) => app.version.as_ref().or(item.version.as_ref()),
         (false, latest) => latest.map(|latest| &latest.release),
     };
+    let of_the_package = || {
+        let is_it = |ready: &&PendingPackage| of_void.is_some() && Some(&ready.name) == itself;
+        shelf.updates.packages.iter().find(is_it)?.to.as_ref()
+    };
     let newer = update.and_then(|update| update.release.as_ref());
-    let newer = newer.map(|newer| format!("{} is ready.", version_in(newer)));
+    let newer = newer.or_else(|| of_the_package().filter(|_| item.state == State::UpdateReady));
+    let shown = |version| of_the_app(&item.from, version_in(version)).to_owned();
+    let newer = newer.map(|newer| format!("{} is ready.", shown(newer)));
     let runs = update.filter(|_| !app.running.is_empty()).map(|_| RUNS_NOW.to_owned());
     let of_the_update: Vec<String> = newer.into_iter().chain(runs).collect();
     let download = match update {
@@ -219,20 +229,18 @@ fn of_an_app(item: &AppItem, app: &VendorAppDetails, shelf: &Shelf) -> Vec<Optio
         checked_by(app).filter(|_| is_own && !app.installed),
         version.map(|version| Fact {
             small: (!of_the_update.is_empty()).then(|| of_the_update.join(" ")),
-            ..fact("Version", version_in(version))
+            ..fact("Version", shown(version))
         }),
         download.map(|bytes| fact("Download", size(bytes))),
         item.bytes
             .filter(|_| app.installed)
             .and_then(|bytes| installed_size(size(bytes))),
         also_adds(&adds, app.missing_packages_bytes.filter(|_| of_void.is_none())),
+        turns_on(app).map(|words| fact("Also does", words)),
         is_new.then(|| Fact {
             small: is_own.then(|| "A recipe of your own can never install the maker's files as root.".into()),
             ..match of_void {
-                Some(setup) if !(setup.services.is_empty() && app.root_install.is_empty()) => {
-                    fact("Needs", "Your yes once, to install it and set it up")
-                }
-                Some(_) => fact("Needs", A_SYSTEM_PACKAGE),
+                Some(_) => fact("Needs", setup::needs(app).unwrap_or(A_SYSTEM_PACKAGE)),
                 None => fact("Needs", needs(adds.len(), app.system.is_some())),
             }
         }),

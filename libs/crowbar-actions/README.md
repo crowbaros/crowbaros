@@ -258,7 +258,8 @@ conventions:
        those still needed to Base's root helper behind one Fulcrum ask
        before modifying anything in home, and runs nothing on a
        `no`. With `revision`, a recipe that changed since the caller read it is
-       refused. For a Void app it has root install the packages, turn on the services
+       refused. So is one for another kind of app than is installed under
+       its name, until that is removed. For a Void app it has root install the packages, turn on the services
        and run the setup commands behind one ask, or what is left of that. `next`
        in the answer is the step left to the person.
      - `vendor-apps next` (`mutates: true`, `needs_root: false`) — says whether

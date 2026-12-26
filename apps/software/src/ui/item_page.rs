@@ -10,7 +10,9 @@ use crowbar_ui::{Icon, bind_activate};
 use crowbaros_software::model::act::{Act, Fold};
 use crowbaros_software::model::item::{AppItem, IconRef, State};
 use crowbaros_software::model::job::JobView;
-use crowbaros_software::model::page::{Button, Fact, Head, Look, Missing, Panel, Within, open_button, page as page_of};
+use crowbaros_software::model::page::{
+    Button, Fact, Head, Look, Missing, Panel, Sign, Within, open_button, page as page_of,
+};
 use crowbaros_software::model::shelf::Part;
 use gpui::{AnyElement, App, Div, FontWeight, Role, SharedString, Stateful, Window, div, prelude::*, px, rgb};
 
@@ -242,10 +244,10 @@ pub(super) fn under_way(view: &View<'_>, job: &JobView, w: &Window, cx: &mut App
 pub(super) fn said(view: &View<'_>, at: usize, shown: Panel, w: &Window, cx: &mut App) -> Div {
     let pen = view.pen;
     let p = pen.p;
-    let (icon, ink, role) = if shown.is_alert {
-        (Icon::Info, p.danger, Role::Alert)
-    } else {
-        (Icon::FileText, p.muted, Role::Label)
+    let (icon, ink, role) = match shown.sign {
+        Sign::Alert => (Icon::Info, p.danger, Role::Alert),
+        Sign::Done => (Icon::Check, p.success, Role::Status),
+        Sign::Note => (Icon::FileText, p.muted, Role::Label),
     };
     let button = shown.button.map(|button| {
         actions()

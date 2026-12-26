@@ -5,6 +5,7 @@ use super::{catalog, details_from, installed, installing, packages_with, updates
 use crate::calls::website::{Awaited, Hears};
 use crate::calls::{Machine, Said, Tell, Watching};
 use crate::model::item::ItemId;
+use crate::model::job::JobView;
 use crate::model::page::Details;
 use crate::model::shelf::{Loaded, Part, Reading};
 use crowbar_actions::job::JobRequest;
@@ -23,7 +24,9 @@ struct Script {
     readings: HashMap<Part, Reading>,
     details: HashMap<ItemId, Said<Details>>,
     owners: HashMap<String, Said<ItemId>>,
+    steps: HashMap<String, Said<bool>>,
     refusal: Option<String>,
+    begun: Option<Reading>,
     asked: Vec<Asked>,
     tell: Option<Tell>,
     sites: HashMap<String, Site>,
@@ -73,6 +76,8 @@ pub enum Asked {
     Discard(String),
     LookUp(String),
     DrawIcon(PathBuf),
+    IsStepDone(String),
+    BeginStep(String),
 }
 
 impl Scripted {
@@ -139,6 +144,12 @@ impl Scripted {
         self.script().owners.insert(entry.into(), Err(why.into()));
     }
 
+    /// What `app` answers from now on when it is asked about the step it leaves
+    /// to the person. It is not done until this says so.
+    pub fn step(&self, app: &str, is_done: Said<bool>) {
+        self.script().steps.insert(app.into(), is_done);
+    }
+
     /// Refuses every act from now on, for this reason.
     pub fn refuse(&self, why: &str) {
         self.script().refusal = Some(why.into());
@@ -190,9 +201,21 @@ impl Scripted {
         (self.script().drawings[nth].goes_on)()
     }
 
+    /// Has the next job that is started read as this from then on.
+    pub fn begins(&self, app: JobView) {
+        let app = Some(app);
+        self.script().begun = Some(Reading::Job { app, updating: None });
+    }
+
     /// What was asked since the last time, in order.
     pub fn asked(&self) -> Vec<Asked> {
         std::mem::take(&mut self.script().asked)
+    }
+
+    fn of_the_step(&self, app: &str, asked: Asked) -> Said<bool> {
+        let mut script = self.script();
+        script.asked.push(asked);
+        script.steps.get(app).cloned().unwrap_or(Ok(false))
     }
 
     fn act(&self, asked: Asked) -> Said<()> {
@@ -237,7 +260,12 @@ impl Machine for Scripted {
     }
 
     fn start(&self, request: &JobRequest) -> Said<String> {
-        self.act(Asked::Start(request.clone())).map(|()| installing().job)
+        self.act(Asked::Start(request.clone()))?;
+        let mut script = self.script();
+        if let Some(job) = script.begun.take() {
+            script.readings.insert(Part::Job, job);
+        }
+        Ok(installing().job)
     }
 
     fn cancel(&self, job: &str) -> Said<()> {
@@ -276,5 +304,13 @@ impl Machine for Scripted {
         script.asked.push(Asked::DrawIcon(file.into()));
         script.drawings.push(Request { tell, goes_on });
         drawing
+    }
+
+    fn is_step_done(&self, app: &str) -> Said<bool> {
+        self.of_the_step(app, Asked::IsStepDone(app.into()))
+    }
+
+    fn begin_step(&self, app: &str) -> Said<bool> {
+        self.of_the_step(app, Asked::BeginStep(app.into()))
     }
 }

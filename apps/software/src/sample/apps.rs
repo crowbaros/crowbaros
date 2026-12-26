@@ -333,6 +333,7 @@ pub fn installed() -> Vec<InstalledApp> {
             name: (*name).into(),
             version: measured.map(|(version, _)| version.into()),
             bytes: measured.map(|(_, bytes)| bytes),
+            setup_unfinished: false,
         })
         .collect()
 }

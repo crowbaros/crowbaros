@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
-use super::item::{AppItem, FILES_MISSING, From, State};
+use super::item::{AppItem, FILES_MISSING, State};
+use super::setup::of_the_app;
 use super::shelf::Shelf;
 
 pub const PART_OF_THE_SYSTEM: &str =
@@ -35,11 +36,14 @@ pub fn line(app: &AppItem) -> String {
     let Some(version) = &app.version else {
         return app.from.words();
     };
-    let version = match app.from {
-        From::Void => version
-            .rsplit_once('_')
-            .map_or(version.as_str(), |(version, _)| version),
-        From::Maker(_) | From::Place(_) | From::Web(_) => version,
-    };
-    format!("{} · {version}", app.from.words())
+    format!("{} · {}", app.from.words(), of_the_app(&app.from, version))
+}
+
+/// [`line`], and that part of the app's setup is not done where that is so.
+pub fn line_with_setup(app: &AppItem, shelf: &Shelf) -> String {
+    if shelf.has_setup_left(app) {
+        format!("{} · Not fully set up", line(app))
+    } else {
+        line(app)
+    }
 }

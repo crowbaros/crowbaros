@@ -2,6 +2,8 @@
 //! The scenes of the design's pictures, and the states beside them, for drawing
 //! them with no real machine behind the window. Built only with `--features gallery`.
 
+mod setup;
+
 use super::Software;
 use super::updates::{Calls, Updates};
 use chrono::{Local, NaiveTime};
@@ -91,10 +93,13 @@ pub(crate) const SCENES: [&str; 48] = [
 impl Picture {
     pub(crate) fn read(args: &[String]) -> Result<Self, String> {
         let mut args = args.iter();
-        let scene = args.next().filter(|scene| SCENES.contains(&scene.as_str()));
+        let scenes = SCENES.iter().chain(&setup::SCENES).copied();
+        let scene = args
+            .next()
+            .filter(|scene| scenes.clone().any(|known| known == scene.as_str()));
         let mut picture = Self {
             scene: scene
-                .ok_or_else(|| format!("name one of: {}", SCENES.join(", ")))?
+                .ok_or_else(|| format!("name one of: {}", Vec::from_iter(scenes).join(", ")))?
                 .clone(),
             is_light: false,
             text: None,
@@ -280,6 +285,7 @@ fn machine(scene: &str, icons: &Path) -> Scripted {
                 },
             );
         }
+        _ if setup::SCENES.contains(&scene) => setup::pose(scene, &machine, icons),
         _ => {}
     }
     machine
@@ -352,6 +358,7 @@ fn route(scene: &str) -> Route {
         "remove-named" => Route::Remove(ItemId::Package("nvidia".into())),
         "all-of-void" => Route::System(Listed::AllOfVoid),
         "system-packages" => Route::System(Listed::Installed),
+        _ if setup::SCENES.contains(&scene) => setup::route(scene),
         _ => Route::Discover(None),
     }
 }
@@ -369,6 +376,7 @@ pub(crate) fn window(picture: &Picture, w: &mut Window, cx: &mut Context<Softwar
         cx,
     );
     software.opened.are_details_open = scene == "failure-details";
+    setup::pose_the_window(scene, &mut software);
     let palette = picture.palette();
     sync_component_theme(palette, cx);
     software.pen.p = palette;

@@ -5,6 +5,7 @@ mod jobs;
 mod pages;
 mod removal;
 mod searches;
+mod setup;
 mod websites;
 
 use super::act::Route;

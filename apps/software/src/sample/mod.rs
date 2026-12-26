@@ -57,5 +57,6 @@ pub fn installing() -> JobView {
         percent: Some(62),
         can_stop: true,
         ended: None,
+        next: None,
     }
 }

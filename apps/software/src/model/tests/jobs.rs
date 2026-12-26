@@ -2,7 +2,7 @@
 
 use crate::model::item::ItemId;
 use crate::model::job::{Doing, How, JobView, view};
-use crate::model::page::{Panel, page};
+use crate::model::page::{Panel, Sign, page};
 use crate::model::shelf::{Loaded, Reading};
 use crowbar_actions::error::ActionError;
 use crowbar_actions::job::{AppResult, Job, JobState};
@@ -65,7 +65,7 @@ fn a_job_that_is_done_tells_only_of_another_app_that_lost_a_package() {
     let told = result(&ended("done", None, &format!("Removed first.\n{line}\n"))).unwrap();
     assert_eq!(told.title, "First is removed");
     assert_eq!(told.words, line.trim_start_matches("crowbar vendor-apps: "));
-    assert!(told.is_alert);
+    assert_eq!(told.sign, Sign::Alert);
 }
 
 #[test]
@@ -147,7 +147,7 @@ fn a_job_that_failed_says_why_without_an_address() {
     let running = failed("Close First first, so nothing writes to its folder.");
     assert_eq!(running.title, "First wasn't removed");
     assert_eq!(running.words, "Close First first, so nothing writes to its folder.");
-    assert!(running.is_alert);
+    assert_eq!(running.sign, Sign::Alert);
     let away = failed("cannot fetch https://example.org/a: timed out");
     assert_eq!(away.words, "The download could not be reached. Try again in a while.");
     let of_the_engine = ActionError::io("cannot fetch https://example.org/a: timed out");
@@ -298,16 +298,16 @@ fn a_no_is_acknowledged_a_cancel_is_not_and_a_job_cut_short_is_a_failure() {
     assert_eq!(no.ended.as_ref().unwrap().how, How::CalledOff);
     let told = result(&no).unwrap();
     assert_eq!(
-        (told.words.as_str(), told.is_alert),
-        ("The answer was no, so nothing was changed.", false)
+        (told.words.as_str(), told.sign),
+        ("The answer was no, so nothing was changed.", Sign::Note)
     );
     let called_off = view(&job(&json!({})), JobState::Cancelled, "").unwrap();
     assert_eq!(result(&called_off), None);
     let cut_short = view(&job(&json!({})), JobState::Interrupted, "").unwrap();
     let told = result(&cut_short).unwrap();
     assert_eq!(
-        (told.words.as_str(), told.is_alert),
-        ("It was cut short before it was done. Try it again.", true)
+        (told.words.as_str(), told.sign),
+        ("It was cut short before it was done. Try it again.", Sign::Alert)
     );
     let without_room = result(&cut_short.for_want_of_room()).unwrap();
     assert_eq!(without_room.title, "First wasn't removed");

@@ -70,7 +70,7 @@ fn adds(name: &str, icon: Option<&[u8]>) -> Asked {
     })
 }
 
-fn adding(how: Option<How>) -> JobView {
+pub(super) fn adding(how: Option<How>) -> JobView {
     JobView {
         item: ItemId::Website(AT_NEWS.into()),
         name: format!("Hacker News ({NEWS})"),
@@ -655,7 +655,7 @@ fn the_form_holds_its_controls_in_every_state_at_every_size(cx: &mut TestAppCont
     }
 }
 
-fn has_text_of(page: &mut Shown<'_>, size: u8) {
+pub(super) fn has_text_of(page: &mut Shown<'_>, size: u8) {
     page.app.update_in(page.win, |app, _, cx| {
         app.pen.p = app.pen.p.with_text_size(TextSize::new(size).unwrap());
         cx.notify();

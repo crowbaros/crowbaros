@@ -570,14 +570,14 @@ pub(crate) fn remove_app(
     refuse_systems_root()?;
     let name = args.name.as_str();
     crowbar_actions::vendor_apps::recipe::check_name(name).map_err(ActionError::invalid_input)?;
+    let lock = journal::lock(&cx.home, out).map_err(ActionError::io)?;
     if cx.home.record(name).map_err(ActionError::io)?.is_none()
         && let Some(entry) = installed::void_app(cx, name)
         && let Some(app) = entry.void()
     {
-        return void_app::remove(cx, root_helper_socket, &entry, app, args, out);
+        return void_app::remove(cx, root_helper_socket, (&entry, app), args, lock, out);
     }
     let folder = cx.home.app(name);
-    let lock = journal::lock(&cx.home, out).map_err(ActionError::io)?;
     if cx.home.record(name).map_err(ActionError::io)?.is_none() && !journal::kept(&cx.home, name) {
         let there = system::in_place(root_helper_socket, name)
             .map_err(|e| ActionError::new(e.kind, format!("{name} is not installed in your home. {}", e.message)))?

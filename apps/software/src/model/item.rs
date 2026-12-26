@@ -89,13 +89,17 @@ impl AppItem {
         matches!(self.id, ItemId::App(_)) && self.revision.is_none()
     }
 
-    /// The Void packages this row stands for.
+    /// The Void packages this row stands for. An app of the catalog that is not
+    /// installed stands for its own package alone, the first: the others may be
+    /// there without it.
     pub fn stands_for(&self) -> impl Iterator<Item = &str> {
         let itself = match &self.id {
             ItemId::Package(name) => Some(name),
             ItemId::App(_) | ItemId::Website(_) => None,
         };
-        itself.into_iter().chain(&self.packages).map(String::as_str)
+        let count = if self.is_installed() { usize::MAX } else { 1 };
+        let of_it = self.packages.iter().take(count);
+        itself.into_iter().chain(of_it).map(String::as_str)
     }
 
     /// Whether CrowbarOS ships a recipe for it that downloads its maker's release.

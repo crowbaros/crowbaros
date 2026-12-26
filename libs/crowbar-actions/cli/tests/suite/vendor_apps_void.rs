@@ -15,9 +15,9 @@ use serde_json::{Value, json};
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command};
 use std::sync::mpsc::Receiver;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 const TAILSCALE: &str = include_str!("../../../recipes/tailscale.toml");
 const LINK: &str = "https://login.tailscale.com/a/0123456789abc";
@@ -610,6 +610,184 @@ fn a_download_whose_recipe_is_now_for_a_void_app_is_shown_and_removed_as_the_dow
     assert_eq!([&listed["kind"], &listed["installed"]], [&json!("void"), &json!(true)]);
 }
 
+fn installed_at_home(void: &Void, folder: &str, record: &Value) -> PathBuf {
+    let app = void.machine.dir.0.join("home/.local/share/crowbaros/apps").join(folder);
+    fs::create_dir_all(&app).unwrap();
+    fs::write(app.join(".crowbar-install.json"), record.to_string()).unwrap();
+    app
+}
+
+fn a_download() -> Value {
+    json!({ "recipe": "/gone/app.toml", "origin": "github:example/app" })
+}
+
+#[test]
+fn what_an_app_uses_is_told_by_what_is_installed_and_not_by_a_recipe_of_another_kind() {
+    let void = Void::new();
+    void.app("one", "packages = [\"one\"]\nservices = [\"shared\"]\n");
+    void.app("two", "packages = [\"two\", \"one\"]\nservices = [\"shared\"]\n");
+    let _told = void.answers(Answer::Yes);
+    void.json(&["vendor-apps", "install", "one"]);
+    installed_at_home(&void, "two", &a_download());
+    for has_its_package in [false, true] {
+        if has_its_package {
+            void.has("two");
+        }
+        let shown = void.show("one");
+        assert_eq!(
+            (&shown["removes_packages"], &shown["setup"]["turns_off"]),
+            (&json!(["one"]), &json!(["shared"])),
+            "two is a download: {has_its_package}"
+        );
+    }
+}
+
+#[test]
+fn no_app_is_installed_over_one_of_another_kind_and_nothing_is_read_to_find_that_out() {
+    const NOWHERE: &str = "http://127.0.0.1:9";
+    let download = format!(
+        "description = \"An app\"\nformat = \"tarball\"\nupdates_itself = false\nversion = [\"app\", \"--version\"]\n\n\
+         [origin]\ngithub = \"example/app\"\napi = \"{NOWHERE}\"\n\n[assets]\nx86_64 = \"a\"\naarch64 = \"a\"\n\n\
+         [checksum]\nsource = \"github-digest\"\n\n[links]\napp = \"bin/app\"\n"
+    );
+    let kinds = [
+        ("a download", download.as_str()),
+        ("a Void app", "description = \"An app\"\n[void]\npackages = [\"app\"]\n"),
+        (
+            "a website",
+            "description = \"An app\"\n[web]\naddress = \"https://127.0.0.1:9/\"\n",
+        ),
+    ];
+    let mut website = a_download();
+    website["web"] = json!("https://127.0.0.1:9/");
+    for (there, _) in kinds {
+        for (now, recipe) in kinds.into_iter().filter(|(now, _)| *now != there) {
+            let void = Void::new();
+            let told = void.answers(Answer::Yes);
+            match there {
+                "a download" => drop(installed_at_home(&void, "app", &a_download())),
+                "a website" => drop(installed_at_home(&void, "app", &website)),
+                _ => {
+                    void.app("app", "packages = [\"app\"]\n");
+                    void.has("app");
+                }
+            }
+            if there == "a Void app" {
+                void.machine.own_recipe("app", "");
+                let own = void.machine.dir.0.join("home/.config/crowbaros/recipes/app.toml");
+                fs::write(own, recipe).unwrap();
+            } else {
+                void.recipe("app", recipe);
+            }
+            let said = void.refused(&["vendor-apps", "install", "app"]);
+            let why = format!(
+                "It is installed as {there}, but its recipe is for {now} now. Remove it before you install that."
+            );
+            assert!(said.contains(&why), "{there} to {now}: {said}");
+            assert!(!said.contains("127.0.0.1"), "{said}");
+            assert_eq!(asked(&told), [""; 0]);
+        }
+    }
+}
+
+fn wait_until_it_waits_for_the_lock(install: &mut Child) {
+    let its = install.id().to_string();
+    let until = Instant::now() + Duration::from_secs(20);
+    let waits = || {
+        let locks = fs::read_to_string("/proc/locks").unwrap();
+        locks
+            .lines()
+            .any(|lock| lock.contains("->") && lock.split_whitespace().any(|word| word == its))
+    };
+    while !waits() {
+        let ended = install.try_wait().unwrap();
+        assert!(ended.is_none() && Instant::now() < until, "{ended:?}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn an_app_of_another_kind_that_arrives_while_an_install_waits_its_turn_is_not_installed_over() {
+    const VOID: &str = "packages = [\"app\"]\n";
+    const WEB: &str = "description = \"An app\"\n[web]\naddress = \"https://127.0.0.1:9/\"\n";
+    for (there, now) in [
+        ("a Void app", "a download"),
+        ("a Void app", "a website"),
+        ("a download", "a Void app"),
+    ] {
+        let void = Void::new();
+        let told = void.answers(Answer::Yes);
+        void.app("app", VOID);
+        if now != "a Void app" {
+            void.machine.own_recipe("app", "");
+            void.machine.publish("app", "1.0");
+        }
+        if now == "a website" {
+            let own = void.machine.dir.0.join("home/.config/crowbaros/recipes/app.toml");
+            fs::write(own, WEB).unwrap();
+        }
+        let apps = void.machine.dir.0.join("home/.local/share/crowbaros/apps");
+        fs::create_dir_all(&apps).unwrap();
+        let lock = fs::File::create(apps.join(".lock")).unwrap();
+        lock.lock().unwrap();
+        let mut install = void
+            .machine
+            .command(&["vendor-apps", "install", "app"])
+            .spawn()
+            .unwrap();
+        wait_until_it_waits_for_the_lock(&mut install);
+        if there == "a download" {
+            installed_at_home(&void, "app", &a_download());
+        } else {
+            void.has("app");
+        }
+        drop(lock);
+        let out = install.wait_with_output().unwrap();
+        let said = String::from_utf8(out.stderr).unwrap();
+        let why = format!("It is installed as {there}, but its recipe is for {now} now.");
+        assert!(!out.status.success() && said.contains(&why), "{there} to {now}: {said}");
+        assert_eq!(apps.join("app").exists(), there == "a download");
+        assert_eq!(asked(&told), [""; 0]);
+    }
+}
+
+#[test]
+fn a_download_is_not_put_over_a_void_app_that_arrives_while_it_is_fetched_and_the_yes_is_given() {
+    let void = Void::new();
+    void.app("app", "packages = [\"app\"]\n");
+    void.machine.own_recipe("app", "\n[root]\npackages = [\"client\"]\n");
+    void.machine.publish("app", "1.0");
+    let dir = void.machine.dir.0.clone();
+    let _told = void.machine.root_helper_told(move |request, framed| {
+        says(framed, &[RootReply::Running]);
+        for act in acts_of(request) {
+            carry_out(&dir, &act);
+        }
+        carry_out(&dir, &RootAct::software_install(&["app".into()], None));
+        says(framed, &[RootReply::Ok { result: json!({}) }]);
+    });
+    let said = void.refused(&["vendor-apps", "install", "app"]);
+    let why = "It is installed as a Void app, but its recipe is for a download now.";
+    assert!(said.contains(why), "{said}");
+    let home = void.machine.dir.0.join("home/.local");
+    assert!(!home.join("share/crowbaros/apps/app").exists() && !home.join("bin/app").exists());
+}
+
+#[test]
+fn a_removal_takes_the_app_that_a_stopped_install_left_to_be_put_back_and_not_the_package_of_its_name() {
+    let void = Void::new();
+    void.recipe("tailscale", TAILSCALE);
+    void.has("tailscale");
+    let set_aside = installed_at_home(&void, ".backup-tailscale", &a_download());
+    let told = void.answers(Answer::Yes);
+    let removed = void.json(&["vendor-apps", "remove", "tailscale"]);
+    assert_eq!(asked(&told), [""; 0], "the package is not what is removed");
+    assert_eq!(removed["removed_packages"], json!([]));
+    assert!(removed["removed_path"].as_str().unwrap().ends_with("apps/tailscale"));
+    assert!(!set_aside.exists());
+    assert_eq!(void.listed("tailscale")["installed"], true);
+}
+
 #[test]
 fn files_of_root_s_and_a_void_app_of_the_same_name_are_each_removed_as_what_they_are() {
     let void = Void::new();
@@ -850,7 +1028,7 @@ fn a_setup_that_fails_leaves_the_app_installed_and_the_rest_of_it_to_finish() {
             said.contains(&format!("Batch failed at act {} of 3", fails + 1)),
             "{said}"
         );
-        let how_to_finish = "Tailscale is installed, and its setup is unfinished. Install it again to finish that.";
+        let how_to_finish = "It is installed, and its setup is unfinished. Install it again to finish that.";
         assert_eq!(said.contains(how_to_finish), is_installed, "{said}");
         let shown = void.show("tailscale");
         assert_eq!(

@@ -5,7 +5,9 @@ use super::parts::{actions, lines, muted, page, prose, stack, text};
 use super::view::{Pen, View};
 use crowbar_actions::text::size;
 use crowbaros_software::model::act::{Act, Route};
-use crowbaros_software::model::installed::{NOTHING_YET, PART_OF_THE_SYSTEM, WHAT_COMES_HERE, apps, count_words, line};
+use crowbaros_software::model::installed::{
+    NOTHING_YET, PART_OF_THE_SYSTEM, WHAT_COMES_HERE, apps, count_words, line_with_setup,
+};
 use crowbaros_software::model::item::AppItem;
 use crowbaros_software::model::page::{Button, Look, RowEnd, remove_button, row_end};
 use crowbaros_software::model::shelf::{Part, Shelf};
@@ -62,7 +64,7 @@ pub(super) fn is_empty(shelf: &Shelf) -> bool {
 fn row(app: &AppItem, view: &View<'_>, w: &mut Window, cx: &mut App) -> Stateful<Div> {
     let pen = view.pen;
     let key = app.id.key();
-    let (line, is_wide) = (line(app), view.layout == Layout::Sidebar);
+    let (line, is_wide) = (line_with_setup(app, view.shelf), view.layout == Layout::Sidebar);
     let bytes = app.bytes.filter(|_| is_wide).map(|bytes| pen.aside(size(bytes)));
     let end = match row_end(app, view.shelf) {
         RowEnd::Button(open) => RowEnd::Button(Button {

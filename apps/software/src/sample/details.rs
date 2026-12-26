@@ -5,6 +5,7 @@ use super::{MB, catalog, own_recipe, own_website};
 use crate::model::item::{AppItem, From, ItemId, Mine};
 use crate::model::page::{Details, PackageDetails, WebDetails};
 use crate::model::shelf::VoidRow;
+use crowbar_actions::job::NextStep;
 use crowbar_actions::software::SoftwarePackage;
 use crowbar_actions::vendor_apps::recipe::AppKind;
 use crowbar_actions::vendor_apps::{
@@ -135,6 +136,10 @@ fn of_void(app: &mut VendorAppDetails, item: &AppItem) {
     app.origin = Some("Void".into());
     app.format = None;
     app.updates_itself = None;
+    app.next = is_tailscale.then(|| NextStep {
+        label: "Sign in".into(),
+        says: "One step left. Sign in to add this machine to your network.".into(),
+    });
     app.entry = (!is_tailscale).then(|| format!("{}.desktop", app.name));
     app.needs_root = true;
     app.root_packages.clone_from(&item.packages);
@@ -212,6 +217,10 @@ fn app(item: &AppItem) -> VendorAppDetails {
         of_void(&mut app, item);
     }
     match name {
+        "tailscale" => {
+            app.about =
+                Some("Connects your machines over a private network, so you can reach them wherever you are.".into());
+        }
         "spotify" => {
             let adds = ["libayatana-appindicator", "libayatana-indicator"].map(String::from);
             app.about = Some(

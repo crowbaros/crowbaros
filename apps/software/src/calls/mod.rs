@@ -7,6 +7,7 @@ mod database;
 pub mod icons;
 mod jobs;
 mod packages;
+mod step;
 pub mod website;
 
 use crate::model::failure::said;
@@ -76,6 +77,14 @@ pub trait Machine: Send + Sync {
     /// It answers at once. An SVG can take long to draw, which goes on for as
     /// long as the answer is kept.
     fn draw_icon(&self, file: &Path, tell: Hears<Said<Vec<u8>>>) -> Awaited;
+
+    /// Whether the step that an installed app leaves to the person is done. It
+    /// asks the app.
+    fn is_step_done(&self, app: &str) -> Said<bool>;
+
+    /// Begins that step and opens the page it goes on at in the person's
+    /// browser. True for one that is done already, which opens nothing.
+    fn begin_step(&self, app: &str) -> Said<bool>;
 }
 
 /// The watches [`Machine::watch`] began. They end with it.
@@ -227,6 +236,14 @@ impl Machine for ThisMachine {
 
     fn draw_icon(&self, file: &Path, tell: Hears<Said<Vec<u8>>>) -> Awaited {
         website::draw_icon(file, tell)
+    }
+
+    fn is_step_done(&self, app: &str) -> Said<bool> {
+        step::is_done(app)
+    }
+
+    fn begin_step(&self, app: &str) -> Said<bool> {
+        step::begin(app)
     }
 }
 

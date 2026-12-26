@@ -5,6 +5,7 @@ mod keyboard;
 mod navigation;
 mod pages;
 mod presses;
+mod setup;
 mod unread;
 mod website;
 

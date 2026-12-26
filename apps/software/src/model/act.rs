@@ -68,6 +68,9 @@ pub enum Act {
     Back,
     Install(ItemId),
     Update(ItemId),
+    /// Begins the step that an installed app leaves to the person. Asked for on
+    /// another page, it opens the app's.
+    BeginStep(ItemId),
     /// Starts the app that has the launcher entry of this ID.
     Open(String),
     Remove {

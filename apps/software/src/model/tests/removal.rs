@@ -91,6 +91,7 @@ fn the_question_about_a_void_app_names_its_packages_and_services_and_what_stays_
     shelf.catalog[at].state = State::Installed;
     let asked = |change: &dyn Fn(&mut VendorAppDetails)| {
         let details = told(&id, |app| {
+            app.installed = true;
             app.removes_packages = vec!["tailscale".into()];
             app.setup.as_mut().unwrap().turns_off = vec!["tailscaled".into()];
             change(app);

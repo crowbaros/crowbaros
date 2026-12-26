@@ -9,7 +9,7 @@ use super::left_behind::{refuse_while_used, say_what_is_left};
 use super::packages::PART_OF_THE_SYSTEM;
 use super::{AsRoot, Context, Other, installed, label, noting_packages, other_apps, packages, run_root_acts};
 use crate::output::Output;
-use crate::store::{Record, SetUp, SetUpApps};
+use crate::store::{Lock, Record, SetUp, SetUpApps};
 use crate::{journal, trash};
 use crowbar_actions::error::ActionError;
 use crowbar_actions::job::StepName;
@@ -17,7 +17,8 @@ use crowbar_actions::services::{self, Service, ServiceState};
 use crowbar_actions::software::{self, installed_versions};
 use crowbar_actions::vendor_apps::recipe::{Entry, Found, PERSON, RootCommand, VoidApp};
 use crowbar_actions::vendor_apps::{
-    VendorAppInstallResult, VendorAppRelease, VendorAppRemoveResult, VendorAppSetup, VendorAppsRemoveArgs,
+    SETUP_IS_LEFT, VendorAppInstallResult, VendorAppRelease, VendorAppRemoveResult, VendorAppSetup,
+    VendorAppsRemoveArgs,
 };
 use crowbar_ipc::root_helper::{MAX_PACKAGES_PER_ACT, RootAct, SERVICE_SOURCE_DIR, ServiceAct};
 
@@ -192,6 +193,7 @@ pub(super) fn install(
     };
     let _needs = {
         let _lock = journal::lock(&cx.home, out).map_err(ActionError::io)?;
+        installed::refuse_another_kind(cx, found)?;
         claims::for_what_it_needs(cx, name, For::Install, &app.packages)?
     };
     let mut acts = Vec::new();
@@ -225,8 +227,7 @@ pub(super) fn install(
         if !began.get() || !is_there {
             return e;
         }
-        let rest = format!("{title} is installed, and its setup is unfinished. Install it again to finish that.");
-        ActionError::new(e.kind, format!("{} {rest}", e.message))
+        ActionError::new(e.kind, format!("{} {SETUP_IS_LEFT}", e.message))
     })?;
     if ran == 0 {
         out.out_line(&format!("{title} is installed and set up already."));
@@ -379,15 +380,14 @@ fn stays(cx: &Context, name: &str, needed_by: &[String]) -> ActionError {
 pub(super) fn remove(
     cx: &Context,
     root_helper_socket: &Path,
-    entry: &Entry,
-    app: &VoidApp,
+    (entry, app): (&Entry, &VoidApp),
     args: &VendorAppsRemoveArgs,
+    lock: Lock,
     out: &Output<'_>,
 ) -> Result<VendorAppRemoveResult, ActionError> {
     let name = args.name.as_str();
     let record = Record::of_void(entry.clone());
     let others_known = || journal::refuse_while_any_kept(&cx.home);
-    let lock = journal::lock(&cx.home, out).map_err(ActionError::io)?;
     let taken = match packages::take_app(cx, name, app.package())? {
         Ok(taken) => taken,
         Err(needed_by) => return Err(stays(cx, name, &needed_by)),

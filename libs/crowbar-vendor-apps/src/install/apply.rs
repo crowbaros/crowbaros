@@ -16,7 +16,7 @@ use crate::{RecipeRevision, desktop_entry, digest, fetch, format, launcher, step
 use crowbar_actions::error::ActionError;
 use crowbar_actions::job::StepName;
 use crowbar_actions::software::installed_versions;
-use crowbar_actions::vendor_apps::recipe::{AppKind, Format, Found, with_version};
+use crowbar_actions::vendor_apps::recipe::{Format, Found, with_version};
 use crowbar_actions::vendor_apps::{VendorAppInstallResult, VendorAppsInstallArgs};
 
 /// Typed `vendor-apps install`: carries out the recipe. The release is
@@ -42,11 +42,7 @@ pub(crate) fn install_app(
             "The {name} recipe changed. Review it again before installing."
         )));
     }
-    if let Some(record) = installed::now(cx, name)?
-        && [record.kind(), found.entry.source.kind()].contains(&AppKind::Void)
-    {
-        installed::check_kind(&found.entry, &record).map_err(ActionError::conflict)?;
-    }
+    installed::refuse_another_kind(cx, &found)?;
     if let Some(web) = found.entry.web().cloned() {
         return web::install(cx, found, &web, out);
     }
@@ -220,6 +216,7 @@ pub(super) fn preflight_install(
     let more = system::more_packages(recipe, release, &asset.name, machine).map_err(ActionError::unavailable)?;
     let _lock = journal::lock(&cx.home, out).map_err(ActionError::io)?;
     journal::refuse_while_kept(&cx.home, name, "installed").map_err(ActionError::conflict)?;
+    installed::refuse_another_kind(cx, found)?;
     let replacing = cx.home.record(name).map_err(ActionError::io)?;
     if let Some(expected) = expected_record {
         match replacing.as_ref() {
@@ -387,6 +384,7 @@ pub(super) fn put_in_place(
     let name = &found.name;
     let asset = release.asset(&fetched.checked.asset)?;
     let expected = &fetched.checked.expected;
+    installed::refuse_another_kind(cx, found).map_err(|e| e.message)?;
     let replacing = cx.home.record(name)?;
     if let Some(step) = &recipe.install {
         let made_before = replacing.as_ref().map_or_default(|old| old.creates.as_slice());

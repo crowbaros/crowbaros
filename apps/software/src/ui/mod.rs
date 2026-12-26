@@ -15,6 +15,7 @@ mod logo;
 mod parts;
 mod remove;
 mod results;
+mod step;
 mod system;
 mod tabs;
 #[cfg(test)]
@@ -28,6 +29,7 @@ use crowbar_ui::crowbar_theme::accessibility::ContrastMode;
 use crowbar_ui::{UiPalette, WindowControlFocus, titlebar, watch_component_theme, window_controls};
 use crowbaros_software::calls::{Machine, Said, Watching};
 use crowbaros_software::model::act::{Act, Fold, FormAct, Listed, Route, Tab as DiscoverTab};
+use crowbaros_software::model::elsewhere::is_over;
 use crowbaros_software::model::installed::apps as installed_apps;
 use crowbaros_software::model::item::{AppItem, ItemId, State};
 use crowbaros_software::model::job::{How, JobView};
@@ -35,6 +37,7 @@ use crowbaros_software::model::links::{LEADS_NOWHERE, Opening, opening};
 use crowbaros_software::model::page::{Details, busy, in_the_trash};
 use crowbaros_software::model::request;
 use crowbaros_software::model::search::PACKAGES_AT_ONCE;
+use crowbaros_software::model::setup::Step;
 use crowbaros_software::model::shelf::{Loaded, Part, Reading, Shelf};
 use crowbaros_software::model::website::{ADD_A_WEBSITE, app_of, is_added, under_way};
 use gpui::{
@@ -48,6 +51,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
+use step::{Answer, Ask};
 use updates::{Updates, UpdatesEvent};
 use view::{MAIN, Opened, Pen, TITLE, View};
 use website::{SiteForm, Submitted};
@@ -123,6 +127,7 @@ struct HandOver {
 
 enum After {
     Cancel,
+    Main,
     Removal(ItemId),
     Install(ItemId),
     Discard,
@@ -208,6 +213,10 @@ impl Software {
             cx.observe_window_activation(w, |this, w, cx| {
                 if w.is_window_active() && this.waits_for_it_to_close() {
                     this.look_what_is_in_use(cx);
+                }
+                if w.is_window_active() {
+                    this.ask_about_the_step(w, cx);
+                    this.ask_what_the_job_left(w, cx);
                 }
             }),
         ];
@@ -319,10 +328,17 @@ impl Software {
             let ready = ready.clone();
             self.updates.update(cx, |updates, cx| updates.found(ready, cx));
         }
+        let was_left = step::to_ask_of_the_job(&self.route, &self.shelf);
         let (was_shown, was_online) = (self.item_shown(), self.shelf.online);
         let were_there: HashSet<String> = self.shelf.apps().filter_map(|app| app.opens.clone()).collect();
+        let was_at_work = self.is_at_work();
         let mut again = self.shelf.take(reading);
-        if !again.is_empty()
+        self.route = self.stand_in(self.route.clone());
+        if was_left.is_none() {
+            self.ask_what_the_job_left(w, cx);
+        }
+        if was_at_work
+            && !again.is_empty()
             && let Loaded::Ready(details) = &mut self.opened.details
         {
             details.forget_what_was_left();
@@ -347,11 +363,13 @@ impl Software {
         let job = self.shelf.job.as_ref();
         let failed = job.filter(|job| job.ended.as_ref().is_some_and(|ended| ended.how != How::Done));
         let begun = self.hands_over.as_ref().and_then(|hand_over| hand_over.job.as_ref());
-        if failed.is_some_and(|job| begun == Some(&job.job)) {
+        let goes_to_main = matches!(&self.hands_over, Some(HandOver { to: After::Main, .. }));
+        if !goes_to_main && failed.is_some_and(|job| begun == Some(&job.job)) {
             self.hands_over = None;
         }
         if self.can_cancel_what_was_asked() && self.resting_place(cx).is_focused(w) {
-            self.hands_over = None;
+            self.hands_over
+                .take_if(|hand_over| matches!(hand_over.to, After::Cancel));
             w.focus(&self.pen.focus(MAIN, cx), cx);
         }
         if is_catalog {
@@ -371,7 +389,7 @@ impl Software {
             self.go_back(w, cx);
             self.notice = notice;
         } else if !again.is_empty() || has_changed || is_back_online {
-            self.read_details(cx);
+            self.read_details(w, cx);
         }
         for part in again {
             self.read(part, w, cx);
@@ -411,6 +429,19 @@ impl Software {
         matches!(route, Route::Item(id) | Route::Remove(id) if self.shelf.is_gone(id))
     }
 
+    fn stand_in(&self, route: Route) -> Route {
+        match route {
+            Route::Item(id) => Route::Item(self.shelf.stand_in(&id)),
+            Route::Remove(id) => Route::Remove(self.shelf.stand_in(&id)),
+            route => route,
+        }
+    }
+
+    fn is_at_work(&self) -> bool {
+        let of_it = |job: &JobView| matches!(&self.route, Route::Item(id) | Route::Remove(id) if *id == job.item);
+        self.shelf.under_way().is_some_and(of_it)
+    }
+
     fn item_shown(&self) -> Option<(State, Option<String>)> {
         let (Route::Item(id) | Route::Remove(id)) = &self.route else {
             return None;
@@ -418,7 +449,7 @@ impl Software {
         self.shelf.item(id).map(|item| (item.state, item.revision))
     }
 
-    fn read_details(&mut self, cx: &mut Context<Self>) {
+    fn read_details(&mut self, w: &Window, cx: &mut Context<Self>) {
         self.visit += 1;
         self.looks = None;
         let (Route::Item(id) | Route::Remove(id)) = &self.route else {
@@ -430,7 +461,7 @@ impl Software {
             .item(&id)
             .is_some_and(|item| item.can_be_installed() && !item.is_web());
         let looks_up = is_new && matches!(self.route, Route::Item(_));
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(w, async move |this, cx| {
             for release in std::iter::once(false).chain(looks_up.then_some(true)) {
                 let (id, machine) = (id.clone(), machine.clone());
                 let details = cx
@@ -451,13 +482,94 @@ impl Software {
                     return;
                 }
             }
-            let _ = this.update(cx, |this, cx| {
-                if this.visit == visit && this.waits_for_it_to_close() {
+            let _ = this.update_in(cx, |this, w, cx| {
+                if this.visit != visit {
+                    return;
+                }
+                if this.waits_for_it_to_close() {
                     this.look_what_is_in_use(cx);
                 }
+                this.ask_about_the_step(w, cx);
             });
         })
         .detach();
+    }
+
+    fn ask_about_the_step(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = step::to_ask(&self.route, &self.opened, &self.shelf) else {
+            self.look_at_the_setup(w, cx);
+            return;
+        };
+        if self.shelf.step(&id).is_none() {
+            self.shelf.set_step(id.clone(), Step::NotKnown);
+            cx.notify();
+        }
+        self.ask_an_app(id, Ask::WhetherItIsDone, w, cx);
+    }
+
+    fn ask_what_the_job_left(&mut self, w: &Window, cx: &mut Context<Self>) {
+        if let Some(id) = step::to_ask_of_the_job(&self.route, &self.shelf) {
+            self.ask_an_app(id, Ask::WhetherItIsDone, w, cx);
+        }
+    }
+
+    fn begin_the_step(&mut self, id: ItemId, w: &mut Window, cx: &mut Context<Self>) {
+        if self.shelf.step(&id) == Some(Step::Beginning) {
+            return;
+        }
+        self.go(Route::Item(id.clone()), w, cx);
+        self.notice = None;
+        self.shelf.set_step(id.clone(), Step::Beginning);
+        self.hands_over = Some(HandOver {
+            from: None,
+            to: After::Main,
+            job: None,
+        });
+        self.ask_an_app(id, Ask::ToBegin, w, cx);
+    }
+
+    fn ask_an_app(&self, id: ItemId, asked: Ask, w: &Window, cx: &mut Context<Self>) {
+        let (visit, machine) = (self.visit, self.machine.clone());
+        let only_now = matches!(asked, Ask::WhetherItIsDone);
+        cx.spawn_in(w, async move |this, cx| {
+            let ask = cx
+                .background_executor()
+                .spawn(async move { Answer::of(&*machine, id, asked) });
+            let answer = ask.await;
+            let _ = this.update_in(cx, |this, w, cx| {
+                let is_of_now = !only_now || this.visit == visit;
+                let answer = if is_of_now { answer } else { answer.without_details() };
+                if let Some(notice) = answer.take_in(&this.route, &mut this.opened, &mut this.shelf) {
+                    this.say(notice, cx);
+                }
+                if let Some(job) = this.shelf.job.as_ref().filter(|job| is_over(job, &this.shelf)) {
+                    this.mark_seen(job.job.clone(), w, cx);
+                }
+                this.look_at_the_setup(w, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn look_at_the_setup(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Route::Item(id) = &self.route else {
+            return;
+        };
+        let is_over = self.begins.is_none() && self.shelf.under_way().is_none();
+        let goes_to_main = |hand_over: &mut HandOver| is_over && matches!(hand_over.to, After::Main);
+        if self.hands_over.take_if(goes_to_main).is_some()
+            && step::has_a_main_action(id, &self.opened, &self.shelf)
+            && self.is_at_rest(w, cx)
+        {
+            w.focus(&self.pen.focus(MAIN, cx), cx);
+        }
+        let item = self.shelf.item(id).filter(AppItem::is_installed);
+        let known = item.map(|item| self.shelf.has_setup_left(&item));
+        let found = step::is_unfinished(&self.opened);
+        if known.is_some() && found.is_some() && known != found {
+            self.read(Part::Installed, w, cx);
+        }
     }
 
     fn look_what_is_in_use(&mut self, cx: &mut Context<Self>) {
@@ -562,6 +674,7 @@ impl Software {
     }
 
     fn turn_to(&mut self, route: Route, w: &mut Window, cx: &mut Context<Self>) {
+        let route = self.stand_in(route);
         self.close_pages(w, cx);
         if route == self.route {
             if route == Route::Updates {
@@ -615,6 +728,7 @@ impl Software {
         if self.route == Route::Updates {
             self.updates.update(cx, Updates::leave_the_result);
         }
+        let route = self.stand_in(route);
         if self.route == Route::Website {
             self.site.update(cx, |site, _| site.leave());
         }
@@ -641,7 +755,7 @@ impl Software {
         if self.route == Route::Website {
             self.site.update(cx, |site, cx| site.arrive(w, cx));
         }
-        self.read_details(cx);
+        self.read_details(w, cx);
         cx.notify();
     }
 
@@ -793,7 +907,7 @@ impl Software {
 
     fn can_cancel_what_was_asked(&self) -> bool {
         let Some(HandOver {
-            to: After::Cancel,
+            to: After::Cancel | After::Main,
             job: Some(asked),
             ..
         }) = &self.hands_over
@@ -808,10 +922,11 @@ impl Software {
         let (seen, can_cancel) = (&self.seen, self.can_cancel_what_was_asked());
         let is_due = |hand_over: &mut HandOver| match hand_over.to {
             After::Cancel => can_cancel,
+            After::Main => false,
             _ => hand_over.from == *seen,
         };
         let id = match self.hands_over.take_if(is_due)?.to {
-            After::Cancel => return Some(MAIN.into()),
+            After::Cancel | After::Main => return Some(MAIN.into()),
             After::Discard => return Some(item_page::BACK.into()),
             After::Removal(next) => {
                 return self.rows().contains(&next).then(|| format!("page-{}", next.key()));
@@ -827,7 +942,12 @@ impl Software {
         } else {
             "page"
         };
-        Some(format!("{stop}-{}", id.key()))
+        let its_package = |app: AppItem| app.packages.into_iter().next().map(ItemId::Package);
+        let row = match &self.route {
+            Route::System(_) => self.shelf.item(&id).and_then(its_package).unwrap_or(id),
+            _ => id,
+        };
+        Some(format!("{stop}-{}", row.key()))
     }
 
     fn resting_place(&self, cx: &mut Context<Self>) -> FocusHandle {
@@ -868,7 +988,7 @@ impl Software {
 
     fn after_a_removal(&self, id: &ItemId) -> Option<ItemId> {
         let rows = self.rows();
-        let at = rows.iter().position(|row| row == id)?;
+        let at = rows.iter().position(|row| self.shelf.stand_in(row) == *id)?;
         rows.get(at + 1).or_else(|| rows.get(at.checked_sub(1)?)).cloned()
     }
 
@@ -900,10 +1020,16 @@ impl Software {
                     _ => {}
                 }
             }
-            if let Act::Install(id) = &act
-                && !matches!(self.route, Route::Item(_))
-            {
-                hands_over = Some(After::Install(id.clone()));
+            if let Act::Install(id) = &act {
+                if self.shelf.item(id).is_some_and(|item| item.is_installed()) {
+                    self.go(Route::Item(id.clone()), w, cx);
+                }
+                let is_on_its_page = matches!(self.route, Route::Item(_));
+                hands_over = Some(if is_on_its_page {
+                    After::Main
+                } else {
+                    After::Install(id.clone())
+                });
             }
             if let Act::AddWebsite { address, name, .. } = &act {
                 self.shelf.asked = Some(JobView::of_a_website(address, name));
@@ -936,6 +1062,7 @@ impl Software {
             Act::Go(route) => self.go(route, w, cx),
             Act::Back => self.go_back(w, cx),
             Act::Open(entry) => self.ask_of_the_machine(w, cx, move |machine| machine.open(&entry), refusal),
+            Act::BeginStep(id) => self.begin_the_step(id, w, cx),
             Act::Discard(app) => {
                 self.hands_over = Some(HandOver {
                     from: w.focused(cx),

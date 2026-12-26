@@ -14,7 +14,8 @@ the person, never as root, and starts no terminal.
 
 A name leads to the app's page: what it is, where it comes from, its version and
 size, what else it adds and what it needs. It has one primary action, **Install**,
-**Update** or **Open**. The page of a person's own recipe says that CrowbarOS has
+**Finish setup**, a step that is the person's own such as **Sign in**, **Update** or
+**Open**. The page of a person's own recipe says that CrowbarOS has
 not tested it, names where its download is and not the maker it claims, and holds
 the recipe's text under **Recipe**. **Discard recipe** moves the file and its icon
 to the Trash while the app is not installed.
@@ -31,11 +32,20 @@ says of it. One with no icon that can be drawn has the symbol of a website. An
 installed app is a web app or not by how it was installed. When its recipe is now
 for the other, the page says so, and the app is removed as what it is.
 
-An app from Void's packages that CrowbarOS ships a recipe for stands for its packages,
-so no list shows it twice. **Install** adds them and does the setup, behind one yes. The
-question before its removal names the packages and services that go, and what stays on
-the machine. It updates with the system, on **Updates**. While part of its setup is not
-done, its page says so and has **Install again**, which does what is left.
+An app from Void's packages that CrowbarOS ships a recipe for stands for its packages
+once it is installed, and before that for its own package alone, so no list shows it
+twice. Each link, row and removal of such a package is the app's. **Install** adds the
+packages and does the setup, behind one yes. The question before its removal names the
+packages and services that go, and what stays on the machine. It updates with the system,
+on **Updates**. While part of its setup is not done, or no longer holds, its page says
+which part and has **Finish setup**, which does what is left. **Installed** marks it too.
+After an install that failed on the way, every other page has **Finish setup** as well.
+
+An install can leave a step to the person, such as signing in to Tailscale. The app's
+page has it as its primary action, and any other page leads there once the install is
+done. It opens the page the step goes on at in the person's browser. Software asks the
+app whether the step is done before it offers it, and each time its window is in front
+again. A step that is done is offered nowhere.
 
 **Add a website** makes an app of any `https` address. Typing contacts nobody. Enter,
 **Look up**, or going on to the name looks the address up, and the form then shows the
@@ -102,6 +112,11 @@ package's row stands in place of the app's in every list. That stays so while th
 installed packages are read again, and when that fails. A package that shares
 only one name with an app of the catalog, as `notion`, a window manager, does,
 is another program and always has its own row.
+
+The list of all of Void's packages keeps the row of such a package, as `ghostty`.
+**Install** there, and the page it leads to, are about the package of Void's and
+never about the maker's app. For an app that is made of Void's packages, both are
+the app's.
 
 An install, an update or a removal is a [job](../../GLOSSARY.md) that goes on when
 the window is closed. Its progress takes the place of the button on the app's page
@@ -170,10 +185,10 @@ brings it to the front.
 | Ctrl+Q | Closes the window |
 
 After **Install**, the focus stays in the same place: on **Cancel**, then on
-**Open**. An app that has nothing to open leaves it on its name. **Update
-everything** hands it to **Cancel** in the same way, and so does a removal that is
-confirmed on the item's own page. After a removal it goes to the next row of the
-list, or stays beside the app's name on its page.
+**Open**, **Sign in** or **Finish setup**. An app with nothing to do next leaves it
+on its name. **Update everything** hands it to **Cancel** in the same way, and so
+does a removal that is confirmed on the item's own page. After a removal it goes to
+the next row of the list, or stays beside the app's name on its page.
 
 When a control goes and nothing takes its place, the focus moves to the name of the
 page, to the bar of a narrow window, or to **Browse apps** once nothing is
