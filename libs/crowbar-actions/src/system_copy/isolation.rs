@@ -12,6 +12,10 @@
 //! is cut short and `bwrap` refuses the filter. `--block-fd` would not do: it
 //! takes the end of its pipe for a yes.
 //!
+//! The filter lets `bwrap` go on, and it starts the command before its own
+//! first process is done, so a [`hold`](super::hold) keeps the command back
+//! until that process is.
+//!
 //! The kernel starts what `kernel.core_pattern` names as the machine's root,
 //! outside the copy. It does so even at a core limit of 0 and refuses only at
 //! exactly 1 (the pipe case in its `fs/coredump.c`), so `prepare` holds the
@@ -24,6 +28,7 @@
 //! `bwrap` that was still setting the copy up, by the folder it was given.
 
 use super::filter;
+use super::hold::Hold;
 use crate::error::ActionError;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::fs::{AtFlags, FileType, statat};
@@ -102,7 +107,7 @@ fn unavailable(why: impl std::fmt::Display) -> ActionError {
 pub(super) struct Isolated {
     pub(super) child: Child,
     init: OwnedFd,
-    gate: Option<Gate>,
+    gate: Option<(Gate, Hold)>,
     status: File,
 }
 
@@ -227,8 +232,10 @@ impl Isolated {
             let init = pidfd_open(held, PidfdFlags::empty()).ok()?;
             let process = format!("/proc/{number}");
             loop {
-                if apart(Path::new(&process), copy) {
-                    return Some((held, init));
+                if apart(Path::new(&process), copy)
+                    && let Some(hold) = Hold::new(Path::new(&process))
+                {
+                    return Some((held, init, hold));
                 }
                 if Instant::now() > deadline || child.try_wait().ok()?.is_some() {
                     let _ = pidfd_send_signal(&init, Signal::KILL);
@@ -238,11 +245,11 @@ impl Isolated {
             }
         });
         match proof {
-            Some((held, init)) => {
+            Some((held, init, hold)) => {
                 let isolated = Self {
                     child,
                     init,
-                    gate: Some(gate),
+                    gate: Some((gate, hold)),
                     status,
                 };
                 prlimit(Some(held), Resource::Core, NO_CORE)
@@ -258,11 +265,46 @@ impl Isolated {
         }
     }
 
-    pub(super) fn release(&mut self) -> Result<(), ActionError> {
-        match self.gate.take() {
-            Some(mut gate) => gate.pipe.write_all(&gate.rest).map_err(unavailable),
-            None => Ok(()),
+    /// Lets the command start once its isolation is whole, or leaves it held when
+    /// `stop` says so first.
+    pub(super) fn release(&mut self, stop: &dyn Fn() -> bool) -> Result<(), ActionError> {
+        let Some(hold) = self.open_gate()? else {
+            return Ok(());
+        };
+        let deadline = Instant::now() + SETUP_LIMIT;
+        loop {
+            let settled = hold.settled();
+            if stop() {
+                return Ok(());
+            }
+            if let Some(status) = self.child.try_wait().map_err(unavailable)? {
+                self.end();
+                return match status.code() {
+                    Some(code) if code != 0 => Ok(()),
+                    _ => Err(unavailable("bubblewrap ended before it was done.")),
+                };
+            }
+            if settled {
+                return hold.let_go().map_err(|error| {
+                    ActionError::io(format!(
+                        "The command in the system copy could not be followed: {error}. \
+                         It may have run and changed the copy."
+                    ))
+                });
+            }
+            if Instant::now() > deadline {
+                return Err(unavailable("bubblewrap did not finish setting it up."));
+            }
+            std::thread::sleep(Duration::from_millis(1));
         }
+    }
+
+    pub(super) fn open_gate(&mut self) -> Result<Option<Hold>, ActionError> {
+        let Some((mut gate, hold)) = self.gate.take() else {
+            return Ok(None);
+        };
+        gate.pipe.write_all(&gate.rest).map_err(unavailable)?;
+        Ok(Some(hold))
     }
 
     pub(super) fn end(&mut self) {

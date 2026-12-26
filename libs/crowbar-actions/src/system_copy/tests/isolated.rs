@@ -210,6 +210,133 @@ fn root_of_a_copy_has_the_listed_capabilities_and_the_filter_and_gains_nothing()
     }
 }
 
+fn with_a_slow_first_process() -> (Fixture, String) {
+    let mut fixture = Fixture::with_programs();
+    let stand_in = fixture.dir.path().join("bwrap");
+    let script = "#!/bin/bash\nulimit -Sn \"$(ulimit -Hn)\"\nmost=$(ulimit -n)\n\
+                  [ \"$most\" != unlimited ] && [ \"$most\" -lt 20100 ] || most=20100\n\
+                  for ((i = 100; i < most; i++)); do exec {file}< /dev/null; done\n\
+                  exec /usr/bin/bwrap \"$@\"\n";
+    fs::write(&stand_in, script).unwrap();
+    set_mode(&stand_in, 0o755);
+    let id = fixture.create();
+    STAND_IN.set(stand_in).unwrap();
+    fixture.copies.bwrap = || Command::new(STAND_IN.get().unwrap());
+    (fixture, id)
+}
+
+#[test]
+fn a_command_starts_only_after_a_slow_first_process_gave_up_what_it_had() {
+    if !alone("isolated::a_command_starts_only_after_a_slow_first_process_gave_up_what_it_had") {
+        return;
+    }
+    let (fixture, id) = with_a_slow_first_process();
+    let before = hold::filters(&fs::read_to_string("/proc/self/status").unwrap()).unwrap();
+    for _ in 0..3 {
+        let status = run(&fixture, &command(&id, &["cat", "/proc/1/status"])).unwrap().stdout;
+        assert!(hold::settled(&status, before), "{status}");
+    }
+    let files = run(
+        &fixture,
+        &shell(&id, "for f in /proc/1/fd/*; do echo \"${f##*/}\"; done"),
+    )
+    .unwrap()
+    .stdout;
+    assert_eq!(files.lines().count(), 4, "{files}");
+}
+
+#[test]
+fn a_command_held_when_bubblewrap_is_killed_ends_at_once_and_never_ran() {
+    if !alone("isolated::a_command_held_when_bubblewrap_is_killed_ends_at_once_and_never_ran") {
+        return;
+    }
+    let (fixture, id) = with_a_slow_first_process();
+    let path = fixture.root_of(&id);
+    let root = File::open(&path).unwrap();
+    let argv = ["sh", "-c", "echo ran > /etc/motd"].map(str::to_owned);
+    let mut isolated = isolation::Isolated::prepare(fixture.copies.bwrap, (&root, &path), "/", &argv).unwrap();
+    let outer = Pid::from_child(&isolated.child);
+    let killed = isolated
+        .release(&|| {
+            let _ = kill_process(outer, Signal::KILL);
+            false
+        })
+        .unwrap_err();
+    assert_eq!(killed.kind, ErrorKind::Unavailable, "{killed}");
+    assert_eq!(isolating(&path), Vec::new());
+    assert_eq!(fs::read(path.join("etc/motd")).unwrap(), b"welcome\n");
+}
+
+#[test]
+fn a_command_waits_until_it_is_let_go() {
+    if !alone("isolated::a_command_waits_until_it_is_let_go") {
+        return;
+    }
+    let fixture = Fixture::with_programs();
+    let id = fixture.create();
+    let path = fixture.root_of(&id);
+    let root = File::open(&path).unwrap();
+    let argv = ["sh", "-c", "echo ran > /etc/motd"].map(str::to_owned);
+    let prepare = || isolation::Isolated::prepare(isolation::bwrap, (&root, &path), "/", &argv).unwrap();
+    let mut stopped = prepare();
+    stopped.release(&|| true).unwrap();
+    sleep(Duration::from_millis(300));
+    drop(stopped);
+    assert_eq!(fs::read(path.join("etc/motd")).unwrap(), b"welcome\n");
+    let mut isolated = prepare();
+    let until = Instant::now() + Duration::from_secs(30);
+    let hold = isolated.open_gate().unwrap().unwrap();
+    while !hold.settled() {
+        assert!(isolated.child.try_wait().unwrap().is_none() && Instant::now() < until);
+        sleep(Duration::from_millis(1));
+    }
+    sleep(Duration::from_millis(300));
+    assert_eq!(fs::read(path.join("etc/motd")).unwrap(), b"welcome\n");
+    hold.let_go().unwrap();
+    while isolated.child.try_wait().unwrap().is_none() {
+        assert!(Instant::now() < until);
+        sleep(Duration::from_millis(1));
+    }
+    assert!(matches!(isolated.ended(), isolation::Ended::Exited(0)));
+    assert_eq!(fs::read(path.join("etc/motd")).unwrap(), b"ran\n");
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn a_held_pipe_is_full_with_what_one_read_takes_out() {
+    let (from, to) = rustix::pipe::pipe().unwrap();
+    let to = File::from(to);
+    assert!(hold::fill(&to).is_some());
+    assert_eq!(rustix::pipe::fcntl_getpipe_size(&to).unwrap(), 4096);
+    assert_eq!(rustix::io::ioctl_fionread(&from).unwrap(), 4096);
+    rustix::io::ioctl_fionbio(&to, true).unwrap();
+    assert_eq!(rustix::io::write(&to, &[0]), Err(rustix::io::Errno::AGAIN));
+}
+
+#[test]
+fn the_first_process_is_done_only_without_capabilities_and_with_the_filter() {
+    let status = |inherited: &str, others: &str, filters: u64| {
+        format!(
+            "Name:\tbwrap\nCapInh:\t{inherited}\nCapPrm:\t{others}\nCapEff:\t{others}\n\
+             CapBnd:\t00000000800401ff\nCapAmb:\t0000000000000000\nSeccomp:\t2\nSeccomp_filters:\t{filters}\n"
+        )
+    };
+    const NONE: &str = "0000000000000000";
+    const LISTED: &str = "00000000800401ff";
+    for before in [0, 1] {
+        assert!(hold::settled(&status(NONE, NONE, before + 1), before));
+        for unfinished in [
+            status(NONE, NONE, before),
+            status(LISTED, LISTED, before),
+            status(LISTED, NONE, before + 1),
+            status(NONE, LISTED, before + 1),
+            String::new(),
+        ] {
+            assert!(!hold::settled(&unfinished, before), "{unfinished}");
+        }
+    }
+}
+
 #[test]
 fn a_command_does_not_wait_for_another_whose_isolation_is_slow() {
     if !alone("isolated::a_command_does_not_wait_for_another_whose_isolation_is_slow") {
