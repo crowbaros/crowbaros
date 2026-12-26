@@ -672,6 +672,43 @@ fn a_setup_that_was_cut_off_leads_to_finishing_it_from_every_other_page_while_it
 }
 
 #[test]
+fn an_app_that_its_page_was_told_is_gone_has_nothing_left_to_do_anywhere_before_the_lists_know() {
+    for (is_unfinished, step) in [
+        (true, Step::Left),
+        (false, Step::Left),
+        (false, Step::Beginning),
+        (false, Step::InTheBrowser),
+    ] {
+        let mut shelf = with_tailscale(|_| {});
+        shelf.take(measured(is_unfinished));
+        at(&mut shelf, &app("tailscale"), step);
+        let job = that_leaves_a_step(How::Done);
+        assert!(elsewhere(&job, &shelf).is_some(), "{is_unfinished} {step:?}");
+        let shown = page_with(&shelf, |app| {
+            app.installed = false;
+            setup(app).unfinished = is_unfinished;
+        });
+        assert_eq!(labels(&shown.head), ["Remove…"], "{is_unfinished} {step:?}");
+        assert_eq!(shown.panels, [], "{is_unfinished} {step:?}");
+        let Loaded::Ready(Details::App(gone)) = told(&app("tailscale"), |app| app.installed = false) else {
+            panic!("Tailscale is an app of the catalog");
+        };
+        shelf.learn(&gone);
+        assert_eq!(elsewhere(&job, &shelf), None, "{is_unfinished} {step:?}");
+    }
+    let mut shelf = with_tailscale(|item| item.opens = Some("tailscale.desktop".into()));
+    shelf.take(measured(false));
+    let Head::Buttons(buttons) = page_with(&shelf, |app| app.installed = false).head else {
+        panic!("no job runs");
+    };
+    assert_eq!(
+        buttons[0].look,
+        Look::Plain,
+        "the lists can also be the first to know that it is there"
+    );
+}
+
+#[test]
 fn a_setup_that_is_not_done_is_told_in_the_list_of_installed_apps() {
     let mut shelf = with_tailscale(|_| {});
     for (setup_unfinished, line) in [

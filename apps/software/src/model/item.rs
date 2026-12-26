@@ -110,6 +110,11 @@ impl AppItem {
         self.mine == Mine::No && !self.has_no_recipe() && matches!(self.from, From::Maker(_) | From::Place(_))
     }
 
+    /// Whether it is an app of the catalog that is made of Void's packages.
+    pub fn is_made_of_packages(&self) -> bool {
+        matches!(self.id, ItemId::App(_)) && self.from == From::Void
+    }
+
     /// Whether it is a website in a window of its own.
     pub const fn is_web(&self) -> bool {
         matches!(self.from, From::Web(_))

@@ -7,7 +7,7 @@ use crowbar_actions::job::NextStep;
 use crowbaros_software::model::item::State;
 use crowbaros_software::model::job::{Doing, Ended, How};
 use crowbaros_software::model::setup::{SET_UP_FIRST, STEP_IS_DONE};
-use crowbaros_software::model::shelf::InstalledApp;
+use crowbaros_software::model::shelf::{InstalledApp, InstalledPackages};
 use crowbaros_software::model::step::Step;
 use crowbaros_software::sample::{self, app, catalog};
 
@@ -459,9 +459,13 @@ fn the_page_of_a_package_becomes_the_page_of_the_app_that_comes_to_stand_for_it(
     let mut apps = catalog(Path::new(""));
     let blender = apps.iter_mut().find(|item| item.id == app("blender")).unwrap();
     blender.packages = vec!["krita".into()];
+    (blender.state, blender.revision) = (State::Installed, None);
     let warnings = Vec::new();
+    page.machine.asked();
     page.reads(Part::Catalog, Reading::Catalog { apps, warnings });
     assert_eq!(page.route(), Route::Item(app("blender")));
+    let id = app("blender");
+    assert_eq!(page.machine.asked(), [Asked::Show { id, release: false }]);
     page.tree().assert_visible(Role::Heading, "Blender");
 }
 
@@ -475,7 +479,7 @@ fn a_void_app_added_and_removed_among_the_packages_keeps_the_keyboard_in_its_row
     };
     let packages = |names: &[&str]| {
         let rows = names.iter().map(|name| row(name)).collect();
-        Reading::Packages(Loaded::Ready(crowbaros_software::model::shelf::InstalledPackages {
+        Reading::Packages(Loaded::Ready(InstalledPackages {
             rows,
             ..Default::default()
         }))
@@ -548,8 +552,16 @@ fn what_the_last_job_left_or_failed_at_fits_beside_a_page_at_every_size(cx: &mut
 #[gpui::test]
 fn a_question_is_left_once_what_it_names_is_part_of_another_app_or_gone(cx: &mut TestAppContext) {
     let krita = ItemId::Package("krita".into());
-    for becomes in [true, false] {
+    for (becomes, void) in [
+        (true, None),
+        (false, None),
+        (false, Some(Loaded::Loading)),
+        (false, Some(Loaded::Failed("Void's list can't be read.".into()))),
+    ] {
         let mut page = shown(Opening::At(Route::Installed), cx);
+        if let Some(void) = void {
+            page.reads(Part::Void, Reading::Void(void));
+        }
         open(&mut page, Route::Remove(krita.clone()));
         page.tab_to("Remove krita");
         let turn = page.win.update(|_, cx| page.app.read(cx).turn);
@@ -839,4 +851,119 @@ fn a_page_shown_while_another_program_sets_the_app_up_says_so_once_that_is_done(
     page.reads(Part::Installed, listed(false));
     page.tree().assert_visible(Role::Button, SIGN_IN);
     assert!(!has(&mut page, Role::Button, FINISH));
+}
+
+#[gpui::test]
+fn what_is_said_of_a_step_goes_once_the_step_or_the_setup_is_another(cx: &mut TestAppContext) {
+    let why = "Tailscale gave no page to go on at. Try again in a while.";
+    let failed = || Err(why.to_owned());
+    for (begins, says, then, leads_to) in [
+        (
+            (Ok(true), false),
+            (Role::Status, STEP_IS_DONE),
+            (Ok(false), false),
+            Some(SIGN_IN),
+        ),
+        ((failed(), false), (Role::Alert, why), (Ok(true), false), None),
+        (
+            (failed(), true),
+            (Role::Alert, SET_UP_FIRST),
+            (failed(), false),
+            Some(SIGN_IN),
+        ),
+    ] {
+        let mut page = installed(cx, false);
+        page.tab_to(SIGN_IN);
+        page.machine.step("tailscale", begins.0);
+        page.machine.say(tailscale(), told(begins.1));
+        page.keys("enter");
+        assert!(has(&mut page, says.0, says.1), "{says:?}");
+        comes_back(&mut page);
+        assert!(has(&mut page, says.0, says.1), "{says:?}, and nothing changed");
+        page.machine.step("tailscale", then.0);
+        page.machine.say(tailscale(), told(then.1));
+        comes_back(&mut page);
+        assert!(!has(&mut page, says.0, says.1), "{says:?}");
+        for button in [SIGN_IN, FINISH] {
+            assert_eq!(
+                has(&mut page, Role::Button, button),
+                leads_to == Some(button),
+                "{says:?}"
+            );
+        }
+    }
+}
+
+#[gpui::test]
+fn what_is_said_of_a_step_goes_with_the_app_and_once_the_lists_know_that_its_setup_is_done(cx: &mut TestAppContext) {
+    let mut page = installed(cx, false);
+    page.reads(Part::Installed, listed(true));
+    page.tab_to(SIGN_IN);
+    page.machine.step("tailscale", Err("No.".into()));
+    page.machine.say(tailscale(), told(true));
+    page.keys("enter");
+    page.tree().assert_visible(Role::Alert, SET_UP_FIRST);
+    page.machine.say(tailscale(), told(false));
+    page.reads(Part::Installed, listed(false));
+    assert!(!has(&mut page, Role::Alert, SET_UP_FIRST));
+
+    page.machine.step("tailscale", Ok(true));
+    page.keys("enter");
+    page.tree().assert_visible(Role::Status, STEP_IS_DONE);
+    page.reads(Part::Catalog, there(false));
+    page.tree().assert_visible(Role::Button, "Install Tailscale");
+    assert!(!has(&mut page, Role::Status, STEP_IS_DONE));
+}
+
+#[gpui::test]
+fn a_question_about_a_void_app_says_what_goes_now_and_remove_waits_until_it_does(cx: &mut TestAppContext) {
+    let with = |going: &[&str]| {
+        let Ok(Details::App(mut app)) = told(false) else {
+            panic!("Tailscale is an app of the catalog");
+        };
+        app.removes_packages = going.iter().map(|name| (*name).into()).collect();
+        Ok(Details::App(app))
+    };
+    let mut page = shown(Opening::At(Route::Installed), cx);
+    let mut apps = catalog(Path::new(""));
+    let it = apps.iter_mut().find(|item| item.id == tailscale()).unwrap();
+    it.state = State::Installed;
+    it.packages = vec!["tailscale".into(), "krita".into()];
+    let warnings = Vec::new();
+    page.reads(Part::Catalog, Reading::Catalog { apps, warnings });
+    let mut there = sample::packages();
+    let mut row = there.rows.iter().find(|row| row.name == "krita").unwrap().clone();
+    row.name = "tailscale".into();
+    there.rows.push(row);
+    let packages = |there: &InstalledPackages| Reading::Packages(Loaded::Ready(there.clone()));
+    page.reads(Part::Packages, packages(&there));
+    page.machine.say(tailscale(), with(&["tailscale"]));
+    open(&mut page, Route::Remove(tailscale()));
+    page.tab_to("Remove Tailscale");
+    let stays = "krita stays. It was there before, or something else needs it.";
+    page.tree().assert_visible(Role::Label, stays);
+    page.machine.asked();
+    page.reads(Part::Packages, packages(&there));
+    assert_eq!(page.machine.asked(), [], "nothing is new");
+
+    let at = there.rows.iter().position(|row| row.name == "git").unwrap();
+    there.rows.remove(at);
+    page.machine.say(tailscale(), with(&["tailscale", "krita"]));
+    page.win.update(|w, cx| {
+        page.app.update(cx, |app, cx| app.take(packages(&there), w, cx));
+        w.draw(cx).clear(cx);
+        w.dispatch_keystroke(gpui::Keystroke::parse("enter").unwrap(), cx);
+    });
+    page.win.run_until_parked();
+    assert_eq!(page.machine.asked(), [show()], "it is not known what goes");
+    let tree = page.tree();
+    tree.assert_visible(Role::Label, "Removes the Void packages tailscale and krita.");
+    assert!(tree.find(Role::Label, stays).is_none());
+    assert_eq!(page.focused(), "Remove Tailscale");
+    page.keys("enter");
+    let request = JobRequest::Remove {
+        name: "tailscale".into(),
+        trash: false,
+    };
+    assert!(page.machine.asked().contains(&Asked::Start(request)));
 }

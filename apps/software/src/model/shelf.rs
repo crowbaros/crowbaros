@@ -364,7 +364,7 @@ impl Shelf {
             app.bytes = found.and_then(|found| found.bytes);
             let is_ready = !app.has_no_recipe() && updates.apps.iter().any(|ready| ready.name == *name);
             app.state = if is_ready { State::UpdateReady } else { State::Installed };
-            if let Some(package) = app.packages.first().filter(|_| is_made_of_packages(app)) {
+            if let Some(package) = app.packages.first().filter(|_| app.is_made_of_packages()) {
                 app.state = package_state(updates, package);
                 app.needed_by = needed_from_outside(&app.packages, &app.label(), row);
                 let sizes = app.packages.iter().filter_map(|name| row(name)?.bytes);
@@ -434,7 +434,7 @@ impl Shelf {
             .catalog
             .iter()
             .filter(|app| app.stands_for().any(|of_it| of_it == package));
-        stand_for_it.min_by_key(|app| (!is_made_of_packages(app), app.packages[0] != package))
+        stand_for_it.min_by_key(|app| (!app.is_made_of_packages(), app.packages[0] != package))
     }
 
     /// What a link, a page, an install or a removal of `id` is about: the app
@@ -444,7 +444,7 @@ impl Shelf {
         let ItemId::Package(package) = id else {
             return id.clone();
         };
-        let app = self.app_of(package).filter(|app| is_made_of_packages(app));
+        let app = self.app_of(package).filter(|app| app.is_made_of_packages());
         app.map_or_else(|| id.clone(), |app| app.id.clone())
     }
 
@@ -493,7 +493,7 @@ impl Shelf {
     /// Whether part of the setup of an app is not done, or `None` before that is
     /// read.
     pub fn has_setup_left(&self, app: &AppItem) -> Option<bool> {
-        if !app.is_installed() || !matches!(app.id, ItemId::App(_)) || !is_made_of_packages(app) {
+        if !app.is_installed() || !app.is_made_of_packages() {
             return Some(false);
         }
         let found = self.measured.iter().find(|found| found.name == app.id.name());
@@ -502,8 +502,14 @@ impl Shelf {
 
     /// Takes in what a page was told of an app, which is newer than the lists.
     pub fn learn(&mut self, app: &VendorAppDetails) {
-        if let Some(setup) = app.setup.as_ref().filter(|_| app.installed) {
+        let Some(setup) = &app.setup else {
+            return;
+        };
+        let listed = self.item(&ItemId::App(app.name.clone()));
+        if app.installed {
             self.know_the_setup_of(&app.name, setup.unfinished);
+        } else if listed.is_some_and(|app| app.is_installed()) {
+            self.measured.retain(|known| known.name != app.name);
         }
     }
 
@@ -550,11 +556,14 @@ impl Shelf {
     /// Whether no app and no package answers to `id`, once all that could say
     /// so is read.
     pub fn is_gone(&self, id: &ItemId) -> bool {
-        let is_read = match id {
-            ItemId::App(_) | ItemId::Website(_) => true,
-            ItemId::Package(_) => self.packages.ready().is_some() && self.void.ready().is_some(),
-        };
-        is_read && self.item(id).is_none()
+        let is_listed = self.void.ready().is_some() || !matches!(id, ItemId::Package(_));
+        is_listed && self.knows_what_is_installed_of(id) && self.item(id).is_none()
+    }
+
+    /// Whether all is read that says whether `id` is installed. Void's own list
+    /// is not needed for that.
+    pub fn knows_what_is_installed_of(&self, id: &ItemId) -> bool {
+        self.packages.ready().is_some() || !matches!(id, ItemId::Package(_))
     }
 
     /// The app or package a page is about.
@@ -586,10 +595,6 @@ impl Shelf {
 
 fn places<'a>(names: impl Iterator<Item = &'a String>) -> HashMap<String, usize> {
     names.enumerate().map(|(at, name)| (name.clone(), at)).collect()
-}
-
-fn is_made_of_packages(app: &AppItem) -> bool {
-    app.from == item::From::Void
 }
 
 /// What keeps the app that is made of `packages` from being removed. Those of

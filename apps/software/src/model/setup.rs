@@ -37,16 +37,17 @@ pub(super) enum Left {
 }
 
 /// What `item` needs now. The details of its page say which part of its setup
-/// is not done. Without them the lists say whether any part is.
+/// is not done, and where they say that the app is gone nothing is left. Without
+/// them the lists say whether any part is.
 pub(super) fn left(item: &AppItem, told: Option<&VendorAppDetails>, shelf: &Shelf) -> Left {
     let is_at_work = shelf.under_way().is_some_and(|job| job.item == item.id);
     if is_at_work || !item.is_installed() {
         return Left::Nothing;
     }
-    let told = told.filter(|app| app.installed);
+    let has_gone = told.is_some_and(|app| !app.installed);
     let setup = told.and_then(|app| app.setup.as_ref());
     let is_unfinished = match told {
-        Some(_) => Some(setup.is_some_and(|setup| setup.unfinished)),
+        Some(_) => Some(!has_gone && setup.is_some_and(|setup| setup.unfinished)),
         None => shelf.has_setup_left(item),
     };
     if is_unfinished == Some(true) {
@@ -63,6 +64,7 @@ pub(super) fn left(item: &AppItem, told: Option<&VendorAppDetails>, shelf: &Shel
         _ if is_unfinished.is_none() => Left::NotKnown,
         (None, _) | (Some(_), Some(Step::Done)) => Left::Nothing,
         (Some(_), None | Some(Step::NotKnown)) => Left::NotKnown,
+        _ if has_gone => Left::Nothing,
         (Some(next), Some(step)) => Left::Next {
             next: next.clone(),
             step,

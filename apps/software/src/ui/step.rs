@@ -21,6 +21,27 @@ pub(super) fn left_by_the_job(route: &Route, shelf: &Shelf) -> Option<ItemId> {
     (!is_done && *route != Route::Item(app.clone())).then_some(app)
 }
 
+#[derive(PartialEq, Eq)]
+pub(super) struct HowFar {
+    app: ItemId,
+    step: Option<Step>,
+    has_setup_left: Option<bool>,
+}
+
+impl HowFar {
+    pub(super) fn of(app: &ItemId, shelf: &Shelf) -> Self {
+        Self {
+            app: app.clone(),
+            step: shelf.step(app),
+            has_setup_left: shelf.item(app).and_then(|item| shelf.has_setup_left(&item)),
+        }
+    }
+
+    pub(super) fn is_over(&self, shelf: &Shelf) -> bool {
+        *self != Self::of(&self.app, shelf)
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Ask {
     WhetherItIsDone,

@@ -45,7 +45,8 @@ The question before a removal also names those of the app's packages that stay.
 
 A question before a removal is about one thing. When that becomes part of another app
 or goes while the question is open, the question is left, with the reason, and nothing
-is removed.
+is removed. When the installed packages change while it is about an app from Void's
+packages, what goes and what stays is read again, and **Remove** waits for that.
 
 An install can leave a step to the person, such as signing in to Tailscale. The app's
 page has it as its primary action, and any other page leads there once the install is
@@ -53,7 +54,8 @@ done. It opens the page the step goes on at in the person's browser. Software as
 app whether the step is done before it offers it, and each time its window is in front
 again. One question is under way for an app at a time. What the app said ends with that
 install of it: once the app is removed, or a job installs it anew, it is asked anew, and
-an answer that comes late changes nothing. A step that is done is offered nowhere.
+an answer that comes late changes nothing. A step that is done is offered nowhere. What
+the page said of a step goes once the step, or the rest of the setup, is another.
 
 **Add a website** makes an app of any `https` address. Typing contacts nobody. Enter,
 **Look up**, or going on to the name looks the address up, and the form then shows the
