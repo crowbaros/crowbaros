@@ -1753,7 +1753,10 @@ impl Service {
                 && self
                     .instance_config(instance_id)
                     .is_some_and(|inst| inst.prompt_suggestions)
-                && matches!(self.recorded().read_only_thread(thread), Ok(None))
+                && self
+                    .recorded()
+                    .task_parent(thread)
+                    .is_ok_and(|parent| parent.is_none_or(|p| p.independent && !p.access.limited()))
         });
         let background_compaction = if thread_id.is_some() && limited.is_none() {
             self.background_compaction_for(instance_id)

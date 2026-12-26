@@ -1949,7 +1949,10 @@ fn main() -> ExitCode {
                             && let Some(dir) = config_dir_path()
                         {
                             let sent = appended_prompt(&dir, &session_id, req);
-                            append_log(Some(&dir.join("instructions.jsonl")), &json!({ "text": sent }));
+                            append_log(
+                                Some(&dir.join("instructions.jsonl")),
+                                &json!({ "text": sent, "promptSuggestions": req["promptSuggestions"] }),
+                            );
                         }
                         let acct = resolve_account(&guard.script);
                         let models_json = if guard.script.models.is_empty() {

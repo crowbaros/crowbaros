@@ -1047,7 +1047,9 @@ exercise the choices and verify which prompts reach the harness.
   the empty box. Press Tab or click the Tab hint to edit the suggestion.
   Enter sends only what is in the box. Typing hides the hint and Escape
   dismisses it for that turn. Quotes, attachments, questions and menus
-  take precedence. To skip predictions, open **Lever Settings → Harnesses
+  take precedence. A delegate gets no hints. If you make its thread
+  independent, hints can appear the next time the harness starts unless
+  the thread stays read-only. To skip predictions, open **Lever Settings → Harnesses
   → Models**, expand the suggestions row and turn off **Suggest next message**.
 - A thin red wave marks an unfamiliar word once you finish typing it or
   move away. This works in messages, custom answers, thread titles while
