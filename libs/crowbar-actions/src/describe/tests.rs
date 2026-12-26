@@ -463,6 +463,15 @@ fn theme_and_undo_actions_name_the_version_or_revision_they_expect() {
 }
 
 #[test]
+fn removing_a_vendor_app_names_the_parts_that_were_there_before_and_go_with_it() {
+    let remove = descriptor_for(ActionId::VendorAppsRemove).description;
+    let exception = "What was there before stays, except the parts of the app that need its own package";
+    assert!(remove.contains(exception), "{remove}");
+    let shown = &descriptor_for(ActionId::VendorAppsShow).output_schema["properties"]["removes_packages"];
+    assert!(shown.is_object(), "{shown}");
+}
+
+#[test]
 fn appearance_descriptions_name_every_choice_that_holds_for_every_theme() {
     for id in [
         ActionId::AppearanceGet,

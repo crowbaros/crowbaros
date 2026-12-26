@@ -36,7 +36,7 @@ with = "chromium-based"
 
 [remove]
 keeps = [".config/BraveSoftware", ".cache/BraveSoftware"]
-holds = "bookmarks, history and saved passwords on this machine"
+holds = "settings, open tabs, bookmarks, history, passwords, cards, addresses, Brave Wallet and Rewards, playlists, AI chats and memories, extensions and website data"
 
 [signature]
 pgp = "dists/stable/InRelease"

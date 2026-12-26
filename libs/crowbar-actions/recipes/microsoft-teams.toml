@@ -3,7 +3,7 @@ description = "Meetings and chat for work"
 [app]
 name = "Microsoft Teams"
 group = "chat"
-notes = ["Screen sharing in calls doesn't work on CrowbarOS yet."]
+notes = ["Apps can't share your screen on CrowbarOS yet, so you can't share it in a call."]
 words = ["calls", "video", "office"]
 homepage = "https://www.microsoft.com/microsoft-teams/"
 

@@ -12,6 +12,7 @@ use crowbar_ipc::root_helper::{
     SystemFilesOf,
 };
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
@@ -20,6 +21,17 @@ use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant, SystemTime};
 
 const TAILSCALE: &str = include_str!("../../../recipes/tailscale.toml");
+const FROM_VOID: [(&str, &str); 9] = [
+    ("docker", include_str!("../../../recipes/docker.toml")),
+    ("firefox", include_str!("../../../recipes/firefox.toml")),
+    ("gimp", include_str!("../../../recipes/gimp.toml")),
+    ("kdenlive", include_str!("../../../recipes/kdenlive.toml")),
+    ("libreoffice", include_str!("../../../recipes/libreoffice.toml")),
+    ("signal", include_str!("../../../recipes/signal.toml")),
+    ("syncthing", include_str!("../../../recipes/syncthing.toml")),
+    ("telegram", include_str!("../../../recipes/telegram.toml")),
+    ("vivaldi", include_str!("../../../recipes/vivaldi.toml")),
+];
 const LINK: &str = "https://login.tailscale.com/a/0123456789abc";
 const STAYS: &str = "This machine's sign-in and your permission to manage Tailscale stay, in /var/lib/tailscale.";
 const TAILSCALE_PROGRAM: &str = r#"at=$(dirname "$0")/../..
@@ -51,6 +63,7 @@ struct Void {
 #[derive(Clone, Copy, PartialEq)]
 enum Answer {
     Yes,
+    YesOnceNoted,
     No,
     FailsAt(usize),
 }
@@ -158,6 +171,9 @@ impl Void {
                     let code = RootErrorCode::IoError;
                     return says(framed, &[RootReply::Error { code, message }]);
                 }
+                if answer == Answer::YesOnceNoted {
+                    wait_until_noted(&dir, act);
+                }
                 for text in carry_out(&dir, act) {
                     let stream = OutputStream::Stdout;
                     says(framed, &[RootReply::Output { stream, text }]);
@@ -219,6 +235,22 @@ fn asked(told: &Receiver<RootRequest>) -> Vec<String> {
         RootAct::Command { argv, .. } => argv.join(" "),
     };
     requests.iter().flat_map(acts_of).map(|act| words(&act)).collect()
+}
+
+fn wait_until_noted(dir: &Path, act: &RootAct) {
+    let RootAct::Action { act, args, .. } = act else {
+        return;
+    };
+    let Some(package) = args["packages"][0].as_str().filter(|_| act == "install") else {
+        return;
+    };
+    let note = dir.join("home/.local/share/crowbaros/apps/.packages.json");
+    let is_noted = || fs::read_to_string(&note).is_ok_and(|text| text.contains(&format!("\"{package}\"")));
+    let began = Instant::now();
+    while !is_noted() {
+        assert!(began.elapsed() < Duration::from_secs(20), "{package} is not noted");
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 fn turn_on(dir: &Path, service: &str) {
@@ -386,6 +418,138 @@ fn one_yes_installs_tailscale_turns_its_service_on_and_leads_to_the_sign_in_and_
         (void.noted(".set-up.json"), void.noted(".packages.json")),
         (Value::Null, Value::Null)
     );
+}
+
+#[test]
+fn each_void_app_of_the_catalog_goes_in_with_one_yes_that_runs_no_command_and_leaves_with_one() {
+    let void = Void::new();
+    for (name, recipe) in FROM_VOID {
+        void.recipe(name, recipe);
+    }
+    void.package_files("moby", &["/etc/sv/docker/run", "/usr/bin/dockerd"]);
+    let told = void.answers(Answer::YesOnceNoted);
+    let as_set = |names: &Value| -> BTreeSet<String> { serde_json::from_value(names.clone()).unwrap() };
+    for (name, _) in FROM_VOID {
+        let listed = void.listed(name);
+        let packages: Vec<String> = serde_json::from_value(listed["packages"].clone()).unwrap();
+        let is_docker = name == "docker";
+        void.json(&["vendor-apps", "install", name]);
+        let mut acts = vec![format!("software install {}", packages.join(" "))];
+        acts.extend(is_docker.then(|| "services enable docker".to_string()));
+        assert_eq!(asked(&told), acts);
+        assert_eq!(void.listed(name).get("setup_unfinished"), None, "{name}");
+        assert_eq!(void.show(name)["removes_packages_error"], Value::Null, "{name}");
+    }
+    for (name, _) in FROM_VOID {
+        let packages = as_set(&void.listed(name)["packages"]);
+        let removed = void.json(&["vendor-apps", "remove", name]);
+        assert_eq!(as_set(&removed["removed_packages"]), packages);
+        assert_eq!(asked(&told).len(), 1 + usize::from(name == "docker"), "{name}");
+        assert_eq!(void.listed(name)["installed"], false);
+    }
+    assert!(!void.is_on("docker"));
+}
+
+#[test]
+fn what_the_person_made_in_a_void_app_stays_when_what_it_keeps_goes_to_the_trash_and_is_named_before_and_after() {
+    const OFFICE: &str = ".config/libreoffice/4/user";
+    let made_and_its_own = [
+        (
+            "gimp",
+            &[
+                ".config/GIMP/3.2/backups/backup-20261225.xcf",
+                ".config/GIMP/3.2/brushes/leaf.gbr",
+                ".config/GIMP/3.2/scripts/frame.scm",
+            ][..],
+            &[
+                ".config/GIMP/3.2/gimprc",
+                ".config/GIMP/3.2/tool-options/gimp-crop-tool",
+                ".cache/gimp/3.2/swap",
+            ][..],
+            &["backups", "brushes", "scripts"].map(|folder| format!(".config/GIMP/3.2/{folder}"))[..],
+        ),
+        (
+            "kdenlive",
+            &[".local/share/kdenlive/library/intro.mlt"],
+            &[".config/kdenliverc", ".local/share/kdenlive/layouts/mine.json"],
+            &[".local/share/kdenlive/library".to_string()],
+        ),
+        (
+            "libreoffice",
+            &[
+                ".config/libreoffice/4/user/backup/report.odt_0.odt",
+                ".config/libreoffice/4/user/basic/Standard/script.xlb",
+                ".config/libreoffice/4/user/registrymodifications.xcu",
+                ".config/libreoffice/4/user/template/letter.ott",
+                ".config/libreoffice/4/user/wordbook/standard.dic",
+            ],
+            &[],
+            &[OFFICE.to_string()],
+        ),
+    ];
+    let void = Void::new();
+    let _told = void.answers(Answer::Yes);
+    let home = void.machine.dir.0.join("home");
+    for (name, made, its_own, folders) in made_and_its_own {
+        let recipe = FROM_VOID.iter().find(|(app, _)| *app == name).unwrap().1;
+        void.recipe(name, recipe);
+        void.json(&["vendor-apps", "install", name]);
+        assert_eq!(void.show(name)["work"], json!([]), "{name}: nothing is there yet");
+        for file in made.iter().chain(its_own) {
+            fs::create_dir_all(home.join(file).parent().unwrap()).unwrap();
+            fs::write(home.join(file), file).unwrap();
+        }
+        assert_eq!(void.show(name)["work"], json!(folders), "{name}");
+        let removed = void.json(&["vendor-apps", "remove", name, "--trash"]);
+        assert_eq!(removed["work"], json!(folders), "{name}");
+        for file in made {
+            assert_eq!(fs::read_to_string(home.join(file)).ok().as_deref(), Some(*file));
+        }
+        for file in its_own {
+            assert!(!home.join(file).exists(), "{file} is the app's own");
+        }
+    }
+}
+
+#[test]
+fn packages_of_an_app_that_were_there_before_go_with_it_when_they_need_it_and_stay_when_they_do_not() {
+    let void = Void::new();
+    void.app(
+        "office",
+        "packages = [\"common\", \"writer\", \"calc\", \"fonts\"]\nentry = \"office.desktop\"\n",
+    );
+    let needs = |package: &str, by: &str| fs::write(void.machine.dir.0.join(format!("bin/needs-{package}")), by);
+    for package in ["common", "writer", "fonts", "suite", "dictionary"] {
+        void.has(package);
+    }
+    needs("common", "writer-1_1\n").unwrap();
+    needs("writer", "dictionary-1_1\nsuite-1_1\n").unwrap();
+    let told = void.answers(Answer::Yes);
+    let shown = void.show("office");
+    assert_eq!(shown["setup"]["needed_by"], json!(["dictionary", "suite"]));
+    assert_eq!(shown["removes_packages"], json!([]));
+    let said = void.refused(&["vendor-apps", "remove", "office"]);
+    let why = "Office can't be removed: dictionary, suite need it.";
+    assert!(said.contains(why), "{said}");
+    assert_eq!(asked(&told), [""; 0]);
+
+    needs("writer", "").unwrap();
+    void.app("letters", "packages = [\"letters\", \"writer\"]\n");
+    void.has("letters");
+    assert_eq!(void.show("office")["setup"]["needed_by"], json!(["Letters"]));
+    void.json(&["vendor-apps", "remove", "letters"]);
+    asked(&told);
+
+    let shown = void.show("office");
+    assert_eq!(shown["setup"]["needed_by"], json!([]));
+    assert_eq!(shown["removes_packages"], json!(["common", "writer"]));
+    void.json(&["vendor-apps", "install", "office"]);
+    assert_eq!(asked(&told), ["software install calc"]);
+    needs("common", "calc-1_1\nwriter-1_1\n").unwrap();
+    let removed = void.json(&["vendor-apps", "remove", "office"]);
+    assert_eq!(removed["removed_packages"], json!(["calc", "common", "writer"]));
+    assert_eq!(asked(&told), ["software remove calc common writer"]);
+    assert_eq!(void.listed("office")["installed"], false);
 }
 
 #[test]

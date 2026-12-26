@@ -3,7 +3,7 @@ description = "Video meetings"
 [app]
 name = "Zoom"
 group = "chat"
-notes = ["Screen sharing in calls doesn't work on CrowbarOS yet."]
+notes = ["Apps can't share your screen on CrowbarOS yet, so you can't share it in a call."]
 words = ["calls", "webinar", "conference"]
 homepage = "https://www.zoom.com/"
 

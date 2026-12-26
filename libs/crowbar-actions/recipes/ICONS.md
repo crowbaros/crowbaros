@@ -48,10 +48,29 @@ Codex, so OpenAI's comes from lobe-icons.
 `ghostty.png` is also the launcher icon that Ghostty's recipe names in
 `desktop.icon_file`.
 
+## Apps whose icon is from Void
+
+An app in Void's packages with no icon here is shown with the one Base has of
+its package, in [`/usr/share/crowbaros/void-apps`](../../../docs/development/void-apps.md#in-base).
+`SOURCES.tsv` there names where each one is from and its licence. The rules of
+these apps' makers on their logos were not checked.
+
+| App | Package |
+| --- | --- |
+| `firefox` | `firefox` |
+| `gimp` | `gimp` |
+| `kdenlive` | `kdenlive` |
+| `libreoffice` | `libreoffice-common` |
+| `signal` | `Signal-Desktop` |
+| `syncthing` | `syncthing` |
+| `telegram` | `telegram-desktop` |
+| `vivaldi` | `vivaldi`, drawn by Void's `papirus-icon-theme` |
+
 ## Apps with no icon here
 
-Once installed, each of these has its own icon: an app brings it, and a web
-app's is read from its website on the person's machine.
+Once installed, each of these but Docker has its own icon: an app brings it, and
+a web app's is read from its website on the person's machine. Docker has no
+window, so it keeps the symbol of an app.
 
 | App | Why |
 | --- | --- |
@@ -59,6 +78,7 @@ app's is read from its website on the person's machine.
 | `chatgpt` | [OpenAI's brand rules](https://openai.com/brand/) allow its logos only on its own terms or with its permission. |
 | `claude-desktop` | [Anthropic's trademark rules](https://www.anthropic.com/legal/trademark-guidelines) allow its logos only in material it approves beforehand. |
 | `discord` | [Discord's brand rules](https://discord.com/branding) ask for permission beyond the uses they list, which are for Discord's own users and servers. |
+| `docker` | [Docker's trademark guidelines](https://www.docker.com/legal/trademark-guidelines/) allow its logos only after it authorizes the use. |
 | `microsoft-edge` | [Microsoft's trademark rules](https://www.microsoft.com/en-us/legal/intellectualproperty/trademarks) allow no product icon without a licence. |
 | `microsoft-teams` | [Microsoft's trademark rules](https://www.microsoft.com/en-us/legal/intellectualproperty/trademarks), as for Edge. |
 | `notion` | [Notion's trademark rules](https://notion.notion.site/Notion-Trademark-Usage-Guidelines-9826313c686a4f6e9d8a48347162714b) allow only the uses its brand guidelines or an agreement approve. |

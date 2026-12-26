@@ -314,7 +314,7 @@ Every key of a download's recipe. [A web app's](#a-web-app) and
 | `[install]` | no, and never for a `.deb` | The vendor's own install step, run after the download is checked: `run`, the program in the app's folder and its arguments, and `creates`, what the step makes, as paths from the home, so removing the app undoes it. Each path is under `.local` or `.cache`, and none is a folder other apps share, such as `.local/bin` or `.cache` itself. An AppImage's recipe names none. |
 | `[desktop]` | no | For a DwarFS terminal AppImage, `desktop.terminal` gives the display name. For other apps the release supplies the launcher entry. An AppImage recipe can supply a square PNG with `desktop.icon_file`. `desktop.entry`: the launcher entry to take, at an AppImage's top or in a package's `usr/share/applications`, such as `t3code.desktop`, which it needs only when there is more than one. For a `.deb` that keeps its entry elsewhere, and always for a tarball, its path in the app's folder: `usr/share/spotify/spotify.desktop`. `desktop.icons`: for a tarball, or a `.deb` whose icons are not in the hicolor theme, where each size is in the app's folder, with `{size}` for the edge: `opt/google/chrome/product_logo_{size}.png`. `desktop.app_id`: the Wayland application ID of the app's windows, written as the entry's `StartupWMClass`, for an app whose own entry does not name it or names another, at most 255 characters. |
 | `[start]` | no, and only for a `.deb` with `[desktop]` | A program Base ships in `/usr/local/lib/crowbaros/start` that starts the app. `start.with`: its name there. The app's folder gets a script, `crowbar-start`, which gives that program the path of the one `version` names, then the arguments. On a Base without it, the script starts the app's own program, and refuses the actions below and any start by a thread, whose windows would open in the person's app. The link and the launcher entry both run the script. `[[start.actions]]`: actions to add to the launcher entry, each with an `id`, the `name` the launcher shows and the one `argument` it passes, such as `--sign-in`. |
-| `[remove]` | no | What removing the app does besides deleting what was installed. `remove.before`: a command run as the person before the app's files are removed, and after any `[[root.remove]]` acts, its first word one of the programs in `links` or one `install.creates` makes in `.local/bin`. `remove.keeps`: what the app keeps of its own, as paths from the home, each a dot folder or file of the home or a path under one, written as `install.creates` is, never a folder other apps share, and never one that holds the person's keys or shell settings, such as `.ssh`, `.gnupg`, `.local/share/keyrings`, or `.bashrc`. Removing the app leaves them and says how large each is and how to delete it. `remove.work`: where the person's own work can be, written the same way. See [below](#the-persons-own-work). `remove.holds`: one line of up to 120 characters that says what is in them, such as `settings and sign-in`. Removing the app says it before how to delete them. It is only for a recipe with `keeps`, and a shipped recipe with `keeps` has it. |
+| `[remove]` | no | What removing the app does besides deleting what was installed. `remove.before`: a command run as the person before the app's files are removed, and after any `[[root.remove]]` acts, its first word one of the programs in `links` or one `install.creates` makes in `.local/bin`. `remove.keeps`: what the app keeps of its own, as paths from the home, each a dot folder or file of the home or a path under one, written as `install.creates` is, never a folder other apps share, and never one that holds the person's keys or shell settings, such as `.ssh`, `.gnupg`, `.local/share/keyrings`, or `.bashrc`. Removing the app leaves them and says how large each is and how to delete it. `remove.work`: where the person's own work can be, written the same way. See [below](#the-persons-own-work). `remove.holds`: one line of up to 180 characters that names all of the person's that is in them, such as `settings, sign-in and unsent messages`. See [below](#what-of-the-persons-is-in-keeps). Removing the app says it before how to delete them. It is only for a recipe with `keeps`, and a shipped recipe with `keeps` has it. |
 | `[root]` | no | Void packages the app needs and, in a shipped recipe, commands to run as root. See [below](#optional-root-section-behind-one-ask). |
 | `[system]` | shipped: no, your own: never | The app's files that root puts in a folder under `/opt`. See [below](#an-app-with-system-files). |
 | `[signature]` | no | The place for a signature the release carries. It is read, and not checked yet: the install says so. |
@@ -347,7 +347,8 @@ that differ by one of those look the same. Write such a name without it.
 
 **The icon is a file, not a key**: `<name>.svg`, or else `<name>.png`, beside
 the recipe. An SVG is at most 256 KiB, and a PNG at most 1 MiB and 1024 pixels
-on a side. A link is not followed. Each shipped icon has its source and licence
+on a side. A link is not followed. A [Void app](#a-void-app) with neither has the icon
+that Base has of its first package. Each shipped icon has its source and licence
 in [`ICONS.md`](ICONS.md), and so does each shipped app that has none.
 
 ### The person's own work
@@ -360,8 +361,14 @@ The person's work is what they, or an agent working for them, made with the
 app: a git worktree, a project, a picture. Many coding agents keep worktrees in
 the same folder as their settings. Name such a folder in `remove.work`, and in
 `remove.keeps` name the app's own paths beside it, not the folder around both.
-Removing the app then says that the work stays. A recipe where a path of
+Removing the app then says that the work stays, and so does `show` of an app that is
+installed, for each folder with something in it. A recipe where a path of
 `keeps` is, holds, or is in a path of `work` is refused.
+
+Where an app cannot do without some of its own files beside the person's work, name
+the whole folder in `work`. LibreOffice does not know its folder again without its
+settings. At its next start it would then write its own first files over the person's
+macros and AutoText.
 
 While the app has a recipe that can be read, that recipe says what `keeps`,
 `work` and `holds` are, also for an app installed before it changed. A recipe
@@ -382,6 +389,9 @@ be put back: what it keeps is not known.
 | `claude-desktop` | In `~/.config/Claude`: `scratch-workspaces`, `local-agent-mode-sessions`, `cowork-user-files`, `cowork-managed`, `saved-changes`, `glacier` | Folders of sessions with no project, what longer tasks made, and changes to a project it holds back |
 | `codex` | `~/.codex/worktrees`, `~/.codex/generated_images` | Git worktrees from `codex --worktree`, and images Codex drew |
 | `cursor` | `~/.cursor/worktrees`, `~/.cursor/projects` | Git worktrees of its agents, and the canvases they made, in a folder for each workspace beside records of its chats |
+| `gimp` | In `~/.config/GIMP/3.2`: `backups`, and each folder for what is drawn, saved or added, such as `brushes`, `filters`, `palettes`, `scripts`, `plug-ins` and `extensions` | Pictures that were open when it crashed, and the person's own brushes, presets, scripts and extensions. The folder has GIMP's version in its name, so a new one needs a new recipe |
+| `kdenlive` | In `~/.local/share/kdenlive`: `library`, `titles`, `.backup`, `luts`, `lumas` | Clips and sequences put in its Library, title templates, a copy of each project with its subtitles, and the color tables and wipes that projects use from where they are |
+| `libreoffice` | `~/.config/libreoffice/4/user` | Backup copies of documents, templates, macros, AutoText, dictionaries, databases and gallery pictures, beside its settings |
 | `t3-code` | `~/.t3/worktrees`, `~/.t3/scratch`, `~/.t3/projects` | Git worktrees, the folders of threads with no project, and projects made in the app |
 | `vscode` | `~/.copilot/chats` | A folder for each agent chat with no project |
 
@@ -389,10 +399,27 @@ An app may have a new folder in its next version, so list what is known to be
 the app's and leave out what is not known. A path left out stays, and nothing
 is said of it.
 
-Some of what a person wrote cannot be parted from the app's own files: text an
-editor holds that was never saved to a file, or instructions and skills written
-for an agent. Say in `remove.holds` that it is there: removing the app shows
-that line before it says how to delete the paths.
+### What of the person's is in `keeps`
+
+Some of what a person made, chose or would miss cannot be parted from the app's own
+files: text an editor holds that was never saved to a file, or the notes and mail in a
+browser's profile. Some of it is more the app's than theirs alone, such as the skills
+written for an agent, or a key put in its settings. `remove.holds` names all of it:
+people see that line before they choose the Trash.
+
+Look into each path of `keeps`, and into each folder below it, in the program's source or
+its package. What is there is one of two:
+
+- The app's own: caches, logs, state, and what it can get again by itself. Say nothing
+  of it.
+- Something of the person's. Name it in a word they know. One word may cover several
+  paths, such as "what you wrote for it", but only where it is true of each. Keys and
+  sign-ins count too.
+
+A shipped recipe also says this of each path in
+[`kept_paths.toml`](../tests/kept_paths.toml): the words of `holds` that name what is
+there, or `the app's own`. A test compares the two, so a path that nobody looked into
+fails it.
 
 ### Moving what an app keeps to the Trash
 
@@ -505,7 +532,7 @@ description = "Voice, video and text communities"
 [app]
 name = "Discord"
 group = "chat"
-notes = ["Screen sharing in calls doesn't work on CrowbarOS yet."]
+notes = ["Apps can't share your screen on CrowbarOS yet, so you can't share it in a call."]
 words = ["voice", "communities", "servers", "gaming"]
 homepage = "https://discord.com/"
 
@@ -593,8 +620,9 @@ the form showed is added without reading it again. Otherwise its page, once:
 
 ## A Void app
 
-Void carries some apps that are not ready to use once XBPS has installed them.
-Tailscale's service is off, and nobody is signed in. The recipe of a Void app
+Many well-known apps are in Void's packages, and the catalog takes them from there
+where Void keeps them current. Some are not ready to use once XBPS has installed
+them: Tailscale's service is off, and nobody is signed in. The recipe of a Void app
 names its packages and what else has to be done, and one yes covers it all:
 
 ```toml
@@ -624,7 +652,7 @@ link = "https://login.tailscale.com/"
 
 | Key | Must have | What it says |
 | --- | --- | --- |
-| `void.packages` | yes | 1 to 16 Void packages. The first is the app itself: the app is installed when that one is. |
+| `void.packages` | yes | 1 to 16 Void packages. The first is the app itself: the app is installed when that one is. None is a package with no file of its own, which only needs others, such as Void's `docker`: whether a package is there is told by the list XBPS keeps of its files. |
 | `void.entry` | no | The ID of the launcher entry its packages bring, such as `firefox.desktop`. Left out for a tool or a service with no window. |
 | `void.services` | no | Up to 4 runit services from `/etc/sv` to turn on, none that [Base keeps up](../../../base/helpers/README.md#the-services-base-keeps-up). |
 | `void.stays` | no | One sentence, up to 120 characters: what a removal leaves on the machine outside the home. `show` and the removal's answer give it. |
@@ -646,9 +674,11 @@ install ends before the ask.
 commands ran, `services disable`, and `software remove`. A service goes off when
 installing this app turned it on and no other installed Void app names it, or when it
 goes with one of the packages. One that stays on because another app names it is then
-that app's to turn off, when it goes. The app's own package goes, and those of the others
-[installed for it](#packages-installed-for-an-app). What was there before stays. When something needs
-the app's own package, or it is part of CrowbarOS, the removal is refused before any
+that app's to turn off, when it goes. The app's own package goes, those of the others that
+need it, and those [installed for it](#packages-installed-for-an-app). So LibreOffice goes
+whole where someone had its Writer before. What was there before and does not need the app's
+own package stays. When a package that is not the recipe's needs one that has to go, when
+another app does, or when one is part of CrowbarOS, the removal is refused before any
 ask, and `setup.needed_by` in `show` says why. Who else needs a package or a service is
 read from the recipes CrowbarOS ships, whatever the person has under the same name.
 Where one of those cannot be read and may be a Void app's, nothing is removed.
@@ -680,6 +710,43 @@ others.
 **What runs of it** is each process whose program is in one of its packages. While one
 runs, what the app keeps in the home does not go to the Trash. A removal names what
 still runs of the packages that went, and nothing of those that stay.
+
+### The apps from Void
+
+[Firefox](firefox.toml), [Vivaldi](vivaldi.toml), [Signal](signal.toml),
+[Telegram](telegram.toml), [GIMP](gimp.toml), [Kdenlive](kdenlive.toml) and
+[Syncthing](syncthing.toml) are one package each, with nothing to set up. A recipe
+names the packages that are the app, and leaves what they need to XBPS.
+
+- **LibreOffice** is a package for each of its programs. Void's `libreoffice` package
+  has no file and only needs the others. The [recipe](libreoffice.toml) names them
+  instead. `libreoffice-gnome` is what draws its windows on Wayland. The three
+  fonts are as wide as those of Word and Excel, so that a document keeps its pages.
+  Whoever has Void's `libreoffice`, or a part the recipe leaves out, such as
+  `libreoffice-xtensions` or a language's `libreoffice-i18n` package, removes that
+  first: the refusal names it.
+  The Liberation fonts stay after a removal: Base's `foot` needs a font of their kind,
+  and XBPS then counts it as needing each one there is.
+- **Docker**'s `docker` package has no file either, so the [recipe](docker.toml) names
+  the engine, `moby`, the command, and `tini`, which `docker run --init` starts.
+  Someone who installed `docker` by hand has the app too, and can remove it once that
+  package is removed. Installing it adds nobody to the `docker` group.
+  Whoever is in it can do anything on the machine without being asked, so that stays
+  the person's own step. `~/.docker` can hold their keys, so the recipe does not
+  name it.
+- **Syncthing** has no service in Void, so it does not start with the machine. Its entry
+  starts it with no window, and a second entry, Syncthing Web UI, opens its page in the
+  browser.
+- **Telegram** is the one that Void keeps well behind its maker. Its maker's release for
+  Linux is a `.tar.xz` alone, which [a tarball](#a-tarball) of a recipe cannot be.
+- **Firefox and Vivaldi** have no `[start]`, which is for a download, so a thread that
+  starts one opens the person's own profile.
+- **A Void package can have another app's name.** Void's `notion` is a window manager.
+  The catalog's Notion is the website, and no recipe names that package.
+
+Blender is not in the catalog, since Void's does not open on CrowbarOS. That, and what
+each of these did, is in the
+[record of the Void apps](../../../docs/development/catalog-void-apps-2026-12-25.md).
 
 ### The step after the install
 
@@ -1195,7 +1262,8 @@ package that is in a line here or claimed as below.
 Where any of that cannot be read, or the app's own recipe cannot, no package goes.
 Nor does one while an app that was cut short in an install cannot be put back. An
 app that is in place, and has only old files that cannot be deleted, holds nothing back.
-A package that was there before the app is in no line, so it stays. `show` gives
+A package that was there before the app is in no line, so it stays, but for one of a
+[Void app](#a-void-app) that needs the app's own package. `show` gives
 `missing_packages`, what an install adds, `removes_packages`, what a removal takes,
 and `removes_packages_error`, why that is not known. With `release` true it also gives
 `missing_packages_bytes`, the room those an install adds take.

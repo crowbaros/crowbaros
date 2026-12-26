@@ -1,0 +1,16 @@
+description = "Mozilla's web browser"
+
+[app]
+name = "Firefox"
+group = "browsers"
+notes = ["Apps can't share your screen on CrowbarOS yet, so you can't share it in a call."]
+words = ["web", "internet", "mozilla", "privacy"]
+homepage = "https://www.firefox.com/"
+
+[void]
+packages = ["firefox"]
+entry = "firefox.desktop"
+
+[remove]
+keeps = [".config/mozilla", ".mozilla", ".cache/mozilla"]
+holds = "settings, open tabs, bookmarks, history, passwords, cards, addresses, tab notes, AI chats and memories, extensions and website data"

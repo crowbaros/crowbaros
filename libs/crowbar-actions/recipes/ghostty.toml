@@ -6,7 +6,10 @@ updates_itself = false
 name = "Ghostty"
 group = "develop"
 maker = "pkgforge"
-notes = ["The pkgforge community builds this package, not Ghostty's own project."]
+notes = [
+    "The pkgforge community builds this package, not Ghostty's own project.",
+    "It needs a graphics card with OpenGL 4.3, so it doesn't open in most virtual machines.",
+]
 words = ["console", "shell"]
 homepage = "https://ghostty.org/"
 

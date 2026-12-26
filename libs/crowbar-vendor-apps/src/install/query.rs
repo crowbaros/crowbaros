@@ -360,7 +360,10 @@ pub(crate) fn show_app(
                 keeps: kept_by(cx, removal.as_ref(), record.is_some(), &others),
                 trash_error,
                 trash_waits_for,
-                work: removal.as_ref().map_or_default(|r| r.work.clone()),
+                work: match &record {
+                    Some(_) => keeps::work_there(cx, removal.as_ref()),
+                    None => removal.as_ref().map_or_default(|r| r.work.clone()),
+                },
                 holds: removal.and_then(|r| r.holds),
                 setup,
                 next: f.entry.next.as_ref().map(NextStep::from),
@@ -415,7 +418,7 @@ pub(crate) fn show_app(
                 keeps: kept_by(cx, rec.removal.as_ref(), true, &others),
                 trash_error,
                 trash_waits_for,
-                work: rec.removal.as_ref().map_or_default(|r| r.work.clone()),
+                work: keeps::work_there(cx, rec.removal.as_ref()),
                 holds: rec.removal.as_ref().and_then(|r| r.holds.clone()),
                 setup,
                 next: rec

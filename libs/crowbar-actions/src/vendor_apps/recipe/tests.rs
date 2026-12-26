@@ -511,8 +511,10 @@ fn removal_runs_a_program_the_app_has_and_keeps_only_the_app_s_own_dot_paths() {
         error.contains("`remove.before` starts with `other`, which is neither one of the programs in `links`"),
         "{error}"
     );
-    let error = parse(&codex.replace(&format!("{before}\n{keeps}\n{holds}\n"), "")).unwrap_err();
-    assert!(error.contains("`[remove]` names neither"), "{error}");
+    let with_none = |work: &str| parse(&codex.replace(&format!("{before}\n{keeps}\n{holds}\n"), work));
+    let error = with_none("").unwrap_err();
+    assert!(error.contains("`[remove]` names none of"), "{error}");
+    with_none("work = [\".codex/worktrees\"]\n").unwrap();
     let error = parse(&CLAUDE_CODE.replace("\".claude.json\"", "\".local/share/claude/data\"")).unwrap_err();
     assert!(
         error.contains("overlaps .local/share/claude in `install.creates`"),
@@ -524,7 +526,9 @@ fn removal_runs_a_program_the_app_has_and_keeps_only_the_app_s_own_dot_paths() {
 
     let error = parse(&codex.replace(&format!("{keeps}\n"), "")).unwrap_err();
     assert!(error.contains("`remove.holds`"), "{error}");
-    let long = format!("holds = \"{}\"", "a".repeat(121));
+    let of = |characters| format!("holds = \"{}\"", "é".repeat(characters));
+    parse(&codex.replace(holds, &of(MAX_HOLDS))).unwrap();
+    let long = of(MAX_HOLDS + 1);
     let error = parse(&codex.replace(holds, &long)).unwrap_err();
     assert!(error.contains("`remove.holds`"), "{error}");
 }

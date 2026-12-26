@@ -7,7 +7,8 @@ version = ["cursor", "--version"]
 name = "Cursor"
 group = "develop"
 maker = "Cursor"
-words = ["ide", "programming"]
+notes = ["Cursor's maker now calls it Grok Build, and the launcher shows it under that name."]
+words = ["ide", "programming", "grok"]
 homepage = "https://cursor.com/"
 plate = true
 
@@ -52,7 +53,7 @@ keeps = [
     ".cursor/sandbox-policies",
 ]
 work = [".cursor/worktrees", ".cursor/projects"]
-holds = "settings, extensions, sign-in, past chats, plans, skills and rules, and text you had not saved to a file"
+holds = "settings, extensions, plugins, sign-in, chats, plans, file history, unsaved text, website data, and what you wrote for it, such as rules and snippets"
 
 [signature]
 pgp = "dists/stable/InRelease"

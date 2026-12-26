@@ -35,7 +35,7 @@ with = "chromium-based"
 
 [remove]
 keeps = [".config/microsoft-edge", ".cache/microsoft-edge", ".cache/Microsoft/Edge"]
-holds = "bookmarks, history and saved passwords on this machine"
+holds = "settings, open tabs, workspaces, bookmarks, collections, history, passwords, cards, addresses, extensions and website data"
 
 [signature]
 pgp = "dists/stable/InRelease"

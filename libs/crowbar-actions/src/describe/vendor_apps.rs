@@ -1,6 +1,6 @@
 use super::updates::{processes_schema, vendor_check_item_schema};
 use super::{ActionDescriptor, ActionId, empty_input_schema};
-use crate::vendor_apps::recipe::Group;
+use crate::vendor_apps::recipe::{Group, MAX_HOLDS};
 use serde_json::{Value, json};
 
 pub(super) enum Action {
@@ -220,12 +220,12 @@ fn vendor_app_details_schema() -> Value {
             "system": system_schema(),
             "missing_packages": { "type": "array", "items": { "type": "string" }, "description": "The root_packages that are not installed, which an install adds." },
             "missing_packages_bytes": { "type": ["integer", "null"], "minimum": 0, "description": "The room those take once installed, with what they need. Given with release true, where Void's index says it." },
-            "removes_packages": { "type": "array", "items": { "type": "string" }, "description": "The Void packages removing the app takes too: installed for it, and needed by nothing else." },
+            "removes_packages": { "type": "array", "items": { "type": "string" }, "description": "The Void packages removing the app takes too: those installed for it and those of its own that need it." },
             "removes_packages_error": { "type": ["string", "null"], "description": "Why it is not known which packages go, so none does." },
             "keeps": { "type": "array", "items": keeps_schema() },
             "trash_error": { "type": ["string", "null"], "description": "Why remove with trash is refused, such as a recipe that cannot be read. Do not offer it, and do not delete the paths another way." },
             "trash_waits_for": processes_schema("What must be closed before remove with trash, which is refused until then."),
-            "work": { "type": "array", "items": { "type": "string" }, "description": "Folders where the person's own work can be, such as git worktrees. Never offer to delete them with the app." },
+            "work": { "type": "array", "items": { "type": "string" }, "description": "Folders where the person's own work can be, such as git worktrees. Of an installed app, those with something in them. Never offer to delete them with the app." },
             "holds": { "type": ["string", "null"] },
             "setup": setup_schema(),
             "next": next_step_schema("The step left to the person once it is installed, such as signing in. vendor-apps next says whether it is done."),
@@ -472,8 +472,8 @@ fn vendor_app_save_input_schema() -> Value {
                             },
                             "holds": {
                                 "type": "string",
-                                "maxLength": 120,
-                                "description": "One line that says what is in keeps (e.g. 'settings and sign-in')."
+                                "maxLength": MAX_HOLDS,
+                                "description": "One line that names what of the person's is in keeps, all of it (e.g. 'settings, sign-in and unsent messages')."
                             }
                         },
                         "additionalProperties": false
@@ -667,7 +667,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
             summary: "Remove a vendor app, keeping its settings unless told otherwise. Removal may require acts as root.".to_string(),
-            description: "Remove an installed app. For a web app its launcher entry and icon go, and a recipe the person had of it, while the browser keeps the site's data and sign-in: tell the person. For an app of Void's packages, the services it turned on are turned off and its packages removed, behind one ask. What was there before stays, and stays in the result says what else is left on the machine, such as a sign-in: tell the person. It is refused while another package needs the app. For any other, remove its files, ~/.local/bin links, vendor install-step paths, and launcher entries while keeping the app's own settings and sign-in data in home. Void packages installed for it that nothing else needs go too. They and any root removal commands it recorded run through Base's root helper behind one Fulcrum ask first, and nothing is removed on a refusal. A recipe's remove.before step (such as stopping the app's own background server) then runs as the person. The result names the app's own processes still running (still_running) and what it keeps in home with sizes (kept); nothing stops or deletes those. With trash=true what it keeps goes to the Trash instead, once the rest is gone, except what another app uses too (used_by). That is refused while the app runs. Pass it only when the person chose it, after telling them what holds says. Folders in work can hold the person's own work: never delete them as the app's.".to_string(),
+            description: "Remove an installed app. For a web app its launcher entry and icon go, and a recipe the person had of it, while the browser keeps the site's data and sign-in: tell the person. For an app of Void's packages, the services it turned on are turned off and its packages removed, behind one ask. What was there before stays, except the parts of the app that need its own package: they go with it, so name what removes_packages of show lists first. The stays of the result says what else is left on the machine, such as a sign-in: tell the person. It is refused while another package needs the app. For any other, remove its files, ~/.local/bin links, vendor install-step paths, and launcher entries while keeping the app's own settings and sign-in data in home. Void packages installed for it that nothing else needs go too. They and any root removal commands it recorded run through Base's root helper behind one Fulcrum ask first, and nothing is removed on a refusal. A recipe's remove.before step (such as stopping the app's own background server) then runs as the person. The result names the app's own processes still running (still_running) and what it keeps in home with sizes (kept); nothing stops or deletes those. With trash=true what it keeps goes to the Trash instead, once the rest is gone, except what another app uses too (used_by). That is refused while the app runs. Pass it only when the person chose it, after telling them what holds says. Folders in work can hold the person's own work: never delete them as the app's.".to_string(),
             mutates: true,
             needs_root: false,
             input_schema: json!({

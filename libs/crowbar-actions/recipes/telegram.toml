@@ -1,0 +1,17 @@
+description = "Fast messages across devices"
+
+[app]
+name = "Telegram"
+group = "chat"
+about = "Send messages, files and calls, and go on with them on any of your devices. You sign in with your phone number the first time you open it."
+notes = ["Apps can't share your screen on CrowbarOS yet, so you can't share it in a call."]
+words = ["messenger", "calls"]
+homepage = "https://desktop.telegram.org/"
+
+[void]
+packages = ["telegram-desktop"]
+entry = "org.telegram.desktop.desktop"
+
+[remove]
+keeps = [".local/share/TelegramDesktop"]
+holds = "settings, sign-in, unsent messages, website data, and saved pictures and videos"

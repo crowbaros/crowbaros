@@ -35,4 +35,4 @@ keeps = [
     ".t3/tools",
 ]
 work = [".t3/worktrees", ".t3/scratch", ".t3/projects"]
-holds = "settings, sign-in, threads and saved workflows"
+holds = "settings, sign-in, themes, workflows, website data, and threads with their pictures and other files"

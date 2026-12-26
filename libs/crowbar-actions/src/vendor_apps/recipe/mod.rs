@@ -23,6 +23,7 @@ pub use model::{
     System, makes_program,
 };
 pub use next::Next;
+pub(crate) use validate::MAX_HOLDS;
 pub use validate::{MAX_VERSION_ENV, check_creates, check_keeps, check_name, check_version_env, check_work};
 pub use void::{PERSON, VoidApp};
 pub use web::WebApp;

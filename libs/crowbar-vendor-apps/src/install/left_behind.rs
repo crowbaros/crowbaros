@@ -7,7 +7,7 @@ use crate::output::Output;
 use crate::store::Record;
 use crowbar_actions::error::ActionError;
 use crowbar_actions::text::size;
-use crowbar_actions::vendor_apps::recipe::{WebApp, check_keeps, check_work};
+use crowbar_actions::vendor_apps::recipe::{WebApp, check_keeps};
 use crowbar_actions::vendor_apps::{OWN_STILL_RUN, VendorAppKept, VendorAppProcess};
 
 pub(super) fn refuse_while_used(
@@ -131,13 +131,7 @@ pub(super) fn say_what_is_left(
     if let Some(stays) = stays {
         out.out_line(&leftovers::printable(stays));
     }
-    let work: Vec<String> = record.removal.as_ref().map_or_default(|removal| {
-        let holds_any = |path: &&String| {
-            check_work(path).is_ok()
-                && std::fs::read_dir(cx.home.root().join(path)).is_ok_and(|mut files| files.next().is_some())
-        };
-        removal.work.iter().filter(holds_any).cloned().collect()
-    });
+    let work = keeps::work_there(cx, record.removal.as_ref());
     for path in &work {
         out.out_line(&format!(
             "Your own work can be in ~/{path}. It stays, and is not the app's to delete."

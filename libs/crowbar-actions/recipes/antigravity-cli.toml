@@ -59,4 +59,4 @@ keeps = [
     ".gemini/antigravity-cli/updater",
 ]
 work = [".gemini/antigravity-cli/brain", ".gemini/antigravity-cli/scratch"]
-holds = "settings, sign-in, past conversations, and the skills you added to it"
+holds = "settings, sign-in, past conversations and prompts, and the plugins and skills you added"

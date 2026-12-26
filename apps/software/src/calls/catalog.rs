@@ -196,6 +196,9 @@ fn measured(list: VendorAppList) -> Vec<InstalledApp> {
 }
 
 #[cfg(test)]
+mod shipped;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::model::page::Details;

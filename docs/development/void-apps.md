@@ -113,6 +113,13 @@ icon here: who draws one gets its path.
 the icons. An app of the catalog keeps the catalog's name and icon, and a package it
 [stands for](../../apps/software/README.md) has no row of its own.
 
+An app of the catalog that is one of Void's packages, and has no icon beside its
+recipe, is shown with `icons/<package>.png`, of the first package its recipe names.
+The job gives that name to the first of a package's apps, by the name of its
+launcher entry, and any other of its apps gets `<package>--<entry>.png`.
+So a new archive can give that file to another of its apps. A build of the image, and a
+live apply, refuse an archive in which it is not of the entry the recipe names.
+
 A package with one app is known by that app, whatever either is called. Most
 often that is right, as "Passwords and Keys" is for `seahorse`. It can also be a
 small part of the package: the only app of `nvidia`, the graphics driver, is

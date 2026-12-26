@@ -1889,7 +1889,8 @@ and its checks (`recipe/`), the catalog (`catalog/`), and `VendorAppsPort`, the
 port the actions are carried out through. `catalog::read` gives every app the
 recipes describe and whether it is installed. It reads files alone, runs nothing
 and asks no network, so a program that links no installer can use it. With the
-`icons` feature, `CatalogApp::draw_icon` draws the app's icon. The engine that
+`icons` feature, `CatalogApp::draw_icon` draws the app's icon: the file beside its
+recipe, or else the one Base has of a Void app's own package. The engine that
 finds a release, downloads and checks it, unpacks it, and keeps its record is
 [`crowbar-vendor-apps`](../crowbar-vendor-apps/README.md), which depends on
 this crate and implements the port. This crate does not depend on the engine,

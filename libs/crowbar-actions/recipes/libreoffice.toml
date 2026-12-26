@@ -1,0 +1,29 @@
+description = "Documents, spreadsheets and slides"
+
+[app]
+name = "LibreOffice"
+group = "work"
+about = "Write documents, work with spreadsheets, make slides and drawings, and open and save Word, Excel and PowerPoint files."
+notes = ["It is in English only. Void's libreoffice-i18n packages add other languages."]
+words = ["office", "word", "excel", "powerpoint", "writer", "calc", "impress"]
+homepage = "https://www.libreoffice.org/"
+
+[void]
+packages = [
+  "libreoffice-common",
+  "libreoffice-writer",
+  "libreoffice-calc",
+  "libreoffice-impress",
+  "libreoffice-draw",
+  "libreoffice-math",
+  "libreoffice-base",
+  "libreoffice-gnome",
+  "liberation-fonts-ttf",
+  "font-crosextra-carlito-ttf",
+  "font-crosextra-caladea-ttf",
+]
+entry = "libreoffice-startcenter.desktop"
+stays = "The Liberation fonts stay where they are installed, since the terminal needs a font of their kind."
+
+[remove]
+work = [".config/libreoffice/4/user"]

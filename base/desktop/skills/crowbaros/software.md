@@ -28,7 +28,10 @@ snapshot in `job.update.snapshot`, if there is one, as the way back. `cancelled`
 made, nothing is updated: say why and let the person decide. Never pass
 `--without-snapshot` unless they chose that.
 
-For software outside Void's repositories, check `crowbar vendor-apps list`.
+When the person names an app, look in `crowbar vendor-apps list` first. It has the
+catalog's apps, most of them from outside Void's repositories. A Void package can
+share an app's name and be something else: Void's `notion` is a window manager, and
+the notes app is the catalog's.
 Each app has a `title`, the name to use with the person, and a `name`, which
 the commands take.
 Inspect a recipe with `crowbar vendor-apps show <name>` and install with
@@ -36,7 +39,8 @@ Inspect a recipe with `crowbar vendor-apps show <name>` and install with
 and its size.
 `crowbar vendor-apps remove <name>` keeps the app's settings and data. Add
 `--trash` to move them to the Trash only when the person chose that, after
-telling them the paths and sizes in `keeps` and what `holds` says. A path
+telling them the paths and sizes in `keeps` and what `holds` says. The folders in
+`work` have the person's own work and stay. A path
 with `used_by` stays, since those apps use it too. With a `trash_error` it is
 not known what may go: do not offer the move or delete the paths another way.
 The move is refused
@@ -53,15 +57,18 @@ null `in_place` does not mean that nothing is there.
 When `source` is `refused`, the app's recipe file is there and has a fault:
 `recipe_error` from `show` says which. Correct that file at `recipe_path`.
 
-Some apps come from Void's packages and need setup, such as Tailscale. The list marks
-them with `kind` `void`. Install and remove them with `vendor-apps`, never with
-`software`: one ask then covers the packages, their services and their setup. A
-removal turns off the services it turned on and takes the packages. When its result
-has `stays`, tell the person: that is still on the machine, such as a sign-in. Where
-the list says `setup_unfinished`, `vendor-apps install` does what is left. When the
-result has a `next`, tell the person what it says and run `crowbar vendor-apps next
-<name> --begin` for the `link` where they go on. Open it for them or give it to them.
-The sign-in is theirs: never do it, and never open the link in a browser of your own.
+Some apps come from Void's packages, such as Firefox, and some of those need setup,
+such as Tailscale. The list marks them with `kind` `void`. Install and remove them
+with `vendor-apps`, never with `software`: one ask then covers the packages, their
+services and their setup. A removal turns off the services it turned on and takes the
+app's packages, also a part that was there before the app and needs it. Name those that
+`removes_packages` of `show` lists before you remove the app. When its result has
+`stays`, tell the person: that is still on the machine, such as a sign-in. Where the
+list says `setup_unfinished`, `vendor-apps install` does what is left. When the result
+has a `next`, tell the person what it says and run
+`crowbar vendor-apps next <name> --begin` for the `link` where they go on. Open it for
+them or give it to them. The sign-in is theirs: never do it, and never open the link in
+a browser of your own.
 `crowbar vendor-apps next <name>` says when it is done. If `--begin` fails and says
 to install the app again, do that and begin once more. If it fails the same way
 again, tell the person what it said.
@@ -92,9 +99,10 @@ When you write a recipe:
 - Name Void packages the app needs in `root.packages`. Only those missing
   raise an ask, on install and on update. A recipe you save runs no other
   command as root. If the app needs one, say so and write no recipe.
-- List what the app keeps in the home in `remove.keeps`, and say what is in it
-  in `remove.holds`. The person is told how to delete those paths, so never
-  name a folder where their own work can be, such as one with git worktrees.
+- List what the app keeps in the home in `remove.keeps`. Look into each path, and
+  name all that is the person's there in `remove.holds`, also keys and what they
+  wrote. The person is told how to delete those paths, so never name a folder
+  where their own work can be, such as one with git worktrees.
   Name that folder in `remove.work`, and the app's own paths beside it in
   `remove.keeps`.
 
@@ -102,8 +110,8 @@ When you write a recipe:
 
 In a thread, use `chromium` or `google-chrome`. Started there, they and
 `brave-browser` and `microsoft-edge` use that thread's own profiles, never the
-person's. Any other browser, such as Zen, opens the person's own profile with
-their sign-ins, so start one only when the person asks for that browser.
+person's. Any other browser, such as Firefox, Vivaldi or Zen, opens the person's own
+profile with their sign-ins, so start one only when the person asks for that browser.
 `xdg-open` opens a link in the person's default browser, which can be such a
 one: give the link to `chromium` instead. A Google Chrome installed before
 CrowbarOS did this uses the person's until it is next updated or installed

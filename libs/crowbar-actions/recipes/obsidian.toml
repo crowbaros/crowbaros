@@ -21,4 +21,4 @@ source = "github-digest"
 
 [remove]
 keeps = [".config/obsidian"]
-holds = "settings, sign-in, the list of your vaults, and earlier versions of notes"
+holds = "settings, sign-in, website data, the list of your vaults, earlier versions of notes, and notes in the sandbox vault"

@@ -351,7 +351,7 @@ fn removing_the_app_takes_the_appimage_its_entry_and_icons_and_keeps_its_data() 
     assert!(out.contains("Removed its launcher entry and icons, 3 files."), "{out}");
     assert!(
         out.contains(
-            "They can hold settings, sign-in, threads and saved workflows.\n\
+            "They can hold settings, sign-in, themes, workflows, website data, and threads with their pictures and other files.\n\
              To delete them: rm -r ~/.config/t3code-v2 ~/.t3/userdata\n"
         ),
         "{out}"
