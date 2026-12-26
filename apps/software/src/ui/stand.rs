@@ -76,6 +76,11 @@ impl Stand {
         Some((item.state, item.revision.as_deref()))
     }
 
+    pub(super) fn has_another_recipe_since(&self, was: &Self) -> bool {
+        let recipe_of = |stand: &Self| stand.item.as_ref().and_then(|item| item.revision.clone());
+        was.item.is_some() && recipe_of(self) != recipe_of(was)
+    }
+
     fn has_another_setup_since(&self, was: &Self) -> bool {
         let known = if self.is_read {
             self.told.or(was.listed)

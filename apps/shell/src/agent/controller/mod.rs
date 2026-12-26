@@ -66,6 +66,11 @@ use super::state::AgentState;
 use crate::agent::slash::Menu;
 use crowbar_protocol::lever::{RequestLink, RequestQuestion};
 
+pub(crate) struct NotReady {
+    pub(crate) why: String,
+    pub(crate) instead: Option<&'static str>,
+}
+
 pub(crate) struct PendingIntake {
     target: std::sync::Arc<str>,
     question: Option<(RequestLink, RequestQuestion)>,
@@ -349,7 +354,37 @@ impl AgentController {
             && matches!(self.project.panel, ProjectPanel::Closed | ProjectPanel::Inspect(_))
     }
 
-    fn first_message_waits(&self) -> bool {
+    pub(crate) fn refuses_prompt(&self, send: bool) -> Option<&'static str> {
+        if !self.can_open_from_launcher() {
+            Some("Finish the current action in the Agent’s surface first.")
+        } else if send && self.first_message_waits() {
+            Some("Your last message is still being sent. Try again in a moment.")
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn not_ready(&self) -> Option<NotReady> {
+        const DRAFT: &str = "Open a draft in the Agent’s surface";
+        let not_ready = |why: &str, instead| {
+            Some(NotReady {
+                why: why.into(),
+                instead,
+            })
+        };
+        if !self.state.connected() {
+            not_ready("Lever is offline", Some(DRAFT))
+        } else if self.state.no_harness() {
+            not_ready("No harness is on", Some("Open the Agent’s surface for setup"))
+        } else if self.state.new_thread_needs_setup() {
+            not_ready("Finish Model setup in Lever Settings to send", None)
+        } else {
+            let unusable = self.state.new_thread_instance_unusable()?;
+            not_ready(&unusable.chip_label(), Some(DRAFT))
+        }
+    }
+
+    pub(crate) fn first_message_waits(&self) -> bool {
         self.state.sends_from(None) || self.composer.pending_key().is_some()
     }
 

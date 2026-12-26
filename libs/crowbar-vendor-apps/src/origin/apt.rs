@@ -6,13 +6,13 @@
 
 use std::cmp::Ordering;
 
-use super::{Asset, Release};
-use crate::fetch;
+use super::{Asset, Told};
+use crate::fetch::Place;
 use crowbar_actions::vendor_apps::recipe::Recipe;
 
 /// The release of the recipe's package for `machine`, the key `assets`
 /// names this machine's Debian architecture by.
-pub(crate) fn release(recipe: &Recipe, machine: &str) -> Result<Release, String> {
+pub(super) fn release(recipe: &Recipe, machine: &str, place: &Place) -> Result<Told, String> {
     let origin = &recipe.origin;
     let need = |value: &Option<String>, key: &str| {
         value
@@ -28,7 +28,7 @@ pub(crate) fn release(recipe: &Recipe, machine: &str) -> Result<Release, String>
     let architecture = recipe.asset(machine)?;
     let index = format!("dists/{suite}/{component}/binary-{architecture}/Packages");
     let address = format!("{repository}/{index}");
-    let text = fetch::text_under(&address, "text/plain", &repository, &origin.redirects)?;
+    let text = place.text(&address, "text/plain")?;
     let stanza = choose(&text, &package, architecture, origin.tag.as_deref()).map_err(|e| format!("{address}: {e}"))?;
     let file = stanza
         .filename
@@ -36,7 +36,7 @@ pub(crate) fn release(recipe: &Recipe, machine: &str) -> Result<Release, String>
         .next()
         .unwrap_or(&stanza.filename)
         .to_string();
-    Ok(Release {
+    Ok(Told {
         tag: stanza.version,
         origin: format!("{repository}, {suite}/{component}, package {package}"),
         assets: vec![Asset {
@@ -46,7 +46,6 @@ pub(crate) fn release(recipe: &Recipe, machine: &str) -> Result<Release, String>
             digest: Some(format!("sha256:{}", stanza.sha256)),
             size: stanza.size,
         }],
-        redirects: origin.redirects.clone(),
     })
 }
 

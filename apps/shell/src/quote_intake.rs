@@ -4,11 +4,14 @@
 //! framed `crowbar_protocol::quote` submissions from the person's account
 //! (`CROWBAR_QUOTE_UID`) or the shell itself, decodes and normalizes images
 //! off the UI thread, and routes prepared submissions into the floating Quote
-//! popover.
+//! popover. An app's request to the Agent's surface comes in here too, with
+//! whether the person's own program made it.
 
 use crate::channel::Sender;
 use base64::Engine as _;
+use crowbar_ipc::cgroup::{CgroupCaller, DEFAULT_LEVER_CGROUP_PATH, caller_for_peer_under};
 use crowbar_ipc::frames::{FrameError, FramedStream, VERSION_1, states_version};
+use crowbar_protocol::quote::agent::{AgentReply, AgentRequest, IntakeRequest};
 use crowbar_protocol::quote::{
     MAX_FRAME, MAX_IMAGE_BASE64_BYTES, MAX_IMAGE_BYTES, MAX_LABEL_CHARS, QuoteErrorKind, QuoteMetadata, QuoteOffer,
     QuoteReply, QuoteRequest, SOCKET_ENV, validate_request,
@@ -40,7 +43,8 @@ const MAX_DECODE_EDGE: u32 = 8192;
 const MAX_DECODE_PIXELS: u64 = 16 * 1024 * 1024;
 const MAX_DECODE_ALLOC: u64 = 128 * 1024 * 1024;
 
-type ReplySender = SyncSender<Result<(), (QuoteErrorKind, String)>>;
+type Refusal = (QuoteErrorKind, String);
+type ReplySender<T> = SyncSender<Result<T, Refusal>>;
 
 struct ActiveGuard(Arc<AtomicUsize>);
 
@@ -50,13 +54,13 @@ impl Drop for ActiveGuard {
     }
 }
 
-struct IntakeControl {
-    reply: Mutex<Option<ReplySender>>,
+struct IntakeControl<T> {
+    reply: Mutex<Option<ReplySender<T>>>,
     state: AtomicU8,
     pending: Arc<AtomicUsize>,
 }
 
-impl IntakeControl {
+impl<T> IntakeControl<T> {
     fn try_claim(&self) -> bool {
         self.state
             .compare_exchange(STATE_PENDING, STATE_CLAIMED, Ordering::AcqRel, Ordering::Acquire)
@@ -70,16 +74,31 @@ impl IntakeControl {
     }
 }
 
-impl Drop for IntakeControl {
+impl<T> Drop for IntakeControl<T> {
     fn drop(&mut self) {
         self.pending.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
-#[derive(Clone)]
-struct ControlHandle(Arc<IntakeControl>);
+struct ControlHandle<T>(Arc<IntakeControl<T>>);
 
-impl fmt::Debug for ControlHandle {
+impl<T> Clone for ControlHandle<T> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
+
+impl<T> ControlHandle<T> {
+    fn respond(&self, result: Result<T, Refusal>) {
+        if let Ok(mut guard) = self.0.reply.lock()
+            && let Some(tx) = guard.take()
+        {
+            let _ = tx.try_send(result);
+        }
+    }
+}
+
+impl<T> fmt::Debug for ControlHandle<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("IntakeControl")
     }
@@ -172,7 +191,7 @@ impl PreparedQuote {
 pub(crate) struct QuoteIntake {
     pub(crate) quote: PreparedQuote,
     pub(crate) offer: Option<OfferedImage>,
-    control: ControlHandle,
+    control: ControlHandle<()>,
 }
 
 impl QuoteIntake {
@@ -183,13 +202,32 @@ impl QuoteIntake {
     }
 
     /// Sends the UI thread's accept/refuse result back to the waiting socket peer.
-    pub(crate) fn respond(&self, result: Result<(), (QuoteErrorKind, String)>) {
-        if let Ok(mut guard) = self.control.0.reply.lock()
-            && let Some(tx) = guard.take()
-        {
-            let _ = tx.try_send(result);
-        }
+    pub(crate) fn respond(&self, result: Result<(), Refusal>) {
+        self.control.respond(result);
     }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct AgentIntake {
+    pub(crate) request: AgentRequest,
+    pub(crate) from_person: bool,
+    control: ControlHandle<AgentReply>,
+}
+
+impl AgentIntake {
+    pub(crate) fn try_claim(&self) -> bool {
+        self.control.0.try_claim()
+    }
+
+    pub(crate) fn respond(&self, result: Result<AgentReply, Refusal>) {
+        self.control.respond(result);
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum Intake {
+    Quote(Box<QuoteIntake>),
+    Agent(AgentIntake),
 }
 
 fn clean_label(value: Option<&str>) -> Option<String> {
@@ -261,7 +299,7 @@ fn allowed(peer: u32, own: u32, person: Option<u32>) -> bool {
 }
 
 /// Starts the quote intake listener at `CROWBAR_QUOTE_SOCKET`, if configured.
-pub(crate) fn start_from_env(tx: Sender<QuoteIntake>) {
+pub(crate) fn start_from_env(tx: Sender<Intake>) {
     let Some(path) = std::env::var_os(SOCKET_ENV)
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
@@ -277,15 +315,15 @@ pub(crate) fn start_from_env(tx: Sender<QuoteIntake>) {
     }
 }
 
-/// Listens at `path` for framed quote submissions from `person` (or the shell's own UID).
-pub(crate) fn start(path: &Path, person: Option<u32>, tx: Sender<QuoteIntake>) -> std::io::Result<()> {
+/// Listens at `path` for framed requests from `person` (or the shell's own UID).
+pub(crate) fn start(path: &Path, person: Option<u32>, tx: Sender<Intake>) -> std::io::Result<()> {
     start_with_timeouts(path, person, tx, TOTAL_BUDGET, UI_REPLY_TIMEOUT)
 }
 
-fn start_with_timeouts(
+pub(crate) fn start_with_timeouts(
     path: &Path,
     person: Option<u32>,
-    tx: Sender<QuoteIntake>,
+    tx: Sender<Intake>,
     io_deadline: Duration,
     ui_reply_timeout: Duration,
 ) -> std::io::Result<()> {
@@ -301,7 +339,7 @@ fn accept(
     listener: &UnixListener,
     own: u32,
     person: Option<u32>,
-    tx: &Sender<QuoteIntake>,
+    tx: &Sender<Intake>,
     io_deadline: Duration,
     ui_reply_timeout: Duration,
 ) {
@@ -345,7 +383,7 @@ fn write_reply(framed: &mut FramedStream, reply: &QuoteReply) {
 fn handle_peer(
     stream: UnixStream,
     pending: Arc<AtomicUsize>,
-    tx: &Sender<QuoteIntake>,
+    tx: &Sender<Intake>,
     total_budget: Duration,
     ui_reply_timeout: Duration,
 ) {
@@ -355,8 +393,18 @@ fn handle_peer(
         log::warn!("SHELL quote-intake refused a peer that did not state version 1");
         return;
     }
-    let request = match framed.read_frame_before::<QuoteRequest>(deadline) {
-        Ok(req) => req,
+    let request = framed
+        .read_frame_bytes_before(deadline)
+        .map_err(|error| error.to_string())
+        .and_then(|frame| IntakeRequest::read(&frame).map_err(|error| error.to_string()));
+    let request = match request {
+        Ok(IntakeRequest::Quote(quote)) => *quote,
+        Ok(IntakeRequest::Agent(request)) => {
+            let wait = ui_reply_timeout.min(deadline.saturating_duration_since(Instant::now()));
+            let reply = answer_for_the_agent(request, is_the_persons(&framed), pending, tx, wait);
+            let _ = framed.write_frame_before(&reply, Instant::now() + WRITE_DEADLINE);
+            return;
+        }
         Err(error) => {
             write_reply(
                 &mut framed,
@@ -388,63 +436,97 @@ fn handle_peer(
         return;
     }
 
+    let (handoff, connection) = async_channel::bounded(1);
+    let offer = quote.metadata.offer.map(|kind| OfferedImage { kind, connection });
+    let answer = hand_over(pending, tx, ui_reply_timeout.min(remaining), |control| {
+        Intake::Quote(Box::new(QuoteIntake { quote, offer, control }))
+    });
+    let reply = match answer {
+        Ok(()) => QuoteReply::Ok,
+        Err(NoAnswer::Refused((kind, message))) => QuoteReply::Error { kind, message },
+        Err(unanswered) => QuoteReply::Error {
+            kind: QuoteErrorKind::Unavailable,
+            message: match unanswered {
+                NoAnswer::Full => "Too many pending quotes; try again",
+                NoAnswer::Closed => "Shell is no longer accepting quotes",
+                NoAnswer::TimedOut | NoAnswer::Refused(_) => "Timed out waiting for shell to open quote popover",
+            }
+            .to_string(),
+        },
+    };
+    write_reply(&mut framed, &reply);
+    if reply == QuoteReply::Ok && !handoff.is_closed() {
+        let _ = handoff.try_send(framed);
+    }
+}
+
+enum NoAnswer {
+    Full,
+    Closed,
+    TimedOut,
+    Refused(Refusal),
+}
+
+fn hand_over<T>(
+    pending: Arc<AtomicUsize>,
+    tx: &Sender<Intake>,
+    wait: Duration,
+    intake: impl FnOnce(ControlHandle<T>) -> Intake,
+) -> Result<T, NoAnswer> {
     if pending.fetch_add(1, Ordering::AcqRel) >= MAX_PENDING {
         pending.fetch_sub(1, Ordering::AcqRel);
-        write_reply(
-            &mut framed,
-            &QuoteReply::Error {
-                kind: QuoteErrorKind::Unavailable,
-                message: "Too many pending quotes; try again".to_string(),
-            },
-        );
-        return;
+        return Err(NoAnswer::Full);
     }
-
     let (reply_tx, reply_rx) = sync_channel(1);
     let control = Arc::new(IntakeControl {
         reply: Mutex::new(Some(reply_tx)),
         state: AtomicU8::new(STATE_PENDING),
         pending,
     });
-    let (handoff, connection) = async_channel::bounded(1);
-    let offer = quote.metadata.offer.map(|kind| OfferedImage { kind, connection });
-    let intake = QuoteIntake {
-        offer,
-        quote,
-        control: ControlHandle(control.clone()),
+    tx.send(intake(ControlHandle(control.clone())))
+        .map_err(|_| NoAnswer::Closed)?;
+    let answer = match reply_rx.recv_timeout(wait) {
+        Err(_) if !control.try_expire() => reply_rx.recv_timeout(CLAIMED_REPLY_GRACE),
+        answer => answer,
     };
-    let reply = if tx.send(intake).is_err() {
-        QuoteReply::Error {
+    answer.map_err(|_| NoAnswer::TimedOut)?.map_err(NoAnswer::Refused)
+}
+
+fn is_the_persons(framed: &FramedStream) -> bool {
+    let caller = crowbar_ipc::peer_cred(framed)
+        .and_then(|peer| caller_for_peer_under(framed, peer.pid, DEFAULT_LEVER_CGROUP_PATH));
+    speaks_for_the_person(&caller)
+}
+
+fn speaks_for_the_person(caller: &std::io::Result<CgroupCaller>) -> bool {
+    matches!(caller, Ok(CgroupCaller::Other))
+}
+
+fn answer_for_the_agent(
+    request: AgentRequest,
+    from_person: bool,
+    pending: Arc<AtomicUsize>,
+    tx: &Sender<Intake>,
+    wait: Duration,
+) -> AgentReply {
+    if let Err(message) = request.validate() {
+        let kind = QuoteErrorKind::Invalid;
+        return AgentReply::Error { kind, message };
+    }
+    let answer = hand_over(pending, tx, wait, |control| {
+        Intake::Agent(AgentIntake {
+            request,
+            from_person,
+            control,
+        })
+    });
+    match answer {
+        Ok(reply) => reply,
+        Err(NoAnswer::Refused((kind, message))) => AgentReply::Error { kind, message },
+        Err(NoAnswer::Full | NoAnswer::Closed | NoAnswer::TimedOut) => AgentReply::Error {
             kind: QuoteErrorKind::Unavailable,
-            message: "Shell is no longer accepting quotes".to_string(),
-        }
-    } else {
-        let wait = ui_reply_timeout.min(remaining);
-        match reply_rx.recv_timeout(wait) {
-            Ok(Ok(())) => QuoteReply::Ok,
-            Ok(Err((kind, message))) => QuoteReply::Error { kind, message },
-            Err(_) => {
-                if control.try_expire() {
-                    QuoteReply::Error {
-                        kind: QuoteErrorKind::Unavailable,
-                        message: "Timed out waiting for shell to open quote popover".to_string(),
-                    }
-                } else {
-                    match reply_rx.recv_timeout(CLAIMED_REPLY_GRACE) {
-                        Ok(Ok(())) => QuoteReply::Ok,
-                        Ok(Err((kind, message))) => QuoteReply::Error { kind, message },
-                        Err(_) => QuoteReply::Error {
-                            kind: QuoteErrorKind::Unavailable,
-                            message: "Timed out waiting for shell to open quote popover".to_string(),
-                        },
-                    }
-                }
-            }
-        }
-    };
-    write_reply(&mut framed, &reply);
-    if reply == QuoteReply::Ok && !handoff.is_closed() {
-        let _ = handoff.try_send(framed);
+            message: "The desktop did not answer. Try again.".into(),
+        },
     }
 }
 
@@ -466,11 +548,12 @@ mod tests {
         ))
     }
 
-    fn next(rx: &mut Receiver<QuoteIntake>) -> QuoteIntake {
+    fn next(rx: &mut Receiver<Intake>) -> QuoteIntake {
         let deadline = Instant::now() + PATIENCE;
         loop {
             match rx.try_recv() {
-                Ok(item) => return item,
+                Ok(Intake::Quote(item)) => return *item,
+                Ok(Intake::Agent(item)) => panic!("{item:?} is no quote"),
                 Err(_) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
                 Err(_) => panic!("no quote intake event"),
             }
@@ -484,6 +567,53 @@ mod tests {
         assert!(!allowed(0, 1001, Some(1003)));
         assert!(!allowed(1002, 1001, Some(1003)));
         assert!(!allowed(1003, 1001, None));
+    }
+
+    #[test]
+    fn a_thread_a_bus_and_a_caller_nobody_can_tell_never_speak_for_the_person() {
+        assert!(speaks_for_the_person(&Ok(CgroupCaller::Other)));
+        for caller in [
+            Ok(CgroupCaller::Thread("t-0123456789ab".into())),
+            Ok(CgroupCaller::Lever),
+            Ok(CgroupCaller::UnderLever),
+            Ok(CgroupCaller::StartedByBus),
+            Err(std::io::ErrorKind::NotFound.into()),
+        ] {
+            assert!(!speaks_for_the_person(&caller), "{caller:?}");
+        }
+    }
+
+    #[test]
+    fn a_request_to_the_agent_that_says_nothing_is_refused_before_it_reaches_the_ui() {
+        let path = temp_sock("agent");
+        let (tx, rx) = channel();
+        start_with_timeouts(&path, None, tx, PATIENCE, PATIENCE).unwrap();
+        for bad in [
+            AgentRequest::Ask { text: " ".into() },
+            AgentRequest::Ask {
+                text: "a\u{1b}[2J".into(),
+            },
+            AgentRequest::Ask {
+                text: "a".repeat(2_001),
+            },
+            AgentRequest::OpenThread { thread: "../t".into() },
+        ] {
+            let deadline = Instant::now() + PATIENCE;
+            let mut peer = FramedStream::connect_before(&path, MAX_FRAME, deadline).unwrap();
+            peer.handshake_before(VERSION_1, deadline).unwrap();
+            peer.write_frame_before(&bad, deadline).unwrap();
+            let reply: AgentReply = peer.read_frame_before(deadline).unwrap();
+            let is_invalid = matches!(
+                reply,
+                AgentReply::Error {
+                    kind: QuoteErrorKind::Invalid,
+                    ..
+                }
+            );
+            assert!(is_invalid, "{bad:?}: {reply:?}");
+        }
+        assert!(rx.try_recv().is_err());
+        let _ = fs::remove_file(&path);
     }
 
     #[gpui::test]
@@ -833,7 +963,7 @@ mod tests {
     fn claim_and_expire_are_mutually_exclusive() {
         let pending = Arc::new(AtomicUsize::new(2));
         let (tx1, _rx1) = sync_channel(1);
-        let first = IntakeControl {
+        let first: IntakeControl<()> = IntakeControl {
             reply: Mutex::new(Some(tx1)),
             state: AtomicU8::new(STATE_PENDING),
             pending: pending.clone(),
@@ -842,7 +972,7 @@ mod tests {
         assert!(!first.try_expire());
 
         let (tx2, _rx2) = sync_channel(1);
-        let second = IntakeControl {
+        let second: IntakeControl<()> = IntakeControl {
             reply: Mutex::new(Some(tx2)),
             state: AtomicU8::new(STATE_PENDING),
             pending: pending.clone(),

@@ -1,3 +1,4 @@
+use crowbar_ipc::cgroup::is_valid_thread_cgroup_name;
 use crowbar_ipc::root_helper::misleads;
 use serde::{Deserialize, Serialize};
 
@@ -36,6 +37,11 @@ pub struct App {
     /// Whether its icon needs a light plate behind it on a dark theme.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub plate: bool,
+    /// The thread that saved the recipe, which `vendor-apps save` notes. It
+    /// leads the person back there, and proves nothing: any program of theirs
+    /// can write the file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread: Option<String>,
 }
 
 /// A group of the catalog.
@@ -127,6 +133,7 @@ impl App {
             words: Vec::new(),
             homepage: None,
             plate: false,
+            thread: None,
         }
     }
 
@@ -160,6 +167,13 @@ impl App {
                 WORD_LENGTH.start(),
                 WORD_LENGTH.end()
             ));
+        }
+        if self
+            .thread
+            .as_deref()
+            .is_some_and(|thread| !is_valid_thread_cgroup_name(thread))
+        {
+            return Err("`app.thread` is not a thread's ID".into());
         }
         if let Some(homepage) = &self.homepage {
             crate::apps::check_address(homepage).map_err(|e| format!("`app.homepage`: {e}"))?;

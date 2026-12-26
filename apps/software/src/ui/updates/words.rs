@@ -13,6 +13,7 @@ use crowbar_actions::vendor_apps::{VendorAppCheckItem, VendorAppCheckStatus};
 use crowbar_ui::Icon;
 use crowbaros_software::model::failure::{of_the_system, why as diagnostic};
 use crowbaros_software::model::job::stage;
+use crowbaros_software::model::page::LOOK_OVER;
 use crowbaros_software::model::version::version_in;
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -101,6 +102,11 @@ pub(super) fn app_words(app: &VendorAppCheckItem) -> String {
     } else {
         "Running now. Reopen it afterwards.".into()
     }
+}
+
+pub(super) fn held_words(app: &VendorAppCheckItem) -> String {
+    let why = app.message.as_deref().unwrap_or_default();
+    diagnostic(why, "No update takes it until you install it again.")
 }
 
 pub(super) fn up_to_date_words(last: Option<u64>, cx: &gpui::App) -> String {
@@ -271,6 +277,11 @@ pub(super) fn not_updated_words(failed: &NotUpdated) -> (String, String, String)
         FailedKind::App => (
             format!("{name} wasn't updated"),
             format!("Try {name} again"),
+            said(out_of_reach),
+        ),
+        FailedKind::Held => (
+            format!("{name} wasn't updated"),
+            format!("{LOOK_OVER} {name}"),
             said(out_of_reach),
         ),
         FailedKind::System => (

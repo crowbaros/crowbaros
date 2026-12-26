@@ -272,6 +272,7 @@ impl Person {
             .env("HOME", self.home())
             .env("PATH", path)
             .env("CROWBAR_INSTALL_SHIPPED_RECIPES", self.shipped())
+            .env("CROWBAR_TEST_SYSTEM", self.root.join("system"))
             .envs(env.iter().copied())
             .stdin(Stdio::null())
             .output()
@@ -389,7 +390,7 @@ fn installing_shows_the_origin_and_the_hash_checks_it_and_links_codex() {
     );
     assert!(out.contains(&format!("File:    {}", asset())), "{out}");
     assert!(
-        out.contains(&format!("SHA-256: {sha} (GitHub's digest of the file)")),
+        out.contains(&format!("SHA-256: {sha} (the checksum its release gives the file)")),
         "{out}"
     );
     assert!(out.contains("The download matches its SHA-256."), "{out}");
@@ -535,13 +536,12 @@ fn update_does_not_install_again_the_file_installed_when_the_tag_has_no_version(
 #[test]
 fn update_leaves_an_app_that_updates_itself() {
     let person = Person::new();
-    person.write_recipe(&person.person_recipes(), &person.recipe());
-    person.stand_in.publish("0.1.0", None, None);
-    person.ok(&["vendor-apps", "install", "codex"]);
     let recipe = person
         .recipe()
         .replace("updates_itself = false", "updates_itself = true");
     person.write_recipe(&person.person_recipes(), &recipe);
+    person.stand_in.publish("0.1.0", None, None);
+    person.ok(&["vendor-apps", "install", "codex"]);
     person.stand_in.publish("0.2.0", None, None);
     let out = person.ok(&["vendor-apps", "update"]);
     assert!(out.contains("codex updates itself, so it is left to."), "{out}");
@@ -657,6 +657,7 @@ fn check_says_a_running_app_runs_and_leaves_an_app_that_updates_itself_unasked()
         .recipe()
         .replace("updates_itself = false", "updates_itself = true");
     person.write_recipe(&person.person_recipes(), &recipe);
+    person.ok(&["vendor-apps", "install", "codex"]);
     person.stand_in.asked.lock().unwrap().clear();
     let out = person.ok(&["vendor-apps", "check"]);
     assert_eq!(out.trim(), "codex updates itself.", "{out}");
@@ -1425,7 +1426,11 @@ fn claude_code_compressed_with_zstd_is_checked_against_its_manifest_and_placed_b
     };
     assert!(out.contains("Using CrowbarOS's recipe"), "{out}");
     assert!(
-        out.contains(&format!("Origin:  {}, release 2.1.0", person.stand_in.site())),
+        out.contains(&format!(
+            "Origin:  {}/2.1.0/{}, release 2.1.0",
+            person.stand_in.site(),
+            platform()
+        )),
         "{out}"
     );
     assert!(
@@ -1706,6 +1711,7 @@ fn ctrl_c_while_the_install_step_runs_stops_it_with_what_it_started_and_the_next
         .env("HOME", person.home())
         .env("PATH", path)
         .env("CROWBAR_INSTALL_SHIPPED_RECIPES", person.shipped())
+        .env("CROWBAR_TEST_SYSTEM", person.root.join("system"))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -1873,6 +1879,7 @@ fn run_stopped_at(person: &Person, args: &[&str], point: &str) -> Output {
         .env("HOME", person.home())
         .env("PATH", path)
         .env("CROWBAR_INSTALL_SHIPPED_RECIPES", person.shipped())
+        .env("CROWBAR_TEST_SYSTEM", person.root.join("system"))
         .env("CROWBAR_INSTALL_TEST_STOP_AT", point)
         .stdin(Stdio::null())
         .output()
@@ -2002,6 +2009,7 @@ fn an_update_finds_the_app_removed_while_its_release_was_looked_up_and_leaves_it
         .env("HOME", person.home())
         .env("PATH", path)
         .env("CROWBAR_INSTALL_SHIPPED_RECIPES", person.shipped())
+        .env("CROWBAR_TEST_SYSTEM", person.root.join("system"))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -2157,6 +2165,7 @@ fn a_step_left_running_by_a_killed_run_is_stopped_before_what_it_made_is_put_bac
         .env("HOME", person.home())
         .env("PATH", path)
         .env("CROWBAR_INSTALL_SHIPPED_RECIPES", person.shipped())
+        .env("CROWBAR_TEST_SYSTEM", person.root.join("system"))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -2221,6 +2230,7 @@ fn an_install_started_to_ignore_a_hang_up_keeps_ignoring_it() {
         .env("HOME", person.home())
         .env("PATH", path)
         .env("CROWBAR_INSTALL_SHIPPED_RECIPES", person.shipped())
+        .env("CROWBAR_TEST_SYSTEM", person.root.join("system"))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -2331,7 +2341,8 @@ fn the_antigravity_cli_is_found_by_its_release_manifest_checked_by_its_sha512_an
     let sha512 = hex(&Sha512::digest(&tarball));
     let out = person.ok(&["vendor-apps", "install", "antigravity-cli"]);
     assert!(
-        out.contains(&format!("  Origin:  {}, release 1.5.25", person.stand_in.manifests())),
+        out.contains(&format!("  Origin:  {}/linux_", person.stand_in.manifests()))
+            && out.contains(".json, release 1.5.25\n"),
         "{out}"
     );
     assert!(out.contains("  File:    cli_linux.tar.gz"), "{out}");

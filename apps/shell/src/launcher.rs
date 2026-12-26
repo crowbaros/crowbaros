@@ -663,8 +663,9 @@ impl Launcher {
 
     pub(super) fn open_agent_action(&mut self, action: ThreadAction, window: &mut Window, cx: &mut Context<Self>) {
         let m = self.model.read(cx);
-        if !m.agent.can_open_from_launcher() {
-            self.error = Some("Finish the current action in the Agent’s surface first.".into());
+        let send = matches!(action, ThreadAction::LauncherPrompt { send: true, .. });
+        if let Some(why) = m.agent.refuses_prompt(send) {
+            self.error = Some(why.into());
             cx.notify();
             return;
         }

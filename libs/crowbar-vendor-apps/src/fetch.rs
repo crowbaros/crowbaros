@@ -106,6 +106,106 @@ pub(crate) fn theme_archive(url: &str) -> Result<Box<dyn Read>, crowbar_actions:
     Ok(Box::new(response.into_body().into_reader()))
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Place {
+    under: String,
+    hosts: Vec<String>,
+}
+
+impl Place {
+    pub(crate) fn new(under: &str, hosts: &[String]) -> Self {
+        Self {
+            under: under.trim_end_matches('/').to_owned(),
+            hosts: hosts.to_vec(),
+        }
+    }
+
+    pub(crate) fn host_of(url: &str, hosts: &[String]) -> Result<Self, String> {
+        own_host(url).map(|host| Self::new(host, hosts))
+    }
+
+    fn check(&self, url: &str) -> Result<(), String> {
+        let host_of = |url| split_origin_raw_path(url).map(|(host, _)| host);
+        let there = host_of(url).ok_or("whose host cannot be told")?;
+        let (scheme, host) = there.split_once("://").ok_or("whose host cannot be told")?;
+        let is_there = |named: &String| {
+            own_host(&format!("{scheme}://{named}")).is_ok_and(|named| named.eq_ignore_ascii_case(there))
+        };
+        if is_under_prefix(url, &self.under) || self.hosts.iter().any(is_there) {
+            Ok(())
+        } else if host_of(&self.under).is_some_and(|own| own.eq_ignore_ascii_case(there)) {
+            Err(format!("outside the pinned origin {}", self.under))
+        } else {
+            Err(format!(
+                "on a host the recipe does not name in `origin.redirects`, {host}"
+            ))
+        }
+    }
+
+    pub(crate) fn text(&self, url: &str, accept: &'static str) -> Result<String, String> {
+        self.text_with(url, accept, FOR_TEXT)
+    }
+
+    fn text_with(&self, url: &str, accept: &'static str, patience: Patience) -> Result<String, String> {
+        let mut text = String::new();
+        arriving(url, accept, self, SMALL_LIMIT, patience, &|| false)?
+            .read_to_string(&mut text)
+            .map_err(|e| format!("cannot read {url}: {e}"))?;
+        Ok(text)
+    }
+
+    /// Downloads `url` into a new file at `to`, and returns its SHA-256 and
+    /// its SHA-512.
+    pub(crate) fn download(
+        &self,
+        url: &str,
+        to: &Path,
+        on_bytes: OnBytes<'_>,
+        given_up: GivenUp<'_>,
+    ) -> Result<Hashes, String> {
+        self.download_at_most(url, to, DOWNLOAD_LIMIT, FOR_DOWNLOAD, on_bytes, given_up)
+    }
+
+    /// As `download`, refusing a file larger than `limit`, of which nothing is
+    /// kept.
+    fn download_at_most(
+        &self,
+        url: &str,
+        to: &Path,
+        limit: u64,
+        patience: Patience,
+        on_bytes: OnBytes<'_>,
+        given_up: GivenUp<'_>,
+    ) -> Result<Hashes, String> {
+        let too_large = || format!("{url} is larger than {limit} bytes, so it is refused");
+        let mut body = arriving(url, FILE, self, u64::MAX, patience, given_up)?;
+        let said = body.length;
+        if said.is_some_and(|n| n > limit) {
+            return Err(too_large());
+        }
+        let mut file = File::create_new(to).map_err(|e| format!("cannot make {}: {e}", to.display()))?;
+        let mut told = Instant::now();
+        let result = read_into(url, &mut body, &mut file, to, limit, too_large, &mut |total| {
+            if told.elapsed() >= BETWEEN_LOOKS {
+                told = Instant::now();
+                on_bytes(total, said);
+            }
+        });
+        if result.is_err() {
+            drop(file);
+            let _ = std::fs::remove_file(to);
+        }
+        result
+    }
+
+    pub(crate) fn length(&self, url: &str) -> Option<u64> {
+        let (_, response) = follow(Wanted::HeadersAlone, url, FILE, self, FOR_TEXT).ok()?;
+        length_of(&response)
+    }
+}
+
+const FILE: &str = "application/octet-stream";
+
 #[derive(Clone, Copy)]
 enum Wanted {
     File,
@@ -116,13 +216,15 @@ fn follow(
     wanted: Wanted,
     url: &str,
     accept: &str,
-    home: &str,
-    hosts: &[String],
+    place: &Place,
     patience: Patience,
 ) -> Result<(ureq::Agent, ureq::http::Response<ureq::Body>), String> {
     let client = agent(url)?;
-    let mut current = url.to_string();
+    let (mut current, mut led_by) = (url.to_string(), String::new());
     for _ in 0..=MAX_REDIRECTS {
+        place
+            .check(&current)
+            .map_err(|e| format!("{led_by}{}, {e}, so it is refused", without_query(&current)))?;
         let request = match wanted {
             Wanted::File => client.get(&current),
             Wanted::HeadersAlone => client.head(&current),
@@ -147,7 +249,8 @@ fn follow(
                         without_query(&current)
                     )
                 })?;
-            current = redirected(&current, location, home, hosts)?;
+            led_by = format!("{} redirected to ", without_query(&current));
+            current = redirected(&current, location)?;
             continue;
         }
         if code >= 400 {
@@ -184,17 +287,16 @@ struct Arriving<'a> {
 fn arriving<'a>(
     url: &str,
     accept: &'static str,
-    home: &str,
-    hosts: &[String],
+    place: &Place,
     limit: u64,
     patience: Patience,
     given_up: GivenUp<'a>,
 ) -> Result<Arriving<'a>, String> {
     let (answer, answered) = sync_channel(1);
     let (send, pieces) = sync_channel(PIECES_AHEAD);
-    let (from, home, hosts) = (url.to_string(), home.to_string(), hosts.to_vec());
+    let (from, place) = (url.to_string(), place.clone());
     let reading = move || {
-        let (client, response) = match follow(Wanted::File, &from, accept, &home, &hosts, patience) {
+        let (client, response) = match follow(Wanted::File, &from, accept, &place, patience) {
             Ok(followed) => followed,
             Err(error) => {
                 let _ = answer.send(Err(error));
@@ -279,17 +381,11 @@ fn next_of<T>(pieces: &Receiver<T>, given_up: GivenUp<'_>) -> io::Result<Option<
     }
 }
 
-pub(crate) fn length(url: &str, hosts: &[String]) -> Option<u64> {
-    let accept = "application/octet-stream";
-    let (_, response) = follow(Wanted::HeadersAlone, url, accept, own_host(url).ok()?, hosts, FOR_TEXT).ok()?;
-    length_of(&response)
-}
-
 fn length_of(response: &ureq::http::Response<ureq::Body>) -> Option<u64> {
     response.headers().get("content-length")?.to_str().ok()?.parse().ok()
 }
 
-fn redirected(current: &str, location: &str, home: &str, hosts: &[String]) -> Result<String, String> {
+fn redirected(current: &str, location: &str) -> Result<String, String> {
     let from = without_query(current);
     let next = resolve_redirect(current, location)
         .ok_or_else(|| format!("{from} redirected to {:?}, which is refused", without_query(location)))?;
@@ -300,61 +396,11 @@ fn redirected(current: &str, location: &str, home: &str, hosts: &[String]) -> Re
         ));
     }
     check_url(to)?;
-    check_destination(&next, home, hosts).map_err(|e| format!("{from} redirected to {to}, {e}, so it is refused"))?;
     Ok(next)
 }
 
 fn without_query(url: &str) -> &str {
     url.split(['?', '#']).next().unwrap_or(url)
-}
-
-fn check_destination(url: &str, home: &str, hosts: &[String]) -> Result<(), String> {
-    let origin = |url| split_origin_raw_path(url).map(|(origin, _)| origin);
-    let there = origin(url).ok_or("whose host cannot be told")?;
-    let (scheme, host) = there.split_once("://").ok_or("whose host cannot be told")?;
-    let is_there =
-        |named: &String| own_host(&format!("{scheme}://{named}")).is_ok_and(|named| named.eq_ignore_ascii_case(there));
-    if is_under_prefix(url, home) || hosts.iter().any(is_there) {
-        Ok(())
-    } else if origin(home).is_some_and(|own| own.eq_ignore_ascii_case(there)) {
-        Err(format!("outside the pinned origin {home}"))
-    } else {
-        Err(format!(
-            "on a host the recipe does not name in `origin.redirects`, {host}"
-        ))
-    }
-}
-
-/// A small text, such as a release's description or a file of checksums.
-/// Redirects are followed on its own host and to `hosts`.
-pub(crate) fn text(url: &str, accept: &'static str, hosts: &[String]) -> Result<String, String> {
-    small_text(url, accept, own_host(url)?, hosts, FOR_TEXT)
-}
-
-/// A small text fetched only from under `prefix`: redirects are followed
-/// only when they stay on the same origin and beneath `prefix`'s path, or
-/// lead to `hosts`.
-pub(crate) fn text_under(url: &str, accept: &'static str, prefix: &str, hosts: &[String]) -> Result<String, String> {
-    check_url(prefix)?;
-    let prefix = prefix.trim_end_matches('/');
-    if !is_under_prefix(url, prefix) {
-        return Err(format!("{url} leaves the pinned origin {prefix}, so it is refused"));
-    }
-    small_text(url, accept, prefix, hosts, FOR_TEXT)
-}
-
-fn small_text(
-    url: &str,
-    accept: &'static str,
-    home: &str,
-    hosts: &[String],
-    patience: Patience,
-) -> Result<String, String> {
-    let mut text = String::new();
-    arriving(url, accept, home, hosts, SMALL_LIMIT, patience, &|| false)?
-        .read_to_string(&mut text)
-        .map_err(|e| format!("cannot read {url}: {e}"))?;
-    Ok(text)
 }
 
 fn own_host(url: &str) -> Result<&str, String> {
@@ -418,29 +464,33 @@ fn normalize_path(raw: &str, preserve_trailing_slash: bool) -> Option<String> {
 }
 
 fn is_under_prefix(url: &str, prefix: &str) -> bool {
-    let Some((url_origin, url_raw)) = split_origin_raw_path(url) else {
-        return false;
-    };
-    let Some((prefix_origin, prefix_raw)) = split_origin_raw_path(prefix) else {
+    let (Some((url_origin, url_raw)), Some((prefix_origin, prefix_raw))) =
+        (split_origin_raw_path(url), split_origin_raw_path(prefix))
+    else {
         return false;
     };
     if !url_origin.eq_ignore_ascii_case(prefix_origin) {
         return false;
     }
-    if prefix_raw.trim_matches('/').is_empty() {
+    let prefix_path = prefix_raw.trim_end_matches('/');
+    if prefix_path.is_empty() {
         return true;
     }
-    if url_raw.contains('%') {
-        return false;
-    }
-    let (Some(url_path), Some(prefix_path)) = (normalize_path(url_raw, false), normalize_path(prefix_raw, false))
-    else {
-        return false;
-    };
-    url_path == prefix_path
-        || url_path
-            .strip_prefix(&prefix_path)
-            .is_some_and(|rest| rest.starts_with('/'))
+    let beneath = url_raw.strip_prefix(prefix_path);
+    leads_down(url_raw) && beneath.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+pub(crate) fn with_plain_slashes(address: &str) -> String {
+    let coded = ["%2f", "%2F", "%5c", "%5C"];
+    coded
+        .iter()
+        .fold(address.to_owned(), |address, slash| address.replace(slash, "/"))
+}
+
+fn leads_down(path: &str) -> bool {
+    let path = with_plain_slashes(path).replace("%2e", ".").replace("%2E", ".");
+    let leads_up = path.split('/').any(|part| [".", ".."].contains(&part));
+    !leads_up && !["\\", "%25"].iter().any(|odd| path.contains(odd))
 }
 
 fn resolve_redirect(current: &str, location: &str) -> Option<String> {
@@ -474,18 +524,6 @@ fn resolve_redirect(current: &str, location: &str) -> Option<String> {
     Some(format!("{origin}{normalized}{suffix}"))
 }
 
-/// Downloads `url` into a new file at `to`, and returns its SHA-256 and
-/// its SHA-512. Redirects are followed on its own host and to `hosts`.
-pub(crate) fn download(
-    url: &str,
-    to: &Path,
-    hosts: &[String],
-    on_bytes: OnBytes<'_>,
-    given_up: GivenUp<'_>,
-) -> Result<Hashes, String> {
-    download_at_most(url, to, hosts, DOWNLOAD_LIMIT, FOR_DOWNLOAD, on_bytes, given_up)
-}
-
 pub(crate) fn hashes_of(path: &Path) -> Result<Hashes, String> {
     let cannot = |e| format!("cannot read {}: {e}", path.display());
     let mut file = File::open(path).map_err(cannot)?;
@@ -517,39 +555,6 @@ impl Hashing {
             sha512: hex(&self.sha512.finalize()),
         }
     }
-}
-
-/// As `download`, refusing a file larger than `limit`, of which nothing is
-/// kept.
-fn download_at_most(
-    url: &str,
-    to: &Path,
-    hosts: &[String],
-    limit: u64,
-    patience: Patience,
-    on_bytes: OnBytes<'_>,
-    given_up: GivenUp<'_>,
-) -> Result<Hashes, String> {
-    let too_large = || format!("{url} is larger than {limit} bytes, so it is refused");
-    let accept = "application/octet-stream";
-    let mut body = arriving(url, accept, own_host(url)?, hosts, u64::MAX, patience, given_up)?;
-    let said = body.length;
-    if said.is_some_and(|n| n > limit) {
-        return Err(too_large());
-    }
-    let mut file = File::create_new(to).map_err(|e| format!("cannot make {}: {e}", to.display()))?;
-    let mut told = Instant::now();
-    let result = read_into(url, &mut body, &mut file, to, limit, too_large, &mut |total| {
-        if told.elapsed() >= BETWEEN_LOOKS {
-            told = Instant::now();
-            on_bytes(total, said);
-        }
-    });
-    if result.is_err() {
-        drop(file);
-        let _ = std::fs::remove_file(to);
-    }
-    result
 }
 
 fn read_into(
@@ -592,6 +597,30 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn under(place: &str, hosts: &[String]) -> Place {
+        Place::new(place, hosts)
+    }
+
+    fn on_its_host(url: &str, hosts: &[String]) -> Place {
+        Place::host_of(url, hosts).unwrap()
+    }
+
+    fn led(from: &str, to: &str, home: &str, hosts: &[String]) -> Result<String, String> {
+        let next = redirected(from, to)?;
+        under(home, hosts).check(&next).map(|()| next)
+    }
+
+    fn download_at_most(
+        url: &str,
+        to: &Path,
+        limit: u64,
+        patience: Patience,
+        on_bytes: OnBytes<'_>,
+        given_up: GivenUp<'_>,
+    ) -> Result<Hashes, String> {
+        on_its_host(url, &[]).download_at_most(url, to, limit, patience, on_bytes, given_up)
+    }
     use proptest::prelude::*;
 
     #[test]
@@ -697,7 +726,6 @@ mod tests {
         let hashes = download_at_most(
             &serve_once(b"abc".to_vec(), true),
             &to,
-            &[],
             1000,
             FOR_DOWNLOAD,
             &|_, _| {},
@@ -725,7 +753,6 @@ mod tests {
             let error = download_at_most(
                 &serve_once(vec![7; 5000], say_length),
                 &to,
-                &[],
                 1000,
                 FOR_DOWNLOAD,
                 &|_, _| {},
@@ -739,7 +766,6 @@ mod tests {
         download_at_most(
             &serve_once(vec![7; 500], true),
             &to,
-            &[],
             1000,
             FOR_DOWNLOAD,
             &|_, _| {},
@@ -761,10 +787,10 @@ mod tests {
                 let _ = stream.read(&mut [0; 4096]);
                 let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {length}\r\n\r\nstart");
             });
-            download(&format!("http://127.0.0.1:{port}/file"), &to, &[], &|_, _| {}, &|| {
-                false
-            })
-            .unwrap_err()
+            let url = format!("http://127.0.0.1:{port}/file");
+            on_its_host(&url, &[])
+                .download(&url, &to, &|_, _| {}, &|| false)
+                .unwrap_err()
         };
         let error = said_to_be(8 << 30);
         assert!(error.contains("broke off"), "{error}");
@@ -803,7 +829,7 @@ mod tests {
             whole: FOR_DOWNLOAD.whole,
         };
         let get = |url: &str, name: &str| {
-            download_at_most(url, &dir.path().join(name), &[], 1000, patience, &|_, _| {}, &|| false)
+            download_at_most(url, &dir.path().join(name), 1000, patience, &|_, _| {}, &|| false)
         };
         let start = std::time::Instant::now();
         get(&serve_slowly(12, Duration::from_millis(250), false), "slow").unwrap();
@@ -850,14 +876,14 @@ mod tests {
             ("Transfer-Encoding: chunked\r\n\r\n1\r\nx\r\n0\r\n", b"trailer: 1\r\n"),
         ] {
             let begun = std::time::Instant::now();
-            let error = download_at_most(&trickle(start, part), &to, &[], 1 << 20, patience, &|_, _| {}, &|| {
-                false
-            })
-            .unwrap_err();
+            let error =
+                download_at_most(&trickle(start, part), &to, 1 << 20, patience, &|_, _| {}, &|| false).unwrap_err();
             assert!(error.contains("broke off: it came too slowly"), "{start}: {error}");
             assert!(!to.exists());
             let url = trickle(start, part);
-            let error = small_text(&url, "text/plain", own_host(&url).unwrap(), &[], patience).unwrap_err();
+            let error = on_its_host(&url, &[])
+                .text_with(&url, "text/plain", patience)
+                .unwrap_err();
             assert!(error.contains("it came too slowly"), "{start}: {error}");
             assert!(begun.elapsed() < Duration::from_secs(15), "{:?}", begun.elapsed());
         }
@@ -885,7 +911,7 @@ mod tests {
             let to = dir.path().join("download");
             let began = Instant::now();
             let given_up = || began.elapsed() > Duration::from_millis(300);
-            let error = download_at_most(&url, &to, &[], 1000, FOR_DOWNLOAD, &|_, _| {}, &given_up).unwrap_err();
+            let error = download_at_most(&url, &to, 1000, FOR_DOWNLOAD, &|_, _| {}, &given_up).unwrap_err();
             assert!(began.elapsed() < Duration::from_secs(10));
             assert!(error.contains("given up"), "{error}");
             assert!(!to.exists());
@@ -934,7 +960,7 @@ mod tests {
     }
 
     #[test]
-    fn text_under_follows_same_repository_redirects_and_refuses_escapes() {
+    fn a_place_follows_redirects_beneath_it_and_refuses_escapes() {
         let (port, _) = serve(&[
             ("/repo/dists/a", ">/repo/dists/b"),
             ("/repo/dists/b", "ok"),
@@ -944,7 +970,7 @@ mod tests {
             ("/repo/escape-encoded", ">/repo/%2e%2e/other/Packages"),
         ]);
         let prefix = format!("http://127.0.0.1:{port}/repo");
-        let get = |path: &str| text_under(&format!("{prefix}/{path}"), "text/plain", &prefix, &[]);
+        let get = |path: &str| under(&prefix, &[]).text(&format!("{prefix}/{path}"), "text/plain");
         assert_eq!(get("dists/a").unwrap(), "ok");
         for bad in ["escape-path", "escape-dotdot", "escape-encoded"] {
             let err = get(bad).unwrap_err();
@@ -973,10 +999,15 @@ mod tests {
         let prefix = format!("http://127.0.0.1:{port}/repo");
         let named = [format!("LocalHost:{port}")];
         let index = format!("{prefix}/index");
-        assert_eq!(text_under(&index, "text/plain", &prefix, &named).unwrap(), "the index");
-        assert_eq!(text(&index, "text/plain", &named).unwrap(), "the index");
+        assert_eq!(under(&prefix, &named).text(&index, "text/plain").unwrap(), "the index");
+        assert_eq!(
+            on_its_host(&prefix, &named).text(&index, "text/plain").unwrap(),
+            "the index"
+        );
         let dir = tempfile::TempDir::new().unwrap();
-        download(&index, &dir.path().join("named"), &named, &|_, _| {}, &|| false).unwrap();
+        on_its_host(&prefix, &named)
+            .download(&index, &dir.path().join("named"), &|_, _| {}, &|| false)
+            .unwrap();
         assert_eq!(std::fs::read(dir.path().join("named")).unwrap(), b"the index");
 
         let refused = "does not name in `origin.redirects`";
@@ -984,9 +1015,11 @@ mod tests {
             asked.lock().unwrap().clear();
             let to = dir.path().join("unnamed");
             for error in [
-                text_under(&index, "text/plain", &prefix, hosts).unwrap_err(),
-                text(&index, "text/plain", hosts).unwrap_err(),
-                download(&index, &to, hosts, &|_, _| {}, &|| false).unwrap_err(),
+                under(&prefix, hosts).text(&index, "text/plain").unwrap_err(),
+                on_its_host(&prefix, hosts).text(&index, "text/plain").unwrap_err(),
+                on_its_host(&prefix, hosts)
+                    .download(&index, &to, &|_, _| {}, &|| false)
+                    .unwrap_err(),
             ] {
                 assert!(error.contains(refused), "{hosts:?}: {error}");
             }
@@ -998,15 +1031,23 @@ mod tests {
             );
         }
 
-        let error = text_under(&format!("{prefix}/on"), "text/plain", &prefix, &named).unwrap_err();
+        let error = under(&prefix, &named)
+            .text(&format!("{prefix}/on"), "text/plain")
+            .unwrap_err();
         assert!(error.contains(refused) && error.contains("[::1]"), "{error}");
-        let error = text_under(&format!("{prefix}/back"), "text/plain", &prefix, &named).unwrap_err();
+        let error = under(&prefix, &named)
+            .text(&format!("{prefix}/back"), "text/plain")
+            .unwrap_err();
         assert!(error.contains("outside the pinned origin"), "{error}");
         assert_eq!(
-            text(&format!("{prefix}/back"), "text/plain", &named).unwrap(),
+            on_its_host(&prefix, &named)
+                .text(&format!("{prefix}/back"), "text/plain")
+                .unwrap(),
             "not for the index"
         );
-        let error = text(&format!("{prefix}/round"), "text/plain", &named).unwrap_err();
+        let error = on_its_host(&prefix, &named)
+            .text(&format!("{prefix}/round"), "text/plain")
+            .unwrap_err();
         assert!(error.contains("redirected more than 10 times"), "{error}");
     }
 
@@ -1022,7 +1063,7 @@ mod tests {
             (own, "https://b.example:443/x", own, &named("b.example")),
             (own, "https://b.example/x", own, &named("b.example:443")),
         ] {
-            redirected(from, to, home, hosts).unwrap_or_else(|e| panic!("{from} to {to}: {e}"));
+            led(from, to, home, hosts).unwrap_or_else(|e| panic!("{from} to {to}: {e}"));
         }
         for (from, to, hosts) in [
             (own, "https://a.example:8443/repo", &[][..]),
@@ -1031,7 +1072,41 @@ mod tests {
             (own, "https://b.example:443/x", &named("b.example:8443")),
             ("http://localhost:80/x", "http://localhost:443/x", &named("localhost")),
         ] {
-            redirected(from, to, from, hosts).unwrap_err();
+            led(from, to, from, hosts).unwrap_err();
+        }
+    }
+
+    #[test]
+    fn what_is_beneath_a_place_is_told_by_every_way_to_write_an_address() {
+        let place = under("https://a.example/repo/app/", &[]);
+        for beneath in [
+            "https://a.example/repo/app",
+            "https://a.example/repo/app/tool?of=another",
+            "https://A.example:443/repo/app/v1.2.3%2Bbuild/%40scope%2ftool",
+        ] {
+            assert_eq!(place.check(beneath), Ok(()), "{beneath}");
+        }
+        for elsewhere in [
+            "https://a.example/repo/apple/tool",
+            "https://a.example/repo/app%2fapple/tool",
+            "https://a.example/repo/app%2Fapple/tool",
+            "https://a.example/repo/app%5capple/tool",
+            "https://a.example/repo%2Fapp/tool",
+            "https://a.example/repo",
+            "https://a.example/repo/app/../../x",
+            "https://a.example/repo/app/%2e%2E/x",
+            "https://a.example/repo/app/x%2f..%2F..%2fx",
+            "https://a.example/repo/app/%252e%252e/x",
+            "https://a.example/repo/app/..%5cx",
+            "https://a.example/repo/app\\..\\x",
+            "https://a.example//../repo/app/x",
+            "https://a.example//repo/app/x",
+            "https://a.example:8443/repo/app/x",
+            "https://a.example.evil/repo/app/x",
+            "https://a.example@evil/repo/app/x",
+            "http://a.example/repo/app/x",
+        ] {
+            assert!(place.check(elsewhere).is_err(), "{elsewhere}");
         }
     }
 
@@ -1051,7 +1126,7 @@ mod tests {
             let plain_port = |host: &str| host.strip_suffix(":443").unwrap_or(host).to_string();
             let named_plainly: Vec<String> = named.iter().map(|n| plain_port(n)).collect();
             let location = format!("{scheme}{before}{host}{after}{path}");
-            if let Ok(next) = redirected("https://a.example/repo/index", &location, home, &named) {
+            if let Ok(next) = led("https://a.example/repo/index", &location, home, &named) {
                 let uri: ureq::http::Uri = next.parse().unwrap();
                 let reached = plain_port(uri.authority().unwrap().as_str());
                 prop_assert_eq!(uri.scheme_str(), Some("https"));

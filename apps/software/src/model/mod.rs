@@ -4,6 +4,7 @@
 
 pub mod act;
 mod address;
+pub mod agent;
 pub mod discover;
 pub mod elsewhere;
 mod facts;

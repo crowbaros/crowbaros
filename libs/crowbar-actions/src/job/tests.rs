@@ -591,6 +591,7 @@ fn each_kind_of_job_is_named_to_the_next_one() {
             JobRequest::Install {
                 name: "google-chrome".into(),
                 revision: "1".into(),
+                release: None,
             },
             "Google Chrome is being installed. Try again when it is done.",
         ),

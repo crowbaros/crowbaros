@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
+use crowbar_fs::PERSON_CONFIG_DIR;
 use crowbar_ipc::root_helper::SERVICE_DIR;
 use serde::Deserialize;
 
@@ -21,6 +22,11 @@ const PROGRAMS: &str = "/usr/bin";
 const MOST_IN_A_RECORD: u64 = 1 << 20;
 #[cfg(feature = "test-support")]
 const ENV_TEST_SYSTEM: &str = "CROWBAR_TEST_SYSTEM";
+
+/// The folder of the person's own recipes, from the home.
+pub fn own_recipes_folder() -> PathBuf {
+    Path::new(PERSON_CONFIG_DIR).join("recipes")
+}
 
 /// Where this machine keeps what says that an app is installed.
 #[derive(Clone, Debug)]
@@ -91,15 +97,27 @@ impl Machine {
         is_its_own.then(|| app.to_owned())
     }
 
-    pub(crate) fn was_changed_between(&self, name: &str, since: u64, now: u64) -> bool {
-        let record = self.install_record(name);
-        match record.metadata().and_then(|about| about.modified()) {
-            Ok(written) => written
-                .duration_since(UNIX_EPOCH)
-                .is_ok_and(|written| written.as_secs() > since && written.as_secs() <= now),
-            Err(_) => record.parent().is_none_or(|folder| !folder.exists()),
-        }
+    /// The person's own recipe of this name, whether or not there is one.
+    pub fn own_recipe(&self, name: &str) -> PathBuf {
+        self.home.join(own_recipes_folder()).join(format!("{name}.toml"))
     }
+
+    pub(crate) fn was_changed_between(&self, name: &str, since: u64, now: u64) -> bool {
+        self.was_installed_or_removed_between(name, since, now)
+            || was_written_between(&self.own_recipe(name), since, now)
+    }
+
+    pub(crate) fn was_installed_or_removed_between(&self, name: &str, since: u64, now: u64) -> bool {
+        let record = self.install_record(name);
+        let is_removed = !record.exists() && record.parent().is_none_or(|folder| !folder.exists());
+        is_removed || was_written_between(&record, since, now)
+    }
+}
+
+fn was_written_between(file: &Path, since: u64, now: u64) -> bool {
+    let written = file.metadata().and_then(|about| about.modified()).ok();
+    let written = written.and_then(|written| written.duration_since(UNIX_EPOCH).ok());
+    written.is_some_and(|written| written.as_secs() > since && written.as_secs() <= now)
 }
 
 /// Whether the app is installed, by looking for one file: the record of its

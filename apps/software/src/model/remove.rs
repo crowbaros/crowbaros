@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use super::act::Act;
-use super::facts::{stays, what_it_has, with_needs};
+use super::facts::{as_told, stays, what_it_has};
 use super::item::{AppItem, From, ItemId, Mine, State};
 use super::job::why_it_stays;
 use super::page::{Details, busy};
@@ -54,7 +54,7 @@ const NEEDS_ARE_UNKNOWN: &str = "It isn't known what else needs it, so it can't 
 /// The question about `item`. **Remove** is blocked for what is not there and
 /// for what CrowbarOS or anything else needs, whatever link led here.
 pub fn question(item: &AppItem, details: &Loaded<Details>, trash: bool, shelf: &Shelf) -> RemoveQuestion {
-    let item = &with_needs(item, details.ready());
+    let item = &as_told(item, details.ready());
     let mut is_unknown = false;
     let mut offer = None;
     let mut notes = Vec::new();

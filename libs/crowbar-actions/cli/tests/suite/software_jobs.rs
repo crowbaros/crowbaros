@@ -90,6 +90,7 @@ pub(super) fn install(machine: &Machine, name: &str) -> JobRequest {
     JobRequest::Install {
         name: name.into(),
         revision: revision(machine, name),
+        release: None,
     }
 }
 

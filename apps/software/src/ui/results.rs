@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 
+use super::agent;
 use super::layout::Layout;
 use super::parts::{group_title, lines, muted, page, prose, stack};
 use super::view::{Pen, View};
@@ -18,8 +19,10 @@ pub(super) fn body(view: &View<'_>, w: &mut Window, cx: &mut App) -> Div {
     if found.is_empty() && matches!(found.void, Loaded::Ready(())) {
         let title = pen.title(format!("Nothing called “{query}”"), w, cx);
         let why = muted("page-line", Role::Status, NOT_FOUND, p);
+        let as_a_website = super::website::offer(view, query, w, cx);
+        let ask = agent::ask(view, query, as_a_website, w, cx);
         let nothing = stack(12.).pt(px(24.)).child(title).child(prose(p).child(why));
-        return page().child(nothing.children(super::website::offer(view, query, w, cx)));
+        return page().child(nothing.child(ask));
     }
     let mut body = page().child(pen.title(format!("“{query}”"), w, cx));
     if !found.apps.is_empty() {

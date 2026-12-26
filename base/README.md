@@ -1060,10 +1060,10 @@ least a minute apart. A check made more than 15 minutes late, as after the machi
 slept, starts the waits again at 1 minute if it fails. A check that takes over 5
 minutes is ended with the XBPS it runs. While an update of everything runs, no check is made.
 
-The service also watches XBPS's package database and the install record of each
-app with an update ready. When a package is no longer at the version it was
-found at, or an app was installed again or removed, that update is taken out
-within seconds, with no other check, whichever program made the change. An
+The service also watches XBPS's package database, and the install record and the
+person's own recipe of each app with an update ready. When a package is no
+longer at the version it was found at, an app was installed again or removed, or
+its own recipe was saved, that update is taken out within seconds, with no other check, whichever program made the change. An
 update made while the service was stopped is taken out when it starts, before it
 looks again.
 

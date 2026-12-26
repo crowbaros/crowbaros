@@ -10,6 +10,7 @@ use super::shelf::{Loaded, Shelf};
 use super::step::Step;
 use super::system::SystemRow;
 use crowbar_actions::apps::end_of_host;
+use crowbar_actions::vendor_apps::HeldBy;
 
 /// The page of an app or a package, in the order it is shown.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -65,6 +66,9 @@ pub struct Panel {
     pub title: String,
     pub words: String,
     pub sign: Sign,
+    /// What stands between the words and the button, in two columns as the
+    /// page's own facts.
+    pub facts: Vec<Fact>,
     pub button: Option<Button>,
     /// What **Details** holds: what the job printed.
     pub printed: Option<String>,
@@ -97,8 +101,12 @@ pub enum RowEnd {
     Nothing,
 }
 
-const WAITS: &str = "It waits for the network.";
+pub(super) const WAITS: &str = "It waits for the network.";
 const IN_THE_BROWSER: &str = "It goes on in your browser. Come back here once you are done.";
+const NOT_READ: &str = "Where it comes from isn't looked up yet.";
+const NOT_FOUND: &str = "Where it comes from couldn't be looked up. Open this page again to try once more.";
+/// Leads to the page that says where an app comes from.
+pub const LOOK_OVER: &str = "Look over";
 
 const LONGEST_IN_THE_SIDEBAR: usize = 40;
 const LONGEST_IN_THE_BAR: usize = 28;
@@ -203,7 +211,11 @@ fn button(label: &str, about: &str, act: Act, look: Look, blocked: Option<String
 }
 
 fn install(id: &ItemId, name: &str, look: Look, shelf: &Shelf) -> Button {
-    button("Install", name, Act::Install(id.clone()), look, blocked(shelf, true))
+    let act = Act::Install {
+        id: id.clone(),
+        release: None,
+    };
+    button("Install", name, act, look, blocked(shelf, true))
 }
 
 pub fn row_end(item: &AppItem, shelf: &Shelf) -> RowEnd {
@@ -211,7 +223,13 @@ pub fn row_end(item: &AppItem, shelf: &Shelf) -> RowEnd {
         return job.percent.map_or(RowEnd::Working, RowEnd::Percent);
     }
     if item.can_be_installed() {
-        return RowEnd::Button(install(&item.id, &item.label(), Look::Plain, shelf));
+        let label = item.label();
+        return RowEnd::Button(if item.is_for_the_person_to_check() {
+            let page = Act::Go(Route::Item(item.id.clone()));
+            button(LOOK_OVER, &label, page, Look::Plain, None)
+        } else {
+            install(&item.id, &label, Look::Plain, shelf)
+        });
     }
     match (&item.opens, item.state) {
         (Some(entry), _) => RowEnd::Button(open(item, entry, Look::Quiet)),
@@ -277,7 +295,10 @@ pub(super) fn leads(item: &AppItem, left: &Left, shelf: &Shelf) -> Option<Button
         Left::Setup { needs_network, .. } => Some(button(
             "Finish setup",
             &format!("of {label}"),
-            Act::Install(item.id.clone()),
+            Act::Install {
+                id: item.id.clone(),
+                release: None,
+            },
             Look::Primary,
             blocked(shelf, *needs_network),
         )),
@@ -294,13 +315,35 @@ pub(super) fn leads(item: &AppItem, left: &Left, shelf: &Shelf) -> Option<Button
     }
 }
 
-fn buttons(item: &AppItem, left: &Left, shelf: &Shelf) -> Vec<Button> {
+fn once_its_place_is_known(button: Button, item: &AppItem, read: Option<&Details>) -> Button {
+    if !item.is_for_the_person_to_check() {
+        return button;
+    }
+    let app = read.and_then(Details::of_an_app);
+    let release = app.and_then(|app| app.latest.as_ref()?.id.clone());
+    let why = match app {
+        _ if release.is_some() => None,
+        Some(app) if app.latest_error.is_some() => Some(NOT_FOUND),
+        Some(_) | None => Some(NOT_READ),
+    };
+    Button {
+        blocked: button.blocked.or_else(|| why.map(str::to_owned)),
+        act: Act::Install {
+            id: item.id.clone(),
+            release,
+        },
+        ..button
+    }
+}
+
+fn buttons(item: &AppItem, read: Option<&Details>, left: &Left, shelf: &Shelf) -> Vec<Button> {
     let mut buttons = Vec::new();
     if item.state == State::NotKnown {
         return buttons;
     }
     if item.can_be_installed() {
-        buttons.push(install(&item.id, &item.label(), Look::Primary, shelf));
+        let install = install(&item.id, &item.label(), Look::Primary, shelf);
+        buttons.push(once_its_place_is_known(install, item, read));
     }
     if item.state == State::NotInstalled {
         if item.mine != Mine::No {
@@ -347,7 +390,7 @@ pub fn page(item: &AppItem, details: &Loaded<Details>, shelf: &Shelf) -> AppPage
     let read = details.ready();
     let item = &AppItem {
         opens: facts::opens(item, read),
-        ..facts::with_needs(item, read)
+        ..facts::as_told(item, read)
     };
     let job = running(&item.id, shelf);
     let left = left(item, read.and_then(Details::of_an_app), shelf);
@@ -363,7 +406,7 @@ pub fn page(item: &AppItem, details: &Loaded<Details>, shelf: &Shelf) -> AppPage
         icon: item.icon.clone(),
         head: match job {
             Some(job) => Head::Job(Box::new(job.clone())),
-            None => Head::Buttons(buttons(item, &left, shelf)),
+            None => Head::Buttons(buttons(item, read, &left, shelf)),
         },
         panels: panels(item, read, &left, shelf),
         about: read.map_or_else(Vec::new, |read| facts::about(item, read)),
@@ -382,7 +425,9 @@ fn missing(item: &AppItem, details: &Loaded<Details>, shelf: &Shelf) -> Option<M
         Loaded::Loading => Some(Missing::Reading),
         Loaded::Failed(why) => Some(Missing::Failed(why.clone())),
         Loaded::Ready(Details::App(app))
-            if item.can_be_installed() && !app.installed && app.latest.is_none() && shelf.online =>
+            if (item.can_be_installed() && !app.installed || app.held.is_some())
+                && app.latest.is_none()
+                && shelf.online =>
         {
             match &app.latest_error {
                 None => Some(Missing::Reading),
@@ -407,13 +452,48 @@ fn panels(item: &AppItem, details: Option<&Details>, left: &Left, shelf: &Shelf)
         (ended, rest) => ended.into_iter().chain(rest).collect(),
     };
     let standing = no_recipe(item, details)
-        .or_else(|| own_recipe(item))
+        .or_else(|| held(item, details?, shelf))
+        .or_else(|| own_recipe(item).filter(|_| item.thread.is_none()))
         .or_else(|| waiting_update(item));
     what_became_of_it
         .into_iter()
         .chain(files_missing(item, details))
         .chain(standing)
         .collect()
+}
+
+fn held(item: &AppItem, details: &Details, shelf: &Shelf) -> Option<Panel> {
+    let app = details.of_an_app()?;
+    let held = app.held.as_ref()?;
+    let (title, words) = match held.why {
+        HeldBy::RecipeChanged => (
+            "Its recipe has changed since you installed it",
+            "No update uses the recipe",
+        ),
+        HeldBy::RecipeNotNoted => (
+            "Its recipe may have changed since you installed it",
+            "No update uses the recipe",
+        ),
+        HeldBy::ReleaseMoved => ("Its files come from another place now", "No update takes them"),
+    };
+    let label = item.label();
+    let again = Button {
+        label: "Install again".into(),
+        name: format!("Install {label} again"),
+        ..install(&item.id, &label, Look::Plain, shelf)
+    };
+    Some(Panel {
+        title: title.into(),
+        words: format!(
+            "{words} until you install the app again. Check first that this is where you expect it to come from."
+        ),
+        sign: Sign::Note,
+        facts: facts::of_what_is_held(app, held),
+        button: running(&item.id, shelf)
+            .is_none()
+            .then(|| once_its_place_is_known(again, item, Some(details))),
+        printed: None,
+    })
 }
 
 pub(super) fn what_is_left(item: &AppItem, left: &Left) -> Option<Panel> {
@@ -438,6 +518,7 @@ pub(super) fn what_is_left(item: &AppItem, left: &Left) -> Option<Panel> {
         title,
         words,
         sign,
+        facts: Vec::new(),
         button: None,
         printed: None,
     })
@@ -474,6 +555,7 @@ pub fn result(job: &JobView, shelf: &Shelf) -> Option<Panel> {
         } else {
             Sign::Alert
         },
+        facts: Vec::new(),
         button: None,
         printed: ended.printed.clone(),
     })
@@ -503,6 +585,7 @@ fn files_missing(item: &AppItem, details: Option<&Details>) -> Option<Panel> {
         title: FILES_MISSING.into(),
         words: format!("{gone} {next}"),
         sign: Sign::Alert,
+        facts: Vec::new(),
         button: None,
         printed: None,
     })
@@ -525,14 +608,15 @@ fn no_recipe(item: &AppItem, details: Option<&Details>) -> Option<Panel> {
     let what = item.line.rsplit(" · ").next();
     Some(Panel {
         title: what.unwrap_or(&item.line).to_owned(),
-        words: refused.map_or_else(|| still.into(), |why| format!("{why} {still}")),
+        words: refused.map_or_else(|| still.into(), |why| format!("{}. {still}", why.trim_end_matches('.'))),
         sign: Sign::Note,
+        facts: Vec::new(),
         button: None,
         printed: None,
     })
 }
 
-fn own_recipe(item: &AppItem) -> Option<Panel> {
+pub(super) fn not_tested(item: &AppItem) -> Option<String> {
     let Mine::Own { replaces_shipped } = item.mine else {
         return None;
     };
@@ -546,13 +630,18 @@ fn own_recipe(item: &AppItem) -> Option<Panel> {
     } else {
         "Check that this is where you expect it to come from."
     };
+    Some(format!(
+        "CrowbarOS hasn't tested it. {check} The recipe is {}.toml.{replaces}",
+        item.id.name()
+    ))
+}
+
+fn own_recipe(item: &AppItem) -> Option<Panel> {
     Some(Panel {
         title: "A recipe in your own folder".into(),
-        words: format!(
-            "CrowbarOS hasn't tested it. {check} The recipe is {}.toml.{replaces}",
-            item.id.name()
-        ),
+        words: not_tested(item)?,
         sign: Sign::Note,
+        facts: Vec::new(),
         button: None,
         printed: None,
     })
@@ -567,6 +656,7 @@ fn waiting_update(item: &AppItem) -> Option<Panel> {
         title: "An update is ready".into(),
         words: "Void's packages are updated together, never one alone.".into(),
         sign: Sign::Note,
+        facts: Vec::new(),
         button: Some(Button {
             name: "See updates".into(),
             ..button("See updates", "", Act::Go(Route::Updates), Look::Plain, None)

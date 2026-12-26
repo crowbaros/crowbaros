@@ -364,6 +364,7 @@ impl Update<'_> {
         for (stream, text) in said.into_inner().unwrap_or_else(PoisonError::into_inner) {
             self.tell.say(stream, &text);
         }
+        let waiting = ReadyUpdates::read(self.machine.jobs).apps;
         self.note_what_is_ready(&pending, planned.as_deref());
         let mut failed = Vec::new();
         if let Err(void) = &pending {
@@ -376,14 +377,19 @@ impl Update<'_> {
                 Box::new(NoApps)
             }
         };
-        let waiting = ReadyUpdates::read(self.machine.jobs).apps;
         failed.extend(planned.missed().iter().map(|missed| {
             let why = missed.message.as_deref().unwrap_or("Its update cannot be used.");
             let version = waiting
                 .iter()
                 .find(|app| app.name == missed.name)
                 .and_then(|app| app.version.clone());
-            app_not_updated(&missed.name, &missed.label, version, why)
+            NotUpdated {
+                kind: match missed.status {
+                    VendorAppCheckStatus::Held => FailedKind::Held,
+                    _ => FailedKind::App,
+                },
+                ..app_not_updated(&missed.name, &missed.label, version, why)
+            }
         }));
         for failed in &failed {
             self.tell
@@ -434,12 +440,15 @@ impl Update<'_> {
             running: Vec::new(),
             download: app.download,
         };
-        let not_known = |app: &VendorAppCheckItem| VendorAppCheckItem {
-            status: VendorAppCheckStatus::Unreachable,
+        let as_known = |app: &VendorAppCheckItem| VendorAppCheckItem {
+            status: match app.status {
+                VendorAppCheckStatus::Held => VendorAppCheckStatus::Held,
+                _ => VendorAppCheckStatus::Unreachable,
+            },
             ..app.clone()
         };
         let apps = planned.map_or_default(|planned| {
-            let missed = planned.missed().iter().map(not_known);
+            let missed = planned.missed().iter().map(as_known);
             planned.apps().iter().map(available).chain(missed).collect()
         });
         let missed = |source, error: &ActionError| UpdateProblem {

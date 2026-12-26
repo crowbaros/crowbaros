@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use super::claims::{self, For, Held};
 use super::{
-    AsRoot, Context, START_FILE, check_home, check_root_acts, installed, kept_appimage, kept_program, label, next_step,
+    AsRoot, Context, START_FILE, check_home, check_root_acts, kept_appimage, kept_program, label, names, next_step,
     packages, refuse_systems_root, reported_version, run_unmet_root_acts, system, void_app, web, write_start,
 };
 use crate::format::appimage::{self, AppImage};
@@ -42,7 +42,7 @@ pub(crate) fn install_app(
             "The {name} recipe changed. Review it again before installing."
         )));
     }
-    installed::refuse_another_kind(cx, &found)?;
+    names::refuse_a_name_in_use(cx, &found)?;
     if let Some(web) = found.entry.web().cloned() {
         return web::install(cx, found, &web, out);
     }
@@ -55,6 +55,13 @@ pub(crate) fn install_app(
     check_home(cx, &found).map_err(ActionError::invalid_input)?;
     let machine = recipe.machine(cx.arch, cx.musl).map_err(ActionError::invalid_input)?;
     let release = system::release(cx, &found, &machine).map_err(ActionError::unavailable)?;
+    if let Some(shown) = &args.release
+        && !shown.eq_ignore_ascii_case(&release.id(&found.toml).map_err(ActionError::unavailable)?)
+    {
+        return Err(ActionError::conflict(
+            "The release names another file now. Look it over again.",
+        ));
+    }
     check_root_acts(recipe, &release.tag)?;
     let Preflight::Proceed(checked) = preflight_install(cx, &found, &release, &machine, None, out)? else {
         unreachable!("install preflight has no expected record to skip on");
@@ -71,7 +78,9 @@ pub(crate) fn install_app(
             fetched.unpacked.as_ref(),
             out,
         )?;
-        journal::lock(&cx.home, out)
+        names::refuse_a_name_in_use(cx, &found)
+            .map_err(|e| e.message)
+            .and_then(|()| journal::lock(&cx.home, out))
             .and_then(|lock| put_in_place(cx, &found, &release, &lock, &as_root, &fetched, out))
             .map_err(|e| as_root.naming_what_stays(classify_install_error(e)))
     };
@@ -95,9 +104,8 @@ fn with_the_step_left(cx: &Context, found: &Found, done: VendorAppInstallResult)
 
 #[derive(Clone)]
 pub(super) struct Checked {
-    asset: String,
     expected: digest::Expected,
-    more: Vec<(String, digest::Expected)>,
+    more: Vec<digest::Expected>,
     was_installed: bool,
     _needs: Option<Arc<Held>>,
 }
@@ -145,24 +153,19 @@ pub(super) fn fetch_checked(
     given_up: &dyn Fn() -> bool,
     out: &Output<'_>,
 ) -> Result<Fetched, ActionError> {
-    let asset = release.asset(&checked.asset).map_err(ActionError::unavailable)?;
+    let asset = release.file().map_err(ActionError::unavailable)?;
     announce(found, release, asset, &checked.expected, out);
     out.step(StepName::Download);
-    let of_all = |file: &Asset, before: u64, done: u64, said: Option<u64>| {
-        let sizes = release.assets.iter().map(|other| other.size);
-        let total = if checked.more.is_empty() {
-            said.or(file.size)
-        } else {
-            sizes.sum()
-        };
-        out.bytes(before + done, total);
-    };
     let get = |file: &Asset, expected: &digest::Expected, name: &str, before: u64| {
         out.out_line(&format!("Downloading {}", file.url));
         let path = cx.home.download(name);
-        let here = |done, said| of_all(file, before, done, said);
-        let got =
-            fetch::download(&file.url, &path, &release.redirects, &here, given_up).map_err(ActionError::unavailable)?;
+        let here = |done, said: Option<u64>| {
+            let said = said.filter(|_| checked.more.is_empty());
+            out.bytes(before + done, said.or_else(|| release.size_told()));
+        };
+        let got = release
+            .download(file, &path, &here, given_up)
+            .map_err(ActionError::unavailable)?;
         let download = Download(path);
         refuse_mismatch(expected, &got).map_err(ActionError::io)?;
         Ok::<_, ActionError>((download, got))
@@ -170,8 +173,8 @@ pub(super) fn fetch_checked(
     let (download, hashes) = get(asset, &checked.expected, &found.name, 0)?;
     let mut others = Vec::new();
     let mut before = asset.size.unwrap_or(0);
-    for (number, (name, expected)) in checked.more.iter().enumerate() {
-        let file = release.asset(name).map_err(ActionError::unavailable)?;
+    let files = release.files().map_err(ActionError::unavailable)?;
+    for (number, (file, expected)) in files.into_iter().skip(1).zip(&checked.more).enumerate() {
         others.push(get(file, expected, &format!("{}.{number}", found.name), before)?.0);
         before += file.size.unwrap_or(0);
     }
@@ -208,15 +211,11 @@ pub(super) fn preflight_install(
 ) -> Result<Preflight, ActionError> {
     let recipe = found.download().map_err(ActionError::invalid_input)?;
     let name = &found.name;
-    let asset_name = recipe
-        .asset_of(machine, &release.tag)
-        .map_err(ActionError::invalid_input)?;
-    let asset = release.asset(&asset_name).map_err(ActionError::unavailable)?;
-    let expected = system::expected(recipe, release, asset, machine).map_err(ActionError::unavailable)?;
-    let more = system::more_packages(recipe, release, &asset.name, machine).map_err(ActionError::unavailable)?;
+    let expected = system::expected(recipe, release, machine).map_err(ActionError::unavailable)?;
+    let more = system::expected_of_the_others(recipe, release, machine).map_err(ActionError::unavailable)?;
     let _lock = journal::lock(&cx.home, out).map_err(ActionError::io)?;
     journal::refuse_while_kept(&cx.home, name, "installed").map_err(ActionError::conflict)?;
-    installed::refuse_another_kind(cx, found)?;
+    names::refuse_another_kind(cx, found)?;
     let replacing = cx.home.record(name).map_err(ActionError::io)?;
     if let Some(expected) = expected_record {
         match replacing.as_ref() {
@@ -250,7 +249,6 @@ pub(super) fn preflight_install(
         For::Install
     };
     Ok(Preflight::Proceed(Checked {
-        asset: asset_name,
         expected,
         more,
         was_installed: replacing.is_some(),
@@ -382,9 +380,9 @@ pub(super) fn put_in_place(
 ) -> Result<VendorAppInstallResult, String> {
     let recipe = found.download()?;
     let name = &found.name;
-    let asset = release.asset(&fetched.checked.asset)?;
+    let asset = release.file()?;
     let expected = &fetched.checked.expected;
-    installed::refuse_another_kind(cx, found).map_err(|e| e.message)?;
+    names::refuse_another_kind(cx, found).map_err(|e| e.message)?;
     let replacing = cx.home.record(name)?;
     if let Some(step) = &recipe.install {
         let made_before = replacing.as_ref().map_or_default(|old| old.creates.as_slice());
@@ -506,6 +504,9 @@ pub(super) fn put_in_place(
         void: None,
         recipe: found.path.clone(),
         origin: release.origin.clone(),
+        taken_from: Some(release.taken_from()?),
+        release: Some(release.tag.clone()),
+        revision: Some(RecipeRevision::of(&found.toml).to_string()),
         asset: asset.name.clone(),
         sha256: got.sha256.clone(),
         sha512: Some(got.sha512.clone()),

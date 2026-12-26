@@ -226,10 +226,15 @@ impl Machine<'_> {
         let (socket, vendor_apps) = (self.root_helper_socket, self.vendor_apps);
         let on = |progress: Progress<'_>| tell.report(progress);
         match request {
-            JobRequest::Install { name, revision } => {
+            JobRequest::Install {
+                name,
+                revision,
+                release,
+            } => {
                 let args = VendorAppsInstallArgs {
                     name: name.clone(),
                     revision: Some(revision.clone()),
+                    release: release.clone(),
                 };
                 let installed = vendor_apps.install(socket, &args, &on)?;
                 return Ok(Went::Installed(installed.next));

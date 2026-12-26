@@ -41,7 +41,7 @@ pub(super) fn vendor_check_item_schema() -> Value {
             "label": label_schema(),
             "status": {
                 "type": "string",
-                "enum": ["available", "up_to_date", "updates_itself", "nothing_to_update", "with_system", "unreachable", "failed"]
+                "enum": ["available", "up_to_date", "updates_itself", "nothing_to_update", "with_system", "unreachable", "failed", "held"]
             },
             "release": { "type": "string" },
             "version": { "type": "string" },
@@ -112,7 +112,7 @@ fn result_schema() -> Value {
                 "items": {
                     "type": "object",
                     "properties": {
-                        "kind": { "type": "string", "enum": ["app", "system", "unchecked_void", "unchecked_vendors"] },
+                        "kind": { "type": "string", "enum": ["app", "held", "system", "unchecked_void", "unchecked_vendors"] },
                         "name": { "type": "string" },
                         "label": label_schema(),
                         "version": { "type": "string", "description": "The version an app was left at, where that is known." },

@@ -86,8 +86,7 @@ and every installed one, so that a package Void no longer has, or whose list
 cannot be read, is found too. Apps come first. The packages follow under their own
 heading, since nobody at CrowbarOS tested them. An app is found by what Void says
 of its package too. Until the installed packages are read, no package is offered
-for install. When nothing is found and an address was typed, **Add it as a website**
-opens the form with that address.
+for install.
 
 A Void package with a launcher entry is found by the names of the apps in it,
 and shown by the name and icon of the one it is known by, from [the file Base
@@ -121,12 +120,40 @@ and **Remove…** are then about it. While the maker's app is not installed, the
 package's row stands in place of the app's in every list. That stays so while the
 installed packages are read again, and when that fails. A package that shares
 only one name with an app of the catalog, as `notion`, a window manager, does,
-is another program and always has its own row.
+is another program and always has its own row. A recipe of the person's own stands for
+no package and no app of the catalog, whatever its name: its row says **Your recipe**,
+and the package keeps its own.
 
 The list of all of Void's packages keeps the row of such a package, as `ghostty`.
 **Install** there, and the page it leads to, are about the package of Void's and
 never about the maker's app. For an app that is made of Void's packages, both are
 the app's.
+
+A search that finds nothing offers **Ask the Agent to find it**, and beside it **Add it
+as a website** when an address was typed, which opens the form with it. The first opens the
+Agent's surface on a new thread that names the app and asks for a recipe, never
+for an install. When Lever is offline or needs setup, the words wait there as a
+draft and Software says why. When the surface waits for an answer of the
+person's, nothing is asked, and it says that. Without a network the button waits.
+Software is not told how the thread ends. Once the Agent was asked it says that
+alone, remembers it while the window is open, and offers **Ask again**.
+What the Agent saves shows in the search at once, and the Agent opens its page.
+There the person sees where it comes from and what checks the download, and
+chooses **Install** or **Discard recipe**. **Open the thread** leads back to the
+Agent's work.
+
+A recipe names the thread that saved it, and the page says "The Agent found this
+for you" only then. A file that names none may have been written by anybody, so
+its page claims no author. The mark is no proof either: any program of the
+person's can write the file. What an install rests on is the origin and the
+checksum, which are the engine's to read and to hold the download to. So the page
+names each place whole, with the commands the recipe runs. **Install** waits
+until that is read and the release is looked up, since a release can name a file
+elsewhere. A list has **Look over** in place of **Install** for such an app. Once
+it is installed, the page names where its files came from. When its
+recipe has changed since, a panel shows what the recipe would do now and has
+**Install again**, and until then no update uses it. A removal goes by what was
+noted at the install.
 
 An install, an update or a removal is a [job](../../GLOSSARY.md) that goes on when
 the window is closed. Its progress takes the place of the button on the app's page
@@ -225,6 +252,13 @@ look. An app leads to its page. The Linux kernel and the NVIDIA driver, which
 need a restart, have a row each. The other packages share one, and **Show**
 lists them. An app is named as in the catalog, while the ask names its recipe's
 file.
+
+An app that no update takes until it is installed again, since its recipe changed
+or its files come from another place now, has a line of its own above the
+updates, with why and **Look over**, which leads to its page. It is not counted
+as an update. The line stays until a look finds that an update takes the app
+again, or the app is installed again or removed. Until then the page says at most
+that everything else is up to date.
 
 The button calls `crowbar_actions::software::updates::start_in_background`,
 the same [action](../../libs/crowbar-actions/README.md#updating-everything) the

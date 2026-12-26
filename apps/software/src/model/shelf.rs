@@ -160,6 +160,7 @@ impl VoidRow {
             revision: None,
             next: None,
             packages: Vec::new(),
+            thread: None,
         }
     }
 }
@@ -193,6 +194,9 @@ impl Part {
         Self::Installed,
         Self::Void,
     ];
+
+    /// What may be another one once a job has ended.
+    pub const AFTER_A_JOB: [Self; 4] = [Self::Catalog, Self::Installed, Self::Packages, Self::Updates];
 }
 
 /// What reading one [`Part`] gave.
@@ -307,7 +311,7 @@ impl Shelf {
                     }
                 }
                 if ran && !self.is_busy() {
-                    again = vec![Part::Catalog, Part::Installed, Part::Packages, Part::Updates];
+                    again = Part::AFTER_A_JOB.to_vec();
                 }
             }
             Reading::Network { online } => self.online = online,

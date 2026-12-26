@@ -904,6 +904,31 @@ that takes no other program's word for who is asking.
   - `system-files remove` takes the folder and the groups that were made for it.
     `system-files installed` says what is there for the one app it names, with no
     ask. What cannot be read is an error and never nothing.
+- **A saved recipe is a stranger's words until the person installs it.** The Agent
+  may have taken it from a page that means harm. Saving installs nothing. The app's
+  page names the whole place the engine really asks, in the parts the engine gives
+  (`TakenFrom`), and every command of the recipe's own. An address that a URL
+  parser would change is no origin, and a release that names its file by one is
+  not used. One gate holds the engine to what the page names. Every request of
+  an install or an update, the first and each that a redirect leads to, is made
+  through a `Place` of `fetch.rs`, which refuses any other address unasked. A
+  `Release` makes that place from the same `TakenFrom` that the page shows. Only the
+  look at a website that the person typed the address of goes another way (`website/`):
+  it is for a name and a picture, reads public hosts alone, and nothing it reads is run. An
+  install from a page carries the ID of the release it showed, and another one is
+  refused. An install keeps the revision of the recipe it was made with and where
+  its files came from. An update by itself uses a recipe of the person's own only as
+  it was then, and only while its release names no new place. Otherwise the app is
+  left as it is until the person installs it again, and a removal goes by the record
+  once the recipe is another one. A recipe CrowbarOS ships changes with the system and
+  is not held to this. One module (`install/names.rs`) says which name an app may
+  take, when a recipe is saved, when an app is installed and when a website is added.
+  None may take that of an installed app of another kind. A recipe of the person's
+  own, a website's too, takes none in `~/.local/bin` or the launcher that would hide one
+  of the system's, neither for the app nor for a file it says its install step makes.
+  No other origin than a repository's releases (`origin.github`) may be on GitHub,
+  which gives a file of anybody's fork under the project's own address. The thread
+  a recipe names leads back to that thread, and nothing is decided by it.
 - **A removal takes what it names.** `software remove` removes the named
   packages alone, and what XBPS says is still needed stays. Removing a vendor app
   takes only the packages that were installed for it, and none that Base lists
@@ -2223,6 +2248,15 @@ today from the deliveries that establish these guarantees.
   Send delivers it. A link back to the source is local to the shell
   session and follows a successful send to that thread. It needs a
   matching personal window ID and app and grants no access to contents.
+- **An app asks for the Agent over the quote intake socket too**
+  (`crowbar_protocol::quote::agent`). Its words open a new thread in the Agent's
+  surface, by the Command Launcher's own path and with its reasons when Lever
+  is offline or needs setup. The shell does this only for the person's own
+  program, told by its control group. It refuses a thread's program, one a bus
+  started and one that cannot be told, since the surface would take the keyboard
+  with words in it that the person's next Enter sends. `crowbar quote`
+  and the browser extension take a quote alone, so no page can ask. Opening a
+  thread that is there changes nothing in it, and is held to the same rule.
 - **A thread quote carries its place.** When the person quotes words
   from a thread, the shell records the thread, the message by its deep
   message link, and up to 32 characters of that message's text on each

@@ -200,6 +200,7 @@ fn ready() -> ReadyUpdates {
             running: Vec::new(),
             download: Some(9_000_000),
         }],
+        held: Vec::new(),
     }
 }
 
@@ -779,6 +780,167 @@ fn what_could_not_be_looked_up_is_no_app_and_is_tried_with_everything(cx: &mut T
         page.click(again);
         assert!(page.did("started"));
     }
+}
+
+#[gpui::test]
+fn an_app_whose_recipe_changed_leads_to_its_page_and_not_to_another_try(cx: &mut TestAppContext) {
+    let mut page = Screen::open(cx);
+    let mut done = result(UpdateOutcome::Updated);
+    let why =
+        "Its recipe has changed since you installed it, so CrowbarOS leaves it as it is until you install it again.";
+    done.failed = vec![NotUpdated {
+        kind: FailedKind::Held,
+        name: "localsend".into(),
+        label: Some("LocalSend (localsend)".into()),
+        version: None,
+        message: why.into(),
+    }];
+    page.shows(JobState::Finished, job(Some(done)));
+    let heard = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let hears = heard.clone();
+    page.win.update(|_, cx| {
+        cx.subscribe(&page.page, move |_, event: &UpdatesEvent, _| {
+            hears.borrow_mut().push(event.clone());
+        })
+        .detach();
+    });
+    let says = format!("LocalSend (localsend) wasn't updated · {why}");
+    assert_window_tree(page.win).assert_visible(Role::Group, &says);
+    page.click("Look over LocalSend (localsend)");
+    assert_eq!(*heard.borrow(), [UpdatesEvent::ShowApp("localsend".into())]);
+}
+
+const OF_HELD_APPS: [&str; 3] = [
+    "Its recipe has changed since you installed it, so CrowbarOS leaves it as it is until you install it again.",
+    "It was installed before CrowbarOS noted which recipe an app was installed with, so it stays as it is until you install it again.",
+    "Its files come from another place than when you installed it, so CrowbarOS leaves it as it is until you install it again.",
+];
+
+fn localsend(status: VendorAppCheckStatus, message: &str) -> VendorAppCheckItem {
+    VendorAppCheckItem {
+        name: "localsend".into(),
+        label: "LocalSend (localsend)".into(),
+        status,
+        release: None,
+        version: None,
+        message: Some(message.into()),
+        running: Vec::new(),
+        download: None,
+    }
+}
+
+fn found(app: VendorAppCheckItem) -> UpdatesFound {
+    UpdatesFound {
+        checked_at: 1_798_211_000,
+        packages: Some(Vec::new()),
+        apps: vec![app],
+        problems: Vec::new(),
+    }
+}
+
+fn controls(page: &mut Screen<'_>) -> Vec<(Role, String)> {
+    let tree = assert_window_tree(page.win);
+    tree.controls.iter().map(|c| (c.role, c.name.clone())).collect()
+}
+
+#[gpui::test]
+fn an_app_that_no_update_takes_has_a_line_until_it_is_installed_again(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let none_ready = |checked_at| ReadyUpdates {
+        checked_at,
+        ..ReadyUpdates::default()
+    };
+    for why in OF_HELD_APPS {
+        let mut page = Screen::open(cx);
+        let write = |page: &Screen<'_>, file: &str, bytes: Vec<u8>| {
+            std::fs::write(page.folder.path().join(file), bytes).unwrap();
+        };
+        let held = localsend(VendorAppCheckStatus::Held, why);
+        let kept = |checked_at| ReadyUpdates {
+            held: vec![held.clone()],
+            ..none_ready(checked_at)
+        };
+        write(&page, "ready.json", serde_json::to_vec(&kept(1_798_211_000)).unwrap());
+        write(&page, "found.json", serde_json::to_vec(&found(held.clone())).unwrap());
+        page.set(|app, _| {
+            app.calls.check = |jobs| {
+                let found = std::fs::read(jobs.folder().join("found.json")).unwrap();
+                Ok(serde_json::from_slice(&found).unwrap())
+            };
+        });
+        page.click("Check again");
+        let says = format!("LocalSend (localsend) · {why}");
+        for checked_at in [1_798_211_000, 1_798_232_600] {
+            page.set(|app, cx| app.found(kept(checked_at), cx));
+            let tree = assert_window_tree(page.win);
+            tree.assert_visible(Role::Group, &says);
+            tree.assert_visible(Role::Label, "Everything else is up to date");
+            assert!(tree.find(Role::Label, "Everything is up to date").is_none());
+            assert!(tree.find(Role::Button, "Update everything").is_none());
+            assert!(!tree.controls.iter().any(|c| c.name.starts_with("Not checked")));
+        }
+        let heard = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let hears = heard.clone();
+        page.win.update(|_, cx| {
+            cx.subscribe(&page.page, move |_, event: &UpdatesEvent, _| {
+                hears.borrow_mut().push(event.clone());
+            })
+            .detach();
+        });
+        page.click("Look over LocalSend (localsend)");
+        assert_eq!(*heard.borrow(), [UpdatesEvent::ShowApp("localsend".into())]);
+        page.turn_to(Route::Updates);
+        page.set(|app, cx| app.found(none_ready(1_798_232_600), cx));
+        let tree = assert_window_tree(page.win);
+        tree.assert_visible(Role::Label, "Everything is up to date");
+        assert!(tree.find(Role::Group, &says).is_none());
+    }
+}
+
+#[gpui::test]
+fn an_app_that_no_update_takes_changes_nothing_else_on_the_page(cx: &mut TestAppContext) {
+    let mut page = Screen::open(cx);
+    let none_ready = ReadyUpdates {
+        checked_at: 1_798_211_000,
+        ..ReadyUpdates::default()
+    };
+    for ready in [ready(), none_ready] {
+        page.set(|app, _| app.ready = ready.clone());
+        let without = controls(&mut page);
+        let held = localsend(VendorAppCheckStatus::Held, OF_HELD_APPS[0]);
+        page.set(|app, _| app.ready.held = vec![held]);
+        let mut with = controls(&mut page);
+        let its_own = [
+            (Role::Group, format!("LocalSend (localsend) · {}", OF_HELD_APPS[0])),
+            (Role::Button, "Look over LocalSend (localsend)".into()),
+        ];
+        for own in &its_own {
+            let at = with.iter().position(|control| control == own);
+            with.remove(at.unwrap_or_else(|| panic!("{own:?} is not there: {with:?}")));
+        }
+        for (_, name) in &mut with {
+            *name = name.replace("Everything else is", "Everything is");
+        }
+        assert_eq!(with, without);
+    }
+}
+
+#[gpui::test]
+fn an_app_whose_vendor_did_not_answer_is_not_checked(cx: &mut TestAppContext) {
+    let mut page = Screen::open(cx);
+    page.set(|app, _| {
+        use VendorAppCheckStatus::{Failed, Held, Unreachable, UpToDate};
+        let missed = |status| not_looked_up(&found(localsend(status, "No answer.")));
+        assert_eq!(
+            [Unreachable, Failed, Held, UpToDate].map(|status| missed(status).len()),
+            [1, 1, 0, 0]
+        );
+        app.ready.checked_at = 1_798_211_000;
+        app.not_looked_up = missed(Unreachable);
+    });
+    let tree = assert_window_tree(page.win);
+    tree.assert_visible(Role::Alert, "Not checked: LocalSend (localsend).");
+    assert!(tree.find(Role::Label, "Everything is up to date").is_none());
 }
 
 #[gpui::test]

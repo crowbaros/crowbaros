@@ -12,7 +12,7 @@ use super::{
     AsRoot, Context, check_home, check_root_acts, installed, label, packages, refuse_systems_root, reported_version,
     run_before_removal, run_root_acts, run_unmet_root_acts, system, void_app,
 };
-use crate::origin::{Asset, Release};
+use crate::origin::Release;
 use crate::output::Output;
 use crate::store::Record;
 use crate::{checksum, journal, launcher, leftovers, trash, version};
@@ -150,8 +150,8 @@ pub(crate) fn check_apps(
                 message,
             }) => item(VendorAppCheckStatus::UpToDate, Some(release), version, Some(message)),
             Ok(Lookup::Newer(newer)) => VendorAppCheckItem {
-                running: running_now(cx, &newer.found.name, Some(&newer.found.entry), record),
-                download: newer.download_size(),
+                running: running_now(cx, &newer.found.name, Some(&newer.found), record),
+                download: newer.release.size_told(),
                 ..item(
                     VendorAppCheckStatus::Available,
                     Some(newer.release.tag),
@@ -159,8 +159,7 @@ pub(crate) fn check_apps(
                     None,
                 )
             },
-            Err(Missed::Unreached(err)) => item(VendorAppCheckStatus::Unreachable, None, None, Some(err.message)),
-            Err(Missed::Unusable(err)) => item(VendorAppCheckStatus::Failed, None, None, Some(err.message)),
+            Err(missed) => item(missed.status(), None, None, Some(ActionError::from(missed).message)),
         };
         Some(checked)
     });
@@ -210,6 +209,17 @@ pub(super) enum Missed {
     Unreached(ActionError),
     /// The release, or what the app needs to use it, could not be had.
     Unusable(ActionError),
+    Held(ActionError),
+}
+
+impl Missed {
+    pub(super) const fn status(&self) -> VendorAppCheckStatus {
+        match self {
+            Self::Unreached(_) => VendorAppCheckStatus::Unreachable,
+            Self::Unusable(_) => VendorAppCheckStatus::Failed,
+            Self::Held(_) => VendorAppCheckStatus::Held,
+        }
+    }
 }
 
 impl From<ActionError> for Missed {
@@ -221,7 +231,7 @@ impl From<ActionError> for Missed {
 impl From<Missed> for ActionError {
     fn from(missed: Missed) -> Self {
         match missed {
-            Missed::Unreached(error) | Missed::Unusable(error) => error,
+            Missed::Unreached(error) | Missed::Unusable(error) | Missed::Held(error) => error,
         }
     }
 }
@@ -249,17 +259,6 @@ pub(super) struct Newer {
     pub(super) reported: Result<String, String>,
 }
 
-impl Newer {
-    pub(super) fn asset(&self) -> Result<&Asset, String> {
-        self.release
-            .asset(&self.found.download()?.asset_of(&self.machine, &self.release.tag)?)
-    }
-
-    pub(super) fn download_size(&self) -> Option<u64> {
-        system::download_size(self.found.download().ok()?, &self.release, self.asset().ok()?)
-    }
-}
-
 /// Looks up an installed app's latest release and compares it with the one
 /// installed. Only the release's metadata and published checksums are read.
 pub(super) fn look_up(cx: &Context, root_helper_socket: &Path, name: &str, record: &Record) -> Result<Lookup, Missed> {
@@ -277,6 +276,10 @@ pub(super) fn look_up(cx: &Context, root_helper_socket: &Path, name: &str, recor
         return Err(ActionError::invalid_input("its recipe is gone, so it cannot be updated").into());
     };
     let found = installed::as_installed(found, Some(record)).map_err(ActionError::invalid_input)?;
+    let held = |by| Err(Missed::Held(ActionError::conflict(installed::why_held(by))));
+    if let Some(by) = installed::held_by_its_recipe(&found, record) {
+        return held(by);
+    }
     let recipe = found.download().map_err(ActionError::invalid_input)?;
     if recipe.updates_itself {
         return Ok(Lookup::UpdatesItself {
@@ -287,6 +290,9 @@ pub(super) fn look_up(cx: &Context, root_helper_socket: &Path, name: &str, recor
     check_home(cx, &found).map_err(ActionError::invalid_input)?;
     let machine = recipe.machine(cx.arch, cx.musl).map_err(ActionError::invalid_input)?;
     let release = system::release(cx, &found, &machine).map_err(|e| Missed::Unreached(ActionError::unavailable(e)))?;
+    if let Some(by) = installed::held_by_its_release(&found, record, &release).map_err(ActionError::unavailable)? {
+        return held(by);
+    }
     let reported = reported_version(cx, name, record);
     let up_to_date = |message: String, version: Option<String>, release: Release| {
         Ok(Lookup::UpToDate {
@@ -301,12 +307,8 @@ pub(super) fn look_up(cx: &Context, root_helper_socket: &Path, name: &str, recor
             return up_to_date(msg, reported.ok(), release);
         }
     } else if recipe.format == Format::Deb {
-        let asset_name = recipe
-            .asset_of(&machine, &release.tag)
-            .map_err(ActionError::invalid_input)?;
-        let asset = release.asset(&asset_name).map_err(ActionError::unavailable)?;
-        let expected =
-            checksum::expected(&recipe.checksum, &release, asset, &machine).map_err(ActionError::unavailable)?;
+        let asset = release.file().map_err(ActionError::unavailable)?;
+        let expected = checksum::expected(recipe, &release, asset, &machine).map_err(ActionError::unavailable)?;
         if record.is_file(&asset.name, &expected) {
             let msg = match &reported {
                 Ok(line) => format!("{name} is up to date: {line}"),
@@ -336,12 +338,8 @@ pub(super) fn look_up(cx: &Context, root_helper_socket: &Path, name: &str, recor
             return up_to_date(msg, reported.ok(), release);
         }
         // Fall back to asset/checksum match when tag has no version or differs from --version output.
-        let asset_name = recipe
-            .asset_of(&machine, &release.tag)
-            .map_err(ActionError::invalid_input)?;
-        let asset = release.asset(&asset_name).map_err(ActionError::unavailable)?;
-        let expected =
-            checksum::expected(&recipe.checksum, &release, asset, &machine).map_err(ActionError::unavailable)?;
+        let asset = release.file().map_err(ActionError::unavailable)?;
+        let expected = checksum::expected(recipe, &release, asset, &machine).map_err(ActionError::unavailable)?;
         if record.is_file(&asset.name, &expected) {
             let msg = format!(
                 "{name} is up to date: the release {} is the one installed.",
@@ -480,7 +478,7 @@ pub(super) fn put(
     fetched: &Fetched,
     out: &Output<'_>,
 ) -> Result<PutInPlace, ActionError> {
-    let ran: Vec<(VendorAppProcess, Option<u64>)> = running_now(cx, &found.name, Some(&found.entry), record)
+    let ran: Vec<(VendorAppProcess, Option<u64>)> = running_now(cx, &found.name, Some(found), record)
         .into_iter()
         .map(|process| {
             let began = start_time(process.pid);

@@ -30,15 +30,16 @@ use crowbar_ui::{ButtonVariant, FocusPool, Icon, UiPalette, action_button, bind_
 use crowbaros_software::model::failure::{printed as printed_log, said as in_words, why as diagnostic};
 use crowbaros_software::model::item::{AppItem, ItemId};
 use crowbaros_software::model::job::OPEN_IT_AGAIN;
+use crowbaros_software::model::page::LOOK_OVER;
 use gpui::{
     AnyElement, App, Context, Div, EventEmitter, FocusHandle, Role, ScrollHandle, Stateful, Task, Window, div, point,
     prelude::*, px, rgb,
 };
 use std::time::Duration;
 use words::{
-    APPS_ALONE, SNAPSHOT_FIRST, SystemPart, app_words, capitalized, cleaned_up_words, day_and_time, from_to, how_far,
-    no_snapshot_words, not_looked_up, not_updated_words, restart_words, result_words, snapshot_words, step_words,
-    system_parts, up_to_date_words,
+    APPS_ALONE, SNAPSHOT_FIRST, SystemPart, app_words, capitalized, cleaned_up_words, day_and_time, from_to,
+    held_words, how_far, no_snapshot_words, not_looked_up, not_updated_words, restart_words, result_words,
+    snapshot_words, step_words, system_parts, up_to_date_words,
 };
 
 const LOG_EVERY: Duration = Duration::from_millis(500);
@@ -494,6 +495,7 @@ impl Updates {
     fn try_again(&mut self, kind: FailedKind, name: &str, w: &Window, cx: &mut Context<Self>) {
         match kind {
             FailedKind::App => cx.emit(UpdatesEvent::UpdateApp(name.to_string())),
+            FailedKind::Held => cx.emit(UpdatesEvent::ShowApp(name.to_string())),
             FailedKind::System | FailedKind::UncheckedVoid | FailedKind::UncheckedVendors => {
                 self.update_everything(false, w, cx);
             }
@@ -946,13 +948,18 @@ impl Updates {
             let (title, label, why) = not_updated_words(failed);
             let enabled = match failed.kind {
                 FailedKind::App => self.can_begin(),
+                FailedKind::Held => true,
                 _ => self.can_update_the_system(),
             };
             let (kind, name) = (failed.kind, failed.name.clone());
             let again = self
                 .small_button(
                     format!("try-{}", failed.name),
-                    "Try again",
+                    if failed.kind == FailedKind::Held {
+                        LOOK_OVER
+                    } else {
+                        "Try again"
+                    },
                     enabled,
                     w,
                     cx,
@@ -1242,7 +1249,19 @@ impl Updates {
         };
         let mut rest: Vec<AnyElement> = Vec::new();
         rest.extend(self.restart_card(variant, w, cx).map(IntoElement::into_any_element));
+        if !ready.held.is_empty() {
+            let mut rows = lines(p);
+            for app in &ready.held {
+                rows = rows.child(self.held_row(app, w, cx));
+            }
+            rest.push(rows.into_any_element());
+        }
         if is_up_to_date {
+            let title = if ready.held.is_empty() {
+                "Everything is up to date"
+            } else {
+                "Everything else is up to date"
+            };
             let last = self.report.result().map(|result| result.finished_at);
             let words = up_to_date_words(last.filter(|_| self.has_updated()), cx);
             rest.push(
@@ -1252,7 +1271,7 @@ impl Updates {
                     .pb(px(8.))
                     .child(message(
                         (Icon::Check, p.success, 24.),
-                        text("up-to-date", Role::Label, "Everything is up to date"),
+                        text("up-to-date", Role::Label, title),
                         text("up-to-date-words", Role::Label, words),
                         p,
                     ))
@@ -1291,6 +1310,23 @@ impl Updates {
     fn has_updated(&self) -> bool {
         let result = self.report.result();
         result.is_some_and(|result| result.outcome == UpdateOutcome::Updated && !result.updated.is_empty())
+    }
+
+    fn held_row(&mut self, app: &VendorAppCheckItem, w: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
+        let mark = self.app_mark(&app.name, 36., w, cx);
+        let name = app.name.clone();
+        let look_over = self
+            .small_button(format!("held-{name}"), LOOK_OVER, true, w, cx, move |page, w, cx| {
+                page.try_again(FailedKind::Held, &name, w, cx);
+            })
+            .aria_label(format!("{LOOK_OVER} {}", app.label));
+        self.row(
+            Some(mark),
+            format!("app-{}", app.name),
+            app.label.clone(),
+            held_words(app),
+            Some(look_over.into_any_element()),
+        )
     }
 
     fn app_row(

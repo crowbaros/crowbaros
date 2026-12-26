@@ -1684,7 +1684,7 @@ fn a_look_is_whole_when_void_and_a_vendor_answered() {
 }
 
 #[test]
-fn an_app_waits_until_it_is_installed_again_or_removed() {
+fn an_app_waits_until_it_is_installed_again_or_removed_or_its_own_recipe_is_saved() {
     use crate::vendor_apps::catalog::Machine;
     use std::time::UNIX_EPOCH;
 
@@ -1708,13 +1708,19 @@ fn an_app_waits_until_it_is_installed_again_or_removed() {
         waits
     };
     assert!(waits_at(2000));
-    std::fs::write(&record, "{}").unwrap();
-    for (written, waits) in [(900, true), (1000, true), (1001, false), (2000, false), (2001, true)] {
-        let written_at = UNIX_EPOCH + Duration::from_secs(written);
-        std::fs::File::open(&record).unwrap().set_modified(written_at).unwrap();
-        assert_eq!(waits_at(2000), waits, "{written}");
-    }
     let written_at = |at| UNIX_EPOCH + Duration::from_secs(at);
+    let recipe = machine.own_recipe("zoom");
+    std::fs::create_dir_all(recipe.parent().unwrap()).unwrap();
+    for file in [&recipe, &record] {
+        std::fs::write(file, "{}").unwrap();
+        for (written, waits) in [(1001, false), (2000, false), (2001, true), (900, true), (1000, true)] {
+            std::fs::File::open(file)
+                .unwrap()
+                .set_modified(written_at(written))
+                .unwrap();
+            assert_eq!(waits_at(2000), waits, "{} {written}", file.display());
+        }
+    }
     std::fs::File::open(&record)
         .unwrap()
         .set_modified(written_at(2000))
@@ -1722,6 +1728,60 @@ fn an_app_waits_until_it_is_installed_again_or_removed() {
     assert!(!machine.was_changed_between("zoom", u64::MAX, u64::MAX));
     std::fs::rename(record.parent().unwrap(), dir.path().join("elsewhere")).unwrap();
     assert!(!waits_at(2000));
+}
+
+#[test]
+fn an_app_that_no_update_takes_is_told_until_it_is_installed_again_or_removed() {
+    use crate::vendor_apps::catalog::Machine;
+    use std::time::UNIX_EPOCH;
+
+    let dir = tempfile::tempdir().unwrap();
+    let jobs = Jobs::at(dir.path().join("software"));
+    let machine = Machine::of(dir.path().join("home"));
+    let held = item("zoom", VendorAppCheckStatus::Held);
+    let looked = UpdatesFound {
+        checked_at: 1000,
+        packages: Some(Vec::new()),
+        apps: vec![held.clone()],
+        problems: Vec::new(),
+    };
+    let left_at = |now| {
+        ReadyUpdates::found(&jobs, &looked).unwrap();
+        ReadyUpdates::leave_what_waits(&jobs, &HashMap::new(), &machine, now).unwrap();
+        let ready = ReadyUpdates::read(&jobs);
+        assert_eq!(ready.count(), 0);
+        ready.held
+    };
+    let write_at = |file: &Path, at| {
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, "{}").unwrap();
+        let at = UNIX_EPOCH + Duration::from_secs(at);
+        std::fs::File::open(file).unwrap().set_modified(at).unwrap();
+    };
+    let record = machine.install_record("zoom");
+    write_at(&record, 900);
+    write_at(&machine.own_recipe("zoom"), 1500);
+    assert_eq!(left_at(2000), std::slice::from_ref(&held));
+    write_at(&record, 1500);
+    assert!(left_at(2000).is_empty());
+    std::fs::rename(record.parent().unwrap(), dir.path().join("elsewhere")).unwrap();
+    assert!(left_at(2000).is_empty());
+}
+
+#[test]
+fn an_update_of_everything_tells_an_app_it_may_not_take_from_one_that_waits() {
+    let mut rig = Rig::new();
+    were_ready(&rig.jobs, &[], &["mine", "away"]);
+    let mine = VendorAppCheckItem {
+        version: None,
+        ..item("mine", VendorAppCheckStatus::Held)
+    };
+    rig.vendors.missed = vec![mine.clone(), item("away", VendorAppCheckStatus::Unreachable)];
+    let report = rig.update(false).0.unwrap();
+    let failed = &report.result().unwrap().failed[0];
+    assert_eq!((failed.kind, failed.version.as_deref()), (FailedKind::Held, Some("1")));
+    assert_eq!(waits(&rig.jobs), ["away"]);
+    assert_eq!(ReadyUpdates::read(&rig.jobs).held, [mine]);
 }
 
 #[test]
@@ -1852,21 +1912,26 @@ fn the_installed_watcher_hears_a_new_list_a_package_and_an_app_that_has_an_updat
         assert!(watcher.wait(Duration::from_secs(20)).unwrap());
     };
     hears(&|| write(&packages));
+    let keep = |app: &str, list: &str, status: &str| {
+        let mut ready = json!({"checked_at": 1, "complete_at": 1, "settled_at": 0, "packages": [], "apps": []});
+        ready[list] = json!([{"name": app, "label": app, "status": status}]);
+        fs::create_dir_all(jobs.folder()).unwrap();
+        crowbar_fs::write_private_atomic(&jobs.folder().join("ready.json"), ready.to_string().as_bytes()).unwrap();
+    };
     for app in ["codex", "zoom"] {
-        hears(&|| {
-            let app = json!({"name": app, "label": app, "status": "available"});
-            let ready =
-                json!({"checked_at": 1, "complete_at": 1, "settled_at": 0, "packages": [], "apps": [app]}).to_string();
-            fs::create_dir_all(jobs.folder()).unwrap();
-            crowbar_fs::write_private_atomic(&jobs.folder().join("ready.json"), ready.as_bytes()).unwrap();
-        });
+        hears(&|| keep(app, "apps", "available"));
     }
     hears(&|| write(&record("zoom")));
+    hears(&|| write(&machine.own_recipe("zoom")));
     let folder = record("zoom").parent().unwrap().to_owned();
     hears(&|| fs::rename(&folder, root.join("aside")).unwrap());
     settles(&mut watcher);
     write(&record("codex"));
     assert!(still(&mut watcher));
+    keep("codex", "held", "held");
+    settles(&mut watcher);
+    write(&record("codex"));
+    assert!(watcher.wait(Duration::from_secs(20)).unwrap());
 }
 
 fn some_packages() -> impl Strategy<Value = Vec<PendingPackage>> {
@@ -1884,6 +1949,7 @@ fn some_apps() -> impl Strategy<Value = Vec<VendorAppCheckItem>> {
         VendorAppCheckStatus::UpToDate,
         VendorAppCheckStatus::Unreachable,
         VendorAppCheckStatus::Failed,
+        VendorAppCheckStatus::Held,
     ]);
     prop::collection::btree_map("[a-d]", status, 0..4)
         .prop_map(|apps| apps.into_iter().map(|(name, status)| item(&name, status)).collect())
@@ -1952,7 +2018,7 @@ proptest! {
             settled.packages.len(),
             first.0.iter().filter(|package| !moved_on.contains(&package.name)).count()
         );
-        prop_assert!(settled.apps.iter().all(|app| !put.contains(&app.name)));
+        prop_assert!(settled.apps.iter().chain(&settled.held).all(|app| !put.contains(&app.name)));
 
         let checked_at = if early { 15 } else { 30 };
         ReadyUpdates::found(&jobs, &found(checked_at, second.0.clone(), second.1.clone())).unwrap();
@@ -1961,14 +2027,17 @@ proptest! {
             prop_assert_eq!(ready, settled);
         } else {
             prop_assert_eq!(&ready.packages, second.0.as_ref().unwrap_or(&settled.packages));
+            prop_assert_eq!(ready.count(), ready.packages.len() + ready.apps.len());
             for app in &second.1 {
-                let kept = ready.apps.iter().any(|ready| ready.name == app.name);
-                let expected = match app.status {
-                    VendorAppCheckStatus::Available => true,
-                    VendorAppCheckStatus::Unreachable => settled.apps.iter().any(|had| had.name == app.name),
-                    _ => false,
+                let is_in = |apps: &[VendorAppCheckItem]| apps.iter().any(|had| had.name == app.name);
+                let (waits, is_held) = match app.status {
+                    VendorAppCheckStatus::Available => (true, false),
+                    VendorAppCheckStatus::Held => (false, true),
+                    VendorAppCheckStatus::Unreachable => (is_in(&settled.apps), is_in(&settled.held)),
+                    VendorAppCheckStatus::Failed => (false, is_in(&settled.held)),
+                    _ => (false, false),
                 };
-                prop_assert_eq!(kept, expected);
+                prop_assert_eq!((is_in(&ready.apps), is_in(&ready.held)), (waits, is_held));
             }
         }
     }

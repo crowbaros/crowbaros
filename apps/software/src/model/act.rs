@@ -66,7 +66,11 @@ pub enum Listed {
 pub enum Act {
     Go(Route),
     Back,
-    Install(ItemId),
+    Install {
+        id: ItemId,
+        /// The release that its page shows, for a recipe of the person's own.
+        release: Option<String>,
+    },
     Update(ItemId),
     /// Begins the step that an installed app leaves to the person. Asked for on
     /// another page, it opens the app's.
@@ -95,6 +99,10 @@ pub enum Act {
     TickTrash(bool),
     Fold(Fold),
     Retry(Part),
+    /// Asks the Agent to find an app of this name and save its recipe.
+    AskAgent(String),
+    /// Opens the Agent's surface on this thread.
+    OpenThread(String),
     /// Asks again what brought the launcher entry of this ID, to remove it.
     RemoveOwnerOf(String),
     ShowMore,
@@ -106,7 +114,7 @@ impl Act {
     pub const fn changes_the_machine(&self) -> bool {
         matches!(
             self,
-            Self::Install(_) | Self::Update(_) | Self::Remove { .. } | Self::Discard(_) | Self::AddWebsite { .. }
+            Self::Install { .. } | Self::Update(_) | Self::Remove { .. } | Self::Discard(_) | Self::AddWebsite { .. }
         )
     }
 }

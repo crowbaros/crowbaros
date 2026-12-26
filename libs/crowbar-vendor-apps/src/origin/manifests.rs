@@ -7,24 +7,23 @@
 //! { "version": "1.5.25", "url": "https://…/cli_linux_x64.tar.gz", "sha512": "…" }
 //! ```
 
-use super::{Asset, Release};
+use super::{Asset, Told};
 use crate::digest::{sha256_hex, sha512_hex};
-use crate::fetch;
+use crate::fetch::{self, Place};
 use crowbar_actions::vendor_apps::recipe::Recipe;
 
 /// The release the machine's manifest names. `machine` is the key the
 /// recipe's `assets` names this machine by, whose value is the manifest's
 /// path under `folder`.
-pub(crate) fn release(recipe: &Recipe, folder: &str, machine: &str) -> Result<Release, String> {
+pub(super) fn release(recipe: &Recipe, folder: &str, machine: &str, place: &Place) -> Result<Told, String> {
     let folder = folder.trim_end_matches('/');
     let manifest = recipe.asset(machine)?;
     let address = format!("{folder}/{manifest}");
-    // Pin fetch beneath the recipe's folder so redirects cannot swap in another vendor's manifest.
-    let text = fetch::text_under(&address, "application/json", folder, &recipe.origin.redirects)?;
+    let text = place.text(&address, "application/json")?;
     let named = read(&text).map_err(|e| format!("the release manifest {address}: {e}"))?;
-    Ok(Release {
+    Ok(Told {
         tag: named.version,
-        origin: folder.to_string(),
+        origin: address,
         assets: vec![Asset {
             name: named.file,
             key: Some(manifest.to_string()),
@@ -32,7 +31,6 @@ pub(crate) fn release(recipe: &Recipe, folder: &str, machine: &str) -> Result<Re
             digest: Some(named.digest),
             size: None,
         }],
-        redirects: recipe.origin.redirects.clone(),
     })
 }
 

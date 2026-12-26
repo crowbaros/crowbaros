@@ -28,10 +28,10 @@ use crate::sound::SoundSnapshot;
 use crate::text::{printable, size as size_of};
 use crate::theme::ValidationReport;
 use crate::vendor_apps::{
-    VendorAppCheckResult, VendorAppCheckStatus, VendorAppDetails, VendorAppDiscardResult, VendorAppInstallResult,
-    VendorAppList, VendorAppNextResult, VendorAppRemoveResult, VendorAppSaveResult, VendorAppSystemProgram,
-    VendorAppUpdateResult,
-    recipe::{Entry, paragraphs},
+    HeldBy, VendorAppCheckResult, VendorAppCheckStatus, VendorAppDetails, VendorAppDiscardResult,
+    VendorAppInstallResult, VendorAppList, VendorAppNextResult, VendorAppRemoveResult, VendorAppSaveResult,
+    VendorAppSystemProgram, VendorAppUpdateResult,
+    recipe::{Entry, TakenFrom, paragraphs},
 };
 use crate::windows::placement::{AppRule, Placement, PlacementReport};
 use crate::windows::{
@@ -1054,6 +1054,23 @@ fn format_vendor_app_list(list: &VendorAppList) -> String {
     lines.join("\n")
 }
 
+fn taken_from(whose: &str, from: &TakenFrom) -> Vec<String> {
+    let package = from.package.as_ref();
+    let package = package.map(|package| format!("{} of {}/{}", package.name, package.suite, package.component));
+    let redirects = (!from.redirects.is_empty()).then(|| from.redirects.join(", "));
+    let places = [
+        ("from", Some(from.address.clone())),
+        ("package", package),
+        ("checksum-from", from.checksum.clone()),
+        ("latest-from", from.latest.clone()),
+        ("file", from.file.clone()),
+        ("redirects", redirects),
+    ];
+    let said = places.into_iter().filter_map(|(key, place)| Some((key, place?)));
+    said.map(|(key, place)| format!("{whose}{key}: {}", printable(&place)))
+        .collect()
+}
+
 fn format_vendor_app_show(details: &VendorAppDetails) -> String {
     let mut lines = vec![
         format!("name: {}", printable(&details.name)),
@@ -1088,14 +1105,30 @@ fn format_vendor_app_show(details: &VendorAppDetails) -> String {
     } else if let Some(origin) = &details.origin {
         lines.push(format!("origin: {}", printable(origin)));
     }
+    if let Some(from) = &details.taken_from {
+        lines.extend(taken_from("", from));
+    }
+    if let Some(held) = &details.held {
+        let why = match held.why {
+            HeldBy::RecipeChanged => "its recipe changed since it was installed",
+            HeldBy::RecipeNotNoted => "its recipe was not noted when it was installed",
+            HeldBy::ReleaseMoved => "its release names a file in another place than when it was installed",
+        };
+        lines.push(format!("held: {why}, so no update takes it"));
+        lines.extend(taken_from("again-", &held.taken_from));
+    }
+    lines.extend(details.commands.iter().map(|line| format!("runs: {}", printable(line))));
+    if !details.commands_added.is_empty() {
+        lines.push(format!(
+            "adds-commands: {}",
+            printable(&details.commands_added.join(", "))
+        ));
+    }
     let entry = details
         .toml
         .as_deref()
         .and_then(|toml| Entry::parse(&details.name, toml).ok());
     if let Some(recipe) = entry.as_ref().and_then(Entry::download) {
-        if !recipe.origin.redirects.is_empty() {
-            lines.push(format!("redirects: {}", printable(&recipe.origin.redirects.join(", "))));
-        }
         for (name, value) in &recipe.version_env {
             lines.push(format!("version-env: {}", printable(&format!("{name}={value}"))));
         }

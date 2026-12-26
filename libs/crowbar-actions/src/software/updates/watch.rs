@@ -58,7 +58,8 @@ impl UpdatesWatcher {
 }
 
 /// Follows what [`leave_what_waits`](super::leave_what_waits) compares: the updates that are
-/// ready, XBPS's package database, and the install record of each app with an update ready.
+/// ready, XBPS's package database, and the install record and the person's own recipe of each
+/// app with an update ready or that no update takes.
 pub struct InstalledWatcher {
     jobs: Jobs,
     machine: Machine,
@@ -101,7 +102,12 @@ impl InstalledWatcher {
     pub fn wait(&mut self, patience: Duration) -> io::Result<bool> {
         let ready = ReadyUpdates::read(&self.jobs);
         let mut files = vec![self.jobs.folder().join(FILE), self.packages.clone()];
-        files.extend(ready.apps.iter().map(|app| self.machine.install_record(&app.name)));
+        for app in ready.apps.iter().chain(&ready.held) {
+            files.extend([
+                self.machine.install_record(&app.name),
+                self.machine.own_recipe(&app.name),
+            ]);
+        }
         if files != self.followed {
             self.watcher.follow_files(&files)?;
             self.watcher.drain_changed();

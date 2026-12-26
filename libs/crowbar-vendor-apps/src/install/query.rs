@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use super::keeps::{self, running_now};
+use super::names::refuse_a_name_in_use;
 use super::{
     Context, check_home, installed, missing_recipe_error, packages, record_version, refuse_systems_root, removal_now,
     system, unmet_packages,
@@ -10,17 +11,19 @@ use super::{
 use crate::digest::Algorithm;
 use crate::output::Output;
 use crate::store::{Record, SetUpApps, recipe_files};
-use crate::{checksum, fetch, journal, leftovers, origin, trash};
+use crate::{Catalog, checksum, journal, leftovers, origin, trash};
 use crowbar_actions::error::ActionError;
 use crowbar_actions::job::NextStep;
+use crowbar_actions::root_helper;
 use crowbar_actions::software::{installed_versions, pending_install};
 use crowbar_actions::vendor_apps::catalog::{self, CatalogApp, INSTALL_RECORD};
 use crowbar_actions::vendor_apps::recipe::{
-    App, AppKind, Entry, Found, Recipe, RecipeFile, Removal, Source, VoidApp, check_creates, check_keeps, check_name,
+    App, AppKind, Entry, Found, Recipe, RecipeFile, Removal, Source, TakenFrom, VoidApp, check_creates, check_keeps,
+    check_name, saved_by,
 };
 use crowbar_actions::vendor_apps::{
-    CheckedRelease, VendorAppDetails, VendorAppDiscardResult, VendorAppKeeps, VendorAppList, VendorAppRelease,
-    VendorAppSaveArgs, VendorAppSaveResult, VendorAppSummary, VendorAppsShowArgs,
+    CheckedRelease, Held, HeldBy, VendorAppDetails, VendorAppDiscardResult, VendorAppKeeps, VendorAppList,
+    VendorAppRelease, VendorAppSaveArgs, VendorAppSaveResult, VendorAppSummary, VendorAppsShowArgs,
 };
 
 /// Lists every known vendor-app recipe (shipped and person's own, plus any
@@ -165,7 +168,7 @@ fn title_with_no_recipe(name: &str, record: &Record) -> String {
     }
 }
 
-pub(crate) fn told_by_recipe(cx: &Context, known: Vec<CatalogApp>) -> (Vec<CatalogApp>, Vec<VendorAppSummary>) {
+pub(crate) fn told_by_recipe(cx: &Context, known: Vec<CatalogApp>) -> Catalog {
     let mut installed = installed::void_apps(cx);
     for name in cx.home.installed_names() {
         installed.extend(cx.home.record(&name).ok().flatten().map(|record| (name, record)));
@@ -176,14 +179,27 @@ pub(crate) fn told_by_recipe(cx: &Context, known: Vec<CatalogApp>) -> (Vec<Catal
         let found = installed::as_installed(found, record).ok()?;
         Some(CatalogApp { found, present })
     };
-    let known: Vec<CatalogApp> = known.into_iter().filter_map(by_recipe).collect();
-    let is_known = |name: &String| known.iter().any(|app| app.found.name == *name);
+    let apps: Vec<CatalogApp> = known.into_iter().filter_map(by_recipe).collect();
+    let is_known = |name: &String| apps.iter().any(|app| app.found.name == *name);
     let rest = installed.iter().filter(|(name, _)| !is_known(name));
-    let rest = rest.map(|(name, record)| with_no_recipe(cx, name, record)).collect();
-    (known, rest)
+    let with_no_recipe = rest.map(|(name, record)| with_no_recipe(cx, name, record)).collect();
+    let taken_from = apps.iter().filter_map(|CatalogApp { found, .. }| {
+        let place = match installed.get(&found.name).filter(|record| installed::is_there(record)) {
+            Some(record) => record.came_from(),
+            None => found.entry.download().and_then(|recipe| takes_from(cx, recipe)),
+        };
+        Some((found.name.clone(), place?))
+    });
+    Catalog {
+        taken_from: taken_from.collect(),
+        apps,
+        with_no_recipe,
+        files_missing: with_files_missing(cx),
+        warnings: Vec::new(),
+    }
 }
 
-pub(crate) fn with_files_missing(cx: &Context) -> Vec<String> {
+fn with_files_missing(cx: &Context) -> Vec<String> {
     let record = |name: &String| cx.home.record(name).ok().flatten();
     let is_missing = |name: &String| record(name).is_some_and(|record| !installed::is_there(&record));
     cx.home.installed_names().into_iter().filter(is_missing).collect()
@@ -307,13 +323,12 @@ pub(crate) fn show_app(
     };
     let running = record
         .as_ref()
-        .map_or_default(|record| running_now(cx, name, found.as_ref().map(|f| &f.entry), record));
+        .map_or_default(|record| running_now(cx, name, found.as_ref(), record));
     match (found, record) {
         (Some(f), record) => {
             let Entry { description, app, .. } = f.entry.clone();
             let recipe = f.entry.download();
-            let recorded = record.as_ref().and_then(|r| r.removal.as_ref());
-            let removal = removal_now(recorded, Some(&f.entry));
+            let removal = removal_now(record.as_ref(), Some(&f));
             let (root_packages, root_install, root_remove) = match recipe.and_then(|r| r.root.as_ref()) {
                 Some(r) => (r.packages.clone(), r.install.clone(), r.remove.clone()),
                 None => its_commands.unwrap_or_default(),
@@ -325,15 +340,22 @@ pub(crate) fn show_app(
                 .and_then(|r| r.install.as_ref())
                 .map_or_default(|s| s.creates.clone());
             let missing_packages = missing_of_void.unwrap_or_else(|| recipe.map_or_default(|r| unmet_packages(r, out)));
+            let as_it_is = record.as_ref().filter(|_| is_there);
+            let by_recipe = as_it_is.and_then(|r| installed::held_by_its_recipe(&f, r));
             let latest = args.release.then(|| match f.entry.void() {
-                Some(app) => void_app::latest(app, &missing_packages),
-                None => latest_release(cx, &f),
+                Some(app) => void_app::latest(app, &missing_packages).map(|latest| (latest, None)),
+                None => latest_release(cx, &f, as_it_is),
             });
-            let (latest, latest_error) = match latest {
-                Some(Ok(latest)) => (Some(latest), None),
-                Some(Err(why)) => (None, Some(why)),
-                None => (None, None),
+            let (latest, by_release, latest_error) = match latest {
+                Some(Ok((latest, by))) => (Some(latest), by, None),
+                Some(Err(why)) => (None, None, Some(why)),
+                None => (None, None, None),
             };
+            let of_the_release = latest.as_ref().and_then(|latest| latest.taken_from.clone());
+            let held = by_recipe.or(by_release).and_then(|why| {
+                let taken_from = of_the_release.or_else(|| takes_from(cx, recipe?))?;
+                Some(Held { why, taken_from })
+            });
             Ok(VendorAppDetails {
                 name: name.to_string(),
                 title: app.name,
@@ -370,6 +392,13 @@ pub(crate) fn show_app(
                 latest,
                 latest_error,
                 origin: Some(origin_of(&f.entry)),
+                taken_from: match as_it_is {
+                    Some(record) => record.came_from(),
+                    None => recipe.and_then(|recipe| takes_from(cx, recipe)),
+                },
+                commands: recipe.map_or_default(commands_of),
+                commands_added: recipe.map_or_default(commands_added),
+                held,
                 address: address_of(&f.entry),
                 toml: Some(f.toml),
                 installed: is_there,
@@ -409,6 +438,10 @@ pub(crate) fn show_app(
                 recipe_error,
                 toml: None,
                 origin: Some(rec.void.as_ref().map_or_else(|| rec.origin.clone(), |_| VOID.into())),
+                taken_from: rec.came_from(),
+                commands: Vec::new(),
+                commands_added: Vec::new(),
+                held: None,
                 address: rec.web.clone(),
                 entry: launcher_entry(name, None, Some(&rec)),
                 missing_packages: missing_of_void.unwrap_or_default(),
@@ -473,19 +506,48 @@ fn kept_by(
         .collect()
 }
 
-fn latest_release(cx: &Context, found: &Found) -> Result<VendorAppRelease, String> {
+fn latest_release(
+    cx: &Context,
+    found: &Found,
+    record: Option<&Record>,
+) -> Result<(VendorAppRelease, Option<HeldBy>), String> {
     let recipe = found.download()?;
     recipe.check_supported()?;
     let machine = recipe.machine(cx.arch, cx.musl)?;
     let release = system::release(cx, found, &machine)?;
-    let asset = release.asset(&recipe.asset_of(&machine, &release.tag)?)?;
-    let expected = system::expected(recipe, &release, asset, &machine)?;
-    let bytes = system::download_size(recipe, &release, asset);
-    Ok(VendorAppRelease {
-        bytes: bytes.or_else(|| fetch::length(&asset.url, &release.redirects)),
+    let held = record.map(|record| installed::held_by_its_release(found, record, &release));
+    let expected = system::expected(recipe, &release, &machine)?;
+    let latest = VendorAppRelease {
+        bytes: release.size(),
         checksum_source: expected.source,
         release: release.tag.clone(),
-    })
+        taken_from: Some(release.taken_from()?),
+        id: Some(release.id(&found.toml)?),
+    };
+    Ok((latest, held.transpose()?.flatten()))
+}
+
+fn commands_added(recipe: &Recipe) -> Vec<String> {
+    recipe.commands_added().into_iter().map(str::to_owned).collect()
+}
+
+fn takes_from(cx: &Context, recipe: &Recipe) -> Option<TakenFrom> {
+    let of_this = recipe.machine(cx.arch, cx.musl).ok();
+    let machine = of_this.as_ref().or_else(|| recipe.assets.keys().next())?;
+    TakenFrom::of(recipe, machine, None).ok()
+}
+
+fn commands_of(recipe: &Recipe) -> Vec<String> {
+    let commands = recipe.commands().into_iter();
+    commands
+        .map(|(variables, words)| {
+            let set = variables
+                .iter()
+                .map(|(name, value)| format!("{name}={}", leftovers::quoted(value)));
+            let said = words.iter().map(|word| leftovers::quoted(word));
+            set.chain(said).collect::<Vec<_>>().join(" ")
+        })
+        .collect()
 }
 
 pub(crate) fn is_installed(cx: &Context, name: &str) -> bool {
@@ -564,6 +626,8 @@ pub(crate) fn save_recipe(cx: &Context, args: &VendorAppSaveArgs) -> Result<Vend
     if let Some(recipe) = entry.download() {
         recipe.check_supported().map_err(ActionError::invalid_input)?;
     }
+    let thread = root_helper::own_thread();
+    let (entry, rendered_toml) = saved_by(&args.name, entry, rendered_toml, thread.as_deref());
 
     let found = Found {
         name: args.name.clone(),
@@ -577,17 +641,14 @@ pub(crate) fn save_recipe(cx: &Context, args: &VendorAppSaveArgs) -> Result<Vend
     if found.entry.download().is_some() {
         check_home(cx, &found).map_err(ActionError::invalid_input)?;
     }
+    refuse_a_name_in_use(cx, &found).map_err(|e| ActionError::invalid_input(e.message))?;
 
     let checked_release = if args.check_release.unwrap_or(false) {
         let recipe = found.download().map_err(ActionError::invalid_input)?;
         let machine = recipe.machine(cx.arch, cx.musl).map_err(ActionError::invalid_input)?;
-        let release = origin::release(recipe, &machine).map_err(ActionError::unavailable)?;
-        let asset_name = recipe
-            .asset_of(&machine, &release.tag)
-            .map_err(ActionError::invalid_input)?;
-        let asset = release.asset(&asset_name).map_err(ActionError::unavailable)?;
-        let expected =
-            checksum::expected(&recipe.checksum, &release, asset, &machine).map_err(ActionError::unavailable)?;
+        let release = origin::release(&found, &machine).map_err(ActionError::unavailable)?;
+        let asset = release.file().map_err(ActionError::unavailable)?;
+        let expected = checksum::expected(recipe, &release, asset, &machine).map_err(ActionError::unavailable)?;
         let matched_asset = asset.name.clone();
         Some(CheckedRelease {
             origin: release.origin,
@@ -683,7 +744,11 @@ packages = ["libplayer"]
         }
         let (known, warnings) = catalog::read(&cx.places, &cx.home.machine());
         assert!(warnings[0].contains("broken.toml"), "{warnings:?}");
-        let (known, rest) = told_by_recipe(&cx, known);
+        let Catalog {
+            apps: known,
+            with_no_recipe: rest,
+            ..
+        } = told_by_recipe(&cx, known);
         assert_eq!(known.len(), 1);
         let rest: Vec<_> = rest
             .iter()
@@ -715,7 +780,7 @@ packages = ["libplayer"]
         };
         cx.home.write_record("gone", &record).unwrap();
         assert_eq!(with_files_missing(&cx), ["gone"]);
-        let summary = |cx: &Context| told_by_recipe(cx, Vec::new()).1.remove(0);
+        let summary = |cx: &Context| told_by_recipe(cx, Vec::new()).with_no_recipe.remove(0);
         assert!(summary(&cx).files_are_missing());
 
         fs::create_dir(&system).unwrap();
@@ -744,8 +809,9 @@ packages = ["libplayer"]
                 fs::create_dir(&system).unwrap();
             }
             let (known, _) = catalog::read(&cx.places, &cx.home.machine());
-            let (known, rest) = told_by_recipe(&cx, known);
-            assert_eq!((known[0].present, rest.len()), (is_back, 0));
+            let told = told_by_recipe(&cx, known);
+            assert_eq!((told.apps[0].present, told.with_no_recipe.len()), (is_back, 0));
+            assert_eq!(told.files_missing.is_empty(), is_back);
             let listed = &list_apps(&cx, &Output::Discard).unwrap().apps[0];
             assert_eq!((listed.installed, listed.files_are_missing()), (is_back, !is_back));
             let args = VendorAppsShowArgs {
@@ -755,6 +821,38 @@ packages = ["libplayer"]
             let shown = show_app(&cx, dir.path(), &args, &Output::Discard).unwrap();
             assert_eq!((shown.installed, shown.files_are_missing()), (is_back, !is_back));
             assert!(keeps::in_use(&cx, "player").is_ok(), "it can be removed either way");
+        }
+    }
+
+    #[test]
+    fn a_recipe_of_the_person_s_own_is_told_as_a_new_one_while_the_files_of_the_app_are_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let cx = context(dir.path());
+        fs::create_dir_all(cx.home.recipes()).unwrap();
+        fs::write(cx.home.recipes().join("player.toml"), RECIPE).unwrap();
+        fs::create_dir_all(cx.home.app("player")).unwrap();
+        let system = dir.path().join("system");
+        let record = Record {
+            origin: "https://old.example.org".into(),
+            system: Some(system.display().to_string()),
+            ..record("1")
+        };
+        cx.home.write_record("player", &record).unwrap();
+        for is_there in [false, true] {
+            if is_there {
+                fs::create_dir(&system).unwrap();
+            }
+            let args = VendorAppsShowArgs {
+                name: "player".into(),
+                release: false,
+            };
+            let shown = show_app(&cx, dir.path(), &args, &Output::Discard).unwrap();
+            let (known, _) = catalog::read(&cx.places, &cx.home.machine());
+            let told = told_by_recipe(&cx, known);
+            for from in [shown.taken_from.as_ref(), told.taken_from.get("player")] {
+                assert_eq!(from.unwrap().address == record.origin, is_there);
+            }
+            assert_eq!(shown.held.is_some(), is_there);
         }
     }
 
@@ -778,7 +876,11 @@ packages = ["libplayer"]
             let kind = record.kind();
             cx.home.write_record("app", &record).unwrap();
             let read = || catalog::read(&cx.places, &cx.home.machine()).0;
-            let (known, rest) = told_by_recipe(&cx, read());
+            let Catalog {
+                apps: known,
+                with_no_recipe: rest,
+                ..
+            } = told_by_recipe(&cx, read());
             let by_recipe = known.first().map(|app| address_of(&app.found.entry));
             assert_eq!(
                 by_recipe,
@@ -841,7 +943,11 @@ packages = ["libplayer"]
                 installed(&cx, "player");
             }
             let (known, _) = catalog::read(&cx.places, &cx.home.machine());
-            let (known, rest) = told_by_recipe(&cx, known);
+            let Catalog {
+                apps: known,
+                with_no_recipe: rest,
+                ..
+            } = told_by_recipe(&cx, known);
             let present = known.first().map(|app| app.present);
             assert_eq!(present, by_recipe.then_some(kind.is_some()), "{own:?}");
             assert_eq!(rest.first().map(|app| app.kind), kind.filter(|_| !by_recipe));

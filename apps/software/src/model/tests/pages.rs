@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::{SMALL, app, details, labels, package, shelf, shelf_of, told};
+use super::{SMALL, app, details, labels, package, shelf, shelf_of, to_install, told};
 use crate::calls::Machine;
 use crate::model::act::{Act, Route};
 use crate::model::installed;
@@ -10,10 +10,13 @@ use crate::model::page::{
     AppPage, Button, Details, Fact, Head, Look, Missing, PackageDetails, RowEnd, open_button, page, row_end,
 };
 use crate::model::remove::question;
+use crate::model::request;
 use crate::model::shelf::{Loaded, Part, Reading, Shelf};
 use crate::model::system::Why;
 use crate::sample::{self, scripted::Scripted};
-use crowbar_actions::vendor_apps::{VendorAppDetails, VendorAppSystem};
+use crowbar_actions::job::JobRequest;
+use crowbar_actions::vendor_apps::recipe::{AptPackage, TakenFrom};
+use crowbar_actions::vendor_apps::{HeldBy, VendorAppDetails, VendorAppSystem};
 use proptest::prelude::*;
 use std::path::Path;
 
@@ -85,7 +88,7 @@ fn the_page_of_an_own_recipe_says_where_it_comes_from_and_shows_its_text() {
             (
                 "From",
                 "github.com/localsend/localsend",
-                "The project's own releases on GitHub."
+                "Releases of this repository on GitHub."
             ),
             (
                 "Checked by",
@@ -619,6 +622,34 @@ fn an_app_whose_files_are_missing_can_be_removed_and_installed_again_where_it_ha
 }
 
 #[test]
+fn an_own_recipe_for_an_app_whose_files_are_missing_is_looked_over_before_it_is_installed() {
+    let mut shelf = with_own_recipe(true);
+    let id = app("localsend");
+    shelf.catalog.last_mut().unwrap().state = State::FilesMissing;
+    let item = shelf.item(&id).unwrap();
+    let RowEnd::Button(leads) = row_end(&item, &shelf) else {
+        panic!("it can be installed again");
+    };
+    assert_eq!(
+        (leads.label.as_str(), leads.act),
+        ("Look over", Act::Go(Route::Item(id.clone())))
+    );
+    for is_looked_up in [false, true] {
+        let details = told(&id, |app| {
+            app.latest.take_if(|_| !is_looked_up);
+        });
+        let page = page(&item, &details, &shelf);
+        assert_eq!(labels(&page.head), ["Install", "Remove…"]);
+        let Head::Buttons(buttons) = &page.head else {
+            panic!("nothing runs");
+        };
+        assert_eq!(buttons[0].blocked.is_none(), is_looked_up);
+        assert_eq!(request::of(&buttons[0].act, &shelf).is_some(), is_looked_up);
+        assert_eq!(page.missing.is_some(), !is_looked_up);
+    }
+}
+
+#[test]
 fn what_is_not_known_yet_and_what_cannot_be_looked_up_are_told_apart() {
     let mut shelf = shelf();
     let id = app("slack");
@@ -654,6 +685,214 @@ fn offline_only_what_needs_the_network_waits() {
         let blocked: Vec<bool> = buttons.iter().map(|button| button.blocked.is_some()).collect();
         assert_eq!(blocked, waits, "{id:?}");
     }
+}
+
+#[test]
+fn an_own_recipe_s_place_is_named_whole_with_each_other_place_and_what_it_runs() {
+    let shelf = with_own_recipe(false);
+    let item = shelf.item(&app("localsend")).unwrap();
+    let shared = page(&item, &Loaded::Ready(sample::from_a_shared_site()), &shelf);
+    let facts: Vec<_> = facts(&shared);
+    assert_eq!(
+        facts[0],
+        (
+            "From",
+            "gitlab.example.org/another-person/localsend/-/package_files/downloads/linux/stable/1.18.0",
+            "Its checksum is in gitlab.example.org/localsend/checksums/-/raw/main. The files may come from cdn.example.org instead."
+        )
+    );
+    let runs = shared.facts.iter().find(|fact| fact.label == "Runs").unwrap();
+    assert_eq!(
+        runs.value,
+        "These commands from its recipe, which can do anything you can"
+    );
+    let commands: Vec<&str> = runs.names.as_ref().unwrap().lines().collect();
+    assert_eq!(commands.len(), 2);
+    assert!(commands[1].ends_with("--name 'My desk'"), "{commands:?}");
+
+    let from = |change: fn(&mut TakenFrom)| {
+        let mut from = TakenFrom {
+            address: "https://apt.example.org/linux".into(),
+            ..TakenFrom::default()
+        };
+        change(&mut from);
+        let told = told(&app("localsend"), |app| {
+            app.latest.as_mut().unwrap().taken_from = Some(from);
+        });
+        let page = page(&item, &told, &shelf);
+        page.facts[0].small.clone().unwrap()
+    };
+    let named = from(|from| {
+        from.package = Some(AptPackage {
+            name: "tool".into(),
+            suite: "stable".into(),
+            component: "main".into(),
+        });
+    });
+    assert_eq!(named, "The package tool of stable/main.");
+    let elsewhere = from(|from| from.file = Some("https://files.example.org/x/tool.tar.gz".into()));
+    assert_eq!(elsewhere, "The file itself is at files.example.org/x/tool.tar.gz.");
+    let latest = from(|from| from.latest = Some("https://apt.example.org".into()));
+    assert_eq!(latest, "Its latest version is read in apt.example.org.");
+}
+
+#[test]
+fn an_installed_app_is_from_where_it_came_and_one_that_is_held_says_what_installing_it_again_would_do() {
+    let mut shelf = shelf();
+    let id = app("localsend");
+    shelf.catalog.push(AppItem {
+        state: State::Installed,
+        opens: Some("localsend.desktop".into()),
+        ..sample::own_recipe()
+    });
+    let item = shelf.item(&id).unwrap();
+    let Details::App(mut told) = sample::with_a_changed_recipe() else {
+        panic!("LocalSend is a download");
+    };
+    let shown = |told: &VendorAppDetails, shelf: &Shelf| {
+        page(&item, &Loaded::Ready(Details::App(Box::new(told.clone()))), shelf)
+    };
+    let changed = shown(&told, &shelf);
+    let of_the_app = facts(&changed);
+    assert_eq!(of_the_app[0].1, "github.com/localsend/localsend");
+    assert!(of_the_app.contains(&("Updates", "Not until you install it again", "")));
+    assert!(of_the_app.iter().all(|(label, ..)| *label != "Runs"));
+    let [panel] = &changed.panels[..] else {
+        panic!("one panel: {:?}", changed.panels);
+    };
+    assert_eq!(panel.title, "Its recipe has changed since you installed it");
+    let of_the_recipe: Vec<_> = panel
+        .facts
+        .iter()
+        .map(|fact| (fact.label, fact.value.as_str()))
+        .collect();
+    assert_eq!(
+        of_the_recipe,
+        [
+            ("From", "downloads.example.org/another-maker/localsend/linux.json"),
+            ("Checked by", "The SHA-512 the manifest gives the file"),
+            ("Runs", "This command from its recipe, which can do anything you can"),
+            ("Adds", "This command for your terminal"),
+        ]
+    );
+    let elsewhere = "The file itself is at files.example.net/localsend/1.18.0/localsend.tar.gz.";
+    assert_eq!(panel.facts[0].small.as_deref(), Some(elsewhere));
+    assert!(of_the_app.iter().all(|(.., small)| *small != elsewhere));
+    let again = panel.button.as_ref().unwrap();
+    assert_eq!(
+        (again.label.as_str(), &again.act),
+        ("Install again", &to_install(&id, Some("2")))
+    );
+    assert_eq!(
+        request::of(&again.act, &shelf),
+        Some(JobRequest::Install {
+            name: "localsend".into(),
+            revision: "1".repeat(64),
+            release: Some("2".repeat(64)),
+        })
+    );
+    assert_eq!(request::of(&to_install(&id, None), &shelf), None);
+
+    for (why, title) in [
+        (
+            HeldBy::RecipeNotNoted,
+            "Its recipe may have changed since you installed it",
+        ),
+        (HeldBy::ReleaseMoved, "Its files come from another place now"),
+    ] {
+        told.held.as_mut().unwrap().why = why;
+        let shown = shown(&told, &shelf);
+        assert_eq!(shown.panels[0].title, title);
+        assert!(shown.panels[0].words.contains("until you install the app again"));
+        assert_eq!(shown.panels[0].facts.len(), of_the_recipe.len());
+    }
+    told.held = None;
+    told.updates_itself = Some(true);
+    let by_itself = facts(&shown(&told, &shelf)).contains(&("Updates", "It updates itself", ""));
+    assert!(by_itself);
+    told.updates_itself = Some(false);
+    let as_it_was = shown(&told, &shelf);
+    assert_eq!(as_it_was.panels[0].title, "A recipe in your own folder");
+    for label in ["Runs", "Adds"] {
+        assert!(as_it_was.facts.iter().any(|fact| fact.label == label));
+    }
+}
+
+#[test]
+fn an_update_that_was_found_before_the_recipe_changed_is_not_offered() {
+    let mut shelf = with_own_recipe(false);
+    let id = app("localsend");
+    let own = shelf.catalog.last_mut().unwrap();
+    own.state = State::Installed;
+    own.opens = Some("localsend.desktop".into());
+    let mut ready = shelf.updates.clone();
+    ready.apps[0].name = "localsend".into();
+    ready.apps[0].release = Some("v1.18.0".into());
+    shelf.take(Reading::Updates(ready));
+    let item = shelf.item(&id).unwrap();
+    assert_eq!(item.state, State::UpdateReady);
+    let shown = |is_changed: bool| {
+        let Details::App(mut told) = sample::with_a_changed_recipe() else {
+            panic!("LocalSend is a download");
+        };
+        told.held.take_if(|_| !is_changed);
+        page(&item, &Loaded::Ready(Details::App(told)), &shelf)
+    };
+    let says_ready = |page: &AppPage| facts(page).iter().any(|(.., small)| small.contains("is ready"));
+    let as_it_was = shown(false);
+    assert_eq!(labels(&as_it_was.head), ["Update", "Open", "Remove…"]);
+    assert!(says_ready(&as_it_was));
+    let changed = shown(true);
+    assert_eq!(labels(&changed.head), ["Open", "Remove…"]);
+    assert!(!says_ready(&changed));
+    assert!(facts(&changed).iter().all(|(label, ..)| *label != "Download"));
+}
+
+#[test]
+fn an_own_recipe_is_installed_only_from_a_page_that_says_where_it_comes_from() {
+    let shelf = with_own_recipe(false);
+    let id = app("localsend");
+    let item = shelf.item(&id).unwrap();
+    let RowEnd::Button(row) = row_end(&item, &shelf) else {
+        panic!("its row has a button");
+    };
+    assert_eq!(
+        (row.label.as_str(), row.act),
+        ("Look over", Act::Go(Route::Item(id.clone())))
+    );
+    let can_install = |details: &Loaded<Details>| match page(&item, details, &shelf).head {
+        Head::Buttons(buttons) => buttons[0].blocked.is_none(),
+        Head::Job(_) => panic!("no job runs"),
+    };
+    let can_install_again = |change: fn(&mut VendorAppDetails)| {
+        let Details::App(mut changed) = sample::with_a_changed_recipe() else {
+            panic!("LocalSend is a download");
+        };
+        change(&mut changed);
+        let mut installed = item.clone();
+        installed.state = State::Installed;
+        let mut panels = page(&installed, &Loaded::Ready(Details::App(changed)), &shelf).panels;
+        panels.remove(0).button.unwrap().blocked.is_none()
+    };
+    assert!(!can_install(&Loaded::Loading));
+    assert!(!can_install(&Loaded::Failed("No.".into())));
+    let not_looked_up: fn(&mut VendorAppDetails) = |app| app.latest = None;
+    let not_found: fn(&mut VendorAppDetails) = |app| {
+        app.latest = None;
+        app.latest_error = Some("It can't be reached.".into());
+    };
+    let names_no_release: fn(&mut VendorAppDetails) = |app| app.latest.as_mut().unwrap().id = None;
+    for (change, can) in [
+        (not_looked_up, false),
+        (not_found, false),
+        (names_no_release, false),
+        (|_| {}, true),
+    ] {
+        assert_eq!(can_install(&told(&id, change)), can);
+        assert_eq!(can_install_again(change), can);
+    }
+    let slack = shelf.item(&app("slack")).unwrap();
+    assert!(matches!(row_end(&slack, &shelf), RowEnd::Button(button) if button.act == to_install(&app("slack"), None)));
 }
 
 fn any_item() -> impl Strategy<Value = AppItem> {

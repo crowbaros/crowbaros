@@ -45,6 +45,7 @@ impl Person {
             .env("PATH", self.home(".local/bin"))
             .env("XDG_DATA_DIRS", self.dir.0.join("empty"))
             .env("CROWBAR_TEST_CGROUP", self.dir.0.join("cgroup"))
+            .env("CROWBAR_TEST_SYSTEM", self.dir.0.join("system"))
             .env(
                 "CROWBAR_INSTALL_SHIPPED_RECIPES",
                 Path::new(env!("CARGO_MANIFEST_DIR")).join("../recipes"),

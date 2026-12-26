@@ -10,6 +10,7 @@ fn requests() -> [JobRequest; 6] {
         JobRequest::Install {
             name: name(),
             revision: String::new(),
+            release: None,
         },
         JobRequest::Update { name: name() },
         JobRequest::Remove {

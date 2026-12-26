@@ -7,8 +7,14 @@
 //! (or the path in [`SOCKET_ENV`]). Each end first states version 1 in a frame
 //! of its own ([`crowbar_ipc::frames`]). The peer sends one [`QuoteRequest`]
 //! frame and the shell answers with one [`QuoteReply`] frame.
+//!
+//! An app asks for the Agent's surface itself on the same socket, with an
+//! [`agent::AgentRequest`].
+
+pub mod agent;
 
 use crowbar_ipc::frames::{FrameError, FramedStream, VERSION_1};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -393,6 +399,17 @@ pub fn attach(mut stream: FramedStream) -> Result<QuoteImage, FrameError> {
 
 fn submit(path: &Path, request: &QuoteRequest, timeout: Duration) -> Result<FramedStream, QuoteSubmitError> {
     validate_request(request).map_err(QuoteSubmitError::Validation)?;
+    match exchange(path, request, timeout)? {
+        (stream, QuoteReply::Ok) => Ok(stream),
+        (_, QuoteReply::Error { kind, message }) => Err(QuoteSubmitError::Rejected { kind, message }),
+    }
+}
+
+fn exchange<T: DeserializeOwned>(
+    path: &Path,
+    request: &impl Serialize,
+    timeout: Duration,
+) -> Result<(FramedStream, T), QuoteSubmitError> {
     let deadline = Instant::now() + timeout;
     let mut stream = FramedStream::connect_before(path, MAX_FRAME, deadline).map_err(|e| {
         QuoteSubmitError::Transport(format!(
@@ -406,13 +423,10 @@ fn submit(path: &Path, request: &QuoteRequest, timeout: Duration) -> Result<Fram
     stream
         .write_frame_before(request, deadline)
         .map_err(|e| QuoteSubmitError::Transport(format!("Failed to send quote request: {e}")))?;
-    let reply: QuoteReply = stream
+    let reply = stream
         .read_frame_before(deadline)
         .map_err(|e| QuoteSubmitError::Transport(format!("Failed to read quote reply: {e}")))?;
-    match reply {
-        QuoteReply::Ok => Ok(stream),
-        QuoteReply::Error { kind, message } => Err(QuoteSubmitError::Rejected { kind, message }),
-    }
+    Ok((stream, reply))
 }
 
 #[cfg(test)]

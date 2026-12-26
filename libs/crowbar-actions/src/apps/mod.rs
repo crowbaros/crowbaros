@@ -48,7 +48,7 @@ pub use catalog::{
     PERSONAL_APPLICATIONS, PERSONAL_BIN, PERSONAL_ICONS, current_locale, discover_personal_and_system,
     discover_system_in, entry_files, list, list_in, merge_entries, personal_application_dir,
     personal_application_dir_in, read_personal_entries_in, read_personal_entry_names, read_personal_entry_text,
-    system_application_dirs,
+    system_application_dirs, system_entry,
 };
 pub(crate) use catalog::{entry_folders, valid_id};
 pub use desktop_entry::{

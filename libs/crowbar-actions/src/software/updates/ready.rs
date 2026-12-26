@@ -33,6 +33,10 @@ pub struct ReadyUpdates {
     pub packages: Vec<PendingPackage>,
     /// The apps with a newer release.
     pub apps: Vec<VendorAppCheckItem>,
+    /// The apps that no update takes until the person installs them again,
+    /// each with the reason as its `message`. They are no updates that wait.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub held: Vec<VendorAppCheckItem>,
 }
 
 impl ReadyUpdates {
@@ -87,16 +91,17 @@ impl ReadyUpdates {
         {
             return;
         }
-        let had = std::mem::take(&mut self.apps);
-        self.apps = found
-            .apps
-            .iter()
-            .filter_map(|app| match app.status {
-                VendorAppCheckStatus::Available => Some(app.clone()),
-                VendorAppCheckStatus::Unreachable => had.iter().find(|had| had.name == app.name).cloned(),
-                _ => None,
-            })
-            .collect();
+        let mut had = std::mem::take(&mut self.apps);
+        had.append(&mut self.held);
+        let is_held = |app: &VendorAppCheckItem| app.status == VendorAppCheckStatus::Held;
+        let as_it_was = |app: &VendorAppCheckItem| had.iter().find(|had| had.name == app.name).cloned();
+        let known = found.apps.iter().filter_map(|app| match app.status {
+            VendorAppCheckStatus::Available | VendorAppCheckStatus::Held => Some(app.clone()),
+            VendorAppCheckStatus::Unreachable => as_it_was(app),
+            VendorAppCheckStatus::Failed => as_it_was(app).filter(is_held),
+            _ => None,
+        });
+        (self.held, self.apps) = known.partition(is_held);
     }
 
     pub(in crate::software) fn settle(
@@ -109,7 +114,9 @@ impl ReadyUpdates {
             if let Some(installed) = installed {
                 ready.packages.retain(|package| is_at_its_from(package, installed));
             }
-            ready.apps.retain(|app| !put_in_place.contains(&app.name));
+            let is_as_it_was = |app: &VendorAppCheckItem| !put_in_place.contains(&app.name);
+            ready.apps.retain(is_as_it_was);
+            ready.held.retain(is_as_it_was);
             ready.settled_at = ended_at;
         })
     }
@@ -125,6 +132,8 @@ impl ReadyUpdates {
             left.packages.retain(|package| is_at_its_from(package, installed));
             left.apps
                 .retain(|app| !machine.was_changed_between(&app.name, ready.checked_at, now));
+            left.held
+                .retain(|app| !machine.was_installed_or_removed_between(&app.name, ready.checked_at, now));
             left
         };
         let ready = Self::read(jobs);

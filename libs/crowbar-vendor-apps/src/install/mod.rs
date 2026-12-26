@@ -7,6 +7,7 @@ mod installed;
 mod keeps;
 mod left_behind;
 mod lifecycle;
+mod names;
 mod next_step;
 mod packages;
 mod planned;
@@ -41,9 +42,7 @@ pub(crate) use next_step::next;
 pub(crate) use packages::in_use as packages_in_use;
 pub(crate) use packages::settle_all as settle_packages;
 pub(crate) use planned::plan_updates;
-pub(crate) use query::{
-    discard_recipe, is_installed, kind, list_apps, save_recipe, show_app, size, told_by_recipe, with_files_missing,
-};
+pub(crate) use query::{discard_recipe, is_installed, kind, list_apps, save_recipe, show_app, size, told_by_recipe};
 pub(crate) use web::{NAMED_FOR_A_WEBSITE, add_shown_website, add_website, look_up_site};
 
 pub(crate) struct Context {
@@ -197,16 +196,20 @@ fn installed_program(cx: &Context, name: &str, record: &Record, program: &str) -
     }
 }
 
-/// What removing an installed app does: the step before it as the record has
-/// it, to match what is installed, and what the app keeps as the recipe says
-/// today, which may know better where the person's own work can be. A recipe
-/// that says nothing of it names nothing the app keeps. The record speaks for
-/// it only where there is no recipe.
-pub(super) fn removal_now(recorded: Option<&Removal>, entry: Option<&Entry>) -> Option<Removal> {
-    let Some(entry) = entry else {
+/// What removing an app does: the step before it as the record of an installed
+/// one has it, to match what is installed, and what the app keeps as the
+/// recipe says today, which may know better where the person's own work can be.
+/// A recipe that says nothing of it names nothing the app keeps. The record
+/// speaks for all of it where there is no recipe, or where that is one of the
+/// person's own that the app was not installed with.
+pub(super) fn removal_now(record: Option<&Record>, found: Option<&Found>) -> Option<Removal> {
+    let recorded = record.and_then(|record| record.removal.as_ref());
+    let is_another =
+        |found: &&Found| record.is_some_and(|record| installed::held_by_its_recipe(found, record).is_some());
+    let Some(found) = found.filter(|found| !is_another(found)) else {
         return recorded.cloned();
     };
-    let today = entry.removal().cloned();
+    let today = found.entry.removal().cloned();
     match recorded {
         Some(recorded) => Some(Removal {
             before: recorded.before.clone(),
@@ -617,6 +620,7 @@ mod tests {
                 .toml
                 .as_deref()
                 .map(|toml| crate::RecipeRevision::of(toml).to_string()),
+            release: None,
         };
         let unchanged = install_app(&cx, dir.path(), &confirmed, &out).unwrap_err();
         assert!(unchanged.message.contains("architecture"));

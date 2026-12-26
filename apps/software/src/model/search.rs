@@ -8,7 +8,7 @@ use std::collections::HashMap;
 /// How many packages are listed before **Show more**, and how many it adds.
 pub const PACKAGES_AT_ONCE: usize = 50;
 pub const NOT_TESTED: &str = "Not tested by CrowbarOS.";
-pub const NOT_FOUND: &str = "It isn't in the catalog or in Void.";
+pub const NOT_FOUND: &str = "It isn't in the catalog or in Void. The Agent can look for the maker's own download and set it up here. You see where it comes from before anything installs.";
 pub const LOOKING: &str = "Looking in Void…";
 
 const PARTS_OF_OTHERS: [&str; 4] = ["-devel", "-dbg", "-32bit", "-doc"];

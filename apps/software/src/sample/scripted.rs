@@ -27,6 +27,7 @@ struct Script {
     steps: HashMap<String, Said<bool>>,
     refusal: Option<String>,
     begun: Option<Reading>,
+    not_sent: Option<String>,
     asked: Vec<Asked>,
     tell: Option<Tell>,
     sites: HashMap<String, Site>,
@@ -78,6 +79,8 @@ pub enum Asked {
     DrawIcon(PathBuf),
     IsStepDone(String),
     BeginStep(String),
+    Agent(String),
+    Thread(String),
 }
 
 impl Scripted {
@@ -207,6 +210,11 @@ impl Scripted {
         self.script().begun = Some(Reading::Job { app, updating: None });
     }
 
+    /// Leaves what the Agent is asked in a draft from now on, for this reason.
+    pub fn sends_nothing(&self, why: &str) {
+        self.script().not_sent = Some(why.into());
+    }
+
     /// What was asked since the last time, in order.
     pub fn asked(&self) -> Vec<Asked> {
         std::mem::take(&mut self.script().asked)
@@ -241,7 +249,11 @@ impl Machine for Scripted {
             id: id.clone(),
             release,
         });
-        script.told(id)
+        let mut told = script.told(id);
+        if let (false, Ok(Details::App(app))) = (release, &mut told) {
+            (app.latest, app.latest_error) = (None, None);
+        }
+        told
     }
 
     fn in_use(&self, app: &str) -> Option<InUse> {
@@ -312,5 +324,14 @@ impl Machine for Scripted {
 
     fn begin_step(&self, app: &str) -> Said<bool> {
         self.of_the_step(app, Asked::BeginStep(app.into()))
+    }
+
+    fn ask_agent(&self, app: &str) -> Said<Option<String>> {
+        self.act(Asked::Agent(app.into()))?;
+        Ok(self.script().not_sent.clone())
+    }
+
+    fn open_thread(&self, thread: &str) -> Said<()> {
+        self.act(Asked::Thread(thread.into()))
     }
 }

@@ -9,8 +9,10 @@ mod packaged;
 pub mod scripted;
 pub mod updates;
 
-pub use apps::{catalog, installed, own_recipe, own_website, packages, packages_with, void, void_from};
-pub use details::{details, details_from};
+pub use apps::{
+    catalog, found_by_the_agent, installed, own_recipe, own_website, packages, packages_with, void, void_from,
+};
+pub use details::{details, details_from, from_a_shared_site, with_a_changed_recipe, with_a_moved_release};
 
 use crate::model::item::ItemId;
 use crate::model::job::{Doing, JobView};

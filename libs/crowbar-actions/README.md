@@ -234,7 +234,9 @@ conventions:
        closed before its data can go to the Trash. `system` says which
        [files root puts in place](recipes/README.md#an-app-with-system-files), for
        an app that has any. With `release` it also looks up the latest release
-       and its size, which reads the network. An installed
+       and its size, which reads the network. `held` says why no update takes an app
+       that has a recipe of the person's own until it is installed again, and
+       `commands_added` which commands an install adds. An installed
        app whose recipe is refused, or is for another kind of app than is
        installed, is shown as what is installed, with
        `source` `refused` and the reason in `recipe_error`.
@@ -259,7 +261,9 @@ conventions:
        before modifying anything in home, and runs nothing on a
        `no`. With `revision`, a recipe that changed since the caller read it is
        refused. So is one for another kind of app than is installed under
-       its name, until that is removed. For a Void app it has root install the packages, turn on the services
+       its name, until that is removed. With `release`, the `id` that `show` gave with the latest release, so is
+       any other release, file or place, before anything of it is asked for. A
+       program that shows the person where an app comes from passes both. For a Void app it has root install the packages, turn on the services
        and run the setup commands behind one ask, or what is left of that. `next`
        in the answer is the step left to the person.
      - `vendor-apps next` (`mutates: true`, `needs_root: false`) — says whether
@@ -1363,8 +1367,9 @@ ask and no snapshot: an app is in the home, which no snapshot holds.
 
 A failed app does not make the command fail: an error would drop the rest of
 the answer. A caller that wants all or nothing reads `failed`. Its `kind` says
-what was not updated: an `app`, the `system`'s packages, or, as
-`unchecked_void` and `unchecked_vendors`, a side that could not be looked up. A
+what was not updated: an `app`, one that is `held` until the person installs
+it again, the `system`'s packages, or, as `unchecked_void`
+and `unchecked_vendors`, a side that could not be looked up. A
 restart that a result offers and nobody answered is kept in the next job's
 `update.restart`, so it is in the next result too, and is still on offer when that
 update is called off or cut short (`Job::restart_on_offer`). When
@@ -1389,16 +1394,20 @@ says nothing of what the update left, so it is dropped. A time in the file that
 is yet to come, from a clock that was wrong, counts as none. `complete_at` is
 when the last look began that both Void and the vendors answered, from which
 Base's [update check](../../base/README.md#the-update-check) counts its 6 hours.
-`UpdatesWatcher` follows how many updates wait.
+`UpdatesWatcher` follows how many updates wait. `held` has the apps that no update
+takes until the person installs them again, each with the reason as its
+`message`. They count as no update.
 
 Two parties take out what no longer waits. An update of everything, and Software
 when it updates one app, take out what they brought up to date as they end, and
 `settled_at` then drops a look that was under way. For every other program,
 `InstalledWatcher` hears when an update may have been made, and
 `updates::leave_what_waits`, which Base's update check calls, takes out each
-package that is no longer at its `from` and each app installed again or removed
-since the look. For an app that Software updates, either may come first, so the
-app's old version is kept with it in `failed`.
+package that is no longer at its `from`, and each app installed again or removed
+since the look or whose own recipe was saved since. An app in `held` stays when
+its recipe is saved, since only the next look tells whether an update takes it.
+For an app that Software updates, either may come first, so the app's old
+version is kept with it in `failed`.
 
 ### Jobs
 

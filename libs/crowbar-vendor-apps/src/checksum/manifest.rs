@@ -3,12 +3,10 @@
 //! `platforms.linux-x64.checksum`.
 
 use crate::digest::{Expected, sha256_hex};
-use crate::fetch;
 use crate::origin::Release;
 
-pub(crate) fn expected(release: &Release, manifest: &str, field: &str) -> Result<Expected, String> {
-    let asset = release.asset(manifest)?;
-    let text = fetch::text(&asset.url, "application/json", &release.redirects)?;
+pub(crate) fn expected(release: &Release, field: &str) -> Result<Expected, String> {
+    let (manifest, text) = release.checksums("application/json")?;
     let sha256 = find(&text, field).map_err(|e| format!("the manifest {manifest}: {e}"))?;
     Ok(Expected::sha256(
         sha256,

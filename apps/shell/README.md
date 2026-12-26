@@ -2622,6 +2622,12 @@ folder. You can also choose **New thread** with **No project**, an
 unsent draft or an existing thread. The active app's folder does not
 decide where the quote goes.
 
+**Ask the Agent to find it** in [Software](../software/README.md) quotes nothing.
+It sends its words in a new thread, as **Ask Agent** in the Command Launcher does,
+or leaves them in a draft when Lever is offline or needs setup. Only an app you
+opened can do this. One that a thread or the session bus started is refused, and
+neither the Agent's surface nor the keyboard moves.
+
 Quote shows the same [quote card](src/quote_card.rs) as a selection in a
 thread, at the pointer and with **From**, **To**, any pictures and
 **Attach visible image** added. Tab and Shift+Tab move through

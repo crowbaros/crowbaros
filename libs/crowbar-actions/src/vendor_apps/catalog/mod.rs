@@ -8,7 +8,7 @@ mod tests;
 pub mod void_apps;
 mod watch;
 
-pub use presence::{APPS_FOLDER, INSTALL_RECORD, Machine, SETUP_NOTE, is_present};
+pub use presence::{APPS_FOLDER, INSTALL_RECORD, Machine, SETUP_NOTE, is_present, own_recipes_folder};
 pub use watch::CatalogWatcher;
 
 use super::recipe::{Found, Places, shipped_recipes};

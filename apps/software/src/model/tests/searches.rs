@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 
-use super::{app, package, packaged, shelf};
+use super::{app, package, packaged, shelf, to_install};
 use crate::model::act::{Act, Route};
 use crate::model::item::{AppItem, From, ItemId, Mine, State};
-use crate::model::page::{RowEnd, package_end, remove_button, remove_package_button};
+use crate::model::page::{LOOK_OVER, RowEnd, package_end, remove_button, remove_package_button, row_end};
 use crate::model::search::{Results, search};
 use crate::model::shelf::{InstalledPackages, Loaded, Reading, Shelf, VoidRow};
 use crate::model::system::{SystemRow, Why};
@@ -271,6 +271,18 @@ fn an_app_and_the_package_of_void_s_that_is_the_same_app_have_a_row_for_each_tha
             } else {
                 Loaded::Failed("Away.".into())
             }));
+            let of_the_app = shelf.item(&app_id).unwrap();
+            let is_own = mine != Mine::No;
+            assert_eq!(of_the_app.whose().is_some(), is_own, "{case}");
+            if is_own && !has_app {
+                let RowEnd::Button(leads) = row_end(&of_the_app, &shelf) else {
+                    panic!("{case}");
+                };
+                assert_eq!(
+                    (leads.label.as_str(), leads.act),
+                    (LOOK_OVER, Act::Go(Route::Item(app_id.clone())))
+                );
+            }
             let is_still_known = has_package && (later.is_none() || is_added || is_read);
             if let Some(later) = later {
                 shelf.take(Reading::Packages(later));
@@ -319,7 +331,7 @@ fn an_app_and_the_package_of_void_s_that_is_the_same_app_have_a_row_for_each_tha
             if let RowEnd::Button(install) = package_end("ghostty", &shelf) {
                 assert_eq!(
                     (install.name.as_str(), install.act),
-                    ("Install ghostty", Act::Install(of_void.clone())),
+                    ("Install ghostty", to_install(&of_void, None)),
                     "{case}"
                 );
             }
