@@ -28,7 +28,7 @@ pub(super) struct Processes {
 
 struct Running {
     fd: Option<PidFd>,
-    verified: bool,
+    verify_since: Option<u64>,
     stopping: bool,
     port: Option<u16>,
 }
@@ -80,8 +80,8 @@ impl Processes {
 
     pub(super) fn reported(&mut self, call: String, pid: u32) {
         self.running.entry(call).or_insert_with(|| Running {
-            fd: PidFd::open(pid).ok(),
-            verified: false,
+            fd: self.prompt.and_then(|_| PidFd::open(pid).ok()),
+            verify_since: self.prompt.map(|prompt| prompt.began),
             stopping: false,
             port: None,
         });
@@ -176,7 +176,9 @@ impl Processes {
                 return true;
             }
             let Some(fd) = job.fd.as_ref() else { return false };
-            let owned = children.iter().find(|child| child.pid == fd.pid());
+            let owned = children
+                .iter()
+                .find(|child| child.pid == fd.pid() && job.verify_since.is_none_or(|began| child.started >= began));
             if owned.is_none()
                 || fd.has_exited()
                 || job.port.is_some_and(|port| owned.and_then(|c| c.port) != Some(port))
@@ -184,7 +186,7 @@ impl Processes {
                 changes.push(job.ended(call, owned.is_some()));
                 return false;
             }
-            job.verified = true;
+            job.verify_since = None;
             if job.stopping {
                 let _ = fd.terminate();
             }
@@ -222,7 +224,7 @@ impl Processes {
                 call.clone(),
                 Running {
                     fd: Some(child.fd),
-                    verified: true,
+                    verify_since: None,
                     stopping: false,
                     port: child.port,
                 },
@@ -246,9 +248,9 @@ impl Running {
         let status = self
             .fd
             .as_ref()
-            .filter(|fd| self.verified && fd.has_exited())
+            .filter(|fd| self.verify_since.is_none() && fd.has_exited())
             .and_then(PidFd::read_exit_status);
-        let (state, detail) = if self.stopping {
+        let (state, detail) = if self.stopping && self.fd.is_some() && self.verify_since.is_none() {
             (ActState::Failed, "Stopped.".into())
         } else if let Some(ProcessExitStatus {
             exit_code: Some(code), ..
@@ -338,6 +340,35 @@ fn listening_socket(row: &str) -> Option<(u64, u16)> {
 mod tests {
     use super::*;
     use proptest::prelude::*;
+
+    #[test]
+    fn scoped_stop_never_signals_an_unrelated_or_pre_existing_process() {
+        use std::process::{Command, Stdio};
+
+        for member in [false, true] {
+            let mut other = Command::new("cat").stdin(Stdio::piped()).spawn().unwrap();
+            let pid = other.id();
+            let mut processes = Processes::default();
+            processes.begin(1);
+            processes.prompt.as_mut().unwrap().began = sys::start_time(pid).unwrap() + u64::from(member);
+            processes.reported("job".into(), pid);
+            assert!(processes.stop("job", false));
+            let scan = Scan {
+                wake: WakePipe::new().unwrap(),
+                receiver: mpsc::channel().1,
+                prompt: processes.prompt.unwrap(),
+                checking: processes.running.keys().cloned().collect(),
+            };
+            let mut changes = Vec::new();
+            let found = if member { children(vec![pid]) } else { Vec::new() };
+            processes.observe(scan, found, &mut changes);
+            drop(other.stdin.take());
+            assert!(other.wait().unwrap().success());
+            assert!(!processes.has_work());
+            assert_eq!(changes.len(), 1);
+            assert_eq!(changes[0].state, ActState::Failed);
+        }
+    }
 
     proptest! {
         #[test]
