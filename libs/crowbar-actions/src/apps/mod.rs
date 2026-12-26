@@ -52,9 +52,9 @@ pub use catalog::{
 };
 pub(crate) use catalog::{entry_folders, valid_id};
 pub use desktop_entry::{
-    HICOLOR_PNG_SIZES, MAX_DESKTOP_ENTRY_BYTES, action_entry, action_icons, is_executable, main_group_pairs,
-    matches_app_id, parse_desktop_entry, parse_desktop_entry_with, try_exec_runs, try_exec_runs_with_lstat,
-    validate_args_for_desktop_file,
+    HICOLOR_PNG_SIZES, MAX_DESKTOP_ENTRY_BYTES, action_entry, action_icons, could_be_desktop_entry, is_executable,
+    main_group_pairs, matches_app_id, parse_desktop_entry, parse_desktop_entry_with, try_exec_runs,
+    try_exec_runs_with_lstat, validate_args_for_desktop_file,
 };
 pub(crate) use folder::Catalog;
 pub use folder::{FolderApp, FolderApps, FolderCommand, OpenFolderArgs, OpenFolderResult, open_folder, open_folder_at};

@@ -35,7 +35,9 @@ impl AgentSurface {
             let parent = parent.clone();
             reading.rows(self, parent.turns().len(), window, cx, move |surface, range, w, cx| {
                 let reading = &surface.scroll.beside;
-                let sel = surface.selection_render_ctx(&controller.state, &reading.handle, p, cx);
+                let sel = surface
+                    .selection_render_ctx(&controller.state, &reading.handle, p, cx)
+                    .in_thread(parent.thread(), parent.cwd());
 
                 let mut body = div()
                     .w(column)

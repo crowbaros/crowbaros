@@ -29,6 +29,7 @@ mod feed;
 mod file_picker;
 mod gtk_text;
 mod idle;
+mod open_file;
 mod person_state;
 mod quick_controls;
 mod recordings;
@@ -56,7 +57,7 @@ use crowbar_fs::capture;
 use crowbar_ipc::line;
 use crowbar_person::account::PERSON_UID;
 use crowbar_protocol::launcher::{
-    ActivationToken, BrightnessReply, Done, FontFiles, GitCloneReply, MAX_LAUNCH_ARG_BYTES, MAX_PERSON_REQUEST_BYTES,
+    ActivationToken, BrightnessReply, Done, FontFiles, GitCloneReply, MAX_PERSON_REQUEST_BYTES,
     MAX_SHELL_REQUEST_BYTES, PersonRequest, PickedFiles, Reply, Request, ResetRefusal, SHELL_SOCKET, SavedDockPins,
     SavedDrawerPlace, SavedPreferences, ScreenshotSaved, person_socket,
 };
@@ -485,16 +486,10 @@ fn dispatch(
             )?;
             Ok(done())
         }
-        Request::OpenFile { path } => {
-            let validated = validate_open_file_path(&path)?;
-            runner.launch(
-                app::app_command("/usr/bin/gio", person, &app::system_locale(Path::new(app::LOCALE)))
-                    .arg("open")
-                    .arg("--")
-                    .arg(validated),
-            )?;
-            Ok(done())
-        }
+        Request::OpenFile { path, show_in_files } => match open_file::open(&path, show_in_files, person, runner) {
+            Ok(()) => Ok(done()),
+            Err(reason) => Ok(Reply::<Done>::Refused(serde_json::json!(reason)).to_value()),
+        },
         Request::PickFiles { .. } => Err("PickFiles must be served on its own thread".into()),
         Request::InspectAttachment { path } => {
             let inspected = file_picker::inspect_attachment(&path)?;
@@ -542,27 +537,6 @@ fn dispatch(
         }
         Request::Power { action } => quick_controls::run_power(action, runner),
     }
-}
-
-fn validate_open_file_path(raw: &str) -> Result<&Path, String> {
-    if raw.is_empty() {
-        return Err("File path must not be empty".into());
-    }
-    if raw.len() > MAX_LAUNCH_ARG_BYTES {
-        return Err("File path is too long".into());
-    }
-    if raw.contains('\0') {
-        return Err("File path must not contain a NUL byte".into());
-    }
-    let path = Path::new(raw);
-    if !path.is_absolute() {
-        return Err("Only an absolute file path can be opened".into());
-    }
-    let meta = std::fs::metadata(path).map_err(|e| format!("Could not open file: {e}"))?;
-    if !meta.is_file() {
-        return Err("Only a regular file can be opened".into());
-    }
-    Ok(path)
 }
 
 /// The reply to one connection from a peer with this user ID. Only the
@@ -1157,6 +1131,7 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     mod clone;
+    mod file_links;
     mod fonts;
     mod gtk_text;
     mod transfer;

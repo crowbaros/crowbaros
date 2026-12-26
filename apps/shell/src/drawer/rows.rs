@@ -630,6 +630,7 @@ pub(crate) enum MenuItem {
     CopyMessageLink,
     KeepNote,
     OpenLink,
+    ShowInFiles,
     CopyLink,
     New,
     Rename,
@@ -673,6 +674,7 @@ impl MenuItem {
             MenuItem::CopyMessage => "copy-message",
             MenuItem::CopyMessageLink => "copy-message-link",
             MenuItem::OpenLink => "open-link",
+            MenuItem::ShowInFiles => "show-in-files",
             MenuItem::CopyLink => "copy-link",
             MenuItem::New => "new",
             MenuItem::Rename => "rename",
@@ -892,8 +894,16 @@ pub(crate) fn message_menu(items: MessageItems) -> Vec<Vec<MenuEntry>> {
     vec![primary]
 }
 
-pub(crate) fn link_menu(opens: bool) -> Vec<Vec<MenuEntry>> {
-    let open = opens.then(|| entry(MenuItem::OpenLink, "Open link", true));
+pub(crate) fn link_menu(link: &super::links::Link) -> Vec<Vec<MenuEntry>> {
+    use super::links::Link;
+    if matches!(link, Link::File { .. }) {
+        return vec![vec![
+            entry(MenuItem::OpenLink, "Open", true),
+            entry(MenuItem::ShowInFiles, "Show in Files", true),
+            entry(MenuItem::CopyLink, "Copy path", true),
+        ]];
+    }
+    let open = matches!(link, Link::Web { .. }).then(|| entry(MenuItem::OpenLink, "Open link", true));
     vec![
         open.into_iter()
             .chain([entry(MenuItem::CopyLink, "Copy link", true)])

@@ -290,13 +290,24 @@ impl LauncherClient {
     }
 
     pub(crate) fn open_file(&self, path: &Path) -> Result<()> {
-        if !path.is_absolute() {
-            bail!("Only an absolute file path can be opened");
+        self.open_file_link(path, false)
+            .map_err(|reason| anyhow::anyhow!("Could not open file: {reason:?}"))
+    }
+
+    pub(crate) fn open_file_link(&self, path: &Path, show_in_files: bool) -> Result<(), wire::FileRefusal> {
+        let path = path
+            .to_str()
+            .filter(|_| path.is_absolute())
+            .ok_or(wire::FileRefusal::Unavailable)?;
+        let request = Request::OpenFile {
+            path: path.to_owned(),
+            show_in_files,
+        };
+        match self.exchange::<Done>(&request, MAX_REPLY_BYTES) {
+            Ok(Reply::Accepted(_)) => Ok(()),
+            Ok(Reply::Refused(error)) => Err(serde_json::from_value(error).unwrap_or(wire::FileRefusal::Unavailable)),
+            Err(_) => Err(wire::FileRefusal::Unavailable),
         }
-        let path_str = path.to_str().context("File path is not valid UTF-8")?;
-        self.done(&Request::OpenFile {
-            path: path_str.to_owned(),
-        })
     }
 
     /// Where the launcher service listens.

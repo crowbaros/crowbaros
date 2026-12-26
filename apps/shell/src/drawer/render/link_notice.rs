@@ -1,20 +1,35 @@
 // SPDX-License-Identifier: MIT
 use super::*;
-use crowbar_protocol::launcher::web_url_host;
+use crate::drawer::links::Unopened;
+use crowbar_protocol::launcher::{FileRefusal, web_url_host};
 
 impl AgentSurface {
     pub(super) fn link_notice(&self, column: f32, p: Palette, cx: &mut Context<Self>) -> Option<Div> {
         const COPY: &str = "copy-unopened-link";
         const DISMISS: &str = "dismiss-unopened-link";
-        let url = self.unopened_link()?.to_owned();
-        let message = format!(
-            "Could not open {} in your browser. Try the link again, or copy it and paste it into your browser.",
-            web_url_host(&url).unwrap_or(&url)
-        );
+        let (message, label, address) = match self.unopened_link()? {
+            Unopened::Web(url) => (
+                format!(
+                    "Could not open {} in your browser. Try the link again, or copy it and paste it into your browser.",
+                    web_url_host(url).unwrap_or(url)
+                ),
+                "Copy link",
+                url.clone(),
+            ),
+            Unopened::File { path, reason } => {
+                let message = match reason {
+                    FileRefusal::Missing => format!("Could not find “{path}”. Check the path and try again."),
+                    FileRefusal::Unavailable => {
+                        format!("Could not open “{path}”. Copy the path to try another app.")
+                    }
+                };
+                (message, "Copy path", path.clone())
+            }
+        };
         let (glyph, label) = if self.is_copied(COPY) {
             ("check", "Copied")
         } else {
-            ("copy", "Copy link")
+            ("copy", label)
         };
         let copy = controls::button_frame(
             COPY.into(),
@@ -72,7 +87,7 @@ impl AgentSurface {
                         )
                         .child(activate_button(
                             copy,
-                            move |this, _, cx| this.copy_code(COPY.into(), url.clone(), cx),
+                            move |this, _, cx| this.copy_code(COPY.into(), address.clone(), cx),
                             cx,
                         )),
                 )

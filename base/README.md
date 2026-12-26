@@ -544,7 +544,8 @@ Four accounts run the desktop. Nothing in the desktop runs as root to start an a
   root owns, so no app can take its place, and then becomes the person's
   account with its groups. It starts a desktop entry (with optional file or
   link arguments), starts the person's default terminal (`open_terminal`),
-  opens local files in the person's default app (`open_file`),
+  opens documents in the person's default app and shows folders, programs
+  and desktop entries in Files (`open_file`),
   asks the desktop file chooser portal (`pick_files`) on a detached thread,
   through a new `crowbar-launcher pick-files` process the portal can identify,
   and

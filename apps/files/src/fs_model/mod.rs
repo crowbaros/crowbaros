@@ -12,8 +12,8 @@ mod preview;
 mod trash;
 
 pub(crate) use browse::{
-    drives, format_folder_preview, home_folders, read_directory, read_directory_cancellable, read_recents_cancellable,
-    search_below_cancellable,
+    drives, format_folder_preview, home_folders, read_directory, read_directory_cancellable, read_directory_showing,
+    read_recents_cancellable, search_below_cancellable,
 };
 pub(crate) use entry::{
     Entry, FileCategory, SidebarEntry, SortField, SortOrder, format_inspector_date, format_item_count,
