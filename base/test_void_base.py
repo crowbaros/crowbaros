@@ -17,7 +17,7 @@ import tempfile
 import time
 import tomllib
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from xml.etree import ElementTree
 
 import boot_checks
@@ -5139,12 +5139,23 @@ class SharedVmHelpers(unittest.TestCase):
         with patch.dict(os.environ, CROWBAR_CAPACITY='off'), \
                 patch.object(void_base.image, 'preflight', lambda **_kw: None), \
                 patch.object(void_base.image, 'build', lambda **_kw: None), \
-                patch.object(void_base, 'boot', lambda: 1.0), \
+                patch.object(void_base, 'boot', lambda **_kw: 1.0), \
                 patch.object(void_base, 'sha256', side_effect=OSError('I/O error')), \
                 patch.object(void_base, 'stop', side_effect=SystemExit('The guest (pid 99) is still running')):
             with self.assertRaises(SystemExit) as error:
                 void_base.check()
         self.assertIn('Could not hash', str(error.exception))
+
+    def test_the_guest_is_followed_as_soon_as_it_is_launched(self):
+        space = Mock()
+        with tempfile.TemporaryDirectory() as temporary, \
+                patch.object(void_base, 'PIDFILE', Path(temporary) / 'pid') as pidfile, \
+                patch.object(void_base, 'launch', lambda *_a: 0.0), \
+                patch.object(void_base, 'wait_for', side_effect=RuntimeError('no login')):
+            pidfile.write_text('42\n')
+            with self.assertRaises(RuntimeError):
+                void_base.boot(space=space)
+        space.follow.assert_called_once_with(42)
 
 
 class VendorAppsChecks(unittest.TestCase):

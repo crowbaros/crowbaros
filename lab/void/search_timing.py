@@ -21,7 +21,7 @@ def binary(package, args, release):
     command = ['cargo', *args, '--locked', '-p', package, '--message-format=json-render-diagnostics']
     if release:
         command.append('--release')
-    output = subprocess.check_output(command, text=True)
+    output = subprocess.check_output(guest.capacity.command('build', *command), text=True)
     return next(item['executable'] for line in output.splitlines() if (item := json.loads(line)).get('executable')
                 and item['target']['name'] == package)
 

@@ -17,9 +17,13 @@ import os
 from pathlib import Path
 import signal
 import stat
-import subprocess
 import sys
 import time
+
+if (here := str(Path(__file__).resolve().parent)) not in sys.path:
+    sys.path.insert(0, here)
+
+import scratch
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
@@ -32,6 +36,8 @@ OUTSIDE_GRACE = 60
 REPEAT_NOTICE = 60
 POLL = 0.5
 GAVE_UP = 75
+FROM_KERNEL = 0x80
+REQUEST = "[0-9]*-[0-9]*.request"
 
 
 @dataclass(frozen=True)
@@ -47,8 +53,7 @@ NEEDS = {"build": Need(2 * GIB, 3 * GIB // 4), "test": Need(2 * GIB, 3 * GIB // 
 
 @dataclass(frozen=True)
 class Limits:
-    """What the machine has. `None` is a reading that could not be taken."""
-    host_cpus: int
+    """What this process may use. `None` is a reading that could not be taken."""
     cpus: int
     memory_free: int | None
     memory_stalled: float | None
@@ -131,15 +136,14 @@ def _memory_stalled(proc):
     return None
 
 
-def read_limits(proc=Path("/proc"), cgroup=Path("/sys/fs/cgroup"), affinity=None, host_cpus=None):
+def read_limits(proc=Path("/proc"), cgroup=Path("/sys/fs/cgroup"), affinity=None):
     """Read the processors and memory this process may use."""
-    host = host_cpus or os.cpu_count() or 1
     cpus = [affinity or len(os.sched_getaffinity(0))]
     memory = [_memory_available(proc)]
     for folder in _cgroups(proc, cgroup):
         cpus.append(_cgroup_cpus(folder))
         memory.append(_cgroup_memory_free(folder))
-    return Limits(host, min(value for value in cpus if value is not None),
+    return Limits(min(value for value in cpus if value is not None),
                   min((value for value in memory if value is not None), default=None),
                   _memory_stalled(proc))
 
@@ -158,7 +162,7 @@ def _holders(entries):
 
 
 def decide(kind, place, explicit, limits, active, memory=None):
-    """Answer one request, given the reservations that are active.
+    """Answer one request, given the other reservations that are active.
 
     The first build may use every processor. A quarter more jobs than there are
     processors are allowed in all, so a second one can start beside it."""
@@ -176,8 +180,8 @@ def decide(kind, place, explicit, limits, active, memory=None):
             return Answer(None, need, f"a guest needs {_gib(need)} and {_gib(free)} is free", not active)
         return Answer(0, need)
 
-    least = explicit or min(limits.cpus, share(limits.host_cpus))
-    room = limits.host_cpus + share(limits.host_cpus) - sum(entry["jobs"] for entry in work)
+    least = explicit or share(limits.cpus)
+    room = limits.cpus + share(limits.cpus) - sum(entry["jobs"] for entry in work)
     if work and room < least:
         return Answer(None, 0, f"{_holders(work)} hold the processors")
     jobs = explicit or min(limits.cpus, room)
@@ -262,7 +266,7 @@ class Ledger:
         """Every live request, oldest first. Call it inside `gate`."""
         table = processes()
         live = []
-        for path in sorted(self.folder.glob("*.json")):
+        for path in sorted(self.folder.glob(REQUEST)):
             with path.open() as file:
                 try:
                     fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -274,8 +278,7 @@ class Ledger:
                 except ValueError:
                     entry = None
                 roots = [entry["owner"]] if entry and owned else []
-                if entry and entry["child"]:
-                    pid, started = entry["child"]
+                for pid, started in entry["children"] if entry else ():
                     if table.get(pid, (0, None, 0))[1] == started:
                         roots.append(pid)
                 if not roots:
@@ -288,8 +291,8 @@ class Ledger:
 
     def add(self, entry):
         with self.gate():
-            taken = [int(path.name.split("-")[0]) for path in self.folder.glob("*.json")]
-            path = self.folder / f"{max(taken, default=0) + 1:012d}-{os.getpid()}.json"
+            taken = [int(path.name.split("-")[0]) for path in self.folder.glob(REQUEST)]
+            path = self.folder / f"{max(taken, default=0) + 1:012d}-{os.getpid()}.request"
             file = path.open("x+")
             fcntl.flock(file, fcntl.LOCK_EX)
             self.write(file, entry)
@@ -306,10 +309,10 @@ class Ledger:
 class Reservation:
     """Room for one piece of work. Leaving it as a context gives it back."""
 
-    def __init__(self, jobs=None, ledger=None, path=None, file=None, entry=None):
+    def __init__(self, jobs=None, ledger=None, path=None, file=None):
         self.jobs = jobs
         self.id = path.name if path else None
-        self._ledger, self._path, self._file, self._entry = ledger, path, file, entry
+        self._ledger, self._path, self._file = ledger, path, file
 
     def __enter__(self):
         return self
@@ -318,9 +321,10 @@ class Reservation:
         self.release()
 
     def environment(self, environ=None):
-        """The environment for the work. A setting that is already there stays."""
+        """The environment for the work. Test settings that are already there stay."""
         env = dict(os.environ if environ is None else environ)
         if self.jobs:
+            env["CARGO_BUILD_JOBS"] = str(self.jobs)
             for name in JOB_SETTINGS:
                 env.setdefault(name, str(self.jobs))
         if self.id:
@@ -329,11 +333,17 @@ class Reservation:
 
     def follow(self, pid):
         """Keep the reservation while `pid` runs, even if this process dies."""
-        started = processes().get(pid)
-        if self._file and started:
-            with self._ledger.gate():
-                self._entry["child"] = [pid, started[1]]
-                self._ledger.write(self._file, self._entry)
+        found = processes().get(pid)
+        if self._path and found:
+            with self._ledger.gate(), contextlib.suppress(FileNotFoundError), self._path.open("r+") as file:
+                entry = json.load(file)
+                entry["children"].append([pid, found[1]])
+                self._ledger.write(file, entry)
+
+    @property
+    def lock(self):
+        """The file for a child to inherit, so that it holds the room if this process dies."""
+        return (self._file.fileno(),) if self._file else ()
 
     def release(self):
         if self._file:
@@ -371,13 +381,13 @@ def reserve(kind, *, jobs=None, memory=None, wait=None, place=ROOT, folder=None,
         return Reservation(jobs)
     held = next((entry for entry in live if entry["id"] == os.environ.get(HELD)), None)
     if held and kind != "guest":
-        return Reservation(jobs or held["jobs"])
+        return Reservation(jobs or held["jobs"], ledger, ledger.folder / held["id"])
 
     place = str(Path(place).resolve())
-    entry = {"kind": kind, "place": place, "name": Path(place).name, "owner": os.getpid(), "child": None,
+    entry = {"kind": kind, "place": place, "name": Path(place).name, "owner": os.getpid(), "children": [],
              "active": False, "blocks": True, "jobs": 0, "memory": 0, "reason": "it has just asked"}
     path, file = ledger.add(entry)
-    reservation = Reservation(None, ledger, path, file, entry)
+    reservation = Reservation(None, ledger, path, file)
     began = clock()
     outside_since = told = None
     said = ""
@@ -388,7 +398,8 @@ def reserve(kind, *, jobs=None, memory=None, wait=None, place=ROOT, folder=None,
                 earlier = [other for other in live if not other["active"] and other["id"] < path.name
                            and _behind(kind, other)]
                 reading = limits()
-                answer = decide(kind, place, jobs, reading, [other for other in live if other["active"]], memory)
+                others = [other for other in live if other["active"] and not (held and other["id"] == held["id"])]
+                answer = decide(kind, place, jobs, reading, others, memory)
                 now = clock()
                 if earlier:
                     answer = Answer(None, answer.memory, f"{_holders(earlier)} asked first")
@@ -414,7 +425,7 @@ def reserve(kind, *, jobs=None, memory=None, wait=None, place=ROOT, folder=None,
             if topic != said or now - told >= REPEAT_NOTICE:
                 _say(f"{kind} is waiting: {answer.reason}")
                 said, told = topic, now
-            sleep(POLL)
+            sleep(POLL if wait is None else min(POLL, max(0, began + wait - now)))
     except BaseException:
         reservation.release()
         raise
@@ -443,41 +454,66 @@ def explicit_jobs(command, environ):
     return int(found) if found.isdigit() and int(found) else None
 
 
-def _in_foreground():
-    try:
-        with open("/dev/tty") as terminal:
-            return os.tcgetpgrp(terminal.fileno()) == os.getpgrp()
-    except OSError:
-        return False
+def _start(words, env, space, mask):
+    """Start `words` once the reservation follows it, so it never runs unrecorded."""
+    ready, go = os.pipe()
+    pid = os.fork()
+    if pid == 0:
+        try:
+            os.close(go)
+            if os.read(ready, 1):
+                signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+                signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+                os.execvpe(words[0], words, env)
+        except OSError as error:
+            _say(f"cannot run {words[0]}: {error.strerror}")
+        finally:
+            os._exit(127)
+    os.close(ready)
+    space.follow(pid)
+    os.write(go, b"1")
+    os.close(go)
+    return pid
 
 
-def run(command, kind, jobs=None, memory=None, wait=None, scratch_bytes=0):
-    """Run `command` in a reservation and return its exit code.
-
-    Only that command is ever signalled. Ctrl+C reaches it from the terminal."""
-    children = []
-
-    def stop(number, _):
-        if not children:
-            raise SystemExit(128 + number)
-        if number != signal.SIGINT or not _in_foreground():
-            children[0].send_signal(number)
-
-    previous = {number: signal.signal(number, stop) for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
-    try:
-        with contextlib.ExitStack() as stack:
-            extra = {}
-            if scratch_bytes:
-                import scratch
-                extra["TMPDIR"] = str(stack.enter_context(scratch.scratch(scratch_bytes)))
-            space = stack.enter_context(reserve(kind, jobs=jobs, memory=memory, wait=wait))
-            children.append(subprocess.Popen(command, env={**space.environment(), **extra}))
-            space.follow(children[0].pid)
-            code = children[0].wait()
+def _finish(pid, signals):
+    """Pass signals on to `pid` until it ends. The terminal sends Ctrl+C to it directly."""
+    while True:
+        ended, status = os.waitpid(pid, os.WNOHANG)
+        if ended:
+            code = os.waitstatus_to_exitcode(status)
             return 128 - code if code < 0 else code
-    finally:
-        for number, handler in previous.items():
-            signal.signal(number, handler)
+        sent = signal.sigwaitinfo(signals)
+        if sent.si_signo != signal.SIGCHLD and (sent.si_signo != signal.SIGINT or sent.si_code != FROM_KERNEL):
+            os.kill(pid, sent.si_signo)
+
+
+def run(words, kind, jobs=None, memory=None, wait=None, scratch_bytes=0):
+    """Run `words` in a reservation and return its exit code.
+
+    Only that command is ever signalled, and a signal that was ignored stays
+    ignored."""
+    def stop(number, _):
+        raise SystemExit(128 + number)
+
+    signals = {number for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+               if signal.getsignal(number) != signal.SIG_IGN}
+    for number in signals:
+        signal.signal(number, stop)
+    with contextlib.ExitStack() as stack:
+        extra = {}
+        if scratch_bytes:
+            folder = stack.enter_context(scratch.scratch(scratch_bytes))
+            extra["TMPDIR"] = str(folder)
+        space = stack.enter_context(reserve(kind, jobs=jobs, memory=memory, wait=wait))
+        if scratch_bytes:
+            scratch.check_space(folder, scratch_bytes, 1000)
+        signals.add(signal.SIGCHLD)
+        mask = signal.pthread_sigmask(signal.SIG_BLOCK, signals)
+        try:
+            return _finish(_start(words, {**space.environment(), **extra}, space, mask), signals)
+        finally:
+            signal.pthread_sigmask(signal.SIG_SETMASK, mask)
 
 
 def command(kind, *words):
@@ -538,15 +574,7 @@ def main(argv=None):
     try:
         return run(words, kind, args.jobs or explicit_jobs(words, os.environ),
                    int(args.memory * GIB) if args.memory else None, args.wait, int(space * GIB))
-    except GaveUp as error:
-        _say(str(error))
-        return GAVE_UP
-    except FileNotFoundError as error:
-        _say(f"cannot run {words[0]}: {error.strerror}")
-        return 127
-    except Exception as error:
-        if type(error).__name__ != "ScratchError":
-            raise
+    except (GaveUp, scratch.ScratchError) as error:
         _say(str(error))
         return GAVE_UP
 

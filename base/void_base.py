@@ -205,8 +205,10 @@ def ssh_up():
         return False
 
 
-def boot(window=False, persistent=False):
+def boot(window=False, persistent=False, space=None):
     started = launch(window, persistent)
+    if space:
+        space.follow(int(PIDFILE.read_text()))
     wait_for(lambda: "login:" in serial_text(), 180, "the login prompt on the serial console")
     to_login = time.monotonic() - started
     wait_for(ssh_up, 60, "SSH")
@@ -330,9 +332,7 @@ def check(murmuration_pair=None, murmuration_record=None, without_murmuration=Fa
     hashing = threading.Thread(target=hash_image, daemon=True)
     hashing.start()
     space = capacity.reserve("guest", place=ROOT)
-    to_login = boot()
-    if PIDFILE.exists():
-        space.follow(int(PIDFILE.read_text()))
+    to_login = boot(space=space)
     hashing.join()
     if "error" in hashed:
         try:
@@ -359,7 +359,8 @@ def check(murmuration_pair=None, murmuration_record=None, without_murmuration=Fa
         stop()
     except SystemExit as error:
         stop_error = error
-    space.release()
+    if not running():
+        space.release()
     lines += ["", f"{total - failed} of {total} checks passed", "",
               "--- serial console ---", serial_text(), "",
               "--- installed packages ---", *packages]

@@ -13,6 +13,7 @@ import tempfile
 
 SETTING = 'CROWBAR_SCRATCH'
 STANDARD = (Path('/var/tmp'), Path('/tmp'))
+STANDARD_PARTS = {Path('/'), Path('/var'), *STANDARD}
 PREFIX = 'cb-'
 FOLDER_BYTES = 48
 SOCKET_BYTES = 107
@@ -56,12 +57,28 @@ def check_path_length(folder, limit=FOLDER_BYTES):
         raise ScratchError(f'the path is too long for sockets: {length} bytes, and at most {limit} fit')
 
 
+def root_is_unmapped(uid_map=Path('/proc/self/uid_map')):
+    """Whether this user namespace shows root's files as another user's."""
+    try:
+        return all(int(line.split()[0]) > 0 for line in Path(uid_map).read_text().splitlines())
+    except (OSError, ValueError, IndexError):
+        return False
+
+
+def _owners(path):
+    """Who may own `path`. In a sandbox the standard folders show the owner of unmapped files."""
+    owners = {0, os.getuid()}
+    if path in STANDARD_PARTS and root_is_unmapped():
+        owners.add(int(Path('/proc/sys/kernel/overflowuid').read_text()))
+    return owners
+
+
 def check_path_safety(folder):
     """Raise ScratchError when another user could redirect `folder`; return it without links."""
     if not Path(folder).is_absolute():
         raise ScratchError('the path is not absolute')
     current, pending, links = Path('/'), list(Path(folder).parts[1:]), 0
-    _check_directory(os.lstat(current))
+    _check_directory(os.lstat(current), _owners(current))
     while pending:
         part = pending.pop(0)
         if part == '..':
@@ -69,8 +86,8 @@ def check_path_safety(folder):
             continue
         info = os.lstat(current / part)
         if not stat.S_ISLNK(info.st_mode):
-            _check_directory(info)
             current = current / part
+            _check_directory(info, _owners(current))
             continue
         links += 1
         if info.st_uid != 0:
@@ -219,10 +236,10 @@ def _read_database(path):
         database.close()
 
 
-def _check_directory(info):
+def _check_directory(info, owners):
     if not stat.S_ISDIR(info.st_mode):
         raise ScratchError('the path is not a folder')
-    if info.st_uid not in (0, os.getuid()):
+    if info.st_uid not in owners:
         raise ScratchError('the path goes through a folder another user owns')
     if info.st_mode & 0o022 and not info.st_mode & stat.S_ISVTX:
         raise ScratchError('the path goes through a folder others can write to without the sticky bit')

@@ -2183,7 +2183,9 @@ class FormalVerification(unittest.TestCase):
         with redirect_stdout(io.StringIO()), patch('verify.subprocess.run', return_value=fake_run(
             0, 'Complete - 8 successfully verified harnesses, 0 failures, 8 total.\n',
         )):
-            ok, row, err = verify.verify_package(REPO_ROOT, 'crowbar-protocol', 'Cargo.toml')
+            ok, row, err = verify.verify_package(REPO_ROOT, 'crowbar-protocol', 'Cargo.toml', jobs=3, inherit=(9,))
+            self.assertEqual(verify.subprocess.run.call_args.kwargs['pass_fds'], (9,))
+            self.assertIn('CARGO_BUILD_JOBS', verify.subprocess.run.call_args.kwargs['env'])
             self.assertTrue(ok)
             self.assertIsNone(err)
             self.assertEqual((row['passed'], row['failed'], row['total']), (8, 0, 8))

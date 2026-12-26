@@ -160,6 +160,7 @@ def verify_package(
     harness_timeout=DEFAULT_HARNESS_TIMEOUT,
     package_timeout=DEFAULT_PACKAGE_TIMEOUT,
     jobs=None,
+    inherit=(),
 ):
     """Run Kani on one package and return (ok, summary_dict, error_message)."""
     cmd = [
@@ -195,6 +196,7 @@ def verify_package(
             text=True,
             timeout=package_timeout,
             env=environment,
+            pass_fds=inherit,
         )
     except subprocess.TimeoutExpired as err:
         elapsed = time.monotonic() - start
@@ -361,6 +363,7 @@ def main(argv=None, repo_root=ROOT):
                 harness_timeout=args.timeout,
                 package_timeout=args.package_timeout,
                 jobs=space.jobs,
+                inherit=space.lock,
             )
             results.append(row)
             if not ok and message:

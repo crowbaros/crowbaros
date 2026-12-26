@@ -4077,8 +4077,8 @@ own room, and work started inside a reservation shares it.
   have a quarter more jobs than there are processors, so a second one starts
   beside the first with a quarter of them, and a third waits. The count reaches
   Cargo and the test runners as `CARGO_BUILD_JOBS`, `NEXTEST_TEST_THREADS` and
-  `RUST_TEST_THREADS`. A setting that is already there, Cargo's `-j` and
-  `--jobs` are kept as they are.
+  `RUST_TEST_THREADS`. A job count you set there, with Cargo's `-j` or with
+  `--jobs` is used as it is.
 - **Memory.** A build starts when its estimate fits in what is free, beside room
   for one guest and what running work has reserved and not yet used. Limits come
   from the machine and from every control group above the command. A reading that

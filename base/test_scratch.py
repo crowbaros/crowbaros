@@ -209,5 +209,19 @@ class Choice(Fixture):
             self.assertIn(text, str(caught.exception))
 
 
+class Sandbox(Fixture):
+    def test_only_standard_folders_may_belong_to_an_unmapped_root(self):
+        self.fake('root_is_unmapped', return_value=True)
+        self.assertIn(65534, scratch._owners(Path('/var/tmp')))
+        self.assertNotIn(65534, scratch._owners(Path('/srv')))
+
+    def test_the_user_map_says_whether_root_is_seen(self):
+        table = self.root / 'uid_map'
+        for text, unmapped in (('0 0 4294967295\n', False), ('1000 1000 1\n', True), ('0 1000 1\n', False)):
+            table.write_text(text)
+            self.assertEqual(scratch.root_is_unmapped(table), unmapped)
+        self.assertFalse(scratch.root_is_unmapped(self.root / 'missing'))
+
+
 if __name__ == '__main__':
     unittest.main()

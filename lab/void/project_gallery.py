@@ -12,6 +12,7 @@ import tempfile
 import time
 
 from desktop_session import canvas_fraction, frames_differ
+import guest
 
 
 LAYOUTS = (('drawer', 360, 'default'), ('drawer', 760, 'large'), ('window', 1024, 'large'))
@@ -28,7 +29,7 @@ seat * hide_cursor 300
 def build():
     command = ['cargo', 'build', '--locked', '-p', 'crowbaros-shell', '--features', 'gallery',
                '--message-format=json-render-diagnostics']
-    result = subprocess.run(command, check=True, stdout=subprocess.PIPE, text=True)
+    result = subprocess.run(guest.capacity.command('build', *command), check=True, stdout=subprocess.PIPE, text=True)
     for row in result.stdout.splitlines():
         item = json.loads(row)
         if item.get('executable') and item['target']['name'] == 'crowbaros-shell':

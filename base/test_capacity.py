@@ -17,7 +17,7 @@ import capacity
 from capacity import GIB, GUEST_MEMORY, Limits, decide
 
 SCRIPT = Path(capacity.__file__)
-ROOMY = Limits(8, 8, 200 * GIB, 0.0)
+ROOMY = Limits(8, 200 * GIB, 0.0)
 
 
 def active(kind='build', jobs=8, memory=0, used=0, place='/other'):
@@ -36,21 +36,23 @@ class Decide(unittest.TestCase):
         self.assertIn('processors', third.reason)
 
     def test_an_explicit_job_count_is_never_changed(self):
-        self.assertEqual(decide('build', '/a', 64, Limits(8, 8, 900 * GIB, 0.0), []).jobs, 64)
+        limited = Limits(4, 200 * GIB, 0.0)
+        self.assertIsNone(decide('build', '/a', 4, limited, [active(jobs=4)]).jobs)
+        self.assertEqual(decide('build', '/a', 64, Limits(8, 900 * GIB, 0.0), []).jobs, 64)
         self.assertIsNone(decide('build', '/a', 3, ROOMY, [active()]).jobs)
-        tight = decide('build', '/a', 8, Limits(8, 8, GUEST_MEMORY + 4 * GIB, 0.0), [])
+        tight = decide('build', '/a', 8, Limits(8, GUEST_MEMORY + 4 * GIB, 0.0), [])
         self.assertEqual((tight.jobs, tight.outside), (None, True))
 
     def test_little_memory_lowers_the_jobs_of_a_lone_build(self):
-        answer = decide('proof', '/a', None, Limits(8, 8, GUEST_MEMORY + 4 * GIB, 0.0), [])
+        answer = decide('proof', '/a', None, Limits(8, GUEST_MEMORY + 4 * GIB, 0.0), [])
         self.assertEqual(answer.jobs, 2)
 
     def test_missing_readings_leave_only_processors_shared(self):
-        self.assertEqual(decide('build', '/a', None, Limits(8, 8, None, None), []).jobs, 8)
-        self.assertIsNone(decide('build', '/a', None, Limits(8, 8, None, None), [active(jobs=9)]).jobs)
+        self.assertEqual(decide('build', '/a', None, Limits(8, None, None), []).jobs, 8)
+        self.assertIsNone(decide('build', '/a', None, Limits(8, None, None), [active(jobs=9)]).jobs)
 
     def test_a_stalling_machine_starts_nothing_new(self):
-        answer = decide('build', '/a', None, Limits(8, 8, 200 * GIB, 40.0), [active(jobs=1)])
+        answer = decide('build', '/a', None, Limits(8, 200 * GIB, 40.0), [active(jobs=1)])
         self.assertIn('stalling', answer.reason)
 
     def test_a_guest_starts_beside_a_full_build_but_not_beside_its_own_checkouts_guest(self):
@@ -67,7 +69,7 @@ class Decide(unittest.TestCase):
             for _ in range(choose.randint(1, 12)):
                 kind = choose.choice(('build', 'test', 'proof'))
                 explicit = choose.choice((None, None, choose.randint(1, 80)))
-                answer = decide(kind, '/a', explicit, Limits(host, choose.randint(1, host), free, None), running)
+                answer = decide(kind, '/a', explicit, Limits(host, free, None), running)
                 if answer.jobs is None:
                     self.assertTrue(answer.reason)
                     self.assertEqual(answer.outside, not running)
@@ -81,7 +83,7 @@ class Decide(unittest.TestCase):
                                          max(host, running[0]['jobs']) + capacity.share(host))
                 self.assertLessEqual(promised + GUEST_MEMORY, free)
             if running:
-                self.assertEqual(decide('guest', '/a', None, Limits(host, host, free, None), running).jobs, 0)
+                self.assertEqual(decide('guest', '/a', None, Limits(host, free, None), running).jobs, 0)
 
 
 class Readings(unittest.TestCase):
@@ -94,7 +96,7 @@ class Readings(unittest.TestCase):
         self.leaf.mkdir(parents=True)
 
     def read(self):
-        return capacity.read_limits(self.proc, self.cgroup, affinity=16, host_cpus=32)
+        return capacity.read_limits(self.proc, self.cgroup, affinity=16)
 
     def test_the_smallest_limit_of_the_machine_and_every_group_counts(self):
         (self.proc / 'meminfo').write_text(f'MemTotal: 1 kB\nMemAvailable: {50 << 20} kB\n')
@@ -105,15 +107,15 @@ class Readings(unittest.TestCase):
         (self.leaf / 'memory.max').write_text(f'{10 * GIB}\n')
         (self.leaf / 'memory.current').write_text(f'{6 * GIB}\n')
         (self.leaf / 'memory.stat').write_text(f'anon 1\ninactive_file {GIB}\n')
-        self.assertEqual(self.read(), Limits(32, 4, 5 * GIB, 2.5))
+        self.assertEqual(self.read(), Limits(4, 5 * GIB, 2.5))
 
     def test_missing_and_malformed_readings_are_unknown(self):
-        self.assertEqual(self.read(), Limits(32, 16, None, None))
+        self.assertEqual(self.read(), Limits(16, None, None))
         (self.proc / 'meminfo').write_text('MemAvailable:\n')
         (self.proc / 'pressure/memory').write_text('full nothing\n')
         (self.proc / 'self/cgroup').write_text('0::/user/work\n')
         (self.leaf / 'cpu.max').write_text('odd\n')
-        self.assertEqual(self.read(), Limits(32, 16, None, None))
+        self.assertEqual(self.read(), Limits(16, None, None))
 
 
 class Shared(unittest.TestCase):
@@ -176,7 +178,7 @@ class Shared(unittest.TestCase):
 
     def test_a_machine_filled_by_other_work_delays_a_build_but_not_for_ever(self):
         now = [0]
-        with self.reserve(limits=Limits(8, 8, 0, 0.0), clock=lambda: now[0],
+        with self.reserve(limits=Limits(8, 0, 0.0), clock=lambda: now[0],
                           sleep=lambda _: now.__setitem__(0, now[0] + 10)) as space:
             self.assertEqual(space.jobs, 1)
         self.assertGreaterEqual(now[0], capacity.OUTSIDE_GRACE)
@@ -203,11 +205,78 @@ class Shared(unittest.TestCase):
         env = dict(os.environ, CROWBAR_CAPACITY_DIR=str(self.folder), PYTHONUNBUFFERED='1')
         self.folder.chmod(0o700)
         child = subprocess.Popen([sys.executable, SCRIPT, 'run', '--jobs', '1', '--memory', '0.001', *options, '--',
-                                  sys.executable, '-c', code], env=env, stdout=subprocess.PIPE,
-                                 stderr=subprocess.PIPE, text=True)
+                                  sys.executable, '-c', code], env=env, stdin=subprocess.PIPE,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         self.addCleanup(child.communicate)
         self.addCleanup(child.kill)
         return child
+
+    def test_a_guest_inside_a_reservation_does_not_wait_for_its_parent(self):
+        tight = Limits(8, GUEST_MEMORY, 0.0)
+        with self.reserve(memory=50 * GIB) as space:
+            os.environ[capacity.HELD] = space.id
+            with self.reserve('guest', limits=tight, wait=0) as guest:
+                self.assertIsNone(guest.jobs)
+
+    def test_other_files_in_the_folder_are_left_alone(self):
+        note = self.folder / 'results.json'
+        note.write_text('[]')
+        with self.reserve():
+            self.assertEqual(len(self.live()), 1)
+        self.assertEqual(note.read_text(), '[]')
+
+    def test_a_wait_ends_on_time(self):
+        now = [0]
+        with self.reserve(jobs=8), self.assertRaises(capacity.GaveUp):
+            self.reserve(jobs=8, wait=0.1, clock=lambda: now[0], sleep=lambda time: now.__setitem__(0, now[0] + time))
+        self.assertAlmostEqual(now[0], 0.1)
+
+    def test_an_explicit_count_replaces_cargos_setting(self):
+        os.environ['CARGO_BUILD_JOBS'] = '16'
+        with self.reserve(jobs=1) as space:
+            self.assertEqual(space.environment()['CARGO_BUILD_JOBS'], '1')
+
+    def test_a_command_that_inherits_the_lock_keeps_the_room(self):
+        code = ('import capacity, os, subprocess, sys\n'
+                'space = capacity.reserve("proof", jobs=1, memory=1)\n'
+                'child = subprocess.Popen(["sleep", "60"], pass_fds=space.lock)\n'
+                'print(child.pid, flush=True)\n'
+                'os.kill(os.getpid(), 9)\n')
+        self.folder.chmod(0o700)
+        env = dict(os.environ, CROWBAR_CAPACITY_DIR=str(self.folder), PYTHONPATH=str(SCRIPT.parent))
+        with subprocess.Popen([sys.executable, '-c', code], env=env, stdout=subprocess.PIPE, text=True) as owner:
+            pid = int(owner.stdout.readline())
+            owner.wait(timeout=60)
+            self.assertEqual(len(self.live()), 1)
+            os.kill(pid, signal.SIGKILL)
+        self.until(lambda: not self.live())
+
+    def test_an_ignored_hang_up_stays_ignored(self):
+        before = signal.signal(signal.SIGHUP, signal.SIG_IGN)
+        try:
+            child = self.start(code='import signal; print(signal.getsignal(signal.SIGHUP) == signal.SIG_IGN); input()')
+        finally:
+            signal.signal(signal.SIGHUP, before)
+        self.assertEqual(child.stdout.readline(), 'True\n')
+        child.send_signal(signal.SIGHUP)
+        child.communicate('\n', timeout=60)
+        self.assertEqual(child.returncode, 0)
+
+    def test_an_interrupt_sent_to_the_owner_reaches_the_command(self):
+        child = self.start(code='import time; print("up"); time.sleep(60)')
+        self.assertEqual(child.stdout.readline(), 'up\n')
+        child.send_signal(signal.SIGINT)
+        child.communicate(timeout=60)
+        self.assertEqual(child.returncode, 128 + signal.SIGINT)
+
+    def test_a_command_that_does_not_exist_says_so(self):
+        child = self.start()
+        child.kill()
+        env = dict(os.environ, CROWBAR_CAPACITY_DIR=str(self.folder))
+        done = subprocess.run([sys.executable, SCRIPT, 'run', '--', '/no/such/program'], env=env,
+                              capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 127)
+        self.assertIn('cannot run', done.stderr)
 
     def test_success_and_failure_keep_the_commands_exit_code_and_its_settings(self):
         done = self.start(code='import os; print(os.environ["CARGO_BUILD_JOBS"], os.environ["CROWBAR_CAPACITY_HELD"])')
@@ -229,7 +298,7 @@ class Shared(unittest.TestCase):
     def test_a_killed_owner_keeps_room_only_while_its_command_runs(self):
         child = self.start(code='import os, time; print(os.getpid()); time.sleep(60)')
         pid = int(child.stdout.readline())
-        self.until(lambda: self.live()[0]['child'])
+        self.until(lambda: self.live()[0]['children'])
         child.kill()
         child.wait(timeout=60)
         self.assertEqual(len(self.live()), 1)
@@ -246,10 +315,10 @@ class Shared(unittest.TestCase):
                 capacity.state_folder()
 
     def test_damaged_and_abandoned_requests_are_swept(self):
-        (self.folder / '000000000001-1.json').write_text('{')
-        (self.folder / '000000000002-1.json').write_text(json.dumps({'owner': os.getpid(), 'child': None}))
+        (self.folder / '000000000001-1.request').write_text('{')
+        (self.folder / '000000000002-1.request').write_text(json.dumps({'owner': os.getpid(), 'children': []}))
         self.assertEqual(self.live(), [])
-        self.assertEqual(list(self.folder.glob('*.json')), [])
+        self.assertEqual(list(self.folder.glob('*.request')), [])
 
 
 class Commands(unittest.TestCase):

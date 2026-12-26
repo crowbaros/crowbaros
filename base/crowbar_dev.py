@@ -1649,16 +1649,8 @@ def cmd_nested(args):
     manifest = ROOT / "compositor/Cargo.toml"
 
     rootfs.run(
-        cargo,
-        "build",
-        "--locked",
-        *profile_flag,
-        "--manifest-path",
-        manifest,
-        "--features",
-        "nested",
-        "--bin",
-        "crowbar-compositor",
+        *capacity.command("build", cargo, "build", "--locked", *profile_flag, "--manifest-path", manifest,
+                          "--features", "nested", "--bin", "crowbar-compositor"),
         env=env,
     )
     comp_target = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "compositor/target"))
