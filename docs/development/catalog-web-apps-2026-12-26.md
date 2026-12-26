@@ -54,7 +54,7 @@ has what is between.
 | As the default browser | `crowbar default-apps set browser google-chrome.desktop` made it so |
 | Remove | `~/.local/share/crowbaros/apps/google-chrome`, `~/.local/bin/google-chrome`, the launcher entry and the icons were gone. The launcher offered to install it |
 | What stayed | `~/.config/google-chrome`, named with its size and what it can hold. `~/.cache/google-chrome` stayed too, and was not named |
-| Default browser afterward | Chromium again. Discord, installed while Chrome was there, opened in Chromium |
+| Default browser afterward | Chromium again. Discord, which had opened in Chrome while that was the default, opened in Chromium |
 
 ## What does not work
 
@@ -82,7 +82,7 @@ manage it without root. Whether a removal could take that back with
 | --- | --- |
 | Service running | Worked, and `tailscale set` as the person was then refused |
 | Run a second time, with nothing to clear | Worked |
-| At once after the service was started, six times | Worked each time |
+| At once after the service was started, six times, with nothing to clear | Worked each time |
 | While `tailscale up` waited for a sign-in | Worked |
 | Service stopped with `sv stop` | Failed after 2 seconds: "Failed to connect to local Tailscale daemon" |
 | Service turned off with `crowbar services disable` | Failed the same way |
@@ -97,7 +97,7 @@ Before a sign-in the permission was gone as soon as the service stopped. After a
 removal with the recipe as it ships, the package installed by itself did not give it
 back. The same happened when the machine restarted between the install and the
 sign-in: Sign in was refused, Tailscale's page in Software said that it isn't fully
-set up, and repeating the setup, with one yes, gave the address of the sign-in page.
+set up, and after the setup was repeated, with one yes, Sign in gave the address.
 Tailscale's source for 1.106.4 saves its settings once someone has signed in, so from
 then on the permission stays in `/var/lib/tailscale`. That was read and not tried.
 
@@ -105,7 +105,8 @@ then on the permission stays in `/var/lib/tailscale`. That was read and not trie
 
 - Anything behind a sign-in, a real call, and a notification from any of the
   websites. Zoom asked to show them as it opened.
-- Microsoft Edge and Vivaldi as the browser of a web app.
+- Brave, Microsoft Edge and Vivaldi as the browser of a web app, and a web app
+  installed while one of them or Google Chrome is the default.
 - Google Chrome after its terms are accepted, and an update of it.
 - ARM64, and a machine with a graphics card. The guest draws in software.
 
