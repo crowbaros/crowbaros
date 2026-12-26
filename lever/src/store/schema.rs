@@ -5,7 +5,7 @@ use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
-pub(super) const SCHEMA_VERSION: u32 = 68;
+pub(super) const SCHEMA_VERSION: u32 = 67;
 
 pub(super) fn file_name(version: u32, schema: &str) -> String {
     let digest = format!("{:x}", Sha256::digest(schema));

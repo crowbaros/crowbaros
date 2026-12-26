@@ -88,12 +88,7 @@ impl Answer {
         self.write(&tail)?;
         self.end_line()?;
         if let Some(sender) = sender {
-            self.write(&format!(
-                "[from thread \"{}\" · {} · turn {}]\n",
-                plain(&sender.title),
-                plain(&sender.thread),
-                sender.turn
-            ))?;
+            self.write(&format!("{}\n", sender_label(sender)))?;
         }
         self.write(&format!("> {}\n", plain(text)))
     }
@@ -875,6 +870,10 @@ fn show_thread_request(tag: &str, request: &RequestWire, thread: &str, asking: b
     }
 }
 
+fn sender_label(sender: &MessageSender) -> String {
+    format!("[From {} · turn {}]", plain(&sender.title), sender.turn)
+}
+
 fn delegate_label(delegate: &TurnDelegate) -> String {
     format!("{} · {}", plain(&delegate.label()), delegate.access.label())
 }
@@ -902,12 +901,7 @@ fn show_queued(answer: &mut Answer, queued: &QueuedWire, thread: &str) -> Result
     };
     answer.make_way()?;
     if let Some(sender) = &queued.sender {
-        eprintln!(
-            "[from thread \"{}\" · {} · turn {}]",
-            plain(&sender.title),
-            plain(&sender.thread),
-            sender.turn
-        );
+        eprintln!("{}", sender_label(sender));
     }
     eprintln!("{line}");
     Ok(())
@@ -1053,14 +1047,10 @@ pub(crate) fn message_line(origin: Option<&TurnOrigin>, sender: Option<&MessageS
         Some(TurnOrigin::Launch) => format!("[Agent launch] > {}", plain(text)),
         _ => format!("> {}", plain(text)),
     };
-    sender.map_or(line.clone(), |sender| {
-        format!(
-            "[from thread \"{}\" · {} · turn {}] {line}",
-            plain(&sender.title),
-            plain(&sender.thread),
-            sender.turn
-        )
-    })
+    match sender {
+        Some(sender) => format!("{} {line}", sender_label(sender)),
+        None => line,
+    }
 }
 
 #[cfg(test)]
@@ -1127,7 +1117,7 @@ mod tests {
         };
         assert_eq!(
             super::message_line(None, Some(&sender), "Read this"),
-            "[from thread \"Source thread\" · source · turn 2] > Read this"
+            "[From Source thread · turn 2] > Read this"
         );
     }
 

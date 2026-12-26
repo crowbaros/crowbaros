@@ -3439,9 +3439,7 @@ impl Store {
                     started: r.get(7)?,
                     ended: r.get(8)?,
                     origin: r.get::<_, Option<String>>(9)?.map(TurnOrigin::from),
-                    sender: r
-                        .get::<_, Option<String>>(17)?
-                        .and_then(|sender| serde_json::from_str(&sender).ok()),
+                    sender: Self::read_sender(r, 17)?,
                     acts: Vec::new(),
                     thoughts: Vec::new(),
                     compactions: Vec::new(),
@@ -3654,9 +3652,7 @@ impl Store {
                         at: r.get::<_, i64>(3)? as u64,
                         seq: r.get::<_, i64>(6)? as u64,
                         created_at: r.get(7)?,
-                        sender: r
-                            .get::<_, Option<String>>(8)?
-                            .and_then(|sender| serde_json::from_str(&sender).ok()),
+                        sender: Self::read_sender(r, 8)?,
                     },
                 ))
             })

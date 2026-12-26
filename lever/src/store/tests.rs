@@ -83,14 +83,38 @@ fn a_cross_thread_sender_snapshot_survives_source_deletion() {
         ("source", "Source thread", 1)
     );
 
-    store.delete_thread("source", 4).unwrap();
-    let retained = store.get_thread("destination").unwrap().unwrap().turns[0]
-        .sender
-        .clone()
+    store
+        .finish_turn("destination", 1, &TurnState::Failed, Some("No session"), 4)
         .unwrap();
-    assert_eq!(retained.thread, "source");
-    assert_eq!(retained.title, "Source thread");
-    assert_eq!(retained.turn, 1);
+    store.delete_thread("source", 5).unwrap();
+    let path = store.path().to_owned();
+    store.close().unwrap();
+    let reopened = Store::open(&path, 6).unwrap();
+    let retried = reopened
+        .begin_turn_with_attachments(
+            "destination",
+            None,
+            "Received",
+            None,
+            TurnAttachments {
+                sent_by: reopened.sent_by("destination", 1).unwrap(),
+                retried_turn: Some(1),
+                from_person: true,
+                ..TurnAttachments::default()
+            },
+            7,
+        )
+        .unwrap();
+    assert_eq!(retried, 2);
+    let record = reopened.get_thread("destination").unwrap().unwrap();
+    assert_eq!(record.turns.len(), 2);
+    for turn in &record.turns {
+        assert_eq!(turn.sender.as_ref(), Some(&sender));
+        assert_eq!(
+            reopened.message_sender("destination", turn.turn).unwrap().as_ref(),
+            Some(&sender)
+        );
+    }
 }
 
 #[test]

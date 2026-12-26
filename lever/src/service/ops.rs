@@ -4512,10 +4512,11 @@ impl Service {
                 delegate: request.resolved_delegate.clone(),
                 sender: self
                     .recorded()
-                    .turn_id(&target.thread_id, turn)
-                    .ok()
-                    .flatten()
-                    .and_then(|id| self.recorded().sender_for_turn_id(id).ok().flatten()),
+                    .message_sender(&target.thread_id, turn)
+                    .unwrap_or_else(|error| {
+                        store_failed(log, &error);
+                        None
+                    }),
             }
             .into(),
         };

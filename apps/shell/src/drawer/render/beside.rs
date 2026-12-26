@@ -99,7 +99,7 @@ impl AgentSurface {
                         );
                         record = record
                             .when_some(turn.sender.as_ref(), |record, sender| {
-                                record.child(surface.sender_heading(controller.as_ref(), sender, p, cx))
+                                record.child(surface.sender_heading(&scope, sender, &reading.handle, p, w, cx))
                             })
                             .child(markdown_view::message_bubble(
                                 &scope,
@@ -196,7 +196,7 @@ impl AgentSurface {
                                 }
                                 record = record
                                     .when_some(steer.sender.as_ref(), |record, sender| {
-                                        record.child(surface.sender_heading(controller.as_ref(), sender, p, cx))
+                                        record.child(surface.sender_heading(&scope, sender, &reading.handle, p, w, cx))
                                     })
                                     .child(markdown_view::message_bubble(
                                         &scope,

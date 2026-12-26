@@ -17,7 +17,7 @@ use crate::log::{Event, Log};
 use crate::settings;
 use crate::store::{ThreadMeta, ThreadRecord, TitleBy, TurnRecord};
 use crowbar_protocol::lever::{
-    ErrorCode, Event as WireEvent, Reply as WireReply, TitleModel, TurnOrigin, UnnamedThreadRefused,
+    ErrorCode, Event as WireEvent, MessageSender, Reply as WireReply, TitleModel, TurnOrigin, UnnamedThreadRefused,
 };
 use serde_json::Value;
 use std::collections::{BTreeMap, VecDeque};
@@ -245,6 +245,8 @@ fn thread_so_far_for_title(record: &ThreadRecord) -> String {
             crowbar_protocol::lever::task_result_heading(&turn.message)
         } else if turn.origin == Some(TurnOrigin::Launch) {
             quoted("Agent launch", &turn.message)
+        } else if turn.sender.is_some() {
+            quoted("Another thread", &turn.message)
         } else if turn.origin.as_ref().is_some_and(TurnOrigin::is_assignment) {
             quoted("Brief", &turn.message)
         } else {
@@ -307,6 +309,17 @@ pub(super) fn title_prompt(record: &ThreadRecord, regenerate: bool) -> String {
     prompt
 }
 
+fn sender_heading(sender: &MessageSender) -> String {
+    let mut heading = String::from("From ");
+    for c in one_line(&sender.title).chars() {
+        if "\\*_`[]<>&~|".contains(c) {
+            heading.push('\\');
+        }
+        heading.push(c);
+    }
+    heading
+}
+
 /// A thread as Markdown: its title, then each message and its answer. A
 /// message the person sent while a turn worked is put where the harness
 /// took it into the answer.
@@ -322,6 +335,8 @@ pub(super) fn thread_markdown(record: &ThreadRecord) -> String {
     for turn in &record.turns {
         if turn.origin == Some(TurnOrigin::TaskResult) {
             says("Lever", &crowbar_protocol::lever::task_result_heading(&turn.message));
+        } else if let Some(sender) = &turn.sender {
+            says(&sender_heading(sender), &turn.message);
         } else if turn.origin == Some(TurnOrigin::Launch) {
             says("Agent launch", &turn.message);
         } else if turn.origin.as_ref().is_some_and(TurnOrigin::is_assignment) {
@@ -338,7 +353,11 @@ pub(super) fn thread_markdown(record: &ThreadRecord) -> String {
                 at -= 1;
             }
             says("Agent", &answer[from..at]);
-            says("You", &steer.text);
+            if let Some(sender) = &steer.sender {
+                says(&sender_heading(sender), &steer.text);
+            } else {
+                says("You", &steer.text);
+            }
             from = at;
         }
         says("Agent", &answer[from..]);
@@ -1183,6 +1202,38 @@ mod tests {
         assert!(copy.contains("**Agent launch**\n\nCheck the quantities."), "{copy}");
         assert!(title.contains("Agent launch: Check the quantities."), "{title}");
         assert_eq!(copy.matches("**You**").count(), 1);
+        assert_eq!(title.matches("The person:").count(), 1);
+    }
+
+    #[test]
+    fn a_copied_message_keeps_its_sender_and_a_title_request_cannot_call_it_the_persons() {
+        let mut first = turn(1, "Count the pages.", "Three.");
+        first.sender = Some(crowbar_protocol::lever::MessageSender {
+            thread: "source".into(),
+            title: "Book".into(),
+            turn: 2,
+        });
+        first.steered = vec![crate::store::SteerRecord {
+            text: "Leave the cover out.".into(),
+            shares: Vec::new(),
+            images: Vec::new(),
+            documents: Vec::new(),
+            at: 0,
+            seq: 1,
+            created_at: 0,
+            sender: first.sender.clone(),
+        }];
+        let rec = record("Count", vec![first, turn(2, "Thanks.", "")]);
+        let copy = thread_markdown(&rec);
+        let title = title_prompt(&rec, true);
+        assert_eq!(copy.matches("**From Book**").count(), 2, "{copy}");
+        let mut tricky = rec.turns[0].clone();
+        tricky.origin = Some(TurnOrigin::Launch);
+        tricky.sender.as_mut().unwrap().title = "Book **\n[Open](file:///tmp)".into();
+        let launch = thread_markdown(&record("Count", vec![tricky]));
+        assert!(launch.contains(r"**From Book \*\* \[Open\](file:///tmp)**"), "{launch}");
+        assert_eq!(copy.matches("**You**").count(), 1);
+        assert!(title.contains("Another thread: Count the pages."), "{title}");
         assert_eq!(title.matches("The person:").count(), 1);
     }
 

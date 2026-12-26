@@ -863,7 +863,9 @@ fn watch(
             ..
         } = &event
         {
-            if (only_requests || origin.as_ref().is_some_and(starts_unasked)) && (turn.is_none() || ended.is_some()) {
+            if (only_requests || sender.is_some() || origin.as_ref().is_some_and(starts_unasked))
+                && (turn.is_none() || ended.is_some())
+            {
                 answer.end()?;
                 answer.write(&format!("\n{}\n", message_line(origin.as_ref(), sender.as_ref(), text)))?;
                 if let Some(delegate) = delegate {

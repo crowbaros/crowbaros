@@ -244,31 +244,13 @@ impl Store {
         if attachments.from_person {
             self.person_wrote(thread_id, turn, attachments.retried_turn)?;
         }
-        let sender = attachments
-            .sent_by
-            .map(|id| self.sender_for_turn_id(id))
-            .transpose()?
-            .flatten();
-        let sender_json = sender
-            .as_ref()
-            .map(|sender| serde_json::to_string(sender).map_err(|_| "could not encode message sender"))
-            .transpose()?;
-        if attachments.sent_by.is_some() || attachments.queued_id.is_some() {
-            self.conn
-                .execute(
-                    "UPDATE turns SET sent_by=coalesce(?1,(SELECT sent_by FROM queued WHERE id=?2)),
-                         sender=coalesce(?3,(SELECT sender FROM queued WHERE id=?2))
-                     WHERE thread_id=?4 AND turn_number=?5",
-                    params![
-                        attachments.sent_by,
-                        attachments.queued_id,
-                        sender_json,
-                        thread_id,
-                        turn as i64
-                    ],
-                )
-                .map_err(|e| format!("could not save who sent the message: {e}"))?;
-        }
+        self.save_message_sender(
+            thread_id,
+            turn,
+            attachments.sent_by,
+            attachments.queued_id,
+            attachments.retried_turn,
+        )?;
         if let Some(key) = attachments.draft_key {
             self.conn
                 .execute(
@@ -1475,7 +1457,60 @@ impl Store {
         })
     }
 
-    pub(crate) fn sender_for_turn_id(&self, id: i64) -> Result<Option<MessageSender>, String> {
+    pub(super) fn save_message_sender(
+        &self,
+        thread: &str,
+        turn: u64,
+        sent_by: Option<i64>,
+        queued: Option<&str>,
+        retry: Option<u64>,
+    ) -> Result<(), String> {
+        if sent_by.is_none() && queued.is_none() && retry.is_none() {
+            return Ok(());
+        }
+        let sender = if queued.is_none() && retry.is_none() {
+            sent_by.map(|id| self.sender_for_turn_id(id)).transpose()?.flatten()
+        } else {
+            None
+        };
+        let snapshot = sender
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|_| "could not encode message sender")?;
+        self.conn
+            .execute(
+                "UPDATE turns SET sent_by=coalesce(?1,(SELECT sent_by FROM queued WHERE id=?2)),
+                sender=coalesce(?3,(SELECT sender FROM queued WHERE id=?2),
+                    (SELECT sender FROM turns WHERE thread_id=?4 AND turn_number=?6))
+             WHERE thread_id=?4 AND turn_number=?5",
+                params![sent_by, queued, snapshot, thread, turn as i64, retry.map(|n| n as i64)],
+            )
+            .map_err(|e| format!("could not save who sent the message: {e}"))?;
+        Ok(())
+    }
+
+    pub(crate) fn message_sender(&self, thread: &str, turn: u64) -> Result<Option<MessageSender>, String> {
+        self.conn
+            .query_row(
+                "SELECT sender FROM turns WHERE thread_id=?1 AND turn_number=?2",
+                params![thread, turn as i64],
+                |r| Self::read_sender(r, 0),
+            )
+            .map_err(|e| format!("could not read message sender: {e}"))
+    }
+
+    pub(super) fn read_sender(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<Option<MessageSender>> {
+        row.get::<_, Option<String>>(index)?
+            .map(|raw| {
+                serde_json::from_str(&raw).map_err(|err| {
+                    rusqlite::Error::FromSqlConversionFailure(index, rusqlite::types::Type::Text, Box::new(err))
+                })
+            })
+            .transpose()
+    }
+
+    fn sender_for_turn_id(&self, id: i64) -> Result<Option<MessageSender>, String> {
         self.conn
             .query_row(
                 "SELECT t.thread_id, th.title, t.turn_number
@@ -1540,7 +1575,6 @@ impl Store {
                 let raw_images: Option<String> = r.get(6)?;
                 let raw_documents: Option<String> = r.get(7)?;
                 let raw_delegate: Option<String> = r.get(10)?;
-                let raw_sender: Option<String> = r.get(12)?;
                 Ok((
                     r.get::<_, i64>(0)? as u64,
                     QueuedRecord {
@@ -1558,7 +1592,7 @@ impl Store {
                             .and_then(|s| serde_json::from_str(&s).ok())
                             .unwrap_or_default(),
                         delegate: raw_delegate.and_then(|s| serde_json::from_str(&s).ok()),
-                        sender: raw_sender.and_then(|s| serde_json::from_str(&s).ok()),
+                        sender: Self::read_sender(r, 12)?,
                         mode: r.get(11)?,
                     },
                 ))

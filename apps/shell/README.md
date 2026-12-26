@@ -1189,6 +1189,11 @@ exercise the choices and verify which prompts reach the harness.
   earlier message still waits. Otherwise it says **Write a follow-up**.
   Stop drops what waits, which then shows as not sent. If delivery is
   uncertain, Lever says so and never resends the message on its own.
+- **From** and a thread title above a message tell you which Agent sent
+  it. This includes messages waiting for a turn, messages taken into the
+  current turn and the first message of a thread the Agent launched. Open
+  the title to go to the sending turn. When the sending thread is gone,
+  the title stays as plain text.
 - **Side** lets you ask something or get something done alongside a
   conversation, with or without a project. The original turn keeps
   running. Choose **Side** above the conversation. The button says **Ask in Side** when there’s

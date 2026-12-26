@@ -303,7 +303,13 @@ fn a_message_counts_as_sent_until_the_side_turn_that_sent_it_is_done() {
     store.finish_turn("aside", 2, &TurnState::Done, None, 20).unwrap();
     store.begin_turn("aside", None, "Tell it again", None, 20).unwrap();
     assert!(prior(3).is_none());
+    store.set_thread_title("aside", "Renamed", TitleBy::Person, 21).unwrap();
     let began = send(3, Some(&queued.id));
+    let sender = store.message_sender("parent", began).unwrap().unwrap();
+    assert_eq!(
+        (sender.thread.as_str(), sender.turn, sender.title.as_str()),
+        ("aside", 2, "Side question")
+    );
     assert_eq!(prior(2).unwrap().turn, Some(began));
     assert!(prior(3).is_none());
     let again = queue(3);

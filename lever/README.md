@@ -5268,6 +5268,13 @@ entry alone cannot start a task.
 Use `send_thread` with a thread ID and a plain message. Omit `delivery` for
 `auto`. Slash commands and attached shares are refused.
 
+Lever saves the sending thread's ID, title and turn when it accepts the
+message. A message keeps this credit while it waits, when the harness
+takes it into a turn and when it starts a turn of its own. The same goes
+for the first message of a thread the Agent launches. The title stays
+as it was when the message was sent, even if the sender is renamed or
+deleted. A handoff names the sender in the quoted history.
+
 ```json
 {"thread_id":"t-01a2b3c4d5e6","message":"Check the dates in chapter two.","delivery":"queue"}
 ```
@@ -6028,10 +6035,11 @@ person wrote.
   client says it on its own, and there is nothing to refuse.
 - `{"op":"transcript","thread":"t-..."}` replies
   `{"reply":"transcript","thread":"t-...","markdown":"..."}`: the thread as
-  Markdown, its title as a heading, then each message under **You** and each
-  answer under **Agent**, with a message the person sent while a turn worked
-  where the harness took it into the answer. It reads Lever's record and
-  starts no harness.
+  Markdown, its title as a heading, then the person's messages under **You**,
+  messages from another thread under **From** and its title, and answers
+  under **Agent**. A message sent while a turn worked appears where the
+  harness took it into the answer. Lever reads the record and starts no
+  harness.
 
 A refusal of one of these five is not an `error` reply. It is
 `{"reply":"thread-refused","thread":"t-...","code":"...","message":"..."}`,
@@ -8190,7 +8198,16 @@ A request Lever cannot answer gets one of three outcomes:
 Pushed to every connection subscribed to `thread`. Each carries its `"seq"`,
 which the examples below leave out:
 
-- **`message`** — a turn began with the person's message:
+When another thread's Agent sends a message or launches a thread with
+one, the `message`, `queued` and `steered` events carry the sender on the
+message. The same field appears on turns, queued messages and steers
+in a resumed thread. The person's messages omit it.
+
+```json
+{"sender":{"thread":"t-01a2b3c4d5e6","title":"Check the dates","turn":4}}
+```
+
+- **`message`** — a turn began with a message:
 
   ```json
   {"event":"message","thread":"t-01a2b3c4d5e6","turn":1,"text":"List the files"}
@@ -8218,8 +8235,7 @@ which the examples below leave out:
   {"event":"prompt-suggestion","thread":"t-01a2b3c4d5e6","turn":1,"text":"Run the tests"}
   ```
 
-- **`steered`** — the harness took a message of the person's into the turn
-  under way. It shows after what of the answer has come, in place of the
+- **`steered`** — the harness took a message into the turn under way. It shows after what of the answer has come, in place of the
   message that waited under the same `queued` ID, with optional
   `created_at` in Unix seconds and optional `order` sharing the thread-wide
   timeline sequence:
