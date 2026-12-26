@@ -164,8 +164,6 @@ pub struct SoftwarePackage {
 #[serde(deny_unknown_fields)]
 pub struct SoftwareInstallArgs {
     pub packages: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sync: Option<bool>,
 }
 
 /// Arguments for `software remove`.

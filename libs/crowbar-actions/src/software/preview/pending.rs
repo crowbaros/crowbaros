@@ -30,7 +30,7 @@ use std::time::Duration;
 const PREVIEW_ROOT_PARENT: &str = "/var/tmp";
 const PREVIEW_ROOT_PREFIX: &str = "crowbaros-software-";
 const ABANDONED_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
-const NO_ANSWER: &str = "failed to open repository";
+const NO_ANSWER: &str = "ERROR: failed to open repository";
 
 /// Asks XBPS what updating every package would change. Nothing is changed,
 /// and no root is needed.
@@ -49,7 +49,8 @@ pub fn pending_install(packages: &[String]) -> Result<Vec<PendingPackage>, Actio
 /// [`pending_install`] for an install that is to begin, which adds packages and
 /// leaves those that are there as they are: one that would change any is
 /// refused as a conflict, before anybody is asked. Void's list of packages is
-/// read anew, or as it is here while a repository does not answer. While the
+/// read anew. A repository that does not answer is left out, and where XBPS
+/// then finds no install, the list on the disk is asked instead. While the
 /// system waits to go back to a snapshot, that is the reason given instead of
 /// any other: no update helps before the restart.
 pub fn plan_install(root_helper_socket: &Path, packages: &[String]) -> Result<Vec<PendingPackage>, ActionError> {
@@ -61,17 +62,6 @@ pub fn plan_install(root_helper_socket: &Path, packages: &[String]) -> Result<Ve
         install_rows(packages, false).map_err(|_| error)
     });
     rows.and_then(|rows| only_adds(&rows).and_then(|()| pending_from(&rows, &HashMap::new())))
-        .map_err(|error| restart_comes_first(root_helper_socket, error))
-}
-
-pub(in crate::software) fn refuse_a_change(
-    root_helper_socket: &Path,
-    packages: &[String],
-    sync: Option<bool>,
-) -> Result<(), ActionError> {
-    let anew = sync.map_or_else(needs_index, Ok);
-    let rows = anew.and_then(|anew| install_rows(packages, anew));
-    rows.map_or(Ok(()), |rows| only_adds(&rows))
         .map_err(|error| restart_comes_first(root_helper_socket, error))
 }
 
@@ -89,7 +79,8 @@ fn only_adds(rows: &str) -> Result<(), ActionError> {
 fn install_rows(packages: &[String], anew: bool) -> Result<String, ActionError> {
     let how = if anew { &["-M", "-n", "--"][..] } else { &["-n", "--"] };
     let args = how.iter().copied().chain(packages.iter().map(String::as_str));
-    output((XBPS_INSTALL, args.collect()))
+    let is_error = |line: &str| !line.starts_with(NO_ANSWER) && has_xbps_stderr_error(line);
+    output_unless((XBPS_INSTALL, args.collect()), |said| said.lines().any(is_error))
 }
 
 fn xbps_install() -> Command {
@@ -100,7 +91,11 @@ fn xbps_install() -> Command {
     Command::new(XBPS_INSTALL)
 }
 
-fn output((program, args): (&str, Vec<&str>)) -> Result<String, ActionError> {
+fn output(command: (&str, Vec<&str>)) -> Result<String, ActionError> {
+    output_unless(command, has_xbps_stderr_error)
+}
+
+fn output_unless((program, args): (&str, Vec<&str>), has_failed: impl Fn(&str) -> bool) -> Result<String, ActionError> {
     let mut command = match program {
         XBPS_INSTALL => xbps_install(),
         _ => Command::new(DEFAULT_XBPS_QUERY),
@@ -112,7 +107,7 @@ fn output((program, args): (&str, Vec<&str>)) -> Result<String, ActionError> {
         .output()
         .map_err(|e| ActionError::unavailable(format!("{program}: {e}")))?;
     let said = String::from_utf8_lossy(&out.stderr);
-    if !out.status.success() || has_xbps_stderr_error(&said) {
+    if !out.status.success() || has_failed(&said) {
         return Err(ActionError::unavailable(format!(
             "{program} ({}): {}",
             out.status,

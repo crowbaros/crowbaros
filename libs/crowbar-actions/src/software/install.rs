@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: MIT
 
-use super::preview::refuse_a_change;
 use super::xbps::settle;
-use super::{SoftwareResult, validate_packages};
+use super::{SoftwareResult, plan_install};
 use crate::error::ActionError;
 use crate::root_helper;
 use crate::vendor_apps::VendorAppsPort;
@@ -15,16 +14,9 @@ use std::path::Path;
 pub fn install(
     vendor_apps: &dyn VendorAppsPort,
     packages: &[String],
-    sync: Option<bool>,
     on_output: impl FnMut(OutputStream, &str),
 ) -> Result<SoftwareResult, ActionError> {
-    install_at(
-        &root_helper::default_socket_path(),
-        vendor_apps,
-        packages,
-        sync,
-        on_output,
-    )
+    install_at(&root_helper::default_socket_path(), vendor_apps, packages, on_output)
 }
 
 /// Same as [`install`] targeting an explicit root helper socket path.
@@ -32,12 +24,11 @@ pub fn install_at(
     socket: &Path,
     vendor_apps: &dyn VendorAppsPort,
     packages: &[String],
-    sync: Option<bool>,
     mut on_output: impl FnMut(OutputStream, &str),
 ) -> Result<SoftwareResult, ActionError> {
-    validate_packages(packages, "software install")?;
-    refuse_a_change(socket, packages, sync)?;
-    let value = root_helper::run_acts_streaming(socket, &[RootAct::software_install(packages, sync)], &mut on_output)?;
+    plan_install(socket, packages)?;
+    let act = RootAct::software_install(packages, Some(true));
+    let value = root_helper::run_acts_streaming(socket, &[act], &mut on_output)?;
     settle(vendor_apps, packages, &mut on_output);
     serde_json::from_value(value)
         .map_err(|e| ActionError::corrupt_state(format!("Unreadable software install result from root helper: {e}")))

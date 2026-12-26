@@ -16,7 +16,6 @@ mod pending;
 mod tests;
 
 pub use crate::pending_package::PendingPackage;
-pub(super) use pending::refuse_a_change;
 pub use pending::{pending_install, pending_updates, plan_install};
 
 use super::xbps::split_package_identifier;

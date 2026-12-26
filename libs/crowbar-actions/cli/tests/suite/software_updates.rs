@@ -853,7 +853,10 @@ fn an_app_updated_by_itself_waits_no_more_while_void_is_out_of_reach() {
     );
 
     machine.json(&["vendor-apps", "update", "good", "--json"]);
-    machine.program("xbps-install", "echo 'no mirror' >&2\nexit 1");
+    machine.program(
+        "xbps-install",
+        "echo 'ERROR: failed to open repository: https://repo.example.org: I/O error' >&2",
+    );
     machine
         .vendor
         .routes

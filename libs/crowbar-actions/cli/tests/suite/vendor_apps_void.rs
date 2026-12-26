@@ -179,7 +179,8 @@ impl Void {
                     says(framed, &[RootReply::Output { stream, text }]);
                 }
             }
-            says(framed, &[RootReply::Ok { result: json!({}) }]);
+            let result = json!({"action": "install", "packages": [], "exit_code": 0});
+            says(framed, &[RootReply::Ok { result }]);
         })
     }
 
@@ -334,17 +335,20 @@ fn an_install_adds_packages_by_voids_list_of_now_and_stops_before_the_ask_where_
     let no_answer = "ERROR: failed to open repository: https://repo.example.org: I/O error";
     let update_first = "The system has to be updated first: this needs other versions of packages that are installed (mesa-2_1). Void's packages are updated together, never one alone.";
     let instead_of = "It would take the place of mesa, so it was stopped. Remove mesa first, then try again.";
-    for (now, before, refusal) in [
-        (Ok(new), "", None),
-        (Ok(&*update), new, Some(update_first)),
-        (Ok(&*instead), new, Some(instead_of)),
-        (Err(no_answer), new, None),
-        (Err(no_answer), &*update, Some(update_first)),
-        (
-            Err("ERROR: Transaction aborted due to unresolved shlibs."),
-            new,
-            Some("due to unresolved shlibs"),
-        ),
+    let unresolved = "ERROR: Transaction aborted due to unresolved shlibs.";
+    let broken = "ERROR: needed-1_1: broken.";
+    let and_broken = format!("{no_answer}\n{broken}");
+    for (now, says, status, before, refusal) in [
+        (new, "", 0, "", None),
+        (&*update, "", 0, new, Some(update_first)),
+        (&*instead, "", 0, new, Some(instead_of)),
+        (new, no_answer, 0, &*update, None),
+        (&*update, no_answer, 0, new, Some(update_first)),
+        (new, &*and_broken, 0, &*update, Some(update_first)),
+        (new, broken, 0, new, Some(broken)),
+        ("", no_answer, 2, new, None),
+        ("", no_answer, 2, &*update, Some(update_first)),
+        ("", unresolved, 8, new, Some("due to unresolved shlibs")),
     ] {
         let void = Void::new();
         void.app("first", "packages = [\"tree\"]");
@@ -353,10 +357,7 @@ fn an_install_adds_packages_by_voids_list_of_now_and_stops_before_the_ask_where_
         void.machine.publish("later", "2.0");
         void.machine.recipe("needy", "\n[root]\npackages = [\"nss\"]\n");
         void.machine.publish("needy", "1.0");
-        let says_now = match now {
-            Ok(rows) => format!("printf '{rows}'"),
-            Err(why) => format!("echo '{why}' >&2; exit 2"),
-        };
+        let says_now = format!("printf '%s' '{now}'; printf '%s' \"{says}\" >&2; exit {status}");
         void.machine.program(
             "xbps-install",
             &format!(
@@ -390,6 +391,15 @@ fn an_install_adds_packages_by_voids_list_of_now_and_stops_before_the_ask_where_
                 }
             }
         }
+        let ran = void.machine.run(&["software", "install", "bat"]);
+        assert_eq!(ran.status.success(), refusal.is_none(), "{now} {says}");
+        match refusal {
+            None => asked_for.push(json!({"packages": ["bat"], "sync": true})),
+            Some(refusal) => {
+                let error = String::from_utf8_lossy(&ran.stderr);
+                assert!(error.contains(refusal), "{error}");
+            }
+        }
         let args = |act: RootAct| match act {
             RootAct::Action { args, .. } => args,
             command @ RootAct::Command { .. } => panic!("{command:?}"),
@@ -400,20 +410,8 @@ fn an_install_adds_packages_by_voids_list_of_now_and_stops_before_the_ask_where_
             .flat_map(|request| acts_of(&request))
             .map(args)
             .collect();
-        assert_eq!(asked, asked_for, "{now:?}");
+        assert_eq!(asked, asked_for, "{now} {says}");
     }
-}
-
-#[test]
-fn the_command_that_installs_packages_asks_for_none_that_would_change_one_that_is_there() {
-    let void = Void::new();
-    let rows = "mesa-2_1 update x86_64 https://repo.example.org 4000 1000\n";
-    let script = |rows: &str| format!("[ \"$*\" = '-n -- jq' ] || exit 9\nprintf '{rows}'");
-    void.machine.program("xbps-install", &script(rows));
-    let told = void.answers(Answer::Yes);
-    let refused = void.refused(&["software", "install", "jq"]);
-    assert!(refused.contains("The system has to be updated first: "), "{refused}");
-    assert_eq!(asked(&told), [""; 0]);
 }
 
 #[test]

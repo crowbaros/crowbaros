@@ -187,8 +187,8 @@ conventions:
        and no ask (`crowbar software show <package>`).
      - `software install` (`mutates: true`, `needs_root: true`) — installs one
        or more Void packages through Base's root helper behind Fulcrum's ask
-       (`crowbar software install <pkg>... [--sync true|false]`), marks them as
-       chosen, so that no clean-up takes them for unused. An install
+       (`crowbar software install <pkg>...`), marks them as chosen, so that no
+       clean-up takes them for unused. An install
        [changes no package that is there](#an-install-only-adds). It streams
        XBPS output directly from the root helper to stdout/stderr in human mode
        or returns a typed JSON result in `--json` mode.
@@ -1521,9 +1521,10 @@ would update a library for the package that needs a newer one, and leave what
 else uses that library behind.
 
 Before anybody is asked, `software::plan_install` has XBPS say what the install
-would change. An app or a job for a package goes by Void's list of packages as it
-is now, read in memory, or by the list on the disk while a repository does not
-answer. An app from its maker that needs a package is looked at before its
+would change. Every install, `software install` among them, goes by Void's list
+of packages as it is now, read in memory. A repository that does not answer is
+left out, and where XBPS then finds no install, the list on the disk is asked
+instead. An app from its maker that needs a package is looked at before its
 download. The install stops as a `conflict` when a package that is there would
 get another version, since the system has to be updated first, or would make way
 for a new one. A package that XBPS holds back stays as it is. While the system
@@ -1532,8 +1533,8 @@ the reason: the restart comes before an update.
 
 The act then loads the list too (`sync`), so no file is asked for that Void has
 replaced since. The answer to an ask can take a while, so the root helper [looks
-again](../../base/helpers/README.md#what-an-install-changes) as it carries the act out. `software
-install` on its own goes by the list on the disk unless it is given `--sync true`.
+again](../../base/helpers/README.md#what-an-install-changes) as it carries the
+act out.
 
 ### Searching and showing packages
 
