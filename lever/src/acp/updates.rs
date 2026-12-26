@@ -956,6 +956,7 @@ impl AcpHarness {
                 }
                 let share_key = (thread_id.to_string(), child_sid.to_string(), call_id.clone());
                 let mut facts = CallFacts::of(&clean_title, &tc);
+                facts.tool_name = raw_update["name"].as_str().map(str::to_owned);
                 let detail = (!facts.share)
                     .then(|| tool_detail(&tc.content, tc.raw_output.as_ref(), tc.raw_input.as_ref()))
                     .flatten();
@@ -1004,7 +1005,13 @@ impl AcpHarness {
                     tcu.fields.raw_input.as_ref(),
                     &content,
                 );
-                let detail = (!facts.share)
+                let process = self.dialect.command_process(facts.tool_name.as_deref(), raw_update);
+                let command = process.map(|pid| HarnessEvent::CommandProcess {
+                    thread_id: thread_id.to_string(),
+                    harness_call_id: call_id.clone(),
+                    pid,
+                });
+                let detail = (!facts.share && process.is_none())
                     .then(|| tool_detail(&content, tcu.fields.raw_output.as_ref(), tcu.fields.raw_input.as_ref()))
                     .flatten();
                 let images = act_images(
@@ -1022,9 +1029,12 @@ impl AcpHarness {
                     harness_call_id: call_id,
                     kind: tcu.fields.kind.map(|k| map_tool_kind(k).to_string()),
                     title: clean_title,
-                    state: tcu.fields.status.map(|s| map_tool_status(s).to_string()),
+                    state: process
+                        .map(|_| "background".to_owned())
+                        .or_else(|| tcu.fields.status.map(|s| map_tool_status(s).to_string())),
                     detail,
                 });
+                events.extend(command);
                 events.extend(images.into_iter().chain(edited));
             }
             Ok(SessionUpdate::SessionInfoUpdate(info)) => {
@@ -1217,6 +1227,7 @@ impl AcpHarness {
                 }
                 let share_key = (thread_id.clone(), session_id.to_string(), call_id.clone());
                 let mut facts = CallFacts::of(&tc.title, &tc);
+                facts.tool_name = raw_update["name"].as_str().map(str::to_owned);
                 let detail = (!facts.share)
                     .then(|| tool_detail(&tc.content, tc.raw_output.as_ref(), tc.raw_input.as_ref()))
                     .flatten();
@@ -1270,7 +1281,13 @@ impl AcpHarness {
                     tcu.fields.raw_input.as_ref(),
                     &content,
                 );
-                let detail = (!facts.share)
+                let process = self.dialect.command_process(facts.tool_name.as_deref(), raw_update);
+                let command = process.map(|pid| HarnessEvent::CommandProcess {
+                    thread_id: thread_id.clone(),
+                    harness_call_id: call_id.clone(),
+                    pid,
+                });
+                let detail = (!facts.share && process.is_none())
                     .then(|| tool_detail(&content, tcu.fields.raw_output.as_ref(), tcu.fields.raw_input.as_ref()))
                     .flatten();
                 let images = act_images(&thread_id, None, &call_id, facts.report(tcu.fields.status, content));
@@ -1282,9 +1299,12 @@ impl AcpHarness {
                     is_new: false,
                     kind: tcu.fields.kind.map(|k| map_tool_kind(k).to_string()),
                     title: tcu.fields.title,
-                    state: tcu.fields.status.map(|s| map_tool_status(s).to_string()),
+                    state: process
+                        .map(|_| "background".to_owned())
+                        .or_else(|| tcu.fields.status.map(|s| map_tool_status(s).to_string())),
                     detail,
                 });
+                events.extend(command);
                 events.extend(images.into_iter().chain(edited));
             }
             Ok(SessionUpdate::SubagentUpdate(sub)) => {

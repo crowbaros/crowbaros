@@ -939,6 +939,11 @@ pub enum HarnessEvent {
         state: Option<String>,
         detail: Option<String>,
     },
+    CommandProcess {
+        thread_id: String,
+        harness_call_id: String,
+        pid: u32,
+    },
     /// The pictures of an act already reported, sent after its `Act` or
     /// `SubagentAct`. It can come before the act is done, and a later one
     /// takes its place. A picture with a path alone counts only on an act

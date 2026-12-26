@@ -331,6 +331,11 @@ impl Service {
         let mut broadcasts = self.withdraw_messages(thread_id, None, log);
         broadcasts.extend(self.withdraw_stopped_work(thread_id, requested_turn, true, log));
         broadcasts.extend(self.stop_turn(thread_id, requested_turn, true, log));
+        if self.has_running_processes(thread_id) {
+            let ended = self.end_thread_processes(thread_id, "on Stop", log);
+            self.reply_later_all(ended.replies);
+            broadcasts.extend(ended.broadcasts);
+        }
         if requested_turn.is_none() && self.recorded().working_turn_number(thread_id).is_none() {
             broadcasts.extend(self.record().settle_thread_compactions(
                 thread_id,

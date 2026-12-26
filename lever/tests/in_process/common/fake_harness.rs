@@ -578,6 +578,7 @@ impl FakeHarness {
             | HarnessEvent::Act { thread_id, .. }
             | HarnessEvent::ActImages { thread_id, .. }
             | HarnessEvent::FilesEdited { thread_id, .. }
+            | HarnessEvent::CommandProcess { thread_id, .. }
             | HarnessEvent::ActOutput { thread_id, .. }
             | HarnessEvent::TitleUpdated { thread_id, .. }
             | HarnessEvent::NoteOnce { thread_id, .. }

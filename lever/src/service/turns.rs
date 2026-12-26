@@ -873,6 +873,11 @@ impl TurnTracker {
         self.working_subagents.remove(subagent_id)
     }
 
+    pub(super) fn command_owner(&self, thread: &str, call: &str) -> Option<(u64, Option<String>)> {
+        let command = self.moved_commands.get(thread)?.get(call)?;
+        Some((command.turn, command.subagent.clone()))
+    }
+
     pub(super) fn command_turn(&self, thread_id: &str, call_id: &str, subagent: Option<&str>) -> Option<u64> {
         let command = self.moved_commands.get(thread_id)?.get(call_id)?;
         (command.subagent.as_deref() == subagent).then_some(command.turn)
@@ -2324,8 +2329,10 @@ impl Service {
 
         self.abandon_run_behind_message(thread_id, requested_turn);
         broadcasts.extend(self.stop_working_turn(thread_id, requested_turn, log));
-        if let Some(harness) = self.thread_harness_mut(thread_id) {
-            for call_id in commands_to_stop {
+        for call_id in commands_to_stop {
+            if !self.stop_process(thread_id, &call_id)
+                && let Some(harness) = self.thread_harness_mut(thread_id)
+            {
                 harness.stop_moved_command(&call_id);
             }
         }
@@ -3141,6 +3148,7 @@ impl Service {
         let combined_context = (!context_parts.is_empty()).then(|| context_parts.join("\n\n"));
         // Prime window-event baseline before send_prompt so early turn windows are not absorbed into a late snapshot.
         self.prime_turn_waits(thread_id);
+        self.begin_process_tracking(thread_id, turn);
         if let Some(suggestion) = self.slot_suggestion_mut(&HarnessKey::Thread(thread_id.into())) {
             suggestion.start(&session_id, turn, &message, from_person);
         }
@@ -3298,6 +3306,7 @@ impl Service {
         error: Option<&str>,
         log: &mut Log,
     ) -> Vec<Broadcast> {
+        self.check_thread_processes(thread_id);
         let mut broadcasts = self.record().flush_turn_text(thread_id, turn, log);
         broadcasts.extend(self.take_image_broadcasts());
         let compaction_end = match state {
@@ -3511,6 +3520,7 @@ impl Service {
         };
         let mut active = WorkingTurn::harness(turn, meta, dispatch);
         active.stop_asked = held.then(Instant::now);
+        self.begin_process_tracking(thread_id, turn);
         self.turns.begin_working_turn(thread_id.to_string(), active);
         broadcasts.push(Broadcast {
             thread_id: thread_id.to_string(),

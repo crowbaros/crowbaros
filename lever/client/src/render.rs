@@ -6,10 +6,10 @@
 use crate::connection::plain;
 use crate::links::AnswerLinks;
 use crowbar_protocol::lever::{
-    ActWire, DelegateAccess, ErrorCode, Event, NoteWire, PendingMoveWire, QueuedState, QueuedWire, RESULT_WAITS,
-    RecoveryState, Reply, RequestState, RequestWire, RetryOffer, SubagentEventWire, SubagentState, SubagentWire,
-    Switches, TAKE_BACK, TOOL_KEEP_NOTE, TOOL_REQUEST_THREAD, TaskCopy, TaskDiscussion, TaskOverlap, TaskParent,
-    TaskState, TaskSummary, ThreadMoveWire, TurnDelegate, TurnFailure, TurnOrigin, TurnState, TurnWire,
+    ActState, ActWire, DelegateAccess, ErrorCode, Event, NoteWire, PendingMoveWire, QueuedState, QueuedWire,
+    RESULT_WAITS, RecoveryState, Reply, RequestState, RequestWire, RetryOffer, SubagentEventWire, SubagentState,
+    SubagentWire, Switches, TAKE_BACK, TOOL_KEEP_NOTE, TOOL_REQUEST_THREAD, TaskCopy, TaskDiscussion, TaskOverlap,
+    TaskParent, TaskState, TaskSummary, ThreadMoveWire, TurnDelegate, TurnFailure, TurnOrigin, TurnState, TurnWire,
     canonical_mode_name, is_instance_sign_in_hint, mode_can_write, steer_offset,
 };
 use std::collections::{HashMap, HashSet};
@@ -568,14 +568,16 @@ impl ThreadActivity {
                 self.subagent_text(answer, &plain(subagent), role, text)?;
                 Ok(true)
             }
-            Event::SubagentAct { subagent, act, .. } => {
+            Event::SubagentAct {
+                thread, subagent, act, ..
+            } => {
                 let id = plain(subagent);
                 let sub_title = self.titles.get(id.as_ref()).map(String::as_str);
-                show_subagent_act(answer, sub_title, act)?;
+                show_act(answer, thread, Some(sub_title.unwrap_or_default()), act)?;
                 Ok(true)
             }
-            Event::Act { act, .. } => {
-                show_act(answer, act)?;
+            Event::Act { thread, act, .. } => {
+                show_act(answer, thread, None, act)?;
                 Ok(true)
             }
             _ => Ok(false),
@@ -584,15 +586,26 @@ impl ThreadActivity {
 }
 
 /// Prints one act to standard error with control characters neutralized.
-pub(crate) fn show_act(answer: &mut Answer, act: &ActWire) -> Result<()> {
+pub(crate) fn show_act(answer: &mut Answer, thread: &str, subagent: Option<&str>, act: &ActWire) -> Result<()> {
     answer.make_way()?;
+    let owner = subagent.map_or_default(|name| {
+        let who = if name.is_empty() { "subagent" } else { name };
+        format!("[subagent: {}] ", plain(who))
+    });
     let title = plain(&act.title);
     let state = plain(act.state.as_str());
-    let detail = act.detail.as_deref().map_or_default(plain);
-    if detail.is_empty() {
-        eprintln!("[act] {title} ({state})");
+    let stop = if act.state == ActState::Background && crowbar_ipc::cgroup::is_valid_thread_cgroup_name(thread) {
+        format!(" · Stop the thread with crowbar-agent --stop {thread}")
     } else {
-        eprintln!("[act] {title} ({state}): {detail}");
+        String::new()
+    };
+    let detail = act.detail.as_deref().map_or_default(plain);
+    if detail.is_empty() || !stop.is_empty() && detail == title {
+        eprintln!("{owner}[act] {title} ({state}){stop}");
+    } else if stop.is_empty() {
+        eprintln!("{owner}[act] {title} ({state}): {detail}");
+    } else {
+        eprintln!("{owner}[act] {title} ({state}){stop}\n{detail}");
     }
     Ok(())
 }
@@ -626,21 +639,6 @@ fn show_subagent_fields(answer: &mut Answer, title: &str, state: &SubagentState,
         eprintln!("[subagent] {title} ({state})");
     } else {
         eprintln!("[subagent] {title} ({state}): {error}");
-    }
-    Ok(())
-}
-
-/// Prints one subagent act to standard error.
-pub(crate) fn show_subagent_act(answer: &mut Answer, subagent_title: Option<&str>, act: &ActWire) -> Result<()> {
-    answer.make_way()?;
-    let who = subagent_title.filter(|s| !s.is_empty()).unwrap_or("subagent");
-    let title = plain(&act.title);
-    let state = plain(act.state.as_str());
-    let detail = act.detail.as_deref().map_or_default(plain);
-    if detail.is_empty() {
-        eprintln!("[subagent: {who}] [act] {title} ({state})");
-    } else {
-        eprintln!("[subagent: {who}] [act] {title} ({state}): {detail}");
     }
     Ok(())
 }

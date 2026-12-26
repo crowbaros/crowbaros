@@ -1,5 +1,7 @@
 //! Harness slot management, spawn/fallback, idle timeout calculation, and exit cleanup.
 
+mod processes;
+
 use super::compaction::{Candidate, LiveContext, shows_usage};
 use super::wire::PeerReply;
 use super::{HarnessKey, HarnessPollFd, Service};
@@ -44,6 +46,7 @@ enum ForkDiscardCheck {
 }
 
 struct ManagedHarness {
+    processes: processes::Processes,
     limited: Option<LimitedSession>,
     limited_store: Option<String>,
     instance_id: String,
@@ -1594,6 +1597,87 @@ impl Service {
         }
     }
 
+    fn thread_processes(&mut self, thread: &str) -> Option<&mut processes::Processes> {
+        let slot = self.harnesses.slots.get_mut(&HarnessKey::Thread(thread.into()))?;
+        slot.harness.pid()?;
+        Some(&mut slot.processes)
+    }
+
+    pub(super) fn begin_process_tracking(&mut self, thread: &str, turn: u64) {
+        if let Some(processes) = self.thread_processes(thread) {
+            processes.begin(turn);
+        }
+    }
+
+    pub(super) fn command_ran(&mut self, thread: &str, turn: u64) {
+        if let Some(processes) = self.thread_processes(thread) {
+            processes.command(turn);
+        }
+    }
+
+    pub(super) fn check_thread_processes(&mut self, thread: &str) {
+        if let Some(processes) = self.thread_processes(thread) {
+            processes.check();
+        }
+    }
+
+    pub(super) fn watch_command(&mut self, thread: &str, call: String, pid: u32) {
+        if let Some(processes) = self.thread_processes(thread) {
+            processes.reported(call, pid);
+        }
+    }
+
+    pub(super) fn has_running_processes(&self, thread: &str) -> bool {
+        self.harnesses
+            .slots
+            .get(&HarnessKey::Thread(thread.into()))
+            .is_some_and(|slot| slot.processes.has_work())
+    }
+
+    pub(super) fn stop_process(&mut self, thread: &str, call: &str) -> bool {
+        self.thread_processes(thread).is_some_and(|p| p.stop(call))
+    }
+
+    pub(super) fn process_fds(&self) -> impl Iterator<Item = std::os::fd::RawFd> + '_ {
+        self.harnesses.slots.values().flat_map(|slot| slot.processes.fds())
+    }
+
+    pub(super) fn next_process_check(&self) -> Option<Duration> {
+        let now = Instant::now();
+        self.harnesses
+            .slots
+            .values()
+            .filter_map(|slot| slot.processes.wait(now))
+            .min()
+    }
+
+    pub(super) fn process_changes(&mut self) -> Vec<(String, processes::ProcessChange)> {
+        let mut changes = Vec::new();
+        let now = Instant::now();
+        let mut checks = Vec::new();
+        for (key, slot) in &mut self.harnesses.slots {
+            let HarnessKey::Thread(thread) = key else { continue };
+            changes.extend(
+                slot.processes
+                    .changes()
+                    .into_iter()
+                    .map(|change| (thread.clone(), change)),
+            );
+            if slot.processes.wait(now) == Some(Duration::ZERO)
+                && let Some(pid) = slot.harness.pid()
+            {
+                checks.push((key.clone(), thread.clone(), pid));
+            }
+        }
+        for (key, thread, pid) in checks {
+            let others = self.active_harness_pids(Some(&key));
+            if let Some(slot) = self.harnesses.slots.get_mut(&key) {
+                slot.processes.start(&self.cgroups, thread, pid, others);
+            }
+        }
+        changes
+    }
+
     fn slot_idle_timeout(&self, key: &HarnessKey) -> Duration {
         match key {
             HarnessKey::Thread(thread) if self.drawer_shows(thread) => self.idle_timeout.saturating_mul(4),
@@ -1608,7 +1692,10 @@ impl Service {
     pub(super) fn slot_idle_remaining(&self, key: &HarnessKey) -> Option<Duration> {
         let slot = self.harnesses.slots.get(key)?;
         let since = slot.idle_since?;
-        if self.slot_has_active_work(key) || slot.harness.has_background_archive() || slot.harness.has_background_work()
+        if slot.processes.checking()
+            || self.slot_has_active_work(key)
+            || slot.harness.has_background_archive()
+            || slot.harness.has_background_work()
         {
             return None;
         }
@@ -1854,6 +1941,7 @@ impl Service {
         self.harnesses.slots.insert(
             key,
             ManagedHarness {
+                processes: Default::default(),
                 limited,
                 limited_store,
                 instance_id: instance_id.to_string(),
@@ -2550,6 +2638,7 @@ mod tests {
 
     fn managed(instance_id: &str, harness: StubHarness, env_stale: bool, limited: bool) -> ManagedHarness {
         ManagedHarness {
+            processes: Default::default(),
             limited: limited.then(|| LimitedSession {
                 collaborate: false,
                 delegates: false,
@@ -2605,7 +2694,7 @@ mod tests {
         service.idle_timeout = crate::service::DEFAULT_IDLE_TIMEOUT;
         let first = HarnessKey::Thread("t-first".into());
         let second = HarnessKey::Thread("t-second".into());
-        let since = Instant::now() - Duration::from_secs(121);
+        let since = Instant::now().checked_sub(Duration::from_secs(121)).unwrap();
         for key in [&first, &second] {
             let (harness, _) = StubHarness::new(Some("store:a"));
             let mut slot = managed("inst-1", harness, false, false);

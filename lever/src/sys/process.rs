@@ -342,6 +342,10 @@ impl PidFd {
         self.fd.as_raw_fd()
     }
 
+    pub(crate) fn terminate(&self) -> io::Result<()> {
+        rustix::process::pidfd_send_signal(&self.fd, rustix::process::Signal::TERM).map_err(Into::into)
+    }
+
     pub fn pid(&self) -> u32 {
         self.pid
     }
@@ -601,6 +605,33 @@ fn stat_fields(pid: u32) -> Option<Vec<String>> {
 /// A process's state letter, or `None` when it is gone.
 pub(super) fn process_state(pid: u32) -> Option<char> {
     stat_fields(pid)?.first()?.chars().next()
+}
+
+/// Returns `true` when `pid` is Lever's own `crowbar-lever mcp-bridge` helper
+/// process, so its lifecycle never falsely triggers an unfiltered
+/// `process_exited` wait.
+pub(crate) fn is_mcp_bridge_process(pid: u32, command: Option<&str>) -> bool {
+    if let Ok(raw) = std::fs::read(format!("/proc/{pid}/cmdline")) {
+        let mut args = raw.split(|&b| b == 0).filter(|s| !s.is_empty());
+        let first = args.next();
+        let second = args.next();
+        if second == Some(b"mcp-bridge")
+            && first.is_some_and(|exe| String::from_utf8_lossy(exe).contains("crowbar-lever"))
+        {
+            return true;
+        }
+    }
+    command == Some("crowbar-lever")
+}
+
+pub(crate) fn parent_pid(pid: u32) -> Option<u32> {
+    stat_fields(pid)?.get(1)?.parse().ok()
+}
+
+pub(crate) fn boot_ticks() -> u64 {
+    let now = rustix::time::clock_gettime(rustix::time::ClockId::Boottime);
+    let hz = rustix::param::clock_ticks_per_second();
+    now.tv_sec as u64 * hz + (now.tv_nsec as u64 * hz / 1_000_000_000)
 }
 
 /// A process's POSIX process group ID, or `None` when it is gone.

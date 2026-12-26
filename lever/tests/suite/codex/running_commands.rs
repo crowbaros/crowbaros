@@ -126,3 +126,334 @@ fn a_helpers_command_outlives_both_turns_and_ends_under_the_helper() {
     assert_eq!(saved["turns"][0]["subagents"][0]["acts"][0]["state"], "done");
     assert_eq!(saved["working"], false);
 }
+
+fn quick_idle(dir: &Path, instance: Value) -> RunningLever {
+    let file = dir.join("settings.json");
+    let settings = json!({"version":1,"instances":[instance],"new_thread":{}});
+    fs::write(&file, settings.to_string()).unwrap();
+    RunningLever::start_raw(
+        dir,
+        my_uid(),
+        my_uid(),
+        &[
+            "--settings".into(),
+            file.display().to_string(),
+            "--idle-timeout-ms".into(),
+            "1500".into(),
+        ],
+        &[],
+    )
+}
+
+fn command_without_a_socket(kind: &str) {
+    use super::real_client::instance_ready;
+    let dir = TempDir::new();
+    let work = dir.0.join("work");
+    fs::create_dir(&work).unwrap();
+    fs::write(
+        work.join("probe.py"),
+        r#"import time
+from pathlib import Path
+
+Path("ready").touch()
+deadline = time.monotonic() + 40
+while not Path("finish").exists() and time.monotonic() < deadline:
+    time.sleep(0.05)
+Path("finished").touch()
+raise SystemExit(7)
+"#,
+    )
+    .unwrap();
+    let command = "python3 probe.py";
+    let (_model, instance) = match kind {
+        "codex" => real_codex(
+            &dir.0,
+            PLAIN_CALLS,
+            &json!([{"native":true,"name":"exec_command",
+                "arguments":{"cmd":command,"yield_time_ms":500,"login":false}}]),
+        ),
+        "claude" => real_claude::real_claude(
+            &dir.0,
+            &json!([{"name":"Bash",
+                "arguments":{"command":command,"description":"Run the probe","run_in_background":true}}]),
+        ),
+        "opencode" => real_opencode::real_opencode(
+            &dir.0,
+            &json!([{"name":"shell",
+                "arguments":{"command":command,"background":true}}]),
+        ),
+        _ => unreachable!(),
+    };
+    let lever = quick_idle(&dir.0, instance);
+    let mut peer = handshake(&lever.person);
+    let state = if kind == "opencode" {
+        "not-signed-in"
+    } else {
+        "signed-in"
+    };
+    let models = instance_ready(&mut peer, &work, "real", state);
+    let (model, mode) = match kind {
+        "claude" => (real_claude::large_model(&models), "full-access"),
+        "opencode" => (real_opencode::MODEL.to_owned(), "full-access"),
+        _ => (PLAIN_CALLS.to_owned(), "unrestricted"),
+    };
+    let sent = call(
+        &mut peer,
+        json!({"op":"send","cwd":work,"instance":"real","model":model,
+        "text":"Make the calls.","mode":mode}),
+    );
+    assert_eq!(sent["reply"], "sent");
+    let thread = sent["thread"].as_str().unwrap();
+    let events = turn_events(&mut peer, thread, 1);
+    assert_eq!(events.last().unwrap()["event"], "done");
+    wait_until("the command to run", || work.join("ready").exists());
+    let retired = || lever.log_text().contains(&format!("for {thread} after idle timeout"));
+    std::thread::sleep(Duration::from_secs(3));
+    let saved = resume(&mut peer, thread);
+    let act = &saved["turns"][0]["acts"][0];
+    fs::write(work.join("finish"), "").unwrap();
+    assert_eq!(act["state"], "background");
+    assert!(!retired());
+    wait_until("the command to exit", || work.join("finished").exists());
+    wait_until("the original act to carry the exit code", || {
+        let saved = resume(&mut peer, thread);
+        let ended = &saved["turns"][0]["acts"][0];
+        ended["act"] == act["act"]
+            && ended["state"] == "failed"
+            && ended["detail"].as_str().is_some_and(|s| s.contains("exit code 7"))
+    });
+    wait_until("the idle harness to retire", retired);
+}
+
+#[test]
+#[ignore = "needs CROWBAR_CLAUDE"]
+fn real_claude_command_without_a_socket_holds_the_harness_until_it_exits() {
+    command_without_a_socket("claude");
+}
+
+#[test]
+#[ignore = "needs CROWBAR_CODEX"]
+fn real_codex_command_without_a_socket_holds_the_harness_until_it_exits() {
+    command_without_a_socket("codex");
+}
+
+#[test]
+#[ignore = "needs CROWBAR_OPENCODE"]
+fn real_opencode_command_without_a_socket_holds_the_harness_until_it_exits() {
+    command_without_a_socket("opencode");
+}
+
+fn start_server(peer: &mut UnixStream, work: &Path, script: &str) -> String {
+    fs::create_dir(work).unwrap();
+    fs::write(work.join("probe.py"), script).unwrap();
+    let command = "Run here: python3 probe.py </dev/null >out 2>&1 & n=0; while ! test -s port && test $n -lt 100; do n=$((n+1)); sleep 0.05; done; echo started";
+    let sent = call(
+        peer,
+        json!({"op":"send","cwd":work,"instance":"fixture","text":command}),
+    );
+    assert_eq!(sent["reply"], "sent");
+    let thread = sent["thread"].as_str().unwrap();
+    assert_eq!(text_of(&turn_events(peer, thread, 1)).trim(), "started");
+    assert!(listening(work));
+    thread.into()
+}
+
+#[test]
+fn an_independent_listener_outlives_its_launch_and_holds_only_its_own_harness() {
+    let dir = TempDir::new();
+    let work = dir.0.join("work");
+    let lever = quick_idle(&dir.0, codex_instance("fixture", "Fixture", &dir.0));
+    let mut peer = handshake(&lever.person);
+    let thread = start_server(&mut peer, &work, LISTENER);
+    let (other, turn) = send(&mut peer, None, "check the build");
+    turn_events(&mut peer, &other, turn);
+    let retired = |id| lever.log_text().contains(&format!("for {id} after idle timeout"));
+    wait_until("the unrelated harness to retire", || retired(&other));
+    std::thread::sleep(Duration::from_millis(300));
+    let saved = resume(&mut peer, &thread);
+    let acts = &saved["turns"][0]["acts"];
+    assert_eq!(acts[0]["state"], "done");
+    assert_eq!(acts[1]["state"], "background");
+    let port = fs::read_to_string(work.join("port")).unwrap();
+    assert_eq!(acts[1]["title"], format!("Server on port {port}"));
+    assert_eq!(saved["working"], true);
+    assert!(!retired(&thread));
+    assert!(listening(&work));
+    fs::write(work.join("finish"), "").unwrap();
+    wait_until("the server to end", || {
+        let saved = resume(&mut peer, &thread);
+        saved["working"] == false && saved["turns"][0]["acts"][1]["state"] != "background"
+    });
+    assert!(!listening(&work));
+    wait_until("the released harness to retire", || retired(&thread));
+}
+
+#[test]
+fn stop_and_archive_end_the_server_and_its_other_children_before_delete() {
+    use crate::common::{alive, read_pid_file, wait_within};
+    let dir = TempDir::new();
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let keep = dir.0.join("keep");
+    let keep_thread = start_server(&mut peer, &keep, LISTENER);
+    let script = format!(
+        r#"import subprocess, pathlib
+child = subprocess.Popen(["sleep", "60"])
+pathlib.Path("child").write_text(str(child.pid))
+{LISTENER}"#
+    );
+    for op in ["stop", "archive"] {
+        let work = dir.0.join(op);
+        let thread = start_server(&mut peer, &work, &script);
+        wait_until("the server to show up on the launching turn", || {
+            resume(&mut peer, &thread)["turns"][0]["acts"][1]["state"] == "background"
+        });
+        let child = read_pid_file(&work.join("child"));
+        assert!(alive(child));
+        assert_eq!(
+            call(&mut peer, json!({"op":"delete","thread":thread}))["code"],
+            "working"
+        );
+        let reply = call(&mut peer, json!({"op":op,"thread":thread}));
+        assert_eq!(reply["reply"], if op == "stop" { "ok" } else { "archived" });
+        wait_within(Duration::from_secs(4), "the listener and child to end", || {
+            !listening(&work) && !alive(child)
+        });
+        assert!(!work.join("finished").exists());
+        if op == "stop" {
+            let saved = resume(&mut peer, &thread);
+            assert_eq!(saved["turns"][0]["acts"][1]["detail"], "Stopped.");
+            assert_eq!(saved["working"], false);
+        }
+        assert_eq!(
+            call(&mut peer, json!({"op":"delete","thread":thread}))["reply"],
+            "deleted"
+        );
+        assert!(listening(&keep));
+    }
+    assert_eq!(
+        call(&mut peer, json!({"op":"stop","thread":keep_thread}))["reply"],
+        "ok"
+    );
+    wait_until("the second server to stop", || !listening(&keep));
+}
+
+#[test]
+fn the_terminal_pairs_each_background_command_with_stop_and_shows_its_result() {
+    let dir = TempDir::new();
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let terminal = promotion::terminal(&dir.0, &lever);
+    let (thread, turn) = send(&mut peer, None, "leave two commands");
+    turn_events(&mut peer, &thread, turn);
+    let stop = format!("crowbar-agent --stop {thread}");
+    let (ok, shown) = terminal(&["--resume", &thread], "");
+    assert!(ok && shown.contains("[act] build (background)"), "{shown}");
+    assert_eq!(shown.matches(&stop).count(), 2, "{shown}");
+    let (ok, live) = terminal(&["--resume", &thread, "check the build"], "");
+    assert!(
+        ok && live.contains("[act] build (failed)") && live.contains("exit code 7"),
+        "{live}"
+    );
+    let (ok, saved) = terminal(&["--resume", &thread], "");
+    assert!(
+        ok && saved.contains("[act] build (failed)") && saved.contains("exit code 7"),
+        "{saved}"
+    );
+    assert_eq!(saved.matches(&stop).count(), 1, "{saved}");
+    assert!(terminal(&["--stop", &thread], "").0);
+    wait_until("the last command to stop", || {
+        resume(&mut peer, &thread)["working"] == false
+    });
+    let (ok, stopped) = terminal(&["--resume", &thread], "");
+    assert!(
+        ok && stopped.contains("Stopped.") && !stopped.contains(&stop),
+        "{stopped}"
+    );
+
+    let (helper, turn) = send(&mut peer, None, "leave a helper command");
+    turn_events(&mut peer, &helper, turn);
+    let (ok, child) = terminal(&["--resume", &helper], "");
+    assert!(
+        ok && child.contains("[subagent:") && child.contains(&format!("crowbar-agent --stop {helper}")),
+        "{child}"
+    );
+}
+
+fn prepare_listener(peer: &mut UnixStream, work: &Path) -> String {
+    fs::create_dir(work).unwrap();
+    let script = r#"import os, socket, time
+from pathlib import Path
+
+def until(name):
+    deadline = time.monotonic() + 30
+    while not Path(name).exists() and time.monotonic() < deadline:
+        time.sleep(0.02)
+
+Path("child").write_text(str(os.getpid()))
+until("bind")
+with socket.socket() as server:
+    server.bind(("127.0.0.1", 0))
+    server.listen()
+    Path("port").write_text(str(server.getsockname()[1]))
+    until("close")
+Path("closed").touch()
+until("finish")
+"#;
+    fs::write(work.join("probe.py"), script).unwrap();
+    let reply = call(
+        peer,
+        json!({"op":"send","instance":"fixture","cwd":work,"text":"prepare a listener"}),
+    );
+    let thread = reply["thread"].as_str().unwrap();
+    assert_eq!(text_of(&turn_events(peer, thread, 1)), "Preparing.");
+    thread.into()
+}
+
+#[test]
+fn a_listener_that_binds_later_releases_the_harness_when_its_socket_closes() {
+    use crate::common::{alive, read_pid_file};
+    let dir = TempDir::new();
+    let lever = quick_idle(&dir.0, codex_instance("fixture", "Fixture", &dir.0));
+    let work = dir.0.join("work");
+    let mut peer = handshake(&lever.person);
+    let thread = prepare_listener(&mut peer, &work);
+    let pid = read_pid_file(&work.join("child"));
+    assert_ne!(resume(&mut peer, &thread)["working"], true);
+    fs::write(work.join("bind"), "").unwrap();
+    wait_until("a listening socket to hold the harness", || {
+        resume(&mut peer, &thread)["working"] == true
+    });
+    std::thread::sleep(Duration::from_millis(1700));
+    assert!(listening(&work));
+    let retired = || lever.log_text().contains(&format!("for {thread} after idle timeout"));
+    assert!(!retired());
+    fs::write(work.join("close"), "").unwrap();
+    wait_until("the socket to close while the process stays", || {
+        let saved = resume(&mut peer, &thread);
+        saved["working"] == false && saved["turns"][0]["acts"][0]["detail"] == "The server stopped listening."
+    });
+    assert!(alive(pid));
+    assert!(!listening(&work));
+    wait_until("the harness to retire without the socket", retired);
+    fs::write(work.join("finish"), "").unwrap();
+    wait_until("the probe to end", || !alive(pid));
+}
+
+#[test]
+fn a_server_first_seen_after_stop_cannot_restart_the_stopped_work() {
+    use crate::common::{alive, read_pid_file, wait_within};
+    let dir = TempDir::new();
+    let lever = start(&dir.0);
+    let work = dir.0.join("work");
+    let mut peer = handshake(&lever.person);
+    let thread = prepare_listener(&mut peer, &work);
+    let pid = read_pid_file(&work.join("child"));
+    assert_eq!(call(&mut peer, json!({"op":"stop","thread":thread}))["reply"], "ok");
+    fs::write(work.join("bind"), "").unwrap();
+    wait_within(Duration::from_secs(6), "the stopped thread's listener to end", || {
+        !alive(pid)
+    });
+    assert!(!listening(&work));
+    assert_eq!(resume(&mut peer, &thread)["working"], false);
+}

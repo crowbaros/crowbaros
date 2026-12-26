@@ -916,6 +916,10 @@ for line in sys.stdin:
         elif delegate and (home / "finding").exists():
             if answer := (home / "finding").read_text():
                 done(answer)
+        elif text == "prepare a listener":
+            subprocess.Popen([sys.executable, "probe.py"], cwd=cwd, stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            done("Preparing.")
         elif text.startswith("Run here: "):
             command = text.removeprefix("Run here: ")
             emit("item/started", turnId=str(turn), item={"type": "commandExecution", "id": "act", "command": command})

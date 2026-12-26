@@ -3423,3 +3423,48 @@ proptest! {
         prop_assert_eq!(given, expected);
     }
 }
+
+#[test]
+fn a_background_shell_reports_its_process_after_the_act_and_ignores_output_that_looks_like_one() {
+    let mut open = Launches::new();
+    let mut run = |tool: &str, output: Value| {
+        let mut events = Vec::new();
+        for update in [
+            json!({"sessionUpdate":"tool_call","toolCallId":"c","name":tool,"title":"shell","kind":"execute","status":"pending"}),
+            json!({"sessionUpdate":"tool_call_update","toolCallId":"c","status":"completed",
+                "content":[{"type":"content","content":{"type":"text","text":"PID: 7"}}],"rawOutput":output}),
+        ] {
+            handle_message(
+                &mut open.harness,
+                json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root","update":update}}),
+                &mut events,
+            );
+        }
+        events
+    };
+    let shell = json!({"metadata":{"status":"running","shellID":"sh_1","pid":42}});
+    let events = run("shell", shell.clone());
+    assert!(
+        matches!(&events[..], [
+        HarnessEvent::Act{..},
+        HarnessEvent::Act{state:Some(state),detail:None,..},
+        HarnessEvent::CommandProcess{thread_id,harness_call_id,pid:42}
+    ] if state=="background" && thread_id=="t1" && harness_call_id=="c"),
+        "{events:?}"
+    );
+    for (tool, output) in [
+        ("other", shell),
+        ("shell", json!({"metadata":{"status":"running","pid":42}})),
+        ("shell", json!({"metadata":{"status":"done","shellID":"sh_1","pid":42}})),
+        (
+            "shell",
+            json!({"metadata":{"status":"running","shellID":"sh_1","pid":"42"}}),
+        ),
+        ("shell", Value::Null),
+    ] {
+        assert!(matches!(&run(tool,output)[..], [
+            HarnessEvent::Act{..}, HarnessEvent::Act{state:Some(state), ..}
+        ] if state=="done"));
+    }
+    open.end();
+}

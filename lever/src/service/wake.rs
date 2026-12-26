@@ -82,6 +82,7 @@ impl Service {
             fds.extend(self.catalog_key_fds());
         }
         fds.extend(self.change_fds());
+        fds.extend(self.process_fds());
         fds
     }
 
@@ -122,6 +123,7 @@ impl Service {
             self.next_launch_check(),
             self.next_compaction_wait(),
             self.next_harness_timeout(),
+            self.next_process_check(),
             self.next_orphan_archive_wait(),
             self.next_secret_expiry(),
             self.next_confirmation_expiry(),
@@ -485,6 +487,7 @@ impl Service {
         }
         self.collect_abandoned_fork_archives(log);
         self.drain_pending_orphan_archives();
+        effects.extend(self.record_process_changes(log));
         self.refresh_idle_timers();
         for tid in self.threads_overdue_to_stop_a_subagent() {
             effects.extend(self.kill_harness_slot(

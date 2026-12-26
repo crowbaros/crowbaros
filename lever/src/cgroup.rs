@@ -29,6 +29,7 @@ const CONTROLLERS: [&str; 3] = ["cpu", "memory", "pids"];
 
 /// Manages per-thread control groups under a delegated cgroup v2 root, with
 /// per-thread fallback POSIX process group tracking when cgroups cannot be used.
+#[derive(Clone)]
 pub struct CgroupManager {
     root_dir: Option<PathBuf>,
     /// Set to `true` after a spawn-time placement failure so Lever stops

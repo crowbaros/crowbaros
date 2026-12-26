@@ -345,6 +345,18 @@ impl Service {
                 },
                 log,
             ),
+            HarnessEvent::CommandProcess {
+                thread_id,
+                harness_call_id,
+                pid,
+            } => {
+                if key.thread_id() == Some(&thread_id)
+                    && self.turns.command_owner(&thread_id, &harness_call_id).is_some()
+                {
+                    self.watch_command(&thread_id, harness_call_id, pid);
+                }
+                Effects::default()
+            }
             HarnessEvent::ActOutput {
                 thread_id,
                 harness_call_id,
@@ -1704,6 +1716,9 @@ impl Service {
         else {
             return Effects::default();
         };
+        if kind == Some("command") {
+            self.command_ran(thread_id, turn);
+        }
         let target = super::shares::ShareActTarget {
             thread_id,
             scope_id: &sub.id,
@@ -1796,6 +1811,49 @@ impl Service {
         }
     }
 
+    pub(super) fn record_process_changes(&mut self, log: &mut Log) -> Effects {
+        let mut effects = Effects::default();
+        for (thread, change) in self.process_changes() {
+            let (turn, subagent, title) = if let Some((turn, title)) = change.start {
+                if self.turns.stop_held(&thread) {
+                    if self.has_running_processes(&thread) {
+                        effects.extend(self.end_thread_processes(&thread, "on Stop", log));
+                    }
+                    continue;
+                }
+                (turn, None, Some(title))
+            } else if let Some((turn, sub)) = self.turns.command_owner(&thread, &change.call) {
+                (turn, sub, None)
+            } else {
+                continue;
+            };
+            let moved = self
+                .turns
+                .note_moved_command(&thread, turn, subagent.as_deref(), &change.call, &change.state);
+            let patch = ActPatch {
+                thread_id: &thread,
+                turn_number: turn,
+                harness_call_id: &change.call,
+                is_new: true,
+                kind: title.as_ref().map(|_| "command"),
+                title: title.as_deref(),
+                state: Some(&change.state),
+                detail: change.detail.as_deref(),
+                replace_detail: true,
+            };
+            effects
+                .broadcasts
+                .extend(self.record().command_state(&patch, subagent.as_deref(), log));
+            if moved {
+                effects
+                    .broadcasts
+                    .push(thread_updated(&thread, ThreadChange::default()));
+                self.work_beside_a_turn_ended(&thread);
+            }
+        }
+        effects
+    }
+
     fn on_act_output(&mut self, thread_id: &str, harness_call_id: &str, text: &str, log: &mut Log) -> Effects {
         if text.is_empty() {
             return Effects::default();
@@ -1844,6 +1902,9 @@ impl Service {
             broadcasts.extend(self.record().break_thought(thread_id, turn, log));
             turn
         };
+        if kind == Some("command") {
+            self.command_ran(thread_id, turn);
+        }
         let target = super::shares::ShareActTarget {
             thread_id,
             scope_id: "",
