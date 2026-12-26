@@ -66,7 +66,7 @@ impl Working {
         person(&mut self.pair, &again)
     }
 
-    fn sends_again(&mut self, giver: &str, child: &str) {
+    pub(in super::super) fn sends_again(&mut self, giver: &str, child: &str) {
         let reply = self.asks_again(giver, child);
         assert_eq!(reply["reply"], "ok", "{reply}");
     }
