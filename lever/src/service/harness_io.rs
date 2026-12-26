@@ -197,6 +197,7 @@ impl Service {
         if self.harnesses.has_exited(key) {
             effects.extend(self.on_harness_exited_for(key, log));
         }
+        effects.extend(self.finish_stopped_groups(log));
         self.collect_abandoned_fork_archives(log);
         self.recheck_deferred_fork_discards();
         effects.extend(self.release_held(log));

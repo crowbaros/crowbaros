@@ -3402,7 +3402,7 @@ impl Service {
         error: Option<&str>,
         log: &mut Log,
     ) -> Vec<Broadcast> {
-        self.check_thread_processes(thread_id);
+        self.finish_foreground_commands(thread_id, turn, None);
         let mut broadcasts = self.record().flush_turn_text(thread_id, turn, log);
         broadcasts.extend(self.take_image_broadcasts());
         let compaction_end = match state {

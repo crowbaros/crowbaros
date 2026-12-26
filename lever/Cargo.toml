@@ -40,6 +40,7 @@ rustix = { workspace = true, features = ["event", "fs", "net", "param", "pipe", 
 serde = { workspace = true }
 serde_json = { workspace = true, features = ["preserve_order"] }
 sha2 = { workspace = true }
+shlex = "2.0"
 similar = "2.7"
 unicase = { workspace = true }
 ureq = { workspace = true }

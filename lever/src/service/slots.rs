@@ -1609,9 +1609,50 @@ impl Service {
         }
     }
 
-    pub(super) fn command_ran(&mut self, thread: &str, turn: u64, helper: Option<&str>) {
+    pub(super) fn observe_command(
+        &mut self,
+        thread: &str,
+        turn: u64,
+        helper: Option<&str>,
+        call: &str,
+        fields: super::shares::ShareActFields<'_>,
+    ) {
+        use crowbar_protocol::lever::ActState;
+
+        let begins = fields.kind == Some("command")
+            && self
+                .recorded()
+                .command_owner(thread, call)
+                .is_none_or(|(_, sub)| sub.as_deref() != helper);
+        let ends = matches!(
+            fields.state,
+            Some(ActState::Done | ActState::Failed | ActState::Stopped)
+        );
+        if !begins && !ends {
+            return;
+        }
+        let key = HarnessKey::Thread(thread.into());
+        let Some(slot) = self.harnesses.slots.get_mut(&key) else {
+            return;
+        };
+        let Some(pid) = slot.harness.pid() else { return };
+        if begins {
+            slot.processes.command(turn, helper);
+            if fields.state == Some(&ActState::Working)
+                && let Some(line) = slot.harness.terminal_command(call, fields.title, fields.detail)
+            {
+                slot.processes.terminal(pid, turn, helper, call, line);
+            }
+        }
+        if ends {
+            slot.processes.terminal_ended(call, turn);
+        }
+    }
+
+    pub(super) fn finish_foreground_commands(&mut self, thread: &str, turn: u64, helper: Option<&str>) {
+        let background = self.recorded().moved_command_calls(thread);
         if let Some(processes) = self.thread_processes(thread) {
-            processes.command(turn, helper);
+            processes.finish_foreground(turn, helper, &background);
         }
     }
 
@@ -2831,29 +2872,35 @@ mod tests {
 
     #[test]
     fn a_peer_whose_request_ends_with_the_thread_gets_a_complete_reason() {
-        let (mut service, dir) = test_service("stopped");
-        let mut log = Log::open(dir.join("lever.log")).unwrap();
-        let key = HarnessKey::Thread("t-stopped".into());
-        let (harness, _) = StubHarness::new(Some("store:a"));
-        service
-            .harnesses
-            .slots
-            .insert(key.clone(), managed("inst", harness, false, false));
-        service.turns.push_pending_delete(super::super::turns::PendingDelete {
-            peers: vec![1],
-            thread: "t-stopped".into(),
-            harness_key: key,
-            remaining: Default::default(),
-            in_flight: None,
-            warning: None,
-        });
-        let ended = service.end_thread_processes("t-stopped", "on Stop", &mut log);
-        assert_eq!(ended.replies.len(), 1);
-        assert_eq!(
-            ended.replies[0].message.refusal_message(),
-            Some("The harness was stopped.")
-        );
-        std::fs::remove_dir_all(dir).unwrap();
+        use crate::service::harness_gone::ProcessEnd;
+
+        for (reason, expected) in [
+            (ProcessEnd::Stop, "The harness was stopped."),
+            (ProcessEnd::Archive, "This thread was archived."),
+            (ProcessEnd::ArchiveProject, "This project was archived."),
+            (ProcessEnd::Delete, "This thread was deleted."),
+        ] {
+            let (mut service, dir) = test_service("stopped");
+            let mut log = Log::open(dir.join("lever.log")).unwrap();
+            let key = HarnessKey::Thread("t-stopped".into());
+            let (harness, _) = StubHarness::new(Some("store:a"));
+            service
+                .harnesses
+                .slots
+                .insert(key.clone(), managed("inst", harness, false, false));
+            service.turns.push_pending_delete(super::super::turns::PendingDelete {
+                peers: vec![1],
+                thread: "t-stopped".into(),
+                harness_key: key,
+                remaining: Default::default(),
+                in_flight: None,
+                warning: None,
+            });
+            let ended = service.end_thread_processes("t-stopped", reason, &mut log);
+            assert_eq!(ended.replies.len(), 1);
+            assert_eq!(ended.replies[0].message.refusal_message(), Some(expected));
+            std::fs::remove_dir_all(dir).unwrap();
+        }
     }
 
     #[test]

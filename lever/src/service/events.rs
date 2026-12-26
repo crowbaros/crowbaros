@@ -18,6 +18,7 @@ use crate::harness::{
     TurnOutcome,
 };
 use crate::log::{Event, Log};
+use crate::service::harness_gone::ProcessEnd;
 use crate::store::{ActPatch, HandoffKind, SubagentActPatch, ThreadMeta};
 use crowbar_protocol::lever::{
     ActState, CompactionState, ErrorCode, Event as WireEvent, Reply as WireReply, RequestState, SubagentState,
@@ -1714,14 +1715,7 @@ impl Service {
         else {
             return Effects::default();
         };
-        if kind == Some("command")
-            && self
-                .turns
-                .command_turn(thread_id, harness_call_id, Some(&sub.id))
-                .is_none()
-        {
-            self.command_ran(thread_id, turn, Some(&sub.id));
-        }
+        self.observe_command(thread_id, turn, Some(&sub.id), harness_call_id, fields);
         if matches!(
             state,
             Some(ActState::Done | ActState::Failed | ActState::Stopped | ActState::Background)
@@ -1860,8 +1854,14 @@ impl Service {
                 self.work_beside_a_turn_ended(&thread);
             }
         }
+        effects.extend(self.finish_stopped_groups(log));
+        effects
+    }
+
+    pub(super) fn finish_stopped_groups(&mut self, log: &mut Log) -> Effects {
+        let mut effects = Effects::default();
         for thread in self.stopped_command_groups() {
-            effects.extend(self.end_thread_processes(&thread, "on Stop", log));
+            effects.extend(self.end_thread_processes(&thread, ProcessEnd::Stop, log));
         }
         effects
     }
@@ -1914,9 +1914,7 @@ impl Service {
             broadcasts.extend(self.record().break_thought(thread_id, turn, log));
             turn
         };
-        if kind == Some("command") && background.is_none() {
-            self.command_ran(thread_id, turn, None);
-        }
+        self.observe_command(thread_id, turn, None, harness_call_id, fields);
         let target = super::shares::ShareActTarget {
             thread_id,
             scope_id: "",

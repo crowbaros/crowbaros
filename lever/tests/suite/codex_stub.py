@@ -40,6 +40,7 @@ is_limited = "agents.enabled=false" in sys.argv
 windows = owner and not is_limited and (home / "window-calls").exists()
 bridge = None
 command = None
+serving = None
 limited_tools = ["task_message", "task_messages", "delegate_targets", "delegate", "task_result", "cancel_task"]
 if (home / "limited-tools").exists():
     limited_tools = json.loads((home / "limited-tools").read_text())
@@ -1129,6 +1130,21 @@ for line in sys.stdin:
             emit("item/completed", threadId="worker", turnId="work", item={
                 "type":"commandExecution", "id":"test", "processId":"500", "status":"completed", "exitCode":0})
             done("Passed.")
+        elif text == "start two listeners":
+            def serve(folder, name):
+                return subprocess.Popen([sys.executable, "probe.py", name], cwd=folder, start_new_session=True,
+                                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+            serving = serve(cwd, "native")
+            serve(Path(cwd) / "other", "independent")
+            emit("item/started", turnId=str(turn), item={"type":"commandExecution", "id":"serve",
+                 "command":f"/bin/bash -c '{sys.executable} probe.py native'", "processId":"200",
+                 "source":"unifiedExecStartup", "status":"inProgress"})
+            done("Listening.")
+        elif text == "hand off the server":
+            emit("item/completed", turnId="1", item={"type":"commandExecution", "id":"serve",
+                 "processId":"200", "status":"completed", "exitCode":0})
+            done("Handed off.")
         elif text == "leave a command with a child":
             child = subprocess.Popen(["sleep", "60"], stdin=subprocess.DEVNULL,
                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -1188,6 +1204,10 @@ for line in sys.stdin:
         (home / "terminated").touch()
         if (home / "ignore-background-stop").exists():
             continue
+        if serving:
+            serving.terminate()
+            serving.wait()
+            serving = None
         emit("item/completed", turnId="1", item={"type":"commandExecution", "id":"serve",
              "processId":"200", "command":"serve", "status":"failed", "exitCode":-1})
     elif method == "turn/interrupt":

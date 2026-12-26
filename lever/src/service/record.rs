@@ -840,6 +840,10 @@ impl<'a> Recorded<'a> {
         self.turns.has_moved_command(thread)
     }
 
+    pub(super) fn moved_command_calls(&self, thread: &str) -> Vec<String> {
+        self.turns.moved_command_calls(thread)
+    }
+
     pub(super) fn command_owner(&self, thread: &str, call: &str) -> Option<(u64, Option<String>)> {
         self.turns.command_owner(thread, call)
     }

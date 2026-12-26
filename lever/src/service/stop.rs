@@ -8,6 +8,7 @@ use super::wire::{
     Broadcast, RequestOutcome, ThreadChange, error_outcome, error_reply, ok_reply, store_failed, thread_updated,
 };
 use crate::log::Log;
+use crate::service::harness_gone::ProcessEnd;
 use crate::store::{GroupStop, TaskStop};
 use crowbar_protocol::lever::{ErrorCode, StoppedAll, TaskChild};
 
@@ -361,7 +362,7 @@ impl Service {
         broadcasts.extend(self.withdraw_stopped_work(thread_id, requested_turn, true, log));
         broadcasts.extend(self.stop_turn(thread_id, requested_turn, true, log));
         if self.stop_process_group(thread_id) {
-            let ended = self.end_thread_processes(thread_id, "on Stop", log);
+            let ended = self.end_thread_processes(thread_id, ProcessEnd::Stop, log);
             self.reply_later_all(ended.replies);
             broadcasts.extend(ended.broadcasts);
         }

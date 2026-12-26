@@ -1249,6 +1249,10 @@ impl Harness for Codex {
             Pending::Steer(steer, expected),
         );
     }
+    fn terminal_command<'a>(&self, call: &str, title: Option<&'a str>, _detail: Option<&'a str>) -> Option<&'a str> {
+        title.filter(|_| self.protocol.commands.tracks(call))
+    }
+
     fn stop_moved_command(&mut self, harness_call_id: &str) {
         if let Some(params) = self.protocol.commands.stop(harness_call_id) {
             self.call("thread/backgroundTerminals/terminate", params, Pending::Interrupt);

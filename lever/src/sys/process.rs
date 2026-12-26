@@ -648,24 +648,30 @@ fn matches_helper(raw: &[u8], helper: &[&str]) -> bool {
 }
 
 pub(crate) fn is_harness_helper(pid: u32, command: Option<&str>, terminal_helper: &[&str]) -> bool {
-    if let Ok(raw) = std::fs::read(format!("/proc/{pid}/cmdline")) {
-        if matches_helper(&raw, terminal_helper) {
-            return true;
-        }
-        let mut args = raw.split(|&b| b == 0).filter(|s| !s.is_empty());
-        let first = args.next();
-        let second = args.next();
-        if second == Some(b"mcp-bridge")
-            && first.is_some_and(|exe| String::from_utf8_lossy(exe).contains("crowbar-lever"))
-        {
-            return true;
-        }
-    }
-    command == Some("crowbar-lever")
+    command_arguments(pid, command, terminal_helper).is_none()
 }
 
-pub(crate) fn parent_pid(pid: u32) -> Option<u32> {
-    stat_fields(pid)?.get(1)?.parse().ok()
+pub(crate) fn command_arguments(pid: u32, command: Option<&str>, terminal_helper: &[&str]) -> Option<Vec<u8>> {
+    if command == Some("crowbar-lever") {
+        return None;
+    }
+    let raw = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+    if matches_helper(&raw, terminal_helper) {
+        return None;
+    }
+    let mut args = raw.split(|&b| b == 0).filter(|s| !s.is_empty());
+    let first = args.next();
+    if args.next() == Some(b"mcp-bridge")
+        && first.is_some_and(|exe| String::from_utf8_lossy(exe).contains("crowbar-lever"))
+    {
+        return None;
+    }
+    Some(raw)
+}
+
+pub(crate) fn parent_and_session(pid: u32) -> Option<(u32, u32)> {
+    let fields = stat_fields(pid)?;
+    Some((fields.get(1)?.parse().ok()?, fields.get(3)?.parse().ok()?))
 }
 
 pub(crate) fn boot_ticks() -> u64 {

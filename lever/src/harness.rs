@@ -1088,6 +1088,10 @@ pub trait Harness {
 
     fn cancel_suggestion(&mut self) {}
 
+    fn terminal_command<'a>(&self, _call: &str, _title: Option<&'a str>, _detail: Option<&'a str>) -> Option<&'a str> {
+        None
+    }
+
     fn terminal_helper(&self) -> &'static [&'static str] {
         &[]
     }

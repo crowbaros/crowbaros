@@ -62,6 +62,7 @@ fn real_codex_keeps_a_command_past_the_idle_timeout_and_reports_its_exit() {
         act["state"]
     );
     assert_eq!(act["state"], "background");
+    assert_eq!(record["turns"][0]["acts"].as_array().unwrap().len(), 1);
     fs::write(work.join("finish"), "").unwrap();
     wait_until("the failed command on its original turn", || {
         let record = resume(&mut peer, thread);
@@ -223,9 +224,16 @@ fn command_without_a_socket(kind: &str) {
 from pathlib import Path
 
 name = sys.argv[1]
+if name == "stop":
+    import signal, socket
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    server = socket.socket()
+    server.bind(("127.0.0.1", 0))
+    server.listen()
+    Path("port").write_text(str(server.getsockname()[1]))
 Path(name).write_text(str(os.getpid()))
 deadline = time.monotonic() + 60
-while not Path("finish").exists() and time.monotonic() < deadline:
+while Path("probe.py").exists() and not Path("finish").exists() and time.monotonic() < deadline:
     time.sleep(0.05)
 Path(name + "-finished").touch()
 raise SystemExit(7)
@@ -233,7 +241,11 @@ raise SystemExit(7)
     )
     .unwrap();
     let calls = ["keep", "stop"].map(|name| {
-        let command = format!("python3 probe.py {name}");
+        let command = if name == "stop" {
+            "python3 probe.py stop | cat".to_owned()
+        } else {
+            format!("python3 probe.py {name}")
+        };
         match kind {
             "codex" => json!({"native":true,"name":"exec_command",
                 "arguments":{"cmd":command,"yield_time_ms":500,"login":false}}),
@@ -275,7 +287,8 @@ raise SystemExit(7)
     assert_eq!(events.last().unwrap()["event"], "done");
     let keep = read_pid_file(&work.join("keep"));
     let stop = read_pid_file(&work.join("stop"));
-    assert!(alive(keep) && alive(stop));
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(alive(keep) && alive(stop) && listening(&work));
     let jobs = resume(&mut peer, thread);
     let acts = &jobs["turns"][0]["acts"];
     assert_eq!(acts.as_array().unwrap().len(), 2);
@@ -287,11 +300,13 @@ raise SystemExit(7)
         !alive(stop) && resume(&mut peer, thread)["turns"][0]["acts"][1]["state"] == "stopped"
     });
     assert!(!work.join("stop-finished").exists());
+    assert!(!listening(&work));
     assert!(alive(keep));
     let retired = || lever.log_text().contains(&format!("for {thread} after idle timeout"));
     std::thread::sleep(Duration::from_secs(3));
     let saved = resume(&mut peer, thread);
     let act = &saved["turns"][0]["acts"][0];
+    assert_eq!(saved["turns"][0]["acts"].as_array().unwrap().len(), 2);
     assert_eq!(act["act"], acts[0]["act"]);
     assert_eq!(saved["working"], true);
     fs::write(work.join("finish"), "").unwrap();

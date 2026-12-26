@@ -605,9 +605,11 @@ See the [command lifetime check](../docs/development/lever-command-lifetime-2026
 
 To check Stop with the three installed harnesses, set `CROWBAR_CODEX`,
 `CROWBAR_CLAUDE` and `CROWBAR_OPENCODE` to their executables. Run the
-scripted checks from the repository root. Each starts two commands,
-stops one through the person socket and checks the other command's
-exit code and the harness's idle stop.
+scripted checks from the repository root. Each starts a pipeline with a
+listening server and a command without a socket. It stops the pipeline
+through the person socket and checks that the port closes. The other
+command runs on. The check reads its exit code and waits for the idle
+harness to stop.
 
 ```sh
 cargo test --locked -p crowbar-lever --test suite -- --ignored --test-threads=1 command_without_a_socket
@@ -621,6 +623,14 @@ a TCP port or says the server uses a local socket, keeping the socket path
 private. It follows the server as workers and sockets change. A worker
 inherits its parent's turn. A process first seen after another message
 arrives still belongs to the turn that started it.
+
+Codex and Claude Code identify tasks by their own IDs. When the
+arguments of a command match just one private terminal session on that
+turn and its leader still runs directly under the harness, the command
+also stands for its listener. Lever compares the arguments in memory.
+Only the harness can stop a task by its ID. A server that outlives the
+command, starts a separate session or has no clear match gets its own
+**Stop**.
 
 A command left to Lever as its parent also counts when it runs without
 a socket. The harness itself, OpenCode's private terminal daemon and
@@ -8022,11 +8032,14 @@ refuses an act that is no longer running in that thread or is already
 stopping. The Agent can finish its answer. Other commands, queued
 messages, tasks and waits carry on.
 
-For a server, Lever stops each process sharing the listening socket. If a
-process stays alive after `--stop-timeout-ms`, Lever checks that the thread
-still owns it and forces it to end using its process descriptor. When
-only the harness can stop a command and it has not answered in time,
-the command stays visible with an explanation. To end all the work,
+For a server, Lever stops each process sharing the listening socket.
+When Lever follows a process directly, Stop also reaches its children
+apart from those tracked as separate commands. Each process gets one
+request to end. If it stays alive after `--stop-timeout-ms`, Lever checks
+that the thread still owns it and forces it to end using its process
+descriptor. When only the harness can stop a command and it has not
+answered in time, the command stays visible with an explanation. To end
+all the work,
 [stop the thread](#stop) with `crowbar-agent --stop THREAD`.
 
 #### `stop`
@@ -8035,8 +8048,10 @@ Stops the thread's work and asks the harness to cancel its working turn.
 Naming its current turn, or its latest turn when idle, also stops background
 commands from earlier turns and holds the thread’s waits. Use
 [`stop-command`](#stop-command) to stop just one command or server.
-Lever acknowledges the request before the turn ends. A turn the harness
-had not begun is `stopped` at once, and one it was working on ends when the harness answers,
+Lever acknowledges the request before the turn ends. While Stop is
+ending the thread's processes, a new message gets `working`. Send it
+again when they have ended. A turn the harness had not begun is
+`stopped` at once, and one it was working on ends when the harness answers,
 as `stopped`, or as `failed` if the harness failed instead. A harness that has
 not ended the turn after `--stop-timeout-ms` is stopped, as
 [the harness](#the-harness) says. Stop withdraws every request of the thread

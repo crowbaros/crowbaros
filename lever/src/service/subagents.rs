@@ -249,6 +249,7 @@ impl Service {
                         thread_id: thread_id.to_string(),
                         message: subagent_event(thread_id, active.turn, &synthetic),
                     });
+                    self.finish_foreground_commands(thread_id, active.turn, Some(&synthetic.id));
                     self.work_beside_a_turn_ended(thread_id);
                 }
                 return Effects {
@@ -284,7 +285,7 @@ impl Service {
             ));
             broadcasts.extend(self.stop_subagent_images(thread_id, &record.id));
             if was_working {
-                self.check_thread_processes(thread_id);
+                self.finish_foreground_commands(thread_id, recorded_turn, Some(&record.id));
                 self.work_beside_a_turn_ended(thread_id);
             }
             was_working

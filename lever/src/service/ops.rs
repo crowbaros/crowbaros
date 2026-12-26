@@ -841,6 +841,7 @@ impl Service {
             return;
         }
         if self.turns.capturing_changes(thread_id)
+            || self.ending_process_group(thread_id)
             || self.session_change_pending(thread_id)
             || self.turns.has_pending_steer(thread_id)
             || self.turns.has_waiting_subagent_request(thread_id)
@@ -2772,6 +2773,12 @@ impl Service {
             })));
         };
 
+        if self.ending_process_group(tid) {
+            return Err(error_outcome(
+                ErrorCode::Working,
+                "This thread is still stopping. Send the message once it stops.",
+            ));
+        }
         if self.recorded().stop_pending(Some(tid)) {
             return Err(error_outcome(
                 ErrorCode::StorageError,

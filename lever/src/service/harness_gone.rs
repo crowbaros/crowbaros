@@ -6,6 +6,13 @@ use super::wire::Effects;
 use super::{HarnessKey, Service};
 use crate::log::Log;
 
+pub(super) enum ProcessEnd {
+    Stop,
+    Archive,
+    ArchiveProject,
+    Delete,
+}
+
 impl Service {
     /// Ends a harness with every process under it, and what was under way
     /// with it.
@@ -16,12 +23,18 @@ impl Service {
 
     /// Ends every process of a thread, and what was under way with its
     /// harness when it had one.
-    pub(super) fn end_thread_processes(&mut self, thread_id: &str, reason: &str, log: &mut Log) -> Effects {
+    pub(super) fn end_thread_processes(&mut self, thread_id: &str, end: ProcessEnd, log: &mut Log) -> Effects {
+        let (reason, message) = match end {
+            ProcessEnd::Stop => ("on Stop", "The harness was stopped."),
+            ProcessEnd::Archive => ("on thread archive", "This thread was archived."),
+            ProcessEnd::ArchiveProject => ("on project archive", "This project was archived."),
+            ProcessEnd::Delete => ("on thread delete", "This thread was deleted."),
+        };
         match self.end_thread_slot(thread_id, reason, log) {
             Some(instance_id) => self.after_harness_gone_for(
                 &HarnessKey::Thread(thread_id.to_string()),
                 Some(&instance_id),
-                "The harness was stopped.",
+                message,
                 false,
                 log,
             ),

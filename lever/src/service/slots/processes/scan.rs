@@ -1,5 +1,6 @@
 use crate::sys::{self, PidFd};
-use std::collections::HashMap;
+use sha2::{Digest, Sha256};
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{BufRead, BufReader};
 
@@ -35,7 +36,49 @@ pub(super) struct Child {
     pub(super) process: Process,
     pub(super) sockets: HashMap<u64, Listener>,
     pub(super) parent: Option<u32>,
+    pub(super) session: Option<u32>,
+    pub(super) arguments: [u8; 32],
     pub(super) name: Option<String>,
+}
+
+pub(super) struct Families<'a> {
+    pub(super) live: HashMap<u32, &'a Child>,
+    children: HashMap<u32, Vec<ProcessId>>,
+}
+
+impl<'a> Families<'a> {
+    pub(super) fn from_children(children: &'a [Child]) -> Self {
+        let mut families = Self {
+            live: HashMap::new(),
+            children: HashMap::new(),
+        };
+        for child in children {
+            let id = child.process.id;
+            families.live.insert(id.pid, child);
+            if let Some(parent) = child.parent {
+                families.children.entry(parent).or_default().push(id);
+            }
+        }
+        families
+    }
+
+    pub(super) fn branch(&self, mut roots: Vec<ProcessId>, other_jobs: &HashSet<ProcessId>) -> HashSet<ProcessId> {
+        roots.retain(|id| self.live.get(&id.pid).is_some_and(|p| p.process.id == *id));
+        let mut result = HashSet::new();
+        while let Some(id) = roots.pop() {
+            if result.insert(id)
+                && let Some(found) = self.children.get(&id.pid)
+            {
+                roots.extend(
+                    found
+                        .iter()
+                        .copied()
+                        .filter(|child| child.started >= id.started && !other_jobs.contains(child)),
+                );
+            }
+        }
+        result
+    }
 }
 
 pub(super) fn children(pids: Vec<u32>, terminal_helper: &[&str]) -> Vec<Child> {
@@ -44,14 +87,17 @@ pub(super) fn children(pids: Vec<u32>, terminal_helper: &[&str]) -> Vec<Child> {
     for pid in pids {
         let Some(process) = Process::open(pid) else { continue };
         let name = sys::process_command(pid);
-        if sys::is_harness_helper(pid, name.as_deref(), terminal_helper) {
+        let Some(arguments) = sys::command_arguments(pid, name.as_deref(), terminal_helper) else {
             continue;
-        }
+        };
+        let (parent, session) = sys::parent_and_session(pid).unzip();
         children.push(Child {
             process,
             name,
             sockets: HashMap::new(),
-            parent: sys::parent_pid(pid),
+            parent,
+            session,
+            arguments: Sha256::digest(arguments).into(),
         });
         let Ok(entries) = fs::read_dir(format!("/proc/{pid}/fd")) else {
             continue;

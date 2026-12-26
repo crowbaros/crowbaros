@@ -1036,6 +1036,10 @@ impl Harness for ClaudeHarness {
         self.free_step();
     }
 
+    fn terminal_command<'a>(&self, _call: &str, _title: Option<&'a str>, detail: Option<&'a str>) -> Option<&'a str> {
+        detail
+    }
+
     fn stop_moved_command(&mut self, harness_call_id: &str) {
         self.stop_moved_tasks(Some(harness_call_id));
     }

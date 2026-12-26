@@ -411,6 +411,97 @@ fn a_listener_launched_by_a_helper_after_the_parent_finishes_stays_with_the_help
 }
 
 #[test]
+fn a_native_command_lists_its_listener_once_and_never_hides_a_separate_server() {
+    for handed_off in [false, true] {
+        let dir = TempDir::new();
+        let work = dir.0.join("work");
+        let other = work.join("other");
+        fs::create_dir_all(&other).unwrap();
+        for at in [&work, &other] {
+            fs::write(at.join("probe.py"), LISTENER).unwrap();
+        }
+        let lever = start(&dir.0);
+        let mut peer = handshake(&lever.person);
+        let sent = call(
+            &mut peer,
+            json!({"op":"send","instance":"fixture","cwd":work,"text":"start two listeners"}),
+        );
+        let thread = sent["thread"].as_str().unwrap();
+        turn_events(&mut peer, thread, 1);
+        wait_until("both listeners", || listening(&work) && listening(&other));
+        let server = |path: &Path| format!("Server on port {}", fs::read_to_string(path.join("port")).unwrap());
+        let independent = server(&other);
+        wait_until("the separate server", || {
+            let saved = resume(&mut peer, thread);
+            saved["turns"][0]["acts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|job| job["title"] == independent)
+        });
+        let saved = resume(&mut peer, thread);
+        let acts = saved["turns"][0]["acts"].as_array().unwrap();
+        assert_eq!(acts.len(), 2, "{acts:?}");
+        assert_eq!(acts[0]["state"], "background");
+        assert_eq!(acts[1]["title"], independent);
+        let target = if handed_off {
+            let next = call(
+                &mut peer,
+                json!({"op":"send","thread":thread,"text":"hand off the server"}),
+            );
+            assert_eq!(next["turn"], 2);
+            turn_events(&mut peer, thread, 2);
+            wait_until("the surviving listener on its own turn", || {
+                resume(&mut peer, thread)["turns"][0]["acts"][2]["state"] == "background"
+            });
+            let listed = resume(&mut peer, thread);
+            assert_eq!(listed["turns"][0]["acts"][2]["title"], server(&work));
+            listed["turns"][0]["acts"][2]["act"].clone()
+        } else {
+            acts[0]["act"].clone()
+        };
+        let stop = json!({"op":"stop-command","thread":thread,"act":target});
+        assert_eq!(call(&mut peer, stop)["reply"], "ok");
+        wait_until("the selected listener to stop", || {
+            let saved = resume(&mut peer, thread);
+            let states = saved["turns"][0]["acts"].as_array().unwrap();
+            !listening(&work)
+                && states
+                    .iter()
+                    .any(|job| job["act"] == target && job["state"] == "stopped")
+        });
+        let saved = resume(&mut peer, thread);
+        let states = saved["turns"][0]["acts"].as_array().unwrap();
+        assert_eq!(states.len(), 2 + usize::from(handed_off));
+        assert_eq!(states[0]["state"], if handed_off { "done" } else { "stopped" });
+        assert_eq!(states[1]["state"], "background");
+        assert!(listening(&other));
+        fs::write(other.join("finish"), "").unwrap();
+        wait_until("the other listener to finish", || !listening(&other));
+    }
+}
+
+#[test]
+fn a_follow_up_cannot_take_over_a_process_group_still_stopping() {
+    let dir = TempDir::new();
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    fs::write(dir.0.join("ignore-background-stop"), "").unwrap();
+    let (thread, turn) = send(&mut peer, None, "leave a command with a child");
+    turn_events(&mut peer, &thread, turn);
+    let child = read_pid_file(&dir.0.join("child"));
+    assert_eq!(call(&mut peer, json!({"op":"stop","thread":thread}))["reply"], "ok");
+    wait_until("the harness to receive Stop", || dir.0.join("terminated").exists());
+    assert!(alive(child));
+    let early = call(&mut peer, json!({"op":"send","thread":thread,"text":"again"}));
+    assert_eq!(early["code"], "working", "{early}");
+    wait_within(Duration::from_secs(9), "the stopped group to end", || !alive(child));
+    let (_, next) = send(&mut peer, Some(&thread), "again");
+    assert_eq!(next, 2);
+    assert_eq!(text_of(&turn_events(&mut peer, &thread, next)), "answered");
+}
+
+#[test]
 fn an_unanswered_native_command_stop_never_escalates_to_a_group_stop() {
     let dir = TempDir::new();
     let lever = start(&dir.0);

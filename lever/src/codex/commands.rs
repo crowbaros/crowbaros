@@ -51,6 +51,10 @@ pub(super) struct Commands {
 }
 
 impl Commands {
+    pub(super) fn tracks(&self, call: &str) -> bool {
+        self.live.contains_key(call)
+    }
+
     pub(super) fn observe(&mut self, sid: &str, turn: &str, child: bool, item: &Value, done: bool) -> String {
         let call = call_id(sid, turn, item["id"].as_str().unwrap_or_default());
         if done {
