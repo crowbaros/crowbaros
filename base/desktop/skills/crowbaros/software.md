@@ -68,8 +68,9 @@ null `in_place` does not mean that nothing is there.
 have to approve a call, they get a card that asks for their CrowbarOS password. Tell
 them first which item you need and why, and use no other. 1Password remembers a yes.
 One to `op` covers the whole account until `op` goes unused for 10 minutes, and one to
-an SSH key lasts for hours. So a later command of yours can bring no card: use it only
-for what the person asked for.
+an SSH key lasts for hours. So a later command of yours can bring no card, also in a
+later turn or one that a reminder starts: use it only for what the person asked for, and
+leave no command running that goes on using it.
 Pass a secret to a program with `op run` alone, as in
 `KEY=op://vault/item/field op run -- program`. While that program runs, the person's
 other programs can read the secret from it. To find the reference, `op vault list`
