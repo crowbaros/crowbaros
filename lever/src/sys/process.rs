@@ -2,7 +2,7 @@
 
 use super::fds::poll;
 use super::spawn::worker_children;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 
@@ -10,36 +10,58 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 /// on. A process that left the tree (one whose parent ended before it) is not
 /// found.
 pub fn descendants(pid: u32) -> Vec<u32> {
-    let Ok(entries) = std::fs::read_dir("/proc") else {
-        return Vec::new();
-    };
-    let mut parents: Vec<(u32, u32)> = Vec::new();
-    for entry in entries.flatten() {
-        let Some(child) = entry.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) else {
-            continue;
+    ProcessTree::read(None).descendants(pid)
+}
+
+#[derive(Default)]
+struct ProcessTree {
+    children: HashMap<u32, Vec<u32>>,
+    group: Vec<(u32, u64)>,
+}
+
+impl ProcessTree {
+    fn read(group: Option<u32>) -> Self {
+        let mut tree = Self::default();
+        let Ok(entries) = std::fs::read_dir("/proc") else {
+            return tree;
         };
-        let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else {
-            continue;
-        };
-        // Parse /proc/<pid>/stat after the last ')' because comm may contain spaces or ')'.
-        let Some(rest) = stat.rfind(')').map(|at| &stat[at + 1..]) else {
-            continue;
-        };
-        if let Some(parent) = rest.split_whitespace().nth(1).and_then(|p| p.parse::<u32>().ok()) {
-            parents.push((child, parent));
-        }
-    }
-    let mut found = Vec::new();
-    let mut next = vec![pid];
-    while let Some(parent) = next.pop() {
-        for &(child, _) in parents.iter().filter(|(_, p)| *p == parent) {
-            if !found.contains(&child) {
-                found.push(child);
-                next.push(child);
+        for entry in entries.flatten() {
+            let Some(pid) = entry.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) else {
+                continue;
+            };
+            let Some(stat) = read_stat(pid) else { continue };
+            let Some((_, rest)) = stat.rsplit_once(')') else {
+                continue;
+            };
+            let mut fields = rest.split_ascii_whitespace();
+            let state = fields.next();
+            if let Some(parent) = fields.next().and_then(|p| p.parse::<u32>().ok()) {
+                tree.children.entry(parent).or_default().push(pid);
+            }
+            if let Some(group) = group
+                && !matches!(state, None | Some("Z" | "X"))
+                && fields.next().and_then(|p| p.parse::<u32>().ok()) == Some(group)
+                && let Some(started) = crowbar_ipc::process::start_time_from(&stat)
+            {
+                tree.group.push((pid, started));
             }
         }
+        tree
     }
-    found
+
+    fn descendants(&self, pid: u32) -> Vec<u32> {
+        let mut found = Vec::new();
+        let mut next = vec![pid];
+        while let Some(parent) = next.pop() {
+            for &child in self.children.get(&parent).into_iter().flatten() {
+                if child != pid && !found.contains(&child) {
+                    found.push(child);
+                    next.push(child);
+                }
+            }
+        }
+        found
+    }
 }
 
 /// Makes Lever the parent of every process its harness leaves behind: one
@@ -666,19 +688,24 @@ pub fn start_time(pid: u32) -> Option<u64> {
 /// Builds the set of PIDs belonging to workers or other active harnesses
 /// (including their descendants) that must never be killed when tearing down
 /// one harness.
-fn excluded_pids(target_harness: Option<u32>, keep_harnesses: &[u32], workers: &[u32]) -> HashSet<u32> {
+fn excluded_pids(
+    tree: &ProcessTree,
+    target_harness: Option<u32>,
+    keep_harnesses: &[u32],
+    workers: &[u32],
+) -> HashSet<u32> {
     let mut excluded = HashSet::new();
     excluded.insert(std::process::id());
     for &pid in workers {
         excluded.insert(pid);
-        excluded.extend(descendants(pid));
+        excluded.extend(tree.descendants(pid));
     }
     for &pid in keep_harnesses {
         if Some(pid) == target_harness {
             continue;
         }
         excluded.insert(pid);
-        excluded.extend(descendants(pid));
+        excluded.extend(tree.descendants(pid));
     }
     excluded
 }
@@ -690,7 +717,7 @@ fn excluded_pids(target_harness: Option<u32>, keep_harnesses: &[u32], workers: &
 /// If a new, unrelated leader now holds PID `pgid` (its `/proc/<pgid>/stat`
 /// start time differs from `started`), the PGID has been recycled and nothing
 /// is returned.
-fn live_in_process_group(pgid: u32, started: u64, excluded: &HashSet<u32>) -> Vec<u32> {
+fn live_in_process_group(tree: &ProcessTree, pgid: u32, started: u64, excluded: &HashSet<u32>) -> Vec<u32> {
     if started == 0 {
         return Vec::new();
     }
@@ -699,38 +726,17 @@ fn live_in_process_group(pgid: u32, started: u64, excluded: &HashSet<u32>) -> Ve
     {
         return Vec::new();
     }
-    let Ok(entries) = std::fs::read_dir("/proc") else {
-        return Vec::new();
-    };
     let mut found = Vec::new();
-    for entry in entries.flatten() {
-        let Some(pid) = entry.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) else {
-            continue;
-        };
-        if excluded.contains(&pid) {
-            continue;
-        }
-        let Some(stat) = read_stat(pid) else {
-            continue;
-        };
-        let Some(fields) = stat_fields_from(&stat) else {
-            continue;
-        };
-        let state = fields.first().and_then(|s| s.chars().next());
-        if matches!(state, None | Some('Z' | 'X')) {
-            continue;
-        }
-        let pgrp = fields.get(2).and_then(|p| p.parse::<u32>().ok());
-        let proc_start = crowbar_ipc::process::start_time_from(&stat);
-        let matches_group = pgrp == Some(pgid)
+    for &(pid, birth) in &tree.group {
+        if !excluded.contains(&pid)
             && if pid == pgid {
-                proc_start == Some(started)
+                birth == started
             } else {
-                proc_start.is_some_and(|t| t >= started)
-            };
-        if matches_group {
+                birth >= started
+            }
+        {
             found.push(pid);
-            found.extend(descendants(pid));
+            found.extend(tree.descendants(pid));
         }
     }
     found.retain(|pid| !excluded.contains(pid) && !matches!(process_state(*pid), None | Some('Z' | 'X')));
@@ -743,8 +749,9 @@ fn live_in_process_group(pgid: u32, started: u64, excluded: &HashSet<u32>) -> Ve
 /// started at `started`, excluding `keep_harnesses` and workers.
 pub fn has_live_in_process_group(pgid: u32, started: u64, keep_harnesses: &[u32]) -> bool {
     let workers: Vec<u32> = worker_children().clone();
-    let excluded = excluded_pids(None, keep_harnesses, &workers);
-    !live_in_process_group(pgid, started, &excluded).is_empty()
+    let tree = ProcessTree::read(Some(pgid));
+    let excluded = excluded_pids(&tree, None, keep_harnesses, &workers);
+    !live_in_process_group(&tree, pgid, started, &excluded).is_empty()
 }
 
 fn live_session(pid: u32) -> Option<(u32, u64)> {
@@ -759,7 +766,7 @@ fn live_session(pid: u32) -> Option<(u32, u64)> {
     ))
 }
 
-fn include_adopted_children(found: &mut Vec<u32>, started: u64, excluded: &HashSet<u32>) {
+fn include_adopted_children(tree: &ProcessTree, found: &mut Vec<u32>, started: u64, excluded: &HashSet<u32>) {
     let leaders: HashSet<_> = found
         .iter()
         .copied()
@@ -779,7 +786,7 @@ fn include_adopted_children(found: &mut Vec<u32>, started: u64, excluded: &HashS
             && leaders.contains(&(session, leader))
         {
             found.push(child);
-            found.extend(descendants(child));
+            found.extend(tree.descendants(child));
         }
     }
 }
@@ -792,17 +799,18 @@ pub fn live_of_harness(harness: u32, started: u64, keep_harnesses: &[u32]) -> Ve
     let mut found = Vec::new();
     // Snapshot worker PIDs without holding the mutex across `/proc` scans.
     let workers: Vec<u32> = worker_children().clone();
-    let excluded = excluded_pids(Some(harness), keep_harnesses, &workers);
+    let tree = ProcessTree::read(Some(harness));
+    let excluded = excluded_pids(&tree, Some(harness), keep_harnesses, &workers);
     if started != 0
         && !excluded.contains(&harness)
         && start_time(harness) == Some(started)
         && !matches!(process_state(harness), None | Some('Z' | 'X'))
     {
         found.push(harness);
-        found.extend(descendants(harness));
-        include_adopted_children(&mut found, started, &excluded);
+        found.extend(tree.descendants(harness));
+        include_adopted_children(&tree, &mut found, started, &excluded);
     }
-    found.extend(live_in_process_group(harness, started, &excluded));
+    found.extend(live_in_process_group(&tree, harness, started, &excluded));
     found.retain(|pid| !excluded.contains(pid) && !matches!(process_state(*pid), None | Some('Z' | 'X')));
     found.sort_unstable();
     found.dedup();
@@ -848,8 +856,9 @@ pub fn kill_all_of_harness(harness: u32, started: u64, keep_harnesses: &[u32]) {
 pub fn kill_process_group(pgid: u32, started: u64, keep_harnesses: &[u32]) {
     hold_and_kill(|| {
         let workers: Vec<u32> = worker_children().clone();
-        let excluded = excluded_pids(None, keep_harnesses, &workers);
-        live_in_process_group(pgid, started, &excluded)
+        let tree = ProcessTree::read(Some(pgid));
+        let excluded = excluded_pids(&tree, None, keep_harnesses, &workers);
+        live_in_process_group(&tree, pgid, started, &excluded)
     });
 }
 
@@ -886,6 +895,33 @@ mod tests {
     const ALONE: &str = "REAPER_TEST_IN_A_PROCESS_OF_ITS_OWN";
 
     proptest::proptest! {
+        #[test]
+        fn a_process_tree_finds_exactly_the_processes_with_the_chosen_ancestor(
+            choices in proptest::collection::vec(0u32..512, 0..128), pick in 0u32..512,
+        ) {
+            let mut tree = ProcessTree::default();
+            let mut parents = vec![0, 0];
+            for choice in choices {
+                let child = parents.len() as u32;
+                let parent = 1 + choice % (child - 1);
+                parents.push(parent);
+                tree.children.entry(parent).or_default().push(child);
+            }
+            let root = 1 + pick % (parents.len() as u32 - 1);
+            let mut found = tree.descendants(root);
+            found.sort_unstable();
+            let expected: Vec<_> = (1..parents.len() as u32)
+                .filter(|child| {
+                    let mut ancestor = parents[*child as usize];
+                    while ancestor > root {
+                        ancestor = parents[ancestor as usize];
+                    }
+                    ancestor == root
+                })
+                .collect();
+            proptest::prop_assert_eq!(found, expected);
+        }
+
         #[test]
         fn a_terminal_helper_matches_only_its_own_argv_prefix(
             dir in "(/[a-z-]+){0,4}", extra in "[a-z-]{0,8}", tail in "[a-z-]{0,8}"
