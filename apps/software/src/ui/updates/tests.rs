@@ -240,9 +240,9 @@ fn updates_found_after_a_result_are_listed_once_it_has_nothing_left_to_tell(cx: 
         reopen: vec!["Zoom".into()],
         ..done()
     };
-    let failed_app = || UpdateResult {
+    let without = |kind| UpdateResult {
         failed: vec![NotUpdated {
-            kind: FailedKind::App,
+            kind,
             name: "zoom".into(),
             label: Some("Zoom".into()),
             version: None,
@@ -266,8 +266,9 @@ fn updates_found_after_a_result_are_listed_once_it_has_nothing_left_to_tell(cx: 
         ("restarted since", kernel(), true, true, true),
         ("reopen", reopen(), true, false, false),
         ("reopened since", reopen(), true, true, true),
-        ("failed app", failed_app(), true, false, false),
-        ("failed app before", failed_app(), true, true, false),
+        ("failed app", without(FailedKind::App), true, false, false),
+        ("failed app before", without(FailedKind::App), true, true, false),
+        ("an app no update takes", without(FailedKind::Held), true, false, true),
         ("failed", result(UpdateOutcome::Failed), true, false, false),
         ("no snapshot", no_snapshot(), true, true, false),
     ] {
@@ -854,37 +855,69 @@ fn what_could_not_be_looked_up_is_no_app_and_is_tried_with_everything(cx: &mut T
 }
 
 #[gpui::test]
-fn an_app_whose_recipe_changed_leads_to_its_page_and_not_to_another_try(cx: &mut TestAppContext) {
-    let mut page = Screen::open(cx);
-    let mut done = result(UpdateOutcome::Updated);
-    let why =
-        "Its recipe has changed since you installed it, so CrowbarOS leaves it as it is until you install it again.";
-    done.failed = vec![NotUpdated {
-        kind: FailedKind::Held,
-        name: "localsend".into(),
-        label: Some("LocalSend (localsend)".into()),
-        version: None,
-        message: why.into(),
-    }];
-    page.shows(JobState::Finished, job(Some(done)));
-    let heard = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-    let hears = heard.clone();
-    page.win.update(|_, cx| {
-        cx.subscribe(&page.page, move |_, event: &UpdatesEvent, _| {
-            hears.borrow_mut().push(event.clone());
-        })
-        .detach();
-    });
-    let says = format!("LocalSend (localsend) wasn't updated · {why}");
-    assert_window_tree(page.win).assert_visible(Role::Group, &says);
-    page.click("Look over LocalSend (localsend)");
-    assert_eq!(*heard.borrow(), [UpdatesEvent::ShowApp("localsend".into())]);
+fn an_app_that_no_update_takes_leads_to_its_page_and_not_to_another_try(cx: &mut TestAppContext) {
+    for why in OF_HELD_APPS {
+        let mut page = Screen::open(cx);
+        let mut done = result(UpdateOutcome::Updated);
+        done.failed = vec![NotUpdated {
+            kind: FailedKind::Held,
+            name: "localsend".into(),
+            label: Some("LocalSend (localsend)".into()),
+            version: None,
+            message: why.into(),
+        }];
+        page.shows(JobState::Finished, job(Some(done)));
+        let heard = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let hears = heard.clone();
+        page.win.update(|_, cx| {
+            cx.subscribe(&page.page, move |_, event: &UpdatesEvent, _| {
+                hears.borrow_mut().push(event.clone());
+            })
+            .detach();
+        });
+        let says = format!("LocalSend (localsend) wasn't updated · {}", first_line(why));
+        assert_window_tree(page.win).assert_visible(Role::Group, &says);
+        page.click("Look over LocalSend (localsend)");
+        assert_eq!(*heard.borrow(), [UpdatesEvent::ShowApp("localsend".into())]);
+    }
 }
 
-const OF_HELD_APPS: [&str; 3] = [
+#[gpui::test]
+fn a_result_says_what_its_buttons_wait_for_only_where_it_has_one_that_updates(cx: &mut TestAppContext) {
+    let waits = "Spotify is being installed. One at a time.";
+    for (kinds, says_so) in [
+        (&[FailedKind::Held][..], false),
+        (&[FailedKind::App], true),
+        (&[FailedKind::Held, FailedKind::System], true),
+    ] {
+        let mut page = Screen::open(cx);
+        let mut done = result(UpdateOutcome::Updated);
+        let not_updated = |kind: &FailedKind| NotUpdated {
+            kind: *kind,
+            name: format!("{kind:?}"),
+            label: None,
+            version: None,
+            message: "It stays as it is.".into(),
+        };
+        done.failed = kinds.iter().map(not_updated).collect();
+        page.shows(JobState::Finished, job(Some(done)));
+        page.page
+            .update(page.win, |page, cx| page.wait_for(Some(waits.into()), true, cx));
+        let tree = assert_window_tree(page.win);
+        assert_eq!(tree.find(Role::Status, waits).is_some(), says_so, "{kinds:?}");
+    }
+}
+
+fn first_line(why: &str) -> &str {
+    why.lines().next().unwrap()
+}
+
+const OF_HELD_APPS: [&str; 5] = [
     "Its recipe has changed since you installed it, so CrowbarOS leaves it as it is until you install it again.",
     "It was installed before CrowbarOS noted which recipe an app was installed with, so it stays as it is until you install it again.",
     "Its files come from another place than when you installed it, so CrowbarOS leaves it as it is until you install it again.",
+    "Its recipe is gone. It still works, and CrowbarOS doesn't update it.",
+    "Its recipe can't be used. It still works, and CrowbarOS doesn't update it.\nthe recipe /home/alex/localsend.toml is refused: https://example.org/a is no host",
 ];
 
 fn localsend(status: VendorAppCheckStatus, message: &str) -> VendorAppCheckItem {
@@ -940,7 +973,7 @@ fn an_app_that_no_update_takes_has_a_line_until_it_is_installed_again(cx: &mut T
             };
         });
         page.click("Check again");
-        let says = format!("LocalSend (localsend) · {why}");
+        let says = format!("LocalSend (localsend) · {}", first_line(why));
         for checked_at in [1_798_211_000, 1_798_232_600] {
             page.set(|app, cx| app.found(kept(checked_at), cx));
             let tree = assert_window_tree(page.win);

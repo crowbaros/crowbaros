@@ -50,7 +50,7 @@ packages, what goes and what stays is read again, and **Remove** waits for that.
 
 While the system waits to go back to a snapshot, every page but Updates says "Your system goes back
 to a snapshot at the next restart. Restart first." with **See updates**, which leads to
-the restart. Until then **Install**, **Finish setup**, **Update** and **Remove** wait
+the restart. It is then the only **See updates** on the page. Until then **Install**, **Finish setup**, **Update** and **Remove** wait
 where they would change the system: for every Void package and app from Void's packages,
 for an app that needs a Void package that is missing, and for one with files that only
 root can change or with a recipe that runs commands as root. **Try again** beside an app
@@ -184,6 +184,10 @@ running now.
 A failure says in plain words what happened and what to do: that the disk is full,
 a download failed, another package would break, Void's list cannot be read,
 another program is changing the packages, or the system has to be updated first.
+The last is so when an install needs newer packages than the system has. Void's
+packages are updated together, never one alone, so such an install [stops before
+the ask](../../libs/crowbar-actions/README.md#an-install-only-adds), and **See
+updates** leads to Updates.
 **Details** on the app's page holds what the job printed, and the line on the
 other pages leads there.
 
@@ -269,9 +273,9 @@ need a restart, have a row each. The other packages share one, and **Show**
 lists them. An app is named as in the catalog, while the ask names its recipe's
 file.
 
-An app that no update takes until it is installed again, since its recipe changed
-or its files come from another place now, has a line of its own above the
-updates, with why and **Look over**, which leads to its page. It is not counted
+An app that no update takes has a line of its own above the updates, with why and
+**Look over**, which leads to its page. Its recipe changed, its files come from
+another place now, or its recipe is gone or cannot be used. It is not counted
 as an update. The line stays until a look finds that an update takes the app
 again, or the app is installed again or removed. Until then the page says at most
 that everything else is up to date.
@@ -288,7 +292,8 @@ its result, Software opens on this page. Closing the window while it shows the
 result counts as leaving it. A result that came while no window showed it is
 there at the next opening. It gives way to the list once a later look has found
 updates, unless something in it still needs the person: a part that failed, an
-app to reopen, or a restart.
+app to reopen, or a restart. An app that no update takes has its line in the list
+too, so it keeps no result there.
 
 The result puts first what needs the person:
 
@@ -299,8 +304,9 @@ The result puts first what needs the person:
   above the list. When that update fails, stops partway or can make no snapshot,
   the offer is below what the page says of it.
 - Each app, or the system's packages, that was not updated or could not be
-  checked, with **Try again**. An app tried again leaves the list once it is
-  updated, and the rest of the result stays.
+  checked, with **Try again**, or with **Look over** for an app that no update
+  takes. An app tried again leaves the list once it is updated, and the rest of
+  the result stays.
 - Each app that still runs its old version.
 - What was cleaned up, and how much space it held. What could not be removed is
   under **Details**, with the names of what went.

@@ -263,13 +263,7 @@ pub(crate) fn show_app(
     check_asked_for(cx, name)?;
     let lock = journal::lock_if_free(&cx.home, out).map_err(ActionError::io)?;
     let record = installed::now(cx, name)?;
-    let found = cx.places.find(name);
-    let found = found.and_then(|found| {
-        found
-            .map(|found| installed::as_installed(found, record.as_ref()))
-            .transpose()
-    });
-    let (found, recipe_error) = match found {
+    let (found, recipe_error) = match installed::recipe_of(cx, name, record.as_ref()) {
         Err(why) if record.is_some() => (None, Some(why)),
         found => (found.map_err(ActionError::invalid_input)?, None),
     };

@@ -32,7 +32,7 @@ use crowbar_actions::error::ActionError;
 use crowbar_actions::job::StepName;
 use crowbar_actions::root_helper;
 use crowbar_actions::snapshots::{self, RESTORE_WAITS};
-use crowbar_actions::software::{XBPS_INSTALL_NAME, installed_versions};
+use crowbar_actions::software::{XBPS_INSTALL_NAME, installed_versions, plan_install};
 use crowbar_actions::vendor_apps;
 use crowbar_actions::vendor_apps::recipe::{
     App, Entry, Format, Found, Places, Recipe, Removal, Start, VoidApp, check_name,
@@ -400,6 +400,17 @@ pub(super) fn check_root_acts(recipe: &Recipe, tag: &str) -> Result<(), ActionEr
         .map_err(ActionError::invalid_input)
 }
 
+pub(super) fn refuse_while_its_packages_need_an_update(
+    root_helper_socket: &Path,
+    recipe: &Recipe,
+) -> Result<(), ActionError> {
+    let missing = unmet_packages(recipe, &Output::Discard);
+    if missing.is_empty() {
+        return Ok(());
+    }
+    plan_install(root_helper_socket, &missing).map(drop)
+}
+
 fn run_unmet_root_acts(
     cx: &Context,
     root_helper_socket: &Path,
@@ -493,7 +504,7 @@ pub(super) fn run_root_acts(
         return Ok(0);
     }
     let are_commands_alone = acts.iter().all(|act| matches!(act, RootAct::Command { .. }));
-    if are_commands_alone && snapshots::list_at(root_helper_socket).is_ok_and(|there| there.pending.is_some()) {
+    if are_commands_alone && snapshots::a_restore_waits_at(root_helper_socket) {
         return Err(ActionError::conflict(RESTORE_WAITS));
     }
     out.step(StepName::Ask);

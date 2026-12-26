@@ -215,8 +215,9 @@ fn one_argument(key: &str, value: Value) -> Map<String, Value> {
 }
 
 impl RootAct {
-    /// `software install` of `packages`. With `sync` left out, the root
-    /// helper syncs XBPS's repository index when one is missing.
+    /// `software install` of `packages`, which changes no package that is
+    /// installed. With `sync` left out, the root helper syncs XBPS's
+    /// repository index when one is missing.
     pub fn software_install(packages: &[String], sync: Option<bool>) -> Self {
         let mut args = one_argument(ARG_PACKAGES, Value::from(packages));
         if let Some(sync) = sync {
@@ -322,6 +323,61 @@ impl RootAct {
 pub const APPLIED_ANSWER_LOST: &str =
     "Some files may have changed. See what took effect with: crowbar system-copy applied";
 
+/// How [`refusal_of_an_install`] starts when a newer system would take the
+/// install.
+pub const UPDATE_THE_SYSTEM_FIRST: &str = "The system has to be updated first";
+
+/// Why an install stops whose dry run, `xbps-install -n`, printed `rows`: it
+/// would change a package that is installed. `None` when it only adds packages
+/// or finishes one that is there. An unknown row counts as such a change.
+pub fn refusal_of_an_install(rows: &str) -> Option<String> {
+    let (mut other_versions, mut gone) = (Vec::new(), Vec::new());
+    for row in rows
+        .lines()
+        .filter(|row| !row.trim().is_empty() && !row.starts_with("[*] "))
+    {
+        let mut columns = row.split_whitespace();
+        let package = columns.next().unwrap_or_default();
+        match columns.next() {
+            Some("install" | "configure" | "hold") => {}
+            Some("remove") => gone.push(package.rsplit_once('-').map_or(package, |(name, _)| name)),
+            _ => other_versions.push(package),
+        }
+    }
+    if !other_versions.is_empty() {
+        return Some(format!(
+            "{UPDATE_THE_SYSTEM_FIRST}: this needs other versions of packages that are installed ({}). Void's packages are updated together, never one alone.",
+            other_versions.join(", ")
+        ));
+    }
+    (!gone.is_empty()).then(|| {
+        let gone = gone.join(", ");
+        format!("It would take the place of {gone}, so it was stopped. Remove {gone} first, then try again.")
+    })
+}
+
+const BATCH_FAILED_AT: &str = "Batch failed at act ";
+
+/// The error of a batch of `total` acts whose act `at`, counted from 1, failed
+/// with `message`. None after it ran.
+pub fn batch_failure(at: usize, total: usize, message: &str) -> String {
+    format!("{BATCH_FAILED_AT}{at} of {total}: {message}")
+}
+
+/// What the first act of a batch said, where `error` is the [`batch_failure`] of
+/// that one, or else all of `error`: after a later one it matters that others
+/// ran.
+pub fn without_its_batch(error: &str) -> &str {
+    let said = || {
+        let (total, said) = error
+            .strip_prefix(BATCH_FAILED_AT)?
+            .strip_prefix("1 of ")?
+            .split_once(": ")?;
+        total.parse::<usize>().ok().map(|_| said)
+    };
+    said().unwrap_or(error)
+}
+
 impl RootRequest {
     /// Whether the request is one act that changes files and records it.
     pub fn changes_files(&self) -> bool {
@@ -420,6 +476,40 @@ pub struct SoftwareUpdateResult {
 mod tests {
     use super::*;
     use crate::root_helper::{AppPackages, CleanUpRequest, RootRequest, SystemCopyFile, SystemFile};
+    use proptest::prelude::*;
+
+    proptest! {
+        #[test]
+        fn what_the_first_act_said_is_the_same_in_a_batch_and_alone_and_a_later_one_keeps_its_place(at in prop_oneof![Just(1usize), 2usize..99], total in 1usize..99, said in "[^B]\\PC{0,40}(\n\\PC{0,40})?") {
+            let error = batch_failure(at, total, &said);
+            prop_assert_eq!(without_its_batch(&error), if at == 1 { &said } else { &error });
+            prop_assert_eq!(without_its_batch(&said), &said);
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn an_install_goes_on_exactly_when_it_changes_no_package_that_is_there(
+            rows in prop::collection::btree_map(
+                "[a-z]{1,8}(-[a-z]{1,4})?",
+                prop::sample::select(vec!["install", "configure", "hold", "remove", "update", "reinstall", "downgrade", "other"]),
+                0..6,
+            ),
+        ) {
+            let row = |(name, action): (&String, &&str)| format!("{name}-1.0_1 {action} x86_64 https://repo.example.org 40 10\n");
+            let printed: String = rows.iter().map(row).collect();
+            let refusal = refusal_of_an_install(&format!("[*] Updating repository `https://repo.example.org' ...\n\n{printed}"));
+            let leaves_it = |action: &str| ["install", "configure", "hold"].contains(&action);
+            prop_assert_eq!(refusal.is_none(), rows.values().all(|action| leaves_it(action)));
+            let refusal = refusal.unwrap_or_default();
+            let has_to_update = rows.values().any(|action| !leaves_it(action) && *action != "remove");
+            prop_assert_eq!(refusal.starts_with(UPDATE_THE_SYSTEM_FIRST), has_to_update);
+            for (name, action) in rows.iter().filter(|(_, action)| !leaves_it(action)) {
+                let is_told = !has_to_update || *action != "remove";
+                prop_assert!(!is_told || refusal.contains(name.as_str()), "{} {}", name, refusal);
+            }
+        }
+    }
 
     fn request(act: RootAct) -> String {
         serde_json::to_string(&RootRequest::Act { act, thread_id: None }).unwrap()

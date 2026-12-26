@@ -69,6 +69,7 @@ pub(super) struct CoreAct {
     pub(super) copy: String,
 }
 
+pub(super) const XBPS_INSTALL: &str = "/usr/bin/xbps-install";
 pub(super) const XBPS_PKGDB: &str = "/usr/bin/xbps-pkgdb";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -155,7 +156,8 @@ impl SnapshotAct {
 impl ResolvedAct {
     /// Exact executable path and argv of each command spawned as root on yes,
     /// in order, each only once the one before it exited with success, but for
-    /// the marks an install ends with: one that fails stops nothing. An update
+    /// what an install begins and ends with: a list of packages that does not
+    /// load and a mark that fails stop nothing. An update
     /// leaves XBPS's own out while XBPS is on hold: that command would leave
     /// XBPS as it is and still update what depends on it. None for a snapshot,
     /// a time zone change or an app's system files, which the root helper
@@ -167,15 +169,16 @@ impl ResolvedAct {
                 sync,
                 marked_together,
             }) => {
-                let mut args = Vec::with_capacity(packages.len() + 2);
-                args.push(if *sync { "-Sy".into() } else { "-y".into() });
-                args.push("--".into());
-                args.extend(packages.iter().cloned());
+                let install = |args: Vec<String>| (XBPS_INSTALL.into(), args);
+                let load_the_lists = sync.then(|| install(vec!["-S".into()]));
+                let asked = ["-y".into(), "--".into()].into_iter().chain(packages.iter().cloned());
                 let marks = marked_together.iter().map(|names| {
                     let chosen = ["-m", "manual", "--"].map(String::from).into_iter();
                     (XBPS_PKGDB.into(), chosen.chain(names.iter().cloned()).collect())
                 });
-                return std::iter::once(("/usr/bin/xbps-install".into(), args))
+                return load_the_lists
+                    .into_iter()
+                    .chain([install(asked.collect())])
                     .chain(marks)
                     .collect();
             }
@@ -188,15 +191,13 @@ impl ResolvedAct {
                 ("/usr/bin/xbps-remove", args)
             }
             Self::Software(SoftwareAct::Update { xbps_on_hold: false }) => {
-                let install = "/usr/bin/xbps-install".to_string();
+                let install = XBPS_INSTALL.to_string();
                 return vec![
                     (install.clone(), vec!["-Suy".into(), "xbps".into()]),
                     (install, vec!["-Suy".into()]),
                 ];
             }
-            Self::Software(SoftwareAct::Update { xbps_on_hold: true }) => {
-                ("/usr/bin/xbps-install", vec!["-Suy".into()])
-            }
+            Self::Software(SoftwareAct::Update { xbps_on_hold: true }) => (XBPS_INSTALL, vec!["-Suy".into()]),
             Self::Power(act) => (act.program(), Vec::new()),
             // sv waits up to 7s for the service to reach its target state and exits nonzero otherwise.
             Self::Service { verb, name } => {

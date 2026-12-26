@@ -202,8 +202,8 @@ pub(super) fn install(
     };
     let mut acts = Vec::new();
     if !left.missing.is_empty() {
-        software::pending_install(&left.missing)?;
-        acts.push(RootAct::software_install(&left.missing, None));
+        out.plan(&software::plan_install(root_helper_socket, &left.missing)?);
+        acts.push(RootAct::software_install(&left.missing, Some(true)));
     }
     acts.extend((left.services.iter()).map(|(service, _)| RootAct::service(ServiceAct::Enable, service)));
     acts.extend(commands);

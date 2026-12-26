@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Installed {
     names: BTreeSet<String>,
+    set_up: BTreeSet<String>,
     providers: BTreeMap<String, BTreeSet<String>>,
 }
 
@@ -18,14 +19,22 @@ impl Installed {
                 providers.entry(name.into()).or_default().insert(package.into());
             }
         }
+        let named = |is_listed: &dyn Fn(&str) -> bool| {
+            let rows = listed.lines().filter(|line| is_listed(line));
+            rows.filter_map(|line| split_package(line.split_whitespace().nth(1)?))
+                .map(|(name, _)| name.to_string())
+                .collect()
+        };
         Ok(Self {
-            names: listed
-                .lines()
-                .filter_map(|line| split_package(line.split_whitespace().nth(1)?))
-                .map(|(name, _)| name.into())
-                .collect(),
+            names: named(&|_| true),
+            set_up: named(&|line| line.starts_with("ii ")),
             providers,
         })
+    }
+
+    pub(super) fn has_all(&self, asked: &[String]) -> bool {
+        let is_set_up = |package: &String| !self.packages_behind(package).is_disjoint(&self.set_up);
+        asked.iter().all(is_set_up)
     }
 
     pub(super) fn packages_behind(&self, asked: &str) -> BTreeSet<String> {

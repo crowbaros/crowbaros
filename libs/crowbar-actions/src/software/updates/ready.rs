@@ -33,8 +33,9 @@ pub struct ReadyUpdates {
     pub packages: Vec<PendingPackage>,
     /// The apps with a newer release.
     pub apps: Vec<VendorAppCheckItem>,
-    /// The apps that no update takes until the person installs them again,
-    /// each with the reason as its `message`. They are no updates that wait.
+    /// The apps that no update takes until the person installs them again or
+    /// gives them a recipe that can be used, each with the reason as its
+    /// `message`. They are no updates that wait.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub held: Vec<VendorAppCheckItem>,
 }

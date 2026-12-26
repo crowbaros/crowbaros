@@ -499,6 +499,20 @@ loaded NVIDIA module is not of the installed driver; and `core_library`, when
 the C library running programs hold was replaced. It is empty when the menu's
 kernel is not ready, since a restart would then lose the display.
 
+### What an install changes
+
+A `software install` only adds packages. With `sync` the helper loads the
+repositories' lists first (`xbps-install -S`), and one that does not answer keeps
+the list it had. Then XBPS says what the install would change (`xbps-install
+-n`), by the lists it is about to go by. When a package that is installed would
+get another version or go, the act stops there as a `conflict` and nothing was
+changed. This holds for the packages an update of everything installs for apps
+too, and not for the update of the system itself. While a restore waits, the act is
+refused before any list is loaded. An install that XBPS ends with
+success is done when every package it was asked for is in place, even if
+another repository could not be read. That is then in the output. An update that
+did not see a repository fails.
+
 ### What an update cleans up
 
 The helper works this out twice (`root_helper/clean_up.rs`): when the request

@@ -3,6 +3,7 @@
 //! `software install`, `software remove`, `software update`).
 
 pub mod app_job;
+mod install;
 mod inventory;
 pub mod links;
 mod output;
@@ -13,15 +14,16 @@ mod tests;
 pub mod updates;
 mod xbps;
 
+pub use install::{install, install_at};
 use inventory::InventoryQuery;
 pub use inventory::{InventoryPackage, PackageState, parse_inventory};
 pub use preview::{
-    PACKAGE_DATABASE, PendingPackage, XBPS_INSTALL, XBPS_INSTALL_NAME, pending_install, pending_updates,
+    PACKAGE_DATABASE, PendingPackage, XBPS_INSTALL, XBPS_INSTALL_NAME, pending_install, pending_updates, plan_install,
 };
 pub use removal::{BASE_PACKAGES, base_packages, files_of, needed_by, removable};
 pub use xbps::{
-    Carried, has_xbps_stderr_error, install, install_at, installed_versions, inventory, needs_index, needs_index_with,
-    owner_of, parse_installed, parse_repos_need_index, parse_search, parse_show, remove_at, repositories_carry, search,
+    Carried, has_xbps_stderr_error, installed_versions, inventory, needs_index, needs_index_with, owner_of,
+    parse_installed, parse_repos_need_index, parse_search, parse_show, remove_at, repositories_carry, search,
     search_with, show, show_with, split_package_identifier, unneeded_packages, update, update_at,
     validate_search_limit, xbps_query_path,
 };

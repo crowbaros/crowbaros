@@ -1,11 +1,13 @@
 use super::acts::{CoreAct, ResolvedAct, SoftwareAct, XBPS_PKGDB, refuse_while_a_restore_waits};
+use super::clean_up::Tools;
+use super::installed::Installed;
 use super::plan::ResolvedPlan;
 use super::update::TakeTurn;
 use super::{Backend, Failure, result_value};
 use crate::sys;
 use crowbar_ipc::root_helper::{
     CoreCopy, OutputStream, PowerActResult, RootAction, RootErrorCode, RootReply, ServiceActResult, SoftwareResult,
-    SoftwareUpdateResult, TimeZoneChange,
+    SoftwareUpdateResult, TimeZoneChange, batch_failure, refusal_of_an_install,
 };
 use crowbar_ipc::time_zone::ZONEINFO_DIR;
 use serde_json::{Value, json};
@@ -146,13 +148,13 @@ pub(super) fn run_root_act(
     caller_gone: &dyn Fn() -> bool,
     on_output: &mut dyn FnMut(OutputStream, &str),
 ) -> Result<Value, (RootErrorCode, String)> {
-    run_root_act_within(act, &act.commands(), caller_gone, on_output, act.deadline())
+    run_root_act_within(act, &act.commands(), caller_gone, on_output, act.deadline()).flatten()
 }
 
 /// [`run_root_act`] with the act's `commands` run in order until one exits
 /// with a failure, ending a command's process group once it has run for
 /// `deadline`. An error XBPS printed while exiting with success, such as an
-/// unreachable repository, lets the rest run and then fails the act. An
+/// unreachable repository, lets the rest run and is the inner result. An
 /// update goes on when no repository has XBPS itself, as XBPS's own does.
 pub(super) fn run_root_act_within(
     act: &ResolvedAct,
@@ -160,7 +162,7 @@ pub(super) fn run_root_act_within(
     caller_gone: &dyn Fn() -> bool,
     on_output: &mut dyn FnMut(OutputStream, &str),
     deadline: Option<Duration>,
-) -> Result<Value, (RootErrorCode, String)> {
+) -> Result<Result<Value, Failure>, Failure> {
     if commands.is_empty() {
         return Err((RootErrorCode::Internal, "This act runs no command.".into()));
     }
@@ -169,7 +171,37 @@ pub(super) fn run_root_act_within(
         let printed = run_command(act, program, args, caller_gone, on_output, deadline)?;
         said = printed.and(said);
     }
-    said.and_then(|()| ran_result(act))
+    Ok(said.and_then(|()| ran_result(act)))
+}
+
+pub(super) fn run_install(
+    act: &ResolvedAct,
+    commands: &[(String, Vec<String>)],
+    tools: &dyn Tools,
+    on_output: &mut dyn FnMut(OutputStream, &str),
+) -> Result<Value, Failure> {
+    let ResolvedAct::Software(SoftwareAct::Install { packages, sync, .. }) = act else {
+        return Err((RootErrorCode::Internal, "This act installs nothing.".into()));
+    };
+    let (lists, install) = commands.split_at(usize::from(*sync));
+    let _ = run_root_act_within(act, lists, &|| false, on_output, None);
+    refuse_a_change_of_what_is_there(packages, tools)?;
+    let ran = run_root_act_within(act, install, &|| false, on_output, None)?;
+    if ran.is_err() && Installed::read(tools).is_ok_and(|installed| installed.has_all(packages)) {
+        return ran_result(act);
+    }
+    ran
+}
+
+fn refuse_a_change_of_what_is_there(packages: &[String], tools: &dyn Tools) -> Result<(), Failure> {
+    let packages: Vec<&str> = packages.iter().map(String::as_str).collect();
+    let would_change = tools
+        .would_install(&packages)
+        .map_err(|e| (RootErrorCode::IoError, e))?;
+    match refusal_of_an_install(&would_change) {
+        Some(refusal) => Err((RootErrorCode::Conflict, refusal)),
+        None => Ok(()),
+    }
 }
 
 fn run_command(
@@ -719,7 +751,7 @@ pub(super) fn run_approved_plan(
                         return (
                             RootReply::Error {
                                 code,
-                                message: format!("Batch failed at act {} of {total}: {message}", idx + 1),
+                                message: batch_failure(idx + 1, total, &message),
                             },
                             op,
                             format!("error:batch_failed_at_{}", idx + 1),

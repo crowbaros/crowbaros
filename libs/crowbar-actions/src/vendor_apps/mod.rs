@@ -648,11 +648,11 @@ pub enum VendorAppCheckStatus {
     WithSystem,
     /// Its vendor could not be reached: offline, or its server down.
     Unreachable,
-    /// Its latest release was found and could not be used: its recipe is gone
-    /// or unsupported, or the release has no file for this machine.
+    /// Its latest release was found and could not be used: its recipe is
+    /// unsupported, or the release has no file for this machine.
     Failed,
-    /// No update takes it until the person installs it again, as [`HeldBy`]
-    /// says why.
+    /// No update takes it: its recipe is gone or cannot be used, or it stays as
+    /// it is until the person installs it again, as [`HeldBy`] says why.
     Held,
 }
 

@@ -188,9 +188,10 @@ conventions:
      - `software install` (`mutates: true`, `needs_root: true`) — installs one
        or more Void packages through Base's root helper behind Fulcrum's ask
        (`crowbar software install <pkg>... [--sync true|false]`), marks them as
-       chosen, so that no clean-up takes them for unused, streaming
+       chosen, so that no clean-up takes them for unused. An install
+       [changes no package that is there](#an-install-only-adds). It streams
        XBPS output directly from the root helper to stdout/stderr in human mode
-       or returning a typed JSON result in `--json` mode.
+       or returns a typed JSON result in `--json` mode.
      - `software remove` (`mutates: true`, `needs_root: true`) — removes the
        named Void packages and no other (`xbps-remove -y`) through Base's
        root helper behind Fulcrum's ask (`crowbar software remove <pkg>...`).
@@ -1343,7 +1344,9 @@ is one act for the person's button and the Agent:
    downloaded and checked. An app whose packages failed is no longer waited for.
 4. **Apps.** Each app's release goes in place, as the person. An app whose
    download or packages failed is left as it was and named in `failed`. An app
-   whose recipe runs a command as root is left out and named too.
+   whose recipe runs a command as root is left out and named too. One that no
+   update takes, since it waits to be installed again or its recipe is gone or
+   cannot be used, is named with the kind `held`.
 5. **Clean up.** Once Void's packages are updated and the apps are in place, the
    root helper removes [old kernels, unused packages and
    downloads](../../base/helpers/README.md#what-an-update-cleans-up). It
@@ -1351,7 +1354,10 @@ is one act for the person's button and the Agent:
    packages XBPS calls unneeded an installed app uses, and which were
    [installed for one](recipes/README.md#packages-installed-for-an-app) or are
    needed by an install under way, before the ask and again
-   now that the new releases are there, and has those kept. If any of that cannot
+   now that the new releases are there, and has those kept. An app with no usable
+   recipe uses what its install record names and its files hold. An AppImage that
+   cannot be looked into counts as using every package that a file can name, unless
+   CrowbarOS ships the recipe it was installed with. If any of that cannot
    be read, every such package stays. `cleaned` in the result says what went, how
    much it held and what could not be removed, also why when no clean-up ran.
 
@@ -1372,8 +1378,8 @@ ask and no snapshot: an app is in the home, which no snapshot holds.
 
 A failed app does not make the command fail: an error would drop the rest of
 the answer. A caller that wants all or nothing reads `failed`. Its `kind` says
-what was not updated: an `app`, one that is `held` until the person installs
-it again, the `system`'s packages, or, as `unchecked_void`
+what was not updated: an `app`, one that is `held` since no update
+takes it, the `system`'s packages, or, as `unchecked_void`
 and `unchecked_vendors`, a side that could not be looked up. A
 restart that a result offers and nobody answered is kept in the next job's
 `update.restart`, so it is in the next result too, and is still on offer when that
@@ -1400,8 +1406,8 @@ is yet to come, from a clock that was wrong, counts as none. `complete_at` is
 when the last look began that both Void and the vendors answered, from which
 Base's [update check](../../base/README.md#the-update-check) counts its 6 hours.
 `UpdatesWatcher` follows how many updates wait. `held` has the apps that no update
-takes until the person installs them again, each with the reason as its
-`message`. They count as no update.
+takes: until the person installs one again, or gives it a recipe that can be
+used. Each has the reason as its `message`. They count as no update.
 
 Two parties take out what no longer waits. An update of everything, and Software
 when it updates one app, take out what they brought up to date as they end, and
@@ -1506,6 +1512,28 @@ step left to the person, where the recipe has one. When it ends, the list of
 [updates that wait](#updating-everything) drops what it brought up to date or
 removed, and an app the last update of everything failed to update leaves that
 update's failures.
+
+### An install only adds
+
+Void's packages are updated together, never one alone, so an install of a
+package or an app adds packages and changes none that is installed. XBPS alone
+would update a library for the package that needs a newer one, and leave what
+else uses that library behind.
+
+Before anybody is asked, `software::plan_install` has XBPS say what the install
+would change. An app or a job for a package goes by Void's list of packages as it
+is now, read in memory, or by the list on the disk while a repository does not
+answer. An app from its maker that needs a package is looked at before its
+download. The install stops as a `conflict` when a package that is there would
+get another version, since the system has to be updated first, or would make way
+for a new one. A package that XBPS holds back stays as it is. While the system
+waits to go back to a snapshot, an install that would stop here gives that as
+the reason: the restart comes before an update.
+
+The act then loads the list too (`sync`), so no file is asked for that Void has
+replaced since. The answer to an ask can take a while, so the root helper [looks
+again](../../base/helpers/README.md#what-an-install-changes) as it carries the act out. `software
+install` on its own goes by the list on the disk unless it is given `--sync true`.
 
 ### Searching and showing packages
 

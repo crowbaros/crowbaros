@@ -55,7 +55,7 @@ impl Machine {
         fs::write(machine.dir.0.join("bin/unneeded"), "").unwrap();
         machine.program(
             "xbps-install",
-            "case \"$*\" in\n  '-n -- '*) shift 2; for name; do echo \"$name-1_1 install x86_64 https://repo.example.org 4000 1000\"; done; exit ;;\n  \
+            "[ \"$*\" = '-M -u -n' ] || [ \"$1\" != -M ] || shift\ncase \"$*\" in\n  '-n -- '*) shift 2; for name; do echo \"$name-1_1 install x86_64 https://repo.example.org 4000 1000\"; done; exit ;;\n  \
              '-M -u -n') ;;\n  *) exit 9 ;;\nesac\ngrep -q mesa-1_1 \"$(dirname \"$0\")/installed\" && echo 'mesa-2_1 update x86_64 https://repo.example.org 4000 1000'\ntrue",
         );
         machine.installed("ii mesa-1_1 Drawing\nii nano-9_1 Editor\n");
@@ -535,6 +535,95 @@ fn an_update_cleans_up_all_but_what_the_apps_use_before_and_after_it() {
         told.contains("Not cleaned up: Kernel 6.18.61_1 was not removed."),
         "{told}"
     );
+}
+
+#[test]
+fn an_app_with_no_usable_recipe_is_told_as_one_no_update_takes_and_holds_up_no_clean_up() {
+    let machine = Machine::new();
+    let installed = "ii mesa-1_1 Drawing\nii libnamed-1_1 a\nii libheld-1_1 b\nii libloose-1_1 c\n";
+    machine.installed(installed);
+    machine.own_recipe("gone", "\n[root]\npackages = [\"libnamed\"]\n");
+    machine.own_recipe("refused", "");
+    machine.publish("gone", "1.0");
+    machine.publish_using("refused", "1.0", "libheld.so.2");
+    for name in ["gone", "refused"] {
+        let out = machine.run(&["vendor-apps", "install", name]);
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    }
+    let recipes = machine.dir.0.join("home/.config/crowbaros/recipes");
+    fs::remove_file(recipes.join("gone.toml")).unwrap();
+    fs::write(recipes.join("refused.toml"), "description = 1\n").unwrap();
+    fs::write(
+        machine.dir.0.join("bin/unneeded"),
+        "libnamed-1_1\nlibheld-1_1\nlibloose-1_1\n",
+    )
+    .unwrap();
+
+    let why = |told: &Value| {
+        let told = told.as_array().unwrap().iter();
+        let first_line = |app: &Value| app["message"].as_str().unwrap().lines().next().unwrap().to_owned();
+        told.map(|app| (app["name"].as_str().unwrap().to_owned(), first_line(app)))
+            .collect::<Vec<_>>()
+    };
+    let expected = [
+        (
+            "gone",
+            "Its recipe is gone. It still works, and CrowbarOS doesn't update it.",
+        ),
+        (
+            "refused",
+            "Its recipe can't be used. It still works, and CrowbarOS doesn't update it.",
+        ),
+    ]
+    .map(|(name, why)| (name.to_owned(), why.to_owned()));
+    let checked = machine.json(&["vendor-apps", "check", "--json"]);
+    assert_eq!(why(&checked["results"]), expected);
+    let refused = checked["results"][1]["message"].as_str().unwrap();
+    assert!(refused.contains("refused.toml is refused: "), "{refused}");
+    let found = machine.json(&["software", "check", "--json"]);
+    assert_eq!(why(&found["apps"]), expected);
+    for app in found["apps"].as_array().unwrap() {
+        assert_eq!(app["status"], "held", "{app}");
+    }
+
+    for _ in 0..2 {
+        machine.installed(installed);
+        let asked = machine.root_helper(|framed| {
+            says(framed, &made_a_snapshot());
+            says(
+                framed,
+                &[
+                    step(UpdateStep::System, UpdateStepState::Done, None),
+                    RootReply::Ok {
+                        result: json!({
+                            "snapshot": LABEL, "removed_snapshots": [], "system": {"ok": true}, "apps": [],
+                            "clean_up": {"kernels": [], "packages": ["libloose"], "downloads": 0, "bytes": 1, "problems": []},
+                            "restart": []
+                        }),
+                    },
+                ],
+            );
+        });
+        let report = machine.json(&["software", "update-everything", "--json"]);
+        let result = &report["job"]["result"];
+        assert_eq!(why(&result["failed"]), expected);
+        for app in result["failed"].as_array().unwrap() {
+            assert_eq!(app["kind"], "held", "{app}");
+        }
+        assert_eq!(result["cleaned"]["problems"], json!([]), "{result}");
+        let asked: Vec<RootRequest> = asked.try_iter().collect();
+        let Some(RootRequest::Act {
+            act: RootAct::Action { args, .. },
+            ..
+        }) = asked.last()
+        else {
+            panic!("the update is one act: {asked:?}");
+        };
+        assert_eq!(args["clean_up"], json!({ "keep": ["libheld", "libnamed"] }));
+        let ready = ReadyUpdates::read(&machine.jobs());
+        let held: Vec<&str> = ready.held.iter().map(|app| app.name.as_str()).collect();
+        assert_eq!((ready.apps.len(), held), (0, vec!["gone", "refused"]));
+    }
 }
 
 struct JobOf {
