@@ -1544,8 +1544,8 @@ pub(super) fn brought_back_after_the_answer(tree: &Tree, before: &BTreeMap<Strin
     let rows = tree.rows();
     let resumed = |id: &String, row: &Row| row.open() && before.get(id).is_some_and(|was| !was.open());
     let answered = |row: &Row| {
-        let giver = row.within.as_ref().map(|giver| rows[giver].state.as_str());
-        matches!(giver, Some("done" | "failed"))
+        let giver = row.within.as_ref().and_then(|giver| before.get(giver));
+        giver.is_some_and(|giver| matches!(giver.state.as_str(), "done" | "failed"))
     };
     let found = rows.iter().filter(|(id, row)| resumed(id, row) && answered(row));
     found.map(|(id, _)| id.clone()).collect()
@@ -1587,6 +1587,7 @@ pub(super) fn check_every_wait_is_shown(tree: &Tree) {
             let giver = given.within.as_ref();
             giver.is_some_and(|giver| giver == id || below.contains(giver))
                 && given.open()
+                && given.delivery != "suppressed"
                 && independent.contains(&given.child)
         });
         assert!(
