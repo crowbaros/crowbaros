@@ -1105,7 +1105,11 @@ fn counts_as_applied_exactly_when_applying_changes_nothing(bare: bool, acts: Vec
             Act::Save => theme = home.save(&theme),
             Act::Reopen => {
                 theme = home.open("bay");
-                followed = home.store().display_appearance().unwrap().revision();
+                let desktop = home.store().display_appearance().unwrap();
+                followed = desktop.revision();
+                if theme.pictures().is_empty() {
+                    steps.iter_mut().for_each(|step| step.follow_wallpaper(&desktop));
+                }
             }
             Act::Undo => {
                 if let Some(step) = steps.pop() {
@@ -1534,4 +1538,29 @@ fn going_back_to_no_selected_wallpaper_follows_a_desktop_that_changed_since() {
         }
     }
     assert!(failed.is_empty(), "{failed:#?}");
+}
+
+#[test]
+fn a_theme_whose_new_wallpaper_waited_for_a_kept_one_is_not_applied_once_that_is_released() {
+    let keep = |on| {
+        Act::Setup(SetupEdits {
+            keep: Some(on),
+            ..Default::default()
+        })
+    };
+    let acts = vec![keep(true), Act::Add, Act::Apply, keep(false)];
+    counts_as_applied_exactly_when_applying_changes_nothing(true, acts).unwrap();
+}
+
+#[test]
+fn wallpapers_of_an_earlier_opening_follow_the_desktop_of_a_theme_that_saved_none() {
+    let acts = [
+        Act::Plain(Plain::Solid),
+        Act::Arrive,
+        Act::Reopen,
+        Act::Release,
+        Act::Reopen,
+        Act::Undo,
+    ];
+    counts_as_applied_exactly_when_applying_changes_nothing(true, acts.into()).unwrap();
 }
