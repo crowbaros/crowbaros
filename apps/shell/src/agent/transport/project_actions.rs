@@ -7,8 +7,8 @@ use super::{
 use crate::agent::types::{LaunchOutcome, RunFailure, SavedAction};
 use crowbar_protocol::lever::{
     CancelProjectCopy, CancelProjectScript, CheckWorkFolder, CreateProjectCopy, ErrorCode, LaunchThread, ListProjects,
-    MAX_PROJECT_ACTION_COMMAND_BYTES, MAX_PROJECT_ACTIONS, ProjectCopy, ProjectScriptRun, RunProjectScript,
-    ThreadState, UpdateProject, WorkFolder, thread_link,
+    MAX_PROJECT_ACTION_COMMAND_BYTES, MAX_PROJECT_ACTIONS, ProjectCopies, ProjectCopy, ProjectScriptRun,
+    RunProjectScript, ThreadState, UpdateProject, WorkFolder, thread_link,
 };
 use std::{
     collections::HashSet,
@@ -219,6 +219,20 @@ impl ProjectActions {
             Some(Reply::Error { message, .. }) => Err(message),
             _ => Err("Lever did not answer.".into()),
         }
+    }
+
+    pub(super) fn find_copy(&self, project: String, id: String) -> Option<Box<ProjectCopy>> {
+        let deadline = Instant::now() + LOOK_DEADLINE;
+        let request = ClientRequest::ProjectCopies(ProjectCopies {
+            project,
+            before: None,
+            id: Some(id.clone()),
+        });
+        let Reply::ProjectCopies { copies, .. } = exchange(&mut self.connect(deadline)?, &request, deadline)? else {
+            return None;
+        };
+        let mut copies = copies.into_iter().map(|row| row.copy);
+        copies.find(|copy| copy.id == id).map(Box::new)
     }
 
     fn stop_launched_turn(&self, stream: &mut FramedStream, thread: &str, turn: u64) -> bool {

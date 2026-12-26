@@ -35,24 +35,46 @@ decision before starting with a smaller group or a different choice.
 
 Each reviewer gets this thread's access where Lever can match it, so it can
 run Git, build and test. If a target shows less `access`, tell the person
-which reviewer and give the `why` before starting. If `parent_mode` is
-`full-access` or `unrestricted` and the `why` names a project copy, pass the
-access shown as that assignment's `access` without waiting for an answer.
-Otherwise leave `access` out and don't ask in chat too. Lever then asks the
-person once, with each reviewer's access and the reason. Never set `access`
-for a reviewer that gets this thread's access.
+which reviewer and give the `why` before starting. Leave `access` out and
+don't ask in chat too. Lever then asks the person once, with each reviewer's
+access and the reason.
+
+Give each reviewer that can change files a copy of the project, so its builds
+and edits reach nobody else. The target's `allows` says whether it can. A
+reviewer that can only read gets no copy and shares this folder. That includes
+one with this thread's access while this thread plans or only reads. If `copies`
+in the targets says that no copy is possible, tell the person why. All reviewers
+then share this folder.
 
 ## Give the work once
 
-Identify the change and its base. For Git, resolve both to commit IDs.
-For uncommitted work, name the files and flag that the shared folder can
-change. Give everyone the same scope, evidence and checks. Each brief
+Identify the change and its base. For Git, resolve both to full commit IDs.
+`git merge-base main HEAD` prints the base of a branch. In a project copy,
+run `git -C SOURCE merge-base main $(git rev-list --max-parents=0 HEAD)`
+with the `source` that `copies` names. If that fails, leave `compare_with`
+out. For a reviewer in a copy pass
+
+```json
+"workspace":{"type":"copy","compare_with":"FULL_ID_OF_THE_BASE"}
+```
+
+The copy starts with the current files, uncommitted and untracked ones
+included. `git diff lever-base lever-start` there shows the whole change.
+Say so in its brief. If the change is a commit and other edits are around,
+start from it with `"base_ref":"FULL_ID_OF_THE_COMMIT"`. Without Git leave
+`compare_with` out and name the files.
+
+For a reviewer that shares this folder, leave the `lever-base` command out.
+Name the changed files, uncommitted and untracked ones included. Say that the
+project stays as it is, that builds and tests may write only ignored output or
+temporary files, and that the folder can change meanwhile.
+
+Give everyone the same scope, evidence and checks. Each brief
 should ask for an independent review, the revision examined, actionable
 findings with file and line references, and what the reviewer could not
-check. It should also say to leave the project as it is, and “Do this review
-yourself. Don’t give it to other threads.” Builds and tests
-may write only ignored output or temporary files. Ask for a score only when
-the person or applicable instructions request one.
+check. It should also say “Do this review yourself. Don’t give it to other
+threads.” Ask for a score only when the person or applicable instructions
+request one.
 Keep secrets, unrelated context and other reviewers' answers out.
 
 Use the `delegate` schema to submit all three assignments together in
@@ -65,6 +87,10 @@ If Lever refuses the whole request, explain why and stop. Otherwise
 keep the group ID and match the receipt's `tasks` to the reviewers in
 order. Each has a `task` ID and a child or a refusal. Tell the person which
 assignments Lever accepted and which it refused. A launch can still fail.
+If a copy was refused, give the reason. Don't put that reviewer in this folder
+unless the person agrees. Then give it the work under a new key, with
+`"workspace":{"type":"root"}` and the brief for a reviewer that shares this
+folder.
 Finish the turn to wait. The request stays open until the parent weighs the
 results. Lever returns one report when everyone has finished. If you are
 still working, a notice from Lever names each reviewer as it ends.
@@ -93,3 +119,5 @@ thread and assigned turn for each finding. Flag a different revision or a
 truncated excerpt. Name every file a reviewer changed, and say so when Lever
 can't tell who changed one. Identify every stopped, failed, refused or missing
 reviewer. Never infer agreement or a score from a missing answer.
+The copies stay on disk with what was built in them. Say where they are, in case
+the person wants to remove them.

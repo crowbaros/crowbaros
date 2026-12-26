@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+use super::places::{WorksIn, changed_only_its_copy};
 use super::*;
 use crowbar_protocol::lever::{
     DelegateAccess, OverlapEvidence, REPEAT_WARNING, RecoveryAction, RecoveryState, RetryState, TaskDiscussion,
@@ -335,6 +336,42 @@ pub(super) fn access_note(access: DelegateAccess, mode: &str, independent: bool,
     format!("{can} The former parent no longer limits this thread.")
 }
 
+const ONLY_IN_ITS_COPY: &str = "Its changes are in its own copy, not in the project.";
+
+struct RowMark {
+    id: String,
+    selector: &'static str,
+    glyph: &'static str,
+    words: &'static str,
+    tip: String,
+}
+
+impl RowMark {
+    fn icon(&self, p: Palette) -> Stateful<Div> {
+        let (tip, selector) = (self.tip.clone(), self.selector);
+        div()
+            .id(SharedString::from(self.id.clone()))
+            .debug_selector(|| selector.into())
+            .flex_none()
+            .h_full()
+            .flex()
+            .items_center()
+            .child(icon(self.glyph, p.muted, 11.))
+            .tooltip(move |_, cx| cx.new(|_| style::Tip::new(tip.clone(), p)).into())
+    }
+
+    fn words(&self, p: Palette) -> Div {
+        let selector = self.selector;
+        div()
+            .debug_selector(move || format!("{selector}-words"))
+            .flex_none()
+            .ml(px(-4.))
+            .whitespace_nowrap()
+            .text_size(p.interface.px(style::META))
+            .child(self.words)
+    }
+}
+
 struct FileNote {
     text: String,
     sure: bool,
@@ -445,13 +482,27 @@ impl AgentSurface {
         } else {
             mode.as_deref().map(|mode| agent::mode_name(mode, state.modes()))
         };
+        let works_in = WorksIn::of_open_child(controller);
         let description = state.task_parent().map_or_else(
             || "Access to this folder".to_owned(),
             |task| {
                 let mode = mode.as_deref().unwrap_or_default();
-                access_note(task.access, mode, task.independent, state.mode_of(&task.thread))
+                let note = access_note(task.access, mode, task.independent, state.mode_of(&task.thread));
+                let writes = !task.access.limited() && mode_can_write(mode);
+                match works_in {
+                    Some(WorksIn::Project(_)) if writes => format!("{note}\nWorks in the project folder."),
+                    Some(place @ WorksIn::Project(_)) => format!("{note}\n{}", place.reads()),
+                    _ => note,
+                }
             },
         );
+        let place = works_in.filter(|place| place.is_copy()).map(|place| {
+            let mut details = place.details(controller.project.browse_home.as_deref());
+            if let Some(facts) = &controller.own_copy_facts {
+                let _ = write!(details, "\n{facts}");
+            }
+            (place, details)
+        });
         let metadata = div()
             .min_w_0()
             .flex()
@@ -467,7 +518,7 @@ impl AgentSurface {
                     .aria_label(full.clone())
                     .flex_shrink(1.)
                     .min_w_0()
-                    .text_ellipsis()
+                    .truncate()
                     .child(identity)
                     .tooltip(move |_, cx| cx.new(|_| style::Tip::new(full.clone(), p)).into()),
             )
@@ -491,6 +542,39 @@ impl AgentSurface {
                         .child(div().flex_none().child(icon("shield", p.muted, 13.)))
                         .child(div().min_w_0().text_ellipsis().child(name))
                         .tooltip(move |_, cx| cx.new(|_| style::Tip::new(description.clone(), p)).into()),
+                )
+            })
+            .when_some(place, |line, (place, details)| {
+                line.child(
+                    div()
+                        .id("child-place")
+                        .debug_selector(|| "child-place".into())
+                        .role(Role::Label)
+                        .aria_label(place.label())
+                        .aria_description(details.clone())
+                        .flex_shrink(1000.)
+                        .min_w(px(13.))
+                        .h(p.grow(22.))
+                        .overflow_hidden()
+                        .flex()
+                        .flex_wrap()
+                        .gap_x(px(5.))
+                        .child(div().flex_none().h_full().flex().items_center().child(icon(
+                            place.glyph(),
+                            p.muted,
+                            13.,
+                        )))
+                        .child(
+                            div()
+                                .debug_selector(|| "child-place-words".into())
+                                .flex_none()
+                                .h_full()
+                                .flex()
+                                .items_center()
+                                .whitespace_nowrap()
+                                .child(place.label()),
+                        )
+                        .tooltip(move |_, cx| cx.new(|_| style::Tip::new(details.clone(), p)).into()),
                 )
             });
         div()
@@ -947,8 +1031,9 @@ impl AgentSurface {
                 .child(self.recovery_group(controller, parent, tasks, p, now, cx))
                 .children(discussion(parent, tasks, p));
         }
+        let thread = parent.thread().unwrap_or_default();
         for task in tasks {
-            col = col.child(self.inline_task_row(controller, task, p, now, cx));
+            col = col.child(self.inline_task_row(controller, thread, task, p, now, cx));
         }
         let incomplete = tasks.len() > 1
             && !tasks.iter().any(|t| t.state.is_active())
@@ -1030,7 +1115,7 @@ impl AgentSurface {
             .text_color(rgb(p.muted));
         let status = TaskSummary::group_recovery(tasks);
         for task in tasks {
-            column = column.child(self.inline_task_row(controller, task, p, now, cx));
+            column = column.child(self.inline_task_row(controller, thread, task, p, now, cx));
             let Some(recovery) = task.recovery else { continue };
             let request = RecoveryAction::for_task(task)
                 .and_then(|action| action.request(thread, tasks))
@@ -1208,9 +1293,10 @@ impl AgentSurface {
         column.child(footer.child(note(&text)).child(actions))
     }
 
-    pub(super) fn inline_task_row(
+    fn inline_task_row(
         &self,
         controller: &AgentRenderSnapshot,
+        parent: &str,
         task: &TaskSummary,
         p: Palette,
         now: i64,
@@ -1293,16 +1379,26 @@ impl AgentSurface {
             let _ = write!(details, "\n{status}");
         }
         let given = task.state != TaskState::Refused && (task.after.is_empty() || task.waits_to_start());
+        let edits = !task.access.limited() && mode_can_write(&task.mode);
+        let place = WorksIn::of_task(controller, task, parent).filter(|_| given);
         let access = given.then(|| {
-            let parent = state.thread().and_then(|thread| state.mode_of(thread));
-            access_note(task.access, &task.mode, task.independent, parent)
+            let note = access_note(task.access, &task.mode, task.independent, state.mode_of(parent));
+            match place.filter(|_| !edits) {
+                Some(place) => format!("{note} {}", place.reads()),
+                None => note,
+            }
         });
+        let place = place.filter(|_| edits);
         if let Some(access) = &access {
             let _ = write!(details, "\n{access}");
         }
-        let edits = !task.access.limited() && mode_can_write(&task.mode);
+        let place_details = place.map(|place| place.details(controller.project.browse_home.as_deref()));
+        if let Some(place) = &place_details {
+            let _ = write!(details, "\n{place}");
+        }
         let why = task.why.clone().filter(|_| given);
         let files = FileNote::all(task);
+        let only_in_its_copy = changed_only_its_copy(task).then_some(ONLY_IN_ITS_COPY);
         let aria_status = match activity {
             Activity::Waiting => "Waiting for you",
             Activity::Retrying => "Trying again",
@@ -1316,6 +1412,9 @@ impl AgentSurface {
         }
         for note in &files {
             let _ = write!(label, " · {}", note.text);
+        }
+        if let Some(note) = only_in_its_copy {
+            let _ = write!(label, " · {note}");
         }
         if let Some(warning) = &warning {
             let _ = write!(label, " · {warning}");
@@ -1339,6 +1438,12 @@ impl AgentSurface {
         if let Some(access) = &access {
             let _ = write!(label, " · {access}");
         }
+        if let Some(place) = place {
+            let _ = write!(label, " · {}", place.label());
+            if let WorksIn::OwnCopy { why: Some(why), .. } = place {
+                let _ = write!(label, " · {why}");
+            }
+        }
         if let Some(why) = &why {
             let _ = write!(label, " · {why}");
         }
@@ -1348,6 +1453,38 @@ impl AgentSurface {
         if stale {
             label.push_str(" · May be stale");
         }
+
+        let access = access.map(|tip| {
+            let (glyph, words, selector) = if edits {
+                ("pencil", "Can edit", "task-can-edit")
+            } else {
+                ("eye", "Read only", "task-read-only")
+            };
+            let id = format!("task-access:{}", task.id);
+            RowMark {
+                id,
+                selector,
+                glyph,
+                words,
+                tip,
+            }
+        });
+        let place_mark = place.zip(place_details).map(|(place, tip)| RowMark {
+            id: format!("task-place:{}", task.id),
+            selector: "task-place",
+            glyph: place.glyph(),
+            words: place.label(),
+            tip,
+        });
+        let never_clipped = activity != Activity::Waiting;
+        let (whole_place, place_mark) = if never_clipped {
+            (place_mark, None)
+        } else {
+            (None, place_mark)
+        };
+        let marks: Vec<_> = place_mark.into_iter().chain(access).collect();
+        let may_wrap = whole_place.is_some();
+        let keeps_a_mark = never_clipped && !may_wrap;
 
         let (inline, progress) = if warning.is_some()
             || activity == Activity::Queued
@@ -1359,24 +1496,13 @@ impl AgentSurface {
         } else {
             (preview, None)
         };
-        let body = div()
-            .w_full()
+        let work = div()
+            .flex_1()
+            .min_w_0()
+            .when(may_wrap, |work| work.flex_basis(p.grow(160.)))
             .flex()
             .items_center()
-            .pl(px(4.))
-            .py(px(4.))
             .gap(px(8.))
-            .text_size(p.interface.px(style::SMALL))
-            .line_height(p.interface.line(18.))
-            .child(
-                div()
-                    .id(SharedString::from(format!("review-harness:{}", task.id)))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .child(thread_list::harness_icon(&mark, 14., p.canvas, p))
-                    .tooltip(move |_, cx| cx.new(|_| style::Tip::new(details.clone(), p)).into()),
-            )
             .child(
                 div()
                     .flex_shrink(1.)
@@ -1414,6 +1540,16 @@ impl AgentSurface {
                         .child("Waiting for you"),
                 )
             })
+            .children(whole_place.map(|mark| {
+                div()
+                    .flex_none()
+                    .h(p.interface.line(18.))
+                    .flex()
+                    .gap(px(8.))
+                    .text_color(rgb(p.muted))
+                    .child(mark.icon(p))
+                    .child(mark.words(p))
+            }))
             .child(
                 div()
                     .flex_1()
@@ -1425,34 +1561,15 @@ impl AgentSurface {
                     .gap_x(px(8.))
                     .debug_selector(|| "task-beside-title".into())
                     .text_color(rgb(p.muted))
-                    .when_some(access, |rest, access| {
-                        let (glyph, words, selector) = if edits {
-                            ("pencil", "Can edit", "task-can-edit")
-                        } else {
-                            ("eye", "Read only", "task-read-only")
-                        };
-                        rest.when(activity != Activity::Waiting, |rest| rest.min_w(px(11.)))
+                    .when(!marks.is_empty(), |rest| {
+                        rest.when(keeps_a_mark, |rest| rest.min_w(px(11.)))
                             .child(div().flex_none().h_full().mr(px(-8.)))
-                            .child(
-                                div()
-                                    .id(SharedString::from(format!("task-access:{}", task.id)))
-                                    .debug_selector(|| selector.into())
-                                    .flex_none()
-                                    .h_full()
-                                    .flex()
-                                    .items_center()
-                                    .child(icon(glyph, p.muted, 11.))
-                                    .tooltip(move |_, cx| cx.new(|_| style::Tip::new(access.clone(), p)).into()),
-                            )
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .ml(px(-4.))
-                                    .whitespace_nowrap()
-                                    .text_size(p.interface.px(style::META))
-                                    .child(words),
-                            )
                     })
+                    .children(
+                        marks
+                            .iter()
+                            .flat_map(|mark| [mark.icon(p).into_any_element(), mark.words(p).into_any_element()]),
+                    )
                     .child(
                         div()
                             .flex_1()
@@ -1461,7 +1578,12 @@ impl AgentSurface {
                             .text_ellipsis()
                             .children(inline),
                     ),
-            )
+            );
+        let status = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(8.))
             .when(has_draft, |row| {
                 row.child(
                     div()
@@ -1480,6 +1602,7 @@ impl AgentSurface {
                 row.child(
                     div()
                         .id(SharedString::from(format!("task-status:{}", task.id)))
+                        .debug_selector(|| "task-status".into())
                         .when(!right_text.is_empty(), |status| {
                             status.role(Role::Label).aria_label(right_text.clone())
                         })
@@ -1494,10 +1617,43 @@ impl AgentSurface {
                         .when(is_active, |right| right.child(style::state_dot(activity.colour(p)))),
                 )
             });
+        let body = div()
+            .w_full()
+            .flex()
+            .items_center()
+            .when(may_wrap, gpui::Styled::items_start)
+            .pl(px(4.))
+            .py(px(4.))
+            .gap(px(8.))
+            .text_size(p.interface.px(style::SMALL))
+            .line_height(p.interface.line(18.))
+            .child(
+                div()
+                    .id(SharedString::from(format!("review-harness:{}", task.id)))
+                    .debug_selector(|| "task-harness".into())
+                    .flex_none()
+                    .when(may_wrap, |mark| mark.h(p.interface.line(18.)))
+                    .flex()
+                    .items_center()
+                    .child(thread_list::harness_icon(&mark, 14., p.canvas, p))
+                    .tooltip(move |_, cx| cx.new(|_| style::Tip::new(details.clone(), p)).into()),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_x(px(8.))
+                    .child(work)
+                    .child(status),
+            );
         let body = if [&warning, &delegates, &why, &reason, &retry, &progress]
             .iter()
             .any(|line| line.is_some())
             || !files.is_empty()
+            || only_in_its_copy.is_some()
         {
             div().w_full().min_w_0().flex().flex_col().child(body).child(
                 div()
@@ -1512,6 +1668,10 @@ impl AgentSurface {
                     .children(delegates.map(|text| div().debug_selector(|| "task-delegates".into()).child(text)))
                     .children(why)
                     .children(FileNote::rows(&files, &task.id, p))
+                    .children(
+                        only_in_its_copy
+                            .map(|text| div().debug_selector(|| "task-only-in-its-copy".into()).child(text)),
+                    )
                     .children(reason)
                     .children(retry)
                     .children(progress.map(|text| {

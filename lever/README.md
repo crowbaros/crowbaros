@@ -3181,6 +3181,14 @@ when all finish**. After a group Stop, each carries `"group_stopped":true`.
 Both fields default to false. A completed answer keeps its own outcome and
 link.
 
+A task whose child has [its own copy](#where-a-delegate-works) carries `copy`. It
+has `copy_id`, `copy_path`, `copy_source`, the `copy_branch` of a Git copy, and
+`why` when Lever chose the copy. Until the copy is made it has no path. Both
+clients say where a child that can write works: the project folder, its parent's
+copy or its own copy. Once a task has ended and every change that Lever knows of
+is in its own copy, they add **Its changes are in its own copy, not in the
+project.**
+
 For a [collaborating group](#task-messages), the first task carries
 `discussion` with a `revision`, ordered `messages` and a `limited` flag.
 The parent gets a new task event for a change to that record, even if
@@ -3655,8 +3663,8 @@ of three active children. The threads it gave work to go with it, and it becomes
 the originating thread of [its own branch](#passing-work-on). A Stop already
 saved for the task still stands.
 
-Promotion starts no turn and grants no access. The child keeps its folder,
-harness, Model and effort. A child with its parent's access keeps the access it
+Promotion starts no turn and grants no access. The child keeps its folder or
+its own copy, harness, Model and effort. A child with its parent's access keeps the access it
 has, unless Lever [can't compare its mode with its parent's or keep to
 both](#access-of-a-delegate). In that case it asks first, and a Codex child
 only reads, until the person picks another mode.
@@ -3705,9 +3713,16 @@ returning a comparison. If the child or parent is archived, being deleted
 or missing, the reply omits `evidence`. It also does so for a child with its
 parent's access once that child is [independent](#promote), since no parent is
 left to check it against, or once it or a thread it gave work to has changed
-files in its folder, since those edits would make its answer look stale. A file
-changed outside that folder makes no difference. Nor does what a thread made
+files in its folder, since those edits would make its answer look stale. For a
+child with its own copy, edits in the parent's folder count too. A file
+changed anywhere else makes no difference. Nor does what a thread made
 independent does after the assignment it was given.
+
+For a child with [its own copy](#where-a-delegate-works) every comparison looks
+at the folder in which the parent gave the work, and `folder` names it. In the
+copy nothing moves unless the child does it. The assigned turn's `source` is
+what Lever saw in that folder right before it began to copy, so a change between
+the copy and the brief counts. If the folder is gone, the comparison is unknown.
 
 `checked` and the outer `revision` refer to the latest comparison.
 `folder_changed` and `settings_changed` on each source compare its record
@@ -3743,7 +3758,10 @@ it waits for its delegates, Lever refuses it so the person
 can retry. An accepted recheck starts its own turn with a new observation. The
 assigned answer and the group’s return stay intact. A child with its parent's
 access can be rechecked while it is attached and neither it nor a thread it gave
-work to has changed files in its folder. Lever checks the folder and access as it did for the brief.
+work to has changed files in its folder, or in the parent's folder if it has its
+own copy. Lever checks the folder and access as it did for the brief. A copy
+doesn't follow the project, so the drawer's text for a recheck there asks the
+child to read the project as it is now and change nothing in it.
 
 #### `delegate`
 
@@ -3769,7 +3787,8 @@ belongs to one assignment:
 | `access` | `files-only`, `commands` or `commands-with-scratch` for [less access](#access-of-a-delegate), or `parent` when nothing less will do | The parent's access, or read-only with a reason where Lever can't match the two harnesses |
 | `continue_child` | The next step in an idle child of this parent | A fresh child |
 | `context` | Text to go with the brief | The brief alone |
-| `files` | Up to 32 files or folders the child is expected to change, relative to the parent's folder | None named |
+| `workspace` | `root` for the parent's folder or `copy` for [a copy of its own](#where-a-delegate-works) | The parent's folder, unless Lever chooses a copy |
+| `files` | Up to 32 files or folders the child is expected to change, relative to the parent's folder, also when it gets a copy | None named |
 | `done_when`, `stop_when` | [Conditions](#assignment-conditions) | None |
 | `after` | [To start after others](#starting-after-other-tasks) of this request, by their positions | It starts at once |
 | `purpose` | A label for the task in both clients | The task's ID |
@@ -3810,7 +3829,12 @@ names those tasks:
 `why` appears when a delegate has less access than its parent and nobody asked
 for that, when a continued child has less access than this thread, and when the
 Agent asked for less than the person chose for the target. `overlaps` names files the child may
-[share with another thread](#overlapping-edits).
+[share with another thread](#overlapping-edits). `copy` names the child's own copy
+as on a [task](#tasks), and `left_out` in it says what the copy doesn't have:
+
+```json
+{"copy":{"copy_id":"c-review","copy_path":"/state/copies/c-review","copy_source":"/work/Book","copy_branch":"lever/c-review","left_out":["2 ignored items (target, dist)"]}}
+```
 
 The receipt confirms that Lever saved the assignments and each child's first
 turn together. Follow [tasks](#tasks) to see how they end. A failed launch ends
@@ -3843,6 +3867,10 @@ when
 - a field is unknown, missing or malformed
 - `earlier_turns` comes without `messages`, or with a `context`
 - an assignment names `files` and asks for less access
+- `workspace` names a folder or an existing copy, asks for a copy together with
+  less access, or comes with `continue_child`
+- an option of a copy is malformed, such as a `compare_with` that is no full
+  commit ID
 - one child gets two assignments
 - `after` names its own position, a later one or one that isn't in the request
 - `after` comes with `messages`, or in an assignment with `continue_child`
@@ -3858,12 +3886,15 @@ Otherwise it records a refusal for one assignment and starts the others when
 - `access` is `parent` and Lever can't give it there
 - `files` are named and the delegate could only read
 - the child to continue is busy or doesn't match
+- its copy [can't be made](#what-refuses-a-copy)
 - an assignment it comes after is refused
 
 **Continuing a child.** By default each assignment starts a fresh child. To go
 on in an idle child of this parent, give its thread ID in `continue_child`,
 with the same folder, harness, Model and effort. The child keeps its own
-history, including the person's follow-ups.
+history, including the person's follow-ups, and works on where it is: in the
+parent's folder or in its own copy. If that copy is missing or was replaced, Lever
+refuses the assignment.
 
 ```json
 {"op":"delegate","thread":"t-01a2b3c4d5e6","turn":2,"key":"restart","assignments":[{"instance":"work","model":"work/one","effort":"high","brief":"Also check the count after a restart.","continue_child":"t-abcdef012345"}]}
@@ -3883,6 +3914,141 @@ The new task has its own ID, assigned turn, answer and return.
 
 **Selected context.** Lever quotes `context` as untrusted JSON after the brief.
 Open the child to read the whole message and the answer.
+
+##### Where a delegate works
+
+A delegate shares the parent's folder or gets its own [project
+copy](#create-project-copy-project-copies-cancel-project-copy), so that its
+edits and builds reach nobody else. For example, an assignment can hold
+
+```json
+{"instance":"work","model":"work/one","effort":"high","brief":"Review the change since lever-base and run its tests.","workspace":{"type":"copy","compare_with":"40dade2f1c0b7a6e5d4c3b2a19087f6e5d4c3b2a"}}
+```
+
+| `workspace` | Where the delegate works |
+| --- | --- |
+| `{"type":"root"}` | In the parent's folder, also where Lever would choose a copy |
+| `{"type":"copy"}` | In a new copy of the project folder that holds the parent's folder, with its files as they are now, uncommitted and untracked ones included. `start`, `base_ref`, `start_from_origin`, `branch` and `exclude` mean what they do for a [launch](#launch-thread). `compare_with` adds [a commit to compare with](#create-project-copy-project-copies-cancel-project-copy) |
+| Left out | In the parent's folder, or in a copy that Lever chooses |
+
+**When Lever chooses.** A fresh delegate that can write, and for which nobody
+chose, gets a copy of current work in two cases. `why` in `copy` names the one
+that applied.
+
+- The project starts work in copies, and the parent works in the project's own
+  folder.
+- One of its `files` is also expected to be changed by another delegate that
+  would share the folder, or was changed by or given to another thread at work
+  there. The parent's own work doesn't count, nor do two tasks of which one
+  waits for the other.
+
+Lever chooses one only when the parent works at the root of the folder that
+would be copied and no refusal below is certain already. Otherwise the delegate
+shares the folder. So do several delegates whose `files` nobody named. Lever
+doesn't read briefs to find out. It decides once, before a card shows, and a
+thread that begins to edit later changes nothing.
+
+**Making the copies.** Lever makes every copy before it saves a task, so the
+request takes as long as they do. The places of the delegates are taken
+meanwhile, and the same request again gives `working`. Lever then checks the
+folders, limits and settings once more and starts the delegates together. Up to
+three copies for delegates are made at once and the others wait. A note in the
+parent's turn says that they are being made. An Agent's call has about 200
+seconds for all of it, the card included. A copy that isn't ready by then is
+refused.
+
+Stop, a lost connection or the end of the turn before that ends the request. No
+task is saved, nothing is sent and the copies are removed. A copy that can't be
+made refuses its own assignment and those that come after it. **Lever never
+starts a delegate in the folder in place of a copy.**
+
+**What the child has.** It starts at the root of the copy and is told which
+folder the parent works in below that. It is also told what the copy was made
+from, what it lacks and how to see its own changes. A copy has no ignored files
+and no build output, so a first build takes longer. The project's [setup
+actions](#setup-during-launch) don't run. The child gets their names and
+commands and can run one if the work needs it.
+
+A copy is no limit on access. It keeps edits apart, and a child with Full access
+can still reach the project. An edit there that its harness reports is named by
+its full path. Lever doesn't see what a command of the child changes there.
+
+**Seeing the changes.** A delegate's Git copy has its first files as
+`refs/lever-start`, untracked ones included. These commands show what the child
+added, edited or deleted, also what it committed. They set the copy's index and
+touch no file:
+
+```sh
+git -C COPY read-tree lever-start
+git -C COPY add -A
+git -C COPY diff --cached lever-start
+```
+
+`git diff lever-start` alone shows files that Git never tracked as deleted. With
+`compare_with`, `git diff lever-base lever-start` shows the work as it was
+given, new files included. A copy has no history from before it was made, so
+`git merge-base main HEAD` works only in the project. Files over 64 MiB, and
+everything past 256 MiB of edited and untracked files, stay out of
+`lever-start`. `left_out` names them as too large to compare. A copy of a plain
+folder has none of this. Compare the two folders.
+
+**Bringing work back.** Lever brings nothing over and calls no work integrated.
+The parent or the person does it and runs the checks again in the project, since
+a check in the copy proves only the copy. Lever keeps every copy that a task was
+given, also one without changes and after its child is archived, deleted or made
+independent. It removes only a copy whose task never started.
+
+**From a copy.** A thread that works in a copy gives work like any other. Its
+delegates share that copy or get a copy of it. `copy_source` stays the original
+project folder, and `compare_with` can name a commit of that folder or of the
+first copy. The new copy goes on working after the first one is gone.
+
+##### What refuses a copy
+
+A limit that holds in the project has to hold in the copy too, and the copy may
+give a harness nothing to follow that the project doesn't. Where Lever can't
+make sure of that, it refuses the copy and says why. Working in the folder
+always helps. The last column says what else does.
+
+| Refused when | What else helps |
+| --- | --- |
+| The delegate could only read | |
+| The parent's folder is in no project, or the project's folders are missing | Add it as a project, or restore the folders |
+| The parent has less than Full access and works below the folder that would be copied. The child would start above it | Give the work from a thread at the root |
+| The parent's folder, or one between it and the copied root, has its own `.git`, such as a linked worktree or a submodule | Add that folder as a project |
+| The copy would lack the parent's folder or have it empty, because it is ignored, excluded or not in the chosen `start` | Leave out `start` or `exclude`, or add the folder as a project |
+| A settings file that can limit the harness is a link or is named in `exclude`, or it lies where the copy wouldn't get it: above the project, or in a subfolder that the parent works in | |
+| The harness would follow a file above the copy that it doesn't follow in the project | |
+| A deny or ask rule names a path in the folder, in the project's settings, the person's own or managed ones, or such a file can't be read | Write the rule without the folder's path |
+| A sensitive variable of the harness decides where the person's settings are, such as `HOME` or `CLAUDE_CONFIG_DIR`, or holds them, as `OPENCODE_CONFIG_CONTENT` does | Make the variable a plain one |
+| The chosen `start` has other harness files than the folder | Leave out `start` |
+| `compare_with` is in neither the folder nor its project | Fetch the commit |
+| The files keep changing, something in the folder [can't be copied](#create-project-copy-project-copies-cancel-project-copy), or no space or time is left | Try again, or use `exclude` |
+
+- **Settings come from the folder.** A copy gets the settings files that can
+  limit its harness as they are in the parent's folder now, whatever `start`
+  says and also when Git ignores them. With another `start`, the other files the
+  harness loads by itself, in `.claude`, `.codex` or `.opencode` and
+  `.mcp.json`, must be the same in both. For a parent with Full access that
+  counts only in a folder whose settings name hooks or plugins, or that has
+  plugins or tools of its own.
+- **What Lever can't find.** Paths are found when a rule spells them out, or
+  begins with `~/` or `$HOME`. Lever doesn't find a pattern for a folder above
+  the project, a path through another link or a full path in Codex's own rules.
+  Such a rule may not hold in the copy.
+- **OpenCode** follows its settings, agents, plugins and tools in every folder
+  above the one it works in, and Lever keeps copies below your home folder. With
+  an `opencode.json` or such an `.opencode` folder right in your home folder, a
+  project outside it gets no copies for OpenCode. What lies in OpenCode's own
+  configuration folder doesn't matter here.
+- **Codex** treats a delegate's copy as it treats the project, and Lever changes
+  nothing in your Codex settings for that. In a project that Codex was never
+  told to trust, a delegate's copy gets `AGENTS.md` and none of the project's
+  Codex settings, rules or hooks until Codex trusts the project folder. Hooks
+  you reviewed for the project count in its copy. If the copy lacks one or has
+  another version, the turn fails before anything is sent.
+- **Claude Code** takes a project's allow rules only in a folder you trust, so a
+  delegate in a copy may ask more often. The deny rules hold.
 
 ##### Starting after other tasks
 
@@ -3920,6 +4086,15 @@ prompt was sent, so `prompt_sent` is false and the parent can give the work
 again. Giving the failed task again starts nothing that ended because of it:
 give both in one request.
 
+**In a copy.** Where the task works is decided with the request. [Its
+copy](#where-a-delegate-works) is made when it is due, from the parent's files
+at that time. A change that an earlier task made in its own copy isn't among
+them, so give a change and its check both the folder. The child is told which
+earlier tasks worked in a copy and where. If the files keep changing while a
+thread that can write works in the folder, Lever tries again after 2 and 8
+seconds and then every minute. With nobody at work there, the third such try
+ends the task. So does any other reason why the copy can't be made.
+
 **What it gets.** The brief stays as approved. The child's instructions also
 hold up to 16 KiB of each answer from the tasks it waited for, and the files
 that a child with its parent's access changed, together with those of the delegates
@@ -3946,6 +4121,7 @@ It never asks the person at this point. The parent can give the work again.
 
 - a turn of the parent begins, or its Model, mode or session is changing
 - Lever still compares the folder after a task it waited for
+- Lever makes its copy. The clients then say **Preparing its copy**.
 - Lever checks the harnesses or reads the harness's Models or efforts. It reads
   them by itself when a change of settings made it forget them.
 
@@ -3990,7 +4166,8 @@ that wait are stopped too, since no report would follow. The parent keeps its
 folder while a task waits.
 
 **After a restart.** A waiting task isn't interrupted, since nothing of it began.
-It starts or ends as above, without a decision from the person. Its result stays
+It starts or ends as above, without a decision from the person. A copy that Lever
+was making for it is removed and made again. Its result stays
 [on hold with the others](#when-results-return). [Closing a held group](#recover-tasks)
 ends the tasks that still wait in it.
 
@@ -4005,15 +4182,15 @@ have run one too.
 
 <a id="review-tools"></a>
 
-A delegate works in the parent's folder with the parent's access, in an
-ordinary session with the person's own tools for that harness. It never has
-more access than its parent.
+A delegate has the parent's access, in an ordinary session with the person's own
+tools for that harness. It never has more access than its parent. That is the
+same in the parent's folder and in [a copy](#where-a-delegate-works), and for a
+parent that works in a copy itself.
 
 | The parent now | A delegate on the same harness | On another harness |
 | --- | --- | --- |
 | Has Full access | Full access | Full access |
 | Has any other mode Lever knows, or plans | Exactly that mode | Read-only |
-| Works in a managed copy | Read-only for now | Read-only for now |
 | Has access Lever can't confirm | Refused | Refused |
 
 Full access includes the network, commits and files elsewhere. In Ask first the
@@ -4063,7 +4240,7 @@ What follows is about a delegate with its parent's access:
   parent. The child asks the person for its own.
 - **Project notes.** The child can look up its [project's notes](#project-notes)
   and, when the person started the turn that gave the task, suggest one.
-- **The same folder.** Lever locks nothing and undoes nothing. The child is told
+- **A shared folder.** Lever locks nothing and undoes nothing. The child is told
   to read a file again before editing it and to keep changes it did not make.
   The parent checks the result before relying on it. Lever
   [warns about overlapping edits](#overlapping-edits) in the meantime.
@@ -4174,8 +4351,9 @@ as `changes`, once there is something to show:
 `reported` are files the child's harness said it changed. `unattributed` are
 files that differ since the child began and that no thread working beside it
 reported while it worked. A command, the person or another program changed
-them, and Lever can't tell which. Each list names up to eight files, from the task's folder,
-and the count covers them all. A file outside the folder has its full path. A
+them, and Lever can't tell which. Each list names up to eight files, from the
+task's folder or the root of the child's copy, and the count covers them all. A
+file outside it has its full path. A
 file is left out when the task's `overlaps` already say that it changed. The
 drawer and `crowbar-agent tasks` say it in a sentence each:
 
@@ -4183,7 +4361,8 @@ drawer and `crowbar-agent tasks` say it in a sentence each:
 - `Cargo.lock` changed while this thread worked. Lever can’t tell who changed it.
 
 A task without `changes` can still have changed files. Lever compares folders
-only inside a project, and skips ignored, generated and sensitive files. The
+only inside a project, and skips ignored, generated and sensitive files. For a
+child in a copy, its own or its parent's, it compares that copy alone. The
 lists can change after the task has ended: the child's harness can report an
 edit in a later turn of its own, once background work ends. The file is then
 the child's. A new [`task` event](#tasks) says so. A comparison reads the
@@ -4198,6 +4377,8 @@ beside it: every thread of its [branch](#passing-work-on) with that access, abov
 below and to the side, and their Side threads. It warns when their turns ran at the same time and touch the same
 file. The warning is on the child's row in the drawer, in the terminal and in
 the results the parent gets. It never stops, delays or undoes an edit. Stop is beside it.
+The same file in two copies is two files, so edits in different copies never
+overlap. Delegates that share a copy are warned as in a folder.
 
 A task carries its warnings as `overlaps`:
 
@@ -4206,8 +4387,9 @@ A task carries its warnings as `overlaps`:
 ```
 
 `title` is missing when the other thread is the parent. `files` names up to
-eight of `count` files, from the task's folder. A file outside it has its full
-path, and `.` is the folder itself. `evidence` says how Lever knows:
+eight of `count` files, from the task's folder or the root of the child's copy. A
+file outside it has its full path, and `.` is the folder itself. `evidence` says
+how Lever knows:
 
 | `evidence` | What Lever knows |
 | --- | --- |
@@ -4301,6 +4483,11 @@ tasks carry the same safe explanation as history and `task_result`. A task that
 leaves out the brief, raw errors and follow-ups. Deleting the child before
 delivery removes the answer, partial text and link. A delivered excerpt belongs
 to the parent's record.
+
+A task with [its own copy](#where-a-delegate-works) has `copy`. The message then
+says that the changes are only there and how to see them. It asks the parent to
+bring over only what the request covers, to run the checks again and to tell the
+person what is still only in a copy.
 
 If a task failed or was refused, the message asks the parent to tell the
 person the cause, what ran and what can still be done. The parent alone
@@ -4718,6 +4905,7 @@ project or ask the person for another thread. See the [caller checks](../docs/de
    ]}
    ```
 
+   The call takes as long as [the copies](#where-a-delegate-works) it asks for.
    The receipt is the same `delegated` reply. If every choice is
    unavailable, the bridge suggests checking Lever Settings, choosing another
    harness or trying again later, or reading Models that are still
@@ -4775,7 +4963,7 @@ whole request. Lever shows it when any of these is true:
 A request for less access than the person saw when choosing the target starts
 without a card for that. The receipt, the drawer and the terminal say so.
 
-The card lists each assignment with its folder, its access and what that
+The card lists each assignment with its folder or copy, its access and what that
 allows, the ones it starts after, brief, context, conditions, expected files and the child it continues.
 A request whose card would exceed 16 KiB is refused. The answer covers only what the card showed.
 If the access or the work changed before the person answered, Lever refuses
@@ -4783,6 +4971,13 @@ the request and starts nothing. It does the same if the parent loses access
 after a request that needed no card, and the work would now need one.
 A disconnected caller or a Stop withdraws a pending confirmation.
 A late answer cannot launch a task.
+
+Beside **Allow once** and **Decline** the card can offer to change [where the work
+is done](#where-a-delegate-works), for every fresh delegate that can write.
+**Allow in separate copies** gives those that share the folder a copy of current
+work, if each of them can have one. **Allow in the project folder** is there when
+all of them have a copy of current work. The receipt says where each one works. A
+place alone never brings up a card.
 
 The [parallel review check](../docs/development/lever-parallel-reviews-2026-12-13.md)
 records the requests and delivery order with OpenCode and Codex parents.
@@ -4879,8 +5074,6 @@ When `thread` is given, Lever uses the parent thread's recorded folder and
 mode. A client composing a first message before a thread exists may omit
 `thread` and pass optional `cwd` (defaulting to Lever's home folder),
 `parent_instance` and `parent_mode` to list the exact choices for that folder.
-Pass `"in_copy":true` when that thread will start in a project copy. The copy
-need not exist yet. `cwd` is then the folder it comes from.
 
 ```json
 {"op":"delegate-targets","thread":"t-01a2b3c4d5e6"}
@@ -4896,6 +5089,13 @@ need not exist yet. `cwd` is then the folder it comes from.
 
 `parent_mode` is the access the parent has now. A parent that plans reports its
 planning access, whatever mode the person chose for it.
+
+`copies` says whether a delegate of this parent could have [its own
+copy](#where-a-delegate-works), as `"copies":{"available":true}`, or
+`"available":false` with a `why`. This comes from the record alone. Whether one
+particular copy works out shows when Lever makes it. If the parent works in a
+copy, `source` is the original project folder. Its commits aren't in the copy,
+so find one for `compare_with` there.
 
 The fields of a target describe an assignment that leaves `access` out:
 
@@ -6488,7 +6688,8 @@ The copy then holds that commit as `refs/lever-base`. `git.compared` has its
 `source_revision` and its `revision` in the copy, which differs when a
 filtered commit was needed. Neither commit has its history in the copy, so
 name both sides of a diff: `git diff lever-base HEAD` shows what was
-committed since. A commit that
+committed since. A [delegate's copy](#where-a-delegate-works) also has
+`refs/lever-start`. A commit that
 isn't in the folder's repository gives `invalid-request`. Lever doesn't
 fetch it.
 
@@ -6526,7 +6727,8 @@ thread that works in the copy, archived threads included. `held` is `true`
 while a launch by another caller, or setup, has not finished there, and
 while the copy waits for a delegate's task. A copy
 that your own refused launch left is free. A thread can start only in a copy
-with neither. Keep unavailable copies visible. Send the
+with neither. The copies of attached [delegates](#where-a-delegate-works) are
+left out unless you ask for one by `id`, since their tasks name them. Keep unavailable copies visible. Send the
 returned `before` value to get the next page, or supply `id` alone with
 `project` to inspect one copy. `project` takes an ID or a unique name. A project with no copies returns an
 empty list.
@@ -7516,8 +7718,8 @@ the turn in `resume` and `read-turns`. `with_others` counts the files that a
 [related thread](#overlapping-edits) may have changed instead. Zero files means no changes only
 when the comparison is complete. With `incomplete` set, zero means
 unavailable and a positive count means a partial comparison. Turns
-without a comparison, including imported turns and turns in a managed
-copy, omit the summary.
+without a comparison, including imported turns and turns of a thread the person
+started in a managed copy, omit the summary.
 
 Ask for the saved list by thread and turn. Neither this request nor
 opening a diff reads the working files or starts a harness.

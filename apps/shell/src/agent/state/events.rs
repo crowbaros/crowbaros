@@ -1216,6 +1216,7 @@ impl AgentState {
             | AgentEvent::Forked { .. }
             | AgentEvent::ProjectCopies { .. }
             | AgentEvent::CopyFinished { .. }
+            | AgentEvent::CopyFound(_)
             | AgentEvent::WorkFolder { .. }
             | AgentEvent::Dirs(_)
             | AgentEvent::Projects(..)

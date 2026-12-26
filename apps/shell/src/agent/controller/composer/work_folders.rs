@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 use super::{AgentEffect, AgentState, Composer, DraftPlace, DraftWorkspace};
+use crate::agent::controller::child::own_copy;
 use crate::agent::controller::{FocusTarget, FolderAction, ProjectFormState, UnsentThreadDraft};
 use crate::agent::types::{AgentCommand, AgentEvent, ThreadSummary};
 use crowbar_protocol::lever::{
@@ -236,6 +237,12 @@ struct Look {
     found: Result<Box<WorkFolder>, String>,
 }
 
+#[derive(Debug)]
+struct CopyFacts {
+    start: String,
+    left_out: Vec<String>,
+}
+
 #[derive(Debug, Default)]
 pub(in crate::agent::controller) struct WorkFolders {
     pickers: Vec<FolderPicker>,
@@ -245,12 +252,34 @@ pub(in crate::agent::controller) struct WorkFolders {
     known: Option<Look>,
     starts: HashMap<String, StartsIn>,
     making: HashMap<String, Making>,
-    left_out: HashMap<String, Vec<String>>,
+    copies: HashMap<String, CopyFacts>,
+    looked_up: Option<String>,
 }
 
 impl WorkFolders {
     fn remember(&mut self, copy: &ProjectCopy) {
-        self.left_out.insert(copy.id.clone(), copy.left_out().collect());
+        let facts = CopyFacts {
+            start: copy.start.describe(),
+            left_out: copy.left_out().collect(),
+        };
+        self.copies.insert(copy.id.clone(), facts);
+    }
+
+    fn look_up_own_copy(&mut self, state: &AgentState, showing: bool, effects: &mut Vec<AgentEffect>) {
+        let project = state.open_thread_summary().and_then(|row| row.project.as_ref());
+        let open = own_copy(state).zip(project).filter(|_| showing && state.connected());
+        let Some((copy, project)) = open else {
+            self.looked_up = None;
+            return;
+        };
+        let id = Some(copy.copy_id.clone());
+        if self.looked_up != id && !self.copies.contains_key(&copy.copy_id) {
+            effects.push(AgentEffect::SendLeverCommand(AgentCommand::FindCopy {
+                project: project.clone(),
+                copy: copy.copy_id.clone(),
+            }));
+        }
+        self.looked_up = id;
     }
 
     fn keep(&mut self, picker: FolderPicker) {
@@ -311,8 +340,13 @@ impl Composer {
 
     pub(in crate::agent::controller) fn fork_left_out(&self, state: &AgentState) -> Option<String> {
         let copy = state.open_thread_summary()?.fork.as_ref()?.copy.as_ref()?;
-        let left = self.folders.left_out.get(copy)?;
-        Some(left_out(left))
+        let known = self.folders.copies.get(copy)?;
+        Some(left_out(&known.left_out))
+    }
+
+    pub(in crate::agent::controller) fn own_copy_facts(&self, state: &AgentState) -> Option<String> {
+        let known = self.folders.copies.get(&own_copy(state)?.copy_id)?;
+        Some(format!("Made from: {}\n{}", known.start, left_out(&known.left_out)))
     }
 
     pub(in crate::agent::controller) fn draft_copy(&self, state: &AgentState) -> Option<&ProjectCopy> {
@@ -662,6 +696,7 @@ impl Composer {
             .pickers
             .retain(|picker| picker.shown(state, &key) || picker.unsettled());
         self.make_copies(effects);
+        self.folders.look_up_own_copy(state, showing, effects);
         let place = match self.folder_picker(state) {
             Some(picker) => picker.source.clone().map(|folder| (picker.project.clone(), folder)),
             None => self
@@ -730,6 +765,7 @@ impl Composer {
                     self.copy_finished(key, made, effects);
                 }
             }
+            AgentEvent::CopyFound(copy) => self.folders.remember(copy),
             _ => {
                 if let AgentEvent::ProjectCopies { copies, .. } = event {
                     copies.iter().for_each(|row| self.folders.remember(&row.copy));
