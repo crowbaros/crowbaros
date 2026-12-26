@@ -258,7 +258,9 @@ pub struct VendorAppDetails {
     /// where the latest release was asked for and Void's index says it.
     pub missing_packages_bytes: Option<u64>,
     /// The Void packages that go with an installed app when it is removed:
-    /// those installed for it that nothing else needs.
+    /// those installed for it that nothing else needs, and of a Void app its
+    /// own package and those of its others that need that one, whoever
+    /// installed them.
     pub removes_packages: Vec<String>,
     /// Why it is not known which packages go, so that none does.
     pub removes_packages_error: Option<String>,
@@ -275,7 +277,8 @@ pub struct VendorAppDetails {
     /// before its removal, since that step may end them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub trash_waits_for: Vec<VendorAppProcess>,
-    /// Where the person's own work can be, which is not the app's to delete.
+    /// Where the person's own work can be, which is not the app's to delete. Of
+    /// an installed app, only the folders with something in them.
     pub work: Vec<String>,
     /// What is in those paths.
     pub holds: Option<String>,

@@ -1,0 +1,16 @@
+description = "Browser with a lot to customize"
+
+[app]
+name = "Vivaldi"
+group = "browsers"
+notes = ["In a call you can share a browser tab. Sharing a window or the whole screen doesn't work on CrowbarOS yet."]
+words = ["web", "internet", "tabs"]
+homepage = "https://vivaldi.com/"
+
+[void]
+packages = ["vivaldi"]
+entry = "vivaldi-stable.desktop"
+
+[remove]
+keeps = [".config/vivaldi", ".cache/vivaldi", ".local/lib/vivaldi"]
+holds = "settings, open tabs, bookmarks, notes, mail, calendars, contacts, feeds, workspaces, history, passwords, cards, addresses, extensions and website data"

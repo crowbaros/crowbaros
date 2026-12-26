@@ -653,7 +653,8 @@ An app is there, and so not offered, when any of these holds:
   also while the [files root had in place for it](../../libs/crowbar-actions/recipes/README.md#an-app-with-system-files)
   are missing: its own entry is still shown, and Software says what is wrong;
 - a launcher entry of the person's or the system's has its ID, `<name>.desktop`,
-  or the ID its maker gives it, which the recipe's `desktop.entry` names;
+  or the ID its maker gives it, which the recipe's `desktop.entry` or
+  `void.entry` names;
 - one has its name for people, whatever its ID, as Void's package of the same
   app does. An entry kept from display counts. One that is `Hidden`, or whose
   `TryExec` program is missing, does not.
@@ -662,11 +663,12 @@ So an app that was installed another way is still offered when its entry has
 another ID and another name, and so is a program with no launcher entry that
 Software did not install.
 
-An offer's icon is the file beside its recipe, drawn and remembered as an
-entry's is, after all of those and beside the 128 they may take. It is in
-`icons` under `catalog:<name>`, and the offer names it once it is there. Until
-then, and where there is none, a website names `applications-internet`, for
-which the shell draws its own symbol, and any other app names nothing.
+An offer's icon is the file beside its recipe, or else the one Base has of a Void
+app's own package, drawn and remembered as an entry's is, after all of those and
+beside the 128 they may take. It is in `icons` under `catalog:<name>`, and the
+offer names it once it is there. Until then, and where there is none, a website
+names `applications-internet`, for which the shell draws its own symbol, and any
+other app names nothing.
 
 `removable` has the IDs of the entries whose app Software can be asked to
 remove: the person's `<name>.desktop` where the record of that app's install in the

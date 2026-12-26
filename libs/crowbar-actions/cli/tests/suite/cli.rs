@@ -1856,6 +1856,7 @@ case "$1 ${3:-}" in
   "-Rs plain") seq -f '[-] a-plain-package-%03g-1.0_1 A program with no launcher entry' 0 249 ;;
   "-Rs nvidia") echo "[-] nvidia-580.105_1 NVIDIA drivers for linux" ;;
   "-R nvidia") printf 'pkgname: nvidia\npkgver: nvidia-580.105_1\nshort_desc: NVIDIA drivers for linux\n' ;;
+  "-Rs notion") echo "[-] notion-4.0.4_1 Tabbed, tiling window manager" ;;
   "-Rs "*) echo "[-] krita-6.0.5.1_1 Painting and image editing program" ;;
   "-R krita") printf 'pkgname: krita\npkgver: krita-6.0.5.1_1\n' ;;
   *) exit 2 ;;
@@ -1918,6 +1919,12 @@ esac
     assert!(
         shown.starts_with("name: nvidia\nversion: 580.105_1\ndescription: NVIDIA drivers for linux\n"),
         "{shown}"
+    );
+
+    let found = said(&["software", "search", "notion"]);
+    assert_eq!(
+        found.trim_end(),
+        "notion-4.0.4_1\tavailable\tTabbed, tiling window manager"
     );
 
     for (query, limit, matches, most) in [

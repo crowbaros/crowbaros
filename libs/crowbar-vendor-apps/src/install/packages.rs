@@ -9,6 +9,7 @@ use crate::store::AddedPackages;
 use crowbar_actions::error::ActionError;
 use crowbar_actions::software::{self, installed_versions};
 use crowbar_actions::vendor_apps::LOST_A_PACKAGE;
+use crowbar_actions::vendor_apps::recipe::VoidApp;
 use crowbar_ipc::package_use::without_version;
 
 pub(super) const PART_OF_THE_SYSTEM: &str = "CrowbarOS";
@@ -167,33 +168,64 @@ fn hold(cx: &Context, app: &str, alone: &Dir, taken: Taken) -> Result<Taken, Act
 pub(super) fn app_going(
     cx: &Context,
     app: &str,
-    itself: &str,
+    void: &VoidApp,
     others_known: &Result<(), String>,
 ) -> Result<Result<BTreeSet<String>, Vec<String>>, ActionError> {
     let alone = cx.home.apps_alone().map_err(ActionError::io)?;
-    let taken = set_of(cx, app, Some(itself), &alone, others_known)?;
-    if taken.going.contains(itself) {
+    let itself = with_what_needs_it(void)?;
+    let taken = set_of(cx, app, Some(&itself), &alone, others_known)?;
+    if taken.going.contains(void.package()) {
         return Ok(Ok(taken.going));
     }
-    needs(cx, app, itself, &alone).map(Err)
+    needs(cx, app, &itself, &alone).map(Err)
 }
 
-pub(super) fn take_app(cx: &Context, app: &str, itself: &str) -> Result<Result<Taken, Vec<String>>, ActionError> {
+pub(super) fn take_app(cx: &Context, app: &str, void: &VoidApp) -> Result<Result<Taken, Vec<String>>, ActionError> {
     let alone = cx.home.apps_alone().map_err(ActionError::io)?;
-    let taken = set_of(cx, app, Some(itself), &alone, &journal::refuse_while_any_kept(&cx.home))?;
-    if !taken.going.contains(itself) {
-        return needs(cx, app, itself, &alone).map(Err);
+    let itself = with_what_needs_it(void)?;
+    let taken = set_of(
+        cx,
+        app,
+        Some(&itself),
+        &alone,
+        &journal::refuse_while_any_kept(&cx.home),
+    )?;
+    if !taken.going.contains(void.package()) {
+        return needs(cx, app, &itself, &alone).map(Err);
     }
     hold(cx, app, &alone, taken).map(Ok)
 }
 
-fn needs(cx: &Context, app: &str, itself: &str, alone: &Dir) -> Result<Vec<String>, ActionError> {
-    if software::base_packages()?.contains(itself) {
+fn with_what_needs_it(void: &VoidApp) -> Result<BTreeSet<String>, ActionError> {
+    if !installed_versions()?.contains_key(void.package()) {
+        return Ok(BTreeSet::from([void.package().to_string()]));
+    }
+    needing(void.package(), &void.packages, software::needed_by)
+}
+
+fn needing(
+    itself: &str,
+    packages: &[String],
+    needed_by: impl Fn(&str) -> Result<Vec<String>, ActionError>,
+) -> Result<BTreeSet<String>, ActionError> {
+    let mut all = BTreeSet::new();
+    let mut left = vec![itself.to_string()];
+    while let Some(name) = left.pop() {
+        if !all.contains(&name) {
+            left.extend(needed_by(&name)?.into_iter().filter(|by| packages.contains(by)));
+            all.insert(name);
+        }
+    }
+    Ok(all)
+}
+
+fn needs(cx: &Context, app: &str, itself: &BTreeSet<String>, alone: &Dir) -> Result<Vec<String>, ActionError> {
+    if !software::base_packages()?.is_disjoint(itself) {
         return Ok(vec![PART_OF_THE_SYSTEM.to_string()]);
     }
     let added = cx.home.added_packages_in(alone).map_err(ActionError::io)?;
     let others = others(cx, app, alone, &added).map_err(ActionError::corrupt_state)?;
-    let named = others.iter().filter(|(_, named)| named.contains(itself));
+    let named = others.iter().filter(|(_, named)| !named.is_disjoint(itself));
     if let Some((other, _)) = named.clone().find(|(other, _)| other == app) {
         return Err(ActionError::conflict(format!(
             "{} is being installed. Try again when it is done.",
@@ -201,20 +233,24 @@ fn needs(cx: &Context, app: &str, itself: &str, alone: &Dir) -> Result<Vec<Strin
         )));
     }
     let mut by: Vec<String> = named.map(|(other, _)| label(cx, other)).collect();
-    by.extend(software::needed_by(itself)?);
+    let mut packages = BTreeSet::new();
+    for package in itself {
+        packages.extend(software::needed_by(package)?);
+    }
+    by.extend(packages.difference(itself).cloned());
     Ok(by)
 }
 
 fn set_of(
     cx: &Context,
     app: &str,
-    itself: Option<&str>,
+    itself: Option<&BTreeSet<String>>,
     alone: &Dir,
     others_known: &Result<(), String>,
 ) -> Result<Taken, ActionError> {
     let mut added = cx.home.added_packages_in(alone).map_err(ActionError::io)?;
     let mut own = added.remove(app).unwrap_or_default();
-    own.extend(itself.map(str::to_string));
+    own.extend(itself.into_iter().flatten().cloned());
     if own.is_empty() {
         return Ok(Taken::default());
     }
@@ -333,6 +369,29 @@ mod tests {
             for (stays, needed) in needs.iter().filter(|(name, _)| !goes.contains(*name)) {
                 prop_assert!(goes.is_disjoint(needed), "{} stays and needs {:?}, but {:?} goes", stays, needed, goes);
             }
+        }
+
+        #[test]
+        fn an_app_goes_with_those_of_its_packages_that_need_it_unless_a_package_that_is_not_its_own_needs_one(
+            packages in some(6),
+            needs in prop::collection::btree_map("p[0-9]", some(3), 0..10),
+        ) {
+            let itself = "p0".to_string();
+            let packages: Vec<String> = packages.into_iter().chain([itself.clone()]).collect();
+            let needed_by = |package: &str| {
+                let by = needs.iter().filter(|(_, needed)| needed.contains(package));
+                Ok(by.map(|(name, _)| name.clone()).collect::<Vec<_>>())
+            };
+            let own = needing(&itself, &packages, needed_by).unwrap();
+            prop_assert!(own.contains(&itself) && own.iter().all(|name| packages.contains(name)));
+            for package in &packages {
+                let needs_one = needs.get(package).is_some_and(|needed| !needed.is_disjoint(&own));
+                prop_assert_eq!(own.contains(package), *package == itself || needs_one);
+            }
+            let there = needs.keys().cloned().chain(packages).collect();
+            let goes = going(own.clone(), &there, &BTreeSet::new(), &[], needed_by).unwrap();
+            let is_held = needs.iter().any(|(name, needed)| !own.contains(name) && !needed.is_disjoint(&own));
+            prop_assert_eq!(goes.contains(&itself), !is_held);
         }
     }
 }

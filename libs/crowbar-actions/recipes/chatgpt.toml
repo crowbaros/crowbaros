@@ -52,7 +52,7 @@ work = [
     ".codex-workspaces",
     ".config/Codex/artifact-sessions",
 ]
-holds = "the window's own data and downloaded tools, but not the sign-in and chats in ~/.codex, which Codex uses too"
+holds = "settings, downloaded tools, and its browser's bookmarks, history, passwords, addresses and website data, but not the sign-in and chats in ~/.codex, which Codex uses too"
 
 [signature]
 pgp = "dists/stable/InRelease"

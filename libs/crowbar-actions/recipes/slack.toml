@@ -7,6 +7,7 @@ version = ["slack", "--version"]
 name = "Slack"
 group = "chat"
 maker = "Slack"
+notes = ["Apps can't share your screen on CrowbarOS yet, so you can't share it in a call."]
 words = ["work", "calls"]
 homepage = "https://slack.com/"
 

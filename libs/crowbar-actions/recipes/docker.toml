@@ -1,0 +1,18 @@
+description = "Run software in containers"
+
+[app]
+name = "Docker"
+group = "develop"
+about = "The docker command and the service that runs its containers. Void's docker-compose and docker-buildx packages add docker compose and docker buildx."
+notes = [
+  "Installing it turns on a service that runs as root from each start, forwards traffic between networks and adds rules to the firewall.",
+  "Type sudo docker in a terminal, since using Docker is as powerful as being root.",
+  "Joining the docker group spares you the sudo. Every program you run could then do anything on this machine, without asking.",
+]
+words = ["containers", "images", "devops"]
+homepage = "https://www.docker.com/"
+
+[void]
+packages = ["moby", "docker-cli", "tini"]
+services = ["docker"]
+stays = "Your images, containers and volumes stay, in /var/lib/docker."

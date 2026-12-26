@@ -57,7 +57,7 @@ argument = "--crowbar-agent-clear"
 
 [remove]
 keeps = [".config/google-chrome", ".local/state/crowbaros/agent-browser/google-chrome"]
-holds = "bookmarks, history and saved passwords on this machine"
+holds = "settings, open tabs, bookmarks, history, passwords, cards, addresses, the Agent's sign-ins, extensions and website data"
 
 # Google signs the repository's InRelease with PGP. It is not checked yet.
 [signature]

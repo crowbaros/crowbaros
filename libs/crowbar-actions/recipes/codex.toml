@@ -75,4 +75,4 @@ keeps = [
     ".codex/tmp",
 ]
 work = [".codex/worktrees", ".codex/generated_images"]
-holds = "settings, sign-in, past sessions, and skills and instructions you wrote. The ChatGPT app uses them too"
+holds = "settings, keys, sign-in, plugins, memories, automations, past sessions, attachments, and what you wrote for it, such as agents and skills. The ChatGPT app uses them too"

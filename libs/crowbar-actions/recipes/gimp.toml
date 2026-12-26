@@ -1,0 +1,72 @@
+description = "Photo and image editing"
+
+[app]
+name = "GIMP"
+group = "create"
+words = ["photo", "picture", "drawing", "paint"]
+homepage = "https://www.gimp.org/"
+
+[void]
+packages = ["gimp"]
+entry = "gimp.desktop"
+
+[remove]
+keeps = [
+  ".config/GIMP/3.2/CrashLog",
+  ".config/GIMP/3.2/action-history",
+  ".config/GIMP/3.2/colorrc",
+  ".config/GIMP/3.2/contextrc",
+  ".config/GIMP/3.2/controllerrc",
+  ".config/GIMP/3.2/devicerc",
+  ".config/GIMP/3.2/dockrc",
+  ".config/GIMP/3.2/extensionrc",
+  ".config/GIMP/3.2/fonts.conf",
+  ".config/GIMP/3.2/gimp.css",
+  ".config/GIMP/3.2/gimprc",
+  ".config/GIMP/3.2/imagemaprc",
+  ".config/GIMP/3.2/internal-data",
+  ".config/GIMP/3.2/modifiersrc",
+  ".config/GIMP/3.2/modulerc",
+  ".config/GIMP/3.2/parasiterc",
+  ".config/GIMP/3.2/plug-in-settings",
+  ".config/GIMP/3.2/pluginrc",
+  ".config/GIMP/3.2/profilerc",
+  ".config/GIMP/3.2/sessionrc",
+  ".config/GIMP/3.2/shortcutsrc",
+  ".config/GIMP/3.2/tags.xml",
+  ".config/GIMP/3.2/templaterc",
+  ".config/GIMP/3.2/theme.css",
+  ".config/GIMP/3.2/tmp",
+  ".config/GIMP/3.2/tool-options",
+  ".config/GIMP/3.2/toolrc",
+  ".config/GIMP/3.2/unitrc",
+  ".cache/gimp",
+]
+work = [
+  ".config/GIMP/3.2/backups",
+  ".config/GIMP/3.2/brushes",
+  ".config/GIMP/3.2/curves",
+  ".config/GIMP/3.2/dynamics",
+  ".config/GIMP/3.2/environ",
+  ".config/GIMP/3.2/extensions",
+  ".config/GIMP/3.2/filters",
+  ".config/GIMP/3.2/fonts",
+  ".config/GIMP/3.2/fractalexplorer",
+  ".config/GIMP/3.2/gfig",
+  ".config/GIMP/3.2/gflare",
+  ".config/GIMP/3.2/gimpressionist",
+  ".config/GIMP/3.2/gradients",
+  ".config/GIMP/3.2/icons",
+  ".config/GIMP/3.2/interpreters",
+  ".config/GIMP/3.2/levels",
+  ".config/GIMP/3.2/modules",
+  ".config/GIMP/3.2/palettes",
+  ".config/GIMP/3.2/patterns",
+  ".config/GIMP/3.2/plug-ins",
+  ".config/GIMP/3.2/scripts",
+  ".config/GIMP/3.2/splashes",
+  ".config/GIMP/3.2/templates",
+  ".config/GIMP/3.2/themes",
+  ".config/GIMP/3.2/tool-presets",
+]
+holds = "settings, shortcuts, saved colors, units, tags, image templates and the custom gradient"

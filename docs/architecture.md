@@ -908,7 +908,9 @@ that takes no other program's word for who is asking.
   packages alone, and what XBPS says is still needed stays. Removing a vendor app
   takes only the packages that were installed for it, and none that Base lists
   in `/usr/share/crowbaros/base-packages`, that another installed app names or that
-  a package which stays needs. What cannot be read is unknown, never empty, and
+  a package which stays needs. A Void app also takes its own package and those of its
+  other packages that need that one, whoever installed them. All are named before the
+  yes. What cannot be read is unknown, never empty, and
   unknown takes nothing: no package goes, and nothing of the app goes to the Trash
   ([how it is told](../libs/crowbar-actions/recipes/README.md#packages-installed-for-an-app)).
 - **A service is turned on or off by an act of its own.** `services enable` and
@@ -919,7 +921,8 @@ that takes no other program's word for who is asking.
   such acts, in order, behind one yes, so the ask shows each. Removing the app turns off
   only what installing it turned on, where no other app names it, and what goes with its
   packages. Who else names a service or a package is read from the recipes CrowbarOS
-  ships, so no recipe of the person's own can hide it. What was there before stays.
+  ships, so no recipe of the person's own can hide it. What was there before stays, but for the
+  parts of the app that need its own package: they go with it, and are named first.
 - **Changes from a copy of the system reach the real one as one act.**
   `system-copy apply` and `system-copy undo` are the root helper's own typed
   acts, held to these rules

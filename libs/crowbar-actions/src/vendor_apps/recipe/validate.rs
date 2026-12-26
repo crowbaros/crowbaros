@@ -10,7 +10,7 @@ use super::model::{
     ARCHITECTURES, Checksum, Field, Format, MUSL, Origin, Recipe, Removal, RootSteps, Start, System, check_root_command,
 };
 
-const MAX_HOLDS: usize = 120;
+pub(crate) const MAX_HOLDS: usize = 180;
 
 /// Folders of the home that hold more than one app's files, which no
 /// install step may claim as its own.
@@ -386,8 +386,8 @@ impl Recipe {
 
 impl Removal {
     pub(super) fn check(&self, creates: &[String]) -> Result<(), String> {
-        if self.before.is_empty() && self.keeps.is_empty() {
-            return Err("`[remove]` names neither `before` nor `keeps`".into());
+        if self.before.is_empty() && self.keeps.is_empty() && self.work.is_empty() {
+            return Err("`[remove]` names none of `before`, `keeps` and `work`".into());
         }
         if let Some(holds) = &self.holds {
             if self.keeps.is_empty() {

@@ -42,6 +42,21 @@ fn a_search_puts_names_before_lines_and_apps_before_packages() {
 }
 
 #[test]
+fn void_s_notion_is_found_as_the_window_manager_it_is_below_the_notes_app() {
+    let shelf = shelf();
+    let result = search(&shelf, "Notion", 50);
+    let [notes] = &result.apps[..] else {
+        panic!("one app is Notion: {:?}", result.apps);
+    };
+    assert_eq!((&notes.id, notes.is_web()), (&app("notion"), true));
+    let [other] = &result.packages[..] else {
+        panic!("one package is notion: {:?}", result.packages);
+    };
+    assert_eq!(other.row.line, "Tabbed, tiling window manager");
+    assert_eq!(found(&shelf, "notes").1, [""; 0]);
+}
+
+#[test]
 fn a_package_has_an_install_until_it_is_there() {
     let shelf = shelf();
     assert!(matches!(package_end("notion", &shelf), RowEnd::Button(install) if install.name == "Install notion"));

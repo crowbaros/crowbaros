@@ -1,0 +1,17 @@
+description = "Private messages and calls"
+
+[app]
+name = "Signal"
+group = "chat"
+about = "Send messages and make calls that nobody else can read or hear. You need Signal on your phone, and link this machine to it the first time you open it."
+notes = ["Apps can't share your screen on CrowbarOS yet, so you can't share it in a call."]
+words = ["messenger", "calls", "privacy"]
+homepage = "https://signal.org/"
+
+[void]
+packages = ["Signal-Desktop"]
+entry = "signal.desktop"
+
+[remove]
+keeps = [".config/Signal"]
+holds = "settings, your messages and the files in them on this machine, and its link to your phone"

@@ -1,0 +1,21 @@
+description = "Keep folders in sync between machines"
+
+[app]
+name = "Syncthing"
+group = "services"
+about = "Keeps the same folders on two or more of your machines, straight from one to the other, with no account and no server between them."
+notes = [
+  "It doesn't start by itself. Open it again each time you start this machine, or your folders stop syncing.",
+  "It shows no window. Open Syncthing Web UI in the launcher to add machines and folders.",
+  "To stop it, open Syncthing Web UI and choose Actions, then Shut Down.",
+]
+words = ["sync", "backup", "files", "folders"]
+homepage = "https://syncthing.net/"
+
+[void]
+packages = ["syncthing"]
+entry = "syncthing-start.desktop"
+
+[remove]
+keeps = [".local/state/syncthing"]
+holds = "settings and this machine's key, but not the folders you sync"

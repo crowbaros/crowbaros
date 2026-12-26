@@ -64,6 +64,14 @@ pub(super) fn removal_of(cx: &Context, name: &str, record: &Record) -> Result<Re
     check_record(cx, name, Some(&removal), &[]).map(|()| removal)
 }
 
+pub(super) fn work_there(cx: &Context, removal: Option<&Removal>) -> Vec<String> {
+    let holds_any = |path: &&String| {
+        check_work(path).is_ok()
+            && std::fs::read_dir(cx.home.root().join(path)).is_ok_and(|mut files| files.next().is_some())
+    };
+    removal.map_or_default(|removal| removal.work.iter().filter(holds_any).cloned().collect())
+}
+
 pub(super) fn running_now(cx: &Context, name: &str, entry: Option<&Entry>, record: &Record) -> Vec<VendorAppProcess> {
     let removal = removal_now(record.removal.as_ref(), entry);
     running_beside(

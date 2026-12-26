@@ -108,13 +108,15 @@ launcher entry of its own and opens in the person's browser, with their
 sign-ins. Removing it takes the entry and the icon. What the site keeps stays in
 the browser.
 
-**An app from Void's packages can come ready to use.** The catalog has the few that
-need more than their package. One yes installs Tailscale, turns its service on and
+**An app from Void's packages can come ready to use.** The catalog has
+well-known ones, such as Firefox and LibreOffice, and does the setup of those that
+need more than their packages. One yes installs Tailscale, turns its service on and
 lets the person manage it without root, and the page that follows leads to the
 sign-in, which is theirs to do. Removing it turns the service off again and says what
 stays on the machine, such as its sign-in. A package or service that was there before
-stays. The Agent does the same through the same action. Only CrowbarOS says which
-setup runs as root: a recipe the Agent or the person writes cannot.
+stays, unless it is a part of the app and needs the app's own package. Such a part goes
+too, and is named before the yes. The Agent does the same through the same action. Only
+CrowbarOS says which setup runs as root: a recipe the Agent or the person writes cannot.
 
 ## Applications and the Command Launcher
 

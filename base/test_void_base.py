@@ -5173,12 +5173,40 @@ class VendorAppsChecks(unittest.TestCase):
                       script)
 
     def test_the_names_of_voids_apps_are_the_pinned_ones(self):
-        with patch.object(rootfs, 'pinned', return_value=Path('/unpacked')) as pinned:
+        with (patch.object(rootfs, 'pinned', return_value=Path('/unpacked')) as pinned,
+              patch.object(image, 'check_catalog_pictures') as check):
             self.assertEqual(image.void_apps(), Path('/unpacked'))
+        check.assert_called_once_with(Path('/unpacked'))
         url, digest = rootfs.CFG['void_apps_url'], rootfs.CFG['void_apps_sha256']
         pinned.assert_called_once_with('void-apps', url, digest, 'apps.json')
         self.assertRegex(url, r'^https://github\.com/crowbaros/crowbaros/releases/download/void-apps-[\d-]+/void-apps\.tar\.xz$')
         self.assertRegex(digest, r'^[0-9a-f]{64}$')
+
+    def test_names_that_give_an_app_of_the_catalog_another_apps_picture_are_refused(self):
+        app = {'package': 'syncthing', 'entry': 'syncthing-start.desktop', 'icon': 'syncthing.png'}
+        page = {'package': 'syncthing', 'entry': 'syncthing-ui.desktop', 'icon': 'syncthing--syncthing-ui.png'}
+        swapped = [app | {'icon': page['icon']}, page | {'icon': app['icon']}]
+        with tempfile.TemporaryDirectory() as folder:
+            names, recipes = Path(folder) / 'names', Path(folder) / 'recipes'
+            (names / 'icons').mkdir(parents=True)
+            recipes.mkdir()
+            shipped = rootfs.ROOT / 'libs/crowbar-actions/recipes'
+            for name in ('syncthing.toml', 'tailscale.toml', 'docker.toml', 'slack.toml'):
+                shutil.copy(shipped / name, recipes)
+
+            def check(rows):
+                (names / 'apps.json').write_text(json.dumps({'schema': 1, 'apps': rows}))
+                image.check_catalog_pictures(names, recipes)
+
+            with self.assertRaisesRegex(SystemExit, 'syncthing'):
+                check([app, page])
+            (names / 'icons/syncthing.png').write_bytes(b'')
+            check([app, page])
+            for rows in (swapped, [page], [app | {'icon': None}, page], [app | {'package': 'another'}, page]):
+                with self.assertRaisesRegex(SystemExit, 'syncthing-start.desktop'):
+                    check(rows)
+            (recipes / 'syncthing.svg').write_text('')
+            check(swapped)
 
     def test_the_check_runs_as_the_person_and_the_root_check_as_root(self):
         command, _, as_person = self.checks[self.NAME]

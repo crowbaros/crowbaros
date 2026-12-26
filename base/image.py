@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import tomllib
 
 import murmuration
 import rootfs
@@ -109,7 +110,25 @@ def spelling_files():
 def void_apps():
     """Where the pinned names and icons of Void's apps are unpacked, with the
     icons' licences and sources."""
-    return rootfs.pinned("void-apps", rootfs.CFG["void_apps_url"], rootfs.CFG["void_apps_sha256"], "apps.json")
+    names = rootfs.pinned("void-apps", rootfs.CFG["void_apps_url"], rootfs.CFG["void_apps_sha256"], "apps.json")
+    check_catalog_pictures(names)
+    return names
+
+
+def check_catalog_pictures(names, recipes=rootfs.ROOT / "libs/crowbar-actions/recipes"):
+    """Refuses names in which an app of the catalog that takes its picture from
+    its Void package would get none, or that of another launcher entry."""
+    rows = json.loads((names / "apps.json").read_text(encoding="utf-8"))["apps"]
+    for recipe in sorted(recipes.glob("*.toml")):
+        void = tomllib.loads(recipe.read_text(encoding="utf-8")).get("void", {})
+        if "entry" not in void or any(recipe.with_suffix(kind).is_file() for kind in (".svg", ".png")):
+            continue
+        package = void["packages"][0]
+        picture = f"{package}.png"
+        shown = [(row["package"], row["entry"]) for row in rows if row["icon"] == picture]
+        if shown != [(package, void["entry"])] or not (names / "icons" / picture).is_file():
+            raise SystemExit(f"{recipe.stem}'s picture in the pinned names of Void's apps is not that of "
+                             f"{void['entry']}: {picture} is of {shown or 'no app'}")
 
 
 def appimage_runtime():

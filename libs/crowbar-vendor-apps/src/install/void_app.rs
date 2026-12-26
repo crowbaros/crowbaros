@@ -349,7 +349,7 @@ pub(super) fn shown(cx: &Context, name: &str, app: &VoidApp, others_known: &Resu
     let left = left_of(cx, name, app);
     setup.unfinished = left.is_any();
     setup.services_off = left.services_that_need(&[ServiceNeeds::TurningOn, ServiceNeeds::Starting]);
-    let removes = packages::app_going(cx, name, app.package(), others_known).and_then(|going| {
+    let removes = packages::app_going(cx, name, app, others_known).and_then(|going| {
         let going = match going {
             Ok(going) => going,
             Err(needed_by) => {
@@ -388,7 +388,7 @@ pub(super) fn remove(
     let name = args.name.as_str();
     let record = Record::of_void(entry.clone());
     let others_known = || journal::refuse_while_any_kept(&cx.home);
-    let taken = match packages::take_app(cx, name, app.package())? {
+    let taken = match packages::take_app(cx, name, app)? {
         Ok(taken) => taken,
         Err(needed_by) => return Err(stays(cx, name, &needed_by)),
     };

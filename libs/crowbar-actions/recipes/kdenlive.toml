@@ -1,0 +1,43 @@
+description = "Video editing"
+
+[app]
+name = "Kdenlive"
+group = "create"
+words = ["video", "film", "movie", "editor"]
+homepage = "https://kdenlive.org/"
+
+[void]
+packages = ["kdenlive"]
+entry = "org.kde.kdenlive.desktop"
+
+[remove]
+keeps = [
+  ".config/kdenliverc",
+  ".cache/kdenlive",
+  ".local/share/kxmlgui5/kdenlive",
+  ".local/share/kdenlive/effects",
+  ".local/share/kdenlive/effect-templates",
+  ".local/share/kdenlive/layouts",
+  ".local/share/kdenlive/profiles",
+  ".local/share/kdenlive/export",
+  ".local/share/kdenlive/shortcuts",
+  ".local/share/kdenlive/transitions/previews",
+  ".local/share/kdenlive/speechmodels",
+  ".local/share/kdenlive/sam2models",
+  ".local/share/kdenlive/venv",
+  ".local/share/kdenlive/venv-sam",
+  ".local/share/kdenlive/clipjobsettings.rc",
+  ".local/share/kdenlive/encodingprofiles.rc",
+  ".local/share/kdenlive/externalproxies.rc",
+  ".local/share/kdenlive/kdenlivetranscodingrc",
+  ".local/share/kdenlive/sammodelsinfo.rc",
+  ".local/share/kdenlive/slideanimations.rc",
+]
+work = [
+  ".local/share/kdenlive/library",
+  ".local/share/kdenlive/titles",
+  ".local/share/kdenlive/.backup",
+  ".local/share/kdenlive/lumas",
+  ".local/share/kdenlive/luts",
+]
+holds = "settings, shortcuts, the effects, layouts, presets, clip jobs and object masks you made, and what you downloaded for it"

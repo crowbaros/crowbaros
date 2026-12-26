@@ -73,7 +73,7 @@ work = [
     ".config/Claude/saved-changes",
     ".config/Claude/glacier",
 ]
-holds = "settings, sign-ins, extensions and past sessions, but not what is in ~/.claude, which Claude Code uses too"
+holds = "settings, sign-ins, extensions, past sessions and website data, but not what is in ~/.claude, which Claude Code uses too"
 
 [signature]
 pgp = "dists/stable/InRelease"

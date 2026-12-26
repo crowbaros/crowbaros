@@ -30,11 +30,15 @@ impl CatalogApp {
     }
 
     /// The ID its maker gives the app's launcher entry, where the recipe names
-    /// that entry. CrowbarOS calls the entry after the recipe, and a package of
-    /// the same app keeps its maker's.
+    /// that entry. CrowbarOS calls the entry of a download after the recipe,
+    /// and a package of the same app keeps its maker's.
     pub fn makers_entry_id(&self) -> Option<&str> {
-        let entry = self.found.entry.download()?.desktop.as_ref()?.entry.as_ref()?;
-        Path::new(entry).file_name()?.to_str()
+        let entry = &self.found.entry;
+        let id = match entry.void() {
+            Some(app) => app.entry.as_ref()?,
+            None => entry.download()?.desktop.as_ref()?.entry.as_ref()?,
+        };
+        Path::new(id).file_name()?.to_str()
     }
 }
 

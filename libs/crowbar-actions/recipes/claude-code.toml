@@ -82,7 +82,7 @@ keeps = [
     ".claude/usage-data",
 ]
 work = [".claude/worktrees"]
-holds = "settings, sign-in, past sessions, plans, and skills and instructions you wrote. Claude Desktop uses them too"
+holds = "settings, sign-in, plugins, memories, past sessions, plans, attachments, file history, and what you wrote for it, such as agents and skills. Claude Desktop uses them too"
 
 # Anthropic signs each manifest with PGP. It is not checked yet.
 [signature]

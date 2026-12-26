@@ -143,11 +143,19 @@ fn list(folder: &Path) -> Option<List> {
 
 /// The apps that Base ships the names of.
 pub fn shipped() -> VoidApps {
+    read(&folder())
+}
+
+pub(super) fn folder() -> PathBuf {
     #[cfg(feature = "test-support")]
     if let Some(stand_in) = std::env::var_os("CROWBAR_TEST_VOID_APPS") {
-        return read(Path::new(&stand_in));
+        return stand_in.into();
     }
-    read(Path::new(VOID_APPS))
+    VOID_APPS.into()
+}
+
+pub(super) fn icon_file(folder: &Path, package: &str) -> PathBuf {
+    folder.join(ICONS).join(format!("{package}.png"))
 }
 
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
