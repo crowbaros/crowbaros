@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use crowbar_actions::vendor_apps::{A_PART_IS_OLD, RUNS_ITS_OLD_VERSION};
 use crowbar_ipc::frames::{self, FramedStream};
 use crowbar_ipc::root_helper::{
     ARG_NAME, AskRefusal, GroupProgram, ListedPackage, ListedRelease, MAX_REQUEST_FRAME, PROTOCOL_VERSION, RootAct,
@@ -14,6 +15,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::vendor_apps_deb::{Person, ar, architecture, hex, png, tar};
+use super::vendor_apps_install::Daemon;
 
 const FOLDER: &str = "/opt/crowbar-check-example";
 const APP: &str = ".local/share/crowbaros/apps/example";
@@ -207,6 +209,7 @@ fn publish(person: &Person, version: &str) -> SystemFilesRule {
         packages.insert(
             name.to_string(),
             ListedPackage {
+                version: version.into(),
                 path: path.clone(),
                 sha256: hex(&Sha256::digest(&package)),
                 bytes: package.len() as u64,
@@ -693,6 +696,27 @@ fn an_update_comes_when_crowbaros_lists_another_release_or_root_holds_another_on
     assert_eq!(check(), "up_to_date");
     helper.has(Some(&first));
     assert_eq!(check(), "available", "a restored snapshot brought the first back");
+}
+
+#[test]
+fn an_update_says_that_what_an_app_with_system_files_left_running_ends_with_a_restart() {
+    let (person, helper, first) = ready();
+    run(&person, &helper, &["vendor-apps", "install", "example"]).unwrap();
+    helper.has(Some(&first));
+    let update = || run(&person, &helper, &["vendor-apps", "update", "example"]).unwrap();
+    publish(&person, "1.1");
+    let said = update();
+    assert!(!said.contains(A_PART_IS_OLD), "{said}");
+
+    publish(&person, "1.2");
+    let _left = Daemon::start_under(&person.at(".config/Example"));
+    let said = update();
+    assert!(
+        said.lines()
+            .any(|line| line.strip_suffix(A_PART_IS_OLD) == Some("example")),
+        "{said}"
+    );
+    assert!(!said.contains(RUNS_ITS_OLD_VERSION), "{said}");
 }
 
 #[test]

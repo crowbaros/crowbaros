@@ -1282,8 +1282,10 @@ ask](../compositor/README.md#identity-checks), and it is no way round one.
   Base has no polkit, no session tracker and no setuid file for this. The cost:
   an app that uses more of polkit than its two calls does not work.
 - **The unlock helper decides.** It speaks no D-Bus. It reads for itself which program
-  the asking process runs, which has to be the action's own, installed where only
-  root can write, and looks again once the password was right. A yes unlocks nothing
+  the asking process runs, which has to be the action's own, in place as the root
+  helper's record of the app's system files says, and looks at both again once the
+  password was right. The identity service asks it which apps are there, so that rule is in
+  one place. A yes unlocks nothing
   and does not reach the root helper. After a card that ended without the password
   it refuses every check for a while, so no program can hold the desktop with cards.
 - **A yes is no proof against another program of the person's.** It says which program
@@ -1293,6 +1295,11 @@ ask](../compositor/README.md#identity-checks), and it is no way round one.
   became the real app, and a process can become another program after the last look.
   The card gives those words as the request's, not the app's, and an answer
   grants nothing on the machine ([what is not separated](#what-is-not-separated)).
+- **What the app does with a yes is the app's own rule.** 1Password remembers one for
+  a while and asks no more. For a thread that is right only as a root allowance is: for
+  that thread alone, and for a time. CrowbarOS cannot enforce it. So it is a condition for
+  listing an app, and is tried with an account before the app is listed. An app in which a
+  yes to one thread or terminal serves another thread is not listed.
 
 ### Art on the idle desktop
 

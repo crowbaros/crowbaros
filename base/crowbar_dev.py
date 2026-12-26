@@ -420,6 +420,7 @@ def classify_changed_paths(repo_root, paths, include_lab=False):
 
         if (
             path.startswith("libs/crowbar-actions/recipes/")
+            or path.startswith("libs/crowbar-actions/system-files/")
             or path.startswith("libs/crowbar-theme/collection/")
             or path.startswith("libs/crowbar-ui/fonts/")
             or path.startswith("apps/shell/assets/")

@@ -543,6 +543,45 @@ fn an_installed_app_without_a_recipe_says_so_and_can_still_be_opened_and_removed
     assert_eq!((page.missing, page.recipe), (None, None));
 }
 
+fn files_of_root_s() -> VendorAppSystem {
+    VendorAppSystem {
+        folder: Some("/opt/Slack".into()),
+        release: None,
+        files: None,
+        programs: Vec::new(),
+        groups: Vec::new(),
+        in_place: None,
+        changing: false,
+        error: None,
+    }
+}
+
+#[test]
+fn an_app_with_files_of_root_s_says_who_lists_them_and_when_an_update_comes() {
+    let mut shelf = shelf();
+    let id = app("slack");
+    for installed in [false, true] {
+        let entry = shelf.catalog.iter_mut().find(|app| app.id == id).unwrap();
+        entry.state = if installed {
+            State::Installed
+        } else {
+            State::NotInstalled
+        };
+        let item = shelf.item(&id).unwrap();
+        let details = told(&id, |app| {
+            app.installed = installed;
+            app.system = Some(files_of_root_s());
+        });
+        let page = page(&item, &details, &shelf);
+        let shown = facts(&page);
+        let of = |label: &str| shown.iter().find(|(found, ..)| *found == label);
+        let from = "downloads.example.org. The download must match the checksum CrowbarOS lists.";
+        assert_eq!(of("From").unwrap().2, from);
+        assert_eq!(of("Updates").unwrap().1, "When CrowbarOS lists a new release");
+        assert_eq!(of("Needs").is_some(), !installed);
+    }
+}
+
 #[test]
 fn an_app_whose_files_are_missing_can_be_removed_and_installed_again_where_it_has_a_recipe() {
     let why = "the recipe slack.toml is refused: `format` is missing";
@@ -586,16 +625,7 @@ fn an_app_whose_files_are_missing_can_be_removed_and_installed_again_where_it_ha
 
         let details = told(&id, |app| {
             app.recipe_error = refused.map(Into::into);
-            app.system = Some(VendorAppSystem {
-                folder: Some("/opt/Slack".into()),
-                release: None,
-                files: None,
-                programs: Vec::new(),
-                groups: Vec::new(),
-                in_place: None,
-                changing: false,
-                error: None,
-            });
+            app.system = Some(files_of_root_s());
             if revision.is_none() {
                 app.latest = None;
                 app.latest_error = Some("It has no recipe that can be used.".into());
@@ -613,6 +643,8 @@ fn an_app_whose_files_are_missing_can_be_removed_and_installed_again_where_it_ha
         let needs = needs.map(|fact| fact.value.as_str());
         let as_root = "Your yes once, to add files that only root can change";
         assert_eq!(needs, revision.map(|_| as_root));
+        let updates = page.facts.iter().any(|fact| fact.label == "Updates");
+        assert_eq!(updates, revision.is_some(), "nothing updates an app without a recipe");
 
         let end = row_end(&item, &shelf);
         assert_eq!(matches!(end, RowEnd::Button(_)), revision.is_some(), "{end:?}");

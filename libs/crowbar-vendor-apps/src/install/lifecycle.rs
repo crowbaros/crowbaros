@@ -22,7 +22,7 @@ use crowbar_actions::job::StepName;
 use crowbar_actions::software::installed_versions;
 use crowbar_actions::vendor_apps::recipe::{Format, Found};
 use crowbar_actions::vendor_apps::{
-    PutInPlace, ROOT_PART_IS_DONE, RUNS_ITS_OLD_VERSION, VendorAppCheckItem, VendorAppCheckResult,
+    A_PART_IS_OLD, PutInPlace, ROOT_PART_IS_DONE, RUNS_ITS_OLD_VERSION, VendorAppCheckItem, VendorAppCheckResult,
     VendorAppCheckStatus, VendorAppProcess, VendorAppRemoveResult, VendorAppUpdateItem, VendorAppUpdateResult,
     VendorAppsRemoveArgs,
 };
@@ -456,7 +456,12 @@ fn update_one(
     )?;
     let put = put(cx, &found, &release, record, &as_root, &fetched, out).map_err(|e| as_root.naming_what_stays(e))?;
     if put.item.status == "updated" && !put.still_running.is_empty() {
-        out.out_line(&format!("{name}{RUNS_ITS_OLD_VERSION}"));
+        let what = if record.system.is_some() {
+            A_PART_IS_OLD
+        } else {
+            RUNS_ITS_OLD_VERSION
+        };
+        out.out_line(&format!("{name}{what}"));
     }
     Ok(Some(put.item))
 }

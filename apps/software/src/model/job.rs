@@ -7,7 +7,8 @@ use crowbar_actions::error::ActionError;
 use crowbar_actions::job::{AppOutcome, AppResult, Job, JobRequest, JobState, NextStep, Step, StepName, StepState};
 use crowbar_actions::root_helper::without_its_batch;
 use crowbar_actions::vendor_apps::{
-    LOST_A_PACKAGE, OWN_STILL_RUN, ROOT_PART_IS_DONE, RUNS_ITS_OLD_VERSION, SETUP_IS_LEFT, WHOSE_IS_UNKNOWN,
+    A_PART_IS_OLD, LOST_A_PACKAGE, OWN_STILL_RUN, ROOT_PART_IS_DONE, RUNS_ITS_OLD_VERSION, SETUP_IS_LEFT,
+    WHOSE_IS_UNKNOWN,
 };
 
 /// The job for one app or package, as a page and the sidebar show it.
@@ -288,6 +289,9 @@ fn notes(name: &str, title: &str, log: &str) -> Vec<String> {
         }
         if is_of_it(line, RUNS_ITS_OLD_VERSION) {
             return Some(format!("{title} is still running its old version. {OPEN_IT_AGAIN}"));
+        }
+        if is_of_it(line, A_PART_IS_OLD) {
+            return Some(format!("{title}{A_PART_IS_OLD}"));
         }
         let line = line.strip_prefix("crowbar vendor-apps: ")?;
         if line.contains(LOST_A_PACKAGE) {

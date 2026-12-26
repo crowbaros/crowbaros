@@ -29,6 +29,7 @@ icon, and in Software for an app whose own icon can't be drawn or is still loadi
 
 | Icon | Source | Commit | Source's licence |
 | --- | --- | --- | --- |
+| `1password.svg` | [homarr-labs/dashboard-icons](https://github.com/homarr-labs/dashboard-icons), `svg/1password.svg` | `a3b1928ca23eb004d33577c7473474aeb0d58bef` | Apache-2.0 |
 | `antigravity-cli.svg` | [lobehub/lobe-icons](https://github.com/lobehub/lobe-icons), `packages/static-svg/icons/antigravity-color.svg` | `c71762f85b4eb965f369de91a1063cd5cebbd623` | MIT |
 | `brave-browser.svg` | [homarr-labs/dashboard-icons](https://github.com/homarr-labs/dashboard-icons), `svg/brave.svg` | `a3b1928ca23eb004d33577c7473474aeb0d58bef` | Apache-2.0 |
 | `chatgpt.svg` | [lobehub/lobe-icons](https://github.com/lobehub/lobe-icons), `packages/static-svg/icons/openai.svg` | `c71762f85b4eb965f369de91a1063cd5cebbd623` | MIT |

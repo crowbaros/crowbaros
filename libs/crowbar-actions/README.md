@@ -1953,7 +1953,9 @@ finds a release, downloads and checks it, unpacks it, and keeps its record is
 this crate and implements the port. This crate does not depend on the engine,
 so a program that links the actions and installs nothing links no HTTP client
 and no archive reader. Base installs the recipes and their icons in
-[`recipes/`](recipes/) to `/usr/share/crowbaros/recipes/`. See
+[`recipes/`](recipes/) to `/usr/share/crowbaros/recipes/`, and the
+[lists of system files](recipes/README.md#listing-a-new-release) in
+[`system-files/`](system-files/) to `/usr/share/crowbaros/system-files/`. See
 [`recipes/README.md`](recipes/README.md) for the complete recipe key reference,
 format/origin/checksum rules, `[root]` schema, and crash-recovery guarantees.
 
