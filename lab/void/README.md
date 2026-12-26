@@ -720,9 +720,10 @@ Model. Open `drawer-copies-*.png` in order.
 | Click **Stop** | 07 | The turn has stopped with no task. The draft is still there. |
 
 `results.json` has the checks on the files. The repair passes its check in the
-first copy. The other copy and the project keep every byte, and the same check
-still fails in the project. The refused and the stopped task send no brief and
-leave no copy.
+first copy and changes nothing else there. The other copy has exactly the
+project's files, the project keeps every byte, and the same check still fails
+in the project. The refused and the stopped task send no brief and leave no
+copy. The route fails when the header shows no tooltip about the copy.
 
 ### Review stopping a task group
 
