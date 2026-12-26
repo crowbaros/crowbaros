@@ -1,5 +1,6 @@
 use super::{File, Path, ProjectError, Result, failure, shown};
 use rustix::fs::OFlags;
+use std::ffi::OsStr;
 use std::fs::{Metadata, OpenOptions};
 use std::io::{ErrorKind, Read};
 use std::os::unix::fs::OpenOptionsExt;
@@ -38,6 +39,11 @@ impl PathRules {
         Some(found[..end.unwrap_or(found.len())].to_owned())
     }
 
+    pub(super) fn reads(path: &Path) -> bool {
+        let kind = path.extension().and_then(OsStr::to_str);
+        matches!(kind, Some("json" | "jsonc" | "md"))
+    }
+
     pub(super) fn check(&self, path: &Path, file: &File) -> Result<()> {
         self.check_text(path, text(file).as_deref())
     }
@@ -73,7 +79,10 @@ impl PathRules {
         }
         let folders = folders.checked_sub(1).ok_or_else(|| unreadable(path))?;
         for entry in path.read_dir().map_err(failed)? {
-            self.check_within(&entry.map_err(failed)?.path(), folders)?;
+            let path = entry.map_err(failed)?.path();
+            if Self::reads(&path) || path.is_dir() {
+                self.check_within(&path, folders)?;
+            }
         }
         Ok(())
     }

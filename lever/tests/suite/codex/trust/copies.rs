@@ -116,7 +116,7 @@ fn person(lever: &RunningLever) -> UnixStream {
     peer
 }
 
-fn copy_of(peer: &mut UnixStream, folder: &Path) -> PathBuf {
+pub(in crate::codex) fn copy_of(peer: &mut UnixStream, folder: &Path) -> PathBuf {
     let project = call(peer, json!({"op":"open-project","path":folder}))["project"].clone();
     let copy = call(peer, json!({"op":"create-project-copy","project":project,"key":"work"}));
     assert_eq!(copy["reply"], "project-copy", "{copy}");
@@ -128,7 +128,7 @@ fn copy_of(peer: &mut UnixStream, folder: &Path) -> PathBuf {
     path
 }
 
-fn given_to_delegates(lever: &RunningLever) {
+pub(in crate::codex) fn given_to_delegates(lever: &RunningLever) {
     let db = rusqlite::Connection::open(lever.database()).unwrap();
     db.execute(
         "UPDATE project_copies SET details=json_set(details,'$.from',json_array(json_extract(details,'$.source')))",

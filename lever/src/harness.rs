@@ -8,8 +8,8 @@
 use crate::mcp::McpServerSpec;
 pub use crate::project::copies::{PersonSettings, SettingsAbove, SettingsFiles, texts_in};
 use crowbar_protocol::lever::{
-    AccessMode, FailureCause, HarnessInstanceConfig, HarnessKind, InstanceState, Review, StartFailure, TurnOrigin,
-    WriteScope,
+    AccessMode, FailureCause, HarnessInstanceConfig, HarnessKind, InstanceState, ProjectCopy, Review, StartFailure,
+    TurnOrigin, WriteScope,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
@@ -1260,10 +1260,10 @@ pub trait Harness {
 
     fn prepare_access(&mut self, _mode: &str, _launch: Option<LaunchSession>) {}
 
-    /// Names a delegate's copy of `source`, before a session or a catalog
-    /// probe there. A harness that trusts folders one by one treats `copy` as
-    /// it treats `source`.
-    fn prepare_copy(&mut self, _copy: &str, _source: &str) {}
+    /// Names a delegate's copy, before a session or a catalog probe there. A
+    /// harness that keeps settings of the person's own for a folder by its
+    /// path treats the copy as it treats the folders it came from.
+    fn prepare_copy(&mut self, _copy: &ProjectCopy) {}
 
     fn prepare_fork(&mut self, _history: Option<NativeFork>) {}
 

@@ -2,6 +2,7 @@ pub(crate) mod image_gen;
 mod questions;
 pub(crate) mod review;
 mod rules;
+mod settings;
 mod sign_in;
 mod tools;
 mod workers;
@@ -109,6 +110,9 @@ pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
     known_modes: crowbar_protocol::lever::ANTIGRAVITY_MODES,
     typed_switch: None,
     native_image_generator: Some(image_gen::SPEC),
+    settings_files: settings::FILES,
+    person_settings: settings::of_person,
+    person_settings_variables: &settings::VARIABLES,
     ..acp::HARNESS_SPEC
 };
 

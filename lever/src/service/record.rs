@@ -302,7 +302,7 @@ impl<'a> Recorded<'a> {
         self.store.copy_in_path(cwd)
     }
 
-    pub(super) fn delegates_copy(&self, cwd: &str) -> Result<Option<(String, String)>, ProjectError> {
+    pub(super) fn delegates_copy(&self, cwd: &str) -> Result<Option<ProjectCopy>, ProjectError> {
         self.store.delegates_copy(cwd)
     }
 

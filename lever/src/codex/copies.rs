@@ -1,4 +1,5 @@
 use crate::harness::Failure;
+use crate::project::checkouts::{main_checkout, places_of};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -36,27 +37,12 @@ impl Copies {
     }
 }
 
-fn main_checkout(worktree: &Path) -> Option<PathBuf> {
-    let marker = worktree.join(".git");
-    if !marker.is_file() {
-        return None;
-    }
-    let marker = std::fs::read_to_string(marker).ok()?;
-    let own = worktree.join(marker.strip_prefix("gitdir: ")?.trim_end());
-    let own = own.canonicalize().ok()?;
-    let main = own.parent().filter(|folder| folder.ends_with(".git/worktrees"))?;
-    Some(main.parent()?.parent()?.to_owned())
-}
-
 fn level<'a>(projects: &'a Value, folder: &Path) -> Option<&'a str> {
     projects[folder.to_str()?]["trust_level"].as_str()
 }
 
 fn listed<'a>(projects: &'a Value, folder: &Path) -> Option<&'a str> {
-    let root = folder.ancestors().find(|at| at.join(".git").exists());
-    let main = root.and_then(main_checkout);
-    let folders = [Some(folder), root, main.as_deref()];
-    folders.into_iter().flatten().find_map(|at| level(projects, at))
+    places_of(folder).find_map(|at| level(projects, &at))
 }
 
 fn hooks(answer: &Value) -> Result<impl Iterator<Item = &Value>, Failure> {

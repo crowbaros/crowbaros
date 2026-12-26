@@ -889,7 +889,11 @@ fn in_a_copy(name: &str) -> (Tree, String, crate::project::Folder) {
 fn a_folder_is_in_a_delegates_copy_only_when_the_copy_came_through_a_giver() {
     let (tree, path, _) = in_a_copy("delegates-copy");
     let below = format!("{path}/parts");
-    let found = |folder: &str| tree.store.delegates_copy(folder).unwrap();
+    let found = |folder: &str| {
+        let copy = tree.store.delegates_copy(folder).unwrap()?;
+        assert_eq!(copy.from, std::slice::from_ref(&copy.source));
+        Some((copy.working.path, copy.source.path))
+    };
     for folder in [path.as_str(), &below, "/work/Notes"] {
         assert_eq!(found(folder), None, "{folder}");
     }
