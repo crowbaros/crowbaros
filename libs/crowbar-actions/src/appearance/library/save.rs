@@ -66,7 +66,13 @@ fn kept_after(store: &ThemeStore, theme: &WorkingTheme, saved: &Theme) -> Option
 
 /// Whether the picture the desktop has after saving this theme came from that save or an earlier one.
 fn gives_wallpaper(theme: &WorkingTheme, kept: Option<&str>) -> bool {
-    kept.is_some() && (theme.kept_by_save || theme.illustrated().is_none() || kept != theme.kept.as_deref())
+    let known = theme.illustrated().is_some() && kept == theme.kept.as_deref();
+    kept.is_some()
+        && if known {
+            theme.kept_by_save
+        } else {
+            theme.selected.is_some()
+        }
 }
 
 /// Read a theme with its first picture selected, whatever the desktop shows.

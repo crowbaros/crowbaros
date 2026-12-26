@@ -1544,15 +1544,22 @@ fn going_back_to_no_selected_wallpaper_follows_a_desktop_that_changed_since() {
 }
 
 #[test]
-fn a_theme_whose_new_wallpaper_waited_for_a_kept_one_is_not_applied_once_that_is_released() {
+fn a_theme_whose_wallpapers_changed_under_a_kept_one_is_not_applied_once_that_is_released() {
     let keep = |on| {
         Act::Setup(SetupEdits {
             keep: Some(on),
             ..Default::default()
         })
     };
-    let acts = vec![keep(true), Act::Add, Act::Apply, keep(false)];
-    counts_as_applied_exactly_when_applying_changes_nothing(true, acts).unwrap();
+    for (bare, acts) in [
+        (true, vec![keep(true), Act::Add, Act::Apply, keep(false)]),
+        (
+            false,
+            vec![keep(true), Act::Remove(0), Act::Remove(0), Act::Apply, keep(false)],
+        ),
+    ] {
+        counts_as_applied_exactly_when_applying_changes_nothing(bare, acts).unwrap();
+    }
 }
 
 #[test]
@@ -1602,4 +1609,35 @@ fn a_save_under_a_plain_desktop_makes_no_earlier_wallpaper_a_choice() {
     let saved = home.save(&theme);
     let back = saved.returned_to(&left);
     assert_eq!((back.selected(), back.chose_wallpaper()), (None, false));
+}
+
+#[test]
+fn an_apply_that_leaves_the_wallpaper_alone_makes_no_earlier_one_a_choice() {
+    let home = Home::new();
+    let mut theme = named("Bay");
+    for (name, color) in [("a.bmp", 40), ("b.bmp", 120)] {
+        home.add(
+            &mut theme,
+            &home.picture(name, [color; 3], [color, 0, 0]),
+            PictureUse::Add,
+        );
+    }
+    home.save(&theme);
+    apply(&home, "bay");
+    let first = home.open("bay");
+    let show = |wallpaper| {
+        let change = AppearanceChange {
+            wallpaper: Some(wallpaper),
+            ..Default::default()
+        };
+        appearance::apply(&home.paths, &change).unwrap();
+    };
+    show(WallpaperChange::Plain(Plain::Solid));
+    let mut theme = home.open("bay");
+    show(WallpaperChange::Background("a.bmp".into()));
+    theme.change_color(set(Role::Danger, 0xcc7722)).unwrap();
+    let (saved, result) = save_and_apply(&home.paths, &theme, None).unwrap();
+    result.unwrap();
+    let back = saved.returned_to(&first);
+    assert_eq!((back.wallpaper(), back.chose_wallpaper()), (Some("a.bmp"), false));
 }
