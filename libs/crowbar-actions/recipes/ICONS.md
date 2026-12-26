@@ -61,8 +61,9 @@ The dashboard-icons file `svg/codex.svg` is the logo of another program named
 Codex, so OpenAI's comes from lobe-icons. The dashboard-icons files
 `svg/chatgpt.svg` and `svg/zoom.svg` are older logos of ChatGPT and Zoom.
 
-`zoom.svg` is the icon Zoom's website had in 2023. Zoom's own name in letters is
-newer, but it can't be read at the size the launcher shows.
+`zoom.svg` is the icon Zoom's website had in 2023. The one it has now is in none of
+these sources. They have Zoom's name in letters too, but that can't be read at the
+size the launcher shows.
 
 `ghostty.png` is also the launcher icon that Ghostty's recipe names in
 `desktop.icon_file`.
