@@ -13,9 +13,10 @@ its private SQLite database, and runs each active thread on a harness process
 and Linux control group (`threads/<thread_id>`) of its own.
 Lever starts a thread's harness on demand when that thread needs it and stops it
 after 2 idle minutes, or 8 while the drawer shows that thread. The clock
-starts once the thread's commands and listening servers have ended. A short-lived
-harness process answers thread-less `models`, `efforts`, `commands`, and
-idle-thread `delete` queries and stops after at most 30 seconds idle.
+starts once the thread's commands, listening servers and pending Claude Code
+jobs have ended. A short-lived harness process answers thread-less
+`models`, `efforts`, `commands`, and idle-thread `delete` queries and
+stops after at most 30 seconds idle.
 
 This workspace also holds:
 
@@ -76,9 +77,11 @@ CROWBAR_CODEX=~/.local/bin/codex cargo test --locked --test suite -- --ignored r
 The real Claude Code has checks of the same kind for its
 [delegates](tests/suite/codex/real_claude.rs) and its
 [switches](tests/suite/switches/real_client.rs), and the real OpenCode for its
-[delegates](tests/suite/codex/real_opencode.rs). Pull requests do not run
-them, so run them by hand when you change how Lever starts, checks or sets
-either harness:
+[delegates](tests/suite/codex/real_opencode.rs). Both check
+[reminders and scheduled jobs](../docs/development/lever-scheduled-jobs-2026-12-26.md)
+and [which schedules belong to a thread](../docs/development/lever-schedule-ownership-2026-12-26.md).
+Pull requests do not run them, so run them by hand when you change
+how Lever starts, checks or sets either harness:
 
 ```sh
 CROWBAR_CLAUDE=~/.local/bin/claude cargo test --locked --test suite -- --ignored real_claude
@@ -570,9 +573,10 @@ Harness instances are never passed on Lever's command line.
 
 A thread gets its own harness on demand. Its idle clock runs while it has
 no working turn, working subagent, command in the background, listening
-server, waiting request or pending Model or mode change. Lever stops it
-after `--idle-timeout-ms` (default `120000`, 2 minutes), or four times that
-long while the drawer shows that thread. Changing the view leaves the clock
+server, pending Claude Code job, waiting request or pending Model or mode
+change. Lever stops it after `--idle-timeout-ms` (default `120000`,
+2 minutes), or four times that long while the drawer shows that thread.
+Changing the view leaves the clock
 where it was. On the next message Lever starts a fresh harness if needed
 and picks the session up again via `session/load`.
 
@@ -1197,10 +1201,12 @@ ACP today:
   the background reports back after the turn ends, and Claude Code goes on
   with no prompt. It sends `init` at the start of such a run, which opens a
   turn with `"origin":"harness"`, and one `result` at its end, which ends the
-  turn. Quiet never does, and each report is a turn of its own. The harness is
-  not idle while such a turn works or while `background_tasks_changed` lists
-  work that is not ambient. A settings change waits for both, until the
-  person's next message. Claude Code clears that list a moment before it sends
+  turn. Quiet never does, and each report is a turn of its own. A
+  [scheduled job](#claude-code-jobs) starts its turn the same way.
+  The harness stays busy while such a turn works, a session job is pending
+  or `background_tasks_changed` lists work that is not ambient. A settings
+  change waits for this work to finish and for the person's next message.
+  Claude Code clears that list a moment before it sends
   `init`, so the change also waits until the harness has been idle for
   `--wake-quiet-ms`. It does the same for a harness whose subagents reported.
   `set-free-models` does not wait for that, because Lever refuses the whole
@@ -1972,6 +1978,7 @@ ACP today:
   connection release it. None of these stops the other thread. The
   machine event tools `wait` and `set_wait` keep their own event types.
 - **A wait that outlasts its turn, and a schedule.**
+  Use `set_wait` for reminders and anything that must outlast a restart.
   The `set_wait` tool takes a `note` saying what to do when the wait comes.
   Every `time` wait needs one. For an event it is optional. The note
   can hold up to 1,024 UTF-8 bytes of visible text. It should make sense
@@ -2071,9 +2078,11 @@ ACP today:
   use or capture share, which lasts a turn or is an allowance of its own, so
   the in-turn `wait` takes it and `set_wait` does not.
 
-  `list_waits` lists the thread's waits with their full notes.
-  `end_wait(wait)` ends one of them. Both are allowed by default in Ask
-  first. With `set_wait` the Agent sets itself to work later, so in Ask
+  `list_waits` lists the thread's waits with their notes. It also shows
+  [Claude Code jobs](#claude-code-jobs) as one group. `end_wait(wait)` ends
+  one saved wait. For a native job the Agent can use Claude Code's own
+  cancellation tools. Lever allows `list_waits` and `end_wait` by default
+  in Ask first. With `set_wait` the Agent sets itself to work later, so in Ask
   first the person approves the call (`crowbar_set_wait`). The request
   shows the trigger and the full note, if any. Lever declines a request
   it cannot show in full without revealing private or shared text.
@@ -2107,8 +2116,10 @@ ACP today:
     keeps the latest match. A one-time wait keeps the first. Two waits
     of one thread start their turns one after the other.
 
-  **A Stop holds every wait.** A `stop` holds the waits of the thread it
-  stops, whether or not a turn works, and `stop-all` holds every thread's.
+  **A Stop holds every saved wait.** A `stop` holds the saved waits of the
+  thread it stops, whether or not a turn works, and `stop-all` holds every
+  thread's. Both end [Claude Code jobs](#claude-code-jobs) in the threads
+  they stop.
   Held (`"held":"stop"`), a wait starts no turn, and what comes while it is
   held starts none later: a schedule moves past its times, and a wait for once
   whose time passed, or whose process ended, while it was held stays listed,
@@ -5480,9 +5491,9 @@ Use the returned link verbatim in a reply.
 ```
 
 `stop_thread` takes only `thread_id`. It uses the thread's Stop, including
-attached work, subagents and background commands, drops queued messages and holds
-waits.
-The result includes `thread_id`, `link`, `state` and `stopped`. A true
+attached work, subagents and background commands. It drops queued messages,
+holds saved waits and ends all [Claude Code jobs](#claude-code-jobs) in that
+thread. The result includes `thread_id`, `link`, `state` and `stopped`. A true
 `stopped` means there was work to stop. The state can still be `stopping`
 while a harness cancels. A thread's Stop stands until the person sends
 another message.
@@ -6112,8 +6123,8 @@ For a project, only the person can request, confirm or restore an archive.
    Lever returns `project-archive-preview` with the name, primary
    folder, revision and counts of member threads, attached threads
    outside the project, work in progress, requests, queued messages,
-   pending reports, running actions, waits, time schedules and
-   windows on the person's workspaces.
+   pending reports, running actions, waits, time schedules, Claude Code
+   jobs (`session_jobs`) and windows on the person's workspaces.
    The review includes up to three short names each for attached
    threads, working threads, requests, waits, schedules and windows.
    The revision covers the work beyond the names shown, and no windows.
@@ -6130,7 +6141,8 @@ For a project, only the person can request, confirm or restore an archive.
    project. If work changed meanwhile, the archive is refused and needs
    a new review. Lever then saves
    which threads it put away, withdraws requests, stops work, drops
-   queued messages and pending reports, holds waits and ends Shares.
+   queued messages and pending reports, holds saved waits and ends
+   Claude Code jobs and Shares.
    Stopping attached work elsewhere leaves its records where they were.
    The `project-archived` reply supplies the project and its `archive` ID.
 3. Send `{"op":"restore-project","project":"p-book","archive":"…"}`
@@ -6709,13 +6721,14 @@ outside projects and a project’s primary path for a move into it.
 
 Lever verifies the destination and checks that the reviewed thread,
 turn count and registered folders still match. Finish outstanding work,
-project actions, requests and queued messages first. A delegated,
+project actions, requests and queued messages first. Stop the thread’s
+[Claude Code jobs](#claude-code-jobs) or let them finish. A delegated,
 promoted or Side thread keeps the folder it was given. Archive an attached
 Side or make it independent before moving its parent. A successful move replies with
 `project-saved` and the destination `project` or `null`. The thread keeps
 its ID, messages and attachments. Files stay in place. Shares and root
-allowances end. Active waits are held as `moved` until the person’s next
-message. Lever stops the thread’s harness so it cannot reuse cached folder
+allowances end. Lever holds active saved waits as `moved` until the person’s
+next message. It stops the thread’s harness so it cannot reuse cached folder
 instructions. The next turn checks the new working folder and starts a
 fresh session with a bounded handoff. An old link confers no access.
 
@@ -7911,9 +7924,11 @@ chronological sequence with `acts`, `thoughts`, `compactions`, `subagents`, and
 began), and the messages that wait behind it or for its harness, that a Stop
 dropped, or whose delivery is uncertain (`"queued":[...]`, each with Lever's
 `queued` ID, its `text`, and a `state`
-of `queued`, `steering`, `confirming`, `dropped`, or `uncertain`). A turn the harness began itself carries
-`"origin":"harness"` and an empty `"message"`. An idle compaction has the
-same origin with `"message":"/compact"`. A thread's `"working"` is `true`
+of `queued`, `steering`, `confirming`, `dropped`, or `uncertain`).
+A turn the harness began itself carries `"origin":"harness"`. Its `message`
+is `Claude Code started a scheduled turn` for a scheduled job, `/compact`
+for an idle compaction and empty for a background report.
+A thread's `"working"` is `true`
 while any of its turns or subagents still works, a background command runs
 or a server listens.
 
@@ -8121,8 +8136,9 @@ that waits, whether or not a turn is working, and with `turn`, only that
 turn's. A message sent to a thread whose history Lever is still reading from
 the harness is not sent after a Stop: it is answered `working` once the
 history is read. A thread with no turn working is answered `ok` too.
-A Stop holds the thread's waits until the person's next message to it, and
-keeps them (see [the harness](#the-harness)).
+Stopping the thread ends its [Claude Code jobs](#claude-code-jobs) and
+holds its saved waits until the person's next message to it
+(see [the harness](#the-harness)).
 
 Omit `turn` to stop the whole thread. A parent Stop then reaches all its
 attached children, including their follow-ups, even while the parent is
@@ -8323,7 +8339,7 @@ Reply:
 {"reply":"waits","waits":[{"wait":"w-01a2b3c4d5e6","thread":"t-01a2b3c4d5e6","on":"time","what":"Every 30 minutes","note":"Check the backup log.\nReport failed uploads here.","repeat":true,"next":1796457600,"set":1796450000,"turns":0}]}
 ```
 
-Each wait has Lever's `wait` ID, its `thread`, what it waits `on`
+Each saved wait has Lever's `wait` ID, its `thread`, what it waits `on`
 (`window_opened`, `window_closed`, `process_exited`, `service_started`,
 `service_failed`, `notification_arrived`, `file_changed`, or `time`), `what` it
 waits on in words, its full `note` if it has one, whether it waits again after
@@ -8339,16 +8355,69 @@ a gap moves the next occurrence.
 
 Errors: `invalid-request`, `storage-error`.
 
+#### Claude Code jobs
+
+A pending `/loop`, `CronCreate` or `ScheduleWakeup` job keeps Claude Code
+running in that thread. Claude Code sets the times and starts the turns.
+The drawer and `crowbar-agent waits` list these jobs together, with their
+next local times when known and the end dates Claude Code gives repeating
+jobs. A repeating job stays on the list through its last known run, even
+when that falls after its expiry. A loop that chooses when to wake up
+appears as **Self-paced loop**. A scheduled turn says **Claude Code started
+a scheduled turn** in the live conversation and its history.
+
+The group has `"on":"session"`. Its `note` describes the scope of Stop
+and lists the jobs. The `jobs` list carries each `label` and, when known,
+the job's `next` and `ends` in seconds since 1970. The drawer uses those
+times to follow the person's clock format while the list is open.
+Each prompt is shown on one line, up to 240 characters.
+Lever shows `[private]` for sensitive or shared text. The same note goes
+to `list_waits` and to peers watching waits. The group's `next` is the
+earliest known time. Its ID changes when a job joins or leaves the group
+or a wakeup replaces another.
+
+A **Stop** for that ID ends all Claude Code jobs in this thread. Claude
+Code offers Lever no way to cancel one job directly without another Model
+turn, so Lever ends that process. If other work is using it, wait for it
+to finish or stop the whole thread. Ending the group leaves saved waits
+alone. Stopping the thread holds those waits until the person's next message.
+
+Restarting Lever or losing the process ends the group. Claude Code can
+restore a `CronCreate` job when it resumes a session. Lever marks the
+session in `ignored_sessions` before creation and releases it when the
+last such job ends. If a marked session ends first, Lever keeps its
+history and gives a fresh session the usual handoff of up to 64 KiB.
+Lever stores no schedule in the marker. The old transcript stays available
+for deletion with the thread. Resuming it outside Lever can restore jobs.
+
+Lever declines `CronCreate` with `durable: true` because project jobs can run
+in other threads. Existing project jobs stay outside the group. Only the
+thread's main Claude Code session can schedule a job. Let the jobs end
+or stop them before changing harnesses or making the thread a project.
+If the Agent makes a project, the turn can finish in the old session.
+Use `set_wait` for work that should continue after that turn.
+
+Lever leaves OpenCode's scheduler running so the person's existing jobs
+can still run. It leaves the automation tools out of OpenCode sessions it
+starts. OpenCode provides all six tools together, including the one that
+lists jobs. To see or change those jobs, open OpenCode outside Lever.
+Use `set_wait` for reminders and work that needs to survive a restart.
+See the [idle and restart checks](../docs/development/lever-scheduled-jobs-2026-12-26.md)
+and the [checks of helper permissions and expiry](../docs/development/lever-schedule-ownership-2026-12-26.md).
+
 #### `end-wait`
 
-Ends a wait. Either socket may end one.
+Ends a saved wait or a Claude Code group. Either socket may end one.
 
 ```json
 {"op":"end-wait","wait":"w-01a2b3c4d5e6"}
 ```
 
 Reply `{"reply":"ok"}`, and a `wait` event with `"state":"ended"` follows.
-Errors: `no-wait`, `invalid-request`, `storage-error`.
+An old group ID gives `no-wait`. A group that shares its process with
+other work gives `working`. If Lever cannot save the Stop, it gives
+`storage-error`. Both refusals carry the group ID in `request`. A malformed
+request gives `invalid-request`.
 
 #### `notified`
 
@@ -8419,9 +8488,10 @@ in a resumed thread. The person's messages omit it.
   A turn returning [results](#what-a-report-holds) carries `"origin":"task-result"`
   and the message Lever prepared from the assigned turn.
 
-  A turn the harness began itself, or one Lever ended when it went quiet and
-  that works again, comes with `"text":""` and `"origin":"harness"`.
-  An idle compaction carries `"text":"/compact"` and `"origin":"harness"`.
+  A turn the harness began itself carries `"origin":"harness"`. Its `text`
+  is `Claude Code started a scheduled turn` for a scheduled job, `/compact`
+  for an idle compaction and empty for a background report, including one
+  that works again after going quiet.
 
 - **`prompt-suggestion`** offers a draft for the latest completed turn.
   A null `text` withdraws it. Starting another turn clears it. While the
@@ -8763,7 +8833,9 @@ Pushed to every connection that sent `waits` with `watch`:
   is `waiting`, `held`, or `ended`, and `wait` is the wait as `waits` lists
   it. An ended wait says `why`: `came` (it was for once and its turn
   started), `ended` (the person or the Agent ended it), or `thread` (its
-  thread was deleted).
+  thread was deleted). A group of Claude Code jobs reports `ended` when
+  its ID leaves the list. If jobs remain under a new ID, a `waiting`
+  event follows for that group.
 
   ```json
   {"event":"wait","state":"held","wait":{"wait":"w-01a2b3c4d5e6","thread":"t-01a2b3c4d5e6","on":"window_opened","what":"A window opens (app foot)","repeat":true,"held":"stop","set":1796450000,"turns":1}}

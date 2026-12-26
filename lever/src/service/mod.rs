@@ -1067,6 +1067,26 @@ impl Service {
     /// Whether anything of a thread, or of an instance's probe, still needs
     /// the harness process in this slot.
     fn slot_has_active_work(&self, key: &HarnessKey) -> bool {
+        self.harnesses.session_wait(key).is_some() || self.slot_has_other_work(key)
+    }
+
+    fn schedule_recorded(&mut self, key: &HarnessKey) {
+        if let Some(thread) = key.thread_id()
+            && let Some(harness) = self.harnesses.harness_mut(key)
+        {
+            let secrets = self.turns.secrets();
+            let shares = self.turns.shares();
+            harness.schedule_recorded(&|text| {
+                requests::can_record_scope(text)
+                    && crate::mcp::visible_wait_note(text)
+                    && !shares.note_contains_share(thread, text)
+                    && !secrets.names_private_file(thread, text)
+                    && secrets.redact(thread, text) == text
+            });
+        }
+    }
+
+    fn slot_has_other_work(&self, key: &HarnessKey) -> bool {
         self.turns.has_active_work_for(key)
             || key.thread_id().is_some_and(|tid| {
                 self.terminal_reads.has_work_for_thread(tid)

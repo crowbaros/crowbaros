@@ -1444,6 +1444,10 @@ impl<'a> Recorded<'a> {
         self.store.thread_meta(thread_id)
     }
 
+    pub(super) fn check_session_resume(&self, instance: &str, key: Option<&str>, session: &str) -> Result<(), String> {
+        self.store.check_session_resume(instance, key, session)
+    }
+
     pub(super) fn resume_starts(&self, thread: &str, count: u64) -> Result<(u64, u64), String> {
         let (recent, live) = self.store.resume_starts(thread, count)?;
         let first = self
@@ -2585,6 +2589,7 @@ impl<'a> Recorder<'a> {
         &mut self,
         thread_id: &str,
         afresh: bool,
+        message: &str,
         now: i64,
         log: &mut Log,
     ) -> Result<u64, ()> {
@@ -2606,7 +2611,7 @@ impl<'a> Recorder<'a> {
         }
         match reopened {
             Some(turn) => Ok(turn),
-            None => self.store.begin_harness_turn(thread_id, now).map_err(|err| {
+            None => self.store.begin_harness_turn(thread_id, message, now).map_err(|err| {
                 store_failed(log, &err);
             }),
         }
@@ -3185,6 +3190,16 @@ impl<'a> Recorder<'a> {
                 None
             }
         }
+    }
+
+    pub(super) fn set_session_schedule(&self, thread: &str, session: &str, active: bool) -> Result<(), String> {
+        self.store.set_session_schedule(thread, session, active, unix_now())
+    }
+
+    pub(super) fn retire_scheduled_session(&mut self, thread: &str, session: &str) -> Result<(), String> {
+        self.store.retire_scheduled_sessions(Some((thread, session)))?;
+        self.turns.retire_secret_files(thread);
+        Ok(())
     }
 
     /// Keeps the harness session a thread works in across its continuation-key peer group.

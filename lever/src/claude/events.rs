@@ -74,6 +74,112 @@ impl ClaudeHarness {
         self.pending_controls.insert(id, PendingControl::Context { session_id });
     }
 
+    fn main_schedule_hook(&self, value: &Value) -> bool {
+        let Some(session) = self
+            .options
+            .thread_id
+            .as_ref()
+            .and_then(|thread| self.thread_to_session.get(thread))
+        else {
+            return false;
+        };
+        let req = &value["request"];
+        let input = &req["input"];
+        req["subtype"] == "hook_callback"
+            && value["parent_tool_use_id"].is_null()
+            && caller::main_only(value)
+            && value.get("session_id").is_none_or(|s| s == session)
+            && caller::main_only(req)
+            && caller::main_only(input)
+            && req.get("parent_tool_use_id").is_none()
+            && input.get("parent_tool_use_id").is_none()
+            && input["session_id"] == *session
+    }
+
+    fn observe_schedule(&mut self, value: &Value) {
+        if self.is_probe_slot
+            || self.options.unsaved
+            || self.options.limited.is_some()
+            || !value["parent_tool_use_id"].is_null()
+            || !caller::main_only(value)
+            || !caller::main_only(&value["message"])
+        {
+            return;
+        }
+        let Some(thread) = self.options.thread_id.as_deref() else {
+            return;
+        };
+        let Some(session) = self.thread_to_session.get(thread) else {
+            return;
+        };
+        if value["type"] == "control_request" {
+            let req = &value["request"];
+            if self.main_schedule_hook(value) {
+                self.schedule.hook(thread, req, jiff::Timestamp::now().as_millisecond());
+            }
+            return;
+        }
+        if value["session_id"] != *session {
+            return;
+        }
+        match value["type"].as_str() {
+            Some("command_lifecycle") => self.schedule.lifecycle(value),
+            Some("result") => self.schedule.finished(),
+            Some("assistant")
+                if self.main_session_works()
+                    && !self.stop_requested
+                    && value.get("parent_tool_use_id") == Some(&Value::Null)
+                    && value["message"]["role"] == "assistant" =>
+            {
+                for block in value["message"]["content"].as_array().into_iter().flatten() {
+                    if block["type"] != "tool_use" || !caller::main_only(block) {
+                        continue;
+                    }
+                    let (Some(id), Some(name)) =
+                        (block["id"].as_str().filter(|s| !s.is_empty()), block["name"].as_str())
+                    else {
+                        continue;
+                    };
+                    if self.thread_tool_ids.get(thread).is_some_and(|known| known.contains(id))
+                        || !matches!(name, "CronCreate" | "CronDelete" | "CronList" | "ScheduleWakeup")
+                    {
+                        continue;
+                    }
+                    let input = &block["input"];
+                    let prompt = input["prompt"]
+                        .as_str()
+                        .map_or_default(|text| self.redact_for_thread(Some(thread), text));
+                    self.schedule.call(id, name, input, prompt);
+                }
+            }
+            Some("user")
+                if self.main_session_works()
+                    && !self.stop_requested
+                    && value.get("parent_tool_use_id") == Some(&Value::Null)
+                    && value["message"]["role"] == "user" =>
+            {
+                let Some(blocks) = value["message"]["content"].as_array() else {
+                    return;
+                };
+                for block in blocks {
+                    if block["type"] == "tool_result"
+                        && let Some(id) = block["tool_use_id"].as_str()
+                        && caller::main_only(block)
+                    {
+                        let success = blocks.len() == 1 && block.get("is_error").is_none_or(|error| error == false);
+                        self.schedule.result(
+                            thread,
+                            id,
+                            success.then_some(&value["tool_use_result"]),
+                            jiff::Timestamp::now().as_millisecond(),
+                        );
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
     pub(super) fn handle_message(&mut self, value: Value, events: &mut Vec<HarnessEvent>) {
         let Some(msg_type) = value.get("type").and_then(Value::as_str) else {
             return;
@@ -84,6 +190,7 @@ impl ClaudeHarness {
         if msg_type == "result" && !self.session_initialized && self.startup_result(&value, events) {
             return;
         }
+        self.observe_schedule(&value);
         match msg_type {
             "control_response" => self.handle_control_response(&value, events),
             "control_request" => self.handle_control_request(&value, events),
@@ -717,6 +824,35 @@ impl ClaudeHarness {
             return;
         };
         if req["subtype"] == "hook_callback" && self.options.limited.is_none() {
+            if req["callback_id"] == caller::SCHEDULE || req["callback_id"] == caller::SCHEDULE_STOP {
+                let input = &req["input"];
+                let response = if req["callback_id"] == caller::SCHEDULE_STOP {
+                    json!({})
+                } else if self.schedule.retiring {
+                    json!({"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny",
+                        "permissionDecisionReason":"This session ends after the project move. Use set_wait for work that should continue."}})
+                } else if input["hook_event_name"] == "PreToolUse"
+                    && input["tool_name"] == "CronCreate"
+                    && input["tool_input"]["durable"] == true
+                {
+                    json!({"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny",
+                        "permissionDecisionReason":"Project jobs can run in other threads. Use set_wait for reminders and anything that must outlast a restart."}})
+                } else if self.main_schedule_hook(value)
+                    && self.main_session_works()
+                    && !self.stop_requested
+                    && self.schedule.pending(req)
+                {
+                    self.schedule.hooks.push(request_id.into());
+                    return;
+                } else {
+                    json!({"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny",
+                        "permissionDecisionReason":caller::DENIED}})
+                };
+                self.send_json(&json!({"type":"control_response","response":{
+                    "subtype":"success","request_id":request_id,"response":response
+                }}));
+                return;
+            }
             if self.stop_requested || (self.active_turn.is_none() && !self.main_session_works()) {
                 self.caller.end();
             } else if self.active_turn.is_none() {
@@ -1931,7 +2067,10 @@ impl ClaudeHarness {
         self.main_stream_saw_text = false;
         self.main_stream_saw_thinking = false;
         self.main_active_thought_id = None;
-        events.push(HarnessEvent::OwnTurnBegan { thread_id });
+        events.push(HarnessEvent::OwnTurnBegan {
+            thread_id,
+            message: self.schedule.heading(),
+        });
     }
 
     pub(super) fn drop_own_turn(&mut self) {
@@ -1964,6 +2103,7 @@ impl ClaudeHarness {
         self.own_turn = OwnTurn::None;
         self.background_work = false;
         self.had_background_work = false;
+        self.schedule = schedule::Schedule::default();
         self.deferred_turn_finish = None;
         self.stop_requested = false;
         self.main_stream_saw_text = false;

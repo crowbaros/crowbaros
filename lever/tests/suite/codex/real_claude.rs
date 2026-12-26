@@ -13,9 +13,11 @@ use crate::projects::copies::{git, repo};
 use std::fs;
 use std::io::Write;
 
+mod scheduled;
+
 pub(super) fn real_claude(dir: &Path, calls: &Value) -> (Model, Value) {
     let program = std::env::var("CROWBAR_CLAUDE").expect("set CROWBAR_CLAUDE to the program");
-    let (model, port) = start_script("model_stub.py", &["claude", &calls.to_string()]);
+    let (model, port) = start_script("model_stub.py", &["claude", &calls.to_string(), dir.to_str().unwrap()]);
     let account = dir.join("account");
     fs::create_dir(&account).unwrap();
     let instance = json!({"id":"real","kind":"claude-code","name":"Real","enabled":true,"program":program,
@@ -36,6 +38,17 @@ pub(super) fn large_model(models: &Value) -> String {
         .map(|model| model["id"].as_str().unwrap())
         .find(|id| id.contains("opus") || id.contains("sonnet"));
     model.unwrap_or_else(|| panic!("{models}")).to_owned()
+}
+
+#[test]
+#[ignore = "needs CROWBAR_CLAUDE, an installed Claude Code"]
+fn real_claude_sets_a_reminder_with_lever() {
+    let dir = TempDir::new();
+    let (_model, instance) = real_claude(&dir.0, &json!([]));
+    let lever = start_with_instances(&dir.0, vec![instance]);
+    let mut peer = handshake(&lever.person);
+    let model = ready(&mut peer, &dir.0);
+    super::real_opencode::ask_for_reminder(&mut peer, &dir.0, &model);
 }
 
 fn look_for_tools() -> Value {

@@ -1508,7 +1508,8 @@ exercise the choices and verify which prompts reach the harness.
   waits while a subagent's request does: Lever says to answer it, or stop the thread, first.
   When the harness goes on by itself after a subagent reported, its turn shows a quiet line,
   `The Agent went on after a subagent reported`, in place of a message, and a message sent
-  meanwhile takes that turn over. Automatic `/compact` turns render as an inline compaction
+  meanwhile takes that turn over. A job that starts a turn shows
+  `Claude Code started a scheduled turn`. Automatic `/compact` turns render as an inline compaction
   status row without a user message bubble. Messages sent during compaction wait for the turn
   to finish.
   The brief of a delegate folds the same way in the child thread (`brief:<turn>`). The row says
@@ -2237,6 +2238,11 @@ exercise the choices and verify which prompts reach the harness.
   of the note has its own line. The state or countdown and the condition
   stay together below it. **Details** and the thread's details show the
   full note with the condition.
+  Claude Code jobs share one entry. It says that Stop or restart ends
+  all Claude Code jobs in this thread. **Details** lists the jobs with
+  their next local times when known and when repeating jobs expire.
+  Stopping that group leaves saved waits alone. If other work is using
+  the process, wait for it to finish or stop the whole thread.
   While any wait is active and reduced motion is off,
   the icon and summary label animate with the left-to-right shimmer; held waits
   render steady. **Details** (`waits`) expands real-time details in place:
@@ -2247,14 +2253,15 @@ exercise the choices and verify which prompts reach the harness.
   details to leave room for the decision. Open **Details** to return to
   the log at the same line and fold the request without answering it.
   When one wait is active, **Stop** sits inline beside **Details** and ends
-  that durable Lever wait (`end-wait:<id>`), stops the explicitly named
-  delegated child (`stop-wait-child:<thread>`), or interrupts the active turn
+  that saved wait or group of Claude Code jobs (`end-wait:<id>`), stops the
+  explicitly named delegated child (`stop-wait-child:<thread>`), or interrupts the active turn
   (`stop-wait-turn`) for an in-turn harness command that cannot be cancelled
   individually. When several waits are active together, the collapsed row omits
   an ambiguous bulk **Stop** and expanding **Details** offers a scoped **Stop**
   on each entry. Each thread's details in the list still show how many
-  durable waits it has and how many are held. The shell asks Lever for every
-  wait when it connects, and follows each change. A turn a wait started shows
+  waits it has and how many are held. Claude Code jobs count as one group.
+  The shell asks Lever for every wait when it connects, and follows each
+  change. A turn a saved wait started shows
   what came, with a clock, where the person's message would be, and offers no
   **Retry**.
 - **Running** above the message box identifies a command or server still
@@ -2451,10 +2458,11 @@ exercise the choices and verify which prompts reach the harness.
   - **Move conversation** keeps the thread and its history. Agents in the
     destination project can find it. Agents in the old project lose that
     access. At home the thread shares no history with other home threads.
-    Finish current work and requests first. A Side stays where it was
-    asked, and a conversation with an attached Side moves once you archive
-    the Side or make it independent. Shares and root allowances
-    end. Waits pause until your next message. **Undo move** returns to
+    Finish current work and requests first. Stop any Claude Code jobs in
+    the thread or let them finish. A Side stays where it was asked, and a
+    conversation with an attached Side moves once you archive the Side or
+    make it independent. Shares and root allowances end. Saved waits
+    pause until your next message. **Undo move** returns to
     the previous folder if the thread and folder still match. It cannot
     recall information already read, restore grants or replay work.
   - **Start fresh there** opens an independent draft with just the text

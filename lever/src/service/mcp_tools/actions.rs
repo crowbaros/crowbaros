@@ -64,6 +64,7 @@ struct Target {
     stopped: bool,
     children: Vec<String>,
     waits: Vec<String>,
+    session_wait: Option<String>,
     subagents: Vec<String>,
     ends: Ends,
     steers: Vec<u64>,
@@ -129,6 +130,7 @@ impl Target {
             .collect();
         Some(Self {
             waits: service.active_wait_ids(id)?,
+            session_wait: service.session_wait(id).map(|wait| wait.wait.clone()),
             live_model: live_model.map(str::to_owned),
             live_effort: live_effort.map(str::to_owned),
             access: record.access_config(id).ok()?,
@@ -518,6 +520,9 @@ impl Action {
                 count(target.queue.len() + target.steers.len(), "queued message"),
                 count(target.waits.len(), "wait")
             );
+            if target.session_wait.is_some() {
+                detail.push_str(" This also ends all Claude Code jobs in this thread.");
+            }
         }
         if detail.len() > 16 * 1024 || !super::super::requests::can_record_scope(&detail) {
             return Err(invalid(

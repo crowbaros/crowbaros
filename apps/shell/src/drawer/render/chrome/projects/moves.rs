@@ -31,7 +31,9 @@ pub(super) fn items(proj: &ProjectFormState) -> Vec<ProjectItem> {
                 action(
                     "folder",
                     "Move conversation",
-                    &format!("Keep this thread and its history. {visibility} Waits pause until your next message."),
+                    &format!(
+                        "Keep this thread and its history. {visibility} Saved waits pause until your next message."
+                    ),
                     ThreadAction::MoveConversation,
                 ),
                 action("plus", "Start fresh there", fresh, ThreadAction::StartFresh),
@@ -153,7 +155,7 @@ pub(super) fn summary(proj: &ProjectFormState, room: Pixels, p: Palette) -> Opti
                     } else {
                         lines.push(format!("New location  {}", path(next)));
                     }
-                    lines.push("Idle conversations in this folder keep their history and relative subfolders. The next turn uses the new location’s instructions and limits. Files stay in place. Waits pause, shares and root access end.".into());
+                    lines.push("Idle conversations in this folder keep their history and relative subfolders. The next turn uses the new location’s instructions and limits. Files stay in place. Saved waits pause. Shares and root access end.".into());
                 }
             }
         }

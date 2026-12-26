@@ -143,6 +143,9 @@ fn review_lines(review: &ProjectArchivePreview, home: Option<&str>) -> Vec<Strin
     ) {
         lines.push(format!("Stop {work}."));
     }
+    if review.session_jobs != 0 {
+        lines.push(format!("End {}.", count(review.session_jobs, "Claude Code job", &[])));
+    }
     if review.requests != 0 {
         lines.push(format!(
             "Withdraw {}.",

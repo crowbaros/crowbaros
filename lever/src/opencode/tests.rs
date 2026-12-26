@@ -2346,6 +2346,35 @@ fn ask_first_permission_classifies_every_builtin_mcp_tool() {
 }
 
 #[test]
+fn only_the_automation_tools_are_removed_from_opencodes_plugins() {
+    let settings = json!({
+        "plugin":["local"],
+        "plugins":[{"package":"reader","options":{"quiet":true}}, "opencode.tool.automation"],
+        "permission":{"*":"allow"},
+        "agent":{"author":{"permission":{"*":"allow"}}}
+    });
+    for automations in [None, Some(true), Some(false)] {
+        let mut given = settings.clone();
+        if let Some(enabled) = automations {
+            given["automations"] = json!(enabled);
+        }
+        let config: Value = serde_json::from_str(&opencode_config_content(Some(&given.to_string()), &[])).unwrap();
+        assert_eq!(config.get("automations"), given.get("automations"));
+        assert_eq!(config["plugin"], given["plugin"]);
+        assert_eq!(
+            config["plugins"],
+            json!([
+                given["plugins"][0],
+                "opencode.tool.automation",
+                "-opencode.tool.automation"
+            ])
+        );
+        assert_eq!(config["permission"], given["permission"]);
+        assert_eq!(config["agent"]["author"], given["agent"]["author"]);
+    }
+}
+
+#[test]
 fn opencode_config_content_disables_self_update_adds_ask_first_and_preserves_other_keys() {
     let default_cfg: Value = serde_json::from_str(&opencode_config_content(None, &[])).unwrap();
     assert_eq!(default_cfg["update"], json!("disable"));

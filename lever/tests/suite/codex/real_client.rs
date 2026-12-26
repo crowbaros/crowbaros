@@ -137,6 +137,18 @@ pub(super) fn instance_ready(peer: &mut UnixStream, cwd: &Path, id: &str, state:
     models
 }
 
+pub(super) fn schedule_results(folder: &Path) -> Vec<String> {
+    let path = folder.join("schedule-results.json");
+    let mut response = None;
+    wait_within(PATIENCE, "the helper to check its scheduling tools", || {
+        response = fs::read(&path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+        response.is_some()
+    });
+    response.unwrap()
+}
+
 pub(super) fn heard(peer: &mut UnixStream, child: &str) -> Vec<Value> {
     let record = resume(peer, child);
     let answer = record["turns"][0]["answer"].as_str().unwrap();

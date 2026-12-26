@@ -5880,6 +5880,7 @@ fn answer_waits_and_projects(peer: &mut UnixStream) {
 fn a_wait(id: &str, thread: &str, held: Option<&str>) -> WaitWire {
     WaitWire {
         calendar: None,
+        jobs: Vec::new(),
         wait: id.into(),
         thread: thread.into(),
         on: "time".into(),

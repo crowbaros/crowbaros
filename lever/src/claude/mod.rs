@@ -13,6 +13,7 @@ mod protocol;
 mod review;
 pub(crate) mod sandbox;
 pub(crate) use review::supports_limited;
+mod schedule;
 mod session;
 mod settings;
 mod switches;
@@ -384,6 +385,7 @@ pub(crate) struct ClaudeHarness {
     prompt_taken: bool,
     prompt_hurried: bool,
     own_turn: OwnTurn,
+    schedule: schedule::Schedule,
     background_work: bool,
     had_background_work: bool,
     suggestion_source: Option<(u64, String)>,
@@ -493,6 +495,7 @@ impl ClaudeHarness {
             prompt_taken: false,
             prompt_hurried: false,
             own_turn: OwnTurn::None,
+            schedule: schedule::Schedule::default(),
             background_work: false,
             had_background_work: false,
             suggestion_source: None,
@@ -610,6 +613,7 @@ impl Harness for ClaudeHarness {
         for msg in raw_messages {
             self.handle_message(msg, &mut events);
         }
+        self.schedule.expire(jiff::Timestamp::now().as_millisecond());
         let retried_during_messages = !retried_before && self.retried_fresh;
         if eof && self.transport.is_some() && !retried_during_messages {
             self.caller.close();
@@ -713,7 +717,40 @@ impl Harness for ClaudeHarness {
     }
 
     fn has_pending_events(&self) -> bool {
-        !self.pending_events.is_empty()
+        !self.pending_events.is_empty() || self.schedule.timeout() == Some(std::time::Duration::ZERO)
+    }
+
+    fn next_timeout(&self) -> Option<std::time::Duration> {
+        self.schedule.timeout()
+    }
+
+    fn session_wait(&self) -> Option<std::sync::Arc<crowbar_protocol::lever::WaitWire>> {
+        self.schedule.wait.clone()
+    }
+
+    fn scheduling(&self) -> bool {
+        self.schedule.scheduling()
+    }
+
+    fn scheduled_session(&self) -> Option<&str> {
+        if self.schedule.resumes_jobs() {
+            self.session_for_thread(self.options.thread_id.as_deref()?)
+        } else {
+            None
+        }
+    }
+
+    fn retiring_after_move(&mut self) {
+        self.schedule.retiring = true;
+    }
+
+    fn schedule_recorded(&mut self, visible: &dyn Fn(&str) -> bool) {
+        self.schedule.protect(visible);
+        for request_id in std::mem::take(&mut self.schedule.hooks) {
+            self.send_json(&serde_json::json!({"type":"control_response","response":{
+                "subtype":"success","request_id":request_id,"response":{}
+            }}));
+        }
     }
 
     fn signed_in_as(&self) -> Option<&str> {

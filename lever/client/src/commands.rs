@@ -589,7 +589,7 @@ pub(crate) fn waits(lever: &mut Connection) -> Result<Ended> {
         } else if let (Some(next), None) = (wait.next, wait.held.as_ref()) {
             how.push(format!("next {}", from_now(next, now)));
         }
-        if !wait.repeat && wait.on != "time" {
+        if !wait.repeat && !matches!(wait.on.as_str(), "time" | "session") {
             how.push("once".to_string());
         }
         let how = if how.is_empty() {

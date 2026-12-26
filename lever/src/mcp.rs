@@ -639,7 +639,7 @@ pub(crate) fn thread_action_request(tool: &str, input: &Value) -> Option<String>
     let thread = args.thread_id;
     let Some(message) = args.message else {
         return Some(format!(
-            "Ask Lever to stop thread {thread}, drop its queue and hold its waits."
+            "Ask Lever to stop thread {thread}, drop its queue, hold saved waits and end any Claude Code jobs."
         ));
     };
     let delivery = match args.delivery {
@@ -678,7 +678,7 @@ pub(crate) fn thread_action_definitions() -> Vec<Value> {
         }),
         json!({
             "name": TOOL_STOP_THREAD,
-            "description":"Stop another independent thread in this project, including subagents. Drop queued messages and hold waits. Return the link verbatim.",
+            "description":"Stop another independent thread in this project, including subagents. Drop queued messages, hold saved waits and end any Claude Code jobs. Return the link verbatim.",
             "inputSchema":{"type":"object","additionalProperties":false,"required":["thread_id"],"properties":{"thread_id":id}},
             "annotations":{"readOnlyHint":false,"destructiveHint":true,"idempotentHint":true,"openWorldHint":false}
         }),
@@ -930,7 +930,7 @@ pub fn tool_definitions_with_extra(extra: &[Value]) -> Value {
 fn set_wait_definition() -> Value {
     json!({
         "name": TOOL_SET_WAIT,
-        "description": "Start a future turn on an event or schedule. Its first words are your note. Say what to do, what to work on and what result to report so it makes sense without the conversation. A note is required for time and optional for events. A thread can keep eight waits. Repeating events keep the latest match and start turns at least a minute apart. A 13th turn in an hour holds that wait. Stop holds all waits. The person's next message lifts the hold. Returns a wait ID.",
+        "description": "Use this for reminders and work that must outlast a restart. Start a future turn on an event or schedule. Its first words are your note. Say what to do, what to work on and what result to report so it makes sense without the conversation. A note is required for time and optional for events. A thread can keep eight waits. Repeating events keep the latest match and start turns at least a minute apart. A 13th turn in an hour holds that wait. Stop holds saved waits. The person's next message lifts the hold. Returns a wait ID.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1495,7 +1495,7 @@ pub fn tool_definitions() -> Value {
         set_wait_definition(),
         {
             "name": TOOL_LIST_WAITS,
-            "description": "List this thread's saved waits, including their IDs, notes, conditions, schedules and whether they repeat or are held.",
+            "description": "List this thread's saved waits and any group of Claude Code jobs, with their IDs, notes, conditions, schedules and whether they repeat or are held.",
             "inputSchema": {
                 "type": "object",
                 "properties": {},
@@ -1985,6 +1985,8 @@ mod tests {
             .iter()
             .find(|t| t["name"] == TOOL_SET_WAIT)
             .unwrap();
+        let description = tool["description"].as_str().unwrap();
+        assert!(description.contains("reminders") && description.contains("outlast a restart"));
         let schema = &tool["inputSchema"];
         assert_eq!(schema["required"], json!(["on"]));
         assert_eq!(schema["if"]["properties"]["on"]["const"], "time");
@@ -2015,12 +2017,22 @@ mod tests {
         assert_eq!(note["type"], "string");
         assert_eq!(note["minLength"], 1);
         assert_eq!(note["maxLength"], MAX_WAIT_NOTE_BYTES);
-        assert!(
-            tool["description"]
-                .as_str()
-                .unwrap()
-                .contains("without the conversation")
-        );
+        assert!(description.contains("without the conversation"));
+    }
+
+    #[test]
+    fn the_tools_distinguish_saved_waits_from_claude_code_jobs() {
+        let tools = tool_definitions_with_extra(&thread_action_definitions());
+        for (name, phrase) in [
+            (TOOL_SET_WAIT, "Stop holds saved waits"),
+            (TOOL_LIST_WAITS, "saved waits and any group of Claude Code jobs"),
+            (TOOL_END_WAIT, "Cancel one saved wait"),
+            (TOOL_STOP_THREAD, "hold saved waits and end any Claude Code jobs"),
+        ] {
+            let tool = tools.as_array().unwrap().iter().find(|t| t["name"] == name).unwrap();
+            let description = tool["description"].as_str().unwrap();
+            assert!(description.contains(phrase), "{name}: {description}");
+        }
     }
 
     #[test]

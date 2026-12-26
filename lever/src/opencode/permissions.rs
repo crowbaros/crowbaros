@@ -659,6 +659,12 @@ fn opencode_config(
     {
         compaction.insert("background".into(), json!(enabled));
     }
+    let mut plugins = match map.remove("plugins") {
+        Some(Value::Array(plugins)) => plugins,
+        _ => Vec::new(),
+    };
+    plugins.push(json!("-opencode.tool.automation"));
+    map.insert("plugins".to_string(), Value::Array(plugins));
     map.insert("update".to_string(), json!("disable"));
     map.insert("default_agent".to_string(), json!(ASK_FIRST_AGENT));
     let action_permissions = mcp_server.map_or_default(|s| s.action_permissions.as_slice());

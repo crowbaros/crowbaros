@@ -78,6 +78,7 @@ enum Step {
         output: String,
         #[serde(default)]
         content: Option<Value>,
+        tool_use_result: Option<Value>,
         #[serde(default)]
         is_error: bool,
     },
@@ -948,18 +949,19 @@ fn execute_steps(ctx: &StubCtx<'_>, steps: &[Step], parent_tool_use_id: Option<&
                 blocked_path,
                 output,
                 content,
+                tool_use_result,
                 is_error,
             } => {
-                let mut tool_msg = json!({
+                let session = lock.lock().unwrap().session_id.clone();
+                let tool_msg = json!({
                     "type": "assistant",
+                    "session_id": session,
+                    "parent_tool_use_id": parent_tool_use_id,
                     "message": {
                         "role": "assistant",
                         "content": [{ "type": "tool_use", "id": id, "name": tool, "input": input }]
                     }
                 });
-                if let Some(pid) = parent_tool_use_id {
-                    tool_msg["parent_tool_use_id"] = json!(pid);
-                }
                 message(&tool_msg);
 
                 let needs_ask = {
@@ -987,6 +989,8 @@ fn execute_steps(ctx: &StubCtx<'_>, steps: &[Step], parent_tool_use_id: Option<&
 
                 let mut user_msg = json!({
                     "type": "user",
+                    "session_id": session,
+                    "parent_tool_use_id": parent_tool_use_id,
                     "message": {
                         "role": "user",
                         "content": [{
@@ -997,8 +1001,8 @@ fn execute_steps(ctx: &StubCtx<'_>, steps: &[Step], parent_tool_use_id: Option<&
                         }]
                     }
                 });
-                if let Some(pid) = parent_tool_use_id {
-                    user_msg["parent_tool_use_id"] = json!(pid);
+                if let Some(result) = tool_use_result {
+                    user_msg["tool_use_result"] = result.clone();
                 }
                 message(&user_msg);
             }
@@ -1186,6 +1190,9 @@ fn execute_steps(ctx: &StubCtx<'_>, steps: &[Step], parent_tool_use_id: Option<&
                         && let Ok(receipt) = serde_json::from_str::<Value>(&text)
                     {
                         guard.last_task = receipt["tasks"][0]["task"].as_str().map(str::to_string);
+                    }
+                    if tool == "list_waits" && !is_error {
+                        append_log(guard.log_path.as_deref(), &json!({"event":"waits","text":text}));
                     }
                     append_log(
                         guard.log_path.as_deref(),

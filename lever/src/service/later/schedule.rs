@@ -290,6 +290,7 @@ pub(super) fn wait_wire(record: &WaitRecord, clock: &Clock) -> WaitWire {
         on: record.kind.clone(),
         what: clock.label(record, calendar.as_ref()),
         calendar: calendar.map(|c| c.rule),
+        jobs: Vec::new(),
         note: wait_note(record),
         repeat: record.repeat,
         held: record.held.clone(),
@@ -301,11 +302,15 @@ pub(super) fn wait_wire(record: &WaitRecord, clock: &Clock) -> WaitWire {
 }
 
 pub(super) fn wait_event(record: &WaitRecord, state: &str, why: Option<&str>, clock: &Clock) -> Broadcast {
+    wire_event(wait_wire(record, clock), state, why)
+}
+
+pub(super) fn wire_event(wait: WaitWire, state: &str, why: Option<&str>) -> Broadcast {
     Broadcast {
         thread_id: WAITS_SUBSCRIPTION.to_string(),
         message: WireEvent::Wait {
             state: state.to_string(),
-            wait: wait_wire(record, clock),
+            wait,
             why: why.map(str::to_string),
         }
         .into(),

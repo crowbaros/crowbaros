@@ -1064,11 +1064,97 @@ impl Store {
                          ON CONFLICT(harness_instance, harness_session_id) DO UPDATE SET \
                              reason = excluded.reason, \
                              thread_id = excluded.thread_id, \
-                             continuation_key = COALESCE(excluded.continuation_key, ignored_sessions.continuation_key)",
+                             continuation_key = COALESCE(excluded.continuation_key, ignored_sessions.continuation_key) \
+                         WHERE ignored_sessions.reason <> 'scheduled'",
                         params![instance_id, sid, now, thread_id, continuation_key],
                     )
                     .map_err(|e| format!("could not record moved session: {e}"))?;
             self.forget_quiet_session(&instance_id, sid)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn set_session_schedule(
+        &self,
+        thread: &str,
+        session: &str,
+        active: bool,
+        now: i64,
+    ) -> Result<(), String> {
+        if !active {
+            self.conn.execute(
+                "DELETE FROM ignored_sessions WHERE thread_id = ?1 AND harness_session_id = ?2 AND reason = 'scheduled'
+                 AND EXISTS (SELECT 1 FROM threads t WHERE t.id = ?1 AND t.harness_session_id = ?2
+                   AND COALESCE(t.session_instance, t.harness_instance) = ignored_sessions.harness_instance
+                   AND t.session_continuation_key IS ignored_sessions.continuation_key)",
+                params![thread, session],
+            ).map_err(|e| format!("could not release the scheduled session: {e}"))?;
+            return Ok(());
+        }
+        let saved = self.conn.execute(
+            "INSERT INTO ignored_sessions (harness_instance, harness_session_id, reason, created_at, thread_id, continuation_key)
+             SELECT COALESCE(session_instance, harness_instance), harness_session_id, 'scheduled', ?3, id, session_continuation_key
+             FROM threads WHERE id = ?1 AND harness_session_id = ?2 AND harness_session_id <> ''
+             ON CONFLICT(harness_instance, harness_session_id) DO UPDATE SET created_at = excluded.created_at
+             WHERE reason = 'scheduled' AND thread_id = excluded.thread_id AND continuation_key IS excluded.continuation_key",
+            params![thread, session, now],
+        ).map_err(|e| format!("could not record the scheduled session: {e}"))?;
+        if saved != 1 {
+            return Err("The scheduled session no longer belongs to this thread.".into());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn retire_scheduled_sessions(&self, target: Option<(&str, &str)>) -> Result<(), String> {
+        self.all_or_none("retire scheduled sessions", || {
+            let mut query = self
+                .conn
+                .prepare(
+                    "SELECT t.id FROM ignored_sessions i JOIN threads t ON t.id = i.thread_id
+                 WHERE i.reason = 'scheduled' AND i.harness_session_id = t.harness_session_id
+                   AND i.harness_instance = COALESCE(t.session_instance, t.harness_instance)
+                   AND i.continuation_key IS t.session_continuation_key
+                   AND (?1 IS NULL OR (t.id = ?1 AND t.harness_session_id = ?2))",
+                )
+                .map_err(|e| format!("could not check scheduled sessions: {e}"))?;
+            let (thread, session) = target.unzip();
+            let threads = query
+                .query_map(params![thread, session], |row| row.get::<_, String>(0))
+                .and_then(Iterator::collect::<rusqlite::Result<Vec<_>>>)
+                .map_err(|e| format!("could not read scheduled sessions: {e}"))?;
+            if threads.is_empty()
+                && let Some((id, expected)) = target
+                && self
+                    .thread_meta(id)?
+                    .is_some_and(|meta| meta.harness_session_id.as_deref() == Some(expected))
+            {
+                return Err("The scheduled session no longer matches its saved owner.".into());
+            }
+            for id in threads {
+                self.mark_handoff_in_transaction(&id, HandoffKind::Harness, None)?;
+                self.conn
+                    .execute(
+                        "UPDATE threads SET harness_session_id = NULL, access_session_id = NULL WHERE id = ?1",
+                        [id],
+                    )
+                    .map_err(|e| format!("could not retire the scheduled session: {e}"))?;
+            }
+            Ok(())
+        })
+    }
+
+    pub(crate) fn check_session_resume(&self, instance: &str, key: Option<&str>, session: &str) -> Result<(), String> {
+        let retired: bool = self
+            .conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM ignored_sessions WHERE reason = 'scheduled' AND harness_session_id = ?1
+             AND (harness_instance = ?2 OR (?3 <> '' AND continuation_key = ?3)))",
+                params![session, instance, key],
+                |row| row.get(0),
+            )
+            .map_err(|e| format!("could not check the session before resuming: {e}"))?;
+        if retired {
+            return Err("This session has scheduled jobs that must not start again.".into());
         }
         Ok(())
     }
@@ -1187,34 +1273,43 @@ impl Store {
         from_harness: Option<&str>,
     ) -> Result<(), String> {
         self.all_or_none("mark thread handoff needed", || {
-            let existing: Option<(bool, Option<String>, Option<String>)> = self
-                .conn
-                .query_row(
-                    "SELECT needs_handoff, handoff_kind, handoff_from_harness FROM threads WHERE id = ?1",
-                    params![thread_id],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-                )
-                .optional()
-                .map_err(|e| format!("could not read thread handoff state: {e}"))?;
-            let Some((cur_needs, cur_kind, cur_from)) = existing else {
-                return Err(format!("there is no thread {thread_id}"));
-            };
-            let next_kind = if cur_needs {
-                HandoffKind::from_column(cur_kind.as_deref())
-                    .unwrap_or(HandoffKind::Project)
-                    .combine(kind)
-            } else {
-                kind
-            };
-            let next_from = from_harness.map(str::to_string).or(cur_from);
-            self.conn
-                .execute(
-                    "UPDATE threads SET needs_handoff = 1, handoff_kind = ?1, handoff_from_harness = ?2 WHERE id = ?3",
-                    params![next_kind.as_str(), next_from, thread_id],
-                )
-                .map_err(|e| format!("could not mark thread handoff needed: {e}"))?;
-            Ok(())
+            self.mark_handoff_in_transaction(thread_id, kind, from_harness)
         })
+    }
+
+    fn mark_handoff_in_transaction(
+        &self,
+        thread_id: &str,
+        kind: HandoffKind,
+        from_harness: Option<&str>,
+    ) -> Result<(), String> {
+        let existing: Option<(bool, Option<String>, Option<String>)> = self
+            .conn
+            .query_row(
+                "SELECT needs_handoff, handoff_kind, handoff_from_harness FROM threads WHERE id = ?1",
+                params![thread_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+            .map_err(|e| format!("could not read thread handoff state: {e}"))?;
+        let Some((cur_needs, cur_kind, cur_from)) = existing else {
+            return Err(format!("there is no thread {thread_id}"));
+        };
+        let next_kind = if cur_needs {
+            HandoffKind::from_column(cur_kind.as_deref())
+                .unwrap_or(HandoffKind::Project)
+                .combine(kind)
+        } else {
+            kind
+        };
+        let next_from = from_harness.map(str::to_string).or(cur_from);
+        self.conn
+            .execute(
+                "UPDATE threads SET needs_handoff = 1, handoff_kind = ?1, handoff_from_harness = ?2 WHERE id = ?3",
+                params![next_kind.as_str(), next_from, thread_id],
+            )
+            .map_err(|e| format!("could not mark thread handoff needed: {e}"))?;
+        Ok(())
     }
 
     /// Clears the pending history-handoff flag and metadata once a fresh
@@ -1474,6 +1569,7 @@ impl Store {
         now: i64,
     ) -> Result<ThreadMoveRecord, String> {
         self.all_or_none("commit thread move", || {
+            self.check_session_resume(commit.new_instance, commit.new_continuation_key, commit.new_session_id)?;
             let existing: Option<(bool, Option<String>, Option<String>)> = self
                 .conn
                 .query_row(
@@ -1500,7 +1596,8 @@ impl Store {
                              ON CONFLICT(harness_instance, harness_session_id) DO UPDATE SET \
                                  reason = excluded.reason, \
                                  thread_id = excluded.thread_id, \
-                                 continuation_key = COALESCE(excluded.continuation_key, ignored_sessions.continuation_key)",
+                                 continuation_key = COALESCE(excluded.continuation_key, ignored_sessions.continuation_key) \
+                             WHERE ignored_sessions.reason <> 'scheduled'",
                             params![
                                 retired.instance_id,
                                 retired.session_id,
@@ -1522,7 +1619,8 @@ impl Store {
                                AND harness_instance = ?2 \
                                AND harness_session_id <> '' \
                              ON CONFLICT(harness_instance, harness_session_id) DO UPDATE SET \
-                                 continuation_key = COALESCE(excluded.continuation_key, ignored_sessions.continuation_key)",
+                                 continuation_key = COALESCE(excluded.continuation_key, ignored_sessions.continuation_key) \
+                             WHERE ignored_sessions.reason <> 'scheduled'",
                             params![thread_id, retired.instance_id, now, retired.continuation_key],
                         )
                         .map_err(|e| format!("could not preserve retired subagent sessions: {e}"))?;
@@ -2047,7 +2145,8 @@ impl Store {
                  ON CONFLICT(harness_instance, harness_session_id) DO UPDATE SET \
                      reason = excluded.reason, \
                      thread_id = CASE WHEN excluded.reason = 'deleted' THEN NULL ELSE COALESCE(excluded.thread_id, ignored_sessions.thread_id) END, \
-                     continuation_key = COALESCE(excluded.continuation_key, ignored_sessions.continuation_key)",
+                     continuation_key = COALESCE(excluded.continuation_key, ignored_sessions.continuation_key) \
+                 WHERE ignored_sessions.reason <> 'scheduled' OR excluded.reason = 'deleted'",
                 params![instance_id, harness_session_id, reason, now, thread_id, continuation_key],
             )
             .map_err(|e| format!("could not record ignored session: {e}"))?;
@@ -2866,6 +2965,10 @@ impl Store {
             effective_peers.push(instance_id.as_str());
         }
 
+        for instance in &effective_peers {
+            self.check_session_resume(instance, effective_ck, session_id)?;
+        }
+
         {
             let mut args: Vec<SqlValue> = vec![
                 SqlValue::Text(session_id.to_string()),
@@ -2917,7 +3020,8 @@ impl Store {
                  FROM threads \
                  WHERE id = ?1 AND harness_session_id IS NOT NULL AND harness_session_id NOT IN ('', ?2) \
                  ON CONFLICT(harness_instance, harness_session_id) DO UPDATE SET \
-                     continuation_key = COALESCE(excluded.continuation_key, ignored_sessions.continuation_key)",
+                     continuation_key = COALESCE(excluded.continuation_key, ignored_sessions.continuation_key) \
+                 WHERE ignored_sessions.reason <> 'scheduled'",
                 params![thread_id, session_id, effective_ck],
             )
             .map_err(|e| format!("could not store harness session id: {e}"))?;

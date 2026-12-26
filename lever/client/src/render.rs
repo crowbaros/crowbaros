@@ -1054,6 +1054,7 @@ pub(crate) fn write_answer(answer: &mut Answer, turn: &TurnWire) -> Result<()> {
 pub(crate) fn message_line(origin: Option<&TurnOrigin>, sender: Option<&MessageSender>, text: &str) -> String {
     let line = match origin {
         Some(TurnOrigin::Harness) if text == "/compact" => "[background compaction]".into(),
+        Some(TurnOrigin::Harness) if !text.is_empty() => format!("[{}]", plain(text)),
         Some(TurnOrigin::Harness) => "[the Agent went on after a subagent reported]".to_string(),
         Some(TurnOrigin::TaskResult) => format!("[{}]", crowbar_protocol::lever::task_result_heading(text)),
         Some(origin) if origin.is_assignment() => format!("[Brief] > {}", message_body(text, sender)),
@@ -1153,6 +1154,15 @@ mod tests {
             "[background compaction]"
         );
         assert_eq!(super::message_line(None, None, "/compact"), "> /compact");
+    }
+
+    #[test]
+    fn a_scheduled_turn_has_its_own_heading() {
+        let message = "Claude Code started a scheduled turn";
+        assert_eq!(
+            super::message_line(Some(&super::TurnOrigin::Harness), None, message),
+            format!("[{message}]")
+        );
     }
 
     fn sample_move() -> ThreadMoveWire {

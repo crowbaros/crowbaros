@@ -1950,6 +1950,12 @@ impl Service {
             known_modes,
         } = req;
         let current_target_id = meta.harness_instance.as_str();
+        if meta.session_owner() != instance_id && self.session_wait(thread_id).is_some() {
+            return Err(error_outcome(
+                ErrorCode::Working,
+                "Stop the Claude Code jobs in this thread or wait for them to finish before changing harnesses.",
+            ));
+        }
         let session_inst = meta.session_instance.as_deref();
         let was_pending = meta.has_pending_move();
         let changed_access_family = current_target_id != instance_id

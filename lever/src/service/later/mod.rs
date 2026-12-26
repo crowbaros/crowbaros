@@ -55,9 +55,19 @@ fn matching_event(repeat: bool, mut matches: impl DoubleEndedIterator<Item = Val
     if repeat { matches.next_back() } else { matches.next() }
 }
 
+#[derive(Default)]
+pub(super) struct SessionClock(clock::Clock);
+
+impl SessionClock {
+    pub(super) fn event(&self, wait: &WaitWire, state: &str) -> Broadcast {
+        schedule::wire_event(self.0.session_wait(wait), state, (state == "ended").then_some("ended"))
+    }
+}
+
 impl Service {
     pub(crate) fn set_wait_home(&mut self, home: &std::path::Path) {
         self.later.clock.set_home(home);
+        self.set_session_clock(SessionClock(self.later.clock.clone()));
     }
 
     /// Reads the waits from the record once, after Lever starts.
@@ -983,13 +993,25 @@ impl Service {
         }
     }
 
+    fn listed_waits(&self, waits: &[WaitRecord], thread: Option<&str>) -> Vec<WaitWire> {
+        waits
+            .iter()
+            .map(|wait| wait_wire(wait, &self.later.clock))
+            .chain(
+                self.session_waits()
+                    .filter(|wait| thread.is_none_or(|id| wait.thread == id))
+                    .map(|wait| self.later.clock.session_wait(&wait)),
+            )
+            .collect()
+    }
+
     /// `list_waits`: the calling thread's waits.
     pub(super) fn handle_mcp_list_waits(&mut self, thread_id: &str, log: &mut Log) -> RequestOutcome {
         self.load_later_waits(log);
         let broadcasts = self.refresh_wait_clock(unix_now(), log);
         let reply = match self.store.waits(Some(thread_id)) {
             Ok(waits) => {
-                let list: Vec<WaitWire> = waits.iter().map(|w| wait_wire(w, &self.later.clock)).collect();
+                let list = self.listed_waits(&waits, Some(thread_id));
                 mcp_result(true, json!({ "waits": list }).to_string(), None)
             }
             Err(err) => mcp_result(false, format!("Lever could not read the waits: {err}"), None),
@@ -1028,6 +1050,15 @@ impl Service {
                     broadcasts: Vec::new(),
                 },
             },
+            Ok(_) if self.session_wait(thread_id).is_some_and(|wait| wait.wait == id) => RequestOutcome {
+                reply: Some(mcp_result(
+                    false,
+                    "Use the harness’s scheduling tools to end its jobs while it is working.".into(),
+                    None,
+                )),
+                subscribe: None,
+                broadcasts: Vec::new(),
+            },
             Ok(_) => RequestOutcome {
                 reply: Some(mcp_result(false, format!("This thread has no wait {id}."), None)),
                 subscribe: None,
@@ -1065,7 +1096,7 @@ impl Service {
         let broadcasts = self.refresh_wait_clock(unix_now(), log);
         match self.store.waits(thread) {
             Ok(waits) => {
-                let list: Vec<WaitWire> = waits.iter().map(|w| wait_wire(w, &self.later.clock)).collect();
+                let list = self.listed_waits(&waits, thread);
                 RequestOutcome {
                     reply: Some(WireReply::Waits { waits: list }.into()),
                     subscribe: watch.then(|| WAITS_SUBSCRIPTION.to_string()),
@@ -1077,7 +1108,7 @@ impl Service {
     }
 
     /// `end-wait`: the person ends a wait.
-    pub(super) fn handle_end_wait(&mut self, id: &str, log: &mut Log) -> RequestOutcome {
+    pub(super) fn end_saved_wait(&mut self, id: &str, log: &mut Log) -> RequestOutcome {
         self.load_later_waits(log);
         match self.store.wait(id) {
             Ok(Some(record)) => match self.end_later_wait(record, "ended", log) {

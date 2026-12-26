@@ -1631,6 +1631,7 @@ pub(super) fn wait(
 ) -> WaitWire {
     WaitWire {
         calendar: None,
+        jobs: Vec::new(),
         wait: id.into(),
         thread: "t-site".into(),
         on: on.into(),

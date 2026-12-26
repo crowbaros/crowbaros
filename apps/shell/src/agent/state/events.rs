@@ -88,8 +88,13 @@ impl AgentState {
     /// Applies an event from Lever. Returns true if visible state changed.
     pub(crate) fn apply(&mut self, event: AgentEvent, drawer_up: bool) -> bool {
         let before = self.mark;
+        let refused_while_working = self.waits.refusal.is_some() && self.working();
         let changed = self.apply_event(event, drawer_up);
         self.refresh_mark();
+        if refused_while_working && !self.working() {
+            self.waits.refusal = None;
+            return true;
+        }
         changed || self.mark != before
     }
 
@@ -416,7 +421,7 @@ impl AgentState {
                 self.watching = false;
                 self.working_threads.clear();
                 self.waiting_threads.clear();
-                self.waits.clear();
+                self.waits = Default::default();
                 self.modes_loading = false;
                 self.modes_error = None;
                 self.offer_known = false;
@@ -1553,30 +1558,8 @@ impl AgentState {
                 self.thread_instance.switches = switches;
                 true
             }
-            AgentEvent::Waits(waits) => {
-                let changed = self.waits != waits;
-                self.waits = waits;
-                changed
-            }
-            AgentEvent::WaitChanged { ended, wait } => {
-                let at = self.waits.iter().position(|w| w.wait == wait.wait);
-                match (ended, at) {
-                    (true, Some(at)) => {
-                        self.waits.remove(at);
-                        true
-                    }
-                    (true, None) => false,
-                    (false, Some(at)) => {
-                        let changed = self.waits[at] != wait;
-                        self.waits[at] = wait;
-                        changed
-                    }
-                    (false, None) => {
-                        self.waits.push(wait);
-                        true
-                    }
-                }
-            }
+            AgentEvent::Waits(waits) => self.waits.replace(waits),
+            AgentEvent::WaitChanged { ended, wait } => self.waits.update(ended, wait),
             AgentEvent::Activity { working, waiting } => {
                 let was_busy = self.watching && (!self.working_threads.is_empty() || !self.waiting_threads.is_empty());
                 let busy = !working.is_empty() || !waiting.is_empty();
@@ -1813,6 +1796,14 @@ impl AgentState {
             AgentEvent::EndRefused { .. } => {
                 let placed = self.placed(event);
                 self.apply(placed, drawer_up)
+            }
+            AgentEvent::Error {
+                code: ErrorCode::Working | ErrorCode::StorageError,
+                message,
+                request: Some(id),
+            } if self.waits.is_session(&id) => {
+                self.waits.refusal = Some((id, calm_turn_error(&message)));
+                true
             }
             AgentEvent::Error { code, message, request } => {
                 let refused = request

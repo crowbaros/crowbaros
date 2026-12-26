@@ -6,6 +6,7 @@ mod follow_ups;
 mod long_commands;
 mod own_turns;
 pub(crate) mod project_actions;
+mod scheduled;
 mod unanswered;
 
 use crate::common;
@@ -1822,6 +1823,8 @@ fn a_claude_turn_after_a_project_move_waits_for_the_lingering_process_and_holds_
                             "arguments": { "name": "demo", "place": workdir },
                             "ask": true
                         },
+                        scheduled::wakeup(scheduled::later()),
+                        scheduled::cron("a1234567",scheduled::later()),
                         { "step": "text", "text": "Made" }
                     ]
                 }
@@ -1862,6 +1865,10 @@ fn a_claude_turn_after_a_project_move_waits_for_the_lingering_process_and_holds_
     .unwrap();
     let ev = turn_events(&mut person, &thread, turn);
     assert_eq!(ev.last().unwrap()["event"], "done", "{ev:?}");
+    assert_eq!(
+        call(&mut person, json!({"op":"waits","thread":thread}))["waits"],
+        json!([])
+    );
     let old = stub_claude_children(lever.pid());
     assert_eq!(old.len(), 1, "{old:?}");
     let old = old[0];

@@ -6,18 +6,34 @@ use gpui::{
     InteractiveElement, IntoElement, ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, div,
 };
 
-pub(super) fn note_label(wait: &agent::types::WaitWire, scope: &str) -> Option<impl IntoElement> {
-    let note = wait.note.as_ref()?;
-    Some(
-        div()
-            .id(SharedString::from(format!("{scope}-wait-note-{}", wait.wait)))
-            .role(Role::Label)
-            .aria_label(note.clone())
-            .w_full()
-            .flex_none()
-            .whitespace_normal()
-            .child(note.clone()),
-    )
+pub(super) fn note_label(
+    wait: &agent::types::WaitWire,
+    scope: &str,
+    today: chrono::NaiveDate,
+    format: TimeFormat,
+) -> Option<impl IntoElement> {
+    let note = wait.display_note(|at| wait_when(at, today, format))?;
+    Some(note_text(wait, scope, note))
+}
+
+pub(super) fn job_label(
+    wait: &agent::types::WaitWire,
+    today: chrono::NaiveDate,
+    format: TimeFormat,
+) -> impl IntoElement {
+    let jobs = wait.display_jobs(|at| wait_when(at, today, format));
+    note_text(wait, "agent", jobs)
+}
+
+fn note_text(wait: &agent::types::WaitWire, scope: &str, note: String) -> impl IntoElement {
+    div()
+        .id(SharedString::from(format!("{scope}-wait-note-{}", wait.wait)))
+        .role(Role::Label)
+        .aria_label(note.clone())
+        .w_full()
+        .flex_none()
+        .whitespace_normal()
+        .child(note)
 }
 
 /// When a wait on the clock next comes, in the person's own time.
