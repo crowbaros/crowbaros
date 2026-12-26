@@ -18,6 +18,7 @@ import desktop_check
 import guest
 import interaction_report
 from launch_report import read_reports
+import quiet
 from scenarios import interactions
 
 
@@ -44,14 +45,17 @@ def measure(session, built, args):
         desktop_check.unlock_desktop(session)
         desktop_check.check_programs(session, built, ('crowbaros-editor', 'crowbaros-shell', 'crowbar-compositor'),
                                      'Editor, shell and Fulcrum match the build')
-        trace = interactions.run(session, args.runs)
+        quiet.wait_until_quiet(args.wait_quiet)
+        with quiet.Watch() as watch:
+            trace = interactions.run(session, args.runs)
     finally:
         session.evidence.echo = True
     workload = {'scenario': 'editor-v1', 'runs': args.runs, 'steps': interactions.WHEEL_STEPS,
                 'wheel_hz': interactions.WHEEL_HZ, 'display': [1280, 960],
                 'note_sha256': hashlib.sha256(interactions.NOTE.encode()).hexdigest()}
     report = {'revision': vm.revision, 'dirty': vm.dirty, 'target': 'vm',
-              'build': 'fresh' if args.build else 'reused', 'workload': workload, 'trace': trace}
+              'build': 'fresh' if args.build else 'reused', 'workload': workload, 'trace': trace,
+              'host_pressure': watch.summary()}
     report['metrics'] = interaction_report.summarize(report)
     path = session.work / 'interaction-timing.json'
     path.write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
@@ -69,6 +73,7 @@ def main(argv=None):
         return compare(argv[1:])
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     guest.add_arguments(parser)
+    quiet.add_argument(parser)
     parser.add_argument('--runs', type=int, default=8, choices=range(1, 11),
                         help='keys, Preview clicks and scroll bursts per guest (default: 8)')
     parser.add_argument('--output', type=Path, help='also copy the report to this path')

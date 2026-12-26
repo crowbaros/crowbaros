@@ -5136,7 +5136,8 @@ class SharedVmHelpers(unittest.TestCase):
         self.assertIn('QEMU exited', str(error.exception))
 
     def test_check_preserves_hash_error_if_stop_fails(self):
-        with patch.object(void_base.image, 'preflight', lambda **_kw: None), \
+        with patch.dict(os.environ, CROWBAR_CAPACITY='off'), \
+                patch.object(void_base.image, 'preflight', lambda **_kw: None), \
                 patch.object(void_base.image, 'build', lambda **_kw: None), \
                 patch.object(void_base, 'boot', lambda: 1.0), \
                 patch.object(void_base, 'sha256', side_effect=OSError('I/O error')), \

@@ -183,6 +183,9 @@ def verify_package(
     for harness in harnesses:
         cmd.extend(["--harness", harness])
 
+    environment = dict(os.environ)
+    if jobs is not None:
+        environment.setdefault("CARGO_BUILD_JOBS", str(jobs))
     start = time.monotonic()
     try:
         proc = subprocess.run(
@@ -191,6 +194,7 @@ def verify_package(
             capture_output=True,
             text=True,
             timeout=package_timeout,
+            env=environment,
         )
     except subprocess.TimeoutExpired as err:
         elapsed = time.monotonic() - start
@@ -299,7 +303,7 @@ def main(argv=None, repo_root=ROOT):
         "--jobs",
         type=int,
         default=None,
-        help="Number of parallel Kani verification jobs (defaults to Kani's -j).",
+        help="Number of parallel Kani verification jobs (default: what base/capacity.py has room for).",
     )
     parser.add_argument(
         "--list",
@@ -342,21 +346,25 @@ def main(argv=None, repo_root=ROOT):
         sys.stderr.write(f"error: {err}\n")
         return 1
 
+    sys.path.insert(0, str(ROOT / "base"))
+    import capacity
+
     results = []
     errors = []
-    for pkg, manifest_rel in targets:
-        ok, row, message = verify_package(
-            repo_root,
-            pkg,
-            manifest_rel,
-            harnesses=args.harnesses,
-            harness_timeout=args.timeout,
-            package_timeout=args.package_timeout,
-            jobs=args.jobs,
-        )
-        results.append(row)
-        if not ok and message:
-            errors.append(message)
+    with capacity.reserve("proof", jobs=args.jobs, place=repo_root) as space:
+        for pkg, manifest_rel in targets:
+            ok, row, message = verify_package(
+                repo_root,
+                pkg,
+                manifest_rel,
+                harnesses=args.harnesses,
+                harness_timeout=args.timeout,
+                package_timeout=args.package_timeout,
+                jobs=space.jobs,
+            )
+            results.append(row)
+            if not ok and message:
+                errors.append(message)
 
     _write_step_summary(results)
     if errors:

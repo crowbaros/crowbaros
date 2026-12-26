@@ -315,6 +315,7 @@ class FocusedTimingTests(unittest.TestCase):
         self.assertEqual(list(report['apps']['calculator']), ['launcher'])
         self.assertEqual(report['launcher_open'], {})
         self.assertEqual(report['build'], 'external')
+        self.assertEqual(report['host_pressure']['state'], 'unknown')
 
     def test_only_launcher_skips_all_apps(self):
         report = self.run_focus('launcher')

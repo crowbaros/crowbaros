@@ -13,6 +13,7 @@ import time
 
 import guest
 from interaction_report import distribution
+import quiet
 from scenarios import project_search, project_timing
 
 
@@ -59,7 +60,7 @@ def service(lever, root, env):
         raise AssertionError('search started a harness')
 
 
-def measure(lever, shell, size, root):
+def measure(lever, shell, size, root, wait_quiet=0):
     surface = root / 'surface/search-fixture'
     surface.parent.mkdir()
     (root / 'run').mkdir(mode=0o700)
@@ -86,12 +87,14 @@ def measure(lever, shell, size, root):
             if all(t.get('project') for t in threads):
                 break
         project_search.verify(threads, rows, projects, history=history)
-        result = subprocess.check_output([shell, '--ignored', '--nocapture',
-                                          'projects::search::timing::input_to_visible_passage'],
-                                         env=env, text=True, timeout=90)
+        quiet.wait_until_quiet(wait_quiet)
+        with quiet.Watch() as watch:
+            result = subprocess.check_output([shell, '--ignored', '--nocapture',
+                                              'projects::search::timing::input_to_visible_passage'],
+                                             env=env, text=True, timeout=90)
         data = json.loads(next(line.removeprefix('SEARCH_SAMPLES ') for line in result.splitlines()
                                if line.startswith('SEARCH_SAMPLES ')))
-    return dict(data, text_bytes=text_bytes)
+    return dict(data, text_bytes=text_bytes, host_pressure=watch.summary())
 
 
 def summarize(size, data):
@@ -113,6 +116,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--release', action='store_true', help='build optimized binaries')
     parser.add_argument('--output', type=Path, help='also save the raw microsecond samples')
+    quiet.add_argument(parser)
     args = parser.parse_args()
     lever = binary('crowbar-lever', ['build', '--bin', 'crowbar-lever'], args.release)
     shell = binary('crowbaros-shell', ['test', '--no-run', '--all-features'], args.release)
@@ -121,9 +125,10 @@ def main():
               'profile': 'release' if args.release else 'debug', 'target': 'GPUI'}
     for size in ('small', 'large', 'history'):
         with tempfile.TemporaryDirectory() as directory:
-            data = measure(lever, shell, size, Path(directory))
+            data = measure(lever, shell, size, Path(directory), args.wait_quiet)
         report[size] = dict(data, metrics=summarize(size, data))
         print(size, report[size]['metrics'])
+        print(f"Host pressure: {quiet.describe(data['host_pressure'])}")
     if args.output:
         args.output.write_text(json.dumps(report, indent=2) + '\n')
 

@@ -44,6 +44,7 @@ if (here := str(Path(__file__).resolve().parent)) not in sys.path:
     sys.path.insert(0, here)
 
 import boot_checks as boot_checks_mod
+import capacity
 import image
 import rootfs
 import vm
@@ -328,7 +329,10 @@ def check(murmuration_pair=None, murmuration_record=None, without_murmuration=Fa
     # Daemon thread so a failed boot or Ctrl-C exits without waiting for the 8 GB hash.
     hashing = threading.Thread(target=hash_image, daemon=True)
     hashing.start()
+    space = capacity.reserve("guest", place=ROOT)
     to_login = boot()
+    if PIDFILE.exists():
+        space.follow(int(PIDFILE.read_text()))
     hashing.join()
     if "error" in hashed:
         try:
@@ -355,6 +359,7 @@ def check(murmuration_pair=None, murmuration_record=None, without_murmuration=Fa
         stop()
     except SystemExit as error:
         stop_error = error
+    space.release()
     lines += ["", f"{total - failed} of {total} checks passed", "",
               "--- serial console ---", serial_text(), "",
               "--- installed packages ---", *packages]

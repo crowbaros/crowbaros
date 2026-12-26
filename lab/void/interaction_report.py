@@ -3,6 +3,7 @@ import math
 import statistics
 
 from launch_report import comparison_header, comparison_sources, describe, source
+import quiet
 
 
 def distribution(values):
@@ -95,7 +96,8 @@ def compare(before, after, repeat=None):
     resolution = max(metrics['sample_interval_ms']['p95'] for metrics in (old, new, baseline) if metrics)
     result['guidance'] += (f' Sampling p95 ({resolution:.2f} ms) is only a lower bound on timing uncertainty.'
                            ' Check wheel and sampling intervals for changes in pacing.')
-    return result | {'workload': before['workload'], 'sample_p95_ms': resolution, 'metrics': changes}
+    result |= {'workload': before['workload'], 'sample_p95_ms': resolution, 'metrics': changes}
+    return result | quiet.compare(before, after, repeat)
 
 
 def summary_text(report):
@@ -103,6 +105,7 @@ def summary_text(report):
     for name, row in report['metrics'].items():
         lines.append(f"{name:22} {row['n']:5} {row['median']:9.2f} {row['p95']:9.2f} {row['max']:9.2f}")
     lines.append(f"First Preview {report['metrics']['click_to_preview_ms']['first']:.2f} ms")
+    lines.append(f'Host pressure: {quiet.describe(quiet.recorded(report))}')
     return '\n'.join(lines)
 
 
@@ -122,4 +125,5 @@ def comparison_text(result):
     lines.append('First Preview ' + '  '.join(
         f"{side}={preview[side]['first']:.2f} ms" for side in ('before', 'repeat', 'after') if side in preview))
     lines.append(result['guidance'])
+    lines.extend(quiet.comparison_lines(result))
     return '\n'.join(lines)

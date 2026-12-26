@@ -3,6 +3,8 @@ import json
 import math
 import statistics
 
+import quiet
+
 
 def statistics_ms(runs):
     values = [run['ms'] for run in runs]
@@ -57,6 +59,7 @@ def format_summary(report):
     lines = [describe(source(report))]
     for (name, mode), runs in series(report):
         lines.append(f'{name:16s} {mode:10s} n={len(runs)}  {measurements(statistics_ms(runs))}')
+    lines.append(f'Host pressure: {quiet.describe(quiet.recorded(report))}')
     return '\n'.join(lines)
 
 
@@ -117,7 +120,7 @@ def compare_reports(before, after, repeat=None):
         for row, baseline in zip(rows, compare_series(before, repeat), strict=True):
             row['repeat'] = baseline['after']
             row['baseline_spread_ms'] = abs(baseline['delta_ms'])
-    return result | {'series': rows}
+    return result | {'series': rows} | quiet.compare(before, after, repeat)
 
 
 def format_comparison(comparison):
@@ -130,4 +133,5 @@ def format_comparison(comparison):
             lines.append(f"  baseline median spread={row['baseline_spread_ms']:.1f} ms")
         lines.extend(f'  {side:6s}  {measurements(row[side])}' for side in ('before', 'repeat', 'after') if side in row)
     lines.append(comparison['guidance'])
+    lines.extend(quiet.comparison_lines(comparison))
     return '\n'.join(lines)

@@ -4059,6 +4059,52 @@ python3 -m unittest discover -s lab/void -p "test_*.py"
 python3 -m unittest discover -s .github/workflows -p "test_*.py"
 ```
 
+### Sharing a machine
+
+Several checkouts on one machine share its processors and memory through
+[`base/capacity.py`](../base/capacity.py). Put it before a command that builds,
+tests or proves:
+
+```sh
+python3 base/capacity.py run -- cargo test --locked --all-features -p <package>
+python3 base/capacity.py status   # what is reserved, and what waits and why
+```
+
+The Base build, `crowbar_dev.py`, `verify.py` and every lab check reserve their
+own room, and work started inside a reservation shares it.
+
+- **Jobs.** The first build may use every processor. All builds together may
+  have a quarter more jobs than there are processors, so a second one starts
+  beside the first with a quarter of them, and a third waits. The count reaches
+  Cargo and the test runners as `CARGO_BUILD_JOBS`, `NEXTEST_TEST_THREADS` and
+  `RUST_TEST_THREADS`. A setting that is already there, Cargo's `-j` and
+  `--jobs` are kept as they are.
+- **Memory.** A build starts when its estimate fits in what is free, beside room
+  for one guest and what running work has reserved and not yet used. Limits come
+  from the machine and from every control group above the command. A reading that
+  is missing is unknown and holds nothing back. `--memory` replaces the estimate.
+- **Order.** Builds start in the order they asked. Guests wait only for memory
+  and for each other: a checkout runs one at a time. When work outside
+  these commands fills the memory, the first in line starts after a minute with
+  one job, or with the count it was given.
+- **Ending.** Room comes back when the command ends, fails or is stopped. If
+  only the owner was killed, it comes back when its command ends. Nothing here
+  stops work it did not start.
+
+`--wait SECONDS` gives up after that long with exit code 75.
+`CROWBAR_CAPACITY=off` turns reservations off, and GitHub's runners never use
+them. Each person's work is shared among that person's checkouts. Anyone else's
+counts only through the memory it takes.
+
+A test run also gets a temporary directory of its own, checked before anything is
+compiled: a short path, free space and inodes, quotas, and real socket and SQLite
+writes. It is in `/var/tmp`, or in `/tmp` when that fails, and a line says so.
+Set `CROWBAR_SCRATCH` or `TMPDIR` to choose the place. A place you choose that
+fails a check stops the run. The directory is deleted when the run ends. If
+the owner is killed it stays. Build output stays in Cargo's target directory.
+`--scratch GIB` changes the space asked for, which is 2 GiB for tests. Tests that
+need a memory mount make or name their own, so they run as before.
+
 `knots --prune` and `fields --prune` rewrite a list with the rows it has that
 the code still gives.
 
