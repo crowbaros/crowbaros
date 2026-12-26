@@ -185,6 +185,7 @@ fn ready() -> ReadyUpdates {
         checked_at: 1_798_211_000,
         complete_at: 0,
         settled_at: 0,
+        behind_since: None,
         packages: vec![PendingPackage {
             name: "mesa".into(),
             action: "update".into(),
@@ -999,6 +1000,63 @@ fn an_app_that_no_update_takes_has_a_line_until_it_is_installed_again(cx: &mut T
         tree.assert_visible(Role::Label, "Everything is up to date");
         assert!(tree.find(Role::Group, &says).is_none());
     }
+}
+
+#[gpui::test]
+fn an_install_that_waits_for_an_update_has_updates_look_again_and_say_nothing_is_up_to_date_before(
+    cx: &mut TestAppContext,
+) {
+    let up_to_date = "Everything is up to date";
+    let mut page = Screen::open(cx);
+    let since_1970 = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    let checked_at = since_1970.unwrap().as_secs();
+    let ready = ReadyUpdates {
+        checked_at,
+        ..ReadyUpdates::default()
+    };
+    let behind = ReadyUpdates {
+        behind_since: Some(checked_at),
+        ..ready.clone()
+    };
+    let keep = |page: &Screen<'_>, ready: &ReadyUpdates| {
+        std::fs::write(
+            page.folder.path().join("ready.json"),
+            serde_json::to_vec(ready).unwrap(),
+        )
+        .unwrap();
+    };
+    let go = |page: &mut Screen<'_>, route: Route| {
+        page.app.update_in(page.win, |app, w, cx| app.go(route, w, cx));
+        page.win.run_until_parked();
+    };
+    keep(&page, &ready);
+    go(&mut page, Route::Updates);
+    assert_window_tree(page.win).assert_visible(Role::Label, up_to_date);
+    go(&mut page, Route::Installed);
+    page.set(|app, _| app.online = false);
+    keep(&page, &behind);
+    go(&mut page, Route::Updates);
+    assert!(assert_window_tree(page.win).find(Role::Label, up_to_date).is_none());
+    assert!(!page.did("checked"));
+    page.set(|app, _| app.online = true);
+    go(&mut page, Route::Updates);
+    assert!(page.did("checked"));
+
+    page.set(|app, _| {
+        app.said = None;
+        app.calls.check = |jobs| {
+            note(jobs, "checked-as-it-came");
+            Err(ActionError::unavailable("no network"))
+        };
+    });
+    for ready in [ready, behind] {
+        assert!(!page.did("checked-as-it-came"));
+        page.app.update_in(page.win, |app, w, cx| {
+            app.take(crowbaros_software::model::shelf::Reading::Updates(ready), w, cx);
+        });
+        page.win.run_until_parked();
+    }
+    assert!(page.did("checked-as-it-came"));
 }
 
 #[gpui::test]

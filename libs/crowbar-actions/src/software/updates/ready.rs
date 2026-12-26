@@ -30,6 +30,10 @@ pub struct ReadyUpdates {
     /// When an update last ended. A look that began before it says nothing of
     /// what the update left.
     pub settled_at: u64,
+    /// When an install was refused since the system has to be updated first,
+    /// until a look at Void that began later. It knows more than the last look.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub behind_since: Option<u64>,
     pub packages: Vec<PendingPackage>,
     /// The apps with a newer release.
     pub apps: Vec<VendorAppCheckItem>,
@@ -51,16 +55,29 @@ impl ReadyUpdates {
         kept(&Self::file(jobs)).ok().flatten().unwrap_or_default()
     }
 
-    /// Whether to look again before trusting this: the last look is more than
-    /// 10 minutes old or of a time yet to come, or the machine has started
-    /// since, perhaps on a snapshot from before an update.
+    /// Whether to look again before trusting this: an install found the system
+    /// behind since, the last look is more than 10 minutes old or of a time yet
+    /// to come, or the machine has started since, perhaps on a snapshot from
+    /// before an update.
     pub fn is_old(&self) -> bool {
         self.is_old_at(now(), uptime())
     }
 
     pub(super) fn is_old_at(&self, now: u64, up: u64) -> bool {
-        now.checked_sub(self.checked_at)
-            .is_none_or(|age| age > up.min(LOOK_AGAIN_AFTER))
+        let age = now.checked_sub(self.checked_at);
+        self.is_behind() || age.is_none_or(|age| age > up.min(LOOK_AGAIN_AFTER))
+    }
+
+    /// Whether an install found, since the last look, that the system has to be
+    /// updated first.
+    pub const fn is_behind(&self) -> bool {
+        self.behind_since.is_some()
+    }
+
+    /// Whether a look found that nothing waits, and nothing says otherwise
+    /// since.
+    pub fn is_up_to_date(&self) -> bool {
+        self.count() == 0 && self.checked_at > 0 && !self.is_behind()
     }
 
     pub fn count(&self) -> usize {
@@ -84,6 +101,8 @@ impl ReadyUpdates {
         }
         if let Some(packages) = &found.packages {
             self.packages.clone_from(packages);
+            self.behind_since
+                .take_if(|since| *since <= found.checked_at || *since > now);
         }
         if found
             .problems
@@ -103,6 +122,10 @@ impl ReadyUpdates {
             _ => None,
         });
         (self.held, self.apps) = known.partition(is_held);
+    }
+
+    pub(in crate::software) fn note_behind(jobs: &Jobs, at: u64) -> Result<(), ActionError> {
+        change(jobs, |ready| ready.behind_since = Some(at))
     }
 
     pub(in crate::software) fn settle(

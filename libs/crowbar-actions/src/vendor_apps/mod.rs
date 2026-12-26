@@ -684,7 +684,8 @@ pub struct VendorAppCheckItem {
 
 /// How an app is named to people: by its title, with its recipe's file name
 /// beside it unless CrowbarOS ships the recipe, since a recipe can give any
-/// title.
+/// title. One that is installed and has no recipe is titled by its own file name,
+/// which stands beside that only where another app has the same title.
 pub fn label(title: &str, name: &str, is_shipped: bool) -> String {
     if is_shipped {
         title.to_string()

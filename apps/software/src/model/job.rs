@@ -209,9 +209,9 @@ fn why(doing: Doing, how: How, result: Option<&AppResult>) -> Option<String> {
 }
 
 fn what_failed(doing: Doing, error: &ActionError) -> String {
-    let of_xbps = match doing {
-        Doing::Install | Doing::Update => of_an_install,
-        Doing::Add | Doing::Remove => of_the_system,
+    let of_xbps = |message: &str| match doing {
+        Doing::Install | Doing::Update => of_an_install(message),
+        Doing::Add | Doing::Remove => of_the_system(message).map(str::to_owned),
     };
     let (message, is_partly_gone) = match error.message.strip_suffix(ROOT_PART_IS_DONE) {
         Some(message) => (message, true),
@@ -221,7 +221,7 @@ fn what_failed(doing: Doing, error: &ActionError) -> String {
     let why = if message.contains(WHOSE_IS_UNKNOWN) {
         NOT_TO_THE_TRASH.into()
     } else if let Some(why) = of_xbps(message) {
-        why.into()
+        why
     } else if message.trim().is_empty() {
         NOT_DONE.into()
     } else if message.contains("://") && NEVER_ARRIVED.iter().any(|sign| message.contains(sign)) {

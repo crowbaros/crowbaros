@@ -14,6 +14,7 @@ pub(super) use crowbar_ipc::root_helper::{PowerAct, ServiceAct};
 use crowbar_ipc::time_zone::{ZONEINFO_DIR, is_valid_zone_name};
 use serde_json::Value;
 use std::cell::{Cell, OnceCell};
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::Duration;
 
@@ -71,12 +72,14 @@ pub(super) struct CoreAct {
 
 pub(super) const XBPS_INSTALL: &str = "/usr/bin/xbps-install";
 pub(super) const XBPS_PKGDB: &str = "/usr/bin/xbps-pkgdb";
+const XBPS_RECONFIGURE: &str = "/usr/bin/xbps-reconfigure";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum SoftwareAct {
     Install {
         packages: Vec<String>,
         sync: bool,
+        half_installed: BTreeSet<String>,
         marked_together: Vec<Vec<String>>,
     },
     Remove {
@@ -91,6 +94,7 @@ impl SoftwareAct {
     pub(super) fn install(packages: Vec<String>, sync: bool) -> Self {
         Self::Install {
             marked_together: vec![packages.clone()],
+            half_installed: BTreeSet::new(),
             packages,
             sync,
         }
@@ -110,6 +114,7 @@ impl SoftwareAct {
             }
         }
         Self::Install {
+            half_installed: installed.half_installed(&packages),
             packages,
             sync,
             marked_together: [there, not_there]
@@ -167,11 +172,19 @@ impl ResolvedAct {
             Self::Software(SoftwareAct::Install {
                 packages,
                 sync,
+                half_installed,
                 marked_together,
             }) => {
                 let install = |args: Vec<String>| (XBPS_INSTALL.into(), args);
                 let load_the_lists = sync.then(|| install(vec!["-S".into()]));
                 let asked = ["-y".into(), "--".into()].into_iter().chain(packages.iter().cloned());
+                let set_up = (!half_installed.is_empty()).then(|| {
+                    let names = half_installed.iter().cloned();
+                    (
+                        XBPS_RECONFIGURE.into(),
+                        std::iter::once("--".into()).chain(names).collect(),
+                    )
+                });
                 let marks = marked_together.iter().map(|names| {
                     let chosen = ["-m", "manual", "--"].map(String::from).into_iter();
                     (XBPS_PKGDB.into(), chosen.chain(names.iter().cloned()).collect())
@@ -179,6 +192,7 @@ impl ResolvedAct {
                 return load_the_lists
                     .into_iter()
                     .chain([install(asked.collect())])
+                    .chain(set_up)
                     .chain(marks)
                     .collect();
             }
@@ -726,8 +740,8 @@ impl<'a> Resolver<'a> {
 /// not there for it, or a core Base does not have, is refused, but a service
 /// may be turned on that an earlier act of the same request installs. A core
 /// is given its size and where the person's copy goes, which the ask shows,
-/// an install learns which packages are there already, and an
-/// update learns whether XBPS is on hold.
+/// an install learns which packages are there already and which of them are
+/// not set up, and an update learns whether XBPS is on hold.
 fn against_the_system(
     act: ResolvedAct,
     backend: &dyn Backend,

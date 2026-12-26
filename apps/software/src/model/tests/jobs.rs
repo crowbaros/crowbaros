@@ -291,15 +291,6 @@ fn an_install_that_an_older_system_stops_says_to_update_first_and_leads_there() 
         let told = result(&shown.unwrap()).unwrap();
         (told.words, told.button.map(|button| (button.name, button.act)))
     };
-    let failed = |request: &serde_json::Value, printed: &str| {
-        let alone = format!("{HELPER}{printed}");
-        let batch = batch_failure(1, 3, &alone);
-        let words = told(request, &alone);
-        for error in [batch.clone(), format!("{batch} {SETUP_IS_LEFT}")] {
-            assert_eq!(told(request, &error), words, "{error}");
-        }
-        words
-    };
     let installs = [
         json!({"do": "install", "name": "first", "revision": "0"}),
         json!({"do": "update", "name": "first"}),
@@ -309,6 +300,18 @@ fn an_install_that_an_older_system_stops_says_to_update_first_and_leads_there() 
         json!({"do": "remove", "name": "first", "trash": false}),
         json!({"do": "remove_packages", "packages": ["first"]}),
     ];
+    let failed = |request: &serde_json::Value, printed: &str| {
+        let mut alone = format!("{HELPER}{printed}");
+        if installs.contains(request) {
+            alone = refusal_of_an_install(Err(&alone), |_| true).unwrap_or(alone);
+        }
+        let batch = batch_failure(1, 3, &alone);
+        let words = told(request, &alone);
+        for error in [batch.clone(), format!("{batch} {SETUP_IS_LEFT}")] {
+            assert_eq!(told(request, &error), words, "{error}");
+        }
+        words
+    };
     for (printed, of_an_install, of_a_removal) in [
         (
             "app-1.0_1: broken, unresolvable shlib `libfoo.so.1'\nERROR: Transaction aborted due to unresolved shlibs.",
@@ -347,7 +350,7 @@ fn an_install_that_an_older_system_stops_says_to_update_first_and_leads_there() 
             );
         }
     }
-    let refused = |rows| refusal_of_an_install(rows).unwrap();
+    let refused = |rows| refusal_of_an_install(Ok(rows), |_| true).unwrap();
     let behind = refused("lib-2.0_1 update x86_64 https://repo.example.org 1 1");
     let instead = refused("old-1.0_1 remove x86_64 https://repo.example.org 1 1");
     for request in &installs {
@@ -361,11 +364,24 @@ fn an_install_that_an_older_system_stops_says_to_update_first_and_leads_there() 
         }
         assert_eq!(told(request, &instead), (instead.clone(), None), "{request}");
     }
+    let conflict = "CONFLICT: foe-1.0_1 with installed pkg dep-1.0_1 (matched by dep>=0)\nERROR: Transaction aborted due to conflicting packages.";
+    let remove_first = "It conflicts with dep, so it was stopped. Remove dep first, then try again.";
+    for (requests, words) in [(&installs[..], remove_first), (&removals, breaks)] {
+        for request in requests {
+            assert_eq!(failed(request, conflict), (words.into(), None), "{request}");
+        }
+    }
+    let with_an_older_one = conflict.replace("dep>=0", "dep<2.0_1");
+    let update_or_remove = "The system has to be updated first. Open Updates to do that, then try again. If nothing waits there, remove dep first, then try again.";
+    for request in &installs {
+        let see_updates = Some(("See updates".into(), Act::Go(Route::Updates)));
+        assert_eq!(
+            failed(request, &with_an_older_one),
+            (update_or_remove.into(), see_updates),
+            "{request}"
+        );
+    }
     for (printed, words) in [
-        (
-            "CONFLICT: foe-1.0_1 with installed pkg dep-1.0_1 (matched by dep>=0)\nERROR: Transaction aborted due to conflicting packages.",
-            breaks,
-        ),
         (
             "ERROR: [trans] failed to download `new-0.9_1' signature from `https://repo.example.org/current': Transient resolver failure\nERROR: Transaction failed! see above for errors.",
             not_downloaded,

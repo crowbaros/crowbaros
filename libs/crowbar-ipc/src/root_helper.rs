@@ -43,8 +43,8 @@ pub use act_words::{ActRow, ActWords, AskAct, BatchWords, batch_title};
 pub use actions::{
     APPLIED_ANSWER_LOST, ARG_CHANGES, ARG_LABEL, ARG_NAME, ARG_PACKAGES, ARG_RECORD, ARG_SYNC, ARG_ZONE, CoreCopy,
     PowerAct, PowerActResult, RootAction, ServiceAct, ServiceActResult, Snapshot, SnapshotChange, SnapshotInventory,
-    SoftwareResult, SoftwareUpdateResult, TimeZoneChange, UPDATE_THE_SYSTEM_FIRST, batch_failure,
-    refusal_of_an_install, without_its_batch,
+    SoftwareResult, SoftwareUpdateResult, TimeZoneChange, UPDATE_THE_SYSTEM_FIRST, batch_failure, if_no_update_waits,
+    refusal_of_an_install, waits_for_an_update, without_its_batch,
 };
 pub use ask::{AskRefusal, ask_refusal};
 pub use exchange::{BeginError, Exchange};

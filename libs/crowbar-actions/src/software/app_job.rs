@@ -195,7 +195,7 @@ impl Machine<'_> {
             tether.begun(&tell.writer);
         }
         let went = self.run(request, &tell);
-        if let Err(e) = self.settle_updates(request, went.is_ok()) {
+        if let Err(e) = self.settle_updates(request, went.as_ref().err()) {
             tell.writer.log(&format!("{e}\n"));
         }
         tell.finish(&went);
@@ -208,9 +208,12 @@ impl Machine<'_> {
         Ok(())
     }
 
-    fn settle_updates(&self, request: &JobRequest, went_well: bool) -> Result<(), ActionError> {
+    fn settle_updates(&self, request: &JobRequest, failure: Option<&ActionError>) -> Result<(), ActionError> {
+        if failure.is_some_and(|error| root_helper::waits_for_an_update(&error.message)) {
+            return ReadyUpdates::note_behind(self.jobs, now());
+        }
         let up_to_date = match request {
-            JobRequest::Install { name, .. } if went_well => std::slice::from_ref(name),
+            JobRequest::Install { name, .. } if failure.is_none() => std::slice::from_ref(name),
             JobRequest::Remove { name, .. } if !self.vendor_apps.is_installed(name) => std::slice::from_ref(name),
             _ => &[],
         };

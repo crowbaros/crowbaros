@@ -505,12 +505,22 @@ A `software install` only adds packages. With `sync` the helper loads the
 repositories' lists first (`xbps-install -S`), and one that does not answer keeps
 the list it had. Then XBPS says what the install would change (`xbps-install
 -n`), by the lists it is about to go by. When a package that is installed would
-get another version or go, the act stops there as a `conflict` and nothing was
-changed. This holds for the packages an update of everything installs for apps
-too, and not for the update of the system itself. While a restore waits, the act is
-refused before any list is loaded. An install that XBPS ends with
-success is done when every package it was asked for is in place, even if
-another repository could not be read. That is then in the output. An update that
+get another version or go, or XBPS finds no way beside what is installed, the act
+stops there as a `conflict` and nothing was changed. The words are
+`refusal_of_an_install`'s, with what XBPS printed after them. This holds for the
+packages an update of everything installs for apps too, and not for the update of
+the system itself. While a restore waits, the act is refused before any list is
+loaded.
+
+XBPS calls a package installed that an install cut short left unpacked and not set
+up. One that was asked for is set up in the same act (`xbps-reconfigure`), which
+runs the scripts the install would have run, and the ask shows that command. What
+such a package needs and is not set up either stays so until another install needs
+it.
+
+An install that XBPS ends with success is done when every package it was asked for
+is installed and set up, even if another repository could not be read. That is then
+in the output. When one is not, the act fails and names it. An update that
 did not see a repository fails.
 
 ### What an update cleans up

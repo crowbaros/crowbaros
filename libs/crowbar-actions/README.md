@@ -1390,7 +1390,9 @@ installed again meanwhile is left as it is and named nowhere. `updated` is the
 difference of what is installed before and after, never the plan.
 
 Each app has a `label` to show people: its title, with its recipe's file name
-after it unless CrowbarOS ships the recipe, since a recipe can give any title.
+after it unless CrowbarOS ships the recipe, since a recipe can give any title. An
+app with no usable recipe is titled by that file name alone, with the name itself
+after it only where another app has the same title.
 `now` and `reopen` name apps the same way. The ask shows the recipe's file name,
 which is what the root helper is given.
 
@@ -1405,6 +1407,9 @@ says nothing of what the update left, so it is dropped. A time in the file that
 is yet to come, from a clock that was wrong, counts as none. `complete_at` is
 when the last look began that both Void and the vendors answered, from which
 Base's [update check](../../base/README.md#the-update-check) counts its 6 hours.
+A job whose install stopped since the system has to be updated first knows more
+than the last look, and notes that in `behind_since`. Until a look at Void that
+began later, `ReadyUpdates` is old and never up to date.
 `UpdatesWatcher` follows how many updates wait. `held` has the apps that no update
 takes: until the person installs one again, or gives it a recipe that can be
 used. Each has the reason as its `message`. They count as no update.
@@ -1527,7 +1532,12 @@ left out, and where XBPS then finds no install, the list on the disk is asked
 instead. An app from its maker that needs a package is looked at before its
 download. The install stops as a `conflict` when a package that is there would
 get another version, since the system has to be updated first, or would make way
-for a new one. A package that XBPS holds back stays as it is. While the system
+for a new one. It stops the same way when XBPS finds that what is installed does not
+go with the new packages, or conflicts with one of them. One function,
+`refusal_of_an_install` in `crowbar-ipc`, gives the words for the look before the
+ask and for the root helper: what to do, and after it what XBPS printed. A
+conflict with old versions alone of an installed package (`lib<2.0_1`) waits for an
+update, and any other says to remove that package. A package that XBPS holds back stays as it is. While the system
 waits to go back to a snapshot, an install that would stop here gives that as
 the reason: the restart comes before an update.
 

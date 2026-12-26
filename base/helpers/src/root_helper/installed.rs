@@ -32,9 +32,19 @@ impl Installed {
         })
     }
 
-    pub(super) fn has_all(&self, asked: &[String]) -> bool {
-        let is_set_up = |package: &String| !self.packages_behind(package).is_disjoint(&self.set_up);
-        asked.iter().all(is_set_up)
+    pub(super) fn has(&self, name: &str) -> bool {
+        self.names.contains(name)
+    }
+
+    pub(super) fn not_set_up<'a>(&self, asked: &'a [String]) -> Vec<&'a str> {
+        let is_set_up = |package: &str| !self.packages_behind(package).is_disjoint(&self.set_up);
+        let asked = asked.iter().map(String::as_str);
+        asked.filter(|package| !is_set_up(package)).collect()
+    }
+
+    pub(super) fn half_installed(&self, asked: &[String]) -> BTreeSet<String> {
+        let left = self.not_set_up(asked).into_iter();
+        left.flat_map(|package| self.packages_behind(package)).collect()
     }
 
     pub(super) fn packages_behind(&self, asked: &str) -> BTreeSet<String> {

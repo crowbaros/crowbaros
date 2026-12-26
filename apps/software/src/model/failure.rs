@@ -2,7 +2,7 @@
 //! What went wrong, in words for the person. What a program printed is kept
 //! for **Details**.
 
-use crowbar_actions::root_helper::UPDATE_THE_SYSTEM_FIRST;
+use crowbar_actions::root_helper::{if_no_update_waits, waits_for_an_update};
 
 const LOG_SHOWN: usize = 16_384;
 
@@ -13,18 +13,20 @@ const BREAKS_ANOTHER: &str =
 const LIST_IS_UNREADABLE: &str = "Void's list of packages can't be read. Try again in a while.";
 const IN_USE: &str = "Another program is changing the system's packages. Try again when it is done.";
 const UPDATE_FIRST: &str = "The system has to be updated first. Open Updates to do that, then try again.";
-const IS_BEHIND: &str = "The system has to be updated first. Open Updates to do that, then try again. If nothing waits there, try again later.";
 const IS_REPLACED: &str = "Void has replaced a file that this needs. Try again later.";
 const SOMETHING_ELSE: &str = "What the system said is under Details. Try again in a while.";
 
-const CONFLICTS: &str = "due to conflicting packages";
 const FULL: [&str; 2] = ["No space left on device", "insufficient disk space"];
 const OF_XBPS: [(&str, &[&str]); 5] = [
     (UPDATE_FIRST, &["package must be updated, please run"]),
     (IN_USE, &["failed to lock file"]),
     (
         BREAKS_ANOTHER,
-        &["due to unresolved dependencies", "due to unresolved shlibs", CONFLICTS],
+        &[
+            "due to unresolved dependencies",
+            "due to unresolved shlibs",
+            "due to conflicting packages",
+        ],
     ),
     (
         NOT_DOWNLOADED,
@@ -64,20 +66,21 @@ pub fn of_the_system(error: &str) -> Option<&'static str> {
 }
 
 /// [`of_the_system`] for an act that installs packages and leaves the others as
-/// they are. A system that is behind Void stops one that needs newer packages
-/// than are installed. An install loads Void's list of packages first, so a
-/// file that list names and Void does not have was replaced a moment ago.
-pub fn of_an_install(error: &str) -> Option<&'static str> {
-    if error.starts_with(UPDATE_THE_SYSTEM_FIRST) {
-        return Some(IS_BEHIND);
+/// they are. One that waits for an update says so itself, and what to do where
+/// none waits. An install loads Void's list of packages first, so a file that
+/// list names and Void does not have was replaced a moment ago.
+pub fn of_an_install(error: &str) -> Option<String> {
+    if waits_for_an_update(error) {
+        let else_ = if_no_update_waits(error).unwrap_or("try again later.");
+        return Some(format!("{UPDATE_FIRST} If nothing waits there, {else_}"));
     }
     let is_replaced = |line: &str| line.contains("failed to download") && line.contains("': Not Found");
     let known = of_the_system(error)?;
-    Some(match known {
-        BREAKS_ANOTHER if !error.contains(CONFLICTS) => IS_BEHIND,
+    let why = match known {
         NOT_DOWNLOADED if error.lines().any(is_replaced) => IS_REPLACED,
         _ => known,
-    })
+    };
+    Some(why.to_owned())
 }
 
 /// Whether these words send the person to Updates.

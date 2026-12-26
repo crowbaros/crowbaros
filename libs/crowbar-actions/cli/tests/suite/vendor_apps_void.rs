@@ -7,6 +7,7 @@ use super::software_jobs::{finish, install, job, start};
 use super::software_updates::{Machine, says};
 use crowbar_actions::describe::{ActionId, descriptor_for};
 use crowbar_actions::job::{AppOutcome, JobRequest, NextStep, StepName, StepState};
+use crowbar_actions::software::updates::ReadyUpdates;
 use crowbar_ipc::root_helper::{
     AskRefusal, OutputStream, RESTORE_WAITS, RootAct, RootAction, RootErrorCode, RootReply, RootRequest,
     SystemFilesInstalled, SystemFilesOf,
@@ -336,6 +337,9 @@ fn an_install_adds_packages_by_voids_list_of_now_and_stops_before_the_ask_where_
     let update_first = "The system has to be updated first: this needs other versions of packages that are installed (mesa-2_1). Void's packages are updated together, never one alone.";
     let instead_of = "It would take the place of mesa, so it was stopped. Remove mesa first, then try again.";
     let unresolved = "ERROR: Transaction aborted due to unresolved shlibs.";
+    let conflict = "CONFLICT: needed-1_1 with installed pkg mesa-1_1 (matched by mesa)";
+    let update_first_with_its_words = "The system has to be updated first: this does not go with the packages that are installed. Void's packages are updated together, never one alone. If no update waits, try again later.\n/usr/bin/xbps-install (exit status: 8): ERROR: Transaction aborted due to unresolved shlibs.";
+    let conflict_with_its_words = "It conflicts with mesa, so it was stopped. Remove mesa first, then try again.\n/usr/bin/xbps-install (exit status: 11): CONFLICT: ";
     let broken = "ERROR: needed-1_1: broken.";
     let and_broken = format!("{no_answer}\n{broken}");
     for (now, says, status, before, refusal) in [
@@ -348,7 +352,8 @@ fn an_install_adds_packages_by_voids_list_of_now_and_stops_before_the_ask_where_
         (new, broken, 0, new, Some(broken)),
         ("", no_answer, 2, new, None),
         ("", no_answer, 2, &*update, Some(update_first)),
-        ("", unresolved, 8, new, Some("due to unresolved shlibs")),
+        ("", unresolved, 8, new, Some(update_first_with_its_words)),
+        ("", conflict, 11, new, Some(conflict_with_its_words)),
     ] {
         let void = Void::new();
         void.app("first", "packages = [\"tree\"]");
@@ -386,6 +391,8 @@ fn an_install_adds_packages_by_voids_list_of_now_and_stops_before_the_ask_where_
                 Some(refusal) => {
                     assert_eq!(ended.outcome, AppOutcome::Failed, "{request:?}");
                     assert!(error.contains(refusal), "{request:?} {error}");
+                    let waits = refusal.starts_with("The system has to be updated first");
+                    assert_eq!(ReadyUpdates::read(&void.machine.jobs()).is_behind(), waits, "{error}");
                     let log = fs::read_to_string(void.machine.jobs().folder().join("app.log")).unwrap_or_default();
                     assert!(!log.contains("Downloading"), "{log}");
                 }

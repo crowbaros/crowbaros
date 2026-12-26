@@ -187,7 +187,9 @@ another program is changing the packages, or the system has to be updated first.
 The last is so when an install needs newer packages than the system has. Void's
 packages are updated together, never one alone, so such an install [stops before
 the ask](../../libs/crowbar-actions/README.md#an-install-only-adds), and **See
-updates** leads to Updates.
+updates** leads to Updates, which looks again. When an installed package is in the
+way, the failure names it as the one to remove first. When only an old version of it
+is, the update comes first, and it is to be removed only if no update waits.
 **Details** on the app's page holds what the job printed, and the line on the
 other pages leads there.
 

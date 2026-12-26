@@ -348,8 +348,22 @@ pub(crate) fn label(cx: &Context, name: &str) -> String {
     }
     match cx.places.find(name) {
         Ok(Some(found)) => vendor_apps::label(&found.entry.app.name, name, !found.mine),
-        _ => vendor_apps::label(&App::named_for(name).name, name, false),
+        _ => title_with_no_recipe(cx, name, cx.home.record(name).ok().flatten().as_ref()),
     }
+}
+
+fn title_with_no_recipe(cx: &Context, name: &str, record: Option<&Record>) -> String {
+    let own = |name: &str| App::named_for(name).name;
+    let title = match record.and_then(|record| record.void.as_ref()) {
+        Some(entry) => entry.app.name.clone(),
+        None => own(name),
+    };
+    let (recipes, _) = cx.places.list_all();
+    let installed = cx.home.installed_names();
+    let mut others = (recipes.into_iter().map(|found| (found.name, found.entry.app.name)))
+        .chain(installed.into_iter().map(|other| (other.clone(), own(&other))));
+    let is_anothers = others.any(|(other, titled)| other != name && titled.to_lowercase() == title.to_lowercase());
+    vendor_apps::label(&title, name, !is_anothers)
 }
 
 pub(super) fn unmet_packages(recipe: &Recipe, out: &Output<'_>) -> Vec<String> {

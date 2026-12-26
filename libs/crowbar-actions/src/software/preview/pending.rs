@@ -47,12 +47,12 @@ pub fn pending_install(packages: &[String]) -> Result<Vec<PendingPackage>, Actio
 }
 
 /// [`pending_install`] for an install that is to begin, which adds packages and
-/// leaves those that are there as they are: one that would change any is
-/// refused as a conflict, before anybody is asked. Void's list of packages is
-/// read anew. A repository that does not answer is left out, and where XBPS
-/// then finds no install, the list on the disk is asked instead. While the
-/// system waits to go back to a snapshot, that is the reason given instead of
-/// any other: no update helps before the restart.
+/// leaves those that are there as they are: one that would change any, or that
+/// XBPS stops for what is installed, is refused as a conflict, before anybody is
+/// asked. Void's list of packages is read anew. A repository that does not
+/// answer is left out, and where XBPS then finds no install, the list on the
+/// disk is asked instead. While the system waits to go back to a snapshot, that
+/// is the reason given instead of any other: no update helps before the restart.
 pub fn plan_install(root_helper_socket: &Path, packages: &[String]) -> Result<Vec<PendingPackage>, ActionError> {
     validate_packages(packages, "software install")?;
     let rows = install_rows(packages, true).or_else(|error| {
@@ -61,7 +61,13 @@ pub fn plan_install(root_helper_socket: &Path, packages: &[String]) -> Result<Ve
         }
         install_rows(packages, false).map_err(|_| error)
     });
-    rows.and_then(|rows| only_adds(&rows).and_then(|()| pending_from(&rows, &HashMap::new())))
+    let is_installed = |name: &str| installed_versions().is_ok_and(|there| there.contains_key(name));
+    let dry_run = rows.as_deref().map_err(|error| error.message.as_str());
+    refusal_of_an_install(dry_run, is_installed)
+        .map_or_else(
+            || pending_from(&rows?, &HashMap::new()),
+            |refusal| Err(ActionError::conflict(refusal)),
+        )
         .map_err(|error| restart_comes_first(root_helper_socket, error))
 }
 
@@ -70,10 +76,6 @@ fn restart_comes_first(root_helper_socket: &Path, error: ActionError) -> ActionE
         return ActionError::conflict(RESTORE_WAITS);
     }
     error
-}
-
-fn only_adds(rows: &str) -> Result<(), ActionError> {
-    refusal_of_an_install(rows).map_or(Ok(()), |refusal| Err(ActionError::conflict(refusal)))
 }
 
 fn install_rows(packages: &[String], anew: bool) -> Result<String, ActionError> {

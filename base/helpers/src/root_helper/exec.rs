@@ -187,20 +187,29 @@ pub(super) fn run_install(
     let _ = run_root_act_within(act, lists, &|| false, on_output, None);
     refuse_a_change_of_what_is_there(packages, tools)?;
     let ran = run_root_act_within(act, install, &|| false, on_output, None)?;
-    if ran.is_err() && Installed::read(tools).is_ok_and(|installed| installed.has_all(packages)) {
+    let Ok(installed) = Installed::read(tools) else {
+        return ran;
+    };
+    let left = installed.not_set_up(packages);
+    if left.is_empty() {
         return ran_result(act);
     }
-    ran
+    ran.and(Err((
+        RootErrorCode::IoError,
+        format!(
+            "Not fully installed: {}. Install it again to finish it.",
+            left.join(", ")
+        ),
+    )))
 }
 
 fn refuse_a_change_of_what_is_there(packages: &[String], tools: &dyn Tools) -> Result<(), Failure> {
     let packages: Vec<&str> = packages.iter().map(String::as_str).collect();
-    let would_change = tools
-        .would_install(&packages)
-        .map_err(|e| (RootErrorCode::IoError, e))?;
-    match refusal_of_an_install(&would_change) {
+    let would_change = tools.would_install(&packages);
+    let is_installed = |name: &str| Installed::read(tools).is_ok_and(|installed| installed.has(name));
+    match refusal_of_an_install(would_change.as_deref().map_err(String::as_str), is_installed) {
         Some(refusal) => Err((RootErrorCode::Conflict, refusal)),
-        None => Ok(()),
+        None => would_change.map(drop).map_err(|e| (RootErrorCode::IoError, e)),
     }
 }
 

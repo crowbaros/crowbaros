@@ -1663,10 +1663,7 @@ fn a_recipe_that_cannot_be_read_lets_nothing_of_the_app_or_of_what_it_may_share_
 fn a_removal_that_does_not_know_what_the_app_alone_uses_gives_no_command_to_delete_it() {
     for (refused, says) in [
         (None, None),
-        (
-            Some("tool"),
-            Some("Whether what Tool (tool) keeps is its alone is not known"),
-        ),
+        (Some("tool"), Some("Whether what Tool keeps is its alone is not known")),
         (Some("other"), Some("Whether what Tool keeps is its alone is not known")),
     ] {
         let machine = Machine::new();

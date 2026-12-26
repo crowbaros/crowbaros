@@ -1234,7 +1234,7 @@ impl Updates {
         let looking = self.looking;
         let can_look = !looking && self.online;
         let missed = self.not_looked_up.clone();
-        let is_up_to_date = count == 0 && !looking && ready.checked_at > 0 && missed.is_empty() && self.said.is_none();
+        let is_up_to_date = ready.is_up_to_date() && !looking && missed.is_empty() && self.said.is_none();
         let look = "Check again";
         let state = numbers(muted("update-state", Role::Status, state, p)).max_w_full();
         let (line, action) = if count > 0 {

@@ -578,6 +578,14 @@ fn an_app_with_no_usable_recipe_is_told_as_one_no_update_takes_and_holds_up_no_c
     .map(|(name, why)| (name.to_owned(), why.to_owned()));
     let checked = machine.json(&["vendor-apps", "check", "--json"]);
     assert_eq!(why(&checked["results"]), expected);
+    let labels = || {
+        let checked = machine.json(&["vendor-apps", "check", "--json"]);
+        [0, 1].map(|at| checked["results"][at]["label"].as_str().unwrap().to_owned())
+    };
+    assert_eq!(labels(), ["Gone", "Refused"]);
+    machine.own_recipe("namesake", "\n[app]\nname = \"gone\"\n");
+    assert_eq!(labels(), ["Gone (gone)", "Refused"]);
+    fs::remove_file(recipes.join("namesake.toml")).unwrap();
     let refused = checked["results"][1]["message"].as_str().unwrap();
     assert!(refused.contains("refused.toml is refused: "), "{refused}");
     let found = machine.json(&["software", "check", "--json"]);
