@@ -330,3 +330,61 @@ fn the_parent_hears_why_claude_code_refused_a_task_the_person_sent_again() {
     assert_eq!(task["error"], error.lines().next().unwrap());
     assert!(task["retry"].is_null());
 }
+
+#[test]
+fn the_parent_hears_why_a_delegate_could_not_start_after_its_own_task_ended() {
+    let dir = TempDir::new();
+    let (lever, mut peer) = configured_parent_with_args(
+        &dir.0,
+        json!({"version":"2.1.358"}),
+        &[
+            "--idle-timeout-ms".into(),
+            "300".into(),
+            "--start-again-ms".into(),
+            "20".into(),
+        ],
+    );
+    let cwd = dir.0.join("work");
+    std::fs::create_dir(&cwd).unwrap();
+    let parent = start_delegate_parent(&mut peer, &cwd);
+    common::write_script(
+        &dir.0,
+        &json!({"version":"2.1.358","default_steps":[
+            {"step":"text","text":"Working."},{"step":"await_steer","timeout_ms":60000}
+        ]}),
+    );
+    let give = |peer: &mut UnixStream, owner: &str, key: &str| {
+        let receipt = give_with_access(peer, owner, key, "parent");
+        let child = receipt["tasks"][0]["child"].as_str().unwrap();
+        common::wait_until("the child to begin work", || {
+            resume(peer, child)["turns"][0]["answer"] == "Working."
+        });
+        child.to_owned()
+    };
+    let child = give(&mut peer, &parent, "whole");
+    let helper = give(&mut peer, &child, "part");
+    steer(&mut peer, &child, "Wait for the helper.");
+    common::wait_until("the delegate to go idle", || {
+        lever
+            .log_text()
+            .lines()
+            .any(|line| line.contains("stopped ") && line.contains(&child))
+    });
+    common::write_script(&dir.0, &startup("config_file_invalid"));
+    steer(&mut peer, &helper, "Report the result.");
+    common::wait_until("the parent to get the failure", || {
+        call(&mut peer, json!({"op":"tasks","thread":parent}))["tasks"][0]["ended"].is_number()
+    });
+    let task = call(&mut peer, json!({"op":"tasks","thread":parent}))["tasks"][0].clone();
+    assert_eq!(task["state"], "failed", "{task}");
+    assert!(task["retry"].is_null(), "{task}");
+    let turns = resume(&mut peer, &child)["turns"].clone();
+    assert_eq!(turns.as_array().unwrap().len(), 2, "{turns}");
+    let error = turns[1]["error"].as_str().unwrap();
+    assert!(
+        error.contains("Fix the file") && error.contains("Private startup detail"),
+        "{error}"
+    );
+    assert_eq!(task["error"], error.lines().next().unwrap());
+    assert!(!task.to_string().contains("Private startup detail"));
+}
