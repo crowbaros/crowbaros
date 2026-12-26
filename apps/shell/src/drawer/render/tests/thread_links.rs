@@ -1,4 +1,4 @@
-use super::{child_drawer, click_drawer_control, web_links::Browser};
+use super::{child_drawer, click_drawer_control, links::Launcher};
 use crate::{
     agent::{AgentEvent, AgentIntent, ThreadAction, wire::parse_agent_event},
     drawer::{AgentSurface, controls_on_display},
@@ -206,7 +206,7 @@ fn both_lines_of_a_wrapped_link_label_reach_the_same_destination(cx: &mut TestAp
         &["Open thread Check the tables, Working", "Open Setup guide, example.org"],
     );
     assert!(shown(&view, win).contains("Setup\nguide (example.org/…)"));
-    let browser = Browser::new(&view, win);
+    let browser = Launcher::new(&view, win);
     let targets = view.read_with(win, |v, _| {
         let frame = v.quotes.last_frame.borrow();
         let link = frame.scope_segments("md-1")[1];
@@ -248,7 +248,7 @@ fn dragging_across_a_thread_link_selects_it_and_a_web_link_after_it_still_opens(
         assert!(v.has_non_empty_selection());
         assert_eq!(v.model.read(cx).agent.state().thread(), Some("parent"));
     });
-    let browser = Browser::new(&view, win);
+    let browser = Launcher::new(&view, win);
     win.simulate_click(web, Default::default());
     win.run_until_parked();
     assert_eq!(browser.opened(), ["https://example.org/help"]);

@@ -195,12 +195,17 @@ Harness instances are never passed on Lever's command line.
   under **Harnesses → Models** in Lever Settings or set
   `"prompt_suggestions": false` on the instance. Predictions may use extra
   tokens. Changing the setting lets running work finish before the harness
-  restarts on demand.
+  restarts on demand. Lever starts a delegate's harness with suggestions
+  off, even when the delegate has its parent's access. If the person
+  makes that thread independent, its next start follows the instance
+  setting unless the thread is read-only.
   - Codex samples the completed turn at low effort with `thread/sample`.
     A new prompt or Stop cancels an outstanding sample. An older
     app-server can decline the request without affecting the answer.
   - Claude Code receives `promptSuggestions` at initialization and can
-    return a prediction after the result.
+    return a prediction after the result. The setting covers the session.
+    Claude Code can still predict a message after an automatic turn in
+    the person's thread. Lever discards that prediction.
   - Lever advertises `session.promptSuggestions` over ACP. A harness can
     replace or withdraw its list, and Lever takes the first plain-text
     suggestion. ACP identifies the session only, so Lever associates
@@ -1446,7 +1451,9 @@ ACP today:
     mutated. `AskUserQuestion` surfaces as `kind: "question"` with structured
     `questions` (`header`, `prompt`, `multi_select`, options with optional
     `preview`, answering via `updatedInput.answers` keyed by verbatim question
-    text). `ExitPlanMode` surfaces as `kind: "plan"` (`Approve plan` / `Refuse`).
+    text). A [check with two hosted Models](../docs/development/lever-claude-drafts-2026-12-26.md)
+    found the full draft in the answer while the question waited.
+    `ExitPlanMode` surfaces as `kind: "plan"` (`Approve plan` / `Refuse`).
 - **Lever tools over MCP (stdio, no network port).** On every thread session
   Lever starts or loads (and never on probe sessions), Lever gives the ACP
   harness one Model Context Protocol (MCP) server named `crowbar` as a stdio
@@ -1929,8 +1936,8 @@ ACP today:
     another project, Lever watches the same `path` under the new folder. What
     changed while it was not watched is not known. What changes while the
     turn a file wait started still works adds nothing to that wait: the turn
-    is already looking, and its own edits would start the next, and hold the
-    wait as coming too often. It comes again for what changes after.
+    is already looking, and its own edits would start the next. It comes
+    again for what changes after.
   - `time`: a schedule. `at` (an RFC 3339 time with its offset, or seconds
     since 1970) or `in_minutes` for once; `every_minutes` for again and
     again, from `at`, or one interval from now. A time that passed while Lever
@@ -1957,19 +1964,24 @@ ACP today:
   The bounds:
   - A thread has at most **8** waits, and the machine at most **64**
     outside archived threads.
-  - A wait starts at most **one turn a minute**, and **12 turns an hour**. A
-    wait that comes more often is held (`"held":"too-often"`) and starts no
-    turn, and the record says so, until the person's next message to the
-    thread or until they end it. A Stop and that message do not reset how
-    often it has started turns; lifting a `too-often` hold does.
+  - A repeating event wait starts turns **at least a minute apart**. When
+    more matches come within that minute, Lever keeps the latest one and
+    starts a single turn when the minute is up. The pending match survives
+    a restart. Lever saves whole seconds, so after a restart it can wait
+    an extra second. If the clock moved back past the last start, Lever
+    waits one minute from the restart. Stop discards the pending match.
+  - Each event wait can start **12 turns an hour**. If the next turn would
+    be the 13th in the past hour, Lever holds the wait
+    (`"held":"too-often"`) until the person's next message in the thread.
+    Lifting that hold clears the count. A Stop and a message leave it intact.
   - A schedule comes no more often than **every 5 minutes**, and is set at
     most a year ahead. That bounds it: its times stay on their grid, so a
     turn of it that started late, behind another turn, does not count
     against the next.
   - When a wait's event comes while its thread works, it waits for the
-    thread to be free, after any queued message. What else comes for that
-    wait meanwhile adds nothing to it. Two waits of one thread start their
-    turns one after the other.
+    thread to be free, after any queued message. A repeating event wait
+    keeps the latest match. A one-time wait keeps the first. Two waits
+    of one thread start their turns one after the other.
 
   **A Stop holds every wait.** A `stop` holds the waits of the thread it
   stops, whether or not a turn works, and `stop-all` holds every thread's.
@@ -3365,6 +3377,12 @@ unavailable Model, a missing program, a setting and a refused check end the
 task at once. So does a harness that Lever ended for what it did in a
 read-only session. Once the record shows that a prompt may have been sent,
 only the person can [send it again](#recover-tasks).
+
+When Claude Code reports a startup failure, the thread shows its reason.
+A broken configuration file, required organization settings that were
+refused or unavailable, and an organization sign-in that ended all stop
+an assignment on the first attempt. The parent gets a short explanation
+and a next step. Claude Code’s own details stay in the child thread.
 
 The task keeps its child, turn, brief, conditions, harness, Model and effort,
 and stays `working`. Lever checks the harness's settings before each start and
@@ -8142,7 +8160,8 @@ waits on in words, its full `note` if it has one, whether it waits again after
 its turn (`repeat`), when it was `set` and how many `turns` it has started.
 When present, `held` says why it is held (`stop`, `moved`, `too-often` or
 `passed`), `next` says when a schedule comes and `came` means its event came
-and its turn starts once the thread is free. Times are in seconds since 1970.
+and its turn has yet to start. The thread may be busy or a repeating wait
+may be inside the minute between turns. Times are in seconds since 1970.
 
 Errors: `invalid-request`, `storage-error`.
 

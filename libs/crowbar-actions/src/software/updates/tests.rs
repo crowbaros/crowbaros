@@ -1837,6 +1837,32 @@ fn what_is_ready_is_old_after_ten_minutes_or_a_start_of_the_machine() {
 }
 
 #[test]
+fn an_install_that_found_the_system_behind_makes_the_last_look_old_until_void_is_looked_at_later() {
+    let dir = tempfile::tempdir().unwrap();
+    let jobs = Jobs::at(dir.path().join("software"));
+    let look = |checked_at, packages| {
+        let found = UpdatesFound {
+            checked_at,
+            packages,
+            apps: Vec::new(),
+            problems: Vec::new(),
+        };
+        ReadyUpdates::found(&jobs, &found).unwrap();
+        let ready = ReadyUpdates::read(&jobs);
+        assert_eq!(ready.is_old_at(checked_at, 90_000), ready.is_behind());
+        assert_eq!(ready.is_up_to_date(), !ready.is_behind());
+        ready.is_behind()
+    };
+    assert!(!look(1_000, Some(Vec::new())));
+    ReadyUpdates::note_behind(&jobs, 1_010).unwrap();
+    assert!(look(1_009, Some(Vec::new())), "a look that began before");
+    assert!(look(1_020, None), "a look that Void did not answer");
+    assert!(!look(1_021, Some(Vec::new())));
+    ReadyUpdates::note_behind(&jobs, now() + 9_000).unwrap();
+    assert!(!look(1_022, Some(Vec::new())), "a time yet to come");
+}
+
+#[test]
 fn a_look_counts_after_a_clock_that_was_ahead_is_put_right() {
     let dir = tempfile::tempdir().unwrap();
     let jobs = Jobs::at(dir.path().join("software"));

@@ -217,7 +217,7 @@ pub(super) fn wait_line(
         None => {}
     }
     if wait.came {
-        return ("Came. Its turn starts when the thread is free.".into(), WaitTone::Came);
+        return ("Came. Waiting to start a turn.".into(), WaitTone::Came);
     }
     let mut parts = Vec::new();
     match (wait.on.as_str(), wait.repeat, wait.next) {

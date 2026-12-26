@@ -342,6 +342,7 @@ pub(crate) struct ClaudeHarness {
     plans_dir: PathBuf,
     is_probe_slot: bool,
     transport: Option<ClaudeTransport>,
+    startup_output: std::cell::Cell<Option<crate::harness::OffProtocolTail>>,
     history: Option<history::Load>,
     /// Earlier processes of this harness that were stopped and have yet to end.
     departing: Vec<Departing>,
@@ -452,6 +453,7 @@ impl ClaudeHarness {
             plans_dir,
             is_probe_slot,
             transport: None,
+            startup_output: Default::default(),
             history: None,
             departing: Vec::new(),
             in_cgroup,
@@ -609,7 +611,7 @@ impl Harness for ClaudeHarness {
             self.handle_message(msg, &mut events);
         }
         let retried_during_messages = !retried_before && self.retried_fresh;
-        if eof && !retried_during_messages {
+        if eof && self.transport.is_some() && !retried_during_messages {
             self.caller.close();
             for steer in std::mem::take(&mut self.pending_steers) {
                 events.push(HarnessEvent::SteerAnswered {
@@ -656,7 +658,10 @@ impl Harness for ClaudeHarness {
     }
 
     fn off_protocol(&self) -> Option<crate::harness::OffProtocolTail> {
-        self.transport.as_ref().map(|t| t.process.off_protocol())
+        self.transport
+            .as_ref()
+            .map(|t| t.process.off_protocol())
+            .or_else(|| self.startup_output.take())
     }
 
     fn has_exited(&mut self) -> bool {

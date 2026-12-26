@@ -39,11 +39,12 @@ fn refusal(message: &str) -> RootReply {
     }
 }
 
-const WITHOUT_FILES: usize = 4;
+const WITHOUT_FILES: usize = 5;
 
 static CHANGES: LazyLock<Vec<RootAct>> = LazyLock::new(|| {
     vec![
         RootAct::software_install(&["tor".into()], None),
+        RootAct::software_install(&["tor".into()], Some(true)),
         RootAct::software_remove(&["nano".into()]),
         RootAct::software_update(),
         RootAct::service(ServiceAct::Enable, "tor"),

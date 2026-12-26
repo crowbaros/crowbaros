@@ -1881,7 +1881,7 @@ pub struct WaitWire {
     /// How many turns it has started.
     #[serde(default)]
     pub turns: u64,
-    /// Its event came, and its turn starts once the thread is free.
+    /// Its event came. The turn awaits a free thread and any remaining delay.
     #[serde(default, skip_serializing_if = "is_false")]
     pub came: bool,
 }

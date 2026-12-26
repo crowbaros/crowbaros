@@ -16,7 +16,7 @@ pub(super) const MAX_WAITS_PER_THREAD: usize = 8;
 /// Most waits that outlast their turn on the machine.
 pub(super) const MAX_WAITS: usize = 64;
 /// Least time between two turns one wait starts.
-pub(super) const MIN_TURN_GAP_SECS: i64 = 60;
+pub(super) const MIN_TURN_GAP: Duration = Duration::from_secs(60);
 /// Most turns one wait starts in an hour.
 pub(super) const MAX_TURNS_PER_HOUR: usize = 12;
 /// Least time between two times of a schedule.
@@ -62,7 +62,8 @@ pub(super) enum On {
 pub(super) struct Live {
     pub(super) thread_id: String,
     pub(super) on: On,
-    /// Window events up to this sequence number have been looked at.
+    pub(super) repeat: bool,
+    /// Events up to this sequence number have been looked at.
     pub(super) seen_seq: u64,
     /// For a wait on a process, the process.
     pub(super) pidfd: Option<PidFd>,
@@ -75,6 +76,7 @@ pub(super) struct Live {
     /// while that turn works adds nothing to it: the turn is already
     /// looking, and its own edits would start the next.
     pub(super) started_turn: Option<u64>,
+    pub(super) event_ready_at: Instant,
 }
 
 /// Lever's waits that outlast their turn, as it watches them.
@@ -86,7 +88,7 @@ pub(in super::super) struct LaterWaits {
     pub(super) watcher_tried: HashMap<String, Instant>,
     /// When Lever may next try to start a wait's turn it could not start.
     pub(super) start_retry: HashMap<String, Instant>,
-    /// Waits with an event whose turn is to start once their thread is free.
+    /// Waits with a match pending until their thread and the wait are ready.
     pub(super) pending: HashSet<String>,
     /// Threads the person stopped, until their next message: no wait is set
     /// on one, even by a subagent the Stop left working.
@@ -125,6 +127,10 @@ impl LaterWaits {
             .iter()
             .map(|record| {
                 self.pending.remove(&record.id);
+                self.start_retry.remove(&record.id);
+                if let Some(live) = self.live.get_mut(&record.id) {
+                    live.unsaved = None;
+                }
                 wait_event(record, "held", None)
             })
             .collect())
@@ -618,16 +624,21 @@ pub(super) fn parse_set_wait(args: &Value, now: i64) -> Result<NewWait, String> 
     Ok(wait)
 }
 
-/// Whether a wait whose turns started at `fired` (within the last hour)
-/// would start one too many now. A wait on the clock is bounded where it is
-/// set, at every five minutes, and its times stay on their grid: one turn
-/// that started late does not make the next too soon.
-pub(super) fn comes_too_often(kind: &str, fired: &[i64], now: i64) -> bool {
+pub(super) fn gap_after_restart(kind: &str, fired: &[i64], now: i64) -> Duration {
+    let Some(&last) = fired.last().filter(|_| kind != "time") else {
+        return Duration::ZERO;
+    };
+    let whole_seconds = now.saturating_sub(last).saturating_sub(1).max(0);
+    MIN_TURN_GAP.saturating_sub(Duration::from_secs(whole_seconds as u64))
+}
+
+pub(super) fn hour_full(kind: &str, fired: &[i64], now: i64) -> bool {
     const {
-        assert!(MIN_EVERY_SECS >= MIN_TURN_GAP_SECS && (3600 / MIN_EVERY_SECS) as usize <= MAX_TURNS_PER_HOUR);
+        assert!(
+            MIN_EVERY_SECS >= MIN_TURN_GAP.as_secs() as i64 && (3600 / MIN_EVERY_SECS) as usize <= MAX_TURNS_PER_HOUR
+        );
     }
-    kind != "time"
-        && (fired.last().is_some_and(|last| now - last < MIN_TURN_GAP_SECS) || fired.len() >= MAX_TURNS_PER_HOUR)
+    kind != "time" && fired.iter().filter(|&&at| at > now.saturating_sub(3600)).count() >= MAX_TURNS_PER_HOUR
 }
 
 /// The next time of a schedule after `now`, from the one that came at `at`.
@@ -654,27 +665,46 @@ mod tests {
         assert_eq!(format_utc(1_796_457_600), "2026-12-05 08:00 UTC");
     }
 
+    proptest::proptest! {
+        #[test]
+        fn a_restart_keeps_the_minute_between_turns_and_counts_the_hour_when_a_turn_can_start(
+            now in 10_000_i64..4_000_000_000,
+            age in proptest::prop_oneof![-7200_i64..=0, 1_i64..=120],
+            gap in 60_i64..=600,
+            count in 1_i64..=12,
+            fraction in 0_u32..1_000_000_000,
+        ) {
+            let starts = (0..count).rev().map(|n| now - age - n * gap).collect::<Vec<_>>();
+            let kind = "window_opened";
+            let delay = gap_after_restart(kind, &starts, now);
+            proptest::prop_assert!(delay <= Duration::from_secs(60));
+            if age <= 0 {
+                proptest::prop_assert_eq!(delay, Duration::from_secs(60));
+            } else {
+                let elapsed = Duration::from_secs(age as u64)
+                    .checked_sub(Duration::from_nanos(fraction.into()))
+                    .unwrap();
+                proptest::prop_assert!(elapsed + delay >= Duration::from_secs(60));
+                proptest::prop_assert!(delay.is_zero() || elapsed + delay <= Duration::from_secs(61));
+            }
+            let due = now + delay.as_secs() as i64;
+            let allowed = count < 12 || starts[0] <= due - 3600;
+            proptest::prop_assert_eq!(hour_full(kind, &starts, due), !allowed);
+            proptest::prop_assert_eq!(gap_after_restart("time", &starts, now), Duration::ZERO);
+            proptest::prop_assert!(!hour_full("time", &starts, now));
+        }
+    }
+
     #[test]
-    fn a_schedule_is_bounded_where_it_is_set_and_other_waits_by_how_often_they_start_turns() {
-        let now = 10_000;
-        assert!(!comes_too_often("time", &[now - 30], now));
-        assert!(!comes_too_often(
-            "time",
-            &(0..12).map(|n| now - 3000 + n * 240).collect::<Vec<_>>(),
-            now
-        ));
-        assert!(comes_too_often("window_opened", &[now - 30], now));
-        assert!(!comes_too_often("window_opened", &[now - 61], now));
-        assert!(comes_too_often(
-            "window_opened",
-            &(0..12).map(|n| now - 3500 + n * 120).collect::<Vec<_>>(),
-            now
-        ));
-        assert!(!comes_too_often(
-            "window_opened",
-            &(0..11).map(|n| now - 3500 + n * 120).collect::<Vec<_>>(),
-            now
-        ));
+    fn the_hour_is_counted_when_a_delayed_turn_can_start() {
+        let starts = (0..12).map(|n| n * 320).collect::<Vec<_>>();
+        assert_eq!(gap_after_restart("file_changed", &[], 0), Duration::ZERO);
+        assert_eq!(
+            gap_after_restart("file_changed", &starts, 3550),
+            Duration::from_secs(31)
+        );
+        assert!(hour_full("file_changed", &starts, 3581));
+        assert!(!hour_full("file_changed", &starts, 3600));
     }
 
     #[test]

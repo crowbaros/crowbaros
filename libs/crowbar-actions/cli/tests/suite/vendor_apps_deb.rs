@@ -296,6 +296,7 @@ impl Person {
             .env("HOME", &self.home)
             .env("PATH", "/usr/bin:/bin")
             .env("CROWBAR_INSTALL_SHIPPED_RECIPES", self.root.join("shipped"))
+            .env("CROWBAR_TEST_XBPS_INSTALL", "/bin/true")
             .envs(env.iter().copied())
             .stdin(Stdio::null())
             .output()

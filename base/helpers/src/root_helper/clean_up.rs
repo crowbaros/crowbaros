@@ -67,6 +67,7 @@ impl Leftovers {
 pub(super) trait Tools: Sync {
     fn query(&self, args: &[&str]) -> Result<Option<String>, String>;
     fn would_remove(&self, packages: &[&str]) -> Result<String, String>;
+    fn would_install(&self, packages: &[&str]) -> Result<String, String>;
     fn run(
         &self,
         program: &str,

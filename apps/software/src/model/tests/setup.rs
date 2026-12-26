@@ -507,10 +507,38 @@ fn how_the_last_job_ended_never_hides_what_is_left_of_the_setup() {
 }
 
 #[test]
+fn a_setup_that_an_older_system_stopped_leads_to_updates_once_from_every_page() {
+    let mut shelf = with_tailscale(|_| {});
+    let mut ready = shelf.updates.clone();
+    ready.packages[0].name = "tailscale".into();
+    shelf.take(Reading::Updates(ready));
+    let see_updates = |panel: &Panel| {
+        let button = panel.button.as_ref();
+        button.is_some_and(|button| button.act == Act::Go(Route::Updates))
+    };
+    let count = |panels: &[Panel]| panels.iter().filter(|panel| see_updates(panel)).count();
+    assert_eq!(count(&page_with(&shelf, |_| {}).panels), 1, "its update waits");
+    for is_unfinished in [false, true] {
+        shelf.take(measured(is_unfinished));
+        let why = "The system has to be updated first. Open Updates to do that, then try again.";
+        let job = the_job(Doing::Install, How::Failed, Some(why));
+        let line = elsewhere(&job, &shelf).unwrap();
+        assert!(see_updates(&line), "{line:?}");
+        shelf.take(Reading::Job {
+            app: Some(job),
+            updating: None,
+        });
+        let page = page_with(&shelf, |app| setup(app).unfinished = is_unfinished);
+        assert_eq!(count(&page.panels), 1, "{:?}", page.panels);
+    }
+}
+
+#[test]
 fn a_failed_setup_is_told_once_and_not_by_another_name_than_its_button_has() {
     use crowbar_actions::error::ActionError;
+    use crowbar_actions::root_helper::batch_failure;
     use crowbar_actions::vendor_apps::SETUP_IS_LEFT;
-    let error = ActionError::io(format!("Batch failed at act 2 of 3: no answer. {SETUP_IS_LEFT}"));
+    let error = ActionError::io(batch_failure(2, 3, &format!("no answer. {SETUP_IS_LEFT}")));
     let job = serde_json::from_value(serde_json::json!({
         "id": "1-1", "request": {"do": "install", "name": "tailscale", "revision": "0"}, "title": "Tailscale",
         "boot": super::this_boot(), "started_at": 1, "can_stop": false, "seen": false, "steps": [],
@@ -731,6 +759,25 @@ fn a_setup_that_is_not_done_is_told_in_the_list_of_installed_apps() {
     }
     let tailscale = shelf.item(&app("tailscale")).unwrap();
     assert_eq!(shelf.has_setup_left(&tailscale), None, "it is another install");
+}
+
+#[test]
+fn a_void_app_is_listed_at_the_version_of_its_package_whatever_was_measured_before() {
+    let mut shelf = with_tailscale(|_| {});
+    let line = |shelf: &Shelf| installed::line(&shelf.item(&app("tailscale")).unwrap());
+    assert_eq!(line(&shelf), "From Void · 1.106.4", "nothing is measured yet");
+    shelf.take(measured(false));
+    for version in ["1.108.0_2", "1.107.1_1"] {
+        let updated = SystemRow {
+            version: version.into(),
+            ..row("tailscale")
+        };
+        with_packages(&mut shelf, vec![updated]);
+        let shown = format!("From Void · {}", version.split_once('_').unwrap().0);
+        assert_eq!(line(&shelf), shown);
+        shelf.take(measured(false));
+        assert_eq!(line(&shelf), shown, "what is measured is older");
+    }
 }
 
 fn engine(is_installed: bool) -> Shelf {

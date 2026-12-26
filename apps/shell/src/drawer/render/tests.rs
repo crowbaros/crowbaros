@@ -22,6 +22,7 @@ mod discussion;
 mod follow_ups;
 mod forks;
 mod generated_image;
+mod links;
 mod live_rows;
 mod nested;
 mod notes;
@@ -37,7 +38,6 @@ mod thread_width;
 mod videos;
 mod viewed_images;
 mod visible_turns;
-mod web_links;
 mod work_folders;
 
 #[test]
@@ -250,6 +250,10 @@ fn a_wait_says_what_it_waits_on_how_it_stands_and_a_turn_it_started_says_so() {
         )
         .1,
         WaitTone::Held
+    );
+    assert_eq!(
+        wait_line(&wait("window_opened", true, None, None, 1, true), today, twelve),
+        ("Came. Waiting to start a turn.".into(), WaitTone::Came)
     );
     assert_eq!(
         wait_line(&wait("window_opened", false, None, None, 0, true), today, twelve).1,
@@ -8128,8 +8132,23 @@ fn prompt_suggestion_is_editable_only_after_tab_or_click(cx: &mut gpui::TestAppC
     use gpui::{Focusable, px, size};
     use serde_json::json;
     cx.update(crate::composer::bind);
-    for gesture in ["tab", "click", "escape"] {
+    for (gesture, independent) in [("tab", false), ("click", false), ("escape", false), ("tab", true)] {
         let model = child_drawer(cx);
+        let turn = if independent {
+            model.update(cx, |m, _| {
+                m.agent.handle_event(parse_agent_event(&json!({
+                    "reply":"resumed","thread":"parent",
+                    "parent":{"thread":"original","turn":1,"group":"group","task":"task","access":"parent","independent":true},
+                    "turns":[
+                        {"turn":1,"origin":"assignment","message":"Build it","state":"done"},
+                        {"turn":2,"message":"Continue here","state":"done","answer":"Done."}
+                    ]
+                })).unwrap());
+            });
+            2
+        } else {
+            1
+        };
         let hint = "Check the build and run the tests";
         let (view, win) =
             cx.add_window_view(|_, cx| super::AgentSurface::new(model, "Virtual-1".into(), 0., 440., false, cx));
@@ -8139,7 +8158,7 @@ fn prompt_suggestion_is_editable_only_after_tab_or_click(cx: &mut gpui::TestAppC
         view.update(win, |v, cx| {
             let effects = v.model.update(cx, |m, _| {
                 m.agent.handle_event(
-                    parse_agent_event(&json!({"event":"prompt-suggestion","thread":"parent","turn":1,"text":hint}))
+                    parse_agent_event(&json!({"event":"prompt-suggestion","thread":"parent","turn":turn,"text":hint}))
                         .unwrap(),
                 )
             });

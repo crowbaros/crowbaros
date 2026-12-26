@@ -60,8 +60,11 @@ enum Step {
     Ready,
 }
 
+pub(super) const INCOMPLETE: &str = "Claude Code did not complete the local tool check.";
+
 pub(super) enum Progress {
     Checking,
+    StartupFailure,
     Verified {
         session_id: String,
         effort: String,
@@ -112,6 +115,10 @@ impl Limited {
             step: Step::Initialize,
             running: HashMap::new(),
         }
+    }
+
+    pub(super) fn session_id(&self) -> &str {
+        &self.id
     }
 
     fn ask(&mut self, transport: &mut ClaudeTransport, step: Step, subtype: &str) {
@@ -360,13 +367,20 @@ impl Limited {
             return Err("Claude Code produced unexpected output during the local tool check.");
         }
         if msg["type"] == "result" {
+            if msg["startup_failure_reason"]
+                .as_str()
+                .is_some_and(|reason| !reason.trim().is_empty())
+                && super::failure::startup_error(msg)
+            {
+                return Ok(Progress::StartupFailure);
+            }
             if !matches!(self.step, Step::Result)
                 || msg["session_id"] != self.id
                 || msg["is_error"] != false
                 || msg["subtype"] != "success"
                 || msg["num_turns"] != 0
             {
-                return Err("Claude Code did not complete the local tool check.");
+                return Err(INCOMPLETE);
             }
             self.ask(transport, Step::Settings, "get_settings");
             return Ok(Progress::Checking);
@@ -522,6 +536,69 @@ mod tests {
         harness.thread_to_session.insert("child".into(), "session".into());
         harness.active_turn = Some((1, "child".into()));
         harness
+    }
+
+    fn starting() -> ClaudeHarness {
+        let mut harness = working(DelegateAccess::FilesOnly);
+        harness.active_turn = None;
+        harness.thread_to_session.clear();
+        harness.session_initialized = false;
+        harness.pending_session = Some(crate::claude::PendingSessionSpawn {
+            thread_id: "child".into(),
+            turn: 1,
+            cwd: "/work".into(),
+            mcp_servers: Vec::new(),
+        });
+        let limited = harness.limited.as_mut().unwrap();
+        limited.id = "local-id".into();
+        limited.step = Step::Result;
+        harness
+    }
+
+    #[test]
+    fn an_incomplete_startup_error_cannot_pass_the_local_tool_check() {
+        for (reason, detail) in [("worktree_unverified", "  "), ("", "unverified"), (" ", "unverified")] {
+            let mut harness = starting();
+            let mut events = Vec::new();
+            harness.handle_message(
+                json!({
+                    "type":"result","subtype":"error_during_execution","is_error":true,
+                    "num_turns":0, "startup_failure_reason":reason,"errors":[detail],
+                }),
+                &mut events,
+            );
+            assert!(harness.transport.is_none(), "{reason:?}");
+            assert!(harness.pending_session.is_none());
+            assert!(
+                matches!(&events[..], [HarnessEvent::SessionFailed {failure, ..}, HarnessEvent::Exited]
+                if failure.message == "Claude Code did not complete the local tool check." && failure.passing.is_none())
+            );
+        }
+    }
+
+    #[test]
+    fn a_refusal_omits_the_local_session_id_even_if_the_result_names_another() {
+        let mut harness = starting();
+        let mut events = Vec::new();
+        harness.handle_message(
+            json!({
+                "type":"result","subtype":"error_during_execution","is_error":true,"num_turns":0,
+                "startup_failure_reason":"config_file_invalid","session_id":"result-id",
+                "errors":["Invalid settings for local-id and result-id"],
+            }),
+            &mut events,
+        );
+        let [HarnessEvent::SessionFailed { failure, .. }] = &events[..] else {
+            panic!("expected the startup refusal");
+        };
+        assert!(
+            failure
+                .message
+                .contains("Invalid settings for [redacted] and [redacted]"),
+            "{}",
+            failure.message
+        );
+        assert!(harness.transport.is_none());
     }
 
     fn called(tool: &str, call: &str) -> Value {

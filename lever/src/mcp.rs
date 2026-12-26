@@ -930,7 +930,7 @@ pub fn tool_definitions_with_extra(extra: &[Value]) -> Value {
 fn set_wait_definition() -> Value {
     json!({
         "name": TOOL_SET_WAIT,
-        "description": "Start a future turn on an event or schedule. Its first words are your note. Say what to do, what to work on and what result to report so it makes sense without the conversation. A note is required for time and optional for events. A thread can keep eight waits. Each can start one turn a minute and 12 an hour. Stop holds them until the person's next message. Returns a wait ID.",
+        "description": "Start a future turn on an event or schedule. Its first words are your note. Say what to do, what to work on and what result to report so it makes sense without the conversation. A note is required for time and optional for events. A thread can keep eight waits. Repeating events keep the latest match and start turns at least a minute apart. A 13th turn in an hour holds that wait. Stop holds all waits. The person's next message lifts the hold. Returns a wait ID.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -949,7 +949,7 @@ fn set_wait_definition() -> Value {
                 "id": { "type": "string", "description": "Window ID (e.g. '0x5') from desktop_context, for a window wait." },
                 "app_id": { "type": "string", "description": "App ID of the window (exact, case-insensitive), for a window wait." },
                 "title": { "type": "string", "description": "Part of the window's title (case-insensitive), for a window wait." },
-                "repeat": { "type": "boolean", "description": "For a wait on a window, a service, a notification, or a file: come each time, not once (default false)." },
+                "repeat": { "type": "boolean", "description": "Keep waiting for a window, service, notification or file event after the first turn (default false)." },
                 "pid": { "type": "integer", "minimum": 1, "description": "Process ID in this thread's control group, for 'process_exited'." },
                 "at": {
                     "type": ["string", "integer"],

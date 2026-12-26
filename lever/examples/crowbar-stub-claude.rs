@@ -309,6 +309,10 @@ struct Script {
     #[serde(default)]
     init_error: Option<String>,
     #[serde(default)]
+    startup_result: Option<Value>,
+    #[serde(default)]
+    startup_stderr: Option<String>,
+    #[serde(default)]
     init_exit_after_error: bool,
     #[serde(default)]
     lists_tools: bool,
@@ -1808,6 +1812,16 @@ fn main() -> ExitCode {
 
     let out = Arc::new(Mutex::new(io::BufWriter::new(io::stdout())));
 
+    if !cli.no_session_persistence
+        && let Some(result) = &script.startup_result
+    {
+        if let Some(line) = &script.startup_stderr {
+            eprintln!("{line}");
+        }
+        emit(&out, result);
+        return ExitCode::FAILURE;
+    }
+
     let transcript = if cli.no_session_persistence {
         None
     } else {
@@ -1949,7 +1963,10 @@ fn main() -> ExitCode {
                             && let Some(dir) = config_dir_path()
                         {
                             let sent = appended_prompt(&dir, &session_id, req);
-                            append_log(Some(&dir.join("instructions.jsonl")), &json!({ "text": sent }));
+                            append_log(
+                                Some(&dir.join("instructions.jsonl")),
+                                &json!({ "text": sent, "promptSuggestions": req["promptSuggestions"] }),
+                            );
                         }
                         let acct = resolve_account(&guard.script);
                         let models_json = if guard.script.models.is_empty() {

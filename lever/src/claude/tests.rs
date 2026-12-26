@@ -1057,6 +1057,16 @@ fn initialize_error_and_version_floor_clear_pending_state_without_retry() {
         );
     }
 
+    let mut refused = make_harness(false, false);
+    let result = json!({"type":"result","subtype":"error_during_execution","is_error":true,
+        "startup_failure_reason":"config_file_invalid","errors":["Missing value."]});
+    let events = heard(&mut refused, result.clone());
+    assert!(matches!(events.as_slice(), [HarnessEvent::InitializeFailed { failure }]
+        if failure.message.contains("Missing value.") && failure.passing.is_none()));
+    assert!(refused.pending_controls.is_empty());
+    assert!(heard(&mut refused, result).is_empty());
+    assert!(refused.on_readable().is_empty());
+
     let mut probe_h = make_harness(false, false);
     let mut probe_events = Vec::new();
     probe_h.handle_message(
@@ -1095,6 +1105,45 @@ fn initialize_error_and_version_floor_clear_pending_state_without_retry() {
     ));
     assert!(thr_h.pending_session.is_none());
     assert!(!thr_h.resuming_existing);
+}
+
+#[test]
+fn a_startup_refusal_during_the_settings_check_neither_resumes_afresh_nor_finishes_twice() {
+    use super::{ClaudeHarness, PendingControl, PendingSessionSpawn};
+    use crate::harness::{HarnessEvent, HarnessLaunchOptions};
+    let options = HarnessLaunchOptions {
+        thread_id: Some("thread".into()),
+        ..Default::default()
+    };
+    let mut harness = ClaudeHarness::spawn_with_options(&claude_thread_config(), options).unwrap();
+    harness.resuming_existing = true;
+    harness.pending_session = Some(PendingSessionSpawn {
+        thread_id: "thread".into(),
+        turn: 4,
+        cwd: "/tmp".into(),
+        mcp_servers: Vec::new(),
+    });
+    harness.pending_controls.insert(
+        "init".into(),
+        PendingControl::InitializeThread {
+            thread_id: "thread".into(),
+            turn: 4,
+            session_id: new_uuid_v4(),
+            afresh: false,
+            requested_hooks: false,
+        },
+    );
+    let init = json!({"type":"control_response","response":{"request_id":"init","subtype":"success","response":{}}});
+    assert!(heard(&mut harness, init).is_empty());
+    let result = json!({"type":"result","subtype":"error_during_execution","is_error":true,
+        "startup_failure_reason":"org_config_refused","result":"No conversation found. Policy refused."});
+    let events = heard(&mut harness, result.clone());
+    assert!(
+        matches!(events.as_slice(), [HarnessEvent::SessionFailed { thread_id, turn:4, failure, .. }]
+        if thread_id == "thread" && failure.passing.is_none() && failure.message.contains("Policy refused."))
+    );
+    assert!(!harness.retried_fresh);
+    assert!(heard(&mut harness, result).is_empty());
 }
 
 #[test]

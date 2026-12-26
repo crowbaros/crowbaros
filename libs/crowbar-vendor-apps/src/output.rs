@@ -1,4 +1,5 @@
 use crowbar_actions::job::{OnProgress, Progress, StepName};
+use crowbar_actions::software::PendingPackage;
 use crowbar_ipc::root_helper::OutputStream;
 
 #[derive(Clone, Copy)]
@@ -29,6 +30,10 @@ impl Output<'_> {
 
     pub(crate) fn packages(&self, packages: &[String], noted: &[String]) {
         self.report(Progress::Packages { packages, noted });
+    }
+
+    pub(crate) fn plan(&self, pending: &[PendingPackage]) {
+        self.report(Progress::Plan(pending));
     }
 
     pub(crate) fn out_line(&self, line: &str) {

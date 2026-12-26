@@ -416,7 +416,7 @@ pub(crate) fn action_help(id: ActionId) -> String {
             desc.description
         ),
         ActionId::SoftwareInstall => format!(
-            "Usage: crowbar software install <pkg>... [--sync <true|false>] [--json] [--input <json|->]\n\n{}\n",
+            "Usage: crowbar software install <pkg>... [--json] [--input <json|->]\n\n{}\n",
             desc.description
         ),
         ActionId::SoftwareRemove => format!(

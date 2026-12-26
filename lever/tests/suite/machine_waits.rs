@@ -449,6 +449,64 @@ fn waits_that_outlast_the_turn_start_it_on_a_file_a_service_and_a_notification()
 }
 
 #[test]
+fn a_busy_thread_keeps_the_first_notification_for_once_and_the_latest_for_a_repeating_wait() {
+    let dir = TempDir::new();
+    let report = report_path(&dir.0);
+    let mine = project(&dir.0, "mine");
+    let go = dir.0.join("go");
+    let script = write_script(
+        &dir.0,
+        &json!({ "modes": true, "turns": [
+            came_turn(),
+            { "match": "set", "steps": [
+                set_wait_step("a", json!({ "on": "notification_arrived" }), "ONCE"),
+                set_wait_step("b", json!({ "on": "notification_arrived", "repeat": true }), "AGAIN")
+            ] },
+            { "match": "busy", "steps": [
+                { "kind": "await_file", "path": go },
+                { "kind": "text", "text": "Ready." }
+            ] }
+        ] }),
+    );
+    let mut lever = start_lever(&dir.0, &script, &report);
+    let mut peer = handshake(&lever.person);
+    let (tid, turn) = send_in(&mut peer, None, "set", &mine);
+    let set = turn_events(&mut peer, &tid, turn);
+    let once = tool_result(&set, "ONCE=");
+    let again = tool_result(&set, "AGAIN=");
+    let (_, busy) = send_in(&mut peer, Some(&tid), "busy", &mine);
+    let mut shell = handshake(&lever.surface);
+    for app in ["First", "Middle", "Last"] {
+        assert_eq!(
+            ask_lever(
+                &mut shell,
+                json!({ "op": "notified", "app": app, "body": "Private body" })
+            )["reply"],
+            "ok"
+        );
+    }
+    std::fs::write(&go, "").unwrap();
+    turn_events(&mut peer, &tid, busy);
+    let mut seen = Vec::new();
+    for _ in 0..2 {
+        let event = next_wait_turn(&mut peer, &tid);
+        let expected = if event["wait"] == once["wait"] {
+            "First"
+        } else {
+            assert_eq!(event["wait"], again["wait"]);
+            "Last"
+        };
+        let text = event["text"].as_str().unwrap();
+        assert!(text.contains(expected) && !text.contains("Private body"), "{text}");
+        seen.push(expected);
+        turn_events(&mut peer, &tid, event["turn"].as_u64().unwrap());
+    }
+    seen.sort_unstable();
+    assert_eq!(seen, ["First", "Last"]);
+    lever.kill_and_wait();
+}
+
+#[test]
 fn an_in_turn_wait_on_a_file_hears_only_what_changes_once_it_waits() {
     let dir = TempDir::new();
     let report = report_path(&dir.0);
@@ -552,6 +610,7 @@ fn a_repeating_file_wait_is_not_held_for_what_changes_while_its_own_turn_works()
     let wait = &waits["waits"][0];
     assert!(wait.get("held").is_none_or(Value::is_null), "{waits}");
     assert_eq!(wait["turns"], 1, "{waits}");
+    assert_ne!(wait["came"], true, "{waits}");
     lever.kill_and_wait();
 }
 
@@ -671,11 +730,10 @@ fn a_repeating_wait_on_a_folder_not_there_yet_hears_what_is_written_in_it() {
             .contains(r#""path":"out","change":"created""#)
     );
     turn_events(&mut peer, &tid, message["turn"].as_u64().unwrap());
-    // Within the cooldown minute, Lever signals it heard the write by setting held = "too-often".
     std::fs::write(mine.join("out/app"), "x").unwrap();
     wait_until("the wait to hear the write", || {
         let waits = ask_lever(&mut handshake(&lever.person), json!({ "op": "waits" }));
-        waits["waits"][0]["held"] == "too-often"
+        waits["waits"][0]["came"] == true && waits["waits"][0]["held"].is_null()
     });
     lever.kill_and_wait();
 }

@@ -10535,6 +10535,31 @@ fn task_evidence_an_orphaned_draft_can_be_cleared_but_never_sent_as_a_plain_mess
 }
 
 #[test]
+fn a_delegate_shows_a_suggestion_only_once_independent_with_its_parents_access() {
+    use super::wire::parse_agent_event;
+    use crowbar_protocol::lever::DelegateAccess;
+    use serde_json::json;
+    for access in DelegateAccess::ALL {
+        for independent in [false, true] {
+            let mut ctrl = controller_with_two_threads();
+            let resumed = parse_agent_event(&json!({
+                "reply":"resumed","thread":"t-1",
+                "parent":{"thread":"parent","turn":1,"task":"k","group":"g","access":access.id(),"independent":independent},
+                "suggestion":{"turn":2,"text":"Add tests"},
+                "turns":[
+                    {"turn":1,"message":"Build it","state":"done","origin":"assignment"},
+                    {"turn":2,"message":"Check it","state":"done"}
+                ]
+            }))
+            .unwrap();
+            ctrl.handle_event(resumed);
+            let expected = (independent && access == DelegateAccess::Parent).then_some("Add tests");
+            assert_eq!(ctrl.suggestion(), expected, "{access:?}, independent={independent}");
+        }
+    }
+}
+
+#[test]
 fn prompt_suggestions_never_send_or_overwrite_a_draft_and_dismissal_survives_resume() {
     use super::wire::parse_agent_event;
     use serde_json::json;

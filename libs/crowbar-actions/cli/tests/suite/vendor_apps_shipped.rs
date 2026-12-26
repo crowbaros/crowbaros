@@ -103,7 +103,7 @@ fn run_with_root(person: &Person, args: &[&str], xbps: &Path, asks: usize) -> (S
 fn install_packages(names: &[&str]) -> RootRequest {
     let names: Vec<String> = names.iter().map(ToString::to_string).collect();
     RootRequest::Act {
-        act: RootAct::software_install(&names, None),
+        act: RootAct::software_install(&names, Some(true)),
         thread_id: None,
     }
 }

@@ -32,7 +32,7 @@ use crowbar_actions::error::ActionError;
 use crowbar_actions::job::StepName;
 use crowbar_actions::root_helper;
 use crowbar_actions::snapshots::{self, RESTORE_WAITS};
-use crowbar_actions::software::{XBPS_INSTALL_NAME, installed_versions};
+use crowbar_actions::software::{XBPS_INSTALL_NAME, installed_versions, plan_install};
 use crowbar_actions::vendor_apps;
 use crowbar_actions::vendor_apps::recipe::{
     App, Entry, Format, Found, Places, Recipe, Removal, Start, VoidApp, check_name,
@@ -348,8 +348,22 @@ pub(crate) fn label(cx: &Context, name: &str) -> String {
     }
     match cx.places.find(name) {
         Ok(Some(found)) => vendor_apps::label(&found.entry.app.name, name, !found.mine),
-        _ => vendor_apps::label(&App::named_for(name).name, name, false),
+        _ => title_with_no_recipe(cx, name, cx.home.record(name).ok().flatten().as_ref()),
     }
+}
+
+fn title_with_no_recipe(cx: &Context, name: &str, record: Option<&Record>) -> String {
+    let own = |name: &str| App::named_for(name).name;
+    let title = match record.and_then(|record| record.void.as_ref()) {
+        Some(entry) => entry.app.name.clone(),
+        None => own(name),
+    };
+    let (recipes, _) = cx.places.list_all();
+    let installed = cx.home.installed_names();
+    let mut others = (recipes.into_iter().map(|found| (found.name, found.entry.app.name)))
+        .chain(installed.into_iter().map(|other| (other.clone(), own(&other))));
+    let is_anothers = others.any(|(other, titled)| other != name && titled.to_lowercase() == title.to_lowercase());
+    vendor_apps::label(&title, name, !is_anothers)
 }
 
 pub(super) fn unmet_packages(recipe: &Recipe, out: &Output<'_>) -> Vec<String> {
@@ -398,6 +412,17 @@ pub(super) fn check_root_acts(recipe: &Recipe, tag: &str) -> Result<(), ActionEr
         .and_then(|_| recipe.remove_root_commands(tag))
         .map(|_| ())
         .map_err(ActionError::invalid_input)
+}
+
+pub(super) fn refuse_while_its_packages_need_an_update(
+    root_helper_socket: &Path,
+    recipe: &Recipe,
+) -> Result<(), ActionError> {
+    let missing = unmet_packages(recipe, &Output::Discard);
+    if missing.is_empty() {
+        return Ok(());
+    }
+    plan_install(root_helper_socket, &missing).map(drop)
 }
 
 fn run_unmet_root_acts(
@@ -493,7 +518,7 @@ pub(super) fn run_root_acts(
         return Ok(0);
     }
     let are_commands_alone = acts.iter().all(|act| matches!(act, RootAct::Command { .. }));
-    if are_commands_alone && snapshots::list_at(root_helper_socket).is_ok_and(|there| there.pending.is_some()) {
+    if are_commands_alone && snapshots::a_restore_waits_at(root_helper_socket) {
         return Err(ActionError::conflict(RESTORE_WAITS));
     }
     out.step(StepName::Ask);

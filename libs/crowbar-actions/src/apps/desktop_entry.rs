@@ -21,6 +21,7 @@ pub const MAX_DESKTOP_ENTRY_BYTES: u64 = 65_536;
 pub const HICOLOR_PNG_SIZES: &[u32] = &[16, 22, 24, 32, 36, 48, 64, 72, 96, 128, 192, 256, 512, 1024];
 
 const DESKTOP_NAME: &str = "CrowbarOS";
+const MAIN_GROUP: &str = "[Desktop Entry]";
 
 /// Whether a Wayland app ID matches the desktop file name or a known alias.
 /// For a web app, the browser and the profile it opened in make no difference.
@@ -193,6 +194,32 @@ pub fn is_executable(value: &str) -> bool {
     try_exec_runs(value, &path, personal_home_dir().as_deref())
 }
 
+pub fn could_be_desktop_entry(prefix: &[u8], truncated: bool) -> bool {
+    let mut lines = prefix.split_inclusive(|&byte| byte == b'\n');
+    let Some(line) = lines.find(|line| {
+        let line = line.trim_ascii();
+        !line.is_empty() && !line.starts_with(b"#")
+    }) else {
+        return truncated;
+    };
+    let partial = truncated && !line.ends_with(b"\n");
+    let line = line.trim_ascii();
+    const ACTION: &[u8] = b"[Desktop Action ";
+    [MAIN_GROUP.as_bytes(), b"[KDE Desktop Entry]", ACTION]
+        .into_iter()
+        .any(|group| {
+            group.eq_ignore_ascii_case(line)
+                || (group == ACTION
+                    && line
+                        .get(..group.len())
+                        .is_some_and(|start| start.eq_ignore_ascii_case(group)))
+                || (partial
+                    && group
+                        .get(..line.len())
+                        .is_some_and(|start| start.eq_ignore_ascii_case(line)))
+        })
+}
+
 /// The `key=value` pairs of a `.desktop` file's `[Desktop Entry]` group, in
 /// file order, the key and the value each without the space around it.
 ///
@@ -203,7 +230,7 @@ pub fn main_group_pairs(text: &str) -> impl Iterator<Item = (&str, &str)> {
     let mut main = false;
     text.lines().map(str::trim).filter_map(move |line| {
         if line.starts_with('[') {
-            main = line == "[Desktop Entry]";
+            main = line == MAIN_GROUP;
             return None;
         }
         if !main || line.starts_with('#') {
@@ -485,6 +512,23 @@ pub fn parse_desktop_entry(id: String, path: PathBuf, text: &str, locale: &str) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    proptest::proptest! {
+        #[test]
+        fn a_desktop_header_cannot_hide_behind_comments_or_a_bounded_read(
+            comments in "( *#[a-zA-Z0-9 ]{0,32}\\r?\\n|[ \\t]*\\n){0,5}",
+            group in proptest::sample::select(vec!["[Desktop Entry]", "[KDE Desktop Entry]", "[Desktop Action Read]"]),
+        ) {
+            let entry = format!("{comments}  {group}\r\nType=Application\nExec=example");
+            let bytes = entry.as_bytes();
+            for end in 0..=bytes.len() {
+                proptest::prop_assert!(could_be_desktop_entry(&bytes[..end], end < bytes.len()));
+            }
+            proptest::prop_assert!(!could_be_desktop_entry(comments.as_bytes(), false));
+            let notes = format!("{comments}Notes\n{group}");
+            proptest::prop_assert!(!could_be_desktop_entry(notes.as_bytes(), false));
+        }
+    }
 
     type Pairs = &'static [(&'static str, &'static str)];
 

@@ -9,6 +9,7 @@ mod columns;
 mod effects;
 mod focus;
 mod lightbox;
+mod links;
 mod live_rows;
 mod mark;
 mod notes;
@@ -25,7 +26,6 @@ mod style;
 mod thread_choice;
 mod thread_list;
 mod waits;
-mod web_link;
 mod window;
 
 #[cfg(feature = "gallery")]
@@ -1086,9 +1086,9 @@ impl AgentSurface {
         let file = std::path::Path::new(&project.primary).join(path);
         let launcher = model.launcher_client.clone();
         let unopened = NoteAction::Unopened(path.to_owned());
-        self.quotes.opening_link = Some(web_link::open(
+        self.quotes.opening_link = Some(links::open(
             move || launcher.open_file(&file),
-            |this, cx| this.update_project_field(AgentIntent::Action(ThreadAction::Note(unopened)), cx),
+            |this, _, cx| this.update_project_field(AgentIntent::Action(ThreadAction::Note(unopened)), cx),
             cx,
         ));
     }
@@ -2569,11 +2569,12 @@ impl AgentSurface {
         self.quotes.pending_link = None;
     }
 
-    fn follow_link(&mut self, id: String, link: selection::Link, window: &mut Window, cx: &mut Context<Self>) {
+    fn follow_link(&mut self, id: String, link: links::Link, window: &mut Window, cx: &mut Context<Self>) {
         match link {
-            selection::Link::Thread { id, point, .. } => self.open_thread_link(id, point, window, cx),
-            selection::Link::Web { url, .. } => self.open_web_link(url, cx),
-            selection::Link::Copy { url, .. } => self.copy_code(id, url, cx),
+            links::Link::Thread { id, point, .. } => self.open_thread_link(id, point, window, cx),
+            links::Link::Web { url, .. } => self.open_web_link(url, cx),
+            links::Link::File { path, .. } => self.open_file_link(path, false, cx),
+            links::Link::Copy { url, .. } => self.copy_code(id, url, cx),
         }
     }
 
@@ -2582,16 +2583,34 @@ impl AgentSurface {
         self.copied_code = None;
         let launcher = self.model.read(cx).launcher_client.clone();
         let address = url.clone();
-        self.quotes.opening_link = Some(web_link::open(
+        self.quotes.opening_link = Some(links::open(
             move || launcher.open_url(url),
-            |this, _| this.quotes.unopened_link = Some(address),
+            |this, _, _| this.quotes.unopened_link = Some(links::Unopened::Web(address)),
             cx,
         ));
         cx.notify();
     }
 
-    fn unopened_link(&self) -> Option<&str> {
-        self.quotes.unopened_link.as_deref()
+    fn open_file_link(&mut self, path: String, show_in_files: bool, cx: &mut Context<Self>) {
+        self.quotes.unopened_link = None;
+        self.copied_code = None;
+        let launcher = self.model.read(cx).launcher_client.clone();
+        let file = std::path::PathBuf::from(&path);
+        self.quotes.opening_link = Some(links::open(
+            move || launcher.open_file_link(&file, show_in_files),
+            |this, reason, _| {
+                this.quotes.unopened_link = Some(links::Unopened::File {
+                    path,
+                    reason: reason.unwrap_or(crowbar_protocol::launcher::FileRefusal::Unavailable),
+                });
+            },
+            cx,
+        ));
+        cx.notify();
+    }
+
+    fn unopened_link(&self) -> Option<&links::Unopened> {
+        self.quotes.unopened_link.as_ref()
     }
 
     fn dismiss_unopened_link(&mut self, cx: &mut Context<Self>) {
@@ -2624,7 +2643,7 @@ impl AgentSurface {
             if let Some((pressed, (id, link))) = shown
                 && link.same_destination(&pressed.link)
             {
-                if pressed.writing && !matches!(link, selection::Link::Thread { .. }) {
+                if pressed.writing && !matches!(link, links::Link::Thread { .. }) {
                     window.focus(&self.input.focus_handle(cx), cx);
                 }
                 self.follow_link(id, link, window, cx);

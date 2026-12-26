@@ -1,12 +1,18 @@
 use super::super::SystemTools;
 use super::super::acts::{PowerAct, ResolvedAct, Resolver, SERVICE_ACT_DEADLINE, ServiceAct, SnapshotAct, SoftwareAct};
 use super::super::clean_up::Tools;
-use super::super::exec::{StderrScanner, Utf8ChunkDecoder, failure_detail, run_root_act, run_root_act_within};
+use super::super::exec::{
+    StderrScanner, Utf8ChunkDecoder, failure_detail, run_install, run_root_act, run_root_act_within,
+};
 use super::super::installed::Installed;
 use super::FakeBackend;
 use super::clean_up::{has_xbps_and_is_root, publish, runs};
-use crowbar_ipc::root_helper::{ActRow, MAX_COMMAND_ARGS, OutputStream, RootAct, RootErrorCode};
+use crowbar_ipc::root_helper::{
+    ActRow, MAX_COMMAND_ARGS, OutputStream, RootAct, RootErrorCode, UPDATE_THE_SYSTEM_FIRST,
+};
 use std::cell::RefCell;
+use std::collections::BTreeSet;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 #[test]
@@ -176,8 +182,9 @@ fn an_act_past_its_deadline_is_ended_with_its_process_group() {
         Duration::from_secs(3),
         Duration::from_secs(15),
     ] {
-        let (code, message) =
-            run_root_act_within(&hung, &hung.commands(), &|| false, &mut |_, _| {}, Some(deadline)).unwrap_err();
+        let (code, message) = run_root_act_within(&hung, &hung.commands(), &|| false, &mut |_, _| {}, Some(deadline))
+            .flatten()
+            .unwrap_err();
         assert_eq!(code, RootErrorCode::IoError);
         assert!(message.contains("did not finish within"), "{message}");
         child = std::fs::read_to_string(&pidfile)
@@ -416,7 +423,7 @@ impl StandInUpdate {
             })
             .collect();
         let mut out = String::new();
-        let ran = run_root_act_within(&act, &commands, &|| false, &mut |_, text| out.push_str(text), None);
+        let ran = run_root_act_within(&act, &commands, &|| false, &mut |_, text| out.push_str(text), None).flatten();
         (ran, out)
     }
 
@@ -452,9 +459,12 @@ fn an_install_marks_what_it_was_asked_for_as_chosen_and_a_mark_that_fails_does_n
     let good = stand_in("xbps-install", "/bin/true");
     let bad = stand_in("not-installed", "/bin/false");
     let mark = stand_in("xbps-pkgdb", "/bin/false");
-    let runs = |install: &(String, Vec<String>)| {
-        run_root_act_within(&act, &[install.clone(), mark.clone()], &|| false, &mut |_, _| {}, None)
+    let there = Listed {
+        listed: "ii tree-2.1_1 Lists\nii nss-3_1 Security\n",
+        ..NOTHING_THERE
     };
+    let runs =
+        |install: &(String, Vec<String>)| run_install(&act, &[install.clone(), mark.clone()], &there, &mut |_, _| {});
     assert_eq!(
         runs(&good).unwrap(),
         serde_json::json!({ "action": "install", "packages": ["tree", "nss"], "exit_code": 0 })
@@ -462,11 +472,25 @@ fn an_install_marks_what_it_was_asked_for_as_chosen_and_a_mark_that_fails_does_n
     assert!(runs(&bad).unwrap_err().1.contains("not-installed exited with"));
 }
 
-struct Listed(&'static str, &'static str);
+struct Listed {
+    listed: &'static str,
+    provided: &'static str,
+    would_install: Result<&'static str, &'static str>,
+}
+
+const NOTHING_THERE: Listed = Listed {
+    listed: "",
+    provided: "",
+    would_install: Ok(""),
+};
 
 impl Tools for Listed {
     fn query(&self, args: &[&str]) -> Result<Option<String>, String> {
-        Ok(Some(if args == ["-l"] { self.0 } else { self.1 }.into()))
+        Ok(Some(if args == ["-l"] { self.listed } else { self.provided }.into()))
+    }
+
+    fn would_install(&self, _packages: &[&str]) -> Result<String, String> {
+        self.would_install.map(Into::into).map_err(Into::into)
     }
 
     fn would_remove(&self, _packages: &[&str]) -> Result<String, String> {
@@ -493,10 +517,11 @@ fn install_on(installed: Installed, packages: &[&str]) -> ResolvedAct {
 
 #[test]
 fn an_install_marks_the_packages_that_are_there_by_their_own_names_and_apart_from_the_rest() {
-    let installed = Installed::read(&Listed(
-        "ii gawk-5.4.2_1    GNU awk\nii zlib-1.4_1  Compression\nuu python3-3.14.10_1 Python\nii dash-0.5_3 Shell\nii bash-5.3_2 Shell\n",
-        "gawk-5.4.2_1: cmd:awk-0_1\ngawk-5.4.2_1: awk-0_1\ndash-0.5_3: posix-shell-0_1\nbash-5.3_2: posix-shell-0_1\n",
-    ))
+    let installed = Installed::read(&Listed {
+        listed: "ii gawk-5.4.2_1    GNU awk\nii zlib-1.4_1  Compression\nuu python3-3.14.10_1 Python\nii dash-0.5_3 Shell\nii bash-5.3_2 Shell\n",
+        provided: "gawk-5.4.2_1: cmd:awk-0_1\ngawk-5.4.2_1: awk-0_1\ndash-0.5_3: posix-shell-0_1\nbash-5.3_2: posix-shell-0_1\n",
+        ..NOTHING_THERE
+    })
     .unwrap();
     for (asked, marked) in [
         (&["zlib"][..], &["zlib"][..]),
@@ -533,6 +558,12 @@ fn an_install_marks_the_packages_that_are_there_by_their_own_names_and_apart_fro
     }
 }
 
+fn goes_by(root: &Path, repo: &str) {
+    let settings = root.join("etc/xbps.d");
+    std::fs::create_dir_all(&settings).unwrap();
+    std::fs::write(settings.join("repo.conf"), format!("repository={repo}\n")).unwrap();
+}
+
 #[test]
 fn xbps_itself_marks_what_was_asked_for_beside_a_name_that_is_no_package() {
     if !has_xbps_and_is_root() {
@@ -550,6 +581,7 @@ fn xbps_itself_marks_what_was_asked_for_beside_a_name_that_is_no_package() {
             ("tree", "usr/bin/tree", &[]),
         ],
     );
+    goes_by(Path::new(root), repo_path);
     let there = ["library", "other", "gawk"];
     let from_repo = ["-r", root, "-i", "-R", repo_path];
     runs("/usr/bin/xbps-install", &[&from_repo[..], &["-y"], &there].concat());
@@ -576,7 +608,7 @@ fn xbps_itself_marks_what_was_asked_for_beside_a_name_that_is_no_package() {
             (program, args)
         })
         .collect();
-    run_root_act_within(&act, &commands, &|| false, &mut |_, _| {}, None).unwrap();
+    run_install(&act, &commands, &tools, &mut |_, _| {}).unwrap();
     let is_automatic = |name: &str| {
         let mark = tools.query(&["-p", "automatic-install", name]).unwrap();
         mark.is_some_and(|mark| mark.trim() == "yes")
@@ -589,16 +621,302 @@ fn xbps_itself_marks_what_was_asked_for_beside_a_name_that_is_no_package() {
 
 #[test]
 fn an_install_of_a_package_that_is_there_already_succeeds_and_one_that_printed_another_error_does_not() {
-    let act = ResolvedAct::Software(SoftwareAct::install(vec!["tree".into()], false));
-    let says = |words: &str, status: u8| {
-        let script = format!("echo \"{words}\" >&2; exit {status}");
-        let install = ("/bin/sh".to_string(), vec!["-c".to_string(), script]);
-        run_root_act_within(&act, &[install], &|| false, &mut |_, _| {}, None)
+    let install = StandInInstall::new();
+    let says = |words: &str, status: u8, listed| {
+        install.says(words, status);
+        install
+            .run(
+                &["tree"],
+                &Listed {
+                    listed,
+                    ..NOTHING_THERE
+                },
+            )
+            .0
     };
+    let there = "ii tree-2.1_1 Lists\n";
     let already = "ERROR: Package 'tree' already installed.";
-    assert!(says(already, 0).is_ok());
-    assert!(says(already, 1).is_err());
-    assert!(says(&format!("{already}\nERROR: [reposync] failed to fetch the index"), 0).is_err());
+    assert!(says(already, 0, there).is_ok());
+    assert!(says(already, 1, there).is_err());
+    assert!(says(&format!("{already}\nERROR: tree-2.1_1: broken"), 0, "").is_err());
+}
+
+const STAND_IN_INSTALL: &str = r#"cd "${0%/*}" || exit 1
+echo "$*" >> asked
+case "$1" in
+  -S) echo "ERROR: [reposync] failed to fetch the index" >&2; exit "$(cat list)" ;;
+  -y) cat words >&2; exit "$(cat status)" ;;
+esac
+"#;
+
+struct StandInInstall(tempfile::TempDir);
+
+impl StandInInstall {
+    fn new() -> Self {
+        let install = Self(tempfile::tempdir().unwrap());
+        for (name, text) in [("xbps", STAND_IN_INSTALL), ("list", "0")] {
+            install.write(name, text);
+        }
+        install.says("", 0);
+        install
+    }
+
+    fn write(&self, name: &str, text: &str) {
+        std::fs::write(self.0.path().join(name), text).unwrap();
+    }
+
+    fn says(&self, words: &str, status: u8) {
+        self.write("words", words);
+        self.write("status", &status.to_string());
+    }
+
+    fn run(&self, packages: &[&str], tools: &dyn Tools) -> (Result<(), (RootErrorCode, String)>, String) {
+        self.write("asked", "");
+        let packages = packages.iter().map(ToString::to_string).collect();
+        let act = ResolvedAct::Software(SoftwareAct::install(packages, true));
+        let stand_in = self.0.path().join("xbps").to_string_lossy().into_owned();
+        let commands: Vec<_> = act
+            .commands()
+            .into_iter()
+            .map(|(_, args)| ("/bin/sh".to_string(), [vec![stand_in.clone()], args].concat()))
+            .collect();
+        let mut out = String::new();
+        let ran = run_install(&act, &commands, tools, &mut |_, text| out.push_str(text));
+        (ran.map(drop), out)
+    }
+
+    fn asked(&self) -> String {
+        std::fs::read_to_string(self.0.path().join("asked")).unwrap()
+    }
+}
+
+#[test]
+fn an_install_that_would_change_what_is_installed_stops_once_the_lists_are_loaded() {
+    let install = StandInInstall::new();
+    let run = |would_install| {
+        let tools = Listed {
+            would_install,
+            listed: "ii tree-2.1_1 Lists\nii old-1.0_1 Old\n",
+            ..NOTHING_THERE
+        };
+        (install.run(&["tree"], &tools).0, install.asked())
+    };
+    let new = "tree-2.1_1 install x86_64 https://example.org 10 5\nhalf-1_1 configure x86_64 https://example.org 1 1\n";
+    for list in ["0", "1"] {
+        install.write("list", list);
+        assert_eq!(
+            run(Ok(new)),
+            (Ok(()), "-S\n-y -- tree\n-m manual -- tree\n".to_string())
+        );
+    }
+    let (ran, asked) = run(Ok(
+        "lib-2.0_1 update x86_64 https://example.org 10 5\ntree-2.1_1 install x86_64 https://example.org 10 5\n",
+    ));
+    let (code, message) = ran.unwrap_err();
+    assert_eq!(code, RootErrorCode::Conflict);
+    assert!(
+        message.starts_with(UPDATE_THE_SYSTEM_FIRST) && message.contains("lib-2.0_1"),
+        "{message}"
+    );
+    assert_eq!(asked, "-S\n");
+    let in_words = |printed: &str, words: &str| format!("{words}\n{printed}");
+    let unresolved = "/usr/bin/xbps-install (exit status: 8): ERROR: Transaction aborted due to unresolved shlibs.";
+    let conflict = "/usr/bin/xbps-install (exit status: 11): CONFLICT: old-1.0_1 with tree-2.1_1 in transaction (matched by tree>=0)";
+    let gone = "/usr/bin/xbps-install (exit status: 2): ERROR: Package 'tree' not found in repository pool.";
+    let update_first = "The system has to be updated first: this does not go with the packages that are installed. Void's packages are updated together, never one alone. If no update waits, try again later.";
+    let remove = "It conflicts with old, so it was stopped. Remove old first, then try again.";
+    for (printed, code, message) in [
+        (unresolved, RootErrorCode::Conflict, in_words(unresolved, update_first)),
+        (conflict, RootErrorCode::Conflict, in_words(conflict, remove)),
+        (gone, RootErrorCode::IoError, gone.to_string()),
+    ] {
+        let (ran, asked) = run(Err(printed));
+        assert_eq!((ran.unwrap_err(), asked.as_str()), ((code, message), "-S\n"));
+    }
+}
+
+#[test]
+fn an_install_sets_up_what_is_there_half_installed_and_is_done_only_when_every_package_is_in_place() {
+    let half = Installed::read(&Listed {
+        listed: "uu gawk-5.4_1 GNU awk\nii tree-2.1_1 Lists\nuu nano-9_1 Editor\n",
+        provided: "gawk-5.4_1: awk-0_1\n",
+        ..NOTHING_THERE
+    })
+    .unwrap();
+    for (asked, set_up) in [
+        (&["awk", "tree", "new"][..], Some("gawk")),
+        (&["nano-9_1", "awk"], Some("gawk nano")),
+        (&["tree", "new"], None),
+    ] {
+        let act = install_on(half.clone(), asked);
+        let commands = act.commands();
+        let reconfigure = (commands.iter()).find(|(program, _)| program == "/usr/bin/xbps-reconfigure");
+        assert_eq!(
+            reconfigure.map(|(_, args)| args.join(" ")),
+            set_up.map(|names| format!("-- {names}"))
+        );
+        let first = &commands[0].1;
+        assert_eq!(first.join(" "), format!("-y -- {}", asked.join(" ")));
+        let shown: Vec<_> = act.words().rows.into_iter().map(|row| row.value).collect();
+        let is_shown = |names| shown.contains(&format!("/usr/bin/xbps-reconfigure -- {names}"));
+        assert!(set_up.is_none_or(is_shown), "{shown:?}");
+    }
+    let install = StandInInstall::new();
+    let ends = |listed| {
+        install
+            .run(
+                &["tree", "nano"],
+                &Listed {
+                    listed,
+                    ..NOTHING_THERE
+                },
+            )
+            .0
+    };
+    assert_eq!(ends("ii tree-2.1_1 Lists\nii nano-9_1 Editor\n"), Ok(()));
+    for left in ["ii tree-2.1_1 Lists\nuu nano-9_1 Editor\n", "ii tree-2.1_1 Lists\n"] {
+        let says = "Not fully installed: nano. Install it again to finish it.";
+        assert_eq!(ends(left), Err((RootErrorCode::IoError, says.to_string())));
+    }
+}
+
+#[test]
+fn xbps_itself_finishes_a_half_installed_package_with_its_own_script() {
+    if !has_xbps_and_is_root() {
+        return;
+    }
+    let (root, repo) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (at, repo_path) = (root.path().to_str().unwrap(), repo.path().to_str().unwrap());
+    goes_by(root.path(), repo_path);
+    let packages: [(&str, &str, &[&str]); 2] = [
+        ("half", "usr/bin/half", &["--provides", "thing-0_1"]),
+        ("other", "usr/bin/other", &[]),
+    ];
+    let script = repo.path().join("half/INSTALL");
+    std::fs::create_dir_all(script.parent().unwrap()).unwrap();
+    std::fs::write(&script, "#!/bin/sh\n[ \"$1\" != post ] || echo \"$2\" >> ./set-up\n").unwrap();
+    std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    publish(repo.path(), &packages);
+    runs("/usr/bin/xbps-install", &["-r", at, "-y", "-U", "half", "other"]);
+    let set_up = || std::fs::read_to_string(root.path().join("set-up")).unwrap_or_default();
+    assert_eq!(set_up(), "");
+    let tools = SystemTools {
+        root: root.path().into(),
+    };
+    let act = install_on(Installed::read(&tools).unwrap(), &["thing"]);
+    let in_root = |(program, args): (String, Vec<String>)| {
+        let root = ["-r", at].map(str::to_string).into_iter();
+        (program, root.chain(args).collect())
+    };
+    let commands: Vec<_> = act.commands().into_iter().map(in_root).collect();
+    run_install(&act, &commands, &tools, &mut |_, _| {}).unwrap();
+    let listed = tools.query(&["-l"]).unwrap().unwrap();
+    assert!(
+        listed.contains("ii half-1.0_1") && listed.contains("uu other-1.0_1"),
+        "{listed}"
+    );
+    assert_eq!(set_up(), "half\n");
+}
+
+#[test]
+fn an_install_whose_packages_are_all_in_place_is_done_whatever_xbps_could_not_reach() {
+    let install = StandInInstall::new();
+    let done = |listed, words: &str, status| {
+        install.says(words, status);
+        let there = Listed {
+            listed,
+            provided: "gawk-5.4_1: awk-0_1\n",
+            ..NOTHING_THERE
+        };
+        let (ran, out) = install.run(&["tree", "awk"], &there);
+        assert!(
+            out.contains("failed to fetch the index") && out.contains(words),
+            "{out}"
+        );
+        ran.is_ok()
+    };
+    let unreached = "ERROR: failed to open repository: https://example.org: I/O error\n";
+    let both = "ii tree-2.1_1 Lists\nii gawk-5.4_1 GNU awk\n";
+    assert!(!done("", "", 0));
+    assert!(done(both, unreached, 0));
+    assert!(!done(both, unreached, 3));
+    assert!(!done("ii gawk-5.4_1 GNU awk\n", unreached, 0));
+    assert!(!done("uu tree-2.1_1 Lists\nii gawk-5.4_1 GNU awk\n", unreached, 0));
+}
+
+#[test]
+fn xbps_itself_changes_nothing_that_is_there_for_an_install() {
+    if !has_xbps_and_is_root() {
+        return;
+    }
+    let (root, repo) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (at, repo_path) = (root.path().to_str().unwrap(), repo.path().to_str().unwrap());
+    goes_by(root.path(), repo_path);
+    publish(
+        repo.path(),
+        &[
+            ("lib", "usr/lib/lib.so.1", &[]),
+            ("old", "usr/bin/old", &["--conflicts", "newcomer>=0"]),
+        ],
+    );
+    runs("/usr/bin/xbps-install", &["-r", at, "-y", "lib", "old"]);
+    let new: [(&str, &str, &[&str]); 7] = [
+        ("lib-2.0_1", "usr/lib/lib.so.2", &[]),
+        ("modern", "usr/bin/modern", &["--conflicts", "lib<2.0_1"]),
+        ("needy", "usr/bin/needy", &["-D", "lib>=2.0_1"]),
+        ("newold", "usr/bin/newold", &["--replaces", "old>=0"]),
+        ("foe", "usr/bin/foe", &["--conflicts", "old>=0"]),
+        ("newcomer", "usr/bin/newcomer", &[]),
+        ("tree", "usr/bin/tree", &["-D", "lib>=1.0_1"]),
+    ];
+    publish(repo.path(), &new);
+    let tools = SystemTools {
+        root: root.path().into(),
+    };
+    let there = || -> BTreeSet<String> {
+        let listed = tools.query(&["-l"]).unwrap().unwrap();
+        let ids = listed.lines().filter_map(|line| line.split_whitespace().nth(1));
+        ids.map(str::to_string).collect()
+    };
+    let install = |package: &str| {
+        let act = ResolvedAct::Software(SoftwareAct::install(vec![package.into()], true));
+        let in_root = |(program, args): (String, Vec<String>)| {
+            let root = ["-r", at].map(str::to_string).into_iter();
+            (program, root.chain(args).collect())
+        };
+        let commands: Vec<_> = act.commands().into_iter().map(in_root).collect();
+        run_install(&act, &commands, &tools, &mut |_, _| {})
+    };
+    let before = there();
+    for package in ["needy", "lib"] {
+        let refused = install(package).unwrap_err().1;
+        assert!(
+            refused.starts_with(UPDATE_THE_SYSTEM_FIRST) && refused.contains("lib-2.0_1"),
+            "{refused}"
+        );
+    }
+    let refused = install("newold").unwrap_err().1;
+    assert!(refused.contains("take the place of old,"), "{refused}");
+    for package in ["foe", "newcomer"] {
+        let refused = install(package).unwrap_err().1;
+        assert!(
+            refused.starts_with("It conflicts with old, so it was stopped."),
+            "{refused}"
+        );
+    }
+    let refused = install("modern").unwrap_err().1;
+    let words = refused.lines().next().unwrap();
+    assert!(
+        words.starts_with(UPDATE_THE_SYSTEM_FIRST) && words.ends_with("remove lib first, then try again."),
+        "{refused}"
+    );
+    assert_eq!(there(), before);
+    install("tree").unwrap();
+    assert_eq!(there(), &before | &BTreeSet::from(["tree-1.0_1".to_string()]));
+    runs("/usr/bin/xbps-install", &["-r", at, "-yu"]);
+    install("modern").unwrap();
+    let updated = ["lib-2.0_1", "modern-1.0_1", "old-1.0_1", "tree-1.0_1"];
+    assert_eq!(there(), updated.map(str::to_string).into());
 }
 
 #[test]
