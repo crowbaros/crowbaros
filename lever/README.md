@@ -12,7 +12,8 @@ pinned `agent-client-protocol-schema` crate (`=1.22.0`), keeps every thread in
 its private SQLite database, and runs each active thread on a harness process
 and Linux control group (`threads/<thread_id>`) of its own.
 Lever starts a thread's harness on demand when that thread needs it and stops it
-after 2 idle minutes, or 8 while the drawer shows that thread. A short-lived
+after 2 idle minutes, or 8 while the drawer shows that thread. The clock
+starts once the thread's commands and listening servers have ended. A short-lived
 harness process answers thread-less `models`, `efforts`, `commands`, and
 idle-thread `delete` queries and stops after at most 30 seconds idle.
 
@@ -563,12 +564,12 @@ Harness instances are never passed on Lever's command line.
   [`regenerate-title`](#rename-regenerate-title-mark-unread-seen-and-transcript).
 
 A thread gets its own harness on demand. Its idle clock runs while it has
-no working turn, working subagent, command in the background, waiting request
-or pending Model or mode change. Lever stops it after `--idle-timeout-ms`
-(default `120000`, 2 minutes), or four times that long while the drawer shows
-that thread. Changing the view leaves the clock where it was. On the next
-message Lever starts a fresh harness if needed and picks the session up again
-via `session/load`.
+no working turn, working subagent, command in the background, listening
+server, waiting request or pending Model or mode change. Lever stops it
+after `--idle-timeout-ms` (default `120000`, 2 minutes), or four times that
+long while the drawer shows that thread. Changing the view leaves the clock
+where it was. On the next message Lever starts a fresh harness if needed
+and picks the session up again via `session/load`.
 
 On the surface socket, `{"op":"drawer-thread","thread":"t-..."}` tells Lever
 which thread the drawer shows. It replies `{"reply":"ok"}`. Send `null` for
@@ -577,6 +578,30 @@ holds one view until it changes or disconnects. This starts no harness and
 leaves unread marks alone. The separate harness for queries such as `models`,
 `efforts`, `commands` and deleting an idle thread's session stops after at most
 `min(--idle-timeout-ms, 30000)` idle.
+
+A command can outlive the turn that started it. The drawer shows what is
+running beside **Stop** above the message box. The terminal shows
+`crowbar-agent --stop ID` beside the act. The result stays on the original
+turn, under the helper when it ran the command. Resuming the thread also
+shows that result. See the [command lifetime check](../docs/development/lever-command-lifetime-2026-12-26.md).
+
+- Codex gives a running command a process ID of its own. Lever matches
+  the session, turn, item and process on completion. A Stop can name the
+  process with `thread/backgroundTerminals/terminate`.
+- Claude Code can start a shell task in the background or move it there
+  as it runs. Lever follows that task to its notification.
+- OpenCode can report a completed shell call with a process still running.
+  Lever checks the reported process against the thread's processes and
+  follows it by its Linux process descriptor.
+
+A command can also leave a server behind. A worker checks the thread's
+control group, or its recorded process group and descendants on the
+fallback. It matches listening TCP sockets to the processes that own
+them. Lever shows the port and checks again while the process lives.
+A command left to Lever as its parent also counts when it runs without
+a socket. The harness itself and Lever's MCP bridge never count. A Stop
+of the thread ends these processes together. Deleting a thread with
+work still running requires stopping it first.
 
 Stopping a harness closes its standard input and returns to Lever's loop at
 once, so no peer waits on it. Lever sees the harness to its end on later wakes:
@@ -660,8 +685,8 @@ what its harnesses start and watches `SIGCHLD`: an exited harness or orphaned
 child is detected and reaped right away, even if a surviving descendant still
 holds standard output open. Lever reaps only what came to it that way: a child
 that Lever started and left in Lever's own process group is left for the code that
-started it to wait for. One an idle harness left running when it stopped
-gracefully for being idle is left to run until the thread is archived or
+started it to wait for. A process that outlives a graceful idle stop
+stays in the thread's group until it ends or the thread is archived or
 deleted.
 
 One Lever runs for each state directory. Before it opens its log, its
