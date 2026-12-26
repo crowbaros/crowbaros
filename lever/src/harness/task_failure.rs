@@ -62,7 +62,7 @@ pub(crate) fn explanation<'a>(
     if let Some(retry) = failed_start.filter(|retry| retry.reason != StartFailure::Exited) {
         return retry.advice().into();
     }
-    if let Some(known) = known(error, never_sent) {
+    if let Some(known) = known(error, checked_folder, never_sent) {
         return known.into();
     }
     if let Some(retry) = failed_start {
@@ -87,8 +87,8 @@ pub(crate) fn for_the_parent(reason: &str) -> String {
         .replace("Check the child thread", "Ask the person to check the child thread")
 }
 
-fn known(error: Option<&str>, never_sent: bool) -> Option<&'static str> {
-    if never_sent
+fn known(error: Option<&str>, checked_folder: bool, never_sent: bool) -> Option<&'static str> {
+    if !checked_folder
         && let Some(summary) = error.and_then(|message| message.lines().next())
         && let Some(advice) = [CONFIG_FILE, ORG_SETTINGS, ORG_REFUSED, ORG_SIGN_IN]
             .into_iter()
@@ -154,6 +154,20 @@ mod tests {
 
     fn explanation(error: Option<&str>, checked_folder: bool) -> Cow<'_, str> {
         super::explanation(error, false, None, None, checked_folder, false)
+    }
+
+    #[test]
+    fn a_refused_start_has_the_same_advice_on_recovery_and_shares_no_private_details() {
+        for advice in [CONFIG_FILE, ORG_SETTINGS, ORG_REFUSED, ORG_SIGN_IN] {
+            let message = format!("{advice}\nPrivate detail");
+            for initial in [true, false] {
+                assert_eq!(
+                    super::explanation(Some(&message), false, None, None, false, initial),
+                    advice
+                );
+            }
+            assert_eq!(explanation(Some(&message), true), explanation(None, true));
+        }
     }
 
     #[test]

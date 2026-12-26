@@ -276,3 +276,57 @@ fn claude_starts_a_delegate_again_when_a_startup_failure_can_pass() {
     assert_eq!(end["task"]["state"], "done", "{end}");
     assert_eq!(end["task"]["retry"]["attempt"], 2, "{end}");
 }
+
+#[test]
+fn the_parent_hears_why_claude_code_refused_a_task_the_person_sent_again() {
+    let dir = TempDir::new();
+    let ok = json!({"version":"2.1.358"});
+    let (mut lever, mut peer, parent) = parent_with_script(&dir.0, ok.clone());
+    common::write_script(
+        &dir.0,
+        &json!({"version":"2.1.358","default_steps":[
+            {"step":"text","text":"Working."},{"step":"sleep_ms","ms":60000}
+        ]}),
+    );
+    let receipt = give_limited(&mut peer, &parent, "work");
+    let child = receipt["tasks"][0]["child"].as_str().unwrap();
+    let until = std::time::Instant::now() + Duration::from_secs(10);
+    while !resume(&mut peer, child)["turns"][0]["answer"]
+        .as_str()
+        .unwrap()
+        .contains("Working.")
+    {
+        assert!(std::time::Instant::now() < until);
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    lever.kill_and_wait();
+
+    let (_lever, mut peer) = configured_parent(&dir.0, ok);
+    call(&mut peer, json!({"op":"models","instance":"claude-code"}));
+    let row = call(&mut peer, json!({"op":"tasks","thread":parent}))["tasks"][0].clone();
+    assert_eq!(row["recovery"]["state"], "uncertain");
+    common::write_script(&dir.0, &startup("config_file_invalid"));
+    let reply = call(
+        &mut peer,
+        json!({"op":"recover-tasks","thread":parent,"group":row["group"],
+        "revision":row["recovery"]["revision"],"action":{"kind":"send-again","task":row["id"]}}),
+    );
+    assert_eq!(reply["reply"], "ok", "{reply}");
+    let until = std::time::Instant::now() + Duration::from_secs(10);
+    let task = loop {
+        let task = call(&mut peer, json!({"op":"tasks","thread":parent}))["tasks"][0].clone();
+        if task["state"] == "failed" {
+            break task;
+        }
+        assert!(std::time::Instant::now() < until, "{task}");
+        std::thread::sleep(Duration::from_millis(25));
+    };
+    let turns = resume(&mut peer, child)["turns"].clone();
+    let error = turns.as_array().unwrap().last().unwrap()["error"].as_str().unwrap();
+    assert!(
+        error.contains("Fix the file") && error.contains("Private startup detail"),
+        "{error}"
+    );
+    assert_eq!(task["error"], error.lines().next().unwrap());
+    assert!(task["retry"].is_null());
+}

@@ -130,9 +130,15 @@ impl ClaudeHarness {
         let (Some(limited), Some(transport)) = (&mut self.limited, &mut self.transport) else {
             return true;
         };
-        match limited.check(msg, transport) {
+        let message = match limited.check(msg, transport) {
             Ok(review::Progress::Forward) => return false,
-            Ok(review::Progress::Checking) => {}
+            Ok(review::Progress::Checking) => return true,
+            Ok(review::Progress::StartupFailure) => {
+                if self.startup_result(msg, events) {
+                    return true;
+                }
+                review::INCOMPLETE
+            }
             Ok(review::Progress::Verified {
                 session_id,
                 effort,
@@ -151,33 +157,33 @@ impl ClaudeHarness {
                     let model = self.options.limited.as_ref().map(|limited| limited.model.clone());
                     self.session_ready(start, model, events);
                 }
+                return true;
             }
-            Err(message) => {
-                if let Some(spawn) = self.pending_session.take() {
-                    events.push(HarnessEvent::SessionFailed {
-                        thread_id: spawn.thread_id,
-                        turn: spawn.turn,
-                        failure: message.into(),
-                        no_models: false,
-                    });
-                } else if let Some((turn, thread_id)) = self.active_turn.take() {
-                    events.push(HarnessEvent::PromptFinished {
-                        thread_id,
-                        turn,
-                        outcome: TurnOutcome::Failed(message.into()),
-                    });
-                }
-                self.session_modes.clear();
-                if let Some(transport) = self.transport.take() {
-                    self.depart(transport);
-                }
-                self.refused = Some(format!(
-                    "did not keep to its read-only session: {}",
-                    review::message_name(msg)
-                ));
-                events.push(HarnessEvent::Exited);
-            }
+            Err(message) => message,
+        };
+        if let Some(spawn) = self.pending_session.take() {
+            events.push(HarnessEvent::SessionFailed {
+                thread_id: spawn.thread_id,
+                turn: spawn.turn,
+                failure: message.into(),
+                no_models: false,
+            });
+        } else if let Some((turn, thread_id)) = self.active_turn.take() {
+            events.push(HarnessEvent::PromptFinished {
+                thread_id,
+                turn,
+                outcome: TurnOutcome::Failed(message.into()),
+            });
         }
+        self.session_modes.clear();
+        if let Some(transport) = self.transport.take() {
+            self.depart(transport);
+        }
+        self.refused = Some(format!(
+            "did not keep to its read-only session: {}",
+            review::message_name(msg)
+        ));
+        events.push(HarnessEvent::Exited);
         true
     }
 
@@ -211,6 +217,7 @@ impl ClaudeHarness {
         }
         let mut ids = self.known_ids(self.options.thread_id.as_deref());
         ids.extend(result["session_id"].as_str());
+        ids.extend(self.limited.as_ref().map(review::Limited::session_id));
         ids.extend(self.pending_controls.values().filter_map(|control| match control {
             PendingControl::InitializeThread { session_id, .. } => Some(session_id.as_str()),
             PendingControl::StartSession(_, start) => Some(start.session_id.as_str()),
