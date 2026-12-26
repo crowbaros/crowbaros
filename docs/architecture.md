@@ -1031,6 +1031,11 @@ that takes no other program's word for who is asking.
   - The action checks from outside that the process is in those namespaces,
     with the copy as its root, before the command may start. If any part is
     missing, nothing runs and the answer says that isolation is unavailable.
+  - `bwrap` starts the command from the copy's first process, which until it
+    has finished holds capabilities, no filter and the real system's `/proc`.
+    So the action holds the command until that process has given them up. It
+    does so by filling the pipe `bwrap` writes to last, which exists only with
+    `--json-status-fd`. If it cannot, nothing runs.
   - The command sees no home, no socket of the desktop and no network. A
     network would let it reach services on this machine, and abstract sockets
     on it, as the person's account.
