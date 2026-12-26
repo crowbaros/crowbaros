@@ -44,6 +44,7 @@ if (here := str(Path(__file__).resolve().parent)) not in sys.path:
     sys.path.insert(0, here)
 
 import boot_checks as boot_checks_mod
+import capacity
 import image
 import rootfs
 import vm
@@ -204,8 +205,10 @@ def ssh_up():
         return False
 
 
-def boot(window=False, persistent=False):
+def boot(window=False, persistent=False, space=None):
     started = launch(window, persistent)
+    if space:
+        space.follow(int(PIDFILE.read_text()))
     wait_for(lambda: "login:" in serial_text(), 180, "the login prompt on the serial console")
     to_login = time.monotonic() - started
     wait_for(ssh_up, 60, "SSH")
@@ -328,7 +331,8 @@ def check(murmuration_pair=None, murmuration_record=None, without_murmuration=Fa
     # Daemon thread so a failed boot or Ctrl-C exits without waiting for the 8 GB hash.
     hashing = threading.Thread(target=hash_image, daemon=True)
     hashing.start()
-    to_login = boot()
+    space = capacity.reserve("guest", place=ROOT)
+    to_login = boot(space=space)
     hashing.join()
     if "error" in hashed:
         try:
@@ -355,6 +359,8 @@ def check(murmuration_pair=None, murmuration_record=None, without_murmuration=Fa
         stop()
     except SystemExit as error:
         stop_error = error
+    if not running():
+        space.release()
     lines += ["", f"{total - failed} of {total} checks passed", "",
               "--- serial console ---", serial_text(), "",
               "--- installed packages ---", *packages]

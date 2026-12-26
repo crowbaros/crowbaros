@@ -37,6 +37,7 @@ import tomllib
 if (here := str(Path(__file__).resolve().parent)) not in sys.path:
     sys.path.insert(0, here)
 
+import capacity
 import image
 import rootfs
 
@@ -1028,9 +1029,9 @@ def build_programs_native(repo_root, programs, profile="release", run_tests=Fals
     if comp_bins:
         comp_manifest = repo_root / "compositor/Cargo.toml"
         bin_args = [arg for name in comp_bins for arg in ("--bin", name)]
-        rootfs.run(cargo, "build", "--locked", *profile_flag, "--manifest-path", comp_manifest, *bin_args, env=env)
+        rootfs.run(*capacity.command("build", cargo, "build", "--locked", *profile_flag, "--manifest-path", comp_manifest, *bin_args), env=env)
         if run_tests:
-            rootfs.run(cargo, "test", "--locked", "--manifest-path", comp_manifest, env=env)
+            rootfs.run(*capacity.command("test", cargo, "test", "--locked", "--manifest-path", comp_manifest), env=env)
         comp_target = Path(os.environ.get("CARGO_TARGET_DIR", repo_root / "compositor/target"))
         for name in comp_bins:
             built[name] = comp_target / profile_dir / name
@@ -1038,12 +1039,12 @@ def build_programs_native(repo_root, programs, profile="release", run_tests=Fals
     if ws_bins:
         ws_manifest = repo_root / "Cargo.toml"
         bin_args = [arg for name in ws_bins for arg in ("--bin", name)]
-        rootfs.run(cargo, "build", "--locked", *profile_flag, "--manifest-path", ws_manifest, *bin_args, env=env)
+        rootfs.run(*capacity.command("build", cargo, "build", "--locked", *profile_flag, "--manifest-path", ws_manifest, *bin_args), env=env)
         if run_tests:
             pkgs = sorted({dir_to_pkg[programs[n]] for n in ws_bins if programs[n] in dir_to_pkg})
             pkg_args = [arg for pkg in pkgs for arg in ("-p", pkg)]
             if pkg_args:
-                rootfs.run(cargo, "test", "--locked", "--manifest-path", ws_manifest, *pkg_args, env=env)
+                rootfs.run(*capacity.command("test", cargo, "test", "--locked", "--manifest-path", ws_manifest, *pkg_args), env=env)
         ws_target = Path(os.environ.get("CARGO_TARGET_DIR", repo_root / "target"))
         for name in ws_bins:
             built[name] = ws_target / profile_dir / name
@@ -1648,16 +1649,8 @@ def cmd_nested(args):
     manifest = ROOT / "compositor/Cargo.toml"
 
     rootfs.run(
-        cargo,
-        "build",
-        "--locked",
-        *profile_flag,
-        "--manifest-path",
-        manifest,
-        "--features",
-        "nested",
-        "--bin",
-        "crowbar-compositor",
+        *capacity.command("build", cargo, "build", "--locked", *profile_flag, "--manifest-path", manifest,
+                          "--features", "nested", "--bin", "crowbar-compositor"),
         env=env,
     )
     comp_target = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "compositor/target"))

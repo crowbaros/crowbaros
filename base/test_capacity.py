@@ -1,0 +1,383 @@
+import contextlib
+import io
+import json
+import os
+from pathlib import Path
+import random
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from unittest import mock
+
+import capacity
+from capacity import GIB, GUEST_MEMORY, Limits, decide
+
+SCRIPT = Path(capacity.__file__)
+ROOMY = Limits(8, 200 * GIB, 0.0)
+
+
+def active(kind='build', jobs=8, memory=0, used=0, place='/other'):
+    return {'kind': kind, 'jobs': jobs, 'memory': memory, 'used': used, 'place': place, 'name': 'other'}
+
+
+class Decide(unittest.TestCase):
+    def test_a_lone_build_uses_every_processor(self):
+        self.assertEqual(decide('build', '/a', None, ROOMY, []).jobs, 8)
+
+    def test_a_second_build_gets_a_share_and_a_third_waits(self):
+        second = decide('build', '/a', None, ROOMY, [active()])
+        self.assertEqual(second.jobs, 2)
+        third = decide('build', '/a', None, ROOMY, [active(), active(jobs=2)])
+        self.assertIsNone(third.jobs)
+        self.assertIn('processors', third.reason)
+
+    def test_an_explicit_job_count_is_never_changed(self):
+        limited = Limits(4, 200 * GIB, 0.0)
+        self.assertIsNone(decide('build', '/a', 4, limited, [active(jobs=4)]).jobs)
+        self.assertEqual(decide('build', '/a', 64, Limits(8, 900 * GIB, 0.0), []).jobs, 64)
+        self.assertIsNone(decide('build', '/a', 3, ROOMY, [active()]).jobs)
+        tight = decide('build', '/a', 8, Limits(8, GUEST_MEMORY + 4 * GIB, 0.0), [])
+        self.assertEqual((tight.jobs, tight.outside), (None, True))
+
+    def test_little_memory_lowers_the_jobs_of_a_lone_build(self):
+        answer = decide('proof', '/a', None, Limits(8, GUEST_MEMORY + 4 * GIB, 0.0), [])
+        self.assertEqual(answer.jobs, 2)
+
+    def test_a_running_guest_does_not_stop_a_build_from_using_fewer_jobs(self):
+        guest = active('guest', 0, GUEST_MEMORY, GUEST_MEMORY)
+        self.assertEqual(decide('proof', '/a', None, Limits(32, 10 * GIB, 0.0), [guest]).jobs, 6)
+
+    def test_missing_readings_leave_only_processors_shared(self):
+        self.assertEqual(decide('build', '/a', None, Limits(8, None, None), []).jobs, 8)
+        self.assertIsNone(decide('build', '/a', None, Limits(8, None, None), [active(jobs=9)]).jobs)
+
+    def test_a_stalling_machine_starts_nothing_new(self):
+        answer = decide('build', '/a', None, Limits(8, 200 * GIB, 40.0), [active(jobs=1)])
+        self.assertIn('stalling', answer.reason)
+
+    def test_a_guest_starts_beside_a_full_build_but_not_beside_its_own_checkouts_guest(self):
+        self.assertEqual(decide('guest', '/a', None, ROOMY, [active(jobs=10)]).jobs, 0)
+        self.assertEqual(decide('guest', '/a', None, ROOMY, [active('guest', 0, place='/b')]).jobs, 0)
+        self.assertIsNone(decide('guest', '/a', None, ROOMY, [active('guest', 0, place='/a')]).jobs)
+
+    def test_builds_stay_within_the_processors_and_leave_room_for_a_guest(self):
+        choose = random.Random(1908)
+        for _ in range(3000):
+            host = choose.randint(1, 64)
+            free = choose.randint(0, 200) * GIB
+            running, promised = [], 0
+            for _ in range(choose.randint(1, 12)):
+                kind = choose.choice(('build', 'test', 'proof'))
+                explicit = choose.choice((None, None, choose.randint(1, 80)))
+                answer = decide(kind, '/a', explicit, Limits(host, free, None), running)
+                if answer.jobs is None:
+                    self.assertTrue(answer.reason)
+                    self.assertEqual(answer.outside, not running)
+                    continue
+                self.assertEqual(answer.jobs, explicit or answer.jobs)
+                self.assertGreaterEqual(answer.jobs, 1)
+                running.append(active(kind, answer.jobs, answer.memory))
+                promised += answer.memory
+                if len(running) > 1:
+                    self.assertLessEqual(sum(entry['jobs'] for entry in running),
+                                         max(host, running[0]['jobs']) + capacity.share(host))
+                self.assertLessEqual(promised + GUEST_MEMORY, free)
+            if running:
+                self.assertEqual(decide('guest', '/a', None, Limits(host, free, None), running).jobs, 0)
+
+
+class Readings(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.proc, self.cgroup = self.root / 'proc', self.root / 'cgroup'
+        (self.proc / 'self').mkdir(parents=True)
+        (self.proc / 'pressure').mkdir()
+        self.leaf = self.cgroup / 'user/work'
+        self.leaf.mkdir(parents=True)
+
+    def read(self):
+        return capacity.read_limits(self.proc, self.cgroup, affinity=16)
+
+    def test_the_smallest_limit_of_the_machine_and_every_group_counts(self):
+        (self.proc / 'meminfo').write_text(f'MemTotal: 1 kB\nMemAvailable: {50 << 20} kB\n')
+        (self.proc / 'pressure/memory').write_text('some avg10=9.00 total=1\nfull avg10=2.50 avg60=0 total=1\n')
+        (self.proc / 'self/cgroup').write_text('0::/user/work\n')
+        (self.leaf / 'cpu.max').write_text('max 100000\n')
+        (self.leaf.parent / 'cpu.max').write_text('450000 100000\n')
+        (self.leaf / 'memory.max').write_text(f'{10 * GIB}\n')
+        (self.leaf / 'memory.current').write_text(f'{6 * GIB}\n')
+        (self.leaf / 'memory.stat').write_text(f'anon 1\ninactive_file {GIB}\n')
+        self.assertEqual(self.read(), Limits(4, 5 * GIB, 2.5))
+
+    def test_missing_and_malformed_readings_are_unknown(self):
+        self.assertEqual(self.read(), Limits(16, None, None))
+        (self.proc / 'meminfo').write_text('MemAvailable:\n')
+        (self.proc / 'pressure/memory').write_text('full nothing\n')
+        (self.proc / 'self/cgroup').write_text('0::/user/work\n')
+        (self.leaf / 'cpu.max').write_text('odd\n')
+        self.assertEqual(self.read(), Limits(16, None, None))
+
+
+class Shared(unittest.TestCase):
+    def setUp(self):
+        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(mock.patch.dict(os.environ))
+        for name in (capacity.HELD, 'GITHUB_ACTIONS', 'CROWBAR_CAPACITY', *capacity.JOB_SETTINGS):
+            os.environ.pop(name, None)
+        self.said = self.enterContext(contextlib.redirect_stderr(io.StringIO()))
+
+    def reserve(self, kind='build', limits=ROOMY, **options):
+        return capacity.reserve(kind, folder=self.folder, limits=lambda: limits, **options)
+
+    def live(self):
+        ledger = capacity.Ledger(self.folder)
+        with ledger.gate():
+            return ledger.entries()
+
+    def until(self, ready):
+        deadline = time.monotonic() + 20
+        while not ready():
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.01)
+
+    def queued(self, count):
+        self.until(lambda: len(self.live()) == count)
+
+    def test_requests_start_in_order_and_room_comes_back(self):
+        first = self.reserve(jobs=8)
+        order = []
+
+        def ask(name, jobs):
+            with self.reserve(jobs=jobs, place=f'/{name}'):
+                order.append(name)
+
+        with mock.patch.object(capacity, 'POLL', 0.01):
+            threads = []
+            for number, (name, jobs) in enumerate((('large', 8), ('small', 1))):
+                threads.append(threading.Thread(target=ask, args=(name, jobs)))
+                threads[-1].start()
+                self.queued(number + 2)
+            time.sleep(0.1)
+            self.assertEqual(order, [])
+            first.release()
+            for thread in threads:
+                thread.join(20)
+        self.assertEqual(order[0], 'large')
+        self.assertEqual(sorted(order), ['large', 'small'])
+        self.assertEqual(self.live(), [])
+        self.assertIn('waiting', self.said.getvalue())
+
+    def test_giving_up_and_cancelling_leave_nothing_reserved(self):
+        with self.reserve(jobs=8):
+            with self.assertRaisesRegex(capacity.GaveUp, 'processors'):
+                self.reserve(jobs=8, wait=0)
+            with self.assertRaises(KeyboardInterrupt):
+                self.reserve(jobs=8, sleep=mock.Mock(side_effect=KeyboardInterrupt))
+            self.assertEqual(len(self.live()), 1)
+        self.assertEqual(self.live(), [])
+
+    def test_a_machine_filled_by_other_work_delays_a_build_but_not_for_ever(self):
+        now = [0]
+        with self.reserve(limits=Limits(8, 0, 0.0), clock=lambda: now[0],
+                          sleep=lambda _: now.__setitem__(0, now[0] + 10)) as space:
+            self.assertEqual(space.jobs, 1)
+            self.assertEqual(self.live()[0]['memory'], capacity.NEEDS['build'].fixed + capacity.NEEDS['build'].each)
+        self.assertEqual(now[0], capacity.OUTSIDE_GRACE)
+        self.assertIn('starting anyway', self.said.getvalue())
+
+    def test_work_inside_a_reservation_shares_it(self):
+        with self.reserve(jobs=8) as space:
+            os.environ[capacity.HELD] = space.id
+            self.assertEqual(self.reserve('proof').jobs, 8)
+            self.assertEqual(len(self.live()), 1)
+        self.assertEqual(self.reserve('proof', jobs=3).jobs, 3)
+
+    def test_a_blocked_guest_does_not_hold_up_builds(self):
+        with self.reserve('guest', place='/a'):
+            blocked = threading.Thread(target=lambda: self.reserve('guest', place='/a').release())
+            blocked.start()
+            self.until(lambda: any('already runs' in entry['reason'] for entry in self.live()))
+            with self.reserve(wait=0) as space:
+                self.assertEqual(space.jobs, 8)
+        blocked.join(20)
+        self.assertEqual(self.live(), [])
+
+    def start(self, *options, code='import time; time.sleep(60)'):
+        env = dict(os.environ, CROWBAR_CAPACITY_DIR=str(self.folder), PYTHONUNBUFFERED='1')
+        self.folder.chmod(0o700)
+        child = subprocess.Popen([sys.executable, SCRIPT, 'run', '--jobs', '1', '--memory', '0.001', *options, '--',
+                                  sys.executable, '-c', code], env=env, stdin=subprocess.PIPE,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(child.communicate)
+        self.addCleanup(child.kill)
+        return child
+
+    def test_a_guest_inside_a_reservation_does_not_wait_for_its_parent(self):
+        tight = Limits(8, GUEST_MEMORY, 0.0)
+        with self.reserve(memory=50 * GIB) as space:
+            os.environ[capacity.HELD] = space.id
+            with self.reserve('guest', limits=tight, wait=0) as guest:
+                self.assertIsNone(guest.jobs)
+
+    def test_a_guest_inside_a_reservation_is_not_held_up_by_one_waiting_for_that_reservation(self):
+        ledger = capacity.Ledger(self.folder)
+        with self.reserve(memory=50 * GIB) as space:
+            path, file = ledger.add({'kind': 'guest', 'place': '/b', 'name': 'b', 'owner': os.getpid(), 'children': [],
+                                     'active': False, 'blocks': True, 'jobs': 0, 'memory': 0, 'reason': 'waiting'})
+            self.addCleanup(file.close)
+            with self.assertRaises(capacity.GaveUp):
+                self.reserve('guest', wait=0)
+            os.environ[capacity.HELD] = space.id
+            self.reserve('guest', limits=Limits(8, GUEST_MEMORY, 0.0), wait=0).release()
+            path.unlink()
+
+    def test_guests_inside_two_reservations_do_not_wait_for_each_other_for_ever(self):
+        now = [0]
+        with self.reserve(jobs=1, memory=50 * GIB), self.reserve(jobs=1, memory=50 * GIB) as space:
+            os.environ[capacity.HELD] = space.id
+            self.reserve('guest', limits=Limits(8, 9 * GIB, 0.0), clock=lambda: now[0],
+                         sleep=lambda _: now.__setitem__(0, now[0] + 10)).release()
+        self.assertEqual(now[0], capacity.OUTSIDE_GRACE)
+
+    def test_other_files_in_the_folder_are_left_alone(self):
+        notes = [self.folder / name for name in ('results.json', '2026-12-notes.request')]
+        for note in notes:
+            note.write_text('[]')
+        with self.reserve():
+            self.assertEqual(len(self.live()), 1)
+        self.assertEqual([note.read_text() for note in notes], ['[]', '[]'])
+
+    def test_an_ignored_child_signal_does_not_hang_the_wrapper(self):
+        before = signal.signal(signal.SIGCHLD, signal.SIG_IGN)
+        try:
+            child = self.start(code='pass')
+        finally:
+            signal.signal(signal.SIGCHLD, before)
+        child.communicate(timeout=60)
+        self.assertEqual(child.returncode, 0)
+
+    def test_a_wait_ends_on_time(self):
+        now = [0]
+        with self.reserve(jobs=8), self.assertRaises(capacity.GaveUp):
+            self.reserve(jobs=8, wait=0.1, clock=lambda: now[0], sleep=lambda time: now.__setitem__(0, now[0] + time))
+        self.assertAlmostEqual(now[0], 0.1)
+
+    def test_an_explicit_count_replaces_cargos_setting(self):
+        os.environ['CARGO_BUILD_JOBS'] = '16'
+        with self.reserve(jobs=1) as space:
+            self.assertEqual(space.environment()['CARGO_BUILD_JOBS'], '1')
+
+    def test_a_command_that_inherits_the_lock_keeps_the_room(self):
+        code = ('import capacity, os, subprocess, sys\n'
+                'space = capacity.reserve("proof", jobs=1, memory=1)\n'
+                'child = subprocess.Popen(["sleep", "60"], pass_fds=space.lock)\n'
+                'print(child.pid, flush=True)\n'
+                'os.kill(os.getpid(), 9)\n')
+        self.folder.chmod(0o700)
+        env = dict(os.environ, CROWBAR_CAPACITY_DIR=str(self.folder), PYTHONPATH=str(SCRIPT.parent))
+        with subprocess.Popen([sys.executable, '-c', code], env=env, stdout=subprocess.PIPE, text=True) as owner:
+            pid = int(owner.stdout.readline())
+            owner.wait(timeout=60)
+            self.assertEqual(len(self.live()), 1)
+            os.kill(pid, signal.SIGKILL)
+        self.until(lambda: not self.live())
+
+    def test_an_ignored_hang_up_stays_ignored(self):
+        before = signal.signal(signal.SIGHUP, signal.SIG_IGN)
+        try:
+            child = self.start(code='import signal; print(signal.getsignal(signal.SIGHUP) == signal.SIG_IGN); input()')
+        finally:
+            signal.signal(signal.SIGHUP, before)
+        self.assertEqual(child.stdout.readline(), 'True\n')
+        child.send_signal(signal.SIGHUP)
+        child.communicate('\n', timeout=60)
+        self.assertEqual(child.returncode, 0)
+
+    def test_an_interrupt_sent_to_the_owner_reaches_the_command(self):
+        child = self.start(code='import time; print("up"); time.sleep(60)')
+        self.assertEqual(child.stdout.readline(), 'up\n')
+        child.send_signal(signal.SIGINT)
+        child.communicate(timeout=60)
+        self.assertEqual(child.returncode, 128 + signal.SIGINT)
+
+    def test_a_command_that_does_not_exist_says_so(self):
+        child = self.start()
+        child.kill()
+        env = dict(os.environ, CROWBAR_CAPACITY_DIR=str(self.folder))
+        done = subprocess.run([sys.executable, SCRIPT, 'run', '--', '/no/such/program'], env=env,
+                              capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 127)
+        self.assertIn('cannot run', done.stderr)
+
+    def test_success_and_failure_keep_the_commands_exit_code_and_its_settings(self):
+        done = self.start(code='import os; print(os.environ["CARGO_BUILD_JOBS"], os.environ["CROWBAR_CAPACITY_HELD"])')
+        self.assertTrue(done.communicate(timeout=60)[0].startswith('1 0'))
+        self.assertEqual(done.returncode, 0)
+        failed = self.start(code='raise SystemExit(7)')
+        failed.communicate(timeout=60)
+        self.assertEqual(failed.returncode, 7)
+        self.assertEqual(self.live(), [])
+
+    def test_stopping_the_owner_stops_its_command_and_gives_the_room_back(self):
+        child = self.start(code='import time; print("up"); time.sleep(60)')
+        self.assertEqual(child.stdout.readline(), 'up\n')
+        child.send_signal(signal.SIGTERM)
+        child.communicate(timeout=60)
+        self.assertEqual(child.returncode, 128 + signal.SIGTERM)
+        self.assertEqual(self.live(), [])
+
+    def test_a_killed_owner_keeps_room_only_while_its_command_runs(self):
+        child = self.start(code='import os, time; print(os.getpid()); time.sleep(60)')
+        pid = int(child.stdout.readline())
+        self.until(lambda: self.live()[0]['children'])
+        child.kill()
+        child.wait(timeout=60)
+        self.assertEqual(len(self.live()), 1)
+        os.kill(pid, signal.SIGKILL)
+        self.until(lambda: not self.live())
+
+    def test_a_shared_or_linked_folder_is_refused(self):
+        shared, link = self.folder / 'shared', self.folder / 'link'
+        shared.mkdir()
+        shared.chmod(0o777)
+        link.symlink_to(shared)
+        for folder in (shared, link):
+            with mock.patch.dict(os.environ, CROWBAR_CAPACITY_DIR=str(folder)), self.assertRaises(PermissionError):
+                capacity.state_folder()
+
+    def test_damaged_and_abandoned_requests_are_swept(self):
+        (self.folder / '000000000001-1.request').write_text('{')
+        (self.folder / '000000000002-1.request').write_text(json.dumps({'owner': os.getpid(), 'children': []}))
+        self.assertEqual(self.live(), [])
+        self.assertEqual(list(self.folder.glob('*.request')), [])
+
+
+class Commands(unittest.TestCase):
+    def test_the_kind_comes_from_the_command(self):
+        for words, kind in ((['cargo', 'build'], 'build'), (['cargo', 'clippy'], 'build'),
+                            (['cargo', '+1.101.0', 'test'], 'test'), (['cargo', 'nextest', 'run'], 'test'),
+                            (['cargo', 'kani'], 'proof'), (['python3', '.github/workflows/verify.py'], 'proof')):
+            self.assertEqual(capacity.infer_kind(words), kind, words)
+
+    def test_explicit_job_counts_are_found(self):
+        for words, environ, jobs in ((['cargo', 'build', '-j', '3'], {}, 3), (['cargo', 'build', '-j3'], {}, 3),
+                                     (['cargo', 'build', '--jobs=3'], {'CARGO_BUILD_JOBS': '9'}, 3),
+                                     (['cargo', 'test', '--', '-j', '3'], {}, None),
+                                     (['python3', '.github/workflows/verify.py', '-j', '4'], {}, 4),
+                                     (['python3', '-u', 'verify.py', '-j', '4'], {'CARGO_BUILD_JOBS': '1'}, 4),
+                                     (['make'], {'CARGO_BUILD_JOBS': '9'}, 9), (['make', '-j3'], {}, None)):
+            self.assertEqual(capacity.explicit_jobs(words, environ), jobs, words)
+
+    def test_nothing_is_reserved_on_a_hosted_runner_or_when_turned_off(self):
+        for name, value in (('GITHUB_ACTIONS', 'true'), ('CROWBAR_CAPACITY', 'off')):
+            with mock.patch.dict(os.environ, {name: value}), mock.patch.object(capacity, 'Ledger') as ledger:
+                self.assertIsNone(capacity.reserve('proof').jobs)
+            ledger.assert_not_called()
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -150,6 +150,11 @@ specification as carefully as the implementation.
   with `#[kani::proof]` harnesses or its dependencies; CI's `Verify` job
   enforces it on affected crates under `CI passed`
   ([formal verification guide](docs/development/formal-verification.md)).
+- Start local builds, tests and proofs through
+  `python3 base/capacity.py run -- <command>`, so that several checkouts share
+  one machine ([sharing a machine](docs/architecture.md#sharing-a-machine)).
+  The Base build, `crowbar_dev.py`, `verify.py` and the lab checks already do.
+  When it says it is waiting, let it wait: never stop work you did not start.
 - While you iterate, run the quickest thing that can fail: the component's
   own tests (`cargo test` in its directory, or the `test_*.py` beside a
   script), and a lab check with `--no-build` when only the check itself
