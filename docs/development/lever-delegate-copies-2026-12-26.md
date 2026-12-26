@@ -10,10 +10,14 @@ account or a hosted Model.
 
 The [route](../../lab/void/README.md#review-delegates-in-copies) booted fresh
 builds of `0921dcb28` and `922b0a75e` in a disposable guest. All 22 checks passed
-on both. The pictures are from the first. Between the two only tests changed: the
-route now compares every file and folder of both copies outside `.git`, and
-accepts no other tooltip than the copy's. With that tooltip taken out of the
-drawer it fails.
+on both. Between the two only tests changed: the route now compares every file
+and folder of both copies outside `.git`, and accepts no other tooltip than the
+copy's. With that tooltip taken out of the drawer it fails.
+
+These runs showed two notes that read like warnings with nothing wrong. Both were
+corrected, and a fresh build of `d19c7703c` passed all 23 checks. The pictures of
+the rows, of the preparation and of the stopped turn are from that run, the other
+three from the first.
 
 Lever, the drawer and the terminal client were real, and keys and clicks came
 through QEMU. The parent and its delegates were scripted Codex sessions with Full
@@ -27,21 +31,26 @@ repaired.
 | Step | What I saw |
 | --- | --- |
 | The parent gave a repair and a plan and chose no place | The [card](assets/lever-delegate-copies-2026-12-26/card.jpg) named the project folder for both and offered **Allow once**, **Allow in separate copies** and **Decline** |
-| Alt+2 | Both started in copies. The [rows](assets/lever-delegate-copies-2026-12-26/rows.jpg) said **Own copy**, and the finished one said that its changes are not in the project |
+| Alt+2 | Both started in copies. The [rows](assets/lever-delegate-copies-2026-12-26/rows.jpg) said **Own copy**. The finished one said “Changed chapter.txt.” and that its changes are not in the project |
 | The repair ran the check | It passed in the first copy. Outside `.git` nothing else differed there, and the second copy still had exactly the project's files, with the uncommitted edit. Every file of the project was the same, `.git` included |
 | `crowbar-agent tasks` | Named both copies with their paths |
 | I opened the first delegate and pointed at **Own copy** in its header | The [tooltip](assets/lever-delegate-copies-2026-12-26/header.jpg) named the project, the copy's folder and branch, and said “Made from: Current work” and “Everything was copied.” |
 | The parent asked for the same check in the project folder, and for a copy to compare with a commit that isn't there | The check failed there, so the repair had not reached the project. The other task was [refused](assets/lever-delegate-copies-2026-12-26/refused.jpg) with the reason. It got no brief and left no folder |
-| I typed a draft. The parent asked for a copy of the project with 120,000 more files, and I pressed Alt+1 | The turn [said](assets/lever-delegate-copies-2026-12-26/preparing.jpg) that a copy was being prepared, with **Stop** beside the draft |
-| **Stop** while the copy was being made | The turn [stopped](assets/lever-delegate-copies-2026-12-26/stopped.jpg) with no task. The half-made copy was gone, no brief was sent, the project was unchanged and the draft was still there. The parent was told “The work was stopped before it began. No task was given and the project was left as it is.” |
+| I typed a draft. The parent asked for a copy of the project with 120,000 more files, and I pressed Alt+1 | The turn [said](assets/lever-delegate-copies-2026-12-26/preparing.jpg) in muted text above **Working** that a copy was being prepared, with **Stop** below the draft |
+| **Stop** while the copy was being made | The turn [stopped](assets/lever-delegate-copies-2026-12-26/stopped.jpg) with no task, and no longer said that a copy was being prepared. The half-made copy was gone, no brief was sent, the project was unchanged and the draft was still there. The parent was told “The work was stopped before it began. No task was given and the project was left as it is.” |
 
-Four things stood out. None of them is changed here.
+The two corrected notes were these.
 
-- The note about preparing a copy has the look of a warning, although nothing is
-  wrong, and it stays in the turn afterwards.
-- A file that a delegate's command changed in its own copy is told as “Lever
-  can’t tell who changed it”, in the color of a warning. In a copy that nobody
-  else was given, that says less than it could.
+- The note about preparing a copy had the look of a warning and stayed in the turn
+  afterwards. It is now a muted line that goes once the copies are made or the work
+  is stopped.
+- A file that a delegate's command changed in its own copy was told as “Lever
+  can’t tell who changed it”, in the color of a warning. While no other thread is
+  in that copy, the row now tells it as the delegate's change. The parent's report
+  still lists it as `unattributed`, since the person could have edited it.
+
+Two more things stood out and are as they were.
+
 - When a request has only one task and its copy can't be made, there is no row.
   The reason goes to the Agent, which has to pass it on. I saw that in a trial
   before this run.
