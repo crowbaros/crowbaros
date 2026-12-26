@@ -930,7 +930,7 @@ pub fn tool_definitions_with_extra(extra: &[Value]) -> Value {
 fn set_wait_definition() -> Value {
     json!({
         "name": TOOL_SET_WAIT,
-        "description": "Start a future turn on an event or schedule. Its first words are your note. Say what to do, what to work on and what result to report so it makes sense without the conversation. A note is required for time and optional for events. A thread can keep eight waits. Repeating events keep the latest match and start turns at least a minute apart. A 13th turn in an hour holds that wait. Stop holds all waits. The person's next message lifts the hold. Returns a wait ID.",
+        "description": "Use this for reminders and work that must outlast a restart. Start a future turn on an event or schedule. Its first words are your note. Say what to do, what to work on and what result to report so it makes sense without the conversation. A note is required for time and optional for events. A thread can keep eight waits. Repeating events keep the latest match and start turns at least a minute apart. A 13th turn in an hour holds that wait. Stop holds all waits. The person's next message lifts the hold. Returns a wait ID.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1980,6 +1980,8 @@ mod tests {
             .iter()
             .find(|t| t["name"] == TOOL_SET_WAIT)
             .unwrap();
+        let description = tool["description"].as_str().unwrap();
+        assert!(description.contains("reminders") && description.contains("outlast a restart"));
         let schema = &tool["inputSchema"];
         assert_eq!(schema["required"], json!(["on"]));
         assert_eq!(schema["if"]["properties"]["on"]["const"], "time");
@@ -1988,12 +1990,7 @@ mod tests {
         assert_eq!(note["type"], "string");
         assert_eq!(note["minLength"], 1);
         assert_eq!(note["maxLength"], MAX_WAIT_NOTE_BYTES);
-        assert!(
-            tool["description"]
-                .as_str()
-                .unwrap()
-                .contains("without the conversation")
-        );
+        assert!(description.contains("without the conversation"));
     }
 
     #[test]
