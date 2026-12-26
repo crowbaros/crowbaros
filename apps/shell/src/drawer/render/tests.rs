@@ -11050,16 +11050,16 @@ fn live_active_turn_footer_renders_below_settled_work_expands_reasoning_and_reda
     );
 }
 
-#[gpui::test]
-fn a_delivered_reminder_keeps_its_clock_in_view_ahead_of_a_long_note(cx: &mut gpui::TestAppContext) {
+#[test]
+fn a_delivered_reminder_keeps_its_clock_in_view_ahead_of_a_long_note() {
     use chrono::TimeZone;
     use gpui::{px, size};
     use serde_json::json;
 
+    let (mut cx, model) = large_text_drawer(child_drawer);
     cx.update(crate::ui::bind_keys);
     let (updates, heard) = async_channel::bounded(1);
     cx.update(|cx| crowbar_ui::time_format::install((), heard, cx));
-    let model = child_drawer(cx);
     let at = chrono::Local
         .with_ymd_and_hms(2026, 12, 4, 23, 58, 0)
         .unwrap()
@@ -11096,9 +11096,30 @@ fn a_delivered_reminder_keeps_its_clock_in_view_ahead_of_a_long_note(cx: &mut gp
             .1
             .bounds()
             .unwrap();
+        let interface = view.read_with(win, |v, cx| v.palette(cx).interface);
+        let needed = win.update(|w, _| {
+            let run = gpui::TextRun {
+                font: interface.font(),
+                len: shown.len(),
+                ..Default::default()
+            };
+            w.text_system()
+                .shape_line(shown.into(), interface.px(crate::drawer::style::SMALL), &[run], None)
+                .width()
+        });
+        assert!(clock.x0 >= 0. && clock.x1 <= 360. * scale, "{clock:?}");
         assert!(
-            clock.x0 >= 0. && clock.x1 <= 360. * scale && clock.width() > 0.,
-            "{clock:?}"
+            clock.width() / scale + 1. >= f64::from(f32::from(needed)),
+            "{shown} needs {needed:?}, got {clock:?}"
+        );
+        let preview = win.debug_bounds("delivered-wait-note").unwrap();
+        assert!(
+            preview.size.width > px(0.) && preview.right() <= px(360.),
+            "{preview:?}"
+        );
+        assert!(
+            f64::from(f32::from(preview.left())) >= clock.x1 / scale,
+            "{preview:?} {clock:?}"
         );
         assert!(
             clock.y0 >= 0. && clock.y1 <= 720. * scale && clock.height() > 0.,

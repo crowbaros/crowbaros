@@ -78,7 +78,7 @@ impl Calendar {
         {
             day = through.tomorrow().ok()?;
         }
-        for _ in 0..15 {
+        for _ in 0..=2 * WaitDay::ALL.len() {
             let weekday = WaitDay::ALL[day.weekday().to_monday_zero_offset() as usize];
             if self.rule.weekdays.contains(&weekday)
                 && let Some(at) = self.occurrence(day, zone)
@@ -105,7 +105,17 @@ impl Calendar {
         if self.zone == clock.zone_name() || record.pending.is_some() {
             return Ok(false);
         }
-        self.schedule(record, now.saturating_sub(1), clock)?;
+        let mut from = now;
+        if let Some(at) = record.next_at.filter(|at| *at <= now)
+            && let Ok(instant) = Timestamp::from_second(at)
+            && let Some(previous) = zone_named(&self.zone)
+        {
+            let day = previous.to_datetime(instant).date();
+            if let Some(due) = self.occurrence(day, &clock.zone) {
+                from = now.min(due);
+            }
+        }
+        self.schedule(record, from.saturating_sub(1), clock)?;
         Ok(true)
     }
 
@@ -125,6 +135,14 @@ impl Calendar {
         self.through = self.through.max(due).max(Some(passed));
         self.schedule(record, now, clock)
     }
+}
+
+fn zone_named(name: &str) -> Option<TimeZone> {
+    if name == UTC {
+        return Some(TimeZone::UTC);
+    }
+    let bytes = read_zone(Path::new(ZONEINFO_DIR), name)?;
+    TimeZone::tzif(name, &bytes).ok()
 }
 
 pub(super) struct Clock {
@@ -154,8 +172,7 @@ impl Clock {
             .and_then(|path| crowbar_fs::read_regular_bounded(path, SavedTimeFormat::MAX_BYTES).ok())
             .and_then(|bytes| serde_json::from_slice::<SavedTimeFormat>(&bytes).ok())
             .filter(|saved| saved.schema_version == SavedTimeFormat::SCHEMA)
-            .map(|saved| saved.format)
-            .unwrap_or_default()
+            .map_or_default(|saved| saved.format)
     }
 
     pub(super) fn zone_name(&self) -> &str {
@@ -166,12 +183,7 @@ impl Clock {
         let error = "Lever could not read the machine's time zone.";
         let name = linked_zone(&self.localtime).ok_or(error)?;
         if self.zone_name() != name {
-            self.zone = if name == UTC {
-                TimeZone::UTC
-            } else {
-                let bytes = read_zone(Path::new(ZONEINFO_DIR), &name).ok_or(error)?;
-                TimeZone::tzif(&name, &bytes).map_err(|_| error)?
-            };
+            self.zone = zone_named(&name).ok_or(error)?;
         }
         Ok(())
     }
@@ -244,9 +256,8 @@ mod tests {
     use proptest::prelude::*;
 
     fn zone(name: &str) -> Clock {
-        let bytes = read_zone(Path::new(ZONEINFO_DIR), name).unwrap();
         Clock {
-            zone: TimeZone::tzif(name, &bytes).unwrap(),
+            zone: zone_named(name).unwrap(),
             ..Clock::default()
         }
     }

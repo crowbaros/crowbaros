@@ -8,8 +8,7 @@
 //! - **Bounds.** A thread has at most [`MAX_WAITS_PER_THREAD`] waits, and the
 //!   machine [`MAX_WAITS`]. A repeating event wait keeps the newest match
 //!   during the minute between turns. A 13th turn in an hour holds the
-//!   wait as `too-often`. A schedule comes no more often than every
-//!   `MIN_EVERY_SECS`, and its times stay on their grid.
+//!   wait as `too-often`.
 //! - **A Stop holds every wait** of the threads it stops (`stop`), until the
 //!   person's next message to that thread. A message from inside a thread's
 //!   control group lifts no hold. A held wait starts no turn, and what came
@@ -561,7 +560,7 @@ impl Service {
                         "matched": true,
                         "event": "time",
                         "at": next,
-                        "date": self.later.clock.local(next).map(|at| at.date()),
+                        "date": self.later.clock.local(next).map(jiff::civil::DateTime::date),
                     })
                 })
             }

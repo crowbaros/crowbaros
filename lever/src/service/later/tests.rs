@@ -297,3 +297,32 @@ fn lifting_stop_discards_missed_calendar_days_and_keeps_the_same_note_and_weekda
         assert_eq!(service.later.label(&lifted), "9:00 AM on Mon");
     });
 }
+
+#[test]
+fn a_restart_in_another_zone_keeps_one_missed_time_on_its_original_weekday() {
+    with_wait(|service, log, _| {
+        use_zone(service, "UTC");
+        let wait = tool_wait(service.handle_mcp_set_wait(
+            "thread",
+            &json!({
+                "on":"time", "at":"09:00", "weekdays":["monday"], "note":"Read the weekly report."
+            }),
+            log,
+        ));
+        let id = wait["wait"].as_str().unwrap();
+        let first = wait["next"].as_i64().unwrap();
+        let now = first + 16 * 86_400;
+        service.later = LaterWaits::default();
+        use_zone(service, "Etc/GMT+4");
+        service.load_later_waits(log);
+        service.refresh_wait_clock(now, log);
+        let local_due = first + 4 * 3600;
+        let mut record = service.store.wait(id).unwrap().unwrap();
+        assert_eq!(record.next_at, Some(local_due));
+        let event = service.later_wait_came(id, now).unwrap();
+        assert_eq!(event["at"], local_due);
+        record.pending = Some(event.to_string());
+        advance_time(&mut record, now, &service.later.clock).unwrap();
+        assert_eq!(record.next_at, Some(local_due + 21 * 86_400));
+    });
+}

@@ -62,7 +62,13 @@ pub(super) fn wait_heading(turn: &agent::Turn, format: TimeFormat) -> Div {
                 .flex_none()
                 .child(title),
         )
-        .child(div().min_w_0().text_ellipsis().child(format!("· {note}")))
+        .child(
+            div()
+                .debug_selector(|| "delivered-wait-note".into())
+                .min_w_0()
+                .text_ellipsis()
+                .child(format!("· {note}")),
+        )
 }
 
 fn wait_summary(note: Option<&str>, what: &str) -> String {

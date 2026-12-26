@@ -1956,12 +1956,14 @@ ACP today:
 
     Lever works out each occurrence in the machine's time zone. It checks
     the zone at startup and while it runs. When the zone changes, Lever
-    schedules the next eligible local time in the new zone. A match
-    already waiting for its turn stays pending. A repeated hour uses its
-    first occurrence. A time in a gap moves forward by the size of the
-    gap, so 2:30 AM becomes 3:30 AM for a one-hour jump. A missing date
-    is skipped. Moving the clock or calendar back cannot repeat a date
-    the reminder has already covered.
+    schedules the next eligible local time in the new zone. A date
+    overdue in both zones still comes once, at the first opportunity.
+    A match already waiting for its turn stays pending. A repeated hour
+    uses its first occurrence. A time in a gap moves forward by the size
+    of the gap, so 2:30 AM becomes 3:30 AM for a one-hour jump. A shift
+    that would put the reminder on another date skips that occurrence.
+    Moving the clock or calendar back cannot repeat a date the reminder
+    has already covered.
 
     If the machine or Lever was off, the first missed time starts one
     turn when Lever is back. A schedule then moves to the next time
@@ -2001,8 +2003,10 @@ ACP today:
     (`"held":"too-often"`) until the person's next message in the thread.
     Lifting that hold clears the count. A Stop and a message leave it intact.
   - A fixed interval is at least **5 minutes**. Its times stay on their
-    grid even if a turn starts late. A calendar schedule comes at most
-    once per eligible local date. A wait can be set at most a year ahead.
+    grid even if a turn starts late. An instant that already matched
+    stays taken if the clock moves back. A calendar schedule comes at
+    most once per eligible local date. A wait can be set at most a year
+    ahead.
   - When a wait's event comes while its thread works, it waits for the
     thread to be free, after any queued message. A repeating event wait
     keeps the latest match. A one-time wait keeps the first. Two waits

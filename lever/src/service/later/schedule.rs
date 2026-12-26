@@ -248,7 +248,7 @@ pub(super) fn advance_time(record: &mut WaitRecord, now: i64, clock: &Clock) -> 
         Some(Timing::Calendar(mut calendar)) => calendar.advance(record, now, clock),
         Some(Timing::Interval(every)) => {
             let at = record.next_at.ok_or("The wait has no next time.")?;
-            record.next_at = Some(next_after(at, every, now));
+            record.next_at = Some(next_after(at, every, now.max(at)));
             Ok(())
         }
         _ => Err("The wait has no schedule.".into()),
@@ -676,7 +676,6 @@ fn parse_time(map: &Value, now: i64, clock: &Clock) -> Result<NewWait, String> {
         return Err("A wait on the clock may be set at most a year ahead.".to_string());
     }
     let what = match every {
-        // The next trigger time is carried separately in the wait's `next` field.
         Some(every) => format_every(every),
         None => format!("At {}", clock.stamp(next_at, false)),
     };

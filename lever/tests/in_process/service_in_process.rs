@@ -11834,6 +11834,45 @@ fn a_clock_wait_keeps_its_whole_note_through_compaction_and_a_restart() {
 }
 
 #[test]
+fn a_matched_interval_does_not_repeat_its_instant_after_the_clock_moves_back() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, db_path) = build_service(&dir, full_capabilities(), None);
+    let at = unix_now() + 3600;
+    let tid = set_wait_between_turns(
+        &mut svc,
+        &handle,
+        &mut log,
+        &dir.0,
+        json!({"on":"time","at":at,"every_minutes":1440,"note":"Review the build."}),
+    );
+    drop(svc);
+    let db = rusqlite::Connection::open(db_path).unwrap();
+    let pending = json!({"matched":true,"event":"time","at":at});
+    assert_eq!(
+        db.execute(
+            "UPDATE waits SET pending = ?1 WHERE thread_id = ?2",
+            rusqlite::params![pending.to_string(), tid]
+        )
+        .unwrap(),
+        1
+    );
+    drop(db);
+    let (mut svc, _, mut log, _) = build_service(&dir, full_capabilities(), None);
+    let woke = svc.on_wake(&mut log);
+    assert_eq!(
+        woke.broadcasts.iter().filter(|e| e.message["origin"] == "wait").count(),
+        1
+    );
+    let reply = svc
+        .handle_request(1, false, false, &json!({"op":"waits","thread":tid}), &mut log)
+        .reply
+        .unwrap();
+    assert_eq!(reply["waits"][0]["turns"], 1);
+    assert_eq!(reply["waits"][0]["next"], at + 86_400);
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
 fn a_calendar_wait_missed_for_weeks_starts_one_late_turn_and_keeps_its_weekday_after_restart() {
     let dir = TempDir::new();
     let (mut svc, handle, mut log, db_path) = build_service(&dir, full_capabilities(), None);
