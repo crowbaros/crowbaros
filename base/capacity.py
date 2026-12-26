@@ -15,6 +15,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import stat
 import sys
@@ -37,7 +38,7 @@ REPEAT_NOTICE = 60
 POLL = 0.5
 GAVE_UP = 75
 FROM_KERNEL = 0x80
-REQUEST = "[0-9]*-[0-9]*.request"
+REQUEST = re.compile(r"[0-9]{12,}-[0-9]+\.request")
 
 
 @dataclass(frozen=True)
@@ -262,11 +263,14 @@ class Ledger:
             fcntl.flock(gate, fcntl.LOCK_EX)
             yield
 
+    def requests(self):
+        return sorted(path for path in self.folder.iterdir() if REQUEST.fullmatch(path.name))
+
     def entries(self):
         """Every live request, oldest first. Call it inside `gate`."""
         table = processes()
         live = []
-        for path in sorted(self.folder.glob(REQUEST)):
+        for path in self.requests():
             with path.open() as file:
                 try:
                     fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -291,7 +295,7 @@ class Ledger:
 
     def add(self, entry):
         with self.gate():
-            taken = [int(path.name.split("-")[0]) for path in self.folder.glob(REQUEST)]
+            taken = [int(path.name.split("-")[0]) for path in self.requests()]
             path = self.folder / f"{max(taken, default=0) + 1:012d}-{os.getpid()}.request"
             file = path.open("x+")
             fcntl.flock(file, fcntl.LOCK_EX)
@@ -395,7 +399,7 @@ def reserve(kind, *, jobs=None, memory=None, wait=None, place=ROOT, folder=None,
         while True:
             with ledger.gate():
                 live = ledger.entries()
-                earlier = [other for other in live if not other["active"] and other["id"] < path.name
+                earlier = [other for other in live if not held and not other["active"] and other["id"] < path.name
                            and _behind(kind, other)]
                 reading = limits()
                 others = [other for other in live if other["active"] and not (held and other["id"] == held["id"])]
@@ -505,6 +509,7 @@ def run(words, kind, jobs=None, memory=None, wait=None, scratch_bytes=0):
                if signal.getsignal(number) != signal.SIG_IGN}
     for number in signals:
         signal.signal(number, stop)
+    signal.signal(signal.SIGCHLD, signal.SIG_DFL)
     with contextlib.ExitStack() as stack:
         extra = {}
         if scratch_bytes:

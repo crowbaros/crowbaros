@@ -186,7 +186,7 @@ def verify_package(
 
     environment = dict(os.environ)
     if jobs is not None:
-        environment.setdefault("CARGO_BUILD_JOBS", str(jobs))
+        environment["CARGO_BUILD_JOBS"] = str(jobs)
     start = time.monotonic()
     try:
         proc = subprocess.run(
@@ -353,7 +353,8 @@ def main(argv=None, repo_root=ROOT):
 
     results = []
     errors = []
-    with capacity.reserve("proof", jobs=args.jobs, place=repo_root) as space:
+    jobs = args.jobs or capacity.explicit_jobs([], os.environ)
+    with capacity.reserve("proof", jobs=jobs, place=repo_root) as space:
         for pkg, manifest_rel in targets:
             ok, row, message = verify_package(
                 repo_root,

@@ -2185,7 +2185,7 @@ class FormalVerification(unittest.TestCase):
         )):
             ok, row, err = verify.verify_package(REPO_ROOT, 'crowbar-protocol', 'Cargo.toml', jobs=3, inherit=(9,))
             self.assertEqual(verify.subprocess.run.call_args.kwargs['pass_fds'], (9,))
-            self.assertIn('CARGO_BUILD_JOBS', verify.subprocess.run.call_args.kwargs['env'])
+            self.assertEqual(verify.subprocess.run.call_args.kwargs['env']['CARGO_BUILD_JOBS'], '3')
             self.assertTrue(ok)
             self.assertIsNone(err)
             self.assertEqual((row['passed'], row['failed'], row['total']), (8, 0, 8))

@@ -223,12 +223,34 @@ class Shared(unittest.TestCase):
             with self.reserve('guest', limits=tight, wait=0) as guest:
                 self.assertIsNone(guest.jobs)
 
+    def test_a_guest_inside_a_reservation_is_not_held_up_by_one_waiting_for_that_reservation(self):
+        ledger = capacity.Ledger(self.folder)
+        with self.reserve(memory=50 * GIB) as space:
+            path, file = ledger.add({'kind': 'guest', 'place': '/b', 'name': 'b', 'owner': os.getpid(), 'children': [],
+                                     'active': False, 'blocks': True, 'jobs': 0, 'memory': 0, 'reason': 'waiting'})
+            self.addCleanup(file.close)
+            with self.assertRaises(capacity.GaveUp):
+                self.reserve('guest', wait=0)
+            os.environ[capacity.HELD] = space.id
+            self.reserve('guest', limits=Limits(8, GUEST_MEMORY, 0.0), wait=0).release()
+            path.unlink()
+
     def test_other_files_in_the_folder_are_left_alone(self):
-        note = self.folder / 'results.json'
-        note.write_text('[]')
+        notes = [self.folder / name for name in ('results.json', '2026-12-notes.request')]
+        for note in notes:
+            note.write_text('[]')
         with self.reserve():
             self.assertEqual(len(self.live()), 1)
-        self.assertEqual(note.read_text(), '[]')
+        self.assertEqual([note.read_text() for note in notes], ['[]', '[]'])
+
+    def test_an_ignored_child_signal_does_not_hang_the_wrapper(self):
+        before = signal.signal(signal.SIGCHLD, signal.SIG_IGN)
+        try:
+            child = self.start(code='pass')
+        finally:
+            signal.signal(signal.SIGCHLD, before)
+        child.communicate(timeout=60)
+        self.assertEqual(child.returncode, 0)
 
     def test_a_wait_ends_on_time(self):
         now = [0]
